@@ -505,7 +505,7 @@ function onEscapeKey(event: KeyboardEvent) {
     event.stopPropagation()
     return
   }
-  // An empty box (spaces alone count as empty) shows no list and holds no draft: the Escape is left
+  // An empty box (spaces and line breaks alone count as empty) shows no list and holds no draft: the Escape is left
   // to the host, which may close on it.
   if (!props.modelValue.trim()) return
   event.preventDefault()
