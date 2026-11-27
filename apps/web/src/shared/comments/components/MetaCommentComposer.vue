@@ -472,7 +472,8 @@ function selectSuggestion(suggestion: MetaCommentMentionSuggestion) {
 // (commit). That is why `preventDefault` is called in these handlers, after the check, and not by
 // `.prevent` modifiers in the template, which run first. An arrow or Tab is held only when it acts on
 // the suggestion list; otherwise it keeps its native job (the caret moves between lines, Tab and
-// Shift+Tab leave the box). Escape is always held, so a draft never closes the panel around it.
+// Shift+Tab leave the box). Escape is held while the box holds text, so a draft never closes the
+// panel around it; in an empty box it is left to the host.
 function isImeKeyEvent(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229 || event.key === 'Process'
 }
@@ -504,6 +505,9 @@ function onEscapeKey(event: KeyboardEvent) {
     event.stopPropagation()
     return
   }
+  // An empty box (spaces alone count as empty) shows no list and holds no draft: the Escape is left
+  // to the host, which may close on it.
+  if (!props.modelValue.trim()) return
   event.preventDefault()
   dismissSuggestions()
 }
