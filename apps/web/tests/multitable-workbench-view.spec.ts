@@ -46,6 +46,9 @@ const { inspectorStubSeen, gridStubSeen, formStubSeen } = vi.hoisted(() => ({
   gridStubSeen: {
     fetchRecord: undefined as ((recordId: string) => Promise<unknown>) | undefined,
     mentionSearch: undefined as ((query: string) => Promise<unknown>) | undefined,
+    // What the grid stub answers when the workbench asks whether its cell editor holds an attachment change that is
+    // not in the cell yet (the real grid's exposed query). Reset per test in `beforeEach`.
+    attachmentEditPending: false,
   },
   // The record object and the attachment delete the MetaFormView stub was last rendered with, kept by identity: the
   // real form re-seeds its whole draft whenever it is given a new record object. Reset per test in `beforeEach`.
@@ -412,6 +415,12 @@ vi.mock('../src/multitable/components/MetaToolbar.vue', async (importOriginal) =
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
   default: defineComponent({
     name: 'MetaGridTable',
+    methods: {
+      // Same name as the real grid's exposed query; the workbench reads it through its grid ref.
+      attachmentEditPending(): boolean {
+        return gridStubSeen.attachmentEditPending
+      },
+    },
     props: {
       // persist-display-prefs: expose the inbound display-pref props for round-trip assertions.
       columnWidths: { type: Object, default: () => ({}) },
@@ -1668,6 +1677,7 @@ describe('MultitableWorkbench view wiring', () => {
     inspectorStubRealComments.enabled = false
     inspectorStubRealComments.realInspector = false
     gridStubSeen.fetchRecord = undefined
+    gridStubSeen.attachmentEditPending = false
     formStubSeen.record = null
     formStubSeen.deleteAttachmentFn = undefined
     container = document.createElement('div')
@@ -8259,6 +8269,34 @@ describe('MultitableWorkbench view wiring', () => {
         // a delete that fails releases it too
         workbenchMock.client.deleteAttachment = vi.fn(() => Promise.reject(new Error('delete failed')))
         await expect(inspectorStubSeen.deleteAttachmentFn!('att_2', context)).rejects.toThrow('delete failed')
+        expect(held()).toBe(false)
+      })
+
+      it('a removal or Clear all that the grid cell editor has not patched into its cell yet holds the grid undo and redo, while the grid is shown', async () => {
+        mountWorkbench()
+        await flushUi()
+        const held = () => gridOptions.holdsHistory()
+        expect(held()).toBe(false)
+        // the grid's open editor holds such a change, then no longer does (it closed)
+        gridStubSeen.attachmentEditPending = true
+        expect(held()).toBe(true)
+        gridStubSeen.attachmentEditPending = false
+        expect(held()).toBe(false)
+        // an attachment delete still out holds them as before
+        const removal = createDeferred<unknown>()
+        workbenchMock.client.deleteAttachment = vi.fn(() => removal.promise)
+        gridMock.loadViewData = vi.fn(() => Promise.resolve())
+        const deleting = inspectorStubSeen.deleteAttachmentFn!('att_1', { recordId: 'rec_1', fieldId: 'fld_files' })
+        expect(held()).toBe(true)
+        removal.resolve({ deleted: 'att_1' })
+        await deleting
+        expect(held()).toBe(false)
+        // another view: no grid is shown, so there is no editor to wait for
+        gridStubSeen.attachmentEditPending = true
+        expect(held()).toBe(true)
+        workbenchMock.activeViewId.value = 'view_gallery'
+        await flushUi()
+        expect(container!.querySelector('[data-grid-column-widths]')).toBeNull()
         expect(held()).toBe(false)
       })
 

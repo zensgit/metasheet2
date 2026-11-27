@@ -451,6 +451,7 @@
         -->
         <MetaGridTable
           v-else
+          ref="gridTableRef"
           :rows="grid.rows.value" :visible-fields="scopedGridFields" :sort-rules="grid.sortRules.value"
           :loading="grid.loading.value" :current-page="grid.currentPage.value" :total-pages="grid.totalPages.value"
           :start-index="pageStartIndex" :selected-record-id="selectedRecordId" :can-edit="effectiveRowActions.canEdit"
@@ -1228,6 +1229,9 @@ const gridPageSizeUserId = ref<string | null>(null)
 // patch the field once it is done (the grid's cell editor patches a remove or clear when it closes; the form view
 // keeps it in its draft). The grid's undo and redo wait for it as they do for a cell patch (`holdsHistory`).
 let attachmentWrites = 0
+// The grid's undo and redo also wait while its cell editor holds a remove or clear that it has not patched into the
+// cell yet. The grid is asked each time; while no grid is shown (another view) nothing holds them.
+const gridTableRef = ref<InstanceType<typeof MetaGridTable> | null>(null)
 async function holdingHistory<T>(write: () => Promise<T>): Promise<T> {
   attachmentWrites += 1
   try {
@@ -1248,7 +1252,7 @@ const grid = useMultitableGrid({
   // 人工补充行 B3 (ADR §3.4, N12): the six fillable cells of a manual row write through PATCH …/manual-fields — edit,
   // undo, redo and the conflict retry alike (see `resolveManualCellWrite` below; gated on the /context block).
   resolveManualCellWrite: (recordId, fieldId) => resolveManualCellWrite(recordId, fieldId),
-  holdsHistory: () => attachmentWrites > 0,
+  holdsHistory: () => attachmentWrites > 0 || gridTableRef.value?.attachmentEditPending?.() === true,
 })
 
 // W2 exact-anchor recovery entry wiring. Both capability signals already encode canManageSheetAccess; the picker

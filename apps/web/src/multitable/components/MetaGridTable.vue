@@ -575,7 +575,9 @@ import {
 
 const EDITABLE = new Set(['string', 'number', 'boolean', 'date', 'select', 'link', 'attachment', 'person', 'multiSelect', 'dateTime'])
 
-interface EditingCell { recordId: string; fieldId: string; value: unknown }
+// `opened`: the value the editor was opened with (startEdit). An attachment editor's value is another one only after a
+// remove or Clear all, which it patches into the cell when it closes (an upload patches the cell and closes it at once).
+interface EditingCell { recordId: string; fieldId: string; value: unknown; opened?: unknown }
 
 // Server per-group subtotal node (mirrors api/client ViewAggregateGroup). Recursive for nested grouping.
 interface ServerAggregateGroup {
@@ -1837,7 +1839,8 @@ function startEdit(row: MetaRecord, field: MetaField) {
   }
   yjsHandledCellKey.value = null
   editorInvalidDraft.value = false
-  editCell.value = { recordId: row.id, fieldId: field.id, value: row.data[field.id] ?? null }
+  const opened = row.data[field.id] ?? null
+  editCell.value = { recordId: row.id, fieldId: field.id, value: opened, opened }
 }
 
 // Commits the CURRENTLY open edit (if any) and closes it — the single
@@ -1882,6 +1885,18 @@ function confirmEdit() {
 }
 
 function cancelEdit() { editCell.value = null; yjsHandledCellKey.value = null; editorInvalidDraft.value = false }
+
+// Whether the open editor is an attachment cell's holding a remove or Clear all that its cell is not patched with yet:
+// the deletes were answered, and the editor patches the cell when it closes. The workbench asks this before the grid's
+// undo or redo, because until then the history's last step is an earlier, unrelated edit. Not once the editor's row
+// has left the rows: closing the editor then patches nothing.
+function attachmentEditPending(): boolean {
+  const cell = editCell.value
+  if (!cell || cell.value === cell.opened || !recordById.value.has(cell.recordId)) return false
+  return props.visibleFields.some((field) => field.id === cell.fieldId && field.type === 'attachment')
+}
+
+defineExpose({ attachmentEditPending })
 
 // D3: Enter commits via the same confirmEdit() as blur/Tab, then explicitly
 // returns DOM focus to the grid root — the editor's <input> just unmounted,
