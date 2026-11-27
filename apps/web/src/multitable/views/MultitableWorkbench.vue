@@ -1230,7 +1230,8 @@ const gridPageSizeUserId = ref<string | null>(null)
 // keeps it in its draft). The grid's undo and redo wait for it as they do for a cell patch (`holdsHistory`).
 let attachmentWrites = 0
 // The grid's undo and redo also wait while its cell editor holds a remove or clear that it has not patched into the
-// cell yet. The grid is asked each time; while no grid is shown (another view) nothing holds them.
+// cell yet. The grid is asked each time; while no grid is shown (a view that is not a grid) nothing holds them. Another
+// grid view of the sheet keeps the same grid, with its editor still open.
 const gridTableRef = ref<InstanceType<typeof MetaGridTable> | null>(null)
 async function holdingHistory<T>(write: () => Promise<T>): Promise<T> {
   attachmentWrites += 1

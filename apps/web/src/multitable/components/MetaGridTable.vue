@@ -576,7 +576,8 @@ import {
 const EDITABLE = new Set(['string', 'number', 'boolean', 'date', 'select', 'link', 'attachment', 'person', 'multiSelect', 'dateTime'])
 
 // `opened`: the value the editor was opened with (startEdit). An attachment editor's value is another one only after a
-// remove or Clear all, which it patches into the cell when it closes (an upload patches the cell and closes it at once).
+// remove or Clear all, which it patches into the cell when a click on another cell closes it; Escape closes it without
+// patching (an upload patches the cell and closes it at once).
 interface EditingCell { recordId: string; fieldId: string; value: unknown; opened?: unknown }
 
 // Server per-group subtotal node (mirrors api/client ViewAggregateGroup). Recursive for nested grouping.
@@ -1887,7 +1888,8 @@ function confirmEdit() {
 function cancelEdit() { editCell.value = null; yjsHandledCellKey.value = null; editorInvalidDraft.value = false }
 
 // Whether the open editor is an attachment cell's holding a remove or Clear all that its cell is not patched with yet:
-// the deletes were answered, and the editor patches the cell when it closes. The workbench asks this before the grid's
+// the deletes were answered, and the editor patches the cell when a click on another cell closes it (Escape closes it
+// without patching). The workbench asks this before the grid's
 // undo or redo, because until then the history's last step is an earlier, unrelated edit. Not once the editor's row
 // has left the rows: closing the editor then patches nothing.
 function attachmentEditPending(): boolean {
