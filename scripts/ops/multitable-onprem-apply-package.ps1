@@ -51,7 +51,7 @@ function Resolve-NormalizedPath {
     throw "$Label does not exist: $trimmed"
   }
 
-  return [System.IO.Path]::GetFullPath($trimmed)
+  return (Get-Item -LiteralPath $trimmed -Force).FullName
 }
 
 function Import-AppEnvFile {
@@ -62,7 +62,7 @@ function Import-AppEnvFile {
   # env file PM2 will source. Without this, `node migrate.js` sees an empty
   # process environment and dies with "DATABASE_URL not set" (#1526 follow-up).
   $applied = 0
-  foreach ($rawLine in Get-Content -Path $EnvFile) {
+  foreach ($rawLine in Get-Content -LiteralPath $EnvFile) {
     $line = $rawLine.Trim()
     if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) {
       continue
@@ -74,7 +74,7 @@ function Import-AppEnvFile {
     }
 
     $name = $parts[0].Trim()
-    if ([string]::IsNullOrWhiteSpace($name)) {
+    if ([string]::IsNullOrWhiteSpace($name) -or $name -eq 'METASHEET_PM2_ENV_FILE') {
       continue
     }
     $value = $parts[1].Trim()
@@ -94,6 +94,57 @@ function Import-AppEnvFile {
 function Write-Info {
   param([string]$Message)
   Write-Host "[multitable-onprem-apply-package] $Message"
+}
+
+function Get-PackageStartOptions {
+  param([string]$PackageRoot, [string]$LiveRoot, [string]$SelectedEnvFile)
+
+  $helperPath = 'scripts\ops\attendance-onprem-start-pm2.ps1'
+  $helper = Join-Path $PackageRoot $helperPath
+  if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
+    $helper = Join-Path $LiveRoot $helperPath
+  }
+  if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
+    throw 'PACKAGE_START_HELPER_MISSING'
+  }
+  # Get-Command interprets brackets in the helper path as wildcards.
+  $tokens = $null
+  $parseErrors = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseFile($helper, [ref]$tokens, [ref]$parseErrors)
+  if ($parseErrors.Count -gt 0) {
+    throw 'PACKAGE_START_HELPER_INVALID'
+  }
+  if ('EnvFile' -in $ast.ParamBlock.Parameters.Name.VariablePath.UserPath) {
+    $dockerEnv = Join-Path $LiveRoot 'docker\app.env'
+    if ($SelectedEnvFile -ne $dockerEnv -and
+        ((Test-Path -LiteralPath $dockerEnv) -or (Test-Path -LiteralPath (Join-Path $PackageRoot 'docker\app.env')))) {
+      # A partial overlay may pair the new helper with an older config that
+      # still unconditionally imports the competing docker/app.env on start.
+      $config = Join-Path $PackageRoot 'ecosystem.config.cjs'
+      if (-not (Test-Path -LiteralPath $config -PathType Leaf)) {
+        $config = Join-Path $LiveRoot 'ecosystem.config.cjs'
+      }
+      if (-not (Test-Path -LiteralPath $config -PathType Leaf) -or
+          -not (Select-String -LiteralPath $config -Pattern '^const selectedEnvFile = process\.env\.METASHEET_PM2_ENV_FILE$' -CaseSensitive -Quiet)) {
+        throw 'PACKAGE_LEGACY_ECOSYSTEM_ENV_MISMATCH: the PM2 config requires a matching package version'
+      }
+    }
+    return @{ EnvFile = $SelectedEnvFile }
+  }
+
+  # Older packages discover app.env themselves and can also read docker/app.env
+  # from their ecosystem config. Both must resolve to the single selected file.
+  $legacyFiles = @(foreach ($name in @('app.env', 'docker\app.env')) {
+    $candidate = Join-Path $LiveRoot $name
+    if ((Test-Path -LiteralPath $candidate) -or (Test-Path -LiteralPath (Join-Path $PackageRoot $name))) {
+      $candidate
+    }
+  })
+  if ($legacyFiles.Count -ne 1 -or $legacyFiles[0] -ne $SelectedEnvFile -or
+      [System.Management.Automation.WildcardPattern]::ContainsWildcardCharacters($SelectedEnvFile)) {
+    throw 'PACKAGE_LEGACY_START_ENV_MISMATCH: use a package with -EnvFile startup support or a single unambiguous app.env'
+  }
+  return @{}
 }
 
 function Resolve-StagingBase {
@@ -1067,7 +1118,7 @@ $resolvedEnvFile = if ([string]::IsNullOrWhiteSpace($EnvFile)) {
   Resolve-NormalizedPath -Candidate $EnvFile -Label 'EnvFile'
 }
 
-if (-not (Test-Path -LiteralPath $resolvedEnvFile)) {
+if (-not (Test-Path -LiteralPath $resolvedEnvFile -PathType Leaf)) {
   throw "EnvFile not found: $resolvedEnvFile. Use -EnvFile <path> or place app.env at docker\app.env under the root."
 }
 
@@ -1100,6 +1151,18 @@ try {
 
   $packageRoot = Resolve-ExtractedPackageRoot -ExtractRoot $extractRoot
   Write-Info "Extracted package root: $packageRoot"
+
+  # Keep the operator's file intact between its import, migration and restart.
+  $livePrefix = $resolvedRoot.TrimEnd([char[]]'\/') + [System.IO.Path]::DirectorySeparatorChar
+  if ($resolvedEnvFile.StartsWith($livePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    $archivedEnvFile = Join-Path $packageRoot $resolvedEnvFile.Substring($livePrefix.Length)
+    if (Test-Path -LiteralPath $archivedEnvFile) {
+      throw 'PACKAGE_SELECTED_ENV_IN_OVERLAY: package would replace the selected env file'
+    }
+  }
+  if ($RestartService -ne '0') {
+    $startOptions = Get-PackageStartOptions -PackageRoot $packageRoot -LiveRoot $resolvedRoot -SelectedEnvFile $resolvedEnvFile
+  }
 
   Require-Command -Name 'node'
 
@@ -1178,7 +1241,7 @@ try {
         -PackageRoot $packageRoot `
         -TransactionId $transactionId
       Copy-PackageOverlay -Transaction $overlayTransaction
-      Set-Location $resolvedRoot
+      Set-Location -LiteralPath $resolvedRoot
 
       Invoke-DependencyInstall `
         -Description 'Activate preflighted dependencies in live root (offline, rollback protected)' `
@@ -1271,7 +1334,7 @@ try {
   }
 
   try {
-    Set-Location $resolvedRoot
+    Set-Location -LiteralPath $resolvedRoot
 
     if ($RunMigrations -ne '0') {
       $migratePath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\db\migrate.js'
@@ -1298,7 +1361,7 @@ try {
       }
 
       Write-Info 'Start or restart PM2 service'
-      & $startScript -RootDir $resolvedRoot
+      & $startScript -RootDir $resolvedRoot @startOptions
       if ($LASTEXITCODE -ne 0) {
         throw 'pm2 startup failed'
       }

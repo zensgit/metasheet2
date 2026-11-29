@@ -11,16 +11,26 @@ const restart = path.join(ops, 'stock-preparation-p3/Restart-P3BackendForSignoff
 const bootstrapFixture = String.raw`
 param([string]$RootDir, [string]$ApplyScript)
 $ErrorActionPreference = 'Stop'
-# Use the production installer import function without running the installer.
+# Execute the installer's env import and normal startup without running the installer.
 $tokens = $null
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($ApplyScript, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { exit 7 }
-$import = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-  $node.Name -eq 'Import-AppEnvFile' }, $false)
-. ([scriptblock]::Create($import.Extent.Text))
-$null = Import-AppEnvFile (Join-Path $RootDir 'docker\app.env')
-& (Join-Path $RootDir 'scripts\ops\attendance-onprem-start-pm2.ps1') -RootDir $RootDir
+foreach ($functionName in @('Import-AppEnvFile', 'Get-PackageStartOptions')) {
+  $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -eq $functionName }, $false)
+  . ([scriptblock]::Create($definition.Extent.Text))
+}
+$startup = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] -and
+  $node.CommandElements[0] -is [Management.Automation.Language.VariableExpressionAst] -and
+  $node.CommandElements[0].VariablePath.UserPath -eq 'startScript' }, $false)
+if ($startup.Count -ne 1) { throw 'Expected one normal installer startup command' }
+$resolvedRoot = $RootDir
+$resolvedEnvFile = Join-Path $resolvedRoot 'docker\app.env'
+$startScript = Join-Path $resolvedRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
+$null = Import-AppEnvFile -EnvFile $resolvedEnvFile
+$startOptions = Get-PackageStartOptions -PackageRoot $resolvedRoot -LiveRoot $resolvedRoot -SelectedEnvFile $resolvedEnvFile
+. ([scriptblock]::Create($startup[0].Extent.Text))
 exit $LASTEXITCODE
 `
 
@@ -87,11 +97,13 @@ function verifyRestart(layout) {
       restarts: 0,
     }))
 
+    const parentEnv = { ...process.env }
+    delete parentEnv.P3_ROOT_ONLY
     function run(script, args, extraEnv) {
       const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
       const result = spawnSync(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...args], {
         env: {
-          ...process.env, PM2_HOME: pm2Home, APPDATA: appData, USERPROFILE: userProfile,
+          ...parentEnv, PM2_HOME: pm2Home, APPDATA: appData, USERPROFILE: userProfile,
           Path: [...(layout.path || []).map(name => candidates[name]), path.dirname(process.execPath),
             path.join(process.env.SystemRoot, 'System32'), process.env.SystemRoot].join(path.delimiter),
           P3_FIXTURE_STATE: stateFile, P3_FIXTURE_CALLS: callsFile, PORT: '3900', P3_AMBIENT: 'installer', ...extraEnv,
@@ -106,7 +118,7 @@ function verifyRestart(layout) {
     assert.equal(applied.status, 0, applied.stdout + applied.stderr)
     const saved = JSON.parse(readFileSync(stateFile, 'utf8')).effective
     assert.deepEqual(saved, {
-      PORT: '4012', P3_SHARED: 'root', P3_ROOT_ONLY: 'root', P3_DOCKER_ONLY: 'left=right', P3_AMBIENT: 'installer',
+      PORT: '4012', P3_SHARED: 'docker', P3_DOCKER_ONLY: 'left=right', P3_AMBIENT: 'installer',
     })
 
     const restarted = run(restart, ['-InstallRoot', fixture], { P3_AMBIENT: 'operator' })
