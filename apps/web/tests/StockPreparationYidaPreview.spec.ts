@@ -65,8 +65,8 @@ describe('宜搭表单配置 — four operator steps', () => {
     await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01'); await type('organization', 'SYN-ORG')
     for (const [key, value] of Object.entries(secrets)) await type(key, key === 'userId' ? value : `${value}\n`)
   }
-  async function testOk() {
-    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'ok', fields: yidaFields })))
+  async function testOk(fields = yidaFields) {
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'ok', fields })))
     await click('connection-test')
   }
   const sentBody = (call: number) => JSON.parse(fetchSpy.mock.calls[call][1].body as string)
@@ -125,13 +125,21 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q('map-issues').textContent).toContain('优先级')
   })
 
-  it('with the form read switch off: only the pair is tested and the mapping takes typed component IDs', async () => {
+  it('with the form read switch off: only the pair is tested and manual mappings can still be saved', async () => {
     await mount(json(ready({ fields: false }))); await fillStep1()
     expect(q('fields-manual').textContent).toContain('手动填写')
     fetchSpy.mockResolvedValueOnce(json(probeView('ok'))); await click('connection-test')
     expect(Object.keys(sentBody(1))).toEqual(['commandId', 'mode', 'material'])
     expect(q<HTMLInputElement>('map-target-0').tagName).toBe('INPUT')
     expect(q('step-1').textContent).toContain('已完成')
+    await type('form-uuid', 'FORM-SYN-02')
+    for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
+    await click('run'); await type('review', 'SYN-REVIEW'); await check('ack')
+    fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
+    expect(sentBody(2).draft.config).toMatchObject({
+      target: { appType: 'APP_SYN01', formUuid: 'FORM-SYN-02' },
+      fieldMap: STOCK_PREP_YIDA_SOURCE_FIELDS.map((_, index) => ({ target: `manual-${index}` })),
+    })
   })
 
   it('a rejected form read says why in plain words and leaves the mapping manual', async () => {
@@ -186,6 +194,63 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q('step-3').textContent).not.toContain('已完成')
     // jsdom strips the line break from a password box's value; the typed text itself is kept.
     expect(q<HTMLInputElement>('appKey').value).toBe('SYN-KEY')
+  })
+
+  it.each([
+    ['form-uuid', 'FORM-SYN-02', { appType: 'APP_SYN01', formUuid: 'FORM-SYN-02' }],
+    ['app-type', 'APP_SYN02', { appType: 'APP_SYN02', formUuid: 'FORM-SYN-01' }],
+  ] as const)('changing %s cannot save field IDs from the previous form', async (input, value, target) => {
+    const newFields = yidaFields.map(field => ({ ...field, fieldId: `${field.fieldId}_new` }))
+    await mount(); await fillStep1(); await testOk()
+    await type('map-options-8', 'normal\nrush')
+    await click('run'); await type('review', 'SYN-REVIEW'); await check('ack')
+    await type(input, value)
+    await click('run'); await check('ack'); await click('save-submit')
+    expect(fetchSpy.mock.calls.filter(call => call[0] === endpoint && call[1].method === 'POST')).toHaveLength(0)
+    expect(q<HTMLInputElement>('map-target-0').value).toBe('')
+    expect(absent('form-read-result')).toBe(true)
+    await testOk(newFields)
+    await type('map-options-8', 'normal\nrush')
+    await click('run'); await check('ack')
+    fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
+    expect(sentBody(3).draft.config).toMatchObject({
+      target,
+      fieldMap: newFields.slice(0, -1).map(field => ({ target: field.fieldId })),
+    })
+  })
+
+  it.each([
+    ['userId', 'SYN-USER-2'],
+    ['systemToken', 'SYN-SYSTEM-TOKEN-2'],
+  ] as const)('changing %s invalidates step 1 until the new identity is tested', async (input, value) => {
+    await mount(); await fillStep1(); await testOk()
+    await type('map-options-8', 'normal\nrush')
+    await click('run'); await type('review', 'SYN-REVIEW'); await check('ack')
+    expect(q('step-1').textContent).toContain('已完成')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    await type(input, value)
+    await check('ack')
+    expect(q('step-1').textContent).toContain('当前')
+    expect(absent('form-read-result')).toBe(true)
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    await testOk()
+    expect(sentBody(2).form[input]).toBe(value)
+    expect(q('step-1').textContent).toContain('已完成')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+  })
+
+  it('a late field read does not restore mappings after the target changes during the request', async () => {
+    await mount(); await fillStep1()
+    let reply!: (response: Response) => void
+    fetchSpy.mockReturnValueOnce(new Promise<Response>(resolve => { reply = resolve }))
+    await click('connection-test')
+    await type('form-uuid', 'FORM-SYN-02')
+    reply(json(probeView('ok', { outcome: 'ok', fields: yidaFields })))
+    await flush()
+    expect(absent('form-read-result')).toBe(true)
+    expect(q<HTMLInputElement>('map-target-0').value).toBe('')
+    expect(q('step-1').textContent).toContain('当前')
+    expect(q<HTMLButtonElement>('connection-test').disabled).toBe(false)
   })
 
   it('a changed appKey after an ok test blocks saving until a re-test or the owner override', async () => {

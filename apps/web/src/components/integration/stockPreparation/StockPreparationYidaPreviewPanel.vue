@@ -30,7 +30,7 @@
       <p v-if="shownOutcome" data-testid="sp-yida-connection-result">{{ outcomeCopy[shownOutcome] }}</p>
       <p v-if="shownFormOutcome" data-testid="sp-yida-form-read-result">{{ formReadCopy }}</p>
       <p v-if="testedPairMismatch" data-testid="sp-yida-connection-mismatch">已测试的 appKey/appSecret 与当前输入不一致，请重新测试。</p>
-      <p v-if="fieldsStale" data-testid="sp-yida-fields-stale">appType 或 formUuid 已改，字段列表属于上一张表单，请重新测试连接。</p>
+      <p v-if="formFieldsReadOn && fieldsStale" data-testid="sp-yida-fields-stale">宜搭应用、表单或读取凭据已改，请重新测试连接并读取字段。</p>
       <p v-if="state && !formFieldsReadOn && state.status === 'ready'" data-testid="sp-yida-fields-manual">服务器未开启「读取表单字段」：第 2 步请手动填写宜搭组件 ID。</p>
     </fieldset>
 
@@ -136,6 +136,7 @@ function clearPrivate(): void {
   for (const field of Object.keys(material) as Array<keyof YidaInitializationMaterial>) material[field] = ''
   organizationId.value = ''; reviewRef.value = ''; acknowledged.value = false
   forgetTestedPair()
+  fieldsStale.value = false
 }
 
 // ── server status: read automatically, never a step ─────────────────────────────────────────────────
@@ -260,15 +261,15 @@ const connectionOutcome = ref<YidaConnectionTestOutcome | ''>(''), overrideTeste
 let testedPair: { appKey: string; appSecret: string } | null = null
 let outcomePair: { appKey: string; appSecret: string } | null = null
 const formRead = shallowRef<NonNullable<YidaConnectionTestResult['formRead']> | null>(null)
-const fieldsFor = ref<{ appType: string; formUuid: string } | null>(null)
-const yidaFields = shallowRef<readonly YidaFormFieldDefinition[]>([])
+const fieldsStale = ref(false)
+const yidaFields = computed(() => formFieldsReadOn.value && formRead.value?.outcome === 'ok' ? formRead.value.fields : [])
+let formInputsVersion = 0
 function forgetTestedPair(): void { testedPair = null; outcomePair = null; testedVersion.value += 1; overrideTested.value = false; connectionOutcome.value = ''; formRead.value = null }
 const testedPairMismatch = computed(() => testedVersion.value >= 0 && testedPair !== null
   && (testedPair.appKey !== sendable('appKey') || testedPair.appSecret !== sendable('appSecret')))
 const shownOutcome = computed(() => testedVersion.value >= 0 && outcomePair !== null
   && outcomePair.appKey === sendable('appKey') && outcomePair.appSecret === sendable('appSecret') ? connectionOutcome.value : '')
-const shownFormOutcome = computed(() => shownOutcome.value !== '' && formRead.value !== null ? formRead.value.outcome : '')
-const fieldsStale = computed(() => fieldsFor.value !== null && (fieldsFor.value.appType !== appType.value.trim() || fieldsFor.value.formUuid !== formUuid.value.trim()))
+const shownFormOutcome = computed(() => formFieldsReadOn.value && shownOutcome.value !== '' ? formRead.value?.outcome ?? '' : '')
 const formReadCopy = computed(() => {
   const read = formRead.value
   if (!read) return ''
@@ -300,21 +301,20 @@ const mayTestConnection = computed(() => connectionTestBlockedReason.value === '
 async function testConnection(): Promise<void> {
   if (!mayTestConnection.value || !commandId.value) return
   const active = generation
+  const testedFormInputsVersion = formInputsVersion
   const sent = { appKey: sendable('appKey'), appSecret: sendable('appSecret') }
   const target = formFieldsReadOn.value ? { appType: appType.value.trim(), formUuid: formUuid.value.trim(), systemToken: sendable('systemToken'), userId: material.userId } : null
   busy.value = true; errorCode.value = ''; probeErrorCode.value = ''; forgetTestedPair()
   let refreshAfter = false
   try {
     const tested = await sessionClient().testConnection({ commandId: commandId.value, mode: 'candidate', material: { ...sent }, ...(target ? { form: { ...target } } : {}) })
-    if (active !== generation) return
+    if (active !== generation || (target && testedFormInputsVersion !== formInputsVersion)) return
     connectionOutcome.value = tested.outcome; outcomePair = { ...sent }
     if (tested.outcome === 'ok') testedPair = { ...sent }
     if (tested.formRead && target) {
       formRead.value = tested.formRead
-      if (tested.formRead.outcome === 'ok') {
-        yidaFields.value = tested.formRead.fields; fieldsFor.value = { appType: target.appType, formUuid: target.formUuid }
-        adoptFields(tested.formRead.fields)
-      }
+      fieldsStale.value = false
+      if (tested.formRead.outcome === 'ok') adoptFields(tested.formRead.fields)
     }
     testedVersion.value += 1
   } catch (error) {
@@ -331,7 +331,24 @@ function setOverride(event: Event): void { if (editAllowed()) overrideTested.val
 
 // ── 字段映射 ───────────────────────────────────────────────────────────────────────────────────────
 const mappingRows = reactive<YidaSetupMappingRow[]>(defaultMappingRows([]))
-const manualTargets = computed(() => yidaFields.value.length === 0 || fieldsStale.value)
+const manualTargets = computed(() => yidaFields.value.length === 0)
+watch(
+  [() => appType.value.trim(), () => formUuid.value.trim(), () => sendable('systemToken'), () => material.userId],
+  ([app, form], [oldApp, oldForm]) => {
+    formInputsVersion += 1
+    if (formRead.value !== null) {
+      formRead.value = null
+      fieldsStale.value = true
+      acknowledged.value = false
+    }
+    if ((oldApp && app !== oldApp) || (oldForm && form !== oldForm)) {
+      // Component IDs and their settings belong to the previous form, including manually chosen IDs.
+      for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source))
+      acknowledged.value = false
+    }
+  },
+  { flush: 'sync' },
+)
 const mappable = computed(() => mappableYidaFields(yidaFields.value))
 function componentLabel(name: string): string { return yidaComponentLabel(name) }
 // A fresh field list fills in only the rows the operator has not chosen yet, and drops a choice that is not on this form.
@@ -449,6 +466,7 @@ const saveBlockedReason = computed(() => {
   if (!(['appKey', 'appSecret', 'systemToken', 'userId'] as const).every(field => material[field].trim().length > 0)) return '第 1 步的四项凭据没有填完。'
   if (blockedFields.value.length > 0) return '有凭据含不可发送的字符。'
   if (shownOutcome.value !== 'ok' && !(testedPairMismatch.value && overrideTested.value)) return '第 1 步的测试连接还没有通过。'
+  if (formFieldsReadOn.value && formRead.value === null) return '请在第 1 步重新测试连接并读取当前表单字段。'
   if (!persistentInput.value) return '第 3 步的预演还没有通过。'
   if (!reviewRef.value) return '请填写人工审核编号。'
   if (!acknowledged.value) return '请勾选确认。'
@@ -503,7 +521,7 @@ async function save(): Promise<void> {
 // ── step guide (display only) ───────────────────────────────────────────────────────────────────────
 const stepGuide = computed(() => {
   const initialized = state.value?.status === 'initialized'
-  const tested = shownOutcome.value === 'ok' && (!formFieldsReadOn.value || (formRead.value?.outcome === 'ok' && !fieldsStale.value))
+  const tested = shownOutcome.value === 'ok' && (!formFieldsReadOn.value || formRead.value?.outcome === 'ok')
   const done = [initialized || tested, initialized || buildResult.value.ok, initialized || persistentInput.value !== null, initialized]
   const current = done.indexOf(false)
   return ['表单信息与测试连接', '字段映射', '预演', '保存启用'].map((label, index) => ({ number: index + 1, label,
