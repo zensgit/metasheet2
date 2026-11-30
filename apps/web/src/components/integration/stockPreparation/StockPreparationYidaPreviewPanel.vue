@@ -2,7 +2,7 @@
   <section class="sp-yida-setup" data-testid="stock-prep-yida-preview-panel">
     <h3>宜搭表单配置（不发送）</h3>
     <!-- Four operator steps (T-13, owner 2026-11-23). The contract version, the status read and the rule-draft
-         archive are done by the page itself and are not steps. Display only: every server gate is unchanged. -->
+         archive are done by the page itself and are not steps. -->
     <ol class="sp-yida-setup__steps" data-testid="sp-yida-steps" aria-label="宜搭配置步骤">
       <li v-for="step in stepGuide" :key="step.number" :data-testid="`sp-yida-step-${step.number}`" :data-state="step.state"
         :aria-current="step.state === 'current' ? 'step' : undefined">{{ step.number }} {{ step.label }}<span v-if="step.state === 'done'">（已完成）</span><span v-else-if="step.state === 'current'">（当前）</span></li>
@@ -67,7 +67,8 @@
         <label>模式<select v-model="allocationMode" data-testid="sp-yida-allocation-mode"><option value="original">不分配（默认）</option><option value="equal_integer">整数精确均分</option><option value="equal_decimal_exact">小数精确均分（最多 6 位）</option></select></label>
         <label v-if="allocationMode !== 'original'" class="sp-yida-setup__wide">明确项目列表<textarea v-model="allocationProjectsText" data-testid="sp-yida-allocation-projects" rows="3" spellcheck="false"></textarea></label>
       </details>
-      <button type="button" data-testid="sp-yida-run" :disabled="!buildResult.ok" @click="runPreview">预演</button>
+      <button type="button" data-testid="sp-yida-run" :disabled="!buildResult.ok || formReadBlocksPreview" @click="runPreview">预演</button>
+      <p v-if="formReadBlocksPreview" data-testid="sp-yida-preview-form-read">请先在第 1 步成功读取当前表单字段。</p>
       <p v-if="previewError" class="sp-yida-setup__error" data-testid="sp-yida-preview-error">{{ previewError }}</p>
       <section v-if="plan" data-testid="sp-yida-result">
         <p data-testid="sp-yida-summary">共 {{ plan.evidence.rowCount }} 行；计划创建 {{ plan.evidence.plannedCreate }}；无效 {{ plan.evidence.invalid }}；本地重复键 {{ plan.evidence.duplicateKeyCount }}。远端未核验，不会写入宜搭。</p>
@@ -84,7 +85,7 @@
       <legend>4 保存启用</legend>
       <p>保存后，凭据由服务器加密封存，这张表单占用一个永久槽位（不能改、删或换表单）；保存不发送任何数据。规则草稿会同时自动存档（下载一份 JSON）。</p>
       <label>人工审核编号<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="reviewRef" data-testid="sp-yida-review" autocomplete="off" @input="setText('review', $event)"></label>
-      <label v-if="testedPairMismatch"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
+      <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
       <label><input :checked="acknowledged" type="checkbox" data-testid="sp-yida-ack" @change="setAcknowledgement">我已人工核对表单与执行身份，确认这张表单永久占用一个槽位；此操作不发送。</label>
       <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" :disabled="!maySave" @click="save">保存启用</button>
       <p v-if="saveBlockedReason" data-testid="sp-yida-save-blocked">暂不能保存：{{ saveBlockedReason }}</p>
@@ -133,9 +134,9 @@ const material = reactive<Record<keyof YidaInitializationMaterial, string>>({ ap
 function sendable(field: SecretField): string { return material[field].trim() }
 const blockedFields = computed(() => secretFields.filter(field => yidaCredentialHasInnerBlank(material[field])))
 function clearPrivate(): void {
+  forgetTestedPair()
   for (const field of Object.keys(material) as Array<keyof YidaInitializationMaterial>) material[field] = ''
   organizationId.value = ''; reviewRef.value = ''; acknowledged.value = false
-  forgetTestedPair()
   fieldsStale.value = false
 }
 
@@ -249,6 +250,7 @@ const refusalHints: Readonly<Record<string, string>> = Object.freeze({
 })
 const saveHints: Readonly<Record<string, string>> = Object.freeze({
   YIDA_INITIALIZATION_ENCRYPTION_NOT_READY: '本次保存未写入数据：服务器的 ENCRYPTION_KEY / ENCRYPTION_SALT 未正确配置（为空、相同或用了默认值）。请服务器操作员按安装手册配置并重启后端，然后重新填写并保存。',
+  YIDA_INITIALIZATION_FORM_READ_REQUIRED: '服务器未确认当前凭据和映射对应的字段读取结果。请重新填写凭据、读取字段并预演后保存。',
 })
 const errorHint = computed(() => {
   if (errorCode.value === '') return ''
@@ -270,6 +272,8 @@ const testedPairMismatch = computed(() => testedVersion.value >= 0 && testedPair
 const shownOutcome = computed(() => testedVersion.value >= 0 && outcomePair !== null
   && outcomePair.appKey === sendable('appKey') && outcomePair.appSecret === sendable('appSecret') ? connectionOutcome.value : '')
 const shownFormOutcome = computed(() => formFieldsReadOn.value && shownOutcome.value !== '' ? formRead.value?.outcome ?? '' : '')
+const currentFormReadOk = computed(() => shownOutcome.value === 'ok' && shownFormOutcome.value === 'ok')
+const formReadBlocksPreview = computed(() => state.value?.status === 'ready' && formFieldsReadOn.value && !currentFormReadOk.value)
 const formReadCopy = computed(() => {
   const read = formRead.value
   if (!read) return ''
@@ -305,6 +309,7 @@ async function testConnection(): Promise<void> {
   const sent = { appKey: sendable('appKey'), appSecret: sendable('appSecret') }
   const target = formFieldsReadOn.value ? { appType: appType.value.trim(), formUuid: formUuid.value.trim(), systemToken: sendable('systemToken'), userId: material.userId } : null
   busy.value = true; errorCode.value = ''; probeErrorCode.value = ''; forgetTestedPair()
+  if (target) clearPreview()
   let refreshAfter = false
   try {
     const tested = await sessionClient().testConnection({ commandId: commandId.value, mode: 'candidate', material: { ...sent }, ...(target ? { form: { ...target } } : {}) })
@@ -333,13 +338,15 @@ function setOverride(event: Event): void { if (editAllowed()) overrideTested.val
 const mappingRows = reactive<YidaSetupMappingRow[]>(defaultMappingRows([]))
 const manualTargets = computed(() => yidaFields.value.length === 0)
 watch(
-  [() => appType.value.trim(), () => formUuid.value.trim(), () => sendable('systemToken'), () => material.userId],
+  [() => appType.value.trim(), () => formUuid.value.trim(), () => sendable('systemToken'), () => material.userId,
+    () => sendable('appKey'), () => sendable('appSecret')],
   ([app, form], [oldApp, oldForm]) => {
     formInputsVersion += 1
     if (formRead.value !== null) {
       formRead.value = null
       fieldsStale.value = true
       acknowledged.value = false
+      if (formFieldsReadOn.value) clearPreview()
     }
     if ((oldApp && app !== oldApp) || (oldForm && form !== oldForm)) {
       // Component IDs and their settings belong to the previous form, including manually chosen IDs.
@@ -429,6 +436,7 @@ function capture(config: YidaProtocolConfig): void {
     allocation: allocationMode.value === 'original' ? { mode: 'original' } : allocationSettings() })) as YidaOwnerDraftInput
 }
 function runPreview(): void {
+  if (formReadBlocksPreview.value) return
   clearPreview()
   const built = buildResult.value
   if (!built.ok) { previewError.value = '字段映射还没完成（见第 2 步）。'; return }
@@ -465,8 +473,8 @@ const saveBlockedReason = computed(() => {
   if (!appType.value.trim() || !formUuid.value.trim() || !organizationId.value) return '第 1 步的表单信息没有填完。'
   if (!(['appKey', 'appSecret', 'systemToken', 'userId'] as const).every(field => material[field].trim().length > 0)) return '第 1 步的四项凭据没有填完。'
   if (blockedFields.value.length > 0) return '有凭据含不可发送的字符。'
+  if (formReadBlocksPreview.value) return '请在第 1 步成功读取当前表单字段。'
   if (shownOutcome.value !== 'ok' && !(testedPairMismatch.value && overrideTested.value)) return '第 1 步的测试连接还没有通过。'
-  if (formFieldsReadOn.value && formRead.value === null) return '请在第 1 步重新测试连接并读取当前表单字段。'
   if (!persistentInput.value) return '第 3 步的预演还没有通过。'
   if (!reviewRef.value) return '请填写人工审核编号。'
   if (!acknowledged.value) return '请勾选确认。'
@@ -521,7 +529,7 @@ async function save(): Promise<void> {
 // ── step guide (display only) ───────────────────────────────────────────────────────────────────────
 const stepGuide = computed(() => {
   const initialized = state.value?.status === 'initialized'
-  const tested = shownOutcome.value === 'ok' && (!formFieldsReadOn.value || formRead.value?.outcome === 'ok')
+  const tested = formFieldsReadOn.value ? currentFormReadOk.value : shownOutcome.value === 'ok'
   const done = [initialized || tested, initialized || buildResult.value.ok, initialized || persistentInput.value !== null, initialized]
   const current = done.indexOf(false)
   return ['表单信息与测试连接', '字段映射', '预演', '保存启用'].map((label, index) => ({ number: index + 1, label,

@@ -709,6 +709,7 @@ export class MetaSheetServer {
     database: { transaction: yidaOwnerTransaction },
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
+    hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
   })
   // Owner-run token-only 测试连接 before initialization: its own default-OFF switch, never the send
   // switch. Anchor owner + live integration admin are re-proved per call; nothing is persisted.

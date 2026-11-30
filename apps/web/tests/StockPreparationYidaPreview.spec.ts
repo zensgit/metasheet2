@@ -222,7 +222,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   it.each([
     ['userId', 'SYN-USER-2'],
     ['systemToken', 'SYN-SYSTEM-TOKEN-2'],
-  ] as const)('changing %s invalidates step 1 until the new identity is tested', async (input, value) => {
+  ] as const)('changing %s requires a successful read and a fresh preview before saving', async (input, value) => {
     await mount(); await fillStep1(); await testOk()
     await type('map-options-8', 'normal\nrush')
     await click('run'); await type('review', 'SYN-REVIEW'); await check('ack')
@@ -233,10 +233,21 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q('step-1').textContent).toContain('当前')
     expect(absent('form-read-result')).toBe(true)
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
-    await testOk()
+    expect(absent('result')).toBe(true)
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'upstream_rejected', fields: [] })))
+    await click('connection-test')
     expect(sentBody(2).form[input]).toBe(value)
+    expect(q('form-read-result').textContent).toContain('钉钉拒绝')
+    await click('run'); await check('ack'); await click('save-submit')
+    expect(fetchSpy.mock.calls.filter(call => call[0] === endpoint && call[1].method === 'POST')).toHaveLength(0)
+    await testOk()
+    expect(sentBody(3).form[input]).toBe(value)
     expect(q('step-1').textContent).toContain('已完成')
-    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    await check('ack')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    await click('run')
+    fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
+    expect(sentBody(4).material[input]).toBe(value)
   })
 
   it('a late field read does not restore mappings after the target changes during the request', async () => {
@@ -254,8 +265,9 @@ describe('宜搭表单配置 — four operator steps', () => {
   })
 
   it('a changed appKey after an ok test blocks saving until a re-test or the owner override', async () => {
-    await mount(); await fillStep1(); await testOk()
-    const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
+    await mount(json(ready({ fields: false }))); await fillStep1()
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok'))); await click('connection-test')
+    for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
     await click('run'); await type('review', 'SYN-REVIEW'); await check('ack')
     await type('appKey', 'SYN-KEY-2')
     expect(q('connection-mismatch')).toBeTruthy()

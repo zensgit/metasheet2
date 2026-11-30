@@ -1,7 +1,9 @@
+import { createHmac, randomBytes } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
 import { lockYidaInitializationSlot, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
+import type { YidaInitializationInput } from './yida-initialization-runtime'
 
 // Owner-run YiDa 测试连接 (ADR docs/development/takeover-beiliao-20260821/adr-yida-connection-test-20261028.md).
 // A third host-private runtime beside the owner and initialization runtimes, which stay untouched.
@@ -207,7 +209,9 @@ function view(commandId: string, outcome: YidaConnectionTestOutcome, formRead?: 
     tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRead === undefined ? {} : { formRead }) })
 }
 type Run = { controller: AbortController; pending: Promise<unknown>; dependencies: Set<Promise<unknown>> }
-type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBinding['createConnectionProbe']; runs: Set<Run>; draining?: Promise<void> }
+type VerifiedFormRead = { fingerprint: string; fieldIds: ReadonlySet<string> }
+type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBinding['createConnectionProbe']; runs: Set<Run>;
+  verifiedFormRead?: VerifiedFormRead; draining?: Promise<void> }
 
 /** Owner-only, token-only connection test. Order: capture -> enabled() -> one RC authorization
  * transaction (live ACL, anchor owner/tenant, commandId, not yet initialized) -> COMMIT -> per-process
@@ -224,6 +228,14 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
   const readFormFieldsEnablement = dependencies.readFormFieldsEnablement ?? (() => 'false')
   if (typeof readFormFieldsEnablement !== 'function') fail('UNAVAILABLE')
   let active: Registration | undefined, generation = 0, terminal = false, terminalDrain: Promise<void> | undefined
+  const formReadKey = randomBytes(32)
+  function formReadFingerprint(actor: YidaConnectionTestActor, input: YidaConnectionTestInput, form: YidaConnectionTestForm): string {
+    const { commandId, material } = input
+    return createHmac('sha256', formReadKey).update(JSON.stringify([
+      actor.actorId, actor.tenantId, commandId, material.appKey, material.appSecret,
+      form.appType, form.formUuid, form.systemToken, form.userId,
+    ])).digest('hex')
+  }
   // Admission limiter. Per process; only callers that already passed authorization reach it.
   let exchangeInFlight = false, lastExchangeStartedAt = Number.NEGATIVE_INFINITY
   function enabled() {
@@ -242,6 +254,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
   }
   function drain(state: Registration): Promise<void> {
     state.closed = true
+    state.verifiedFormRead = undefined
     for (const run of state.runs) run.controller.abort()
     return state.draining ??= Promise.allSettled([...state.runs].map(run => run.pending)).then(() => { if (active === state) active = undefined })
   }
@@ -322,6 +335,9 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           exchangeInFlight = true; lastExchangeStartedAt = Date.now()
           let outcome: YidaConnectionTestOutcome
           let formRead: YidaFormReadView | undefined
+          // The one anchor slot keeps only the latest admitted form read. Drop its previous evidence
+          // before the exchange so a rejected or interrupted read cannot leave it usable.
+          if (input.form) state.verifiedFormRead = undefined
           try {
             // The view is decided only after the probe (and so its fetch) settled; a fetch that
             // ignores the abort keeps this run, the limiter and stop()/drain waiting.
@@ -330,6 +346,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
               const target = { appType: input.form.appType, formUuid: input.form.formUuid, systemToken: input.form.systemToken, userId: input.form.userId }
               const value = await checked(() => (probe.probeForm as NonNullable<YidaConnectionProbe['probeForm']>)(
                 credentials, target, { signal: deadline.signal }))
+              if (timedOut) fail('CANCELLED')
               const parsed = formReceipt(value)
               outcome = parsed.outcome; formRead = parsed.form
             } else {
@@ -348,6 +365,12 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             exchangeInFlight = false
           }
           checkpoint()
+          if (input.form && formRead?.outcome === 'ok' && formFieldsEnabled()) {
+            state.verifiedFormRead = {
+              fingerprint: formReadFingerprint(actor, input, input.form),
+              fieldIds: new Set(formRead.fields.filter(field => field.parentId === null).map(field => field.fieldId)),
+            }
+          }
           return view(commandId, outcome, formRead)
         } catch (error) {
           try { checkpoint() } catch (control) { closeError(control) }
@@ -390,6 +413,27 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
       } })
     },
     test(actor: YidaConnectionTestActor, input: YidaConnectionTestInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options) },
+    // Host-only check against an already captured initialization input. Nothing from the
+    // browser claims that its fields were read, and sealing performs no additional probe.
+    hasVerifiedFormRead(actor: YidaConnectionTestActor, input: YidaInitializationInput): boolean {
+      const verified = active?.verifiedFormRead
+      if (!verified || terminal || active?.closed) return false
+      try {
+        const material = record(input.material, ['appKey', 'appSecret', 'systemToken', 'userId'])
+        const config = (input.draft as { config?: {
+          target?: { appType?: unknown; formUuid?: unknown }
+          fieldMap?: Array<{ target?: unknown }>
+          fieldCatalog?: Array<{ id?: unknown }>
+        } }).config
+        const candidate = captureInput({
+          commandId: input.commandId, mode: 'candidate', material: { appKey: material.appKey, appSecret: material.appSecret },
+          form: { appType: config?.target?.appType, formUuid: config?.target?.formUuid, systemToken: material.systemToken, userId: material.userId },
+        })
+        return candidate.form !== undefined && verified.fingerprint === formReadFingerprint(actor, candidate, candidate.form)
+          && Array.isArray(config?.fieldMap) && config.fieldMap.every(field => typeof field?.target === 'string' && verified.fieldIds.has(field.target))
+          && Array.isArray(config?.fieldCatalog) && config.fieldCatalog.every(field => typeof field?.id === 'string' && verified.fieldIds.has(field.id))
+      } catch { return false }
+    },
     // Values-free display bit for a reply the caller already authorized. Same exact-literal source as
     // enabled(); never throws and is never authority: every test() rechecks enabled() twice.
     connectionTestEnabled(): boolean {

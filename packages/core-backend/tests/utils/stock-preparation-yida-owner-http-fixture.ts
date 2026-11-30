@@ -254,10 +254,11 @@ export async function createYidaOwnerHttpRealdbFixture(options: { initialization
       return Response.json({ accessToken: 'synthetic-probe-access-token', expireIn: 7200 })
     }
     if (url.origin === 'https://api.dingtalk.com' && url.pathname === '/v1.0/yida/forms/definitions/synthetic_http_app/synthetic_http_form'
-      && url.searchParams.get('systemToken') === material.systemToken && url.searchParams.get('userId') === material.userId
+      && url.searchParams.get('systemToken') === material.systemToken
       && url.searchParams.get('language') === 'zh_CN' && init?.method === 'GET' && init.redirect === 'error'
       && new Headers(init.headers).get('x-acs-dingtalk-access-token') === 'synthetic-probe-access-token') {
       connectionCalls.push('definitions')
+      if (url.searchParams.get('userId') !== material.userId) return new Response('{}', { status: 403 })
       return Response.json({ result: setupFields.map(([, fieldId, label, control]) => ({
         fieldId, label, componentName: control === 'number' ? 'NumberField' : 'TextField',
       })) })
@@ -299,6 +300,8 @@ export async function createYidaOwnerHttpRealdbFixture(options: { initialization
     registration = await runtime.createPluginCapability().activate(createBinding({ db: ownerDb, security: pluginSecurity }))
     if (options.initialization) {
       initializationRuntime = createInitialization({ database, security,
+        readFormFieldsEnablement: () => options.connectionTest ? 'true' : 'false',
+        hasVerifiedFormRead: (actor, input) => probeRuntime?.hasVerifiedFormRead(actor, input) === true,
         ...(options.multiTarget ? { readMultiTargetEnablement: () => multiTargetEnablement } : {}) })
       initializationRegistration = await initializationRuntime.createPluginCapability().activate(createInitializationBinding({ security: pluginSecurity }))
     }

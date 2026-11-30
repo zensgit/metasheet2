@@ -46,6 +46,8 @@ export type YidaInitializationRuntimeDependencies = {
   // Y2: INTEGRATION_YIDA_MULTI_TARGET_ENABLED (exact 'true'); absent = OFF. Gates only the two
   // multi-target entries below; status/initialize never read it.
   readMultiTargetEnablement?: () => unknown
+  readFormFieldsEnablement?: () => unknown
+  hasVerifiedFormRead?: (actor: YidaInitializationActor, input: YidaInitializationInput) => boolean
 }
 type Mode = 'status' | 'initialize' | 'targets' | 'register'
 const MAX_TARGET_SLOT = 16
@@ -230,6 +232,8 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
   const readMultiTarget = dependencies.readMultiTargetEnablement ?? (() => 'false')
   if (typeof readMultiTarget !== 'function') fail('UNAVAILABLE')
   const multiTargetOn = () => { try { return readMultiTarget() === 'true' } catch { return false } }
+  const readFormFields = dependencies.readFormFieldsEnablement ?? (() => process.env.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED)
+  const hasVerifiedFormRead = dependencies.hasVerifiedFormRead
   let active: Registration | undefined, generation = 0, terminal = false, terminalDrain: Promise<void> | undefined
   function drain(state: Registration): Promise<void> {
     state.closed = true
@@ -377,6 +381,9 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               return view(commandId, draft)
             }
             if (!input) return view(commandId, null)
+            // Only slot 1 has a pre-initialization probe. With field reading enabled, require
+            // its result for the exact material and draft target before invoking any writer.
+            if (readFormFields() === 'true' && hasVerifiedFormRead?.(actor, input) !== true) fail('FORM_READ_REQUIRED')
             // L4 seals the materials, target and draft for good (generation 1, no rotation). Outside
             // NODE_ENV=production resolveEncryptionMaterial falls back to the PUBLIC built-in defaults,
             // so refuse unless the material passes the production checks, in EVERY NODE_ENV. Only the

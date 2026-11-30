@@ -8,6 +8,7 @@ import { createYidaOwnerBrowserFixture, realBrowserData, realBrowserJson, type Y
 import { createYidaOwnerHttpRealdbFixture, fourStepDraftInput, principals, syntheticMaterial, tenant,
   type Data, type Draft, type YidaOwnerHttpRealdbFixture } from '../utils/stock-preparation-yida-owner-http-fixture'
 import { parseYidaRuleTemplate } from '../../../../plugins/plugin-integration-core/lib/yida-rule-template.mjs'
+import { YIDA_CONNECTION_TEST_COOLDOWN_MS } from '../../src/integration/yida-connection-test-runtime'
 
 const prefix = '/api/integration/yida-owner-send'
 const materialFields = ['appKey', 'appSecret', 'systemToken', 'userId'] as const
@@ -186,6 +187,36 @@ databaseSuite('Approved A isolated initialization browser — empty slot and act
       executionIdentity: syntheticMaterial().userId,
     } })
   }
+
+  it('the server refuses to seal credentials and a draft after a changed executor is refused by YiDa', async () => {
+    const ready = (await host.http('GET', '/initialization')).body.data as Data
+    const material = syntheticMaterial()
+    const { appKey, appSecret, systemToken, userId } = material
+    const form = { appType: 'synthetic_http_app', formUuid: 'synthetic_http_form', systemToken, userId }
+    const probe = (executionIdentity: string) => host.http('POST', '/initialization/connection-test', {
+      commandId: ready.commandId, mode: 'candidate', material: { appKey, appSecret }, form: { ...form, userId: executionIdentity },
+    })
+    const seal = (executionIdentity: string) => host.http('POST', '/initialization', {
+      commandId: ready.commandId, material: { ...material, userId: executionIdentity }, draft: input(),
+      attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-http-review',
+        organizationId: 'synthetic-http-organization', executionIdentity },
+    })
+    const changed = 'synthetic-other-executor'
+    expect((await probe(userId)).body.data).toMatchObject({ formRead: { outcome: 'ok' } })
+    const expectRefused = async (identity: string) => {
+      const result = await seal(identity)
+      expect(result.status).toBe(409)
+      expect(result.body).toEqual({ ok: false, error: { code: 'YIDA_INITIALIZATION_FORM_READ_REQUIRED' } })
+    }
+    await expectRefused(changed)
+    await new Promise(resolve => setTimeout(resolve, YIDA_CONNECTION_TEST_COOLDOWN_MS))
+    expect((await probe(changed)).body.data).toMatchObject({ outcome: 'ok', formRead: { outcome: 'upstream_rejected' } })
+    await expectRefused(changed)
+    await expectRefused(userId)
+    expect((await host.initializationProof()).counts).toEqual(Array(9).fill(0))
+    expect(host.connectionCalls).toEqual(['token', 'definitions', 'token', 'definitions'])
+    await noSend()
+  }, 20000)
 
   it('real parent DOM initializes the empty slot while OFF without a CREATE entry; ON reveals it for one parent owner send', async () => {
     const commandId = await startParent()
