@@ -48,6 +48,8 @@ async function checkClone(client, fence, expectedOid, expectedAddrs) {
 }
 
 async function main() {
+  const phase = process.env.REHEARSAL_AUTH_PHASE ?? 'migrated'
+  if (phase !== 'baseline' && phase !== 'migrated') throw new Error('Unknown catalog probe phase')
   const rev = process.env.REHEARSAL_AUTH_REVISION
   if (!/^[0-9a-f]{40}$/.test(rev || '') || process.env.METASHEET_BUILD_COMMIT !== rev) throw new Error('Image mismatch')
   const uri = process.env.DATABASE_URL
@@ -60,7 +62,7 @@ async function main() {
   const addrs = (process.env.REHEARSAL_AUTH_ADDRS || '').split(/\s+/).filter(Boolean)
   const receipt = await checkClone(client, fence, process.env.REHEARSAL_AUTH_OID, addrs)
   console.log(JSON.stringify(receipt))
-  if (!receipt.supported) process.exitCode = 1
+  if (phase === 'migrated' && !receipt.supported) process.exitCode = 1
 }
 
 module.exports = { checkClone }

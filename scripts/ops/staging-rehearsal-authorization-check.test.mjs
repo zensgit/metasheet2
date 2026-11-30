@@ -17,11 +17,13 @@ const publishedDigest = 'sha256:27bfbcd5e94ef1881a02ed6c9491d0e892aba2e1a5086ecb
 const publishedImage = `${backendRepo}@${publishedDigest}`
 const cloneName = 'window_runner_rehearsal'
 const cloneOid = '88123'
-const cloneAddrs = ['192.0.2.1', '2001:db8::1']
+const cloneAddrs = ['127.0.0.1', '2001:db8::1']
 const receiptName = 'rehearsal-authorization.json'
 const cloneDsn = 'postgresql://synthetic:private-fixture@invalid.example/window_runner_rehearsal?sslmode=disable'
 const digest = 'a'.repeat(64)
 const baseDigest = 'b'.repeat(64)
+const baselineDigest = '49ffece37de8bb24ce108156bb1803170fe96c6ccf64a7c8b3ea3183add50d34'
+const baseline = { digest: baselineDigest, baseDigest, ordinary: true, d21Ready: false, supported: false }
 const positive = { digest, baseDigest, ordinary: true, d21Ready: true, supported: true }
 
 function cloneClient({
@@ -48,9 +50,14 @@ function cloneClient({
         mark('begin')
       } else if (/current_database\(\)/i.test(text)) {
         assert.deepEqual(params, [cloneName, cloneOid, cloneAddrs])
-        assert.match(text, /\bcurrent_schema\(\)/i)
-        assert.match(text, /\btransaction_read_only\b/i)
-        assert.match(text, /\binet_server_addr\(\)/i)
+        assert.equal(text, [
+          'SELECT d.datname = $1 AND d.oid::text = $2 AS is_clone,',
+          "pg_catalog.current_schema() = 'public' AS is_public,",
+          "pg_catalog.current_setting('transaction_read_only') = 'on' AS is_read_only,",
+          'pg_catalog.inet_server_addr() = ANY ($3::inet[]) AS is_server',
+          'FROM pg_catalog.pg_database AS d',
+          'WHERE d.datname = pg_catalog.current_database()',
+        ].join(' '))
         mark('identity')
         return { rows: [{
           is_clone: database === cloneName && oid === cloneOid,
@@ -147,7 +154,7 @@ test('an offline predicate exception propagates after the database client has cl
   assert.deepEqual(events.slice(-2), ['end', 'predicate'])
 })
 
-function runProbeCli(mode) {
+function runProbeCli(mode, { dsn = cloneDsn, phase } = {}) {
   // Exercise the exact node -e entry point while refusing real socket connections.
   const stub = String.raw`
 const Module = require('node:module')
@@ -169,7 +176,11 @@ Module._load = function (id, ...args) {
   } }
   if (id === './dist/src/admin/authorization-operation-fence.js') return {
     async inspectAuthorizationOperationSchema() {
-      return { digest: 'a'.repeat(64), ordinary: true, d21Ready: process.env.TEST_MODE === 'supported' }
+      return {
+        digest: process.env.TEST_MODE === 'invalid-digest' ? 'private-fixture' : 'a'.repeat(64),
+        ordinary: true,
+        d21Ready: process.env.TEST_MODE === 'supported',
+      }
     },
     isSupportedAuthorizationOperationSchema(result) { return result.d21Ready },
   }
@@ -179,11 +190,12 @@ Module._load = function (id, ...args) {
   const result = spawnSync(process.execPath, ['-e', stub + '\n' + readFileSync(helperUrl, 'utf8')], {
     encoding: 'utf8',
     env: {
-      DATABASE_URL: cloneDsn,
+      DATABASE_URL: dsn,
       METASHEET_BUILD_COMMIT: mode === 'wrong-image' ? '1'.repeat(40) : targetSha,
       REHEARSAL_AUTH_REVISION: targetSha,
       REHEARSAL_AUTH_OID: cloneOid,
       REHEARSAL_AUTH_ADDRS: cloneAddrs.join(' '),
+      ...(phase === undefined ? {} : { REHEARSAL_AUTH_PHASE: phase }),
       TEST_MODE: mode,
     },
   })
@@ -192,9 +204,14 @@ Module._load = function (id, ...args) {
 }
 
 test('node -e emits only a values-free receipt even on a negative predicate', () => {
-  for (const [mode, supported] of [['supported', true], ['unsupported', false]]) {
-    const result = runProbeCli(mode)
-    assert.equal(result.status, supported ? 0 : 1, result.stderr)
+  for (const [phase, mode, supported, status] of [
+    [undefined, 'supported', true, 0],
+    [undefined, 'unsupported', false, 1],
+    ['migrated', 'unsupported', false, 1],
+    ['baseline', 'unsupported', false, 0],
+  ]) {
+    const result = runProbeCli(mode, { phase })
+    assert.equal(result.status, status, result.stderr)
     assert.equal(result.stderr, '')
     assert.equal(result.stdout, JSON.stringify({ digest, baseDigest: null, ordinary: true,
       d21Ready: supported, supported }) + '\n')
@@ -210,6 +227,27 @@ test('node -e with a connection failure or wrong revision emits only the fixed e
   }
 })
 
+test('node -e fails on a baseline execution error, invalid measurement or unknown phase', () => {
+  for (const [mode, phase] of [
+    ['query-error', 'baseline'],
+    ['invalid-digest', 'baseline'],
+    ['supported', 'unknown'],
+  ]) {
+    const result = runProbeCli(mode, { phase })
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr, 'REHEARSAL_AUTHORIZATION_CHECK_FAILED\n')
+  }
+})
+
+test('node -e with a non-clone database path emits only the fixed error category', () => {
+  const dsn = cloneDsn.replace(`/${cloneName}?`, '/synthetic_staging?')
+  const result = runProbeCli('supported', { dsn })
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.equal(result.stderr, 'REHEARSAL_AUTHORIZATION_CHECK_FAILED\n')
+})
+
 function runnerFunction(remote, name) {
   const body = remote.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?\\n\\}`, 'm'))
   assert.ok(body, `the runner must define ${name}`)
@@ -220,6 +258,8 @@ function runMigration(t, {
   sha = targetSha,
   mode = 'success',
   receipt = positive,
+  baselineMode = 'success',
+  baselineReceipt = baseline,
   provider,
   repoDigests = publishedImage,
 } = {}) {
@@ -247,7 +287,8 @@ auth_round_trip() { :; }
 snapshot_staging_ps() { :; }
 curl() { printf '{"ok":true}'; }
 rehearsal_shim_candidates_sql() { printf 'test candidate functions'; }
-rehearsal_shim_validate_signatures() { printf '0'; }
+rehearsal_shim_validate_signatures() { printf '1'; }
+rehearsal_shim_sql() { note "shim:$1"; }
 rehearsal_shim_parity_sql() { printf 'test function digest'; }
 docker() {
   if [[ "$1" == 'pull' ]]; then
@@ -270,7 +311,7 @@ docker() {
     shift
     [[ "$1 $2" == '--rm --pull=never' ]] || fail 'expected to use the locally inspected image'
     shift 2
-    local dsn='' oid='' addrs=''
+    local dsn='' oid='' addrs='' revision='' phase=''
     while [[ "$1" == -* ]]; do
       case "$1" in
         --network|--env-file) ;;
@@ -278,6 +319,8 @@ docker() {
           DATABASE_URL=*) dsn="$2" ;;
           REHEARSAL_AUTH_OID=*) oid="$2" ;;
           REHEARSAL_AUTH_ADDRS=*) addrs="$2" ;;
+          REHEARSAL_AUTH_REVISION=*) revision="$2" ;;
+          REHEARSAL_AUTH_PHASE=*) phase="$2" ;;
         esac ;;
         *) fail 'unexpected docker run option' ;;
       esac
@@ -285,13 +328,24 @@ docker() {
     done
     printf '%s\n' "$1" >> "$OUTPUT_DIR/image-refs.txt"
     shift
-    run_target_fixture "$dsn" "$oid" "$addrs" "$@"
+    run_target_fixture "$dsn" "$oid" "$addrs" "$revision" "$phase" "$@"
     return "$?"
   fi
   case "$*" in
     *'DROP DATABASE IF EXISTS'*) note 'clone-drop' ;;
     *'CREATE DATABASE'*) note 'clone-create' ;;
-    *'test function digest'*) printf '%032d\n' 1 ;;
+    *'pg_restore'*'--section=pre-data'*) note 'restore:pre-data' ;;
+    *'pg_restore'*'--section=data'*) note 'restore:data' ;;
+    *'pg_restore'*'--section=post-data'*) note 'restore:post-data' ;;
+    *'test function digest'*)
+      if [[ "$*" == *" -d $REHEARSAL_DB "* ]]; then
+        note 'function-digest:clone'
+      else
+        note 'function-digest:staging'
+      fi
+      printf '%032d\n' 1
+      ;;
+    *'RESET session_replication_role'*) note 'replication-role:reset' ;;
     *'count(*) FROM kysely_migration'*)
       if [[ "$*" == *" -d $REHEARSAL_DB "* && -f "$OUTPUT_DIR/migrated" ]]; then
         printf '6\n'
@@ -304,8 +358,8 @@ docker() {
   esac
 }
 run_target_fixture() {
-  local dsn="$1" oid="$2" addrs="$3"
-  shift 3
+  local dsn="$1" oid="$2" addrs="$3" revision="$4" phase="$5"
+  shift 5
   if [[ -z "$dsn" && "$1" == 'node' && "$2" == '-e' ]]; then
     note 'provider-probe'
     "$NODE_BIN" -e "$3"
@@ -322,17 +376,32 @@ run_target_fixture() {
       ;;
     *"$MIGRATE_JS")
       [[ "$dsn" == "DATABASE_URL=$CLONE_DSN" ]] || fail 'test rehearsal did not use clone DSN'
+      [[ ! -e "$OUTPUT_DIR/$RECEIPT_NAME" ]] || fail 'test found a final receipt before clone migration'
       : > "$OUTPUT_DIR/migrated"
       note 'clone-migrate'
       ;;
     *)
-      [[ "$dsn" == "DATABASE_URL=$CLONE_DSN" && "$oid" == "REHEARSAL_AUTH_OID=$CLONE_OID" && "$addrs" == "REHEARSAL_AUTH_ADDRS=$CLONE_ADDRS" ]] \
+      [[ "$dsn" == "DATABASE_URL=$CLONE_DSN" && "$oid" == "REHEARSAL_AUTH_OID=$CLONE_OID" &&
+         "$addrs" == "REHEARSAL_AUTH_ADDRS=$CLONE_ADDRS" && "$revision" == "REHEARSAL_AUTH_REVISION=$DEPLOY_SHA" ]] \
         || fail 'test catalog probe did not receive clone binding'
-      note 'catalog-probe'
-      case "$PROBE_MODE" in
-        exit-failure) printf '%s\n' "$PROBE_RECEIPT"; return 11 ;;
+      local mode receipt
+      case "$phase" in
+        REHEARSAL_AUTH_PHASE=baseline)
+          note 'catalog-probe:baseline'
+          mode="$BASELINE_MODE"
+          receipt="$BASELINE_RECEIPT"
+          ;;
+        REHEARSAL_AUTH_PHASE=migrated)
+          note 'catalog-probe:migrated'
+          mode="$PROBE_MODE"
+          receipt="$PROBE_RECEIPT"
+          ;;
+        *) fail 'test catalog probe did not receive a recognized phase' ;;
+      esac
+      case "$mode" in
+        exit-failure) printf '%s\n' "$receipt"; return 11 ;;
         empty) return 0 ;;
-        *) printf '%s\n' "$PROBE_RECEIPT" ;;
+        *) printf '%s\n' "$receipt" ;;
       esac
       ;;
   esac
@@ -364,6 +433,9 @@ run_target_fixture() {
       TEST_REPO_DIGESTS: repoDigests,
       PROBE_MODE: mode,
       PROBE_RECEIPT: typeof receipt === 'string' ? receipt : JSON.stringify(receipt),
+      BASELINE_MODE: baselineMode,
+      BASELINE_RECEIPT: typeof baselineReceipt === 'string' ? baselineReceipt : JSON.stringify(baselineReceipt),
+      RECEIPT_NAME: receiptName,
       CLONE_DSN: cloneDsn,
       CLONE_OID: cloneOid,
       CLONE_ADDRS: cloneAddrs.join(' '),
@@ -386,16 +458,21 @@ run_target_fixture() {
   return { ...result, events, imageRefs, output }
 }
 
-test('the fixed candidate probes after clone migration checks and before clone cleanup and real apply', t => {
+const restoredClone = [
+  'provider-probe', 'inventory', 'exclusions:before', 'clone-drop', 'clone-create',
+  'restore:pre-data', 'shim:set', 'restore:data', 'restore:post-data', 'shim:reset',
+  'function-digest:staging', 'function-digest:clone', 'replication-role:reset',
+]
+
+test('the fixed candidate probes the restored baseline and the migrated clone before real apply', t => {
   const result = runMigration(t, { repoDigests: `ghcr.io/archive/metasheet2-backend@${publishedDigest}\n${publishedImage}` })
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(result.events, [
-    'provider-probe', 'inventory', 'exclusions:before', 'clone-drop', 'clone-create',
-    'clone-migrate', 'clone-pending',
-    'exclusions:rehearsal', 'catalog-probe', 'clone-drop', 'apply', 'runtime-cleanup',
+    ...restoredClone, 'catalog-probe:baseline', 'clone-migrate', 'clone-pending',
+    'exclusions:rehearsal', 'catalog-probe:migrated', 'clone-drop', 'apply', 'runtime-cleanup',
   ])
   assert.deepEqual(JSON.parse(readFileSync(join(result.output, receiptName), 'utf8')), positive)
-  assert.deepEqual(result.imageRefs, Array(5).fill(publishedImage))
+  assert.deepEqual(result.imageRefs, Array(6).fill(publishedImage))
   assert.match(readFileSync(join(result.output, 'target-migration-image.txt'), 'utf8'),
     new RegExp(`^image=${publishedImage}$`, 'm'))
 })
@@ -413,23 +490,48 @@ for (const [label, repoDigests] of [
   })
 }
 
-for (const [label, options, invoked] of [
-  ['unsupported', { receipt: { ...positive, supported: false } }, true],
-  ['absent', { mode: 'empty' }, true],
-  ['malformed', { receipt: 'not-json' }, true],
-  ['wrong shape', { receipt: { supported: true } }, true],
-  ['non-boolean approval', { receipt: { ...positive, supported: 'true' } }, true],
-  ['approval inconsistent with D21 readiness', { receipt: { ...positive, d21Ready: false } }, true],
-  ['probe error', { mode: 'exit-failure' }, true],
-  ['missing tool', { mode: 'missing' }, false],
+for (const [label, options] of [
+  ['wrong full digest with matching base digest', { baselineReceipt: { ...baseline, digest, baseDigest: baselineDigest } }],
+  ['missing receipt', { baselineMode: 'empty' }],
+  ['malformed receipt', { baselineReceipt: 'private-fixture' }],
+  ['wrong receipt shape', { baselineReceipt: { ...baseline, d21Ready: 'false' } }],
+  ['nonzero probe with matching receipt', { baselineMode: 'exit-failure' }],
+  ['missing tool', { mode: 'missing' }],
 ]) {
-  test(`the fixed candidate stops and cleans up: ${label}`, t => {
+  test(`the fixed candidate stops before clone migration on a baseline ${label}`, t => {
+    const result = runMigration(t, options)
+    const probeEvents = options.mode === 'missing' ? [] : ['catalog-probe:baseline']
+    assert.notEqual(result.status, 0, result.stderr)
+    assert.deepEqual(result.events, [...restoredClone, ...probeEvents, 'clone-drop', 'runtime-cleanup'])
+    assert.deepEqual(result.imageRefs, Array(2 + probeEvents.length).fill(publishedImage))
+    assert.equal(existsSync(join(result.output, receiptName)), false)
+    assert.doesNotMatch(result.stdout + result.stderr, /private-fixture/)
+  })
+}
+
+for (const [label, { savesReceipt = false, ...options }] of [
+  ['unsupported', { receipt: { ...positive, supported: false }, savesReceipt: true }],
+  ['absent', { mode: 'empty' }],
+  ['malformed', { receipt: 'not-json' }],
+  ['wrong shape', { receipt: { supported: true } }],
+  ['non-boolean approval', { receipt: { ...positive, supported: 'true' } }],
+  ['approval inconsistent with D21 readiness', { receipt: { ...positive, d21Ready: false }, savesReceipt: true }],
+  ['probe error', { mode: 'exit-failure', savesReceipt: true }],
+]) {
+  test(`the fixed candidate stops and cleans up on a migrated receipt failure: ${label}`, t => {
     const result = runMigration(t, options)
     assert.notEqual(result.status, 0, result.stderr)
-    assert.ok(!result.events.includes('apply'))
-    assert.equal(result.events.includes('catalog-probe'), invoked, result.stderr)
-    assert.deepEqual(result.events.slice(-2), ['clone-drop', 'runtime-cleanup'])
+    assert.deepEqual(result.events, [
+      ...restoredClone, 'catalog-probe:baseline', 'clone-migrate', 'clone-pending',
+      'exclusions:rehearsal', 'catalog-probe:migrated', 'clone-drop', 'runtime-cleanup',
+    ])
     assert.doesNotMatch(result.stdout + result.stderr, /private-fixture/)
+    const receiptPath = join(result.output, receiptName)
+    if (savesReceipt) {
+      assert.equal(readFileSync(receiptPath, 'utf8'), JSON.stringify(options.receipt ?? positive) + '\n')
+    } else {
+      assert.equal(existsSync(receiptPath), false)
+    }
   })
 }
 
@@ -456,7 +558,7 @@ for (const provider of ['file', 'vault']) {
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.events[0], 'inventory')
     assert.ok(!result.events.includes('provider-probe'))
-    assert.ok(!result.events.includes('catalog-probe'))
+    assert.ok(!result.events.some(event => event.startsWith('catalog-probe:')))
     assert.deepEqual(result.events.slice(-3), ['clone-drop', 'apply', 'runtime-cleanup'])
     assert.deepEqual(result.imageRefs, Array(3).fill(`${backendRepo}:${sha}`))
   })

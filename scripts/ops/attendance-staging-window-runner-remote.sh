@@ -527,7 +527,7 @@ prepare_target_migration_image() {
   docker pull "$TARGET_MIGRATION_IMAGE" 2>&1 | tee "${OUTPUT_DIR}/target-image-pull.log"
 
   if pilot_rehearsal_authorization_required; then
-    # Decision 52 step 2a attests this backend digest under the full SHA tag. Verify
+    # The published backend for this commit has the following manifest digest. Verify
     # the pulled tag resolves to it in the selected repository, then stop using the tag.
     local published_ref="${TARGET_MIGRATION_IMAGE%:*}@sha256:27bfbcd5e94ef1881a02ed6c9491d0e892aba2e1a5086ecb72c7cf782ac31173"
     docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$TARGET_MIGRATION_IMAGE" \
@@ -2233,6 +2233,8 @@ action_migrate_rehearse() {
   local backend_dsn rehearsal_dsn
   backend_dsn="$(resolve_backend_database_url)"
   rehearsal_dsn="$(dsn_replace_database "$backend_dsn" "$REHEARSAL_DB")"
+  verify_rehearsal_authorization "$rehearsal_dsn" baseline \
+    || fail "restored clone does not match the measured authorization catalog; stopping before migration"
 
   # Channel-independent isolation guard (review P2, round 6): the -e DATABASE_URL override
   # only isolates if migrate.js resolves its DSN from process.env (SECRET_PROVIDER=env).
@@ -2277,7 +2279,7 @@ action_migrate_rehearse() {
     || fail "rehearsal migrate run did not leave the rehearsal DB at pending=0 (see rehearsal-migrate-list-after.txt); staging DB was NOT touched, stopping per the runbook"
   assert_owner_exclusions_hold "$REHEARSAL_PG_USER" "$REHEARSAL_DB" rehearsal
 
-  verify_rehearsal_authorization "$rehearsal_dsn" || fail "rehearsal authorization check failed; stopping before staging apply"
+  verify_rehearsal_authorization "$rehearsal_dsn" migrated || fail "rehearsal authorization check failed; stopping before staging apply"
   log "rehearsal: green — dropping ${REHEARSAL_DB} and the in-container dump copy"
   cleanup_rehearsal
   trap - EXIT HUP INT TERM
@@ -2299,7 +2301,7 @@ assert_pilot_rehearsal_secret_provider() {
 
 verify_rehearsal_authorization() {
   pilot_rehearsal_authorization_required || return 0
-  local dsn="$1" oid addrs probe receipt rc=0
+  local dsn="$1" phase="$2" oid addrs probe receipt rc=0
   oid="$(docker exec "$POSTGRES_CONTAINER" psql -X -qAt -v ON_ERROR_STOP=1 -U "$REHEARSAL_PG_USER" -d "$REHEARSAL_DB" \
     -c 'SELECT oid::text FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()' 2>/dev/null)" || return 1
   [[ "$oid" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -2308,9 +2310,17 @@ verify_rehearsal_authorization() {
   probe="$(cat "$HERE/staging-rehearsal-authorization-check.cjs")" || return 1
   [[ -n "$probe" ]] || return 1
   receipt="$(target_migrate_exec "DATABASE_URL=$dsn" "REHEARSAL_AUTH_OID=$oid" "REHEARSAL_AUTH_ADDRS=$addrs" \
-    "REHEARSAL_AUTH_REVISION=$DEPLOY_SHA" -- node -e "$probe" 2>/dev/null)" || rc=$?
+    "REHEARSAL_AUTH_REVISION=$DEPLOY_SHA" "REHEARSAL_AUTH_PHASE=$phase" -- node -e "$probe" 2>/dev/null)" || rc=$?
   local allowed='^\{"digest":"[0-9a-f]{64}","baseDigest":(null|"[0-9a-f]{64}"),"ordinary":(true|false),"d21Ready":(true|false),"supported":(true|false)\}$'
   [[ "$receipt" =~ $allowed ]] || return 1
+  if [[ "$phase" == baseline ]]; then
+    # Verify the complete catalog measured on staging before this upgrade.
+    local baseline_digest='49ffece37de8bb24ce108156bb1803170fe96c6ccf64a7c8b3ea3183add50d34'
+    [[ "$rc" == 0 && "$receipt" == "{\"digest\":\"$baseline_digest\","* ]] || return 1
+    log "rehearsal: restored authorization catalog matches the measured baseline"
+    return 0
+  fi
+  [[ "$phase" == migrated ]] || return 1
   printf '%s\n' "$receipt" > "${OUTPUT_DIR}/rehearsal-authorization.json" || return 1
   [[ "$rc" == 0 && "$receipt" == *',"ordinary":true,"d21Ready":true,"supported":true}' ]]
 }
