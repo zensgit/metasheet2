@@ -526,12 +526,25 @@ prepare_target_migration_image() {
   log "target migration universe: pulling exact image ${TARGET_MIGRATION_IMAGE} (running application is not changed)"
   docker pull "$TARGET_MIGRATION_IMAGE" 2>&1 | tee "${OUTPUT_DIR}/target-image-pull.log"
 
+  if pilot_rehearsal_authorization_required; then
+    # Decision 52 step 2a attests this backend digest under the full SHA tag. Verify
+    # the pulled tag resolves to it in the selected repository, then stop using the tag.
+    local published_ref="${TARGET_MIGRATION_IMAGE%:*}@sha256:27bfbcd5e94ef1881a02ed6c9491d0e892aba2e1a5086ecb72c7cf782ac31173"
+    docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$TARGET_MIGRATION_IMAGE" \
+      | grep -Fx -- "$published_ref" >/dev/null \
+      || fail "pilot migration image does not match the published backend digest"
+    TARGET_MIGRATION_REPO_DIGEST="$published_ref"
+    TARGET_MIGRATION_IMAGE="$published_ref"
+  fi
+
   local revision
   revision="$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$TARGET_MIGRATION_IMAGE" 2>/dev/null || true)"
   [[ "$revision" == "$DEPLOY_SHA" ]] \
     || fail "target migration image revision mismatch: expected ${DEPLOY_SHA}, got '${revision:-<missing>}'"
   TARGET_MIGRATION_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$TARGET_MIGRATION_IMAGE")"
-  TARGET_MIGRATION_REPO_DIGEST="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$TARGET_MIGRATION_IMAGE" | grep '/metasheet2-backend@' | head -n 1 || true)"
+  if ! pilot_rehearsal_authorization_required; then
+    TARGET_MIGRATION_REPO_DIGEST="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$TARGET_MIGRATION_IMAGE" | grep '/metasheet2-backend@' | head -n 1 || true)"
+  fi
   [[ -n "$TARGET_MIGRATION_REPO_DIGEST" ]] \
     || fail "target migration image has no metasheet2-backend repo digest after pull; refusing an unattested migration run"
 
@@ -2264,10 +2277,42 @@ action_migrate_rehearse() {
     || fail "rehearsal migrate run did not leave the rehearsal DB at pending=0 (see rehearsal-migrate-list-after.txt); staging DB was NOT touched, stopping per the runbook"
   assert_owner_exclusions_hold "$REHEARSAL_PG_USER" "$REHEARSAL_DB" rehearsal
 
+  verify_rehearsal_authorization "$rehearsal_dsn" || fail "rehearsal authorization check failed; stopping before staging apply"
   log "rehearsal: green — dropping ${REHEARSAL_DB} and the in-container dump copy"
   cleanup_rehearsal
   trap - EXIT HUP INT TERM
   log "rehearsal OK"
+}
+
+pilot_rehearsal_authorization_required() {
+  # Only the published pilot candidate replaces a staging-specific catalog compatibility build.
+  [[ "$DEPLOY_SHA" == "f30233dbf13615d0131abadb693c0dce01b97f02" ]]
+}
+
+assert_pilot_rehearsal_secret_provider() {
+  pilot_rehearsal_authorization_required || return 0
+  # Inspect the effective container environment, including image defaults. For the clone
+  # migration, only the env provider guarantees that the DATABASE_URL override is used.
+  target_migrate_exec -- node -e 'const provider = process.env.SECRET_PROVIDER; if (provider && provider !== "env") process.exitCode = 1' \
+    >/dev/null 2>&1 || fail "rehearsal requires the env secret provider; stopping before migration"
+}
+
+verify_rehearsal_authorization() {
+  pilot_rehearsal_authorization_required || return 0
+  local dsn="$1" oid addrs probe receipt rc=0
+  oid="$(docker exec "$POSTGRES_CONTAINER" psql -X -qAt -v ON_ERROR_STOP=1 -U "$REHEARSAL_PG_USER" -d "$REHEARSAL_DB" \
+    -c 'SELECT oid::text FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()' 2>/dev/null)" || return 1
+  [[ "$oid" =~ ^[1-9][0-9]*$ ]] || return 1
+  addrs="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{if .IPAddress}}{{println .IPAddress}}{{end}}{{if .GlobalIPv6Address}}{{println .GlobalIPv6Address}}{{end}}{{end}}' "$POSTGRES_CONTAINER" 2>/dev/null)" || return 1
+  [[ -n "$addrs" ]] || return 1
+  probe="$(cat "$HERE/staging-rehearsal-authorization-check.cjs")" || return 1
+  [[ -n "$probe" ]] || return 1
+  receipt="$(target_migrate_exec "DATABASE_URL=$dsn" "REHEARSAL_AUTH_OID=$oid" "REHEARSAL_AUTH_ADDRS=$addrs" \
+    "REHEARSAL_AUTH_REVISION=$DEPLOY_SHA" -- node -e "$probe" 2>/dev/null)" || rc=$?
+  local allowed='^\{"digest":"[0-9a-f]{64}","baseDigest":(null|"[0-9a-f]{64}"),"ordinary":(true|false),"d21Ready":(true|false),"supported":(true|false)\}$'
+  [[ "$receipt" =~ $allowed ]] || return 1
+  printf '%s\n' "$receipt" > "${OUTPUT_DIR}/rehearsal-authorization.json" || return 1
+  [[ "$rc" == 0 && "$receipt" == *',"ordinary":true,"d21Ready":true,"supported":true}' ]]
 }
 
 action_migrate_apply() {
@@ -2325,6 +2370,7 @@ action_migrate() {
   trap 'cleanup_target_migration_runtime; exit 1' HUP INT TERM
   prepare_container_runner
   prepare_target_migration_image
+  assert_pilot_rehearsal_secret_provider
   assert_migration_rollout_flags_off before
 
   log "target migration inventory BEFORE (exact deploy_sha image; read-only)"
