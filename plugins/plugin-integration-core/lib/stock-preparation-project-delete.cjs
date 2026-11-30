@@ -73,7 +73,7 @@ async function lockData(tx, scope) {
 }
 
 async function planProject(tx, scope, confirming = false, prepareSheetWrites) {
-  let sheets = await planSheets(tx, scope)
+  let sheets = await planSheets(tx, scope, confirming)
   let sheetWrites
   if (confirming) {
     if (typeof prepareSheetWrites !== 'function') throw refusal('unavailable')
@@ -84,7 +84,7 @@ async function planProject(tx, scope, confirming = false, prepareSheetWrites) {
     if (liveIds.length) {
       const held = await tx.query('SELECT id FROM meta_records WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE NOWAIT', [liveIds])
       if (held.length !== liveIds.length) throw refusal('stale')
-      sheets = await planSheets(tx, scope)
+      sheets = await planSheets(tx, scope, confirming)
     }
   }
   const business = await planBusiness(tx, scope, sheets)

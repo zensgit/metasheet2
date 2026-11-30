@@ -12,7 +12,7 @@ const { ensureStockPreparationSandboxTarget } = require('../../../../plugins/plu
 const q = (sql: string, values: unknown[] = []) => poolManager.get().query(sql, values)
 type Scope = { tenantId: string; projectNo: string; actor: string }
 
-async function adopted(fixture: ProjectDeleteTestStack, scope: Scope) {
+export async function createAdoptedSandbox(fixture: ProjectDeleteTestStack, scope: Scope) {
   await fixture.admitAdmins(scope.tenantId)
   const objectId = 'plm_stock_preparation_sandbox_adopted'
   const projectId = scope.tenantId + ':integration-core'
@@ -29,7 +29,7 @@ export function registerProjectDeleteAdoptionCases(getFixture: () => ProjectDele
   test('adopted pull-only sandbox releases its project registration while retaining the managed sheet and neighbor', async () => {
     const fixture = getFixture()
     const scope = newScope('adopted')
-    const { sheetId, projectId, objectId, projectField, mine, neighbor } = await adopted(fixture, scope)
+    const { sheetId, projectId, objectId, projectField, mine, neighbor } = await createAdoptedSandbox(fixture, scope)
     const before = (await q('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = $2', [sheetId, neighbor])).rows
     expect(before).toHaveLength(1)
     expect(before[0].data[projectField]).toBe('control')
@@ -48,6 +48,56 @@ export function registerProjectDeleteAdoptionCases(getFixture: () => ProjectDele
     const rebuilt = await fixture.dedicated(scope, false)
     expect(rebuilt.sheetId).not.toBe(sheetId)
     expect((await q('SELECT id FROM meta_records WHERE sheet_id = $1', [rebuilt.sheetId])).rows).toEqual([])
+  }, 60000)
+
+  test.each(['live', 'trash'] as const)('adopted deployment reconciles both project columns and both PLM keys on %s rows', async kind => {
+    const fixture = getFixture()
+    const scope = newScope('adopted-mapped')
+    const { sheetId, projectId, objectId, projectField, mine, neighbor } = await createAdoptedSandbox(fixture, scope)
+    const field = (key: string) => fixture.provisioning.getFieldId(projectId, objectId, key)
+    const standardKey = field('idempotencyKey')
+    const mappedProject = field('componentSourceId')
+    const mappedKey = field('notes')
+    const bound = { ...scope, boundTarget: { sheetId, objectId, keyField: 'externalKey',
+      fieldIdMap: { projectNo: mappedProject, externalKey: mappedKey } } }
+    const key = (projectNo: string) => JSON.stringify({ projectNo })
+    for (const [id, project] of [[mine, scope.projectNo], [neighbor, 'control']]) {
+      await q('UPDATE meta_records SET data = data || $3::jsonb WHERE sheet_id=$1 AND id=$2',
+        [sheetId, id, { [standardKey]: key(project), [mappedProject]: project, [mappedKey]: key(project) }])
+    }
+    if (kind === 'trash') {
+      await q(`WITH moved AS (DELETE FROM meta_records WHERE sheet_id=$1 RETURNING *)
+        INSERT INTO meta_records_trash (sheet_id, record_id, data) SELECT sheet_id, id, data FROM moved`, [sheetId])
+    }
+    const rows = kind === 'live' ? 'meta_records' : 'meta_records_trash'
+    const rowId = kind === 'live' ? 'id' : 'record_id'
+    const read = () => q(`SELECT ${rowId} AS id, data FROM ${rows} WHERE sheet_id=$1 ORDER BY id`, [sheetId])
+    const setField = (id: string, fieldId: string, value: string) => q(
+      `UPDATE ${rows} SET data=data || jsonb_build_object($3::text,$4::text) WHERE sheet_id=$1 AND ${rowId}=$2`,
+      [sheetId, id, fieldId, value])
+    const refusal = { status: 409, code: 'STOCK_PREPARATION_PROJECT_DELETE_AMBIGUOUS' }
+    const before = (await read()).rows
+    const preview = await fixture.service.preview(bound)
+    await setField(mine, mappedKey, key('control'))
+    const conflicted = (await read()).rows
+    await expect(fixture.service.confirm({ ...bound, ...preview })).rejects.toMatchObject(refusal)
+    expect((await read()).rows).toEqual(conflicted)
+    expect(await fixture.registry.list({ tenantId: scope.tenantId })).toHaveLength(1)
+    expect((await q("SELECT id FROM integration_stock_prep_audit WHERE tenant_id=$1 AND action='project_delete'", [scope.tenantId])).rows).toEqual([])
+    await setField(mine, mappedKey, key(scope.projectNo))
+    for (const [id, fieldId, project, original] of [
+      [mine, mappedProject, 'control', scope.projectNo], [neighbor, mappedKey, key(scope.projectNo), key('control')],
+      [mine, standardKey, key('control'), key(scope.projectNo)], [mine, projectField, 'control', scope.projectNo],
+    ]) {
+      await setField(id, fieldId, project)
+      await expect(fixture.service.preview(bound)).rejects.toMatchObject(refusal)
+      await setField(id, fieldId, original)
+    }
+    const allowed = await fixture.service.preview(bound)
+    expect(allowed.counts).toMatchObject({ sharedPullRows: kind === 'live' ? 1 : 0, trashRows: kind === 'trash' ? 1 : 0 })
+    await fixture.service.confirm({ ...bound, ...allowed })
+    expect((await read()).rows).toEqual(before.filter(row => row.id === neighbor))
+    await q('DELETE FROM meta_records_trash WHERE sheet_id=$1', [sheetId])
   }, 60000)
 
   test('ordinary shared pull rows must agree with their mapped PLM key before preview and confirmation', async () => {
@@ -84,7 +134,7 @@ export function registerProjectDeleteAdoptionCases(getFixture: () => ProjectDele
   test('shared baseline preserves both projects at the later operation of the surviving project', async () => {
     const fixture = getFixture()
     const scope = newScope('checkpoint')
-    const { sheetId, projectField, mine, neighbor } = await adopted(fixture, scope)
+    const { sheetId, projectField, mine, neighbor } = await createAdoptedSandbox(fixture, scope)
     // A preview issued BEFORE the checkpoint must also be blocked at confirmation.
     const preview = await fixture.service.preview(scope)
     const checkpoint = await poolManager.get().transaction(({ query }) => activateCheckpoint(query, { sheetId }))

@@ -8,6 +8,7 @@ const { createHash } = require('node:crypto')
 // shared sheets. Never modify another sheet's references, protected history or audit.
 const dedicated = 'r.sheet_id = $1'
 const record = `(${dedicated} OR (r.sheet_id, r.record_id) IN (SELECT * FROM affected))`
+const retainedFile = `(${record} OR (r.sheet_id, r.id) IN (SELECT * FROM referenced_files))`
 const comments = `(r.spreadsheet_id = $1 OR (r.spreadsheet_id, r.row_id) IN (SELECT * FROM affected))`
 const commentChild = `r.comment_id IN (SELECT r.id FROM meta_comments r WHERE ${comments})`
 const targetIds = 'SELECT record_id FROM affected'
@@ -29,8 +30,10 @@ const rules = [
   ['multitable_automation_suspensions', record + " AND r.status = 'pending'", 'independent_workflow'],
   ['multitable_webhooks', dedicated, 'external_binding'],
   ['multitable_api_tokens', '$1 = ANY(r.sheet_ids) AND r.revoked IS FALSE AND (r.expires_at IS NULL OR r.expires_at >= statement_timestamp())', 'external_binding'],
-  ['multitable_attachments', record + ' AND r.blob_purged_at IS NULL', 'attachment'],
-  ['meta_recovery_archive_attachment_refs', `r.attachment_id IN (SELECT r.id FROM multitable_attachments r WHERE ${record})`, 'recovery'],
+  ['multitable_attachments', retainedFile + ' AND r.blob_purged_at IS NULL', 'attachment'],
+  ['meta_recovery_archive_attachment_refs', `r.attachment_id IN (SELECT r.id FROM multitable_attachments r WHERE ${retainedFile})
+    OR EXISTS (SELECT 1 FROM meta_recovery_archives g JOIN referenced_files f ON f.sheet_id = g.sheet_id
+                WHERE g.generation_id = r.generation_id AND f.attachment_id = r.attachment_id)`, 'recovery'],
   ['meta_fields', `r.sheet_id <> $1 AND $1 IN (
     r.property->>'foreignSheetId', r.property->>'foreignDatasheetId', r.property->>'datasheetId',
     r.property#>>'{link,foreignSheetId}', r.property#>>'{link,foreignDatasheetId}', r.property#>>'{link,datasheetId}')`, 'refuse'],
@@ -114,6 +117,53 @@ function dependencyParams(dedicatedId, selected) {
 }
 
 const scope = 'WITH target_sheet AS (SELECT $1::text), affected(sheet_id, record_id) AS (SELECT * FROM unnest($2::text[], $3::text[]))'
+
+function attachmentIds(value) {
+  // The live reader accepts arrays (including JSON-encoded arrays), comma-separated text
+  // and bare ids. Older snapshots may also carry the serialized attachment summary.
+  let decoded = value
+  while (typeof decoded === 'string' && /^\s*[\["{]/.test(decoded)) {
+    try { decoded = JSON.parse(decoded) } catch { break }
+  }
+  const entries = typeof decoded === 'string' ? decoded.split(',') : [].concat(decoded)
+  const ids = []
+  for (const entry of entries) {
+    const id = entry && typeof entry === 'object' ? entry.id : entry
+    if ((typeof id === 'string' || typeof id === 'number') && String(id).trim()) ids.push(String(id).trim())
+  }
+  return ids
+}
+
+// An ordinary delete snapshots the attachment cells before the attachment FK sets record_id
+// to NULL. Keep their references as a refusal signal only: a file may still belong to a sibling.
+async function referencedFiles(tx, params) {
+  const [dedicatedId, sheetIds] = params
+  const referencedSheets = []
+  const referencedIds = []
+  if (sheetIds.some(id => id !== dedicatedId)) {
+    const cells = await tx.query(`${scope}, snapshots AS (
+      SELECT r.sheet_id, r.data FROM affected a JOIN meta_records r ON (r.sheet_id, r.id) = (a.sheet_id, a.record_id)
+      UNION ALL
+      SELECT r.sheet_id, r.data FROM affected a JOIN meta_records_trash r USING (sheet_id, record_id)
+    )
+    SELECT DISTINCT s.sheet_id, cell.value FROM snapshots s
+      CROSS JOIN LATERAL jsonb_each(s.data) cell
+      LEFT JOIN meta_fields f ON f.sheet_id = s.sheet_id AND f.id = cell.key
+     WHERE s.sheet_id IS DISTINCT FROM $1
+       AND (EXISTS (SELECT 1 FROM multitable_attachments a WHERE a.sheet_id = s.sheet_id)
+         OR EXISTS (SELECT 1 FROM meta_recovery_archives g WHERE g.sheet_id = s.sheet_id))
+       AND (lower(btrim(f.type)) = 'attachment' OR f.id IS NULL OR EXISTS (
+         SELECT 1 FROM multitable_attachments a WHERE a.sheet_id = s.sheet_id AND a.field_id = cell.key))`, params)
+    for (const { sheet_id, value } of cells) {
+      for (const id of attachmentIds(value)) {
+        referencedSheets.push(sheet_id)
+        referencedIds.push(id)
+      }
+    }
+  }
+  return [referencedSheets, referencedIds]
+}
+
 const inventory = rules.map(([table, where, mode], index) => {
   const blocked = mode === 'history' ? "to_jsonb(r)->>'operation_id' IS NOT NULL" : mode ? 'true' : 'false'
   // Bound the aggregation to one digest per row, irrespective of record or attachment size.
@@ -124,7 +174,7 @@ const inventory = rules.map(([table, where, mode], index) => {
     FROM (SELECT ${rowHash} AS h, ${blocked} AS deny FROM ${table} r WHERE ${where}) digests`
 }).join('\nUNION ALL\n')
 
-async function planSheetDependencies(tx, dedicatedId, selected) {
+async function planSheetDependencies(tx, dedicatedId, selected, confirming = false) {
   let count = 0
   const present = []
   const fingerprint = createHash('sha256')
@@ -142,7 +192,18 @@ async function planSheetDependencies(tx, dedicatedId, selected) {
     if (collision.length) throw Object.assign(new Error('A record identity has multiple owners.'), {
       code: 'STOCK_PREPARATION_PROJECT_DELETE_AMBIGUOUS', status: 409,
     })
-    const rows = await tx.query(`${scope} ${inventory} ORDER BY rule`, params)
+    const fileParams = await referencedFiles(tx, params)
+    if (confirming && fileParams[0].length) {
+      // A source pin can outlive (or precede) local file metadata. Its writer locks the
+      // building generation. The sheet fence already prevents a new generation from arriving.
+      await tx.query(`SELECT g.generation_id FROM meta_recovery_archives g WHERE g.state = 'building'
+        AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::text[]) f(sheet_id, attachment_id)
+                     WHERE f.sheet_id = g.sheet_id AND NOT EXISTS (
+                       SELECT 1 FROM multitable_attachments a WHERE a.sheet_id = f.sheet_id AND a.id = f.attachment_id))
+        ORDER BY g.generation_id FOR UPDATE OF g NOWAIT`, fileParams)
+    }
+    const rows = await tx.query(`${scope}, referenced_files(sheet_id, attachment_id) AS (SELECT * FROM unnest($4::text[], $5::text[]))
+      ${inventory} ORDER BY rule`, [...params, ...fileParams])
     for (const row of rows) {
       if (!row.n) continue
       if (row.blocked) {

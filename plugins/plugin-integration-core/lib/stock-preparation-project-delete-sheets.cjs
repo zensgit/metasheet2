@@ -133,13 +133,21 @@ async function discover(tx, { tenantId, projectNo, boundTarget }) {
     const [category, ...fields] = descriptor
     if (row.system_kind && !(category === 'overviewRows' && row.system_kind === 'stock_prep_overview')) refuse()
     const keyMap = Object.fromEntries(fields.map(key => [key, physical('fld', stage, row.object_id, key)]))
-    if (bound && !adopted && category === 'sharedPullRows') {
+    if (bound && category === 'sharedPullRows') {
       const map = boundTarget.fieldIdMap || {}
-      keyMap.projectNo = Object.keys(map).length ? map.projectNo : 'projectNo'
       const logicalKey = boundTarget.keyField || 'idempotencyKey'
-      keyMap.idempotencyKey = map[logicalKey] || logicalKey
-      if (typeof keyMap.idempotencyKey !== 'string' || !keyMap.idempotencyKey.trim() || keyMap.idempotencyKey === keyMap.projectNo) refuse()
-      if (typeof keyMap.projectNo !== 'string' || !keyMap.projectNo.trim()) refuse()
+      const projectField = Object.keys(map).length ? map.projectNo : 'projectNo'
+      const keyField = map[logicalKey] || logicalKey
+      if (typeof projectField !== 'string' || !projectField.trim() ||
+          typeof keyField !== 'string' || !keyField.trim() || keyField === projectField) refuse()
+      if (adopted) {
+        // The registry and the deployment can address the same sheet through different columns.
+        // Preserve both sets of evidence when inspecting its live rows and trash snapshots.
+        if (projectField !== keyMap.projectNo) keyMap.deployedProjectNo = projectField
+        if (keyField !== keyMap.idempotencyKey) keyMap.deployedKey = keyField
+      } else {
+        Object.assign(keyMap, { projectNo: projectField, idempotencyKey: keyField })
+      }
     }
     sheets.push({ ...row, category, adopted, fields: keyMap })
   }
@@ -154,6 +162,9 @@ async function discover(tx, { tenantId, projectNo, boundTarget }) {
     for (const sheet of sheets) {
       const ownerColumn = columns.get(Object.values(sheet.fields)[0])
       if (ownerColumn?.sheet_id !== sheet.id) refuse()
+      for (const key of ['deployedProjectNo', 'deployedKey']) {
+        if (sheet.fields[key] && columns.get(sheet.fields[key])?.sheet_id !== sheet.id) refuse()
+      }
       sheet.columnHashes = Object.values(sheet.fields).map(id => columns.get(id)?.hash || 'absent')
     }
   }
@@ -216,7 +227,7 @@ function verifyPullRowIdentity(key, expectedProject) {
   if (identity.projectNo !== expectedProject) refuse()
 }
 
-async function planSheets(tx, scope) {
+async function planSheets(tx, scope, confirming = false) {
   const { sheets, registry } = await discover(tx, scope)
   const ownedTargetSheetIds = sheets.filter(s => ['dedicatedRows', 'sharedPullRows'].includes(s.category)).map(s => s.id)
   const counts = Object.fromEntries([...new Set([...shared.values()].map(v => v[0]))].map(key => [key, 0]))
@@ -249,6 +260,8 @@ async function planSheets(tx, scope) {
       for (const row of rows) {
         if (dedicated ? row.projectNo && row.projectNo !== projectNo : !row.projectNo) refuse()
         verifyPullRowIdentity(row.idempotencyKey, dedicated ? projectNo : row.projectNo)
+        if (sheet.fields.deployedProjectNo && row.deployedProjectNo !== row.projectNo) refuse()
+        verifyPullRowIdentity(row.deployedKey, row.projectNo)
       }
       select(sheet, dedicated ? rows : rows.filter(row => row.projectNo === projectNo))
     } else {
@@ -301,7 +314,7 @@ async function planSheets(tx, scope) {
     for (const row of rows) evidence.push(row.hash)
     selected.set(sheet.id, { live: live.map(r => r.id), trash: trash.map(r => r.id), recordIds: unique(rows, 'record_id') })
   }
-  const dependencies = await planSheetDependencies(tx, dedicatedSheetId, selected)
+  const dependencies = await planSheetDependencies(tx, dedicatedSheetId, selected, confirming)
   counts.sheetDependencies = dependencies.count
   const identityPresent = Boolean(registry.length || counts.projectRows || counts.sharedPullRows)
   if (!identityPresent && selected.size) refuse()

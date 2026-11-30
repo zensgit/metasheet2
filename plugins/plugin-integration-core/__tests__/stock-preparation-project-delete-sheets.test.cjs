@@ -29,7 +29,7 @@ function sheetFixture({ registry = [target], owners = [owner], live = [pulled, m
     if (sql.includes('FROM meta_fields f')) return params[1].map(id => ({ sheet_id: params[0][0], id, hash: id }))
     if (sql.includes('FROM meta_records r WHERE r.sheet_id')) return live
     if (sql.includes('FROM meta_records_trash r WHERE r.sheet_id')) return trash
-    if (sql.includes('ORDER BY rule') || sql.includes('NOT id = ANY')) return []
+    if (sql.includes('ORDER BY rule') || sql.includes('NOT id = ANY') || sql.includes('FROM snapshots s')) return []
     if (sql.startsWith('SELECT 1 FROM meta_records')) return live.length ? [{ exists: 1 }] : []
     if (sql.startsWith('DELETE')) {
       writes.push({ sql, params })
@@ -204,7 +204,7 @@ test('shared MVP proof visits the blocked generation run even with no prep lines
         return { sheet_id: sheet.id, id, hash: id }
       }))
     }
-    if (sql.includes('NOT id = ANY') || sql.includes('ORDER BY rule') || sql.includes('FROM meta_records_trash r')) return []
+    if (sql.includes('NOT id = ANY') || sql.includes('ORDER BY rule') || sql.includes('FROM meta_records_trash r') || sql.includes('FROM snapshots s')) return []
     if (sql.includes('FROM meta_records r WHERE r.sheet_id')) {
       const keyAt = new Map([...sql.matchAll(/r\.data->\$(\d+)::text AS "(\w+)"/g)].map(m => [m[1], m[2]]))
       const filters = [...sql.matchAll(/btrim\(r\.data->>\$(\d+)::text\) = ANY\(\$(\d+)::text\[\]\)/g)].map(m => [keyAt.get(m[1]), params[Number(m[2]) - 1]])
@@ -259,8 +259,8 @@ test('runbook-adopted sandbox keeps the managed claim, drops only A rows and rel
 test('a member of a shared checkpoint blocks cleanup even when only the other project has a sealed event', async () => {
   const selected = new Map([['shared', { recordIds: ['A'], live: ['A'], trash: [] }]])
   const tx = { async query(sql, params) {
-    if (sql.includes('NOT id = ANY')) return []
-    assert.deepEqual(params, [null, ['shared'], ['A']])
+    if (sql.includes('NOT id = ANY') || sql.includes('FROM snapshots s')) return []
+    assert.deepEqual(params, [null, ['shared'], ['A'], [], []])
     const branch = sql.split('UNION ALL').find(s => s.includes('FROM meta_history_baselines r WHERE'))
     assert.match(branch, /true AS deny/)
     assert.match(branch, /\(r.sheet_id, r.record_id\) IN \(SELECT \* FROM affected\)/)
@@ -269,4 +269,41 @@ test('a member of a shared checkpoint blocks cleanup even when only the other pr
   await assert.rejects(planSheetDependencies(tx, null, selected), {
     status: 409, code: 'STOCK_PREPARATION_PROJECT_DELETE_DEPENDENCY', details: { reason: 'recovery' },
   })
+})
+
+test('adopted deployment refuses an unproven mapped owner while admitting an agreed manual row without a PLM key', async () => {
+  const objectId = 'plm_stock_preparation_sandbox_adopted'
+  const sheetId = physical('sheet', stage, objectId)
+  const bound = { ...scope, boundTarget: { sheetId, fieldIdMap: { projectNo: 'mapped-owner', idempotencyKey: 'mapped-key' } } }
+  const base = { owners: [{ ...owner, id: sheetId, object_id: objectId }], registry: [{ ...target, sheet_id: sheetId, object_id: objectId }] }
+  for (const kind of ['live', 'trash']) {
+    const fixture = row => sheetFixture({ ...base, live: [], trash: [], [kind]: [row] })
+    for (const deployedProjectNo of [undefined, null, '', 'two']) {
+      await assert.rejects(planSheets(fixture({ ...pulled, deployedProjectNo }).tx, bound), ambiguous)
+    }
+    const manual = { ...pulled, deployedProjectNo: scope.projectNo }
+    const plan = await planSheets(fixture(manual).tx, bound)
+    assert.deepEqual(plan.selected.get(sheetId)[kind], [manual.id])
+    await assert.rejects(planSheets(fixture({ ...manual, deployedKey: '{"projectNo":"two"}' }).tx, bound), ambiguous)
+  }
+})
+
+test('same-sheet attachment and archive checks use stored and legacy file IDs as refusal signals only', async () => {
+  const selected = new Map([['shared', { live: [], trash: [binned.id], recordIds: ['bin'] }]])
+  const values = [['one', 2], ' three , four ', 'five', JSON.stringify(['six']), JSON.stringify(JSON.stringify(['seven'])), [{ id: 'eight' }], { id: 'nine' }, null]
+  const ids = ['one', '2', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine']
+  const tx = { async query(sql, params) {
+    if (sql.includes('NOT id = ANY')) return []
+    if (sql.includes('FROM snapshots s')) return values.map(value => ({ sheet_id: 'shared', value }))
+    assert.deepEqual(params, [null, ['shared'], ['bin'], ids.map(() => 'shared'), ids])
+    const branches = sql.split('\nUNION ALL\n')
+    const files = branches.find(s => s.includes('FROM multitable_attachments r WHERE') && s.includes('r.blob_purged_at IS NULL'))
+    const pins = branches.find(s => s.includes('FROM meta_recovery_archive_attachment_refs r WHERE'))
+    const deletable = branches.find(s => s.includes('false AS deny FROM multitable_attachments r WHERE'))
+    for (const branch of [files, pins]) assert.match(branch, /\(r\.sheet_id, r\.id\) IN \(SELECT \* FROM referenced_files\)/)
+    assert.match(pins, /f\.sheet_id = g\.sheet_id\s+WHERE g\.generation_id = r\.generation_id AND f\.attachment_id = r\.attachment_id/)
+    assert.doesNotMatch(deletable, /referenced_files/)
+    return []
+  } }
+  assert.equal((await planSheetDependencies(tx, null, selected)).count, 0)
 })
