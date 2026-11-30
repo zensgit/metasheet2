@@ -32,14 +32,17 @@ export async function exerciseSharedRecreation(pinned: PinnedServer, f: ProjectD
     const receipt = (await post(prefix + '/delete/confirm').send(confirmation).expect(200)).body.data
     return { preview, confirmation, deletionId: receipt.auditId as string }
   }
-  const held = async () => {
+  const held = async (expectedRowIds: string[] = []) => {
     const reads = source.calls.length
     const requests = http.pullResponses.length
     expect(await runSchedule()).toMatchObject({ dryRunHttpStatus: 409, action: 'skipped_project_sheet_absent' })
     expect(http.pullResponses.slice(requests)).toEqual([{ path: 'dry-run', status: 409, code: 'STOCK_PREPARATION_PROJECT_ABSENT' }])
     expect(source.calls).toHaveLength(reads)
-    expect(await rows()).toEqual([])
+    expect((await rows()).map(row => row.id)).toEqual(expectedRowIds)
   }
+  const recreationMarks = async (deletionId: string) => (await poolManager.get().query(`SELECT actor, subject_id FROM integration_stock_prep_audit
+    WHERE tenant_id = $1 AND project_id = $2 AND action = 'project_target_create' AND mode = 'shared_recreated' AND subject_id = $3`,
+  [scope.tenantId, scope.projectNo, deletionId])).rows
   const flag = 'MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED'
   const original = process.env[flag]
   delete process.env[flag]
@@ -99,10 +102,7 @@ export async function exerciseSharedRecreation(pinned: PinnedServer, f: ProjectD
     }
     expect((await post(state).send(generation).expect(200)).body.data).toEqual(ready)
     expect((await get(state).expect(200)).body.data).toEqual(ready)
-    const marks = await poolManager.get().query(`SELECT actor, subject_id FROM integration_stock_prep_audit
-      WHERE tenant_id = $1 AND project_id = $2 AND action = 'project_target_create' AND subject_id = $3`,
-    [scope.tenantId, scope.projectNo, first.deletionId])
-    expect(marks.rows).toEqual([{ actor: pullOperator, subject_id: first.deletionId }])
+    expect(await recreationMarks(first.deletionId)).toEqual([{ actor: pullOperator, subject_id: first.deletionId }])
     const oldApply = await post(tableAction + '/apply').send({ parameters, confirm: oldToken }).expect(409)
     expect(oldApply.body.error.code).toBe('TABLE_ACTION_DRY_RUN_TOKEN_INVALID')
     const oldDelete = await post(prefix + '/delete/confirm').send(first.confirmation).expect(409)
@@ -137,15 +137,34 @@ export async function exerciseSharedRecreation(pinned: PinnedServer, f: ProjectD
     const last = await remove()
     expect(last.preview.counts.sharedPullRows).toBe(1)
     await held()
-    await post(state, http.puller).send({ deletionId: last.deletionId }).expect(200)
+    // A normal grid edit after cleanup can reuse the number before anyone reopens the project.
+    const edit = await post('/api/multitable/records', http.editor).send({ sheetId, data: {
+      [fields.projectNo]: scope.projectNo, [fields.idempotencyKey]: 'manual:v1:new-entry',
+      [fields.componentSourceId]: 'SYN-NEW-MANUAL', [fields.path]: 'manual', [fields.totalQuantity]: 1,
+      [fields.active]: true, [fields.notes]: 'entered after cleanup',
+    } }).expect(200)
+    const editedId = edit.body.data.record.id
+    const current = { deletionId: last.deletionId }
+    await post(state, http.editor).send(current).expect(403)
+    await held([editedId])
+    expect((await get(state, http.puller).expect(200)).body.data).toEqual({ ...identity, status: 'deleted', ...current })
+    expect(await recreationMarks(last.deletionId)).toEqual([])
+    const readsBeforeRecreation = source.calls.length
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await post(state, http.puller).send(current).expect(200)).body.data).toEqual({ ...identity, status: 'ready', ...current })
+    }
+    expect(await recreationMarks(last.deletionId)).toEqual([{ actor: pullOperator, subject_id: last.deletionId }])
+    expect(source.calls).toHaveLength(readsBeforeRecreation)
     const requests = http.pullResponses.length
     expect(await runSchedule()).toMatchObject({ action: 'applied', dryRunHttpStatus: 200, applyHttpStatus: 200 })
     expect(http.pullResponses.slice(requests).map(r => r.path)).toEqual(['dry-run', 'apply'])
-    expect(source.calls.length).toBeGreaterThan(reads)
+    expect(source.calls.length).toBeGreaterThan(readsBeforeRecreation)
     const rebuilt = await rows()
-    expect(rebuilt).toHaveLength(1)
-    expect(rebuilt[0].data[fields.componentCode]).toBe('SYN-0001')
-    expect([originalRows[0].id, manual.id, repulled[0].id]).not.toContain(rebuilt[0].id)
+    expect(rebuilt).toHaveLength(2)
+    expect(rebuilt.find(row => row.id === editedId)?.data[fields.notes]).toBe('entered after cleanup')
+    const imported = rebuilt.find(row => row.data[fields.componentCode] === 'SYN-0001')
+    expect(imported).toBeDefined()
+    expect([originalRows[0].id, manual.id, repulled[0].id, editedId]).not.toContain(imported?.id)
     expect(await f.registry.get(scope)).toBeFalsy()
     expect(await controls()).toEqual(baseline)
     expect((await get(state, http.foreign).expect(200)).body.data).toMatchObject({ ...parameters, status: 'ready', deletionId: null })

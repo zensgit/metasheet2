@@ -84,7 +84,7 @@ test('uses the server-bound shared ownership column and keeps the legacy sheet a
   assert.equal(plan.dedicatedSheetId, null)
   assert.deepEqual(plan.tables, [{ sheetId: legacy.id, name: legacy.name, kind: 'shared', rowCount: 1 }])
   assert.ok(reads.some(read => read.sql.includes('FROM meta_records r WHERE') && read.params.includes('mapped-project-field')))
-  assert.equal(await existsProjectRoot(tx, scoped), true)
+  assert.equal(await existsProjectRoot(tx, scoped), false)
   await deleteSheets(tx, scoped, plan)
   assert.deepEqual(writes.map(w => w.params), [[legacy.id, ['pulled']]])
   await assert.rejects(planSheets(sheetFixture({ ...data, live: [{ ...pulled, projectNo: null }] }).tx, scoped), ambiguous)
@@ -139,6 +139,28 @@ test('shared pull ownership checks both projects and the configured PLM key in l
     assert.ok(read.sql.includes('strpos(r.data->>$3::text, $5::text)'))
   }
   await assert.rejects(planSheets(fixture([{ ...split, idempotencyKey: base + '::duplicate:broken' }], []).tx, scoped), ambiguous)
+})
+
+test('verified recycled project and pull rows prove cleanup ownership; other recycled rows cannot establish a project', async () => {
+  const fixture = (objectId, changes) => {
+    const sheet = { ...owner, id: physical('sheet', stage, objectId), object_id: objectId }
+    return sheetFixture({ registry: [], owners: [sheet], live: [], trash: [{ ...binned, ...changes }] })
+  }
+  for (const [objectId, data] of [
+    ['plm_stock_preparation_project', { sourceProjectNo: scope.projectNo, projectId: 'registered-project' }],
+    ['plm_stock_preparation_sandbox_shared', { projectNo: scope.projectNo, idempotencyKey: JSON.stringify({ projectNo: scope.projectNo }) }],
+  ]) {
+    const { tx } = fixture(objectId, data)
+    const plan = await planSheets(tx, scope)
+    assert.equal(plan.identityPresent, true)
+    assert.equal(plan.counts.projectRows, 0)
+    assert.equal(plan.counts.sharedPullRows, 0)
+    assert.equal(plan.counts.trashRows, 1)
+    assert.deepEqual(plan.selected.get(physical('sheet', stage, objectId)), { live: [], trash: [binned.id], recordIds: [binned.record_id] })
+    assert.equal(await existsProjectRoot(tx, scope), false)
+  }
+  const onlyOverview = fixture('plm_stock_preparation_project_overview', { projectNo: scope.projectNo })
+  await assert.rejects(planSheets(onlyOverview.tx, scope), ambiguous)
 })
 
 test('cross-sheet dependencies block cleanup and ordinary side-table deletes must match the preview', async () => {

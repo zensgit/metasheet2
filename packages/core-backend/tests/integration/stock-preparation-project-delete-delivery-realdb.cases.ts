@@ -53,6 +53,7 @@ export async function mountProjectPullHttp(pinned: PinnedServer, fixture: Projec
   const token = credential(scope.actor, scope.tenantId, 'admin', administer)
   const reader = credential(pullOperator, scope.tenantId, 'user', read)
   const puller = credential(pullOperator, scope.tenantId, 'user', pull)
+  const editor = credential('editor_' + scope.tenantId, scope.tenantId, 'member', ['multitable:read', 'multitable:write'])
   const foreign = foreignTenant && credential(scope.actor, foreignTenant, 'admin', administer)
   app.use(express.json())
   app.use((req, res, next) => {
@@ -124,8 +125,9 @@ export async function mountProjectPullHttp(pinned: PinnedServer, fixture: Projec
   }
   const post = (path: string, as = token) => request(pinned.url()).post(path).set('Authorization', 'Bearer ' + as)
   const get = (path: string, as = token) => request(pinned.url()).get(path).set('Authorization', 'Bearer ' + as)
+  const del = (path: string, as = token) => request(pinned.url()).delete(path).set('Authorization', 'Bearer ' + as)
   const prefix = '/api/integration/stock-preparation/projects/' + scope.projectNo
-  return { post, get, reader, puller, foreign, prefix, source, runSchedule, pullResponses, target: deployment.target,
+  return { post, get, del, reader, puller, editor, foreign, prefix, source, runSchedule, pullResponses, target: deployment.target,
     tableAction: '/api/integration/table-actions/' + actionId, dropConfirmResponse: (drop: boolean) => { loseConfirmResponse = drop } }
 }
 

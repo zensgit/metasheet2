@@ -319,7 +319,11 @@ async function planSheets(tx, scope, confirming = false, sharedRecreationId = nu
   }
   const dependencies = await planSheetDependencies(tx, dedicatedSheetId, selected, confirming)
   counts.sheetDependencies = dependencies.count
-  const identityPresent = Boolean(sharedRecreationId || registry.length || counts.projectRows || counts.sharedPullRows)
+  // The same ownership checks apply to live records and recycle-bin snapshots. Only verified
+  // project ledger or pull rows can establish a project for cleanup in the absence of registration.
+  const hasOwnedProjectRows = sheets.some(({ id, category }) =>
+    (category === 'projectRows' || category === 'sharedPullRows') && selectedBySheet.get(id).size > 0)
+  const identityPresent = Boolean(sharedRecreationId || registry.length || hasOwnedProjectRows)
   if (!identityPresent && selected.size) refuse()
   const fingerprint = createHash('sha256')
   for (const value of [...evidence, dependencies.hash]) fingerprint.update(value).update('\n')
@@ -360,17 +364,8 @@ async function existsProjectRoot(tx, scope, { sharedRecreated = false, requireSh
     if (!bound || bound.deleted_at || bound.base_deleted_at ||
         (scope.boundTarget.objectId && bound.object_id !== scope.boundTarget.objectId)) refuse()
   }
-  if (sharedRecreated || registry.length) return true
-  for (const sheet of sheets) {
-    const key = sheet.category === 'projectRows' ? 'sourceProjectNo' : 'projectNo'
-    if (sheet.category !== 'projectRows' && sheet.category !== 'sharedPullRows') continue
-    const found = await tx.query(
-      'SELECT 1 FROM meta_records WHERE sheet_id = $1 AND data->>$2::text = $3 LIMIT 1',
-      [sheet.id, sheet.fields[key], scope.projectNo],
-    )
-    if (found.length) return true
-  }
-  return false
+  // Editable sheet rows establish cleanup scope. Only an explicit recreation can resume pulls.
+  return sharedRecreated || registry.length > 0
 }
 
 async function discoverProjectDeleteSheetScope(tx, scope) {

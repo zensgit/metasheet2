@@ -330,7 +330,7 @@ function createStockPreparationProjectDelete({ database, auditStore, authorizeWi
 }
 
 // A scheduled legacy pull used to accept even an unregistered project. Only an actual deletion
-// changes that rule. A current registry, project ledger or shared pull root proves recreation.
+// changes that rule. A new project target registration or the latest deletion's shared recreation receipt reopens it.
 async function isProjectDeleted(database, scope) {
   return withDeletionMarker(database, scope, async (tx, deletion) => (await sharedStatus(tx, scope, deletion)).status === 'deleted')
 }

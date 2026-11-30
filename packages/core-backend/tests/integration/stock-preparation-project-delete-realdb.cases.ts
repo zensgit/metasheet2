@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { registerProjectDeleteRetentionCases } from './stock-preparation-project-delete-retention-realdb.cases'
 import { exerciseProjectDeleteDelivery } from './stock-preparation-project-delete-delivery-realdb.cases'
 import { exerciseSharedRecreation } from './stock-preparation-shared-recreation-realdb.cases'
+import { exerciseSharedTrashCleanup } from './stock-preparation-project-delete-shared-trash-realdb.cases'
 import { usePinnedServer } from '../utils/pinned-server'
 import { checkProjectDeleteRuntime } from './stock-preparation-project-delete-runtime-realdb.cases'
 import { registerProjectDeleteAdoptionCases } from './stock-preparation-project-delete-adoption-realdb.cases'
@@ -339,6 +340,11 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
     test('delivery rehearsal pulls through the scheduler, fills a manual row over HTTP, deletes both sources and exercises the unchanged schedule', async () => {
       await exerciseProjectDeleteDelivery(pinned, fixture, project(tenant(), 'delivery'))
     }, 120000)
+
+    test('cleans a shared pull-only project with only recycle-bin records and leaves its schedule paused', async () => {
+      const scope = newScope('shared-trash-only')
+      await exerciseSharedTrashCleanup(pinned, fixture, scope, newScope(scope.projectNo))
+    }, 60000)
 
     test('shared recreation explicitly releases only the latest cleanup for a fresh scheduled PLM pull', async ({ onTestFinished }) => {
       const scope = newScope('shared-recreation')
