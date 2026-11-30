@@ -47,7 +47,7 @@ psql -X -w -qAt -v ON_ERROR_STOP=1 -v "schema=$schema" -f .\sql\s06-new-migratio
 | 6f 运行计数 | `sql\r12-install-counts.sql`（T-01） | 记录同次的 `R12COUNT` 两个计数与 `R12COUNT_RESULT` 完成行。缺完成行、报错或附件缺失记未取得。 |
 | 6g 拉取基线 | `http\h31-pull-dry-run.ps1`，按已批准项目序号记录响应和 `PULLDRY_COUNTS` 计划计数 | 默认跳过。须单批真实 PLM 只读及令牌预算。记录序号、HTTP 码、状态和计数。 |
 | 6h P5 | `sql\p5-switch-off-row-counts.sql` | 记录完成状态、计数和 `all_zero`。缺权限或缺结果记未取得。 |
-| 6i D21 旧外键 | 另获只读批准后运行 `sql\d21\01-probe-033-fk.sql` | 记录两条外键检查和完成行。若 `user_roles` 的匹配数非零，安装前由 owner 确认目录同步与角色删除的并发隔离口径。缺完成行或报错就停。 |
+| 6i D21 旧外键 | 另获只读批准后按附件的 SQL 说明运行 `sql\d21\01-probe-033-fk.sql` | 记录外键、超时口径和完成行。若 `conditional_pair_precondition=present` 或 `unverified`，安装前由 owner 确认目录同步与角色删除的并发隔离口径。缺完成行或报错就停。 |
 
 7–11. 用 `s07-stock-prep-pre-counts.sql`、`01-interval-editor-rules-count.sql` 和已签收基线清单记录装前备料、平台及定时规则计数。记录专用测试表。用 `.\ps\09-scheduled-task-read.ps1 -InstallRoot $installRoot` 核到批准的脚本版本和定时任务参数形态，记录最近一次定时结果及失败数；目标错、状态异常或出现未批准的活动任务就停。任何启动批次标识的独立窗口还要先核 `is=package2`。
 12. 由现场和协调者勾选 0–11 步全部阻断项通过、D21 隔离和等待时限获批、工具与基线匹配。任何阻断项证据缺失时停在装前。
