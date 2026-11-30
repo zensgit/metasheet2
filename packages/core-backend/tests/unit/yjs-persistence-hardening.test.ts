@@ -56,6 +56,51 @@ function createTransactionalMockDb() {
 }
 
 describe('Yjs persistence hardening', () => {
+  it.each([null, 'replacement'])('recovers from a failed first ID-only lookup with live incarnation %s', async incarnation => {
+    const recordId = 'cold'
+    const owner = { recordId, incarnation }
+    const persistence = {
+      ...createMockPersistenceWithCompaction(),
+      getRecordIncarnation: vi.fn(async () => owner),
+      getRecordIncarnations: vi.fn(async () => [owner]).mockRejectedValueOnce(new Error('temporary owner lookup failure')),
+      purgeRecords: vi.fn(async () => {}),
+    }
+    const service = new YjsSyncService(persistence as unknown as YjsPersistenceAdapter)
+    try {
+      await expect(service.invalidateDocs([recordId])).rejects.toThrow('temporary owner lookup failure')
+      const [a, b] = await Promise.all([service.getOrCreateDoc(recordId), service.getOrCreateDoc(recordId)])
+      expect(a).toBe(b)
+      expect(persistence.getRecordIncarnations).toHaveBeenCalledTimes(2)
+      if (incarnation === null) expect(persistence.purgeRecords).toHaveBeenCalledWith([recordId], [owner])
+      else expect(persistence.purgeRecords).not.toHaveBeenCalled()
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('a delayed old invalidation cannot displace an outstanding purge for the current REST commit', async () => {
+    const recordId = 'late-rest'
+    const live = { recordId, incarnation: 'replacement' }
+    const old = { recordId, incarnation: null }
+    const persistence = {
+      ...createMockPersistenceWithCompaction(),
+      getRecordIncarnation: vi.fn(async () => live),
+      getRecordIncarnations: vi.fn(async () => [live]),
+      purgeRecords: vi.fn().mockRejectedValueOnce(new Error('temporary purge failure')),
+    }
+    const service = new YjsSyncService(persistence as unknown as YjsPersistenceAdapter)
+    try {
+      await expect(service.invalidateDocs([recordId], [live])).rejects.toThrow('temporary purge failure')
+      await service.invalidateDocs([recordId], [old])
+      expect(getYjsRecordOwner(await service.getOrCreateDoc(recordId))).toEqual(live)
+      expect(persistence.purgeRecords.mock.calls).toEqual([
+        [[recordId], [live]], [[recordId], [old]], [[recordId], [live]],
+      ])
+      expect(persistence.getRecordIncarnations).not.toHaveBeenCalled()
+    } finally {
+      await service.destroy()
+    }
+  })
   it.each([false, true])('a failed purge keeps its original row identity across retries (cached=%s)', async (cached) => {
     const recordId = 'same-id'
     let live = { recordId, incarnation: 'before' }

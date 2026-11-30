@@ -19,6 +19,7 @@
  */
 import { randomUUID } from 'node:crypto'
 
+import type { YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import { bumpSheetPermissionVersions } from './authz-version-protocol'
 import {
   acquireCanonicalSheetFence,
@@ -196,6 +197,7 @@ export function isFieldRetypeConvertCellTouched(hasKey: boolean, value: unknown,
 // ── 共用：读行、取栅栏、审计 ─────────────────────────────────────────────────────────────────────────────
 
 interface LockedLiveRow {
+  incarnation: string | null
   recordId: string
   version: number
   data: Record<string, unknown>
@@ -257,11 +259,12 @@ async function countScanRows(query: FieldRetypeConvertQuery, sheetId: string): P
  */
 async function lockLiveRows(query: FieldRetypeConvertQuery, sheetId: string, fieldId: string): Promise<LockedLiveRow[]> {
   const res = await query(
-    `SELECT id, version, data, ${FIELD_RETYPE_CONVERT_CELL_COLUMNS} FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE`,
+    `SELECT id, version, data, yjs_incarnation, ${FIELD_RETYPE_CONVERT_CELL_COLUMNS} FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE`,
     [sheetId, fieldId],
   )
-  return (res.rows as Array<{ id?: unknown; version?: unknown; data?: unknown; is_object?: unknown; has_key?: unknown; cell?: unknown }>).map((row) => ({
+  return (res.rows as Array<{ id?: unknown; version?: unknown; data?: unknown; yjs_incarnation: string | null; is_object?: unknown; has_key?: unknown; cell?: unknown }>).map((row) => ({
     recordId: String(row.id),
+    incarnation: row.yjs_incarnation,
     version: Number(row.version ?? 0),
     data: asObject(row.data),
     dataIsObject: toBool(row.is_object),
@@ -319,7 +322,7 @@ export interface ExecuteFieldRetypeConvertResult {
    * 转换时本表**全部** live 记录的 id（提交后的协同失效用；不进响应）。不只是被改写的那些：整列换了类型，任何一份
    * 打开着的协同文档里这一格都还是旧类型的表示——单选目标下「原文本恰是选项」的行不被改写，但它的文档同样过期。
    */
-  liveRecordIds: string[]
+  liveRecordOwners: YjsRecordIncarnation[]
 }
 
 export type ExecuteFieldRetypeConvertOutcome =
@@ -528,7 +531,7 @@ export async function executeFieldRetypeConvert(
       recordCount: preImages.length,
       cells: { rewritten: touched.length, unchanged: preImages.length - touched.length },
       options: { final: plan.optionValues.length, droppedValidationRuleCount: plan.droppedValidationRuleCount },
-      liveRecordIds: preImages.map((row) => row.recordId),
+      liveRecordOwners: liveRows.map(({ recordId, incarnation }) => ({ recordId, incarnation })),
     },
   }
 }
@@ -561,7 +564,7 @@ export interface UndoFieldRetypeConvertResult {
   recordCount: number
   cells: { restored: number; unchanged: number }
   /** 撤销时本表全部 live 记录的 id（提交后的协同失效用；不进响应）。理由同执行。 */
-  liveRecordIds: string[]
+  liveRecordOwners: YjsRecordIncarnation[]
 }
 
 export type UndoFieldRetypeConvertOutcome =
@@ -830,7 +833,7 @@ export async function undoFieldRetypeConvert(
       restoredType: String(job.source_type ?? ''),
       recordCount,
       cells: { restored: expectedTouched.length, unchanged: recordCount - expectedTouched.length },
-      liveRecordIds: liveRows.map((row) => row.recordId),
+      liveRecordOwners: liveRows.map(({ recordId, incarnation }) => ({ recordId, incarnation })),
     },
   }
 }

@@ -5,6 +5,20 @@ export interface YjsRecordIncarnation {
   incarnation: string | null
 }
 
+/** Capture fan-out targets while the transaction that changed them still owns its locks. */
+export async function readYjsRecordOwners(
+  query: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }>,
+  recordIds: string[],
+): Promise<YjsRecordIncarnation[]> {
+  if (!recordIds.length) return []
+  const result = await query(
+    'SELECT id, yjs_incarnation FROM meta_records WHERE id = ANY($1::text[]) ORDER BY id FOR KEY SHARE',
+    [recordIds],
+  )
+  return (result.rows as Array<{ id: string; yjs_incarnation: string | null }>)
+    .map(row => ({ recordId: row.id, incarnation: row.yjs_incarnation }))
+}
+
 const documentOwners = new WeakMap<Doc, YjsRecordIncarnation>()
 
 export function bindYjsRecord(doc: Doc, owner: YjsRecordIncarnation): void {

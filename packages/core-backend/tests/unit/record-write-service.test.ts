@@ -73,7 +73,7 @@ function createMockPool(queryResponses: Record<string, { rows: unknown[] }> = {}
       return queryResponses['SELECT_FOR_UPDATE'] ?? { rows: [{ id: 'rec1', version: 1, data: { fld_name: 'Before' }, created_by: 'user1', locked: false, locked_by: null }] }
     }
     if (sql.includes('UPDATE meta_records')) {
-      return queryResponses['UPDATE'] ?? { rows: [{ version: 2 }] }
+      return queryResponses['UPDATE'] ?? { rows: [{ version: 2, yjs_incarnation: null }] }
     }
     if (sql.includes('INSERT INTO meta_record_revisions')) {
       return queryResponses['INSERT_REVISION'] ?? { rows: [], rowCount: 1 }
@@ -902,7 +902,7 @@ describe('RecordWriteService', () => {
       await service.patchRecords(buildTestInput())
 
       expect(invalidator).toHaveBeenCalledTimes(1)
-      expect(invalidator).toHaveBeenCalledWith(['rec1'])
+      expect(invalidator).toHaveBeenCalledWith(['rec1'], [{ recordId: 'rec1', incarnation: null }])
     })
 
     it('invalidates before realtime broadcast and eventBus notification', async () => {
@@ -963,7 +963,7 @@ describe('RecordWriteService', () => {
 
       await service.patchRecords(buildTestInput({ source: 'rest' }))
 
-      expect(invalidator).toHaveBeenCalledWith(['rec1'])
+      expect(invalidator).toHaveBeenCalledWith(['rec1'], [{ recordId: 'rec1', incarnation: null }])
     })
 
     it("does NOT call the invalidator when source === 'yjs-bridge'", async () => {

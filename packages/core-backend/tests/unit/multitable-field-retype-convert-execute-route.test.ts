@@ -52,6 +52,7 @@ const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 const state: { pg: FieldRetypeConvertFakePg; perms: string[]; actor: string } = { pg: new FieldRetypeConvertFakePg(emptyWorld()), perms: ADMIN_PERMS, actor: ACTOR }
 const yjsInvalidated: string[][] = []
+const captureOwners = vi.fn()
 const pinned = usePinnedServer()
 let mintConfigRestorePreviewIdentity: typeof import('../../src/multitable/restore-preview-identity').mintConfigRestorePreviewIdentity
 let mintFieldRetypeConvertPreviewIdentity: typeof import('../../src/multitable/restore-preview-identity').mintFieldRetypeConvertPreviewIdentity
@@ -106,7 +107,8 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
     state.perms = ADMIN_PERMS
     state.actor = ACTOR
     yjsInvalidated.length = 0
-    setYjsInvalidatorForRoutes(async (ids) => { yjsInvalidated.push([...ids]) })
+    captureOwners.mockClear()
+    setYjsInvalidatorForRoutes(async (ids, owners) => { yjsInvalidated.push([...ids]); captureOwners(owners) })
   })
   afterEach(() => {
     vi.unstubAllEnvs()
@@ -708,6 +710,8 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
 
   test('string → select: a cell already holding its target value is not touched, not bumped, gets no revision — but IS in the pre-image', async () => {
     const pg = use(world([['r1', { [FIELD]: 'A' }], ['r2', { [FIELD]: '' }], ['r3', {}], ['r4', { [FIELD]: null }]]))
+    const incarnation = '1aa76a49-8fa9-402a-9d52-51c350694d2e'
+    pg.world.records[0].yjs_incarnation = incarnation
     const res = await execute({ previewToken: await tokenFor(), confirm: CONFIRM })
     expect(res.status).toBe(200)
     expect(res.body.data).toMatchObject({ recordCount: 4, cells: { rewritten: 2, unchanged: 2 } })
@@ -724,6 +728,9 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
     // post-commit: r1 and r2 were not rewritten, their collaborative documents are invalidated all the same — the
     // column they sit in changed type, and an open document still holds the cell as text
     expect(yjsInvalidated.map((ids) => [...ids].sort())).toEqual([['r1', 'r2', 'r3', 'r4']])
+    expect(captureOwners).toHaveBeenLastCalledWith(['r1', 'r2', 'r3', 'r4'].map(recordId => ({
+      recordId, incarnation: recordId === 'r1' ? incarnation : null,
+    })))
   })
 
   test('an empty sheet converts: job row and config revision, no pre-image, no record revision, NO endpoint', async () => {

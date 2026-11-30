@@ -368,7 +368,9 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
         const rebuilt = await fixture.dedicated(scope, false)
         expect(rebuilt.sheetId).toBe(target.sheetId)
         return rebuilt
-      }, recycleAndRestore)
+      }, recycleAndRestore, async (sheetId, recordId, fieldId, value) => {
+        await api.patch(`/api/multitable/records/${recordId}`).send({ sheetId, data: { [fieldId]: value } }).expect(200)
+      })
     }, 60000)
 
     test('purges scoped legacy and current job results and tokens, refusing both unfinished parent and checkpoint', async () => {

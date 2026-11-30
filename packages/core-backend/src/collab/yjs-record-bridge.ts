@@ -47,7 +47,7 @@ export type ActorResolver = (socketId: string) => string | undefined
  * HTTP response to answer on, so this is the one place a refusal can be turned into something the editors are
  * told. Optional: with no handler the bridge counts and logs the failure, exactly as before.
  */
-export type YjsBridgeRefusalHandler = (recordId: string, error: unknown) => void | Promise<void>
+export type YjsBridgeRefusalHandler = (recordId: string, error: unknown, owner?: YjsRecordIncarnation) => void | Promise<void>
 
 /** What one connection contributed to a pending write: who it was bound to and which fields it changed. */
 export interface YjsContribution {
@@ -409,7 +409,7 @@ export class YjsRecordBridge {
       .catch((err) => {
         this._flushFailureCount++
         console.error(`[yjs-bridge] Failed to flush patch for record ${recordId}:`, err)
-        this.tellRefusal(recordId, err)
+        this.tellRefusal(recordId, err, pending.owner)
       })
       .finally(() => {
         // Whatever the outcome — written, refused, put back, void, nothing to write — the record
@@ -495,11 +495,11 @@ export class YjsRecordBridge {
   }
 
   /** Never throws and never rejects: a handler that fails is logged, the flush outcome stands. */
-  private tellRefusal(recordId: string, error: unknown): void {
+  private tellRefusal(recordId: string, error: unknown, owner?: YjsRecordIncarnation): void {
     const handler = this.refusalHandler
     if (!handler) return
     Promise.resolve()
-      .then(() => handler(recordId, error))
+      .then(() => handler(recordId, error, owner))
       .catch((handlerError) => {
         console.error(`[yjs-bridge] Refusal handler failed for record ${recordId}:`, handlerError)
       })
@@ -567,8 +567,13 @@ export class YjsRecordBridge {
    * invalidation and re-materialize the stale Yjs-cached values on top
    * of the just-committed REST write.
    */
-  cancelPending(recordIds: string[]): void {
+  cancelPending(recordIds: string[], owners?: YjsRecordIncarnation[]): void {
+    const targets = new Map(owners?.map(owner => [owner.recordId, owner.incarnation]))
     for (const recordId of recordIds) {
+      const observed = this.observedDocs.get(recordId)
+      const owner = (observed && getYjsRecordOwner(observed.doc))
+        ?? this.pendingWrites.get(recordId)?.owner ?? this.flushing.get(recordId)?.owner
+      if (owners && owner && targets.get(recordId) !== owner.incarnation) continue
       // A write of this record whose re-check is running right now is void as well.
       this.cancelEpochs.set(recordId, (this.cancelEpochs.get(recordId) ?? 0) + 1)
       this.wantFlush.delete(recordId)

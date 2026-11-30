@@ -12,6 +12,11 @@ import { bindingKey, type RealtimeSessionBinding } from '../realtime-authz/sessi
 
 // Message types
 const MSG_SYNC = 0
+// REST invalidations can arrive after an ID was reused. Keep the notification room tied to
+// the actual document; the ordinary record room still carries sync and presence messages.
+function incarnationRoom(owner: YjsRecordIncarnation): string {
+  return `yjs-owner:${JSON.stringify([owner.recordId, owner.incarnation])}`
+}
 // const MSG_AWARENESS = 1  // Not used in POC
 
 export type YjsRecordAccess = { canRead: boolean; canWrite: boolean; canReadAllFields?: boolean; recordIncarnation?: string | null }
@@ -356,8 +361,7 @@ export class YjsWebSocketAdapter {
 
   private dropSubscription(socket: Socket, recordId: string): void {
     this.endQueuedChanges(recordId, socket.id)
-    socket.leave(`yjs:${recordId}`)
-    this.subscriptionOwners.get(socket)?.delete(recordId)
+    this.leaveRecordRooms(socket, recordId)
     this.socketPermissions.get(socket.id)?.delete(recordId)
     socket.emit('yjs:error', { recordId, code: 'FORBIDDEN', message: 'No read access' })
     if (this.removePresence(recordId, socket.id)) this.emitPresence(recordId)
@@ -552,6 +556,14 @@ export class YjsWebSocketAdapter {
 
   private readonly subscriptionOwners = new WeakMap<Socket, Map<string, YjsRecordIncarnation>>()
 
+  private leaveRecordRooms(socket: Socket, recordId: string): void {
+    const owners = this.subscriptionOwners.get(socket)
+    const owner = owners?.get(recordId)
+    if (owner) socket.leave(incarnationRoom(owner))
+    owners?.delete(recordId)
+    socket.leave(`yjs:${recordId}`)
+  }
+
   private subscribedToDoc(socket: Socket, recordId: string, doc?: Y.Doc): boolean {
     if (!doc) return false
     const owner = getYjsRecordOwner(doc)
@@ -581,8 +593,7 @@ export class YjsWebSocketAdapter {
   private tellInvalidated(socket: Socket, recordId: string): void {
     // Nothing further is taken from the copy this connection holds now.
     this.endQueuedChanges(recordId, socket.id)
-    socket.leave(`yjs:${recordId}`)
-    this.subscriptionOwners.get(socket)?.delete(recordId)
+    this.leaveRecordRooms(socket, recordId)
     this.socketPermissions.get(socket.id)?.delete(recordId)
     socket.emit('yjs:invalidated', { recordId, reason: 'rest-write' } satisfies YjsInvalidatedPayload)
     if (this.removePresence(recordId, socket.id)) this.emitPresence(recordId)
@@ -773,13 +784,16 @@ export class YjsWebSocketAdapter {
    * until they explicitly reopen/reconnect, at which point the server will
    * seed from the committed meta_records.data row.
    */
-  notifyInvalidated(recordIds: string[]): void {
+  notifyInvalidated(recordIds: string[], committedOwners?: YjsRecordIncarnation[]): void {
     if (!this.namespace) return
+    const owners = new Map(committedOwners?.map(owner => [owner.recordId, owner]))
     for (const recordId of [...new Set(recordIds.filter((id) => typeof id === 'string' && id.length > 0))]) {
       // A control message without record content: it only says "your copy is no longer the shared
       // one". It is sent to every subscriber directly, also while deliveries are withheld, because
       // an editor that is not told keeps typing into a document that no longer exists.
-      this.namespace.to(`yjs:${recordId}`).emit('yjs:invalidated', {
+      const owner = owners.get(recordId)
+      if (committedOwners && !owner) continue
+      this.namespace.to(owner ? incarnationRoom(owner) : `yjs:${recordId}`).emit('yjs:invalidated', {
         recordId,
         reason: 'rest-write',
       } satisfies YjsInvalidatedPayload)
@@ -926,8 +940,11 @@ export class YjsWebSocketAdapter {
             if (member !== socket && !this.subscribedToDoc(member, recordId, doc)) this.tellInvalidated(member, recordId)
           }
           const owners = this.subscriptionOwners.get(socket) ?? new Map<string, YjsRecordIncarnation>()
+          const previous = owners.get(recordId)
+          if (previous && previous.incarnation !== owner.incarnation) socket.leave(incarnationRoom(previous))
           owners.set(recordId, owner)
           this.subscriptionOwners.set(socket, owners)
+          socket.join(incarnationRoom(owner))
         }
         socket.join(room)
         this.upsertPresence(recordId, socket.id, userId, null)
@@ -1083,8 +1100,7 @@ export class YjsWebSocketAdapter {
 
       socket.on('yjs:unsubscribe', ({ recordId }: { recordId: string }) => {
         if (!recordId) return
-        socket.leave(`yjs:${recordId}`)
-        this.subscriptionOwners.get(socket)?.delete(recordId)
+        this.leaveRecordRooms(socket, recordId)
         // Clean up cached permission for this record
         const perms = this.socketPermissions.get(socket.id)
         if (perms) perms.delete(recordId)

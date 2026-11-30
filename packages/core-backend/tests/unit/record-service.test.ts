@@ -117,7 +117,7 @@ function createMockPool(
       }
     }
     if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version')) {
-      return responses.UPDATE_RECORD ?? { rows: [{ version: 5 }], rowCount: 1 }
+      return responses.UPDATE_RECORD ?? { rows: [{ version: 5, yjs_incarnation: 'replacement' }], rowCount: 1 }
     }
     if (sql.includes('SELECT foreign_record_id FROM meta_links WHERE field_id = $1 AND record_id = $2')) {
       return responses.SELECT_CURRENT_LINKS ?? { rows: [] }
@@ -649,7 +649,8 @@ describe('RecordService', () => {
 
     expect(result.version).toBe(5)
     expect(result.patch).toEqual({ fld_title: 'Updated', fld_customer: ['rec_customer_2'] })
-    expect(yjsInvalidator).toHaveBeenCalledWith(['rec_existing'])
+    expect(yjsInvalidator).toHaveBeenCalledWith(['rec_existing'], [{ recordId: 'rec_existing', incarnation: 'replacement' }])
+    expect(pool.queryMock).toHaveBeenCalledWith(expect.stringContaining('RETURNING version, yjs_incarnation'), expect.any(Array))
     expect(pool.queryMock).toHaveBeenCalledWith(
       expect.stringContaining('UPDATE meta_records'),
       [JSON.stringify({ fld_title: 'Updated', fld_customer: ['rec_customer_2'] }), 'rec_existing', 'sheet_ops', 'user_1'],

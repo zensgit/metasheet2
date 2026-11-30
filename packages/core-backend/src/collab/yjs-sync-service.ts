@@ -39,7 +39,9 @@ export class YjsDocUnavailableError extends Error {
 
 interface PendingPurge {
   recordId: string
-  owner: Promise<YjsRecordIncarnation | undefined>
+  // Undefined needs a lookup. Null means this operation has no live target.
+  owner?: YjsRecordIncarnation | null
+  lookupFailed?: boolean
   running?: Promise<void>
 }
 
@@ -53,7 +55,7 @@ export class YjsSyncService {
   private generations = new Map<string, number>()
   private pendingPersistence = new Map<string, Set<Promise<void>>>()
   /** Records whose invalidated state could not be removed: not served until a removal succeeds. */
-  private quarantined = new Map<string, PendingPurge>()
+  private quarantined = new Map<string, Set<PendingPurge>>()
   private persistence: YjsPersistenceAdapter
   private retiredListener?: (recordId: string) => void
   private cleanupTimer: NodeJS.Timeout
@@ -120,20 +122,40 @@ export class YjsSyncService {
     return this.generations.get(recordId) ?? 0
   }
 
-  private startPurge(targets: PendingPurge[], settling: Promise<void>[] = []): Promise<void> {
+  private startPurge(targets: PendingPurge[], settling: Promise<unknown>[] = []): Promise<void> {
     const work = (async () => {
-      // Resolve owner promises immediately so a failed cold lookup is also observed.
-      const owners = await Promise.all(targets.map(target => target.owner))
-      await Promise.allSettled(settling)
+      const settled = Promise.allSettled(settling)
+      const unknown = targets.filter(target => target.owner === undefined)
+      if (unknown.length && typeof this.persistence.getRecordIncarnations === 'function') {
+        try {
+          const rows = await this.persistence.getRecordIncarnations(unknown.map(target => target.recordId))
+          const owners = new Map(rows.map(row => [row.recordId, row]))
+          for (const target of unknown) {
+            const live = owners.get(target.recordId)
+            // An ID-only caller that never observed an incarnation cannot establish that a UUID
+            // found after an outage still belongs to its operation. A legacy NULL row predates
+            // every invalidation; newly inserted/restored records always receive a UUID.
+            target.owner = target.lookupFailed && live?.incarnation != null ? null : live ?? null
+          }
+        } catch (error) {
+          for (const target of unknown) target.lookupFailed = true
+          await settled
+          throw error
+        }
+      }
+      await settled
       const ids = targets.map(target => target.recordId)
-      if (typeof this.persistence.getRecordIncarnations === 'function') {
-        await this.persistence.purgeRecords(ids, owners.filter((owner): owner is YjsRecordIncarnation => owner != null))
+      if (targets.some(target => target.owner !== undefined)) {
+        const owners = targets.flatMap(target => target.owner ?? [])
+        if (owners.length) await this.persistence.purgeRecords(ids, owners)
       } else {
         // Persistence implementations without record generations retain the one-argument contract.
         await this.persistence.purgeRecords(ids)
       }
       for (const target of targets) {
-        if (this.quarantined.get(target.recordId) === target) this.quarantined.delete(target.recordId)
+        const pending = this.quarantined.get(target.recordId)
+        pending?.delete(target)
+        if (!pending?.size) this.quarantined.delete(target.recordId)
       }
     })().finally(() => {
       for (const target of targets) target.running = undefined
@@ -188,7 +210,7 @@ export class YjsSyncService {
       const pending = this.quarantined.get(recordId)
       if (pending) {
         try {
-          await (pending.running ?? this.startPurge([pending]))
+          await Promise.all([...pending].map(target => target.running ?? this.startPurge([target])))
         } catch {
           throw new YjsDocUnavailableError()
         }
@@ -281,36 +303,43 @@ export class YjsSyncService {
    * FIRST, otherwise a debounced bridge write will re-materialize the
    * stale Yjs-cached value over the REST write.
    */
-  async invalidateDocs(recordIds: string[]): Promise<void> {
+  async invalidateDocs(recordIds: string[], committedOwners?: YjsRecordIncarnation[]): Promise<void> {
     if (recordIds.length === 0) return
     const ids = [...new Set(recordIds)]
-    const cached = new Map<string, YjsRecordIncarnation>()
-    const settling: Promise<void>[] = []
+    const owners = new Map(committedOwners?.map(owner => [owner.recordId, owner]))
+    const settling: Promise<unknown>[] = []
     for (const recordId of ids) {
-      this.generations.set(recordId, this.generationOf(recordId) + 1)
       const entry = this.docs.get(recordId)
-      if (entry) {
-        const owner = getYjsRecordOwner(entry.doc)
-        if (owner) cached.set(recordId, owner)
-        entry.doc.destroy()
+      const cachedOwner = entry && getYjsRecordOwner(entry.doc)
+      if (committedOwners && entry && cachedOwner && cachedOwner.incarnation !== owners.get(recordId)?.incarnation) {
+        // This can be either a retired worker copy or a newer incarnation than a delayed
+        // notification. Only the former may be discarded. Its database writes are fenced.
+        settling.push(this.isCurrentDocument(recordId, entry.doc))
+      } else {
+        this.generations.set(recordId, this.generationOf(recordId) + 1)
+        entry?.doc.destroy()
         this.docs.delete(recordId)
       }
-      const previous = this.quarantined.get(recordId)?.running
-      if (previous) settling.push(previous)
+      if (!committedOwners && cachedOwner) owners.set(recordId, cachedOwner)
+      for (const previous of this.quarantined.get(recordId) ?? []) {
+        if (previous.running) settling.push(previous.running)
+      }
       for (const work of this.pendingPersistence.get(recordId) ?? []) settling.push(work)
     }
     if (typeof this.persistence.purgeRecords !== 'function') {
       await Promise.allSettled(settling)
       return
     }
-    const cold = ids.filter(id => !cached.has(id))
-    const lookup = cold.length && typeof this.persistence.getRecordIncarnations === 'function'
-      ? this.persistence.getRecordIncarnations(cold).then(rows => new Map(rows.map(row => [row.recordId, row])))
-      : Promise.resolve(new Map<string, YjsRecordIncarnation>())
     const targets = ids.map(recordId => {
-      const known = cached.get(recordId)
-      const target: PendingPurge = { recordId, owner: known ? Promise.resolve(known) : lookup.then(rows => rows.get(recordId)) }
-      this.quarantined.set(recordId, target)
+      const target: PendingPurge = { recordId, owner: owners.get(recordId) ?? (committedOwners ? null : undefined) }
+      const pending = this.quarantined.get(recordId) ?? new Set<PendingPurge>()
+      // A new invalidation for the same owner retries its earlier failure; keep failed work
+      // for other owners, since their post-commit hooks can arrive out of order.
+      for (const previous of pending) {
+        if (!previous.running && target.owner && previous.owner?.incarnation === target.owner.incarnation) pending.delete(previous)
+      }
+      pending.add(target)
+      this.quarantined.set(recordId, pending)
       return target
     })
     await this.startPurge(targets, settling)
