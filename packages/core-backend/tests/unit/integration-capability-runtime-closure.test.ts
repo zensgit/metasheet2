@@ -48,16 +48,17 @@ function checked<T extends unknown[]>(test: (...args: T) => void): (...args: T) 
     completedTests.add(expect.getState().currentTestName!)
   }
 }
-// Parse the complete production graph once; retain a generous setup budget under full-suite contention.
-beforeAll(() => {
-  collect = createModuleGraphCollector(ROOT)
-  graph = collect()
-}, 180_000)
-afterAll(() => {
-  expect(completedTests.size, 'runtime closure guard must complete all 60 cases (no pending/skipped cases)').toBe(60)
-})
 
 describe('capability runtime module boundaries', () => {
+  // Vitest runs sibling hooks in parallel. Start the synchronous scan after the global async setup finishes.
+  beforeAll(() => {
+    collect = createModuleGraphCollector(ROOT)
+    graph = collect()
+  }, 180_000)
+  afterAll(() => {
+    expect(completedTests.size, 'runtime closure guard must complete all 60 cases (no pending/skipped cases)').toBe(60)
+  })
+
   it('registers the complete reverse runtime sets and edge multisets without line-number keys', checked(() => {
     // Include followed dependencies (including test helpers), but never pin an unrelated file count.
     expect(graph.files).toEqual([...new Set([...productionFiles(), ...graph.edges.map((edge) => edge.to)])].sort())
