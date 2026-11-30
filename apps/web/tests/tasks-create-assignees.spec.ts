@@ -327,12 +327,13 @@ describe('Choosing assignees when creating a task', () => {
   it('re-reads Me after an account change when the cached user still belongs to the previous account', async () => {
     await mount()
     mocks.identity = 'viewer-b'
-    mocks.getCurrentUserId.mockImplementation((force = false) => Promise.resolve(force ? 'creator-b' : 'creator'))
+    mocks.getCurrentUserId.mockImplementation((_force = false, options: { revalidate?: boolean } = {}) =>
+      Promise.resolve(options.revalidate === true ? 'creator-b' : 'creator'))
     window.dispatchEvent(new Event('storage'))
     await flush()
     await pick('person-a')
     await submit()
-    expect(mocks.getCurrentUserId).toHaveBeenLastCalledWith(true)
+    expect(mocks.getCurrentUserId).toHaveBeenLastCalledWith(false, { revalidate: true })
     expect(mocks.createTask).toHaveBeenCalledTimes(1)
     expect(mocks.createTask.mock.calls[0][0].assignees).toEqual(['creator-b', 'person-a'])
   })

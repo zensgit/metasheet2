@@ -13,6 +13,13 @@ describe('useAuth', () => {
 
   const original = globalThis.localStorage as any
 
+  // The installed focus listener and its last refresh time are shared across cases.
+  let focusTime = Date.UTC(2026, 8, 15, 9)
+  function nextFocusTime(): number {
+    focusTime += 10 * 60_000
+    return focusTime
+  }
+
   beforeEach(() => {
     ;(globalThis as any).localStorage = ls
     Object.keys(store).forEach((k) => delete store[k])
@@ -482,6 +489,193 @@ describe('useAuth', () => {
     expect(store.user_roles).toBe(JSON.stringify(['admin']))
   })
 
+  describe('getCurrentUserId with revalidate', () => {
+    let fetchMock: ReturnType<typeof vi.fn>
+    const okSession = (id: string) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: { user: { id } } }),
+    })
+
+    beforeEach(async () => {
+      store.auth_token = 'token-a'
+      store.jwt = 'token-a'
+      fetchMock = vi.fn().mockResolvedValue(okSession('user-a'))
+      vi.stubGlobal('fetch', fetchMock)
+      const session = await useAuth().bootstrapSession()
+      expect(session.ok).toBe(true)
+      expect(useAuth().getCurrentUser()?.id).toBe('user-a')
+      fetchMock.mockClear()
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('reuses the current user without a request when the stored sign-in is unchanged', async () => {
+      expect(await useAuth().getCurrentUserId(false, { revalidate: true })).toBe('user-a')
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('reads the new user with the new bearer token after both stored aliases change silently', async () => {
+      ls.setItem('auth_token', 'token-b')
+      ls.setItem('jwt', 'token-b')
+      fetchMock.mockResolvedValue(okSession('user-b'))
+
+      expect(await useAuth().getCurrentUserId(false, { revalidate: true })).toBe('user-b')
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/auth/me'), {
+        headers: expect.objectContaining({ Authorization: 'Bearer token-b' }),
+      })
+    })
+
+    it('keeps the current user and token without a request when fetch would reject', async () => {
+      fetchMock.mockRejectedValue(new Error('offline'))
+
+      expect(await useAuth().getCurrentUserId(false, { revalidate: true })).toBe('user-a')
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(ls.getItem('auth_token')).toBe('token-a')
+      expect(ls.getItem('jwt')).toBe('token-a')
+    })
+  })
+
+  describe('getCurrentUserId with revalidate when reads overlap', () => {
+    const previousToken = 'previous-sign-in'
+    const currentToken = 'current-sign-in'
+
+    function storeSignIn(token: string) {
+      ls.setItem('auth_token', token)
+      ls.setItem('jwt', token)
+    }
+
+    function userResponse(id: string, status = 200) {
+      return new Response(JSON.stringify({ data: { user: { id } } }), { status })
+    }
+
+    function holdUserResponse(id: string) {
+      let release!: () => void
+      const wait = new Promise<void>((resolve) => { release = resolve })
+      return { response: wait.then(() => userResponse(id)), release }
+    }
+
+    function stubSessionReads(previous = previousToken, current = currentToken) {
+      const previousRead = vi.fn(async () => userResponse('previous-user'))
+      const currentRead = vi.fn(async () => userResponse('current-user'))
+      const me = vi.fn((authorization: string | null) => {
+        if (authorization === `Bearer ${previous}`) return previousRead()
+        if (authorization === `Bearer ${current}`) return currentRead()
+        throw new Error('Unexpected current-user bearer')
+      })
+      const request = vi.fn(async (url: string, init?: RequestInit) => {
+        if (!url.endsWith('/api/auth/me')) return new Response(null, { status: 404 })
+        return me(new Headers(init?.headers).get('Authorization'))
+      })
+      vi.stubGlobal('fetch', request)
+      return { me, previousRead, currentRead, request }
+    }
+
+    async function bootstrapPrevious(token = previousToken) {
+      storeSignIn(token)
+      expect(await useAuth().bootstrapSession()).toMatchObject({
+        ok: true, payload: { data: { user: { id: 'previous-user' } } },
+      })
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+
+    it.each(['focus refresh', 'plain bootstrap'] as const)('reads the new user while a %s is pending', async (source) => {
+      const { me, currentRead } = stubSessionReads()
+      await bootstrapPrevious()
+      me.mockClear()
+      storeSignIn(currentToken)
+      const held = holdUserResponse('current-user')
+      currentRead.mockReturnValueOnce(held.response)
+      const bearer = `Bearer ${currentToken}`
+      let pending: Promise<unknown> | undefined
+      let id: Promise<string | null>
+      try {
+        if (source === 'focus refresh') {
+          vi.spyOn(Date, 'now').mockReturnValue(nextFocusTime())
+          installPermissionSnapshotRefresh()
+          window.dispatchEvent(new Event('focus'))
+        } else {
+          pending = useAuth().bootstrapSession()
+        }
+        expect(me.mock.calls).toEqual([[bearer]])
+        id = useAuth().getCurrentUserId(false, { revalidate: true })
+      } finally {
+        held.release()
+        await pending
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      expect(await id).toBe('current-user')
+      expect(me.mock.calls).toEqual([[bearer], [bearer]])
+    })
+
+    it.each(['different-subject', 'shared-subject'])('reads the new user after the old response arrives last with %s', async (sub) => {
+      const tokenFor = (subject: string, userId: string) => `header.${btoa(JSON.stringify({ sub: subject, userId }))}.sig`
+      const previous = tokenFor('shared-subject', 'previous-user')
+      const current = tokenFor(sub, 'current-user')
+      const { me, previousRead } = stubSessionReads(previous, current)
+      await bootstrapPrevious(previous)
+      me.mockClear()
+      const held = holdUserResponse('previous-user')
+      previousRead.mockReturnValueOnce(held.response)
+      const auth = useAuth()
+      const previousBootstrap = auth.bootstrapSession(true)
+      try {
+        expect(me.mock.calls).toEqual([[`Bearer ${previous}`]])
+        storeSignIn(current)
+        expect(await auth.bootstrapSession()).toMatchObject({ ok: true, payload: { data: { user: { id: 'current-user' } } } })
+      } finally {
+        held.release()
+        await previousBootstrap
+      }
+      expect(await auth.getCurrentUserId(false, { revalidate: true })).toBe('current-user')
+      expect(me.mock.calls).toEqual([[`Bearer ${previous}`], [`Bearer ${current}`], [`Bearer ${current}`]])
+    })
+
+    it.each(['network', 502, 401] as const)('keeps the new sign-in usable when its current-user read fails with %s', async (failure) => {
+      const { currentRead } = stubSessionReads()
+      await bootstrapPrevious()
+      storeSignIn(currentToken)
+      if (failure === 'network') currentRead.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      else currentRead.mockResolvedValueOnce(userResponse('previous-user', failure))
+
+      const auth = useAuth()
+      expect(await auth.getCurrentUserId(false, { revalidate: true })).toBeNull()
+      expect(currentRead).toHaveBeenCalledTimes(1)
+      expect(ls.getItem('auth_token')).toBe(currentToken)
+      expect(ls.getItem('jwt')).toBe(currentToken)
+      expect((await auth.bootstrapSession()).ok).toBe(true)
+    })
+
+    it('uses the user primed at sign-in without a request', async () => {
+      const { request } = stubSessionReads()
+      const auth = useAuth()
+      auth.setToken(currentToken)
+      auth.primeSession({ data: { user: { id: 'current-user' } } })
+      expect(await auth.getCurrentUserId(false, { revalidate: true })).toBe('current-user')
+      expect(request).not.toHaveBeenCalled()
+    })
+
+    it('reads again after an explicit session epoch changes under the same token', async () => {
+      const claims = { userId: 'current-user', tenantId: 'org-test', exp: Math.floor(Date.now() / 1000) + 3600 }
+      const token = `header.${btoa(JSON.stringify(claims)).replace(/=+$/, '')}.sig`
+      const { me } = stubSessionReads(previousToken, token)
+      externalSession(token, 'first-visit')
+      const auth = useAuth()
+      expect((await auth.bootstrapSession()).ok).toBe(true)
+      me.mockClear()
+      externalSession(token, 'next-visit')
+      expect(await auth.getCurrentUserId(false, { revalidate: true })).toBe('current-user')
+      expect(me.mock.calls).toEqual([[`Bearer ${token}`]])
+    })
+  })
+
   it('clears stale tokens when bootstrap session receives 401', async () => {
     store.auth_token = 'stale-token'
     store.user_roles = JSON.stringify(['admin'])
@@ -512,11 +706,6 @@ describe('useAuth', () => {
   describe('permission snapshot refresh on window focus', () => {
     type FetchMock = ReturnType<typeof vi.fn>
 
-    // The rate-limit timestamp and the listener are module-level BY DESIGN (one document, one
-    // listener), so they outlive a single test. Every test therefore starts on a clock far past
-    // the window instead of pretending the module is fresh.
-    let clock = Date.UTC(2026, 8, 15, 9, 0, 0)
-
     const flush = async () => {
       for (let i = 0; i < 20; i += 1) await Promise.resolve()
     }
@@ -533,9 +722,8 @@ describe('useAuth', () => {
     })
 
     beforeEach(() => {
-      clock += 10 * 60_000
       vi.useFakeTimers()
-      vi.setSystemTime(clock)
+      vi.setSystemTime(nextFocusTime())
       installPermissionSnapshotRefresh()
     })
 

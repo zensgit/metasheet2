@@ -1191,7 +1191,7 @@ const editingCommentId = ref<string | null>(null)
 const editingCommentBody = ref('')
 const editCommentError = ref<string | null>(null)
 
-// Re-read the viewer once per identity for the creator checkbox, comment controls and Leave.
+// Read the viewer from the app session once per identity for the creator checkbox, comment controls and Leave.
 // An unavailable identity keeps the existing comment fallback, but cannot identify a follower
 // or combine Me with other assignees in the create form.
 const currentUserId = ref<string | null>(null)
@@ -1204,7 +1204,7 @@ async function ensureCurrentUser(): Promise<void> {
   const switches = peopleIdentitySwitches
   let id: string | null = null
   try {
-    id = await useAuth().getCurrentUserId(true)
+    id = await useAuth().getCurrentUserId(false, { revalidate: true })
   } catch {
     id = null
   }
