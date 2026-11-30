@@ -227,7 +227,7 @@ function verifyPullRowIdentity(key, expectedProject) {
   if (identity.projectNo !== expectedProject) refuse()
 }
 
-async function planSheets(tx, scope, confirming = false) {
+async function planSheets(tx, scope, confirming = false, sharedRecreationId = null) {
   const { sheets, registry } = await discover(tx, scope)
   const ownedTargetSheetIds = sheets.filter(s => ['dedicatedRows', 'sharedPullRows'].includes(s.category)).map(s => s.id)
   const counts = Object.fromEntries([...new Set([...shared.values()].map(v => v[0]))].map(key => [key, 0]))
@@ -301,6 +301,9 @@ async function planSheets(tx, scope, confirming = false) {
 
   const tables = []
   const evidence = registry.map(r => r.hash)
+  // A shared project can be deleted again before its first import. Binding this receipt
+  // also prevents a challenge for an empty project from matching a later empty incarnation.
+  if (sharedRecreationId) evidence.push('shared_recreated:' + sharedRecreationId)
   for (const sheet of sheets) {
     const rows = [...selectedBySheet.get(sheet.id).values()].sort((a, b) => a.id.localeCompare(b.id))
     if (!rows.length && sheet.id !== registeredSheetId) continue
@@ -316,7 +319,7 @@ async function planSheets(tx, scope, confirming = false) {
   }
   const dependencies = await planSheetDependencies(tx, dedicatedSheetId, selected, confirming)
   counts.sheetDependencies = dependencies.count
-  const identityPresent = Boolean(registry.length || counts.projectRows || counts.sharedPullRows)
+  const identityPresent = Boolean(sharedRecreationId || registry.length || counts.projectRows || counts.sharedPullRows)
   if (!identityPresent && selected.size) refuse()
   const fingerprint = createHash('sha256')
   for (const value of [...evidence, dependencies.hash]) fingerprint.update(value).update('\n')
@@ -348,9 +351,16 @@ async function deleteSheets(tx, { tenantId, projectNo }, plan, sheetWrites) {
   if (await sheetWrites.deleteDedicatedSheet() !== 1) refuse('STALE')
 }
 
-async function existsProjectRoot(tx, scope) {
+async function existsProjectRoot(tx, scope, { sharedRecreated = false, requireSharedTarget = false } = {}) {
   const { sheets, registry } = await discover(tx, scope)
-  if (registry.length) return true
+  // The deployment binding is global and may belong to another tenant. An explicit
+  // creation (and a later pull relying on it) must resolve this tenant's live shared sheet.
+  if (requireSharedTarget || (sharedRecreated && scope.boundTarget)) {
+    const bound = sheets.find(sheet => sheet.id === scope.boundTarget?.sheetId && sheet.category === 'sharedPullRows')
+    if (!bound || bound.deleted_at || bound.base_deleted_at ||
+        (scope.boundTarget.objectId && bound.object_id !== scope.boundTarget.objectId)) refuse()
+  }
+  if (sharedRecreated || registry.length) return true
   for (const sheet of sheets) {
     const key = sheet.category === 'projectRows' ? 'sourceProjectNo' : 'projectNo'
     if (sheet.category !== 'projectRows' && sheet.category !== 'sharedPullRows') continue

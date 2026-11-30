@@ -2,6 +2,12 @@
 
 [开发说明与模型规划](./stock-preparation-project-delete-development-20261127.md) · [设计与验收条件](./stock-preparation-project-delete-design-lock-20261127.md) · [PR 检查](https://github.com/zensgit/metasheet2/pull/7004/checks)
 
+## 共享表同号重建与重新拉取
+
+在 PostgreSQL 16 上运行项目删除与重建专项，36 项通过。共享表演练用合成 PLM 数据和真实 HTTP 接口。项目删除后，原定时任务跳过，PLM 读取次数保持不变。有拉取权限的普通租户成员主动重建、重新预览并确认后，共享表写入一条新的 PLM 记录。旧手填行未恢复，同表其他项目和另一租户的对照记录均保持原值。再次删除后，旧重建回执和旧写入令牌均被拒绝。
+
+Chromium 工作台验收 41 项通过，包含从首页按原项目号打开项目、确认重建、取消写入、重新预览到确认写入的操作。浏览器使用合成 HTTP 响应。前端相关 8 个 Vitest 文件共 373 项通过，含大 BOM 展开后确认写入。插件专项 39 项和定时调度 40 项通过。OpenAPI 安全校验、SDK 生成与一致性检查通过。
+
 ## PR #7004 复审后的本地验证
 
 受测代码为 `c9667f287`，已合入主线 `4b3358afb`。以下检查使用合成项目。数据库用例在本地 PostgreSQL 16 上执行，Chromium 用例使用真实工作台和合成 HTTP 响应。[对应的六条评审意见](https://github.com/zensgit/metasheet2/pull/7004#pullrequestreview-6106022467)

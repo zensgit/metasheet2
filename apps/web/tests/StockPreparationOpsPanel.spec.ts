@@ -1009,7 +1009,8 @@ describe('stockPrepAuditActionPlain(action, mode) (OP-13)', () => {
   it('the repair mode literal is the one the repair leg writes, under the CREATE action (no new action)', () => {
     const literal = /const STOCK_PREPARATION_PROJECT_SHEET_OPTION_REPAIR_AUDIT_MODE = '([a-z_]+)'/.exec(routesSource)?.[1]
     expect(literal).toBe('contract_options_synced')
-    expect(Object.keys(STOCK_PREP_AUDIT_ACTION_MODE_PLAIN.project_target_create)).toEqual([literal])
+    expect(Object.keys(STOCK_PREP_AUDIT_ACTION_MODE_PLAIN.project_target_create).sort()).toEqual([literal, 'shared_recreated'])
+    expect(stockPrepAuditActionPlain('project_target_create', 'shared_recreated')?.zh).toContain('共享备料表中重建了同号项目')
     expect(routesSource).toMatch(
       /action: STOCK_PREPARATION_PROJECT_TARGET_CREATE_AUDIT_ACTION,\s+subjectId: repaired\.row\.sheetId,\s+mode: STOCK_PREPARATION_PROJECT_SHEET_OPTION_REPAIR_AUDIT_MODE,/,
     )

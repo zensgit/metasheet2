@@ -245,6 +245,8 @@ const ROUTES = [
   ['GET', '/api/integration/stock-preparation/project-delete/access', 'stockPreparationProjectDeleteAccess'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/delete/preview', 'stockPreparationProjectDeletePreview'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/delete/confirm', 'stockPreparationProjectDeleteConfirm'],
+  ['GET', '/api/integration/stock-preparation/projects/:projectNo/shared-recreation', 'stockPreparationSharedRecreationStatus'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/shared-recreation', 'stockPreparationSharedRecreate'],
   ['GET', '/api/integration/stock-preparation/project-targets', 'stockPreparationProjectTargetList'],
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/target', 'stockPreparationProjectTargetGet'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/target', 'stockPreparationProjectTargetCreate'],
@@ -2489,6 +2491,8 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationProjectDeleteReceipt',
   'stockPreparationProjectDeletePreview',
   'stockPreparationProjectDeleteConfirm',
+  'stockPreparationSharedRecreationStatus',
+  'stockPreparationSharedRecreate',
   'stockPreparationProjectTargetCreate',
   'stockPreparationProjectTargetArchive',
   'stockPreparationProjectTargetRestore',
@@ -8287,6 +8291,8 @@ function requireStockPreparationAudit() {
       authorizeWithin: services.stockPreparationProjectDeleteAuthority,
       service: services.stockPreparationProjectDelete,
       tenantPrincipalDirectory,
+      requirePullAccess: req => requireAccess(req, STOCK_PREP_PULL),
+      sharedBoundTarget: () => tableActions.getDeploymentTarget(),
       resolveBoundTarget: async tenantId => {
         try {
           const action = await tableActions.getTableAction({ tenantId, actionId: PLM_STOCK_PREPARATION_ACTION_ID, targetPurpose: 'readiness' })

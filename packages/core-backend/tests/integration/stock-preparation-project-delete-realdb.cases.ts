@@ -5,6 +5,7 @@ import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { registerProjectDeleteRetentionCases } from './stock-preparation-project-delete-retention-realdb.cases'
 import { exerciseProjectDeleteDelivery } from './stock-preparation-project-delete-delivery-realdb.cases'
+import { exerciseSharedRecreation } from './stock-preparation-shared-recreation-realdb.cases'
 import { usePinnedServer } from '../utils/pinned-server'
 import { checkProjectDeleteRuntime } from './stock-preparation-project-delete-runtime-realdb.cases'
 import { registerProjectDeleteAdoptionCases } from './stock-preparation-project-delete-adoption-realdb.cases'
@@ -337,6 +338,20 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
 
     test('delivery rehearsal pulls through the scheduler, fills a manual row over HTTP, deletes both sources and exercises the unchanged schedule', async () => {
       await exerciseProjectDeleteDelivery(pinned, fixture, project(tenant(), 'delivery'))
+    }, 120000)
+
+    test('shared recreation explicitly releases only the latest cleanup for a fresh scheduled PLM pull', async ({ onTestFinished }) => {
+      const scope = newScope('shared-recreation')
+      const pullOperator = `recreate_operator_${randomUUID()}`
+      await q(`INSERT INTO users (id, email, name, password_hash, role, permissions, is_active, is_admin, activation_status)
+        VALUES ($1, $1 || '@example.test', $1, 'synthetic', 'user', $2::jsonb, true, false, 'activated')`,
+      [pullOperator, JSON.stringify(['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'])])
+      onTestFinished(async () => {
+        await q('DELETE FROM user_orgs WHERE user_id=$1', [pullOperator])
+        await q('DELETE FROM users WHERE id=$1', [pullOperator])
+      })
+      await q('INSERT INTO user_orgs (user_id,org_id,is_active) VALUES ($1,$2,true)', [pullOperator, scope.tenantId])
+      await exerciseSharedRecreation(pinned, fixture, scope, newScope(scope.projectNo), pullOperator)
     }, 120000)
 
     test('deletes rich-text history and fences stale sessions after same-sheet recreation while preserving a control record', async ({ onTestFinished }) => {

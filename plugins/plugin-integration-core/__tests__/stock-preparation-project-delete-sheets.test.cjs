@@ -94,6 +94,27 @@ test('uses the server-bound shared ownership column and keeps the legacy sheet a
   assert.equal(await existsProjectRoot(foreign.tx, scoped), false)
 })
 
+test('shared recreation proves the live deployment target and binds an empty project to its deletion receipt', async () => {
+  const bound = { ...owner, id: 'deployed', object_id: 'plm_stock_preparation_sandbox_shared' }
+  const scoped = { ...scope, boundTarget: { sheetId: bound.id, objectId: bound.object_id } }
+  const fixture = owners => sheetFixture({ registry: [], live: [], trash: [], owners }).tx
+  const now = await planSheets(fixture([bound]), scoped, false, 'first deletion')
+  const next = await planSheets(fixture([bound]), scoped, false, 'next deletion')
+  assert.ok(now.identityPresent)
+  assert.deepEqual(now.tables, [])
+  assert.notEqual(now.fingerprint, next.fingerprint)
+  assert.equal(await existsProjectRoot(fixture([bound]), scoped, { requireSharedTarget: true }), false)
+  assert.equal(await existsProjectRoot(fixture([bound]), scoped, { sharedRecreated: true }), true)
+  for (const invalid of [[], [{ ...bound, deleted_at: new Date() }], [{ ...bound, object_id: 'different' }],
+    [{ ...bound, base_deleted_at: new Date() }], [{ ...bound, project_id: 'foreign:integration-core' }]]) {
+    for (const options of [{ requireSharedTarget: true }, { sharedRecreated: true }]) {
+      await assert.rejects(existsProjectRoot(fixture(invalid), scoped, options), ambiguous)
+    }
+  }
+  await assert.rejects(existsProjectRoot(fixture([]), scope, { requireSharedTarget: true }), ambiguous)
+  assert.equal((await planSheets(fixture([]), scope, false, 'removed target')).identityPresent, true)
+})
+
 test('shared pull ownership checks both projects and the configured PLM key in live and recycled rows', async () => {
   const legacy = { ...owner, id: 'mapped-shared', object_id: 'bound' }
   const scoped = { ...scope, boundTarget: { sheetId: legacy.id, keyField: 'configuredKey',

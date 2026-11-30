@@ -25,6 +25,8 @@ function mount({ legacy = false } = {}) {
     stockPreparationProjectDelete: {
       async preview(input) { calls.push(['preview', input]); return { ...answer, challengeId: 'id', verificationCode: 'CODE' } },
       async confirm(input) { calls.push(['confirm', input]); deleted.add(input.projectNo); return answer },
+      async sharedRecreationStatus(input) { calls.push(['recreation status', input]); return answer },
+      async recreateShared(input) { calls.push(['recreate', input]); return answer },
     },
     async stockPreparationProjectDeletionStatus(scope) {
       calls.push(['deleted', scope]); return deleted.has(scope.projectNo)
@@ -126,6 +128,40 @@ test('disabled MVP persistence preserves its feature refusal before checking ten
   })
   assert.equal(reply.statusCode, 403)
   assert.equal(reply.body.error.code, 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED')
+})
+
+test('shared recreation requires a proven tenant and pull tier and never consults the source', async t => {
+  const route = BASE + '/projects/:projectNo/shared-recreation'
+  const { routes, calls, failSource } = mount({ legacy: true })
+  failSource()
+  const key = 'MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED'
+  const previous = process.env[key]
+  delete process.env[key]
+  t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+  const deletionId = '00000000-0000-4000-8000-000000000001'
+  const user = { id: 'puller', tenantId: 'tenant-A', permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'] }
+  const invoke = (method, extra = {}) => call(routes, method, route,
+    { ...request, user, body: method === 'POST' ? { deletionId } : {}, ...extra })
+  for (const method of ['GET', 'POST']) {
+    assert.equal((await invoke(method, { user: undefined })).statusCode, 401)
+    assert.equal((await invoke(method, { user: { ...user, permissions: ['stock-prep:read', 'stock-prep:operate'] } })).statusCode, 403)
+    assert.equal((await invoke(method, { authenticatedTenantId: undefined, headers: { 'x-tenant-id': 'tenant-A' } })).statusCode, 403)
+    assert.equal((await invoke(method, { query: { tenantId: 'tenant-B' } })).statusCode, 403)
+    assert.equal((await invoke(method, { headers: { 'x-tenant-id': 'tenant-B' } })).statusCode, 403)
+    assert.equal((await invoke(method, { params: { projectNo: '../outside' } })).statusCode, 422)
+    assert.equal((await invoke(method, { query: { projectNo: 'P-2' } })).statusCode, 422)
+  }
+  assert.equal((await invoke('POST', { body: { deletionId, bypass: true } })).statusCode, 422)
+  assert.ok(!calls.some(([action]) => ['source', 'recreate', 'recreation status'].includes(action)))
+  assert.equal((await invoke('GET', { query: { tenantId: 'tenant-A' } })).headers['Cache-Control'], 'no-store')
+  assert.equal((await invoke('POST')).statusCode, 200)
+  const events = calls.filter(([action]) => ['recreate', 'recreation status'].includes(action))
+  const scope = { actor: user.id, tenantId: 'tenant-A', projectNo: 'P-1', boundTarget: events[0][1].boundTarget }
+  assert.equal(scope.boundTarget.sheetId, 'synthetic-sheet')
+  assert.deepEqual(events, [['recreation status', scope], ['recreate', { ...scope, deletionId }]])
+  process.env[key] = 'true'
+  for (const method of ['GET', 'POST']) assert.equal((await invoke(method)).body.error.code, 'STOCK_PREPARATION_PROJECT_RECREATE_MODE')
+  assert.ok(!calls.some(([action]) => action === 'source'))
 })
 
 test('a committed deletion still stops the legacy scheduler after the cleanup switch is turned off', async t => {

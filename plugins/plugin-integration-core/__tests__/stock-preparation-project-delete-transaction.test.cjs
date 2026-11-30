@@ -19,7 +19,7 @@ function loadService() {
       },
       [`delete${key}`]: async tx => tx.query('delete ' + part),
       discoverProjectDeleteSheetScope: async () => ['scoped-sheet'], businessDeleteFenceKeys: () => [], runtimeFenceKeys: () => [],
-      existsProjectRoot: async tx => (await tx.query('plan sheets')).length > 0,
+      existsProjectRoot: async (tx, _scope, { sharedRecreated }) => sharedRecreated || (await tx.query('plan sheets')).length > 0,
     } }
   }
   try { return require('../lib/stock-preparation-project-delete.cjs').createStockPreparationProjectDelete } finally {
@@ -76,6 +76,7 @@ function fixture() {
           const ix = data.claims.findIndex(c => c.id === id && c.tenant === tenant && c.project === project && c.actor === actor && Date.parse(c.expires_at) > h.now)
           return ix < 0 ? [] : data.claims.splice(ix, 1)
         }
+        if (sql.startsWith('SELECT greatest(clock_timestamp(), max(created_at)')) return [{ delete_time: new Date(h.now).toISOString() }]
         if (sql.startsWith('INSERT INTO "integration_stock_prep_audit"')) {
           if (h.failAt === 'audit') throw new Error('sensitive audit error')
           if (h.failAt === 'suppressed_audit') return []
@@ -83,7 +84,12 @@ function fixture() {
           return [{ id: params[0] }]
         }
         if (sql.startsWith('SELECT to_regclass(')) return [{ installed: !h.preMigration }]
-        if (sql.startsWith('SELECT EXISTS (SELECT 1 FROM integration_stock_prep_audit')) return [{ present: data.audit.length > 0 }]
+        if (sql.startsWith('SELECT d.id, EXISTS')) {
+          const matches = data.audit.filter(r => r[1] === params[0] && r[3] === params[1])
+          const deletion = matches.findLast(r => r[4] === 'project_delete' && r[6] === 'confirmed')
+          return deletion ? [{ id: deletion[0], recreated: matches.some(r => r[4] === 'project_target_create'
+            && r[5] === deletion[0] && r[6] === 'shared_recreated') }] : []
+        }
         throw new Error('unexpected statement')
       } })
       h.data = data
@@ -204,11 +210,41 @@ test('mid-purge, audit failure, and a suppressed audit insert each roll back all
   h.failAt = null
   const counts = { sheets: 1, business: 1, runtime: 1 }
   assert.deepEqual(await h.service.confirm(confirmation(p)), { tenantId: 'T', projectNo: 'P', counts, auditId: 'audit-1' })
-  assert.deepEqual(h.data.audit, [['audit-1', 'T', null, 'P', 'project_delete', p.challengeId, 'confirmed', 'A', JSON.stringify({ counts })]])
+  assert.deepEqual(h.data.audit, [['audit-1', 'T', null, 'P', 'project_delete', p.challengeId, 'confirmed', 'A', JSON.stringify({ counts }), new Date(h.now).toISOString()]])
   assert.equal(await h.service.isDeleted(scope), true)
   h.data.sheets = 'recreated empty sheet'
   assert.equal(await h.service.isDeleted(scope), false)
   await reject(h.service.confirm(confirmation(p)), codes.challenge)
+})
+
+test('explicit shared recreation consumes the current deletion generation and survives an uncertain response', async () => {
+  const h = fixture()
+  delete h.data.sheets
+  const deleted = '00000000-0000-4000-8000-000000000001'
+  const next = '00000000-0000-4000-8000-000000000002'
+  const reopen = () => h.service.recreateShared({ ...scope, deletionId: deleted })
+  const state = (status, deletionId) => ({ tenantId: scope.tenantId, projectNo: scope.projectNo, status, deletionId })
+  assert.deepEqual(await h.service.sharedRecreationStatus(scope), state('ready', null))
+  await reject(reopen(), 'STOCK_PREPARATION_PROJECT_RECREATE_STALE')
+  h.data.audit.push([deleted, 'T', null, 'P', 'project_delete', 'first', 'confirmed', 'A'])
+  assert.deepEqual(await h.service.sharedRecreationStatus(scope), state('deleted', deleted))
+  h.locked = true
+  await reject(reopen(), codes.busy)
+  h.locked = false
+  h.failAt = 'suppressed_audit'
+  await reject(reopen(), codes.failed, 500)
+  assert.equal(await h.service.isDeleted(scope), true)
+  h.failAt = null
+  assert.deepEqual(await reopen(), state('ready', deleted))
+  assert.deepEqual(await reopen(), state('ready', deleted))
+  assert.equal(h.data.audit.length, 2)
+  assert.deepEqual(h.data.audit[1], ['audit-1', 'T', null, 'P', 'project_target_create', deleted, 'shared_recreated', 'A', '{}'])
+  assert.equal(await h.service.isDeleted(scope), false)
+  assert.equal(await h.service.wasDeleted(scope), true)
+  h.data.audit.push([next, 'T', null, 'P', 'project_delete', 'second', 'confirmed', 'A'])
+  assert.deepEqual(await h.service.sharedRecreationStatus(scope), state('deleted', next))
+  await reject(reopen(), 'STOCK_PREPARATION_PROJECT_RECREATE_STALE')
+  assert.equal(await h.service.isDeleted(scope), true)
 })
 
 test('activity holds shared project/tenant fallback keys across work and refuses a conflicting deletion before entering it', async () => {

@@ -1,7 +1,9 @@
 'use strict'
 
 const { isPlainObject, isValidStockPrepProjectNo } = require('./stock-preparation-common.cjs')
-const { resolveProvenOwnTenant } = require('./stock-preparation-operator-scope.cjs')
+const { resolveOperatorValueScope, resolveProvenOwnTenant } = require('./stock-preparation-operator-scope.cjs')
+const { STOCK_PREP_PULL } = require('./stock-preparation-workbench-access.cjs')
+const { stockPreparationProjectSheetsEnabled } = require('./stock-preparation-project-targets.cjs')
 
 function isProjectDeleteEnabled(env = process.env) {
   return env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED === 'true'
@@ -11,8 +13,8 @@ function refusal(status, code) {
   return Object.assign(new Error(code), { status, code })
 }
 
-function createProjectDeleteHandlers({ database, authorizeWithin, service, tenantPrincipalDirectory, resolveBoundTarget, sendOk }) {
-  function principal(req) {
+function createProjectDeleteHandlers({ database, authorizeWithin, service, tenantPrincipalDirectory, requirePullAccess, resolveBoundTarget, sharedBoundTarget, sendOk }) {
+  function principal(req, requiredTier) {
     const user = req.user || req.authUser
     if (!user || typeof user.id !== 'string' || !user.id.trim()) throw refusal(401, 'UNAUTHENTICATED')
     // jwt-middleware stamps this before it can backfill user.tenantId from a request header.
@@ -20,12 +22,13 @@ function createProjectDeleteHandlers({ database, authorizeWithin, service, tenan
     if (typeof req.authenticatedTenantId !== 'string' || !req.authenticatedTenantId.trim()) {
       throw refusal(403, 'OPERATOR_SCOPE_TENANT_REQUIRED')
     }
-    return resolveProvenOwnTenant({
+    const input = {
       user,
       authenticatedTenantId: req.authenticatedTenantId,
       explicitTenantIds: [req.body?.tenantId, req.query?.tenantId, req.headers?.['x-tenant-id']],
       tenantPrincipalDirectory,
-    })
+    }
+    return requiredTier ? resolveOperatorValueScope({ ...input, requiredTier }) : resolveProvenOwnTenant(input)
   }
 
   async function checkAuthority(scope) {
@@ -68,7 +71,28 @@ function createProjectDeleteHandlers({ database, authorizeWithin, service, tenan
     return sendOk(res, result)
   }
 
+  async function sharedRecreation(req, res, confirm) {
+    requirePullAccess(req)
+    const scope = await principal(req, STOCK_PREP_PULL)
+    if (stockPreparationProjectSheetsEnabled(process.env)) throw refusal(409, 'STOCK_PREPARATION_PROJECT_RECREATE_MODE')
+    const projectNo = req.params?.projectNo
+    const body = req.body === undefined ? {} : req.body
+    if (!isValidStockPrepProjectNo(projectNo) || !isPlainObject(body) ||
+        Object.keys(req.query || {}).some(key => key !== 'tenantId') ||
+        (req.query?.tenantId !== undefined && req.query.tenantId !== scope.tenantId) ||
+        (confirm ? Object.keys(body).length !== 1 || !Object.hasOwn(body, 'deletionId') : Object.keys(body).length !== 0)) {
+      throw refusal(422, 'STOCK_PREPARATION_PROJECT_RECREATE_INVALID')
+    }
+    const method = confirm ? service?.recreateShared : service?.sharedRecreationStatus
+    if (typeof method !== 'function') throw refusal(503, 'STOCK_PREPARATION_PROJECT_DELETE_UNAVAILABLE')
+    const input = { tenantId: scope.tenantId, actor: scope.actorId, projectNo, boundTarget: sharedBoundTarget() }
+    res.setHeader?.('Cache-Control', 'no-store')
+    return sendOk(res, await method(confirm ? { ...input, deletionId: body.deletionId } : input))
+  }
+
   return {
+    stockPreparationSharedRecreationStatus: (req, res) => sharedRecreation(req, res, false),
+    stockPreparationSharedRecreate: (req, res) => sharedRecreation(req, res, true),
     async stockPreparationProjectDeleteAccess(req, res) {
       if (!req.user && !req.authUser) throw refusal(401, 'UNAUTHENTICATED')
       res.setHeader?.('Cache-Control', 'no-store')

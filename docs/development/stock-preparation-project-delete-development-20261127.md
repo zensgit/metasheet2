@@ -36,6 +36,8 @@
 | `GET /api/integration/stock-preparation/project-delete/access` | 当前会话的可见性探测。 |
 | `POST /api/integration/stock-preparation/projects/{projectNo}/delete/preview` | 提交空对象，返回租户、项目、影响清单、验证码和过期时间。 |
 | `POST /api/integration/stock-preparation/projects/{projectNo}/delete/confirm` | 请求体只含 `challengeId`、`code`，成功返回数量和审计 ID。 |
+| `GET /api/integration/stock-preparation/projects/{projectNo}/shared-recreation` | 共享表模式下，当前租户的拉取人员可核实该项目是否已删除并取得对应的删除编号。 |
+| `POST /api/integration/stock-preparation/projects/{projectNo}/shared-recreation` | 接受本次 `deletionId`，允许该项目号重新拉取。重复确认同一次重建只记一条审计；项目再次删除后须重新确认。 |
 | 插件 `stock-preparation-project-delete*.cjs` | 控制挑战、活动锁、表及其依赖、业务台账、后台作业的盘点和清理。 |
 | 宿主 `stock-preparation-project-delete-authority.ts` | 要求登录凭据已证明当前租户，再在数据库事务内复核平台管理员和本租户有效成员身份。仅凭请求头选择租户会被拒绝，即便管理员是两个租户的成员。 |
 | 宿主 `stock-preparation-metadata-cache.ts` | 读取确定性编号表的缓存前核对实际表版本，防止另一进程在同号重建后给出旧字段或视图。 |
@@ -44,6 +46,14 @@
 同一预览绑定操作者、租户、项目、数据指纹。数据库时钟控制五分钟有效期。确认以原子方式领取验证码，重算盘点后在一个事务内删除数据并通过 `appendWithin` 写入 `project_delete`。审计保存操作者、时间、租户、项目和分类计数。已有调度从不可改写的成功审计与当前项目登记判断项目是否仍然缺失；关闭清理入口后，此判断继续生效。主动重建产生新的有效项目根记录。
 
 ## 启用与回退
+
+### 共享表交付清理后重新拉取
+
+1. 有拉取权限的人员在备料工作台输入原项目号，点「打开这个项目」，再点「从PLM拉取数据」。即使目录里已经没有该项目，也能手动输入原号。
+2. 工作台提示该号已删除时，核对当前租户与项目号，点「同号重建并预览 PLM」。这一步登记重建。原来为该项目启用的定时拉取从此可按原策略运行。
+3. 在本次手动拉取的预览中核对行数，点「确认写入」。选择「先不写」可保留已重建的项目号。后续拉取使用 PLM 的现有数据，删除前只在共享表里填写的备注等本地数据不会恢复。
+
+### 部署开关
 
 开关为 `STOCK_PREPARATION_PROJECT_DELETE_ENABLED`，默认关闭，只接受小写精确值 `true`。安排维护窗口，先暂停入口流量与后台消费、排空在途操作，并使旧应用副本离开服务，再用独立迁移任务升级数据库。旧应用的授权目录校验不能识别此次新增的协调函数，若旧副本在新 schema 上继续接收授权操作，会返回 503。启动新版本的全部副本后，先在删除入口关闭时验证管理员授权、工作台查询和调度预检，再恢复流量。升级后的副本即使关闭删除入口，也会在拉取、后台持久化及会写阅读凭据的 GET 请求期间持有活动锁，此时可以分别开启各副本的删除入口。旧版本二进制缺少这些协议，升级完成前应保持入口关闭。入口关闭可停止签发和确认。项目清理成功后没有业务级撤销。
 

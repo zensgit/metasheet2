@@ -256,6 +256,20 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: 'stock-prep-project-target-create',
   }),
   Object.freeze({
+    capability: 'projectTarget.sharedRecreationStatus',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/shared-recreation',
+    control: 'stock-prep-shared-recreation-status',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.sharedRecreate',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/shared-recreation',
+    control: 'stock-prep-shared-recreate',
+  }),
+  Object.freeze({
     // The tenant's registry rows (handles, enums, counts). OPERATE. Its control is the home page's
     // 「每个项目一张备料表」 line, which renders only when this list answered.
     capability: 'projectTarget.list',

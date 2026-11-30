@@ -1097,6 +1097,10 @@ function createStockPreparationTableActionRegistry({ actions, resolveSourceBindi
   }
 
   return {
+    getDeploymentTarget() {
+      const action = configs.get(PLM_STOCK_PREPARATION_ACTION_ID)
+      return action ? cloneJson(action.target) : null
+    },
     async listTableActions() {
       const action = configs.get(PLM_STOCK_PREPARATION_ACTION_ID)
       // Deliberately NOT binding-resolved: `publicActionMetadata` projects the action's SHAPE

@@ -297,6 +297,9 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   // on those surfaces in apps/web/tests/StockPreparationProjectTarget.spec.ts (PT-ALIGN).
   'stock-prep-project-target-status',
   'stock-prep-project-target-create',
+  // Both shared recreation controls appear on the pull panel after a deleted-number response.
+  'stock-prep-shared-recreation-status',
+  'stock-prep-shared-recreate',
   'stock-prep-project-target-list',
   // S4 (R-38): archive / restore live on 项目备料页's sheet-state line, PULL tier, rendered only on the
   // state the server says the action fits. Their alignment, both directions, per actor, is asserted

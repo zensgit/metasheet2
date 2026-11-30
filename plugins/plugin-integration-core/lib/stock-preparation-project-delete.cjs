@@ -21,7 +21,10 @@ const ERRORS = Object.freeze({
   challenge: [409, 'STOCK_PREPARATION_PROJECT_DELETE_CHALLENGE_INVALID'],
   failed: [500, 'STOCK_PREPARATION_PROJECT_DELETE_FAILED'],
   unavailable: [503, 'STOCK_PREPARATION_PROJECT_DELETE_UNAVAILABLE'],
+  recreateInvalid: [422, 'STOCK_PREPARATION_PROJECT_RECREATE_INVALID'],
+  recreateStale: [409, 'STOCK_PREPARATION_PROJECT_RECREATE_STALE'],
 })
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 
 function refusal(kind) {
   const [status, code] = ERRORS[kind]
@@ -73,7 +76,9 @@ async function lockData(tx, scope) {
 }
 
 async function planProject(tx, scope, confirming = false, prepareSheetWrites) {
-  let sheets = await planSheets(tx, scope, confirming)
+  const deletion = await latestDeletion(tx, scope)
+  const sharedRecreationId = deletion?.recreated ? deletion.id : null
+  let sheets = await planSheets(tx, scope, confirming, sharedRecreationId)
   let sheetWrites
   if (confirming) {
     if (typeof prepareSheetWrites !== 'function') throw refusal('unavailable')
@@ -84,7 +89,7 @@ async function planProject(tx, scope, confirming = false, prepareSheetWrites) {
     if (liveIds.length) {
       const held = await tx.query('SELECT id FROM meta_records WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE NOWAIT', [liveIds])
       if (held.length !== liveIds.length) throw refusal('stale')
-      sheets = await planSheets(tx, scope, confirming)
+      sheets = await planSheets(tx, scope, confirming, sharedRecreationId)
     }
   }
   const business = await planBusiness(tx, scope, sheets)
@@ -103,6 +108,24 @@ async function planProject(tx, scope, confirming = false, prepareSheetWrites) {
     fingerprint: digest([scope.tenantId, scope.projectNo, sheets.fingerprint, business.fingerprint, runtime.fingerprint]),
     tables: [...sheets.tables, ...(business.tables || [])].map(({ sheetId, name, kind, rowCount }) => ({ sheetId, name, kind, rowCount })),
   }
+}
+
+// Each successful delete consumes a challenge for that incarnation under the project lock.
+// Only a creation explicitly naming the newest committed delete reopens an empty shared project.
+async function latestDeletion(tx, { tenantId, projectNo }) {
+  const [deletion] = await tx.query(`SELECT d.id, EXISTS (
+      SELECT 1 FROM integration_stock_prep_audit c
+      WHERE c.tenant_id = d.tenant_id AND c.project_id = d.project_id
+        AND c.action = 'project_target_create' AND c.mode = 'shared_recreated' AND c.subject_id = d.id
+    ) AS recreated FROM integration_stock_prep_audit d
+    WHERE d.tenant_id = $1 AND d.project_id = $2 AND d.action = 'project_delete' AND d.mode = 'confirmed'
+    ORDER BY d.created_at DESC, d.id DESC LIMIT 1`, [tenantId, projectNo])
+  return deletion
+}
+
+async function sharedStatus(tx, scope, deletion, requireSharedTarget = false) {
+  const active = !deletion || await existsProjectRoot(tx, scope, { sharedRecreated: deletion.recreated, requireSharedTarget })
+  return { tenantId: scope.tenantId, projectNo: scope.projectNo, status: active ? 'ready' : 'deleted', deletionId: deletion?.id || null }
 }
 
 function mapError(error) {
@@ -125,6 +148,29 @@ function mapError(error) {
 
 function createStockPreparationProjectDelete({ database, auditStore, authorizeWithin } = {}) {
   if (!database?.transaction || !auditStore?.appendWithin || typeof authorizeWithin !== 'function') throw refusal('failed')
+
+  async function appendAudit(tx, entry) {
+    const scopedDb = createDb({ database: tx })
+    let deleteTime
+    if (entry.action === 'project_delete') {
+      // The latest receipt fences browser retries. Keep its database timestamp strictly
+      // increasing even across a clock correction, using PostgreSQL microsecond precision.
+      const [stamp] = await tx.query(`SELECT greatest(clock_timestamp(), max(created_at) + interval '1 microsecond')::text AS delete_time
+        FROM integration_stock_prep_audit WHERE tenant_id = $1 AND project_id = $2 AND action = 'project_delete' AND mode = 'confirmed'`,
+      [entry.tenantId, entry.projectId])
+      if (!stamp?.delete_time) throw refusal('failed')
+      deleteTime = stamp.delete_time
+    }
+    const audit = await auditStore.appendWithin({
+      async insertOne(table, row) {
+        const inserted = await scopedDb.insertOne(table, deleteTime ? { ...row, created_at: deleteTime } : row)
+        if (inserted.length !== 1 || inserted[0].id !== row.id) throw refusal('failed')
+        return inserted
+      },
+    }, entry)
+    if (!audit?.id) throw refusal('failed')
+    return audit
+  }
 
   async function transact(scope, operation, snapshot = false) {
     try {
@@ -213,18 +259,9 @@ function createStockPreparationProjectDelete({ database, auditStore, authorizeWi
       await deleteRuntime(tx, scope, plan.runtime, plan.sheets.dedicatedSheetId)
       await deleteBusiness(tx, scope, plan.business)
       await deleteSheets(tx, scope, plan.sheets, plan.sheetWrites)
-      const scopedDb = createDb({ database: tx })
-      const auditTransaction = {
-        async insertOne(table, row) {
-          const inserted = await scopedDb.insertOne(table, row)
-          if (inserted.length !== 1 || inserted[0].id !== row.id) throw refusal('failed')
-          return inserted
-        },
-      }
-      const audit = await auditStore.appendWithin(auditTransaction, {
+      const audit = await appendAudit(tx, {
         tenantId, projectId: projectNo, actor, action: 'project_delete', subjectId: challengeId, mode: 'confirmed', detail: { counts: plan.counts },
       })
-      if (!audit?.id) throw refusal('failed')
       return { tenantId, projectNo, counts: plan.counts, auditId: audit.id }
     })
     if (answer.refused) throw refusal(answer.refused)
@@ -251,16 +288,43 @@ function createStockPreparationProjectDelete({ database, auditStore, authorizeWi
       await tx.query('SET LOCAL row_security = off')
       const [snapshot] = await tx.query(`SELECT count(*)::text AS version,
           array_agg(DISTINCT project_id) FILTER (WHERE project_id = ANY($2::text[])) AS candidates
-        FROM integration_stock_prep_audit WHERE tenant_id = $1 AND action = 'project_delete'`, [tenantId, projectNos])
+        FROM integration_stock_prep_audit WHERE tenant_id = $1 AND (action = 'project_delete' AND mode = 'confirmed'
+          OR action = 'project_target_create' AND mode = 'shared_recreated')`, [tenantId, projectNos])
       const deleted = []
       for (const projectNo of snapshot.candidates || []) {
-        if (!(await existsProjectRoot(tx, { tenantId, projectNo, boundTarget }))) deleted.push(projectNo)
+        const scope = { tenantId, projectNo, boundTarget }
+        if ((await sharedStatus(tx, scope, await latestDeletion(tx, scope))).status === 'deleted') deleted.push(projectNo)
       }
       return { version: snapshot.version, deleted }
     })
   }
 
+  async function sharedRecreation(input, confirm) {
+    const scope = requireScope(input)
+    if (confirm && (typeof input.deletionId !== 'string' || !UUID.test(input.deletionId))) throw refusal('recreateInvalid')
+    try {
+      return await database.transaction(async client => {
+        const tx = transactionHandle(client, performance.now() + TRANSACTION_BUDGET_MS)
+        // Read the current generation AFTER acquiring the lock on POST, including when an
+        // earlier delete/recreate committed between beginning this transaction and taking the lock.
+        await tx.query(confirm ? 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED' : 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        await tx.query("SET LOCAL statement_timeout = '15s'")
+        await tx.query('SET LOCAL row_security = off')
+        if (confirm) await lockProjectActivity(tx, scope)
+        const deletion = await latestDeletion(tx, scope)
+        if (confirm && deletion?.id !== input.deletionId) throw refusal('recreateStale')
+        const state = await sharedStatus(tx, scope, deletion, true)
+        if (!confirm || state.status === 'ready') return state
+        await appendAudit(tx, { tenantId: scope.tenantId, projectId: scope.projectNo, actor: scope.actor,
+          action: 'project_target_create', mode: 'shared_recreated', subjectId: deletion.id, detail: {} })
+        return { ...state, status: 'ready' }
+      })
+    } catch (error) { throw mapError(error) }
+  }
+
   return { preview, confirm, receipt, deletionSnapshot,
+    sharedRecreationStatus: input => sharedRecreation(input, false),
+    recreateShared: input => sharedRecreation(input, true),
     wasDeleted: scope => withDeletionMarker(database, scope, async () => true),
     isDeleted: scope => isProjectDeleted(database, scope) }
 }
@@ -268,7 +332,7 @@ function createStockPreparationProjectDelete({ database, auditStore, authorizeWi
 // A scheduled legacy pull used to accept even an unregistered project. Only an actual deletion
 // changes that rule. A current registry, project ledger or shared pull root proves recreation.
 async function isProjectDeleted(database, scope) {
-  return withDeletionMarker(database, scope, async tx => !(await existsProjectRoot(tx, scope)))
+  return withDeletionMarker(database, scope, async (tx, deletion) => (await sharedStatus(tx, scope, deletion)).status === 'deleted')
 }
 
 async function withDeletionMarker(database, { tenantId, projectNo }, whenPresent) {
@@ -289,11 +353,8 @@ async function withDeletionMarker(database, { tenantId, projectNo }, whenPresent
       ) AS installed`)
       if (schema?.installed === false) return false
       if (schema?.installed !== true) throw refusal('unavailable')
-      const [marker] = await tx.query(`SELECT EXISTS (SELECT 1 FROM integration_stock_prep_audit
-        WHERE tenant_id = $1 AND project_id = $2 AND action = 'project_delete') AS present`, [tenantId, projectNo])
-      if (marker?.present === false) return false
-      if (marker?.present !== true) throw refusal('failed')
-      return whenPresent(tx)
+      const deletion = await latestDeletion(tx, { tenantId, projectNo })
+      return deletion ? whenPresent(tx, deletion) : false
     })
   } catch (error) { throw mapError(error) }
 }

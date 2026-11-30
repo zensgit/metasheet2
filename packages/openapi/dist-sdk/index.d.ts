@@ -12084,6 +12084,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/projects/{projectNo}/shared-recreation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check whether a deleted shared-table project can be recreated
+         * @description Requires pull permission in the authenticated tenant. A deleted result identifies the specific deletion the operator can confirm.
+         */
+        get: operations["getStockPreparationSharedProjectRecreation"];
+        put?: never;
+        /**
+         * Recreate the shared-table project for a confirmed deletion
+         * @description Requires pull permission in the authenticated tenant. Repeating the same confirmation is idempotent. A subsequent deletion requires a new confirmation. The operator can preview a fresh pull after recreation.
+         */
+        post: operations["recreateStockPreparationSharedProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/stock-preparation/snapshot-batches": {
         parameters: {
             query?: never;
@@ -28071,6 +28095,143 @@ export interface operations {
                 content?: never;
             };
             /** @description Cleanup authority unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getStockPreparationSharedProjectRecreation: {
+        parameters: {
+            query?: {
+                /** @description When supplied, must match the authenticated tenant. */
+                tenantId?: string;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current state for this project number */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            /** @enum {string} */
+                            status: "ready" | "deleted";
+                            /** Format: uuid */
+                            deletionId: string | null;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The deployment uses per-project sheets or the project is busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid project or request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tenant membership verification unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project state unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    recreateStockPreparationSharedProject: {
+        parameters: {
+            query?: {
+                /** @description When supplied, must match the authenticated tenant. */
+                tenantId?: string;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    deletionId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The shared-table project is ready for a new pull */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            /** @enum {string} */
+                            status: "ready";
+                            /** Format: uuid */
+                            deletionId: string;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Stale deletion */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid project or deletion reference */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tenant membership verification unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project recreation unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

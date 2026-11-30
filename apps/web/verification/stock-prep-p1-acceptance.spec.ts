@@ -67,6 +67,66 @@ async function tokenRgb(page: Page, token: string): Promise<string> {
 // ---------------------------------------------------------------------------
 
 test.describe('设计稿 §6.2 —— P1 验收', () => {
+  test('a puller reopens a deleted shared project from the home search and confirms a fresh PLM preview', async ({ page }) => {
+    const projectNo = 'SYN-DELETED-0003'
+    const deletionId = 'cee2e7f0-3ace-4ef6-8e8d-72bc29430155'
+    const calls: string[] = []
+    let recreated = false
+    let previews = 0
+    await installStockPrepRoutes(page, 'ready')
+    await page.route(`**/projects/${projectNo}/shared-recreation*`, async route => {
+      const request = route.request()
+      calls.push(request.method())
+      if (request.method() === 'POST') {
+        expect(request.postDataJSON()).toEqual({ deletionId })
+        recreated = true
+      }
+      await route.fulfill({ json: { ok: true, data: {
+        tenantId: SYN_TENANT_ID, projectNo, status: recreated ? 'ready' : 'deleted', deletionId,
+      } } })
+    })
+    await page.route('**/table-actions/*/dry-run-jobs*', async route => {
+      if (route.request().method() === 'GET' && !previews) return route.fallback()
+      if (!recreated) {
+        calls.push('refused')
+        return route.fulfill({ status: 409, json: { ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_ABSENT' } } })
+      }
+      if (route.request().method() === 'POST') {
+        calls.push('preview')
+        previews++
+        return route.fulfill({ status: 202, json: { ok: true, data: { status: 'running' } } })
+      }
+      return route.fulfill({ json: { ok: true, data: { status: 'succeeded', result: {
+        status: 'ready', canApply: true, dryRunToken: `fresh-${previews}`, counts: { add: previews + 1, manual_confirm: 0 },
+      } } } })
+    })
+    await page.route('**/table-actions/*/apply*', async route => {
+      expect(route.request().postDataJSON()).toEqual({ parameters: { projectNo }, confirm: { dryRunToken: 'fresh-2' } })
+      calls.push('apply')
+      await route.fulfill({ json: { ok: true, data: { status: 'succeeded', apply: { counts: { created: 3 } } } } })
+    })
+    await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&tab=home`)
+    await page.getByTestId('stock-prep-project-board-input').fill(projectNo)
+    await page.getByTestId('stock-prep-project-board-open').click()
+    const pull = page.getByTestId('stock-prep-project-sync-run')
+    await pull.click()
+    const reopen = page.getByTestId('stock-prep-shared-recreate')
+    await expect(reopen).toBeVisible()
+    expect(calls).toEqual(['refused', 'GET'])
+    await reopen.click()
+    const preview = page.getByTestId('stock-prep-project-sync-target-prompt-preview')
+    await expect(preview).toContainText('2')
+    expect(calls).toEqual(['refused', 'GET', 'POST', 'preview'])
+    await page.getByTestId('stock-prep-project-sync-target-prompt-cancel').click()
+    await expect(page.getByTestId('stock-prep-project-recreated')).toBeVisible()
+    await pull.click()
+    await expect(preview).toContainText('3')
+    expect(calls).toEqual(['refused', 'GET', 'POST', 'preview', 'GET', 'preview'])
+    await page.getByTestId('stock-prep-project-sync-target-prompt-confirm').click()
+    await expect(page.getByTestId('stock-prep-project-sync-verdict')).toHaveAttribute('data-verdict', 'imported')
+    expect(calls.at(-1)).toBe('apply')
+  })
+
   test('delivery cleanup removes the deleted project from a second browser after a fresh directory read', async ({ page, browser, baseURL }) => {
     const peer = await browser.newPage({ baseURL })
     let deleted = false

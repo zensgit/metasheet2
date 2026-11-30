@@ -4383,6 +4383,9 @@ export const STOCK_PREP_LARGE_BOM_PHASE_PLAIN: Record<string, StockPrepPlainEntr
     zh: '正在把展开出来的数据写进多维表…',
     en: 'Writing the expanded rows into the multitable…',
   }),
+  write_declined: Object.freeze({
+    zh: '已取消本次写入。需要时可以重新从 PLM 拉取。', en: 'This write was cancelled. You can pull from PLM again when ready.',
+  }),
   done: Object.freeze({
     zh: 'BOM 已经写进多维表',
     en: 'The BOM is in the multitable',
@@ -4522,6 +4525,9 @@ export const STOCK_PREP_AUDIT_ACTION_PLAIN: Record<string, StockPrepPlainText> =
 // the 词表 mirror (`STOCK_PREP_AUDIT_ACTION_PLAIN` keys = the store's actions) is untouched.
 export const STOCK_PREP_AUDIT_ACTION_MODE_PLAIN: Record<string, Record<string, StockPrepPlainText>> = Object.freeze({
   project_target_create: Object.freeze({
+    shared_recreated: Object.freeze({
+      zh: '在共享备料表中重建了同号项目', en: 'Recreated the project number in the shared preparation sheet',
+    }),
     contract_options_synced: Object.freeze({
       zh: '修补了一个项目的备料表（补齐选项 / 加锁 PLM 列）',
       en: "Repaired a project's stock-preparation sheet (filled in option lists / locked PLM columns)",
@@ -4618,6 +4624,15 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
   }),
   confirm_create_action: Object.freeze({ zh: '新建备料表并拉取', en: 'Create the sheet and pull' }),
   confirm_create_cancel: Object.freeze({ zh: '先不建', en: 'Not now' }),
+  cancelled_recreate_shared: Object.freeze({
+    zh: '已取消重建。项目号仍处于删除状态。', en: 'Recreation was cancelled. The project number is still deleted.',
+  }),
+  shared_recreation_unavailable: Object.freeze({
+    zh: '无法确认该项目号的重建状态。此次手动拉取已停止。',
+    en: 'The recreation status could not be verified. This manual pull has stopped.',
+    zhNext: '请核对项目号和当前租户，再从 PLM 拉取。',
+    enNext: 'Check the project number and current tenant, then pull from PLM again.',
+  }),
   cancelled_create: Object.freeze({
     zh: '没有新建,什么都没有改动。',
     en: 'Nothing was created, and nothing changed.',

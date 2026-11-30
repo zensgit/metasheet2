@@ -27806,6 +27806,153 @@ paths:
           description: Invalid request
         '503':
           description: Cleanup authority unavailable
+  /api/integration/stock-preparation/projects/{projectNo}/shared-recreation:
+    get:
+      operationId: getStockPreparationSharedProjectRecreation
+      summary: Check whether a deleted shared-table project can be recreated
+      description: >-
+        Requires pull permission in the authenticated tenant. A deleted result
+        identifies the specific deletion the operator can confirm.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - in: query
+          name: tenantId
+          description: When supplied, must match the authenticated tenant.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current state for this project number
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: object
+                    required:
+                      - tenantId
+                      - projectNo
+                      - status
+                      - deletionId
+                    properties:
+                      tenantId:
+                        type: string
+                      projectNo:
+                        type: string
+                      status:
+                        type: string
+                        enum:
+                          - ready
+                          - deleted
+                      deletionId:
+                        type: string
+                        format: uuid
+                        nullable: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: The deployment uses per-project sheets or the project is busy
+        '422':
+          description: Invalid project or request
+        '501':
+          description: Tenant membership verification unavailable
+        '503':
+          description: Project state unavailable
+    post:
+      operationId: recreateStockPreparationSharedProject
+      summary: Recreate the shared-table project for a confirmed deletion
+      description: >-
+        Requires pull permission in the authenticated tenant. Repeating the same
+        confirmation is idempotent. A subsequent deletion requires a new
+        confirmation. The operator can preview a fresh pull after recreation.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+        - in: query
+          name: tenantId
+          description: When supplied, must match the authenticated tenant.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - deletionId
+              properties:
+                deletionId:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: The shared-table project is ready for a new pull
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: object
+                    required:
+                      - tenantId
+                      - projectNo
+                      - status
+                      - deletionId
+                    properties:
+                      tenantId:
+                        type: string
+                      projectNo:
+                        type: string
+                      status:
+                        type: string
+                        enum:
+                          - ready
+                      deletionId:
+                        type: string
+                        format: uuid
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Stale deletion
+          incompatible project-sheet mode: null
+          or concurrent project operation: null
+        '422':
+          description: Invalid project or deletion reference
+        '501':
+          description: Tenant membership verification unavailable
+        '503':
+          description: Project recreation unavailable
   /api/integration/stock-preparation/snapshot-batches:
     get:
       summary: List a project's immutable BOM snapshot batches (stock-prep view 2)

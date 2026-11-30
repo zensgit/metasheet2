@@ -15,18 +15,20 @@ const harness = require('../../../../plugins/plugin-integration-core/__tests__/s
 const actionId = load('stock-preparation-table-actions').PLM_STOCK_PREPARATION_ACTION_ID
 type Scope = { tenantId: string; projectNo: string; actor: string }
 
-export async function exerciseProjectDeleteDelivery(pinned: PinnedServer, fixture: ProjectDeleteTestStack, scope: Scope) {
-  const { context, registry, service, db, auditStore, records } = fixture
-  const collision = { ...scope, projectNo: 'create-delete-race' }
-  const pause = createRegistryPause(registry, collision)
+export async function mountProjectPullHttp(pinned: PinnedServer, fixture: ProjectDeleteTestStack, scope: Scope,
+  { targetStore = fixture.registry, foreignTenant, pullOperator = scope.actor }:
+    { targetStore?: ProjectDeleteTestStack['registry']; foreignTenant?: string; pullOperator?: string } = {}) {
+  const { context, registry, service, db, auditStore } = fixture
   const projectId = scope.tenantId + ':integration-core'
-  const dedicated = await fixture.dedicated(scope, false)
-  const registered = await fixture.shared(scope)
   const envObjectId = 'plm_stock_preparation_sandbox_trial'
   const deployment = await load('stock-preparation-target-provisioning').ensureStockPreparationSandboxTarget({
     context, projectId, objectId: envObjectId, permission: 'admin',
   })
   expect(deployment.ready).toBe(true)
+  const options = await load('stock-preparation-option-sync').syncStockPreparationSandboxOptions({
+    context, projectId, objectId: envObjectId, permission: 'admin',
+  })
+  expect(options.ok).toBe(true)
 
   // The only external port is the synthetic in-memory PLM source. Plugin storage, the job token,
   // project registry, locks, audit, and multitable record writes all use production host bindings.
@@ -38,13 +40,25 @@ export async function exerciseProjectDeleteDelivery(pinned: PinnedServer, fixtur
     continuationStore, projectTargetStore: registry, projectWriteLock,
   })
   const app = express()
-  const token = ['synthetic', Buffer.from(JSON.stringify({ tenantId: scope.tenantId })).toString('base64url'), 'synthetic'].join('.')
+  const principals = new Map<string, { id: string; tenantId: string; role: string; permissions: string[] }>()
+  const read = ['stock-prep:read']
+  const pull = [...read, 'stock-prep:operate', 'stock-prep:pull']
+  const administer = [...pull, 'stock-prep:admin', 'multitable:read', 'multitable:write']
+  function credential(id: string, tenantId: string, role: string, permissions: string[]) {
+    const principal = { id, tenantId, role, permissions }
+    const bearer = ['synthetic', Buffer.from(JSON.stringify(principal)).toString('base64url'), 'synthetic'].join('.')
+    principals.set('Bearer ' + bearer, principal)
+    return bearer
+  }
+  const token = credential(scope.actor, scope.tenantId, 'admin', administer)
+  const reader = credential(pullOperator, scope.tenantId, 'user', read)
+  const puller = credential(pullOperator, scope.tenantId, 'user', pull)
+  const foreign = foreignTenant && credential(scope.actor, foreignTenant, 'admin', administer)
   app.use(express.json())
   app.use((req, res, next) => {
-    if (req.headers.authorization !== 'Bearer ' + token) { res.sendStatus(401); return }
-    const permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull', 'stock-prep:admin', 'multitable:read', 'multitable:write']
-    Object.assign(req, { user: { id: scope.actor, tenantId: scope.tenantId, role: 'admin', roles: ['admin'], permissions, perms: permissions },
-      authenticatedTenantId: scope.tenantId })
+    const user = principals.get(req.headers.authorization || '')
+    if (!user) { res.sendStatus(401); return }
+    Object.assign(req, { user: { ...user, roles: [user.role], perms: user.permissions }, authenticatedTenantId: user.tenantId })
     next()
   })
   let loseConfirmResponse = false
@@ -56,7 +70,10 @@ export async function exerciseProjectDeleteDelivery(pinned: PinnedServer, fixtur
       stockPrepApplySandbox: { enabled: true, allowedTargetObjectIds: [envObjectId] },
     }, api: { ...context.api, http: {
       addRoute(method: string, route: string, handler: RequestHandler) {
-        if (method === 'GET' && route.endsWith('/receipt/:challengeId')) { app.get(route, handler); return }
+        if (method === 'GET' && (route.endsWith('/receipt/:challengeId') || route.endsWith('/shared-recreation'))) {
+          app.get(route, handler)
+          return
+        }
         if (method.toUpperCase() !== 'POST') return
         if (![pullPrefix + 'dry-run', pullPrefix + 'apply'].includes(route)
           && !route.startsWith(pullPrefix + 'large-bom/expansion-jobs')
@@ -83,7 +100,7 @@ export async function exerciseProjectDeleteDelivery(pinned: PinnedServer, fixtur
     services: { ...base,
       externalSystemRegistry: { ...base.externalSystemRegistry, listExternalSystems: async () => [] },
       pipelineRegistry: { ...base.pipelineRegistry, listPipelines: async () => [] },
-      stockPreparationProjectTargetStore: pause.registry, stockPreparationProjectWriteLock: projectWriteLock,
+      stockPreparationProjectTargetStore: targetStore, stockPreparationProjectWriteLock: projectWriteLock,
       stockPreparationContinuationStore: continuationStore, stockPreparationRefreshGovernance: refresh,
       stockPreparationAuditStore: auditStore, stockPreparationProjectDelete: service,
       stockPreparationProjectDeleteAuthority: authorizeStockPreparationProjectDeleteWithin,
@@ -105,10 +122,23 @@ export async function exerciseProjectDeleteDelivery(pinned: PinnedServer, fixtur
     } finally { restore() }
     return lines.flatMap(line => line.trim().split('\n')).map(line => JSON.parse(line)).find(item => item.projectNo === scope.projectNo)
   }
+  const post = (path: string, as = token) => request(pinned.url()).post(path).set('Authorization', 'Bearer ' + as)
+  const get = (path: string, as = token) => request(pinned.url()).get(path).set('Authorization', 'Bearer ' + as)
+  const prefix = '/api/integration/stock-preparation/projects/' + scope.projectNo
+  return { post, get, reader, puller, foreign, prefix, source, runSchedule, pullResponses, target: deployment.target,
+    tableAction: '/api/integration/table-actions/' + actionId, dropConfirmResponse: (drop: boolean) => { loseConfirmResponse = drop } }
+}
+
+export async function exerciseProjectDeleteDelivery(pinned: PinnedServer, fixture: ProjectDeleteTestStack, scope: Scope) {
+  const { records, registry, auditStore } = fixture
+  const collision = { ...scope, projectNo: 'create-delete-race' }
+  const pause = createRegistryPause(registry, collision)
+  const dedicated = await fixture.dedicated(scope, false)
+  const registered = await fixture.shared(scope)
+  const { post, get, prefix, source, runSchedule, pullResponses, tableAction, dropConfirmResponse } =
+    await mountProjectPullHttp(pinned, fixture, scope, { targetStore: pause.registry })
   const old = process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
   process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = 'true'
-  const post = (path: string) => request(pinned.url()).post(path).set('Authorization', 'Bearer ' + token)
-  const prefix = '/api/integration/stock-preparation/projects/' + scope.projectNo
   try {
     await exerciseCreateDeleteOrdering(fixture, collision, pause, () => post('/api/integration/stock-preparation/projects/' + collision.projectNo + '/target').send({}))
     const run = await runSchedule()
@@ -130,7 +160,6 @@ export async function exerciseProjectDeleteDelivery(pinned: PinnedServer, fixtur
     const filled = await records.getRecord({ sheetId: dedicated.sheetId, recordId: manualId })
     expect(filled.data[dedicated.fields.idempotencyKey]).toBe('manual:v1:' + manualId)
 
-    const tableAction = '/api/integration/table-actions/' + actionId
     const parameters = { projectNo: scope.projectNo }
     const dry = await post(tableAction + '/dry-run').send({ parameters }).expect(200)
     const oldToken = { dryRunToken: dry.body.data.dryRunToken, dryRunRevision: dry.body.data.revision }
@@ -150,11 +179,11 @@ export async function exerciseProjectDeleteDelivery(pinned: PinnedServer, fixtur
     expect(impact.counts).toMatchObject({ dedicatedRows: 2, dedicatedSheets: 1, projectRows: 1 })
     const confirmation = { challengeId: impact.challengeId, code: impact.verificationCode }
     const receiptPath = prefix + '/delete/receipt/' + impact.challengeId
-    const readReceipt = () => request(pinned.url()).get(receiptPath).set('Authorization', 'Bearer ' + token)
+    const readReceipt = () => get(receiptPath)
     await readReceipt().expect(404)
-    loseConfirmResponse = true
+    dropConfirmResponse(true)
     await expect(post(prefix + '/delete/confirm').send(confirmation)).rejects.toMatchObject({ code: 'ECONNRESET' })
-    loseConfirmResponse = false
+    dropConfirmResponse(false)
     const receipt = (await readReceipt().expect(200)).body.data
     expect(receipt).toMatchObject({ tenantId: scope.tenantId, projectNo: scope.projectNo, counts: impact.counts })
     expect(receipt.auditId).toBeTruthy()
