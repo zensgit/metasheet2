@@ -22,7 +22,6 @@ const WRITERS = [
   ['tableActionConfirmationDecisionsReconcile', 'action', 'admin'],
   ['tableActionMvpPersist', 'auth', 'admin', 'parameters'],
   ['stockPreparationMvpSyncPersist', 'auth', 'admin'],
-  ['stockPreparationPlmBomSourceRun', 'auth', 'admin'],
   ['stockPreparationGenerationRun', 'auth', 'admin'],
   ['stockPreparationExceptionResolve', 'auth', 'admin'],
   ['stockPreparationExceptionBulkResolve', 'auth', 'admin'],

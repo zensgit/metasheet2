@@ -5632,8 +5632,8 @@ function requireStockPreparationAudit() {
     }
     return store
   }
-  // The ledger transaction alone cannot protect a census read made before it begins.
-  function withRulingActivity(tenantId, projectNo, operation) {
+  // Keep project reads and the writes based on them in the same deletion interval.
+  function withProjectWriterActivity(tenantId, projectNo, operation) {
     if (!projectWriterActivityRequired()) return operation()
     return withProjectDeleteActivity(projectWriterActivity, { tenantId, projectNo }, operation)
   }
@@ -11254,69 +11254,73 @@ function requireStockPreparationAudit() {
       // OD-2: ON derives the tenant from the AUTHENTICATED principal only (resolveTenantId would honor
       // a request tenantId for admins); OFF keeps today's read-only resolution byte-for-byte.
       const tenantId = autoPersistEnabled ? resolveAuthUserTenantId(req) : resolveTenantId(req, input)
-      const sourceRuntime = await loadStockPreparationReadonlySource(
-        req,
-        { ...input, tenantId },
-        'STOCK_PREPARATION_PLM_SOURCE_RUN_REQUEST_INVALID',
-      )
-      // T3b OD-3 amendment (owner P2): the value-level status vocabulary cannot catch a COMBINED
-      // mapping bypass (a config that maps some column onto the internal `missingChildBom` marker
-      // while also mapping an explicit lineStatus), so the approved CONFIG itself is structurally
-      // guarded here — after the config-store read that produced it, but BEFORE any source-adapter
-      // creation/read, provisioning, or persist I/O. Only the auto-persist path engages it: flag OFF
-      // keeps the read-only route byte-for-byte, including for configs this guard would reject.
-      if (autoPersistEnabled) assertPlmAutoPersistSourceConfigSafe(sourceRuntime.config)
-      const actor = user.id || user.email
-      const result = await runPlmBomReadonlySource({
-        permission: 'admin',
-        projectId: input.projectId,
-        sourceProjectNo: input.sourceProjectNo,
-        projectName: input.projectName,
-        syncRunId: input.syncRunId,
-        snapshotBatchId: input.snapshotBatchId,
-        snapshotVersion: input.snapshotVersion,
-        actor,
-        ...sourceRuntime,
-      })
-      const readProjection = publicReadonlySourceRunResult(result)
-      if (!autoPersistEnabled) {
-        // Flag OFF: the response is BYTE-FOR-BYTE today's read-only projection — no autoPersist field.
-        return sendOk(res, readProjection)
-      }
-      // Flag ON: bridge the server-side intake into the EXISTING sync-run persist within this request
-      // (OD-3 — the pure bridge is the only intake→persist projection; no direct cast/spread). The
-      // physical target derives from the auth tenant's staging project exactly like the sibling MVP
-      // persist route — the body projectId rides on the rows as a business key only (OD-2).
-      const targetProjectId = resolveIntegrationStagingProjectId(tenantId, undefined)
-      const persistInput = buildPlmSourcePersistInput({
-        request: {
+      const run = async () => {
+        const sourceRuntime = await loadStockPreparationReadonlySource(
+          req,
+          { ...input, tenantId },
+          'STOCK_PREPARATION_PLM_SOURCE_RUN_REQUEST_INVALID',
+        )
+        // T3b OD-3 amendment (owner P2): the value-level status vocabulary cannot catch a COMBINED
+        // mapping bypass (a config that maps some column onto the internal `missingChildBom` marker
+        // while also mapping an explicit lineStatus), so the approved CONFIG itself is structurally
+        // guarded here — after the config-store read that produced it, but BEFORE any source-adapter
+        // creation/read, provisioning, or persist I/O. Only the auto-persist path engages it: flag OFF
+        // keeps the read-only route byte-for-byte, including for configs this guard would reject.
+        if (autoPersistEnabled) assertPlmAutoPersistSourceConfigSafe(sourceRuntime.config)
+        const actor = user.id || user.email
+        const result = await runPlmBomReadonlySource({
+          permission: 'admin',
           projectId: input.projectId,
           sourceProjectNo: input.sourceProjectNo,
+          projectName: input.projectName,
           syncRunId: input.syncRunId,
           snapshotBatchId: input.snapshotBatchId,
           snapshotVersion: input.snapshotVersion,
-        },
-        intake: result.intake,
-      })
-      const autoPersist = await persistStockPreparationSyncRun({
-        context,
-        permission: 'admin',
-        recordsApi: getMultitableRecordsApi(),
-        provisioning: getMultitableProvisioning(),
-        targetProjectId,
-        lockTenantId: tenantId,
-        ...persistInput,
-      })
-      // OD-5: created overrides the read-only projector's fixed mode:'dry_run' / internalWriteExecuted:
-      // false (a real write happened — the response may never report "not written"); an exact replay is
-      // an internal NOOP and must say so (never a hard-coded internal-write claim just because the flag
-      // is ON). `autoPersist` is the persist's existing values-free evidence. 201 iff a row landed.
-      return sendOk(res, {
-        ...readProjection,
-        mode: autoPersist.persisted ? 'internal_persist' : 'internal_noop',
-        evidence: { ...readProjection.evidence, internalWriteExecuted: autoPersist.persisted },
-        autoPersist,
-      }, autoPersist.persisted ? 201 : 200)
+          actor,
+          ...sourceRuntime,
+        })
+        const readProjection = publicReadonlySourceRunResult(result)
+        if (!autoPersistEnabled) {
+          // Flag OFF: the response is BYTE-FOR-BYTE today's read-only projection — no autoPersist field.
+          return readProjection
+        }
+        // Flag ON: bridge the server-side intake into the EXISTING sync-run persist within this request
+        // (OD-3 — the pure bridge is the only intake→persist projection; no direct cast/spread). The
+        // physical target derives from the auth tenant's staging project exactly like the sibling MVP
+        // persist route — the body projectId rides on the rows as a business key only (OD-2).
+        const targetProjectId = resolveIntegrationStagingProjectId(tenantId, undefined)
+        const persistInput = buildPlmSourcePersistInput({
+          request: {
+            projectId: input.projectId,
+            sourceProjectNo: input.sourceProjectNo,
+            syncRunId: input.syncRunId,
+            snapshotBatchId: input.snapshotBatchId,
+            snapshotVersion: input.snapshotVersion,
+          },
+          intake: result.intake,
+        })
+        const autoPersist = await persistStockPreparationSyncRun({
+          context,
+          permission: 'admin',
+          recordsApi: getMultitableRecordsApi(),
+          provisioning: getMultitableProvisioning(),
+          targetProjectId,
+          lockTenantId: tenantId,
+          ...persistInput,
+        })
+        // OD-5: created overrides the read-only projector's fixed mode:'dry_run' / internalWriteExecuted:
+        // false (a real write happened — the response may never report "not written"); an exact replay is
+        // an internal NOOP and must say so (never a hard-coded internal-write claim just because the flag
+        // is ON). `autoPersist` is the persist's existing values-free evidence. 201 iff a row landed.
+        return {
+          ...readProjection,
+          mode: autoPersist.persisted ? 'internal_persist' : 'internal_noop',
+          evidence: { ...readProjection.evidence, internalWriteExecuted: autoPersist.persisted },
+          autoPersist,
+        }
+      }
+      const result = autoPersistEnabled ? await withProjectWriterActivity(tenantId, null, run) : await run()
+      return sendOk(res, result, result.autoPersist?.persisted ? 201 : 200)
     },
 
     // #3889: approved ERP/K3 readonly config -> pure material-cache intake shape summary. There is no
@@ -12751,7 +12755,7 @@ function requireStockPreparationAudit() {
         requiredTier: STOCK_PREP_ADMIN,
       })
       const tenantId = scope.tenantId
-      const row = await withRulingActivity(tenantId, projectNo, async () => {
+      const row = await withProjectWriterActivity(tenantId, projectNo, async () => {
         await requireStockPreparationAuditVocabulary(audit, audits.decisionAction, audits.decisionMigration, tenantId)
         const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
           tenantId,
@@ -12802,7 +12806,7 @@ function requireStockPreparationAudit() {
         requiredTier: STOCK_PREP_ADMIN,
       })
       const tenantId = scope.tenantId
-      const row = await withRulingActivity(tenantId, projectNo, async () => {
+      const row = await withProjectWriterActivity(tenantId, projectNo, async () => {
         await requireStockPreparationAuditVocabulary(audit, audits.decisionAction, audits.decisionMigration, tenantId)
         const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
           tenantId,
@@ -13090,101 +13094,104 @@ function requireStockPreparationAudit() {
       }
       const store = requireStockPreparationProjectPilot()
       const projectWriteLock = requireStockPreparationProjectWriteLock()
-      await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION, '101', tenantId)
-      const actor = user.id || user.email
-      const pilotRow = await readStockPreparationProjectPilotRow(store, { tenantId, projectNo })
-      if (!pilotRow) {
-        throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'this project has no registered stock-preparation sheet in your tenant', { field: 'projectNo' })
-      }
-      const { action, projectId, writeScope, readiness } = await evaluateStockPreparationProjectPilotReadiness({
-        tenantId,
-        workspaceId: null,
-        projectNo,
-        pilotRow,
-        store,
-      })
-      if (!readiness.ready) {
-        throw new StockPreparationPilotError(
-          409,
-          STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
-          'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
-          { version: readiness.version, failing: [...readiness.failing], partial: false },
-        )
-      }
-      const provisioning = getMultitableProvisioning()
-      await projectWriteLock.bumpGeneration(writeScope, { reason: 'pilot_enable', tenantId })
-      const outcome = await projectWriteLock.withProjectWriteLease(writeScope, { purpose: 'pilot_enable', runId: `pilot-enable:${crypto.randomUUID()}`, tenantId }, async () => {
-        // F-3, closed under the lease: readiness scanned the job store BEFORE the bump, so a checkpoint chunk
-        // that ran in between (it runs inside this same sheet lease, and persists its status before release)
-        // would be missed. Asked again HERE — no chunk can run while this lease is held, and an approval made
-        // before the bump can no longer run one (its binding is stale). Nothing is stamped or marked on a refusal.
-        const openScan = await countOpenLargeBomCheckpointApplyJobsForSheet({ storage: context.storage, sheetId: action.target.sheetId })
-        if (openScan.open !== 0 || openScan.unattributed !== 0) {
-          throw new StockPreparationPilotError(
-            409,
-            STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
-            'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
-            { version: readiness.version, failing: ['no_open_large_job'], partial: false },
-          )
+      const result = await withProjectWriterActivity(tenantId, projectNo, async () => {
+        await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION, '101', tenantId)
+        const actor = user.id || user.email
+        const pilotRow = await readStockPreparationProjectPilotRow(store, { tenantId, projectNo })
+        if (!pilotRow) {
+          throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'this project has no registered stock-preparation sheet in your tenant', { field: 'projectNo' })
         }
-        // S6-5b (readiness v7), closed under the lease the same way: a repair run begins only inside this sheet's
-        // lease, so one that began (and was left open) between the readiness read and this lease is seen HERE; while
-        // the lease is held none can begin. A store failure refuses too.
-        let noOpenRepairRun = false
-        try {
-          noOpenRepairRun = (await readStockPrepNoOpenSheetRepairRun({ sheetRepairStore: stockPreparationSheetRepairStore, tenantId, sheetId: action.target.sheetId, projectNo })) === true
-        } catch (error) {
-          noOpenRepairRun = false
-        }
-        if (!noOpenRepairRun) {
-          throw new StockPreparationPilotError(
-            409,
-            STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
-            'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
-            { version: readiness.version, failing: ['no_open_sheet_repair_run'], partial: false },
-          )
-        }
-        const stamp = await provisioning.closeSheetGridExport({ projectId, sheetId: action.target.sheetId, objectId: action.target.objectId, actorId: actor })
-        let audited = false
-        const mark = await store.markPilotEnabled({
+        const { action, projectId, writeScope, readiness } = await evaluateStockPreparationProjectPilotReadiness({
           tenantId,
+          workspaceId: null,
           projectNo,
-          actorId: actor,
-          readinessVersion: readiness.version,
-          // F-4(c): the audit row on the mark's own transaction handle — committed with the mark or not at all.
-          onMarked: async (trx) => {
-            await audit.appendWithin(trx, {
-              tenantId,
-              projectId: projectNo,
-              action: STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION,
-              subjectId: action.target.sheetId,
-              mode: 'enabled',
-              actor,
-              detail: {
-                objectId: action.target.objectId,
-                readinessVersion: readiness.version,
-                exportClosureAlreadyClosed: stamp && stamp.alreadyClosed === true,
-                generationBumped: true,
-              },
-            })
-            audited = true
-          },
+          pilotRow,
+          store,
         })
-        // A mark that landed without its row means the store skipped the hook — a wiring defect, said loudly.
-        if (mark.enabled === true && audited !== true) {
-          throw new HttpRouteError(500, 'AUDIT_STORE_UNAVAILABLE', 'the pilot mark landed without its in-transaction audit row')
+        if (!readiness.ready) {
+          throw new StockPreparationPilotError(
+            409,
+            STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
+            'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
+            { version: readiness.version, failing: [...readiness.failing], partial: false },
+          )
         }
-        return { stamp, mark }
+        const provisioning = getMultitableProvisioning()
+        await projectWriteLock.bumpGeneration(writeScope, { reason: 'pilot_enable', tenantId })
+        const outcome = await projectWriteLock.withProjectWriteLease(writeScope, { purpose: 'pilot_enable', runId: `pilot-enable:${crypto.randomUUID()}`, tenantId }, async () => {
+          // F-3, closed under the lease: readiness scanned the job store BEFORE the bump, so a checkpoint chunk
+          // that ran in between (it runs inside this same sheet lease, and persists its status before release)
+          // would be missed. Asked again HERE — no chunk can run while this lease is held, and an approval made
+          // before the bump can no longer run one (its binding is stale). Nothing is stamped or marked on a refusal.
+          const openScan = await countOpenLargeBomCheckpointApplyJobsForSheet({ storage: context.storage, sheetId: action.target.sheetId })
+          if (openScan.open !== 0 || openScan.unattributed !== 0) {
+            throw new StockPreparationPilotError(
+              409,
+              STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
+              'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
+              { version: readiness.version, failing: ['no_open_large_job'], partial: false },
+            )
+          }
+          // S6-5b (readiness v7), closed under the lease the same way: a repair run begins only inside this sheet's
+          // lease, so one that began (and was left open) between the readiness read and this lease is seen HERE; while
+          // the lease is held none can begin. A store failure refuses too.
+          let noOpenRepairRun = false
+          try {
+            noOpenRepairRun = (await readStockPrepNoOpenSheetRepairRun({ sheetRepairStore: stockPreparationSheetRepairStore, tenantId, sheetId: action.target.sheetId, projectNo })) === true
+          } catch (error) {
+            noOpenRepairRun = false
+          }
+          if (!noOpenRepairRun) {
+            throw new StockPreparationPilotError(
+              409,
+              STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
+              'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
+              { version: readiness.version, failing: ['no_open_sheet_repair_run'], partial: false },
+            )
+          }
+          const stamp = await provisioning.closeSheetGridExport({ projectId, sheetId: action.target.sheetId, objectId: action.target.objectId, actorId: actor })
+          let audited = false
+          const mark = await store.markPilotEnabled({
+            tenantId,
+            projectNo,
+            actorId: actor,
+            readinessVersion: readiness.version,
+            // F-4(c): the audit row on the mark's own transaction handle — committed with the mark or not at all.
+            onMarked: async (trx) => {
+              await audit.appendWithin(trx, {
+                tenantId,
+                projectId: projectNo,
+                action: STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION,
+                subjectId: action.target.sheetId,
+                mode: 'enabled',
+                actor,
+                detail: {
+                  objectId: action.target.objectId,
+                  readinessVersion: readiness.version,
+                  exportClosureAlreadyClosed: stamp && stamp.alreadyClosed === true,
+                  generationBumped: true,
+                },
+              })
+              audited = true
+            },
+          })
+          // A mark that landed without its row means the store skipped the hook — a wiring defect, said loudly.
+          if (mark.enabled === true && audited !== true) {
+            throw new HttpRouteError(500, 'AUDIT_STORE_UNAVAILABLE', 'the pilot mark landed without its in-transaction audit row')
+          }
+          return { stamp, mark }
+        })
+        return {
+          projectNo,
+          status: outcome.mark.pilot.status,
+          pilot: publicStockPreparationPilot(outcome.mark.pilot),
+          enabled: outcome.mark.enabled === true,
+          alreadyEnabled: outcome.mark.alreadyEnabled === true,
+          exportClosure: { closed: true, alreadyClosed: Boolean(outcome.stamp && outcome.stamp.alreadyClosed === true) },
+          readiness,
+        }
       })
-      return sendOk(res, {
-        projectNo,
-        status: outcome.mark.pilot.status,
-        pilot: publicStockPreparationPilot(outcome.mark.pilot),
-        enabled: outcome.mark.enabled === true,
-        alreadyEnabled: outcome.mark.alreadyEnabled === true,
-        exportClosure: { closed: true, alreadyClosed: Boolean(outcome.stamp && outcome.stamp.alreadyClosed === true) },
-        readiness,
-      })
+      return sendOk(res, result)
     },
 
     // ── 人工补充行 B4 — THE PER-SHEET SWITCH 「允许人工补充行」 (ADR adr-stock-prep-manual-rows-20261030 §4 / §5.3 / §8

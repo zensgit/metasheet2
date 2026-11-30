@@ -75,6 +75,47 @@ export function defineStockPreparationProjectDeleteWriterActivityRealDbCases() {
       }
     })
 
+    test('a pilot enable holds the project from its first registry read', async () => {
+      const pools = new PoolManager()
+      const main = pools.get()
+      const activity = createStockPreparationProjectWriterActivity(() => pools.getStockPreparationActivityPool().getInternalPool())
+      const tenantId = 'pilot-activity-' + randomUUID()
+      const projectNo = 'TARGET'
+      const replica = mountProjectSheetRoutes({ tenantId, projectNo, writerActivity: activity })
+      const held = latch()
+      const resume = latch()
+      let pending: Promise<unknown> | undefined
+      try {
+        replica.seedRegistryRow(projectNo)
+        const read = replica.projectTargetStore.getPilotState
+        replica.projectTargetStore.getPilotState = async (input: unknown) => {
+          const row = await read(input)
+          held.signal()
+          await resume.wait
+          return row
+        }
+        const enable: Promise<{ statusCode: number }> = call(replica.routes, 'POST',
+          '/api/integration/stock-preparation/projects/:projectNo/target/pilot', {
+            user: { id: 'pilot-admin', tenantId, permissions: ['stock-prep:admin'] },
+            authenticatedTenantId: tenantId, params: { projectNo }, body: { confirmProjectNo: projectNo },
+          })
+        pending = enable
+        await Promise.race([held.wait, enable.then(r => { throw Error('pilot exited before registry read: ' + r.statusCode) })])
+        const exclusive = (project: string) => main.transaction(tx => lockProjectActivity(tx, { tenantId, projectNo: project }))
+        await expect(exclusive(projectNo)).rejects.toMatchObject({ status: 409, code: 'STOCK_PREPARATION_PROJECT_DELETE_BUSY' })
+        await exclusive('CONTROL')
+        resume.signal()
+        expect(await enable).toMatchObject({ statusCode: 409, body: { error: { code: 'STOCK_PREP_PILOT_NOT_READY' } } })
+        await exclusive(projectNo)
+      } finally {
+        resume.signal()
+        try { await pending } finally {
+          replica.restore()
+          await pools.close()
+        }
+      }
+    })
+
     test('two simultaneous HTTP pulls on OFF replicas leave their entire business pool usable through source IO', async () => {
       vi.stubEnv('DB_POOL_MIN', '0')
       vi.stubEnv('DB_POOL_MAX', '2')
