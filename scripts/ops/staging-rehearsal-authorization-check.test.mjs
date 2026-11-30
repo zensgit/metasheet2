@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -259,6 +259,7 @@ function runMigration(t, {
   sha = targetSha,
   mode = 'success',
   receipt = positive,
+  receiptPathIsDirectory = false,
   baselineMode = 'success',
   baselineReceipt = baseline,
   provider,
@@ -394,6 +395,9 @@ run_target_fixture() {
           ;;
         REHEARSAL_AUTH_PHASE=migrated)
           note 'catalog-probe:migrated'
+          if [[ "$RECEIPT_PATH_IS_DIRECTORY" == true ]]; then
+            mkdir "$OUTPUT_DIR/$RECEIPT_NAME" || fail 'could not prepare the test receipt directory'
+          fi
           mode="$PROBE_MODE"
           receipt="$PROBE_RECEIPT"
           ;;
@@ -437,6 +441,7 @@ run_target_fixture() {
       BASELINE_MODE: baselineMode,
       BASELINE_RECEIPT: typeof baselineReceipt === 'string' ? baselineReceipt : JSON.stringify(baselineReceipt),
       RECEIPT_NAME: receiptName,
+      RECEIPT_PATH_IS_DIRECTORY: String(receiptPathIsDirectory),
       CLONE_DSN: cloneDsn,
       CLONE_OID: cloneOid,
       CLONE_ADDRS: cloneAddrs.join(' '),
@@ -479,6 +484,15 @@ test('the fixed candidate probes the restored baseline and the migrated clone be
   assert.deepEqual(result.imageRefs, Array(6).fill(publishedImage))
   assert.match(readFileSync(join(result.output, 'target-migration-image.txt'), 'utf8'),
     new RegExp(`^image=${publishedImage}$`, 'm'))
+})
+
+test('the fixed candidate blocks real apply when a valid migrated receipt cannot be written', t => {
+  const result = runMigration(t, { receiptPathIsDirectory: true })
+
+  assert.deepEqual(result.events, [...migratedClone, 'runtime-cleanup'])
+  assert.notEqual(result.status, 0, result.stderr)
+  assert.equal(statSync(join(result.output, receiptName)).isDirectory(), true)
+  assert.match(result.stderr, /rehearsal authorization check failed; stopping before staging apply/)
 })
 
 for (const [label, repoDigests] of [
