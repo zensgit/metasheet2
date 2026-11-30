@@ -2233,8 +2233,14 @@ action_migrate_rehearse() {
   local backend_dsn rehearsal_dsn
   backend_dsn="$(resolve_backend_database_url)"
   rehearsal_dsn="$(dsn_replace_database "$backend_dsn" "$REHEARSAL_DB")"
-  verify_rehearsal_authorization "$rehearsal_dsn" baseline \
-    || fail "restored clone does not match the measured authorization catalog; stopping before migration"
+  local baseline_match=true
+  if pilot_rehearsal_authorization_required; then
+    baseline_match="$(verify_rehearsal_authorization "$rehearsal_dsn" baseline)" \
+      || fail "unable to measure the restored clone authorization catalog; stopping before migration"
+    [[ "$baseline_match" == true || "$baseline_match" == false ]] \
+      || fail "invalid clone authorization baseline result; stopping before migration"
+    log "rehearsal: restored authorization catalog baseline_match=$baseline_match"
+  fi
 
   # Channel-independent isolation guard (review P2, round 6): the -e DATABASE_URL override
   # only isolates if migrate.js resolves its DSN from process.env (SECRET_PROVIDER=env).
@@ -2279,7 +2285,8 @@ action_migrate_rehearse() {
     || fail "rehearsal migrate run did not leave the rehearsal DB at pending=0 (see rehearsal-migrate-list-after.txt); staging DB was NOT touched, stopping per the runbook"
   assert_owner_exclusions_hold "$REHEARSAL_PG_USER" "$REHEARSAL_DB" rehearsal
 
-  verify_rehearsal_authorization "$rehearsal_dsn" migrated || fail "rehearsal authorization check failed; stopping before staging apply"
+  verify_rehearsal_authorization "$rehearsal_dsn" migrated "$baseline_match" \
+    || fail "rehearsal authorization check failed; stopping before staging apply"
   log "rehearsal: green — dropping ${REHEARSAL_DB} and the in-container dump copy"
   cleanup_rehearsal
   trap - EXIT HUP INT TERM
@@ -2316,13 +2323,19 @@ verify_rehearsal_authorization() {
   if [[ "$phase" == baseline ]]; then
     # Verify the complete catalog measured on staging before this upgrade.
     local baseline_digest='49ffece37de8bb24ce108156bb1803170fe96c6ccf64a7c8b3ea3183add50d34'
-    [[ "$rc" == 0 && "$receipt" == "{\"digest\":\"$baseline_digest\","* ]] || return 1
-    log "rehearsal: restored authorization catalog matches the measured baseline"
+    [[ "$rc" == 0 ]] || return 1
+    if [[ "$receipt" == "{\"digest\":\"$baseline_digest\","* ]]; then
+      printf 'true\n'
+    else
+      printf 'false\n'
+    fi
     return 0
   fi
-  [[ "$phase" == migrated ]] || return 1
-  printf '%s\n' "$receipt" > "${OUTPUT_DIR}/rehearsal-authorization.json" || return 1
-  [[ "$rc" == 0 && "$receipt" == *',"ordinary":true,"d21Ready":true,"supported":true}' ]]
+  local baseline_match="${3:-}"
+  [[ "$phase" == migrated && ( "$baseline_match" == true || "$baseline_match" == false ) ]] || return 1
+  # The image supplies the five validated catalog fields. The runner supplies the baseline comparison.
+  printf '%s,"baseline_match":%s}\n' "${receipt%\}}" "$baseline_match" > "${OUTPUT_DIR}/rehearsal-authorization.json" || return 1
+  [[ "$baseline_match" == true && "$rc" == 0 && "$receipt" == *',"ordinary":true,"d21Ready":true,"supported":true}' ]]
 }
 
 action_migrate_apply() {

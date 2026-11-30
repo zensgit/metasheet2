@@ -24,6 +24,7 @@ const digest = 'a'.repeat(64)
 const baseDigest = 'b'.repeat(64)
 const baselineDigest = '49ffece37de8bb24ce108156bb1803170fe96c6ccf64a7c8b3ea3183add50d34'
 const baseline = { digest: baselineDigest, baseDigest, ordinary: true, d21Ready: false, supported: false }
+const mismatchingBaseline = { ...baseline, digest, baseDigest: baselineDigest }
 const positive = { digest, baseDigest, ordinary: true, d21Ready: true, supported: true }
 
 function cloneClient({
@@ -463,15 +464,18 @@ const restoredClone = [
   'restore:pre-data', 'shim:set', 'restore:data', 'restore:post-data', 'shim:reset',
   'function-digest:staging', 'function-digest:clone', 'replication-role:reset',
 ]
+const migratedClone = [
+  ...restoredClone, 'catalog-probe:baseline', 'clone-migrate', 'clone-pending',
+  'exclusions:rehearsal', 'catalog-probe:migrated', 'clone-drop',
+]
 
 test('the fixed candidate probes the restored baseline and the migrated clone before real apply', t => {
   const result = runMigration(t, { repoDigests: `ghcr.io/archive/metasheet2-backend@${publishedDigest}\n${publishedImage}` })
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(result.events, [
-    ...restoredClone, 'catalog-probe:baseline', 'clone-migrate', 'clone-pending',
-    'exclusions:rehearsal', 'catalog-probe:migrated', 'clone-drop', 'apply', 'runtime-cleanup',
-  ])
-  assert.deepEqual(JSON.parse(readFileSync(join(result.output, receiptName), 'utf8')), positive)
+  assert.deepEqual(result.events, [...migratedClone, 'apply', 'runtime-cleanup'])
+  assert.deepEqual(JSON.parse(readFileSync(join(result.output, receiptName), 'utf8')), {
+    ...positive, baseline_match: true,
+  })
   assert.deepEqual(result.imageRefs, Array(6).fill(publishedImage))
   assert.match(readFileSync(join(result.output, 'target-migration-image.txt'), 'utf8'),
     new RegExp(`^image=${publishedImage}$`, 'm'))
@@ -491,11 +495,11 @@ for (const [label, repoDigests] of [
 }
 
 for (const [label, options] of [
-  ['wrong full digest with matching base digest', { baselineReceipt: { ...baseline, digest, baseDigest: baselineDigest } }],
   ['missing receipt', { baselineMode: 'empty' }],
   ['malformed receipt', { baselineReceipt: 'private-fixture' }],
   ['wrong receipt shape', { baselineReceipt: { ...baseline, d21Ready: 'false' } }],
   ['nonzero probe with matching receipt', { baselineMode: 'exit-failure' }],
+  ['nonzero probe with a mismatching digest', { baselineMode: 'exit-failure', baselineReceipt: mismatchingBaseline }],
   ['missing tool', { mode: 'missing' }],
 ]) {
   test(`the fixed candidate stops before clone migration on a baseline ${label}`, t => {
@@ -506,6 +510,32 @@ for (const [label, options] of [
     assert.deepEqual(result.imageRefs, Array(2 + probeEvents.length).fill(publishedImage))
     assert.equal(existsSync(join(result.output, receiptName)), false)
     assert.doesNotMatch(result.stdout + result.stderr, /private-fixture/)
+  })
+}
+
+for (const [label, { receipt = positive, mode, savesReceipt = true }] of [
+  ['a supported migrated catalog', {}],
+  ['an unsupported migrated catalog', { receipt: { ...positive, d21Ready: false, supported: false } }],
+  ['a nonzero migrated probe with a valid receipt', { mode: 'exit-failure' }],
+  ['a malformed migrated receipt', { receipt: 'private-fixture', savesReceipt: false }],
+  ['a migrated receipt with a forged baseline flag', { receipt: { ...positive, baseline_match: true }, savesReceipt: false }],
+]) {
+  test(`a baseline full digest mismatch blocks real apply after rehearsing ${label}`, t => {
+    const result = runMigration(t, {
+      baselineReceipt: mismatchingBaseline,
+      receipt,
+      mode,
+    })
+    assert.notEqual(result.status, 0, result.stderr)
+    assert.deepEqual(result.events, [...migratedClone, 'runtime-cleanup'])
+    assert.deepEqual(result.imageRefs, Array(6).fill(publishedImage))
+    assert.doesNotMatch(result.stdout + result.stderr, /private-fixture/)
+    const receiptPath = join(result.output, receiptName)
+    if (savesReceipt) {
+      assert.equal(readFileSync(receiptPath, 'utf8'), JSON.stringify({ ...receipt, baseline_match: false }) + '\n')
+    } else {
+      assert.equal(existsSync(receiptPath), false)
+    }
   })
 }
 
@@ -521,14 +551,12 @@ for (const [label, { savesReceipt = false, ...options }] of [
   test(`the fixed candidate stops and cleans up on a migrated receipt failure: ${label}`, t => {
     const result = runMigration(t, options)
     assert.notEqual(result.status, 0, result.stderr)
-    assert.deepEqual(result.events, [
-      ...restoredClone, 'catalog-probe:baseline', 'clone-migrate', 'clone-pending',
-      'exclusions:rehearsal', 'catalog-probe:migrated', 'clone-drop', 'runtime-cleanup',
-    ])
+    assert.deepEqual(result.events, [...migratedClone, 'runtime-cleanup'])
     assert.doesNotMatch(result.stdout + result.stderr, /private-fixture/)
     const receiptPath = join(result.output, receiptName)
     if (savesReceipt) {
-      assert.equal(readFileSync(receiptPath, 'utf8'), JSON.stringify(options.receipt ?? positive) + '\n')
+      const expected = { ...(options.receipt ?? positive), baseline_match: true }
+      assert.equal(readFileSync(receiptPath, 'utf8'), JSON.stringify(expected) + '\n')
     } else {
       assert.equal(existsSync(receiptPath), false)
     }
@@ -561,6 +589,7 @@ for (const provider of ['file', 'vault']) {
     assert.ok(!result.events.some(event => event.startsWith('catalog-probe:')))
     assert.deepEqual(result.events.slice(-3), ['clone-drop', 'apply', 'runtime-cleanup'])
     assert.deepEqual(result.imageRefs, Array(3).fill(`${backendRepo}:${sha}`))
+    assert.equal(existsSync(join(result.output, receiptName)), false)
   })
 }
 
