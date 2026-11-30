@@ -271,10 +271,10 @@ const EXPECTED: Record<string, Entry> = {
     ],
   },
   [`${B}/collab/yjs-websocket-adapter.ts`]: {
-    role: 'PROTECTED BOUNDARY. The record editing namespace: the handshake, every message and every send of record content to a record room are checked; an incoming change is applied only after its sender was checked. One send goes outside the delivery boundary on purpose: the invalidation notice, a control message without record content that tells subscribers their copy is no longer the shared one; it is sent to the whole record room also while deliveries are withheld. The resync notice to one subscriber that a relayed change did not reach is the same kind of control message.',
+    role: 'PROTECTED BOUNDARY. The record editing namespace checks the handshake, messages and delivery of record content. An invalidation notice carries no record content and can be sent while content delivery is withheld. It goes to subscribers of the invalidated record incarnation when its owner is known, or to the record room otherwise. A subscriber that missed a relayed change receives a resync notice.',
     // A failed record-incarnation lookup during the first sync step sends UNAVAILABLE to the requester.
     // The handler returns before encoding document state. yjs-hardening.test.ts covers the reply and retry.
-    counts: { socketIoImport: 1, namespace: 1, connectionHandler: 1, roomSend: 3, connectionRoomCall: 4, roomCall: 4, emit: 26 },
+    counts: { socketIoImport: 1, namespace: 1, connectionHandler: 1, roomSend: 3, connectionRoomCall: 5, roomCall: 5, emit: 26 },
     inbound: [
       // The transport of a handshake that is kept waiting: its close releases the waiter.
       'conn.once(\'close\')',
@@ -290,10 +290,11 @@ const EXPECTED: Record<string, Entry> = {
       'staging.on(\'afterTransaction\')',
     ],
     rooms: [
+      'socket.join(incarnationRoom(owner))',
       'socket.join(room)',
       'socket.leave(`yjs:${recordId}`)',
-      'socket.leave(`yjs:${recordId}`)',
-      'socket.leave(`yjs:${recordId}`)',
+      'socket.leave(incarnationRoom(owner))',
+      'socket.leave(incarnationRoom(previous))',
     ],
   },
   [`${B}/index.ts`]: {
