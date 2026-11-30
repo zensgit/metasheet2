@@ -97,7 +97,7 @@ const LOSSY_CELLS_LOCKED_SQL = 'SELECT id, data FROM meta_records WHERE sheet_id
 const PATCH_SHIFT_LEFT_SQL = 'UPDATE meta_fields SET "order" = "order" - 1 WHERE sheet_id = $1 AND "order" > $2 AND "order" <= $3 AND id <> $4 RETURNING id, "order"'
 // The retype convert's and undo's lock of every live row (field-retype-convert-execute.ts lockLiveRows), taken after the
 // field row: the hold point of FO-R1 / FO-R2. Built from the exported cell columns, so a drift leaves the hold unreached.
-const CONVERT_LIVE_ROWS_LOCKED_SQL = `SELECT id, version, data, ${FIELD_RETYPE_CONVERT_CELL_COLUMNS} FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE`
+const CONVERT_LIVE_ROWS_LOCKED_SQL = `SELECT id, version, data, yjs_incarnation, ${FIELD_RETYPE_CONVERT_CELL_COLUMNS} FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE`
 const CONVERT_FLAG = 'MULTITABLE_ENABLE_FIELD_RETYPE_CONVERT'
 
 type Response = { status: number; body: { ok?: boolean; error?: { code?: string }; data?: Record<string, unknown> } }

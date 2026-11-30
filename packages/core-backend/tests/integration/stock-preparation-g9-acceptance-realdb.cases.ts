@@ -1189,6 +1189,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       const RANK: Record<string, number> = { read: 1, operate: 2, pull: 3, admin: 4 }
       const EXPECTED_TIERS: Record<string, string> = {
         'confirmationQueue.export': 'operate',
+        'projectTarget.sharedRecreationStatus': 'pull',
+        'projectTarget.sharedRecreate': 'pull',
         'projectTarget.pilotRead': 'admin',
         'projectTarget.pilotEnable': 'admin',
         'projectTarget.pullBatchRead': 'admin',
@@ -1285,6 +1287,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         const receipt = 'g9_u03_read_receipt'
         const digest = 'g9_u03_content_digest'
         const bodies: Record<string, any> = {
+          // G9 uses project sheets. A qualified caller must reach the mode check even with a valid receipt.
+          'projectTarget.sharedRecreate': { deletionId: '00000000-0000-4000-8000-000000000001' },
           'refresh.confirm': { confirmProjectNo, holdId: ids.holdId, holdFingerprint: fp, comparisonFingerprint: fp, evidenceFingerprint: fp, readReceipt: receipt },
           'refresh.end': { confirmProjectNo, revision: 1, outcome: 'escalate_special_repair' },
           'refresh.changePlanConfirm': { confirmProjectNo, holdIds: [ids.holdId], holdSetFingerprint: fp, planFingerprint: fp, sourceContentDigest: digest, readReceipt: receipt },
@@ -1317,7 +1321,6 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           if (before !== undefined) process.env[SHEET_REPAIR_SWITCH] = before
         }
       }
-      const send = (entry: any, user: any, request: { params: any; body: any; query: any }) => repairSwitchOff(() => both(true, () => callRoute(st.routes, entry.method, entry.path, { user, ...request })))
       // The inert request (the admitted phase): made-up ids and an empty body — no admitted call changes anything.
       const inert = () => ({ params: paramsFor(BOGUS), query: {}, body: {} })
       const stTokens = async () => Number((await q(`SELECT count(*)::int AS n FROM plugin_kv WHERE plugin = 'plugin-integration-core' AND key LIKE 'integration:table-action:dry-run-token:%' AND value->>'writeScope' = $1`, [st.key])).rows[0].n)
@@ -1349,6 +1352,11 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         await handler({ user, body: request.body || {}, query: request.query || {}, params: request.params || {}, authenticatedTenantId }, res)
         return res
       })
+      const sharedRoutes = ['projectTarget.sharedRecreationStatus', 'projectTarget.sharedRecreate']
+      const send = (entry: any, user: any, request: { params: any; body: any; query: any }) => repairSwitchOff(() =>
+        sharedRoutes.includes(entry.id) && user.tenantId
+          ? claimedSend(entry, user, request, user.tenantId)
+          : both(true, () => callRoute(st.routes, entry.method, entry.path, { user, ...request })))
       // THIS tenant's ids — none may appear in a foreign answer of ANY status, except an id the caller itself sent.
       const tenantIds = [st.sheetId, st.objectId, ...(await st.rows()).map((row: any) => row.id), ...holdRows.map((row: any) => row.id), ...executionRows.map((row: any) => row.id), REAL.continuationId, REAL.changePlanId, REAL.componentHandle, REAL.acknowledgementId, ...ledgerIds]
       const leaks: string[] = []
@@ -1359,6 +1367,10 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       }
       // The control: THIS tenant's own puller / admin, on the same real ids, is answered with the data (the ids are real).
       const ownControl: Record<string, string> = {}
+      for (const id of sharedRoutes) {
+        const entry = drilled.find((route: any) => route.id === id)
+        ownControl[id] = answerOf(await send(entry, callers.puller, validRequest(entry, REAL)))
+      }
       for (const id of ['refresh.evidence', 'refresh.continuation', 'refresh.recover']) {
         const entry = drilled.find((route: any) => route.id === id)
         ownControl[id] = answerOf(await send(entry, st.users.puller, validRequest(entry, REAL)))
@@ -1575,6 +1587,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         // execution and refuses it as not unfinished; the review finds the plan and stops at the stale digest — never the
         // 404 a foreign caller must get.
         ownControl: {
+          'projectTarget.sharedRecreationStatus': '409:STOCK_PREPARATION_PROJECT_RECREATE_MODE',
+          'projectTarget.sharedRecreate': '409:STOCK_PREPARATION_PROJECT_RECREATE_MODE',
           'refresh.evidence': '200:-',
           'refresh.continuation': '200:-',
           'refresh.recover': '409:STOCK_PREP_REFRESH_EXECUTION_NOT_UNFINISHED',
