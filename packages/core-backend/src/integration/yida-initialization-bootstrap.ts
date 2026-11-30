@@ -9,8 +9,9 @@ import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from 
 // permanent seal (getYidaSealMaterialIssues in yida-initialization-runtime.ts).
 // DISABLED (Y2): a multi-target entry was called while INTEGRATION_YIDA_MULTI_TARGET_ENABLED is not exact 'true'.
 export type YidaInitializationCode = 'INPUT' | 'DENIED' | 'CONFLICT' | 'INACTIVE' | 'CANCELLED' | 'UNAVAILABLE'
-  | 'ENCRYPTION_NOT_READY' | 'DISABLED'
-const codes = new Set<unknown>(['INPUT', 'DENIED', 'CONFLICT', 'INACTIVE', 'CANCELLED', 'UNAVAILABLE', 'ENCRYPTION_NOT_READY', 'DISABLED'])
+  | 'ENCRYPTION_NOT_READY' | 'DISABLED' | 'FORM_READ_REQUIRED'
+const codes = new Set<unknown>(['INPUT', 'DENIED', 'CONFLICT', 'INACTIVE', 'CANCELLED', 'UNAVAILABLE', 'ENCRYPTION_NOT_READY', 'DISABLED',
+  'FORM_READ_REQUIRED'])
 const ownErrors = new WeakMap<object, YidaInitializationCode>()
 export class YidaInitializationError extends Error {
   readonly code: string
