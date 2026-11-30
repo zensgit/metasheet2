@@ -4,7 +4,7 @@
       {{ title }}
     </button>
     <dialog ref="dialog" class="sp-delete__dialog" aria-labelledby="stock-prep-project-delete-title"
-      data-testid="stock-prep-project-delete-dialog" @cancel.prevent="close">
+      data-testid="stock-prep-project-delete-dialog" @cancel.prevent="dismiss">
       <form class="sp-delete__form" @submit.prevent="confirm">
         <h2 id="stock-prep-project-delete-title">{{ title }}</h2>
         <p class="sp-delete__warning">
@@ -64,8 +64,8 @@
         </section>
         <div class="sp-delete__actions">
           <button v-if="mayDelete && receiptKey && !receipt" type="button" :disabled="readingReceipt" @click="checkReceipt" data-testid="stock-prep-project-delete-receipt">{{ bi('核实本次删除结果', 'Check this deletion') }}</button>
-          <button type="button" autofocus :disabled="phase === 'confirm'" @click="close">
-            {{ bi('取消', 'Cancel') }}
+          <button type="button" autofocus :disabled="phase === 'confirm'" data-testid="stock-prep-project-delete-dismiss" @click="dismiss">
+            {{ receipt ? bi('返回项目目录', 'Return to project directory') : bi('取消', 'Cancel') }}
           </button>
           <button v-if="error && retryAllowed" type="button" data-testid="stock-prep-project-delete-repreview" @click="loadPreview">
             {{ bi('重新预览', 'Preview again') }}
@@ -88,6 +88,7 @@ import { useLocale } from '../../../composables/useLocale'
 import { EXPLICIT_SESSION_ORG_KEY } from '../../../utils/explicitSessionOrg'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
+import { invalidateStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
 import {
   confirmStockPrepProjectDelete,
   previewStockPrepProjectDelete,
@@ -98,6 +99,7 @@ import {
 } from '../../../services/integration/stockPreparation/projectDelete'
 
 const props = withDefaults(defineProps<{ projectNo: string; scope?: IntegrationScope; disabled?: boolean }>(), { scope: () => ({}) })
+const emit = defineEmits<{ (event: 'receipt-closed'): void }>()
 const auth = useAuth()
 const { locale } = useLocale()
 const bi = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
@@ -180,6 +182,12 @@ function close(): void {
   phase.value = 'idle'
   dialog.value?.close()
   dialogOpen.value = false
+}
+
+function dismiss(): void {
+  const verified = receipt.value !== null
+  close()
+  if (verified) emit('receipt-closed')
 }
 
 function expire(): void {
@@ -298,7 +306,12 @@ async function checkReceipt(): Promise<void> {
   readingReceipt.value = true
   try {
     const result = await readStockPrepProjectDeleteReceipt(key.projectNo, key.tenantId, key.challengeId)
-    if (isCurrent(request)) { receipt.value = result; error.value = null }
+    if (isCurrent(request)) {
+      // A receipt describes the original deletion. The directory decides whether the project exists today.
+      invalidateStockPreparationOperatorHomeDirectory(props.scope)
+      receipt.value = result
+      error.value = null
+    }
   } catch (cause) {
     if (!isCurrent(request)) return
     if (cause instanceof StockPreparationConfirmApiError && [401, 403].includes(cause.status)) revokeAccess()
@@ -311,9 +324,12 @@ async function checkReceipt(): Promise<void> {
 function revokeAccess(): void {
   accessGeneration += 1
   mayDelete.value = false
-  if (!dialogOpen.value || phase.value === 'confirm') return
+  if (!dialogOpen.value) return
   generation += 1
   clearPreview()
+  receipt.value = null
+  receiptKey.value = null
+  readingReceipt.value = false
   phase.value = 'idle'
   retryAllowed.value = false
   error.value = ['当前无法使用项目删除。', 'Project deletion is unavailable for this session.']

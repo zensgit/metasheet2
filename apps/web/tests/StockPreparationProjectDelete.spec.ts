@@ -64,6 +64,7 @@ type Fixture = {
   preview?: () => Response | Promise<Response>
   confirm?: () => Response | Promise<Response>
   receipt?: () => Response | Promise<Response>
+  directoryProjectPresent?: () => boolean
   state?: 'pulled-only' | 'registered-only' | 'pulled-and-registered'
 }
 
@@ -86,8 +87,11 @@ function mockRoutes(fixture: Fixture = {}) {
     }
     if (pathname.endsWith('/operator/projects')) {
       const projects = [{ projectNo: NEIGHBOR, projectName: '保留示例', pendingDecisionCount: 0 }]
-      if (!deleted) projects.push({ projectNo: PROJECT, projectName: '删除示例', pendingDecisionCount: 0 })
-      return ok({ ...scope, directoryReady: true, ledgerReady: true, projectCount: projects.length, pendingProjectCount: 0, projects })
+      const present = fixture.directoryProjectPresent?.() ?? !deleted
+      if (present) projects.push({ projectNo: PROJECT, projectName: '删除示例', pendingDecisionCount: 0 })
+      const recent = new URLSearchParams(path.split('?')[1]).get('recentProjectNos')?.split(',')
+      const deletedRecentProjectNos = !present && recent?.includes(PROJECT) ? [PROJECT] : []
+      return ok({ ...scope, directoryReady: true, ledgerReady: true, projectCount: projects.length, pendingProjectCount: 0, projects, deletedRecentProjectNos })
     }
     if (pathname.endsWith('/project-targets')) return ok({ count: 0, limit: 200, items: [] })
     if (pathname.endsWith('/target')) {
@@ -258,6 +262,46 @@ describe('备料项目交付清理工作台', () => {
     expect(find('dialog')?.textContent).toContain('17')
     expect(callsFor('/delete/confirm')).toHaveLength(1)
     expect(callsFor('/receipt/synthetic-first-challenge')).toHaveLength(1)
+    mock.apiFetch.mockResolvedValue(failure(403, 'FORBIDDEN'))
+    window.dispatchEvent(new Event('focus'))
+    await vi.waitFor(() => expect(find('error')?.textContent).toContain('当前无法使用项目删除'))
+    expect(find('dialog')?.textContent).not.toContain('synthetic-receipt')
+    expect(find('dialog')?.textContent).not.toContain('synthetic-first-challenge')
+  })
+
+  it.each([false, true])('rereads directory membership after dismissing a verified receipt (recreated=%s)', async (recreated) => {
+    let present = true
+    const projectNo = ref('')
+    const deleted = vi.fn()
+    recordStockPrepProjectVisit(PROJECT, 'ready', scope)
+    mockRoutes({
+      confirm: () => {
+        present = recreated
+        return Promise.reject(new TypeError('connection lost after commit'))
+      },
+      receipt: () => ok({ ...scope, projectNo: PROJECT, counts: { dedicatedRows: 17 }, auditId: 'original-audit' }),
+      directoryProjectPresent: () => present,
+    })
+    mount(() => h(StockPreparationProjectBoardView, {
+      scope, projectNo: projectNo.value, onSelectProjectNo: (next: string) => { projectNo.value = next }, onProjectDeleted: deleted,
+    }))
+    await vi.waitFor(() => expect(root.querySelector('datalist')?.textContent).toContain('删除示例'))
+    projectNo.value = PROJECT
+    await vi.waitFor(() => expect(find<HTMLButtonElement>('open')?.disabled).toBe(false))
+    await click('open')
+    await vi.waitFor(() => expect(find('code')?.textContent).toBe(CODE))
+    await typeCode(CODE)
+    await click('confirm')
+    await vi.waitFor(() => expect(find('receipt')).not.toBeNull())
+    await click('receipt')
+    await vi.waitFor(() => expect(find('dialog')?.textContent).toContain('original-audit'))
+    await click('dismiss')
+    await vi.waitFor(() => expect(callsFor('/operator/projects').filter(([path]) => String(path).includes('includePullTargets=1'))).toHaveLength(2))
+    await vi.waitFor(() => expect(root.querySelector('datalist')?.textContent).toContain('保留示例'))
+    expect(Boolean(root.querySelector(`datalist option[value="${PROJECT}"]`))).toBe(recreated)
+    expect(readStockPrepRecentProjects(scope).some(entry => entry.projectNo === PROJECT)).toBe(recreated)
+    expect(deleted).not.toHaveBeenCalled()
+    expect(callsFor('/delete/confirm')).toHaveLength(1)
   })
 
   it('fails closed on a preview for the wrong project or with an expired code', async () => {

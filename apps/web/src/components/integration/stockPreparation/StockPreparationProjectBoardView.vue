@@ -51,6 +51,7 @@
         :project-no="openedProjectNo"
         :scope="scope"
         :disabled="busy || refreshing"
+        @receipt-closed="returnFromDeleteReceipt"
       />
     </div>
 
@@ -1907,14 +1908,23 @@ function goHome(): void {
   void loadBoard('')
 }
 
-const stopProjectDelete = onStockPrepProjectDeleteCommitted(({ projectNo, scope }) => {
-  if (scope.tenantId !== props.scope.tenantId) return
-  recentProjects.value = readStockPrepRecentProjects(props.scope)
+function resetProjectDirectory(): void {
   directoryGeneration += 1
   directory.value = null
   directoryLoaded.value = false
   projectTargetListGeneration += 1
   projectTargetList.value = null
+}
+
+function returnFromDeleteReceipt(): void {
+  resetProjectDirectory()
+  goHome()
+}
+
+const stopProjectDelete = onStockPrepProjectDeleteCommitted(({ projectNo, scope }) => {
+  if (scope.tenantId !== props.scope.tenantId) return
+  recentProjects.value = readStockPrepRecentProjects(props.scope)
+  resetProjectDirectory()
   if (projectNo !== openedProjectNo.value) {
     void loadDirectory()
     return
