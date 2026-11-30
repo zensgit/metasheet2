@@ -12,7 +12,7 @@
 
 ## 先检查，再覆盖
 
-回退前确认停机后同一 PM2 daemon 仍保留后端应用定义。若定义丢失或 daemon 已退出，保持暂停，由 owner 确定恢复路径。
+回退前确认停机后同一 PM2 daemon 仍保留后端应用定义。先用装前记录核对发布启动器默认环回 HTTP 端口的 `/health` 与 `/api/plugins` 路径。签收探针的 `MS_API` 只配置签收检查。若定义丢失、daemon 已退出或启动器默认路径未经确认，保持暂停，由 owner 确定恢复路径。
 
 在受控窗口运行 `Invoke-P3Rollback.ps1`。示例变量从本次已批准的发布记录与核对结果取得。R84 路径在核实 Class B 关闭后加入 `-LegacyClassBOff`。使用切包后的 `sql` 目录，其中既有生成的 `s06`、P4、P5 和旧单的 `r2`、`r3`，也有各探针匹配的 `_preamble.sql`。
 
