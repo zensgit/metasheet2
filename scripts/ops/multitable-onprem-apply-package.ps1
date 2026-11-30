@@ -96,6 +96,19 @@ function Write-Info {
   Write-Host "[multitable-onprem-apply-package] $Message"
 }
 
+function Test-StartHelperAcceptsEnvFile {
+  param([string]$Helper)
+
+  # Get-Command interprets brackets in the helper path as wildcards.
+  $tokens = $null
+  $parseErrors = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseFile($Helper, [ref]$tokens, [ref]$parseErrors)
+  if ($parseErrors.Count -gt 0) {
+    throw 'PACKAGE_START_HELPER_INVALID'
+  }
+  return ('EnvFile' -in $ast.ParamBlock.Parameters.Name.VariablePath.UserPath)
+}
+
 function Get-PackageStartOptions {
   param([string]$PackageRoot, [string]$LiveRoot, [string]$SelectedEnvFile)
 
@@ -107,14 +120,7 @@ function Get-PackageStartOptions {
   if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
     throw 'PACKAGE_START_HELPER_MISSING'
   }
-  # Get-Command interprets brackets in the helper path as wildcards.
-  $tokens = $null
-  $parseErrors = $null
-  $ast = [System.Management.Automation.Language.Parser]::ParseFile($helper, [ref]$tokens, [ref]$parseErrors)
-  if ($parseErrors.Count -gt 0) {
-    throw 'PACKAGE_START_HELPER_INVALID'
-  }
-  if ('EnvFile' -in $ast.ParamBlock.Parameters.Name.VariablePath.UserPath) {
+  if (Test-StartHelperAcceptsEnvFile -Helper $helper) {
     $dockerEnv = Join-Path $LiveRoot 'docker\app.env'
     if ($SelectedEnvFile -ne $dockerEnv -and
         ((Test-Path -LiteralPath $dockerEnv) -or (Test-Path -LiteralPath (Join-Path $PackageRoot 'docker\app.env')))) {
@@ -145,6 +151,23 @@ function Get-PackageStartOptions {
     throw 'PACKAGE_LEGACY_START_ENV_MISMATCH: use a package with -EnvFile startup support or a single unambiguous app.env'
   }
   return @{}
+}
+
+function Restart-RestoredPm2Service {
+  param([string]$LiveRoot, [string]$SelectedEnvFile)
+
+  $restoredHelper = Join-Path $LiveRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
+  if (-not (Test-Path -LiteralPath $restoredHelper -PathType Leaf)) {
+    throw "Missing restored PM2 startup helper: $restoredHelper"
+  }
+  if (Test-StartHelperAcceptsEnvFile -Helper $restoredHelper) {
+    & $restoredHelper -RootDir $LiveRoot -EnvFile $SelectedEnvFile
+  } else {
+    & $restoredHelper -RootDir $LiveRoot
+  }
+  if ($LASTEXITCODE -ne 0) {
+    throw 'restored pm2 startup failed'
+  }
 }
 
 function Resolve-StagingBase {
@@ -1310,15 +1333,8 @@ try {
 
       if ($rollbackErrors.Count -eq 0 -and $RestartService -ne '0') {
         try {
-          $restoredStartScript = Join-Path $resolvedRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
-          if (-not (Test-Path -LiteralPath $restoredStartScript)) {
-            throw "Missing restored PM2 startup helper: $restoredStartScript"
-          }
           Write-Info 'Restart restored PM2 service after package copy rollback'
-          & $restoredStartScript -RootDir $resolvedRoot
-          if ($LASTEXITCODE -ne 0) {
-            throw 'restored pm2 startup failed'
-          }
+          Restart-RestoredPm2Service -LiveRoot $resolvedRoot -SelectedEnvFile $resolvedEnvFile
         }
         catch {
           $preserveRollbackRoot = $true
@@ -1393,15 +1409,8 @@ try {
 
       if ($rollbackErrors.Count -eq 0 -and $RestartService -ne '0') {
         try {
-          $restoredStartScript = Join-Path $resolvedRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
-          if (-not (Test-Path -LiteralPath $restoredStartScript)) {
-            throw "Missing restored PM2 startup helper: $restoredStartScript"
-          }
           Write-Info 'Restart restored PM2 service after package rollback'
-          & $restoredStartScript -RootDir $resolvedRoot
-          if ($LASTEXITCODE -ne 0) {
-            throw 'restored pm2 startup failed'
-          }
+          Restart-RestoredPm2Service -LiveRoot $resolvedRoot -SelectedEnvFile $resolvedEnvFile
         }
         catch {
           $rollbackErrors += "restored service restart failed: $($_.Exception.Message)"

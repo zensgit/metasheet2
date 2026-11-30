@@ -16,7 +16,7 @@ $tokens = $null
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($ApplyScript, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { exit 7 }
-foreach ($functionName in @('Import-AppEnvFile', 'Get-PackageStartOptions')) {
+foreach ($functionName in @('Import-AppEnvFile', 'Test-StartHelperAcceptsEnvFile', 'Get-PackageStartOptions')) {
   $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $node.Name -eq $functionName }, $false)
   . ([scriptblock]::Create($definition.Extent.Text))

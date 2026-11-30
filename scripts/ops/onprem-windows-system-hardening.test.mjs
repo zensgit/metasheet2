@@ -1012,38 +1012,50 @@ for (const { description, liveFiles, stagedFiles, useExplicitEnv, reason } of [
   })
 }
 
-test('Windows apply env source keeps the legacy restored helper call on restart rollback', (t) => {
-  const fixture = createNoDepsApplyFixture('success', {
-    newStartScript: makeEnvRecordingStartScript({ supportsEnvFile: true, marker: 'NEW_START_MARKER', fail: true }),
-    oldStartScript: makeEnvRecordingStartScript({ supportsEnvFile: false, marker: 'OLD_START_MARKER' }),
-    liveFiles: { 'docker/app.env': 'METASHEET_TEST_APPLY_ENV_SOURCE=docker\n' },
-  })
-  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }))
+for (const [description, supportsEnvFile] of [
+  ['passes the literal selected env to the restored helper on restart rollback', true],
+  ['keeps the legacy restored helper call on restart rollback', false],
+]) {
+  test(`Windows apply env source ${description}`, (t) => {
+    const fixture = createNoDepsApplyFixture('success', {
+      newStartScript: makeEnvRecordingStartScript({ supportsEnvFile: true, marker: 'NEW_START_MARKER', fail: true }),
+      oldStartScript: makeEnvRecordingStartScript({ supportsEnvFile, marker: 'OLD_START_MARKER' }),
+      liveFiles: {
+        'docker/app.env': 'METASHEET_TEST_APPLY_ENV_SOURCE=docker\n',
+        ...(supportsEnvFile ? {
+          'app.env': 'METASHEET_TEST_APPLY_ENV_SOURCE=root\n',
+          'ecosystem.config.cjs': envSelectorEcosystem,
+        } : {}),
+      },
+    })
+    t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }))
+    const explicitEnv = supportsEnvFile ? path.join(fixture.root, 'operator [pilot]', 'app.env') : undefined
+    if (explicitEnv) writeFixtureFile(explicitEnv, 'METASHEET_TEST_APPLY_ENV_SOURCE=operator\n')
+    const source = explicitEnv ? 'operator' : 'docker'
+    const expectedObservation = {
+      explicitEnvFile: true,
+      selectedEnvFile: explicitEnv ?? path.join(fixture.liveRoot, 'docker/app.env'),
+      fileSource: source,
+      inheritedSource: source,
+    }
 
-  const result = runNoDepsApply(fixture, { runHealthcheck: false })
-  const output = `${result.stdout}\n${result.stderr}`
-  const dockerEnv = path.join(fixture.liveRoot, 'docker/app.env')
+    const result = runNoDepsApply(fixture, { runHealthcheck: false, envFile: explicitEnv })
+    const output = `${result.stdout}\n${result.stderr}`
 
-  assert.notEqual(result.status, 0, output)
-  assert.match(output, /NEW_START_FAILURE/)
-  assert.doesNotMatch(output, /PACKAGE_NO_DEPS_ROLLBACK_FAILED/)
-  assert.deepEqual(readEnvObservation(fixture.newStartMarker), {
-    explicitEnvFile: true,
-    selectedEnvFile: dockerEnv,
-    fileSource: 'docker',
-    inheritedSource: 'docker',
+    assert.notEqual(result.status, 0, output)
+    assert.match(output, /NEW_START_FAILURE/)
+    assert.doesNotMatch(output, /PACKAGE_NO_DEPS_ROLLBACK_FAILED/)
+    assert.deepEqual(readEnvObservation(fixture.newStartMarker), expectedObservation)
+    assert.deepEqual(readEnvObservation(fixture.oldStartMarker), {
+      ...expectedObservation,
+      explicitEnvFile: supportsEnvFile,
+    })
+    assert.equal(fs.readFileSync(path.join(fixture.liveRoot, 'payload.txt'), 'utf8'), 'old-payload')
+    assert.equal(fs.existsSync(path.join(fixture.liveRoot, 'new-only.txt')), false)
+    assert.equal(fs.existsSync(fixture.nodeCallMarker), false)
+    assert.equal(fs.existsSync(fixture.pnpmCallMarker), false)
   })
-  assert.deepEqual(readEnvObservation(fixture.oldStartMarker), {
-    explicitEnvFile: false,
-    selectedEnvFile: dockerEnv,
-    fileSource: 'docker',
-    inheritedSource: 'docker',
-  })
-  assert.equal(fs.readFileSync(path.join(fixture.liveRoot, 'payload.txt'), 'utf8'), 'old-payload')
-  assert.equal(fs.existsSync(path.join(fixture.liveRoot, 'new-only.txt')), false)
-  assert.equal(fs.existsSync(fixture.nodeCallMarker), false)
-  assert.equal(fs.existsSync(fixture.pnpmCallMarker), false)
-})
+}
 
 for (const [name, startMode, runHealthcheck] of [
   ['service restart failure', 'throw', false],
@@ -1096,25 +1108,41 @@ for (const [name, passingPath] of [
   })
 }
 
-test('InstallDeps=0 restores and restarts the previous runtime after a deterministic mid-overlay copy failure', () => {
-  const fixture = createNoDepsApplyFixture('success')
-  try {
+for (const [description, supportsEnvFile] of [
+  ['passes the selected docker env to the restored helper on copy rollback', true],
+  ['keeps legacy env discovery on copy rollback with both env files present', false],
+]) {
+  test(`Windows apply env source ${description}`, (t) => {
+    const fixture = createNoDepsApplyFixture('success', {
+      newStartScript: makeEnvRecordingStartScript({ supportsEnvFile: true, marker: 'NEW_START_MARKER' }),
+      oldStartScript: makeEnvRecordingStartScript({ supportsEnvFile, marker: 'OLD_START_MARKER' }),
+      liveFiles: {
+        'docker/app.env': 'METASHEET_TEST_APPLY_ENV_SOURCE=docker\n',
+        'app.env': 'METASHEET_TEST_APPLY_ENV_SOURCE=root\n',
+      },
+    })
+    t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }))
+
     const result = runNoDepsApplyWithCopyFailure(fixture)
     const output = `${result.stdout}\n${result.stderr}`
 
     assert.notEqual(result.status, 0, 'the injected copy failure must remain fail-closed')
     assert.match(output, /INJECTED_MID_OVERLAY_COPY_FAILURE/)
+    assert.doesNotMatch(output, /PACKAGE_NO_DEPS_ROLLBACK_FAILED/)
     assert.equal(fs.readFileSync(path.join(fixture.liveRoot, 'payload.txt'), 'utf8'), 'old-payload')
     assert.equal(fs.existsSync(path.join(fixture.liveRoot, 'new-only.txt')), false)
     assert.equal(fs.readFileSync(path.join(fixture.liveRoot, 'node_modules/preserved.marker'), 'utf8'), 'preserved')
     assert.equal(fs.existsSync(fixture.nodeCallMarker), false, 'RunMigrations=0 must never invoke node')
     assert.equal(fs.existsSync(fixture.pnpmCallMarker), false, 'InstallDeps=0 must never invoke pnpm')
     assert.equal(fs.existsSync(fixture.newStartMarker), false, 'copy failure must precede new-runtime restart')
-    assert.equal(fs.existsSync(fixture.oldStartMarker), true, 'copy rollback must restart the restored runtime')
-  } finally {
-    fs.rmSync(fixture.root, { recursive: true, force: true })
-  }
-})
+    assert.deepEqual(readEnvObservation(fixture.oldStartMarker), {
+      explicitEnvFile: supportsEnvFile,
+      selectedEnvFile: path.join(fixture.liveRoot, supportsEnvFile ? 'docker/app.env' : 'app.env'),
+      fileSource: supportsEnvFile ? 'docker' : 'root',
+      inheritedSource: 'docker',
+    })
+  })
+}
 
 test('InstallDeps=0 preserves the rollback backup when overlay restoration fails', () => {
   const fixture = createNoDepsApplyFixture('success')
