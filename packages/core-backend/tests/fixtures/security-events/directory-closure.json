@@ -1300,6 +1300,27 @@
       "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
     ],
     [
+      "scripts/ops/staging-rehearsal-authorization-check.cjs",
+      "createRequire",
+      "loader-reference",
+      "backend",
+      "6c950ac4cdb8ebe7bbaf466f325c93c99a6417dc6ef259e3b894a7ca3f6aa313"
+    ],
+    [
+      "scripts/ops/staging-rehearsal-authorization-check.cjs",
+      "createRequire",
+      "loader-reference",
+      "{ createRequire }",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/staging-rehearsal-authorization-check.cjs",
+      "require",
+      "loader-reference",
+      "<module>",
+      "cdc343b874a1bcd1adbe29b26877b5c39f97333a2c9155b6fbafc83b4da1c4f0"
+    ],
+    [
       "scripts/ops/stock-prep-acceptance-bootstrap.mjs",
       "createRequire",
       "loader-reference",
