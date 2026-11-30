@@ -29,6 +29,8 @@ export default defineConfig({
     // Most integration tests require database/external services and custom PluginLoader API.
     // Mock-DB integration tests (comment-flow, collab-ux-flow) can run without a live DB.
     exclude: [
+      'tests/integration/security-events-directory.db.test.ts',
+      'tests/integration/security-events-schema.db.test.ts',
       'tests/integration/admin-user-batch-review.db.test.ts',
       'tests/integration/admin-user-recycle-review.db.test.ts',
       // This suite has a dedicated isolated-PG runner with trust-on/off sentinels.
@@ -578,6 +580,8 @@ export default defineConfig({
       // DATABASE_URL-gated; excluded so the no-DB job cannot skip-green; whole-file wired into
       // the approval real-DB step (both points self-asserted inside the suite).
       'tests/integration/directory-activation-source-lock.db.test.ts',
+      // Sign-in integration coverage runs as a whole file in the approval real-DB step.
+      'tests/integration/dingtalk-container-login.db.test.ts',
       'tests/integration/dingtalk-identity-boundaries.db.test.ts',
       // D3 Rev 4.3 evidence-ledger migration: isolated-schema upgrade, replay with evidence,
       // fail-before-DDL weak-data guard, FK/trigger invariants, and ownership-safe down.
