@@ -655,6 +655,60 @@ function GroupOk([string]$scriptUnderTest, [string]$g) {
   return $false
 }
 
+$timeoutProbe = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $script).Path) 'Test-P3MigrationTimeouts.ps1'
+$timeoutPackage = Join-Path $base 'timeout-package'
+$timeoutPool = Join-Path $timeoutPackage 'packages\core-backend\dist\src\integration\db'
+$timeoutInstall = Join-Path $base 'timeout-live'
+New-Item -ItemType Directory -Path $timeoutPool, (Join-Path $timeoutInstall 'docker') -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $timeoutPool 'connection-pool.js'), @'
+exports.poolManager = {
+  get() {
+    return { getInternalPool: () => ({
+      options: { query_timeout: Number(process.env.DB_QUERY_TIMEOUT) },
+      query(sql) {
+        if (!sql.trim().startsWith('select ') || !sql.includes('from pg_settings') ||
+            process.env.DATABASE_URL !== 'postgres://SENTINELDOCKER' ||
+            !process.cwd().endsWith('timeout-live')) {
+          throw new Error('SENTINELPROBE')
+        }
+        return { rows: [{ statement_timeout: Number(process.env.TEST_SERVER_MS), lock_timeout: 0 }] }
+      },
+    }) }
+  },
+  close() {},
+}
+'@, $utf8)
+$timeoutCases = @(
+  @{ name = 'bounded'; query = 30000; statement = 30000; expected = 0 },
+  @{ name = 'server-too-long'; query = 30000; statement = 30001; expected = 2 },
+  @{ name = 'server-off'; query = 30000; statement = 0; expected = 2 },
+  @{ name = 'client-too-long'; query = 30001; statement = 30000; expected = 2 },
+  @{ name = 'client-off'; query = 0; statement = 30000; expected = 2 }
+)
+$originalDatabaseUrl = $env:DATABASE_URL
+$originalQueryTimeout = $env:DB_QUERY_TIMEOUT
+foreach ($timeoutCase in $timeoutCases) {
+  $dockerLines = @('DATABASE_URL="postgres://SENTINELDOCKER"', "DB_QUERY_TIMEOUT=$($timeoutCase.query)",
+    "TEST_SERVER_MS=$($timeoutCase.statement)")
+  [IO.File]::WriteAllLines((Join-Path $timeoutInstall 'docker\app.env'), $dockerLines, $utf8)
+  $env:DATABASE_URL = 'postgres://SENTINELLAUNCH'
+  $env:DB_QUERY_TIMEOUT = '1'
+  $output = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $timeoutProbe `
+    -PackageRoot $timeoutPackage -InstallRoot $timeoutInstall -ApprovedWaitMs 30000)
+  $expectedLine = if ($timeoutCase.expected -eq 0) {
+    'P3_MIGRATION_TIMEOUT status=pass statement=bounded query=bounded lock=off'
+  } else { 'P3_MIGRATION_TIMEOUT status=STOP' }
+  if ($LASTEXITCODE -eq $timeoutCase.expected -and $output.Count -eq 1 -and $output[0] -ceq $expectedLine -and
+      $env:DATABASE_URL -ceq 'postgres://SENTINELLAUNCH' -and $env:DB_QUERY_TIMEOUT -ceq '1') {
+    $pass++
+  } else {
+    'FAIL migration timeout test ' + $timeoutCase.name
+    $fail++
+  }
+}
+$env:DATABASE_URL = $originalDatabaseUrl
+$env:DB_QUERY_TIMEOUT = $originalQueryTimeout
+
 if ($Mutants) {
   $src = [System.IO.File]::ReadAllText($script)
   $pm2Resolver = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $script).Path) 'P3-Pm2Resolution.ps1'
