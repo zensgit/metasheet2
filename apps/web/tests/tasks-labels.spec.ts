@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp } from 'vue'
+import { computed, createApp, h, nextTick, ref, type App as VueApp } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 
 /**
@@ -219,7 +219,7 @@ const { setLocale } = useLocale()
 // Same widened CJK class as templateDetailI18n.spec.ts (CJK Unified Ideographs + CJK Symbols /
 // Punctuation + Halfwidth-and-Fullwidth Forms): the fullwidth brackets count, so the EN due
 // display must use ASCII ones.
-const CJK = /[　-〿一-鿿＀-￯]/
+const CJK = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/
 
 // Same sweep as templateDetailI18n.spec.ts: the whole rendered text, plus every aria-label /
 // placeholder / title attribute a plain textContent check would miss.
@@ -313,6 +313,8 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 // Mount helpers
 // ---------------------------------------------------------------------------------------------
 
+const RootShell = { name: 'RootShell', render: () => h(RouterView) }
+
 let app: VueApp<Element> | null = null
 let container: HTMLDivElement | null = null
 let router: Router | null = null
@@ -331,10 +333,6 @@ async function mountViewAt(path: string): Promise<HTMLElement> {
       { path: '/tasks', component: TasksView },
       { path: '/tasks/:id', component: TasksView },
     ],
-  })
-  const RootShell = defineComponent({
-    name: 'RootShell',
-    render: () => h(RouterView),
   })
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -356,10 +354,6 @@ async function mountSettingsPage(): Promise<HTMLElement> {
       { path: '/tasks/settings', component: TasksSettingsView },
       { path: '/tasks/:id', component: TasksView },
     ],
-  })
-  const RootShell = defineComponent({
-    name: 'RootShell',
-    render: () => h(RouterView),
   })
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -1734,10 +1728,6 @@ async function mountListPage(path = '/task-lists/tl_1'): Promise<HTMLElement> {
       { path: '/task-lists/:id', component: TaskListView },
     ],
   })
-  const RootShell = defineComponent({
-    name: 'RootShell',
-    render: () => h(RouterView),
-  })
   container = document.createElement('div')
   document.body.appendChild(container)
   app = createApp(RootShell)
@@ -2620,12 +2610,16 @@ describe('creating a task in a list — locale changes', () => {
     expect(must(el, 'list-create-submit').textContent?.trim()).toBe('Create and add to list')
     typeInto(el, 'list-create-title', 'One')
     await submitForm(el, 'list-create-form')
-    expect(must(el, 'list-create-message').textContent?.trim()).toBe('Task created. Could not add it to this list.')
+    expect(must(el, 'list-create-message').textContent?.trim()).toBe('The task was created, but it was not added to this list. One')
+    expect(must(el, 'list-create-task-link').getAttribute('href')).toBe('/tasks/t2')
     expect(must(el, 'list-create-submit').textContent?.trim()).toBe('Retry adding to list')
+    expect(must(el, 'list-create-cancel').textContent?.trim()).toBe('Cancel')
     setLocale('zh-CN')
     await flush()
     expect(form.querySelector('label')?.textContent).toBe('新建任务标题')
-    expect(must(el, 'list-create-message').textContent?.trim()).toBe('任务已创建，加入清单失败。')
+    expect(must(el, 'list-create-message').textContent?.trim()).toBe('任务已创建，但没有加入这个清单。 One')
+    expect(must(el, 'list-create-task-link').getAttribute('href')).toBe('/tasks/t2')
     expect(must(el, 'list-create-submit').textContent?.trim()).toBe('重试加入')
+    expect(must(el, 'list-create-cancel').textContent?.trim()).toBe('取消')
   })
 })

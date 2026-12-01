@@ -84,8 +84,6 @@ import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 // Fixtures and the fake backend
 // ---------------------------------------------------------------------------------------------
 
-type Role = 'read' | 'edit' | 'owner'
-
 function listBody(id: string, over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id,
@@ -226,7 +224,7 @@ async function mountAt(path: string): Promise<HTMLElement> {
       { path: '/task-lists/:id', component: TaskListView },
     ],
   })
-  const RootShell = defineComponent({ name: 'RootShell', render: () => h(RouterView) })
+  const RootShell = { name: 'RootShell', render: () => h(RouterView) }
   container = document.createElement('div')
   document.body.appendChild(container)
   app = createApp(RootShell)
@@ -1978,10 +1976,36 @@ describe('creating a task in the current list', () => {
   const writeBodies = () => writes().map(([path, init]) => [path, JSON.parse(init?.body ?? '{}')])
   const createWrite = ['/api/tasks', { title: 'Plan' }]
   const addWrite = ['/api/task-lists/tl_1/items', { taskId: 'fresh-task' }]
+  const createdNotAdded = '任务已创建，但没有加入这个清单。'
+  const retryHowToContinue = '操作失败，请稍后重试'
 
   async function start(el: HTMLElement): Promise<void> {
     await typeInto(el, 'list-create-title', '  Plan  ')
     await submit(el, 'list-create-form')
+  }
+
+  /** The retry offer: the explanation, the trimmed title, and a link that uses the returned task id. */
+  function expectRetryOffer(el: HTMLElement, taskId = 'fresh-task', title = 'Plan'): void {
+    const message = must(el, 'list-create-message')
+    const link = must(el, 'list-create-task-link') as HTMLAnchorElement
+    expect(message.contains(link)).toBe(true)
+    expect(link.textContent?.trim()).toBe(title)
+    expect(link.getAttribute('href')).toBe(`/tasks/${taskId}`)
+    const reason = shown(el, 'list-create-retry-reason')
+    const explanation = (message.textContent ?? '')
+      .replace(link.textContent ?? '', '')
+      .replace(reason && message.contains(reason) ? reason.textContent ?? '' : '', '')
+      .replace(/\s+/g, '')
+    expect(explanation).toBe(createdNotAdded)
+    expect(text(el, 'list-create-submit')).toBe('重试加入')
+    expect(titleInput(el).readOnly).toBe(true)
+  }
+
+  function expectRetryHowToContinue(el: HTMLElement): void {
+    const reason = must(el, 'list-create-retry-reason')
+    expect(reason.textContent?.trim()).toBe(retryHowToContinue)
+    expect(reason).not.toBe(must(el, 'list-create-message'))
+    expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
   }
 
   it('waits for creation, adds the returned task once, and keeps write controls busy until the refreshed rows arrive', async () => {
@@ -2027,16 +2051,15 @@ describe('creating a task in the current list', () => {
     const el = await mountAt('/task-lists/tl_1')
     await start(el)
     expect(writeBodies()).toEqual([createWrite, addWrite])
-    expect(text(el, 'list-create-message')).toBe('任务已创建，加入清单失败。')
-    expect(text(el, 'list-create-submit')).toBe('重试加入')
-    expect(titleInput(el).readOnly).toBe(true)
+    expectRetryOffer(el)
+    expect(shown(el, 'list-create-retry-reason')).toBeNull()
     expect(text(el, 'tasks-list-detail-banner')).toBe('请先选择一个组织后再查看任务')
     expect(itemRows(el).map(([id]) => id)).toEqual(['t1', 't2'])
     expect(itemReads()).toBe(1)
     await click(el, 'list-create-submit')
     expect(writeBodies()).toEqual([createWrite, addWrite, addWrite])
-    expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
-    expect(text(el, 'list-create-message')).toBe('任务已创建，加入清单失败。')
+    expectRetryOffer(el)
+    expectRetryHowToContinue(el)
     await click(el, 'list-create-submit')
     expect(writeBodies()).toEqual([createWrite, addWrite, addWrite, addWrite])
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
@@ -2085,8 +2108,8 @@ describe('creating a task in the current list', () => {
     create.resolve(jsonResponse(200, { id: 'fresh-task' }))
     await flush()
     expect(text(el, 'tasks-list-detail-banner')).toBe(copy)
-    expect(text(el, 'list-create-message')).toBe('任务已创建，加入清单失败。')
-    expect(text(el, 'list-create-submit')).toBe('重试加入')
+    expectRetryOffer(el)
+    expect(shown(el, 'list-create-retry-reason')).toBeNull()
     await click(el, 'list-create-submit')
     expect(requests('POST', '/api/tasks')).toHaveLength(1)
     expect(h_.addItemReply.mock.calls.slice(1)).toEqual([
@@ -2114,6 +2137,127 @@ describe('creating a task in the current list', () => {
     must(el, 'tasks-list-detail-items-unavailable')
     expect(shown(el, 'list-create-form')).toBeNull()
     expect(writeBodies()).toEqual([])
+  })
+
+  it('cancelling the retry empties the title, restores editing and the original action, returns focus, and keeps the created task', async () => {
+    h_.addItemReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    expect(shown(el, 'list-create-cancel')).toBeNull()
+    await start(el)
+    const cancel = must(el, 'list-create-cancel')
+    expectRetryOffer(el)
+    expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+    expect(titleInput(el).value).toBe('  Plan  ')
+    expect(cancel.textContent?.trim()).toBe('取消')
+    cancel.focus()
+    cancel.click()
+    await flush()
+    expect(document.activeElement).toBe(titleInput(el))
+    expect(titleInput(el).value).toBe('')
+    expect(titleInput(el).readOnly).toBe(false)
+    expect(titleInput(el).disabled).toBe(false)
+    expect(titleInput(el).getAttribute('aria-describedby')).toBeNull()
+    expect(text(el, 'list-create-submit')).toBe('创建并加入清单')
+    expect(shown(el, 'list-create-cancel')).toBeNull()
+    expect(shown(el, 'list-create-message')).toBeNull()
+    expect(shown(el, 'list-create-retry-reason')).toBeNull()
+    expect(shown(el, 'list-create-task-link')).toBeNull()
+    expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+    expect(writes().filter(([, init]) => init?.method === 'DELETE')).toEqual([])
+    expect(writeBodies()).toEqual([createWrite, addWrite])
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+    expect(itemRows(el).map(([id]) => id)).toEqual(['t1', 't2'])
+    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'next-task' }))
+    await typeInto(el, 'list-create-title', 'Next')
+    await submit(el, 'list-create-form')
+    expect(writeBodies()).toEqual([
+      createWrite,
+      addWrite,
+      ['/api/tasks', { title: 'Next' }],
+      ['/api/task-lists/tl_1/items', { taskId: 'next-task' }],
+    ])
+    expect(writes().filter(([, init]) => init?.method === 'DELETE')).toEqual([])
+  })
+
+  it('cancelling a retry keeps a subsequent rename error visible', async () => {
+    h_.addItemReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    h_.renameReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    await rename(el, 'Weekly shop')
+    expect(requests('PATCH', '/api/task-lists/tl_1')).toHaveLength(1)
+    expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+    await click(el, 'list-create-cancel')
+    expect(shown(el, 'list-create-message')).toBeNull()
+    expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+  })
+
+  it('the retry links the trimmed title to the created task', async () => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'task_kept' }))
+    h_.addItemReply.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_TASK' } }))
+    const el = await mountAt('/task-lists/tl_1')
+    await typeInto(el, 'list-create-title', '  Alpha Beta  ')
+    await submit(el, 'list-create-form')
+    expect(writeBodies()).toEqual([
+      ['/api/tasks', { title: 'Alpha Beta' }],
+      ['/api/task-lists/tl_1/items', { taskId: 'task_kept' }],
+    ])
+    expect(titleInput(el).value).toBe('  Alpha Beta  ')
+    expectRetryOffer(el, 'task_kept', 'Alpha Beta')
+    expect(itemRows(el).map(([id]) => id)).toEqual(['t1', 't2'])
+    expect(writes().filter(([, init]) => init?.method === 'DELETE')).toEqual([])
+  })
+
+  it.each([
+    ['is refused', () => jsonResponse(422, { error: { code: 'INVALID_TASK' } })],
+    ['needs another try', () => jsonResponse(409, { error: { code: 'TASK_BUSY' } })],
+    ['does not go through', () => jsonResponse(500, {})],
+  ] as const)('when adding %s, a separate hint explains how to continue', async (_situation, reply) => {
+    h_.addItemReply.mockImplementationOnce(reply)
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    expect(writeBodies()).toEqual([createWrite, addWrite])
+    expectRetryHowToContinue(el)
+    expectRetryOffer(el)
+    expect(text(el, 'list-create-retry-reason')).not.toBe('无效的任务')
+    expect(text(el, 'list-create-retry-reason')).not.toBe('任务正在被修改，请稍后重试')
+    expect(text(el, 'list-create-retry-reason')).not.toBe('一个任务最多属于 10 个清单')
+    expect(requests('POST', '/api/tasks')).toHaveLength(1)
+    expect(itemRows(el).map(([id]) => id)).toEqual(['t1', 't2'])
+  })
+
+  it('a later failure replaces the earlier hint, while the form stays busy until the answer arrives', async () => {
+    const waiting = deferred<Response>()
+    h_.addItemReply
+      .mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_TASK' } }))
+      .mockReturnValueOnce(waiting.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    expectRetryHowToContinue(el)
+    await click(el, 'list-create-submit')
+    expect(must(el, 'tasks-list-detail').getAttribute('aria-busy')).toBe('true')
+    expect(disabled(el, 'list-create-title')).toBe(true)
+    expect(disabled(el, 'list-create-submit')).toBe(true)
+    expect(disabled(el, 'list-create-cancel')).toBe(true)
+    expect(disabled(el, 'tasks-list-detail-pick-task')).toBe(true)
+    await click(el, 'list-create-cancel')
+    await click(el, 'list-create-submit')
+    expect(writeBodies()).toEqual([createWrite, addWrite, addWrite])
+    expect(titleInput(el).value).toBe('  Plan  ')
+    waiting.resolve(jsonResponse(409, { error: { code: 'TASK_BUSY' } }))
+    await flush()
+    expectRetryOffer(el)
+    expectRetryHowToContinue(el)
+    expect(el.textContent ?? '').not.toContain('无效的任务')
+    expect(disabled(el, 'list-create-cancel')).toBe(false)
+    h_.addItemReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    await click(el, 'list-create-submit')
+    expectRetryOffer(el)
+    expect(shown(el, 'list-create-retry-reason')).toBeNull()
+    expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+    expect(el.textContent ?? '').not.toContain('任务正在被修改，请稍后重试')
+    expect(requests('POST', '/api/tasks')).toHaveLength(1)
+    expect(writes().filter(([, init]) => init?.method === 'DELETE')).toEqual([])
   })
 
   it('a creation that finishes after moving to another list sends no add and preserves the new draft', async () => {
