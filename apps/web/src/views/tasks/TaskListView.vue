@@ -273,7 +273,7 @@
                 data-testid="tasks-list-detail-event"
                 :data-event-type="event.eventType"
               >
-                <span data-testid="tasks-list-detail-event-actor">{{ actorNames.nameOf(event.actorId) || event.actorId }}</span>
+                <span data-testid="tasks-list-detail-event-actor">{{ actorLabel(event) }}</span>
                 <span data-testid="tasks-list-detail-event-type">{{ listEventLabel(event.eventType, t) }}</span>
                 <time data-testid="tasks-list-detail-event-time" :datetime="event.occurredAt">
                   {{ formatViewerInstant(event.occurredAt, undefined, viewerLocale) }}
@@ -375,7 +375,7 @@
  * confirmation, the banner, the activity panel and the members dialog reset, every generation and
  * the write token advance, and the reads run again.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TaskGroupBoard from './TaskGroupBoard.vue'
 import TaskListCreateForm from './TaskListCreateForm.vue'
@@ -493,9 +493,39 @@ const eventsLastPageEmpty = ref(false)
 const eventsLoadingMore = ref(false)
 const eventsMoreFailed = ref(false)
 const createForm = ref<InstanceType<typeof TaskListCreateForm> | null>(null)
-// The activity's actors by name: the actors of each page that lands are looked up; an actor the
-// lookup gives no name is shown by id. Dropped on a route edge and when another account or org is seen.
-const actorNames = createTaskPeopleNames({ onSwitch: () => createForm.value?.reset() })
+// List actor names from the paged activity, keyed by event id. A row that omits actorName stays on
+// the directory lookup below. Dropped on a route edge and when another account or org is seen.
+const scopedActorNames = shallowRef<ReadonlyMap<string, string | null>>(new Map())
+
+function clearScopedActorNames(): void {
+  scopedActorNames.value = new Map()
+}
+
+const actorNames = createTaskPeopleNames({
+  onSwitch: () => {
+    clearScopedActorNames()
+    createForm.value?.reset()
+  },
+})
+
+function actorLabel(event: TaskListEvent): string {
+  if (event.actorName !== undefined) return scopedActorNames.value.get(event.id) || event.actorId
+  return actorNames.nameOf(event.actorId) || event.actorId
+}
+
+/** Directory lookup for events that omit actorName. List names are kept only when this read's
+ *  account is still the current one, so a switch during the read cannot leave them on screen. */
+function acceptActorNames(items: readonly TaskListEvent[], switches: number, mode: 'replace' | 'merge'): void {
+  if (!actorNames.identityHolds() || actorNames.identitySwitches() !== switches) return
+  const next = mode === 'replace' ? new Map<string, string | null>() : new Map(scopedActorNames.value)
+  const legacyIds: string[] = []
+  for (const event of items) {
+    if (event.actorName === undefined) legacyIds.push(event.actorId)
+    else next.set(event.id, event.actorName?.trim() || null)
+  }
+  scopedActorNames.value = next
+  if (legacyIds.length) void actorNames.request(legacyIds)
+}
 
 const membersOpen = ref(false)
 const membersButton = ref<HTMLButtonElement | null>(null)
@@ -689,6 +719,8 @@ function enterList(): void {
 async function loadEventsFirstPage(): Promise<void> {
   eventsGeneration += 1
   const mine = eventsGeneration
+  actorNames.identityHolds()
+  const switches = actorNames.identitySwitches()
   eventsResult.value = { kind: 'loading' }
   eventsLoadingMore.value = false
   eventsMoreFailed.value = false
@@ -699,7 +731,7 @@ async function loadEventsFirstPage(): Promise<void> {
     eventsTotal.value = result.total
     eventsLastPageEmpty.value = result.items.length === 0
     eventsResult.value = { kind: 'ok', items: result.items }
-    void actorNames.request(result.items.map((event) => event.actorId))
+    acceptActorNames(result.items, switches, 'replace')
     return
   }
   if (result.kind === 'org_missing') {
@@ -712,6 +744,8 @@ async function loadEventsFirstPage(): Promise<void> {
 async function onLoadMoreEvents(): Promise<void> {
   if (eventsResult.value.kind !== 'ok' || eventsLoadingMore.value) return
   const mine = eventsGeneration
+  actorNames.identityHolds()
+  const switches = actorNames.identitySwitches()
   eventsLoadingMore.value = true
   eventsMoreFailed.value = false
   const result = await listTaskListEvents(listId.value, { offset: eventsNextOffset.value })
@@ -724,8 +758,9 @@ async function onLoadMoreEvents(): Promise<void> {
     eventsLastPageEmpty.value = result.items.length === 0
     if (state.kind === 'ok') {
       const seen = new Set(state.items.map((event) => event.id))
-      eventsResult.value = { kind: 'ok', items: [...state.items, ...result.items.filter((event) => !seen.has(event.id))] }
-      void actorNames.request(result.items.map((event) => event.actorId))
+      const added = result.items.filter((event) => !seen.has(event.id))
+      eventsResult.value = { kind: 'ok', items: [...state.items, ...added] }
+      acceptActorNames(added, switches, 'merge')
     }
     return
   }
@@ -737,7 +772,8 @@ async function onLoadMoreEvents(): Promise<void> {
 }
 
 // [fe-25] the activity panel reads its first page again each time it opens, and closes on a list
-// change; a row shows the actor, the event word and the time, never the payload.
+// change; a row shows the actor, the event word and the time, never the payload. actorName on the
+// row is the list name; a row without it still uses the directory lookup.
 function toggleEvents(): void {
   eventsOpen.value = !eventsOpen.value
   if (eventsOpen.value) {
@@ -1000,6 +1036,7 @@ function resetPage(): void {
   eventsMoreFailed.value = false
   eventsLoadingMore.value = false
   actorNames.clear()
+  clearScopedActorNames()
   membersOpen.value = false
 }
 

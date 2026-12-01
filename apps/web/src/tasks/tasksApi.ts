@@ -1113,7 +1113,7 @@ export async function deleteComment(id: string, commentId: string): Promise<Comm
  *  server's own `validation` result would — never a substitute for the server's check: a caller
  *  still submits through `createComment`/`editComment`, whose 422 `validation` result is the
  *  actual source of truth. */
-const COMMENT_EDGE_TRIM_RE = /^[\p{White_Space}\u200B\u200C\u200D\uFEFF]+|[\p{White_Space}\u200B\u200C\u200D\uFEFF]+$/gu
+const COMMENT_EDGE_TRIM_RE = /^[\p{White_Space}\uFEFF\u200B-\u200D]+|[\p{White_Space}\uFEFF\u200B-\u200D]+$/gu
 
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
@@ -1567,11 +1567,20 @@ export interface TaskListEvent {
   id: string
   listId: string
   actorId: string
+  /** Present on a paged read: the list-scoped actor name, or null when the list has none.
+   *  Absent on an older response, which still uses the directory lookup. */
+  actorName?: string | null
   /** A word of the server's closed set; the client checks only that it is a string and shows an
    *  unknown word as is. */
   eventType: string
   payload: unknown
   occurredAt: string
+}
+
+/** A present list-scoped name is a string or null. Absent is allowed; any other value is not. */
+function isScopedNameField(record: object, key: string): boolean {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return true
+  return isNullableString((record as Record<string, unknown>)[key])
 }
 
 function isTaskListEvent(value: unknown): value is TaskListEvent {
@@ -1580,6 +1589,7 @@ function isTaskListEvent(value: unknown): value is TaskListEvent {
   if (typeof record.id !== 'string') return false
   if (typeof record.listId !== 'string') return false
   if (typeof record.actorId !== 'string') return false
+  if (!isScopedNameField(record, 'actorName')) return false
   if (typeof record.eventType !== 'string') return false
   if (record.payload === undefined) return false
   if (typeof record.occurredAt !== 'string') return false
@@ -1598,12 +1608,19 @@ export interface TaskListMember {
   userId: string
   role: TaskListRole
   createdAt: string
+  /** Present on a paged read: the list-scoped member name, or null when the list has none.
+   *  Absent on an older response, which still uses the directory lookup. A member write's roster
+   *  does not carry this field. */
+  displayName?: string | null
 }
 
 function isTaskListMember(value: unknown): value is TaskListMember {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
-  return typeof record.userId === 'string' && isTaskListRole(record.role) && typeof record.createdAt === 'string'
+  return typeof record.userId === 'string'
+    && isTaskListRole(record.role)
+    && typeof record.createdAt === 'string'
+    && isScopedNameField(record, 'displayName')
 }
 
 /** One row of a member write's `members` (no `createdAt`). */

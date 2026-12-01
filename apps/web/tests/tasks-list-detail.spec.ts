@@ -84,8 +84,6 @@ import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 // Fixtures and the fake backend
 // ---------------------------------------------------------------------------------------------
 
-type Role = 'read' | 'edit' | 'owner'
-
 function listBody(id: string, over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id,
@@ -226,7 +224,7 @@ async function mountAt(path: string): Promise<HTMLElement> {
       { path: '/task-lists/:id', component: TaskListView },
     ],
   })
-  const RootShell = defineComponent({ name: 'RootShell', render: () => h(RouterView) })
+  const RootShell = { name: 'RootShell', render: () => h(RouterView) }
   container = document.createElement('div')
   document.body.appendChild(container)
   app = createApp(RootShell)
@@ -1658,6 +1656,220 @@ describe('list page — activity — names', () => {
       notifyAuthPrincipalChange()
       await flush()
       expect(actorTexts(el)).toEqual(['Bo'])
+    })
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// List-scoped actor names. A paged event carries actorName (a string or null). The directory is
+// not asked for those rows. A row that omits the field stays on the directory lookup.
+// ---------------------------------------------------------------------------------------------
+
+describe('list page — activity — scoped names', () => {
+  const lookups = () => h_.peopleReply.mock.calls.map(([query]) => (new URLSearchParams(query as string).get('ids') ?? '').split(','))
+  const actorTexts = (el: HTMLElement) => shownAll(el, 'tasks-list-detail-event-actor').map((node) => node.textContent?.trim())
+  const namedPeople = (people: Array<[string, string]>) =>
+    jsonResponse(200, { items: people.map(([id, name]) => ({ id, name, detail: '', canUseTasks: true })), truncated: false })
+  const eventReads = () => fetchCalls().map(([path]) => path).filter((path) => path.includes('/events?'))
+  const fakeToken = (payload: Record<string, unknown>) => `h.${btoa(JSON.stringify(payload)).replace(/=+$/, '')}.s`
+  const TOKEN_A = fakeToken({ sub: 'u1', exp: 4102444800 })
+  const TOKEN_A_REFRESHED = fakeToken({ sub: 'u1', exp: 4102448400 })
+  const TOKEN_B = fakeToken({ sub: 'u9', exp: 4102444800 })
+  const signIn = (token: string) => localStorage.setItem('auth_token', token)
+  const signInElsewhereWithEvent = (token: string) => {
+    signIn(token)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token', newValue: token }))
+  }
+  const signInHere = (token: string) => {
+    signIn(token)
+    notifyAuthPrincipalChange()
+  }
+
+  beforeEach(() => {
+    h_.peopleReply.mockImplementation(() => namedPeople([
+      ['u1', 'Directory'],
+      ['u2', 'Directory'],
+      ['u3', 'Directory'],
+      ['u4', 'Directory'],
+      ['u9', 'Directory'],
+    ]))
+  })
+
+  it('shows each list actor name or id, including a blank name, and does not look anyone up', async () => {
+    events.tl_1 = [
+      event('ev1', 'renamed', { actorId: 'u2', actorName: ' Ann ' }),
+      event('ev2', 'created', { actorId: 'u3', actorName: null }),
+      event('ev3', 'archived', { actorId: 'u4', actorName: '   ' }),
+    ]
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)).toEqual(['Ann', 'u3', 'u4'])
+    expect(lookups()).toEqual([])
+  })
+
+  it('reopening reads the new list actor name and still does not look anyone up', async () => {
+    events.tl_1 = [event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' })]
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)).toEqual(['Ann'])
+    events.tl_1 = [event('ev2', 'renamed', { actorId: 'u2', actorName: 'Bo' })]
+    await click(el, 'tasks-list-detail-events-toggle')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)).toEqual(['Bo'])
+    expect(lookups()).toEqual([])
+  })
+
+  it('reopening onto events that omit actorName looks those actors up and drops the old list name', async () => {
+    events.tl_1 = [event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' })]
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    events.tl_1 = [event('ev1', 'renamed', { actorId: 'u2' })]
+    h_.peopleReply.mockImplementation(() => namedPeople([['u2', 'Bo']]))
+    await click(el, 'tasks-list-detail-events-toggle')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(lookups()).toEqual([['u2']])
+    expect(actorTexts(el)).toEqual(['Bo'])
+  })
+
+  it('a later page of list actor names does not look anyone up', async () => {
+    events.tl_1 = [
+      ...Array.from({ length: 100 }, (_, index) => event(`ev${index}`, 'renamed', { actorId: `p${index}`, actorName: index === 0 ? 'Ann' : null })),
+      event('ev100', 'renamed', { actorId: 'q0', actorName: 'Bo' }),
+      event('ev101', 'created', { actorId: 'q1', actorName: null }),
+    ]
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)[0]).toBe('Ann')
+    expect(lookups()).toEqual([])
+    await click(el, 'tasks-list-detail-events-more')
+    expect(eventReads()).toEqual([
+      '/api/task-lists/tl_1/events?limit=100&offset=0',
+      '/api/task-lists/tl_1/events?limit=100&offset=100',
+    ])
+    expect(actorTexts(el)[100]).toBe('Bo')
+    expect(actorTexts(el)[101]).toBe('q1')
+    expect(lookups()).toEqual([])
+  })
+
+  it('a later page that omits actorName looks up only those actors, and the first page keeps its list name', async () => {
+    events.tl_1 = [
+      ...Array.from({ length: 100 }, (_, index) => event(`ev${index}`, 'renamed', { actorId: 'u1', actorName: 'Ann' })),
+      event('ev100', 'renamed', { actorId: 'u2' }),
+      event('ev101', 'created', { actorId: 'u1' }),
+    ]
+    h_.peopleReply.mockImplementation(() => namedPeople([['u1', 'Directory'], ['u2', 'Bo']]))
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(lookups()).toEqual([])
+    expect(actorTexts(el)[0]).toBe('Ann')
+    await click(el, 'tasks-list-detail-events-more')
+    expect(lookups()).toEqual([['u2', 'u1']])
+    expect(actorTexts(el)[0]).toBe('Ann')
+    expect(actorTexts(el)[100]).toBe('Bo')
+    expect(actorTexts(el)[101]).toBe('Directory')
+  })
+
+  it('a route edge drops the previous list actor name', async () => {
+    events.tl_1 = [event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' })]
+    events.tl_2 = [event('ev_b', 'created', { listId: 'tl_2', actorId: 'u9', actorName: 'Bo' })]
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)).toEqual(['Ann'])
+    await go('/task-lists/tl_2')
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)).toEqual(['Bo'])
+    expect(lookups()).toEqual([])
+  })
+
+  it('an activity read that lands after the route moves on does not show the previous actor name', async () => {
+    const late = deferred<Response>()
+    h_.eventsReply.mockImplementationOnce(() => late.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-detail-events-toggle')
+    await go('/task-lists/tl_2')
+    events.tl_2 = [event('ev_b', 'created', { listId: 'tl_2', actorId: 'u9', actorName: 'Bo' })]
+    await click(el, 'tasks-list-detail-events-toggle')
+    expect(actorTexts(el)).toEqual(['Bo'])
+    late.resolve(jsonResponse(200, { items: [event('ev_old', 'created', { actorId: 'u9', actorName: 'Ann' })], total: 1 }))
+    await flush()
+    expect(actorTexts(el)).toEqual(['Bo'])
+    expect(lookups()).toEqual([])
+  })
+
+  describe('account switches', () => {
+    beforeEach(() => {
+      localStorage.removeItem('auth_token')
+      signIn(TOKEN_A)
+      events.tl_1 = [event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' })]
+    })
+
+    afterEach(() => {
+      localStorage.removeItem('auth_token')
+    })
+
+    for (const [how, switchTo] of [
+      ['another tab (a storage change)', signInElsewhereWithEvent],
+      ['this tab (a session switch)', signInHere],
+    ] as Array<[string, (token: string) => void]>) {
+      it(`a switch to another account from ${how} drops the list actor name and does not look anyone up`, async () => {
+        const el = await mountAt('/task-lists/tl_1')
+        await click(el, 'tasks-list-detail-events-toggle')
+        expect(actorTexts(el)).toEqual(['Ann'])
+        switchTo(TOKEN_B)
+        await flush()
+        expect(actorTexts(el)).toEqual(['u2'])
+        expect(lookups()).toEqual([])
+      })
+    }
+
+    it('a token refresh for the same person keeps the list actor name', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      await click(el, 'tasks-list-detail-events-toggle')
+      expect(actorTexts(el)).toEqual(['Ann'])
+      signInElsewhereWithEvent(TOKEN_A_REFRESHED)
+      notifyAuthPrincipalChange()
+      await flush()
+      expect(actorTexts(el)).toEqual(['Ann'])
+      expect(lookups()).toEqual([])
+    })
+
+    it('an activity read that lands after an account switch shows the id and does not look anyone up', async () => {
+      const late = deferred<Response>()
+      h_.eventsReply.mockImplementationOnce(() => late.promise)
+      const el = await mountAt('/task-lists/tl_1')
+      await click(el, 'tasks-list-detail-events-toggle')
+      signInHere(TOKEN_B)
+      late.resolve(jsonResponse(200, { items: [
+        event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' }),
+        event('ev2', 'renamed', { actorId: 'u3' }),
+      ], total: 2 }))
+      await flush()
+      expect(actorTexts(el)).toEqual(['u2', 'u3'])
+      expect(lookups()).toEqual([])
+    })
+
+    it('shows the current actor name on a new activity read after a silent switch', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      await click(el, 'tasks-list-detail-events-toggle')
+      expect(actorTexts(el)).toEqual(['Ann'])
+      await click(el, 'tasks-list-detail-events-toggle')
+      signIn(TOKEN_B)
+      events.tl_1 = [event('ev1', 'renamed', { actorId: 'u2', actorName: 'Bo' })]
+      await click(el, 'tasks-list-detail-events-toggle')
+      expect(actorTexts(el)).toEqual(['Bo'])
+      expect(lookups()).toEqual([])
+    })
+
+    it('an activity read that lands after a silent account switch shows the id and does not look anyone up', async () => {
+      const late = deferred<Response>()
+      h_.eventsReply.mockImplementationOnce(() => late.promise)
+      const el = await mountAt('/task-lists/tl_1')
+      await click(el, 'tasks-list-detail-events-toggle')
+      signIn(TOKEN_B)
+      late.resolve(jsonResponse(200, { items: [event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' })], total: 1 }))
+      await flush()
+      expect(actorTexts(el)).toEqual(['u2'])
+      expect(lookups()).toEqual([])
     })
   })
 })
