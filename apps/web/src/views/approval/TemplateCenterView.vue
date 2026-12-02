@@ -403,6 +403,7 @@
       :page-size="pageSize"
       @update:current-page="handlePageChange"
     />
+    <ApprovalDefaultCatalogFormPreview />
   </PageShell>
 </template>
 
@@ -412,6 +413,7 @@ import PageHeader from '../../components/layout/PageHeader.vue'
 import StatusTag from '../../components/status/StatusTag.vue'
 import EmptyState from '../../components/status/EmptyState.vue'
 import ApprovalTemplateGroupsPanel from './ApprovalTemplateGroupsPanel.vue'
+import ApprovalDefaultCatalogFormPreview from './ApprovalDefaultCatalogFormPreview.vue'
 import TemplateGroupSections from './TemplateGroupSections.vue'
 import SessionOrgSwitcher, { SessionOrgHostKey } from '../../components/SessionOrgSwitcher.vue'
 import { useSessionOrg } from '../../composables/useSessionOrg'
