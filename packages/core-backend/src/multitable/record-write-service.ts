@@ -19,7 +19,7 @@ import type { EventBus } from '../integration/events/event-bus'
 import { withAutomationEventId } from './automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from './automation-producer-emit'
 import type { TransactionalQueryable } from './pg-transaction-guard'
-import { readYjsRecordOwners, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
+import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import { publishMultitableSheetRealtime } from './realtime-publish'
 import {
   createYjsInvalidationPostCommitHook,
@@ -1202,6 +1202,10 @@ export class RecordWriteService {
         }
 
         updated.push({ recordId, version: nextVersion })
+      }
+
+      if (this.postCommitHooks.length && source !== 'yjs-bridge') {
+        await retireYjsRecordDocuments(query, updated.map(({ recordId }) => recordId))
       }
 
       // OAPI-2a §6: committed token-write audit, INSIDE the mutation txn → a failed insert rolls back the

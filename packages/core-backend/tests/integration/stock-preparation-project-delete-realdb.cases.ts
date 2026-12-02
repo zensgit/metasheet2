@@ -391,6 +391,8 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
         return rebuilt
       }, recycleAndRestore, async (sheetId, recordId, fieldId, value) => {
         await api.patch(`/api/multitable/records/${recordId}`).send({ sheetId, data: { [fieldId]: value } }).expect(200)
+      }, async (sheetId, recordId, fieldId, value) => {
+        await api.post('/api/multitable/patch').send({ sheetId, changes: [{ recordId, fieldId, value }] }).expect(200)
       })
     }, 60000)
 

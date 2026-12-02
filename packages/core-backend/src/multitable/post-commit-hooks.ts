@@ -9,7 +9,7 @@ export type YjsInvalidator = (recordIds: string[], committedOwners?: YjsRecordIn
 
 export interface RecordPostCommitContext {
   recordIds: string[]
-  /** Row identities observed by the mutation, before its transaction released the rows. */
+  /** Document owners targeted by the mutation, including owners retired by that transaction. */
   committedOwners?: YjsRecordIncarnation[]
   sheetId: string
   actorId: string | null

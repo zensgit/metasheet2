@@ -18,6 +18,10 @@ function createMockPool(queryHandler: QueryHandler) {
     // SHEET LIVENESS (soft delete) — see ./sheet-liveness-mock.ts for why this translates rather
     // than enumerates. Each test keeps its own notion of which sheets exist.
     if (isSheetLivenessQuery(sql)) return answerSheetLiveness(queryHandler, params)
+    if (sql.includes('SET yjs_incarnation = DEFAULT')) {
+      expect(params).toEqual([['rec_1']])
+      return { rows: [] }
+    }
     return queryHandler(sql, params)
   })
   const transaction = vi.fn(async (fn: (client: { query: typeof query }) => Promise<unknown>) => fn({ query }))

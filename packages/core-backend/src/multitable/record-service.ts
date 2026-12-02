@@ -45,7 +45,7 @@ import { getDefaultValidationRules, validateRecord } from './field-validation-en
 import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-recheck'
 import type { FieldValidationConfig } from './field-validation'
 import { loadFieldsForSheet } from './loaders'
-import { readYjsRecordOwners, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
+import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
   createYjsInvalidationPostCommitHook,
   type RecordPostCommitContext,
@@ -1929,6 +1929,7 @@ export class RecordService {
         if (!row) throw new RecordNotFoundError(`Record not found: ${recordId}`)
         nextVersion = Number(row.version)
         owners.push({ recordId, incarnation: row.yjs_incarnation })
+        if (this.postCommitHooks.length) await retireYjsRecordDocuments(query, [recordId])
         const revisionId = await recordRecordRevision(query, {
           sheetId,
           recordId,

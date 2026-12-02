@@ -19,6 +19,26 @@ export async function readYjsRecordOwners(
     .map(row => ({ recordId: row.id, incarnation: row.yjs_incarnation }))
 }
 
+/** The authoritative writer must already hold FOR UPDATE on these records. */
+export async function retireYjsRecordDocuments(
+  query: (sql: string, params: unknown[]) => Promise<unknown>,
+  recordIds: string[],
+): Promise<void> {
+  if (!recordIds.length) return
+  // Rotate ownership and drop both persistence sources before committing the new record data.
+  // Delayed invalidations still target the old owners and cannot purge new snapshots.
+  // lock-exempt: only Yjs metadata on already locked rows. revision-exempt: record data and history stay intact.
+  await query(`
+    WITH retired AS (
+      UPDATE meta_records SET yjs_incarnation = DEFAULT
+      WHERE id = ANY($1::text[]) RETURNING id
+    ), cleared_snapshots AS (
+      DELETE FROM meta_record_yjs_states WHERE record_id IN (SELECT id FROM retired)
+    )
+    DELETE FROM meta_record_yjs_updates WHERE record_id IN (SELECT id FROM retired)
+  `, [recordIds])
+}
+
 const documentOwners = new WeakMap<Doc, YjsRecordIncarnation>()
 
 export function bindYjsRecord(doc: Doc, owner: YjsRecordIncarnation): void {
@@ -31,7 +51,7 @@ export function getYjsRecordOwner(doc: Doc): YjsRecordIncarnation | undefined {
 
 export class YjsRecordRetiredError extends Error {
   constructor() {
-    super('The collaborative record was removed or recreated.')
+    super('The collaborative document is no longer current.')
   }
 }
 

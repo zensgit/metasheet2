@@ -20,15 +20,18 @@ export async function checkProjectDeleteYjs(
   recreate: () => Promise<{ sheetId: string; fields: { notes: string } }>,
   recycleAndRestore: (recordId: string) => Promise<void>,
   patch: (sheetId: string, recordId: string, fieldId: string, value: string) => Promise<void>,
+  bulkPatch: (sheetId: string, recordId: string, fieldId: string, value: string) => Promise<void>,
 ) {
   const query = poolManager.get().query.bind(poolManager.get())
   const persistence = new YjsPersistenceAdapter(db)
+  const readRecord = async (id: string) =>
+    (await query('SELECT data FROM meta_records WHERE id=$1', [id])).rows[0]?.data ?? null
   // Independent caches simulate a browser's worker holding a document across a deletion from another worker.
   const first = new YjsSyncService(persistence)
-  const second = new YjsSyncService(persistence)
+  const second = new YjsSyncService(new YjsPersistenceAdapter(db), readRecord)
   const retrying = new YjsSyncService(persistence)
-  const restWorker = new YjsSyncService(persistence, async id =>
-    (await query('SELECT data FROM meta_records WHERE id=$1', [id])).rows[0]?.data ?? null)
+  const restWorker = new YjsSyncService(persistence, readRecord)
+  const coldWorker = new YjsSyncService(new YjsPersistenceAdapter(db), readRecord)
   const retired = vi.fn()
   first.setRetiredListener(retired)
   const seed = new Y.Doc()
@@ -68,6 +71,7 @@ export async function checkProjectDeleteYjs(
     expect(sheetId).not.toBe(controlSheetId)
     await query('INSERT INTO meta_records (id, sheet_id, data) VALUES ($1,$2,$3)', [targetId, sheetId, {}])
     fresh.getText('field').insert(0, 'replacement')
+    fresh.getMap('fields').set(fields.notes, new Y.Text('previous replacement note'))
     await persistence.storeSnapshot(targetId, fresh)
     await persistence.storeUpdate(targetId, Y.encodeStateAsUpdate(fresh))
     await expect(persistence.storeUpdate(targetId, Y.encodeStateAsUpdate(otherOld), getYjsRecordOwner(otherOld)))
@@ -96,6 +100,8 @@ export async function checkProjectDeleteYjs(
     await first.releaseDoc(targetId)
     await retrying.releaseDoc(targetId)
     await persistence.storeUpdate(targetId, Y.encodeStateAsUpdate(fresh))
+    const secondBeforeRest = await second.getOrCreateDoc(targetId)
+    expect(secondBeforeRest.getMap('fields').get(fields.notes)?.toString()).toBe('previous replacement note')
     expect(restWorker.getDoc(targetId)).toBe(staleCache)
     const previous = getYjsInvalidatorForRoutes()
     const invalidate = createYjsInvalidator({
@@ -106,18 +112,42 @@ export async function checkProjectDeleteYjs(
     setYjsInvalidatorForRoutes(invalidate)
     try {
       await patch(sheetId, targetId, fields.notes, 'committed replacement edit')
+      const edited = await restWorker.getOrCreateDoc(targetId)
+      expect(edited.getMap('fields').get(fields.notes)?.toString()).toBe('committed replacement edit')
+      const reopenedOnSecond = await second.getOrCreateDoc(targetId)
+      expect.soft(reopenedOnSecond).not.toBe(secondBeforeRest)
+      expect.soft(reopenedOnSecond.getMap('fields').get(fields.notes)?.toString()).toBe('committed replacement edit')
+      expect(await counts(targetId)).toEqual({ states: 0, updates: 0 })
+
+      // On the next REST edit B releases its old document after commit, before A's post-commit
+      // invalidator runs. C opens cold in the same window, so local notifications cannot mask a race.
+      let countsAfterRelease: { states: number; updates: number } | undefined
+      let coldValue: string | undefined
+      setYjsInvalidatorForRoutes(async (recordIds, owners) => {
+        await second.releaseDoc(targetId)
+        countsAfterRelease = await counts(targetId)
+        const cold = await coldWorker.getOrCreateDoc(targetId)
+        coldValue = cold.getMap('fields').get(fields.notes)?.toString()
+        await coldWorker.releaseDoc(targetId)
+        await invalidate(recordIds, owners)
+      })
+      await bulkPatch(sheetId, targetId, fields.notes, 'latest replacement edit')
+      expect.soft(countsAfterRelease).toEqual({ states: 0, updates: 0 })
+      expect.soft(coldValue).toBe('latest replacement edit')
+      // A's delayed invalidation may evict the old document but must preserve C's new snapshot.
+      expect(await counts(targetId)).toEqual({ states: 1, updates: 0 })
+      const latestOnRest = await restWorker.getOrCreateDoc(targetId)
+      expect(latestOnRest.getMap('fields').get(fields.notes)?.toString()).toBe('latest replacement edit')
     } finally {
       setYjsInvalidatorForRoutes(previous)
     }
-    expect(await counts(targetId)).toEqual({ states: 0, updates: 0 })
-    const edited = await restWorker.getOrCreateDoc(targetId)
-    expect(edited.getMap('fields').get(fields.notes)?.toString()).toBe('committed replacement edit')
     expect(await counts(controlId)).toEqual({ states: 1, updates: 1 })
   } finally {
     await first.destroy()
     await second.destroy()
     await retrying.destroy()
     await restWorker.destroy()
+    await coldWorker.destroy()
     for (const doc of [seed, control, fresh]) doc.destroy()
   }
 }

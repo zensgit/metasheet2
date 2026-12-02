@@ -178,7 +178,7 @@ export class YjsSyncService {
     this.retiredListener = listener
   }
 
-  /** A remote deletion can retire a cached document without a notification reaching this worker. */
+  /** A remote write can retire a cached document without a notification reaching this worker. */
   async isCurrentDocument(recordId: string, doc: Y.Doc): Promise<boolean> {
     const owner = getYjsRecordOwner(doc)
     if (owner) {
@@ -270,8 +270,10 @@ export class YjsSyncService {
     }
     const raced = this.docs.get(recordId)
     if (raced) {
-      // Another loader of the same generation published first; this copy is dropped.
+      // A concurrent load may have published a different database generation. Retry through
+      // the cache check before returning that document.
       doc.destroy()
+      if (owner && getYjsRecordOwner(raced.doc)?.incarnation !== owner.incarnation) return null
       raced.lastAccess = Date.now()
       return raced.doc
     }

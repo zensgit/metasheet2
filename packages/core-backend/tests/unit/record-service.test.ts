@@ -119,6 +119,7 @@ function createMockPool(
     if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version')) {
       return responses.UPDATE_RECORD ?? { rows: [{ version: 5, yjs_incarnation: 'replacement' }], rowCount: 1 }
     }
+    if (sql.includes('SET yjs_incarnation = DEFAULT')) return { rows: [] }
     if (sql.includes('SELECT foreign_record_id FROM meta_links WHERE field_id = $1 AND record_id = $2')) {
       return responses.SELECT_CURRENT_LINKS ?? { rows: [] }
     }
