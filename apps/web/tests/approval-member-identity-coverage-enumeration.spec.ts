@@ -568,6 +568,10 @@ const ALLOWLIST: AllowlistEntry[] = [
     ['src/approvals/defaultCatalogPresentation.ts', 'pushTrailing(`custom:${group.id}`, group.name?.trim() ? group.name : labels.catalogGroupUnnamed, row)'],
   ]),
 
+  ...group('OUT-OF-SCOPE', 'The preview renders a translated sample column label and a decimal from purchaseCells or expenseCells, not a member identifier.', [
+    ['src/views/approval/ApprovalDefaultCatalogFormPreview.vue', ':data-cell="cell.key">{{ sampleCellLabel(cell.key) }} {{ cell.value }}</span>'],
+  ]),
+
   // ---- OUT-OF-SCOPE: ids embedded in a non-rendered cache/storage/dedup key ----
   ...group('OUT-OF-SCOPE', 'a localStorage/dedup CACHE KEY string -- never rendered to the DOM', [
     ['src/approvals/formDraft.ts', 'approval-form-draft:${userId}:${templateId}'],

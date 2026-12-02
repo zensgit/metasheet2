@@ -1641,6 +1641,31 @@ describe('default catalog form preview', () => {
     }
   })
 
+  it('renders only labeled sample amounts, not row keys or extra identity fields', async () => {
+    useLocale().setLocale('en')
+    const envelope = previewEnvelope({ status: 'pending_configuration' })
+    for (const form of envelope.data.forms) {
+      Object.assign(form.example.lines[0]!, { key: 'internal-row-key', memberId: 'synthetic-member' })
+    }
+    const container = mountPreview(async () => envelope)
+    await openPreview(container)
+    const lines = container.querySelectorAll('[data-testid="catalog-preview-line"]')
+    expect(cellText(lines[0]!, 'subtotal')).toBe('Subtotal 20.20')
+    expect(cellText(lines[2]!, 'amount')).toBe('Line amount 12.00')
+    expect(container.textContent).not.toContain('internal-row-key')
+    expect(container.textContent).not.toContain('synthetic-member')
+  })
+
+  it('rejects a non-decimal sample instead of rendering it as an amount', async () => {
+    const container = mountPreview(async () => previewEnvelope(
+      { status: 'pending_configuration' }, { purchaseSubtotal: 'synthetic-member' },
+    ))
+    await openPreview(container)
+    expect(container.querySelector('[data-testid="catalog-preview-read-failed"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="catalog-preview-line"]')).toBeNull()
+    expect(container.textContent).not.toContain('synthetic-member')
+  })
+
   it('shows a read failure without the pending-unit state or sample amounts', async () => {
     useLocale().setLocale('en')
     const thrown = mountPreview(async () => {
