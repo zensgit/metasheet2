@@ -214,10 +214,12 @@
  * the leave button; a 404 / 403 / any other failure takes the dialog's banner; `ORG_MISSING`
  * switches the page to its guidance block.
  *
- * Names. Each row shows the member by name from a people lookup: the id where the lookup gives no
- * name, and the name with the id when two rows show the same name; the row controls' accessible
- * names and the transfer prompt use the same text. The roster's ids are looked up when the roster
- * read lands, and a typed add's id after its answer. Another account or org seen drops the names.
+ * Names. A paged row with displayName shows that list name, or the id when it is null or blank, and
+ * is not looked up in the directory. A row that omits the field keeps the directory lookup. Two rows
+ * with the same name show the name and the id; the row controls and the transfer prompt use that
+ * text. A member write's roster has no names: a row already named keeps that name, and a new id is
+ * looked up. Another account or org drops the names, and a roster that lands after that change, or
+ * after the dialog has moved on to another list, does not put the old names back.
  *
  * Focus: the title takes focus on open; Tab and Shift+Tab move through the dialog's controls and
  * wrap inside it (every Tab is moved by the shared trap, `[fe-12]`, except one the input method
@@ -228,7 +230,7 @@
  * opened them (`[fe-49]`): opening one focuses its confirm button, which its prompt describes (the
  * prompt is also a status message); cancelling it focuses the button that comes back.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { TASKS_EN, TASKS_FMT_EN, TASKS_FMT_ZH, TASKS_ZH, codeMessage, type TasksText } from '../../tasks/labels'
 import { isInputMethodKey, moveFocusWithin } from '../../tasks/focusTrap'
@@ -241,6 +243,7 @@ import {
   transferTaskListOwner,
   type TaskList,
   type TaskListAssignableRole,
+  type TaskListMember,
   type TaskListMembership,
   type TaskListRole,
   type WriteFailure,
@@ -295,8 +298,27 @@ const newMemberId = ref('')
 const newMemberRole = ref<TaskListAssignableRole>('read')
 const confirmingTransferId = ref<string | null>(null)
 const confirmingLeave = ref(false)
-// The members by name (see the header).
-const memberNames = createTaskPeopleNames()
+// List names from the paged roster. A write roster does not carry them. Dropped when the account
+// or org changes (see the header).
+const scopedMemberNames = shallowRef<ReadonlyMap<string, string | null>>(new Map())
+
+function clearScopedMemberNames(): void {
+  scopedMemberNames.value = new Map()
+}
+
+const memberNames = createTaskPeopleNames({ onSwitch: clearScopedMemberNames })
+
+function acceptMemberNames(items: readonly TaskListMember[], switches: number): void {
+  if (!memberNames.identityHolds() || memberNames.identitySwitches() !== switches) return
+  const next = new Map<string, string | null>()
+  const legacyIds: string[] = []
+  for (const item of items) {
+    if (item.displayName === undefined) legacyIds.push(item.userId)
+    else next.set(item.userId, item.displayName?.trim() || null)
+  }
+  scopedMemberNames.value = next
+  if (legacyIds.length) void memberNames.request(legacyIds)
+}
 
 const dialogRef = ref<HTMLElement | null>(null)
 const titleRef = ref<HTMLElement | null>(null)
@@ -352,23 +374,31 @@ function roleLabel(role: TaskListRole): string {
   return t.value.listRoleRead
 }
 
+/** The name a row shows before the shared-name suffix: a list name, or the directory name when the
+ *  paged row omitted displayName. A present null or blank list name is no name. */
+function baseName(userId: string): string {
+  const scoped = scopedMemberNames.value
+  if (scoped.has(userId)) return scoped.get(userId) ?? ''
+  return memberNames.nameOf(userId)
+}
+
 // How many roster rows show each name, so that a name two rows share can be told apart by the id.
 const nameCounts = computed(() => {
   const counts = new Map<string, number>()
   const state = readState.value
   if (state.kind !== 'ok') return counts
   for (const row of state.members) {
-    const name = memberNames.nameOf(row.userId)
+    const name = baseName(row.userId)
     if (name) counts.set(name, (counts.get(name) ?? 0) + 1)
   }
   return counts
 })
 
-/** A member as the dialog shows them: the name, the id when the lookup gave none, and the name with
- *  the id when another row shows the same name. Rows, their controls' names and the transfer prompt
- *  all use it. */
+/** A member as the dialog shows them: the name, the id when there is none, and the name with the id
+ *  when another row shows the same name. Rows, their controls' names and the transfer prompt all
+ *  use it. */
 function memberLabel(userId: string): string {
-  const name = memberNames.nameOf(userId)
+  const name = baseName(userId)
   if (!name) return userId
   return (nameCounts.value.get(name) ?? 0) > 1 ? `${name} · ${userId}` : name
 }
@@ -401,13 +431,17 @@ const addErrorMessage = computed<string | null>(() => {
 async function loadMembers(options: { quiet?: boolean; reloadListOnNotFound?: boolean } = {}): Promise<void> {
   readGeneration += 1
   const mine = readGeneration
+  memberNames.identityHolds()
+  const switches = memberNames.identitySwitches()
   if (!options.quiet) readState.value = { kind: 'loading' }
-  const result = await listTaskListMembers(props.listId, { isSuperseded: () => mine !== readGeneration })
+  const result = await listTaskListMembers(props.listId, {
+    isSuperseded: () => mine !== readGeneration || !memberNames.identityHolds() || memberNames.identitySwitches() !== switches,
+  })
   if (mine !== readGeneration) return
   switch (result.kind) {
     case 'ok':
       readState.value = { kind: 'ok', members: result.items.map(({ userId, role }) => ({ userId, role })) }
-      void memberNames.request(result.items.map(({ userId }) => userId))
+      acceptMemberNames(result.items, switches)
       return
     case 'org_missing':
       emit('org-missing')
@@ -426,9 +460,17 @@ async function loadMembers(options: { quiet?: boolean; reloadListOnNotFound?: bo
 
 // ---- writes ----------------------------------------------------------------------------------
 
+let writeIdentitySwitches = 0
+
+function writeAccountHolds(): boolean {
+  return memberNames.identityHolds() && memberNames.identitySwitches() === writeIdentitySwitches
+}
+
 /** The token of a write allowed to start now, or `null` while another write is in flight. */
 function beginWrite(): number | null {
   if (props.pending || writing) return null
+  memberNames.identityHolds()
+  writeIdentitySwitches = memberNames.identitySwitches()
   writing = true
   const active = document.activeElement
   focusBeforeWrite = active instanceof HTMLElement && dialogRef.value?.contains(active) ? active : null
@@ -443,6 +485,7 @@ function beginWrite(): number | null {
 
 function endWrite(token: number): void {
   if (token !== writeToken) return
+  memberNames.identityHolds()
   writing = false
   emit('update:pending', false)
   void returnFocus()
@@ -485,7 +528,7 @@ async function applyFailure(result: WriteFailure, token: number, onCode: (code: 
     case 'not_found':
       banner.value = 'not_found'
       await props.reloadList()
-      if (token !== writeToken) return
+      if (token !== writeToken || !writeAccountHolds()) return
       await loadMembers({ quiet: true, reloadListOnNotFound: false })
       return
     default:
@@ -493,9 +536,16 @@ async function applyFailure(result: WriteFailure, token: number, onCode: (code: 
   }
 }
 
-/** A write's ok: the response carries the whole roster ([fe-04]). */
+/** A write's ok: the response carries the whole roster ([fe-04]) and no names. Rows that already
+ *  have a list name keep it; anyone else stays on the directory lookup. */
 function replaceRoster(members: TaskListMembership[]): void {
-  readState.value = { kind: 'ok', members }
+  const prev = scopedMemberNames.value
+  const next = new Map<string, string | null>()
+  for (const member of members) {
+    if (prev.has(member.userId)) next.set(member.userId, prev.get(member.userId) ?? null)
+  }
+  scopedMemberNames.value = next
+  readState.value = { kind: 'ok', members: members.map(({ userId, role }) => ({ userId, role })) }
 }
 
 async function onAdd(): Promise<void> {
@@ -505,11 +555,11 @@ async function onAdd(): Promise<void> {
   if (token === null) return
   try {
     const result = await addTaskListMember(props.listId, userId, newMemberRole.value)
-    if (token !== writeToken) return
+    if (token !== writeToken || !writeAccountHolds()) return
     if (result.kind === 'ok') {
       newMemberId.value = ''
       replaceRoster(result.members)
-      void memberNames.request([userId])
+      if (!scopedMemberNames.value.has(userId)) void memberNames.request([userId])
       return
     }
     await applyFailure(result, token, (code) => {
@@ -534,7 +584,7 @@ async function changeRole(userId: string, role: TaskListAssignableRole): Promise
   if (token === null) return
   try {
     const result = await changeTaskListMemberRole(props.listId, userId, role)
-    if (token !== writeToken) return
+    if (token !== writeToken || !writeAccountHolds()) return
     if (result.kind === 'ok') {
       replaceRoster(result.members)
       return
@@ -552,7 +602,7 @@ async function onRemove(userId: string): Promise<void> {
   if (token === null) return
   try {
     const result = await removeTaskListMember(props.listId, userId)
-    if (token !== writeToken) return
+    if (token !== writeToken || !writeAccountHolds()) return
     if (result.kind === 'ok') {
       replaceRoster(result.members)
       return
@@ -594,8 +644,9 @@ async function onTransfer(userId: string): Promise<void> {
   try {
     const result = await transferTaskListOwner(props.listId, userId)
     // [fe-32] the viewer's own role changed: the lists bus hears it even when the answer is late.
-    if (result.kind === 'ok') notifyListsChanged()
-    if (token !== writeToken) return
+    const sameAccount = writeAccountHolds()
+    if (result.kind === 'ok' && sameAccount) notifyListsChanged()
+    if (token !== writeToken || !sameAccount) return
     confirmingTransferId.value = null
     if (result.kind === 'ok') {
       replaceRoster(result.members)
@@ -618,8 +669,9 @@ async function onLeave(): Promise<void> {
   try {
     const result = await removeTaskListMember(props.listId, viewer)
     // [fe-32] the viewer is no longer a member: the lists bus hears it even when the answer is late.
-    if (result.kind === 'ok') notifyListsChanged()
-    if (token !== writeToken) return
+    const sameAccount = writeAccountHolds()
+    if (result.kind === 'ok' && sameAccount) notifyListsChanged()
+    if (token !== writeToken || !sameAccount) return
     confirmingLeave.value = false
     if (result.kind === 'ok') {
       emit('left')
