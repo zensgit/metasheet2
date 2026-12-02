@@ -5,6 +5,7 @@ for name in ('meta-checkout','native-checkout','python','node','tsx','pg-bin','o
  parser.add_argument('--'+name,required=True)
 parser.add_argument('--browser',action='store_true',help='Real Chromium/components to owned HTTP; separate fresh runtime')
 parser.add_argument('--browser-cache',help='Existing Playwright browser cache; read only, never installs')
+parser.add_argument('--native-postgres',action='store_true',help='Put the native tenant, identity, and global stores on this run\'s disposable PostgreSQL cluster')
 args=parser.parse_args()
 if args.browser:assert args.browser_cache and Path(args.browser_cache).is_dir(),'--browser requires existing --browser-cache'
 meta_checkout=Path(args.meta_checkout).resolve();native_checkout=Path(args.native_checkout).resolve()
@@ -51,6 +52,9 @@ try:
  env=dict(clean_env);env['PYTHONPATH']=str(native_checkout/'src');env['PAIRED_OWNED_ROOT']=str(owned);env['YUANTUS_JWT_SECRET_KEY']=secrets.token_urlsafe(48)
  env['PAIRED_TEST_CERT']=str(owned/'cert.pem');env['PAIRED_TEST_KEY']=str(owned/'private.pem')
  if args.browser:env['PAIRED_BROWSER_MODE']='1'
+ if args.native_postgres:
+  env['PAIRED_NATIVE_POSTGRES']='1';env['PAIRED_PG_SOCKET']=str(sock)
+ proof['native_database']='postgresql' if args.native_postgres else 'sqlite'
  native_log=(owned/'native.log').open('w+')
  native=subprocess.Popen([python,'-u',str(scripts/'native_server.py')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=native_log,text=True,env=env,cwd=owned)
  ready=read_message()

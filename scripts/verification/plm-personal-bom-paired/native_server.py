@@ -1,10 +1,32 @@
 import os,json,tempfile,shutil,hashlib
 from pathlib import Path
 root=Path(tempfile.mkdtemp(prefix='native-eco-tenant-owned-',dir=os.environ['PAIRED_OWNED_ROOT']));(root/'.owner').write_text('native-eco-topology-control\n')
+postgres=os.environ.get('PAIRED_NATIVE_POSTGRES')=='1'
+if postgres:
+ socket_dir=os.environ['PAIRED_PG_SOCKET']
+ def _pg(database):
+  return 'postgresql+psycopg://plm_test@/'+database+'?host='+socket_dir
+ import psycopg
+ admin=psycopg.connect('postgresql://plm_test@/postgres?host='+socket_dir,autocommit=True)
+ for name in ('yuantus_global','yuantus_identity','yuantus_tenant_default_fixture-org'):
+  admin.execute('DROP DATABASE IF EXISTS "'+name+'"')
+  admin.execute('CREATE DATABASE "'+name+'"')
+ admin.close()
+ database_urls={
+  'DATABASE_URL':_pg('yuantus_global'),
+  'IDENTITY_DATABASE_URL':_pg('yuantus_identity'),
+  'DATABASE_URL_TEMPLATE':_pg('yuantus_tenant_{tenant_id}_{org_id}'),
+ }
+ tenant_url=_pg('yuantus_tenant_default_fixture-org')
+else:
+ database_urls={
+  'DATABASE_URL':'sqlite:///'+str(root/'global.db'),
+  'IDENTITY_DATABASE_URL':'sqlite:///'+str(root/'identity.db'),
+  'DATABASE_URL_TEMPLATE':'sqlite:///'+str(root/'tenant_{tenant_id}_{org_id}.db'),
+ }
+ tenant_url='sqlite:///'+str(root/'tenant_default_fixture-org.db')
 for key,value in {
- 'DATABASE_URL':'sqlite:///'+str(root/'global.db'),
- 'IDENTITY_DATABASE_URL':'sqlite:///'+str(root/'identity.db'),
- 'DATABASE_URL_TEMPLATE':'sqlite:///'+str(root/'tenant_{tenant_id}_{org_id}.db'),
+ **database_urls,
  'TENANCY_MODE':'db-per-tenant-org','ENVIRONMENT':'test','SCHEMA_MODE':'migrations','AUTH_MODE':'required',
  'ENABLE_METASHEET':'false','PLM_RECORD_PUSH_ENABLED':'false','PLM_CHANGE_EVENTS_ENABLED':'false',
  'PLM_APPROVAL_CARD_ENABLED':'true','PLM_BOM_WRITE_GRANT_ENABLED':'true',
@@ -24,7 +46,7 @@ from yuantus.scripts.tenant_schema import build_tenant_provisioning_metadata
 from yuantus.api.tests.test_plm_bom_write_grant_http import Item,ItemType,AppLicense,Permission,Access,Tenant,Organization,AuthUser,OrgMembership,RBACUser,create_grant,create_app,AuditLog
 from yuantus.api.tests.test_plm_bom_eco_intent_personal import _jwt, LifecycleState,ECO,PlmBomEcoIntentReceipt
 import_all_models()
-tenant_engine=business_db.create_db_engine('sqlite:///'+str(root/'tenant_default_fixture-org.db'))
+tenant_engine=business_db.create_db_engine(tenant_url)
 identity_engine=identity_db.get_identity_engine()
 engines=[business_db.engine,identity_engine,tenant_engine];proof={'dependency_overrides':0,'mode':'db-per-tenant-org','schema_mode':'migrations','schema_setup':'full global/identity metadata; official seed-meta tenant provisioning builder, not Alembic acceptance'}
 errors=[]
@@ -37,7 +59,7 @@ def on_error(ctx):errors.append({'error':str(ctx.original_exception),'statement'
 try:
  for eng in engines:
   with eng.begin() as c:
-   c.exec_driver_sql('BEGIN')
+   if not postgres:c.exec_driver_sql('BEGIN')
    (build_tenant_provisioning_metadata() if eng is tenant_engine else Base.metadata).create_all(c)
   event.listen(eng,'handle_error',on_error)
  identity=identity_db.get_identity_sessionmaker();tenant=sessionmaker(bind=tenant_engine,expire_on_commit=False)

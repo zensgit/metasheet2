@@ -13,7 +13,11 @@ python verify.py \
   --output /absolute/path/to/proof.json
 ```
 
-Requires POSIX, OpenSSL at `/usr/bin/openssl`, native Python dependencies, installed MetaSheet dependencies, and local PostgreSQL binaries. The Python executable path preserves its virtual-environment symlink. It never installs dependencies or connects to an existing database. It creates a socket-only PostgreSQL cluster and private native global/identity/tenant SQLite files under its own temporary root; child environments, HOME and cwd are isolated. Every runtime resource, CA and private key is removed after shutdown.
+Requires POSIX, OpenSSL at `/usr/bin/openssl`, native Python dependencies, installed MetaSheet dependencies, and local PostgreSQL binaries. The Python executable path preserves its virtual-environment symlink. It never installs dependencies or connects to an existing database. It creates a socket-only PostgreSQL cluster under its own temporary root; child environments, HOME and cwd are isolated. Every runtime resource, CA and private key is removed after shutdown.
+
+`--native-postgres` puts the native global, identity, and tenant stores on that same disposable PostgreSQL cluster. Without the flag those three stores stay SQLite `db-per-tenant-org`. MetaSheet's own database is PostgreSQL in both modes. The flag does not open a shared or production database. It does not change `purpose=bom_write`, `POST /api/v1/plm-bom-write-grant/verify`, or `DELETE /api/v1/plm-bom-write-grant/grant`.
+
+The 2026-10-17 proof files `docs/development/plm-personal-bom-paired-http-verification-20261017.json` and `docs/development/plm-personal-bom-browser-verification-20261017.json` fingerprint `meta_bom_eco_intent_audit.py` because that is the native file those runs hashed. Their `source_heads.native` is `1f2e36ceaf29536a82f6d6a35f69b22b913be0e4`. They are not the current fingerprint list. This harness fingerprints `plm_bom_eco_intent_receipt.py`.
 
 Three distinct Meta processes run sequentially against that same disposable PostgreSQL store:
 
