@@ -2294,6 +2294,206 @@ describe('DirectoryManagementView', () => {
     }
   })
 
+
+  describe('member refresh from the grant controls', () => {
+    const memberName = '待开通成员'
+    const apiPath = '/api/admin/directory/accounts/member-a'
+    const entries = [
+      { row: '.directory-admin__account', endpoint: apiPath },
+      { row: '.directory-admin__review-item', endpoint: apiPath + '/review-item' },
+    ]
+
+    function reviewMember(id: string, name: string, integrationId: string, grantOpenIdAvailable = false) {
+      return createManualPendingReviewItem(id, name, { integrationId, openId: null, grantOpenIdAvailable })
+    }
+
+    function queuePanels(id: string, name: string, integrationId: string, failRuns = false) {
+      const item = reviewMember(id, name, integrationId)
+      apiFetchMock
+        .mockResolvedValueOnce(createJsonResponse({ ok: !failRuns, data: { items: [] } }, failRuns ? 503 : 200))
+        .mockResolvedValueOnce(createJsonResponse(createScheduleSnapshotPayload({ integrationId })))
+        .mockResolvedValueOnce(createJsonResponse(createAlertListPayload([])))
+        .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([item])))
+        .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([item.account])))
+    }
+
+    async function mountMembers(failRuns = false) {
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+        ok: true, data: { items: [createIntegration(), createIntegration({ id: 'dir-2', name: '第二个目录' })] },
+      }))
+      queuePanels('member-a', memberName, 'dir-1', failRuns)
+      app = createApp(DirectoryManagementView)
+      registerRouterLink(app)
+      app.mount(container!)
+      await flushUi()
+      apiFetchMock.mockClear()
+    }
+
+    function rowElement(selector: string) {
+      const row = container!.querySelector<HTMLElement>(selector)
+      expect(row?.textContent).toContain(memberName)
+      return row!
+    }
+
+    function clickRefresh(row: HTMLElement) {
+      const button = Array.from(row.querySelectorAll('button')).find((entry) => entry.textContent?.trim() === '刷新当前成员')
+      expect(button?.disabled).toBe(false)
+      button!.click()
+      return button!
+    }
+
+    function grantCheckbox(row: HTMLElement) {
+      const label = Array.from(row.querySelectorAll('label')).find((entry) => entry.textContent?.includes('绑定后同时开通钉钉登录'))
+      return label!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    }
+
+    function refreshedMember(endpoint: string) {
+      const item = reviewMember('member-a', memberName, 'dir-1', true)
+      return createJsonResponse({ ok: true, data: endpoint === apiPath ? { account: item.account } : { item } })
+    }
+
+    it.each(entries)('shows a local error and retries only the $endpoint GET before enabling the grant', async ({ row, endpoint }) => {
+      await mountMembers(true)
+      const current = rowElement(row)
+      const otherRow = rowElement(entries.find((entry) => entry.row !== row)!.row)
+      expect(grantCheckbox(current).disabled).toBe(true)
+      expect(container!.textContent).toContain('加载同步记录失败')
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false }, 503))
+      clickRefresh(current)
+      await flushUi()
+      const refreshError = /刷新.{0,12}失败/
+      expect(current.textContent).toMatch(refreshError)
+      expect(otherRow.textContent).not.toMatch(refreshError)
+      expect(grantCheckbox(current).disabled).toBe(true)
+      expect(container!.textContent).toContain('加载同步记录失败')
+
+      apiFetchMock.mockResolvedValueOnce(refreshedMember(endpoint))
+      clickRefresh(current)
+      await flushUi()
+      expect(current.textContent).not.toMatch(refreshError)
+      expect(grantCheckbox(current).disabled).toBe(false)
+      expect(container!.textContent).toContain('加载同步记录失败')
+      expect(apiFetchMock.mock.calls.map(([url, options]) => [url, options?.method ?? 'GET'])).toEqual([
+        [endpoint, 'GET'], [endpoint, 'GET'],
+      ])
+    })
+
+
+    it.each(entries)('keeps the grant disabled on missing or mismatched data from $endpoint', async ({ row, endpoint }) => {
+      await mountMembers()
+      const current = rowElement(row)
+      const wrongMember = reviewMember('different-member', '另一个成员', 'dir-1', true)
+      const wrongData = endpoint === apiPath ? { account: wrongMember.account } : { item: wrongMember }
+      for (const data of [{}, wrongData]) {
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data }))
+        clickRefresh(current)
+        await flushUi()
+        expect(current.textContent).toMatch(/刷新.{0,12}失败/)
+        expect(grantCheckbox(current).disabled).toBe(true)
+        expect(current.textContent).toContain(memberName)
+        expect(current.textContent).not.toContain('另一个成员')
+      }
+      expect(apiFetchMock.mock.calls.map(([url, options]) => [url, options?.method ?? 'GET'])).toEqual([
+        [endpoint, 'GET'], [endpoint, 'GET'],
+      ])
+    })
+
+    it('keeps a new refresh pending when an older request completes after A → B → A', async () => {
+      await mountMembers()
+      const endpoint = apiPath + '/review-item'
+      let settleOld!: (response: ReturnType<typeof createJsonResponse>) => void
+      let settleNew!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { settleOld = resolve }))
+      clickRefresh(rowElement('.directory-admin__review-item'))
+      for (const [integrationId, name, accountId, accountName] of [
+        ['dir-2', '第二个目录', 'member-b', '第二个目录的成员'],
+        ['dir-1', 'DingTalk CN', 'member-a', memberName],
+      ]) {
+        queuePanels(accountId, accountName, integrationId)
+        Array.from(container!.querySelectorAll<HTMLButtonElement>('.directory-admin__item'))
+          .find((entry) => entry.textContent?.includes(name))!.click()
+        await flushUi()
+      }
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { settleNew = resolve }))
+      const current = rowElement('.directory-admin__review-item')
+      const button = clickRefresh(current)
+      await flushUi()
+      expect(button.disabled).toBe(true)
+      settleOld(refreshedMember(endpoint))
+      await flushUi()
+      expect(button.disabled).toBe(true)
+      expect(grantCheckbox(current).disabled).toBe(true)
+      expect(current.textContent).not.toMatch(/刷新.{0,12}失败/)
+
+      settleNew(refreshedMember(endpoint))
+      await flushUi()
+      expect(grantCheckbox(current).disabled).toBe(false)
+      expect(apiFetchMock.mock.calls.filter(([url]) => url === endpoint)).toEqual([[endpoint], [endpoint]])
+    })
+
+    it('preserves the reloaded account and disabled grant when an old refresh completes after A → B → A', async () => {
+      await mountMembers()
+      const original = rowElement('.directory-admin__account')
+      expect(grantCheckbox(original).disabled).toBe(true)
+      let finish!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { finish = resolve }))
+      const button = clickRefresh(original)
+      await flushUi()
+      expect(button.disabled).toBe(true)
+      expect(apiFetchMock.mock.calls).toEqual([[apiPath]])
+
+      const reloadedName = memberName + '-新列表'
+      for (const [integrationId, name, accountId, accountName] of [
+        ['dir-2', '第二个目录', 'member-b', '第二个目录的成员'],
+        ['dir-1', 'DingTalk CN', 'member-a', reloadedName],
+      ]) {
+        queuePanels(accountId, accountName, integrationId)
+        Array.from(container!.querySelectorAll<HTMLButtonElement>('.directory-admin__item'))
+          .find((entry) => entry.textContent?.includes(name))!.click()
+        await flushUi()
+        expect(container!.querySelector('.directory-admin__account')?.textContent).toContain(accountName)
+      }
+      const current = rowElement('.directory-admin__account')
+      expect(current.textContent).toContain(reloadedName)
+      expect(grantCheckbox(current).disabled).toBe(true)
+      expect(grantCheckbox(current).checked).toBe(false)
+      const callCount = apiFetchMock.mock.calls.length
+      const staleAccount = reviewMember('member-a', '旧回包', 'dir-1', true).account
+      finish(createJsonResponse({ ok: true, data: { account: staleAccount } }))
+      await flushUi()
+
+      const afterRefresh = container!.querySelector<HTMLElement>('.directory-admin__account')!
+      expect.soft(afterRefresh.textContent).toContain(reloadedName)
+      expect.soft(afterRefresh.textContent).not.toContain('旧回包')
+      expect.soft(grantCheckbox(afterRefresh).disabled).toBe(true)
+      expect.soft(grantCheckbox(afterRefresh).checked).toBe(false)
+      expect(apiFetchMock.mock.calls).toHaveLength(callCount)
+      expect(apiFetchMock.mock.calls.filter(([url]) => url === apiPath)).toEqual([[apiPath]])
+    })
+
+    it.each(['success', 'failure'])('ignores a late member review refresh %s after switching directories', async (result) => {
+      await mountMembers()
+      let finish!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { finish = resolve }))
+      clickRefresh(rowElement('.directory-admin__review-item'))
+      expect(apiFetchMock.mock.calls).toEqual([[apiPath + '/review-item']])
+
+      queuePanels('member-b', '第二个目录的成员', 'dir-2')
+      const otherDirectory = Array.from(container!.querySelectorAll<HTMLButtonElement>('.directory-admin__item'))
+        .find((entry) => entry.textContent?.includes('第二个目录'))
+      otherDirectory!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('第二个目录的成员')
+      const callCount = apiFetchMock.mock.calls.length
+      finish(result === 'success' ? refreshedMember(apiPath + '/review-item') : createJsonResponse({ ok: false }, 503))
+      await flushUi()
+      expect(container!.textContent).not.toContain(memberName)
+      expect(container!.textContent).not.toMatch(/刷新.{0,12}失败/)
+      expect(apiFetchMock.mock.calls).toHaveLength(callCount)
+    })
+  })
+
   it('follows the server verdict: a member whose openId is known only from their DingTalk login can be bound WITH the grant', async () => {
     // directory row has no openId (通讯录 never returns one) but the member already scanned in, so
     // the server's grant predicate says the grant is available — the page must not block it.
@@ -10662,6 +10862,96 @@ describe('DirectoryManagementView', () => {
       expect(container!.textContent).not.toContain('已创建本地用户并完成绑定')
     })
 
+    async function openRunsSection(): Promise<HTMLElement> {
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await flushUi()
+      const heading = Array.from(container!.querySelectorAll('#directory-panel-sync h3'))
+        .find((item) => item.textContent === '运行记录')
+      const section = heading?.closest('section')
+      if (!(section instanceof HTMLElement)) throw new Error('Run history section not found')
+      return section
+    }
+
+    it('shows pending run history until the active request confirms an empty list', async () => {
+      let finish!: (value: ReturnType<typeof createJsonResponse>) => void
+      const response = new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { finish = resolve })
+      apiFetchMock.mockImplementation((url: string) => url.includes('/dir-1/runs?') ? response : detailResponse(url))
+      mountDirectory()
+      await flushUi()
+
+      const section = await openRunsSection()
+      expect(section.textContent).toContain('加载')
+      expect(section.textContent).not.toContain('暂无运行记录')
+      expect(section.querySelector('button')?.disabled).toBe(true)
+
+      finish(createJsonResponse({ ok: true, data: { items: [] } }))
+      await flushUi()
+      expect(section.textContent).toContain('暂无运行记录')
+      expect(section.textContent).not.toContain('加载')
+      expect(section.querySelector('button')?.disabled).toBe(false)
+    })
+
+    it.each(['runs', 'schedule'])('retries a run history failure with the last page message from %s', async (statusOwner) => {
+      let finishRetry!: (value: ReturnType<typeof createJsonResponse>) => void
+      const retry = new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { finishRetry = resolve })
+      let reads = 0
+      let failSchedule = false
+      apiFetchMock.mockImplementation((url: string) => {
+        if (failSchedule && url.endsWith('/schedule')) return createJsonResponse({ ok: false }, 503)
+        if (!url.includes('/dir-1/runs?')) return detailResponse(url)
+        reads += 1
+        return reads === 1 ? createJsonResponse({ ok: false }, 503) : retry
+      })
+      mountDirectory()
+      await flushUi()
+      const section = await openRunsSection()
+      expect(section.textContent).toContain('失败')
+      expect(section.textContent).not.toContain('暂无运行记录')
+
+      const pageStatus = () => container!.querySelector('.directory-admin > .directory-admin__status')?.textContent?.trim() ?? ''
+      expect(pageStatus()).toBe('加载同步记录失败')
+      if (statusOwner === 'schedule') {
+        failSchedule = true
+        clickButton(container!, '刷新观测')
+        await flushUi()
+        expect(pageStatus()).toBe('加载自动同步观测失败')
+      }
+
+      const refresh = section.querySelector('button')!
+      expect(refresh.disabled).toBe(false)
+      refresh.click()
+      await flushUi()
+      expect(reads).toBe(2)
+      expect(section.textContent).toContain('加载')
+      expect(section.textContent).not.toContain('失败')
+      expect(section.textContent).not.toContain('暂无运行记录')
+
+      finishRetry(createJsonResponse({ ok: true, data: { items: [runRecord('run-retried', 17)] } }))
+      await flushUi()
+      expect(pageStatus()).toBe(statusOwner === 'schedule' ? '加载自动同步观测失败' : '')
+      expect(section.textContent).toContain('账号 17 /')
+      expect(section.textContent).not.toContain('失败')
+      expect(section.textContent).not.toContain('暂无运行记录')
+    })
+
+    it('ignores a stale run history failure after switching to an integration with no runs', async () => {
+      let failOld!: (reason: Error) => void
+      const oldRead = new Promise<never>((_, reject) => { failOld = reject })
+      apiFetchMock.mockImplementation((url: string) => url.includes('/dir-1/runs?') ? oldRead : detailResponse(url))
+      mountDirectory()
+      await flushUi()
+      await openRunsSection()
+      clickIntegration('DingTalk US')
+      await flushUi()
+
+      const section = await openRunsSection()
+      expect(section.textContent).toContain('暂无运行记录')
+      failOld(new Error('obsolete run history request'))
+      await flushUi()
+      expect(section.textContent).toContain('暂无运行记录')
+      expect(section.textContent).not.toContain('失败')
+    })
+
     it('keeps an older integration run list from replacing the selected integration', async () => {
       let finishRuns: ((value: unknown) => void) | undefined
       let heldFirstDir1Runs = false
@@ -11522,24 +11812,22 @@ describe('DirectoryManagementView', () => {
   })
 
   describe('Wave 2: 预览同步 / 后台同步 polling / R5 run-card stats', () => {
-    function mockInitialLoad(integration: Record<string, unknown>, runsPayload?: unknown): void {
+    function mockIntegrationDetails(runsPayload: unknown = createRunsPayload([])): void {
       apiFetchMock
-        .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [integration] } }))
-        .mockResolvedValueOnce(createJsonResponse(runsPayload ?? { ok: true, data: { items: [] } }))
+        .mockResolvedValueOnce(createJsonResponse(runsPayload))
         .mockResolvedValueOnce(createJsonResponse(createScheduleSnapshotPayload()))
         .mockResolvedValueOnce(createJsonResponse(createAlertListPayload([])))
         .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([])))
         .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([])))
     }
 
+    function mockInitialLoad(integration: Record<string, unknown>, runsPayload?: unknown): void {
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [integration] } }))
+      mockIntegrationDetails(runsPayload)
+    }
+
     function mockPostSyncRefresh(runsPayload: unknown): void {
-      apiFetchMock
-        .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [createIntegration()] } }))
-        .mockResolvedValueOnce(createJsonResponse(runsPayload))
-        .mockResolvedValueOnce(createJsonResponse(createScheduleSnapshotPayload()))
-        .mockResolvedValueOnce(createJsonResponse(createAlertListPayload([])))
-        .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([])))
-        .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([])))
+      mockInitialLoad(createIntegration(), runsPayload)
     }
 
     function createPreviewPayload(overrides: Record<string, unknown> = {}) {
@@ -11644,6 +11932,83 @@ describe('DirectoryManagementView', () => {
       expect(container?.textContent).toContain('新成员甲 (ext-new-1) 等 3 人')
       expect(container?.textContent).toContain('离职乙 (ext-gone-1，已绑定本地用户) 等 2 人')
       expect(container?.textContent).toContain('同步预览已生成（未写入任何数据）')
+    })
+
+    it('replaces the previous preview when a retry fails and displays fresh counts on the next success', async () => {
+      mockInitialLoad(createIntegration())
+      mountView()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await flushUi()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
+      findButton('预览同步')!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('将新增账号 3')
+
+      let finishRetry!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise(resolve => { finishRetry = resolve }))
+      findButton('重新预览')!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('同步预览生成中')
+      expect.soft(container!.textContent).not.toContain('同步预览已生成')
+      finishRetry(createSyncInProgressResponse('run-retry'))
+      await flushUi()
+      expect(container!.textContent).toContain('已有同步在进行中（运行 run-retry）')
+      expect(container!.textContent).not.toContain('将新增账号 3')
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ wouldCreateAccounts: 7 })))
+      findButton('预览同步')!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('将新增账号 7')
+      expect(container!.textContent).not.toContain('run-retry')
+    })
+
+    it.each([
+      { navigation: 'switching integration', previous: 'success' },
+      { navigation: 'reopening the same integration', previous: 'failure' },
+      { navigation: 'switching integration', previous: 'network error' },
+    ])('ignores a late preview $previous after $navigation', async ({ navigation, previous }) => {
+      const initial = createIntegration()
+      const other = createIntegration({ id: 'dir-2', name: 'Second directory' })
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [initial, other] } }))
+      mockIntegrationDetails()
+      mountView()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await flushUi()
+      let finishOld!: (response: ReturnType<typeof createJsonResponse>) => void
+      let rejectOld!: (error: Error) => void
+      apiFetchMock.mockReturnValueOnce(new Promise((resolve, reject) => {
+        finishOld = resolve
+        rejectOld = reject
+      }))
+      findButton('预览同步')!.click()
+      await flushUi()
+      const next = navigation === 'switching integration' ? other : initial
+      if (next === initial) {
+        findButton('新建集成')!.click()
+        await flushUi()
+      }
+      mockIntegrationDetails()
+      findIntegrationButton(next.name)!.click()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await flushUi()
+
+      let finishCurrent!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise(resolve => { finishCurrent = resolve }))
+      expect(findButton('预览同步')?.disabled).toBe(false)
+      findButton('预览同步')!.click()
+      await flushUi()
+      if (previous === 'network error') rejectOld(new Error('先前预览失败'))
+      else finishOld(previous === 'success' ? createJsonResponse(createPreviewPayload()) : createApiErrorResponse('先前预览失败'))
+      await flushUi()
+      expect(container!.textContent).toContain('同步预览生成中')
+      expect(container!.textContent).not.toContain('先前预览失败')
+      expect(container!.textContent).not.toContain('同步预览已生成')
+      finishCurrent(createJsonResponse(createPreviewPayload({ integrationId: next.id, integrationName: next.name, wouldCreateAccounts: 8 })))
+      await flushUi()
+      expect(container!.textContent).toContain('将新增账号 8')
     })
 
     it('preview 409 (DIRECTORY_SYNC_IN_PROGRESS, #4049) shows 已有同步在进行中 with the active runId, not the raw error', async () => {
@@ -11766,6 +12131,58 @@ describe('DirectoryManagementView', () => {
       expect(container?.textContent).toContain('后台同步进行中（运行 run-bg-1）')
 
       confirmSpy.mockRestore()
+    })
+
+    it('continues polling the accepted run after saving the same integration', async () => {
+      vi.useFakeTimers()
+      try {
+        const integrationsPath = '/api/admin/directory/integrations'
+        const runsPath = `${integrationsPath}/dir-1/runs?page=1&pageSize=10`
+        const integration = createIntegration()
+        const saved = createIntegration({ name: 'Updated directory' })
+        const running = createRunsPayload([createBackgroundRun('running')])
+        const completed = createRunsPayload([createBackgroundRun('completed')])
+        mockInitialLoad(integration)
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { accepted: true, runId: 'run-bg-1', integrationId: integration.id } }, 202))
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse(running))
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { integration: saved } }))
+        mockInitialLoad(saved, running)
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse(completed))
+        mockInitialLoad(saved, completed)
+
+        mountView()
+        await flushUi()
+        container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+        await flushUi()
+        findButton('后台同步')!.click()
+        await flushUi()
+        expect(container!.textContent).toContain('后台同步进行中（运行 run-bg-1）')
+
+        container!.querySelector<HTMLButtonElement>('#directory-tab-settings')!.click()
+        await flushUi()
+        const input = container!.querySelector<HTMLInputElement>('input[placeholder="例如 DingTalk CN"]')!
+        input.value = saved.name
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        const saveIndex = apiFetchMock.mock.calls.length
+        findButton('保存变更')!.click()
+        await flushUi(16)
+        expect(apiFetchMock.mock.calls.slice(saveIndex, saveIndex + 3)).toEqual([
+          [`${integrationsPath}/dir-1`, expect.objectContaining({ method: 'PUT' })],
+          [integrationsPath],
+          [runsPath],
+        ])
+        expect(findIntegrationButton(saved.name)?.classList.contains('directory-admin__item--active')).toBe(true)
+        container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+        await flushUi()
+        expect(container!.textContent).toContain('后台同步进行中（运行 run-bg-1）')
+        const nextPoll = apiFetchMock.mock.calls.length
+        await vi.advanceTimersByTimeAsync(5000)
+        await flushUi(8)
+        expect(apiFetchMock.mock.calls[nextPoll]).toEqual([runsPath])
+        expect(container!.textContent).toContain('后台同步已完成（运行 run-bg-1）')
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('polls every 5s while running, stops at terminal completed, renders the summary, refreshes panels, and leaks no timer', async () => {

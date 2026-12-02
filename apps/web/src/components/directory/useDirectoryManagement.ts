@@ -403,6 +403,9 @@ let directoryContextVersion = 0
 // query update on the same integration leaves an in-flight result in place.
 let directorySelectionVersion = 0
 let directoryViewActive = true
+const MEMBER_REFRESH_RETRY_MESSAGE = '刷新当前成员失败，请重试'
+type MemberRefreshSection = 'accounts' | 'review'
+const memberRefreshRows = ref<Record<string, 'pending' | 'error'>>({})
 const directoryTabs = [
   { id: 'overview', label: '概览' },
   { id: 'accounts', label: '成员账号' },
@@ -437,6 +440,7 @@ function setDirectoryTab(tab: DirectoryTab) {
 }
 const loading = ref(false)
 const loadingRuns = ref(false)
+const runsLoadFailed = ref(false)
 const loadingSchedule = ref(false)
 const loadingAlerts = ref(false)
 const loadingReviewItems = ref(false)
@@ -975,7 +979,10 @@ const canSave = computed(() =>
   (selectedIntegration.value !== null || draft.appSecret.trim().length > 0),
 )
 
-function setStatus(message: string, tone: 'info' | 'error' = 'info') {
+let statusSource: 'runs' | undefined
+
+function setStatus(message: string, tone: 'info' | 'error' = 'info', source?: 'runs') {
+  statusSource = source
   status.value = message
   statusTone.value = tone
 }
@@ -1036,8 +1043,11 @@ function resetDraft() {
   // An in-flight poll must stop here; otherwise its run id keeps the sync actions locked
   // after the admin returns to that integration, while the poll itself never resumes.
   stopRunPolling()
+  clearMemberRefreshState()
   directoryContextVersion += 1
   directorySelectionVersion += 1
+  previewBusy.value = false
+  previewResult.value = null
   accountLoadVersion += 1
   alertLoadVersion += 1
   scheduleLoadVersion += 1
@@ -1055,6 +1065,7 @@ function resetDraft() {
   selectedIntegrationId.value = ''
   testResult.value = null
   runs.value = []
+  runsLoadFailed.value = false
   accounts.value = []
   cancelPendingDepartmentLoad()
   departments.value = []
@@ -1971,8 +1982,11 @@ async function selectIntegration(
 ): Promise<void> {
   const integration = integrations.value.find((item) => item.id === integrationId)
   if (selectedIntegrationId.value !== integrationId) {
+    clearMemberRefreshState()
     directoryContextVersion += 1
     directorySelectionVersion += 1
+    previewBusy.value = false
+    previewResult.value = null
     accountLoadVersion += 1
     alertLoadVersion += 1
     scheduleLoadVersion += 1
@@ -1983,6 +1997,7 @@ async function selectIntegration(
     alerts.value = []
     scheduleSnapshot.value = null
     runs.value = []
+    runsLoadFailed.value = false
     reviewItems.value = []
     accountSnapshotIntegrationId.value = ''
     alertSnapshotIntegrationId.value = ''
@@ -2010,11 +2025,8 @@ async function selectIntegration(
     && selectedIntegrationId.value === integrationId
     && departmentsLoaded.value
     && !departmentLoadError.value
-  // Poll + preview are integration-scoped: kill them only when actually SWITCHING integration
-  // (selectIntegration also runs as a same-integration refresh after saves — an active
-  // background-sync poll must survive those).
+  // A same-integration refresh after saving must keep its background sync poll.
   if (pollingRunId.value && pollingIntegrationId !== integrationId) stopRunPolling()
-  if (previewResult.value && previewResult.value.integrationId !== integrationId) previewResult.value = null
   selectedIntegrationId.value = integrationId
   approvalCardLinkSecretEnvOverrideActive.value = false
   testResult.value = null
@@ -2357,13 +2369,32 @@ function readBackfillAndBindLabel(item: DirectoryReviewItem): string {
   return '回填手机号后绑定'
 }
 
-async function refreshSingleReviewItem(accountId: string): Promise<void> {
+function memberRefreshKey(section: MemberRefreshSection, accountId: string): string {
+  return `${section}:${accountId}`
+}
+
+function readMemberRefreshError(section: MemberRefreshSection, accountId: string): string {
+  return memberRefreshRows.value[memberRefreshKey(section, accountId)] === 'error'
+    ? MEMBER_REFRESH_RETRY_MESSAGE
+    : ''
+}
+
+function readMemberRefreshPending(section: MemberRefreshSection, accountId: string): boolean {
+  return memberRefreshRows.value[memberRefreshKey(section, accountId)] === 'pending'
+}
+
+function clearMemberRefreshState(): void {
+  memberRefreshRows.value = {}
+}
+
+async function refreshSingleReviewItem(accountId: string, isCurrent?: () => boolean): Promise<void> {
   const response = await apiFetch(`/api/admin/directory/accounts/${encodeURIComponent(accountId)}/review-item`)
   const body = await readJson(response)
+  if (isCurrent && !isCurrent()) return
   if (!response.ok) throw new Error(readApiError(body, '刷新待绑定项失败'))
   const item = body?.data?.item
-  if (!item || typeof item !== 'object') return
-  const normalizedItem = normalizeReviewItems([item])[0]
+  const normalizedItem = item && typeof item === 'object' ? normalizeReviewItems([item])[0] : undefined
+  if (isCurrent && normalizedItem?.account.id !== accountId) throw new Error(MEMBER_REFRESH_RETRY_MESSAGE)
   if (!normalizedItem) return
   const currentIndex = reviewItems.value.findIndex((entry) => entry.account.id === accountId)
   if (currentIndex >= 0) {
@@ -2382,15 +2413,33 @@ function clearMobileConflictHint(accountId: string): void {
   delete mobileConflictHints[accountId]
 }
 
-async function refreshSingleAccount(accountId: string): Promise<void> {
+async function refreshSingleAccount(accountId: string, isCurrent?: () => boolean): Promise<void> {
   const response = await apiFetch(`/api/admin/directory/accounts/${encodeURIComponent(accountId)}`)
   const body = await readJson(response)
+  if (isCurrent && !isCurrent()) return
   if (!response.ok) throw new Error(readApiError(body, '刷新目录成员失败'))
   const account = body?.data?.account as DirectoryAccount | undefined
+  if (isCurrent && account?.id !== accountId) throw new Error(MEMBER_REFRESH_RETRY_MESSAGE)
   if (!account) return
   const currentIndex = accounts.value.findIndex((entry) => entry.id === accountId)
   if (currentIndex >= 0) {
     accounts.value = accounts.value.map((entry, index) => index === currentIndex ? account : entry)
+  }
+}
+
+async function refreshMember(section: MemberRefreshSection, accountId: string): Promise<void> {
+  const key = memberRefreshKey(section, accountId)
+  // Navigation replaces the map. A late request can never unlock a new request for the same row.
+  const rows = memberRefreshRows.value
+  if (rows[key] === 'pending') return
+  rows[key] = 'pending'
+  const isCurrent = () => directoryViewActive && rows === memberRefreshRows.value
+  try {
+    if (section === 'review') await refreshSingleReviewItem(accountId, isCurrent)
+    else await refreshSingleAccount(accountId, isCurrent)
+    if (isCurrent()) delete rows[key]
+  } catch {
+    if (isCurrent()) rows[key] = 'error'
   }
 }
 
@@ -2896,13 +2945,17 @@ function buildSyncInProgressMessage(payload: unknown): string {
 // hence its own busy flag and the same 409 lease refusal handling as the sync triggers.
 async function previewSync() {
   const integration = selectedIntegration.value
-  if (!integration) return
+  if (!integration || previewBusy.value) return
+  const contextVersion = directorySelectionVersion
   previewBusy.value = true
+  previewResult.value = null
+  setStatus('')
   try {
     const response = await apiFetch(`/api/admin/directory/integrations/${integration.id}/sync/preview`, {
       method: 'POST',
     })
     const body = await readJson(response)
+    if (!isCurrentDirectoryContext(contextVersion, integration.id)) return
     if (!response.ok) {
       if (readApiErrorCode(body) === 'DIRECTORY_SYNC_IN_PROGRESS') {
         setStatus(buildSyncInProgressMessage(body), 'error')
@@ -2915,9 +2968,10 @@ async function previewSync() {
     previewResult.value = preview
     setStatus('同步预览已生成（未写入任何数据）')
   } catch (error) {
+    if (!isCurrentDirectoryContext(contextVersion, integration.id)) return
     setStatus(error instanceof Error ? error.message : '同步预览失败', 'error')
   } finally {
-    previewBusy.value = false
+    if (isCurrentDirectoryContext(contextVersion, integration.id)) previewBusy.value = false
   }
 }
 
@@ -3225,7 +3279,9 @@ async function loadDepartments(integrationId: string, options: { force?: boolean
 async function loadRuns(integrationId: string) {
   if (selectedIntegrationId.value !== integrationId) return
   const version = ++runLoadVersion
+  if (statusSource === 'runs') setStatus('')
   loadingRuns.value = true
+  runsLoadFailed.value = false
   try {
     const response = await apiFetch(`/api/admin/directory/integrations/${integrationId}/runs?page=1&pageSize=10`)
     const body = await readJson(response)
@@ -3235,7 +3291,8 @@ async function loadRuns(integrationId: string) {
   } catch (error) {
     if (version !== runLoadVersion || selectedIntegrationId.value !== integrationId) return
     runs.value = []
-    setStatus(error instanceof Error ? error.message : '加载同步记录失败', 'error')
+    runsLoadFailed.value = true
+    setStatus(error instanceof Error ? error.message : '加载同步记录失败', 'error', 'runs')
   } finally {
     if (version === runLoadVersion && selectedIntegrationId.value === integrationId) loadingRuns.value = false
   }
@@ -4432,6 +4489,7 @@ function formatSampleUsers(users: Array<{ userId: string; name: string }>, hasMo
 
 const stopDirectoryLocationSync = subscribeToLocationChanges(() => {
   if (!onDirectoryRoute()) {
+    clearMemberRefreshState()
     directoryContextVersion += 1
     return
   }
@@ -4441,6 +4499,7 @@ const stopDirectoryLocationSync = subscribeToLocationChanges(() => {
     setDirectoryTab('accounts')
   }
   if (!navigationChanged) return
+  clearMemberRefreshState()
   directoryContextVersion += 1
   void handleDirectoryNavigationChange()
 })
@@ -4452,6 +4511,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   directoryViewActive = false
+  clearMemberRefreshState()
   directoryContextVersion += 1
   directorySelectionVersion += 1
   stopDirectoryLocationSync()
@@ -4487,6 +4547,7 @@ return {
   selectedIntegrationId,
   loading,
   loadingRuns,
+  runsLoadFailed,
   loadingSchedule,
   loadingAlerts,
   loadingReviewItems,
@@ -4735,6 +4796,9 @@ return {
   clearMobileOverrideConfirmation,
   readBackfillAndBindLabel,
   refreshSingleReviewItem,
+  readMemberRefreshError,
+  readMemberRefreshPending,
+  refreshMember,
   readMobileConflictHint,
   clearMobileConflictHint,
   refreshSingleAccount,
