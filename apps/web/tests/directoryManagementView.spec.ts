@@ -2432,6 +2432,46 @@ describe('DirectoryManagementView', () => {
       expect(apiFetchMock.mock.calls.filter(([url]) => url === endpoint)).toEqual([[endpoint], [endpoint]])
     })
 
+    it('preserves the reloaded account and disabled grant when an old refresh completes after A → B → A', async () => {
+      await mountMembers()
+      const original = rowElement('.directory-admin__account')
+      expect(grantCheckbox(original).disabled).toBe(true)
+      let finish!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { finish = resolve }))
+      const button = clickRefresh(original)
+      await flushUi()
+      expect(button.disabled).toBe(true)
+      expect(apiFetchMock.mock.calls).toEqual([[apiPath]])
+
+      const reloadedName = memberName + '-新列表'
+      for (const [integrationId, name, accountId, accountName] of [
+        ['dir-2', '第二个目录', 'member-b', '第二个目录的成员'],
+        ['dir-1', 'DingTalk CN', 'member-a', reloadedName],
+      ]) {
+        queuePanels(accountId, accountName, integrationId)
+        Array.from(container!.querySelectorAll<HTMLButtonElement>('.directory-admin__item'))
+          .find((entry) => entry.textContent?.includes(name))!.click()
+        await flushUi()
+        expect(container!.querySelector('.directory-admin__account')?.textContent).toContain(accountName)
+      }
+      const current = rowElement('.directory-admin__account')
+      expect(current.textContent).toContain(reloadedName)
+      expect(grantCheckbox(current).disabled).toBe(true)
+      expect(grantCheckbox(current).checked).toBe(false)
+      const callCount = apiFetchMock.mock.calls.length
+      const staleAccount = reviewMember('member-a', '旧回包', 'dir-1', true).account
+      finish(createJsonResponse({ ok: true, data: { account: staleAccount } }))
+      await flushUi()
+
+      const afterRefresh = container!.querySelector<HTMLElement>('.directory-admin__account')!
+      expect.soft(afterRefresh.textContent).toContain(reloadedName)
+      expect.soft(afterRefresh.textContent).not.toContain('旧回包')
+      expect.soft(grantCheckbox(afterRefresh).disabled).toBe(true)
+      expect.soft(grantCheckbox(afterRefresh).checked).toBe(false)
+      expect(apiFetchMock.mock.calls).toHaveLength(callCount)
+      expect(apiFetchMock.mock.calls.filter(([url]) => url === apiPath)).toEqual([[apiPath]])
+    })
+
     it.each(['success', 'failure'])('ignores a late member review refresh %s after switching directories', async (result) => {
       await mountMembers()
       let finish!: (response: ReturnType<typeof createJsonResponse>) => void
