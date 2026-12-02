@@ -390,6 +390,29 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
       effectiveTimezone: 'UTC', timezoneSource: 'system_default', mode: 'multi_timezone',
       policyVersion: 1, frozen: true, contextFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
     })
+    const exportPath = '/api/attendance/export?from=' + day(-1) + '&to=' + day(-1)
+    const exported = await get(exportPath + '&format=json', subject.token)
+    expect(exported.status, exported.raw).toBe(200)
+    expect(exported.body.data.items[0]).toMatchObject({ work_date: day(-1), timezone: 'UTC', timezone_source: 'system_default' })
+    const csv = await fetch(live.getBaseUrl() + exportPath + '&format=csv&header=code', {
+      headers: { Authorization: 'Bearer ' + subject.token },
+    })
+    expect(csv.status).toBe(200)
+    expect(await csv.text()).toContain('system_default')
+
+    // A genuine record/companion timezone mismatch still fails closed in both
+    // formats. Only this fixture's record changes; the frozen snapshot never does.
+    const recordId = records.body.data.items[0].id
+    await live.pool.query("UPDATE attendance_records SET timezone='Asia/Tokyo' WHERE id=$1 AND org_id=$2", [recordId, live.orgId])
+    try {
+      for (const format of ['csv', 'json']) {
+        const invalid = await get(exportPath + '&format=' + format, subject.token)
+        expect(invalid.status, invalid.raw).toBe(409)
+        expect(invalid.body.error.code).toBe('ATTENDANCE_TIMEZONE_STORED_CONTEXT_INVALID')
+      }
+    } finally {
+      await live.pool.query("UPDATE attendance_records SET timezone='UTC' WHERE id=$1 AND org_id=$2", [recordId, live.orgId])
+    }
     const rules = await get('/api/attendance/rules/me?asOf=' + day(-1), subject.token)
     expect(rules.status, rules.body.error?.code).toBe(200)
     expect(rules.body.data.runtimeRule).toMatchObject({ source: 'rule', timezone: 'UTC' })
@@ -819,4 +842,113 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     expect(await leaveRangeDurableState()).toEqual(before)
     expect((await live.counts(fixture.subject.userId)).records).toBe(0)
   }, 60000)
+  it.each([
+    { start: '2026-06-30', end: '2026-07-01', firstMonth: '2026-06', lastMonth: '2026-07' },
+    { start: '2026-06-23', end: '2026-06-24', firstMonth: '2026-06', lastMonth: '2026-06' },
+  ])('attributes approved overtime by local date in summary, records, CSV and JSON: $start', async ({ start, end, firstMonth, lastMonth }) => {
+    const subject = await live.user()
+    const shift = randomUUID()
+    // Both instants in the same-month control fall on the SAME UTC date.
+    const shanghai = firstMonth === lastMonth
+    const shiftTimezone = shanghai ? 'Asia/Shanghai' : 'UTC'
+    const { orgId } = live
+    const fetchReport = async (route: string) => {
+      const response = await live.request('/api/attendance/' + route + '&orgId=' + orgId, subject.token, undefined, 'GET')
+      expect(response.status, response.raw).toBe(200)
+      return response.body.data
+    }
+    await live.configure(admin.token, { overtimeSegmentation: { enabled: true } })
+    // A distinct employee per scenario exercises user scoping even when both
+    // scenarios read June. The approval path requires a published shift.
+    await live.pool.query(`INSERT INTO attendance_shifts (id,org_id,name,timezone,work_start_time,work_end_time,working_days)
+      VALUES ($1,$2,$3,$4,'09:00','18:00','[1,2,3,4,5]'::jsonb)`, [shift, orgId, 'overtime-' + start, shiftTimezone])
+    await live.pool.query(`INSERT INTO attendance_shift_assignments
+      (id,org_id,user_id,shift_id,slot_index,start_date,end_date,is_active,publish_status)
+      VALUES ($1,$2,$3,$4,0,$5,$6,true,'published')`, [randomUUID(), orgId, subject.userId, shift, start, end])
+    await live.pool.query(`INSERT INTO attendance_holidays (id,org_id,holiday_date,name,is_working_day,origin)
+      VALUES ($1,$2,$3,'Report fixture holiday',false,'national')`, [randomUUID(), orgId, end])
+    const rule = await live.request('/api/attendance/overtime-rules', admin.token, { orgId, name: 'report-' + start, roundingMinutes: 1 })
+    expect(rule.status, rule.raw).toBe(201)
+    const created = await live.request('/api/attendance/requests', subject.token, {
+      orgId, requestType: 'overtime', workDate: start, overtimeRuleId: rule.body.data.id, minutes: 120,
+      requestedInAt: start + (shanghai ? 'T15:00:00Z' : 'T23:00:00Z'),
+      requestedOutAt: shanghai ? start + 'T17:00:00Z' : end + 'T01:00:00Z',
+    })
+    expect(created.status, created.raw).toBe(201)
+    const approved = await live.request('/api/attendance/requests/' + created.body.data.request.id + '/approve', admin.token, { orgId })
+    expect(approved.status, approved.raw).toBe(200)
+    // The approved request creates a real record + matching immutable context,
+    // not a hand-built approximation of the export join (#7039).
+    const companion = await live.pool.query(`SELECT r.id,r.timezone,c.frame_snapshot FROM attendance_records r
+      JOIN attendance_timezone_context_companions c ON r.id=c.record_id AND r.org_id=c.org_id
+      WHERE r.org_id=$1 AND r.user_id=$2 AND r.work_date=$3`, [orgId, subject.userId, start])
+    expect(companion.rows).toHaveLength(1)
+    const source = companion.rows[0].frame_snapshot.timezoneContext.source
+    expect(source).toEqual(expect.any(String))
+    expect(source).not.toBe('legacy_record')
+
+    // Record detail/export never invent a punch row. The approval itself still
+    // counts in the next day's summary even if there is NO attendance row there.
+    const endQuery = 'from=' + end + '&to=' + end
+    expect((await fetchReport('summary?' + endQuery)).overtime_minutes).toBe(60)
+    expect((await fetchReport('records?' + endQuery)).items).toEqual([])
+    expect((await fetchReport('export?format=json&' + endQuery)).items).toEqual([])
+    await live.pool.query(`INSERT INTO attendance_records (id,org_id,user_id,work_date,timezone,status,is_workday,work_minutes)
+      VALUES ($1,$2,$3,$4,'UTC','off',false,0)`, [randomUUID(), orgId, subject.userId, end])
+
+    const verify = async (from: string, to: string, dates: string[]) => {
+      const q = 'from=' + from + '&to=' + to
+      const summary = await fetchReport('summary?' + q)
+      expect(summary).toMatchObject({
+        overtime_minutes: 60 * dates.length, comp_time_grant_minutes: 60 * dates.length,
+        workday_overtime_minutes: dates.includes(start) ? 60 : 0,
+        holiday_overtime_minutes: dates.includes(end) ? 60 : 0, restday_overtime_minutes: 0,
+      })
+      const records = (await fetchReport('records?' + q)).items
+      const subtype = 'overtime_rule_' + rule.body.data.id.replace(/-/g, '') + '_duration'
+      const json = (await fetchReport('export?format=json&' + q)).items
+      const response = await fetch(live.getBaseUrl() + '/api/attendance/export?format=csv&header=code&' + q + '&orgId=' + orgId, {
+        headers: { Authorization: 'Bearer ' + subject.token },
+      })
+      expect(response.status).toBe(200)
+      // Fixture values contain no embedded commas, quotes or line breaks.
+      const [header, ...rows] = (await response.text()).replace(/^\uFEFF/, '').trimEnd().split(/\r?\n/)
+      const columns = header.split(',')
+      const csv = rows.map(line => Object.fromEntries(line.split(',').map((v, i) => [columns[i], v])))
+      expect([records.length, json.length, csv.length]).toEqual(Array(3).fill(dates.length))
+      for (const d of dates) {
+        const values = { [subtype]: 60, overtime_approval_duration: 60, workday_overtime_duration: d === start ? 60 : 0,
+          holiday_overtime_duration: d === end ? 60 : 0, restday_overtime_duration: 0 }
+        const detail = records.find((r: { work_date: string }) => r.work_date.slice(0, 10) === d)
+        expect(detail.meta.overtime_minutes).toBe(60)
+        expect(detail.report_values).toMatchObject(values)
+        const identity = { timezone_source: d === start ? source : 'legacy_record', timezone: d === start ? companion.rows[0].timezone : 'UTC' }
+        expect(json.find((r: { work_date: string }) => r.work_date === d)).toMatchObject({ ...values, ...identity })
+        expect(csv.find(r => r.work_date === d)).toMatchObject({
+          ...Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)])), ...identity,
+        })
+      }
+    }
+    await verify(start, start, [start])
+    await verify(end, end, [end])
+    await verify(start, end, [start, end])
+    if (firstMonth === lastMonth) {
+      await verify(firstMonth + '-01', firstMonth + '-30', [start, end])
+    } else {
+      await verify(firstMonth + '-01', start, [start])
+      await verify(end, lastMonth + '-31', [end])
+      // Report policy must not silently re-price an immutable payroll-cycle
+      // close. That separate contract still books the full approval on start.
+      const closed = await live.request('/api/attendance/payroll-cycles', admin.token, {
+        orgId, startDate: firstMonth + '-01', endDate: start, status: 'closed',
+      })
+      expect(closed.status, closed.raw).toBe(201)
+      const settlement = await live.pool.query(`SELECT must_pay_minutes FROM attendance_payroll_cycle_settlements
+        WHERE org_id=$1 AND cycle_id=$2 AND user_id=$3 AND source='statutory_holiday'`,
+      [orgId, closed.body.data.id, subject.userId])
+      expect(settlement.rows).toEqual([{ must_pay_minutes: 60 }])
+    }
+
+  }, 60000)
+
 })

@@ -10794,6 +10794,7 @@ import {
   type RecordReportColumnPrefs,
 } from './attendance/recordReportColumnVisibility'
 import AttendanceWeekdayChipField from './attendance/AttendanceWeekdayChipField.vue'
+import { readAttendanceWorkingDays } from './attendance/attendanceWorkingDays'
 import AttendanceHolidayIndexHelp from './attendance/AttendanceHolidayIndexHelp.vue'
 import AttendanceAnnualPolicyHelp from './attendance/AttendanceAnnualPolicyHelp.vue'
 import AttendancePayrollTemplateHelp from './attendance/AttendancePayrollTemplateHelp.vue'
@@ -19069,14 +19070,6 @@ async function submitBatchAnomalyModal(): Promise<void> {
   }
 }
 
-function parseWorkingDaysInput(value: string): number[] {
-  const days = value
-    .split(',')
-    .map(item => Number(item.trim()))
-    .filter(item => Number.isFinite(item) && item >= 0 && item <= 6)
-  return days.length > 0 ? days : [1, 2, 3, 4, 5]
-}
-
 function parseShiftSequenceInput(value: string): string[] {
   return parseAttendanceRotationSequenceInput(value)
 }
@@ -26256,7 +26249,7 @@ async function saveRule() {
       lateGraceMinutes: Number(ruleForm.lateGraceMinutes) || 0,
       earlyGraceMinutes: Number(ruleForm.earlyGraceMinutes) || 0,
       roundingMinutes: Number(ruleForm.roundingMinutes) || 0,
-      workingDays: parseWorkingDaysInput(ruleForm.workingDays),
+      workingDays: readAttendanceWorkingDays(ruleForm.workingDays, tr),
       orgId: normalizedOrgId(),
     }
     const response = await apiFetchWithTimeout('/api/attendance/rules/default', {
@@ -28818,7 +28811,7 @@ async function saveShift() {
       lateGraceMinutes: Number(shiftForm.lateGraceMinutes) || 0,
       earlyGraceMinutes: Number(shiftForm.earlyGraceMinutes) || 0,
       roundingMinutes: Number(shiftForm.roundingMinutes) || 0,
-      workingDays: parseWorkingDaysInput(shiftForm.workingDays),
+      workingDays: readAttendanceWorkingDays(shiftForm.workingDays, tr),
       orgId: normalizedOrgId(),
     }
     const endpoint = isEditing
