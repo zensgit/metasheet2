@@ -235,7 +235,7 @@ export function presentDefaultCatalog(source: CatalogSource, labels: CatalogCopy
       continue
     }
     if (group.kind === 'custom') {
-      pushTrailing(`custom:${group.id}`, group.name ?? group.id, row)
+      pushTrailing(`custom:${group.id}`, group.name?.trim() ? group.name : labels.catalogGroupUnnamed, row)
       continue
     }
     const genericDefault = group.kind === 'absent' && (key === 'purchase.request' || key === 'reimbursement.expense')
