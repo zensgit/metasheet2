@@ -11,7 +11,9 @@ meta_checkout=Path(args.meta_checkout).resolve();native_checkout=Path(args.nativ
 pg=Path(args.pg_bin).resolve();python=str(Path(args.python).absolute());node=str(Path(args.node).absolute());tsx=str(Path(args.tsx).absolute())
 scripts=Path(__file__).resolve().parent
 assert (meta_checkout/'packages/core-backend/src/services/PlmPersonalBomWriteBindingService.ts').is_file()
-assert (native_checkout/'src/yuantus/meta_engine/models/meta_bom_eco_intent_audit.py').is_file()
+# Accepted native product 8c0ef62ed ships the ECO receipt model. It has no
+# meta_bom_eco_intent_audit.py; domain audits are AuditLog rows, method ECO-INTENT.
+assert (native_checkout/'src/yuantus/meta_engine/models/plm_bom_eco_intent_receipt.py').is_file()
 assert all(Path(path).is_file() for path in (python,node,tsx,pg/'initdb',pg/'pg_ctl'))
 heads={name:subprocess.check_output(['git','rev-parse','HEAD'],cwd=path,text=True).strip() for name,path in [('meta',meta_checkout),('native',native_checkout)]}
 
@@ -31,7 +33,7 @@ def read_message(timeout=30):
  raise TimeoutError('native message timeout')
 source_files={
  'meta': ['packages/core-backend/src/services/PlmPersonalBomWriteBindingService.ts','packages/core-backend/src/services/plm-personal-bom-write-http.ts','packages/core-backend/src/services/plm-personal-bom-write-wire.ts','packages/core-backend/src/routes/plm-personal-bom-write-bindings.ts','packages/core-backend/src/routes/plm-workbench.ts','packages/core-backend/src/auth/AuthService.ts','packages/core-backend/src/auth/jwt-middleware.ts','packages/core-backend/src/auth/verified-tenant-claim.ts','packages/core-backend/src/data-adapters/PLMAdapter.ts'],
- 'native': ['src/yuantus/meta_engine/web/bom_router.py','src/yuantus/meta_engine/models/meta_bom_eco_intent_audit.py','src/yuantus/meta_engine/web/bom_multitable_router.py','src/yuantus/api/dependencies/plm_bom_write.py','src/yuantus/meta_engine/models/meta_bom_writeback_audit.py','src/yuantus/meta_engine/services/bom_multitable_writeback_service.py','src/yuantus/security/auth/plm_approval_grant_service.py'],
+ 'native': ['src/yuantus/meta_engine/web/bom_router.py','src/yuantus/meta_engine/models/plm_bom_eco_intent_receipt.py','src/yuantus/meta_engine/web/bom_multitable_router.py','src/yuantus/api/dependencies/plm_bom_write.py','src/yuantus/meta_engine/models/meta_bom_writeback_audit.py','src/yuantus/meta_engine/services/bom_multitable_writeback_service.py','src/yuantus/security/auth/plm_approval_grant_service.py'],
 }
 if args.browser:
  source_files['meta'] += ['apps/web/src/components/plm/PlmBomReviewPanel.vue','apps/web/src/components/plm/PlmBomWriteBindingsPanel.vue','apps/web/src/services/plm/plmBomWriteBindings.ts','apps/web/src/services/plm/plmBomWritePending.ts','apps/web/src/services/integration/workbench.ts']
@@ -92,6 +94,8 @@ try:
   proof['same_provider_keys_across_process_restarts']=True
  proof['seconds']=round(time.monotonic()-begin,2)
  native.stdin.write('{"command":"report"}\n');native.stdin.flush();proof['native']=read_message()
+ # domain_audits counts AuditLog method ECO-INTENT. exact_audit_authority is Auth user 42 / tenant / org.
+ # The accepted native tree has no MetaBomEcoIntentAudit.rbac_actor_id column. ECO.created_by_id 900 is not rechecked here.
  assert proof['native']['quantity']==(10 if args.browser else 8) and proof['native']['ecos']==1 and proof['native']['eco_receipts']==1 and proof['native']['domain_audits']==1,proof['native']
  line_audits=proof['native']['line_audits']
  assert len(line_audits)==(2 if args.browser else 1)

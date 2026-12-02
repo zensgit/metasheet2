@@ -16,7 +16,6 @@ from sqlalchemy.engine import Engine
 from fastapi.testclient import TestClient
 from yuantus import database as business_db
 from yuantus.security.auth import database as identity_db
-from yuantus.meta_engine.models.meta_bom_eco_intent_audit import MetaBomEcoIntentAudit
 from yuantus.meta_engine.models.meta_bom_writeback_audit import MetaBomWritebackAudit
 from yuantus.security.auth.plm_approval_grant_models import PlmApprovalGrant
 from yuantus.meta_engine.bootstrap import import_all_models
@@ -106,9 +105,17 @@ try:
  for raw in sys.stdin:
   command=json.loads(raw)
   if command['command']=='report':
+   audits=[]
+   for label, opener in (('tenant', tenant), ('identity', identity), ('global', business_db.SessionLocal)):
+    with opener() as d:
+     if 'audit_logs' not in inspect(d.get_bind()).get_table_names():
+      continue
+     rows=d.query(AuditLog).filter(AuditLog.method=='ECO-INTENT').all()
+     for row in rows:
+      audits.append((label, row))
+   report={'quantity':None,'ecos':None,'eco_receipts':None,'domain_audits':len(audits),'domain_audit_locations':[label for label,_row in audits],'exact_audit_authority':all((row.user_id,row.tenant_id,row.org_id)==(42,'default','fixture-org') for _label,row in audits),'no_tenant_authority_copies':not any(t in inspect(tenant_engine).get_table_names() for t in ('rbac_users','auth_users','audit_logs')),'traffic':traffic,'dropped_response_count':len(dropped),'dependency_overrides':len(app.dependency_overrides)}
    with tenant() as d:
-    audits=d.query(MetaBomEcoIntentAudit).all()
-    report={'quantity':d.get(Item,'line').properties['quantity'],'ecos':d.query(ECO).count(),'eco_receipts':d.query(PlmBomEcoIntentReceipt).count(),'domain_audits':len(audits),'exact_audit_authority':all((a.auth_subject_id,a.rbac_actor_id,a.tenant_id,a.org_id)==(42,900,'default','fixture-org') for a in audits),'no_tenant_authority_copies':not any(t in inspect(tenant_engine).get_table_names() for t in ('rbac_users','auth_users','audit_logs')),'traffic':traffic,'dropped_response_count':len(dropped),'dependency_overrides':len(app.dependency_overrides)}
+    report['quantity']=d.get(Item,'line').properties['quantity'];report['ecos']=d.query(ECO).count();report['eco_receipts']=d.query(PlmBomEcoIntentReceipt).count()
    with tenant() as d:
     report['line_audits']=[{'auth_user_id':a.user_id,'tenant_id':a.tenant_id,'org_id':a.org_id,'part_id':a.part_id,'bom_line_id':a.bom_line_id,'before':a.before,'after':a.after,'status':a.status,'key_sha256':hashlib.sha256(a.idempotency_key.encode()).hexdigest()} for a in d.query(MetaBomWritebackAudit).order_by(MetaBomWritebackAudit.created_at,MetaBomWritebackAudit.id)]
    with identity() as d:
