@@ -9,7 +9,9 @@
               {{ loadingRuns ? '刷新中...' : '刷新记录' }}
             </button>
           </div>
-          <div v-if="runs.length === 0" class="directory-admin__empty">暂无运行记录</div>
+          <div v-if="loadingRuns && runs.length === 0" class="directory-admin__empty">运行记录加载中...</div>
+          <p v-else-if="runsLoadFailed && !loadingRuns" class="directory-admin__status directory-admin__status--error">运行记录加载失败</p>
+          <div v-else-if="!loadingRuns && !runsLoadFailed && runs.length === 0" class="directory-admin__empty">暂无运行记录</div>
           <article v-for="run in runs" :key="run.id" class="directory-admin__run">
             <div class="directory-admin__run-head">
               <strong>{{ run.status }}</strong>
@@ -72,6 +74,7 @@ const {
   readStringArrayStat,
   readStringStat,
   runs,
+  runsLoadFailed,
   selectedIntegration,
 } = inject(directoryManagementKey)!
 </script>
