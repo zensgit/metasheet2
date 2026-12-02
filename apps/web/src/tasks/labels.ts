@@ -290,7 +290,7 @@ export const TASKS_ZH = {
   listAddTask: '加入任务',
   listPickTask: '选择任务',
   listCreateAndAdd: '创建并加入清单',
-  listCreatedAddFailed: '任务已创建，加入清单失败。',
+  listCreatedAddFailed: '任务已创建，但没有加入这个清单。',
   listRetryAdd: '重试加入',
   listAddTaskByIdToggle: '按任务 ID 加入',
   // RULED(2026-10-07): [own-25] (PR-3a, R12 (a1)) — adding needs a direct role on the task
@@ -655,7 +655,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   listAddTask: 'Add task',
   listPickTask: 'Choose a task',
   listCreateAndAdd: 'Create and add to list',
-  listCreatedAddFailed: 'Task created. Could not add it to this list.',
+  listCreatedAddFailed: 'The task was created, but it was not added to this list.',
   listRetryAdd: 'Retry adding to list',
   listAddTaskByIdToggle: 'Add by task ID',
   listAddTaskNotFound: 'The task does not exist, you are not its creator or an assignee, or the list is not available',
