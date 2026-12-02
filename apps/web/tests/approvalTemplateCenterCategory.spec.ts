@@ -8,6 +8,8 @@
  *
  * Uses the same Element Plus stub pattern as `approval-center.spec.ts`.
  */
+import { presentDefaultCatalog, type CatalogRow } from '../src/approvals/defaultCatalogPresentation'
+import { ZH } from '../src/views/approval/templateCenterLabels'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createApp,
@@ -2850,6 +2852,143 @@ describe('composables/authPrincipal — onAuthSessionSwitch closes its deferred 
     } finally {
       stopDisposer()
       stopSwitch()
+    }
+  })
+})
+
+describe('default approval catalog presentation', () => {
+  const read = (rows: CatalogRow[]) => presentDefaultCatalog({ status: 'ok', rows }, ZH)
+  const row = (id: string, overrides: Partial<CatalogRow> = {}): CatalogRow => ({
+    id, publication: 'published', launch: 'ready', visibility: 'visible', ...overrides,
+  })
+  const makeup = (variant: string, overrides: Partial<CatalogRow> = {}) =>
+    row('form-4', { builtinKey: 'attendance.makeup', variant, ...overrides })
+  const variants = ['missed_check_in', 'missed_check_out', 'time_correction']
+
+  it('orders the three default groups, keeps attendance fixed and counts six form identities', () => {
+    const model = read([
+      row('form-6', { builtinKey: 'reimbursement.expense' }),
+      row('form-5', { builtinKey: 'purchase.request' }),
+      ...variants.map(v => makeup(v)),
+      row('form-3', { builtinKey: 'attendance.overtime' }),
+      row('form-2', { builtinKey: 'attendance.business_trip' }),
+      row('form-1', { builtinKey: 'attendance.leave', group: { id: 'legacy', name: '旧分类' } }),
+    ])
+    expect(model.state).toBe('ready')
+    expect(model.groups.map(group => group.name)).toEqual(['考勤', '采购', '报销'])
+    expect(model.groups.map(group => group.items.length)).toEqual([4, 1, 1])
+    expect(model.groups[0].items.map(item => item.id).sort()).toEqual(['form-1', 'form-2', 'form-3', 'form-4'])
+    expect(model.groups[0].items.find(item => item.id === 'form-4')?.launch).toBe('ready')
+  })
+
+  it('keeps custom group and form identities when display names collide', () => {
+    const model = read([
+      row('left', { name: '请假', group: { id: 'a', name: '考勤' } }),
+      row('right', { name: '请假', group: { id: 'b', name: '考勤' } }),
+      row('real', { builtinKey: 'attendance.leave' }),
+    ])
+    const groups = model.groups.filter(group => group.items.length > 0)
+    expect(groups.map(group => group.name)).toEqual(['考勤', '考勤', '考勤'])
+    expect(new Set(groups.map(group => group.id)).size).toBe(3)
+    expect(groups[0].items.map(item => item.id)).toEqual(['real'])
+    expect(groups.slice(1).map(group => group.items[0].id).sort()).toEqual(['left', 'right'])
+  })
+
+  it('distinguishes a successful empty read from source failure', () => {
+    const empty = read([])
+    const failed = presentDefaultCatalog({ status: 'unavailable' }, ZH)
+    expect(empty.state).toBe('empty')
+    expect(failed.state).toBe('unavailable')
+    expect(empty.message).toBeTruthy()
+    expect(failed.message).toBeTruthy()
+    expect(failed.message).not.toBe(empty.message)
+    expect(failed.groups).toEqual([])
+  })
+
+  it.each([
+    ['draft', 'needs_configuration', 'visible'],
+    ['archived', 'unavailable', 'visible'],
+    ['published', 'ready', 'hidden'],
+  ] as const)('preserves independent publication, launch and entry facts: %s / %s / %s', (publication, launch, visibility) => {
+    const model = read([row('form', { builtinKey: 'purchase.request', publication, launch, visibility })])
+    expect(model.groups.flatMap(group => group.items)).toMatchObject([{ publication, launch, visibility }])
+  })
+
+  it('counts identical catalog identities once and retains the builtin key', () => {
+    const item = row('order', { builtinKey: 'purchase.request' })
+    const items = read([item, { ...item }]).groups.flatMap(group => group.items)
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ id: 'order', builtinKey: 'purchase.request' })
+  })
+
+  it('reports conflicting rows for one identity as unavailable in either order', () => {
+    const item = row('order', { builtinKey: 'purchase.request' })
+    for (const other of [{ ...item, launch: 'unavailable' }, { ...item, group: { id: 'g' } }]) {
+      expect(read([item, other]).state).toBe('unavailable')
+      expect(read([other, item]).state).toBe('unavailable')
+    }
+  })
+
+  it('explains an unavailable variant separately from a missing variant and consistently across row order', () => {
+    const full = variants.map(v => makeup(v))
+    const withOutage = [full[0], full[1], { ...full[2], launch: 'unavailable' }]
+    const withUnknown = [{ ...full[0], launch: 'unexpected' }, ...withOutage.slice(1)]
+    const reason = (rows: CatalogRow[]) => read(rows).groups[0].items[0].reason
+    expect(reason(withOutage)).toBeTruthy()
+    expect(reason(withOutage)).not.toBe(reason(full.slice(0, 2)))
+    expect(reason(withUnknown)).toBe(reason([...withUnknown].reverse()))
+  })
+
+  it('requires an explicit valid row list before reporting a successful read', () => {
+    for (const rows of [null, undefined, [row(' ')]] as const) {
+      expect(presentDefaultCatalog({ status: 'ok', rows }, ZH).state).toBe('unavailable')
+    }
+  })
+
+  it('keeps ungrouped forms and explicit removal of a generic default group', () => {
+    const model = read([row('custom'), row('removed', { builtinKey: 'purchase.request', group: null })])
+    const group = model.groups.find(candidate => candidate.id === 'ungrouped')
+    expect(model.state).toBe('ready')
+    expect(group?.name).toBe(ZH.categoryEmpty)
+    expect(group?.items.map(item => item.id).sort()).toEqual(['custom', 'removed'])
+  })
+
+  it('preserves a builtin group ID when a custom group has the same raw ID', () => {
+    const builtin = row('default', { builtinKey: 'attendance.leave' })
+    const groupId = read([builtin]).groups[0].id
+    const model = read([builtin, row('legacy', { builtinKey: 'toString', group: { id: groupId, name: '旧分类' } })])
+    expect(model.groups[0].id).toBe(groupId)
+    const custom = model.groups.find(group => group.name === '旧分类')
+    expect(custom?.id).not.toBe(groupId)
+    expect(custom?.items[0].name).toBe('legacy')
+  })
+
+  it('rejects makeup variants attributed to different form identities in either order', () => {
+    const rows = variants.map((v, i) => makeup(v, i === 0 ? { id: 'other-form' } : {}))
+    expect(read(rows).state).toBe('unavailable')
+    expect(read([...rows].reverse()).state).toBe('unavailable')
+  })
+
+  it('preserves a confirmed configuration requirement across a complete makeup set', () => {
+    const rows = variants.map(v => makeup(v, v === 'time_correction' ? { launch: 'needs_configuration' } : {}))
+    for (const input of [rows, [...rows].reverse()]) {
+      expect(read(input).groups[0].items[0].launch).toBe('needs_configuration')
+    }
+  })
+
+  it.each([
+    { issue: 'missing variant', rows: [makeup(variants[0]), makeup(variants[1])] },
+    { issue: 'repeated variant', rows: [makeup(variants[0]), makeup(variants[1]), makeup(variants[1])] },
+    { issue: 'extra variant', rows: [...variants.map(v => makeup(v)), makeup('future')] },
+    { issue: 'duplicate in a complete set', rows: [...variants.map(v => makeup(v)), makeup(variants[0])] },
+    { issue: 'unknown status', rows: variants.map(v => makeup(v, v === 'time_correction' ? { launch: 'unexpected' } : {})) },
+    { issue: 'unavailable variant', rows: variants.map(v => makeup(v, v === 'time_correction' ? { launch: 'unavailable' } : {})) },
+  ])('keeps the makeup item unavailable for a $issue', ({ rows }) => {
+    for (const input of [rows, [...rows].reverse()]) {
+      const items = read(input).groups.flatMap(group => group.items)
+      expect(items).toHaveLength(1)
+      expect(items[0].launch).toBe('unavailable')
+      expect(items[0].reason).toBeTruthy()
     }
   })
 })

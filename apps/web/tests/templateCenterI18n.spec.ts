@@ -29,6 +29,7 @@
  * test below closes that: it asserts over the tables themselves, so it covers all 42 keys
  * whether or not a mount test happens to render them.
  */
+import { presentDefaultCatalog } from '../src/approvals/defaultCatalogPresentation'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createApp,
@@ -1274,5 +1275,69 @@ describe('O-8 / F8-1 — approval member-surface source guard (per changed file)
     expect(scanFile("const M = '审批'\nconst M_EN = 'Approval'").counts.constPair).toBe(1)
     expect(scanFile('const t = isZh.value ? { a: 1 } : { a: \'审批\' }').englishSideCjk).toHaveLength(1)
     expect(scanFile('function f() { if (isZh.value) { return { a: \'审批\' } } return { a: \'x\' } }').counts.ifZhBlock).toBe(1)
+  })
+})
+
+describe('default approval catalog copy', () => {
+  it.each([
+    ['zh', ZH, /单组织/, /不可用/, /[\u3400-\u9fff]/],
+    ['en', EN, /single[- ]organi[sz]ation/i, /unavailable/i, /[a-z]/i],
+  ] as const)('explains organization scope, read failure and unfamiliar states in %s', (_locale, labels, scope, unavailable, text) => {
+    const failed = presentDefaultCatalog({ status: 'unavailable' }, labels)
+    expect(failed.organizationNote).toMatch(scope)
+    expect(failed.message).toMatch(unavailable)
+    const known = { id: 'p', builtinKey: 'purchase.request', publication: 'published', launch: 'ready', visibility: 'visible' }
+    for (const field of ['publication', 'launch', 'visibility'] as const) {
+      const model = presentDefaultCatalog({ status: 'ok', rows: [{ ...known, [field]: 'future-value' }] }, labels)
+      const item = model.groups.flatMap(group => group.items)[0]
+      expect(item[field]).toBe('unavailable')
+      expect(item.reason).toMatch(text)
+      expect(item.reason).not.toContain('future-value')
+    }
+  })
+
+  it('supplies translated headings and state values for each display column', () => {
+    const source = { status: 'ok' as const, rows: [{
+      id: 'p', builtinKey: 'purchase.request', publication: 'draft', launch: 'needs_configuration', visibility: 'hidden',
+    }] }
+    const zh = presentDefaultCatalog(source, ZH)
+    const en = presentDefaultCatalog(source, EN)
+    for (const key of ['publication', 'launch', 'visibility'] as const) {
+      expect(zh.columns[key]).toMatch(/[\u3400-\u9fff]/)
+      expect(en.columns[key]).toMatch(/[a-z]/i)
+    }
+    const zhItem = zh.groups.flatMap(group => group.items)[0]
+    const enItem = en.groups.flatMap(group => group.items)[0]
+    expect(zhItem.publicationLabel).toBe(ZH.tabDraft)
+    expect(enItem.publicationLabel).toBe(EN.tabDraft)
+    expect(zhItem.launchLabel).toMatch(/配置/)
+    expect(enItem.launchLabel).toMatch(/configur|setup/i)
+    expect(zhItem.visibilityLabel).toMatch(/隐藏|不可见/)
+    expect(enItem.visibilityLabel).toMatch(/hidden|not visible/i)
+  })
+
+  it('preserves renamed and regrouped generic forms in both locales', () => {
+    for (const builtinKey of ['purchase.request', 'reimbursement.expense']) {
+      const source = { status: 'ok' as const, rows: [{
+        id: 'customized', builtinKey, name: 'My form', group: { id: 'g', name: 'My group' },
+        publication: 'draft', launch: 'needs_configuration', visibility: 'visible',
+      }] }
+      for (const labels of [ZH, EN]) {
+        const group = presentDefaultCatalog(source, labels).groups.find(candidate => candidate.items.length > 0)
+        expect(group?.name).toBe('My group')
+        expect(group?.items[0].name).toBe('My form')
+      }
+    }
+  })
+
+  it('localizes default group and form names without a supplied display name', () => {
+    const source = { status: 'ok' as const, rows: [{
+      id: 'p', builtinKey: 'purchase.request', publication: 'published', launch: 'ready', visibility: 'visible',
+    }] }
+    const groupFor = (labels: typeof EN) => presentDefaultCatalog(source, labels).groups.find(group => group.items.length > 0)!
+    expect(groupFor(ZH).name).toBe('采购')
+    expect(groupFor(EN).name).toMatch(/purchas/i)
+    expect(groupFor(ZH).items[0].name).toMatch(/采购/)
+    expect(groupFor(EN).items[0].name).toMatch(/purchas/i)
   })
 })
