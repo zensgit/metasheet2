@@ -286,6 +286,7 @@ import { approvalHistoryRouter } from './routes/approval-history'
 import { approvalMetricsRouter } from './routes/approval-metrics'
 import { approvalCommentsRouter } from './routes/approval-comments'
 import { approvalFormDraftsRouter } from './routes/approval-form-drafts'
+import { approvalDefaultCatalogAmountExampleRouter } from './routes/approval-default-catalog-amount-example'
 import {
   setApprovalCommentMentionDelivery,
   setApprovalCommentNotifyChecker,
@@ -2162,6 +2163,8 @@ export class MetaSheetServer {
     // segment and never collided, but ordering this whole router first is simpler than special-
     // casing just the list route, and cannot regress anything registered after it.
     this.app.use(approvalFormDraftsRouter())
+    // W3-2A read-only default-catalog amount examples. Literal path, no create/submit.
+    this.app.use(approvalDefaultCatalogAmountExampleRouter())
     // 路由：审批（示例）
     this.app.use(approvalsRouter({
       injector: this.injector,

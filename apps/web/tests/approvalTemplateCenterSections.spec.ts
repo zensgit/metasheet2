@@ -31,11 +31,21 @@
  * the candidate-enumeration tests above), and a failed move surfaces a non-blocking inline error
  * leaving the row exactly where it was.
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, provide, ref, type App as VueApp } from 'vue'
 import { ApprovalApiError } from '../src/approvals/api'
+import {
+  DEFAULT_CATALOG_AMOUNT_EXAMPLE_PATH,
+  loadDefaultCatalogAmountExamples,
+  presentDefaultCatalogFormPreview,
+} from '../src/approvals/defaultCatalogFormPreview'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { useAuth } from '../src/composables/useAuth'
 import { useLocale } from '../src/composables/useLocale'
+import ApprovalDefaultCatalogFormPreview from '../src/views/approval/ApprovalDefaultCatalogFormPreview.vue'
+import { EN, ZH } from '../src/views/approval/templateCenterLabels'
 import type { ApprovalTemplateGroupDTO, ApprovalTemplateGroupReorderResultDTO } from '../src/types/approval'
 
 const listApprovalTemplateGroupsSpy = vi.fn<[], Promise<ApprovalTemplateGroupDTO[]>>()
@@ -1270,5 +1280,441 @@ describe('TemplateGroupSections — request algebra guard (rapid org switch)', (
     await flushUi()
     expect(container!.textContent).not.toContain('Previous Identity Group')
     expect(container!.querySelector('[data-testid="template-group-sections-error"]')).toBeNull()
+  })
+})
+
+/**
+ * W3-2A purchase.request and reimbursement.expense previews.
+ * This file is already on the required web lane, so these assertions run with existing CI.
+ * The legacy preset index stays in approval-common-template-presets.test.ts.
+ */
+const CJK = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/
+
+function previewEnvelope(unit: { status: 'pending_configuration' } | { status: 'configured'; code: string }, extra?: {
+  purchaseSubtotal?: string
+}) {
+  return {
+    ok: true,
+    data: {
+      contractVersion: 'w3-2a-v1',
+      unit,
+      forms: [
+        {
+          builtinKey: 'purchase.request',
+          effect: 'internal_purchase',
+          fields: [
+            { key: 'purchase_type' },
+            { key: 'supplier' },
+            { key: 'budget_owner' },
+            { key: 'lines', columns: ['item', 'quantity', 'unit_price', 'subtotal'] },
+            { key: 'total' },
+            { key: 'description' },
+          ],
+          roles: [
+            { key: 'budget_owner', binding: 'pending_configuration' },
+            { key: 'department_head', binding: 'pending_configuration' },
+            { key: 'purchasing_owner', binding: 'pending_configuration' },
+          ],
+          example: {
+            lines: [
+              { key: 'sample-1', quantity: '2', unitPrice: '10.10', subtotal: extra?.purchaseSubtotal ?? '20.20' },
+              { key: 'sample-2', quantity: '3', unitPrice: '0.10', subtotal: '0.30' },
+            ],
+            total: '20.50',
+          },
+        },
+        {
+          builtinKey: 'reimbursement.expense',
+          effect: 'internal_reimbursement',
+          fields: [
+            { key: 'expense_type' },
+            { key: 'occurred_on' },
+            { key: 'lines', columns: ['detail', 'amount'] },
+            { key: 'total' },
+            { key: 'description' },
+          ],
+          roles: [
+            { key: 'direct_manager', binding: 'pending_configuration' },
+            { key: 'finance_reviewer', binding: 'pending_configuration' },
+          ],
+          example: {
+            lines: [
+              { key: 'sample-1', amount: '12.00' },
+              { key: 'sample-2', amount: '3.50' },
+            ],
+            total: '15.50',
+          },
+        },
+      ],
+    },
+  }
+}
+
+function deferredPreview<T>(): {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (reason?: unknown) => void
+} {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((next, fail) => {
+    resolve = next
+    reject = fail
+  })
+  return { promise, resolve, reject }
+}
+
+function previewCopy(labels: typeof EN) {
+  return {
+    formTitle(key: string) {
+      if (key === 'purchase.request') return labels.catalogFormPurchaseRequest
+      if (key === 'reimbursement.expense') return labels.catalogFormExpense
+      return null
+    },
+    effect(key: string) {
+      if (key === 'internal_purchase') return labels.catalogPreviewEffectPurchase
+      if (key === 'internal_reimbursement') return labels.catalogPreviewEffectExpense
+      return null
+    },
+    field(key: string) {
+      const table: Record<string, string> = {
+        purchase_type: labels.catalogPreviewFieldPurchaseType,
+        supplier: labels.catalogPreviewFieldSupplier,
+        budget_owner: labels.catalogPreviewFieldBudgetOwner,
+        lines: labels.catalogPreviewFieldLines,
+        item: labels.catalogPreviewFieldItem,
+        quantity: labels.catalogPreviewFieldQuantity,
+        unit_price: labels.catalogPreviewFieldUnitPrice,
+        subtotal: labels.catalogPreviewFieldSubtotal,
+        total: labels.catalogPreviewFieldTotal,
+        description: labels.catalogPreviewFieldDescription,
+        expense_type: labels.catalogPreviewFieldExpenseType,
+        occurred_on: labels.catalogPreviewFieldOccurredOn,
+        detail: labels.catalogPreviewFieldDetail,
+        amount: labels.catalogPreviewFieldLineAmount,
+      }
+      return table[key] ?? null
+    },
+    role(key: string) {
+      const table: Record<string, string> = {
+        budget_owner: labels.catalogPreviewRoleBudgetOwner,
+        department_head: labels.catalogPreviewRoleDepartmentHead,
+        purchasing_owner: labels.catalogPreviewRolePurchasingOwner,
+        direct_manager: labels.catalogPreviewRoleDirectManager,
+        finance_reviewer: labels.catalogPreviewRoleFinanceReviewer,
+      }
+      return table[key] ?? null
+    },
+    rolePending: labels.catalogPreviewRolePending,
+    unitPending: labels.catalogPreviewUnitPending,
+    unitConfigured: labels.catalogPreviewUnitConfigured,
+  }
+}
+
+describe('default catalog form preview', () => {
+  const mounted: Array<{ app: ReturnType<typeof createApp>; container: HTMLElement }> = []
+
+  afterEach(() => {
+    for (const entry of mounted.splice(0)) {
+      entry.app.unmount()
+      entry.container.remove()
+    }
+    httpMocks.apiGet.mockReset()
+  })
+
+  function mountPreview(loadExamples: () => Promise<unknown>) {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(ApprovalDefaultCatalogFormPreview, { loadExamples })
+    app.mount(container)
+    mounted.push({ app, container })
+    return container
+  }
+
+  async function openPreview(container: HTMLElement) {
+    container.querySelector<HTMLButtonElement>('[data-testid="catalog-preview-open"]')!.click()
+    await flushUi(4)
+  }
+
+  function labeledText(node: Element | null): string {
+    return (node?.textContent ?? '').replace(/\s+/g, ' ').trim()
+  }
+
+  function cellText(line: Element, key: string): string {
+    return labeledText(line.querySelector(`[data-cell="${key}"]`))
+  }
+
+  it('renders returned samples, roles, and a pending unit in both languages', async () => {
+    useLocale().setLocale('zh-CN')
+    const container = mountPreview(async () => previewEnvelope({ status: 'pending_configuration' }))
+    expect(container.textContent).toContain('默认采购与报销预览')
+    expect(container.querySelector('[data-testid="catalog-preview-ready"]')).toBeNull()
+    await openPreview(container)
+
+    const purchase = container.querySelector('[data-testid="catalog-preview-form-purchase.request"]')!
+    expect(purchase.textContent).toContain('采购申请')
+    expect(purchase.textContent).toContain('内部采购审批，不生成订单或付款，也不写外部系统。')
+    expect(purchase.textContent).toContain('数量')
+    expect(purchase.textContent).toContain('单价')
+    expect(purchase.textContent).toContain('小计')
+    expect(purchase.textContent).toContain('合计')
+    const purchaseLines = Array.from(purchase.querySelectorAll('[data-testid="catalog-preview-line"]'))
+    expect(cellText(purchaseLines[0]!, 'quantity')).toBe('数量 2')
+    expect(cellText(purchaseLines[0]!, 'unitPrice')).toBe('单价 10.10')
+    expect(cellText(purchaseLines[0]!, 'subtotal')).toBe('小计 20.20')
+    expect(cellText(purchaseLines[1]!, 'quantity')).toBe('数量 3')
+    expect(cellText(purchaseLines[1]!, 'unitPrice')).toBe('单价 0.10')
+    expect(cellText(purchaseLines[1]!, 'subtotal')).toBe('小计 0.30')
+    expect(purchaseLines[0]!.textContent).not.toContain('210.1020.20')
+    expect(labeledText(purchase.querySelector('[data-testid="catalog-preview-total"]'))).toBe('合计 20.50')
+    const purchaseRoles = Array.from(purchase.querySelectorAll('[data-testid="catalog-preview-role"]')).map((node) => node.textContent)
+    expect(purchaseRoles).toEqual(['预算负责人 - 待配置', '部门负责人 - 待配置', '采购负责人 - 待配置'])
+    expect(container.querySelector('[data-testid="catalog-preview-unit-pending"]')?.textContent).toContain('金额单位待配置')
+    expect(container.textContent).not.toMatch(/CNY|USD|EUR|¥/)
+
+    const expense = container.querySelector('[data-testid="catalog-preview-form-reimbursement.expense"]')!
+    expect(expense.textContent).toContain('费用报销')
+    expect(expense.textContent).toContain('内部报销审核，不表示已经付款，也不产生外部付款。')
+    const expenseLines = Array.from(expense.querySelectorAll('[data-testid="catalog-preview-line"]'))
+    expect(cellText(expenseLines[0]!, 'amount')).toBe('分项金额 12.00')
+    expect(cellText(expenseLines[1]!, 'amount')).toBe('分项金额 3.50')
+    expect(labeledText(expense.querySelector('[data-testid="catalog-preview-total"]'))).toBe('合计 15.50')
+    const expenseRoles = Array.from(expense.querySelectorAll('[data-testid="catalog-preview-role"]')).map((node) => node.textContent)
+    expect(expenseRoles).toEqual(['直属上级 - 待配置', '财务审核 - 待配置'])
+
+    useLocale().setLocale('en')
+    await flushUi(4)
+    expect(container.textContent).toContain('Purchase request')
+    expect(container.textContent).toContain('Expense')
+    expect(container.textContent).toContain('Internal purchase approval only')
+    expect(container.textContent).toContain('Amount unit needs configuration')
+    expect(container.textContent).toContain('Budget owner - Needs configuration')
+    expect(cellText(purchaseLines[0]!, 'quantity')).toBe('Quantity 2')
+    expect(cellText(purchaseLines[0]!, 'unitPrice')).toBe('Unit price 10.10')
+    expect(cellText(purchaseLines[0]!, 'subtotal')).toBe('Subtotal 20.20')
+    expect(cellText(purchaseLines[1]!, 'subtotal')).toBe('Subtotal 0.30')
+    expect(labeledText(purchase.querySelector('[data-testid="catalog-preview-total"]'))).toBe('Total 20.50')
+    expect(cellText(expenseLines[0]!, 'amount')).toBe('Line amount 12.00')
+    expect(cellText(expenseLines[1]!, 'amount')).toBe('Line amount 3.50')
+    expect(labeledText(expense.querySelector('[data-testid="catalog-preview-total"]'))).toBe('Total 15.50')
+    expect(container.textContent).not.toMatch(CJK)
+  })
+
+  it('shows a configured unit code and does not recompute a returned subtotal', async () => {
+    useLocale().setLocale('en')
+    const container = mountPreview(async () => previewEnvelope(
+      { status: 'configured', code: 'EUR' },
+      { purchaseSubtotal: '9.99' },
+    ))
+    await openPreview(container)
+    expect(container.querySelector('[data-testid="catalog-preview-unit-code"]')?.textContent).toBe('EUR')
+    expect(container.querySelector('[data-testid="catalog-preview-unit-pending"]')).toBeNull()
+    expect(container.textContent).toContain('9.99')
+    expect(container.textContent).not.toContain('20.20')
+  })
+
+  it('closes a ready preview on a cross-tab switch without loading the new account', async () => {
+    localStorage.setItem('auth_token', 'preview-account-a')
+    const load = vi.fn()
+      .mockResolvedValueOnce(previewEnvelope({ status: 'configured', code: 'EUR' }))
+      .mockResolvedValueOnce(previewEnvelope({ status: 'configured', code: 'JPY' }))
+    const container = mountPreview(load)
+    const unit = () => container.querySelector('[data-testid="catalog-preview-unit-code"]')?.textContent
+    await openPreview(container)
+    expect(unit()).toBe('EUR')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated-preference' }))
+    await flushUi(4)
+    expect(unit()).toBe('EUR')
+
+    localStorage.setItem('auth_token', 'preview-account-b')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flushUi(4)
+    expect.soft(unit()).toBeUndefined()
+    expect.soft(container.querySelectorAll('[data-testid="catalog-preview-line"]')).toHaveLength(0)
+    expect(load).toHaveBeenCalledTimes(1)
+
+    await openPreview(container)
+    expect(unit()).toBe('JPY')
+    notifyAuthPrincipalChange()
+    await flushUi(4)
+    expect.soft(unit()).toBe('JPY')
+    notifyAuthPrincipalChange()
+    localStorage.setItem('auth_token', 'preview-account-a')
+    await flushUi(4)
+    expect(unit()).toBeUndefined()
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['resolve', 'reject'] as const)('drops a pending preview on cross-tab logout before its late %s', async (outcome) => {
+    localStorage.setItem('auth_token', 'preview-account-a')
+    const pending = deferredPreview<unknown>()
+    const load = vi.fn(() => pending.promise)
+    const container = mountPreview(load)
+    await openPreview(container)
+    expect(container.querySelector('[data-testid="catalog-preview-loading"]')).toBeTruthy()
+    localStorage.clear()
+    window.dispatchEvent(new StorageEvent('storage', { key: null }))
+    await flushUi(4)
+    expect.soft(container.querySelector('[data-testid="catalog-preview-loading"]')).toBeNull()
+    if (outcome === 'resolve') pending.resolve(previewEnvelope({ status: 'configured', code: 'EUR' }))
+    else pending.reject(new Error('old preview read failed'))
+    await flushUi(4)
+    expect(container.querySelector('[data-testid="catalog-preview-loading"]')).toBeNull()
+    expect(container.querySelector('[data-testid="catalog-preview-ready"]')).toBeNull()
+    expect(container.querySelector('[data-testid="catalog-preview-read-failed"]')).toBeNull()
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a late load from painting a newer one or returning after a session switch', async () => {
+    useLocale().setLocale('en')
+    const previousToken = localStorage.getItem('auth_token')
+    const loads = Array.from({ length: 6 }, () => deferredPreview<unknown>())
+    let calls = 0
+    const container = mountPreview(() => loads[calls++]!.promise)
+    const clickOpen = () => container.querySelector<HTMLButtonElement>('[data-testid="catalog-preview-open"]')!.click()
+    const switchSession = async (token: string) => {
+      notifyAuthPrincipalChange()
+      localStorage.setItem('auth_token', token)
+      await flushUi(4)
+    }
+    try {
+      clickOpen()
+      clickOpen()
+      await flushUi(4)
+      expect(container.querySelector('[data-testid="catalog-preview-loading"]')).toBeTruthy()
+
+      loads[0]!.resolve(previewEnvelope({ status: 'configured', code: 'EUR' }))
+      await flushUi(4)
+      expect(container.querySelector('[data-testid="catalog-preview-loading"]')).toBeTruthy()
+      expect(container.querySelector('[data-testid="catalog-preview-unit-code"]')).toBeNull()
+      expect(container.textContent).not.toContain('EUR')
+      expect(container.textContent).not.toContain('20.20')
+
+      loads[1]!.resolve(previewEnvelope({ status: 'pending_configuration' }))
+      await flushUi(4)
+      expect(container.querySelector('[data-testid="catalog-preview-unit-pending"]')?.textContent).toContain('Amount unit needs configuration')
+      expect(container.querySelector('[data-testid="catalog-preview-read-failed"]')).toBeNull()
+      expect(container.querySelector('[data-testid="catalog-preview-unit-code"]')).toBeNull()
+      expect(container.textContent).toContain('20.20')
+
+      clickOpen()
+      clickOpen()
+      loads[2]!.reject(new Error('stale'))
+      await flushUi(4)
+      expect(container.querySelector('[data-testid="catalog-preview-loading"]')).toBeTruthy()
+      expect(container.querySelector('[data-testid="catalog-preview-read-failed"]')).toBeNull()
+      expect(container.querySelector('[data-testid="catalog-preview-unit-pending"]')).toBeNull()
+      expect(container.textContent).not.toContain('20.20')
+
+      loads[3]!.resolve(previewEnvelope({ status: 'pending_configuration' }))
+      await flushUi(4)
+      expect(container.querySelector('[data-testid="catalog-preview-unit-pending"]')).toBeTruthy()
+      expect(container.querySelector('[data-testid="catalog-preview-read-failed"]')).toBeNull()
+
+      clickOpen()
+      await switchSession('catalog-preview-session-b')
+      expect(container.querySelector('[data-testid="catalog-preview-ready"]')).toBeNull()
+      expect(container.querySelector('[data-testid="catalog-preview-loading"]')).toBeNull()
+      expect(container.querySelector('[data-testid="catalog-preview-read-failed"]')).toBeNull()
+      expect(container.querySelector('[data-testid="catalog-preview-unit-pending"]')).toBeNull()
+      expect(container.textContent).not.toContain('20.20')
+      expect(container.textContent).not.toContain('Amount unit needs configuration')
+
+      loads[4]!.resolve(previewEnvelope({ status: 'configured', code: 'USD' }))
+      await flushUi(4)
+      expect(container.querySelector('[data-testid="catalog-preview-unit-code"]')).toBeNull()
+      expect(container.querySelector('[data-testid="catalog-preview-unit-pending"]')).toBeNull()
+      expect(container.textContent).not.toContain('USD')
+      expect(container.textContent).not.toContain('20.20')
+
+      clickOpen()
+      await switchSession('catalog-preview-session-c')
+      loads[5]!.reject(new Error('stale after switch'))
+      await flushUi(4)
+      expect(container.querySelector('[data-testid="catalog-preview-read-failed"]')).toBeNull()
+      expect(container.querySelector('[data-testid="catalog-preview-loading"]')).toBeNull()
+      expect(container.querySelector('[data-testid="catalog-preview-unit-pending"]')).toBeNull()
+      expect(container.textContent).not.toContain('20.20')
+    } finally {
+      if (previousToken === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previousToken)
+    }
+  })
+
+  it('renders only labeled sample amounts, not row keys or extra identity fields', async () => {
+    useLocale().setLocale('en')
+    const envelope = previewEnvelope({ status: 'pending_configuration' })
+    for (const form of envelope.data.forms) {
+      Object.assign(form.example.lines[0]!, { key: 'internal-row-key', memberId: 'synthetic-member' })
+    }
+    const container = mountPreview(async () => envelope)
+    await openPreview(container)
+    const lines = container.querySelectorAll('[data-testid="catalog-preview-line"]')
+    expect(cellText(lines[0]!, 'subtotal')).toBe('Subtotal 20.20')
+    expect(cellText(lines[2]!, 'amount')).toBe('Line amount 12.00')
+    expect(container.textContent).not.toContain('internal-row-key')
+    expect(container.textContent).not.toContain('synthetic-member')
+  })
+
+  it('rejects a non-decimal sample instead of rendering it as an amount', async () => {
+    const container = mountPreview(async () => previewEnvelope(
+      { status: 'pending_configuration' }, { purchaseSubtotal: 'synthetic-member' },
+    ))
+    await openPreview(container)
+    expect(container.querySelector('[data-testid="catalog-preview-read-failed"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="catalog-preview-line"]')).toBeNull()
+    expect(container.textContent).not.toContain('synthetic-member')
+  })
+
+  it('shows a read failure without the pending-unit state or sample amounts', async () => {
+    useLocale().setLocale('en')
+    const thrown = mountPreview(async () => {
+      throw new Error('network')
+    })
+    await openPreview(thrown)
+    expect(thrown.querySelector('[data-testid="catalog-preview-read-failed"]')?.textContent).toContain('could not be read')
+    expect(thrown.querySelector('[data-testid="catalog-preview-unit-pending"]')).toBeNull()
+    expect(thrown.textContent).not.toContain('20.20')
+    expect(thrown.textContent).not.toContain('Amount unit needs configuration')
+
+    const malformed = mountPreview(async () => ({ ok: false, error: { code: 'AMOUNT_UNIT_READ_FAILED' } }))
+    await openPreview(malformed)
+    expect(malformed.querySelector('[data-testid="catalog-preview-read-failed"]')).toBeTruthy()
+    expect(malformed.textContent).not.toContain('15.50')
+    expect(presentDefaultCatalogFormPreview({ ok: false }, previewCopy(EN))).toBeNull()
+  })
+
+  it('suppresses unauthorized redirect on the optional preview read', async () => {
+    httpMocks.apiGet.mockResolvedValue({ ok: true })
+    await loadDefaultCatalogAmountExamples()
+    expect(httpMocks.apiGet).toHaveBeenCalledTimes(1)
+    expect(httpMocks.apiGet).toHaveBeenCalledWith(
+      DEFAULT_CATALOG_AMOUNT_EXAMPLE_PATH,
+      { suppressUnauthorizedRedirect: true },
+    )
+  })
+
+  it('wires the preview into Template Center without hard-coded samples', () => {
+    const view = readFileSync(resolve(__dirname, '../src/views/approval/TemplateCenterView.vue'), 'utf8')
+    const component = readFileSync(resolve(__dirname, '../src/views/approval/ApprovalDefaultCatalogFormPreview.vue'), 'utf8')
+    const mapping = readFileSync(resolve(__dirname, '../src/approvals/defaultCatalogFormPreview.ts'), 'utf8')
+    expect(view).toContain('<ApprovalDefaultCatalogFormPreview />')
+    expect(component).not.toContain('20.20')
+    expect(mapping).not.toContain('20.20')
+    expect(component).not.toMatch(/parseFloat|Number\(/)
+    expect(mapping).not.toMatch(/BigInt|roundHalfUp/)
+    expect(mapping).toMatch(
+      /apiGet\(\s*DEFAULT_CATALOG_AMOUNT_EXAMPLE_PATH\s*,\s*\{\s*suppressUnauthorizedRedirect:\s*true\s*\}\s*\)/,
+    )
+    const stripped = component.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<!--[\s\S]*?-->/g, '')
+    expect(stripped).not.toMatch(CJK)
+  })
+
+  it('keeps English preview copy free of CJK and Chinese copy translated', () => {
+    for (const key of Object.keys(ZH) as Array<keyof typeof ZH>) {
+      if (!key.startsWith('catalogPreview')) continue
+      expect(EN[key], key).not.toMatch(CJK)
+      expect(ZH[key], key).toMatch(CJK)
+    }
   })
 })

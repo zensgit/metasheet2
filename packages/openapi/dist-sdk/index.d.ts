@@ -498,6 +498,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/default-catalog/amount-examples": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read frozen purchase and expense amount examples
+         * @description Read-only preview samples for the built-in purchase.request and
+         *     reimbursement.expense forms. Requires approvals:read. The organization
+         *     is the verified session organization. A client-supplied orgId is
+         *     rejected. The amount unit is read from the server org amount-unit
+         *     map keyed by the verified session organization. An absent entry is
+         *     pending_configuration. A malformed or failed read returns no samples.
+         *     There is no default currency. Line subtotals and totals are computed
+         *     by the service from quantity, unit price, and expense amount only.
+         */
+        get: operations["getDefaultCatalogAmountExamples"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/record-link-options": {
         parameters: {
             query?: never;
@@ -24199,6 +24226,114 @@ export interface operations {
                 };
             };
             503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getDefaultCatalogAmountExamples: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Samples and unbound default roles. The unit may be pending. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** @enum {string} */
+                            contractVersion: "w3-2a-v1";
+                            unit: {
+                                /** @enum {string} */
+                                status: "pending_configuration";
+                            } | {
+                                /** @enum {string} */
+                                status: "configured";
+                                code: string;
+                            };
+                            forms: ({
+                                /** @enum {string} */
+                                builtinKey: "purchase.request";
+                                /** @enum {string} */
+                                effect: "internal_purchase";
+                                fields: {
+                                    key: string;
+                                    columns?: string[];
+                                }[];
+                                roles: {
+                                    key: string;
+                                    /** @enum {string} */
+                                    binding: "pending_configuration";
+                                }[];
+                                example: {
+                                    total: string;
+                                    lines: {
+                                        key: string;
+                                        quantity: string;
+                                        unitPrice: string;
+                                        subtotal: string;
+                                    }[];
+                                };
+                            } | {
+                                /** @enum {string} */
+                                builtinKey: "reimbursement.expense";
+                                /** @enum {string} */
+                                effect: "internal_reimbursement";
+                                fields: {
+                                    key: string;
+                                    columns?: string[];
+                                }[];
+                                roles: {
+                                    key: string;
+                                    /** @enum {string} */
+                                    binding: "pending_configuration";
+                                }[];
+                                example: {
+                                    total: string;
+                                    lines: {
+                                        key: string;
+                                        amount: string;
+                                    }[];
+                                };
+                            })[];
+                        };
+                    };
+                };
+            };
+            /** @description ORG_ID_NOT_ACCEPTED — the request supplied orgId. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            /**
+             * @description Insufficient permissions, or SESSION_ORG_REQUIRED when the verified
+             *     session has no organization. This is not the pending-unit state.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description AMOUNT_UNIT_READ_FAILED or AMOUNT_UNIT_UNREADABLE. The body has no
+             *     sample amounts and is not pending_configuration.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     listApprovalRecordLinkOptions: {
