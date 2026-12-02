@@ -2221,6 +2221,7 @@ const EXPECTED_ATTENDANCE_SUITES = Object.freeze([
   'tests/integration/attendance-p11-inertness-head.db.test.ts',
   'tests/integration/attendance-plugin.test.ts',
   'tests/integration/attendance-punch-org-resolution.db.test.ts',
+  'tests/integration/attendance-record-report-group.db.test.ts',
   'tests/integration/attendance-report-cleaning-proposal.db.test.ts',
   'tests/integration/attendance-result-edit.test.ts',
   'tests/integration/attendance-role-template-runtime.db.test.ts',
