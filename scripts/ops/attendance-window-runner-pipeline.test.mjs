@@ -18,6 +18,7 @@
 // which the Attendance Gate Contract Matrix workflow runs on every pull request.
 
 import { test } from 'node:test'
+import './staging-rehearsal-authorization-check.test.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
