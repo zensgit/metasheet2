@@ -5,12 +5,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * Drives the router.beforeEach installed by src/main.ts. Route components are
- * replaced at createRouter so a view setup failure cannot impersonate the guard.
+ * replaced except in the password-login case, which mounts the two real pages.
  * Feature load, guard context, and guard policy throws are injected around the
  * real catch.
  */
 const cap = vi.hoisted(() => ({
   router: null as import('vue-router').Router | null,
+  renderDirectoryLogin: false,
 }))
 
 const fault = vi.hoisted(() => ({
@@ -38,10 +39,10 @@ vi.mock('vue-router', async (importOriginal) => {
   return {
     ...actual,
     createRouter: (options: Parameters<typeof actual.createRouter>[0]) => {
-      const routes = (options.routes ?? []).map((route) => ({
-        ...route,
-        component: { render: () => null },
-      }))
+      const routes = (options.routes ?? []).map((route) => {
+        if (cap.renderDirectoryLogin && (route.path === '/login' || route.path === '/admin/directory')) return route
+        return { ...route, component: { render: () => null } }
+      })
       const router = actual.createRouter({ ...options, routes })
       cap.router = router
       return router
@@ -57,9 +58,9 @@ vi.mock('../src/stores/featureFlags', async (importOriginal) => {
       const flags = actual.useFeatureFlags()
       return {
         ...flags,
-        loadProductFeatures: () => {
+        loadProductFeatures: (...args: Parameters<typeof flags.loadProductFeatures>) => {
           if (fault.stage === 'feature') return Promise.reject(new Error('feature load failed'))
-          return flags.loadProductFeatures()
+          return flags.loadProductFeatures(...args)
         },
       }
     },
@@ -188,6 +189,7 @@ async function go(router: import('vue-router').Router, path: string, requests: s
 describe('installed management route guard fails closed', () => {
   afterEach(() => {
     fault.stage = null
+    cap.renderDirectoryLogin = false
     published.isPlatformAdmin = true
     published.canManageScope = true
     published.canManagePermissions = true
@@ -195,6 +197,99 @@ describe('installed management route guard fails closed', () => {
     window.localStorage.clear()
     vi.unstubAllGlobals()
   })
+
+  it('opens the directory admin page in the session issued by a fresh password login', async () => {
+    vi.resetModules()
+    cap.router = null
+    cap.renderDirectoryLogin = true
+    seen.inputs = []
+    live.policy = await vi.importActual<typeof import('../src/router/guardPolicy')>('../src/router/guardPolicy')
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    window.history.replaceState({}, '', '/admin/directory')
+
+    const identifier = 'synthetic-directory-user'
+    const password = 'synthetic-fixture-only'
+    const issuedToken = 'fixture-directory-login-session'
+    const user = { id: identifier, role: 'user', roles: ['user'], permissions: [] }
+    const passwordChecks: boolean[] = []
+    const capabilityReads: string[] = []
+    const directoryReads: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), window.location.origin)
+      const bearer = new Headers(init?.headers).get('authorization') ?? ''
+      if (url.pathname === '/api/auth/login') {
+        const fields = JSON.parse(String(init?.body ?? '{}'))
+        const valid = init?.method === 'POST' && fields.identifier === identifier && fields.password === password
+        passwordChecks.push(valid)
+        return valid
+          ? jsonResponse({ success: true, data: { token: issuedToken, user, features: { mode: 'platform' } } })
+          : jsonResponse({ success: false }, 401)
+      }
+      if (url.pathname === '/api/admin/access-capabilities') {
+        capabilityReads.push(bearer)
+        if (bearer !== 'Bearer ' + issuedToken) return jsonResponse({ ok: false }, 401)
+        return jsonResponse({ ok: true, data: { isPlatformAdmin: true, canManageScope: false, delegableNamespaces: [] } })
+      }
+      if (url.pathname === '/api/admin/directory/integrations') {
+        directoryReads.push(bearer)
+        return bearer === 'Bearer ' + issuedToken
+          ? jsonResponse({ ok: true, data: { items: [] } })
+          : jsonResponse({ ok: false }, 401)
+      }
+      if (url.pathname === '/api/auth/me' && bearer === 'Bearer ' + issuedToken) {
+        return jsonResponse({ success: true, data: { user, features: { mode: 'platform' } } })
+      }
+      if (url.pathname === '/api/plugins') return jsonResponse({ data: [] })
+      return jsonResponse({ success: false }, 404)
+    }))
+
+    await import('../src/main')
+    const router = cap.router as import('vue-router').Router | null
+    if (!router) throw new Error('main.ts did not install the router')
+    const { createApp, h, nextTick } = await import('vue')
+    const { RouterView } = await import('vue-router')
+    const app = createApp({ render: () => h(RouterView) })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    try {
+      app.use(router)
+      app.mount(container)
+      await router.isReady()
+      await nextTick()
+      expect(router.currentRoute.value.path).toBe('/login')
+      expect(router.currentRoute.value.query.redirect).toBe('/admin/directory')
+      for (const key of ['auth_token', 'jwt', 'user_roles', 'user_permissions']) {
+        expect(window.localStorage.getItem(key)).toBeNull()
+      }
+      expect(capabilityReads).toEqual([])
+
+      const form = container.querySelector<HTMLFormElement>('form.login-form')!
+      const identityField = form.querySelector<HTMLInputElement>('input[autocomplete="username"]')!
+      const passwordField = form.querySelector<HTMLInputElement>('input[autocomplete="current-password"]')!
+      identityField.value = identifier
+      identityField.dispatchEvent(new Event('input', { bubbles: true }))
+      passwordField.value = password
+      passwordField.dispatchEvent(new Event('input', { bubbles: true }))
+      form.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+
+      await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toBe('目录同步'), { timeout: 10000 })
+      expect(router.currentRoute.value.fullPath).toBe('/admin/directory')
+      expect(router.currentRoute.value.name).toBe('directory-management')
+      expect(passwordChecks).toEqual([true])
+      expect(window.localStorage.getItem('auth_token')).toBe(issuedToken)
+      expect(window.localStorage.getItem('jwt')).toBe(issuedToken)
+      const { adminAccessCapabilitiesState } = await import('../src/composables/adminAccessCapabilities')
+      expect(adminAccessCapabilitiesState.loaded).toBe(true)
+      expect(adminAccessCapabilitiesState.isPlatformAdmin).toBe(true)
+      expect(capabilityReads).toEqual(['Bearer ' + issuedToken])
+      expect(directoryReads).toEqual(['Bearer ' + issuedToken])
+    } finally {
+      app.unmount()
+      container.remove()
+      window.sessionStorage.clear()
+    }
+  }, 45000)
 
   it.each(['feature', 'context', 'policy'] as const)(
     'denies the two management routes when %s throws and still opens settings',
