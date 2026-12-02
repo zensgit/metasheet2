@@ -9,7 +9,7 @@
  * Uses the same Element Plus stub pattern as `approval-center.spec.ts`.
  */
 import { presentDefaultCatalog, type CatalogRow } from '../src/approvals/defaultCatalogPresentation'
-import { ZH } from '../src/views/approval/templateCenterLabels'
+import { EN, ZH } from '../src/views/approval/templateCenterLabels'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createApp,
@@ -2892,6 +2892,20 @@ describe('default approval catalog presentation', () => {
     expect(new Set(groups.map(group => group.id)).size).toBe(3)
     expect(groups[0].items.map(item => item.id)).toEqual(['real'])
     expect(groups.slice(1).map(group => group.items[0].id).sort()).toEqual(['left', 'right'])
+  })
+
+  it('keeps unnamed custom groups distinct without displaying their ids', () => {
+    const rows = [
+      row('left', { group: { id: 'group-a' } }),
+      row('right', { group: { id: 'group-b', name: '   ' } }),
+      row('third', { group: null }),
+    ]
+    for (const [labels, unnamed] of [[ZH, '未命名分组'], [EN, 'Unnamed group']] as const) {
+      const { groups } = presentDefaultCatalog({ status: 'ok', rows }, labels)
+      expect(groups.find(group => group.id === 'custom:group-a')?.name).toBe(unnamed)
+      expect(groups.find(group => group.id === 'custom:group-b')?.name).toBe(unnamed)
+      expect(groups.find(group => group.id === 'ungrouped')?.name).toBe(labels.categoryEmpty)
+    }
   })
 
   it('distinguishes a successful empty read from source failure', () => {
