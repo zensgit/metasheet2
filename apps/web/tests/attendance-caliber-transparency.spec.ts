@@ -86,7 +86,7 @@ const BASE_SUMMARY = {
 
 /** Installs an `/api/attendance/*` mock for reports-mode. `reportFields`, when provided, is
  * threaded onto the records response verbatim (mirrors the real backend's `reportFields` array). */
-function installRecordsReportMock(reportFields?: unknown[]): void {
+function installRecordsReportMock(reportFields?: unknown[], record: Record<string, unknown> = BASE_RECORD): void {
   vi.mocked(apiFetch).mockImplementation(async (input: any) => {
     const url = typeof input === 'string' ? input : input.url
 
@@ -97,7 +97,7 @@ function installRecordsReportMock(reportFields?: unknown[]): void {
       return jsonResponse(200, {
         ok: true,
         data: {
-          items: [BASE_RECORD],
+          items: [record],
           total: 1,
           ...(reportFields ? { reportFields } : {}),
         },
@@ -161,6 +161,25 @@ describe('Attendance caliber transparency — reports mode (G1 records header + 
   })
 
   describe('G1 — records header title mirrors the field-catalog description', () => {
+    it('shows the saved and live groups separately by default, using literal text even for timestamp-shaped names', async () => {
+      useLocale().setLocale('zh-CN')
+      const literalName = '2026-04-15T18:30:00Z'
+      installRecordsReportMock([
+        { code: 'work_date', name: '日期', sortOrder: 1000 },
+        { code: 'attendance_group', name: '记录考勤组', sortOrder: 1002, description: '空白表示记录未提供。' },
+        { code: 'currentAttendanceGroup', name: '当前考勤组', sortOrder: 1002.1, description: '查询时员工所属的考勤组。' },
+      ], { ...BASE_RECORD, report_values: { attendance_group: '', currentAttendanceGroup: literalName } })
+      app = createApp(AttendanceView, { mode: 'reports' })
+      app.mount(container!)
+      await flushUi()
+      expect(findColumnHeader(container!, '记录考勤组').title).toBe('空白表示记录未提供。')
+      expect(findColumnHeader(container!, '当前考勤组').title).toBe('查询时员工所属的考勤组。')
+      const cells = Array.from(container!.querySelectorAll('[data-report-card="records"] table.attendance__table--records tbody tr:first-child td'))
+      const texts = cells.map(cell => cell.textContent?.trim())
+      expect(texts).toEqual(expect.arrayContaining(['', literalName]))
+      expect(texts.indexOf(literalName)).toBe(texts.indexOf('') + 1)
+    })
+
     it('a column whose backend field carries a description gets a matching title tooltip', async () => {
       window.localStorage.setItem(
         'metasheet_attendance_report_record_columns',

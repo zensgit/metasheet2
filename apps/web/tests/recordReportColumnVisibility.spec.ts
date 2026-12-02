@@ -26,6 +26,13 @@ describe('record report column visibility', () => {
     expect(resolveVisibleRecordReportCodes(catalog, hidden)).toContain('work_date')
   })
 
+  it('offers saved and current group independently without altering a saved custom selection', () => {
+    const fields = ['work_date', 'attendance_group', 'currentAttendanceGroup']
+    expect(resolveVisibleRecordReportCodes(fields, resetRecordReportColumns())).toEqual(fields)
+    expect(resolveVisibleRecordReportCodes(fields, { mode: 'custom', visibleCodes: ['attendance_group'] }))
+      .toEqual(['work_date', 'attendance_group'])
+  })
+
   it('remembers a custom subset', () => {
     const storage = new Map<string, string>()
     const memory = {

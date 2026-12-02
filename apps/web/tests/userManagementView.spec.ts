@@ -584,7 +584,7 @@ function createApiImplementation(
       return createJsonResponse({
         ok: true,
         data: { items: [] },
-        capabilities: { explicitNamespaceAdmission: true },
+        capabilities: { explicitNamespaceAdmission: true, explicitCreateInvite: true },
       })
     }
 
@@ -668,10 +668,14 @@ function createApiImplementation(
           permissions: [],
           isAdmin: false,
           temporaryPassword: 'Temp#123456',
+          attendanceOnboarding: {
+            group: parsed.attendanceGroupId ? { id: parsed.attendanceGroupId, name: '装配组' } : null,
+            defaultShift: parsed.defaultShiftId ? { id: parsed.defaultShiftId, name: '早班', startDate: parsed.defaultShiftStartDate, assignmentId: 'assigned-row' } : null,
+          },
           onboarding: {
             accountLabel: newUser.username || newUser.mobile || newUser.id,
-            acceptInviteUrl: '',
-            inviteMessage: `账号：${newUser.username || newUser.mobile || newUser.id}`,
+            acceptInviteUrl: parsed.createInvite ? '/accept-invite?token=synthetic' : '',
+            inviteMessage: 'legacy packet contains Temp#123456',
           },
         },
       })
@@ -2025,6 +2029,7 @@ describe('UserManagementView', () => {
     expect(JSON.parse(String((createCall[1] as RequestInit | undefined)?.body))).toEqual({
       name: '林岚',
       email: '',
+      createInvite: false,
       username: 'linlan',
       mobile: '13900001234',
       employeeNo: 'E-2026-010',
@@ -2039,31 +2044,99 @@ describe('UserManagementView', () => {
       admissionNamespaces: [],
     })
     expect(container?.textContent).toContain('用户已创建')
-    expect(container?.textContent).toContain('新用户临时密码：Temp#123456')
+    expect(container?.textContent).not.toContain('Temp#123456')
+    findButtonByText(container!, '显示临时密码').click()
+    await flushUi()
+    expect(container?.textContent).toContain('Temp#123456')
     expect(container?.textContent).toContain('账号：linlan')
     const nextStep = container!.querySelector<HTMLElement>('[data-attendance-onboarding-next-step]')
     expect(nextStep).toBeTruthy()
-    expect(nextStep?.textContent).toContain('下一步：补齐考勤配置')
+    expect(nextStep?.textContent).toContain('已发布个人排班：早班，从 2026-06-01 起生效')
     expect(nextStep?.textContent).toContain('林岚 · 员工号 E-2026-010 · Assembly · Operator · 入职 2026-05-29')
     const nextStepLinks = Array.from(nextStep!.querySelectorAll<HTMLAnchorElement>('a')).map(link => ({
       text: link.textContent?.trim(),
       href: link.getAttribute('href'),
     }))
-    expect(nextStepLinks).toEqual([
-      {
-        text: '考勤组成员',
-        href: '/attendance?tab=admin&section=attendance-admin-groups&userId=user-created&q=E-2026-010',
-      },
-      {
-        text: '班次分配',
-        href: '/attendance?tab=admin&section=attendance-admin-assignments&userId=user-created&q=E-2026-010',
-      },
-      {
-        text: '审批流',
-        href: '/attendance?tab=admin&section=attendance-admin-approval-flows&userId=user-created&q=E-2026-010',
-      },
-    ])
+    expect(nextStepLinks).toEqual([{
+      text: '查看个人排班',
+      href: '/attendance?tab=admin&section=attendance-admin-assignments&userId=user-created&employeeSchedule=view&assignmentId=assigned-row&date=2026-06-01',
+    }])
     expect(container?.textContent).not.toContain('首次设置密码链接：')
+  })
+
+  it.each(['employee', 'invite'] as const)('keeps %s enrollment explicit with an email and never copies a password into an invitation', async (mode) => {
+    const writeText = vi.fn(async () => {})
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }))
+    try {
+      app = createApp(UserManagementView)
+      registerRouterLink(app, true)
+      app.mount(container!)
+      await flushUi(20)
+      const root = container!
+      findButtonByText(root, mode === 'invite' ? '邀请用户' : '新增员工').click()
+      await flushUi()
+      const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+      expect(panel.querySelector('details')!.open).toBe(false)
+      const initial = panel.querySelector<HTMLInputElement>('input[autocomplete="new-password"]')!
+      expect(initial.type).toBe('password')
+      findButtonByText(panel, '显示初始密码').click()
+      await flushUi()
+      expect(initial.type).toBe('text')
+      findButtonByText(panel, '隐藏初始密码').click()
+      if (mode === 'invite') expect(findButtonByText(panel, '创建用户').disabled).toBe(true)
+      for (const [selector, value] of [['input[placeholder="姓名"]', '新员工'], ['input[type="email"]', 'new@example.test']]) {
+        const input = panel.querySelector<HTMLInputElement>(selector)!
+        input.value = value
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        expect(input.closest('label')?.textContent?.trim()).not.toBe('')
+      }
+      await setSelectValue(panel.querySelector<HTMLSelectElement>('select[aria-label="考勤组（可选）"]')!, '11111111-1111-4111-8111-111111111111')
+      findButtonByText(panel, '创建用户').click()
+      await confirmAdminAuthorization(root)
+      await waitForCondition(() => !!panel.querySelector('[data-attendance-onboarding-next-step]'))
+      const req = apiFetchMock.mock.calls.find(([path, init]) => String(path) === '/api/admin/users' && (init as RequestInit)?.method === 'POST')
+      expect(JSON.parse(String((req![1] as RequestInit).body)).createInvite).toBe(mode === 'invite')
+      expect(panel.textContent).not.toContain('Temp#123456')
+      expect(panel.textContent).toContain('已加入考勤组')
+      expect(panel.textContent).not.toContain('查看个人排班')
+      expect(panel.querySelector('[data-attendance-onboarding-next-step] a')?.textContent).toBe('去排班')
+      if (mode === 'invite') {
+        findButtonByText(panel, '复制邀请文案').click()
+        await flushUi()
+        expect(writeText.mock.calls[0]).toEqual([expect.stringContaining('/accept-invite?token=synthetic')])
+        expect(writeText.mock.calls[0]).not.toEqual([expect.stringContaining('Temp#123456')])
+      } else expect(panel.textContent).not.toContain('复制邀请文案')
+      findButtonByText(panel, '复制并清除临时密码').click()
+      await flushUi()
+      expect(writeText).toHaveBeenCalledWith('Temp#123456')
+      expect(panel.querySelector('[data-testid="generated-password"]')).toBeNull()
+      initial.value = 'SyntheticClose1!'
+      initial.dispatchEvent(new Event('input', { bubbles: true }))
+      findButtonByText(panel, '关闭').click()
+      await flushUi()
+      expect(initial.value).toBe('')
+      expect(panel.querySelector('[data-attendance-onboarding-next-step]')).toBeNull()
+      expect(panel.textContent).not.toContain('复制邀请文案')
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('blocks an email-only account creation against older services that silently create invites', async () => {
+    const fallback = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (path, init) => String(path).startsWith('/api/admin/access-presets')
+      ? createJsonResponse({ ok: true, data: { items: [] }, capabilities: { explicitNamespaceAdmission: true } })
+      : fallback(path, init))
+    app = createApp(UserManagementView)
+    registerRouterLink(app, true)
+    app.mount(container!)
+    await flushUi(20)
+    findButtonByText(container!, '新增员工').click()
+    const input = container!.querySelector<HTMLInputElement>('.user-admin__panel--create input[type="email"]')!
+    input.value = 'new@example.test'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(findButtonByText(container!, '创建用户').disabled).toBe(true)
+    expect(container!.textContent).toContain('避免生成意外邀请')
+    expect(apiFetchMock.mock.calls.some(([p, init]) => String(p) === '/api/admin/users' && (init as RequestInit)?.method === 'POST')).toBe(false)
   })
 
   describe('create-user validation copy (customer feedback 20261008 #1)', () => {
@@ -5605,7 +5678,7 @@ describe('UserManagementView authorization handlers', () => {
       const url = new URL(String(input), 'http://localhost')
       const method = (init?.method || 'GET').toUpperCase()
       if (url.pathname === '/api/admin/access-presets') {
-        return createJsonResponse({ ok: true, data: { items: [] }, capabilities: { explicitNamespaceAdmission: true } })
+        return createJsonResponse({ ok: true, data: { items: [] }, capabilities: { explicitNamespaceAdmission: true, explicitCreateInvite: true } })
       }
       if (url.pathname === '/api/admin/roles') {
         return createJsonResponse({

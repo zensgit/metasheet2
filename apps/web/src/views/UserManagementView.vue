@@ -3,7 +3,7 @@
     <header class="user-admin__header">
       <div>
         <h1>成员与授权</h1>
-        <p>查看成员、邀请新用户，并维护角色分配、插件准入、权限来源和管理范围。</p>
+        <p>新增员工、邀请用户，并维护角色分配、插件准入、权限来源和管理范围。</p>
       </div>
 
       <div class="user-admin__actions">
@@ -12,7 +12,8 @@
         <router-link class="user-admin__link" data-testid="permission-source-link" :to="permissionSourceLocation">权限来源与例外</router-link>
         <router-link class="user-admin__link" to="/admin/directory">目录同步</router-link>
         <router-link class="user-admin__link" to="/admin/audit">管理审计</router-link>
-        <button class="user-admin__button" type="button" data-testid="open-invite-user" @click="openInvite()">
+        <button class="user-admin__button" type="button" data-testid="open-create-employee" @click="openInvite('employee')">新增员工</button>
+        <button class="user-admin__button user-admin__button--secondary" type="button" data-testid="open-invite-user" @click="openInvite('invite')">
           邀请用户
         </button>
       </div>
@@ -214,84 +215,59 @@
       :class="{ 'user-admin__modal--open': inviteOpen }"
       role="dialog"
       aria-modal="true"
-      aria-label="邀请用户"
+      :aria-label="enrollmentTitle"
       :aria-hidden="inviteOpen ? 'false' : 'true'"
     >
-      <button class="user-admin__modal-backdrop" type="button" aria-label="关闭邀请" @click="closeInvite()" />
+      <button class="user-admin__modal-backdrop" type="button" aria-label="关闭窗口" @click="closeInvite()" />
       <section class="user-admin__panel user-admin__panel--create">
         <div class="user-admin__section-head">
           <div>
-            <h2>邀请用户</h2>
-            <p v-show="inviteTab === 'single'" class="user-admin__hint">一次邀请一名成员：填写邮箱和角色后创建账号。邀请文案可复制，并在「待处理邀请」里重发或撤销。</p>
-            <p v-show="inviteTab === 'single'" class="user-admin__hint">可选择自动生成临时密码，后续再在权限页补充直接权限。</p>
+            <h2>{{ enrollmentTitle }}</h2>
+            <p v-show="inviteTab === 'single'" class="user-admin__hint">{{ enrollmentIntent === 'employee' ? '只创建账号，不生成邀请，也不会发送邮件。登录名、邮箱、手机号至少填写一项。' : '一次邀请一名成员：创建账号并生成首次设置密码的链接，由你单独交给本人，不会自动发邮件。' }}</p>
             <p v-show="inviteTab === 'single'" class="user-admin__hint" data-create-user-rule="login-name">{{ createUserRuleHints.loginName }}</p>
             <p v-show="inviteTab === 'single'" class="user-admin__hint" data-create-user-rule="password">{{ createUserRuleHints.password }}</p>
           </div>
           <button class="user-admin__button user-admin__button--secondary" type="button" @click="closeInvite()">关闭</button>
         </div>
-        <div class="user-admin__tabs" role="tablist" aria-label="邀请方式">
+        <div v-show="enrollmentIntent === 'invite'" class="user-admin__tabs" role="tablist" aria-label="邀请方式">
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'single' }" type="button" @click="inviteTab = 'single'">单个邀请</button>
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'import' }" type="button" data-testid="batch-import-tab" @click="inviteTab = 'import'">批量导入</button>
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'paste' }" type="button" data-testid="paste-emails-tab" @click="inviteTab = 'paste'">粘贴邮箱</button>
         </div>
       <div v-show="inviteTab === 'single'">
       <div class="user-admin__create-grid">
-        <input v-model.trim="createForm.name" class="user-admin__search" type="text" placeholder="姓名" />
-        <input v-model.trim="createForm.email" class="user-admin__search" type="email" placeholder="邮箱（可选）" />
-        <input
-          v-model.trim="createForm.username"
-          class="user-admin__search"
-          type="text"
-          placeholder="登录名（可选，小写字母/数字）"
-          aria-label="登录名（可选）"
-        />
-        <input v-model.trim="createForm.mobile" class="user-admin__search" type="text" placeholder="手机号（可选）" />
-        <input v-model.trim="createForm.employeeNo" class="user-admin__search" type="text" placeholder="员工号（可选）" />
-        <input v-model.trim="createForm.department" class="user-admin__search" type="text" placeholder="部门（可选）" />
-        <input v-model.trim="createForm.position" class="user-admin__search" type="text" placeholder="岗位（可选）" />
-        <input v-model="createForm.hireDate" class="user-admin__search" type="date" aria-label="入职日期（可选）" />
-        <select
-          v-model="createForm.attendanceGroupId"
-          class="user-admin__select"
-          :disabled="attendanceSetupLoading || attendanceGroups.length === 0"
-          aria-label="考勤组（可选）"
-        >
-          <option value="">考勤组（可选）</option>
-          <option v-for="group in attendanceGroups" :key="group.id" :value="group.id">
-            {{ group.name }}{{ group.code ? ` · ${group.code}` : '' }}
-          </option>
-        </select>
-        <select
-          v-model="createForm.defaultShiftId"
-          class="user-admin__select"
-          :disabled="attendanceSetupLoading || attendanceShifts.length === 0"
-          aria-label="默认班次（可选）"
-        >
-          <option value="">默认班次（可选）</option>
-          <option v-for="shift in attendanceShifts" :key="shift.id" :value="shift.id">
-            {{ shift.name }}{{ formatShiftOptionTime(shift) }}
-          </option>
-        </select>
-        <input
-          v-model="createForm.defaultShiftStartDate"
-          class="user-admin__search"
-          type="date"
-          aria-label="默认班次生效日期（可选）"
-          :disabled="!createForm.defaultShiftId"
-        />
+        <label class="user-admin__enrollment-field"><span>姓名（必填）</span>
+          <input v-model.trim="createForm.name" class="user-admin__search" type="text" placeholder="姓名" />
+        </label>
+        <label class="user-admin__enrollment-field"><span>登录名（登录方式之一）</span>
+          <input
+            v-model.trim="createForm.username"
+            class="user-admin__search"
+            type="text"
+            placeholder="登录名（可选，小写字母/数字）"
+            aria-label="登录名（可选）"
+          />
+        </label>
+        <label class="user-admin__enrollment-field"><span>{{ enrollmentIntent === 'invite' ? '邮箱（生成邀请必填）' : '邮箱（登录方式之一）' }}</span>
+          <input v-model.trim="createForm.email" class="user-admin__search" type="email" placeholder="邮箱（可选）" />
+        </label>
+        <label class="user-admin__enrollment-field"><span>手机号（登录方式之一）</span>
+          <input v-model.trim="createForm.mobile" class="user-admin__search" type="text" placeholder="手机号（可选）" />
+        </label>
         <div class="user-admin__org-field" data-create-user-org-field>
+          <label class="user-admin__enrollment-field"><span>所属组织（可选）</span>
           <select
             v-model="createForm.attendanceOrgId"
             class="user-admin__select"
             :disabled="attendanceOrgOptionsLoading"
             aria-label="所属组织（可选）"
             data-create-user-org-select
-          >
+            >
             <option value="">不指定组织（不写入组织归属）</option>
             <option v-for="orgId in attendanceOrgOptions" :key="orgId" :value="orgId">
               {{ orgId }}
             </option>
-          </select>
+          </select></label>
           <button
             v-if="createForm.attendanceOrgId"
             class="user-admin__button user-admin__button--secondary"
@@ -302,26 +278,87 @@
             清除组织
           </button>
         </div>
-        <input v-model.trim="createForm.password" class="user-admin__search" type="text" placeholder="可选：初始密码" />
-        <select v-model="presetModeFilter" class="user-admin__select">
-          <option value="">预设模式（全部）</option>
-          <option value="platform">platform</option>
-          <option value="attendance">attendance</option>
-          <option value="plm-workbench">plm-workbench</option>
-        </select>
-        <select v-model="createForm.presetId" class="user-admin__select">
-          <option value="">选择访问预设（可选）</option>
-          <option v-for="preset in filteredAccessPresets" :key="preset.id" :value="preset.id">
-            {{ preset.name }} · {{ preset.productMode }}
-          </option>
-        </select>
-        <input v-model.trim="createForm.role" class="user-admin__search" type="text" placeholder="显示角色，默认 user" />
-        <select v-model="createForm.roleId" class="user-admin__select">
-          <option value="">初始 RBAC 角色（可选）</option>
-          <option v-for="role in roleCatalog" :key="role.id" :value="role.id">
+        <label class="user-admin__enrollment-field"><span>考勤组（可选）</span>
+          <select
+            v-model="createForm.attendanceGroupId"
+            class="user-admin__select"
+            :disabled="attendanceSetupLoading || attendanceGroups.length === 0"
+            aria-label="考勤组（可选）"
+          >
+            <option value="">考勤组（可选）</option>
+            <option v-for="group in attendanceGroups" :key="group.id" :value="group.id">
+            {{ group.name }}{{ group.code ? ` · ${group.code}` : '' }}
+            </option>
+          </select>
+        </label>
+        <label class="user-admin__enrollment-field"><span>业务身份（访问预设，可选）</span>
+          <select v-model="createForm.presetId" class="user-admin__select">
+            <option value="">选择访问预设（可选）</option>
+            <option v-for="preset in filteredAccessPresets" :key="preset.id" :value="preset.id">
+            {{ preset.name }}
+            </option>
+          </select>
+        </label>
+        <label class="user-admin__enrollment-field"><span>默认班次（可选）</span>
+          <select
+            v-model="createForm.defaultShiftId"
+            class="user-admin__select"
+            :disabled="attendanceSetupLoading || attendanceShifts.length === 0"
+            aria-label="默认班次（可选）"
+          >
+            <option value="">默认班次（可选）</option>
+            <option v-for="shift in attendanceShifts" :key="shift.id" :value="shift.id">
+            {{ shift.name }}{{ formatShiftOptionTime(shift) }}
+            </option>
+          </select>
+        </label>
+        <label class="user-admin__enrollment-field"><span>默认班次生效日期（已选班次时可填）</span>
+          <input
+            v-model="createForm.defaultShiftStartDate"
+            class="user-admin__search"
+            type="date"
+            aria-label="默认班次生效日期（可选）"
+            :disabled="!createForm.defaultShiftId"
+          />
+        </label>
+      </div>
+      <details class="user-admin__enrollment-advanced"><summary>更多资料与权限设置</summary>
+      <div class="user-admin__create-grid">
+        <label class="user-admin__enrollment-field"><span>员工号（可选）</span>
+          <input v-model.trim="createForm.employeeNo" class="user-admin__search" type="text" placeholder="员工号（可选）" />
+        </label>
+        <label class="user-admin__enrollment-field"><span>部门（可选）</span>
+          <input v-model.trim="createForm.department" class="user-admin__search" type="text" placeholder="部门（可选）" />
+        </label>
+        <label class="user-admin__enrollment-field"><span>岗位（可选）</span>
+          <input v-model.trim="createForm.position" class="user-admin__search" type="text" placeholder="岗位（可选）" />
+        </label>
+        <label class="user-admin__enrollment-field"><span>入职日期（可选）</span>
+          <input v-model="createForm.hireDate" class="user-admin__search" type="date" aria-label="入职日期（可选）" />
+        </label>
+        <label class="user-admin__enrollment-field"><span>产品模式筛选（可选）</span>
+          <select v-model="presetModeFilter" class="user-admin__select">
+            <option value="">预设模式（全部）</option>
+            <option value="platform">platform</option>
+            <option value="attendance">attendance</option>
+            <option value="plm-workbench">plm-workbench</option>
+          </select>
+        </label>
+        <label class="user-admin__enrollment-field"><span>显示角色（默认普通用户）</span>
+          <input v-model.trim="createForm.role" class="user-admin__search" type="text" placeholder="显示角色，默认 user" />
+        </label>
+        <label class="user-admin__enrollment-field"><span>初始 RBAC 角色（可选）</span>
+          <select v-model="createForm.roleId" class="user-admin__select">
+            <option value="">初始 RBAC 角色（可选）</option>
+            <option v-for="role in roleCatalog" :key="role.id" :value="role.id">
             {{ role.name }} ({{ role.id }})
-          </option>
-        </select>
+            </option>
+          </select>
+        </label>
+        <label class="user-admin__enrollment-field"><span>初始密码（留空则自动生成）</span>
+          <input v-model.trim="createForm.password" class="user-admin__search" :type="showInitialPassword ? 'text' : 'password'" autocomplete="new-password" placeholder="可选：初始密码" />
+        </label>
+        <button class="user-admin__button user-admin__button--secondary" type="button" @click="showInitialPassword = !showInitialPassword">{{ showInitialPassword ? '隐藏初始密码' : '显示初始密码' }}</button>
         <label class="user-admin__toggle">
           <input v-model="createForm.isActive" type="checkbox" />
           <span>创建后立即启用</span>
@@ -336,7 +373,7 @@
             type="checkbox"
             :checked="createAdmissionNamespaces.includes(namespace)"
             @change="toggleCreateAdmission(namespace, $event)"
-          />
+            />
           <span>{{ namespace }}</span>
         </label>
       </fieldset>
@@ -352,6 +389,7 @@
       >
         重试加载
       </button>
+      </details>
       <p v-if="attendanceSetupLoadError" class="user-admin__hint">
         {{ attendanceSetupLoadError }}
       </p>
@@ -359,40 +397,26 @@
       <p v-if="attendanceOnboardingOrgNote" class="user-admin__hint" data-create-user-attendance-org-note>
         {{ attendanceOnboardingOrgNote }}
       </p>
-      <div class="user-admin__role-actions">
-        <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready'" @click="void requestCreateUser()">
-          创建用户
-        </button>
-        <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="!createdInviteMessage" @click="void copyInviteMessage()">
-          复制邀请文案
-        </button>
+      <div data-testid="enrollment-summary" class="user-admin__preset">
+        <strong>创建前核对</strong>
+        <p>所属组织：{{ createForm.attendanceOrgId || (attendanceOnboardingOrgNote ? '见上方考勤归属说明' : '未指定') }}；考勤组：{{ attendanceGroups.find(g => g.id === createForm.attendanceGroupId)?.name || '未选择' }}；业务身份：{{ selectedPreset?.name || '未选预设' }}；账号：{{ createForm.isActive ? '启用' : '停用' }}。</p>
+        <p>{{ enrollmentIntent === 'invite' ? '生成邀请链接，不自动发邮件。' : '仅创建账号，不生成邀请。' }}</p>
       </div>
-      <p v-if="createdTemporaryPassword" class="user-admin__status">
-        新用户临时密码：{{ createdTemporaryPassword }}
+      <p v-if="enrollmentBlockReason" class="user-admin__warning" role="status">{{ enrollmentBlockReason }}</p>
+      <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || Boolean(enrollmentBlockReason)" @click="void requestCreateUser()">
+        {{ enrollmentIntent === 'invite' ? '创建用户并生成邀请链接' : '创建用户' }}
+      </button>
+      <p v-if="createdTemporaryPassword" class="user-admin__status" data-testid="generated-password">
+        临时密码（仅此次可领取）：<span>{{ showGeneratedPassword ? createdTemporaryPassword : '••••••••' }}</span>
+        <button class="user-admin__button user-admin__button--secondary" type="button" @click="showGeneratedPassword = !showGeneratedPassword">{{ showGeneratedPassword ? '隐藏临时密码' : '显示临时密码' }}</button>
+        <button class="user-admin__button user-admin__button--secondary" type="button" @click="void copyGeneratedPassword()">复制并清除临时密码</button>
       </p>
-      <div v-if="createdAttendanceOnboardingTarget" class="user-admin__preset user-admin__attendance-next" data-attendance-onboarding-next-step>
-        <strong>下一步：补齐考勤配置</strong>
-        <p>{{ createdAttendanceOnboardingSummary }}</p>
-        <div class="user-admin__role-actions">
-          <router-link
-            class="user-admin__button user-admin__button--secondary user-admin__button-link"
-            :to="buildAttendanceAdminSectionLocation('attendance-admin-groups')"
-          >
-            考勤组成员
-          </router-link>
-          <router-link
-            class="user-admin__button user-admin__button--secondary user-admin__button-link"
-            :to="buildAttendanceAdminSectionLocation('attendance-admin-assignments')"
-          >
-            班次分配
-          </router-link>
-          <router-link
-            class="user-admin__button user-admin__button--secondary user-admin__button-link"
-            :to="buildAttendanceAdminSectionLocation('attendance-admin-approval-flows')"
-          >
-            审批流
-          </router-link>
-        </div>
+      <div v-if="createdAttendanceOnboardingTarget" class="user-admin__preset" data-attendance-onboarding-next-step role="status">
+        <strong>员工已创建</strong>
+        <p>{{ createdAttendanceOnboardingSummary }}。登录账号：{{ createdOnboarding?.accountLabel || createdAttendanceOnboardingTarget.name }}</p>
+        <p>{{ createdAttendanceOnboarding?.group ? '已加入考勤组：' + (createdAttendanceOnboarding.group.name || createdAttendanceOnboarding.group.id) : '本次未加入考勤组。' }}</p>
+        <p v-if="createdAttendanceOnboarding?.defaultShift">已发布个人排班：{{ createdAttendanceOnboarding.defaultShift.name || createdAttendanceOnboarding.defaultShift.id }}，从 {{ createdAttendanceOnboarding.defaultShift.startDate }} 起生效。</p>
+        <router-link v-if="createdScheduleLocation" :to="createdScheduleLocation">{{ createdAttendanceOnboarding?.defaultShift ? '查看个人排班' : '去排班' }}</router-link>
       </div>
       <div v-if="selectedPreset" class="user-admin__preset">
         <strong>{{ selectedPreset.name }}</strong>
@@ -411,12 +435,11 @@
           <p v-else>{{ presetInheritedPreview.codes.join('、') }}</p>
         </div>
       </div>
-      <p v-if="createdOnboarding?.acceptInviteUrl" class="user-admin__hint">
-        首次设置密码链接：
-        <a :href="createdOnboarding.acceptInviteUrl" target="_blank" rel="noreferrer">{{ createdOnboarding.acceptInviteUrl }}</a>
-      </p>
-      <pre v-if="createdInviteMessage" class="user-admin__invite">{{ createdInviteMessage }}</pre>
-        <label class="user-admin__note-label">
+      <div v-if="createdInviteMessage" class="user-admin__preset">
+        <p>邀请链接已生成，尚未发送。请单独交给员工本人。</p>
+        <button class="user-admin__button user-admin__button--secondary" type="button" @click="void copyInviteMessage()">复制邀请文案</button>
+      </div>
+        <label v-if="enrollmentIntent === 'invite'" class="user-admin__note-label">
           <span>附言（可选）</span>
           <textarea
             v-model="inviteNote"
@@ -1454,6 +1477,7 @@ import {
   type ImportPreviewRow,
   type UpdatePreviewRow,
 } from './adminUserBatch'
+import { enrollmentScheduleHref, type EnrollmentAttendance } from './attendance/enrollmentSchedule'
 import { copyText } from '../utils/clipboard'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
@@ -1826,6 +1850,12 @@ const { isZh } = useLocale()
 function recycleText(key: UserRecycleLabelKey, vars: Record<string, string | number> = {}): string {
   return userRecycleLabel(isZh.value, key, vars)
 }
+const enrollmentIntent = ref<'employee' | 'invite'>('employee')
+const enrollmentTitle = computed(() => enrollmentIntent.value === 'employee' ? '新增员工' : '邀请用户')
+const showInitialPassword = ref(false)
+const showGeneratedPassword = ref(false)
+const explicitCreateInvite = ref(false)
+let enrollmentGeneration = 0
 const inviteOpen = ref(false)
 const inviteTab = ref<'single' | 'import' | 'paste'>('single')
 const inviteNote = ref('')
@@ -2043,6 +2073,8 @@ const temporaryPassword = ref('')
 const createdTemporaryPassword = ref('')
 const createdInviteMessage = ref('')
 const createdOnboarding = ref<OnboardingPacket | null>(null)
+const createdAttendanceOnboarding = ref<EnrollmentAttendance | null>(null)
+const createdScheduleLocation = computed(() => enrollmentScheduleHref(createdAttendanceOnboardingTarget.value?.id, createdAttendanceOnboarding.value))
 const createdAttendanceOnboardingTarget = ref<AttendanceOnboardingTarget | null>(null)
 const inviteRecords = ref<InviteLedgerRecord[]>([])
 const userSessions = ref<UserSessionRecord[]>([])
@@ -2142,6 +2174,11 @@ const createForm = ref<CreateUserForm>({
   role: 'user',
   roleId: '',
   isActive: true,
+})
+const enrollmentBlockReason = computed(() => {
+  if (enrollmentIntent.value === 'invite' && !createForm.value.email) return '生成邀请链接需要邮箱。'
+  if (createForm.value.email && !explicitCreateInvite.value) return '当前服务无法确认邀请方式，已暂停使用邮箱创建，避免生成意外邀请。'
+  return ''
 })
 const selectedPreset = computed(() => accessPresets.value.find((preset) => preset.id === createForm.value.presetId) || null)
 const createAdmissionOffer = computed(() => offeredCreateNamespaces())
@@ -3081,13 +3118,25 @@ function toggleRowMenu(userId: string): void {
   rowMenuUserId.value = rowMenuUserId.value === userId ? '' : userId
 }
 
-function openInvite(): void {
+function openInvite(intent: 'employee' | 'invite'): void {
+  ++enrollmentGeneration
+  clearEnrollmentReceipt()
+  showInitialPassword.value = false
+  enrollmentIntent.value = intent
+  inviteTab.value = 'single'
   inviteOpen.value = true
   surface.value = 'members'
 }
 
 function closeInvite(): void {
   inviteOpen.value = false
+  ++enrollmentGeneration
+  clearEnrollmentReceipt()
+  createForm.value.password = ''
+  showInitialPassword.value = false
+  inviteNote.value = ''
+  batchReport.value = null
+  if (authorizationDraft.value?.kind === 'create-user') clearAuthorization()
 }
 
 function closeUserDetail(): void {
@@ -3596,8 +3645,10 @@ async function loadAccessPresets(): Promise<void> {
 
     const data = payload.data as { items?: AccessPreset[] } | undefined
     accessPresets.value = Array.isArray(data?.items) ? data.items : []
+    explicitCreateInvite.value = (payload.capabilities as { explicitCreateInvite?: unknown } | undefined)?.explicitCreateInvite === true
     namespaceAdmissionCapability.value = readExplicitNamespaceAdmissionCapability(payload) ? 'ready' : 'unavailable'
   } catch (error) {
+    explicitCreateInvite.value = false
     namespaceAdmissionCapability.value = 'unavailable'
     setStatus(error instanceof Error ? error.message : '加载访问预设失败', 'error')
   }
@@ -4016,6 +4067,7 @@ function buildCreateRequestBody(): Record<string, unknown> {
   return {
     name: createForm.value.name,
     email: createForm.value.email,
+    createInvite: enrollmentIntent.value === 'invite',
     username: createForm.value.username || undefined,
     mobile: createForm.value.mobile || undefined,
     employeeNo: createForm.value.employeeNo || undefined,
@@ -4137,6 +4189,7 @@ function toggleCreateAdmission(namespace: string, event: Event): void {
 }
 
 function requestCreateUser(): void {
+  if (enrollmentBlockReason.value) return
   if (busy.value || authorizationBusy.value) return
   if (namespaceAdmissionCapability.value !== 'ready') {
     setStatus('当前服务还不能按你的选择开通插件使用，已暂停创建，避免创建时自动开通。请重试加载。', 'error')
@@ -4522,23 +4575,31 @@ function buildAttendanceOnboardingTarget(user: ManagedUser | undefined): Attenda
   }
 }
 
-function buildAttendanceAdminSectionLocation(sectionId: string): string {
-  const params = new URLSearchParams({
-    tab: 'admin',
-    section: sectionId,
-  })
-  const target = createdAttendanceOnboardingTarget.value
-  if (target?.id) params.set('userId', target.id)
-  const query = target?.employeeNo || target?.name || target?.id || ''
-  if (query) params.set('q', query)
-  return `/attendance?${params.toString()}`
+function clearEnrollmentReceipt(): void {
+  createdTemporaryPassword.value = ''
+  showGeneratedPassword.value = false
+  createdInviteMessage.value = ''
+  createdOnboarding.value = null
+  createdAttendanceOnboarding.value = null
+  createdAttendanceOnboardingTarget.value = null
+}
+
+async function copyGeneratedPassword(): Promise<void> {
+  const secret = createdTemporaryPassword.value
+  if (!secret) return
+  const copied = await copyText(secret)
+  if (createdTemporaryPassword.value !== secret) return
+  if (copied) {
+    createdTemporaryPassword.value = ''
+    showGeneratedPassword.value = false
+  }
+  setStatus(copied ? '临时密码已复制，并从页面上清除' : '复制失败，可重试', copied ? 'info' : 'error')
 }
 
 async function commitCreateUser(draft: AdminAuthorizationDraft): Promise<void> {
-  createdTemporaryPassword.value = ''
-  createdInviteMessage.value = ''
-  createdOnboarding.value = null
-  createdAttendanceOnboardingTarget.value = null
+  const generation = enrollmentGeneration
+  if (enrollmentBlockReason.value) return
+  clearEnrollmentReceipt()
   try {
     const response = await apiFetch('/api/admin/users', {
       method: 'POST',
@@ -4554,36 +4615,46 @@ async function commitCreateUser(draft: AdminAuthorizationDraft): Promise<void> {
       throw new Error(String(errorPayload?.message || '创建用户失败') + detailText)
     }
 
-    access.value = payload.data as UserAccess
+    const { user, roles, roleAssignments, permissions, isAdmin } = payload.data as UserAccess
+    // Never retain the raw create response (password, invite token) in the selected-member pane.
+    access.value = { user, roles, roleAssignments, permissions, isAdmin }
     syncProfileDraftFromAccess()
-    selectedUserId.value = access.value.user.id
-    retainedSelectionId.value = access.value.user.id
-    detailOpen.value = true
-    createdTemporaryPassword.value = String((payload.data as Record<string, unknown>).temporaryPassword || '')
-    createdOnboarding.value = ((payload.data as Record<string, unknown>).onboarding as OnboardingPacket | undefined) || null
-    createdInviteMessage.value = String(createdOnboarding.value?.inviteMessage || '')
-    createdAttendanceOnboardingTarget.value = buildAttendanceOnboardingTarget(access.value.user)
-    createForm.value = {
-      name: '',
-      email: '',
-      username: '',
-      mobile: '',
-      employeeNo: '',
-      department: '',
-      position: '',
-      hireDate: '',
-      attendanceGroupId: '',
-      defaultShiftId: '',
-      defaultShiftStartDate: '',
-      attendanceOrgId: '',
-      password: '',
-      presetId: '',
-      role: 'user',
-      roleId: '',
-      isActive: true,
+    selectedUserId.value = user.id
+    retainedSelectionId.value = user.id
+    if (generation === enrollmentGeneration) {
+      const result = payload.data as Record<string, unknown>
+      const packet = result.onboarding as OnboardingPacket | undefined
+      // Keep generated credentials out of the invite clipboard, including legacy packet text.
+      createdOnboarding.value = packet ? { ...packet, inviteMessage: '' } : null
+      createdTemporaryPassword.value = String(result.temporaryPassword || '')
+      if (draft.createPayload?.createInvite === true && packet?.acceptInviteUrl) {
+        createdInviteMessage.value = `账号：${packet.accountLabel}\n首次设置密码：${packet.acceptInviteUrl}`
+      }
+      createdAttendanceOnboarding.value = (result.attendanceOnboarding as EnrollmentAttendance | null) || null
+      createdAttendanceOnboardingTarget.value = buildAttendanceOnboardingTarget(access.value.user)
+      showInitialPassword.value = false
+      createForm.value = {
+        name: '',
+        email: '',
+        username: '',
+        mobile: '',
+        employeeNo: '',
+        department: '',
+        position: '',
+        hireDate: '',
+        attendanceGroupId: '',
+        defaultShiftId: '',
+        defaultShiftStartDate: '',
+        attendanceOrgId: '',
+        password: '',
+        presetId: '',
+        role: 'user',
+        roleId: '',
+        isActive: true,
+      }
+      createAdmissionNamespaces.value = []
+      presetModeFilter.value = ''
     }
-    createAdmissionNamespaces.value = []
-    presetModeFilter.value = ''
     await Promise.all([loadUsers(), loadInviteRecords(access.value?.user.id), loadMemberAdmission(access.value?.user.id)])
     setStatus('用户已创建')
   } catch (error) {
@@ -5991,11 +6062,11 @@ watch(() => authorizationOperation.receipt.value, (receipt) => {
 })
 
 watch(
-  [selectedUserId, selectedRoleId, createForm, createAdmissionNamespaces, roleCatalog, access, namespaceAdmissionCapability],
+  [selectedUserId, selectedRoleId, createForm, createAdmissionNamespaces, roleCatalog, access, namespaceAdmissionCapability, enrollmentIntent, enrollmentBlockReason],
   () => {
     const draft = authorizationDraft.value
     if (!draft || authorizationBusy.value || authorizationPanelHeld.value || authorizationDetached.value) return
-    if (draft.kind === 'create-user' && namespaceAdmissionCapability.value !== 'ready') {
+    if (draft.kind === 'create-user' && (namespaceAdmissionCapability.value !== 'ready' || enrollmentBlockReason.value)) {
       clearAuthorization()
       return
     }
@@ -6542,6 +6613,10 @@ onUnmounted(() => {
   gap: 12px;
 }
 
+.user-admin__enrollment-field { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.user-admin__enrollment-field > :is(input, select) { min-width: 0; width: 100%; }
+.user-admin__enrollment-advanced { margin-block: 1em; }
+.user-admin__enrollment-advanced > summary { cursor: pointer; margin-bottom: .75em; }
 .user-admin__bulkbar {
   display: grid;
   gap: 10px;
