@@ -181,7 +181,8 @@
             ref="createForm"
             :pending="pending"
             :run-write="runListTaskCreation"
-            @add-failed="banner = { kind: $event }"
+            @add-failed="showCreateRetryBanner"
+            @retry-cancelled="clearCreateRetryBanner"
             @org-missing="orgMissing = true"
           />
 
@@ -455,7 +456,13 @@ type PlacementsState =
   | { kind: 'ok'; placements: TaskPlacement[]; truncated: boolean }
   | { kind: 'unavailable' }
 
-type Banner = { kind: 'org_missing' } | { kind: 'forbidden' } | { kind: 'not_found' } | { kind: 'error' } | { kind: 'code'; code: string }
+type Banner = (
+  | { kind: 'org_missing' }
+  | { kind: 'forbidden' }
+  | { kind: 'not_found' }
+  | { kind: 'error' }
+  | { kind: 'code'; code: string }
+) & { source?: 'create' }
 
 type AddTaskError = { kind: 'not_found' } | { kind: 'code'; code: string }
 
@@ -582,6 +589,15 @@ function roleLabel(role: TaskListRole): string {
   if (role === 'owner') return t.value.listRoleOwner
   if (role === 'edit') return t.value.listRoleEdit
   return t.value.listRoleRead
+}
+
+function showCreateRetryBanner(kind: 'org_missing' | 'forbidden' | 'not_found'): void {
+  banner.value = { kind, source: 'create' }
+}
+
+/** Clears the page banner only when this create-in-list retry set it. */
+function clearCreateRetryBanner(): void {
+  if (banner.value?.source === 'create') banner.value = null
 }
 
 const bannerMessage = computed<string | null>(() => {
