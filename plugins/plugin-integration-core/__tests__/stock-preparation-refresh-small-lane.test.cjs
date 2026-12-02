@@ -197,7 +197,7 @@ async function world({ pilot = true, registered = true, sourceBindingStore, pack
         basis: { kind: 'puller_confirmed_same_demand' },
         confirmedBy: 'u_sl_puller',
         sourceIdentity: lanes.refreshSourceIdentity({ action: tableActions.assertStockPreparationTargetReady(w.action), tenantId: TENANT }),
-      }, { bumpWithin: env.bump.bumpWithin })
+      }, { bumpWithin: env.bump.bumpWithin, pilotWithin: refreshKit.seedPilotWithin })
     },
     async clearPilot() {
       // The registry row's pilot columns cleared (the admin's exit); the rows of step 4 stay (C10).
@@ -572,6 +572,14 @@ test('SL-X1/X2/H1/G3 the governed apply\'s ORDER: consult -> reconcileHolds -> b
   assert.equal(begin.startedBy, 'u_sl_starter')
   assert.equal(begin.lane, 'small_apply')
   assert.ok(/^[0-9a-f]{64}$/.test(begin.planDigest))
+  // Step 6a-1 (XA-01, R-91): the begin carries the journal of THIS in-lease recompute — one entry per planned ADD /
+  // UPDATE / INACTIVE, admitted against the begin's own plan digest — and, with 批次标识 off, no pull-batch digest key.
+  const planned = begin.plannedCounts
+  assert.equal(begin.intent.entryCount, Number(planned.add || 0) + Number(planned.update || 0) + Number(planned.inactive || 0))
+  assert.ok(begin.intent.entryCount > 0, 'calibration: the first pull plans writes')
+  assert.doesNotThrow(() => require(path.join(__dirname, '..', 'lib', 'stock-preparation-execution-intent.cjs')).assertExecutionIntent(begin.intent, { planDigest: begin.planDigest }))
+  assert.equal(Object.prototype.hasOwnProperty.call(begin, 'pullBatchSourceDigest'), false, 'N-SWITCH: no 批次标识 key while the switch is off')
+  assert.equal(w.env.db.rows('integration_stock_prep_refresh_execution_intent').length, begin.intent.chunks.length)
   for (const [op, input] of log.filter(([op]) => ['reconcileHolds', 'beginExecution', 'finishExecution'].includes(op))) {
     assert.deepEqual({ tenantId: input.tenantId, sheetId: input.sheetId, projectNo: input.projectNo }, SCOPE, `${op}: the consult's scope`)
   }
@@ -666,8 +674,13 @@ test('SL-X3 every outcome finishes the execution (TD-9): held-only / partial-wit
   await expectCode(stale.apply(stalePreview.dryRunToken, { refreshGovernance: forgedVerdict }), { status: 501, code: 'STOCK_PREP_REFRESH_GOVERNANCE_UNCONSULTED', reason: 'governance_stale' })
   assert.equal(stale.sheet.writes(), 0)
   const staleRow = stale.rows('execution')[0]
-  assert.equal(staleRow.status, 'failed', 'the try region starts right after begin')
+  // RE-PINNED by step 6a-1 (S6-1, design §3.3; R-91): the governance tripwire is a writer PRE-IO refusal
+  // (`writerPhase === 'pre_io'`), so the best-effort failed finish reports 0 / 0 and the store SELF-VERIFIES the run —
+  // `verified_closed / nothing_landed / self_verified` from `failed`, transparent (no change plan) — instead of the
+  // `failed` row that wedged the project 失败待恢复. The try region still starts right after begin (the row exists).
+  assert.deepEqual([staleRow.status, staleRow.verified_result, staleRow.closed_mode, staleRow.pre_close_status, staleRow.settlement_subject, staleRow.written, staleRow.attempted_writes], ['verified_closed', 'nothing_landed', 'self_verified', 'failed', false, 0, 0], 'the try region starts right after begin')
   assert.deepEqual(staleRow.error_codes, ['STOCK_PREP_REFRESH_GOVERNANCE_UNCONSULTED'])
+  assert.notEqual((await stale.derived()).status, 'failed_pending_recovery')
   // (g) the scoped records API cannot be built: no execution row at all (TD-30: built before begin).
   const unbuildable = await world()
   const unbuildablePreview = await unbuildable.dryRun()
@@ -734,7 +747,32 @@ test('SL-G2 an unwired service or a malformed handle refuses 501 by name at cons
   assert.equal(w.source.state.calls.length, 0)
 })
 
-test('SL-G8 the planner input: a governed project hands BOTH planner calls exactly the 9 keys (O-16 + persistedHolds, no changePlan) and the expander the recorder options; a not-governed project hands neither key', async () => {
+test('SL-RP1 (batch-refresh step 6d-2a, S6-6) the sheet repair\'s source read: never without a governance handle (501 before any source read); the verdict, completeness, the reader\'s rows and the expansion keys', async () => {
+  const w = await world()
+  const read = (world_, extra = {}) => tableActions.readStockPreparationSheetRepairSource({
+    action: world_.action, parameters: { projectNo: PROJECT }, tenantId: TENANT, sourceAdapter: world_.source.adapter, recordsApi: world_.sheet.api, plannedAt: PLANNED_AT, runId: RUN_ID, refreshGovernance: world_.handle(), ...extra,
+  })
+  // No handle (absent or null): refused by name BEFORE any source read — a repair never assumes "not governed".
+  for (const extra of [{ refreshGovernance: undefined }, { refreshGovernance: null }]) {
+    await expectCode(read(w, extra), { status: 501, code: 'STOCK_PREP_REFRESH_STORE_UNAVAILABLE', reason: 'governance_handle' })
+  }
+  assert.equal(w.source.state.calls.length, 0)
+  // A pilot project reads governed; the rows are the reader's, the keys the current expansion's; the answer is frozen.
+  await w.firstPullApplied()
+  const governed = await read(w)
+  assert.deepEqual([governed.governed, governed.complete, governed.rows.length, governed.expansionKeys instanceof Set, governed.expansionKeys.size, Object.isFrozen(governed)], [true, true, 4, true, 4, true])
+  for (const row of governed.rows) assert.equal(governed.expansionKeys.has(row.idempotencyKey), true)
+  // An expansion that could not be completed (a BOM line names a part the library does not hold) is reported so.
+  w.source.state.data = F.project({ orders: [{ part: 'S-001', qty: 10 }], parts: F.PARTS.slice(), boms: { ...F.S_BOMS, 'PART-B': [{ part: 'GHOST-1', usage: 1 }] } })
+  const incomplete = await read(w)
+  assert.deepEqual([incomplete.governed, incomplete.complete, incomplete.rows.length], [true, false, 4])
+  // A project that is not a pilot reads not governed.
+  const plain = await world({ pilot: false })
+  const notGoverned = await read(plain)
+  assert.deepEqual([notGoverned.governed, notGoverned.complete, notGoverned.rows.length], [false, true, 0])
+})
+
+test('SL-G8 the planner input: a governed project hands BOTH planner calls exactly the 11 keys (O-16 + persistedHolds + changePlan, null without a confirmed plan, + expectedContent, [] without a reviewed / written plan) and the expander the recorder options; a not-governed project hands neither key', async () => {
   const w = await world()
   await w.firstPullApplied()
   w.source.state.data = F.secondPullSource()
@@ -743,7 +781,9 @@ test('SL-G8 the planner input: a governed project hands BOTH planner calls exact
   await w.dryRun()
   assert.ok(plannerInputs.length >= 1)
   for (const input of plannerInputs) {
-    assert.deepEqual(Object.keys(input.continuation).sort(), ['continuations', 'demandEvidence', 'members', 'persistedHolds', 'pilot', 'projectNo', 'sourceIdentity', 'specSlotDeclared', 'storeState'])
+    assert.deepEqual(Object.keys(input.continuation).sort(), ['changePlan', 'continuations', 'demandEvidence', 'expectedContent', 'members', 'persistedHolds', 'pilot', 'projectNo', 'sourceIdentity', 'specSlotDeclared', 'storeState'])
+    assert.equal(input.continuation.changePlan, null)
+    assert.deepEqual(input.continuation.expectedContent, [])
     assert.equal(input.continuation.pilot, true)
     assert.equal(input.continuation.storeState, 'ok')
     assert.ok(Array.isArray(input.continuation.persistedHolds))
@@ -1030,6 +1070,138 @@ test('SL-R3 a preview awaiting recovery NEVER settles: an OLDER failed execution
   assert.equal(state.settled_execution_id, null, 'no settlement while an execution awaits recovery')
   assert.equal(state.settled_at, null)
   assert.equal((await w.derived()).status, 'failed_pending_recovery')
+})
+
+// ── SL-R4..R6: the preview's ONE re-consult (PR-3a follow-up, delta verification 2026-10-26) ─────────────────
+// The consult reads the executions inside its snapshot and the lock AFTER it (refresh-governance.cjs header): a run
+// that finished between the two looks like a dead `running` row. The preview re-consults once before it answers
+// `recovery_pending` on such rows only.
+
+// A handle whose consults and reconciliations are counted; `afterFirstConsult` runs once the FIRST consult has
+// answered — what a run that finishes between the consult's snapshot and its lock read leaves behind.
+// Step-4 review follow-ups (item 9): `secondConsult` scripts the RE-consult — `{ throws: error }` or `{ answer: value }`.
+function recheckHandle(w, { afterFirstConsult, secondConsult } = {}) {
+  const calls = { consult: 0, reconcileHolds: 0 }
+  const handle = w.handle({
+    resolveServices: () => ({
+      governance: {
+        consult: async (input) => {
+          if (secondConsult && calls.consult === 1) {
+            calls.consult += 1
+            if (secondConsult.throws) throw secondConsult.throws
+            return secondConsult.answer
+          }
+          const answer = await w.env.governance.consult(input)
+          calls.consult += 1
+          if (calls.consult === 1 && afterFirstConsult) await afterFirstConsult()
+          return answer
+        },
+      },
+      store: {
+        reconcileHolds: async (input) => { calls.reconcileHolds += 1; return w.env.store.reconcileHolds(input) },
+        beginExecution: (input) => w.env.store.beginExecution(input),
+        finishExecution: (input) => w.env.store.finishExecution(input),
+      },
+    }),
+  })
+  return { handle, calls }
+}
+
+test('SL-R4 (follow-up) the answer rests ONLY on a lease-less `running` row and that run finishes cleanly before the preview consults again (the snapshot / lock-read straddle): ONE re-consult, then 409 STOCK_PREP_PULL_STATE_MOVED execution_finished_during_preview — nothing reconciled, no token, no bump, no write; the next preview is ready', async () => {
+  const w = await world()
+  await w.firstPullApplied()
+  const execution = await w.env.seedExecution(SCOPE, { status: 'running' })
+  const { handle, calls } = recheckHandle(w, {
+    afterFirstConsult: () => w.env.store.finishExecution({ ...SCOPE, executionId: execution.id, status: 'succeeded', written: 0, attemptedWrites: 0 }),
+  })
+  const generation = await w.generation()
+  const tokens = w.tokenStore.map.size
+  const writes = w.sheet.writes()
+  const refused = await expectCode(w.dryRun({ refreshGovernance: handle }), { status: 409, code: 'STOCK_PREP_PULL_STATE_MOVED', reason: 'execution_finished_during_preview' })
+  assert.equal(refused.details.partial, false)
+  assert.equal(calls.consult, 2, 'the planning consult and ONE re-consult')
+  assert.equal(calls.reconcileHolds, 0, 'refused before the reconciliation')
+  assert.equal(w.tokenStore.map.size, tokens, 'no token')
+  const after = await w.generation()
+  assert.deepEqual([after.generation, after.generationToken], [generation.generation, generation.generationToken], 'no bump')
+  assert.equal(w.sheet.writes(), writes, 'no write')
+  const next = await w.dryRun()
+  assert.equal(next.status, 'ready', 'the next preview reads the finished run')
+  assert.ok(next.dryRunToken)
+})
+
+test('SL-R5 (follow-up) the straddled run ends FAILED before the re-consult: the preview answers recovery_pending from the FRESH rows (one re-consult) — canApply false, no token, the counts-only stanza', async () => {
+  const w = await world()
+  await w.firstPullApplied()
+  const execution = await w.env.seedExecution(SCOPE, { status: 'running' })
+  const { handle, calls } = recheckHandle(w, {
+    afterFirstConsult: () => w.env.store.finishExecution({ ...SCOPE, executionId: execution.id, status: 'failed', written: 0, attemptedWrites: 1 }),
+  })
+  const tokens = w.tokenStore.map.size
+  const preview = await w.dryRun({ refreshGovernance: handle })
+  assert.equal(preview.status, 'recovery_pending')
+  assert.equal(preview.canApply, false)
+  assert.equal(preview.dryRunToken, null)
+  assert.deepEqual({ ...preview.refreshRecovery }, { pending: true, openExecutions: 1 })
+  assert.equal(calls.consult, 2)
+  assert.equal(w.tokenStore.map.size, tokens)
+})
+
+test('SL-R6 (follow-up) the re-consult happens ONLY when the answer rests on lease-less running rows: a FAILED row, alone or beside a running one => recovery_pending after ONE consult; a dead running row that stays running => recovery_pending after TWO', async () => {
+  for (const [label, statuses, expectedConsults] of [['failed', ['failed'], 1], ['failed_and_running', ['failed', 'running'], 1], ['dead_running', ['running'], 2]]) {
+    const w = await world()
+    await w.firstPullApplied()
+    for (const status of statuses) await w.env.seedExecution(SCOPE, { status, leaseId: `lease_sl_r6_${status}`, leaseRunId: `run_sl_r6_${status}` })
+    const { handle, calls } = recheckHandle(w)
+    const preview = await w.dryRun({ refreshGovernance: handle })
+    assert.equal(preview.status, 'recovery_pending', label)
+    assert.equal(preview.dryRunToken, null, label)
+    assert.deepEqual({ ...preview.refreshRecovery }, { pending: true, openExecutions: statuses.length }, label)
+    assert.equal(calls.consult, expectedConsults, `${label}: consults`)
+  }
+})
+
+// Step-4 review follow-ups (item 9, design §23.8 F-17): THE RE-CONSULT FAILS CLOSED. A re-consult that throws, answers
+// not-ok or answers nothing never reads as "no recovery": the preview refuses 503 before the reconciliation — no
+// token, no bump, no write. And the recovery answer counts the FRESH rows, never the stale ones.
+test('SL-R7 (follow-up) the preview\'s re-consult fails closed: (a) it throws 503 => that 503; (b) it answers not-ok / (c) nothing => 503 STORE_FAILED governance.consult — ONE re-consult, nothing reconciled, no token, no bump, no write; (d) the recovery counts the FRESH rows', async () => {
+  const legs = [
+    ['throws', { throws: new lanes.StockPreparationRefreshLaneError(503, 'STOCK_PREP_REFRESH_STORE_FAILED', 'store failed', { store: 'continuation', operation: 'read_holds', partial: false }) }, { store: 'continuation', operation: 'read_holds' }],
+    ['not_ok', { answer: { ok: false, failure: { store: 'continuation', operation: 'read_holds' } } }, { store: 'governance', operation: 'consult' }],
+    ['null', { answer: null }, { store: 'governance', operation: 'consult' }],
+  ]
+  for (const [label, secondConsult, where] of legs) {
+    const w = await world()
+    await w.firstPullApplied()
+    await w.env.seedExecution(SCOPE, { status: 'running' })
+    const { handle, calls } = recheckHandle(w, { secondConsult })
+    const generation = await w.generation()
+    const tokens = w.tokenStore.map.size
+    const writes = w.sheet.writes()
+    const refused = await expectCode(w.dryRun({ refreshGovernance: handle }), { status: 503, code: 'STOCK_PREP_REFRESH_STORE_FAILED' })
+    assert.equal(refused.details.store, where.store, label)
+    assert.equal(refused.details.operation, where.operation, label)
+    assert.equal(calls.consult, 2, `${label}: the planning consult and ONE re-consult`)
+    assert.equal(calls.reconcileHolds, 0, `${label}: refused before the reconciliation`)
+    assert.equal(w.tokenStore.map.size, tokens, `${label}: no token`)
+    const after = await w.generation()
+    assert.deepEqual([after.generation, after.generationToken], [generation.generation, generation.generationToken], `${label}: no bump`)
+    assert.equal(w.sheet.writes(), writes, `${label}: no write`)
+  }
+  // (d) the straddled run ends FAILED and a second failed row appears before the re-consult: the count is the fresh one.
+  const w = await world()
+  await w.firstPullApplied()
+  const execution = await w.env.seedExecution(SCOPE, { status: 'running' })
+  const { handle, calls } = recheckHandle(w, {
+    afterFirstConsult: async () => {
+      await w.env.store.finishExecution({ ...SCOPE, executionId: execution.id, status: 'failed', written: 0, attemptedWrites: 1 })
+      await w.env.seedExecution(SCOPE, { status: 'failed', leaseId: 'lease_sl_r7_second', leaseRunId: 'run_sl_r7_second' })
+    },
+  })
+  const preview = await w.dryRun({ refreshGovernance: handle })
+  assert.equal(preview.status, 'recovery_pending')
+  assert.deepEqual({ ...preview.refreshRecovery }, { pending: true, openExecutions: 2 }, '(d) the fresh rows, never the stale count')
+  assert.equal(calls.consult, 2)
 })
 
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-refresh-small-lane.test.cjs', tests)

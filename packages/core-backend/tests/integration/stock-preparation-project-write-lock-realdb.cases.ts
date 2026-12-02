@@ -68,6 +68,11 @@
  *       mark, one audit row; export-xlsx (xlsx + csv) 403 MULTITABLE_GRID_EXPORT_CLOSED (U09 with #6507); the re-POST.
  *   D21 (PR B, L02) a job approved before the enablement is refused inside the real lease with the pilot code, never
  *       PLAN_SUPERSEDED (the control run without the check proves the order); the job stays queued, zero meta_records writes.
+ *   D22 (owner ruling 2026-11-17 「按建议」) the machine write-back date follows the re-keyed row through the REAL host:
+ *       (a) the carry under the real lease writes the predecessor's `issueConfirmDate` into the blank successor cell
+ *       beside the note (read back equal, version + 1); a replay is a no-op; (b) a successor already holding another
+ *       date keeps it while the note is carried; (c) after a carry, a date written straight onto the predecessor (the
+ *       late write-back's stand-in) is carried by a replay alone: only the date moves, version + 1.
  *   H-01 (pre-enable hardening F-3) no_open_large_job against a REAL paused checkpoint job in plugin_kv: counted on its
  *       own sheet only, the readiness check fails; run to its end the job is terminal and the check passes.
  *   H-02 (pre-enable hardening F-4c) the pilot mark and its audit row in ONE real transaction: a crash before or after
@@ -77,6 +82,20 @@
  *       registry and refresh services (S3A-*; listed in the S3A describe's own header). PR-3a also threads the REAL
  *       refresh wiring (module-scope `realRefreshHandle` / `realChunkGate` / `inLeaseVerdict`) through D3, D7, D8, D11,
  *       D18, D21, H-01, S2-12 and S2-13: the writer now refuses a fenced write without a consulted verdict.
+ *       PR-3b threads `realPlanVerdict` (the plan route's not-governed verdict from a real consult) through every direct
+ *       large plan (D11, D13, D21, H-01, S3A-11, S3A-18, S3A-27): the approval now refuses an unconsulted expansion.
+ *   S3B (batch-refresh step 4, PR-3b) the LARGE lane on the real stack — expansion start / run / plan / approve refuse a
+ *       governed project (and an unreadable / retargeted one) before any source or existing-row read, the plan records its
+ *       verdict, the approval refuses an unconsulted or governed-shape plan, the stored jobs never carry a hold (S3B-*;
+ *       listed in the S3B describe's own header).
+ *   S4 (batch-refresh step 4, PR-4) the puller's DECISIONS on the real stack — the six refresh routes over the production
+ *       host / lock / registry / audit store and the lock's in-transaction bump inside the store's real transaction:
+ *       interleavings (abandoned lease, frozen confirm vs acquire via pg_blocking_pids, live lease, frozen holder), E03,
+ *       E04, E09 (a real audit trigger), A08 across two sessions, U03, U04 (S4-*; listed in the S4 describe's own header).
+ *   S8 (batch-refresh step 5, PR-8) the CHANGE PLAN on the real stack — migration 104, the three routes, the controlled update
+ *       through the host's own read-modify-write (a person's cell vs a plugin-owned cell committed inside the host's patch,
+ *       pg_blocking_pids), the review, the absorption of an unreviewed write (B1), E09, C07, the combined confirm, register ①
+ *       on a not-governed project, and the confirm / review interleavings (S8-*; listed in the S8 describe's own header).
  * Values-free: every id is synthetic and per-run.
  */
 import { createRequire } from 'module'
@@ -100,6 +119,7 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 import { createPluginDurableStorage } from '../../src/plugins/plugin-durable-storage'
 import type { LoadedPlugin } from '../../src/core/plugin-loader'
 import type { PluginContext } from '../../src/types/plugin'
+import { defineStockPreparationG9AcceptanceRealDbCases } from './stock-preparation-g9-acceptance-realdb.cases'
 
 const require = createRequire(import.meta.url)
 const execFileAsync = promisify(execFile)
@@ -208,6 +228,10 @@ function hostLikeDb(hook: (event: StatementEvent) => Promise<void> | void = () =
 // because the writer now refuses a fenced write without a consulted verdict (E-1 layer (b)).
 const refreshLanes = require(path.join(PLUGIN_LIB, 'stock-preparation-refresh-lanes.cjs')) as any
 const continuationStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-continuation-store.cjs')) as any
+// Batch-refresh step 6a-1 (S6-1, R-91): every begin carries its intent journal; a seeded begin that is not about the
+// journal carries the journal of an EMPTY plan bound to its own plan digest (the real builder, the store's admission).
+const executionIntentLib = require(path.join(PLUGIN_LIB, 'stock-preparation-execution-intent.cjs')) as any
+const emptyIntentFor = (planDigest: string) => executionIntentLib.buildExecutionIntent({ plan: { decisions: [] }, planDigest })
 const refreshGovernanceLib = require(path.join(PLUGIN_LIB, 'stock-preparation-refresh-governance.cjs')) as any
 const projectTargetStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-project-target-store.cjs')) as any
 const packInstallStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-pack-install-store.cjs')) as any
@@ -236,6 +260,13 @@ function realRefreshHandle(tenantId: string, options: { services?: any; provisio
 }
 function realChunkGate(tenantId: string, projectNo: string, services: any = realRefreshServices()) {
   return async ({ target }: any) => refreshLanes.largeLaneVerdictOf(await services.governance.consult({ tenantId, projectNo, sheetId: target && target.sheetId }), 'large_apply_chunk')
+}
+// Batch-refresh step 4 PR-3b: the not-governed verdict the PLAN route hands the plan (`consultLargeLane` =>
+// `largeLaneVerdictOf`), from a REAL consult made right before the plan — the approval refuses an expansion planned
+// without one (LARGE_BOM_APPLY_GOVERNANCE_UNCONSULTED). A direct lib plan of the D / H / S3A cases threads it the way
+// the route does.
+async function realPlanVerdict(tenantId: string, projectNo: string, sheetId: string, services: any = realRefreshServices()) {
+  return refreshLanes.largeLaneVerdictOf(await services.governance.consult({ tenantId, projectNo, sheetId }), 'large_plan')
 }
 // A DIRECT writer call (S2-12 / S2-13) takes its verdict from a consult made INSIDE the lease, as every lane does.
 async function inLeaseVerdict(scope: { tenantId: string; sheetId: string; projectNo: string }, services: any = realRefreshServices()) {
@@ -1035,6 +1066,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           await largeBomJobs.planLargeBomBackgroundExpansionJob({
             storage, ...jobScope, actionId, jobId,
             existingRows: await tableActions.__internals.readExistingStockPreparationRows(records, sb.target, projectNo),
+            governanceVerdict: await realPlanVerdict(jobScope.tenantId, projectNo, sb.target.sheetId),
             writeGenerationReader: (observed: string) => lockB.readGeneration(observed),
           })
           let late: any = null
@@ -1311,6 +1343,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         await largeBomJobs.planLargeBomBackgroundExpansionJob({
           storage, ...jobScope, actionId, jobId,
           existingRows: await tableActions.__internals.readExistingStockPreparationRows(records, sb.target, projectNo),
+          governanceVerdict: await realPlanVerdict(jobScope.tenantId, projectNo, sb.target.sheetId),
           writeGenerationReader: (observed: string) => lock.readGeneration(observed),
         })
         const approve = (applyJobId: string) => largeBomJobs.createLargeBomCheckpointApplyJob({
@@ -1372,18 +1405,19 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         requiresConfirm: true, carry: true,
       }
     }
-    async function seedCarryPair(sb: any, projectNo: string) {
+    // D22: `extra.source` / `extra.target` add LOGICAL cells to the predecessor / successor (the machine write-back date).
+    async function seedCarryPair(sb: any, projectNo: string, extra: { source?: Record<string, unknown>; target?: Record<string, unknown> } = {}) {
       const physical = (logical: string) => (sb.target.fieldIdMap && sb.target.fieldIdMap[logical]) || logical
       const toPhysical = (data: Record<string, unknown>) => Object.fromEntries(Object.entries(data).map(([key, value]) => [physical(key), value]))
       const { oldKey, newKey } = carryKeys(projectNo)
       const records = sb.multitable.records as any
-      await records.createRecord({ sheetId: sb.sheetId, data: toPhysical({ projectNo, idempotencyKey: oldKey, componentSourceId: CARRY_COMPONENT, path: JSON.stringify(['OLD', CARRY_COMPONENT]), active: false, notes: 'synthetic note' }) })
-      const target = await records.createRecord({ sheetId: sb.sheetId, data: toPhysical({ projectNo, idempotencyKey: newKey, componentSourceId: CARRY_COMPONENT, path: JSON.stringify(['NEW', CARRY_COMPONENT]), active: true }) })
+      const source = await records.createRecord({ sheetId: sb.sheetId, data: toPhysical({ projectNo, idempotencyKey: oldKey, componentSourceId: CARRY_COMPONENT, path: JSON.stringify(['OLD', CARRY_COMPONENT]), active: false, notes: 'synthetic note', ...(extra.source || {}) }) })
+      const target = await records.createRecord({ sheetId: sb.sheetId, data: toPhysical({ projectNo, idempotencyKey: newKey, componentSourceId: CARRY_COMPONENT, path: JSON.stringify(['NEW', CARRY_COMPONENT]), active: true, ...(extra.target || {}) }) })
       const readTarget = async () => {
-        const row = (await q('SELECT version, data->>$2 AS notes FROM meta_records WHERE id = $1', [target.id, physical('notes')])).rows[0]
-        return { version: Number(row.version), notes: row.notes as string | null }
+        const row = (await q('SELECT version, data->>$2 AS notes, data->>$3 AS issue_confirm_date FROM meta_records WHERE id = $1', [target.id, physical('notes'), physical('issueConfirmDate')])).rows[0]
+        return { version: Number(row.version), notes: row.notes as string | null, issueConfirmDate: row.issue_confirm_date as string | null }
       }
-      return { physical, targetId: target.id as string, targetVersion: Number(target.version), readTarget }
+      return { physical, sourceId: source.id as string, targetId: target.id as string, targetVersion: Number(target.version), readTarget }
     }
     // A records surface that holds the carry's ONE patch at the gate (after the executor's pre-write CAS, before the
     // host is asked), the D8 technique on the patch side.
@@ -1532,6 +1566,74 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         await dropSheet(sb.sheetId)
       }
     }, 60000)
+
+    test('D22 (owner ruling 2026-11-17) the machine write-back date follows the re-keyed row through the REAL host: carried into a blank successor cell (read back equal, version + 1), kept when the successor holds another date, and carried alone by a replay after a late write onto the predecessor', async () => {
+      const sb = await sandboxSheet('d22')
+      const SYN_DATE = '2031-04-17'
+      const SYN_DATE_OTHER = '2031-05-23'
+      try {
+        const lock = createStockPreparationProjectWriteLock({ db: dbOn(clientA) })
+        const records = sb.multitable.records as any
+        const physicalDate = (sb.target.fieldIdMap && sb.target.fieldIdMap.issueConfirmDate) || 'issueConfirmDate'
+        const field = (await q('SELECT type FROM meta_fields WHERE sheet_id = $1 AND id = $2', [sb.sheetId, physicalDate])).rows[0]
+        expect(field && field.type, 'calibration: the sandbox sheet carries the date-typed machine column').toBe('date')
+        // (a) predecessor: note + date; successor blank.
+        {
+          const projectNo = 'SYN-SWL-D22A'
+          const pair = await seedCarryPair(sb, projectNo, { source: { issueConfirmDate: SYN_DATE } })
+          expect((await pair.readTarget()).issueConfirmDate, 'calibration: the successor date is blank').toBeNull()
+          const result: any = await carryUnder(lock, sb.key, records, sb.target, projectNo, 'swl-d22-a')
+          expect(result.mode).toBe('carried')
+          expect(result.carriedFields).toEqual(['notes'])
+          expect(result.machineCarriedFields).toEqual(['issueConfirmDate'])
+          const after = await pair.readTarget()
+          expect(after.issueConfirmDate, 'the date round-trips through the real host').toBe(SYN_DATE)
+          expect(after.notes).toBe('synthetic note')
+          expect(after.version, 'one patch').toBe(pair.targetVersion + 1)
+          const replay: any = await carryUnder(lock, sb.key, records, sb.target, projectNo, 'swl-d22-a2')
+          expect(replay.mode, 'the read-back date compares equal').toBe('skipped_already_carried')
+          expect(replay.machineAlreadySetFields).toEqual(['issueConfirmDate'])
+          expect((await pair.readTarget()).version).toBe(pair.targetVersion + 1)
+          expect(JSON.stringify([result, replay]).includes(SYN_DATE), 'values-free').toBe(false)
+        }
+        // (b) the successor already holds a different date: kept; the note is still carried.
+        {
+          const projectNo = 'SYN-SWL-D22B'
+          const pair = await seedCarryPair(sb, projectNo, { source: { issueConfirmDate: SYN_DATE }, target: { issueConfirmDate: SYN_DATE_OTHER } })
+          const result: any = await carryUnder(lock, sb.key, records, sb.target, projectNo, 'swl-d22-b')
+          expect(result.mode).toBe('carried')
+          expect(result.machineKeptExistingFields).toEqual(['issueConfirmDate'])
+          expect(result.machineCode).toBe('CONFIRM_CARRY_MACHINE_KEPT_EXISTING')
+          const after = await pair.readTarget()
+          expect(after.issueConfirmDate, 'never overwritten').toBe(SYN_DATE_OTHER)
+          expect(after.notes).toBe('synthetic note')
+          expect(after.version).toBe(pair.targetVersion + 1)
+        }
+        // (c) carry first (no date anywhere), then the date lands on the predecessor; a replay carries only the date.
+        {
+          const projectNo = 'SYN-SWL-D22C'
+          const pair = await seedCarryPair(sb, projectNo)
+          const first: any = await carryUnder(lock, sb.key, records, sb.target, projectNo, 'swl-d22-c1')
+          expect(first.mode).toBe('carried')
+          expect(first.machineCarriedFields).toEqual([])
+          const afterFirst = await pair.readTarget()
+          expect(afterFirst.issueConfirmDate).toBeNull()
+          await records.patchRecord({ sheetId: sb.sheetId, recordId: pair.sourceId, changes: { [physicalDate]: SYN_DATE } })
+          const replay: any = await carryUnder(lock, sb.key, records, sb.target, projectNo, 'swl-d22-c2')
+          expect(replay.mode).toBe('carried')
+          expect(replay.carriedFields).toEqual([])
+          expect(replay.machineCarriedFields).toEqual(['issueConfirmDate'])
+          const afterReplay = await pair.readTarget()
+          expect(afterReplay.issueConfirmDate).toBe(SYN_DATE)
+          expect(afterReplay.notes).toBe('synthetic note')
+          expect(afterReplay.version, 'only the date moved, in one patch').toBe(afterFirst.version + 1)
+        }
+        const row = (await q(`SELECT lease_id FROM ${PROJECT_WRITE_LOCK_TABLE} WHERE scope_key = $1`, [sb.key])).rows[0]
+        expect(row.lease_id, 'every lease released').toBeNull()
+      } finally {
+        await dropSheet(sb.sheetId)
+      }
+    }, 60000)
     // ── 备料分批拉取第一期 step 3 PR B: the pilot marker (migration 101), the enable route on the real stack, L02 ──
     //
     // D19 migration 101: the three columns, the pilot CHECK (both-or-neither; version >= 1) and the audit vocabulary.
@@ -1555,7 +1657,14 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
     const projectSheetHarness = require(path.join(REPO_ROOT, 'plugins/plugin-integration-core/__tests__/support/stock-preparation-project-sheet-harness.cjs')) as any
     // Pre-enable hardening (H-series): the readiness evaluator (version 2) and the pack-install ledger store.
     const readinessModule = require(path.join(PLUGIN_LIB, 'stock-preparation-pilot-readiness.cjs')) as any
+    // 批次标识 BI-1b (readiness v3): the band descriptors and the pull-batch ledger store D20 prepares the sheet with.
+    const templatesModule = require(path.join(PLUGIN_LIB, 'stock-preparation-templates.cjs')) as any
+    const pullBatchStoreModule = require(path.join(PLUGIN_LIB, 'stock-preparation-pull-batch-store.cjs')) as any
     const packInstallStoreModule = require(path.join(PLUGIN_LIB, 'stock-preparation-pack-install-store.cjs')) as any
+    // Readiness v5 (batch-refresh step 6d-1b): the component ruling ledger store D20's readiness reads.
+    const componentRulingStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-component-ruling-store.cjs')) as any
+    // Readiness v7 (batch-refresh S6-5b, R-91): the sheet-repair ledger (migration 108) the open-run check reads.
+    const sheetRepairStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-sheet-repair-store.cjs')) as any
 
     function routeResponse() {
       const res: any = { statusCode: 200, body: null, headers: {} }
@@ -1644,14 +1753,31 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
       const admin = { id: `u_d20_admin_${TOKEN}`, tenantId, permissions: ['stock-prep:admin'] }
       const envBefore = process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
       const markerBefore = continuationSupport.CONTINUATION_SUPPORT_VERSION
+      // 批次标识 BI-1b (readiness v3; register R-65; critic M3): the pull-batch switch for this case only, restored below.
+      const pullBatchSwitchBefore = process.env.STOCK_PREP_PULL_BATCH_ENABLED
+      // Readiness v6 (owner ruling 2026-11-11, R-91 option A): the tenant-claim door for this case only, restored below.
+      const tenantClaimBefore = process.env.MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED
       const STEP4_STUB_TABLES = ['integration_stock_prep_continuation', 'integration_stock_prep_refresh_state']
       const createdStubs: string[] = []
       process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = 'true'
+      process.env.STOCK_PREP_PULL_BATCH_ENABLED = 'true'
+      process.env.MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED = 'true'
       continuationSupport.CONTINUATION_SUPPORT_VERSION = 1
+      const pullBatchStore = pullBatchStoreModule.createStockPreparationPullBatchStore({ db })
       try {
         await syncStockPreparationContractOptionsForObject({ provisioning: multitable.provisioning, projectId, objectId })
         const plmLock = await projectTargetsModule.markProjectSheetPlmSystemColumns({ provisioning: multitable.provisioning, projectId, objectId })
         expect(plmLock.missing).toBe(0)
+        // Readiness v3: the band, installed the way the plugin installs it — ONE plugin-scoped ensureMissingObjectFields
+        // over the template descriptors (the lock and the marker together) — and the sheet's ledger row, born empty (the
+        // ledger store's own capture primitive). The band stays out of the plugin views' hidden lists.
+        const bandAdded = await multitable.provisioning.ensureMissingObjectFields({
+          projectId,
+          objectId,
+          fields: templatesModule.pullBatchBandFieldDescriptors({ locale: 'zh-CN', placement: 'left' }).map((descriptor: any) => ({ ...descriptor, property: { ...descriptor.property } })),
+        })
+        expect(bandAdded.addedFieldIds).toHaveLength(2)
+        await db.transaction((trx: any) => pullBatchStore.createSheetRowWithin(trx, { tenantId, sheetId, projectNo, historyStatus: 'born_empty', labelLocale: 'zh-CN', settings: { firstPullBatchRule: 'material', labelFormat: 'ordinal_date' } }))
         await store.create({ tenantId, projectNo, sheetId, objectId, createdBy: 'syn' })
         // STUBS of the step-4 stores (PR-2 creates the real ones): what the readiness probe waits for. Created
         // ONLY where absent and dropped ONLY when this test created them — the real-DB step shares one database,
@@ -1694,6 +1820,14 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           // Readiness version 2 (O-8): the pack-install ledger is read strictly — the real store, an empty ledger for this tenant.
           stockPreparationPackInstallStore: packInstallStoreModule.createStockPreparationPackInstallStore({ db }),
           tenantPrincipalDirectory: { async verifyTenantMembership() { return { member: true } } },
+          // Readiness v3 (批次标识 BI-1b): the real pull-batch ledger store (migration 105).
+          stockPreparationPullBatchStore: pullBatchStore,
+          // Readiness v4 (batch-refresh step 6a-2, R-91): the real refresh store (execution_recovery_ready reads its methods).
+          stockPreparationContinuationStore: continuationStoreLib.createStockPreparationContinuationStore({ db }),
+          // Readiness v5 (batch-refresh step 6d-1b, R-91): the real component ruling ledger (migration 107; nothing acknowledged).
+          stockPreparationComponentRulingStore: componentRulingStoreLib.createStockPreparationComponentRulingStore({ db }),
+          // Readiness v7 (batch-refresh S6-5b, R-91): the real sheet-repair ledger (migration 108; no run of this sheet).
+          stockPreparationSheetRepairStore: sheetRepairStoreLib.createStockPreparationSheetRepairStore({ db }),
         }
         httpRoutes.registerIntegrationRoutes({ context: routeContext, services, logger: { info() {}, warn() {}, error() {} } })
         // GET: every readiness check passes on the really prepared sheet.
@@ -1759,6 +1893,11 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
       } finally {
         if (envBefore === undefined) delete process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
         else process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = envBefore
+        if (pullBatchSwitchBefore === undefined) delete process.env.STOCK_PREP_PULL_BATCH_ENABLED
+        else process.env.STOCK_PREP_PULL_BATCH_ENABLED = pullBatchSwitchBefore
+        if (tenantClaimBefore === undefined) delete process.env.MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED
+        else process.env.MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED = tenantClaimBefore
+        await q('DELETE FROM integration_stock_prep_pull_batch_sheet WHERE tenant_id = $1', [tenantId]).catch(() => {})
         continuationSupport.CONTINUATION_SUPPORT_VERSION = markerBefore
         for (const table of createdStubs) await q(`DROP TABLE IF EXISTS ${table}`).catch(() => {})
         await q('DELETE FROM integration_stock_prep_audit WHERE tenant_id = $1', [tenantId]).catch(() => {})
@@ -1794,6 +1933,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         await largeBomJobs.planLargeBomBackgroundExpansionJob({
           storage, ...jobScope, actionId, jobId,
           existingRows: await tableActions.__internals.readExistingStockPreparationRows(records, sb.target, projectNo),
+          governanceVerdict: await realPlanVerdict(jobScope.tenantId, projectNo, sb.target.sheetId),
           writeGenerationReader: (observed: string) => lock.readGeneration(observed),
         })
         const approved = await largeBomJobs.createLargeBomCheckpointApplyJob({
@@ -1870,6 +2010,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         await largeBomJobs.planLargeBomBackgroundExpansionJob({
           storage, ...jobScope, actionId, jobId,
           existingRows: await tableActions.__internals.readExistingStockPreparationRows(records, sb.target, projectNo),
+          governanceVerdict: await realPlanVerdict(jobScope.tenantId, projectNo, sb.target.sheetId),
           writeGenerationReader: (observed: string) => lock.readGeneration(observed),
         })
         const approved = await largeBomJobs.createLargeBomCheckpointApplyJob({
@@ -2100,7 +2241,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
 
       afterAll(async () => {
         const like = `${S2_TENANT_PREFIX}%`
-        for (const table of [RT.member, RT.continuation, RT.hold, RT.execution, RT.state, 'integration_stock_prep_project_target']) {
+        for (const table of [RT.changePlan, RT.member, RT.continuation, RT.hold, RT.execution, RT.state, 'integration_stock_prep_project_target']) {
           await q(`DELETE FROM ${table} WHERE tenant_id LIKE $1`, [like]).catch(() => {})
         }
       })
@@ -2114,7 +2255,9 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
                   pg_get_expr(i.indpred, i.indrelid) AS predicate
              FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
             WHERE i.indrelid = ANY($1::regclass[])`,
-          [[RT.continuation, RT.member, RT.hold, RT.state]],
+          // Step 5 PR-8: + the change-plan table (migration 104; its two partial uniques are in the kit's list) and the
+          // reviewed-cell register (review fix N3-b, migration 104; its total unique is in the kit's list).
+          [[RT.continuation, RT.member, RT.hold, RT.state, RT.changePlan, RT.reviewedCell]],
         )
         for (const index of refreshKit.UNIQUE_INDEXES) {
           const row = indexes.rows.find((entry: any) => entry.name === index.name)
@@ -2185,8 +2328,8 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const scope = { tenantId: tenantFor(`s2_02_${label}`), sheetId: sheetFor(`s2_02_${label}`), projectNo: fixture.projectNo }
           const idOf = await seedOpenHolds(storeA, scope, [fixture.hold, rival])
           const [a, b] = await Promise.all([
-            settle(storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin })),
-            settle(storeB.confirmContinuation(confirmInput(scope, idOf(rival), rival, fixture), { bumpWithin: testBumpWithin })),
+            settle(storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })),
+            settle(storeB.confirmContinuation(confirmInput(scope, idOf(rival), rival, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })),
           ])
           const winners = [a, b].filter((outcome) => outcome.ok)
           const losers = [a, b].filter((outcome) => !outcome.ok) as Array<{ ok: false; error: any }>
@@ -2220,8 +2363,8 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const idOf = await seedOpenHolds(storeA, scope, [fixture.hold])
           const input = confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture)
           const [a, b] = await Promise.all([
-            settle(storeA.confirmContinuation(input, { bumpWithin: testBumpWithin })),
-            settle(storeB.confirmContinuation(input, { bumpWithin: testBumpWithin })),
+            settle(storeA.confirmContinuation(input, { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })),
+            settle(storeB.confirmContinuation(input, { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })),
           ])
           expect([a, b].filter((outcome) => outcome.ok).length).toBe(1)
           const loser = [a, b].find((outcome) => !outcome.ok) as { ok: false; error: any }
@@ -2236,13 +2379,13 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         {
           const scope = { tenantId: tenantFor('s2_03b'), sheetId: sheetFor('s2_03b'), projectNo: fixture.projectNo }
           const idOf = await seedOpenHolds(storeA, scope, [fixture.hold])
-          const first = await storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin })
+          const first = await storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
           const rival = refreshKit.competingCandidateHold(fixture.hold)
           const reconfirm = refreshKit.reconfirmHoldFor(first.continuationId, { confirmable: false, verdict: 'structure_changed' })
           const idOf2 = await seedOpenHolds(storeA, scope, [rival, reconfirm], 1, { [first.continuationId]: 'structure_changed' })
           expect((await q(`SELECT status FROM ${RT.continuation} WHERE id = $1`, [first.continuationId])).rows[0].status).toBe('needs_reconfirmation')
           const [confirm, end] = await Promise.all([
-            settle(storeB.confirmContinuation(confirmInput(scope, idOf2(rival), rival, fixture, { supersedes: { continuationId: first.continuationId, revision: 1 } }), { bumpWithin: testBumpWithin })),
+            settle(storeB.confirmContinuation(confirmInput(scope, idOf2(rival), rival, fixture, { supersedes: { continuationId: first.continuationId, revision: 1 } }), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })),
             settle(storeA.endContinuation({ ...scope, continuationId: first.continuationId, revision: 1, endedBy: 'u_scs_puller', outcome: 'escalate_special_repair' }, { bumpWithin: testBumpWithin })),
           ])
           expect([confirm, end].filter((outcome) => outcome.ok).length, 'exactly one decision').toBe(1)
@@ -2266,7 +2409,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const idOf = await seedOpenHolds(storeA, scope, [fixture.hold])
           const rival = refreshKit.competingCandidateHold(fixture.hold)
           const [confirm, reconcile] = await Promise.all([
-            settle(storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin })),
+            settle(storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })),
             settle(storeB.reconcileHolds({ ...scope, decisionVersionObserved: 0, holds: [fixture.hold, rival], computation: computation() })),
           ])
           expect(confirm.ok, JSON.stringify((confirm as any).error && (confirm as any).error.details)).toBe(true)
@@ -2341,7 +2484,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         const storeA = storeOn(clientA)
         const owner = { tenantId: tenantFor('s2_05'), sheetId: sheetFor('s2_05'), projectNo: fixture.projectNo }
         const idOf = await seedOpenHolds(storeA, owner, [fixture.hold])
-        await storeA.confirmContinuation(confirmInput(owner, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin })
+        await storeA.confirmContinuation(confirmInput(owner, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
         const steered = { ...owner, tenantId: tenantFor('s2_05_steered') }
         // The store's reads under the steered tenant still surface the owner's rows (the sheet-keyed read) ...
         const rows = await storeA.readGovernanceRows(steered)
@@ -2367,7 +2510,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         const storeA = storeOn(clientA)
         const home = { tenantId: tenantFor('s2_06'), sheetId: sheetFor('s2_06_home'), projectNo: fixture.projectNo }
         const idOf = await seedOpenHolds(storeA, home, [fixture.hold])
-        await storeA.confirmContinuation(confirmInput(home, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin })
+        await storeA.confirmContinuation(confirmInput(home, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
         const elsewhere = { ...home, sheetId: sheetFor('s2_06_env') }
         const reader = readerOn(clientA)
         const refused = await settle(reader.consult(elsewhere))
@@ -2416,7 +2559,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const consultP = settle(pilotReaderOn(consultDb).consult(scope))
           await reached.promise
           // Another session decides while the consult is frozen inside its snapshot.
-          const confirmed = await storeB.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin })
+          const confirmed = await storeB.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
           frozen.open()
           const consult = await consultP
           const row: Record<string, unknown> = { point: label.slice(0, 2), confirmDecisionVersion: confirmed.decisionVersion }
@@ -2521,7 +2664,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const aboutTo = gate()
           const confirmDb = hostLikeDb(({ sql, inTransaction }) => { if (inTransaction && trigger.test(sql)) aboutTo.open() })
           const confirmStore = continuationStoreModule.createStockPreparationContinuationStore({ db: confirmDb })
-          const confirmP = settle(confirmStore.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin }))
+          const confirmP = settle(confirmStore.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin }))
           await Promise.race([aboutTo.promise, confirmP])
           const offset = Math.floor(rounds / triggers.length) % 3
           if (offset > 0) await new Promise((resolve) => setTimeout(resolve, offset - 1))
@@ -2552,7 +2695,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         const storeA = storeOn(clientA)
         const scope = { tenantId: tenantFor('s2_10'), sheetId: sheetFor('s2_10'), projectNo: fixture.projectNo }
         const idOf = await seedOpenHolds(storeA, scope, [fixture.hold])
-        const confirmed = await storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin })
+        const confirmed = await storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
         const id = confirmed.continuationId
         const endBase = { ...scope, continuationId: id, revision: 1, endedBy: 'u_scs_puller' }
         // ACTIVE with an OPEN hold naming it (a content_changed verdict keeps it active): only the status check refuses.
@@ -2566,7 +2709,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         }
         // ACTIVE with no hold (the next computation verifies it valid and supersedes the content hold): both outcomes refused.
         await storeA.reconcileHolds({ ...scope, decisionVersionObserved: 1, holds: [], verdicts: { [id]: 'valid' }, computation: computation({ suspended: false }) })
-        for (const extra of [{ outcome: 'escalate_special_repair' }, { outcome: 'release_to_normal_refresh', currentExpansionHoldsNoNewPosition: true }]) {
+        for (const extra of [{ outcome: 'escalate_special_repair' }, { outcome: 'release_to_normal_refresh', facts: { holdId: 'hold_named', holdFingerprint: 'f'.repeat(64) } }]) {
           const before = await sheetFingerprint(scope.sheetId)
           const refused = await settle(storeA.endContinuation({ ...endBase, ...extra }, { bumpWithin: testBumpWithin }))
           expect(refused.ok, extra.outcome).toBe(false)
@@ -2606,26 +2749,26 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         const storeA = storeOn(clientA)
         const scope = { tenantId: tenantFor('s2_11'), sheetId: sheetFor('s2_11'), projectNo: fixture.projectNo }
         const idOf = await seedOpenHolds(storeA, scope, [fixture.hold])
-        const first = await storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin })
+        const first = await storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
         const disjoint = refreshKit.disjointCandidateHold(fixture.hold)
         const related = refreshKit.competingCandidateHold(fixture.hold)
         const idOf2 = await seedOpenHolds(storeA, scope, [disjoint, related], 1)
         const supersedes = { supersedes: { continuationId: first.continuationId, revision: 1 } }
         const before = await sheetFingerprint(scope.sheetId)
-        const refused = await settle(storeA.confirmContinuation(confirmInput(scope, idOf2(disjoint), disjoint, fixture, supersedes), { bumpWithin: testBumpWithin }))
+        const refused = await settle(storeA.confirmContinuation(confirmInput(scope, idOf2(disjoint), disjoint, fixture, supersedes), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin }))
         expect(refused.ok).toBe(false)
         expect((refused as any).error.code).toBe(RC.END_OUTCOME_NOT_ADMISSIBLE)
         expect((refused as any).error.status).toBe(409)
         expect((refused as any).error.details).toEqual({ reason: 'supersedes_unrelated', outcome: 'superseded_by_new_confirmation' })
         expect(await sheetFingerprint(scope.sheetId), 'nothing persisted: the relationship keeps its claims, no bump').toBe(before)
         // Control: the same candidate commits on its own — the refusal was the relatedness rule alone.
-        const alone = await storeA.confirmContinuation(confirmInput(scope, idOf2(disjoint), disjoint, fixture), { bumpWithin: testBumpWithin })
+        const alone = await storeA.confirmContinuation(confirmInput(scope, idOf2(disjoint), disjoint, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
         expect(alone.supersededContinuationId).toBeNull()
         expect(await countWhere(RT.continuation, 'sheet_id = $1 AND claim_active', [scope.sheetId])).toBe(2)
         // Related: the claims collide without `supersedes`; with it the old relationship ends and the new one claims.
-        const conflict = await settle(storeA.confirmContinuation(confirmInput(scope, idOf2(related), related, fixture), { bumpWithin: testBumpWithin }))
+        const conflict = await settle(storeA.confirmContinuation(confirmInput(scope, idOf2(related), related, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin }))
         expect((conflict as any).error.code).toBe(RC.CONFIRM_CONFLICT)
-        const replaced = await storeA.confirmContinuation(confirmInput(scope, idOf2(related), related, fixture, supersedes), { bumpWithin: testBumpWithin })
+        const replaced = await storeA.confirmContinuation(confirmInput(scope, idOf2(related), related, fixture, supersedes), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
         expect(replaced.supersededContinuationId).toBe(first.continuationId)
         expect((await q(`SELECT status, ended_outcome, claim_active FROM ${RT.continuation} WHERE id = $1`, [first.continuationId])).rows[0])
           .toEqual({ status: 'ended', ended_outcome: 'superseded_by_new_confirmation', claim_active: false })
@@ -2666,7 +2809,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const oldRows = await seedRows(fixture.sheet)
           const original = F.plan(fixture.expansion, oldRows, { continuation: F.continuationInput({ demandEvidence }) }).holds.find((entry: any) => entry.kind === 'continuation_candidate')
           const idOf = await seedOpenHolds(storeA, scope, [original])
-          const first = await storeA.confirmContinuation(confirmInput(scope, idOf(original), original, fixture), { bumpWithin: testBumpWithin })
+          const first = await storeA.confirmContinuation(confirmInput(scope, idOf(original), original, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
           // The reviewer's candidate, emitted by the REAL planner against an independent PART-A subtree on the same sheet:
           // two of the relationship's four new positions, none of its four old rows.
           const independent = await F.expand(F.project({ orders: [{ part: 'PART-A', qty: 20 }], parts: F.PARTS.slice(), boms: { 'PART-A': [{ part: 'PART-C', usage: 4 }] } }))
@@ -2679,7 +2822,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const idOf2 = await seedOpenHolds(storeA, scope, [partial], 1)
           // (a) the partial supersede.
           const before = await sheetFingerprint(scope.sheetId)
-          const supersede = await settle(storeA.confirmContinuation(confirmInput(scope, idOf2(partial), partial, fixture, { supersedes: { continuationId: first.continuationId, revision: 1 } }), { bumpWithin: testBumpWithin }))
+          const supersede = await settle(storeA.confirmContinuation(confirmInput(scope, idOf2(partial), partial, fixture, { supersedes: { continuationId: first.continuationId, revision: 1 } }), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin }))
           observed.supersede = supersede.ok ? 'admitted' : `${(supersede as any).error.code}:${(supersede as any).error.details.reason}`
           observed.supersedeDetails = supersede.ok ? null : (supersede as any).error.details
           observed.stepFourRowsAndLockRowUnchanged = (await sheetFingerprint(scope.sheetId)) === before
@@ -2722,10 +2865,10 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
         const scope = { tenantId: tenantFor('s2_12_full'), sheetId: sheetFor('s2_12_full'), projectNo: fixture.projectNo }
         await registerProject(scope, { pilot: true })
         const idOf = await seedOpenHolds(storeA, scope, [fixture.hold])
-        const first = await storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin })
+        const first = await storeA.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
         const full = refreshKit.competingCandidateHold(fixture.hold)
         const idOf2 = await seedOpenHolds(storeA, scope, [full], 1)
-        const replaced = await storeA.confirmContinuation(confirmInput(scope, idOf2(full), full, fixture, { supersedes: { continuationId: first.continuationId, revision: 1 } }), { bumpWithin: testBumpWithin })
+        const replaced = await storeA.confirmContinuation(confirmInput(scope, idOf2(full), full, fixture, { supersedes: { continuationId: first.continuationId, revision: 1 } }), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
         await pilotExit(scope)
         const consult = await pilotReaderOn().consult(scope)
         const slice = governanceModule.plannerSlice(consult)
@@ -2790,7 +2933,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           // The relationship: the real planner pairs the four old rows with S-001 nested under Q-001 > P-001.
           const original = F.plan(scenario.expansion, oldRows, { continuation: F.continuationInput({ demandEvidence }) }).holds.find((entry: any) => entry.kind === 'continuation_candidate')
           const idOf = await seedOpenHolds(storeA, scope, [original])
-          const first = await storeA.confirmContinuation(confirmInput(scope, idOf(original), original, fixture), { bumpWithin: testBumpWithin })
+          const first = await storeA.confirmContinuation(confirmInput(scope, idOf(original), original, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
           // The reviewer's SYNTHETIC step: five independent P-001 rows written to the same sheet after the confirm.
           const independentRows = await seedRows(scenario.independentRows)
           const complete = oldRows.concat(independentRows)
@@ -2808,7 +2951,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const idOf2 = await seedOpenHolds(storeA, scope, [candidate], consult0.decisionVersionObserved)
           // (a) the supersede.
           const before = await sheetFingerprint(scope.sheetId)
-          const supersede = await settle(storeA.confirmContinuation(confirmInput(scope, idOf2(candidate), candidate, fixture, { supersedes: { continuationId: first.continuationId, revision: 1 } }), { bumpWithin: testBumpWithin }))
+          const supersede = await settle(storeA.confirmContinuation(confirmInput(scope, idOf2(candidate), candidate, fixture, { supersedes: { continuationId: first.continuationId, revision: 1 } }), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin }))
           observed.supersede = supersede.ok ? 'admitted' : `${(supersede as any).error.code}:${(supersede as any).error.details.reason}`
           observed.supersedeDetails = supersede.ok ? null : (supersede as any).error.details
           observed.stepFourRowsAndLockRowUnchanged = (await sheetFingerprint(scope.sheetId)) === before
@@ -2894,6 +3037,23 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
       //   S3A-28 (review round 1 item 3, lens B V50B-16) a carry whose key is DUPLICATE-RESOLVED
       //          (`<json>::duplicate:<kind>:<hash>`): a NOT-governed project (switch off) carries as before this PR; a
       //          GOVERNED project's consult resolves THAT project (an earlier failed execution => RECOVERY_PENDING).
+      //   S3A-29 (PR-3a follow-up) the executor half of S3A-28: a governed project's pair whose duplicate-resolved
+      //          TARGET key embeds another, not-governed project — the route consults that project and cannot refuse;
+      //          the executor's base-key check refuses 409 CONFIRM_CARRY_PROJECT_MISMATCH, nothing written.
+      //   S3A-30 (PR-3a follow-up) a run `running` at the preview's snapshot that finishes before the preview's lock
+      //          read: the preview re-consults once and answers 409 STATE_MOVED execution_finished_during_preview,
+      //          never a false recovery_pending; no token, no bump.
+      //   S3A-31 (R-71 ⑦.4 PR-3, plan 7.4 real-DB 补列) an aged project sheet missing two template columns: the
+      //          pull preview 422, the repair route's dry-run writes nothing, a registry row naming another sheet 409,
+      //          the add lands exactly the two with every existing meta_fields row byte-identical, the preview ready.
+      //   S3A-32 (Y7 review MEDIUM-1) the re-added plm_system column is INSERTED locked: with a trigger refusing every
+      //          later meta_fields UPDATE of the sheet the call fails AFTER the add, yet the column's row carries
+      //          humanWriteLock and the dry-run says unmarked 0; with a trigger refusing only lock-marking UPDATEs (the
+      //          reviewer's VY7A-03(b)) the add answers 200 because the lock step has nothing left to patch.
+      //   S3A-33 (Y7 review MEDIUM-2) a sheet missing the template's last two columns, with an ext_ column, a RIGHT-side
+      //          pull-batch band and a person-created column: the re-added columns land after every existing row's
+      //          order (MAX over all of meta_fields), no order is shared, no existing row changes; a second add moves
+      //          nothing.
       describe('S3A step-4 lanes (real Postgres, real lock, real host)', () => {
         const ownBaseLib = require(path.join(PLUGIN_LIB, 'stock-preparation-own-base.cjs')) as any
         const projectTargetsLib = require(path.join(PLUGIN_LIB, 'stock-preparation-project-targets.cjs')) as any
@@ -2915,6 +3075,13 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           reconcile: '/api/integration/table-actions/:actionId/confirmation-decisions/reconcile',
           carry: '/api/integration/stock-preparation/carry/confirm',
           chunk: '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs/:applyJobId/run',
+          // PR-3b: the large lane's four non-write routes.
+          largeStart: '/api/integration/table-actions/:actionId/large-bom/expansion-jobs',
+          largeRun: '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/run',
+          largePlan: '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/plan',
+          largeApprove: '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs',
+          // PR-5 (S5): the formal export.
+          export: '/api/integration/stock-preparation/prep-lines/export',
         }
         const RETARGETED = 'STOCK_PREP_REFRESH_TARGET_RETARGETED'
         const s3aSheets: string[] = []
@@ -2953,7 +3120,12 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           return hold
         }
 
-        async function s3aStack(label: string, options: { pilot?: boolean; register?: boolean; switchOn?: boolean; data?: any; refresh?: any } = {}) {
+        // PR-5 (S5): `routeLock` replaces the lock the ROUTES are handed (a hookable view over the same table); `serviceExtras`
+        // are merged last (the S5 xlsx builder with its hook). Both additive; every earlier case passes neither.
+        // S6-2 (R-91): `routeMultitable` wraps the multitable the ROUTES are handed (a create / patch hook over the real host);
+        // additive, every earlier case passes none. S6-9a (R-91): `routeConfigExtras` is merged into the route config last (the
+        // G9 positive leg's `stockPreparationPilot` declarations); additive, every earlier case passes none.
+        async function s3aStack(label: string, options: { pilot?: boolean; register?: boolean; switchOn?: boolean; data?: any; refresh?: any; routeLock?: any; serviceExtras?: Record<string, any>; routeMultitable?: (multitable: any) => any; routeConfigExtras?: Record<string, any> } = {}) {
           const { pilot = true, register = true, switchOn = true } = options
           const tenantId = tenantFor(`s3a_${label}`)
           const projectNo: string = CF.PROJECT_NO
@@ -3002,13 +3174,14 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const routeContext = {
             api: {
               http: { addRoute: (method: string, routePath: string, handler: any) => routes.set(`${method.toUpperCase()} ${routePath}`, handler) },
-              multitable,
+              multitable: options.routeMultitable ? options.routeMultitable(multitable) : multitable,
               database: pluginContext.api.database,
             },
             storage: pluginContext.storage,
             config: {
               stockPreparationTableActions: [actionConfig],
               stockPrepApplySandbox: { enabled: true, allowedTargetObjectIds: [envObjectId] },
+              ...(options.routeConfigExtras || {}),
             },
           }
           const base = harnessLib.baseServices(sourceAdapter)
@@ -3016,7 +3189,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             ...base,
             externalSystemRegistry: { ...base.externalSystemRegistry, async listExternalSystems() { return [] } },
             pipelineRegistry: { ...base.pipelineRegistry, async listPipelines() { return [] } },
-            stockPreparationProjectWriteLock: lock,
+            stockPreparationProjectWriteLock: options.routeLock || lock,
             stockPreparationProjectTargetStore: registry,
             stockPreparationAuditStore: auditStoreLib.createStockPreparationAuditStore({ db }),
             stockPreparationPackInstallStore: packInstallStoreLib.createStockPreparationPackInstallStore({ db }),
@@ -3024,6 +3197,9 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             tenantPrincipalDirectory: { async verifyTenantMembership() { return { member: true } } },
             stockPreparationRefreshGovernance: refresh.governance,
             stockPreparationContinuationStore: refresh.store,
+            // PR-5 (S5): the export's workbook builder — a JSON buffer, so a case can read the headers and rows back.
+            stockPreparationXlsxExport: { async buildWorkbookBuffer(params: any) { return Buffer.from(JSON.stringify(params), 'utf8') } },
+            ...(options.serviceExtras || {}),
           }
           httpRoutesLib.registerIntegrationRoutes({ context: routeContext, services, logger: { info() {}, warn() {}, error() {} } })
           const users = {
@@ -3061,6 +3237,13 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             reconcile: (user: any = users.admin) => call('POST', PATHS.reconcile, user, { parameters: { projectNo } }),
             carry: (decision: any, user: any = users.admin) => call('POST', PATHS.carry, user, { decision }),
             chunk: (jobId: string, applyJobId: string, user: any = users.admin) => call('POST', PATHS.chunk, user, {}, { jobId, applyJobId }),
+            // PR-3b: the large lane's four non-write routes, through the same switch handling as every lane.
+            largeStart: (user: any = users.admin) => call('POST', PATHS.largeStart, user, { parameters: { projectNo } }),
+            largeRun: (jobId: string, user: any = users.admin) => call('POST', PATHS.largeRun, user, {}, { jobId }),
+            largePlan: (jobId: string, user: any = users.admin) => call('POST', PATHS.largePlan, user, {}, { jobId }),
+            largeApprove: (jobId: string, user: any = users.admin) => call('POST', PATHS.largeApprove, user, { confirm: { acceptManualConfirmHold: true } }, { jobId }),
+            // PR-5 (S5): the formal export through the REAL route, under the same switch handling as every lane.
+            exportLines: (user: any = users.puller) => withEnv({}, () => callRoute(routes, 'GET', PATHS.export, { user, query: { projectNo }, params: {} })),
             // A token the apply route will consume and bind: the CURRENT generation of the sheet, no bump.
             async mintToken(revision: string, sheetKey: string = key) {
               const generation = await lock.readGeneration(sheetKey)
@@ -3086,6 +3269,12 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               return n
             },
             pilotExit: () => q('UPDATE integration_stock_prep_project_target SET pilot_enabled_at = NULL, pilot_enabled_by = NULL, pilot_readiness_version = NULL WHERE tenant_id = $1 AND project_no = $2', [tenantId, projectNo]),
+            // R-71 7.4 PR-4 (S3B-07): re-register the SAME routes over the SAME services with another env action target
+            // (a deployment re-pasting its exported binding). Every other case leaves the target as built.
+            rebindEnvTarget(target: any) {
+              routes.clear()
+              httpRoutesLib.registerIntegrationRoutes({ context: { ...routeContext, config: { ...routeContext.config, stockPreparationTableActions: [{ ...actionConfig, target }] } }, services, logger: { info() {}, warn() {}, error() {} } })
+            },
           }
         }
 
@@ -3111,7 +3300,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             basis: { kind: 'puller_confirmed_same_demand' },
             confirmedBy: st.users.puller.id,
             sourceIdentity: st.sourceIdentity,
-          }, { bumpWithin: testBumpWithin })
+          }, { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
         }
 
         test('S3A-01 (A01, E-1 full entry) a pilot project\'s second pull through the REAL routes: read-tier and puller previews suspended (no token, no bump, one open confirmable candidate hold); apply with a forged token, a stale one and acceptManualConfirmHold 409 SUSPENDED; mvp-persist 409 NOT_READY refresh_suspended; reconcile keeps the same hold; the main sheet\'s meta_records and meta_record_revisions unchanged after every entry; no execution begun by a refusal', async () => {
@@ -3322,6 +3511,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               plannedCounts: { add: 1, update: 0, inactive: 0 },
               refreshBinding: { continuations: [], holdSetFingerprint: null },
               startedBy: 'u_s3a_dead',
+              intent: emptyIntentFor('a'.repeat(64)),
             })
             if (variant === 'failed') await st.refresh.store.finishExecution({ ...st.scope, executionId: begun.id, status: 'failed', written: 1, attemptedWrites: 1, errorCodes: ['E_S3A'] })
             // Review round 1 item 4: the preview says so — the same rows the apply refuses on.
@@ -3377,6 +3567,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             await largeBomJobs.planLargeBomBackgroundExpansionJob({
               storage, ...jobScope, actionId: ACTION_ID, jobId,
               existingRows: await tableActions.__internals.readExistingStockPreparationRows(records, st.target, st.projectNo),
+              governanceVerdict: await realPlanVerdict(jobScope.tenantId, st.projectNo, st.target.sheetId),
               writeGenerationReader: (observed: string) => st.lock.readGeneration(observed),
             })
             await largeBomJobs.createLargeBomCheckpointApplyJob({
@@ -3510,7 +3701,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           async function setup(label: string) {
             const scope = { tenantId: tenantFor(`s3a_17_${label}`), sheetId: sheetFor(`s3a_17_${label}`), projectNo: fixture.projectNo }
             const idOf = await seedOpenHolds(seedStore, scope, [fixture.hold])
-            const confirmed = await seedStore.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin })
+            const confirmed = await seedStore.confirmContinuation(confirmInput(scope, idOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
             const C = confirmed.continuationId
             const H = contentHold(`k_s3a_17_${label}`)
             const dv = await decisionVersionOf(scope)
@@ -3525,6 +3716,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               plannedCounts: { add: 0, update: 0, inactive: 0 },
               refreshBinding: { continuations: [{ id: C, revision: confirmed.revision || 1 }], holdSetFingerprint: null },
               startedBy: 'u_s3a_17',
+              intent: emptyIntentFor('b'.repeat(64)),
             })
             const settlement = { executionId: execution.id, generationToken: lockRow.generation_token, sourceContentDigest: 'src_s3a_17', sheetMachineDigest: 'machine_s3a_17' }
             return {
@@ -3628,6 +3820,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           await largeBomJobs.planLargeBomBackgroundExpansionJob({
             storage, ...jobScope, actionId: ACTION_ID, jobId,
             existingRows: await tableActions.__internals.readExistingStockPreparationRows(records, st.target, st.projectNo),
+            governanceVerdict: await realPlanVerdict(jobScope.tenantId, st.projectNo, st.target.sheetId),
             writeGenerationReader: (observed: string) => st.lock.readGeneration(observed),
           })
           const approved = await largeBomJobs.createLargeBomCheckpointApplyJob({
@@ -3672,6 +3865,1246 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           expect((await st.refresh.governance.consult(st.scope)).governed).toBe(false)
         }, 180000)
 
+        // 批次标识 BI-1b (register R-65; design §6.1-§6.3, §13.2) — the small lane's stamping on the REAL stack: the real host,
+        // the real lock (its holder assert runs INSIDE the ledger's transactions on the same database), the real ledger store
+        // over migration 105, a not-governed project sheet. Added to THIS stack (P-11 recorded): it already drives the real
+        // routes over a real project sheet, so no second route harness is built. Values-free: synthetic, per-run ids.
+        //   BI-R1  OWN-1: batch 1 (S-001 + its subtree) then batch 2 (P-001 ⊃ S-001, plus N-001): exactly the owner's rows —
+        //          the batch-1 rows keep 第1批 / 第1批 (swept inactive, never re-stamped), the copies carry 首次 第1批 / 本次
+        //          第2批, P-001 and N-001 第2批 / 第2批; two closed batches, the link counts set by value (4 and 6)
+        //   BI-R2  A03: a third identical pull opens no batch and no link; the band cells of every row are unchanged
+        //   BI-R5  U05: the status route before and after the install; a ledger whose statements fail ⇒ the apply is 503
+        //          STORE_FAILED with zero created rows on an installed sheet; a not-installed sheet's pull is unaffected
+        //   BI-R-C4 a creator-NULL row the automation / form way (a non-JSON key, no RUN stamp) neither pauses stamping nor
+        //          is labelled
+        describe('BI-1b pull-batch stamping (real Postgres, real lock, real ledger, real host)', () => {
+          const pullBatchStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-pull-batch-store.cjs')) as any
+          const templatesLib = require(path.join(PLUGIN_LIB, 'stock-preparation-templates.cjs')) as any
+          const PULL_SWITCH = 'STOCK_PREP_PULL_BATCH_ENABLED'
+          const LABEL1 = /^第1批（\d{4}-\d{2}-\d{2}）$/
+          const LABEL2 = /^第2批（\d{4}-\d{2}-\d{2}）$/
+          const tenants: string[] = []
+          afterAll(async () => {
+            for (const tenantId of tenants) {
+              for (const table of ['integration_stock_prep_pull_batch_execution', 'integration_stock_prep_pull_batch', 'integration_stock_prep_pull_batch_sheet']) {
+                await q(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]).catch(() => {})
+              }
+            }
+          })
+          async function withPullSwitch<T>(fn: () => Promise<T>): Promise<T> {
+            const before = { pull: process.env[PULL_SWITCH], sheets: process.env[SWITCH] }
+            process.env[PULL_SWITCH] = 'true'
+            process.env[SWITCH] = 'true'
+            try {
+              return await fn()
+            } finally {
+              if (before.pull === undefined) delete process.env[PULL_SWITCH]; else process.env[PULL_SWITCH] = before.pull
+              if (before.sheets === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = before.sheets
+            }
+          }
+          async function stampingStack(label: string, { band = true, failingLedger = false }: { band?: boolean; failingLedger?: boolean } = {}) {
+            const ledgerDb = createDb({ database: createProductionPluginContext().api.database })
+            // A ledger whose statements fail (the 105 tables behind a refusing handle) — never a DROP on the shared database (P-10).
+            const refusing = failingLedger
+              ? { ...ledgerDb, select: async () => { throw Object.assign(new Error('refused'), { code: '42501' }) }, selectOne: async () => { throw Object.assign(new Error('refused'), { code: '42501' }) } }
+              : ledgerDb
+            const store = pullBatchStoreLib.createStockPreparationPullBatchStore({ db: refusing })
+            const st: any = await s3aStack(label, { pilot: false, serviceExtras: { stockPreparationPullBatchStore: store } })
+            tenants.push(st.tenantId)
+            const physical = (fieldId: string) => st.multitable.provisioning.getFieldId(st.projectId, st.objectId, fieldId)
+            if (band) {
+              const added = await st.multitable.provisioning.ensureMissingObjectFields({
+                projectId: st.projectId,
+                objectId: st.objectId,
+                fields: templatesLib.pullBatchBandFieldDescriptors({ locale: 'zh-CN', placement: 'left' }).map((descriptor: any) => ({ ...descriptor, property: { ...descriptor.property } })),
+              })
+              expect(added.addedFieldIds).toEqual([physical('firstPullBatch'), physical('pullBatch')])
+              const seed = pullBatchStoreLib.createStockPreparationPullBatchStore({ db: ledgerDb })
+              await ledgerDb.transaction((trx: any) => seed.createSheetRowWithin(trx, { tenantId: st.tenantId, sheetId: st.sheetId, projectNo: st.projectNo, historyStatus: 'born_empty', labelLocale: 'zh-CN', settings: { firstPullBatchRule: 'material', labelFormat: 'ordinal_date' } }))
+            }
+            const cells = async () => {
+              const rows = await st.rows()
+              return rows.map((row: any) => ({
+                part: row.data[physical('componentSourceId')],
+                path: row.data[physical('path')],
+                active: row.data[physical('active')],
+                first: row.data[physical('firstPullBatch')] ?? null,
+                current: row.data[physical('pullBatch')] ?? null,
+              }))
+            }
+            const ledger = async () => ({
+              batches: (await q('SELECT batch_no, status, closed_reason, label FROM integration_stock_prep_pull_batch WHERE tenant_id = $1 ORDER BY batch_no', [st.tenantId])).rows,
+              links: (await q('SELECT execution_ref, lane, writer_status, created_row_count FROM integration_stock_prep_pull_batch_execution WHERE tenant_id = $1 ORDER BY joined_at, id', [st.tenantId])).rows,
+            })
+            const pull = async () => {
+              const dry = await st.dryRun()
+              expect(dry.statusCode, JSON.stringify(dry.body)).toBe(200)
+              const applied = await st.apply(st.users.puller, dry.body.data.dryRunToken)
+              return { dry, applied }
+            }
+            return { st, physical, cells, ledger, pull }
+          }
+
+          test('BI-R1 / BI-R2 OWN-1 on the real stack: batch 1, then batch 2 (P-001 ⊃ S-001) — exactly the owner\'s rows; a third identical pull opens nothing', async () => {
+            const k = await stampingStack('bir1')
+            await withPullSwitch(async () => {
+              k.st.state.data = CF.firstPullSource()
+              const first = await k.pull()
+              expect(first.dry.body.data.pullBatch).toEqual({ preview: true, wouldStamp: true, reason: null })
+              expect(first.applied.statusCode, JSON.stringify(first.applied.body)).toBe(200)
+              expect(first.applied.body.data.pullBatch).toMatchObject({ stamped: true, batchNo: 1, joined: false, createdRowCount: 4 })
+              const afterOne = await k.cells()
+              expect(afterOne).toHaveLength(4)
+              for (const row of afterOne) {
+                expect(row.first, JSON.stringify(row)).toMatch(LABEL1)
+                expect(row.current, JSON.stringify(row)).toMatch(LABEL1)
+              }
+              k.st.state.data = CF.secondPullSource()
+              const second = await k.pull()
+              expect(second.applied.statusCode, JSON.stringify(second.applied.body)).toBe(200)
+              expect(second.applied.body.data.pullBatch).toMatchObject({ stamped: true, batchNo: 2, joined: false, createdRowCount: 6 })
+              const afterTwo = await k.cells()
+              const old = afterTwo.filter((row: any) => row.active === false)
+              const fresh = afterTwo.filter((row: any) => row.active !== false)
+              expect(old.map((row: any) => row.part).sort()).toEqual(['PART-A', 'PART-B', 'PART-C', 'S-001'])
+              for (const row of old) expect([row.first, row.current].every((label: string) => LABEL1.test(label)), JSON.stringify(row)).toBe(true)
+              const byPart = new Map(fresh.map((row: any) => [row.part, row]))
+              expect([...byPart.keys()].sort()).toEqual(['N-001', 'P-001', 'PART-A', 'PART-B', 'PART-C', 'S-001'])
+              for (const part of ['P-001', 'N-001']) {
+                expect(byPart.get(part).first, part).toMatch(LABEL2)
+                expect(byPart.get(part).current, part).toMatch(LABEL2)
+              }
+              for (const part of ['S-001', 'PART-A', 'PART-B', 'PART-C']) {
+                expect(byPart.get(part).first, `${part}: 首次 = the batch it first appeared in`).toMatch(LABEL1)
+                expect(byPart.get(part).current, `${part}: 本次 = the batch that created this row`).toMatch(LABEL2)
+              }
+              const ledgerTwo = await k.ledger()
+              expect(ledgerTwo.batches.map((row: any) => [row.batch_no, row.status, row.closed_reason])).toEqual([[1, 'closed', 'execution_succeeded'], [2, 'closed', 'execution_succeeded']])
+              expect(ledgerTwo.links.map((row: any) => [row.lane, row.writer_status, row.created_row_count])).toEqual([['small_apply', 'succeeded', 4], ['small_apply', 'succeeded', 6]])
+              for (const link of ledgerTwo.links) expect(link.execution_ref).toMatch(/^small:table-action-apply:/)
+              // BI-R2 (A03): the same pull again — nothing to create, so no batch and no link; every band cell unchanged.
+              const third = await k.pull()
+              expect(third.applied.body.data.pullBatch).toEqual({ stamped: false, reason: 'no_creates' })
+              expect(await k.ledger()).toEqual(ledgerTwo)
+              expect(await k.cells()).toEqual(afterTwo)
+            })
+          }, 180000)
+
+          test('BI-R5 / BI-R-C4 U05 status before and after the band; a failing ledger is 503 STORE_FAILED with nothing created; a not-installed sheet is unaffected; a creator-NULL automation-like row never pauses stamping', async () => {
+            // Not installed: the status names it, the pull runs unstamped (no ledger IO at all on this lane).
+            const bare = await stampingStack('bir5a', { band: false })
+            await withPullSwitch(async () => {
+              const status = await callRoute(bare.st.routes, 'GET', '/api/integration/stock-preparation/projects/:projectNo/target/pull-batch', { user: bare.st.users.admin, params: { projectNo: bare.st.projectNo }, query: {} })
+              expect(status.statusCode, JSON.stringify(status.body)).toBe(200)
+              expect(status.body.data.columns).toMatchObject({ mode: 'db', pullBatch: false, firstPullBatch: false })
+              expect(status.body.data.reasons).toContain('not_installed')
+              expect(JSON.stringify(status.body)).not.toContain('fld_')
+              bare.st.state.data = CF.firstPullSource()
+              const { applied } = await bare.pull()
+              expect(applied.statusCode, JSON.stringify(applied.body)).toBe(200)
+              expect(applied.body.data.pullBatch).toEqual({ stamped: false, reason: 'not_installed' })
+            })
+            // Installed, but the ledger's statements fail: 503 before the first create, zero rows on the sheet.
+            const failing = await stampingStack('bir5b', { failingLedger: true })
+            await withPullSwitch(async () => {
+              failing.st.state.data = CF.firstPullSource()
+              const dry = await failing.st.dryRun()
+              expect(dry.body.data.pullBatch).toEqual({ preview: true, wouldStamp: false, reason: 'ledger_unreadable' })
+              const refused = await failing.st.apply(failing.st.users.puller, dry.body.data.dryRunToken)
+              expect(refused.statusCode, JSON.stringify(refused.body)).toBe(503)
+              expect(refused.body.error.code).toBe('STOCK_PREP_PULL_BATCH_STORE_FAILED')
+              expect(await failing.st.rows()).toHaveLength(0)
+            })
+            // C4: a creator-NULL row with a non-JSON key and no RUN stamp (what an automation / public form inserts).
+            const c4 = await stampingStack('bir5c')
+            await c4.st.multitable.records.createRecord({ sheetId: c4.st.sheetId, data: { [c4.physical('projectNo')]: c4.st.projectNo, [c4.physical('idempotencyKey')]: `auto-${TOKEN}`, [c4.physical('componentSourceId')]: 'AUTO-1', [c4.physical('active')]: true } })
+            await withPullSwitch(async () => {
+              const status = await callRoute(c4.st.routes, 'GET', '/api/integration/stock-preparation/projects/:projectNo/target/pull-batch', { user: c4.st.users.admin, params: { projectNo: c4.st.projectNo }, query: {} })
+              expect(status.body.data.ready, JSON.stringify(status.body.data)).toBe(true)
+              expect(status.body.data.rows).toMatchObject({ gap: 0, nonPlugin: 1, machine: 0 })
+              c4.st.state.data = CF.firstPullSource()
+              const { applied } = await c4.pull()
+              expect(applied.statusCode, JSON.stringify(applied.body)).toBe(200)
+              expect(applied.body.data.pullBatch).toMatchObject({ stamped: true, batchNo: 1 })
+              const auto = (await c4.cells()).find((row: any) => row.part === 'AUTO-1')
+              expect(auto, 'the automation-like row is still there').toBeTruthy()
+              expect([auto.first, auto.current]).toEqual([null, null])
+            })
+          }, 180000)
+
+          // Batch-refresh step 6a-2 (S6-2, register R-91; 批次标识 R-65) — the RECOVERY through the REAL routes on THIS stack:
+          // real PostgreSQL, the real multitable host (meta_records + its write fence), the real route table, the real write
+          // lock, the real refresh store, the real audit store and the real 批次标识 ledger (a counting proxy over it). The
+          // store-level close cases are tests/integration/stock-preparation-execution-recovery-realdb.cases.ts. Synthetic ids.
+          //   S9R-BI-02 E06 + retry on a BI sheet: the recovery closes the partial run (link SET by value, batch kept open); the
+          //             retry (same digest) joins batch 1 — every row labelled 1, ONE close, the counts exact (RR G3)
+          //   S9R-BI-03 the source gains a part between the failed attempt and the retry: batch 1 closes
+          //             superseded_by_new_source, the landed rows keep 1, the retry's rows get 2 (RR G5)
+          //   S9R-25    §3.9 rows 3 / 11 (rebaseline (e)): a zombie's BI finish and its `aborted` finish commit between the
+          //             recovery's verify and its close — the BI finish is holder_refused, the close reads pre_close_status
+          //             aborted under the lock and finishes the link by value
+          //   S9R-25b   the other order: the zombie resumes AFTER the close — holder_refused, the ledger unchanged; the retry
+          //             joins batch 1
+          //   S9R-29d   §3.9 row 15 (rebaseline (d), N6): both closes run inside guard.withHostWrite, so the recovery lease's own
+          //             heartbeat never queues behind the close's lock-row hold
+          describe('S6-2 recovery through the real routes on the real stack (S9R-BI-02, S9R-BI-03, S9R-25, S9R-29d)', () => {
+            const REC_BASE = '/api/integration/stock-preparation/projects/:projectNo/refresh/executions'
+            const REC = { list: REC_BASE, recover: `${REC_BASE}/:executionId/recover`, cu: `${REC_BASE}/:executionId/close-unverified` }
+            // Both switches held for a whole case (a frozen zombie apply outlives any one call).
+            async function holdSwitches<T>(pull: boolean, fn: () => Promise<T>): Promise<T> {
+              const before = { pull: process.env[PULL_SWITCH], sheets: process.env[SWITCH] }
+              process.env[SWITCH] = 'true'
+              if (pull) process.env[PULL_SWITCH] = 'true'
+              else delete process.env[PULL_SWITCH]
+              try {
+                return await fn()
+              } finally {
+                if (before.pull === undefined) delete process.env[PULL_SWITCH]; else process.env[PULL_SWITCH] = before.pull
+                if (before.sheets === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = before.sheets
+              }
+            }
+            // A counting proxy over the real ledger: every call, batchWithin's arguments, each answer's outcome.
+            function countingLedger(real: any, calls: any[]) {
+              const out: any = {}
+              for (const [name, fn] of Object.entries(real)) {
+                out[name] = typeof fn === 'function'
+                  ? async (...args: any[]) => {
+                    const entry: any = { method: name }
+                    calls.push(entry)
+                    if (name === 'batchWithin') {
+                      const a = args[1] || {}
+                      entry.args = { result: a.result, sourceDigest: a.sourceDigest, verifiedCreatedRows: a.verifiedCreatedRows }
+                    }
+                    try {
+                      const value = await (fn as any)(...args)
+                      entry.outcome = value && typeof value === 'object' ? (value.outcome !== undefined ? value.outcome : (value.linked !== undefined ? `linked:${value.linked}` : 'object')) : value
+                      return value
+                    } catch (error: any) {
+                      entry.error = error && error.code
+                      throw error
+                    }
+                  }
+                  : fn
+              }
+              return out
+            }
+            // Autocommit statements of THIS db run with a short statement_timeout (standing in for the host pool's 30 s);
+            // every autocommit UPDATE of the lock table is recorded (ok / failed, when).
+            function shortTimeoutDb(ms: number, events: any[]) {
+              return createDb({
+                database: {
+                  query: async (sql: string, params?: unknown[]) => {
+                    const client = await poolManager.get().getInternalPool().connect()
+                    const isLockUpdate = /^\s*UPDATE\s+"?integration_stock_prep_project_write_lock/i.test(sql)
+                    const at = Date.now()
+                    try {
+                      await client.query('BEGIN')
+                      await client.query(`SET LOCAL statement_timeout = ${ms}`)
+                      const result = await client.query(sql, params)
+                      await client.query('COMMIT')
+                      if (isLockUpdate) events.push({ ok: true, at, ms: Date.now() - at, heartbeatLike: /lease_heartbeat_at/.test(sql) && /lease_seq/.test(sql) })
+                      return result.rows
+                    } catch (error: any) {
+                      await client.query('ROLLBACK').catch(() => {})
+                      if (isLockUpdate) events.push({ ok: false, at, ms: Date.now() - at, code: error && error.code, heartbeatLike: /lease_heartbeat_at/.test(sql) && /lease_seq/.test(sql) })
+                      throw error
+                    } finally {
+                      client.release()
+                    }
+                  },
+                  transaction: async <T>(callback: any): Promise<T> => {
+                    const client = await poolManager.get().getInternalPool().connect()
+                    try {
+                      await client.query('BEGIN')
+                      const result = await callback({ query: async (sql: string, params?: unknown[]) => (await client.query(sql, params)).rows, commit: async () => {}, rollback: async () => {} })
+                      await client.query('COMMIT')
+                      return result
+                    } catch (error) {
+                      await client.query('ROLLBACK').catch(() => {})
+                      throw error
+                    } finally {
+                      client.release()
+                    }
+                  },
+                },
+              })
+            }
+            async function recStack(label: string, opts: any = {}) {
+              const { band = false, failCreates = 0, routeLock, refresh, auditStore } = opts
+              const calls: any[] = []
+              const ledgerDb = createDb({ database: createProductionPluginContext().api.database })
+              const realLedger = pullBatchStoreLib.createStockPreparationPullBatchStore({ db: ledgerDb })
+              const ledger = countingLedger(realLedger, calls)
+              // The route context's multitable with a create hook: refuse the first `failCreates` creates (E06), or freeze
+              // INSIDE the `holdAt`-th create until `gate` resolves (a writer frozen in its host-write bracket).
+              const hook: any = { failCreates, holdAt: 0, creates: 0, gate: null, reached: null }
+              const routeMultitable = (multitable: any) => ({
+                ...multitable,
+                records: {
+                  ...multitable.records,
+                  async createRecord(input: any) {
+                    hook.creates += 1
+                    if (hook.failCreates > 0) {
+                      hook.failCreates -= 1
+                      throw Object.assign(new Error('synthetic create failure'), { code: 'SYN_CREATE_FAILED' })
+                    }
+                    if (hook.holdAt > 0 && hook.creates === hook.holdAt && hook.gate) {
+                      if (hook.reached) hook.reached()
+                      await hook.gate
+                    }
+                    return multitable.records.createRecord(input)
+                  },
+                },
+              })
+              const serviceExtras: any = { stockPreparationPullBatchStore: ledger }
+              if (auditStore) serviceExtras.stockPreparationAuditStore = auditStore
+              const st: any = await s3aStack(label, { pilot: true, routeMultitable, routeLock, refresh, serviceExtras })
+              tenants.push(st.tenantId)
+              const physical = (fieldId: string) => st.multitable.provisioning.getFieldId(st.projectId, st.objectId, fieldId)
+              if (band) {
+                const added = await st.multitable.provisioning.ensureMissingObjectFields({
+                  projectId: st.projectId,
+                  objectId: st.objectId,
+                  fields: templatesLib.pullBatchBandFieldDescriptors({ locale: 'zh-CN', placement: 'left' }).map((descriptor: any) => ({ ...descriptor, property: { ...descriptor.property } })),
+                })
+                expect(added.addedFieldIds).toEqual([physical('firstPullBatch'), physical('pullBatch')])
+                await ledgerDb.transaction((trx: any) => realLedger.createSheetRowWithin(trx, { tenantId: st.tenantId, sheetId: st.sheetId, projectNo: st.projectNo, historyStatus: 'born_empty', labelLocale: 'zh-CN', settings: { firstPullBatchRule: 'material', labelFormat: 'ordinal_date' } }))
+              }
+              const spAdmin = { id: `u_s9r_spadmin_${label}`, tenantId: st.tenantId, permissions: [access.STOCK_PREP_ADMIN] }
+              const rec = {
+                list: (user: any) => callRoute(st.routes, 'GET', REC.list, { user, params: { projectNo: st.projectNo }, query: {} }),
+                recover: (user: any, executionId: string, body: any) => callRoute(st.routes, 'POST', REC.recover, { user, params: { projectNo: st.projectNo, executionId }, body: { confirmProjectNo: st.projectNo, ...body } }),
+                cu: (user: any, executionId: string, body: any) => callRoute(st.routes, 'POST', REC.cu, { user, params: { projectNo: st.projectNo, executionId }, body: { confirmProjectNo: st.projectNo, ...body } }),
+              }
+              const execRow = async (id: string) => (await q(`SELECT id, status, verified_result, closed_mode, pre_close_status, pull_batch_source_digest FROM ${RT.execution} WHERE id = $1`, [id])).rows[0]
+              const executionsInOrder = async () => (await q(`SELECT id, status, pull_batch_source_digest FROM ${RT.execution} WHERE sheet_id = $1 ORDER BY started_at, id`, [st.sheetId])).rows
+              const lockRow = async () => (await q(`SELECT lease_id, fencing_epoch, generation FROM ${PROJECT_WRITE_LOCK_TABLE} WHERE scope_key = $1`, [st.key])).rows[0]
+              const ledgerRows = async () => ({
+                batches: (await q('SELECT batch_no, status, closed_reason, source_digest FROM integration_stock_prep_pull_batch WHERE tenant_id = $1 ORDER BY batch_no', [st.tenantId])).rows.map((row: any) => [row.batch_no, row.status, row.closed_reason, row.source_digest]),
+                links: (await q('SELECT refresh_execution_id, writer_status, created_row_count, verified_outcome, finished_at IS NOT NULL AS finished FROM integration_stock_prep_pull_batch_execution WHERE tenant_id = $1 ORDER BY joined_at, id', [st.tenantId])).rows,
+              })
+              return { st, calls, hook, physical, rec, spAdmin, execRow, executionsInOrder, lockRow, ledgerRows }
+            }
+            const errCode = (res: any) => (res && res.body && res.body.error ? res.body.error.code : null)
+            async function pullOnce(k: any) {
+              const dry = await k.st.dryRun()
+              expect(dry.statusCode, JSON.stringify(dry.body)).toBe(200)
+              const applied = await k.st.apply(k.st.users.puller, dry.body.data.dryRunToken)
+              return { dry, applied }
+            }
+            async function verifyAndClose(k: any, executionId: string) {
+              const verified = await k.rec.recover(k.st.users.puller, executionId, { mode: 'verify' })
+              expect(verified.statusCode, JSON.stringify(verified.body)).toBe(200)
+              const report = verified.body.data.report
+              const closed = await k.rec.recover(k.st.users.puller, executionId, { mode: 'close', verifyDigest: report.verifyDigest })
+              expect(closed.statusCode, JSON.stringify(closed.body)).toBe(200)
+              return { report, closed: closed.body.data }
+            }
+            const linkCounts = (links: any[]) => links.map((l: any) => [l.refresh_execution_id, Number(l.created_row_count), l.verified_outcome, l.finished])
+
+            test('S9R-BI-02 (E06 + retry, RR G3) switch ON on a BI-installed governed sheet: the host refuses 2 of 4 creates (partial) -> verify mixed (linked, verifiedCreatedRows 2) -> close kept_open, the link SET by value to 2 -> the retry (same source digest) joins batch 1: every row labelled batch 1, ONE close, the link counts sum to the sheet count exactly', async () => {
+              const k = await recStack('s9rbi02', { band: true, failCreates: 2 })
+              await holdSwitches(true, async () => {
+                const { applied } = await pullOnce(k)
+                const ex = await k.executionsInOrder()
+                expect(ex.map((row: any) => row.status), JSON.stringify(applied.body)).toEqual(['partial'])
+                expect(ex[0].pull_batch_source_digest).toMatch(/^[0-9a-f]{32}$/)
+                expect((await k.ledgerRows()).batches.map((b: any) => [b[0], b[1]])).toEqual([[1, 'open']])
+                const { report, closed } = await verifyAndClose(k, ex[0].id)
+                expect([report.result, report.counts.landed, report.counts.notLanded]).toEqual(['mixed', 2, 2])
+                expect(report.batch).toEqual({ linked: true, batchNo: 1, statusSeen: 'open', verifiedCreatedRows: 2 })
+                expect([closed.result, closed.batchOutcome]).toEqual(['mixed', 'kept_open'])
+                const bw = k.calls.filter((c: any) => c.method === 'batchWithin')
+                expect(bw.map((c: any) => c.args)).toEqual([{ result: 'mixed', sourceDigest: ex[0].pull_batch_source_digest, verifiedCreatedRows: 2 }])
+                const led1 = await k.ledgerRows()
+                expect(linkCounts(led1.links)).toEqual([[ex[0].id, 2, 'verified_mixed', true]])
+                expect(led1.batches.map((b: any) => [b[0], b[1]])).toEqual([[1, 'open']])
+                // The retry: the same source digest joins batch 1.
+                const retry = await pullOnce(k)
+                expect(retry.applied.statusCode, JSON.stringify(retry.applied.body)).toBe(200)
+                expect(retry.applied.body.data.status).toBe('succeeded')
+                expect(retry.applied.body.data.pullBatch).toMatchObject({ stamped: true, batchNo: 1, createdRowCount: 2 })
+                const led2 = await k.ledgerRows()
+                expect(led2.batches.map((b: any) => [b[0], b[1], b[2]])).toEqual([[1, 'closed', 'execution_succeeded']])
+                const rowsNow = await k.st.rows()
+                expect(rowsNow).toHaveLength(4)
+                expect(led2.links.reduce((sum: number, l: any) => sum + Number(l.created_row_count || 0), 0), 'count = n exactly (the v1 double count is 2n-k)').toBe(rowsNow.length)
+                for (const row of rowsNow) {
+                  expect(row.data[k.physical('pullBatch')], JSON.stringify(row.data)).toMatch(LABEL1)
+                  expect(row.data[k.physical('firstPullBatch')], JSON.stringify(row.data)).toMatch(LABEL1)
+                }
+              })
+            }, 240000)
+
+            test('S9R-BI-03 (RR G5) the source gains a part between the failed attempt and the retry: the recovery closes the partial run mixed (batch 1 kept open); the retry (another source digest) closes batch 1 superseded_by_new_source and stamps batch 2 — the landed rows keep batch 1, the retry\'s rows carry batch 2', async () => {
+              const k = await recStack('s9rbi03', { band: true, failCreates: 1 })
+              await holdSwitches(true, async () => {
+                await pullOnce(k)
+                const ex = await k.executionsInOrder()
+                expect(ex.map((row: any) => row.status)).toEqual(['partial'])
+                const digest1 = ex[0].pull_batch_source_digest
+                const { report, closed } = await verifyAndClose(k, ex[0].id)
+                expect([report.result, report.counts.landed, report.counts.notLanded]).toEqual(['mixed', 3, 1])
+                expect([closed.result, closed.batchOutcome]).toEqual(['mixed', 'kept_open'])
+                const landedIds = (await k.st.rows()).map((row: any) => row.id).sort()
+                expect(landedIds).toHaveLength(3)
+                // The source gains PART-D under PART-A.
+                k.st.state.data = CF.project({ orders: [{ part: 'S-001', qty: 10 }], parts: [...CF.PARTS, CF.part('PART-D', 'C200-4', 'Washer')], boms: { ...CF.S_BOMS, 'PART-A': [...CF.S_BOMS['PART-A'], { part: 'PART-D', usage: 1 }] } })
+                const retry = await pullOnce(k)
+                expect(retry.dry.body.data.status, JSON.stringify(retry.dry.body)).toBe('ready')
+                expect(retry.applied.statusCode, JSON.stringify(retry.applied.body)).toBe(200)
+                expect(retry.applied.body.data.status).toBe('succeeded')
+                expect(retry.applied.body.data.pullBatch).toMatchObject({ stamped: true, batchNo: 2, createdRowCount: 2 })
+                const all = await k.executionsInOrder()
+                expect(all.map((row: any) => row.status)).toEqual(['verified_closed', 'succeeded'])
+                expect(all[1].pull_batch_source_digest).toMatch(/^[0-9a-f]{32}$/)
+                expect(all[1].pull_batch_source_digest, 'calibration: the retry read another source').not.toBe(digest1)
+                const led = await k.ledgerRows()
+                expect(led.batches.map((b: any) => [b[0], b[1], b[2]])).toEqual([[1, 'closed', 'superseded_by_new_source'], [2, 'closed', 'execution_succeeded']])
+                // The retry's own link: its exec_ id (C-11), the writer's own count, no recovery outcome (it succeeded by itself).
+                expect(linkCounts(led.links)).toEqual([[ex[0].id, 3, 'verified_mixed', true], [all[1].id, 2, null, true]])
+                const rowsNow = await k.st.rows()
+                expect(rowsNow).toHaveLength(5)
+                for (const row of rowsNow) {
+                  const label = row.data[k.physical('pullBatch')]
+                  if (landedIds.includes(row.id)) expect(label, `landed ${row.id} keeps batch 1`).toMatch(LABEL1)
+                  else expect(label, `retry row ${row.id} carries batch 2`).toMatch(LABEL2)
+                }
+              })
+            }, 240000)
+
+            test('S9R-25 (§3.9 rows 3 / 11, rebaseline (e)) switch ON + band: a writer frozen INSIDE its 3rd create (lease lapsed); the recovery VERIFIES (takeover), THEN the zombie resumes (host fence refuses; its BI finish is holder_refused; its finish records ABORTED), THEN the close: pre_close_status aborted decided under the lock; the unfinished link is finished by the recovery by value', async () => {
+              const k = await recStack('s9r25', { band: true })
+              await holdSwitches(true, async () => {
+                k.hook.holdAt = 3
+                k.hook.gate = new Promise<void>((resolve) => { k.hook.release = resolve })
+                const reached = new Promise<void>((resolve) => { k.hook.reached = resolve })
+                const dry = await k.st.dryRun()
+                const zombie = settle(k.st.apply(k.st.users.puller, dry.body.data.dryRunToken))
+                await reached
+                expect((await k.st.rows()).length, 'calibration: two rows landed before the freeze').toBe(2)
+                const ex = (await k.st.executions())[0]
+                expect(ex.status).toBe('running')
+                // The process is gone: no heartbeat while frozen in its host-write bracket; its lease lapses.
+                await q(`UPDATE ${PROJECT_WRITE_LOCK_TABLE} SET lease_expires_at = now() - interval '1 hour' WHERE scope_key = $1`, [k.st.key])
+                const verified = await k.rec.recover(k.st.users.puller, ex.id, { mode: 'verify' })
+                expect(verified.statusCode, JSON.stringify(verified.body)).toBe(200)
+                expect([verified.body.data.report.preStatus, verified.body.data.report.result]).toEqual(['running', 'mixed'])
+                const callsZ = k.calls.length
+                k.hook.release()
+                await zombie
+                expect(k.calls.slice(callsZ).filter((c: any) => c.method === 'finish').map((c: any) => c.outcome)).toEqual(['holder_refused'])
+                expect((await k.st.rows()).length, 'the host wrote nothing for the zombie').toBe(2)
+                expect((await k.execRow(ex.id)).status).toBe('aborted')
+                expect((await k.ledgerRows()).links.map((l: any) => l.finished)).toEqual([false])
+                const closed = await k.rec.recover(k.st.users.puller, ex.id, { mode: 'close', verifyDigest: verified.body.data.report.verifyDigest })
+                expect(closed.statusCode, JSON.stringify(closed.body)).toBe(200)
+                expect([closed.body.data.result, closed.body.data.preStatus, closed.body.data.batchOutcome]).toEqual(['mixed', 'aborted', 'kept_open'])
+                const row = await k.execRow(ex.id)
+                expect([row.status, row.verified_result, row.pre_close_status]).toEqual(['verified_closed', 'mixed', 'aborted'])
+                const led = await k.ledgerRows()
+                expect(led.links.map((l: any) => [Number(l.created_row_count), l.verified_outcome, l.finished])).toEqual([[2, 'verified_mixed', true]])
+                expect(led.batches.map((b: any) => [b[0], b[1]])).toEqual([[1, 'open']])
+              })
+            }, 300000)
+
+            test('S9R-25b (§3.9 row 11, the other order) switch ON + band: the recovery takes over a frozen writer, verifies mixed and closes (batchWithin gets the UNPREFIXED digest, kept_open); the zombie resumes AFTER the close: host fence refuses, its BI finish is holder_refused, the ledger unchanged; the retry joins batch 1 with exact counts', async () => {
+              const k = await recStack('s9r25b', { band: true })
+              await holdSwitches(true, async () => {
+                k.hook.holdAt = 3
+                k.hook.gate = new Promise<void>((resolve) => { k.hook.release = resolve })
+                const reached = new Promise<void>((resolve) => { k.hook.reached = resolve })
+                const dry = await k.st.dryRun()
+                expect(dry.statusCode, JSON.stringify(dry.body)).toBe(200)
+                const zombie = settle(k.st.apply(k.st.users.puller, dry.body.data.dryRunToken))
+                await reached
+                const ex = (await k.st.executions())[0]
+                const exFull = await k.execRow(ex.id)
+                expect(exFull.pull_batch_source_digest).toMatch(/^[0-9a-f]{32}$/)
+                const listLive = await k.rec.list(k.st.users.puller)
+                expect(listLive.body.data.items[0]).toMatchObject({ id: ex.id, status: 'running', recoverable: false, batch: { batchNo: 1, status: 'open' } })
+                const busy = await k.rec.recover(k.st.users.puller, ex.id, { mode: 'verify' })
+                expect([busy.statusCode, errCode(busy)]).toEqual([409, 'STOCK_PREP_PROJECT_WRITE_LOCKED'])
+                await q(`UPDATE ${PROJECT_WRITE_LOCK_TABLE} SET lease_expires_at = now() - interval '1 hour' WHERE scope_key = $1`, [k.st.key])
+                const lockW = await k.lockRow()
+                expect((await k.rec.list(k.st.users.puller)).body.data.items[0].recoverable).toBe(true)
+                const callsBefore = k.calls.length
+                const { report, closed } = await verifyAndClose(k, ex.id)
+                expect([report.result, report.preStatus, report.counts.landed]).toEqual(['mixed', 'running', 2])
+                expect(report.batch).toEqual({ linked: true, batchNo: 1, statusSeen: 'open', verifiedCreatedRows: 2 })
+                expect(Number((await k.lockRow()).fencing_epoch)).toBeGreaterThan(Number(lockW.fencing_epoch))
+                expect([closed.result, closed.preStatus, closed.batchOutcome]).toEqual(['mixed', 'running', 'kept_open'])
+                const bw = k.calls.slice(callsBefore).filter((c: any) => c.method === 'batchWithin')
+                expect(bw.map((c: any) => c.args)).toEqual([{ result: 'mixed', sourceDigest: exFull.pull_batch_source_digest, verifiedCreatedRows: 2 }])
+                const led1 = await k.ledgerRows()
+                expect(linkCounts(led1.links)).toEqual([[ex.id, 2, 'verified_mixed', true]])
+                // The zombie resumes.
+                const callsZ = k.calls.length
+                k.hook.release()
+                await zombie
+                expect(k.calls.slice(callsZ).filter((c: any) => c.method === 'finish').map((c: any) => c.outcome)).toEqual(['holder_refused'])
+                expect(await k.ledgerRows(), 'the zombie changed nothing in the ledger').toEqual(led1)
+                expect((await k.st.rows()).length, 'the host wrote nothing for the zombie').toBe(2)
+                const row2 = await k.execRow(ex.id)
+                expect([row2.status, row2.verified_result, row2.pre_close_status]).toEqual(['verified_closed', 'mixed', 'running'])
+                // The retry joins batch 1 (same source digest): every row labelled batch 1, one close, counts exact.
+                const retry = await pullOnce(k)
+                expect(retry.applied.body.data.status).toBe('succeeded')
+                const led2 = await k.ledgerRows()
+                expect(led2.batches.map((b: any) => [b[0], b[1], b[2]])).toEqual([[1, 'closed', 'execution_succeeded']])
+                const rowsNow = await k.st.rows()
+                expect(led2.links.reduce((sum: number, l: any) => sum + Number(l.created_row_count || 0), 0)).toBe(rowsNow.length)
+                for (const r of rowsNow) expect(r.data[k.physical('pullBatch')]).toMatch(LABEL1)
+              })
+            }, 300000)
+
+            test('S9R-29d (§3.9 row 15, rebaseline (d), N6) both closes run inside guard.withHostWrite: a 3 s close (a slow audit append inside the close transaction), the recovery lease heartbeating every 100 ms over autocommit statements with a 1.5 s statement_timeout (standing for the pool\'s 30 s) — no heartbeat is attempted while either close holds the lock row and none fails, for the puller close and for close-unverified', async () => {
+              const events: any[] = []
+              const warnings: any[] = []
+              const hbLock = createStockPreparationProjectWriteLock({ db: shortTimeoutDb(1500, events), heartbeatMs: 100, logger: { warn: (msg: string, meta: unknown) => warnings.push({ msg, meta }), info() {}, error() {} } })
+              const realAudit = auditStoreLib.createStockPreparationAuditStore({ db: createDb({ database: createProductionPluginContext().api.database }) })
+              const windows: any[] = []
+              const slowAudit = {
+                ...realAudit,
+                appendWithin: async (trx: any, entry: any) => {
+                  if (entry && (entry.mode === 'execution_verified_closed' || entry.mode === 'execution_closed_unverified')) {
+                    const w: any = { mode: entry.mode, start: Date.now() }
+                    windows.push(w)
+                    await new Promise((resolve) => setTimeout(resolve, 3000))
+                    w.end = Date.now()
+                  }
+                  return realAudit.appendWithin(trx, entry)
+                },
+              }
+              for (const [label, mode] of [['s9r29d', 'puller'], ['s9r29d2', 'runbook']] as Array<[string, string]>) {
+                const k = await recStack(label, { failCreates: 1, routeLock: hbLock, auditStore: slowAudit })
+                await holdSwitches(false, async () => {
+                  await pullOnce(k)
+                  const ex = await k.st.executions()
+                  expect(ex.map((row: any) => row.status)).toEqual(['partial'])
+                  if (mode === 'puller') {
+                    await verifyAndClose(k, ex[0].id)
+                  } else {
+                    const inspected = await k.rec.cu(k.spAdmin, ex[0].id, { mode: 'inspect' })
+                    expect(inspected.statusCode, JSON.stringify(inspected.body)).toBe(200)
+                    const closed = await k.rec.cu(k.spAdmin, ex[0].id, { mode: 'close', inspectDigest: inspected.body.data.report.inspectDigest, runbookRef: 'TICKET-S9R29D', acknowledge: { resultUnknown: true } })
+                    expect(closed.statusCode, JSON.stringify(closed.body)).toBe(200)
+                  }
+                })
+              }
+              expect(windows.map((w: any) => w.mode)).toEqual(['execution_verified_closed', 'execution_closed_unverified'])
+              const [puller, runbook] = windows
+              // Calibration: the heartbeat ran before the first close and again between the two (the runbook leg is not vacuous).
+              expect(events.filter((e: any) => e.heartbeatLike && e.ok && e.at < puller.start).length, 'calibration: heartbeats before the puller close').toBeGreaterThan(0)
+              expect(events.filter((e: any) => e.heartbeatLike && e.ok && e.at > puller.end && e.at < runbook.start).length, 'calibration: heartbeats between the two closes').toBeGreaterThan(0)
+              // Per close window: no heartbeat attempted while it held the lock row, none failed.
+              for (const w of windows) {
+                const within = (e: any) => e.at >= w.start && e.at <= w.end
+                expect(events.filter((e: any) => e.heartbeatLike && within(e)).length, `${w.mode}: no heartbeat attempted while the close held the lock row`).toBe(0)
+                expect(events.filter((e: any) => !e.ok && within(e)).map((e: any) => [e.code, e.ms]), `${w.mode}: no lock statement failed inside the close`).toEqual([])
+              }
+              expect(events.filter((e: any) => !e.ok).map((e: any) => [e.code, e.ms]), 'no heartbeat queued behind a close and timed out').toEqual([])
+              expect(warnings.filter((w: any) => /heartbeat failed/.test(w.msg)).length).toBe(0)
+            }, 300000)
+          })
+        })
+
+        // 批次标识 BI-2 (register R-65; design §8.2-§8.6, §9, §13) — the per-sheet INSTALL on the REAL stack: the real host (its
+        // repair transaction, BI-5's landing and layout primitives), the real lock (the install's lease, its holder assert inside
+        // every ledger transaction, the host write fence on every patch), the real ledger over migration 105 and the real route.
+        // Added to THIS stack beside the BI-1b block (P2-20). Values-free: synthetic, per-run ids; per-tenant DELETEs only.
+        //   BI-R6  U06 (C09 shape, R3): two pulls with the switch OFF (batch 1, then batch 2 ⊃ batch 1), then the install =>
+        //          首次 / 本次 with 推定 exactly as §8.3's customer shape, a person-created row untouched and counted, two
+        //          inferred ledger rows closed / backfill, the sheet backfilled with count 2, and the next live pull is batch 3
+        //   BI-R8  additivity: every pre-existing field row byte-identical; the host default view row untouched
+        //   BI-R10 every non-band cell of every row byte-identical across the install (the archive / run stamps included)
+        //   BI-R12 the landing: the sheet's first view is prep-fill after the install
+        //   BI-R9  crash continuation: a host that fails after two real patches, then a re-run with the persisted digest =>
+        //          labels byte-identical to an uninterrupted control sheet
+        //   BI-R13 a gap pass after a switch-off period: the live batch's rows untouched, an appended inferred batch for the
+        //          rows created while off (the GAP-C09 carry), the count after both
+        //   BI-R-WL while an install holds the sheet, the real dry-run answers 409 WRITE_LOCKED naming pull_batch_install (the
+        //          shape the scheduled pull skips)
+        //   BI-R11 born ready over an unreadable ledger: the create answers the legacy shape (ledger_unreadable), a pull
+        //          afterwards is unaffected
+        //   BI-R18 (P2-18) an extension re-run in another history mode than the persisted run: 409 history_mode_changed
+        //          before any cell write; the persisted mode resolves (BI-R14 is the pull-batch file's zombie allocate)
+        //   BI-R19 (R-65 / R-89) a RIGHT band ensured while the real template-column repair holds the canonical write fence
+        //          waits on the fence and lands after the repaired columns and a person column above every known id; re-created
+        //          under a person column above EVERY column (known ids included) it lands after that column too
+        //   Y8-C-A (R-89 × R-65) a pre-Y8 sheet (the two Y8 columns missing) with an ext_ column and a person column: the
+        //          Y8 repair route appends the two after both (max + 1 + i, locked); the RIGHT install then lands the band
+        //          after every column — no shared order, no existing column and no non-band cell changed
+        //   Y8-C-B (R-89 × R-65) a pre-Y8 sheet that carries orphan RIGHT band columns (no ledger row): the install dry_run
+        //          refuses exactly plm_lock_required; the repair appends the two AFTER the band (max + 1 + i, inserted
+        //          locked), the band's rows and orders untouched, the lock check missing 0; the dry_run is then a clean
+        //          first install with the placement fixed right, and the install keeps every field row byte-identical
+        //   Y8-C-B2 (R-89 × R-65) a sheet that went through the REAL right install (a resolved ledger row) and then lost the
+        //          two Y8 columns: the dry_run is a noop refusing plm_lock_required + nothing_to_install; the repair appends
+        //          the two after the band; the dry_run is then a noop refusing nothing_to_install only; after a switch-off
+        //          pull the gap pass installs with the placement fixed right, every field row byte-identical
+        //   Y8-C-C (R-89 × R-65, #6828) the repair, THEN a person column, then the RIGHT install: the band lands after the
+        //          person column (the pre-#6828 counter-example — a max over the known ids put the band on its order)
+        describe('BI-2 pull-batch install, gap pass and born ready (real Postgres, real lock, real ledger, real host)', () => {
+          const pullBatchStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-pull-batch-store.cjs')) as any
+          const templatesLib = require(path.join(PLUGIN_LIB, 'stock-preparation-templates.cjs')) as any
+          const PULL_SWITCH = 'STOCK_PREP_PULL_BATCH_ENABLED'
+          const INSTALL_PATH = '/api/integration/stock-preparation/projects/:projectNo/target/pull-batch'
+          const inferred = (n: number) => new RegExp(`^(第${n}批（推定，\\d{4}-\\d{2}-\\d{2}）|Batch ${n} \\(inferred, \\d{4}-\\d{2}-\\d{2}\\))$`)
+          const live = (n: number) => new RegExp(`^(第${n}批（\\d{4}-\\d{2}-\\d{2}）|Batch ${n} \\(\\d{4}-\\d{2}-\\d{2}\\))$`)
+          const tenants: string[] = []
+          afterAll(async () => {
+            for (const tenantId of tenants) {
+              for (const table of ['integration_stock_prep_pull_batch_execution', 'integration_stock_prep_pull_batch', 'integration_stock_prep_pull_batch_sheet', 'integration_stock_prep_pull_batch_settings', 'integration_stock_prep_audit']) {
+                await q(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]).catch(() => {})
+              }
+            }
+          })
+          // The pull-batch switch on / off; the project-sheets switch on throughout (the install route answers 404 without it).
+          async function withPull<T>(on: boolean, fn: () => Promise<T>): Promise<T> {
+            const before = { pull: process.env[PULL_SWITCH], sheets: process.env[SWITCH] }
+            if (on) process.env[PULL_SWITCH] = 'true'
+            else delete process.env[PULL_SWITCH]
+            process.env[SWITCH] = 'true'
+            try {
+              return await fn()
+            } finally {
+              if (before.pull === undefined) delete process.env[PULL_SWITCH]; else process.env[PULL_SWITCH] = before.pull
+              if (before.sheets === undefined) delete process.env[SWITCH]; else process.env[SWITCH] = before.sheets
+            }
+          }
+          async function installStack(label: string, { born = false, failingLedger = false, register = true }: { born?: boolean; failingLedger?: boolean; register?: boolean } = {}) {
+            const ledgerDb = createDb({ database: createProductionPluginContext().api.database })
+            const refusing = failingLedger
+              ? { ...ledgerDb, select: async () => { throw Object.assign(new Error('refused'), { code: '42501' }) }, selectOne: async () => { throw Object.assign(new Error('refused'), { code: '42501' }) } }
+              : ledgerDb
+            const store = pullBatchStoreLib.createStockPreparationPullBatchStore({ db: refusing })
+            const st: any = await s3aStack(label, { pilot: false, register, serviceExtras: { stockPreparationPullBatchStore: store } })
+            tenants.push(st.tenantId)
+            const physical = (fieldId: string) => st.multitable.provisioning.getFieldId(st.projectId, st.objectId, fieldId)
+            if (born) {
+              await st.multitable.provisioning.ensureMissingObjectFields({
+                projectId: st.projectId,
+                objectId: st.objectId,
+                fields: templatesLib.pullBatchBandFieldDescriptors({ locale: 'zh-CN', placement: 'left' }).map((descriptor: any) => ({ ...descriptor, property: { ...descriptor.property } })),
+              })
+              const seed = pullBatchStoreLib.createStockPreparationPullBatchStore({ db: ledgerDb })
+              await ledgerDb.transaction((trx: any) => seed.createSheetRowWithin(trx, { tenantId: st.tenantId, sheetId: st.sheetId, projectNo: st.projectNo, historyStatus: 'born_empty', labelLocale: 'zh-CN', settings: { firstPullBatchRule: 'material', labelFormat: 'ordinal_date' } }))
+            }
+            const band = [physical('pullBatch'), physical('firstPullBatch')]
+            const cells = async () => (await st.rows()).map((row: any) => ({
+              id: row.id,
+              part: row.data[physical('componentSourceId')],
+              path: row.data[physical('path')],
+              active: row.data[physical('active')],
+              first: row.data[physical('firstPullBatch')] ?? null,
+              current: row.data[physical('pullBatch')] ?? null,
+            }))
+            const shape = async () => (await cells()).map(({ id: _id, ...rest }: any) => rest).sort((a: any, b: any) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+            const nonBand = async () => (await st.rows()).map((row: any) => {
+              const data = { ...row.data }
+              for (const id of band) delete data[id]
+              return [row.id, data]
+            })
+            const pull = async () => {
+              const dry = await st.dryRun()
+              expect(dry.statusCode, JSON.stringify(dry.body)).toBe(200)
+              const applied = await st.apply(st.users.puller, dry.body.data.dryRunToken)
+              expect(applied.statusCode, JSON.stringify(applied.body)).toBe(200)
+              return applied
+            }
+            const post = (body: any) => withPull(true, () => callRoute(st.routes, 'POST', INSTALL_PATH, { user: st.users.admin, params: { projectNo: st.projectNo }, body: { confirmProjectNo: st.projectNo, ...body }, query: {} }))
+            const install = async (extra: any = {}) => {
+              const dry = await post({ mode: 'dry_run' })
+              expect(dry.statusCode, JSON.stringify(dry.body)).toBe(200)
+              const answer = await post({ mode: 'install', approvalRef: 'R-65', planDigest: dry.body.data.planDigest, confirmHistoricalBatchCount: dry.body.data.requires.confirmHistoricalBatchCount.inferred, ...extra })
+              return { dry, answer }
+            }
+            const sheetRow = async () => (await q('SELECT history_status, history_batch_count, history_mode, band_placement, landing_mode FROM integration_stock_prep_pull_batch_sheet WHERE tenant_id = $1', [st.tenantId])).rows[0] || null
+            const batches = async () => (await q('SELECT batch_no, origin, status, closed_reason, evidence FROM integration_stock_prep_pull_batch WHERE tenant_id = $1 ORDER BY batch_no', [st.tenantId])).rows
+            return { st, physical, cells, shape, nonBand, pull, post, install, sheetRow, batches, store }
+          }
+          // Batch 1, then batch 2 (P-001 ⊃ S-001, plus N-001), both with the switch OFF: rows land blank.
+          async function twoOffPulls(k: any) {
+            await withPull(false, async () => {
+              k.st.state.data = CF.firstPullSource()
+              await k.pull()
+              k.st.state.data = CF.secondPullSource()
+              await k.pull()
+            })
+          }
+
+          test('BI-R6 / BI-R8 / BI-R10 / BI-R12 U06 on the real stack: two switch-off pulls, then the install — 首次 / 本次 with 推定, a person row untouched, two inferred batches, every other cell and field byte-identical, prep-fill first, the next live pull is batch 3', async () => {
+            const k = await installStack('bi2r6')
+            await twoOffPulls(k)
+            // A person-created row (a right-click copy of an S-001 row): never evidence, never labelled.
+            const source = (await k.st.rows()).find((row: any) => row.data[k.physical('componentSourceId')] === 'S-001')
+            const person = await k.st.multitable.records.createRecord({ sheetId: k.st.sheetId, data: { ...source.data, [k.physical('idempotencyKey')]: `person-copy-${TOKEN}` } })
+            await q('UPDATE meta_records SET created_by = $2 WHERE id = $1', [person.id, 'u_person_syn'])
+            const fieldsBefore = (await q('SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY id', [k.st.sheetId])).rows
+            const defaultViewId = k.st.multitable.provisioning.getObjectViewId(k.st.projectId, k.st.objectId, 'default')
+            const viewBefore = (await q('SELECT * FROM meta_views WHERE id = $1', [defaultViewId])).rows
+            const cellsBefore = await k.nonBand()
+            const { dry, answer } = await k.install()
+            expect(dry.body.data.plan.K, JSON.stringify(dry.body.data.plan)).toBe(2)
+            expect(dry.body.data.classes.person).toBe(1)
+            expect(answer.statusCode, JSON.stringify(answer.body)).toBe(200)
+            expect(answer.body.data).toMatchObject({ resolved: true, historyStatus: 'backfilled', historyBatchCount: 2, firstLiveBatchNo: 3, generationBumped: true })
+            expect(JSON.stringify(answer.body).includes(k.st.projectNo)).toBe(false)
+            const rows = await k.cells()
+            const old = rows.filter((row: any) => row.active === false && row.id !== person.id)
+            const fresh = rows.filter((row: any) => row.active !== false && row.id !== person.id)
+            expect(old.length).toBe(4)
+            for (const row of old) {
+              expect(row.current, JSON.stringify(row)).toMatch(inferred(1))
+              expect(row.first, JSON.stringify(row)).toMatch(inferred(1))
+            }
+            for (const row of fresh) {
+              expect(row.current, JSON.stringify(row)).toMatch(inferred(2))
+              expect(row.first, JSON.stringify(row)).toMatch(['P-001', 'N-001'].includes(row.part) ? inferred(2) : inferred(1))
+            }
+            const personAfter = rows.find((row: any) => row.id === person.id)
+            expect([personAfter.first, personAfter.current]).toEqual([null, null])
+            expect((await k.batches()).map((row: any) => [row.batch_no, row.origin, row.status, row.closed_reason])).toEqual([[1, 'backfill_inferred', 'closed', 'backfill'], [2, 'backfill_inferred', 'closed', 'backfill']])
+            expect(await k.sheetRow()).toMatchObject({ history_status: 'backfilled', history_batch_count: 2, history_mode: 'inferred', band_placement: 'left', landing_mode: 'promote_prep_fill' })
+            // BI-R8 / BI-R10: additive only.
+            const fieldsAfter = (await q('SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY id', [k.st.sheetId])).rows
+            const bandIds = [k.physical('pullBatch'), k.physical('firstPullBatch')]
+            expect(fieldsAfter.filter((row: any) => !bandIds.includes(row.id))).toEqual(fieldsBefore)
+            expect(fieldsAfter.filter((row: any) => bandIds.includes(row.id))).toHaveLength(2)
+            expect((await q('SELECT * FROM meta_views WHERE id = $1', [defaultViewId])).rows).toEqual(viewBefore)
+            expect(await k.nonBand()).toEqual(cellsBefore)
+            // BI-R12: the landing.
+            const first = (await q('SELECT id FROM meta_views WHERE sheet_id = $1 ORDER BY created_at ASC LIMIT 1', [k.st.sheetId])).rows[0]
+            expect(first.id).toBe(k.st.multitable.provisioning.getObjectViewId(k.st.projectId, k.st.objectId, 'prep-fill'))
+            // The audit rows: started + installed, under project_target_create, the project number in project_id only.
+            const audits = (await q('SELECT action, mode, detail::text AS detail FROM integration_stock_prep_audit WHERE tenant_id = $1 AND mode LIKE $2 ORDER BY created_at, id', [k.st.tenantId, 'pull_batch_%'])).rows
+            expect(audits.map((row: any) => [row.action, row.mode])).toEqual([['project_target_create', 'pull_batch_install_started'], ['project_target_create', 'pull_batch_installed']])
+            for (const row of audits) expect(row.detail.includes(k.st.projectNo)).toBe(false)
+            // The next live pull (switch ON, a new material) is batch 3.
+            await withPull(true, async () => {
+              k.st.state.data = CF.secondPullSource({ extraOrders: [{ part: 'X-NEW', qty: 1 }], parts: [...CF.PARTS, CF.part('X-NEW', 'F400-1', 'Fresh')] })
+              const applied = await k.pull()
+              expect(applied.body.data.pullBatch, JSON.stringify(applied.body.data.pullBatch)).toMatchObject({ stamped: true, batchNo: 3 })
+            })
+          }, 300000)
+
+          test('BI-R9 crash continuation on real PG: a host that fails after two real patches, then a re-run with the persisted digest => labels byte-identical to an uninterrupted control sheet', async () => {
+            const control = await installStack('bi2r9c')
+            await twoOffPulls(control)
+            const done = await control.install()
+            expect(done.answer.body.data.resolved, JSON.stringify(done.answer.body)).toBe(true)
+            const k = await installStack('bi2r9')
+            await twoOffPulls(k)
+            const dry = await k.post({ mode: 'dry_run' })
+            const records = k.st.multitable.records
+            const patch = records.patchRecord
+            let patched = 0
+            records.patchRecord = async (input: any) => {
+              if (patched >= 2) throw Object.assign(new Error('synthetic host failure'), { code: 'SYNTHETIC_HOST_DOWN' })
+              patched += 1
+              return patch.call(records, input)
+            }
+            let crashed: any
+            try {
+              crashed = await k.post({ mode: 'install', approvalRef: 'R-65', planDigest: dry.body.data.planDigest, confirmHistoricalBatchCount: 2 })
+            } finally {
+              records.patchRecord = patch
+            }
+            expect(crashed.statusCode, JSON.stringify(crashed.body)).toBeGreaterThanOrEqual(500)
+            expect((await k.sheetRow()).history_status).toBe('installing')
+            const again = await k.post({ mode: 'dry_run' })
+            expect(again.body.data).toMatchObject({ run: 'continue', planDigest: dry.body.data.planDigest })
+            const resumed = await k.post({ mode: 'install', approvalRef: 'R-65', planDigest: again.body.data.planDigest, confirmHistoricalBatchCount: 2 })
+            expect(resumed.statusCode, JSON.stringify(resumed.body)).toBe(200)
+            expect(resumed.body.data).toMatchObject({ run: 'continue', resolved: true })
+            expect(await k.shape()).toEqual(await control.shape())
+          }, 300000)
+
+          test('BI-R13 a gap pass after a switch-off period: the live batch untouched, an appended inferred batch for the off-period rows (GAP-C09 carry), the count after both; BI-R-WL the dry-run under an install-held lease answers WRITE_LOCKED pull_batch_install', async () => {
+            const k = await installStack('bi2r13', { born: true })
+            await withPull(true, async () => {
+              k.st.state.data = CF.firstPullSource()
+              const applied = await k.pull()
+              expect(applied.body.data.pullBatch).toMatchObject({ stamped: true, batchNo: 1 })
+            })
+            await withPull(false, async () => {
+              k.st.state.data = CF.secondPullSource()
+              await k.pull()
+            })
+            // The live batch's rows as the off-period pull left them (swept inactive, never re-stamped).
+            const liveBefore = (await k.cells()).filter((row: any) => row.current !== null)
+            expect(liveBefore).toHaveLength(4)
+            // BI-R-WL: while an install holds the sheet, the real dry-run precheck names the holder's purpose.
+            await k.st.lock.withProjectWriteLease(k.st.key, { purpose: 'pull_batch_install', runId: `pull-batch-install:wl-${TOKEN}`, tenantId: k.st.tenantId }, async () => {
+              const held = await k.st.dryRun()
+              expect(held.statusCode, JSON.stringify(held.body)).toBe(409)
+              expect(held.body.error.code).toBe('STOCK_PREP_PROJECT_WRITE_LOCKED')
+              expect(held.body.error.details.holderPurpose).toBe('pull_batch_install')
+            })
+            const { dry, answer } = await k.install()
+            expect(dry.body.data).toMatchObject({ run: 'gap_pass' })
+            expect(dry.body.data.plan).toMatchObject({ base: 1, K: 1 })
+            expect(dry.body.data.fixedPoints.conflicting).toBe(0)
+            expect(answer.statusCode, JSON.stringify(answer.body)).toBe(200)
+            expect(answer.body.data).toMatchObject({ resolved: true, historyBatchCount: 2, firstLiveBatchNo: 3 })
+            const after = await k.cells()
+            for (const row of liveBefore) expect(after.find((entry: any) => entry.id === row.id)).toEqual(row)
+            const gapRows = after.filter((row: any) => !liveBefore.some((entry: any) => entry.id === row.id))
+            expect(gapRows).toHaveLength(6)
+            for (const row of gapRows) {
+              expect(row.current, JSON.stringify(row)).toMatch(inferred(2))
+              expect(row.first, JSON.stringify(row)).toMatch(['P-001', 'N-001'].includes(row.part) ? inferred(2) : live(1))
+            }
+            expect((await k.batches()).map((row: any) => [row.batch_no, row.origin, row.status])).toEqual([[1, 'live', 'closed'], [2, 'backfill_inferred', 'closed']])
+            expect(await k.sheetRow()).toMatchObject({ history_status: 'backfilled', history_batch_count: 2 })
+          }, 300000)
+
+          test('BI-R11 born ready over an unreadable ledger: the create answers the legacy shape (ledger_unreadable), no ledger row, and a pull afterwards is unaffected', async () => {
+            const k = await installStack('bi2r11', { failingLedger: true, register: false })
+            const created = await withPull(true, () => callRoute(k.st.routes, 'POST', '/api/integration/stock-preparation/projects/:projectNo/target', { user: k.st.users.puller, params: { projectNo: k.st.projectNo }, body: {}, query: {} }))
+            expect([200, 201]).toContain(created.statusCode)
+            expect(created.body.data.pullBatchBand, JSON.stringify(created.body.data)).toEqual({ installed: false, landingPromoted: false, reason: 'ledger_unreadable' })
+            expect(await k.sheetRow()).toBeNull()
+            const off = await withPull(false, async () => {
+              k.st.state.data = CF.firstPullSource()
+              return k.pull()
+            })
+            expect(off.statusCode).toBe(200)
+          }, 300000)
+
+          // Review fix round 1 (P2-18; the verifier's VR4): an unknown-mode install killed at its first patch, rows created
+          // while the switch is off, then an INFERRED re-run carrying the extension digest. The real route refuses the mode
+          // change 409 PLAN_CHANGED history_mode_changed BEFORE any cell write (as the plain continue path does); the dry-run
+          // names the persisted mode, and the re-run in that mode installs the extension and resolves.
+          test('BI-R18 (P2-18) an extension re-run in another history mode than the persisted run is refused before any cell write on real PG; the persisted mode resolves', async () => {
+            const k = await installStack('bi2r18')
+            await withPull(false, async () => { k.st.state.data = CF.firstPullSource(); await k.pull() })
+            const dry = await k.post({ mode: 'dry_run', historyMode: 'unknown' })
+            expect(dry.statusCode, JSON.stringify(dry.body)).toBe(200)
+            const records = k.st.multitable.records
+            const patch = records.patchRecord
+            records.patchRecord = async () => { throw Object.assign(new Error('synthetic kill'), { code: 'SYNTHETIC_KILL' }) }
+            try { await k.post({ mode: 'install', approvalRef: 'R-65', planDigest: dry.body.data.planDigest, confirmHistoricalBatchCount: 0, historyMode: 'unknown' }) } finally { records.patchRecord = patch }
+            expect((await k.sheetRow()).history_status).toBe('installing')
+            await withPull(false, async () => { k.st.state.data = CF.secondPullSource(); await k.pull() })
+            const next = await k.post({ mode: 'dry_run' })
+            expect(next.statusCode, JSON.stringify(next.body)).toBe(200)
+            expect(next.body.data.run).toBe('continue')
+            expect(next.body.data.extension).not.toBeNull()
+            expect(next.body.data.requires.historyMode).toBe('unknown')
+            const labelled = async () => (await k.cells()).filter((c: any) => c.current !== null || c.first !== null).length
+            const refused = await k.post({ mode: 'install', approvalRef: 'R-65', planDigest: next.body.data.extension.planDigest, confirmHistoricalBatchCount: next.body.data.extension.K })
+            expect(refused.statusCode, JSON.stringify(refused.body)).toBe(409)
+            expect(refused.body.error).toMatchObject({ code: 'STOCK_PREP_PULL_BATCH_PLAN_CHANGED', details: { reason: 'history_mode_changed' } })
+            expect(await labelled(), 'a refused history-mode change writes nothing').toBe(0)
+            expect((await k.sheetRow()).history_status).toBe('installing')
+            const resumed = await k.post({ mode: 'install', approvalRef: 'R-65', planDigest: next.body.data.extension.planDigest, confirmHistoricalBatchCount: 0, historyMode: 'unknown' })
+            expect(resumed.statusCode, JSON.stringify(resumed.body)).toBe(200)
+            expect(resumed.body.data).toMatchObject({ run: 'continue', resolved: true })
+            expect((await k.sheetRow()).history_mode).toBe('unknown')
+            expect(await labelled()).toBeGreaterThan(0)
+          }, 300000)
+
+          // R-65 / R-89 (Y7 close-out): the band's RIGHT order is the whole-sheet max read under the canonical write fence.
+          // The holder is the REAL Y7 repair (reconcileFrozenTemplateColumnsOnObject, apply) over the production plugin-scoped
+          // host, frozen right after its INSERT of the two re-added template columns — still inside its transaction, so it
+          // holds the fence. The band ensure (the install's own ensureBandColumns over the same host) then has to WAIT on the
+          // fence; once the repair commits it lands after the repaired columns AND after a person-added column whose order
+          // is above every known id. The earlier rule (max over the KNOWN ids, read before the fence) put the band before
+          // the person column, on orders below the repaired tail.
+          test('BI-R19 (R-65 / R-89) a right band ensured while a template-column repair holds the write fence waits for it and lands after the repaired columns and a person column above every known id: no shared order, nothing else moves', async () => {
+            const installLib = require(path.join(PLUGIN_LIB, 'stock-preparation-pull-batch-install.cjs')) as any
+            const targetProvisioningLib = require(path.join(PLUGIN_LIB, 'stock-preparation-target-provisioning.cjs')) as any
+            const FENCE = 'MULTITABLE_ENABLE_WRITER_FENCE'
+            const k = await installStack('bi2r19')
+            const st = k.st
+            const prov = st.multitable.provisioning
+            const templateIds: string[] = templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id)
+            const tail = templateIds.slice(-2)
+            const resolvedTail = await prov.resolveExistingObjectFieldIds({ projectId: st.projectId, objectId: st.objectId, fieldIds: tail })
+            const tailPhysical = tail.map((id) => resolvedTail[id])
+            expect(tailPhysical.every((id) => typeof id === 'string')).toBe(true)
+            const bandPhysical = [k.physical('firstPullBatch'), k.physical('pullBatch')]
+            const maxOrder = async () => Number((await q('SELECT MAX("order") AS m FROM meta_fields WHERE sheet_id = $1', [st.sheetId])).rows[0].m)
+            const orderOf = async (ids: string[]) => {
+              const rows = (await q('SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [st.sheetId, ids])).rows
+              const byId = new Map(rows.map((row: any) => [String(row.id), Number(row.order)]))
+              return ids.map((id) => byId.get(id))
+            }
+            const fieldRows = async () => new Map<string, string>(
+              (await q('SELECT id, row_to_json(f)::text AS text FROM meta_fields f WHERE sheet_id = $1 ORDER BY id', [st.sheetId])).rows.map((row: any) => [String(row.id), String(row.text)]),
+            )
+            // An aged sheet (the template's last two columns missing) and a person's column (a random id) above every known id.
+            expect((await q('DELETE FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [st.sheetId, tailPhysical])).rowCount).toBe(2)
+            expect((await orderOf(bandPhysical)).every((order) => order === undefined), 'precondition: no band yet').toBe(true)
+            const maxAged = await maxOrder()
+            const personId = `fld_person_${TOKEN}_r19`
+            await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [personId, st.sheetId, 'Person column', 'string', '{}', maxAged + 10])
+            const settledBefore = await fieldRows()
+
+            const fenceBefore = process.env[FENCE]
+            process.env[FENCE] = 'true'
+            let releaseRepair: () => void = () => {}
+            const repairGate = new Promise<void>((resolve) => { releaseRepair = resolve })
+            let repairHolds: () => void = () => {}
+            const repairHolding = new Promise<void>((resolve) => { repairHolds = resolve })
+            // The repair, frozen INSIDE its transaction right after its INSERT (it took the fence in readObjectMaxFieldOrder).
+            const holdingProvisioning = {
+              ...prov,
+              runObjectFieldsRepairTransaction: (fn: any) => prov.runObjectFieldsRepairTransaction((tx: any) => fn({
+                ...tx,
+                ensureMissingObjectFields: async (input: any) => {
+                  const out = await tx.ensureMissingObjectFields(input)
+                  repairHolds()
+                  await repairGate
+                  return out
+                },
+              })),
+            }
+            const fenceWaiters = async () => Number((await q(
+              `SELECT COUNT(*)::int AS n FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'
+                  AND pid <> pg_backend_pid() AND query LIKE '%pg_advisory_xact_lock%'`,
+            )).rows[0].n)
+            let repair: Promise<any> | null = null
+            let bandEnsure: Promise<any> | null = null
+            const observed: Record<string, unknown> = {}
+            try {
+              repair = targetProvisioningLib.reconcileFrozenTemplateColumnsOnObject({ provisioning: holdingProvisioning, projectId: st.projectId, objectId: st.objectId, expectedSheetId: st.sheetId, apply: true, locale: 'zh-CN' })
+              repair!.catch(() => {})
+              await Promise.race([repairHolding, repair, new Promise((_, reject) => setTimeout(() => reject(new Error('the repair never reached its INSERT')), 30000))])
+              bandEnsure = installLib.__internals.ensureBandColumns({
+                deps: {
+                  provisioning: prov,
+                  projectId: st.projectId,
+                  target: { objectId: st.objectId },
+                  band: { fieldIds: { pullBatch: k.physical('pullBatch'), firstPullBatch: k.physical('firstPullBatch') } },
+                  knownFieldIds: templateIds,
+                  bandDescriptors: templatesLib.pullBatchBandFieldDescriptors,
+                },
+                keys: ['pullBatch', 'firstPullBatch'],
+                placement: 'right',
+                locale: 'zh-CN',
+              })
+              bandEnsure!.catch(() => {})
+              // The band ensure parks on the fence (bounded poll; the final orders are the primary assertion).
+              const started = Date.now()
+              while (Date.now() - started < 15000 && (await fenceWaiters()) === 0) await new Promise((resolve) => setTimeout(resolve, 25))
+              observed.bandWaitedOnFence = (await fenceWaiters()) > 0
+              observed.bandAbsentWhileRepairHolds = (await orderOf(bandPhysical)).every((order) => order === undefined)
+            } finally {
+              releaseRepair()
+              if (fenceBefore === undefined) delete process.env[FENCE]
+              else process.env[FENCE] = fenceBefore
+            }
+            const [repaired, banded] = await Promise.allSettled([repair!, bandEnsure!])
+            expect(repaired.status, JSON.stringify(repaired)).toBe('fulfilled')
+            expect(banded.status, JSON.stringify(banded)).toBe('fulfilled')
+            expect((repaired as PromiseFulfilledResult<any>).value.addedFieldIds).toEqual(tail)
+            expect((banded as PromiseFulfilledResult<any>).value.added).toBe(2)
+            expect(observed.bandWaitedOnFence, 'the band ensure waited on the canonical fence the repair held').toBe(true)
+            expect(observed.bandAbsentWhileRepairHolds, 'no band column while the repair holds the fence').toBe(true)
+
+            const personOrder = maxAged + 10
+            expect(await orderOf(tailPhysical), 'the repair appends after the person column (Y7, max + 1 + i)').toEqual([personOrder + 1, personOrder + 2])
+            expect(await orderOf(bandPhysical), 'the band lands after the repaired columns: the fenced whole-sheet max + 1 / + 2').toEqual([personOrder + 3, personOrder + 4])
+            const shared = (await q('SELECT "order", COUNT(*) AS n FROM meta_fields WHERE sheet_id = $1 GROUP BY "order" HAVING COUNT(*) > 1', [st.sheetId])).rows
+            expect(shared, 'no two columns share an order').toEqual([])
+            const grid = (await q('SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC', [st.sheetId])).rows.map((row: any) => String(row.id))
+            expect(grid.slice(-5), 'the grid: … person column, the repaired tail, then the band').toEqual([personId, ...tailPhysical, ...bandPhysical])
+            const after = await fieldRows()
+            for (const [id, text] of settledBefore) expect(after.get(id), `meta_fields ${id} byte-identical`).toBe(text)
+            expect(after.size).toBe(settledBefore.size + 4)
+
+            // Leg 2 — a person column above EVERY column, known ids included (the band re-created on the same sheet): only
+            // the whole-sheet max puts the band after it; a max over the known ids (template ∪ band) would land on
+            // tail + 1 / + 2, before the person column.
+            expect((await q('DELETE FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [st.sheetId, bandPhysical])).rowCount).toBe(2)
+            const personTopId = `fld_person_${TOKEN}_r19top`
+            const personTopOrder = (await maxOrder()) + 20
+            await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [personTopId, st.sheetId, 'Person column (top)', 'string', '{}', personTopOrder])
+            const settledTop = await fieldRows()
+            const again = await installLib.__internals.ensureBandColumns({
+              deps: {
+                provisioning: prov,
+                projectId: st.projectId,
+                target: { objectId: st.objectId },
+                band: { fieldIds: { pullBatch: k.physical('pullBatch'), firstPullBatch: k.physical('firstPullBatch') } },
+                knownFieldIds: templateIds,
+                bandDescriptors: templatesLib.pullBatchBandFieldDescriptors,
+              },
+              keys: ['pullBatch', 'firstPullBatch'],
+              placement: 'right',
+              locale: 'zh-CN',
+            })
+            expect(again.added).toBe(2)
+            expect(await orderOf(bandPhysical), 'right = after the last column: the top person column + 1 / + 2').toEqual([personTopOrder + 1, personTopOrder + 2])
+            const gridTop = (await q('SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC', [st.sheetId])).rows.map((row: any) => String(row.id))
+            expect(gridTop.slice(-3)).toEqual([personTopId, ...bandPhysical])
+            const afterTop = await fieldRows()
+            for (const [id, text] of settledTop) expect(afterTop.get(id), `meta_fields ${id} byte-identical (leg 2)`).toBe(text)
+          }, 300000)
+
+          // Y8 (R-89) × the band (R-65, #6828), in sequence. Y8's two template columns (issueConfirmDate, projectSpecModel —
+          // the template's last two) reach an existing project sheet only through the REAL repair route (`POST
+          // …/options/sync`, addMissingColumns), inserted locked at the whole-sheet MAX(order) + 1 + i; a RIGHT band takes
+          // the whole-sheet max + 1 / + 2 read under the write fence. These cases inherit the run's fence setting (the
+          // ordering they pin needs no fence; BI-R19 pins the concurrent shape with the fence on).
+          const Y8_COLUMNS = ['issueConfirmDate', 'projectSpecModel']
+          const Y8_REPAIR_PATH = '/api/integration/stock-preparation/options/sync'
+          const y8Sheet = {
+            // Every meta_fields row of the sheet, byte for byte (the row as PostgreSQL serialises it).
+            fieldRows: async (sheetId: string) => new Map<string, string>(
+              (await q('SELECT id, row_to_json(f)::text AS text FROM meta_fields f WHERE sheet_id = $1 ORDER BY id', [sheetId])).rows.map((row: any) => [String(row.id), String(row.text)]),
+            ),
+            orders: async (sheetId: string) => new Map<string, number>(
+              (await q('SELECT id, "order" FROM meta_fields WHERE sheet_id = $1', [sheetId])).rows.map((row: any) => [String(row.id), Number(row.order)]),
+            ),
+            grid: async (sheetId: string) => (await q('SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC', [sheetId])).rows.map((row: any) => String(row.id)),
+            maxOrder: async (sheetId: string) => Number((await q('SELECT MAX("order") AS m FROM meta_fields WHERE sheet_id = $1', [sheetId])).rows[0].m),
+            shared: async (sheetId: string) => (await q('SELECT "order", COUNT(*)::int AS n FROM meta_fields WHERE sheet_id = $1 GROUP BY "order" HAVING COUNT(*) > 1 ORDER BY "order"', [sheetId])).rows,
+            lockOf: async (sheetId: string, id: string) => (await q('SELECT property FROM meta_fields WHERE sheet_id = $1 AND id = $2', [sheetId, id])).rows[0]?.property?.humanWriteLock ?? null,
+          }
+          const y8Repair = (st: any, body: Record<string, unknown>) => withPull(false, () => callRoute(st.routes, 'POST', Y8_REPAIR_PATH, { user: st.users.admin, body: { projectNo: st.projectNo, ...body }, query: {} }))
+          // A person's column (POST /fields mints a random id — never one of the known ids).
+          const y8PersonColumn = (st: any, id: string, order: number) => q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [id, st.sheetId, 'Person column', 'string', '{}', order])
+          // A first pull (switch off: rows land, no band), then the sheet aged to the pre-Y8 (33-column) template: the two
+          // Y8 columns leave meta_fields; their physical ids are the host's stable ids, so the repair re-creates exactly them.
+          async function y8PreY8Sheet(k: any) {
+            const st = k.st
+            const templateIds: string[] = templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id)
+            expect(templateIds.slice(-2), 'the Y8 columns are the template tail').toEqual(Y8_COLUMNS)
+            await withPull(false, async () => { st.state.data = CF.firstPullSource(); await k.pull() })
+            const physical = await y8DropColumns(k)
+            const maxAged = await y8Sheet.maxOrder(st.sheetId)
+            expect(maxAged, 'the 33-column template ends at its last index').toBe(templateIds.length - 3)
+            expect((await st.rows()).length, 'the aged sheet carries rows').toBeGreaterThan(0)
+            return { physical, maxAged, band: [k.physical('firstPullBatch'), k.physical('pullBatch')] }
+          }
+          // The two Y8 columns leave meta_fields (their physical ids answered first: the host's stable ids).
+          async function y8DropColumns(k: any): Promise<string[]> {
+            const st = k.st
+            const resolved = await st.multitable.provisioning.resolveExistingObjectFieldIds({ projectId: st.projectId, objectId: st.objectId, fieldIds: Y8_COLUMNS })
+            const physical: string[] = Y8_COLUMNS.map((id) => resolved[id])
+            expect(physical.every((id) => typeof id === 'string')).toBe(true)
+            expect((await q('DELETE FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [st.sheetId, physical])).rowCount).toBe(2)
+            return physical
+          }
+          // The repair's add answer: exactly the two added, and the route's lock pass after the add patched nothing (the
+          // INSERT already carried the lock — S3A-32's (B) shape) and found nothing missing.
+          function y8ExpectAdded(added: any) {
+            expect(added.statusCode, JSON.stringify(added.body)).toBe(200)
+            expect(added.body.data.columns.addedFieldIds).toEqual(Y8_COLUMNS)
+            expect(added.body.data.plmColumnLock, 'inserted locked: the lock pass after the add marks nothing').toMatchObject({ marked: 0, missing: 0 })
+          }
+          // The REAL install route with placement RIGHT (dry_run, then install with its digest), and what every right install
+          // must leave: the band at the whole-sheet max + 1 / + 2, after every other column, no shared order, every
+          // pre-existing meta_fields row byte-identical, exactly the two band rows added, every cell outside the band identical.
+          async function y8InstallRight(k: any, band: string[]) {
+            const st = k.st
+            const fieldsBefore = await y8Sheet.fieldRows(st.sheetId)
+            expect(band.some((id) => fieldsBefore.has(id)), 'precondition: no band yet').toBe(false)
+            const cellsBefore = await k.nonBand()
+            const maxBefore = await y8Sheet.maxOrder(st.sheetId)
+            const dry = await k.post({ mode: 'dry_run', placement: 'right' })
+            expect(dry.statusCode, JSON.stringify(dry.body)).toBe(200)
+            expect(dry.body.data.refusals).toEqual([])
+            expect(dry.body.data, 'a first install, no band yet, the placement asked for').toMatchObject({ run: 'first_install', columns: { pullBatch: false, firstPullBatch: false, placementApplied: false }, settings: { placement: 'right' } })
+            const answer = await k.post({ mode: 'install', approvalRef: 'R-65', planDigest: dry.body.data.planDigest, confirmHistoricalBatchCount: dry.body.data.requires.confirmHistoricalBatchCount.inferred, placement: 'right' })
+            expect(answer.statusCode, JSON.stringify(answer.body)).toBe(200)
+            expect(answer.body.data, 'the install resolved').toMatchObject({ run: 'first_install', resolved: true })
+            expect(answer.body.data.written.cells, 'the install wrote band cells').toBeGreaterThan(0)
+            expect((await k.sheetRow()).band_placement).toBe('right')
+            const orders = await y8Sheet.orders(st.sheetId)
+            expect(band.map((id) => orders.get(id)), 'the band at the whole-sheet max + 1 / + 2').toEqual([maxBefore + 1, maxBefore + 2])
+            expect([...orders].filter(([id]) => !band.includes(id)).every(([, order]) => order < maxBefore + 1), 'the band after every other column').toBe(true)
+            expect(await y8Sheet.shared(st.sheetId), 'no two columns share an order').toEqual([])
+            const after = await y8Sheet.fieldRows(st.sheetId)
+            for (const [id, text] of fieldsBefore) expect(after.get(id), `meta_fields ${id} byte-identical`).toBe(text)
+            expect([...after.keys()].filter((id) => !fieldsBefore.has(id)).sort()).toEqual([...band].sort())
+            expect(await k.nonBand(), 'every cell outside the band identical').toEqual(cellsBefore)
+          }
+
+          test('Y8-C-A (R-89 × R-65) a pre-Y8 sheet with an ext_ column and a person column: the Y8 repair appends the two after both (max + 1 + i, locked plm_system, nothing else moves); the RIGHT install then lands the band after every column — no shared order, no existing column or non-band cell changed', async () => {
+            const k = await installStack('y8ca')
+            const st = k.st
+            const { physical, maxAged, band } = await y8PreY8Sheet(k)
+            // A pack's ext_ column through the real host primitive, then a person's column.
+            await st.multitable.provisioning.ensureMissingObjectFields({ projectId: st.projectId, objectId: st.objectId, fields: [{ id: 'ext_site_note', name: 'Site note', type: 'string', order: maxAged + 1 }] })
+            const extId: string = (await st.multitable.provisioning.resolveExistingObjectFieldIds({ projectId: st.projectId, objectId: st.objectId, fieldIds: ['ext_site_note'] })).ext_site_note
+            expect(typeof extId).toBe('string')
+            const personId = `fld_person_${TOKEN}_y8ca`
+            await y8PersonColumn(st, personId, maxAged + 2)
+            const fieldsAged = await y8Sheet.fieldRows(st.sheetId)
+            const rowsAged = await st.rows()
+
+            const added = await y8Repair(st, { addMissingColumns: true })
+            y8ExpectAdded(added)
+            const repaired = await y8Sheet.orders(st.sheetId)
+            expect(physical.map((id) => repaired.get(id)), 'the repair appends after the ext_ and the person column: max + 1 + i').toEqual([maxAged + 3, maxAged + 4])
+            expect(await y8Sheet.shared(st.sheetId), 'no two columns share an order after the repair').toEqual([])
+            expect(await Promise.all(physical.map((id) => y8Sheet.lockOf(st.sheetId, id))), 'both locked when the route returns').toEqual(['plm_system', 'plm_system'])
+            const afterRepair = await y8Sheet.fieldRows(st.sheetId)
+            for (const [id, text] of fieldsAged) expect(afterRepair.get(id), `meta_fields ${id} byte-identical across the repair`).toBe(text)
+            expect([...afterRepair.keys()].filter((id) => !fieldsAged.has(id)).sort(), 'the repair adds exactly the two meta_fields rows').toEqual([...physical].sort())
+            expect(sameJson(await st.rows(), rowsAged), 'the repair changes no row').toBe(true)
+
+            await y8InstallRight(k, band)
+            expect((await y8Sheet.grid(st.sheetId)).slice(-6), 'the grid: … ext_, person, the Y8 two, then the band').toEqual([extId, personId, ...physical, ...band])
+          }, 300000)
+
+          test('Y8-C-B (R-89 × R-65) a pre-Y8 sheet that carries orphan RIGHT band columns without a ledger row: the install dry_run refuses exactly plm_lock_required; the Y8 repair appends the two AFTER the band (max + 1 + i, inserted locked plm_system), the band rows and orders untouched, the lock check missing 0; the dry_run is then a clean first install with the placement fixed right, and the install keeps every field row byte-identical', async () => {
+            const installLib = require(path.join(PLUGIN_LIB, 'stock-preparation-pull-batch-install.cjs')) as any
+            const k = await installStack('y8cb')
+            const st = k.st
+            const { physical, maxAged, band } = await y8PreY8Sheet(k)
+            // The band a pre-Y8 install left: the install's own band step (ensureBandColumns, RIGHT) over the real host.
+            // Columns only — this sheet has no pull-batch ledger row.
+            const banded = await installLib.__internals.ensureBandColumns({
+              deps: {
+                provisioning: st.multitable.provisioning,
+                projectId: st.projectId,
+                target: { objectId: st.objectId },
+                band: { fieldIds: { pullBatch: k.physical('pullBatch'), firstPullBatch: k.physical('firstPullBatch') } },
+                knownFieldIds: templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id),
+                bandDescriptors: templatesLib.pullBatchBandFieldDescriptors,
+              },
+              keys: ['pullBatch', 'firstPullBatch'],
+              placement: 'right',
+              locale: 'zh-CN',
+            })
+            expect(banded.added).toBe(2)
+            const bandedOrders = await y8Sheet.orders(st.sheetId)
+            const bandOrders = band.map((id) => bandedOrders.get(id))
+            expect(bandOrders, 'precondition: a right band after the 33-column tail').toEqual([maxAged + 1, maxAged + 2])
+            const fieldsBanded = await y8Sheet.fieldRows(st.sheetId)
+            const rowsBanded = await st.rows()
+
+            const refused = await k.post({ mode: 'dry_run' })
+            expect(refused.statusCode, JSON.stringify(refused.body)).toBe(200)
+            expect(refused.body.data.refusals).toEqual(['plm_lock_required'])
+            expect(refused.body.data.plmLock).toMatchObject({ missing: 2 })
+
+            const added = await y8Repair(st, { addMissingColumns: true })
+            y8ExpectAdded(added)
+            const repaired = await y8Sheet.orders(st.sheetId)
+            expect(physical.map((id) => repaired.get(id)), 'the Y8 two after the band: max + 1 + i').toEqual([maxAged + 3, maxAged + 4])
+            expect(band.map((id) => repaired.get(id)), 'the band keeps its orders').toEqual(bandOrders)
+            expect(await y8Sheet.shared(st.sheetId), 'no two columns share an order').toEqual([])
+            const afterRepair = await y8Sheet.fieldRows(st.sheetId)
+            for (const [id, text] of fieldsBanded) expect(afterRepair.get(id), `meta_fields ${id} byte-identical (the band rows included)`).toBe(text)
+            expect([...afterRepair.keys()].filter((id) => !fieldsBanded.has(id)).sort()).toEqual([...physical].sort())
+            expect(sameJson(await st.rows(), rowsBanded), 'the repair changes no row').toBe(true)
+            expect(await Promise.all(physical.map((id) => y8Sheet.lockOf(st.sheetId, id))), 'both locked when the route returns').toEqual(['plm_system', 'plm_system'])
+            const check = await y8Repair(st, { dryRun: true })
+            expect(check.statusCode, JSON.stringify(check.body)).toBe(200)
+            expect(check.body.data.plmColumnLock).toMatchObject({ checked: true, unmarked: 0, missing: 0 })
+
+            const fieldsRepaired = await y8Sheet.fieldRows(st.sheetId)
+            const { dry, answer } = await k.install()
+            expect(dry.body.data.refusals).toEqual([])
+            expect(dry.body.data.plmLock).toMatchObject({ missing: 0, unmarked: 0 })
+            expect(dry.body.data, 'no ledger row: a first install over the existing band, its placement a fact').toMatchObject({ run: 'first_install', columns: { pullBatch: true, firstPullBatch: true, placementApplied: true }, requires: { placement: 'fixed' }, settings: { placement: 'right' } })
+            expect(answer.statusCode, JSON.stringify(answer.body)).toBe(200)
+            expect(answer.body.data, 'the install resolved').toMatchObject({ run: 'first_install', resolved: true })
+            expect(answer.body.data.written.cells, 'the install wrote band cells').toBeGreaterThan(0)
+            expect((await k.sheetRow()).band_placement).toBe('right')
+            const installed = await y8Sheet.orders(st.sheetId)
+            expect(band.map((id) => installed.get(id)), 'the install keeps the band where it is').toEqual(bandOrders)
+            expect(physical.map((id) => installed.get(id))).toEqual([maxAged + 3, maxAged + 4])
+            expect(await y8Sheet.shared(st.sheetId)).toEqual([])
+            const afterInstall = await y8Sheet.fieldRows(st.sheetId)
+            for (const [id, text] of fieldsRepaired) expect(afterInstall.get(id), `meta_fields ${id} byte-identical across the install (the band and the Y8 rows included)`).toBe(text)
+            expect([...afterInstall.keys()].filter((id) => !fieldsRepaired.has(id)), 'the install adds no meta_fields row').toEqual([])
+          }, 300000)
+
+          test('Y8-C-B2 (R-89 × R-65) a sheet that went through the REAL right install (a resolved ledger row), then lost the two Y8 columns: the dry_run is a noop refusing plm_lock_required and nothing_to_install; the Y8 repair appends the two after the band (inserted locked), nothing else changes; the dry_run is then a noop refusing nothing_to_install only; after a switch-off pull the gap pass installs with the placement fixed right and every field row byte-identical', async () => {
+            const k = await installStack('y8cb2')
+            const st = k.st
+            const templateIds: string[] = templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id)
+            expect(templateIds.slice(-2), 'the Y8 columns are the template tail').toEqual(Y8_COLUMNS)
+            const band = [k.physical('firstPullBatch'), k.physical('pullBatch')]
+            // The full-template sheet, a first pull (switch off), then the REAL right install: the ledger row it resolves is
+            // the one a pre-Y8 install would have left.
+            await withPull(false, async () => { st.state.data = CF.firstPullSource(); await k.pull() })
+            const maxFull = await y8Sheet.maxOrder(st.sheetId)
+            expect(maxFull, 'the full template ends at its last index').toBe(templateIds.length - 1)
+            await y8InstallRight(k, band)
+            expect(await k.sheetRow(), 'a resolved ledger row, the band right').toMatchObject({ history_status: 'backfilled', band_placement: 'right' })
+            const firstInstalled = await y8Sheet.orders(st.sheetId)
+            const bandOrders = band.map((id) => firstInstalled.get(id))
+            expect(bandOrders, 'the band after the full template').toEqual([maxFull + 1, maxFull + 2])
+            // The sheet aged: the two Y8 columns leave meta_fields; the band stays above the hole they leave.
+            const physical = await y8DropColumns(k)
+            expect(await y8Sheet.maxOrder(st.sheetId), 'after the drop the band is the sheet top').toBe(maxFull + 2)
+            const fieldsAged = await y8Sheet.fieldRows(st.sheetId)
+            const rowsAged = await st.rows()
+
+            const refused = await k.post({ mode: 'dry_run' })
+            expect(refused.statusCode, JSON.stringify(refused.body)).toBe(200)
+            expect(refused.body.data, 'every row labelled, the ledger resolved: a noop').toMatchObject({ run: 'noop', requires: { planDigest: null, placement: 'fixed' }, settings: { placement: 'right' } })
+            expect(refused.body.data.refusals).toEqual(['plm_lock_required', 'nothing_to_install'])
+            expect(refused.body.data.plmLock).toMatchObject({ missing: 2 })
+
+            const added = await y8Repair(st, { addMissingColumns: true })
+            y8ExpectAdded(added)
+            const repaired = await y8Sheet.orders(st.sheetId)
+            expect(physical.map((id) => repaired.get(id)), 'the Y8 two after the band: max + 1 + i').toEqual([maxFull + 3, maxFull + 4])
+            expect(band.map((id) => repaired.get(id)), 'the band keeps its orders').toEqual(bandOrders)
+            expect(await y8Sheet.shared(st.sheetId), 'no two columns share an order').toEqual([])
+            expect(await Promise.all(physical.map((id) => y8Sheet.lockOf(st.sheetId, id))), 'both locked when the route returns').toEqual(['plm_system', 'plm_system'])
+            const afterRepair = await y8Sheet.fieldRows(st.sheetId)
+            for (const [id, text] of fieldsAged) expect(afterRepair.get(id), `meta_fields ${id} byte-identical across the repair (the band rows included)`).toBe(text)
+            expect([...afterRepair.keys()].filter((id) => !fieldsAged.has(id)).sort(), 'the repair adds exactly the two meta_fields rows').toEqual([...physical].sort())
+            expect(sameJson(await st.rows(), rowsAged), 'the repair changes no row').toBe(true)
+
+            const noop = await k.post({ mode: 'dry_run' })
+            expect(noop.statusCode, JSON.stringify(noop.body)).toBe(200)
+            expect(noop.body.data, 'locked again, still nothing to install').toMatchObject({ run: 'noop', requires: { planDigest: null, placement: 'fixed' }, settings: { placement: 'right' } })
+            expect(noop.body.data.refusals).toEqual(['nothing_to_install'])
+            expect(noop.body.data.plmLock).toMatchObject({ missing: 0, unmarked: 0 })
+
+            // A switch-off pull after the repair: its rows land without labels, so the next install is a gap pass over the
+            // existing band — the install leg that actually writes on this sheet.
+            await withPull(false, async () => { st.state.data = CF.secondPullSource(); await k.pull() })
+            const fieldsPulled = await y8Sheet.fieldRows(st.sheetId)
+            const { dry, answer } = await k.install()
+            expect(dry.body.data.refusals).toEqual([])
+            expect(dry.body.data, 'a gap pass over the existing band, the placement fixed right').toMatchObject({ run: 'gap_pass', columns: { pullBatch: true, firstPullBatch: true, placementApplied: true }, requires: { placement: 'fixed' }, settings: { placement: 'right' } })
+            expect(answer.statusCode, JSON.stringify(answer.body)).toBe(200)
+            expect(answer.body.data, 'the gap pass resolved').toMatchObject({ run: 'gap_pass', resolved: true })
+            expect(answer.body.data.written.cells, 'the gap pass wrote band cells').toBeGreaterThan(0)
+            expect(await k.sheetRow()).toMatchObject({ history_status: 'backfilled', band_placement: 'right' })
+            const installed = await y8Sheet.orders(st.sheetId)
+            expect(band.map((id) => installed.get(id)), 'the gap pass keeps the band where it is').toEqual(bandOrders)
+            expect(physical.map((id) => installed.get(id))).toEqual([maxFull + 3, maxFull + 4])
+            expect(await y8Sheet.shared(st.sheetId)).toEqual([])
+            const afterInstall = await y8Sheet.fieldRows(st.sheetId)
+            for (const [id, text] of fieldsPulled) expect(afterInstall.get(id), `meta_fields ${id} byte-identical across the gap pass`).toBe(text)
+            expect([...afterInstall.keys()].filter((id) => !fieldsPulled.has(id)), 'the gap pass adds no meta_fields row').toEqual([])
+          }, 300000)
+
+          test('Y8-C-C (R-89 × R-65, #6828) the Y8 repair, THEN a person adds a column, then the RIGHT install: the band lands after the person column (a max over the known ids put it on that column\'s order — the pre-#6828 counter-example), no shared order, no existing column or non-band cell changed', async () => {
+            const k = await installStack('y8cc')
+            const st = k.st
+            const { physical, maxAged, band } = await y8PreY8Sheet(k)
+            const fieldsAged = await y8Sheet.fieldRows(st.sheetId)
+            const added = await y8Repair(st, { addMissingColumns: true })
+            y8ExpectAdded(added)
+            const repaired = await y8Sheet.orders(st.sheetId)
+            expect(physical.map((id) => repaired.get(id)), 'the repair appends at max + 1 + i').toEqual([maxAged + 1, maxAged + 2])
+            const afterRepair = await y8Sheet.fieldRows(st.sheetId)
+            for (const [id, text] of fieldsAged) expect(afterRepair.get(id), `meta_fields ${id} byte-identical across the repair`).toBe(text)
+            expect([...afterRepair.keys()].filter((id) => !fieldsAged.has(id)).sort(), 'the repair adds exactly the two meta_fields rows').toEqual([...physical].sort())
+            const personId = `fld_person_${TOKEN}_y8cc`
+            await y8PersonColumn(st, personId, maxAged + 3)
+
+            await y8InstallRight(k, band)
+            expect((await y8Sheet.grid(st.sheetId)).slice(-5), 'the grid: … the Y8 two, the person column, then the band').toEqual([...physical, personId, ...band])
+          }, 300000)
+        })
+
         test('S3A-22 (R-7) the carry on a governed project: an ordinary open hold => carried (only the human cell of the target moves); a runbook-only hold => 409 runbook_only_hold; a failed execution => 409 RECOVERY_PENDING; the step-4 store unreadable => 503 — none of the refusals patch', async () => {
           const observed: Record<string, unknown> = {}
           // Ordinary open hold (a pilot second pull suspended by its candidate): the carry goes through.
@@ -3714,6 +5147,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               ...st.scope, lane: 'small_apply',
               guard: { leaseRunId: 'run_s3a_22_dead', leaseId: 'lease_s3a_22_dead', fencingEpoch: 1, generation: gen.generation, generationToken: gen.generationToken || 'tok_s3a_22' },
               tokenRevision: 'rev_s3a_22', planDigest: 'c'.repeat(64), plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [], holdSetFingerprint: null }, startedBy: 'u_s3a_22',
+              intent: emptyIntentFor('c'.repeat(64)),
             })
             await st.refresh.store.finishExecution({ ...st.scope, executionId: begun.id, status: 'failed', written: 0, attemptedWrites: 1, errorCodes: ['E_S3A_22'] })
             const pair = await seedCarryPair({ multitable: st.multitable, sheetId: st.sheetId, target: st.target }, st.projectNo)
@@ -3795,6 +5229,10 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           await largeBomJobs.planLargeBomBackgroundExpansionJob({
             storage, ...jobScope, actionId: ACTION_ID, jobId,
             existingRows: await tableActions.__internals.readExistingStockPreparationRows(st.multitable.records, st.target, st.projectNo),
+            // PR-3b: the plan ROUTE would refuse this project (RETARGETED — its rows live on A), so a REAL consult cannot
+            // hand this plan a verdict: the job stands for one that reached approval past every route (a direct lib
+            // caller), with an ASSERTED not-governed verdict — the chunk's in-lease gate is the lane under test.
+            governanceVerdict: { consulted: true, verdict: 'not_governed', generationToken: (await st.generation()).generationToken },
             writeGenerationReader: (observed: string) => st.lock.readGeneration(observed),
           })
           await largeBomJobs.createLargeBomCheckpointApplyJob({
@@ -3865,6 +5303,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               ...st.scope, lane: 'small_apply',
               guard: { leaseRunId: 'run_s3a_28_dead', leaseId: 'lease_s3a_28_dead', fencingEpoch: 1, generation: gen.generation, generationToken: gen.generationToken || 'tok_s3a_28' },
               tokenRevision: 'rev_s3a_28', planDigest: 'd'.repeat(64), plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [], holdSetFingerprint: null }, startedBy: 'u_s3a_28',
+              intent: emptyIntentFor('d'.repeat(64)),
             })
             await st.refresh.store.finishExecution({ ...st.scope, executionId: begun.id, status: 'failed', written: 0, attemptedWrites: 1, errorCodes: ['E_S3A_28'] })
             const pair = await seedSuffixedPair({ multitable: st.multitable, sheetId: st.sheetId, target: st.target }, st.projectNo)
@@ -3877,6 +5316,3993 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             governed: { status: 409, code: 'STOCK_PREP_REFRESH_RECOVERY_PENDING', notes: null },
           })
         }, 180000)
+
+        test('S3A-29 (PR-3a follow-up; the executor half of V50B-16) switch off, the shared env sheet: a project GOVERNED by an earlier failed execution whose pair carries a duplicate-resolved TARGET key EMBEDDING another, not-governed project — the route consults that other project (no refusal) and the executor\'s key-vs-rows check on the BASE key refuses 409 CONFIRM_CARRY_PROJECT_MISMATCH, nothing written; the honest key is refused 409 RECOVERY_PENDING', async () => {
+          const st = await s3aStack('s29', { pilot: false, register: false, switchOn: false })
+          const env = st.envTarget
+          const other = 'PRJ-S3A-29-OTHER'
+          const envScope = { tenantId: st.tenantId, sheetId: env.sheetId, projectNo: st.projectNo }
+          const gen = await st.generation(sheetWriteScopeKey(env.sheetId))
+          const begun = await st.refresh.store.beginExecution({
+            ...envScope, lane: 'small_apply',
+            guard: { leaseRunId: 'run_s3a_29_dead', leaseId: 'lease_s3a_29_dead', fencingEpoch: 1, generation: gen.generation, generationToken: gen.generationToken || 'tok_s3a_29' },
+            tokenRevision: 'rev_s3a_29', planDigest: 'd'.repeat(64), plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [], holdSetFingerprint: null }, startedBy: 'u_s3a_29',
+            intent: emptyIntentFor('d'.repeat(64)),
+          })
+          await st.refresh.store.finishExecution({ ...envScope, executionId: begun.id, status: 'failed', written: 0, attemptedWrites: 1, errorCodes: ['E_S3A_29'] })
+          const physical = (logical: string) => (env.fieldIdMap && env.fieldIdMap[logical]) || logical
+          const toPhysical = (data: Record<string, unknown>) => Object.fromEntries(Object.entries(data).map(([key, value]) => [physical(key), value]))
+          const keyOf = (projectNo: string, tag: string) => JSON.stringify({ projectNo, componentSourceId: CARRY_COMPONENT, parentSourceId: null, path: [tag, CARRY_COMPONENT] })
+          const suffixed = (key: string) => `${key}::duplicate:sortLine:${'7'.repeat(16)}`
+          const records = st.multitable.records as any
+          // A pair on the env sheet whose rows both belong to THIS project (machine projectNo), the source row's key
+          // honest; only the target key varies.
+          const seedPair = async (tag: string, newKey: string) => {
+            const oldKey = keyOf(st.projectNo, `OLD${tag}`)
+            await records.createRecord({ sheetId: env.sheetId, data: toPhysical({ projectNo: st.projectNo, idempotencyKey: oldKey, componentSourceId: CARRY_COMPONENT, path: JSON.stringify([`OLD${tag}`, CARRY_COMPONENT]), active: false, notes: 'synthetic note' }) })
+            const target = await records.createRecord({ sheetId: env.sheetId, data: toPhysical({ projectNo: st.projectNo, idempotencyKey: newKey, componentSourceId: CARRY_COMPONENT, path: JSON.stringify([`NEW${tag}`, CARRY_COMPONENT]), active: true }) })
+            const notes = async () => (await q('SELECT data->>$2 AS notes FROM meta_records WHERE id = $1', [target.id, physical('notes')])).rows[0].notes
+            return { decision: { ...carryDecision(st.projectNo), idempotencyKey: newKey, sourceIdempotencyKey: oldKey }, notes }
+          }
+          const forged = await seedPair('F', suffixed(keyOf(other, 'NEWF')))
+          const honest = await seedPair('H', suffixed(keyOf(st.projectNo, 'NEWH')))
+          const main0 = await st.main(env.sheetId)
+          const forgedRes = await st.carry(forged.decision)
+          const honestRes = await st.carry(honest.decision)
+          const observed = {
+            governed: {
+              project: (await st.refresh.governance.consult(envScope)).governed,
+              other: (await st.refresh.governance.consult({ ...envScope, projectNo: other })).governed,
+            },
+            forged: `${forgedRes.statusCode}:${errorOf(forgedRes).code}:${errorOf(forgedRes).details && errorOf(forgedRes).details.field}`,
+            honest: `${honestRes.statusCode}:${errorOf(honestRes).code}`,
+            notes: [await forged.notes(), await honest.notes()],
+            envSheetUnchanged: sameJson(await st.main(env.sheetId), main0),
+          }
+          console.log(`[S3A-29] ${JSON.stringify(observed)}`)
+          expect(observed).toEqual({
+            governed: { project: true, other: false },
+            forged: '409:CONFIRM_CARRY_PROJECT_MISMATCH:idempotencyKey',
+            honest: '409:STOCK_PREP_REFRESH_RECOVERY_PENDING',
+            notes: [null, null],
+            envSheetUnchanged: true,
+          })
+        }, 180000)
+
+        test('S3A-30 (PR-3a follow-up) the consult reads the executions in its snapshot and the lock AFTER it: an execution RUNNING under a live lease at the preview\'s snapshot that FINISHES cleanly and releases before the preview\'s lock read — the preview re-consults once and answers 409 STATE_MOVED execution_finished_during_preview, never recovery_pending: no token, no bump, no recovery stamp; the next preview is ready', async () => {
+          // The real reader over the real store and lock, with two holds: before the snapshot, and at the lock read.
+          const store = continuationStoreLib.createStockPreparationContinuationStore({ db: hostLikeDb() })
+          const realLock = createStockPreparationProjectWriteLock({ db: hostLikeDb() })
+          const rowsGate = { armed: false, reached: gate(), release: gate() }
+          const lockGate = { armed: false, reached: gate(), release: gate() }
+          const gatedStore = {
+            ...store,
+            readGovernanceRows: async (input: any, options: any) => {
+              if (rowsGate.armed) { rowsGate.armed = false; rowsGate.reached.open(); await rowsGate.release.promise }
+              return store.readGovernanceRows(input, options)
+            },
+          }
+          const heldLock = {
+            ...realLock,
+            readState: async (scopeKey: string) => {
+              if (lockGate.armed) { lockGate.armed = false; lockGate.reached.open(); await lockGate.release.promise }
+              return realLock.readState(scopeKey)
+            },
+          }
+          const governance = refreshGovernanceLib.createStockPreparationRefreshGovernance({
+            continuationStore: gatedStore,
+            projectTargetStore: projectTargetStoreLib.createStockPreparationProjectTargetStore({ db: hostLikeDb() }),
+            projectWriteLock: heldLock,
+          })
+          const st = await s3aStack('s30', { pilot: true, refresh: { governance, store } })
+          await firstPullApplied(st)
+          const gen0 = await st.generation()
+          const tokens0 = await kvTokens()
+          // 1. The preview passes its precheck (no lease yet) and stops before its consult's snapshot.
+          rowsGate.armed = true
+          const previewing = st.dryRun()
+          await rowsGate.reached.promise
+          // 2. A run takes the lease and begins its execution: `running` under the live lease.
+          const runId = `s3a-30-${TOKEN}`
+          const grant = await st.lock.acquire(st.key, { purpose: 'small_apply', runId, tenantId: st.tenantId })
+          const gen = await st.generation()
+          const begun = await store.beginExecution({
+            ...st.scope, lane: 'small_apply',
+            guard: { leaseRunId: runId, leaseId: grant.leaseId, fencingEpoch: grant.fencingEpoch, generation: gen.generation, generationToken: gen.generationToken },
+            tokenRevision: 'rev_s3a_30', planDigest: 'e'.repeat(64), plannedCounts: { add: 0, update: 0, inactive: 0 }, refreshBinding: { continuations: [], holdSetFingerprint: null }, startedBy: 'u_s3a_30',
+            intent: emptyIntentFor('e'.repeat(64)),
+          })
+          // 3. The snapshot is taken now (it holds the running row); the preview stops at its lock read.
+          lockGate.armed = true
+          rowsGate.release.open()
+          await lockGate.reached.promise
+          // 4. The run finishes cleanly and releases the lease.
+          await store.finishExecution({ ...st.scope, executionId: begun.id, status: 'succeeded', written: 0, attemptedWrites: 0 })
+          await st.lock.createGuard(grant).release()
+          // 5. The lock read sees no live lease; the snapshot still holds the running row.
+          lockGate.release.open()
+          const straddled = await previewing
+          const genAfter = await st.generation()
+          const tokensAfter = await kvTokens()
+          const stamp = (await q('SELECT last_pull_outcome, last_pull_code FROM integration_stock_prep_project_target WHERE tenant_id = $1 AND project_no = $2', [st.tenantId, st.projectNo])).rows[0]
+          const next = await st.dryRun()
+          const observed = {
+            straddled: `${straddled.statusCode}:${errorOf(straddled).code}:${errorOf(straddled).details && errorOf(straddled).details.reason}`,
+            noBump: sameJson(genAfter, gen0),
+            tokensLeft: tokensAfter - tokens0,
+            recoveryStamp: Boolean(stamp && stamp.last_pull_code === 'STOCK_PREP_REFRESH_RECOVERY_PENDING'),
+            executions: (await st.executions()).map((row: any) => row.status),
+            next: `${next.statusCode}:${next.body && next.body.data && next.body.data.status}`,
+          }
+          console.log(`[S3A-30] ${JSON.stringify(observed)}`)
+          expect(observed).toEqual({
+            straddled: '409:STOCK_PREP_PULL_STATE_MOVED:execution_finished_during_preview',
+            noBump: true,
+            tokensLeft: 0,
+            recoveryStamp: false,
+            executions: ['succeeded', 'succeeded'],
+            next: '200:ready',
+          })
+        }, 180000)
+
+        // R-71 ⑦.4 PR-3 (plan 7.4 verification matrix, core-backend real DB: 补列): a project sheet created before the
+        // template grew — two template columns (one plm_system, one whitelisted human column) deleted from meta_fields —
+        // healed through the REAL repair route (`POST …/options/sync` with projectNo) over the production plugin-scoped
+        // host: its `runObjectFieldsRepairTransaction` (assertProjectIdAllowedForPlugin + assertObjectScope on the
+        // project-sheet object) and the real `findObjectSheet`, whose sheet id must equal the registry row's.
+        test('S3A-31 (R-71 ⑦.4 PR-3) an aged project sheet missing two template columns on the real stack: the pull preview is 422 TARGET_SCHEMA_INCOMPLETE; dry-run reports both and writes nothing; a registry row naming another sheet is 409 SHEET_MISMATCH with nothing written; the add lands exactly the two, every pre-existing meta_fields row byte-identical, one audit row counts them; the preview is ready afterwards; a second add adds 0', async () => {
+          const templatesLib = require(path.join(PLUGIN_LIB, 'stock-preparation-templates.cjs')) as any
+          const ownership = new Map<string, string>(templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => [field.id, field.ownership]))
+          const humanColumn: string = templatesLib.HUMAN_PRESERVED_FIELD_IDS.find((id: string) => ownership.get(id) === 'human_preserved')
+          const templateOrder: string[] = templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id)
+          const dropped = templateOrder.filter((id) => id === 'componentSpec' || id === humanColumn)
+          expect(dropped).toHaveLength(2)
+          expect(ownership.get('componentSpec')).toBe('plm_system')
+          const st = await s3aStack('s31', { pilot: false })
+          const REPAIR_PATH = '/api/integration/stock-preparation/options/sync'
+          const before = process.env[SWITCH]
+          process.env[SWITCH] = 'true'
+          const repair = (body: Record<string, unknown>) => callRoute(st.routes, 'POST', REPAIR_PATH, { user: st.users.admin, body: { projectNo: st.projectNo, ...body }, query: {} })
+          // Every meta_fields row of the sheet, byte for byte (the row as PostgreSQL serialises it).
+          const fieldRows = async () => new Map<string, string>(
+            (await q('SELECT id, row_to_json(f)::text AS text FROM meta_fields f WHERE sheet_id = $1 ORDER BY id', [st.sheetId])).rows.map((row: any) => [String(row.id), String(row.text)]),
+          )
+          const auditRows = async () => (await q(
+            `SELECT detail FROM integration_stock_prep_audit WHERE tenant_id = $1 AND action = 'project_target_create' AND mode = 'contract_options_synced' ORDER BY created_at`,
+            [st.tenantId],
+          )).rows.map((row: any) => row.detail)
+          try {
+            // Age the sheet: the two columns leave meta_fields (their physical ids are the host's stable ids).
+            const physical = await st.multitable.provisioning.resolveExistingObjectFieldIds({ projectId: st.projectId, objectId: st.objectId, fieldIds: dropped })
+            expect(Object.keys(physical).sort()).toEqual([...dropped].sort())
+            const droppedPhysical = dropped.map((id) => physical[id])
+            const deleted = await q('DELETE FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [st.sheetId, droppedPhysical])
+            expect(deleted.rowCount).toBe(2)
+            const aged = await fieldRows()
+
+            // The pull is blocked by the missing columns.
+            const blocked = await st.dryRun()
+            expect(blocked.statusCode, JSON.stringify(blocked.body)).toBe(422)
+            expect(errorOf(blocked).code).toBe('TARGET_SCHEMA_INCOMPLETE')
+
+            // Dry-run: both reported, nothing written, no audit row.
+            const auditBefore = (await auditRows()).length
+            const dry = await repair({ dryRun: true })
+            expect(dry.statusCode, JSON.stringify(dry.body)).toBe(200)
+            expect(dry.body.data.columns.missingFieldIds).toEqual(dropped)
+            expect(dry.body.data.columns.wouldAddFieldIds).toEqual(dropped)
+            expect(dry.body.data.columns.refusedFieldIds).toEqual([])
+            expect(sameJson([...(await fieldRows())], [...aged]), 'a dry-run writes no meta_fields row').toBe(true)
+            expect((await auditRows()).length).toBe(auditBefore)
+
+            // The registry row names another sheet: the real findObjectSheet disagrees → 409, the transaction rolls back.
+            await q('UPDATE integration_stock_prep_project_target SET sheet_id = $3 WHERE tenant_id = $1 AND project_no = $2', [st.tenantId, st.projectNo, `sheet_not_this_object_${TOKEN}`])
+            try {
+              const mismatch = await repair({ addMissingColumns: true })
+              expect(mismatch.statusCode, JSON.stringify(mismatch.body)).toBe(409)
+              expect(errorOf(mismatch).code).toBe('TEMPLATE_COLUMN_REPAIR_SHEET_MISMATCH')
+            } finally {
+              await q('UPDATE integration_stock_prep_project_target SET sheet_id = $3 WHERE tenant_id = $1 AND project_no = $2', [st.tenantId, st.projectNo, st.sheetId])
+            }
+            expect(sameJson([...(await fieldRows())], [...aged]), 'the refused add wrote nothing').toBe(true)
+            expect((await auditRows()).length).toBe(auditBefore)
+
+            // The add: exactly the two, existing rows byte-identical, one audit row.
+            const added = await repair({ addMissingColumns: true })
+            expect(added.statusCode, JSON.stringify(added.body)).toBe(200)
+            expect(added.body.data.columns.addedFieldIds).toEqual(dropped)
+            expect(added.body.data.columns.added).toBe(2)
+            const after = await fieldRows()
+            expect([...after.keys()].filter((id) => !aged.has(id)).sort()).toEqual([...droppedPhysical].sort())
+            for (const [id, text] of aged) expect(after.get(id), `meta_fields ${id} byte-identical`).toBe(text)
+            const lockOf = (text: string | undefined) => JSON.parse(String(text)).property?.humanWriteLock
+            expect(lockOf(after.get(physical.componentSpec)), 'the added PLM column is locked in the same call').toBe('plm_system')
+            expect(lockOf(after.get(physical[humanColumn])), 'the added human column stays editable').toBeUndefined()
+            const audits = await auditRows()
+            expect(audits.length).toBe(auditBefore + 1)
+            expect(audits[audits.length - 1]).toMatchObject({ columnMode: 'add', columnAddedCount: 2, columnMissingBeforeCount: 2, columnRefusedCount: 0 })
+
+            // The pull is no longer blocked.
+            const ready = await st.dryRun()
+            expect(ready.statusCode, JSON.stringify(ready.body)).toBe(200)
+            expect(ready.body.data.status).toBe('ready')
+
+            // Idempotent: a second add adds 0 and moves no meta_fields row.
+            const settled = await fieldRows()
+            const again = await repair({ addMissingColumns: true })
+            expect(again.statusCode, JSON.stringify(again.body)).toBe(200)
+            expect(again.body.data.columns.added).toBe(0)
+            expect(again.body.data.columns.missingFieldIds).toEqual([])
+            expect(sameJson([...(await fieldRows())], [...settled])).toBe(true)
+          } finally {
+            if (before === undefined) delete process.env[SWITCH]
+            else process.env[SWITCH] = before
+            await q('DELETE FROM integration_stock_prep_audit WHERE tenant_id = $1', [st.tenantId]).catch(() => {})
+          }
+        }, 180000)
+
+        // Y7 review MEDIUM-1 (real DB): the lock rides the INSERT. Two PostgreSQL triggers stand in for "a later step
+        // fails": (A) every UPDATE of this sheet's meta_fields is refused, so the option sync after the add fails; (B) only
+        // an UPDATE that changes humanWriteLock is refused — the reviewer's VY7A-03(b), which used to answer 500
+        // PLM_LOCK_FAILED with the column left unlocked. The INSERT itself is never blocked (BEFORE UPDATE only).
+        test('S3A-32 (Y7 review MEDIUM-1) a re-added plm_system column is inserted locked: a later step refused by a trigger leaves it locked and the dry-run says unmarked 0; a lock-only refusing trigger no longer fails the add', async () => {
+          const templatesLib = require(path.join(PLUGIN_LIB, 'stock-preparation-templates.cjs')) as any
+          const ownership = new Map<string, string>(templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => [field.id, field.ownership]))
+          const humanColumn: string = templatesLib.HUMAN_PRESERVED_FIELD_IDS.find((id: string) => ownership.get(id) === 'human_preserved')
+          const templateOrder: string[] = templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id)
+          const dropped = templateOrder.filter((id) => id === 'componentSpec' || id === humanColumn)
+          expect(dropped).toHaveLength(2)
+          const st = await s3aStack('s32', { pilot: false })
+          const REPAIR_PATH = '/api/integration/stock-preparation/options/sync'
+          const before = process.env[SWITCH]
+          process.env[SWITCH] = 'true'
+          const repair = (body: Record<string, unknown>) => callRoute(st.routes, 'POST', REPAIR_PATH, { user: st.users.admin, body: { projectNo: st.projectNo, ...body }, query: {} })
+          const fn = `y7fx_refuse_fn_${TOKEN}`
+          const trg = `y7fx_refuse_trg_${TOKEN}`
+          const dropTrigger = async () => {
+            await q(`DROP TRIGGER IF EXISTS ${trg} ON meta_fields`)
+            await q(`DROP FUNCTION IF EXISTS ${fn}()`)
+          }
+          // The trigger refuses UPDATEs of THIS sheet only; `lockOnly` narrows it to a change of humanWriteLock.
+          const installTrigger = async (lockOnly: boolean) => {
+            await dropTrigger()
+            const condition = lockOnly
+              ? `NEW.sheet_id = '${st.sheetId}' AND (NEW.property->>'humanWriteLock') IS DISTINCT FROM (OLD.property->>'humanWriteLock')`
+              : `NEW.sheet_id = '${st.sheetId}'`
+            await q(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN IF ${condition} THEN RAISE EXCEPTION 'y7fx synthetic refusal'; END IF; RETURN NEW; END $f$`)
+            await q(`CREATE TRIGGER ${trg} BEFORE UPDATE ON meta_fields FOR EACH ROW EXECUTE FUNCTION ${fn}()`)
+          }
+          const physical = await st.multitable.provisioning.resolveExistingObjectFieldIds({ projectId: st.projectId, objectId: st.objectId, fieldIds: dropped })
+          expect(Object.keys(physical).sort()).toEqual([...dropped].sort())
+          const age = async () => {
+            const deleted = await q('DELETE FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [st.sheetId, dropped.map((id) => physical[id])])
+            expect(deleted.rowCount).toBe(2)
+          }
+          const propertyOf = async (logicalId: string) => (await q('SELECT property FROM meta_fields WHERE sheet_id = $1 AND id = $2', [st.sheetId, physical[logicalId]])).rows[0]?.property
+          const failureRows = async () => (await q(
+            `SELECT detail FROM integration_stock_prep_audit WHERE tenant_id = $1 AND action = 'project_target_create' AND mode = 'contract_options_synced' AND detail->>'outcome' = 'failed_after_columns_added'`,
+            [st.tenantId],
+          )).rows.map((row: any) => row.detail)
+          try {
+            // (A) every later UPDATE refused: the call fails after the column transaction committed.
+            await age()
+            await installTrigger(false)
+            const failed = await repair({ addMissingColumns: true })
+            expect(failed.statusCode, JSON.stringify(failed.body)).not.toBe(200)
+            expect(failed.statusCode).toBeGreaterThanOrEqual(400)
+            expect((await propertyOf('componentSpec'))?.humanWriteLock, 'the re-added PLM column is locked by its own INSERT').toBe('plm_system')
+            expect((await propertyOf(humanColumn))?.humanWriteLock, 'the re-added human column stays editable').toBeUndefined()
+            const failure = await failureRows()
+            expect(failure).toHaveLength(1)
+            expect(failure[0]).toMatchObject({ outcome: 'failed_after_columns_added', columnAddedCount: 2 })
+            const dry = await repair({ dryRun: true })
+            expect(dry.statusCode, JSON.stringify(dry.body)).toBe(200)
+            expect(dry.body.data.plmColumnLock, 'the dry-run after the failed call: no PLM column is human-writable').toMatchObject({ checked: true, unmarked: 0, missing: 0 })
+            await dropTrigger()
+
+            // (B) only a lock-marking UPDATE refused (VY7A-03(b)): the INSERT already carries the lock, so the lock step
+            // patches nothing and the add answers 200.
+            await age()
+            await installTrigger(true)
+            const added = await repair({ addMissingColumns: true })
+            expect(added.statusCode, JSON.stringify(added.body)).toBe(200)
+            expect(added.body.data.columns.added).toBe(2)
+            expect(added.body.data.plmColumnLock).toMatchObject({ marked: 0, missing: 0 })
+            expect((await propertyOf('componentSpec'))?.humanWriteLock).toBe('plm_system')
+            const dryAfter = await repair({ dryRun: true })
+            expect(dryAfter.body.data.plmColumnLock).toMatchObject({ checked: true, unmarked: 0, missing: 0 })
+            await dropTrigger()
+            const ready = await st.dryRun()
+            expect(ready.statusCode, JSON.stringify(ready.body)).toBe(200)
+            expect(ready.body.data.status).toBe('ready')
+          } finally {
+            await dropTrigger().catch(() => {})
+            if (before === undefined) delete process.env[SWITCH]
+            else process.env[SWITCH] = before
+            await q('DELETE FROM integration_stock_prep_audit WHERE tenant_id = $1', [st.tenantId]).catch(() => {})
+          }
+        }, 180000)
+
+        // Y7 review MEDIUM-2 (real DB): the order of the re-added columns. The sheet lacks the template's last two
+        // columns; a pack's ext_ column and a RIGHT-side pull-batch band were created after that through the real host
+        // (each at "largest known order + 1", the orders the template tail would take by its index), and a person added
+        // a column through the grid (a random id — invisible to every logical-id read). The add must place the tail
+        // after every one of them.
+        test('S3A-33 (Y7 review MEDIUM-2) right-side band + ext_ column + a person-created column: the re-added tail lands after MAX(order) over every meta_fields row, no order is shared, no existing row changes; a second add moves nothing', async () => {
+          const templatesLib = require(path.join(PLUGIN_LIB, 'stock-preparation-templates.cjs')) as any
+          const templateOrder: string[] = templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id)
+          const tail = templateOrder.slice(-2)
+          // Repairable: plm_system, or a human column the whitelist names (whatever the template's tail is today).
+          const tailOwnership = new Map<string, string>(templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => [field.id, field.ownership]))
+          for (const id of tail) expect(tailOwnership.get(id) === 'plm_system' || templatesLib.HUMAN_PRESERVED_FIELD_IDS.includes(id), `${id} is repairable`).toBe(true)
+          const st = await s3aStack('s33', { pilot: false })
+          const REPAIR_PATH = '/api/integration/stock-preparation/options/sync'
+          const before = process.env[SWITCH]
+          process.env[SWITCH] = 'true'
+          const repair = (body: Record<string, unknown>) => callRoute(st.routes, 'POST', REPAIR_PATH, { user: st.users.admin, body: { projectNo: st.projectNo, ...body }, query: {} })
+          const fieldRows = async () => new Map<string, string>(
+            (await q('SELECT id, row_to_json(f)::text AS text FROM meta_fields f WHERE sheet_id = $1 ORDER BY id', [st.sheetId])).rows.map((row: any) => [String(row.id), String(row.text)]),
+          )
+          const maxOrder = async () => Number((await q('SELECT MAX("order") AS m FROM meta_fields WHERE sheet_id = $1', [st.sheetId])).rows[0].m)
+          try {
+            const physical = await st.multitable.provisioning.resolveExistingObjectFieldIds({ projectId: st.projectId, objectId: st.objectId, fieldIds: tail })
+            const tailPhysical = tail.map((id) => physical[id])
+            expect(tailPhysical.every((id) => typeof id === 'string')).toBe(true)
+            expect((await q('DELETE FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [st.sheetId, tailPhysical])).rowCount).toBe(2)
+            const maxAged = await maxOrder()
+            // A pack's ext_ column, then a right-side band, through the real plugin-scoped host primitive.
+            await st.multitable.provisioning.ensureMissingObjectFields({ projectId: st.projectId, objectId: st.objectId, fields: [{ id: 'ext_site_note', name: 'Site note', type: 'string', order: maxAged + 1 }] })
+            const band = templatesLib.pullBatchBandFieldDescriptors({ locale: 'zh-CN', placement: 'right', maxExistingOrder: maxAged + 1 })
+            const bandWrite = await st.multitable.provisioning.ensureMissingObjectFields({ projectId: st.projectId, objectId: st.objectId, fields: band.map((d: any) => ({ ...d, property: { ...d.property } })) })
+            expect(bandWrite.addedFieldIds).toHaveLength(2)
+            // A person's column (POST /fields mints a random id).
+            await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [`fld_person_${TOKEN}`, st.sheetId, 'Person column', 'string', '{}', maxAged + 4])
+            const templateIndexOrders = tail.map((id) => templateOrder.indexOf(id))
+            const taken = (await q('SELECT "order" FROM meta_fields WHERE sheet_id = $1 AND "order" = ANY($2::int[])', [st.sheetId, templateIndexOrders])).rows
+            expect(taken.length, 'precondition: the template-index orders are already taken by the ext_ column and the band').toBe(2)
+            const settledBefore = await fieldRows()
+            const maxBefore = await maxOrder()
+            expect(maxBefore).toBe(maxAged + 4)
+
+            const added = await repair({ addMissingColumns: true })
+            expect(added.statusCode, JSON.stringify(added.body)).toBe(200)
+            expect(added.body.data.columns.addedFieldIds).toEqual(tail)
+            const tailOrders = (await q('SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [st.sheetId, tailPhysical])).rows
+            const orderById = new Map(tailOrders.map((row: any) => [String(row.id), Number(row.order)]))
+            expect(tailPhysical.map((id) => orderById.get(id)), 'max + 1 + i, in template order').toEqual([maxBefore + 1, maxBefore + 2])
+            const shared = (await q('SELECT "order", COUNT(*) AS n FROM meta_fields WHERE sheet_id = $1 GROUP BY "order" HAVING COUNT(*) > 1', [st.sheetId])).rows
+            expect(shared, 'no two columns share an order').toEqual([])
+            const after = await fieldRows()
+            for (const [id, text] of settledBefore) expect(after.get(id), `meta_fields ${id} byte-identical`).toBe(text)
+            const grid = (await q('SELECT id FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC', [st.sheetId])).rows.map((row: any) => String(row.id))
+            expect(grid.slice(-2), 'the grid shows the re-added tail after the band, the ext_ and the person column').toEqual(tailPhysical)
+
+            const settled = await fieldRows()
+            const again = await repair({ addMissingColumns: true })
+            expect(again.statusCode, JSON.stringify(again.body)).toBe(200)
+            expect(again.body.data.columns.added).toBe(0)
+            expect(sameJson([...(await fieldRows())], [...settled]), 'a second add moves nothing').toBe(true)
+          } finally {
+            if (before === undefined) delete process.env[SWITCH]
+            else process.env[SWITCH] = before
+            await q('DELETE FROM integration_stock_prep_audit WHERE tenant_id = $1', [st.tenantId]).catch(() => {})
+          }
+        }, 180000)
+        // ── S3B: batch-refresh step 4 PR-3b — the LARGE lane on the real stack ────────────────────────────────────
+        // Nested in S3A for its stack (`s3aStack`, now with the four large non-write routes), its fixtures and its
+        // tenant-prefix cleanup. Each case drives the REAL route module over the production host, lock, registry, plugin
+        // storage (plugin_kv) and the REAL refresh services.
+        //   S3B-01 (P3-L1..L4, S6(4), D-7) a project governed by a store-seeded CONFIRMED relationship (not pilot): start,
+        //          run, plan and approve 409 LARGE_LANE_REFUSED `continuation` — zero source reads, zero records reads,
+        //          no large-BOM plugin_kv row written or changed, the generation unchanged, the sheet unchanged.
+        //   S3B-02 (P3-L7 / L05 / C09 large, P3-B1) not governed: the plan records the verdict (read back from
+        //          plugin_kv), approval and chunk run as before; an expansion planned WITHOUT a verdict is refused at
+        //          approval 409 GOVERNANCE_UNCONSULTED (no apply job, no bump) and served once re-planned by the route.
+        //   S3B-03 (P3-L6, O-1, E-3 large) a sentinel in a persisted hold's detail: the governed project's large routes
+        //          write nothing; a DIRECT lib plan handed the governed projection as `continuation` stores no hold and no
+        //          sentinel; a crafted stored plan carrying holds is refused at approval (PLAN_SUSPENDED), no apply job —
+        //          every plugin_kv row written meanwhile is free of the sentinel and of a hold array.
+        //   S3B-04 (C10 large, E-2(a)) pilot column cleared after a confirmed relationship: the four routes 409
+        //          `continuation`; a job approved before the confirm is refused at its chunk (PLAN_SUPERSEDED — the binding
+        //          answers first); a job slipped past the routes afterwards is refused by the chunk's in-lease gate.
+        //   S3B-05 (U07 large, E-2(b), GV-1) switch off: rows on the project's own sheet while the action resolves the
+        //          env sheet => 409 RETARGETED `sheet` on the four routes, nothing read or written; a pilot project =>
+        //          PR B's code; a registered NOT-governed project => served end to end on the env sheet, 0 step-4 rows.
+        //   S3B-06 (R-12, A11 / G1 large) the step-4 tables absent from the store binding (42P01): the four routes 503
+        //          STORE_FAILED `continuation` before any source read or existing-row read; nothing written, no bump.
+        //   S3B-07 (R-71 7.4 PR-4, ported from the 備料 review's VY8D-01) switch off, the env table is THE sheet with all
+        //          35 template columns present: a binding whose explicit target.fieldIdMap was exported from the 33-column
+        //          template answers 422 TARGET_SCHEMA_INCOMPLETE `explicit` with exactly the two new columns missing on
+        //          dry-run, export and large start (nothing written); re-bound with the 35-column map, all three served.
+        describe('S3B step-4 large lane (real Postgres, real lock, real host)', () => {
+          const LARGE_PREFIX = 'stock-preparation:large-bom:'
+          // Every large-BOM plugin_kv row of one tenant, key order (the "nothing persisted" fingerprint of a refusal).
+          const largeRows = async (tenantId: string) => (await q(
+            `SELECT key, value::text AS text FROM plugin_kv WHERE plugin = 'plugin-integration-core' AND key LIKE $1 ORDER BY key`,
+            [`${LARGE_PREFIX}%:${tenantId}:%`],
+          )).rows
+          const cleanupLarge = (tenantId: string) => q(`DELETE FROM plugin_kv WHERE plugin = 'plugin-integration-core' AND key LIKE $1`, [`${LARGE_PREFIX}%:${tenantId}:%`]).catch(() => {})
+          const answerOf = (res: any) => `${res.statusCode}:${errorOf(res).code || 'ok'}${errorOf(res).details && errorOf(res).details.reason ? `:${errorOf(res).details.reason}` : ''}${errorOf(res).details && errorOf(res).details.lane ? `:${errorOf(res).details.lane}` : ''}`
+          const notGovernedVerdict = (generationToken: string | null) => ({ consulted: true, verdict: 'not_governed', generationToken })
+          // Count the host records reads the ROUTES make (the plan's existing-row read and the foreign-row guard).
+          function countRecordReads(records: any) {
+            const original = records.queryRecords
+            let n = 0
+            records.queryRecords = async (...args: any[]) => { n += 1; return original.apply(records, args) }
+            if (records.queryRecords === original) throw new Error('S3B: the host records API cannot be counted')
+            return { count: () => n, restore: () => { records.queryRecords = original } }
+          }
+          async function startedJob(st: any) {
+            const res = await st.largeStart()
+            expect(res.statusCode, JSON.stringify(res.body)).toBe(202)
+            return res.body.data.jobId as string
+          }
+          // Expansions at every stage, through the REAL routes while the project is NOT governed.
+          async function largeStages(st: any) {
+            const queued = await startedJob(st)
+            const ran = await startedJob(st)
+            expect((await st.largeRun(ran)).statusCode).toBe(200)
+            const planned = await startedJob(st)
+            expect((await st.largeRun(planned)).statusCode).toBe(200)
+            const res = await st.largePlan(planned)
+            expect(res.statusCode, JSON.stringify(res.body)).toBe(200)
+            return { queued, ran, planned }
+          }
+          const fourRoutes = (st: any, jobs: { queued: string; ran: string; planned: string }) => [
+            ['start', () => st.largeStart()],
+            ['run', () => st.largeRun(jobs.queued)],
+            ['plan', () => st.largePlan(jobs.ran)],
+            ['approve', () => st.largeApprove(jobs.planned)],
+          ] as Array<[string, () => Promise<any>]>
+          // A full expansion through the LIB (for a deployment whose routes refuse every large call), the way the routes
+          // store it: observed, run, planned with the not-governed verdict, optionally approved through the binder.
+          async function libExpansion(st: any, jobId: string, stage: 'queued' | 'ran' | 'planned' | 'approved') {
+            const storage: any = st.pluginContext.storage
+            const jobScope = { tenantId: st.tenantId, workspaceId: 'workspace-default' }
+            await largeBomJobs.createLargeBomBackgroundExpansionJob({
+              storage, ...jobScope, action: st.action, parameters: { projectNo: st.projectNo }, principal: st.users.admin.id, actor: st.users.admin.id, createJobId: () => jobId,
+              writeGenerationObserver: async () => writeObservationFromGeneration(await st.lock.observeGeneration(st.key)),
+            })
+            if (stage === 'queued') return null
+            await largeBomJobs.runLargeBomBackgroundExpansionJob({ storage, ...jobScope, actionId: ACTION_ID, jobId, sourceAdapter: st.sourceAdapter })
+            if (stage === 'ran') return null
+            await largeBomJobs.planLargeBomBackgroundExpansionJob({
+              storage, ...jobScope, actionId: ACTION_ID, jobId,
+              existingRows: await tableActions.__internals.readExistingStockPreparationRows(st.multitable.records, st.target, st.projectNo),
+              // The route-shaped verdict, ASSERTED rather than consulted: this helper stands for a caller that never asked.
+              governanceVerdict: notGovernedVerdict((await st.generation()).generationToken),
+              writeGenerationReader: (observed: string) => st.lock.readGeneration(observed),
+            })
+            if (stage === 'planned') return null
+            return largeBomJobs.createLargeBomCheckpointApplyJob({
+              storage, ...jobScope, actionId: ACTION_ID, jobId, principal: st.users.admin.id, permission: 'write', acceptManualConfirmHold: true, createApplyJobId: () => `${jobId}_apply`,
+              writeGenerationBinder: async (expect: any) => writeBindingFromGeneration(await st.lock.bumpGeneration(st.key, { reason: 'large_approval', expect })),
+            })
+          }
+          // Governed by a store-seeded CONFIRMED relationship: the canonical candidate (same project number as the stack),
+          // opened by a computation and confirmed by the store's own transaction with the bump stand-in.
+          async function confirmSeededContinuation(st: any) {
+            const fixture = await refreshKit.candidateHoldFixture()
+            const holdIdOf = await seedOpenHolds(st.refresh.store, st.scope, [fixture.hold])
+            return st.refresh.store.confirmContinuation(confirmInput(st.scope, holdIdOf(fixture.hold), fixture.hold, fixture), { bumpWithin: testBumpWithin, pilotWithin: refreshKit.seedPilotWithin })
+          }
+
+          test('S3B-01 (P3-L1..L4, S6(4), D-7) a project governed by a store-seeded CONFIRMED relationship (not pilot): start, run, plan and approve answer 409 LARGE_LANE_REFUSED `continuation` through the REAL routes — zero source reads, zero records reads, no large-BOM plugin_kv row written or changed, no apply job, the generation unchanged, the sheet\'s meta_records and meta_record_revisions unchanged, no step-4 write', async () => {
+            const st = await s3aStack('b01', { pilot: false })
+            const jobs = await largeStages(st)
+            await confirmSeededContinuation(st)
+            const consult = await st.refresh.governance.consult(st.scope)
+            expect(consult.governed).toBe(true)
+            expect(consult.pilot.enabled).toBe(false)
+            const counter = countRecordReads(st.multitable.records)
+            try {
+              const kv0 = await largeRows(st.tenantId)
+              const gen0 = await st.generation()
+              const main0 = await st.main()
+              const four0 = await stepFour(st.tenantId)
+              const reads0 = st.state.reads
+              const answers: Record<string, string> = {}
+              for (const [route, run] of fourRoutes(st, jobs)) answers[route] = answerOf(await run())
+              const kv1 = await largeRows(st.tenantId)
+              const observed = {
+                answers,
+                sourceReads: st.state.reads - reads0,
+                recordReads: counter.count(),
+                kvUnchanged: sameJson(kv1, kv0),
+                applyJobs: kv1.filter((row: any) => row.key.startsWith(`${LARGE_PREFIX}apply:`)).length,
+                generationUnchanged: sameJson(await st.generation(), gen0),
+                mainUnchanged: sameJson(await st.main(), main0),
+                stepFourUnchanged: (await stepFour(st.tenantId)) === four0,
+              }
+              console.log(`[S3B-01] ${JSON.stringify(observed)}`)
+              const refused = (lane: string) => `409:STOCK_PREP_REFRESH_LARGE_LANE_REFUSED:continuation:${lane}`
+              expect(observed).toEqual({
+                answers: { start: refused('large_expansion_start'), run: refused('large_expansion_run'), plan: refused('large_plan'), approve: refused('large_approve') },
+                sourceReads: 0,
+                recordReads: 0,
+                kvUnchanged: true,
+                applyJobs: 0,
+                generationUnchanged: true,
+                mainUnchanged: true,
+                stepFourUnchanged: true,
+              })
+            } finally {
+              counter.restore()
+              await cleanupLarge(st.tenantId)
+            }
+          }, 240000)
+
+          test('S3B-02 (P3-L7 / L05 / C09 large, P3-B1) a NOT-governed registered project through the REAL routes: the plan records the not-governed verdict (read back from plugin_kv: three keys, the consult\'s token); approval and chunk run as before; an expansion planned WITHOUT a verdict (a pre-PR-3b plan, through the lib) is refused at approval 409 GOVERNANCE_UNCONSULTED — no apply job, no bump — and is served once re-planned by the route; 0 step-4 rows', async () => {
+            const st = await s3aStack('b02', { pilot: false })
+            const kvKeyOf = (jobId: string) => `${LARGE_PREFIX}background:${st.tenantId}:workspace-default:${ACTION_ID}:${jobId}`
+            const verdictOf = async (jobId: string) => ((await q(`SELECT value->'governanceVerdict' AS verdict FROM plugin_kv WHERE plugin = 'plugin-integration-core' AND key = $1`, [kvKeyOf(jobId)])).rows[0] || {}).verdict
+            try {
+              const first = await startedJob(st)
+              expect((await st.largeRun(first)).statusCode).toBe(200)
+              expect((await st.largePlan(first)).statusCode).toBe(200)
+              const firstVerdict = await verdictOf(first)
+              const approved = await st.largeApprove(first)
+              expect(approved.statusCode, JSON.stringify(approved.body)).toBe(202)
+              const chunk = await st.chunk(first, approved.body.data.jobId)
+              expect(chunk.statusCode, JSON.stringify(chunk.body)).toBe(200)
+              const written = (await st.main()).count
+              // A pre-PR-3b plan: another expansion, planned through the lib WITHOUT a verdict.
+              const legacy = await startedJob(st)
+              expect((await st.largeRun(legacy)).statusCode).toBe(200)
+              await largeBomJobs.planLargeBomBackgroundExpansionJob({
+                storage: st.pluginContext.storage, tenantId: st.tenantId, workspaceId: 'workspace-default', actionId: ACTION_ID, jobId: legacy,
+                existingRows: await tableActions.__internals.readExistingStockPreparationRows(st.multitable.records, st.target, st.projectNo),
+                writeGenerationReader: (observed: string) => st.lock.readGeneration(observed),
+              })
+              const legacyVerdict = await verdictOf(legacy)
+              const gen0 = await st.generation()
+              const applyJobs0 = (await largeRows(st.tenantId)).filter((row: any) => row.key.startsWith(`${LARGE_PREFIX}apply:`)).length
+              const refused = await st.largeApprove(legacy)
+              const genAfterRefusal = await st.generation()
+              const applyJobs1 = (await largeRows(st.tenantId)).filter((row: any) => row.key.startsWith(`${LARGE_PREFIX}apply:`)).length
+              const replanned = await st.largePlan(legacy)
+              const replannedVerdict = await verdictOf(legacy)
+              const tokenAtReplan = (await st.generation()).generationToken
+              const servedAgain = await st.largeApprove(legacy)
+              const observed = {
+                firstVerdictKeys: Object.keys(firstVerdict || {}).sort(),
+                firstVerdict: { consulted: firstVerdict.consulted, verdict: firstVerdict.verdict, tokenIsNullOrString: firstVerdict.generationToken === null || typeof firstVerdict.generationToken === 'string' },
+                approved: answerOf(approved),
+                chunk: answerOf(chunk),
+                rowsWritten: written > 0,
+                legacyVerdict: legacyVerdict === undefined || legacyVerdict === null ? 'absent' : 'present',
+                refused: answerOf(refused),
+                noBumpByTheRefusal: sameJson(genAfterRefusal, gen0),
+                noApplyJobByTheRefusal: applyJobs1 === applyJobs0,
+                replanned: answerOf(replanned),
+                replannedVerdict: Boolean(replannedVerdict) && Object.keys(replannedVerdict).length === 3 && replannedVerdict.consulted === true && replannedVerdict.verdict === 'not_governed' && replannedVerdict.generationToken === tokenAtReplan && typeof tokenAtReplan === 'string',
+                servedAgain: answerOf(servedAgain),
+                stepFourRows: await st.stepFourRows(),
+              }
+              console.log(`[S3B-02] ${JSON.stringify(observed)}`)
+              expect(observed).toEqual({
+                firstVerdictKeys: ['consulted', 'generationToken', 'verdict'],
+                firstVerdict: { consulted: true, verdict: 'not_governed', tokenIsNullOrString: true },
+                approved: '202:ok',
+                chunk: '200:ok',
+                rowsWritten: true,
+                legacyVerdict: 'absent',
+                refused: '409:LARGE_BOM_APPLY_GOVERNANCE_UNCONSULTED:verdict_absent',
+                noBumpByTheRefusal: true,
+                noApplyJobByTheRefusal: true,
+                replanned: '200:ok',
+                replannedVerdict: true,
+                servedAgain: '202:ok',
+                stepFourRows: 0,
+              })
+            } finally {
+              await cleanupLarge(st.tenantId)
+            }
+          }, 300000)
+
+          test('S3B-03 (P3-L6, O-1, E-3 large) a sentinel planted in a persisted hold\'s detail never reaches a stored large-BOM job: the governed project\'s start / run / plan / approve are refused and write no plugin_kv row; a DIRECT lib plan handed the governed projection as `continuation` stores a plan with no hold and no sentinel; a crafted stored plan carrying a sentinel hold is refused at approval (409 LARGE_BOM_APPLY_PLAN_SUSPENDED) and no apply job row is written — every other plugin_kv row written meanwhile is free of the sentinel and of a hold array', async () => {
+            const SENTINEL = `S3B-SENTINEL-${TOKEN}`
+            const startedAt = (await q('SELECT now() AS at')).rows[0].at
+            const sentinelHold = contentHold('k_s3b_03', { key: SENTINEL, fields: { material: { before: SENTINEL, after: `${SENTINEL}-2` } } })
+            const st = await s3aStack('b03', { pilot: false })
+            const free = await s3aStack('b03c', { pilot: false })
+            try {
+              const jobs = await largeStages(st)
+              await seedOpenHolds(st.refresh.store, st.scope, [sentinelHold])
+              const kv0 = await largeRows(st.tenantId)
+              const answers: Record<string, string> = {}
+              for (const [route, run] of fourRoutes(st, jobs)) answers[route] = answerOf(await run())
+              const routesWroteNothing = sameJson(await largeRows(st.tenantId), kv0)
+              // O-1 on the real store: a direct lib plan handed the governed projection (whose persistedHolds carry the
+              // sentinel) as `continuation` — the large planner never receives it.
+              const consult = await st.refresh.governance.consult(st.scope)
+              const continuation = refreshLanes.continuationInputFor({ consult, governed: true }, { action: st.action, expansion: null })
+              const sentinelInProjection = JSON.stringify(continuation.persistedHolds).includes(SENTINEL)
+              await largeBomJobs.planLargeBomBackgroundExpansionJob({
+                storage: st.pluginContext.storage, tenantId: st.tenantId, workspaceId: 'workspace-default', actionId: ACTION_ID, jobId: jobs.ran,
+                existingRows: [], continuation, governanceVerdict: notGovernedVerdict((await st.generation()).generationToken),
+                writeGenerationReader: (observed: string) => st.lock.readGeneration(observed),
+              })
+              const directPlanRow = (await largeRows(st.tenantId)).find((row: any) => row.key.endsWith(`:${jobs.ran}`))
+              // E-3 / O-1 at approval: a NOT-governed project's stored plan crafted to carry the sentinel hold (an
+              // artifact from before this change, or a forged one) — the route consult passes, the lib refuses.
+              const freeJobs = await largeStages(free)
+              const freeKey = `${LARGE_PREFIX}background:${free.tenantId}:workspace-default:${ACTION_ID}:${freeJobs.planned}`
+              const storage: any = free.pluginContext.storage
+              const crafted = await storage.get(freeKey)
+              crafted.planArtifact.plan = { ...crafted.planArtifact.plan, suspended: true, holds: [sentinelHold] }
+              await storage.set(freeKey, crafted)
+              const craftedApproval = await free.largeApprove(freeJobs.planned)
+              const freeApplyJobs = (await largeRows(free.tenantId)).filter((row: any) => row.key.startsWith(`${LARGE_PREFIX}apply:`)).length
+              const kv = (await q(`SELECT key, value::text AS text FROM plugin_kv WHERE plugin = 'plugin-integration-core' AND updated_at >= $1 AND key <> $2`, [startedAt, freeKey])).rows
+              const leaks = (text: string) => [SENTINEL, '"holds":[', '"persistedHolds"', '"continuationRoots"'].filter((needle) => text.includes(needle))
+              const observed = {
+                answers,
+                routesWroteNothing,
+                sentinelInProjection,
+                directPlanStored: Boolean(directPlanRow),
+                directPlanLeaks: directPlanRow ? leaks(directPlanRow.text) : ['<missing>'],
+                craftedApproval: answerOf(craftedApproval),
+                freeApplyJobs,
+                kvRowsWritten: kv.length > 0,
+                kvLeaks: kv.flatMap((row: any) => leaks(row.text)),
+                holdTableCarriesIt: Number((await q(`SELECT count(*)::int AS n FROM ${RT.hold} WHERE detail::text LIKE $1`, [`%${SENTINEL}%`])).rows[0].n) > 0,
+              }
+              console.log(`[S3B-03] ${JSON.stringify(observed)}`)
+              const refused = (lane: string) => `409:STOCK_PREP_REFRESH_LARGE_LANE_REFUSED:hold:${lane}`
+              expect(observed).toEqual({
+                answers: { start: refused('large_expansion_start'), run: refused('large_expansion_run'), plan: refused('large_plan'), approve: refused('large_approve') },
+                routesWroteNothing: true,
+                sentinelInProjection: true,
+                directPlanStored: true,
+                directPlanLeaks: [],
+                craftedApproval: '409:LARGE_BOM_APPLY_PLAN_SUSPENDED:suspended',
+                freeApplyJobs: 0,
+                kvRowsWritten: true,
+                kvLeaks: [],
+                holdTableCarriesIt: true,
+              })
+            } finally {
+              await cleanupLarge(st.tenantId)
+              await cleanupLarge(free.tenantId)
+            }
+          }, 300000)
+
+          test('S3B-04 (C10 large, E-2(a)) the pilot column cleared after a confirmed relationship exists (same sheet): start, run, plan and approve answer 409 LARGE_LANE_REFUSED `continuation`; a job approved BEFORE the project became governed is refused at its chunk (PLAN_SUPERSEDED — the confirm bumped, the binding answers first; fail closed); a job slipped past the routes afterwards (a lib approval with a forged not-governed verdict) is refused by the chunk\'s in-lease gate `continuation` — nothing written by any of them', async () => {
+            const st = await s3aStack('b04', { pilot: false })
+            try {
+              // Large jobs while the project is neither pilot nor governed: one approved, then every stage.
+              const early = await startedJob(st)
+              expect((await st.largeRun(early)).statusCode).toBe(200)
+              expect((await st.largePlan(early)).statusCode).toBe(200)
+              const approved = await st.largeApprove(early)
+              expect(approved.statusCode, JSON.stringify(approved.body)).toBe(202)
+              const jobs = await largeStages(st)
+              // The pilot is enabled (the registry mark), the first pull applied, the second pull's candidate confirmed,
+              // and the pilot cleared — the project is governed by its relationship alone.
+              await q('UPDATE integration_stock_prep_project_target SET pilot_enabled_at = now(), pilot_enabled_by = $3, pilot_readiness_version = 1 WHERE tenant_id = $1 AND project_no = $2', [st.tenantId, st.projectNo, 'u_s3b_admin'])
+              await firstPullApplied(st)
+              st.state.data = CF.secondPullSource()
+              expect((await st.dryRun()).body.data.status).toBe('suspended')
+              await confirmOpenCandidate(st)
+              await st.pilotExit()
+              const consult = await st.refresh.governance.consult(st.scope)
+              expect(consult.pilot.enabled).toBe(false)
+              expect(consult.continuations.length).toBeGreaterThan(0)
+              const main0 = await st.main()
+              const reads0 = st.state.reads
+              const answers: Record<string, string> = {}
+              for (const [route, run] of fourRoutes(st, jobs)) answers[route] = answerOf(await run())
+              const routeSourceReads = st.state.reads - reads0
+              const earlyJob0 = await st.pluginContext.storage.get(`${LARGE_PREFIX}apply:${st.tenantId}:workspace-default:${ACTION_ID}:${approved.body.data.jobId}`)
+              answers.chunkBefore = answerOf(await st.chunk(early, approved.body.data.jobId))
+              const earlyJob1 = await st.pluginContext.storage.get(`${LARGE_PREFIX}apply:${st.tenantId}:workspace-default:${ACTION_ID}:${approved.body.data.jobId}`)
+              // Slipped past the routes: a fresh expansion planned and approved through the LIB with a forged verdict (its
+              // own source read is this test's, not a route's).
+              const slipped = await libExpansion(st, `s3b_04_slipped_${TOKEN}`, 'approved')
+              const slippedJob0 = await st.pluginContext.storage.get(`${LARGE_PREFIX}apply:${st.tenantId}:workspace-default:${ACTION_ID}:${slipped.jobId}`)
+              answers.chunkSlipped = answerOf(await st.chunk(`s3b_04_slipped_${TOKEN}`, slipped.jobId))
+              const slippedJob1 = await st.pluginContext.storage.get(`${LARGE_PREFIX}apply:${st.tenantId}:workspace-default:${ACTION_ID}:${slipped.jobId}`)
+              const observed = {
+                answers,
+                sourceReads: routeSourceReads,
+                earlyJobUnchanged: sameJson(earlyJob1, earlyJob0),
+                slippedJobUnchanged: sameJson(slippedJob1, slippedJob0),
+                mainUnchanged: sameJson(await st.main(), main0),
+              }
+              console.log(`[S3B-04] ${JSON.stringify(observed)}`)
+              const refused = (lane: string) => `409:STOCK_PREP_REFRESH_LARGE_LANE_REFUSED:continuation:${lane}`
+              expect(observed).toEqual({
+                answers: {
+                  start: refused('large_expansion_start'),
+                  run: refused('large_expansion_run'),
+                  plan: refused('large_plan'),
+                  approve: refused('large_approve'),
+                  chunkBefore: '409:STOCK_PREP_PROJECT_PLAN_SUPERSEDED:newer_plan',
+                  chunkSlipped: refused('large_apply_chunk'),
+                },
+                sourceReads: 0,
+                earlyJobUnchanged: true,
+                slippedJobUnchanged: true,
+                mainUnchanged: true,
+              })
+            } finally {
+              await cleanupLarge(st.tenantId)
+            }
+          }, 300000)
+
+          test('S3B-05 (U07 large, E-2(b), GV-1) switch OFF: a project governed by step-4 ROWS on its own registered sheet while the action resolves the env sheet => start, run, plan and approve 409 RETARGETED `sheet` before any source read or existing-row read (no plugin_kv row written, no bump); a PILOT project => PR B\'s code; a registered NOT-governed project => today\'s large lane, served end to end on the env sheet with 0 step-4 rows', async () => {
+            const free = await s3aStack('b05n', { pilot: false, switchOn: false })
+            const gov = await s3aStack('b05g', { pilot: false, switchOn: false })
+            const pilot = await s3aStack('b05p', { pilot: true, switchOn: false })
+            const counter = countRecordReads(gov.multitable.records)
+            try {
+              // Registered, NOT governed: the whole lane on the env sheet, as before PR-3b.
+              const freeJob = await startedJob(free)
+              const served: Record<string, string> = { run: answerOf(await free.largeRun(freeJob)), plan: answerOf(await free.largePlan(freeJob)) }
+              const freeApproved = await free.largeApprove(freeJob)
+              served.approve = answerOf(freeApproved)
+              served.chunk = freeApproved.statusCode === 202 ? answerOf(await free.chunk(freeJob, freeApproved.body.data.jobId)) : 'not approved'
+              const freeRowsOnEnv = (await free.main(free.envTarget.sheetId)).count
+              // Governed by ROWS on its registered sheet: jobs made while not governed, then the rows land.
+              const jobs = await largeStages(gov)
+              await seedOpenHolds(gov.refresh.store, gov.scope, [contentHold('k_s3b_05')])
+              const envKey = sheetWriteScopeKey(gov.envTarget.sheetId)
+              const kv0 = await largeRows(gov.tenantId)
+              const gen0 = await gov.generation(envKey)
+              const reads0 = gov.state.reads
+              const recordReads0 = counter.count()
+              const retargeted: Record<string, string> = {}
+              for (const [route, run] of fourRoutes(gov, jobs)) retargeted[route] = answerOf(await run())
+              const observed = {
+                served,
+                freeRowsOnEnv: freeRowsOnEnv > 0,
+                freeStepFourRows: await free.stepFourRows(),
+                retargeted,
+                sourceReads: gov.state.reads - reads0,
+                recordReads: counter.count() - recordReads0,
+                kvUnchanged: sameJson(await largeRows(gov.tenantId), kv0),
+                generationUnchanged: sameJson(await gov.generation(envKey), gen0),
+                pilot: answerOf(await pilot.largeStart()),
+              }
+              console.log(`[S3B-05] ${JSON.stringify(observed)}`)
+              const refused = '409:STOCK_PREP_REFRESH_TARGET_RETARGETED:sheet'
+              expect(observed).toEqual({
+                served: { run: '200:ok', plan: '200:ok', approve: '202:ok', chunk: '200:ok' },
+                freeRowsOnEnv: true,
+                freeStepFourRows: 0,
+                retargeted: { start: refused, run: refused, plan: refused, approve: refused },
+                sourceReads: 0,
+                recordReads: 0,
+                kvUnchanged: true,
+                generationUnchanged: true,
+                pilot: '409:STOCK_PREP_PILOT_LARGE_LANE_REFUSED:pilot_project:large_expansion_start',
+              })
+            } finally {
+              counter.restore()
+              await cleanupLarge(free.tenantId)
+              await cleanupLarge(gov.tenantId)
+              await cleanupLarge(pilot.tenantId)
+            }
+          }, 300000)
+
+          test('S3B-06 (R-12, A11 / G1 large) the step-4 tables ABSENT from the store binding (42P01 — a pre-102/103 database; the registry readable): start, run, plan and approve answer 503 STORE_FAILED `continuation` 42P01 before any source read or existing-row read — no plugin_kv row written or changed, no apply job, the generation unchanged', async () => {
+            const client = await poolManager.get().getInternalPool().connect()
+            const schema = `s3b_nostep4_${TOKEN}`
+            let tenantId: string | null = null
+            try {
+              await client.query(`CREATE SCHEMA ${schema}`)
+              // The registry stays readable on this binding (the consult's registry reads share the store's snapshot):
+              // only the five step-4 tables are missing, as on a database without migrations 102 / 103.
+              await client.query(`CREATE VIEW ${schema}.integration_stock_prep_project_target AS SELECT * FROM public.integration_stock_prep_project_target`)
+              await client.query(`SET search_path TO ${schema}`)
+              const st = await s3aStack('b06', { pilot: false, refresh: realRefreshServices(dbOn(client)) })
+              tenantId = st.tenantId
+              // Jobs at every stage through the LIB (this deployment's routes refuse every large call).
+              const queued = `s3b_06_queued_${TOKEN}`
+              const ran = `s3b_06_ran_${TOKEN}`
+              const planned = `s3b_06_planned_${TOKEN}`
+              await libExpansion(st, queued, 'queued')
+              await libExpansion(st, ran, 'ran')
+              await libExpansion(st, planned, 'planned')
+              const counter = countRecordReads(st.multitable.records)
+              try {
+                const kv0 = await largeRows(st.tenantId)
+                const gen0 = await st.generation()
+                const reads0 = st.state.reads
+                const answers: Record<string, string> = {}
+                for (const [route, run] of fourRoutes(st, { queued, ran, planned })) {
+                  const res = await run()
+                  answers[route] = `${res.statusCode}:${errorOf(res).code}:${errorOf(res).details && errorOf(res).details.store}:${errorOf(res).details && errorOf(res).details.sqlState}`
+                }
+                const kv1 = await largeRows(st.tenantId)
+                const observed = {
+                  answers,
+                  sourceReads: st.state.reads - reads0,
+                  recordReads: counter.count(),
+                  kvUnchanged: sameJson(kv1, kv0),
+                  applyJobs: kv1.filter((row: any) => row.key.startsWith(`${LARGE_PREFIX}apply:`)).length,
+                  generationUnchanged: sameJson(await st.generation(), gen0),
+                }
+                console.log(`[S3B-06] ${JSON.stringify(observed)}`)
+                const unreadable = '503:STOCK_PREP_REFRESH_STORE_FAILED:continuation:42P01'
+                expect(observed).toEqual({
+                  answers: { start: unreadable, run: unreadable, plan: unreadable, approve: unreadable },
+                  sourceReads: 0,
+                  recordReads: 0,
+                  kvUnchanged: true,
+                  applyJobs: 0,
+                  generationUnchanged: true,
+                })
+              } finally {
+                counter.restore()
+              }
+            } finally {
+              await client.query('RESET search_path').catch(() => {})
+              await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {})
+              client.release()
+              if (tenantId) await cleanupLarge(tenantId)
+            }
+          }, 300000)
+
+          // R-71 7.4 PR-4: the install step "re-export the env binding after the two-column template upgrade" has a test.
+          // Ported from the 備料 review's read-only reproduction VY8D-01 (its env-table legs e2 / e3): the deployment's env
+          // table keeps all 35 physical columns, so the ONLY thing that differs between the refusal and the served call
+          // is the pasted explicit binding — the 422 below is the binding gate (assertTargetFieldMapCompleteness), never
+          // the db-mode existence check.
+          test('S3B-07 (R-71 7.4 PR-4, VY8D-01) switch OFF, the env table is THE sheet with all 35 template columns present: an action bound with an explicit target.fieldIdMap exported from the 33-column (pre-PR-4) template answers 422 TARGET_SCHEMA_INCOMPLETE fieldMapMode `explicit` with missingFields exactly issueConfirmDate + projectSpecModel on dry-run, export and large start through the REAL routes — no token, no plugin_kv row, the sheet unchanged; re-bound with the 35-column map, dry-run is ready, export 200 and large start 202', async () => {
+            const NEW = ['issueConfirmDate', 'projectSpecModel']
+            const templatesLib = require(path.join(PLUGIN_LIB, 'stock-preparation-templates.cjs')) as any
+            const templateIds: string[] = templatesLib.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field: any) => field.id)
+            const st = await s3aStack('b07', { pilot: false, register: false, switchOn: false })
+            const envSheetId: string = st.envTarget.sheetId
+            const fullEnv = st.envTarget
+            const fullKeys = Object.keys(fullEnv.fieldIdMap || {}).sort()
+            // The 33-column template's export: the same explicit map without the two PR-4 columns.
+            const preFieldIdMap: Record<string, string> = { ...fullEnv.fieldIdMap }
+            for (const id of NEW) delete preFieldIdMap[id]
+            const preEnv = { ...fullEnv, fieldIdMap: preFieldIdMap }
+            const fieldCount = async () => Number((await q('SELECT count(*)::int AS n FROM meta_fields WHERE sheet_id = $1', [envSheetId])).rows[0].n)
+            const refusal = (res: any) => {
+              const error = errorOf(res)
+              const details = error.details || {}
+              return {
+                status: res.statusCode,
+                code: error.code,
+                fieldMapMode: details.fieldMapMode,
+                missingFields: Array.isArray(details.missingFields) ? [...details.missingFields].sort() : details.missingFields,
+              }
+            }
+            try {
+              expect(templateIds).toHaveLength(35)
+              expect(fullKeys).toEqual([...templateIds].sort())
+              expect(Object.keys(preFieldIdMap)).toHaveLength(33)
+              expect(await fieldCount(), 'the env table carries every template column').toBe(35)
+              // Before the upgrade's binding paste: the env table pulled with the full binding.
+              await firstPullApplied(st)
+
+              // The deployment keeps its 33-column explicit binding.
+              st.rebindEnvTarget(preEnv)
+              const main0 = await st.main(envSheetId)
+              const tokens0 = await kvTokens()
+              const kv0 = await largeRows(st.tenantId)
+              const refused = {
+                dryRun: refusal(await st.dryRun()),
+                export: refusal(await st.exportLines()),
+                largeStart: refusal(await st.largeStart()),
+              }
+              const writes = {
+                tokens: (await kvTokens()) - tokens0,
+                kvUnchanged: sameJson(await largeRows(st.tenantId), kv0),
+                mainUnchanged: sameJson(await st.main(envSheetId), main0),
+                fieldCount: await fieldCount(),
+              }
+              console.log(`[S3B-07] ${JSON.stringify({ refused, writes })}`)
+              const explicit422 = { status: 422, code: 'TARGET_SCHEMA_INCOMPLETE', fieldMapMode: 'explicit', missingFields: [...NEW].sort() }
+              expect(refused).toEqual({ dryRun: explicit422, export: explicit422, largeStart: explicit422 })
+              expect(writes).toEqual({ tokens: 0, kvUnchanged: true, mainUnchanged: true, fieldCount: 35 })
+
+              // The install step: the binding re-exported from the 35-column template.
+              st.rebindEnvTarget(fullEnv)
+              const ready = await st.dryRun()
+              expect(ready.statusCode, JSON.stringify(ready.body)).toBe(200)
+              expect(ready.body.data.status).toBe('ready')
+              const exported = await st.exportLines()
+              expect(exported.statusCode, JSON.stringify(exported.body)).toBe(200)
+              const started = await st.largeStart()
+              expect(started.statusCode, JSON.stringify(started.body)).toBe(202)
+            } finally {
+              await cleanupLarge(st.tenantId)
+            }
+          }, 300000)
+        })
+        // ── S4: batch-refresh step 4 PR-4 — THE PULLER'S DECISIONS on the REAL stack ───────────────────────────────
+        // The six refresh routes (lib/http-routes.cjs stockPreparationRefresh*, lib/stock-preparation-refresh-decisions.cjs)
+        // over the production host, lock, registry, audit store and refresh services, and the lock's in-transaction bump
+        // (`bumpGenerationWithin`) inside the store's REAL transaction on PostgreSQL. Nested in S3A for its stack and
+        // helpers. The pilot column is SEEDED DIRECTLY (these cases never run the enable route; the readiness marker
+        // CONTINUATION_SUPPORT_VERSION was 0 when they were written and is 1 since S6-9). Synthetic values only.
+        //   S4-01 bumpGenerationWithin interleavings: (a) an ABANDONED carry_confirm lease with no execution row is cleared
+        //         by the confirm's own transaction (epoch + 1, interruption recorded, the stalled holder LEASE_LOST); (b) a
+        //         crashed apply (a `running` execution of a dead lease) refuses the ROUTE confirm RECOVERY_PENDING with the
+        //         lock row untouched; (c) the confirm transaction frozen before COMMIT while another session's acquire
+        //         queues behind it (pg_blocking_pids) — after COMMIT the grant carries the NEW token (I3) and a token minted
+        //         at the old generation is PLAN_SUPERSEDED; (d) acquire first => the confirm is WRITE_LOCKED and rolled
+        //         back; (e) a holder frozen INSIDE its fenced write (FOR SHARE held) with an abandoned lease => the confirm
+        //         answers WRITE_LOCKED holder_in_write within the bound + slack, nothing persisted.
+        //   S4-02 E03 through the routes: a job approved and a token minted before the project became pilot; the confirm
+        //         bumps IN its transaction; the apply (old token) and the chunk (approved job) are PLAN_SUPERSEDED before any
+        //         write — meta_records / meta_record_revisions unchanged, the job byte-identical.
+        //   S4-03 E04 through the routes: a chunk writes one row and pauses; while a large_apply_chunk lease is live the
+        //         confirm is WRITE_LOCKED (nothing confirmed); after release it commits; the next chunk is refused before
+        //         any write and no row of the old plan lands.
+        //   S4-04 E09 on PostgreSQL: a BEFORE INSERT trigger on the audit table raising 42501 for this tenant's
+        //         continuation_confirmed row => 503 STORE_FAILED audit; every step-4 row, the lock row and the main sheet
+        //         byte-identical, the hold still open; with the trigger gone the same body commits.
+        //   S4-05 A08 through the routes: two candidate holds claiming the same old record confirmed CONCURRENTLY from two
+        //         sessions => exactly one 201, the other 409 CONFIRM_CONFLICT (23505 on the partial unique index).
+        //   S4-06 U03 on the real stack: the floor operator 403 on all six; a tenantless platform admin 403
+        //         OPERATOR_SCOPE_TENANT_REQUIRED; another tenant's hold id and an unknown id the SAME 404; one audit row per
+        //         value read in integration_stock_prep_audit, values-free.
+        //   S4-07 U04 on the real stack: holds paged by cursor, pairs by pairCursor with the receipt extended; a confirm
+        //         with a half-read receipt is 409 READ_RECEIPT_INCOMPLETE and 201 after the last page; no receipt => 400.
+        //   S4-04b E09, the other direction (review P7): a DEFERRED constraint trigger fails the decision's COMMIT => the
+        //         ROUTE confirm answers 503 STORE_FAILED commit; nothing persisted, NO audit row; then commits.
+        //   S4-08 review B1 / N2 / N3 at the lib level with the route-built context (sequential form): a computation, an
+        //         escalation or a failed apply landing between the consult and the transaction is refused UNDER THE LOCK
+        //         (new_position_present / facts_moved / runbook_only_hold_open / RECOVERY_PENDING), nothing persisted.
+        describe('S4 step-4 PR-4 decisions (real Postgres, real lock, real host)', () => {
+          const decisionsLib = require(path.join(PLUGIN_LIB, 'stock-preparation-refresh-decisions.cjs')) as any
+          const { REFRESH_DECISION_ERROR_CODES: DC } = decisionsLib
+          const REFRESH_BASE = '/api/integration/stock-preparation/projects/:projectNo/refresh'
+          const RP = {
+            holds: `${REFRESH_BASE}/holds`,
+            evidence: `${REFRESH_BASE}/holds/:holdId/evidence`,
+            keep: `${REFRESH_BASE}/holds/:holdId/keep`,
+            confirm: `${REFRESH_BASE}/continuations/confirm`,
+            detail: `${REFRESH_BASE}/continuations/:id`,
+            end: `${REFRESH_BASE}/continuations/:id/end`,
+          }
+          async function withSwitchOn<T>(fn: () => Promise<T>): Promise<T> {
+            const before = process.env[SWITCH]
+            process.env[SWITCH] = 'true'
+            try {
+              return await fn()
+            } finally {
+              if (before === undefined) delete process.env[SWITCH]
+              else process.env[SWITCH] = before
+            }
+          }
+          const refreshCall = (st: any, method: string, routePath: string, { user = st.users.puller, body = {}, query = {}, params = {} }: any = {}) =>
+            withSwitchOn(() => callRoute(st.routes, method, routePath, { user, body, query, params: { projectNo: st.projectNo, ...params } }))
+          const dataOf = (res: any) => {
+            expect(res.statusCode < 300, JSON.stringify(res.body)).toBe(true)
+            return res.body.data
+          }
+          const pilotEnter = (st: any) => q('UPDATE integration_stock_prep_project_target SET pilot_enabled_at = now(), pilot_enabled_by = $3, pilot_readiness_version = 1 WHERE tenant_id = $1 AND project_no = $2', [st.tenantId, st.projectNo, 'u_s4_admin'])
+          const lockRowOf = async (key: string) => (await q(`SELECT generation, generation_token, generation_reason, fencing_epoch, lease_id, lease_purpose, last_interrupted_purpose FROM ${PROJECT_WRITE_LOCK_TABLE} WHERE scope_key = $1`, [key])).rows[0] || null
+          const openCandidate = async (st: any) => {
+            const row = (await st.holds()).find((entry: any) => entry.status === 'open' && entry.kind === 'continuation_candidate')
+            expect(row, 'an open candidate hold').toBeTruthy()
+            expect(row.confirmable, 'the candidate is confirmable').toBe(true)
+            return row
+          }
+          // Read the hold through the page (every pair page), answer the confirm body bound to it.
+          async function readAndBind(st: any, row: any, { pairLimit, user }: { pairLimit?: number; user?: any } = {}) {
+            const first = dataOf(await refreshCall(st, 'GET', RP.holds, { user, query: pairLimit ? { holdId: row.id, pairLimit: String(pairLimit) } : {} }))
+            const entry = first.page.holds.find((item: any) => item.id === row.id)
+            expect(entry, 'the hold is on the page').toBeTruthy()
+            let receipt = first.readReceipt
+            const pages = entry.pairPage ? entry.pairPage.count : 1
+            for (let index = 1; index < pages; index += 1) {
+              receipt = dataOf(await refreshCall(st, 'GET', RP.holds, { user, query: { holdId: row.id, pairCursor: String(index), ...(pairLimit ? { pairLimit: String(pairLimit) } : {}), receipt: receipt.id } })).readReceipt
+            }
+            return {
+              receipt,
+              entry,
+              body: {
+                confirmProjectNo: st.projectNo,
+                holdId: row.id,
+                holdFingerprint: row.fingerprint,
+                comparisonFingerprint: row.comparison_fingerprint,
+                evidenceFingerprint: row.evidence_fingerprint,
+                candidateId: entry.pairingFingerprint,
+                readReceipt: receipt.id,
+                basis: { kind: 'puller_confirmed_same_demand' },
+                acknowledge: { historyUnknown: true },
+              },
+            }
+          }
+          const confirmViaRoute = async (st: any, row: any, options: any = {}) => {
+            const bound = await readAndBind(st, row, options)
+            return refreshCall(st, 'POST', RP.confirm, { user: options.user, body: bound.body })
+          }
+          // A pilot project after its first pull, previewed on the canonical second pull: one open confirmable candidate.
+          async function suspendedPilot(label: string) {
+            const st = await s3aStack(label, { pilot: true })
+            await firstPullApplied(st)
+            st.state.data = CF.secondPullSource()
+            const preview = await st.dryRun()
+            expect(preview.body.data.status, JSON.stringify(preview.body)).toBe('suspended')
+            return st
+          }
+          // A single raw client with a statement hook (dbOn + the hostLikeDb hook): the confirm's session for the frozen interleaving.
+          function dbOnHooked(client: PoolClient, hook: (event: StatementEvent) => Promise<void> | void) {
+            return createDb({
+              database: {
+                query: async (sql: string, params?: unknown[]) => { await hook({ sql, inTransaction: false }); return (await client.query(sql, params)).rows },
+                transaction: async <T>(callback: (trx: { query: (sql: string, params?: unknown[]) => Promise<unknown>; commit: () => Promise<void>; rollback: () => Promise<void> }) => Promise<T>): Promise<T> => {
+                  await client.query('BEGIN')
+                  try {
+                    const result = await callback({
+                      query: async (sql: string, params?: unknown[]) => { await hook({ sql, inTransaction: true }); return (await client.query(sql, params)).rows },
+                      commit: async () => {},
+                      rollback: async () => {},
+                    })
+                    await hook({ sql: 'COMMIT', inTransaction: true })
+                    await client.query('COMMIT')
+                    return result
+                  } catch (error) {
+                    await client.query('ROLLBACK').catch(() => {})
+                    throw error
+                  }
+                },
+              },
+            })
+          }
+          const auditRows = async (tenantId: string) => (await q('SELECT action, mode, subject_id, detail::text AS detail FROM integration_stock_prep_audit WHERE tenant_id = $1 ORDER BY created_at, id', [tenantId])).rows
+
+          test('S4-01 bumpGenerationWithin on PostgreSQL inside the store\'s transaction: (a) an ABANDONED carry_confirm lease is cleared by the confirm (epoch + 1, interruption recorded, the stalled holder LEASE_LOST); (b) a crashed apply refuses the ROUTE confirm RECOVERY_PENDING, lock row untouched; (c) the confirm frozen before COMMIT blocks an acquire (pg_blocking_pids) which is then granted the NEW token and an old token is PLAN_SUPERSEDED; (d) a live lease => WRITE_LOCKED, rolled back; (e) a holder frozen in its fenced write => holder_in_write within the bound, nothing persisted', async () => {
+            const observed: Record<string, unknown> = {}
+            // (a) + (c) + (d) + (e) at the store level with the REAL lock module's bump on the store's transaction handle.
+            const fixture = await refreshKit.candidateHoldFixture()
+            const F = fixture.fixtures
+            {
+              const scope = { tenantId: tenantFor('s4_01a'), sheetId: sheetFor('s4_01a'), projectNo: fixture.projectNo }
+              const base = Date.now()
+              const lockNow = createStockPreparationProjectWriteLock({ db: hostLikeDb(), now: () => new Date(base) })
+              const lockLater = createStockPreparationProjectWriteLock({ db: hostLikeDb(), now: () => new Date(base + PROJECT_WRITE_LEASE_TTL_MS + PROJECT_WRITE_LEASE_TAKEOVER_GRACE_MS) })
+              const store = continuationStoreModule.createStockPreparationContinuationStore({ db: hostLikeDb() })
+              const key = sheetWriteScopeKey(scope.sheetId)
+              await lockNow.bumpGeneration(key, { reason: 'small_preview', tenantId: scope.tenantId })
+              const grant = await lockNow.acquire(key, { purpose: 'carry_confirm', runId: 's4-01a-stalled', tenantId: scope.tenantId })
+              const guard = lockNow.createGuard(grant)
+              const holdIdOf = await seedOpenHolds(store, scope, [fixture.hold])
+              const holdId = holdIdOf(fixture.hold)
+              const confirmed = await store.confirmContinuation(confirmInput(scope, holdId, fixture.hold, fixture), { bumpWithin: lockLater.bumpGenerationWithin, pilotWithin: refreshKit.seedPilotWithin })
+              const row = await lockRowOf(key)
+              const stalled = await settle(guard.beforeWrite())
+              observed.a = {
+                continuation: confirmed.continuationId ? 'active' : 'none',
+                bump: confirmed.generation,
+                leaseCleared: row.lease_id === null,
+                epoch: Number(row.fencing_epoch),
+                priorEpoch: grant.fencingEpoch,
+                interrupted: row.last_interrupted_purpose,
+                reason: row.generation_reason,
+                stalledHolder: stalled.ok ? 'wrote' : (stalled as any).error.code,
+              }
+            }
+            // (c) frozen before COMMIT; an acquire queues behind the bump's row lock; the grant carries the confirm's token.
+            {
+              const scope = { tenantId: tenantFor('s4_01c'), sheetId: sheetFor('s4_01c'), projectNo: fixture.projectNo }
+              const key = sheetWriteScopeKey(scope.sheetId)
+              const pidA = Number((await clientA.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+              const pidB = Number((await clientB.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+              const commitGate = gate()
+              let frozen: (() => void) | null = null
+              const frozenAt = new Promise<void>((resolve) => { frozen = resolve })
+              const confirmDb = dbOnHooked(clientA, async (event) => {
+                if (event.inTransaction && event.sql === 'COMMIT') {
+                  if (frozen) frozen()
+                  await commitGate.promise
+                }
+              })
+              const lockA = createStockPreparationProjectWriteLock({ db: confirmDb })
+              const lockB = createStockPreparationProjectWriteLock({ db: dbOn(clientB) })
+              const storeA = continuationStoreModule.createStockPreparationContinuationStore({ db: confirmDb })
+              const seedStore = continuationStoreModule.createStockPreparationContinuationStore({ db: hostLikeDb() })
+              const before = await lockB.bumpGeneration(key, { reason: 'small_preview', tenantId: scope.tenantId })
+              const holdIdOf = await seedOpenHolds(seedStore, scope, [fixture.hold])
+              const holdId = holdIdOf(fixture.hold)
+              const confirming = storeA.confirmContinuation(confirmInput(scope, holdId, fixture.hold, fixture), { bumpWithin: lockA.bumpGenerationWithin, pilotWithin: refreshKit.seedPilotWithin })
+              await frozenAt
+              const acquiring = lockB.acquire(key, { purpose: 'small_apply', runId: 's4-01c-acquire', tenantId: scope.tenantId })
+              await waitUntil('the acquire to queue behind the frozen confirm', () => isBlockedBy(pidB, pidA))
+              observed.cBlocked = true
+              commitGate.open()
+              const confirmed = await confirming
+              const grant = await acquiring
+              const guardB = lockB.createGuard(grant)
+              const oldBinding = writeBindingFromGeneration({ scopeKey: key, generation: before.generation, generationToken: before.generationToken })
+              const stale = await settle((async () => lockModule.assertWriteBindingMatchesGuard(oldBinding, guardB))())
+              observed.c = {
+                grantToken: grant.generationToken === confirmed.generation.generationToken ? 'the confirm\'s token' : 'another token',
+                grantGeneration: grant.generation,
+                confirmGeneration: confirmed.generation.generation,
+                oldToken: stale.ok ? 'admitted' : `${(stale as any).error.code}:${(stale as any).error.details.reason}`,
+              }
+              await guardB.release()
+            }
+            // (d) a LIVE lease first: the confirm is WRITE_LOCKED and rolled back.
+            {
+              const scope = { tenantId: tenantFor('s4_01d'), sheetId: sheetFor('s4_01d'), projectNo: fixture.projectNo }
+              const key = sheetWriteScopeKey(scope.sheetId)
+              const lock = createStockPreparationProjectWriteLock({ db: hostLikeDb() })
+              const store = continuationStoreModule.createStockPreparationContinuationStore({ db: hostLikeDb() })
+              await lock.bumpGeneration(key, { reason: 'small_preview', tenantId: scope.tenantId })
+              const holdIdOf = await seedOpenHolds(store, scope, [fixture.hold])
+              const holdId = holdIdOf(fixture.hold)
+              const grant = await lock.acquire(key, { purpose: 'small_apply', runId: 's4-01d', tenantId: scope.tenantId })
+              const before = await sheetFingerprint(scope.sheetId)
+              const refused = await settle(store.confirmContinuation(confirmInput(scope, holdId, fixture.hold, fixture), { bumpWithin: lock.bumpGenerationWithin, pilotWithin: refreshKit.seedPilotWithin }))
+              observed.d = {
+                code: refused.ok ? 'committed' : (refused as any).error.code,
+                holder: refused.ok ? null : (refused as any).error.details.holderPurpose,
+                unchanged: (await sheetFingerprint(scope.sheetId)) === before,
+                holdOpen: (await q(`SELECT status FROM ${RT.hold} WHERE id = $1`, [holdId])).rows[0].status,
+              }
+              await lock.createGuard(grant).release()
+            }
+            // (e) a holder frozen INSIDE its fenced write transaction, its lease abandoned from the confirm's clock.
+            {
+              const scope = { tenantId: tenantFor('s4_01e'), sheetId: sheetFor('s4_01e'), projectNo: fixture.projectNo }
+              const key = sheetWriteScopeKey(scope.sheetId)
+              const base = Date.now()
+              const lockHolder = createStockPreparationProjectWriteLock({ db: hostLikeDb(), now: () => new Date(base) })
+              const lockConfirm = createStockPreparationProjectWriteLock({ db: hostLikeDb(), now: () => new Date(base + PROJECT_WRITE_LEASE_TTL_MS + PROJECT_WRITE_LEASE_TAKEOVER_GRACE_MS), rowLockWaitMs: SHORT_ROW_LOCK_WAIT_MS })
+              const store = continuationStoreModule.createStockPreparationContinuationStore({ db: hostLikeDb() })
+              await lockHolder.bumpGeneration(key, { reason: 'small_preview', tenantId: scope.tenantId })
+              const grant = await lockHolder.acquire(key, { purpose: 'small_apply', runId: 's4-01e-frozen', tenantId: scope.tenantId })
+              const fence = lockHolder.createGuard(grant).hostWriteFence()
+              const holdIdOf = await seedOpenHolds(store, scope, [fixture.hold])
+              const holdId = holdIdOf(fixture.hold)
+              await clientX.query('BEGIN')
+              try {
+                const held = await clientX.query(PLUGIN_WRITE_FENCE_ALLOW_LIST['plugin-integration-core'].sql, [fence.scopeKey, fence.leaseId, fence.fencingEpoch, fence.generationToken])
+                expect(held.rows.length).toBe(1)
+                const before = await sheetFingerprint(scope.sheetId)
+                const started = Date.now()
+                const refused = await settle(store.confirmContinuation(confirmInput(scope, holdId, fixture.hold, fixture), { bumpWithin: lockConfirm.bumpGenerationWithin, pilotWithin: refreshKit.seedPilotWithin }))
+                const elapsed = Date.now() - started
+                observed.e = {
+                  code: refused.ok ? 'committed' : (refused as any).error.code,
+                  reason: refused.ok ? null : (refused as any).error.details.reason,
+                  withinBound: elapsed >= SHORT_ROW_LOCK_WAIT_MS / 2 && elapsed < SHORT_ROW_LOCK_WAIT_MS + ROW_LOCK_WAIT_SLACK_MS,
+                  unchanged: (await sheetFingerprint(scope.sheetId)) === before,
+                }
+              } finally {
+                await clientX.query('COMMIT').catch(() => {})
+              }
+            }
+            // (b) through the ROUTE: a crashed apply (a running execution row of a dead lease) => RECOVERY_PENDING.
+            {
+              const st = await suspendedPilot('s401b')
+              const row = await openCandidate(st)
+              const lock0 = await lockRowOf(st.key)
+              await st.refresh.store.beginExecution({
+                ...st.scope, lane: 'small_apply',
+                guard: { leaseRunId: 's4-01b-dead', leaseId: 'lease_s4_01b_dead', fencingEpoch: 1, generation: Number(lock0.generation), generationToken: lock0.generation_token },
+                tokenRevision: 'rev_s4_01b', planDigest: 'plan_s4_01b', plannedCounts: { add: 0, update: 0, inactive: 0 }, refreshBinding: { continuations: [] }, startedBy: st.users.puller.id,
+                intent: emptyIntentFor('plan_s4_01b'),
+              })
+              const res = await confirmViaRoute(st, row)
+              observed.b = {
+                status: res.statusCode,
+                code: errorOf(res).code,
+                details: errorOf(res).details,
+                lockUnchanged: JSON.stringify(await lockRowOf(st.key)) === JSON.stringify(lock0),
+                holdOpen: (await st.holds()).find((entry: any) => entry.id === row.id).status,
+                continuations: await countWhere(RT.continuation, 'tenant_id = $1', [st.tenantId]),
+              }
+            }
+            console.log(`[S4-01] ${JSON.stringify(observed)}`)
+            expect(observed.a).toEqual({ continuation: 'active', bump: expect.objectContaining({ generation: 2 }), leaseCleared: true, epoch: 2, priorEpoch: 1, interrupted: 'carry_confirm', reason: 'continuation_confirm', stalledHolder: PROJECT_WRITE_ERROR_CODES.LEASE_LOST })
+            expect(observed.cBlocked).toBe(true)
+            expect(observed.c).toEqual({ grantToken: 'the confirm\'s token', grantGeneration: 2, confirmGeneration: 2, oldToken: `${PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED}:newer_plan` })
+            expect(observed.d).toEqual({ code: PROJECT_WRITE_ERROR_CODES.WRITE_LOCKED, holder: 'small_apply', unchanged: true, holdOpen: 'open' })
+            expect(observed.e).toEqual({ code: PROJECT_WRITE_ERROR_CODES.WRITE_LOCKED, reason: 'holder_in_write', withinBound: true, unchanged: true })
+            expect(observed.b).toEqual({ status: 409, code: DC.RECOVERY_PENDING, details: { state: 'failed_pending_recovery', openExecutions: 1, partial: false }, lockUnchanged: true, holdOpen: 'open', continuations: 0 })
+          }, 240000)
+
+          test('S4-02 (E03) a job approved and a token minted BEFORE the project became pilot; the ROUTE confirm bumps IN its transaction (reason continuation_confirm); the apply with the old token is PLAN_SUPERSEDED; the approved job\'s chunk is refused before any write — by the pilot gate at the route (R-54 (5)) and by the binding compare inside a real lease (PLAN_SUPERSEDED newer_plan) — meta_records and meta_record_revisions unchanged, the apply job byte-identical', async () => {
+            const st = await s3aStack('s402', { pilot: false })
+            await firstPullApplied(st)
+            // The large lane while NOT governed (a registered, not-pilot project with no step-4 rows): expand the
+            // canonical second pull, plan, approve (the approval bumps `large_approval`).
+            st.state.data = CF.secondPullSource()
+            const storage: any = st.pluginContext.storage
+            const jobScope = { tenantId: st.tenantId, workspaceId: 'workspace-default' }
+            const jobId = `s4_02_${TOKEN}`
+            const applyJobId = `s4_02_apply_${TOKEN}`
+            const records = st.multitable.records as any
+            await largeBomJobs.createLargeBomBackgroundExpansionJob({
+              storage, ...jobScope, action: st.action, parameters: { projectNo: st.projectNo }, principal: 's4-02', createJobId: () => jobId,
+              writeGenerationObserver: async () => writeObservationFromGeneration(await st.lock.observeGeneration(st.key)),
+            })
+            await largeBomJobs.runLargeBomBackgroundExpansionJob({ storage, ...jobScope, actionId: ACTION_ID, jobId, sourceAdapter: st.sourceAdapter })
+            await largeBomJobs.planLargeBomBackgroundExpansionJob({
+              storage, ...jobScope, actionId: ACTION_ID, jobId,
+              existingRows: await tableActions.__internals.readExistingStockPreparationRows(records, st.target, st.projectNo),
+              governanceVerdict: await realPlanVerdict(jobScope.tenantId, st.projectNo, st.target.sheetId),
+              writeGenerationReader: (observed: string) => st.lock.readGeneration(observed),
+            })
+            const approved = await largeBomJobs.createLargeBomCheckpointApplyJob({
+              storage, ...jobScope, actionId: ACTION_ID, jobId, principal: 's4-02', permission: 'write', createApplyJobId: () => applyJobId,
+              writeGenerationBinder: async (expect: any) => writeBindingFromGeneration(await st.lock.bumpGeneration(st.key, { reason: 'large_approval', expect })),
+            })
+            expect(approved.totalDecisions).toBeGreaterThanOrEqual(2)
+            // The old small token: minted at the CURRENT generation (after the approval's bump), a real revision shape.
+            const oldToken = await st.mintToken('rev_s4_02_old')
+            // The project becomes a pilot (seeded directly); the second pull suspends with a candidate.
+            await pilotEnter(st)
+            const preview = await st.dryRun()
+            expect(preview.body.data.status, JSON.stringify(preview.body)).toBe('suspended')
+            const row = await openCandidate(st)
+            const main0 = await st.main()
+            const lock0 = await lockRowOf(st.key)
+            const job0 = await largeBomJobs.loadLargeBomCheckpointApplyJob({ storage, ...jobScope, actionId: ACTION_ID, applyJobId })
+            const confirmed = await confirmViaRoute(st, row)
+            expect(confirmed.statusCode, JSON.stringify(confirmed.body)).toBe(201)
+            const lock1 = await lockRowOf(st.key)
+            const apply = await st.apply(st.users.puller, oldToken)
+            const mainAfterApply = await st.main()
+            // The chunk ROUTE: PR B's pilot gate refuses the approved job before the lease (R-54 (5) - the pilot code precedes
+            // PLAN_SUPERSEDED). The generation statement itself (E03: even sequentially the old decisions never land) is the
+            // LIB chunk under a REAL lease: the binding compare inside the lease answers PLAN_SUPERSEDED before the gate and
+            // before any write.
+            const chunk = await st.chunk(jobId, applyJobId)
+            const scoped = await tableActions.createTargetScopedRecordsApi(records, st.target, { fieldIdTranslation: 'pre_mapped' })
+            const libChunk = await settle(st.lock.withProjectWriteLease(st.key, { purpose: 'large_apply_chunk', runId: 's4-02-lib', tenantId: st.tenantId }, (guard: any) =>
+              largeBomJobs.runLargeBomCheckpointApplyJobChunk({ storage, ...jobScope, actionId: ACTION_ID, applyJobId, recordsApi: scoped, projectWriteGuard: guard, maxDecisionsPerChunk: 1, refreshGovernanceGate: realChunkGate(st.tenantId, st.projectNo, st.refresh) })))
+            const observed = {
+              confirm: { state: confirmed.body.data.state, generation: confirmed.body.data.generation },
+              bump: { generation: Number(lock1.generation) - Number(lock0.generation), reason: lock1.generation_reason, tokenMoved: lock1.generation_token !== lock0.generation_token, leaseFree: lock1.lease_id === null },
+              apply: { status: apply.statusCode, code: errorOf(apply).code, reason: errorOf(apply).details && errorOf(apply).details.reason, partial: errorOf(apply).details && errorOf(apply).details.partial },
+              mainAfterApply: sameJson(mainAfterApply, main0),
+              chunk: { status: chunk.statusCode, code: errorOf(chunk).code, reason: errorOf(chunk).details && errorOf(chunk).details.reason, partial: errorOf(chunk).details && errorOf(chunk).details.partial },
+              libChunk: libChunk.ok ? 'ran' : { code: (libChunk as any).error.code, reason: (libChunk as any).error.details && (libChunk as any).error.details.reason, partial: (libChunk as any).error.details && (libChunk as any).error.details.partial },
+              mainAfterChunk: sameJson(await st.main(), main0),
+              jobUnchanged: sameJson(await largeBomJobs.loadLargeBomCheckpointApplyJob({ storage, ...jobScope, actionId: ACTION_ID, applyJobId }), job0),
+              continuation: (await q(`SELECT status FROM ${RT.continuation} WHERE tenant_id = $1`, [st.tenantId])).rows.map((entry: any) => entry.status),
+              executions: (await st.executions()).map((entry: any) => entry.status),
+            }
+            console.log(`[S4-02] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              confirm: { state: 'confirmed_pending_execution', generation: Number(lock1.generation) },
+              bump: { generation: 1, reason: 'continuation_confirm', tokenMoved: true, leaseFree: true },
+              apply: { status: 409, code: PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED, reason: 'newer_plan', partial: false },
+              mainAfterApply: true,
+              chunk: { status: 409, code: 'STOCK_PREP_PILOT_LARGE_LANE_REFUSED', reason: 'pilot_project', partial: false },
+              libChunk: { code: PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED, reason: 'newer_plan', partial: false },
+              mainAfterChunk: true,
+              jobUnchanged: true,
+              continuation: ['active'],
+              executions: [],
+            })
+            await q(`DELETE FROM plugin_kv WHERE plugin = 'plugin-integration-core' AND key LIKE $1`, [`stock-preparation:large-bom:%:${st.tenantId}:%`]).catch(() => {})
+          }, 300000)
+
+          test('S4-03 (E04) a chunk writes ONE row of the old plan and pauses; while a large_apply_chunk lease is live the ROUTE confirm is WRITE_LOCKED and nothing is confirmed; after release it commits (the bump in the transaction); the next chunk is refused before any write — the pilot gate at the route, PLAN_SUPERSEDED inside a real lease — and no further row of the old plan lands', async () => {
+            const st = await s3aStack('s403', { pilot: false })
+            await firstPullApplied(st)
+            st.state.data = CF.secondPullSource()
+            const storage: any = st.pluginContext.storage
+            const jobScope = { tenantId: st.tenantId, workspaceId: 'workspace-default' }
+            const jobId = `s4_03_${TOKEN}`
+            const applyJobId = `s4_03_apply_${TOKEN}`
+            const records = st.multitable.records as any
+            await largeBomJobs.createLargeBomBackgroundExpansionJob({
+              storage, ...jobScope, action: st.action, parameters: { projectNo: st.projectNo }, principal: 's4-03', createJobId: () => jobId,
+              writeGenerationObserver: async () => writeObservationFromGeneration(await st.lock.observeGeneration(st.key)),
+            })
+            await largeBomJobs.runLargeBomBackgroundExpansionJob({ storage, ...jobScope, actionId: ACTION_ID, jobId, sourceAdapter: st.sourceAdapter })
+            await largeBomJobs.planLargeBomBackgroundExpansionJob({
+              storage, ...jobScope, actionId: ACTION_ID, jobId,
+              existingRows: await tableActions.__internals.readExistingStockPreparationRows(records, st.target, st.projectNo),
+              governanceVerdict: await realPlanVerdict(jobScope.tenantId, st.projectNo, st.target.sheetId),
+              writeGenerationReader: (observed: string) => st.lock.readGeneration(observed),
+            })
+            const approved = await largeBomJobs.createLargeBomCheckpointApplyJob({
+              storage, ...jobScope, actionId: ACTION_ID, jobId, principal: 's4-03', permission: 'write', createApplyJobId: () => applyJobId,
+              writeGenerationBinder: async (expect: any) => writeBindingFromGeneration(await st.lock.bumpGeneration(st.key, { reason: 'large_approval', expect })),
+            })
+            expect(approved.totalDecisions).toBeGreaterThanOrEqual(2)
+            const scoped = await tableActions.createTargetScopedRecordsApi(records, st.target, { fieldIdTranslation: 'pre_mapped' })
+            const first = await st.lock.withProjectWriteLease(st.key, { purpose: 'large_apply_chunk', runId: 's4-03-first' }, (guard: any) =>
+              largeBomJobs.runLargeBomCheckpointApplyJobChunk({ storage, ...jobScope, actionId: ACTION_ID, applyJobId, recordsApi: scoped, projectWriteGuard: guard, maxDecisionsPerChunk: 1, refreshGovernanceGate: realChunkGate(st.tenantId, st.projectNo, st.refresh) }))
+            expect(first.status).toBe('paused')
+            const mainPaused = await st.main()
+            expect(mainPaused.count).toBe(5)
+            await pilotEnter(st)
+            const preview = await st.dryRun()
+            expect(preview.body.data.status, JSON.stringify(preview.body)).toBe('suspended')
+            const row = await openCandidate(st)
+            // The lease is LIVE (another chunk in flight): the confirm is refused and rolled back.
+            const grant = await st.lock.acquire(st.key, { purpose: 'large_apply_chunk', runId: 's4-03-live', tenantId: st.tenantId })
+            const stepFour0 = await sheetFingerprint(st.sheetId)
+            const locked = await confirmViaRoute(st, row)
+            const lockedObserved = { status: locked.statusCode, code: errorOf(locked).code, holder: errorOf(locked).details && errorOf(locked).details.holderPurpose, unchanged: (await sheetFingerprint(st.sheetId)) === stepFour0 }
+            await st.lock.createGuard(grant).release()
+            const confirmed = await confirmViaRoute(st, row)
+            expect(confirmed.statusCode, JSON.stringify(confirmed.body)).toBe(201)
+            const job0 = await largeBomJobs.loadLargeBomCheckpointApplyJob({ storage, ...jobScope, actionId: ACTION_ID, applyJobId })
+            // The next chunk: the ROUTE refuses by the pilot gate before the lease (R-54 (5)); the LIB chunk under a REAL lease
+            // is refused by the binding compare (PLAN_SUPERSEDED, the confirm's bump) before the gate and before any write.
+            const next = await st.chunk(jobId, applyJobId)
+            const libNext = await settle(st.lock.withProjectWriteLease(st.key, { purpose: 'large_apply_chunk', runId: 's4-03-lib', tenantId: st.tenantId }, (guard: any) =>
+              largeBomJobs.runLargeBomCheckpointApplyJobChunk({ storage, ...jobScope, actionId: ACTION_ID, applyJobId, recordsApi: scoped, projectWriteGuard: guard, maxDecisionsPerChunk: 1, refreshGovernanceGate: realChunkGate(st.tenantId, st.projectNo, st.refresh) })))
+            const observed = {
+              locked: lockedObserved,
+              confirmed: confirmed.body.data.state,
+              reason: (await lockRowOf(st.key)).generation_reason,
+              next: { status: next.statusCode, code: errorOf(next).code, reason: errorOf(next).details && errorOf(next).details.reason },
+              libNext: libNext.ok ? 'ran' : { code: (libNext as any).error.code, reason: (libNext as any).error.details && (libNext as any).error.details.reason },
+              mainUnchanged: sameJson(await st.main(), mainPaused),
+              jobUnchanged: sameJson(await largeBomJobs.loadLargeBomCheckpointApplyJob({ storage, ...jobScope, actionId: ACTION_ID, applyJobId }), job0),
+              leaseFree: (await lockRowOf(st.key)).lease_id === null,
+            }
+            console.log(`[S4-03] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              locked: { status: 409, code: PROJECT_WRITE_ERROR_CODES.WRITE_LOCKED, holder: 'large_apply_chunk', unchanged: true },
+              confirmed: 'confirmed_pending_execution',
+              reason: 'continuation_confirm',
+              next: { status: 409, code: 'STOCK_PREP_PILOT_LARGE_LANE_REFUSED', reason: 'pilot_project' },
+              libNext: { code: PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED, reason: 'newer_plan' },
+              mainUnchanged: true,
+              jobUnchanged: true,
+              leaseFree: true,
+            })
+            await q(`DELETE FROM plugin_kv WHERE plugin = 'plugin-integration-core' AND key LIKE $1`, [`stock-preparation:large-bom:%:${st.tenantId}:%`]).catch(() => {})
+          }, 300000)
+
+          test('S4-04 (E09) a BEFORE INSERT trigger on the audit table raising 42501 for this tenant\'s continuation_confirmed row: the ROUTE confirm answers 503 STORE_FAILED audit; every step-4 row, the lock row and the main sheet byte-identical, the hold still open, no continuation; with the trigger gone the same body commits and writes exactly one audit row of that mode', async () => {
+            const st = await suspendedPilot('s404')
+            const row = await openCandidate(st)
+            const fn = `s4_audit_fault_${TOKEN}`
+            await q(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN IF NEW.tenant_id = '${st.tenantId}' AND NEW.mode = 'continuation_confirmed' THEN RAISE EXCEPTION 's4 audit fault' USING ERRCODE = '42501'; END IF; RETURN NEW; END $fn$`)
+            await q(`CREATE TRIGGER ${fn} BEFORE INSERT ON integration_stock_prep_audit FOR EACH ROW EXECUTE FUNCTION ${fn}()`)
+            try {
+              const before = await sheetFingerprint(st.sheetId)
+              const main0 = await st.main()
+              const bound = await readAndBind(st, row)
+              const refused = await refreshCall(st, 'POST', RP.confirm, { body: bound.body })
+              const observed: Record<string, unknown> = {
+                status: refused.statusCode,
+                code: errorOf(refused).code,
+                details: errorOf(refused).details,
+                unchanged: (await sheetFingerprint(st.sheetId)) === before,
+                mainUnchanged: sameJson(await st.main(), main0),
+                holdOpen: (await st.holds()).find((entry: any) => entry.id === row.id).status,
+                continuations: await countWhere(RT.continuation, 'tenant_id = $1', [st.tenantId]),
+                confirmedAudits: (await auditRows(st.tenantId)).filter((entry: any) => entry.mode === 'continuation_confirmed').length,
+              }
+              await q(`DROP TRIGGER IF EXISTS ${fn} ON integration_stock_prep_audit`)
+              await q(`DROP FUNCTION IF EXISTS ${fn}()`)
+              const committed = await refreshCall(st, 'POST', RP.confirm, { body: bound.body })
+              observed.afterRepair = { status: committed.statusCode, continuations: await countWhere(RT.continuation, 'tenant_id = $1', [st.tenantId]), confirmedAudits: (await auditRows(st.tenantId)).filter((entry: any) => entry.mode === 'continuation_confirmed').length }
+              console.log(`[S4-04] ${JSON.stringify(observed)}`)
+              expect(observed).toEqual({
+                status: 503,
+                code: RC.STORE_FAILED,
+                details: { operation: 'audit', sqlState: '42501', partial: false },
+                unchanged: true,
+                mainUnchanged: true,
+                holdOpen: 'open',
+                continuations: 0,
+                confirmedAudits: 0,
+                afterRepair: { status: 201, continuations: 1, confirmedAudits: 1 },
+              })
+            } finally {
+              await q(`DROP TRIGGER IF EXISTS ${fn} ON integration_stock_prep_audit`).catch(() => {})
+              await q(`DROP FUNCTION IF EXISTS ${fn}()`).catch(() => {})
+            }
+          }, 240000)
+
+          test('S4-05 (A08) two candidate holds claiming the SAME old record (the real candidate and a competing one under another parent) confirmed CONCURRENTLY through the ROUTE from two sessions: exactly one 201, the other 409 CONFIRM_CONFLICT (23505 on the partial unique claim) — one continuation, one hold resolved, the other still open', async () => {
+            const st = await suspendedPilot('s405')
+            const real = await openCandidate(st)
+            const fixtureHold = {
+              kind: real.kind, fingerprint: real.fingerprint, confirmable: true, subject: (await q(`SELECT subject, detail, evidence_fingerprint, comparison_fingerprint, pairing_fingerprint FROM ${RT.hold} WHERE id = $1`, [real.id])).rows[0],
+            }
+            const stored = fixtureHold.subject
+            const realHold = { kind: 'continuation_candidate', confirmable: true, fingerprint: real.fingerprint, subject: stored.subject, detail: stored.detail, evidenceFingerprint: stored.evidence_fingerprint, comparisonFingerprint: stored.comparison_fingerprint, pairingFingerprint: stored.pairing_fingerprint }
+            const competing = refreshKit.competingCandidateHold(realHold, { parentId: 'Q-001' })
+            // Both holds open in ONE computation (the real one kept, the competitor opened).
+            await seedOpenHolds(st.refresh.store, st.scope, [realHold, competing], await decisionVersionOf(st.scope))
+            const competingRow = (await st.holds()).find((entry: any) => entry.fingerprint === competing.fingerprint && entry.status === 'open')
+            expect(competingRow).toBeTruthy()
+            const boundA = await readAndBind(st, real)
+            const boundB = await readAndBind(st, competingRow)
+            const main0 = await st.main()
+            const [a, b] = await Promise.all([
+              refreshCall(st, 'POST', RP.confirm, { body: boundA.body }),
+              refreshCall(st, 'POST', RP.confirm, { body: boundB.body }),
+            ])
+            const statuses = [a.statusCode, b.statusCode].sort()
+            const loser = a.statusCode === 201 ? b : a
+            const observed = {
+              statuses,
+              loser: { code: errorOf(loser).code, reason: errorOf(loser).details && errorOf(loser).details.reason, sqlState: errorOf(loser).details && errorOf(loser).details.sqlState },
+              continuations: await countWhere(RT.continuation, 'tenant_id = $1 AND claim_active = true', [st.tenantId]),
+              resolvedHolds: (await st.holds()).filter((entry: any) => entry.status === 'resolved').length,
+              openHolds: (await st.holds()).filter((entry: any) => entry.status === 'open').length,
+              mainUnchanged: sameJson(await st.main(), main0),
+            }
+            console.log(`[S4-05] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              statuses: [201, 409],
+              loser: { code: RC.CONFIRM_CONFLICT, reason: 'claim_taken', sqlState: '23505' },
+              continuations: 1,
+              resolvedHolds: 1,
+              openHolds: 1,
+              mainUnchanged: true,
+            })
+          }, 240000)
+
+          test('S4-06 (U03) on the real stack: the floor operator (read+operate) is 403 FORBIDDEN on all six; a TENANTLESS platform admin 403 OPERATOR_SCOPE_TENANT_REQUIRED; another tenant\'s hold id and an unknown id are the SAME 404; every value read writes exactly one project_board_read row with its mode, values-free; the confirm / keep / end write exception_resolve rows', async () => {
+            const st = await suspendedPilot('s406a')
+            const other = await suspendedPilot('s406b')
+            const row = await openCandidate(st)
+            const otherRow = await openCandidate(other)
+            const operator = { id: `u_s4_operate_${TOKEN}`, tenantId: st.tenantId, permissions: [access.STOCK_PREP_READ, access.STOCK_PREP_OPERATE] }
+            const tenantless = { id: `u_s4_platform_${TOKEN}`, roles: ['admin'], permissions: ['integration:admin'] }
+            const everyRoute = async (user: any, holdId: string, continuationId: string) => ({
+              holds: await refreshCall(st, 'GET', RP.holds, { user }),
+              evidence: await refreshCall(st, 'GET', RP.evidence, { user, params: { holdId } }),
+              keep: await refreshCall(st, 'POST', RP.keep, { user, params: { holdId }, body: { confirmProjectNo: st.projectNo } }),
+              confirm: await refreshCall(st, 'POST', RP.confirm, { user, body: { confirmProjectNo: st.projectNo, holdId, holdFingerprint: 'a'.repeat(64), comparisonFingerprint: 'b'.repeat(64), evidenceFingerprint: 'c'.repeat(64), candidateId: 'd'.repeat(64), readReceipt: 'e'.repeat(32), basis: { kind: 'puller_confirmed_same_demand' }, acknowledge: { historyUnknown: true } } }),
+              detail: await refreshCall(st, 'GET', RP.detail, { user, params: { id: continuationId } }),
+              end: await refreshCall(st, 'POST', RP.end, { user, params: { id: continuationId }, body: { confirmProjectNo: st.projectNo, revision: 1, outcome: 'escalate_special_repair' } }),
+            })
+            const codesOf = (answers: Record<string, any>) => Object.fromEntries(Object.entries(answers).map(([route, res]) => [route, `${res.statusCode}:${errorOf(res).code || 'ok'}`]))
+            const audits0 = (await auditRows(st.tenantId)).length
+            const operatorAnswers = codesOf(await everyRoute(operator, row.id, 'cont_s4_none'))
+            const tenantlessAnswers = codesOf(await everyRoute(tenantless, row.id, 'cont_s4_none'))
+            const auditsAfterRefusals = (await auditRows(st.tenantId)).length
+            // Another tenant's hold id (the same project number on another sheet) vs an unknown id: the same 404s.
+            const foreign = codesOf(await everyRoute(st.users.puller, otherRow.id, 'cont_s4_foreign'))
+            const unknown = codesOf(await everyRoute(st.users.puller, 'hold_s4_unknown', 'cont_s4_unknown'))
+            // Value reads: one audit row each, values-free detail (no component id, no project number, no key).
+            const page = dataOf(await refreshCall(st, 'GET', RP.holds))
+            const ev = dataOf(await refreshCall(st, 'GET', RP.evidence, { params: { holdId: row.id } }))
+            const confirmed = dataOf(await confirmViaRoute(st, row))
+            const det = dataOf(await refreshCall(st, 'GET', RP.detail, { params: { id: confirmed.continuationId } }))
+            const audits = (await auditRows(st.tenantId)).slice(audits0)
+            const auditText = JSON.stringify(audits.map((entry: any) => entry.detail))
+            const observed = {
+              operator: operatorAnswers,
+              tenantless: tenantlessAnswers,
+              refusalsWroteNoAudit: auditsAfterRefusals === audits0,
+              foreignEqualsUnknown: sameJson(foreign, unknown),
+              unknown,
+              pageHolds: page.page.holds.length,
+              evidenceObservations: ev.current.observations.length,
+              detailMembers: det.members.length,
+              auditModes: audits.map((entry: any) => `${entry.action}:${entry.mode}`),
+              auditValuesFree: !auditText.includes('S-001') && !auditText.includes('P-001') && !auditText.includes(st.projectNo) && !auditText.includes('"path"'),
+            }
+            console.log(`[S4-06] ${JSON.stringify(observed)}`)
+            const forbidden = Object.fromEntries(['holds', 'evidence', 'keep', 'confirm', 'detail', 'end'].map((route) => [route, '403:FORBIDDEN']))
+            const tenantRequired = Object.fromEntries(['holds', 'evidence', 'keep', 'confirm', 'detail', 'end'].map((route) => [route, '403:OPERATOR_SCOPE_TENANT_REQUIRED']))
+            expect(observed).toEqual({
+              operator: forbidden,
+              tenantless: tenantRequired,
+              refusalsWroteNoAudit: true,
+              foreignEqualsUnknown: true,
+              unknown: { holds: '200:ok', evidence: `404:${DC.HOLD_NOT_FOUND}`, keep: `404:${DC.HOLD_NOT_FOUND}`, confirm: `404:${DC.HOLD_NOT_FOUND}`, detail: `404:${DC.CONTINUATION_NOT_FOUND}`, end: `404:${DC.CONTINUATION_NOT_FOUND}` },
+              pageHolds: 1,
+              evidenceObservations: 2,
+              detailMembers: 4,
+              // the two `holds` reads of the foreign / unknown rounds, the page, the evidence, the confirm's own page read, the confirm, the detail
+              auditModes: ['project_board_read:refresh_hold_read', 'project_board_read:refresh_hold_read', 'project_board_read:refresh_hold_read', 'project_board_read:refresh_evidence_read', 'project_board_read:refresh_hold_read', 'exception_resolve:continuation_confirmed', 'project_board_read:continuation_read'],
+              auditValuesFree: true,
+            })
+          }, 300000)
+
+          test('S4-07 (U04) on the real stack: holds paged by cursor (limit 2 over 3), a hold\'s pairs paged by pairCursor (pairLimit 2 over 4) with ONE receipt extended across the pages; a confirm with a half-read receipt is 409 READ_RECEIPT_INCOMPLETE pages_missing and nothing is confirmed; after the last page the same receipt confirms 201; no receipt => 400', async () => {
+            const st = await suspendedPilot('s407')
+            const row = await openCandidate(st)
+            await seedOpenHolds(st.refresh.store, st.scope, [
+              { kind: 'continuation_candidate', confirmable: true, fingerprint: row.fingerprint, ...(await (async () => { const stored = (await q(`SELECT subject, detail, evidence_fingerprint, comparison_fingerprint, pairing_fingerprint FROM ${RT.hold} WHERE id = $1`, [row.id])).rows[0]; return { subject: stored.subject, detail: stored.detail, evidenceFingerprint: stored.evidence_fingerprint, comparisonFingerprint: stored.comparison_fingerprint, pairingFingerprint: stored.pairing_fingerprint } })()) },
+              contentHold('k_s4_07_a'),
+              contentHold('k_s4_07_b'),
+            ], await decisionVersionOf(st.scope))
+            const first = dataOf(await refreshCall(st, 'GET', RP.holds, { query: { limit: '2' } }))
+            const second = dataOf(await refreshCall(st, 'GET', RP.holds, { query: { limit: '2', cursor: first.page.next, receipt: first.readReceipt.id } }))
+            const pageA = dataOf(await refreshCall(st, 'GET', RP.holds, { query: { holdId: row.id, pairLimit: '2' } }))
+            const entryA = pageA.page.holds[0]
+            const half = await refreshCall(st, 'POST', RP.confirm, { body: { confirmProjectNo: st.projectNo, holdId: row.id, holdFingerprint: row.fingerprint, comparisonFingerprint: row.comparison_fingerprint, evidenceFingerprint: row.evidence_fingerprint, candidateId: entryA.pairingFingerprint, readReceipt: pageA.readReceipt.id, basis: { kind: 'puller_confirmed_same_demand' }, acknowledge: { historyUnknown: true } } })
+            const continuationsAfterHalf = await countWhere(RT.continuation, 'tenant_id = $1', [st.tenantId])
+            const pageB = dataOf(await refreshCall(st, 'GET', RP.holds, { query: { holdId: row.id, pairLimit: '2', pairCursor: '1', receipt: pageA.readReceipt.id } }))
+            const noReceipt = await refreshCall(st, 'POST', RP.confirm, { body: { confirmProjectNo: st.projectNo, holdId: row.id, holdFingerprint: row.fingerprint, comparisonFingerprint: row.comparison_fingerprint, evidenceFingerprint: row.evidence_fingerprint, candidateId: entryA.pairingFingerprint, basis: { kind: 'puller_confirmed_same_demand' }, acknowledge: { historyUnknown: true } } })
+            const done = await refreshCall(st, 'POST', RP.confirm, { body: { confirmProjectNo: st.projectNo, holdId: row.id, holdFingerprint: row.fingerprint, comparisonFingerprint: row.comparison_fingerprint, evidenceFingerprint: row.evidence_fingerprint, candidateId: entryA.pairingFingerprint, readReceipt: pageB.readReceipt.id, basis: { kind: 'puller_confirmed_same_demand' }, acknowledge: { historyUnknown: true } } })
+            const observed = {
+              page1: { holds: first.page.holds.length, next: first.page.next === first.page.holds[1].id },
+              page2: { holds: second.page.holds.length, next: second.page.next, sameReceipt: second.readReceipt.id === first.readReceipt.id, receiptHolds: Object.keys(second.readReceipt.holds).length },
+              pairPageA: entryA.pairPage,
+              pairsA: entryA.candidates[0].pairs.length,
+              receiptA: pageA.readReceipt.holds[row.id],
+              half: { status: half.statusCode, code: errorOf(half).code, details: errorOf(half).details, continuations: continuationsAfterHalf },
+              pairPageB: pageB.page.holds[0].pairPage,
+              receiptB: { ...pageB.readReceipt.holds[row.id], sameId: pageB.readReceipt.id === pageA.readReceipt.id },
+              noReceipt: { status: noReceipt.statusCode, field: errorOf(noReceipt).details && errorOf(noReceipt).details.field },
+              done: { status: done.statusCode, state: done.body.data && done.body.data.state },
+              continuations: await countWhere(RT.continuation, 'tenant_id = $1', [st.tenantId]),
+            }
+            console.log(`[S4-07] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              page1: { holds: 2, next: true },
+              page2: { holds: 1, next: null, sameReceipt: true, receiptHolds: 3 },
+              pairPageA: { index: 0, count: 2, size: 2, next: 1 },
+              pairsA: 2,
+              receiptA: { pageCount: 2, pagesServed: [0], complete: false },
+              half: { status: 409, code: DC.READ_RECEIPT_INCOMPLETE, details: { reason: 'pages_missing', pagesServed: 1, pageCount: 2, partial: false }, continuations: 0 },
+              pairPageB: { index: 1, count: 2, size: 2, next: null },
+              receiptB: { pageCount: 2, pagesServed: [0, 1], complete: true, sameId: true },
+              noReceipt: { status: 400, field: 'readReceipt' },
+              done: { status: 201, state: 'confirmed_pending_execution' },
+              continuations: 1,
+            })
+          }, 240000)
+          test('S4-04b (E09, the other direction — review P7) the decision transaction fails AT COMMIT: a DEFERRABLE INITIALLY DEFERRED constraint trigger on this tenant\'s refresh-state row raising 42501 at commit; the ROUTE confirm answers 503 STORE_FAILED commit (never a generic 500); every step-4 row, the lock row and the main sheet byte-identical, the hold open, no continuation and NO audit row (the audit insert rode the rolled-back transaction); with the trigger gone the same body commits with exactly one audit row', async () => {
+            const st = await suspendedPilot('s404b')
+            const row = await openCandidate(st)
+            const fn = `s4_commit_fault_${TOKEN}`
+            await q(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN IF NEW.tenant_id = '${st.tenantId}' THEN RAISE EXCEPTION 's4 commit fault' USING ERRCODE = '42501'; END IF; RETURN NULL; END $fn$`)
+            await q(`CREATE CONSTRAINT TRIGGER ${fn} AFTER UPDATE ON ${RT.state} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ${fn}()`)
+            try {
+              const before = await sheetFingerprint(st.sheetId)
+              const main0 = await st.main()
+              const lock0 = await lockRowOf(st.key)
+              const bound = await readAndBind(st, row)
+              const refused = await refreshCall(st, 'POST', RP.confirm, { body: bound.body })
+              const observed: Record<string, unknown> = {
+                status: refused.statusCode,
+                code: errorOf(refused).code,
+                details: errorOf(refused).details,
+                unchanged: (await sheetFingerprint(st.sheetId)) === before,
+                mainUnchanged: sameJson(await st.main(), main0),
+                lockUnchanged: sameJson(await lockRowOf(st.key), lock0),
+                holdOpen: (await st.holds()).find((entry: any) => entry.id === row.id).status,
+                continuations: await countWhere(RT.continuation, 'tenant_id = $1', [st.tenantId]),
+                confirmedAudits: (await auditRows(st.tenantId)).filter((entry: any) => entry.mode === 'continuation_confirmed').length,
+              }
+              await q(`DROP TRIGGER IF EXISTS ${fn} ON ${RT.state}`)
+              await q(`DROP FUNCTION IF EXISTS ${fn}()`)
+              const committed = await refreshCall(st, 'POST', RP.confirm, { body: bound.body })
+              observed.afterRepair = { status: committed.statusCode, continuations: await countWhere(RT.continuation, 'tenant_id = $1', [st.tenantId]), confirmedAudits: (await auditRows(st.tenantId)).filter((entry: any) => entry.mode === 'continuation_confirmed').length }
+              console.log(`[S4-04b] ${JSON.stringify(observed)}`)
+              expect(observed).toEqual({
+                status: 503,
+                code: RC.STORE_FAILED,
+                details: { operation: 'commit', sqlState: '42501', partial: false },
+                unchanged: true,
+                mainUnchanged: true,
+                lockUnchanged: true,
+                holdOpen: 'open',
+                continuations: 0,
+                confirmedAudits: 0,
+                afterRepair: { status: 201, continuations: 1, confirmedAudits: 1 },
+              })
+            } finally {
+              await q(`DROP TRIGGER IF EXISTS ${fn} ON ${RT.state}`).catch(() => {})
+              await q(`DROP FUNCTION IF EXISTS ${fn}()`).catch(() => {})
+            }
+          }, 240000)
+
+          // S4-08 drives the decisions LIB (the exact code the six handlers call) with the context the route builds —
+          // real store, real lock, real audit store, real governance consult on PostgreSQL — in the SEQUENTIAL form the
+          // execution review used (P6 / P11 / P12): the consult, then what lands, then the decision with the earlier
+          // consult. The route itself cannot be paused between its consult and its transaction; the in-request window
+          // is proven by the hermetic RT-C7 / RT-C8 / RT-E5 / RT-E6 (the kit's pause hook).
+          test('S4-08 (review B1 / N2 / N3, lib level on real PostgreSQL with the route-built context, sequential form) — (a) a computation lands between the end\'s consult and its transaction: N(c) 0 -> 1 => 409 END_OUTCOME_NOT_ADMISSIBLE new_position_present from the open row under the lock (consult-bound and body-bound alike); N(c) 0 -> 0 recomputed => 409 CONFIRM_STALE facts_moved; the relationship stays needs_reconfirmation with its claims, no bump, no audit row; a fresh consult then releases; (b) relationship A escalated between B\'s consult and B\'s release => 409 runbook_only_hold_open under the lock; (c) an apply fails and releases between the confirm\'s consult and its transaction => 409 RECOVERY_PENDING after the bump, the bump rolled back (lock row unchanged), nothing confirmed', async () => {
+            const fixture = await refreshKit.candidateHoldFixture()
+            const audit = auditStoreLib.createStockPreparationAuditStore({ db: hostLikeDb() })
+            const errOf = (settled: any) => (settled.ok ? 'committed' : {
+              status: settled.error.status,
+              code: settled.error.code,
+              reason: settled.error.details && settled.error.details.reason,
+              ...(settled.error.details && settled.error.details.componentNewPositionCount !== undefined ? { count: settled.error.details.componentNewPositionCount } : {}),
+              ...(settled.error.details && settled.error.details.state !== undefined ? { state: settled.error.details.state, openExecutions: settled.error.details.openExecutions } : {}),
+            })
+            const reconfirmWithCount = (continuationId: string, count: number | undefined, extra: Record<string, unknown> = {}) => {
+              const hold = refreshKit.reconfirmHoldFor(continuationId, { confirmable: false, verdict: 'new_position_removed' })
+              hold.detail = { ...hold.detail, ...(count === undefined ? {} : { componentNewPositionCount: count }), ...extra }
+              hold.fingerprint = pairingLib.holdFingerprint(hold)
+              return hold
+            }
+            async function stackFor(label: string) {
+              const st = await s3aStack(label, { pilot: true })
+              const receiptMap = new Map<string, unknown>()
+              const receipts = decisionsLib.createReadReceiptStore({ storage: { get: async (key: string) => (receiptMap.has(key) ? receiptMap.get(key) : null), set: async (key: string, value: unknown) => { receiptMap.set(key, value) } } })
+              const action = { actionId: st.action.actionId, source: st.action.source }
+              const consult = () => st.refresh.governance.consult(st.scope)
+              // PR-8 review fix N1-b: the route-built context also carries the in-transaction pilot read (the REAL reader).
+              const ctxOf = (consultValue: any) => ({ scope: st.scope, actorId: st.users.puller.id, tenantClaimVerified: true, action, consult: consultValue, store: st.refresh.store, projectWriteLock: st.lock, audit, receipts, readPilotWithin: (trx: any) => st.refresh.governance.readPilotWithin(st.scope, trx) })
+              const seed = (holds: any[], verdicts: Record<string, string> = {}) => decisionVersionOf(st.scope).then((observed) => seedOpenHolds(st.refresh.store, st.scope, holds, observed, verdicts))
+              const confirmDirect = async (hold: any) => {
+                const idOf = await seed([hold])
+                return st.refresh.store.confirmContinuation(confirmInput(st.scope, idOf(hold), hold, fixture, { confirmedBy: st.users.puller.id }), { bumpWithin: st.lock.bumpGenerationWithin, pilotWithin: refreshKit.seedPilotWithin })
+              }
+              const rowOf = async (id: string) => (await q(`SELECT status, claim_active, revision, ended_outcome FROM ${RT.continuation} WHERE id = $1`, [id])).rows[0]
+              const openAbout = async (id: string) => (await q(`SELECT id, fingerprint, (detail->>'componentNewPositionCount')::int AS n FROM ${RT.hold} WHERE sheet_id = $1 AND continuation_id = $2 AND status = 'open' ORDER BY opened_at, id`, [st.sheetId, id])).rows
+              const audits = async (mode: string) => (await auditRows(st.tenantId)).filter((entry: any) => entry.mode === mode).length
+              return { st, store: st.refresh.store, consult, ctxOf, seed, confirmDirect, rowOf, openAbout, audits }
+            }
+            const observed: Record<string, unknown> = {}
+            // (a) the release facts: THE open relationship_reconfirm row under the lock, bound to the hold shown.
+            {
+              const w = await stackFor('s408a')
+              const confirmed = await w.confirmDirect(fixture.hold)
+              const id = confirmed.continuationId
+              await w.seed([reconfirmWithCount(id, 0)], { [id]: 'new_position_removed' })
+              const consultT0 = await w.consult()
+              const shown = (await w.openAbout(id))[0]
+              await w.seed([reconfirmWithCount(id, 1)], { [id]: 'new_position_removed' })
+              const landed = (await w.openAbout(id))[0]
+              const lock0 = await lockRowOf(w.st.key)
+              const staleConsultBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh' }))
+              const staleBodyBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh', factsHoldId: landed.id, factsHoldFingerprint: landed.fingerprint }))
+              await w.seed([reconfirmWithCount(id, 0, { recomputed: true })], { [id]: 'new_position_removed' })
+              const recomputedConsultBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh' }))
+              const recomputedBodyBound = await settle(decisionsLib.end(w.ctxOf(consultT0), id, { revision: 1, outcome: 'release_to_normal_refresh', factsHoldId: landed.id, factsHoldFingerprint: landed.fingerprint }))
+              const row = await w.rowOf(id)
+              observed.a = {
+                shownCount: shown.n,
+                landedCount: landed.n,
+                fingerprintsDiffer: shown.fingerprint !== landed.fingerprint,
+                staleConsultBound: errOf(staleConsultBound),
+                staleBodyBoundToLanded: errOf(staleBodyBound),
+                recomputedConsultBound: errOf(recomputedConsultBound),
+                recomputedBodyBoundToLanded: errOf(recomputedBodyBound),
+                afterRefusals: {
+                  status: row.status,
+                  claimActive: row.claim_active,
+                  activeMembers: await countWhere(RT.member, 'continuation_id = $1 AND claim_active = true', [id]),
+                  openAbout: (await w.openAbout(id)).length,
+                  lockUnchanged: sameJson(await lockRowOf(w.st.key), lock0),
+                  endedAudits: await w.audits('continuation_ended'),
+                },
+              }
+              const fresh = await settle(decisionsLib.end(w.ctxOf(await w.consult()), id, { revision: 1, outcome: 'release_to_normal_refresh' }))
+              observed.aFresh = fresh.ok
+                ? { status: fresh.value.status, endedOutcome: fresh.value.endedOutcome, holdsResolved: fresh.value.holdsResolved, claimActive: (await w.rowOf(id)).claim_active, endedAudits: await w.audits('continuation_ended') }
+                : errOf(fresh)
+            }
+            // (b) S25 under the lock for a release: A escalated after B's consult.
+            {
+              const w = await stackFor('s408b')
+              const a = await w.confirmDirect(refreshKit.disjointCandidateHold(fixture.hold, { parentId: 'Y-001', suffix: '_s408b1' }))
+              const b = await w.confirmDirect(refreshKit.disjointCandidateHold(fixture.hold, { parentId: 'Y-002', suffix: '_s408b2' }))
+              const holdA = refreshKit.reconfirmHoldFor(a.continuationId, { confirmable: false, verdict: 'source_scope_changed' })
+              await w.seed([holdA, reconfirmWithCount(b.continuationId, 0)], { [a.continuationId]: 'source_scope_changed', [b.continuationId]: 'new_position_removed' })
+              const consultT0 = await w.consult()
+              const runbookAtConsult = consultT0.holds.filter((hold: any) => hold.runbookOnly === true).length
+              const escalated = await settle(decisionsLib.end(w.ctxOf(consultT0), a.continuationId, { revision: 1, outcome: 'escalate_special_repair' }))
+              const lock0 = await lockRowOf(w.st.key)
+              const release = await settle(decisionsLib.end(w.ctxOf(consultT0), b.continuationId, { revision: 1, outcome: 'release_to_normal_refresh' }))
+              observed.b = {
+                runbookAtConsult,
+                escalate: errOf(escalated),
+                runbookNow: await countWhere(RT.hold, `sheet_id = $1 AND status = 'open' AND runbook_only = true`, [w.st.sheetId]),
+                releaseWithStaleConsult: errOf(release),
+                bStatus: (await w.rowOf(b.continuationId)).status,
+                lockUnchanged: sameJson(await lockRowOf(w.st.key), lock0),
+                endedAudits: await w.audits('continuation_ended'),
+              }
+            }
+            // (c) RECOVERY_PENDING under the lock: an apply fails and releases after the confirm's consult.
+            {
+              const w = await stackFor('s408c')
+              const idOf = await w.seed([fixture.hold])
+              const holdId = idOf(fixture.hold)
+              const consultT0 = await w.consult()
+              const ctxT0 = w.ctxOf(consultT0)
+              const first = await decisionsLib.listHolds(ctxT0, { holdId })
+              const entry = first.page.holds.find((item: any) => item.id === holdId)
+              let receipt = first.readReceipt
+              const pages = entry.pairPage ? entry.pairPage.count : 1
+              for (let index = 1; index < pages; index += 1) receipt = (await decisionsLib.listHolds(ctxT0, { holdId, pairCursor: index, receipt: receipt.id })).readReceipt
+              const body = { holdId, holdFingerprint: entry.fingerprint, comparisonFingerprint: entry.comparisonFingerprint, evidenceFingerprint: entry.evidenceFingerprint, candidateId: entry.pairingFingerprint, readReceipt: receipt.id, basis: { kind: 'puller_confirmed_same_demand' }, acknowledge: { historyUnknown: true } }
+              const recoveryAtConsult = refreshLanes.previewRecoveryOf(consultT0)
+              const grant = await w.st.lock.acquire(w.st.key, { purpose: 'small_apply', runId: 's4-08c-apply', tenantId: w.st.tenantId })
+              const guard = w.st.lock.createGuard(grant)
+              const execution = await w.store.beginExecution({ ...w.st.scope, lane: 'small_apply', guard: { leaseRunId: 's4-08c-apply', leaseId: grant.leaseId, fencingEpoch: grant.fencingEpoch, generation: grant.generation, generationToken: grant.generationToken }, tokenRevision: 'rev_s408c', planDigest: 'plan_s408c', plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [] }, startedBy: w.st.users.puller.id, intent: emptyIntentFor('plan_s408c') })
+              await w.store.finishExecution({ ...w.st.scope, executionId: execution.id, status: 'failed', written: 0, attemptedWrites: 1, errorCodes: ['SYNTHETIC'] })
+              await guard.release()
+              const lock0 = await lockRowOf(w.st.key)
+              const stale = await settle(decisionsLib.confirm(ctxT0, body))
+              observed.c = {
+                recoveryAtConsult,
+                leaseFreeBeforeConfirm: lock0.lease_id === null,
+                staleConfirm: errOf(stale),
+                continuations: await countWhere(RT.continuation, 'tenant_id = $1', [w.st.tenantId]),
+                holdOpen: (await w.st.holds()).find((row: any) => row.id === holdId).status,
+                lockUnchanged: sameJson(await lockRowOf(w.st.key), lock0),
+                confirmedAudits: await w.audits('continuation_confirmed'),
+                freshPreviewRecovery: refreshLanes.previewRecoveryOf(await w.consult()),
+              }
+            }
+            console.log(`[S4-08] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              a: {
+                shownCount: 0,
+                landedCount: 1,
+                fingerprintsDiffer: true,
+                staleConsultBound: { status: 409, code: RC.END_OUTCOME_NOT_ADMISSIBLE, reason: 'new_position_present', count: 1 },
+                staleBodyBoundToLanded: { status: 409, code: RC.END_OUTCOME_NOT_ADMISSIBLE, reason: 'new_position_present', count: 1 },
+                recomputedConsultBound: { status: 409, code: RC.CONFIRM_STALE, reason: 'facts_moved' },
+                recomputedBodyBoundToLanded: { status: 409, code: RC.CONFIRM_STALE, reason: 'facts_moved' },
+                afterRefusals: { status: 'needs_reconfirmation', claimActive: true, activeMembers: 4, openAbout: 1, lockUnchanged: true, endedAudits: 0 },
+              },
+              aFresh: { status: 'ended', endedOutcome: 'release_to_normal_refresh', holdsResolved: 1, claimActive: false, endedAudits: 1 },
+              b: {
+                runbookAtConsult: 0,
+                escalate: 'committed',
+                runbookNow: 1,
+                releaseWithStaleConsult: { status: 409, code: RC.END_OUTCOME_NOT_ADMISSIBLE, reason: 'runbook_only_hold_open' },
+                bStatus: 'needs_reconfirmation',
+                lockUnchanged: true,
+                endedAudits: 1,
+              },
+              c: {
+                recoveryAtConsult: null,
+                leaseFreeBeforeConfirm: true,
+                staleConfirm: { status: 409, code: RC.RECOVERY_PENDING, reason: undefined, state: 'failed_pending_recovery', openExecutions: 1 },
+                continuations: 0,
+                holdOpen: 'open',
+                lockUnchanged: true,
+                confirmedAudits: 0,
+                freshPreviewRecovery: { pending: true, openExecutions: 1 },
+              },
+            })
+          }, 300000)
+        })
+
+        // ── S5: batch-refresh step 4 PR-5 — THE FORMAL-EXPORT GATE on the real stack ─────────────────────────────
+        // Nested in S3A for its stack (`s3aStack` + `exportLines`), its fixtures and its cleanup. Each case drives the
+        // REAL export route over the production host, lock, registry, the REAL refresh reader and store, and real
+        // migrations 100-103 (design §11, §23.7 O-21 as replaced; plan §5.3 U01 / U02 / U07 / C10):
+        //   S5-01 (U01) every unfinished state, each produced by the real lanes or the real store (pending_confirmation,
+        //         confirmed_pending_execution, executed_pending_settlement, failed_pending_recovery, executing): the
+        //         export is 409 BLOCKED naming the state, nothing streamed, one export_refused audit row, zero delivered;
+        //         the overview posture over the SAME derived state is never 「可以导出」 — with no confirmation ledger at
+        //         all (the pending count is not an input).
+        //   S5-02 (U02, G8) the clean governed flow to 已完成 (first pull, suspended second pull, confirm, re-preview and
+        //         apply, the settling preview): 200 with the 沿用说明 column on exactly the four continued rows, the S
+        //         root once with its own quantity, the audit row's tokens; then the interleavings on the SAME sheet
+        //         through hookable lock views: (a) a lease taken after G0 => executing; (b) a lease taken and released
+        //         during the file build => G1 epoch moved; (c) a bump during the build => G1 token moved; (d) a lease
+        //         live at G1; (e) THE REVIEWER'S zero-write FAILED execution inside C2's snapshot-to-lock-read gap:
+        //         both consults answer complete, the digest is intact, G1's epoch refuses; afterwards failed_pending_recovery;
+        //         (f) the same failure before G0 => C1 refuses; (g) the positive control: a zero-write SELF-SETTLED
+        //         success before G0 => 200.
+        //   S5-03 (B-M6 / A12) a human fill after the settlement exports; a HOST-side machine write refuses
+        //         SHEET_CHANGED_SINCE_SETTLEMENT; the next preview raises the content hold and the export stays refused.
+        //   S5-04 (A11) the step-4 tables absent from the store binding (42P01): 503 STATE_UNREADABLE, never complete.
+        //   S5-05 (C10 (c) / U07, E-2) pilot exit with an open hold: still 409; switch off with a pilot registry row on
+        //         the managed sheet: 409 RETARGETED before any row read — both audited export_refused.
+        //   S5-06 (C09) a registered NOT-governed project: 200 with the pre-PR-5 headers and audit detail keys; 0
+        //         step-4 rows written by the export.
+        describe('S5 step-4 formal export gate (real Postgres, real lock, real host, real reader)', () => {
+          const overviewLib = require(path.join(PLUGIN_LIB, 'stock-preparation-project-overview.cjs')) as any
+          const prepLineExportLib = require(path.join(PLUGIN_LIB, 'stock-preparation-prep-line-export.cjs')) as any
+          const EXPORT_HEADERS: string[] = prepLineExportLib.EXPORT_COLUMNS.map((column: any) => column.label)
+          const CODE_INDEX: number = prepLineExportLib.EXPORT_COLUMNS.findIndex((column: any) => column.id === 'componentCode')
+          const QTY_INDEX: number = prepLineExportLib.EXPORT_COLUMNS.findIndex((column: any) => column.id === 'totalQuantity')
+          const BLOCKED = 'STOCK_PREP_EXPORT_BLOCKED'
+          const STATE_CHANGED = 'STOCK_PREP_EXPORT_STATE_CHANGED'
+          const SHEET_CHANGED = 'STOCK_PREP_EXPORT_SHEET_CHANGED_SINCE_SETTLEMENT'
+          const UNREADABLE = 'STOCK_PREP_EXPORT_STATE_UNREADABLE'
+
+          // A hookable view of one lock module (the real table underneath): `beforeReadState(n)`, `beforeReadGeneration(n)`,
+          // `afterReadGeneration(n, answer)`, counted per view; `reset()` between export calls.
+          function hookable(raw: any) {
+            const hooks: Record<string, any> = {}
+            const counters = { readState: 0, readGeneration: 0 }
+            const view = Object.freeze({
+              ...raw,
+              readState: async (scopeKey: string) => {
+                counters.readState += 1
+                if (hooks.beforeReadState) await hooks.beforeReadState(counters.readState)
+                return raw.readState(scopeKey)
+              },
+              readGeneration: async (scopeKey: string) => {
+                counters.readGeneration += 1
+                if (hooks.beforeReadGeneration) await hooks.beforeReadGeneration(counters.readGeneration)
+                const answer = await raw.readGeneration(scopeKey)
+                if (hooks.afterReadGeneration) await hooks.afterReadGeneration(counters.readGeneration, answer)
+                return answer
+              },
+            })
+            return { view, hooks, counters, reset() { counters.readState = 0; counters.readGeneration = 0; for (const key of Object.keys(hooks)) delete hooks[key] } }
+          }
+
+          /** The export audit rows of one tenant: delivered vs refused details (values-free). */
+          async function exportAudit(tenantId: string) {
+            const rows = (await q('SELECT mode, detail FROM integration_stock_prep_audit WHERE tenant_id = $1 AND action = $2 ORDER BY created_at, id', [tenantId, 'prep_line_export'])).rows
+            return {
+              delivered: rows.filter((row: any) => row.mode !== 'export_refused').map((row: any) => row.detail),
+              refused: rows.filter((row: any) => row.mode === 'export_refused').map((row: any) => row.detail),
+            }
+          }
+          const answerOf = (res: any) => {
+            const error = errorOf(res)
+            const details = error.details || {}
+            return `${res.statusCode}:${error.code || 'ok'}:${details.reason || ''}:${details.status || ''}`
+          }
+          const workbookOf = (res: any) => (res.statusCode === 200 && Buffer.isBuffer(res.body) ? JSON.parse(res.body.toString('utf8')) : null)
+          const streamed = (res: any) => Buffer.isBuffer(res.body)
+          const postureOf = (state: any) => overviewLib.projectOverviewPosture({ pulledRowCount: 4, refreshStatus: state.status, refreshSettled: state.settled, refreshPendingConfirmCount: state.counts ? state.counts.pendingConfirm : 0 }).key
+
+          /** A stack whose route lock and reader lock are hookable views over the real table; the reader's answers are recorded. */
+          async function s5Stack(label: string, options: Record<string, any> = {}) {
+            const rawLock = createStockPreparationProjectWriteLock({ db: hostLikeDb() })
+            const route = hookable(rawLock)
+            const reader = hookable(rawLock)
+            const store = continuationStoreLib.createStockPreparationContinuationStore({ db: hostLikeDb() })
+            const governance = refreshGovernanceLib.createStockPreparationRefreshGovernance({
+              continuationStore: store,
+              projectTargetStore: projectTargetStoreLib.createStockPreparationProjectTargetStore({ db: hostLikeDb() }),
+              projectWriteLock: reader.view,
+            })
+            const seen: string[] = []
+            const governanceView = Object.freeze({
+              ...governance,
+              readRefreshState: async (scope: any) => {
+                const read = await governance.readRefreshState(scope)
+                seen.push(read.state.status)
+                return read
+              },
+            })
+            const xlsx = { calls: 0, hooks: {} as Record<string, any> }
+            const st = await s3aStack(label, {
+              pilot: true,
+              ...options,
+              refresh: { governance: governanceView, store },
+              routeLock: route.view,
+              serviceExtras: {
+                stockPreparationXlsxExport: {
+                  async buildWorkbookBuffer(params: any) {
+                    xlsx.calls += 1
+                    if (xlsx.hooks.afterBuild) await xlsx.hooks.afterBuild()
+                    return Buffer.from(JSON.stringify(params), 'utf8')
+                  },
+                },
+              },
+            })
+            return {
+              ...st, route, reader, xlsx, rawLock, seen,
+              resetHooks() { route.reset(); reader.reset(); xlsx.hooks = {}; seen.length = 0 },
+              settledDigest: async () => ((await q(`SELECT settled_sheet_machine_digest AS d FROM ${RT.state} WHERE sheet_id = $1 AND project_no = $2`, [st.sheetId, st.projectNo])).rows[0] || {}).d || null,
+            }
+          }
+
+          /** The clean governed flow to 已完成: first pull applied, second pull suspended, confirm, re-preview + apply, the settling preview. */
+          async function settledContinuation(st: any) {
+            await firstPullApplied(st)
+            st.state.data = CF.secondPullSource()
+            const suspended = await st.dryRun()
+            expect(suspended.body.data.status, JSON.stringify(suspended.body)).toBe('suspended')
+            const confirmed = await confirmOpenCandidate(st)
+            const ready = await st.dryRun()
+            expect(ready.body.data.status, JSON.stringify(ready.body)).toBe('ready')
+            const applied = await st.apply(st.users.puller, ready.body.data.dryRunToken)
+            expect(applied.statusCode, JSON.stringify(applied.body)).toBe(200)
+            expect(applied.body.data.status).toBe('succeeded')
+            // 已执行待核对: the export refuses until a clean computation settles the written rows.
+            const unsettled = await st.exportLines()
+            expect(answerOf(unsettled)).toBe(`409:${BLOCKED}:state:executed_pending_settlement`)
+            expect(streamed(unsettled)).toBe(false)
+            const settling = await st.dryRun()
+            expect(settling.body.data.status, JSON.stringify(settling.body)).toBe('ready')
+            return { confirmed }
+          }
+
+          /** A WHOLE zero-write execution on the real lock and store: acquire (epoch + 1), begin, finish, release. Step 6a-1
+           *  (S6-1, R-91): a failed run is seeded as having ATTEMPTED one host call (unprovable: it stays failed) — a 0/0
+           *  failed run now self-verifies transparent (XS-02 / S9R-01). */
+          async function zeroWriteRun(st: any, status: 'failed' | 'succeeded', { settle = false }: { settle?: boolean } = {}) {
+            const runId = `s5_${status}_${TOKEN}_${Date.now().toString(36)}`
+            const grant = await st.rawLock.acquire(st.key, { purpose: 'small_apply', runId, tenantId: st.tenantId })
+            const gen = await st.rawLock.readGeneration(st.key)
+            const begun = await st.refresh.store.beginExecution({
+              ...st.scope, lane: 'small_apply',
+              guard: { leaseRunId: runId, leaseId: grant.leaseId, fencingEpoch: grant.fencingEpoch, generation: gen.generation, generationToken: gen.generationToken },
+              tokenRevision: 'rev_s5', planDigest: 'e'.repeat(64), plannedCounts: { add: 0, update: 0, inactive: 0 }, refreshBinding: { continuations: [], holdSetFingerprint: null }, startedBy: 'u_s5',
+              intent: emptyIntentFor('e'.repeat(64)),
+            })
+            await st.refresh.store.finishExecution({
+              ...st.scope, executionId: begun.id, status, written: 0, attemptedWrites: status === 'failed' ? 1 : 0,
+              ...(settle ? { settlement: { generationToken: gen.generationToken, sourceContentDigest: 'c'.repeat(64), sheetMachineDigest: await st.settledDigest() } } : {}),
+            })
+            await st.rawLock.createGuard(grant).release()
+            return begun
+          }
+
+          test('S5-01 (U01) every unfinished state refuses the formal export 409 BLOCKED naming it, streams nothing and audits export_refused; the overview posture over the same derived state is never 可以导出; no confirmation ledger exists on this stack (the pending count is not an input)', async () => {
+            const observed: Record<string, unknown> = {}
+            // pending_confirmation: the second pull of a pilot project is suspended by its candidate hold.
+            {
+              const st = await s3aStack('s5_01p', { pilot: true })
+              await firstPullApplied(st)
+              st.state.data = CF.secondPullSource()
+              expect((await st.dryRun()).body.data.status).toBe('suspended')
+              const res = await st.exportLines()
+              const state = derive(await st.refresh.governance.consult(st.scope))
+              const audit = await exportAudit(st.tenantId)
+              observed.pending_confirmation = { answer: answerOf(res), streamed: streamed(res), posture: postureOf(state), refused: audit.refused.length, delivered: audit.delivered.length, refusal: audit.refused[0] && audit.refused[0].refusal }
+              // confirmed_pending_execution: the candidate confirmed through the REAL store, not yet executed.
+              await confirmOpenCandidate(st)
+              const res2 = await st.exportLines()
+              const state2 = derive(await st.refresh.governance.consult(st.scope))
+              observed.confirmed_pending_execution = { answer: answerOf(res2), streamed: streamed(res2), posture: postureOf(state2) }
+            }
+            // executed_pending_settlement: the first pull wrote four rows; no clean computation has settled them yet.
+            {
+              const st = await s3aStack('s5_01e', { pilot: true })
+              await firstPullApplied(st)
+              const res = await st.exportLines()
+              const state = derive(await st.refresh.governance.consult(st.scope))
+              observed.executed_pending_settlement = { answer: answerOf(res), streamed: streamed(res), posture: postureOf(state) }
+              // failed_pending_recovery: a settled project, then a seeded FAILED execution (S3A-13's recipe).
+              expect((await st.dryRun()).body.data.status).toBe('ready')
+              const gen = await st.generation()
+              const begun = await st.refresh.store.beginExecution({
+                ...st.scope, lane: 'small_apply',
+                guard: { leaseRunId: `run_s5_dead_${TOKEN}`, leaseId: `lease_s5_dead_${TOKEN}`, fencingEpoch: 1, generation: gen.generation, generationToken: gen.generationToken },
+                tokenRevision: 'rev_s5_dead', planDigest: 'a'.repeat(64), plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [], holdSetFingerprint: null }, startedBy: 'u_s5_dead',
+                intent: emptyIntentFor('a'.repeat(64)),
+              })
+              await st.refresh.store.finishExecution({ ...st.scope, executionId: begun.id, status: 'failed', written: 1, attemptedWrites: 1, errorCodes: ['E_S5'] })
+              const res2 = await st.exportLines()
+              const state2 = derive(await st.refresh.governance.consult(st.scope))
+              observed.failed_pending_recovery = { answer: answerOf(res2), streamed: streamed(res2), posture: postureOf(state2) }
+            }
+            // executing: a live lease on the sheet (a writer in flight).
+            {
+              const st = await s3aStack('s5_01x', { pilot: true })
+              await firstPullApplied(st)
+              expect((await st.dryRun()).body.data.status).toBe('ready')
+              const grant = await st.lock.acquire(st.key, { purpose: 'small_apply', runId: `run_s5_live_${TOKEN}`, tenantId: st.tenantId })
+              try {
+                const res = await st.exportLines()
+                const state = derive(await st.refresh.governance.consult(st.scope))
+                observed.executing = { answer: answerOf(res), streamed: streamed(res), posture: postureOf(state) }
+              } finally {
+                await st.lock.createGuard(grant).release()
+              }
+            }
+            console.log(`[S5-01] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              pending_confirmation: { answer: `409:${BLOCKED}:state:pending_confirmation`, streamed: false, posture: 'blocked_pull_state', refused: 1, delivered: 0, refusal: BLOCKED },
+              confirmed_pending_execution: { answer: `409:${BLOCKED}:state:confirmed_pending_execution`, streamed: false, posture: 'blocked_pull_state' },
+              executed_pending_settlement: { answer: `409:${BLOCKED}:state:executed_pending_settlement`, streamed: false, posture: 'blocked_pull_state' },
+              failed_pending_recovery: { answer: `409:${BLOCKED}:state:failed_pending_recovery`, streamed: false, posture: 'blocked_pull_state' },
+              executing: { answer: `409:${BLOCKED}:state:executing`, streamed: false, posture: 'blocked_pull_state' },
+            })
+          }, 300000)
+
+          test('S5-02 (U02, G8, O-21) the clean governed flow exports 200 with the 沿用说明 column and no duplicated quantity; then, on the same sheet, every interleaving — a lease after G0, a lease taken and released during the build, a bump during the build, a lease live at G1, THE REVIEWER\'S zero-write failure inside C2\'s snapshot-to-lock-read gap, the same failure before G0 — refuses with nothing streamed; a zero-write self-settled success is the positive control', async () => {
+            const st = await s5Stack('s5_02')
+            const { confirmed } = await settledContinuation(st)
+            const observed: Record<string, unknown> = {}
+            st.resetHooks()
+            const clean = await st.exportLines()
+            const workbook = workbookOf(clean)
+            const audit0 = await exportAudit(st.tenantId)
+            const noted = workbook ? workbook.rows.filter((row: any[]) => row[row.length - 1] !== '') : []
+            const codes: string[] = workbook ? workbook.rows.map((row: any[]) => row[CODE_INDEX]) : []
+            observed.clean = {
+              status: clean.statusCode,
+              headers: workbook ? (workbook.headers.slice(0, -1).join('|') === EXPORT_HEADERS.join('|') ? 'export_columns' : 'other') : null,
+              lastHeader: workbook ? workbook.headers[workbook.headers.length - 1] : null,
+              notedRows: noted.length,
+              note: noted.length ? noted[0][noted[0].length - 1] : null,
+              sRootRows: codes.filter((code) => code === 'D100-01-03').length,
+              sRootQty: workbook ? (workbook.rows.find((row: any[]) => row[CODE_INDEX] === 'D100-01-03') || [])[QTY_INDEX] : null,
+              duplicatedCodes: codes.length - new Set(codes).size,
+              consults: st.seen.slice(),
+              routeGenerationReads: st.route.counters.readGeneration,
+              delivered: audit0.delivered.length,
+              deliveredDetail: audit0.delivered[audit0.delivered.length - 1],
+              refusedBefore: audit0.refused.length,
+            }
+            // (a) a lease taken right after G0: C1 derives executing.
+            st.resetHooks()
+            let grant: any = null
+            st.route.hooks.afterReadGeneration = async (n: number) => { if (n === 1) grant = await st.lock.acquire(st.key, { purpose: 'small_apply', runId: `run_s5_a_${TOKEN}`, tenantId: st.tenantId }) }
+            const a = await st.exportLines()
+            await st.lock.createGuard(grant).release()
+            observed.leaseAfterG0 = { answer: answerOf(a), streamed: streamed(a) }
+            // (b) a lease taken AND released while the file is built (no execution row): only the epoch moved.
+            st.resetHooks()
+            st.xlsx.hooks.afterBuild = async () => { const g = await st.lock.acquire(st.key, { purpose: 'small_apply', runId: `run_s5_b_${TOKEN}`, tenantId: st.tenantId }); await st.lock.createGuard(g).release() }
+            const b = await st.exportLines()
+            observed.leaseDuringBuild = { answer: answerOf(b), streamed: streamed(b), epochMoved: errorOf(b).details && errorOf(b).details.epochMoved, generationMoved: errorOf(b).details && errorOf(b).details.generationMoved, consults: st.seen.slice() }
+            // (c) a bump (an applicable preview) while the file is built: the token moved.
+            st.resetHooks()
+            st.xlsx.hooks.afterBuild = async () => { await st.lock.bumpGeneration(st.key, { reason: 'small_preview', tenantId: st.tenantId }) }
+            const c = await st.exportLines()
+            observed.bumpDuringBuild = { answer: answerOf(c), streamed: streamed(c), generationMoved: errorOf(c).details && errorOf(c).details.generationMoved }
+            // (d) a lease live at G1 (taken after C2's lock read, still held).
+            st.resetHooks()
+            grant = null
+            st.route.hooks.beforeReadGeneration = async (n: number) => { if (n === 2) grant = await st.lock.acquire(st.key, { purpose: 'small_apply', runId: `run_s5_d_${TOKEN}`, tenantId: st.tenantId }) }
+            const d = await st.exportLines()
+            await st.lock.createGuard(grant).release()
+            observed.leaseAtG1 = { answer: answerOf(d), streamed: streamed(d) }
+            // Control: nothing moved since — the export is deliverable again (the gate wrote nothing).
+            st.resetHooks()
+            const again = await st.exportLines()
+            observed.again = { status: again.statusCode, consults: st.seen.slice() }
+            // (e) THE REVIEWER'S interleaving: C2's REPEATABLE READ snapshot is taken (complete, settled); before C2's lock
+            //     read a WHOLE zero-write FAILED execution lands (acquire = epoch + 1, begin, finish failed, release); C2's lock
+            //     read sees no lease, so C2 derives complete; the digest is intact (nothing written); G1's epoch refuses.
+            st.resetHooks()
+            const executionsBefore = (await st.executions()).length
+            st.reader.hooks.beforeReadState = async (n: number) => { if (n === 2) await zeroWriteRun(st, 'failed') }
+            const e = await st.exportLines()
+            observed.reviewerGap = {
+              answer: answerOf(e), streamed: streamed(e),
+              epochMoved: errorOf(e).details && errorOf(e).details.epochMoved, generationMoved: errorOf(e).details && errorOf(e).details.generationMoved,
+              consults: st.seen.slice(), executionsAdded: (await st.executions()).length - executionsBefore,
+              failedRows: (await st.executions()).filter((row: any) => row.status === 'failed').length,
+            }
+            // Afterwards the state is honest: C1 of the next export sees the failure.
+            st.resetHooks()
+            const after = await st.exportLines()
+            observed.afterReviewerGap = { answer: answerOf(after), streamed: streamed(after) }
+            const auditEnd = await exportAudit(st.tenantId)
+            observed.audit = { delivered: auditEnd.delivered.length, refused: auditEnd.refused.length, refusals: auditEnd.refused.map((row: any) => `${row.refusal}:${row.reason || ''}`) }
+            // (e2) the report's last named boundary, on a fresh settled sheet: the same whole failed run BETWEEN C2's two
+            //      lock reads (after the reader's readState, before its readGeneration): C2 derives complete; G1 refuses.
+            const e2 = await s5Stack('s5_02e2')
+            await settledContinuation(e2)
+            e2.resetHooks()
+            e2.reader.hooks.beforeReadGeneration = async (n: number) => { if (n === 2) await zeroWriteRun(e2, 'failed') }
+            const e2Res = await e2.exportLines()
+            observed.betweenC2LockReads = { answer: answerOf(e2Res), streamed: streamed(e2Res), epochMoved: errorOf(e2Res).details && errorOf(e2Res).details.epochMoved, consults: e2.seen.slice(), failedRows: (await e2.executions()).filter((row: any) => row.status === 'failed').length }
+            console.log(`[S5-02] ${JSON.stringify(observed)}`)
+            const handle = String(confirmed.continuationId).slice(-8)
+            expect(observed).toEqual({
+              clean: {
+                status: 200, headers: 'export_columns', lastHeader: '沿用说明', notedRows: 4, note: `由 D100-01 沿用（父边用量 2，关系 ${handle}）`,
+                sRootRows: 1, sRootQty: 10, duplicatedCodes: 0, consults: ['complete', 'complete'], routeGenerationReads: 2,
+                delivered: 1, deliveredDetail: { operation: 'prep_line_export', totalRowCount: 6, activeRowCount: 6, columnCount: 32, refreshState: 'complete', continuationCount: 1, continuedRowCount: 4 },
+                refusedBefore: 1,
+              },
+              leaseAfterG0: { answer: `409:${BLOCKED}:state:executing`, streamed: false },
+              leaseDuringBuild: { answer: `409:${STATE_CHANGED}:generation_moved:`, streamed: false, epochMoved: true, generationMoved: false, consults: ['complete', 'complete'] },
+              bumpDuringBuild: { answer: `409:${STATE_CHANGED}:generation_moved:`, streamed: false, generationMoved: true },
+              leaseAtG1: { answer: `409:${STATE_CHANGED}:lease_in_flight:`, streamed: false },
+              again: { status: 200, consults: ['complete', 'complete'] },
+              reviewerGap: { answer: `409:${STATE_CHANGED}:generation_moved:`, streamed: false, epochMoved: true, generationMoved: false, consults: ['complete', 'complete'], executionsAdded: 1, failedRows: 1 },
+              afterReviewerGap: { answer: `409:${BLOCKED}:state:failed_pending_recovery`, streamed: false },
+              audit: { delivered: 2, refused: 7, refusals: [`${BLOCKED}:state`, `${BLOCKED}:state`, `${STATE_CHANGED}:generation_moved`, `${STATE_CHANGED}:generation_moved`, `${STATE_CHANGED}:lease_in_flight`, `${STATE_CHANGED}:generation_moved`, `${BLOCKED}:state`] },
+              betweenC2LockReads: { answer: `409:${STATE_CHANGED}:generation_moved:`, streamed: false, epochMoved: true, consults: ['complete', 'complete'], failedRows: 1 },
+            })
+            // (f) the same failure completed BEFORE G0, on a fresh settled sheet: C1's own snapshot refuses it.
+            const f = await s5Stack('s5_02f')
+            await settledContinuation(f)
+            await zeroWriteRun(f, 'failed')
+            f.resetHooks()
+            const fRes = await f.exportLines()
+            // (g) the positive control: a zero-write SELF-SETTLED success before G0 on another fresh settled sheet: 200.
+            const g = await s5Stack('s5_02g')
+            await settledContinuation(g)
+            await zeroWriteRun(g, 'succeeded', { settle: true })
+            g.resetHooks()
+            const gRes = await g.exportLines()
+            const tail = { failureBeforeG0: { answer: answerOf(fRes), streamed: streamed(fRes), consults: f.seen.slice() }, selfSettledSuccess: { status: gRes.statusCode, refreshState: ((await exportAudit(g.tenantId)).delivered.pop() || {}).refreshState, consults: g.seen.slice() } }
+            console.log(`[S5-02 f/g] ${JSON.stringify(tail)}`)
+            expect(tail).toEqual({
+              failureBeforeG0: { answer: `409:${BLOCKED}:state:failed_pending_recovery`, streamed: false, consults: ['failed_pending_recovery'] },
+              selfSettledSuccess: { status: 200, refreshState: 'complete', consults: ['complete', 'complete'] },
+            })
+          }, 600000)
+
+          test('S5-03 (B-M6 / A12) after the settlement a human fill still exports; a HOST-side machine-column write refuses SHEET_CHANGED_SINCE_SETTLEMENT (the file built, nothing streamed); the next preview raises the content hold and the export stays refused pending_confirmation', async () => {
+            const st = await s5Stack('s5_03')
+            await settledContinuation(st)
+            const fields = st.target.fieldIdMap
+            const rows = await st.rows()
+            const root = rows.find((row: any) => row.data[fields.componentSourceId || 'componentSourceId'] === 'S-001' && JSON.parse(String(row.data[fields.path || 'path'])).length === 1)
+            expect(root, 'the old S-001 root row').toBeTruthy()
+            await st.multitable.records.patchRecord({ sheetId: st.sheetId, recordId: root.id, changes: { [fields.notes || 'notes']: 'synthetic human fill' } })
+            st.resetHooks()
+            const human = await st.exportLines()
+            await st.multitable.records.patchRecord({ sheetId: st.sheetId, recordId: root.id, changes: { [fields.material || 'material']: 'M-HOST-EDITED' } })
+            st.resetHooks()
+            const machine = await st.exportLines()
+            const preview = await st.dryRun()
+            st.resetHooks()
+            const afterPreview = await st.exportLines()
+            const observed = {
+              human: { status: human.statusCode, streamed: streamed(human) },
+              machine: { answer: answerOf(machine), streamed: streamed(machine), fileBuilt: st.xlsx.calls > 0 },
+              preview: preview.body.data && preview.body.data.status,
+              afterPreview: { answer: answerOf(afterPreview), streamed: streamed(afterPreview) },
+            }
+            console.log(`[S5-03] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              human: { status: 200, streamed: true },
+              machine: { answer: `409:${SHEET_CHANGED}:machine_columns_changed:`, streamed: false, fileBuilt: true },
+              preview: 'suspended',
+              afterPreview: { answer: `409:${BLOCKED}:state:pending_confirmation`, streamed: false },
+            })
+          }, 300000)
+
+          test('S5-04 (A11 / G1) the step-4 tables ABSENT from the store binding (42P01 — a pre-102/103 database; the registry readable): the export is 503 STATE_UNREADABLE naming the store, nothing streamed, one export_refused row — never complete', async () => {
+            const client = await poolManager.get().getInternalPool().connect()
+            const schema = `s5_nostep4_${TOKEN}`
+            try {
+              await client.query(`CREATE SCHEMA ${schema}`)
+              await client.query(`CREATE VIEW ${schema}.integration_stock_prep_project_target AS SELECT * FROM public.integration_stock_prep_project_target`)
+              await client.query(`SET search_path TO ${schema}`)
+              const st = await s3aStack('s5_04', { pilot: false, refresh: realRefreshServices(dbOn(client)) })
+              const res = await st.exportLines()
+              const audit = await exportAudit(st.tenantId)
+              const observed = { answer: answerOf(res), store: errorOf(res).details && errorOf(res).details.store, streamed: streamed(res), refused: audit.refused.length, delivered: audit.delivered.length, refusal: audit.refused[0] && `${audit.refused[0].refusal}:${audit.refused[0].store}` }
+              console.log(`[S5-04] ${JSON.stringify(observed)}`)
+              expect(observed).toEqual({ answer: `503:${UNREADABLE}:unreadable:`, store: 'continuation', streamed: false, refused: 1, delivered: 0, refusal: `${UNREADABLE}:continuation` })
+              // Step-4 review follow-ups (item 1, #6566 N1): the row keeps the export's own operation through the real
+              // jsonb round trip; the store's operation rides along as storeOperation.
+              expect({ operation: audit.refused[0].operation, storeOperation: audit.refused[0].storeOperation }).toEqual({ operation: 'prep_line_export', storeOperation: 'read_continuations' })
+            } finally {
+              await client.query('RESET search_path').catch(() => {})
+              await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {})
+              client.release()
+            }
+          }, 300000)
+
+          test('S5-05 (C10 (c) / U07, E-2) pilot exit with an open hold keeps the export refused; switch OFF with a pilot registry row on the managed sheet refuses 409 RETARGETED before any row read — both audited export_refused, nothing streamed', async () => {
+            const exit = await s3aStack('s5_05x', { pilot: true })
+            await firstPullApplied(exit)
+            exit.state.data = CF.secondPullSource()
+            expect((await exit.dryRun()).body.data.status).toBe('suspended')
+            await exit.pilotExit()
+            const afterExit = await exit.exportLines()
+            const exitAudit = await exportAudit(exit.tenantId)
+            const retargeted = await s3aStack('s5_05r', { pilot: true, switchOn: false })
+            const envMain0 = await retargeted.main(retargeted.envTarget.sheetId)
+            const res = await retargeted.exportLines()
+            const rAudit = await exportAudit(retargeted.tenantId)
+            const observed = {
+              pilotExit: { answer: answerOf(afterExit), streamed: streamed(afterExit), refused: exitAudit.refused.length, delivered: exitAudit.delivered.length },
+              retarget: { answer: answerOf(res), streamed: streamed(res), refused: rAudit.refused.length, refusal: rAudit.refused[0] && rAudit.refused[0].refusal, envUnchanged: sameJson(await retargeted.main(retargeted.envTarget.sheetId), envMain0), stepFourRows: await retargeted.stepFourRows() },
+            }
+            console.log(`[S5-05] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              pilotExit: { answer: `409:${BLOCKED}:state:pending_confirmation`, streamed: false, refused: 1, delivered: 0 },
+              retarget: { answer: `409:${RETARGETED}:project_registered_on_another_sheet:`, streamed: false, refused: 1, refusal: RETARGETED, envUnchanged: true, stepFourRows: 0 },
+            })
+          }, 300000)
+
+          test('S5-06 (C09, O-9) a registered NOT-governed project exports 200 with the pre-PR-5 headers and audit detail keys; the export writes no step-4 row; under a LIVE lease the same project is refused 409 lease_in_flight (the derived state hides the lease — the gate\'s own lock read sees it) and exports again once released', async () => {
+            const st = await s3aStack('s5_06', { pilot: false })
+            await firstPullApplied(st)
+            expect(await st.stepFourRows()).toBe(0)
+            const res = await st.exportLines()
+            const workbook = workbookOf(res)
+            const audit = await exportAudit(st.tenantId)
+            const grant = await st.lock.acquire(st.key, { purpose: 'small_apply', runId: `run_s5_06_live_${TOKEN}`, tenantId: st.tenantId })
+            let leased: any
+            try {
+              leased = await st.exportLines()
+            } finally {
+              await st.lock.createGuard(grant).release()
+            }
+            const released = await st.exportLines()
+            const auditEnd = await exportAudit(st.tenantId)
+            const observed = {
+              status: res.statusCode,
+              headers: workbook ? (workbook.headers.join('|') === EXPORT_HEADERS.join('|') ? 'export_columns_exactly' : 'other') : null,
+              rows: workbook ? workbook.rows.length : null,
+              detailKeys: audit.delivered[0] ? Object.keys(audit.delivered[0]).sort() : null,
+              columnCount: audit.delivered[0] && audit.delivered[0].columnCount,
+              refused: audit.refused.length,
+              stepFourRows: await st.stepFourRows(),
+              governed: (await st.refresh.governance.consult(st.scope)).governed,
+              derivedUnderLease: 'see below',
+              underLease: { answer: answerOf(leased), streamed: streamed(leased) },
+              afterRelease: released.statusCode,
+              audit: { delivered: auditEnd.delivered.length, refused: auditEnd.refused.length },
+            }
+            // The derived state of an ungoverned project never shows a lease (O-9): the refusal above came from G0.
+            const live = await st.lock.acquire(st.key, { purpose: 'small_apply', runId: `run_s5_06_probe_${TOKEN}`, tenantId: st.tenantId })
+            try {
+              observed.derivedUnderLease = derive(await st.refresh.governance.consult(st.scope)).status
+            } finally {
+              await st.lock.createGuard(live).release()
+            }
+            console.log(`[S5-06] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              status: 200, headers: 'export_columns_exactly', rows: 4, detailKeys: ['activeRowCount', 'columnCount', 'operation', 'totalRowCount'], columnCount: 31, refused: 0, stepFourRows: 0, governed: false,
+              derivedUnderLease: 'not_governed',
+              underLease: { answer: `409:${BLOCKED}:lease_in_flight:not_governed`, streamed: false },
+              afterRelease: 200,
+              audit: { delivered: 2, refused: 1 },
+            })
+          }, 300000)
+
+          test('S5-07 (O-9 answered, D-16) a PILOT project whose rows were pulled before it became pilot (no step-4 row at all) derives complete but is NOT settled: the export is 409 BLOCKED not_settled; one clean preview settles it (the state row and its digest appear) and the export is 200 without a 沿用说明 column', async () => {
+            const st = await s3aStack('s5_07', { pilot: false })
+            await firstPullApplied(st)
+            expect(await st.stepFourRows()).toBe(0)
+            await q('UPDATE integration_stock_prep_project_target SET pilot_enabled_at = now(), pilot_enabled_by = $3, pilot_readiness_version = 1 WHERE tenant_id = $1 AND project_no = $2', [st.tenantId, st.projectNo, 'u_s5_07_admin'])
+            const before = derive(await st.refresh.governance.consult(st.scope))
+            const unsettled = await st.exportLines()
+            const settling = await st.dryRun()
+            const after = derive(await st.refresh.governance.consult(st.scope))
+            const res = await st.exportLines()
+            const workbook = workbookOf(res)
+            const audit = await exportAudit(st.tenantId)
+            const observed = {
+              before: { status: before.status, settled: before.settled, governed: before.governed },
+              unsettled: { answer: answerOf(unsettled), streamed: streamed(unsettled) },
+              settlingPreview: settling.body.data && settling.body.data.status,
+              after: { status: after.status, settled: after.settled },
+              settledDigestPresent: Boolean(((await q(`SELECT settled_sheet_machine_digest AS d FROM ${RT.state} WHERE sheet_id = $1 AND project_no = $2`, [st.sheetId, st.projectNo])).rows[0] || {}).d),
+              exported: { status: res.statusCode, lastHeader: workbook ? workbook.headers[workbook.headers.length - 1] : null, headerCount: workbook ? workbook.headers.length : null },
+              audit: { refused: audit.refused.map((row: any) => `${row.refusal}:${row.reason}`), delivered: audit.delivered.map((row: any) => `${row.refreshState}:${row.continuationCount}`) },
+            }
+            console.log(`[S5-07] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              before: { status: 'complete', settled: false, governed: 'pilot' },
+              unsettled: { answer: `409:${BLOCKED}:not_settled:complete`, streamed: false },
+              settlingPreview: 'ready',
+              after: { status: 'complete', settled: true },
+              settledDigestPresent: true,
+              exported: { status: 200, lastHeader: EXPORT_HEADERS[EXPORT_HEADERS.length - 1], headerCount: EXPORT_HEADERS.length },
+              audit: { refused: [`${BLOCKED}:not_settled`], delivered: ['complete:0'] },
+            })
+          }, 300000)
+        })
+
+        // ── S8 (batch-refresh step 5, PR-8): the CHANGE PLAN on the real stack ─────────────────────────────────────────
+        // The routes over the production host / lock / registry / audit store (`s3aStack`), the in-transaction bump inside
+        // the store's real transaction, and the host's own read-modify-write patch. Values-free outcome tokens only; the
+        // plan's private record set and the floor's notes never reach an `observed` line.
+        //   S8-01 migration 104 on PostgreSQL: INTEGER counters, the CHECKs and the two partial uniques as DB facts; a
+        //         confirmed and a written plan of one project coexist.
+        //   S8-02 (C01 / C02 / C11) a pilot second pull (a unicode material: the JSONB round trip of the plan fingerprint)
+        //         suspends on content holds; the page (presence only, ONE audit row, no receipt), the hold page's receipt,
+        //         the confirm (201: the plan, the bump `change_plan_confirm` IN the transaction, the holds resolved, the
+        //         audit row); the re-preview's token binds the plan.
+        //   S8-03 (C02, m2) the source moves after the confirm: the re-preview invalidates the plan (source_changed) with ONE
+        //         system audit row (actor NULL) on its own reconcile; the earlier bound token's apply is refused; the main
+        //         sheet and its revisions unchanged.
+        //   S8-04a (C03 / A12, M2) the controlled update: a person's note between the confirm and the write re-keys nothing;
+        //         only the plan's fields + RUN change, the note and the keys untouched, the revisions name exactly those
+        //         fields; the plan written by a bound execution.
+        //   S8-04b (A12 / F15, human) a person's cell committed by another session INSIDE the host's patch (a table lock on
+        //         meta_records — EXCLUSIVE since platform 1b, see insideHostWrite — pg_blocking_pids): one conflict, one retry, the person's value kept.
+        //   S8-04c (machine) a plugin-owned cell the same way: 409 CHANGE_PLAN_STALE machine_columns_moved. RE-PINNED by
+        //         step 6a-1 (S6-1, R-91; T6-4) — the stop wrote and attempted nothing (0 / 0), so the execution SELF-VERIFIES
+        //         (verified_closed / nothing_landed / self_verified, a settlement subject) and the plan STAYS confirmed: the
+        //         project derives confirmed_pending_execution, never failed_pending_recovery; the export 409. Also S9R-01b:
+        //         the next preview finds the moved cell — the plan invalidated(source_changed) with a new content hold in ONE
+        //         reconcile.
+        //   S8-05 (C04 / C11 / C12 / C08) written => change_pending_review: export 409, an unbound token's apply 409
+        //         REVIEW_PENDING, the preview review_pending (no token, no bump) yet settled; the written page + receipt;
+        //         the review (200, decision_version + 1, no bump, two audit rows, sameActorAsConfirm); export 200; a new
+        //         change => export 409 again.
+        //   S8-07 (C06, B1) W written, a change elsewhere: W's review refused hold_open, then change_plan_pending once B is
+        //         confirmed; B's preview mints (no deadlock), B's write absorbs W (superseded, review-only fields); W's review
+        //         STALE plan_replaced; the export waits for B's review.
+        //   S8-07c (B1, refutation trace 1) W written, B confirmed for a change elsewhere, then that change reverts: B is
+        //         invalidated before any write and W stays `written` — change_pending_review and the export 409 until W's
+        //         own review (the obligation never depended on B).
+        //   S8-08 (C05 / U03) the gate on the real stack: read tier 403, tenantless 403 (no audit row), another tenant's plan
+        //         id and an unknown id answer the same bytes.
+        //   S8-09 (E09) the confirm's audit insert fails (BEFORE INSERT trigger 42501): 503 audit, nothing persisted,
+        //         generation unchanged; with the trigger gone the same body commits with exactly one audit row.
+        //   S8-10 (C07) a structure hold beside the content holds: the page says so and the confirm is 409
+        //         STRUCTURE_CHANGE_PRESENT with nothing persisted.
+        //   S8-11 (§10.3 (5)) the combined confirm (candidate_content_differs): relationship + members + plan in ONE bump;
+        //         the write updates the old rows (no copy of the continued subtree), S root raw = total; the review completes.
+        //   S8-13 (F15, register ①, NOT governed) the same human / machine interleavings on a not-governed project: the
+        //         person's value kept, a machine move stops 409 with partial counts; no step-4 / step-5 row.
+        //   S8-14 (review fix N1) the combined confirm with the pilot marker cleared between the route's consult and the
+        //         store's state-row lock (the V8PG-09 interleaving): 409 NOT_PILOT decided under the lock, nothing written;
+        //         the marker back => 201.
+        //   S8-15 (review fix N3, C06; the V8PG-15 interleaving) after a review the source moves and a host-side write puts
+        //         exactly that value into the reviewed cell: the preview suspends on a reviewed_content_moved hold, the
+        //         export 409; confirm -> controlled update -> review closes it (the reviewed digest as baseline), export 200.
+        //   S8-16 (review fix N3-a, round 2; the V8D-03 interleaving) after a review the source moves and the reviewed row is
+        //         DELETED and RE-CREATED under its key (a new record id) carrying the new value: compared by KEY, the preview
+        //         suspends on a reviewed_content_moved hold bound to the NEW record, export 409; the five steps close it.
+        //   S8-17 (review fix N3-a, round 2; the V8D-04 interleaving) after a review the source moves and the reviewed row is
+        //         DELETED: the key is HELD (never re-added with content nobody reviewed), no token, export 409, the change
+        //         plan blocked record_unbound; the source back on the reviewed value => the row is re-ADDed, export 200.
+        //   S8-20 (review fix N3-a, round 2; the inactive sibling) after a review the source DROPS a reviewed row (the sweep
+        //         marks it inactive, no hold) and later RE-ADDS it with other quantities: HELD, not silently revived; the
+        //         plan's UPDATE writes the inactive record, the review binds it, the next pass revives it, export 200.
+        //   S8-18 (review fix N3-b, round 2; the V8D-05 interleaving) a cell an EARLIER plan reviewed stays protected after
+        //         an unrelated LATER plan is reviewed (the reviewed-cell register): the V8PG-15 move on it re-suspends the
+        //         project from the earlier review's value, export 409; the five steps close it.
+        //   S8-19 (review fix N1-b, round 2) PR-4's PLAIN continuation confirm with the pilot marker cleared between the
+        //         route's consult and the store's state-row lock: 409 NOT_PILOT decided under the lock, nothing written;
+        //         the marker back => 201.
+        //   S8-I1 confirm vs apply (pg_blocking_pids): the confirm frozen before COMMIT; an apply's lease acquire queues on
+        //         the lock row and is granted the confirm's token; the pre-confirm binding is refused.
+        //   S8-I2 confirm vs reconcile: a computation's reconcile queues on the state row behind the frozen confirm, then
+        //         misses its CAS (STATE_MOVED): the plan stays confirmed, the holds stay resolved.
+        //   S8-B2 (refutation B2) a computation that calls the plan stale while its bound execution RUNS defers the
+        //         invalidation (the finish writes the plan); a plan invalidated before the bound begin refuses that begin.
+        //   S8-I3 review vs live writer: a live lease => the review 409 WRITE_LOCKED; the review frozen before COMMIT holds
+        //         the state row and a computation's reconcile queues behind it, then STATE_MOVED; the plan reviewed.
+        describe('S8 step-5 PR-8 change plans (real Postgres, real lock, real host, real reader)', () => {
+          const decisionsLib = require(path.join(PLUGIN_LIB, 'stock-preparation-refresh-decisions.cjs')) as any
+          const { REFRESH_DECISION_ERROR_CODES: DC } = decisionsLib
+          const { RUN_FIELD_IDS } = require(path.join(PLUGIN_LIB, 'stock-preparation-conflict-planner.cjs')) as any
+          const CP_BASE = '/api/integration/stock-preparation/projects/:projectNo/refresh'
+          const CPR = {
+            holds: `${CP_BASE}/holds`,
+            current: `${CP_BASE}/change-plans/current`,
+            confirm: `${CP_BASE}/change-plans/confirm`,
+            review: `${CP_BASE}/change-reviews/complete`,
+          }
+          const S8_MATERIAL = '铝合金-合成'
+          const EXPORT_BLOCKED = 'STOCK_PREP_EXPORT_BLOCKED'
+          const TOKEN_KEY_PREFIX = 'integration:table-action:dry-run-token:'
+
+          async function withSwitch<T>(fn: () => Promise<T>): Promise<T> {
+            const before = process.env[SWITCH]
+            process.env[SWITCH] = 'true'
+            try {
+              return await fn()
+            } finally {
+              if (before === undefined) delete process.env[SWITCH]
+              else process.env[SWITCH] = before
+            }
+          }
+          const cpCall = (st: any, method: string, routePath: string, { user, body = {}, query = {} }: { user?: any; body?: any; query?: any } = {}) =>
+            withSwitch(() => callRoute(st.routes, method, routePath, { user: user || st.users.puller, body, query, params: { projectNo: st.projectNo } }))
+          const okData = (res: any) => {
+            expect(res.statusCode < 300, JSON.stringify(res.body)).toBe(true)
+            return res.body.data
+          }
+          const answer = (res: any) => {
+            if (res.statusCode < 300) return `${res.statusCode}`
+            const error = errorOf(res)
+            const details = error.details || {}
+            return `${res.statusCode}:${error.code || ''}:${details.reason || ''}${details.status ? `:${details.status}` : ''}`
+          }
+          // The second read: PART-A's material (one record) and, when asked, PART-C's usage (a second record).
+          function sourceWith({ material = S8_MATERIAL, partCUsage = 4 }: { material?: string; partCUsage?: number } = {}) {
+            const parts = CF.PARTS.map((part: any) => (part.OBJ_ID === 'PART-A' ? { ...part, Material: material } : part))
+            return CF.project({ orders: [{ part: 'S-001', qty: 10 }], parts, boms: { 'S-001': [{ part: 'PART-A', usage: 2 }, { part: 'PART-B', usage: 3 }], 'PART-A': [{ part: 'PART-C', usage: partCUsage }] } })
+          }
+          const plansOf = async (st: any) => (await q(`SELECT * FROM ${RT.changePlan} WHERE sheet_id = $1 AND project_no = $2 ORDER BY created_at, id`, [st.sheetId, st.projectNo])).rows
+          const planById = async (id: string) => (await q(`SELECT * FROM ${RT.changePlan} WHERE id = $1`, [id])).rows[0] || null
+          const lockRowFor = async (key: string) => (await q(`SELECT generation, generation_token, generation_reason, fencing_epoch, lease_id FROM ${PROJECT_WRITE_LOCK_TABLE} WHERE scope_key = $1`, [key])).rows[0] || null
+          const auditsOf = async (tenantId: string) => (await q('SELECT action, mode, subject_id, actor, detail FROM integration_stock_prep_audit WHERE tenant_id = $1 ORDER BY created_at, id', [tenantId])).rows
+          const fullHolds = async (st: any) => (await q(`SELECT * FROM ${RT.hold} WHERE sheet_id = $1 AND project_no = $2 ORDER BY opened_at, id`, [st.sheetId, st.projectNo])).rows
+          const openHoldRows = async (st: any) => (await fullHolds(st)).filter((row: any) => row.status === 'open')
+          const stateOf = async (st: any) => (await q(`SELECT * FROM ${RT.state} WHERE sheet_id = $1 AND project_no = $2`, [st.sheetId, st.projectNo])).rows[0] || null
+          const physical = (st: any, logical: string): string => (st.target.fieldIdMap && st.target.fieldIdMap[logical]) || logical
+          const logicalOf = (st: any) => {
+            const inverse: Record<string, string> = {}
+            for (const [logical, phys] of Object.entries(st.target.fieldIdMap || {})) inverse[phys as string] = logical
+            return (fieldId: string) => inverse[fieldId] || fieldId
+          }
+          const rowOf = async (st: any, component: string) => (await q(`SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND data->>$2 = $3`, [st.sheetId, physical(st, 'componentSourceId'), component])).rows[0] || null
+          const rowsByComponent = async (st: any) => {
+            const rows = (await q('SELECT id, version, data FROM meta_records WHERE sheet_id = $1 ORDER BY id', [st.sheetId])).rows
+            const key = physical(st, 'componentSourceId')
+            return new Map(rows.map((row: any) => [String(row.data[key]), row]))
+          }
+          const derivedOf = async (st: any) => derive(await st.refresh.governance.consult(st.scope))
+          const tokenRecordOf = async (st: any, token: string) => st.pluginContext.storage.get(`${TOKEN_KEY_PREFIX}${token}`)
+          const noAudit = async () => {}
+
+          // A pilot project after its first pull, previewed on the changed read: suspended on content holds.
+          async function s8Suspended(label: string, { partCUsage = 4, pilot = true }: { partCUsage?: number; pilot?: boolean } = {}) {
+            const st = await s3aStack(label, { pilot })
+            await firstPullApplied(st)
+            st.state.data = sourceWith({ partCUsage })
+            const preview = await st.dryRun()
+            expect(preview.body.data && preview.body.data.status, JSON.stringify(preview.body)).toBe('suspended')
+            return st
+          }
+          // The confirm body exactly as the page offers it, with a receipt over every page of every content hold.
+          async function boundBody(st: any) {
+            const page = okData(await cpCall(st, 'GET', CPR.current))
+            const holdsPage = okData(await cpCall(st, 'GET', CPR.holds))
+            return {
+              page,
+              body: {
+                confirmProjectNo: st.projectNo,
+                holdIds: page.proposal.holdIds,
+                holdSetFingerprint: page.proposal.holdSetFingerprint,
+                planFingerprint: page.proposal.planFingerprint,
+                sourceContentDigest: page.proposal.sourceContentDigest,
+                readReceipt: holdsPage.readReceipt.id,
+              },
+            }
+          }
+          async function s8Confirmed(label: string, options: { partCUsage?: number } = {}) {
+            const st = await s8Suspended(label, options)
+            const { body } = await boundBody(st)
+            const res = await cpCall(st, 'POST', CPR.confirm, { body })
+            expect(res.statusCode, JSON.stringify(res.body)).toBe(201)
+            return { st, confirmed: res.body.data }
+          }
+          async function s8Written(label: string, options: { partCUsage?: number } = {}) {
+            const { st, confirmed } = await s8Confirmed(label, options)
+            const replan = await st.dryRun()
+            expect(replan.body.data.status, JSON.stringify(replan.body)).toBe('ready')
+            const applied = await st.apply(st.users.puller, replan.body.data.dryRunToken)
+            expect(applied.statusCode, JSON.stringify(applied.body)).toBe(200)
+            expect((await planById(confirmed.changePlanId)).status).toBe('written')
+            return { st, confirmed }
+          }
+          // The review body exactly as the page offers it (the written plan's digest and the receipt over its current diff).
+          async function reviewBody(st: any, changePlanId?: string) {
+            const page = okData(await cpCall(st, 'GET', CPR.current))
+            const written = page.current.written
+            return {
+              page,
+              body: {
+                confirmProjectNo: st.projectNo,
+                changePlanId: changePlanId || (written && written.id),
+                contentDigest: written ? written.writtenContentDigest : 'none',
+                conclusion: 'handled',
+                readReceipt: page.readReceipt ? page.readReceipt.id : 'f'.repeat(32),
+              },
+            }
+          }
+          // A single raw client with a statement hook — the frozen side of an interleaving (the S4 technique).
+          function dbOnFrozen(client: PoolClient, hook: (event: StatementEvent) => Promise<void> | void) {
+            return createDb({
+              database: {
+                query: async (sql: string, params?: unknown[]) => { await hook({ sql, inTransaction: false }); return (await client.query(sql, params)).rows },
+                transaction: async <T>(callback: (trx: { query: (sql: string, params?: unknown[]) => Promise<unknown>; commit: () => Promise<void>; rollback: () => Promise<void> }) => Promise<T>): Promise<T> => {
+                  await client.query('BEGIN')
+                  try {
+                    const result = await callback({
+                      query: async (sql: string, params?: unknown[]) => { await hook({ sql, inTransaction: true }); return (await client.query(sql, params)).rows },
+                      commit: async () => {},
+                      rollback: async () => {},
+                    })
+                    await hook({ sql: 'COMMIT', inTransaction: true })
+                    await client.query('COMMIT')
+                    return result
+                  } catch (error) {
+                    await client.query('ROLLBACK').catch(() => {})
+                    throw error
+                  }
+                },
+              },
+            })
+          }
+          // Freeze every meta_records INSERT / UPDATE and every locking read (SELECT ... FOR UPDATE) behind an EXCLUSIVE
+          // table lock held by clientX (plain reads still pass), run `write`,
+          // wait until the host backend waits on clientX (pg_locks + pg_blocking_pids), run `inside` on clientX, COMMIT.
+          // Platform 1b (owner ruling 2026-11-17): the host patchRecord now reads its row FOR UPDATE (ROW SHARE on the
+          // table). A SHARE table lock admitted that read but not the UPDATE, so the host held the row while `inside`
+          // wrote it — a deadlock the harness itself built. EXCLUSIVE stops the host at its first locking statement
+          // instead (the UPDATE before 1b, the locked read after it), so `inside` still commits before the host sees the row.
+          async function insideHostWrite(write: () => Promise<any>, inside: (client: PoolClient) => Promise<void>) {
+            const pidX = Number((await clientX.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+            await clientX.query('BEGIN')
+            try {
+              await clientX.query('LOCK TABLE meta_records IN EXCLUSIVE MODE')
+              let finished = false
+              const running = settle(write()).then((outcome) => { finished = true; return outcome })
+              let hostPid = 0
+              // A write that ends WITHOUT ever reaching the host (refused before its first patch) ends the wait too, and
+              // the case's own assertion names it (blocked: false).
+              await waitUntil('the host write to wait at its meta_records write', async () => {
+                if (finished) return true
+                const waiting = await q(`SELECT pid FROM pg_locks WHERE relation = 'meta_records'::regclass AND NOT granted AND pid <> $1`, [pidX])
+                if (waiting.rows.length !== 1) return false
+                hostPid = Number(waiting.rows[0].pid)
+                return true
+              }, 30000)
+              if (finished) {
+                await clientX.query('COMMIT')
+                return { blocked: false, result: await running }
+              }
+              const blocked = await isBlockedBy(hostPid, pidX)
+              await inside(clientX)
+              await clientX.query('COMMIT')
+              return { blocked, result: await running }
+            } finally {
+              try { await clientX.query('ROLLBACK') } catch { /* already committed */ }
+            }
+          }
+          // A person's cell through SQL (the grid's effect: the cell and the version move).
+          const personSql = (client: PoolClient, recordId: string, fieldId: string, value: string) =>
+            client.query('UPDATE meta_records SET data = jsonb_set(data, ARRAY[$2::text], to_jsonb($3::text)), version = version + 1 WHERE id = $1', [recordId, fieldId, value])
+
+          // Batch-refresh step 6 S6-9a (R-91 / R-65): the G9 frozen-candidate acceptance matrix rides THIS scope — the S3A stack,
+          // the S8 change-plan helpers and the S2 store helpers (stock-preparation-g9-acceptance-realdb.cases.ts; the ids are
+          // stock-preparation-g9-matrix.json's). One call, before S8-01, so later appends to this file never touch it.
+          defineStockPreparationG9AcceptanceRealDbCases({
+            TOKEN, CF, SWITCH, MVP_SWITCH, s3aStack, firstPullApplied, confirmOpenCandidate, errorOf, sameJson, decisionVersionOf, derive, derivedOf,
+            testBumpWithin, refreshKit, realRefreshServices, seedOpenHolds, callRoute, cpCall, CPR, boundBody, reviewBody, planById, plansOf, stateOf,
+            sourceWith, withSwitch, carryDecision, seedCarryPair, kvTokens, stepFour, createProductionPluginContext, dropSheet,
+          })
+
+          test('S8-01 migration 104 on PostgreSQL: INTEGER counters, the status / reason / shape CHECKs and the two partial uniques are DB facts; a confirmed and a written plan of one project coexist', async () => {
+            const cols = (await q('SELECT column_name, data_type FROM information_schema.columns WHERE table_name = $1', [RT.changePlan])).rows
+            const typeOf = (name: string) => (cols.find((col: any) => col.column_name === name) || {}).data_type
+            const indexes = (await q(
+              `SELECT c.relname AS name, i.indisunique AS uniq, pg_get_expr(i.indpred, i.indrelid) AS predicate
+                 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = $1::regclass AND i.indisunique AND i.indpred IS NOT NULL ORDER BY 1`,
+              [RT.changePlan],
+            )).rows
+            const tenant = tenantFor('s8_01')
+            const sheet = sheetFor('s8_01')
+            const insertPlan = (id: string, status: string, { projectNo = 'SYN-S8-01', recordCount = 1, executionId = null, written = false, reason = null }: { projectNo?: string; recordCount?: number; executionId?: string | null; written?: boolean; reason?: string | null } = {}) => q(
+              `INSERT INTO ${RT.changePlan} (id, tenant_id, sheet_id, project_no, write_scope_key, status, plan_fingerprint, source_content_digest, planned_content_digest,
+                 record_count, write_record_count, record_set, absorbed_change_plan_ids, hold_ids, hold_set_fingerprint, continuation_ids, review_baseline_digest,
+                 confirmed_by, confirmed_at, confirmed_generation, confirmed_generation_token, confirmed_fencing_epoch, execution_id, written_at, written_content_digest,
+                 invalidated_at, invalidated_reason)
+               VALUES ($1, $2, $3, $4, $5, $6, 'pf', 'src', 'pd', $7, 1, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, 'hsf', '[]'::jsonb, 'rb',
+                 'u_s8_01', now(), 1, 'tok', 0, $8, $9, $10, $11, $12)`,
+              [id, tenant, sheet, projectNo, sheetWriteScopeKey(sheet), status, recordCount, executionId, written ? new Date() : null, written ? 'wd' : null, reason ? new Date() : null, reason],
+            )
+            const codeOf = async (promise: Promise<unknown>) => {
+              const outcome = await settle(promise)
+              return outcome.ok ? 'inserted' : `${(outcome as any).error.code}:${(outcome as any).error.constraint || ''}`
+            }
+            const observed = {
+              integers: ['record_count', 'write_record_count', 'confirmed_generation', 'confirmed_fencing_epoch'].map(typeOf),
+              jsonb: ['record_set', 'absorbed_change_plan_ids', 'hold_ids', 'continuation_ids'].map(typeOf),
+              partialUniques: indexes.map((row: any) => `${row.name}:${String(row.predicate).replace(/::text/g, '')}`),
+              confirmed: await codeOf(insertPlan('chp_s8_01_a', 'confirmed')),
+              secondConfirmed: await codeOf(insertPlan('chp_s8_01_b', 'confirmed')),
+              written: await codeOf(insertPlan('chp_s8_01_w', 'written', { executionId: 'exec_s8_01', written: true })),
+              secondWritten: await codeOf(insertPlan('chp_s8_01_w2', 'written', { executionId: 'exec_s8_01b', written: true })),
+              writtenWithoutExecution: await codeOf(insertPlan('chp_s8_01_x', 'written', { projectNo: 'SYN-S8-01-X', written: true })),
+              unknownStatus: await codeOf(insertPlan('chp_s8_01_s', 'approved', { projectNo: 'SYN-S8-01-S' })),
+              countsBelowWrites: await codeOf(insertPlan('chp_s8_01_c', 'confirmed', { projectNo: 'SYN-S8-01-C', recordCount: 0 })),
+              failedWithoutExecution: await codeOf(insertPlan('chp_s8_01_f', 'invalidated', { projectNo: 'SYN-S8-01-F', reason: 'execution_failed' })),
+              invalidatedBySource: await codeOf(insertPlan('chp_s8_01_i', 'invalidated', { projectNo: 'SYN-S8-01-I', reason: 'source_changed' })),
+            }
+            console.log(`[S8-01] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              integers: ['integer', 'integer', 'integer', 'integer'],
+              jsonb: ['jsonb', 'jsonb', 'jsonb', 'jsonb'],
+              partialUniques: [
+                "uniq_integration_stock_prep_change_plan_confirmed:(status = 'confirmed')",
+                "uniq_integration_stock_prep_change_plan_written:(status = 'written')",
+              ],
+              confirmed: 'inserted',
+              secondConfirmed: '23505:uniq_integration_stock_prep_change_plan_confirmed',
+              written: 'inserted',
+              secondWritten: '23505:uniq_integration_stock_prep_change_plan_written',
+              writtenWithoutExecution: '23514:integration_stock_prep_change_plan_written_shape_check',
+              unknownStatus: '23514:integration_stock_prep_change_plan_status_check',
+              countsBelowWrites: '23514:integration_stock_prep_change_plan_counts_check',
+              failedWithoutExecution: '23514:integration_stock_prep_change_plan_invalidated_shape_check',
+              invalidatedBySource: 'inserted',
+            })
+          }, 60000)
+
+          test('S8-02 (C01 / C02 / C11) through the ROUTES on PostgreSQL: the suspended pull, the page (presence only, one audit row, no receipt), the receipt, the confirm (201, the plan, the bump change_plan_confirm in the transaction, the holds resolved, the audit row), the re-preview\'s token bound to the plan', async () => {
+            const st = await s8Suspended('s8_02', { partCUsage: 5 })
+            const suspendedHolds = await openHoldRows(st)
+            const audits0 = (await auditsOf(st.tenantId)).length
+            const page = okData(await cpCall(st, 'GET', CPR.current))
+            const pageAudits = (await auditsOf(st.tenantId)).slice(audits0)
+            const partA = await rowOf(st, 'PART-A')
+            const recordA = page.proposal.records.find((record: any) => record.recordId === partA.id)
+            const holdsPage = okData(await cpCall(st, 'GET', CPR.holds))
+            const lock0 = await lockRowFor(st.key)
+            const dv0 = await decisionVersionOf(st.scope)
+            const res = await cpCall(st, 'POST', CPR.confirm, {
+              body: {
+                confirmProjectNo: st.projectNo,
+                holdIds: page.proposal.holdIds,
+                holdSetFingerprint: page.proposal.holdSetFingerprint,
+                planFingerprint: page.proposal.planFingerprint,
+                sourceContentDigest: page.proposal.sourceContentDigest,
+                readReceipt: holdsPage.readReceipt.id,
+              },
+            })
+            const lock1 = await lockRowFor(st.key)
+            const plans = await plansOf(st)
+            const holdsAfter = await fullHolds(st)
+            const confirmAudits = (await auditsOf(st.tenantId)).filter((row: any) => row.mode === 'change_plan_confirmed')
+            const replan = await st.dryRun()
+            const record = await tokenRecordOf(st, replan.body.data.dryRunToken)
+            const observed = {
+              suspended: suspendedHolds.map((row: any) => row.kind).sort(),
+              page: {
+                blocked: page.proposal.blocked,
+                holdIdsMatch: sameJson(page.proposal.holdIds, suspendedHolds.map((row: any) => row.id).sort()),
+                records: page.proposal.recordCount,
+                receipt: page.readReceipt,
+                partANotesPresent: recordA ? recordA.humanColumnsPresent.notes : 'missing',
+                status: page.refresh.status,
+              },
+              pageAudit: pageAudits.map((row: any) => `${row.action}:${row.mode}`),
+              confirm: { status: res.statusCode, state: res.body.data && res.body.data.state, records: res.body.data && res.body.data.recordCount },
+              plan: { count: plans.length, status: plans[0] && plans[0].status, confirmedBy: plans[0] && plans[0].confirmed_by === st.users.puller.id, bumpTokenIsThePlans: plans[0] && plans[0].confirmed_generation_token === lock1.generation_token },
+              bump: { step: Number(lock1.generation) - Number(lock0.generation), reason: lock1.generation_reason, decisionVersionStep: (await decisionVersionOf(st.scope)) - dv0 },
+              holdsResolved: suspendedHolds.every((row: any) => (holdsAfter.find((entry: any) => entry.id === row.id) || {}).status === 'resolved'),
+              confirmAudit: confirmAudits.map((row: any) => `${row.action}:${row.subject_id === (plans[0] && plans[0].id)}:${row.actor === st.users.puller.id}`),
+              replan: { status: replan.body.data.status, boundToThePlan: Boolean(record && record.refreshBinding && plans[0] && record.refreshBinding.changePlanId === plans[0].id) },
+            }
+            console.log(`[S8-02] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              suspended: ['content_change', 'content_change'],
+              page: { blocked: null, holdIdsMatch: true, records: 2, receipt: null, partANotesPresent: false, status: 'pending_confirmation' },
+              pageAudit: ['project_board_read:change_plan_read'],
+              confirm: { status: 201, state: 'confirmed_pending_execution', records: 2 },
+              plan: { count: 1, status: 'confirmed', confirmedBy: true, bumpTokenIsThePlans: true },
+              bump: { step: 1, reason: 'change_plan_confirm', decisionVersionStep: 1 },
+              holdsResolved: true,
+              confirmAudit: ['exception_resolve:true:true'],
+              replan: { status: 'ready', boundToThePlan: true },
+            })
+          }, 300000)
+
+          test('S8-03 (C02, m2) the source moves after the confirm: the re-preview invalidates the plan (source_changed) with ONE system audit row (actor NULL) on its reconcile; the earlier bound token\'s apply is refused; the main sheet and its revisions unchanged', async () => {
+            const { st, confirmed } = await s8Confirmed('s8_03', { partCUsage: 5 })
+            const bound = await st.dryRun()
+            expect(bound.body.data.status).toBe('ready')
+            const main0 = await st.main()
+            st.state.data = sourceWith({ partCUsage: 6 })
+            const moved = await st.dryRun()
+            const plan = await planById(confirmed.changePlanId)
+            const invalidations = (await auditsOf(st.tenantId)).filter((row: any) => row.mode === 'change_plan_invalidated')
+            const applied = await st.apply(st.users.puller, bound.body.data.dryRunToken)
+            const observed = {
+              moved: { status: moved.body.data.status, token: moved.body.data.dryRunToken },
+              plan: `${plan.status}:${plan.invalidated_reason}`,
+              reopened: (await openHoldRows(st)).map((row: any) => row.kind).sort(),
+              invalidationAudit: invalidations.map((row: any) => ({ action: row.action, actor: row.actor, subject: row.subject_id === plan.id, reason: row.detail.reason, lane: row.detail.lane, records: row.detail.recordCount })),
+              staleApply: answer(applied),
+              mainUnchanged: sameJson(await st.main(), main0),
+            }
+            console.log(`[S8-03] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              moved: { status: 'suspended', token: null },
+              plan: 'invalidated:source_changed',
+              reopened: ['content_change', 'content_change'],
+              invalidationAudit: [{ action: 'exception_resolve', actor: null, subject: true, reason: 'source_changed', lane: 'small_preview', records: 2 }],
+              // The bound plan is no longer the project's confirmed plan (an earlier computation invalidated it).
+              staleApply: `409:${DC.CHANGE_PLAN_STALE}:plan_replaced`,
+              mainUnchanged: true,
+            })
+          }, 300000)
+
+          test('S8-04a (C03 / A12, M2) the controlled update: a person\'s note between the confirm and the write re-keys nothing; only the plan\'s fields + RUN change, the note and the keys untouched; the revisions name exactly those fields; the plan written by a bound execution', async () => {
+            const { st, confirmed } = await s8Confirmed('s8_04a', { partCUsage: 5 })
+            const partA0 = await rowOf(st, 'PART-A')
+            await personSql(clientX, partA0.id, physical(st, 'notes'), 'synthetic floor note s8-04a')
+            const before = await rowsByComponent(st)
+            const replan = await st.dryRun()
+            const applied = await st.apply(st.users.puller, replan.body.data.dryRunToken)
+            const after = await rowsByComponent(st)
+            const plan = await planById(confirmed.changePlanId)
+            const logical = logicalOf(st)
+            const planFields = new Map<string, string[]>((plan.record_set as any[]).map((record: any) => [record.recordId, Object.keys(record.fields)]))
+            const changed: Record<string, string[]> = {}
+            const outsidePlan: string[] = []
+            for (const [component, row] of before.entries()) {
+              const next: any = after.get(component)
+              const keys = Array.from(new Set([...Object.keys((row as any).data), ...Object.keys(next.data)]))
+              const moved = keys.filter((key) => JSON.stringify((row as any).data[key]) !== JSON.stringify(next.data[key])).map(logical).sort()
+              changed[component] = moved
+              const allowed = new Set([...(planFields.get((row as any).id) || []), ...RUN_FIELD_IDS])
+              for (const field of moved) if (!allowed.has(field)) outsidePlan.push(`${component}.${field}`)
+            }
+            const revisions = (await q(`SELECT record_id, changed_field_ids FROM meta_record_revisions WHERE sheet_id = $1 AND source = 'plugin' AND action = 'update' ORDER BY created_at DESC LIMIT 2`, [st.sheetId])).rows
+            const revisionOutside = revisions.flatMap((row: any) => (row.changed_field_ids as string[]).map(logical).filter((field: string) => !new Set([...(planFields.get(row.record_id) || []), ...RUN_FIELD_IDS]).has(field)))
+            const execution = (await q(`SELECT status, refresh_binding FROM ${RT.execution} WHERE id = $1`, [plan.execution_id])).rows[0]
+            const observed = {
+              replan: replan.body.data.status,
+              applied: `${applied.statusCode}:${applied.body.data && applied.body.data.status}`,
+              changedComponents: Object.entries(changed).filter(([, fields]) => fields.length > 0).map(([component]) => component).sort(),
+              partAPlanFieldsWritten: (planFields.get(partA0.id) || []).every((field) => changed['PART-A'].includes(field)),
+              outsidePlan,
+              noteKept: (after.get('PART-A') as any).data[physical(st, 'notes')] === 'synthetic floor note s8-04a',
+              keysKept: ['idempotencyKey', 'path', 'parentSourceId'].every((field) => JSON.stringify((before.get('PART-A') as any).data[physical(st, field)]) === JSON.stringify((after.get('PART-A') as any).data[physical(st, field)])),
+              revisionsOutsidePlan: revisionOutside,
+              plan: plan.status,
+              execution: `${execution.status}:${execution.refresh_binding && execution.refresh_binding.changePlanId === plan.id}`,
+            }
+            console.log(`[S8-04a] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              replan: 'ready',
+              applied: '200:succeeded',
+              changedComponents: ['PART-A', 'PART-C'],
+              partAPlanFieldsWritten: true,
+              outsidePlan: [],
+              noteKept: true,
+              keysKept: true,
+              revisionsOutsidePlan: [],
+              plan: 'written',
+              execution: 'succeeded:true',
+            })
+          }, 300000)
+
+          test('S8-04b (A12 / F15, human) a person\'s cell committed by another session INSIDE the host\'s patch (EXCLUSIVE lock on meta_records, pg_blocking_pids): one conflict, one retry with the fresh version, the person\'s value kept, the plan written', async () => {
+            const { st, confirmed } = await s8Confirmed('s8_04b')
+            const replan = await st.dryRun()
+            const partA0 = await rowOf(st, 'PART-A')
+            const { blocked, result } = await insideHostWrite(
+              () => st.apply(st.users.puller, replan.body.data.dryRunToken),
+              async (client) => { await personSql(client, partA0.id, physical(st, 'notes'), 'synthetic floor note s8-04b') },
+            )
+            const applied = (result as any).ok ? (result as any).value : null
+            const partA1 = await rowOf(st, 'PART-A')
+            const observed = {
+              hostWaitedOnTheLock: blocked,
+              applied: applied ? `${applied.statusCode}:${applied.body.data && applied.body.data.status}` : 'threw',
+              personKept: partA1.data[physical(st, 'notes')] === 'synthetic floor note s8-04b',
+              materialWritten: partA1.data[physical(st, 'material')] === S8_MATERIAL,
+              versionStep: Number(partA1.version) - Number(partA0.version),
+              plan: (await planById(confirmed.changePlanId)).status,
+            }
+            console.log(`[S8-04b] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({ hostWaitedOnTheLock: true, applied: '200:succeeded', personKept: true, materialWritten: true, versionStep: 2, plan: 'written' })
+          }, 300000)
+
+          test('S8-04c / S9R-01b (A12, machine; re-pinned by step 6a-1, R-91) a plugin-owned cell committed INSIDE the host\'s patch: 409 CHANGE_PLAN_STALE machine_columns_moved; the 0/0 stop SELF-VERIFIES (verified_closed / nothing_landed / self_verified, a settlement subject) and the plan STAYS confirmed — confirmed_pending_execution, never failed_pending_recovery; the export 409; the next preview invalidates the plan source_changed with a new content hold in one reconcile', async () => {
+            const { st, confirmed } = await s8Confirmed('s8_04c')
+            const replan = await st.dryRun()
+            const partA0 = await rowOf(st, 'PART-A')
+            const { blocked, result } = await insideHostWrite(
+              () => st.apply(st.users.puller, replan.body.data.dryRunToken),
+              async (client) => { await personSql(client, partA0.id, physical(st, 'componentName'), 'synthetic host-side name s8-04c') },
+            )
+            const applied = (result as any).ok ? (result as any).value : null
+            const plan = await planById(confirmed.changePlanId)
+            // The plan stays confirmed (no execution id on it): the bound execution is found by its refresh binding.
+            const execution = (await q(`SELECT status, verified_result, closed_mode, pre_close_status, settlement_subject, written, attempted_writes, intent_version, intent_entry_count FROM ${RT.execution} WHERE tenant_id = $1 AND refresh_binding ->> 'changePlanId' = $2`, [st.tenantId, confirmed.changePlanId])).rows
+            const intentChunks = Number((await q('SELECT count(*)::int AS n FROM integration_stock_prep_refresh_execution_intent WHERE tenant_id = $1', [st.tenantId])).rows[0].n)
+            const page = okData(await cpCall(st, 'GET', CPR.current))
+            const confirm = await cpCall(st, 'POST', CPR.confirm, { body: { confirmProjectNo: st.projectNo, holdIds: ['hold_s8_04c'], holdSetFingerprint: 'a', planFingerprint: 'b', sourceContentDigest: 'c', readReceipt: 'e'.repeat(32) } })
+            const exported = await st.exportLines()
+            const observed = {
+              hostWaitedOnTheLock: blocked,
+              applied: applied ? answer(applied) : 'threw',
+              partial: applied && errorOf(applied).details ? typeof errorOf(applied).details.written : 'none',
+              execution: execution.map((row: any) => `${row.status}:${row.verified_result}:${row.closed_mode}:${row.pre_close_status}:${row.settlement_subject}:${row.written}/${row.attempted_writes}`),
+              journaled: execution.length === 1 && Number(execution[0].intent_version) === 1 && Number(execution[0].intent_entry_count) >= 1 && intentChunks >= 1,
+              plan: `${plan.status}:${plan.invalidated_reason}:${plan.execution_id}`,
+              derived: (await derivedOf(st)).status,
+              pageBlocked: page.proposal.blocked,
+              confirm: answer(confirm),
+              exported: answer(exported),
+            }
+            console.log(`[S8-04c] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              hostWaitedOnTheLock: true,
+              applied: `409:${DC.CHANGE_PLAN_STALE}:machine_columns_moved`,
+              partial: 'number',
+              execution: ['verified_closed:nothing_landed:self_verified:aborted:true:0/0'],
+              journaled: true,
+              plan: 'confirmed:null:null',
+              derived: 'confirmed_pending_execution',
+              pageBlocked: 'no_content_hold',
+              confirm: `409:${DC.CHANGE_PLAN_STALE}:no_content_hold`,
+              exported: `409:${EXPORT_BLOCKED}:state:confirmed_pending_execution`,
+            })
+            // S9R-01b: the next preview reads the moved cell — the plan's change set no longer matches, so ONE reconcile
+            // invalidates it source_changed (no running bound execution defers it) and opens the new content hold.
+            const next = await st.dryRun()
+            const after = await planById(confirmed.changePlanId)
+            const openHolds = (await q(`SELECT kind FROM ${RT.hold} WHERE tenant_id = $1 AND status = 'open'`, [st.tenantId])).rows.map((row: any) => row.kind).sort()
+            const nextObserved = { preview: `${next.statusCode}:${next.body.data && next.body.data.status}`, plan: `${after.status}:${after.invalidated_reason}`, openHolds, derived: (await derivedOf(st)).status }
+            console.log(`[S9R-01b] ${JSON.stringify(nextObserved)}`)
+            expect(nextObserved).toEqual({ preview: '200:suspended', plan: 'invalidated:source_changed', openHolds: ['content_change'], derived: 'pending_confirmation' })
+          }, 300000)
+
+          test('S8-05 (C04 / C11 / C12 / C08) written => change_pending_review: export 409, an unbound token 409 REVIEW_PENDING, the preview review_pending (no token, no bump) yet settled; the written page + receipt; the review (200, decision_version + 1, no bump, two audit rows, sameActorAsConfirm); export 200; a new change => export 409 again', async () => {
+            const { st, confirmed } = await s8Written('s8_05', { partCUsage: 5 })
+            const derivedWritten = (await derivedOf(st)).status
+            const export0 = await st.exportLines()
+            const unbound = await st.apply(st.users.puller, await st.mintToken('rev_s8_05_unbound'))
+            const lockBefore = await lockRowFor(st.key)
+            const pending = await st.dryRun()
+            const lockAfter = await lockRowFor(st.key)
+            const settledAfterPreview = Boolean((await stateOf(st)).settled_at)
+            const { page, body } = await reviewBody(st)
+            const dv0 = await decisionVersionOf(st.scope)
+            const generation0 = Number((await lockRowFor(st.key)).generation)
+            const reviewed = await cpCall(st, 'POST', CPR.review, { body })
+            const plan = await planById(confirmed.changePlanId)
+            const decisions = (await auditsOf(st.tenantId)).filter((row: any) => row.action === 'exception_resolve')
+            const export1 = await st.exportLines()
+            st.state.data = sourceWith({ partCUsage: 7 })
+            const again = await st.dryRun()
+            const export2 = await st.exportLines()
+            const observed = {
+              derivedWritten,
+              export0: answer(export0),
+              unbound: answer(unbound),
+              preview: { status: pending.body.data.status, token: pending.body.data.dryRunToken, bumped: Number(lockAfter.generation) !== Number(lockBefore.generation), settled: settledAfterPreview },
+              page: { matches: page.current.written.contentMatchesWrite, receiptComplete: page.readReceipt.holds[plan.id].complete },
+              review: { status: reviewed.statusCode, plan: plan.status, conclusion: plan.review_conclusion, decisionVersionStep: (await decisionVersionOf(st.scope)) - dv0, generationStep: Number((await lockRowFor(st.key)).generation) - generation0 },
+              audits: decisions.map((row: any) => `${row.mode}${row.mode === 'change_review_completed' ? `:${row.detail.sameActorAsConfirm}` : ''}`),
+              export1: answer(export1),
+              again: again.body.data.status,
+              export2: answer(export2),
+            }
+            console.log(`[S8-05] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              derivedWritten: 'change_pending_review',
+              export0: `409:${EXPORT_BLOCKED}:state:change_pending_review`,
+              unbound: '409:STOCK_PREP_REFRESH_REVIEW_PENDING:',
+              preview: { status: 'review_pending', token: null, bumped: false, settled: true },
+              page: { matches: true, receiptComplete: true },
+              review: { status: 200, plan: 'reviewed', conclusion: 'handled', decisionVersionStep: 1, generationStep: 0 },
+              audits: ['change_plan_confirmed', 'change_review_completed:true'],
+              export1: '200',
+              again: 'suspended',
+              export2: `409:${EXPORT_BLOCKED}:state:pending_confirmation`,
+            })
+          }, 300000)
+
+          test('S8-07 (C06, B1) W written, a change elsewhere: W\'s review refused hold_open, then change_plan_pending once B is confirmed; B\'s preview mints, B\'s write absorbs W (superseded, review-only fields); W\'s review STALE plan_replaced; the export waits for B\'s review', async () => {
+            const { st, confirmed: w } = await s8Written('s8_07')
+            const wPage = await reviewBody(st)
+            st.state.data = sourceWith({ partCUsage: 5 })
+            const suspended = await st.dryRun()
+            const reviewHold = await cpCall(st, 'POST', CPR.review, { body: wPage.body })
+            const { body: bBody } = await boundBody(st)
+            const b = await cpCall(st, 'POST', CPR.confirm, { body: bBody })
+            const reviewPending = await cpCall(st, 'POST', CPR.review, { body: wPage.body })
+            const replanB = await st.dryRun()
+            const appliedB = await st.apply(st.users.puller, replanB.body.data.dryRunToken)
+            const wRow = await planById(w.changePlanId)
+            const bRow = await planById(b.body.data.changePlanId)
+            const reviewReplaced = await cpCall(st, 'POST', CPR.review, { body: wPage.body })
+            const settleB = await st.dryRun()
+            const exportB = await st.exportLines()
+            const bPage = await reviewBody(st)
+            const partA = await rowOf(st, 'PART-A')
+            const bView = bPage.page.current.written
+            const absorbedA = bView.records.find((record: any) => record.recordId === partA.id)
+            const doneB = await cpCall(st, 'POST', CPR.review, { body: bPage.body })
+            const exportFinal = await st.exportLines()
+            const observed = {
+              suspended: suspended.body.data.status,
+              reviewWhileHoldOpen: answer(reviewHold),
+              confirmB: b.statusCode,
+              reviewWhileBConfirmed: answer(reviewPending),
+              replanB: replanB.body.data.status,
+              appliedB: `${appliedB.statusCode}:${appliedB.body.data && appliedB.body.data.status}`,
+              w: `${wRow.status}:${wRow.superseded_by === bRow.id}`,
+              b: `${bRow.status}:${sameJson(bRow.absorbed_change_plan_ids, [wRow.id])}`,
+              reviewW: answer(reviewReplaced),
+              settleB: settleB.body.data.status,
+              exportBeforeBReview: answer(exportB),
+              bShowsPartAReviewOnly: Boolean(absorbedA) && Object.values(absorbedA.fields).every((cell: any) => cell.reviewOnly === true),
+              bMatches: bView.contentMatchesWrite,
+              reviewB: doneB.statusCode,
+              exportFinal: answer(exportFinal),
+            }
+            console.log(`[S8-07] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              suspended: 'suspended',
+              reviewWhileHoldOpen: `409:${DC.CHANGE_REVIEW_BLOCKED}:hold_open`,
+              confirmB: 201,
+              reviewWhileBConfirmed: `409:${DC.CHANGE_REVIEW_BLOCKED}:change_plan_pending`,
+              replanB: 'ready',
+              appliedB: '200:succeeded',
+              w: 'superseded:true',
+              b: 'written:true',
+              reviewW: `409:${DC.CHANGE_REVIEW_STALE}:plan_replaced:superseded`,
+              settleB: 'review_pending',
+              exportBeforeBReview: `409:${EXPORT_BLOCKED}:state:change_pending_review`,
+              bShowsPartAReviewOnly: true,
+              bMatches: true,
+              reviewB: 200,
+              exportFinal: '200',
+            })
+          }, 300000)
+
+          test('S8-07c (B1, refutation trace 1) W written; B confirmed for a change elsewhere; the change reverts before B is applied: B is invalidated, W stays written — change_pending_review and the export 409 until W\'s own review, then 200', async () => {
+            const { st, confirmed: w } = await s8Written('s8_07c')
+            st.state.data = sourceWith({ partCUsage: 5 })
+            const suspended = await st.dryRun()
+            const { body: bBody } = await boundBody(st)
+            const b = await cpCall(st, 'POST', CPR.confirm, { body: bBody })
+            st.state.data = sourceWith({ partCUsage: 4 })
+            const reverted = await st.dryRun()
+            const bRow = await planById(b.body.data.changePlanId)
+            const wRow = await planById(w.changePlanId)
+            const derivedAfterRevert = (await derivedOf(st)).status
+            const exportWhilePending = await st.exportLines()
+            const wPage = await reviewBody(st, w.changePlanId)
+            const reviewed = await cpCall(st, 'POST', CPR.review, { body: wPage.body })
+            const settled = await st.dryRun()
+            const exportAfter = await st.exportLines()
+            const observed = {
+              suspended: suspended.body.data.status,
+              confirmB: b.statusCode,
+              reverted: reverted.body.data.status,
+              b: `${bRow.status}:${bRow.invalidated_reason}`,
+              w: wRow.status,
+              derivedAfterRevert,
+              exportWhilePending: answer(exportWhilePending),
+              reviewW: reviewed.statusCode,
+              settled: settled.body.data.status,
+              exportAfter: answer(exportAfter),
+            }
+            console.log(`[S8-07c] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              suspended: 'suspended',
+              confirmB: 201,
+              reverted: 'review_pending',
+              b: 'invalidated:source_changed',
+              w: 'written',
+              derivedAfterRevert: 'change_pending_review',
+              exportWhilePending: `409:${EXPORT_BLOCKED}:state:change_pending_review`,
+              reviewW: 200,
+              settled: 'ready',
+              exportAfter: '200',
+            })
+          }, 300000)
+
+          test('S8-08 (C05 / U03) the gate on the real stack: the read tier 403 and a tenantless platform admin 403 on all three routes (no audit row); another tenant\'s plan id and an unknown id answer the SAME bytes', async () => {
+            const { st, confirmed } = await s8Written('s8_08')
+            const tenantless = { id: `u_s8_08_platform_${TOKEN}`, roles: ['admin'], permissions: ['integration:admin'] }
+            const audits0 = (await auditsOf(st.tenantId)).length
+            const routes = async (user: any) => [
+              answer(await cpCall(st, 'GET', CPR.current, { user })),
+              answer(await cpCall(st, 'POST', CPR.confirm, { user, body: { confirmProjectNo: st.projectNo, holdIds: ['h'], holdSetFingerprint: 'a', planFingerprint: 'b', sourceContentDigest: 'c', readReceipt: 'e'.repeat(32) } })),
+              answer(await cpCall(st, 'POST', CPR.review, { user, body: { confirmProjectNo: st.projectNo, changePlanId: confirmed.changePlanId, contentDigest: 'd', conclusion: 'handled', readReceipt: 'e'.repeat(32) } })),
+            ]
+            const reader = await routes(st.users.reader)
+            const platform = await routes(tenantless)
+            const auditsAfterRefusals = (await auditsOf(st.tenantId)).length - audits0
+            const own = await planById(confirmed.changePlanId)
+            const foreignId = `chp_s8_08_foreign_${TOKEN}`
+            await q(`INSERT INTO ${RT.changePlan} SELECT $1, $2, sheet_id || '_other', 'SYN-S8-08-OTHER', write_scope_key, status, plan_fingerprint, source_content_digest, planned_content_digest, record_count,
+                       write_record_count, record_set, absorbed_change_plan_ids, hold_ids, hold_set_fingerprint, continuation_ids, review_baseline_digest, confirmed_by, confirmed_at,
+                       confirmed_generation, confirmed_generation_token, confirmed_fencing_epoch, execution_id, written_at, written_content_digest, reviewed_by, reviewed_at,
+                       review_conclusion, review_notes, reviewed_content_digest, invalidated_at, invalidated_reason, superseded_at, superseded_by, now(), now()
+                     FROM ${RT.changePlan} WHERE id = $3`, [foreignId, `${st.tenantId}_other`, own.id])
+            const { body } = await reviewBody(st)
+            const foreign = await cpCall(st, 'POST', CPR.review, { body: { ...body, changePlanId: foreignId } })
+            const unknown = await cpCall(st, 'POST', CPR.review, { body: { ...body, changePlanId: `chp_s8_08_unknown_${TOKEN}` } })
+            await q(`DELETE FROM ${RT.changePlan} WHERE id = $1`, [foreignId])
+            const observed = {
+              reader,
+              platform,
+              auditsAfterRefusals,
+              foreign: answer(foreign),
+              sameBytes: JSON.stringify(foreign.body) === JSON.stringify(unknown.body),
+              ownStillWritten: (await planById(own.id)).status,
+            }
+            console.log(`[S8-08] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              reader: ['403:FORBIDDEN:', '403:FORBIDDEN:', '403:FORBIDDEN:'],
+              platform: ['403:OPERATOR_SCOPE_TENANT_REQUIRED:', '403:OPERATOR_SCOPE_TENANT_REQUIRED:', '403:OPERATOR_SCOPE_TENANT_REQUIRED:'],
+              auditsAfterRefusals: 0,
+              foreign: `404:${DC.CHANGE_PLAN_NOT_FOUND}:`,
+              sameBytes: true,
+              ownStillWritten: 'written',
+            })
+          }, 300000)
+
+          test('S8-09 (E09) the confirm\'s audit insert fails (a BEFORE INSERT trigger raising 42501 for this tenant\'s change_plan_confirmed row): 503 STORE_FAILED audit, nothing persisted, the generation unchanged; with the trigger gone the same body commits with exactly one audit row', async () => {
+            const st = await s8Suspended('s8_09', { partCUsage: 5 })
+            const fn = `s8_audit_fault_${TOKEN}`
+            await q(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN IF NEW.tenant_id = '${st.tenantId}' AND NEW.mode = 'change_plan_confirmed' THEN RAISE EXCEPTION 's8 audit fault' USING ERRCODE = '42501'; END IF; RETURN NEW; END $fn$`)
+            await q(`CREATE TRIGGER ${fn} BEFORE INSERT ON integration_stock_prep_audit FOR EACH ROW EXECUTE FUNCTION ${fn}()`)
+            try {
+              const { body } = await boundBody(st)
+              const before = await sheetFingerprint(st.sheetId)
+              const refused = await cpCall(st, 'POST', CPR.confirm, { body })
+              const observed: Record<string, unknown> = {
+                status: refused.statusCode,
+                code: errorOf(refused).code,
+                details: errorOf(refused).details,
+                unchanged: (await sheetFingerprint(st.sheetId)) === before,
+                plans: (await plansOf(st)).length,
+                openHolds: (await openHoldRows(st)).length,
+              }
+              await q(`DROP TRIGGER IF EXISTS ${fn} ON integration_stock_prep_audit`)
+              await q(`DROP FUNCTION IF EXISTS ${fn}()`)
+              const committed = await cpCall(st, 'POST', CPR.confirm, { body })
+              observed.afterRepair = { status: committed.statusCode, plans: (await plansOf(st)).length, audits: (await auditsOf(st.tenantId)).filter((row: any) => row.mode === 'change_plan_confirmed').length }
+              console.log(`[S8-09] ${JSON.stringify(observed)}`)
+              expect(observed).toEqual({
+                status: 503,
+                code: RC.STORE_FAILED,
+                details: { operation: 'audit', sqlState: '42501', partial: false },
+                unchanged: true,
+                plans: 0,
+                openHolds: 2,
+                afterRepair: { status: 201, plans: 1, audits: 1 },
+              })
+            } finally {
+              await q(`DROP TRIGGER IF EXISTS ${fn} ON integration_stock_prep_audit`).catch(() => {})
+              await q(`DROP FUNCTION IF EXISTS ${fn}()`).catch(() => {})
+            }
+          }, 300000)
+
+          test('S8-10 (C07) a structure hold beside the content holds (a legacy lineage mismatch): the page names it and the confirm is 409 STRUCTURE_CHANGE_PRESENT with nothing persisted', async () => {
+            const st = await s8Suspended('s8_10', { partCUsage: 5 })
+            const state = await stateOf(st)
+            const content = (await openHoldRows(st)).map(continuationStoreLib.__internals.rowToHold)
+            const structure: any = { kind: 'structure_change', confirmable: false, notConfirmableReason: 'phase_2', subject: { keyDigest: 's'.repeat(64) }, detail: { recordId: (await rowOf(st, 'PART-B')).id, key: 'k_s8_10', changedFields: ['componentSourceId'] } }
+            structure.fingerprint = pairingLib.holdFingerprint(structure)
+            await st.refresh.store.reconcileHolds({ ...st.scope, decisionVersionObserved: Number(state.decision_version), holds: [...content, structure], computation: { lane: 'small_preview', suspended: true, generationToken: null, sourceContentDigest: state.last_computation_source_content_digest } }, { auditWithin: noAudit })
+            const { page, body } = await boundBody(st)
+            const before = await sheetFingerprint(st.sheetId)
+            const refused = await cpCall(st, 'POST', CPR.confirm, { body })
+            const observed = {
+              blocked: page.proposal.blocked,
+              structureHoldOpen: page.proposal.structureHoldOpen,
+              confirm: answer(refused),
+              holdCount: errorOf(refused).details && errorOf(refused).details.holdCount,
+              unchanged: (await sheetFingerprint(st.sheetId)) === before,
+              plans: (await plansOf(st)).length,
+            }
+            console.log(`[S8-10] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({ blocked: 'structure_change_present', structureHoldOpen: true, confirm: `409:${DC.CHANGE_PLAN_STRUCTURE_CHANGE_PRESENT}:`, holdCount: 1, unchanged: true, plans: 0 })
+          }, 300000)
+
+          test('S8-11 (§10.3 (5)) the combined confirm (candidate_content_differs) through the ROUTE: the relationship, its members and the plan in ONE bump; the write updates the old rows (no copy of the continued subtree), the S root\'s raw = total; the review completes', async () => {
+            const st = await s3aStack('s8_11', { pilot: true })
+            await firstPullApplied(st)
+            st.state.data = CF.secondPullSource({ edge: 3 })
+            const suspended = await st.dryRun()
+            const { page, body } = await boundBody(st)
+            const candidate = page.proposal.candidates[0]
+            const lock0 = await lockRowFor(st.key)
+            const res = await cpCall(st, 'POST', CPR.confirm, { body: { ...body, candidates: [{ holdId: candidate.holdId, candidateId: candidate.candidateId, basis: { kind: 'puller_confirmed_same_demand' }, acknowledge: { historyUnknown: true } }] } })
+            const lock1 = await lockRowFor(st.key)
+            const continuationId = res.body.data && res.body.data.continuationIds[0]
+            const relationship = (await q(`SELECT status, confirmed_generation_token FROM ${RT.continuation} WHERE id = $1`, [continuationId])).rows[0]
+            const members = await countWhere(RT.member, 'continuation_id = $1', [continuationId])
+            const plan = await planById(res.body.data.changePlanId)
+            const replan = await st.dryRun()
+            const applied = await st.apply(st.users.puller, replan.body.data.dryRunToken)
+            const rows = (await q('SELECT data FROM meta_records WHERE sheet_id = $1', [st.sheetId])).rows
+            const component = physical(st, 'componentSourceId')
+            const perComponent = (id: string) => rows.filter((row: any) => row.data[component] === id).length
+            const sRoot = rows.find((row: any) => row.data[component] === 'S-001' && row.data[physical(st, 'active')] !== false)
+            const review = await reviewBody(st)
+            const reviewed = await cpCall(st, 'POST', CPR.review, { body: review.body })
+            const observed = {
+              suspended: suspended.body.data.status,
+              candidateHistory: candidate.history,
+              confirm: res.statusCode,
+              oneBump: `${Number(lock1.generation) - Number(lock0.generation)}:${lock1.generation_reason}`,
+              relationship: `${relationship.status}:${relationship.confirmed_generation_token === plan.confirmed_generation_token}`,
+              members,
+              planNamesTheRelationship: sameJson(plan.continuation_ids, [continuationId]),
+              replan: replan.body.data.status,
+              applied: `${applied.statusCode}:${applied.body.data && applied.body.data.status}`,
+              continuedSubtreeOnce: ['S-001', 'PART-A', 'PART-B', 'PART-C'].map(perComponent),
+              sRootRawEqualsTotal: Number(sRoot.data[physical(st, 'rawQuantity')]) === Number(sRoot.data[physical(st, 'totalQuantity')]),
+              sRootTotal: Number(sRoot.data[physical(st, 'totalQuantity')]),
+              review: reviewed.statusCode,
+            }
+            console.log(`[S8-11] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              suspended: 'suspended',
+              candidateHistory: 'history_unknown',
+              confirm: 201,
+              oneBump: '1:change_plan_confirm',
+              relationship: 'active:true',
+              members: 4,
+              planNamesTheRelationship: true,
+              replan: 'ready',
+              applied: '200:succeeded',
+              continuedSubtreeOnce: [1, 1, 1, 1],
+              sRootRawEqualsTotal: true,
+              sRootTotal: 15,
+              review: 200,
+            })
+          }, 300000)
+
+          test('S8-13 (F15, register ①, NOT governed) the same interleavings on a not-governed project: a person\'s cell inside the host\'s patch is kept (one retry); a plugin-owned cell stops the run 409 with partial counts; no step-4 / step-5 row', async () => {
+            const st = await s3aStack('s8_13', { pilot: false })
+            await firstPullApplied(st)
+            // A quantity change (PART-C's usage): the not-governed lane applies it without a manual confirm (a material change
+            // on an existing row would answer manual_confirm_required there).
+            st.state.data = sourceWith({ material: 'M-STEEL', partCUsage: 5 })
+            const preview = await st.dryRun()
+            const partC0 = await rowOf(st, 'PART-C')
+            const human = await insideHostWrite(
+              () => st.apply(st.users.puller, preview.body.data.dryRunToken),
+              async (client) => { await personSql(client, partC0.id, physical(st, 'notes'), 'synthetic floor note s8-13') },
+            )
+            const humanApplied = (human.result as any).ok ? (human.result as any).value : null
+            const partC1 = await rowOf(st, 'PART-C')
+            st.state.data = sourceWith({ material: 'M-STEEL', partCUsage: 6 })
+            const preview2 = await st.dryRun()
+            const machine = await insideHostWrite(
+              () => st.apply(st.users.puller, preview2.body.data.dryRunToken),
+              async (client) => { await personSql(client, partC0.id, physical(st, 'componentName'), 'synthetic host-side name s8-13') },
+            )
+            const machineApplied = (machine.result as any).ok ? (machine.result as any).value : null
+            const observed = {
+              previews: `${preview.body.data.status}:${preview2.body.data.status}`,
+              human: {
+                waited: human.blocked,
+                applied: humanApplied ? `${humanApplied.statusCode}:${humanApplied.body.data && humanApplied.body.data.status}` : 'threw',
+                personKept: partC1.data[physical(st, 'notes')] === 'synthetic floor note s8-13',
+                usageWritten: Number(partC1.data[physical(st, 'rawQuantity')]) === 5,
+                versionStep: Number(partC1.version) - Number(partC0.version),
+              },
+              machine: {
+                waited: machine.blocked,
+                applied: machineApplied ? answer(machineApplied) : 'threw',
+                partialCounts: machineApplied && errorOf(machineApplied).details ? typeof errorOf(machineApplied).details.written : 'none',
+              },
+              stepFiveRows: await countWhere(RT.changePlan, 'tenant_id = $1', [st.tenantId]),
+              stepFourRows: await st.stepFourRows(),
+            }
+            console.log(`[S8-13] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              previews: 'ready:ready',
+              human: { waited: true, applied: '200:succeeded', personKept: true, usageWritten: true, versionStep: 2 },
+              machine: { waited: true, applied: `409:${DC.CHANGE_PLAN_STALE}:machine_columns_moved`, partialCounts: 'number' },
+              stepFiveRows: 0,
+              stepFourRows: 0,
+            })
+          }, 300000)
+
+          test('S8-14 (review fix N1, the V8PG-09 interleaving) the combined confirm with the pilot marker cleared AFTER the route\'s consult, just before the store takes the state row: 409 NOT_PILOT decided under the lock — no plan, no relationship, no bump, no audit row, the holds open; the marker back => the same body 201', async () => {
+            let fire: null | (() => Promise<void>) = null
+            const hook = async (event: StatementEvent) => {
+              if (fire && event.inTransaction && /integration_stock_prep_refresh_state[\s\S]*FOR UPDATE/i.test(String(event.sql))) {
+                const run = fire
+                fire = null
+                await run()
+              }
+            }
+            const st = await s3aStack('s8_14', { pilot: true, refresh: realRefreshServices(hostLikeDb(hook)) })
+            await firstPullApplied(st)
+            st.state.data = CF.secondPullSource({ edge: 3 })
+            const suspended = await st.dryRun()
+            const { page, body } = await boundBody(st)
+            const candidate = page.proposal.candidates[0]
+            const decision = { holdId: candidate.holdId, candidateId: candidate.candidateId, basis: { kind: 'puller_confirmed_same_demand' }, acknowledge: { historyUnknown: true } }
+            const lock0 = await lockRowFor(st.key)
+            const audits0 = (await auditsOf(st.tenantId)).filter((row: any) => row.action === 'exception_resolve').length
+            const continuations0 = await countWhere(RT.continuation, 'sheet_id = $1', [st.sheetId])
+            const holds0 = (await openHoldRows(st)).map((row: any) => row.id).sort()
+            fire = async () => { await st.pilotExit() }
+            const refused = await cpCall(st, 'POST', CPR.confirm, { body: { ...body, candidates: [decision] } })
+            const lock1 = await lockRowFor(st.key)
+            const observed = {
+              suspended: suspended.body.data.status,
+              fired: fire === null,
+              confirm: answer(refused),
+              decidedUnderLock: Boolean(errorOf(refused).details && errorOf(refused).details.decidedUnderLock === true),
+              plans: (await plansOf(st)).length,
+              relationshipsAdded: (await countWhere(RT.continuation, 'sheet_id = $1', [st.sheetId])) - continuations0,
+              bump: Number(lock1.generation) - Number(lock0.generation),
+              decisionAuditsAdded: (await auditsOf(st.tenantId)).filter((row: any) => row.action === 'exception_resolve').length - audits0,
+              holdsUnchanged: sameJson((await openHoldRows(st)).map((row: any) => row.id).sort(), holds0),
+              reEnabled: '',
+            }
+            await q('UPDATE integration_stock_prep_project_target SET pilot_enabled_at = now(), pilot_enabled_by = $3, pilot_readiness_version = 1 WHERE tenant_id = $1 AND project_no = $2', [st.tenantId, st.projectNo, 'u_s8_14_admin'])
+            observed.reEnabled = answer(await cpCall(st, 'POST', CPR.confirm, { body: { ...body, candidates: [decision] } }))
+            console.log(`[S8-14] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              suspended: 'suspended',
+              fired: true,
+              confirm: `409:${DC.NOT_PILOT}:`,
+              decidedUnderLock: true,
+              plans: 0,
+              relationshipsAdded: 0,
+              bump: 0,
+              decisionAuditsAdded: 0,
+              holdsUnchanged: true,
+              reEnabled: '201',
+            })
+          }, 300000)
+
+          test('S8-15 (review fix N3, the V8PG-15 interleaving; C06) after a review the PLM source moves AND a host-side write puts exactly the new source value into the reviewed machine cell: the next preview is SUSPENDED on a reviewed_content_moved hold and the export 409; confirm -> controlled update -> review closes it with the reviewed digest as baseline, and the export answers 200 again', async () => {
+            const { st, confirmed } = await s8Written('s8_15', { partCUsage: 5 })
+            await st.dryRun()
+            const { body } = await reviewBody(st)
+            const reviewed = await cpCall(st, 'POST', CPR.review, { body })
+            await st.dryRun()
+            const exportReviewed = await st.exportLines()
+            const stateReviewed = await stateOf(st)
+            // The source moves PART-A's material; a host-side write puts the SAME new value into the sheet first.
+            st.state.data = sourceWith({ material: 'M-S8-15-NEW', partCUsage: 5 })
+            const partA = await rowOf(st, 'PART-A')
+            await personSql(clientX, partA.id, physical(st, 'material'), 'M-S8-15-NEW')
+            const preview = await st.dryRun()
+            const holds = await openHoldRows(st)
+            const derivedHeld = (await derivedOf(st)).status
+            const exportHeld = await st.exportLines()
+            // The five steps close it.
+            const page = await boundBody(st)
+            const confirmY = await cpCall(st, 'POST', CPR.confirm, { body: page.body })
+            const planYId = confirmY.body.data ? confirmY.body.data.changePlanId : null
+            const planY = planYId ? await planById(planYId) : null
+            const replan = await st.dryRun()
+            const applied = replan.body.data && replan.body.data.dryRunToken ? await st.apply(st.users.puller, replan.body.data.dryRunToken) : null
+            const review2 = await reviewBody(st)
+            const reviewed2 = await cpCall(st, 'POST', CPR.review, { body: review2.body })
+            const settle = await st.dryRun()
+            const exportFinal = await st.exportLines()
+            const material = holds[0] && holds[0].detail && holds[0].detail.fields ? holds[0].detail.fields[physical(st, 'material')] || holds[0].detail.fields.material : null
+            const observed = {
+              review: answer(reviewed),
+              exportAfterReview: answer(exportReviewed),
+              preview: preview.body.data.status,
+              holds: holds.map((row: any) => `${row.kind}:${row.detail && row.detail.reason}`),
+              holdFromTheReviewedValue: Boolean(material && material.before === S8_MATERIAL && material.after === 'M-S8-15-NEW'),
+              derived: derivedHeld,
+              exportWhileHeld: answer(exportHeld),
+              confirmY: answer(confirmY),
+              baselineIsTheReviewedDigest: Boolean(planY && planY.review_baseline_digest === stateReviewed.reviewed_content_digest),
+              replan: replan.body.data.status,
+              applied: applied ? `${applied.statusCode}:${applied.body.data && applied.body.data.status}` : 'no_token',
+              review2: answer(reviewed2),
+              settle: settle.body.data.status,
+              exportFinal: answer(exportFinal),
+              plans: [(await planById(confirmed.changePlanId)).status, planYId ? (await planById(planYId)).status : 'none'],
+            }
+            console.log(`[S8-15] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              review: '200',
+              exportAfterReview: '200',
+              preview: 'suspended',
+              holds: ['content_change:reviewed_content_moved'],
+              holdFromTheReviewedValue: true,
+              derived: 'pending_confirmation',
+              exportWhileHeld: `409:${EXPORT_BLOCKED}:state:pending_confirmation`,
+              confirmY: '201',
+              baselineIsTheReviewedDigest: true,
+              replan: 'ready',
+              applied: '200:succeeded',
+              review2: '200',
+              settle: 'ready',
+              exportFinal: '200',
+              plans: ['reviewed', 'reviewed'],
+            })
+          }, 300000)
+
+          // Review fix round 2: the review exactly as the page offers it (after the settling preview S8-15 makes first).
+          async function reviewWritten(st: any) {
+            await st.dryRun()
+            const { body } = await reviewBody(st)
+            return cpCall(st, 'POST', CPR.review, { body })
+          }
+          // Review fix round 2: the five steps from a held project (confirm -> controlled update -> review), then a settling
+          // preview and the export.
+          async function closeByFiveSteps(st: any) {
+            const page = await boundBody(st)
+            const confirmY = await cpCall(st, 'POST', CPR.confirm, { body: page.body })
+            const planYId = confirmY.body.data ? confirmY.body.data.changePlanId : null
+            const replan = await st.dryRun()
+            const applied = replan.body.data && replan.body.data.dryRunToken ? await st.apply(st.users.puller, replan.body.data.dryRunToken) : null
+            const reviewed = await reviewWritten(st)
+            const settle = await st.dryRun()
+            return {
+              planY: planYId ? await planById(planYId) : null,
+              steps: {
+                confirmY: answer(confirmY),
+                replan: replan.body.data ? replan.body.data.status : answer(replan),
+                applied: applied ? `${applied.statusCode}:${applied.body.data && applied.body.data.status}` : 'no_token',
+                review2: answer(reviewed),
+                settle: settle.body.data ? settle.body.data.status : answer(settle),
+                exportFinal: answer(await st.exportLines()),
+              },
+            }
+          }
+          const materialCellOf = (hold: any, st: any) => (hold && hold.detail && hold.detail.fields ? hold.detail.fields[physical(st, 'material')] || hold.detail.fields.material : null)
+
+          test('S8-16 (review fix N3-a, the V8D-03 interleaving; C06) after a review the PLM source moves and the reviewed row is DELETED and RE-CREATED under the SAME key (a new record id) carrying the new source value: compared by KEY, the next preview is SUSPENDED on a reviewed_content_moved hold bound to the NEW record and the export 409; the five steps close it on the new record, export 200', async () => {
+            const { st, confirmed } = await s8Written('s8_16', { partCUsage: 5 })
+            const reviewed = await reviewWritten(st)
+            await st.dryRun()
+            const exportReviewed = await st.exportLines()
+            st.state.data = sourceWith({ material: 'M-S8-16-NEW', partCUsage: 5 })
+            const partA = await rowOf(st, 'PART-A')
+            const recreated = (await q('WITH old AS (DELETE FROM meta_records WHERE id = $1 RETURNING sheet_id, data) INSERT INTO meta_records (sheet_id, data, version) SELECT sheet_id, jsonb_set(data, ARRAY[$2::text], to_jsonb($3::text)), 1 FROM old RETURNING id', [partA.id, physical(st, 'material'), 'M-S8-16-NEW'])).rows[0]
+            const preview = await st.dryRun()
+            const holds = await openHoldRows(st)
+            const derivedHeld = (await derivedOf(st)).status
+            const exportHeld = await st.exportLines()
+            const closed = await closeByFiveSteps(st)
+            const material = materialCellOf(holds[0], st)
+            const observed = {
+              review: answer(reviewed),
+              exportAfterReview: answer(exportReviewed),
+              recreated: Boolean(recreated && recreated.id && recreated.id !== partA.id),
+              preview: preview.body.data.status,
+              token: preview.body.data.dryRunToken ? 'minted' : null,
+              holds: holds.map((row: any) => `${row.kind}:${row.detail && row.detail.reason}`),
+              holdBindsTheRecreatedRecord: Boolean(holds[0] && holds[0].detail && holds[0].detail.recordId === recreated.id),
+              holdFromTheReviewedValue: Boolean(material && material.before === S8_MATERIAL && material.after === 'M-S8-16-NEW'),
+              derived: derivedHeld,
+              exportWhileHeld: answer(exportHeld),
+              planYWritesTheRecreatedRecord: Boolean(closed.planY && (closed.planY.record_set as any[]).length === 1 && (closed.planY.record_set as any[])[0].recordId === recreated.id),
+              ...closed.steps,
+              plans: [(await planById(confirmed.changePlanId)).status, closed.planY ? (await planById(closed.planY.id)).status : 'none'],
+            }
+            console.log(`[S8-16] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              review: '200',
+              exportAfterReview: '200',
+              recreated: true,
+              preview: 'suspended',
+              token: null,
+              holds: ['content_change:reviewed_content_moved'],
+              holdBindsTheRecreatedRecord: true,
+              holdFromTheReviewedValue: true,
+              derived: 'pending_confirmation',
+              exportWhileHeld: `409:${EXPORT_BLOCKED}:state:pending_confirmation`,
+              planYWritesTheRecreatedRecord: true,
+              confirmY: '201',
+              replan: 'ready',
+              applied: '200:succeeded',
+              review2: '200',
+              settle: 'ready',
+              exportFinal: '200',
+              plans: ['reviewed', 'reviewed'],
+            })
+          }, 300000)
+
+          test('S8-17 (review fix N3-a, the V8D-04 interleaving; C06) after a review the PLM source moves and the reviewed row is DELETED: the key is HELD (reviewed_content_moved, no record to bind) instead of re-added with content nobody reviewed — no token, the export 409, the change plan blocked record_unbound; the source back on the reviewed value => the row is re-ADDed and the export answers 200', async () => {
+            const { st } = await s8Written('s8_17', { partCUsage: 5 })
+            const reviewed = await reviewWritten(st)
+            await st.dryRun()
+            st.state.data = sourceWith({ material: 'M-S8-17-NEW', partCUsage: 5 })
+            const partA = await rowOf(st, 'PART-A')
+            await q('DELETE FROM meta_records WHERE id = $1', [partA.id])
+            const preview = await st.dryRun()
+            const holds = await openHoldRows(st)
+            const derivedHeld = (await derivedOf(st)).status
+            const exportHeld = await st.exportLines()
+            const page = okData(await cpCall(st, 'GET', CPR.current))
+            // The page offers no confirm (blocked, no plan fingerprint); a confirm sent from it anyway is refused, nothing written.
+            const plansBefore = (await plansOf(st)).length
+            const { body: confirmBody } = await boundBody(st)
+            const confirmRefused = await cpCall(st, 'POST', CPR.confirm, { body: confirmBody })
+            const plansAfterRefused = (await plansOf(st)).length
+            // The source back on the reviewed value: nothing unreviewed would be added — the row is re-ADDed.
+            st.state.data = sourceWith({ material: S8_MATERIAL, partCUsage: 5 })
+            const back = await st.dryRun()
+            const applied = back.body.data && back.body.data.dryRunToken ? await st.apply(st.users.puller, back.body.data.dryRunToken) : null
+            const settle = await st.dryRun()
+            const exportFinal = await st.exportLines()
+            const partANow = await rowOf(st, 'PART-A')
+            const material = materialCellOf(holds[0], st)
+            const observed = {
+              review: answer(reviewed),
+              preview: preview.body.data.status,
+              token: preview.body.data.dryRunToken ? 'minted' : null,
+              holds: holds.map((row: any) => `${row.kind}:${row.detail && row.detail.reason}`),
+              holdUnbound: Boolean(holds[0] && holds[0].detail && holds[0].detail.recordId === null),
+              holdFromTheReviewedValue: Boolean(material && material.before === S8_MATERIAL && material.after === 'M-S8-17-NEW'),
+              derived: derivedHeld,
+              exportWhileHeld: answer(exportHeld),
+              pageBlocked: page.proposal ? page.proposal.blocked : 'no_proposal',
+              pageOffersNoPlanFingerprint: Boolean(page.proposal && page.proposal.planFingerprint === null),
+              confirm: answer(confirmRefused),
+              confirmRefusedField: (errorOf(confirmRefused).details || {}).field || null,
+              noPlanWritten: plansAfterRefused === plansBefore,
+              back: back.body.data.status,
+              applied: applied ? `${applied.statusCode}:${applied.body.data && applied.body.data.status}` : 'no_token',
+              settle: settle.body.data.status,
+              exportFinal: answer(exportFinal),
+              rowBackWithTheReviewedValue: Boolean(partANow && partANow.id !== partA.id && partANow.data[physical(st, 'material')] === S8_MATERIAL),
+              openHoldsAfter: (await openHoldRows(st)).length,
+            }
+            console.log(`[S8-17] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              review: '200',
+              preview: 'suspended',
+              token: null,
+              holds: ['content_change:reviewed_content_moved'],
+              holdUnbound: true,
+              holdFromTheReviewedValue: true,
+              derived: 'pending_confirmation',
+              exportWhileHeld: `409:${EXPORT_BLOCKED}:state:pending_confirmation`,
+              pageBlocked: 'record_unbound',
+              pageOffersNoPlanFingerprint: true,
+              confirm: '400:STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID:',
+              confirmRefusedField: 'planFingerprint',
+              noPlanWritten: true,
+              back: 'ready',
+              applied: '200:succeeded',
+              settle: 'ready',
+              exportFinal: '200',
+              rowBackWithTheReviewedValue: true,
+              openHoldsAfter: 0,
+            })
+          }, 300000)
+
+          test('S8-20 (review fix N3-a, the inactive sibling; C06) after a review the PLM source DROPS a reviewed row (the governed sweep marks it inactive, no hold) and later RE-ADDS it with other quantities: the revive is HELD (a content change from the reviewed quantities), the export 409; the plan\'s UPDATE writes the inactive record without reviving it, the review binds it, the next pass revives it and the export answers 200', async () => {
+            const { st } = await s8Written('s8_20', { partCUsage: 5 })
+            const reviewed = await reviewWritten(st)
+            await st.dryRun()
+            const reviewedC = await rowOf(st, 'PART-C')
+            const quantityOf = (row: any) => Number(row.data[physical(st, 'rawQuantity')])
+            const activeOf = (row: any) => row.data[physical(st, 'active')] !== false
+            // The source drops PART-C: the governed sweep marks the row inactive.
+            const parts = CF.PARTS.map((part: any) => (part.OBJ_ID === 'PART-A' ? { ...part, Material: S8_MATERIAL } : part))
+            st.state.data = CF.project({ orders: [{ part: 'S-001', qty: 10 }], parts, boms: { 'S-001': [{ part: 'PART-A', usage: 2 }, { part: 'PART-B', usage: 3 }] } })
+            const drop = await st.dryRun()
+            const dropApplied = drop.body.data && drop.body.data.dryRunToken ? await st.apply(st.users.puller, drop.body.data.dryRunToken) : null
+            await st.dryRun()
+            const droppedC = await rowOf(st, 'PART-C')
+            // The source re-adds PART-C with usage 7.
+            st.state.data = sourceWith({ partCUsage: 7 })
+            const readd = await st.dryRun()
+            const holds = await openHoldRows(st)
+            const derivedHeld = (await derivedOf(st)).status
+            const exportHeld = await st.exportLines()
+            // The five steps: the plan's UPDATE writes the inactive record (no revive), the review binds it.
+            const page = await boundBody(st)
+            const confirmY = await cpCall(st, 'POST', CPR.confirm, { body: page.body })
+            const replan = await st.dryRun()
+            const applied = replan.body.data && replan.body.data.dryRunToken ? await st.apply(st.users.puller, replan.body.data.dryRunToken) : null
+            const writtenC = await rowOf(st, 'PART-C')
+            const reviewed2 = await reviewWritten(st)
+            // The next pass revives it (no content change left: the register carries the written quantities).
+            const revive = await st.dryRun()
+            const revived = revive.body.data && revive.body.data.dryRunToken ? await st.apply(st.users.puller, revive.body.data.dryRunToken) : null
+            const settle = await st.dryRun()
+            const exportFinal = await st.exportLines()
+            const finalC = await rowOf(st, 'PART-C')
+            const observed = {
+              review: answer(reviewed),
+              drop: drop.body.data ? `${drop.body.data.status}:inactive=${drop.body.data.counts && drop.body.data.counts.inactive}` : answer(drop),
+              dropApplied: dropApplied ? answer(dropApplied) : 'no_token',
+              droppedInactive: !activeOf(droppedC),
+              readd: readd.body.data.status,
+              token: readd.body.data.dryRunToken ? 'minted' : null,
+              holds: holds.map((row: any) => `${row.kind}:${row.detail && row.detail.reason}`),
+              holdBindsTheInactiveRecord: Boolean(holds[0] && holds[0].detail && holds[0].detail.recordId === droppedC.id),
+              holdFromTheReviewedQuantity: Boolean(holds[0] && holds[0].detail && holds[0].detail.fields && holds[0].detail.fields.rawQuantity && Number(holds[0].detail.fields.rawQuantity.before) === quantityOf(reviewedC)),
+              derived: derivedHeld,
+              exportWhileHeld: answer(exportHeld),
+              confirmY: answer(confirmY),
+              replan: replan.body.data ? replan.body.data.status : answer(replan),
+              applied: applied ? `${applied.statusCode}:${applied.body.data && applied.body.data.status}` : 'no_token',
+              writtenStillInactive: !activeOf(writtenC) && quantityOf(writtenC) === 7,
+              review2: answer(reviewed2),
+              revive: revive.body.data ? revive.body.data.status : answer(revive),
+              revived: revived ? `${revived.statusCode}:${revived.body.data && revived.body.data.status}` : 'no_token',
+              settle: settle.body.data.status,
+              exportFinal: answer(exportFinal),
+              revivedWithTheReviewedQuantity: activeOf(finalC) && quantityOf(finalC) === 7,
+            }
+            console.log(`[S8-20] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              review: '200',
+              drop: 'ready:inactive=1',
+              dropApplied: '200',
+              droppedInactive: true,
+              readd: 'suspended',
+              token: null,
+              holds: ['content_change:plm_system_refresh'],
+              holdBindsTheInactiveRecord: true,
+              holdFromTheReviewedQuantity: true,
+              derived: 'pending_confirmation',
+              exportWhileHeld: `409:${EXPORT_BLOCKED}:state:pending_confirmation`,
+              confirmY: '201',
+              replan: 'ready',
+              applied: '200:succeeded',
+              writtenStillInactive: true,
+              review2: '200',
+              revive: 'ready',
+              revived: '200:succeeded',
+              settle: 'ready',
+              exportFinal: '200',
+              revivedWithTheReviewedQuantity: true,
+            })
+          }, 300000)
+
+          test('S8-18 (review fix N3-b, the V8D-05 interleaving; C06) a cell reviewed by an EARLIER plan stays protected after an unrelated LATER plan is reviewed (the reviewed-cell register): the V8PG-15 move on it re-suspends the project from the EARLIER review\'s value and the export 409; the five steps close it, export 200', async () => {
+            const { st, confirmed } = await s8Written('s8_18', { partCUsage: 5 })
+            const r1 = await reviewWritten(st)
+            await st.dryRun()
+            // A later, unrelated change (PART-C only) confirmed, written and reviewed.
+            st.state.data = sourceWith({ partCUsage: 6 })
+            const s2 = await st.dryRun()
+            const { body: c2b } = await boundBody(st)
+            const c2 = await cpCall(st, 'POST', CPR.confirm, { body: c2b })
+            const plan2 = c2.body.data ? await planById(c2.body.data.changePlanId) : null
+            const rp2 = await st.dryRun()
+            const ap2 = rp2.body.data && rp2.body.data.dryRunToken ? await st.apply(st.users.puller, rp2.body.data.dryRunToken) : null
+            const r2 = await reviewWritten(st)
+            const settle2 = await st.dryRun()
+            const exportR2 = await st.exportLines()
+            const partA = await rowOf(st, 'PART-A')
+            const plan2HasPartA = Boolean(plan2 && (plan2.record_set as any[]).some((record: any) => record.recordId === partA.id))
+            const register = (await q(`SELECT record_key, field_id, record_id, change_plan_id FROM ${RT.reviewedCell} WHERE sheet_id = $1 AND project_no = $2`, [st.sheetId, st.projectNo])).rows
+            const partAMaterialCell = register.find((row: any) => row.record_id === partA.id && row.field_id === 'material')
+            // The V8PG-15 move on the cell only the EARLIER plan reviewed.
+            st.state.data = sourceWith({ material: 'M-S8-18-NEW', partCUsage: 6 })
+            await personSql(clientX, partA.id, physical(st, 'material'), 'M-S8-18-NEW')
+            const preview = await st.dryRun()
+            const holds = await openHoldRows(st)
+            const derivedHeld = (await derivedOf(st)).status
+            const exportHeld = await st.exportLines()
+            const closed = await closeByFiveSteps(st)
+            const material = materialCellOf(holds[0], st)
+            const observed = {
+              r1: answer(r1),
+              secondChange: s2.body.data.status,
+              confirm2: answer(c2),
+              plan2HasPartA,
+              applied2: ap2 ? answer(ap2) : 'no_token',
+              r2: answer(r2),
+              settle2: settle2.body.data.status,
+              exportR2: answer(exportR2),
+              registerKeepsTheEarlierCell: Boolean(partAMaterialCell && partAMaterialCell.change_plan_id === confirmed.changePlanId),
+              preview: preview.body.data.status,
+              holds: holds.map((row: any) => `${row.kind}:${row.detail && row.detail.reason}`),
+              holdFromTheEarlierReviewedValue: Boolean(material && material.before === S8_MATERIAL && material.after === 'M-S8-18-NEW'),
+              derived: derivedHeld,
+              exportWhileHeld: answer(exportHeld),
+              ...closed.steps,
+            }
+            console.log(`[S8-18] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              r1: '200',
+              secondChange: 'suspended',
+              confirm2: '201',
+              plan2HasPartA: false,
+              applied2: '200',
+              r2: '200',
+              settle2: 'ready',
+              exportR2: '200',
+              registerKeepsTheEarlierCell: true,
+              preview: 'suspended',
+              holds: ['content_change:reviewed_content_moved'],
+              holdFromTheEarlierReviewedValue: true,
+              derived: 'pending_confirmation',
+              exportWhileHeld: `409:${EXPORT_BLOCKED}:state:pending_confirmation`,
+              confirmY: '201',
+              replan: 'ready',
+              applied: '200:succeeded',
+              review2: '200',
+              settle: 'ready',
+              exportFinal: '200',
+            })
+          }, 300000)
+
+          test('S8-19 (review fix N1-b, the V8PG-09 interleaving on PR-4\'s PLAIN continuation confirm) a continuation_candidate confirm with the pilot marker cleared AFTER the route\'s consult, just before the store takes the state row: 409 NOT_PILOT decided under the lock — no relationship, no bump, no decision audit, the hold open; the marker back => the same body 201', async () => {
+            let fire: null | (() => Promise<void>) = null
+            const hook = async (event: StatementEvent) => {
+              if (fire && event.inTransaction && /integration_stock_prep_refresh_state[\s\S]*FOR UPDATE/i.test(String(event.sql))) {
+                const run = fire
+                fire = null
+                await run()
+              }
+            }
+            const st = await s3aStack('s8_19', { pilot: true, refresh: realRefreshServices(hostLikeDb(hook)) })
+            await firstPullApplied(st)
+            st.state.data = CF.secondPullSource()
+            const suspended = await st.dryRun()
+            const row = (await openHoldRows(st)).find((entry: any) => entry.kind === 'continuation_candidate')
+            expect(row, 'an open candidate hold').toBeTruthy()
+            // Read the hold through the page (every pair page), then the confirm body bound to it.
+            const first = okData(await cpCall(st, 'GET', CPR.holds, { query: { holdId: row.id } }))
+            const entry = first.page.holds.find((item: any) => item.id === row.id)
+            let receipt = first.readReceipt
+            for (let index = 1; index < (entry.pairPage ? entry.pairPage.count : 1); index += 1) {
+              receipt = okData(await cpCall(st, 'GET', CPR.holds, { query: { holdId: row.id, pairCursor: String(index), receipt: receipt.id } })).readReceipt
+            }
+            const body = {
+              confirmProjectNo: st.projectNo,
+              holdId: row.id,
+              holdFingerprint: row.fingerprint,
+              comparisonFingerprint: row.comparison_fingerprint,
+              evidenceFingerprint: row.evidence_fingerprint,
+              candidateId: entry.pairingFingerprint,
+              readReceipt: receipt.id,
+              basis: { kind: 'puller_confirmed_same_demand' },
+              acknowledge: { historyUnknown: true },
+            }
+            const lock0 = await lockRowFor(st.key)
+            const audits0 = (await auditsOf(st.tenantId)).filter((item: any) => item.action === 'exception_resolve').length
+            const continuations0 = await countWhere(RT.continuation, 'sheet_id = $1', [st.sheetId])
+            fire = async () => { await st.pilotExit() }
+            const refused = await cpCall(st, 'POST', `${CP_BASE}/continuations/confirm`, { body })
+            const lock1 = await lockRowFor(st.key)
+            const observed = {
+              suspended: suspended.body.data.status,
+              fired: fire === null,
+              confirm: answer(refused),
+              decidedUnderLock: Boolean(errorOf(refused).details && errorOf(refused).details.decidedUnderLock === true),
+              relationshipsAdded: (await countWhere(RT.continuation, 'sheet_id = $1', [st.sheetId])) - continuations0,
+              bump: Number(lock1.generation) - Number(lock0.generation),
+              decisionAuditsAdded: (await auditsOf(st.tenantId)).filter((item: any) => item.action === 'exception_resolve').length - audits0,
+              holdStillOpen: (await openHoldRows(st)).some((item: any) => item.id === row.id),
+              reEnabled: '',
+            }
+            await q('UPDATE integration_stock_prep_project_target SET pilot_enabled_at = now(), pilot_enabled_by = $3, pilot_readiness_version = 1 WHERE tenant_id = $1 AND project_no = $2', [st.tenantId, st.projectNo, 'u_s8_19_admin'])
+            observed.reEnabled = answer(await cpCall(st, 'POST', `${CP_BASE}/continuations/confirm`, { body }))
+            console.log(`[S8-19] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              suspended: 'suspended',
+              fired: true,
+              confirm: `409:${DC.NOT_PILOT}:`,
+              decidedUnderLock: true,
+              relationshipsAdded: 0,
+              bump: 0,
+              decisionAuditsAdded: 0,
+              holdStillOpen: true,
+              reEnabled: '201',
+            })
+          }, 300000)
+
+          // Pre-pilot fix batch 8(a) (register R-91): the S8-19 interleaving on the RE-CONFIRM (a relationship_reconfirm hold).
+          test('S8-21 (pre-pilot fix batch 8a, the V8PG-09 interleaving on PR-4\'s RE-CONFIRM) a relationship_reconfirm confirm with the pilot marker cleared AFTER the route\'s consult, just before the store takes the state row: 409 NOT_PILOT decided under the lock — the relationship stays needs_reconfirmation at revision 1, no bump, no decision audit, the hold open; the marker back => the same body 201 revision 2', async () => {
+            let fire: null | (() => Promise<void>) = null
+            const hook = async (event: StatementEvent) => {
+              if (fire && event.inTransaction && /integration_stock_prep_refresh_state[\s\S]*FOR UPDATE/i.test(String(event.sql))) {
+                const run = fire
+                fire = null
+                await run()
+              }
+            }
+            const st = await s3aStack('s8_21', { pilot: true, refresh: realRefreshServices(hostLikeDb(hook)) })
+            await firstPullApplied(st)
+            st.state.data = CF.secondPullSource()
+            const suspended = await st.dryRun()
+            const confirmed = await confirmOpenCandidate(st)
+            const reconfirm = refreshKit.reconfirmHoldFor(confirmed.continuationId, { confirmable: true, verdict: 'source_scope_changed' })
+            await seedOpenHolds(st.refresh.store, st.scope, [reconfirm], await decisionVersionOf(st.scope), { [confirmed.continuationId]: 'source_scope_changed' })
+            const row = (await openHoldRows(st)).find((entry: any) => entry.kind === 'relationship_reconfirm')
+            expect(row, 'an open re-confirm hold').toBeTruthy()
+            const page = okData(await cpCall(st, 'GET', CPR.holds, { query: { holdId: row.id } }))
+            const body = {
+              confirmProjectNo: st.projectNo,
+              holdId: row.id,
+              holdFingerprint: row.fingerprint,
+              comparisonFingerprint: row.comparison_fingerprint,
+              evidenceFingerprint: row.evidence_fingerprint,
+              readReceipt: page.readReceipt.id,
+              acknowledge: { historyUnknown: true },
+              continuation: { id: confirmed.continuationId, revision: 1 },
+            }
+            const lock0 = await lockRowFor(st.key)
+            const audits0 = (await auditsOf(st.tenantId)).filter((item: any) => item.action === 'exception_resolve').length
+            const relationship = async () => (await q(`SELECT status, revision FROM ${RT.continuation} WHERE id = $1`, [confirmed.continuationId])).rows[0]
+            const before = await relationship().then((r: any) => r && `${r.status}:${r.revision}`)
+            fire = async () => { await st.pilotExit() }
+            const refused = await cpCall(st, 'POST', `${CP_BASE}/continuations/confirm`, { body })
+            const lock1 = await lockRowFor(st.key)
+            const observed = {
+              suspended: suspended.body.data.status,
+              before,
+              fired: fire === null,
+              confirm: answer(refused),
+              decidedUnderLock: Boolean(errorOf(refused).details && errorOf(refused).details.decidedUnderLock === true),
+              relationshipAfter: await relationship().then((r: any) => `${r.status}:${r.revision}`),
+              bump: Number(lock1.generation) - Number(lock0.generation),
+              decisionAuditsAdded: (await auditsOf(st.tenantId)).filter((item: any) => item.action === 'exception_resolve').length - audits0,
+              holdStillOpen: (await openHoldRows(st)).some((item: any) => item.id === row.id),
+              reEnabled: '',
+              relationshipFinal: '',
+            }
+            await q('UPDATE integration_stock_prep_project_target SET pilot_enabled_at = now(), pilot_enabled_by = $3, pilot_readiness_version = 1 WHERE tenant_id = $1 AND project_no = $2', [st.tenantId, st.projectNo, 'u_s8_21_admin'])
+            observed.reEnabled = answer(await cpCall(st, 'POST', `${CP_BASE}/continuations/confirm`, { body }))
+            observed.relationshipFinal = await relationship().then((r: any) => `${r.status}:${r.revision}`)
+            console.log(`[S8-21] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              suspended: 'suspended',
+              before: 'needs_reconfirmation:1',
+              fired: true,
+              confirm: `409:${DC.NOT_PILOT}:`,
+              decidedUnderLock: true,
+              relationshipAfter: 'needs_reconfirmation:1',
+              bump: 0,
+              decisionAuditsAdded: 0,
+              holdStillOpen: true,
+              reEnabled: '201',
+              relationshipFinal: 'active:2',
+            })
+          }, 300000)
+
+          // The store-level interleavings: the canonical changed read planned against the first-pull sheet (the REAL planner),
+          // its content holds persisted on a synthetic sheet, the confirm's inputs derived from the persisted rows.
+          async function storeScenario(label: string) {
+            const scope = { tenantId: tenantFor(label), sheetId: sheetFor(label), projectNo: CF.PROJECT_NO }
+            const key = sheetWriteScopeKey(scope.sheetId)
+            const sheet = await CF.firstPullSheet()
+            const expansion = await CF.expand(sourceWith({ partCUsage: 5 }))
+            const planned = CF.plan(expansion, sheet, { continuation: CF.continuationInput({ pilot: true, demandEvidence: expansion.demandEvidence }) })
+            const seedStore = continuationStoreLib.createStockPreparationContinuationStore({ db: hostLikeDb() })
+            await seedStore.reconcileHolds({ ...scope, decisionVersionObserved: 0, holds: planned.holds, computation: computation({ sourceContentDigest: `src_${label}` }) }, { auditWithin: noAudit })
+            const state = (await q(`SELECT * FROM ${RT.state} WHERE sheet_id = $1 AND project_no = $2`, [scope.sheetId, scope.projectNo])).rows[0]
+            const holdRows = (await q(`SELECT * FROM ${RT.hold} WHERE sheet_id = $1 AND project_no = $2 AND status = 'open'`, [scope.sheetId, scope.projectNo])).rows
+            const content = holdRows.map(continuationStoreLib.__internals.rowToHold).filter(pairingLib.isContentClassHold)
+            const records = pairingLib.changePlanRecordsFromHolds(content)
+            const input = {
+              ...scope,
+              confirmedBy: `u_${label}_puller`,
+              holds: content.map((hold: any) => ({ id: hold.id, fingerprint: hold.fingerprint })),
+              echo: { holdSetFingerprint: state.hold_set_fingerprint, planFingerprint: pairingLib.changePlanFingerprintOf({ projectNo: scope.projectNo, records, sourceContentDigest: `src_${label}` }), sourceContentDigest: `src_${label}` },
+              candidates: [],
+              sourceIdentity: CF.SOURCE_IDENTITY,
+              template: STOCK_PREPARATION_MAIN_TABLE_TEMPLATE,
+            }
+            return { scope, key, planned, input, state, content }
+          }
+
+          test('S8-I1 confirm vs apply (pg_blocking_pids): the confirm frozen before COMMIT holds the lock row it bumped; an apply\'s lease acquire queues behind it and is granted the CONFIRM\'s token; the pre-confirm binding is refused', async () => {
+            const scenario = await storeScenario('s8_i1')
+            const pidA = Number((await clientA.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+            const pidB = Number((await clientB.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+            const lockB = createStockPreparationProjectWriteLock({ db: dbOn(clientB) })
+            const before = await lockB.bumpGeneration(scenario.key, { reason: 'small_preview', tenantId: scenario.scope.tenantId })
+            const commitGate = gate()
+            let frozen: (() => void) | null = null
+            const frozenAt = new Promise<void>((resolve) => { frozen = resolve })
+            const confirmDb = dbOnFrozen(clientA, async (event) => {
+              if (event.inTransaction && event.sql === 'COMMIT') {
+                if (frozen) frozen()
+                await commitGate.promise
+              }
+            })
+            const lockA = createStockPreparationProjectWriteLock({ db: confirmDb })
+            const storeA = continuationStoreLib.createStockPreparationContinuationStore({ db: confirmDb })
+            try {
+              const confirming = settle(storeA.confirmChangePlan(scenario.input, { bumpWithin: lockA.bumpGenerationWithin, auditWithin: noAudit }))
+              await frozenAt
+              const acquiring = settle(lockB.acquire(scenario.key, { purpose: 'small_apply', runId: 's8-i1-acquire', tenantId: scenario.scope.tenantId }))
+              await waitUntil('the acquire to queue behind the frozen confirm', () => isBlockedBy(pidB, pidA))
+              commitGate.open()
+              const confirmed: any = await confirming
+              const granted: any = await acquiring
+              const guardB = granted.ok ? lockB.createGuard(granted.value) : null
+              const oldBinding = writeBindingFromGeneration({ scopeKey: scenario.key, generation: before.generation, generationToken: before.generationToken })
+              const stale = guardB ? await settle((async () => lockModule.assertWriteBindingMatchesGuard(oldBinding, guardB))()) : null
+              const plan = confirmed.ok ? await planById(confirmed.value.changePlanId) : null
+              const observed = {
+                confirmed: confirmed.ok ? plan.status : String(confirmed.error && confirmed.error.code),
+                acquired: granted.ok,
+                grantCarriesTheConfirmToken: granted.ok && plan ? granted.value.generationToken === plan.confirmed_generation_token : false,
+                oldBinding: stale ? (stale.ok ? 'admitted' : `${(stale as any).error.code}`) : 'none',
+              }
+              if (guardB) await guardB.release()
+              console.log(`[S8-I1] ${JSON.stringify(observed)}`)
+              expect(observed).toEqual({ confirmed: 'confirmed', acquired: true, grantCarriesTheConfirmToken: true, oldBinding: PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED })
+            } finally {
+              commitGate.open()
+            }
+          }, 120000)
+
+          test('S8-I2 confirm vs reconcile (pg_blocking_pids): a computation\'s reconcile queues on the state row behind the frozen confirm, then misses its CAS (STATE_MOVED): the plan stays confirmed, the holds stay resolved, nothing invalidated', async () => {
+            const scenario = await storeScenario('s8_i2')
+            const pidA = Number((await clientA.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+            const pidB = Number((await clientB.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+            const commitGate = gate()
+            let frozen: (() => void) | null = null
+            const frozenAt = new Promise<void>((resolve) => { frozen = resolve })
+            const confirmDb = dbOnFrozen(clientA, async (event) => {
+              if (event.inTransaction && event.sql === 'COMMIT') {
+                if (frozen) frozen()
+                await commitGate.promise
+              }
+            })
+            const storeA = continuationStoreLib.createStockPreparationContinuationStore({ db: confirmDb })
+            const storeB = continuationStoreLib.createStockPreparationContinuationStore({ db: dbOn(clientB) })
+            try {
+              const lockA = createStockPreparationProjectWriteLock({ db: confirmDb })
+              const confirming = settle(storeA.confirmChangePlan(scenario.input, { bumpWithin: lockA.bumpGenerationWithin, auditWithin: noAudit }))
+              await frozenAt
+              const reconciling = settle(storeB.reconcileHolds({ ...scenario.scope, decisionVersionObserved: Number(scenario.state.decision_version), holds: scenario.planned.holds, computation: computation({ sourceContentDigest: 'src_s8_i2_next' }) }, { auditWithin: noAudit }))
+              await waitUntil('the reconcile to queue behind the frozen confirm', () => isBlockedBy(pidB, pidA))
+              commitGate.open()
+              const confirmed: any = await confirming
+              const reconciled: any = await reconciling
+              const plan = confirmed.ok ? await planById(confirmed.value.changePlanId) : null
+              const openAfter = await countWhere(RT.hold, `sheet_id = $1 AND status = 'open'`, [scenario.scope.sheetId])
+              const observed = {
+                confirmed: plan ? plan.status : String(confirmed.error && confirmed.error.code),
+                reconcile: reconciled.ok ? 'committed' : `${reconciled.error.code}:${reconciled.error.details && reconciled.error.details.reason}`,
+                openHolds: openAfter,
+              }
+              console.log(`[S8-I2] ${JSON.stringify(observed)}`)
+              expect(observed).toEqual({ confirmed: 'confirmed', reconcile: `${RC.STATE_MOVED}:decision_version`, openHolds: 0 })
+            } finally {
+              commitGate.open()
+            }
+          }, 120000)
+
+          test('S8-B2 (refutation B2) on PostgreSQL: (a) a computation calling the plan stale while its bound execution RUNS defers the invalidation and the finish writes the plan; (b) a plan invalidated before the bound begin refuses that begin — no execution row', async () => {
+            const guardFor = (label: string) => ({ leaseRunId: `run_${label}`, leaseId: `lease_${label}`, fencingEpoch: 1, generation: 1, generationToken: `tok_${label}` })
+            const beginInput = (scenario: any, label: string, changePlanId: string) => ({
+              ...scenario.scope, lane: 'small_apply', guard: guardFor(label), tokenRevision: `rev_${label}`, planDigest: `plan_${label}`,
+              plannedCounts: { add: 0, update: 2, inactive: 0 }, refreshBinding: { continuations: [], changePlanId, holdSetFingerprint: null }, startedBy: `u_${label}`, intent: emptyIntentFor(`plan_${label}`),
+            })
+            const staleReconcile = (store: any, scenario: any, changePlanId: string, dv: number, label: string) => store.reconcileHolds({
+              ...scenario.scope, decisionVersionObserved: dv, holds: [], computation: computation({ suspended: false, sourceContentDigest: `src_${label}_next` }),
+              changePlan: { id: changePlanId, verdict: 'stale' },
+            }, { auditWithin: noAudit })
+            const store = continuationStoreLib.createStockPreparationContinuationStore({ db: hostLikeDb() })
+            // (a) deferred while the bound execution runs.
+            const a = await storeScenario('s8_b2a')
+            const planA = await store.confirmChangePlan(a.input, { bumpWithin: testBumpWithin, auditWithin: noAudit })
+            const execution = await store.beginExecution(beginInput(a, 's8_b2a', planA.changePlanId))
+            const deferred = await staleReconcile(store, a, planA.changePlanId, await decisionVersionOf(a.scope), 's8_b2a')
+            const whileRunning = (await planById(planA.changePlanId)).status
+            await store.finishExecution({ ...a.scope, executionId: execution.id, status: 'succeeded', written: 2, attemptedWrites: 2, counts: { updated: 2 } })
+            const afterFinish = await planById(planA.changePlanId)
+            // (b) invalidated first: the bound begin is refused under the state-row lock.
+            const b = await storeScenario('s8_b2b')
+            const planB = await store.confirmChangePlan(b.input, { bumpWithin: testBumpWithin, auditWithin: noAudit })
+            await staleReconcile(store, b, planB.changePlanId, await decisionVersionOf(b.scope), 's8_b2b')
+            const invalidated = await planById(planB.changePlanId)
+            const begin = await settle(store.beginExecution(beginInput(b, 's8_b2b', planB.changePlanId)))
+            const observed = {
+              a: {
+                deferred: deferred.changePlan ? `${deferred.changePlan.verdict}:${deferred.changePlan.deferred}` : 'none',
+                whileRunning,
+                afterFinish: `${afterFinish.status}:${afterFinish.execution_id === execution.id}`,
+              },
+              b: {
+                plan: `${invalidated.status}:${invalidated.invalidated_reason}`,
+                begin: begin.ok ? 'began' : `${(begin as any).error.code}:${(begin as any).error.details && (begin as any).error.details.reason}`,
+                executions: await countWhere(RT.execution, 'sheet_id = $1', [b.scope.sheetId]),
+              },
+            }
+            console.log(`[S8-B2] ${JSON.stringify(observed)}`)
+            expect(observed).toEqual({
+              a: { deferred: 'stale:true', whileRunning: 'confirmed', afterFinish: 'written:true' },
+              b: { plan: 'invalidated:source_changed', begin: `${RC.CHANGE_PLAN_STALE}:plan_invalidated`, executions: 0 },
+            })
+          }, 120000)
+
+          test('S8-I3 review vs live writer: a live lease => the review 409 WRITE_LOCKED; the review frozen before COMMIT holds the state row, a computation\'s reconcile queues behind it (pg_blocking_pids) and then misses its CAS; the plan reviewed', async () => {
+            const { st, confirmed } = await s8Written('s8_i3')
+            const { page, body } = await reviewBody(st)
+            const grant = await st.lock.acquire(st.key, { purpose: 'small_apply', runId: 's8-i3-live', tenantId: st.tenantId })
+            const locked = await cpCall(st, 'POST', CPR.review, { body })
+            await st.lock.createGuard(grant).release()
+            const pidA = Number((await clientA.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+            const pidB = Number((await clientB.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+            const commitGate = gate()
+            let frozen: (() => void) | null = null
+            const frozenAt = new Promise<void>((resolve) => { frozen = resolve })
+            const reviewDb = dbOnFrozen(clientA, async (event) => {
+              if (event.inTransaction && event.sql === 'COMMIT') {
+                if (frozen) frozen()
+                await commitGate.promise
+              }
+            })
+            const storeA = continuationStoreLib.createStockPreparationContinuationStore({ db: reviewDb })
+            const storeB = continuationStoreLib.createStockPreparationContinuationStore({ db: dbOn(clientB) })
+            const dv0 = await decisionVersionOf(st.scope)
+            const written = page.current.written
+            try {
+              const reviewing = settle(storeA.completeChangeReview({ ...st.scope, changePlanId: written.id, reviewedBy: st.users.puller.id, echoDigest: written.writtenContentDigest, currentContentDigest: written.currentContentDigest, conclusion: 'handled', notes: null }, { auditWithin: noAudit }))
+              await frozenAt
+              const reconciling = settle(storeB.reconcileHolds({ ...st.scope, decisionVersionObserved: dv0, holds: [], computation: computation({ suspended: false, sourceContentDigest: 'src_s8_i3_next' }) }, { auditWithin: noAudit }))
+              await waitUntil('the reconcile to queue behind the frozen review', () => isBlockedBy(pidB, pidA))
+              commitGate.open()
+              const reviewed: any = await reviewing
+              const reconciled: any = await reconciling
+              const observed = {
+                liveLease: answer(locked),
+                reviewed: reviewed.ok ? (await planById(confirmed.changePlanId)).status : String(reviewed.error && reviewed.error.code),
+                reconcile: reconciled.ok ? 'committed' : `${reconciled.error.code}`,
+              }
+              console.log(`[S8-I3] ${JSON.stringify(observed)}`)
+              expect(observed).toEqual({ liveLease: `409:${PROJECT_WRITE_ERROR_CODES.WRITE_LOCKED}:`, reviewed: 'reviewed', reconcile: RC.STATE_MOVED })
+            } finally {
+              commitGate.open()
+            }
+          }, 300000)
+          // Batch-refresh step 6a-2 (S6-2, register R-91) — the RECOVERY of a change-plan-BOUND execution through the REAL
+          // routes (design §3.5 step 4e, §3.7): the plan-bound mapping decides which write records of the confirmed plan
+          // landed, and the close writes the cell's plan rows on PostgreSQL (104's shape CHECKs, its one-`written` index).
+          //   S9R-16 (recovery leg, P7) a plan-bound run whose first UPDATE the host refuses: partial, CP invalidated by the
+          //          finish; verify mixed (changePlan landed 1 / not landed 1); the close writes RW carrying ONLY the landed record
+          //   S9R-18 (P1 leg) a plan-bound run that wrote every UPDATE but whose finish failed (RUNNING, CP still confirmed):
+          //          verify landed (changePlan landed 2); the close makes CP written, no RW
+          describe('S6-2 recovery of a change-plan-bound execution through the real routes (S9R-16 recovery leg, S9R-18 P1 leg)', () => {
+            const REC_PATH = '/api/integration/stock-preparation/projects/:projectNo/refresh/executions/:executionId/recover'
+            function hookedMultitable(hook: any) {
+              return (multitable: any) => ({
+                ...multitable,
+                records: {
+                  ...multitable.records,
+                  async patchRecord(input: any) {
+                    hook.patches += 1
+                    if (hook.failPatches > 0) {
+                      hook.failPatches -= 1
+                      hook.failedRecordIds.push(input.recordId)
+                      throw Object.assign(new Error('synthetic patch failure'), { code: 'SYN_PATCH_FAILED' })
+                    }
+                    return multitable.records.patchRecord(input)
+                  },
+                },
+              })
+            }
+            const recoverCall = (st: any, executionId: string, body: any) => withSwitch(() => callRoute(st.routes, 'POST', REC_PATH, { user: st.users.puller, params: { projectNo: st.projectNo, executionId }, body: { confirmProjectNo: st.projectNo, ...body } }))
+            const recordIdsOf = (plan: any) => (typeof plan.record_set === 'string' ? JSON.parse(plan.record_set) : plan.record_set).map((record: any) => record.recordId).sort()
+            async function confirmedWithHook(label: string, hook: any, extra: any = {}) {
+              const st = await s3aStack(label, { pilot: true, routeMultitable: hookedMultitable(hook), ...extra })
+              await firstPullApplied(st)
+              st.state.data = sourceWith({ partCUsage: 5 })
+              const preview = await st.dryRun()
+              expect(preview.body.data && preview.body.data.status, JSON.stringify(preview.body)).toBe('suspended')
+              const { body } = await boundBody(st)
+              const res = await cpCall(st, 'POST', CPR.confirm, { body })
+              expect(res.statusCode, JSON.stringify(res.body)).toBe(201)
+              return { st, cpId: res.body.data.changePlanId }
+            }
+
+            test('S9R-16 (recovery leg, §3.7 P7) through the real routes: a plan-bound run whose first UPDATE the host refuses (partial; its finish invalidates CP execution_failed) -> verify mixed (changePlan landed 1 / not landed 1) -> close P7: a recovery-written plan carrying ONLY the landed record', async () => {
+              const hook: any = { patches: 0, failPatches: 0, failedRecordIds: [] }
+              const { st, cpId } = await confirmedWithHook('s9r16', hook)
+              const cpRecords = recordIdsOf(await planById(cpId))
+              const replan = await st.dryRun()
+              expect(replan.body.data.status, JSON.stringify(replan.body)).toBe('ready')
+              hook.failPatches = 1
+              const applied = await st.apply(st.users.puller, replan.body.data.dryRunToken)
+              const ex = (await st.executions()).filter((row: any) => ['running', 'partial', 'failed', 'aborted'].includes(row.status))
+              expect(ex.map((row: any) => row.status), JSON.stringify(applied.body)).toEqual(['partial'])
+              const cp1 = await planById(cpId)
+              expect([cp1.status, cp1.invalidated_reason]).toEqual(['invalidated', 'execution_failed'])
+              const verified = await recoverCall(st, ex[0].id, { mode: 'verify' })
+              expect(verified.statusCode, JSON.stringify(verified.body)).toBe(200)
+              const report = verified.body.data.report
+              expect(report.result).toBe('mixed')
+              expect(report.changePlan).toMatchObject({ bound: true, landedRecords: 1, notLandedRecords: 1, possiblyLandedRecords: 0 })
+              const closed = await recoverCall(st, ex[0].id, { mode: 'close', verifyDigest: report.verifyDigest })
+              expect(closed.statusCode, JSON.stringify(closed.body)).toBe(200)
+              expect([closed.body.data.changePlan.cell, closed.body.data.changePlan.recoveredRecordCount]).toEqual(['P7', 1])
+              const rw = (await plansOf(st)).filter((plan: any) => plan.recovered_from_change_plan_id === cpId)
+              expect(rw).toHaveLength(1)
+              const landed = cpRecords.filter((id: string) => !hook.failedRecordIds.includes(id))
+              expect(landed).toHaveLength(1)
+              expect([rw[0].status, Number(rw[0].write_record_count), recordIdsOf(rw[0])]).toEqual(['written', 1, landed])
+              const cp2 = await planById(cpId)
+              expect([cp2.status, cp2.invalidated_reason]).toEqual(['invalidated', 'execution_failed'])
+            }, 240000)
+
+            test('S9R-18 (P1 leg) through the real routes: a plan-bound run that wrote every UPDATE but whose finish failed (RUNNING, CP still confirmed) -> verify landed (changePlan landed 2) -> close P1: CP written (as a succeeded finish), no recovery-written plan', async () => {
+              const real = realRefreshServices()
+              const armed = { on: false }
+              const store = {
+                ...real.store,
+                finishExecution: async (input: any, ...rest: any[]) => {
+                  if (armed.on && input && input.status === 'succeeded') {
+                    armed.on = false
+                    throw Object.assign(new Error('synthetic finish failure'), { code: '57P01' })
+                  }
+                  return real.store.finishExecution(input, ...rest)
+                },
+              }
+              const hook: any = { patches: 0, failPatches: 0, failedRecordIds: [] }
+              const { st, cpId } = await confirmedWithHook('s9r18', hook, { refresh: { governance: real.governance, store } })
+              const replan = await st.dryRun()
+              expect(replan.body.data.status, JSON.stringify(replan.body)).toBe('ready')
+              armed.on = true
+              const applied = await st.apply(st.users.puller, replan.body.data.dryRunToken)
+              expect(armed.on, 'calibration: the succeeded finish was refused').toBe(false)
+              const ex = (await st.executions()).filter((row: any) => row.status === 'running')
+              expect(ex, JSON.stringify(applied.body)).toHaveLength(1)
+              expect((await planById(cpId)).status).toBe('confirmed')
+              const verified = await recoverCall(st, ex[0].id, { mode: 'verify' })
+              expect(verified.statusCode, JSON.stringify(verified.body)).toBe(200)
+              const report = verified.body.data.report
+              expect(report.result).toBe('landed')
+              expect(report.changePlan).toMatchObject({ bound: true, planStatusSeen: 'confirmed', landedRecords: 2, notLandedRecords: 0, possiblyLandedRecords: 0 })
+              const closed = await recoverCall(st, ex[0].id, { mode: 'close', verifyDigest: report.verifyDigest })
+              expect(closed.statusCode, JSON.stringify(closed.body)).toBe(200)
+              expect([closed.body.data.changePlan.cell, closed.body.data.changePlan.outcome]).toEqual(['P1', 'written'])
+              const cp = await planById(cpId)
+              expect([cp.status, cp.execution_id]).toEqual(['written', ex[0].id])
+              expect((await plansOf(st)).filter((plan: any) => plan.recovered_from_change_plan_id === cpId)).toHaveLength(0)
+            }, 240000)
+          })
+        })
       })
     })
   })

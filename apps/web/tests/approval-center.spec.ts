@@ -885,14 +885,37 @@ describe('ApprovalCenterView', () => {
     })
 
     it('never routes to the attendance module when the page has no attendance row (the reported case)', async () => {
-      listApprovalsSpy.mockResolvedValue({ data: [attendanceRow('apv_a1', 'req-a1')], total: 1 })
+      mockPendingApprovals.value = [platformRow('apv_p1')]
+      const resultRow = attendanceRow('apv_a1', 'req-a1')
+      listApprovalsSpy.mockResolvedValue({ data: [resultRow], total: 1 })
 
       await mountView()
       await flushUi()
+      expect(container!.querySelector('[data-el-row="apv_p1"]')).not.toBeNull()
+      expect(container!.querySelector('[data-el-row="apv_a1"]')).toBeNull()
+      loadPendingSpy.mockClear()
+      loadPendingSpy.mockImplementationOnce(async () => {
+        mockPendingApprovals.value = [resultRow]
+      })
       pushSpy.mockClear()
       entryButton().click()
       await flushUi()
 
+      // A no-op button also avoids navigation; require the complete list request and its rows.
+      expect(loadPendingSpy.mock.calls).toEqual([[{
+        search: undefined,
+        status: undefined,
+        sourceSystem: 'all',
+        templateId: undefined,
+        createdFrom: undefined,
+        createdTo: undefined,
+        workflowKey: 'attendance.request',
+        page: 1,
+        pageSize: 10,
+      }]])
+      expect(container!.querySelector('[data-el-row="apv_p1"]')).toBeNull()
+      expect(container!.querySelector('[data-el-row="apv_a1"]')).not.toBeNull()
+      expect(activeNote()?.textContent?.trim()).toBe('正在只看考勤待审。考勤待审共 1 条。')
       expect(attendanceRouteCalls()).toHaveLength(0)
       expect(pushSpy).not.toHaveBeenCalled()
     })

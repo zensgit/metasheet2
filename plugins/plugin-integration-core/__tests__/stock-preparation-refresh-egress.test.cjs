@@ -12,9 +12,21 @@
 //   EG-6  the mvp-persist archive input and evidence     EG-8  route logs / warns
 //   EG-11 the registry row (last_pull_*)                 EG-12 every new refusal's `details`
 //   EG-13 the execution row (plan_digest, planned_counts, refresh_binding, counts, started_by)
-// EG-4 (the large planArtifact) belongs to PR-3b; EG-7 audit rows are asserted values-free by the harness on
-// every append; EG-9 (scheduled pull) reads the dry-run / apply responses (EG-1 / EG-5); EG-10 (a support packet)
-// does not exist for stock-prep — the scan suite pins its absence. Synthetic values only.
+// EG-7 audit rows are asserted values-free by the harness on every append; EG-9 (scheduled pull) reads the dry-run /
+// apply responses (EG-1 / EG-5); EG-10 (a support packet) does not exist for stock-prep — the scan suite pins its
+// absence. PR-3b adds:
+//   EG-4  the large lane (E6 / E7 of the egress map): a GOVERNED project whose persisted hold carries the sentinel is
+//         refused at start / plan / approve with nothing stored; a NOT-governed project's stored expansion job (its
+//         `planArtifact.plan`) and apply job carry no holds / suspension / projection and no private key, and the
+//         plan's verdict is three values-free keys.
+//   EG-12c the census of PR-3b's refusals (the approval's two, the plan's verdict defect, every large-lane reason)
+//         driven with sentinel-bearing inputs: values-free messages, token / count details.
+// Step 5 PR-8 adds:
+//   EG-15 the change plan: its PRIVATE record set carries the value it writes (the sentinel) and its review notes; no
+//         egress carries either or a plan-private key — the previews (suspended, bound, review_pending), the token
+//         record and its binding, the apply response, the execution row, the consult's plan summaries, every audit /
+//         invalidation event, the CHANGE_PLAN_STALE and REVIEW_PENDING refusals.
+// Synthetic values only.
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -25,6 +37,7 @@ const pairing = require(path.join(LIB, 'stock-preparation-continuation-pairing.c
 const { writeBindingFromGeneration, sheetWriteScopeKey } = require(path.join(LIB, 'stock-preparation-project-write-lock.cjs'))
 const { STOCK_PREP_OPERATE, STOCK_PREP_PULL, STOCK_PREP_READ } = require(path.join(LIB, 'stock-preparation-workbench-access.cjs'))
 const lockKit = require('./support/stock-preparation-project-write-lock-kit.cjs')
+const { emptyIntentFor } = require('./support/stock-preparation-refresh-store-kit.cjs')
 const harness = require('./support/stock-preparation-project-sheet-harness.cjs')
 const F = require('./support/stock-preparation-continuation-fixtures.cjs')
 
@@ -228,7 +241,12 @@ test('EG-12b the census: EVERY refusal constructor PR-3a adds, driven with senti
   await capture('writer_malformed', () => writer.assertWriterAdmitsPlan({ plan: sentinelPlan, governance: { consulted: true, verdict: SENTINEL, generationToken: SENTINEL }, writeFence: fence }))
   await capture('writer_mismatch', () => writer.assertWriterAdmitsPlan({ plan: sentinelPlan, governance: { consulted: true, verdict: 'not_governed', generationToken: 'gen-eg-1' }, writeFence: fence }))
   await capture('writer_stale', () => writer.assertWriterAdmitsPlan({ plan: sentinelPlan, governance: { consulted: true, verdict: 'projected', generationToken: SENTINEL }, writeFence: fence }))
-  assert.equal(caught.length, 19)
+  // PR-3a follow-up: the preview's re-consult finds the lease-less `running` row finished (sentinel ids on the rows).
+  await capture('execution_finished_during_preview', () => lanes.previewRecoveryRechecked({
+    consult: { ok: true, scope: { tenantId: TENANT, sheetId: SENTINEL, projectNo: SENTINEL }, executions: [{ id: SENTINEL, status: 'running', leaseId: SENTINEL, errorCodes: [SENTINEL] }], lock: { state: { leaseLive: false }, generation: { leaseId: SENTINEL } } },
+    handle: { consult: async () => ({ ok: true, executions: [{ id: SENTINEL, status: 'succeeded', leaseId: SENTINEL }], lock: { state: { leaseLive: false }, generation: { leaseId: null } } }) },
+  }))
+  assert.equal(caught.length, 20)
   for (const [label, error] of caught) {
     assert.equal(typeof error.code, 'string', `${label}: a typed refusal`)
     assertClean(`EG-12b ${label}`, { message: error.message, code: error.code, details: error.details })
@@ -252,6 +270,7 @@ test('EG-14 (review round 1) a `recovery_pending` preview of a project whose exe
     plannedCounts: { add: 0, update: 0, inactive: 0 },
     refreshBinding: { continuations: [] },
     startedBy: `${SENTINEL}-principal`,
+    intent: emptyIntentFor('plan_eg_dead'),
   })
   await w.env.store.finishExecution({ ...scope, executionId: begun.id, status: 'failed', written: 0, attemptedWrites: 1, errorCodes: [`E_${SENTINEL.replace(/-/g, '_')}`] })
   const preview = await w.dryRun()
@@ -292,6 +311,225 @@ test('EG-3/EG-8/EG-11 the routes: a governed project\'s background dry-run job r
     assertClean('EG-11 registry row', h.registryRows())
     for (const entry of h.auditAppends) assertClean('EG-7 audit rows', entry)
   } finally { h.restore() }
+})
+
+// ── PR-3b: the large lane ────────────────────────────────────────────────────────────────────────────────────
+
+const LARGE_ADMIN = Object.freeze({ id: 'u_eg_admin', tenantId: TENANT, roles: ['admin'], permissions: ['integration:admin'] })
+const LARGE_JOBS_PATH = '/api/integration/table-actions/:actionId/large-bom/expansion-jobs'
+
+function largeMount() {
+  const lockEnv = lockKit.createInMemoryProjectWriteLock({ timers: 'real' })
+  const h = harness.mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT, switchOn: true, serviceExtras: { stockPreparationProjectWriteLock: lockEnv.lock } })
+  const call = (method, routePath, params, body) => harness.call(h.routes, method, routePath, { user: LARGE_ADMIN, params: { actionId: tableActions.PLM_STOCK_PREPARATION_ACTION_ID, ...params }, body, query: { tenantId: TENANT } })
+  return {
+    h,
+    start: () => call('POST', LARGE_JOBS_PATH, {}, { parameters: { projectNo: PROJECT } }),
+    run: (jobId) => call('POST', `${LARGE_JOBS_PATH}/:jobId/run`, { jobId }, {}),
+    plan: (jobId) => call('POST', `${LARGE_JOBS_PATH}/:jobId/plan`, { jobId }, {}),
+    approve: (jobId) => call('POST', `${LARGE_JOBS_PATH}/:jobId/apply-jobs`, { jobId }, { confirm: { acceptManualConfirmHold: true } }),
+    chunk: (jobId, applyJobId) => call('POST', `${LARGE_JOBS_PATH}/:jobId/apply-jobs/:applyJobId/run`, { jobId, applyJobId }, {}),
+    largeRecords: () => Array.from(h.context.storage.entries()).filter(([key]) => String(key).startsWith('stock-preparation:large-bom:')),
+  }
+}
+
+test('EG-4 (PR-3b, O-1, E6 / E7) the large lane: a GOVERNED project whose persisted hold carries the sentinel is refused at start, plan and approve — no answer and no stored large-BOM record carries it or a private key; a NOT-governed project\'s stored expansion job (planArtifact.plan) and apply job carry no holds / suspension / projection and no private key; the plan\'s verdict is three values-free keys', async () => {
+  // NOT governed: the whole lane, then every stored large-BOM record scanned whole.
+  const free = largeMount()
+  try {
+    free.h.seedRegistryRow(PROJECT)
+    const started = await free.start()
+    assert.equal(started.statusCode, 202, JSON.stringify(started.body))
+    const jobId = started.body.data.jobId
+    const answers = [started, await free.run(jobId), await free.plan(jobId)]
+    const approved = await free.approve(jobId)
+    assert.equal(approved.statusCode, 202, JSON.stringify(approved.body))
+    answers.push(approved, await free.chunk(jobId, approved.body.data.jobId))
+    for (const res of answers) assertClean('EG-4 not-governed large answer', res.body)
+    const records = free.largeRecords()
+    assert.equal(records.length, 2, 'calibration: one expansion job and one apply job are stored')
+    for (const [key, value] of records) {
+      assertClean(`EG-4 stored ${String(key).split(':')[2]}`, value)
+      const plan = String(key).includes(':apply:') ? value.plan : value.planArtifact.plan
+      for (const name of ['holds', 'suspended', 'continuation']) assert.equal(Object.prototype.hasOwnProperty.call(plan, name), false, `${key}: no ${name}`)
+      if (!String(key).includes(':apply:')) assert.deepEqual(Object.keys(value.governanceVerdict).sort(), ['consulted', 'generationToken', 'verdict'], 'the verdict is three values-free keys')
+    }
+  } finally { free.h.restore() }
+  // GOVERNED by a persisted hold whose detail carries the sentinel (jobs created before it landed).
+  const governed = largeMount()
+  try {
+    const { sheetId } = governed.h.seedRegistryRow(PROJECT)
+    const ranJob = (await governed.start()).body.data.jobId
+    assert.equal((await governed.run(ranJob)).statusCode, 200)
+    const plannedJob = (await governed.start()).body.data.jobId
+    assert.equal((await governed.run(plannedJob)).statusCode, 200)
+    assert.equal((await governed.plan(plannedJob)).statusCode, 200)
+    await governed.h.refresh.seedHolds({ tenantId: TENANT, sheetId, projectNo: PROJECT }, [sentinelHold()])
+    const before = JSON.stringify(governed.largeRecords())
+    for (const res of [await governed.start(), await governed.plan(ranJob), await governed.approve(plannedJob)]) {
+      assert.equal(res.statusCode, 409, JSON.stringify(res.body))
+      assert.equal(res.body.error.code, 'STOCK_PREP_REFRESH_LARGE_LANE_REFUSED')
+      assertClean('EG-4 governed refusal', res.body)
+    }
+    assert.equal(JSON.stringify(governed.largeRecords()), before, 'nothing stored by a refused large route')
+    for (const [key, value] of governed.largeRecords()) assertClean(`EG-4 stored ${key}`, value)
+    assert.ok(JSON.stringify(governed.h.refresh.rows('hold')).includes(SENTINEL), 'calibration: the sentinel is in the PRIVATE hold row')
+  } finally { governed.h.restore() }
+})
+
+test('EG-12c (PR-3b) the census: the approval\'s two refusals, the plan\'s verdict defect and every large-lane refusal reason, driven with sentinel-bearing plans / verdicts / consult rows, emit a values-free message and token details', async () => {
+  const largeBomJobs = require(path.join(LIB, 'stock-preparation-large-bom-jobs.cjs'))
+  const lanes = require(path.join(LIB, 'stock-preparation-refresh-lanes.cjs'))
+  const { assertLargePlanApprovable, normalizeLargePlanGovernanceVerdict } = largeBomJobs.__internals
+  const held = { ...sentinelHold(), continuationId: SENTINEL }
+  const notGoverned = { consulted: true, verdict: 'not_governed', generationToken: null }
+  const decisions = [{ decision: 'add', idempotencyKey: SENTINEL, record: { componentCode: SENTINEL } }]
+  const consultOf = (extra) => ({ governed: true, pilot: { enabled: false }, continuations: [], holds: [], executions: [], changePlans: [], ...extra })
+  const caught = []
+  const capture = (label, fn) => {
+    try {
+      fn()
+    } catch (error) {
+      caught.push([label, error])
+      return
+    }
+    assert.fail(`${label}: did not refuse`)
+  }
+  capture('plan_suspended', () => assertLargePlanApprovable({ governanceVerdict: notGoverned }, { decisions, suspended: true, holds: [held], continuation: { verdicts: { [SENTINEL]: 'valid' } } }))
+  capture('plan_holds', () => assertLargePlanApprovable({ governanceVerdict: notGoverned }, { decisions, holds: [held] }))
+  capture('plan_projected', () => assertLargePlanApprovable({ governanceVerdict: notGoverned }, { decisions, continuation: { verdicts: { [SENTINEL]: 'valid' } } }))
+  capture('verdict_absent', () => assertLargePlanApprovable({}, { decisions }))
+  capture('verdict_invalid', () => assertLargePlanApprovable({ governanceVerdict: { consulted: true, verdict: SENTINEL, generationToken: SENTINEL, holds: [held] } }, { decisions }))
+  capture('plan_verdict_defect', () => normalizeLargePlanGovernanceVerdict({ consulted: true, verdict: SENTINEL, generationToken: SENTINEL }))
+  capture('large_continuation', () => lanes.largeLaneVerdictOf(consultOf({ continuations: [{ id: SENTINEL, oldRootKey: SENTINEL, newRootKey: SENTINEL, status: 'active' }] }), 'large_plan'))
+  capture('large_execution', () => lanes.largeLaneVerdictOf(consultOf({ executions: [{ id: SENTINEL, status: 'failed', leaseId: SENTINEL, errorCodes: [SENTINEL] }] }), 'large_approve'))
+  capture('large_refresh_state', () => lanes.largeLaneVerdictOf(consultOf({ state: { id: SENTINEL, decisionVersion: 3 } }), 'large_expansion_start'))
+  capture('large_pilot', () => lanes.largeLaneVerdictOf(consultOf({ pilot: { enabled: true, by: SENTINEL } }), 'large_expansion_run'))
+  assert.equal(caught.length, 10)
+  for (const [label, error] of caught) {
+    assert.equal(typeof error.code, 'string', `${label}: a typed refusal`)
+    assert.ok(Number.isInteger(error.status), `${label}: an HTTP status`)
+    assertClean(`EG-12c ${label}`, { message: error.message, code: error.code, details: error.details })
+    for (const [key, value] of Object.entries(error.details || {})) {
+      assert.ok(['string', 'number', 'boolean'].includes(typeof value), `${label}.${key} is a token / count`)
+    }
+  }
+})
+
+// ── Step 5 PR-8: the change plan ─────────────────────────────────────────────────────────────────────────────────
+
+const PLAN_PRIVATE_KEYS = Object.freeze(['recordSet', 'record_set', 'reviewNotes', 'review_notes', 'changePlans'])
+
+function planPrivateKeysOf(value, trail = [], out = []) {
+  if (Array.isArray(value)) value.forEach((entry, index) => planPrivateKeysOf(entry, trail.concat(index), out))
+  else if (value && typeof value === 'object') {
+    for (const [key, entry] of Object.entries(value)) {
+      if (PLAN_PRIVATE_KEYS.includes(key)) out.push(trail.concat(key).join('.'))
+      planPrivateKeysOf(entry, trail.concat(key), out)
+    }
+  }
+  return out
+}
+
+function assertPlanClean(label, value) {
+  assertClean(label, value)
+  assert.deepEqual(planPrivateKeysOf(value), [], `${label}: carries a plan-private key`)
+}
+
+function changedPartA(material, partCUsage = 4) {
+  const parts = F.PARTS.map((part) => (part.OBJ_ID === 'PART-A' ? { ...part, Material: material } : part))
+  return F.project({ orders: [{ part: 'S-001', qty: 10 }], parts, boms: { 'S-001': [{ part: 'PART-A', usage: 2 }, { part: 'PART-B', usage: 3 }], 'PART-A': [{ part: 'PART-C', usage: partCUsage }] } })
+}
+
+test('EG-15 (step 5 PR-8) the change plan: its private record set carries the sentinel it writes and its review notes carry another — neither, nor a plan-private key, reaches any egress (previews, token record, apply response, execution row, consult summaries, audit / invalidation events, refusals)', async () => {
+  const storeModule = require(path.join(LIB, 'stock-preparation-continuation-store.cjs'))
+  const lanes = require(path.join(LIB, 'stock-preparation-refresh-lanes.cjs'))
+  const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE, normalizeStockPreparationTemplate } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
+  const { __internals: plannerInternals } = require(path.join(LIB, 'stock-preparation-conflict-planner.cjs'))
+  const TABLES = storeModule.REFRESH_STORE_TABLES
+  const w = await libWorld()
+  const scope = { tenantId: TENANT, sheetId: SHEET, projectNo: PROJECT }
+  const events = []
+  const auditWithin = async (_trx, event) => { events.push(clone(event)) }
+  const first = await w.dryRun()
+  await w.apply(first.dryRunToken)
+  // The changed read: PART-A's material becomes the sentinel (a content hold, then a plan that writes it).
+  w.state.data = changedPartA(SENTINEL)
+  const suspended = await w.dryRun()
+  assert.equal(suspended.status, 'suspended')
+  assertPlanClean('EG-15 suspended preview', suspended)
+  const confirmAll = async () => {
+    const state = w.env.db.rows(TABLES.state)[0]
+    const content = w.env.db.rows(TABLES.hold).filter((row) => row.status === 'open').map(storeModule.__internals.rowToHold).filter(pairing.isContentClassHold)
+    const records = pairing.changePlanRecordsFromHolds(content)
+    return w.env.store.confirmChangePlan({
+      ...scope,
+      confirmedBy: 'u_eg_principal',
+      holds: content.map((hold) => ({ id: hold.id, fingerprint: hold.fingerprint })),
+      echo: { holdSetFingerprint: state.hold_set_fingerprint, planFingerprint: pairing.changePlanFingerprintOf({ projectNo: PROJECT, records, sourceContentDigest: state.last_computation_source_content_digest }), sourceContentDigest: state.last_computation_source_content_digest },
+      candidates: [],
+      sourceIdentity: lanes.refreshSourceIdentity({ action: tableActions.assertStockPreparationTargetReady({ actionId: 'plm.stock-preparation.pull-bom.v1', source: { externalSystemId: 'plm_eg', kind: 'data-source:sql-readonly' }, target: { sheetId: SHEET, objectId: 'stockPreparationMain' } }), tenantId: TENANT }),
+      template: STOCK_PREPARATION_MAIN_TABLE_TEMPLATE,
+    }, { bumpWithin: w.env.bump.bumpWithin, auditWithin })
+  }
+  const confirmed = await confirmAll()
+  assertPlanClean('EG-15 confirm answer', confirmed)
+  const consult = await w.env.governance.consult(scope)
+  assert.equal(consult.changePlans.length, 1)
+  assertPlanClean('EG-15 consult plan summaries', consult.changePlans.map((summary) => ({ ...summary })))
+  // The bound preview, its token, the apply, the execution row.
+  const replan = await w.dryRun()
+  assert.equal(replan.status, 'ready')
+  assertPlanClean('EG-15 bound preview', replan)
+  const record = w.tokenStore.map.get(`integration:table-action:dry-run-token:${replan.dryRunToken}`)
+  assertPlanClean('EG-15 token record', record)
+  assert.equal(record.refreshBinding.changePlanId, confirmed.changePlanId, 'the binding names the plan by id only')
+  const applied = await w.apply(replan.dryRunToken)
+  assertPlanClean('EG-15 apply response', applied)
+  const execution = w.env.db.rows(T.execution).find((row) => row.refresh_binding && row.refresh_binding.changePlanId === confirmed.changePlanId)
+  assert.ok(execution)
+  assertPlanClean('EG-15 execution row', execution)
+  const written = w.env.db.rows(TABLES.changePlan).find((row) => row.id === confirmed.changePlanId)
+  assert.equal(written.status, 'written')
+  assert.ok(JSON.stringify(written.record_set).includes(SENTINEL), 'calibration: the private record set carries the sentinel')
+  // The review_pending preview, and a forged unbound token's REVIEW_PENDING refusal.
+  const pending = await w.dryRun()
+  assert.equal(pending.status, 'review_pending')
+  assertPlanClean('EG-15 review_pending preview', pending)
+  const errors = []
+  const generation = await w.h.lock.bumpGeneration(sheetWriteScopeKey(SHEET), { reason: 'small_preview', tenantId: TENANT })
+  const forged = await tableActions.__internals.createDryRunToken(w.tokenStore, {
+    actionId: 'plm.stock-preparation.pull-bom.v1', parametersHash: tableActions.__internals.hashJson({ projectNo: PROJECT }), revision: 'forged', conflictPolicyReview: null,
+    ...writeBindingFromGeneration(generation),
+  })
+  await w.apply(forged).catch((error) => errors.push(error))
+  assert.equal(errors[0] && errors[0].code, 'STOCK_PREP_REFRESH_REVIEW_PENDING')
+  // The review with private notes (the second sentinel): the audit event says only that notes exist.
+  const NOTES = `${SENTINEL}-notes`
+  const existing = await tableActions.__internals.readExistingStockPreparationRows(w.sheet.api, { sheetId: SHEET }, PROJECT)
+  const byId = new Map(existing.map((row) => [pairing.recordRefOf(row).id, row]))
+  const current = pairing.currentContentDigestOf({ records: storeModule.__internals.rowToChangePlan(written).recordSet, rowsByRecordId: byId, templateFields: plannerInternals.fieldMapForTemplate(normalizeStockPreparationTemplate(STOCK_PREPARATION_MAIN_TABLE_TEMPLATE)) })
+  const reviewed = await w.env.store.completeChangeReview({ ...scope, changePlanId: written.id, reviewedBy: 'u_eg_principal', echoDigest: written.written_content_digest, currentContentDigest: current, conclusion: 'handled_with_notes', notes: NOTES }, { auditWithin })
+  assertPlanClean('EG-15 review answer', reviewed)
+  assert.equal(JSON.stringify(reviewed).includes(NOTES), false)
+  assert.equal(w.env.db.rows(TABLES.changePlan).find((row) => row.id === written.id).review_notes, NOTES, 'calibration: the notes are on the private row')
+  // A second plan, then a moved source: the bound token's CHANGE_PLAN_STALE refusal and the invalidation's audit event.
+  w.state.data = changedPartA(SENTINEL, 6)
+  assert.equal((await w.dryRun()).status, 'suspended')
+  const second = await confirmAll()
+  const bound = await w.dryRun()
+  assert.equal(bound.status, 'ready')
+  w.state.data = changedPartA(SENTINEL, 7)
+  await w.apply(bound.dryRunToken).catch((error) => errors.push(error))
+  assert.equal(errors[1] && errors[1].code, 'STOCK_PREP_CHANGE_PLAN_STALE')
+  assert.equal(w.env.db.rows(TABLES.changePlan).find((row) => row.id === second.changePlanId).status, 'invalidated')
+  assert.ok(w.env.invalidationAudits.length >= 1, 'the invalidation rode the reconcile with its audit event')
+  for (const entry of w.env.invalidationAudits) assertPlanClean('EG-15 invalidation audit event', entry.event)
+  for (const error of errors) assertPlanClean(`EG-15 ${error.code}`, { message: error.message, details: error.details })
+  for (const event of events) {
+    assertPlanClean('EG-15 decision audit event', event)
+    assert.equal(JSON.stringify(event).includes(NOTES), false)
+  }
 })
 
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-refresh-egress.test.cjs', tests)

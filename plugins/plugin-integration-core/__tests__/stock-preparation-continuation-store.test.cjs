@@ -28,9 +28,12 @@
 //         (moved -> 409 STATE_MOVED, nothing persisted), open / keep / supersede by fingerprint, runbook-only holds
 //         survive a clean computation, verdicts move active -> needs_reconfirmation (and never back by themselves),
 //         settlement only for a clean computation, decision_version never moves, a mid-way fault rolls back.
-//   ST-08 end (design §8.4): escalate keeps the hold open as runbook-only; release is admissible only after
-//         new_position_removed with no new position; superseded_by_new_confirmation only inside a confirm; claims
-//         released by an end can be re-claimed; `supersedes` ends and replaces in one transaction.
+//   ST-08 end (design §8.4): escalate keeps the hold open as runbook-only; release is decided INSIDE the transaction
+//         from THE open relationship_reconfirm row's recorded facts (PR-4 review B1: verdict new_position_removed,
+//         componentNewPositionCount 0 — facts_missing / new_position_present otherwise) and bound to the hold the
+//         caller names (`facts`, STALE facts_moved when another row is open); superseded_by_new_confirmation only
+//         inside a confirm; claims released by an end can be re-claimed; `supersedes` ends and replaces in one
+//         transaction.
 //   ST-09 re-confirm (design §8.3): UPDATE in place (same id, revision + 1, active, executed_execution_id cleared),
 //         admissible reasons only.
 //   ST-10 executions: begin -> running; finish succeeded stamps the bound continuations and the self-settling
@@ -73,6 +76,7 @@ const path = require('node:path')
 
 const LIB = path.join(__dirname, '..', 'lib')
 const kit = require(path.join(__dirname, 'support', 'stock-preparation-refresh-store-kit.cjs'))
+const { emptyIntentFor } = kit
 const storeModule = require(path.join(LIB, 'stock-preparation-continuation-store.cjs'))
 const pairing = require(path.join(LIB, 'stock-preparation-continuation-pairing.cjs'))
 const { readProjectRefreshState } = require(path.join(LIB, 'stock-preparation-refresh-state.cjs'))
@@ -165,7 +169,7 @@ async function confirmHold(w, hold, options = {}) {
     confirmedBy: PULLER,
     sourceIdentity,
     ...(options.input || {}),
-  }, { bumpWithin: bump.bumpWithin, ...(options.hooks || {}) })
+  }, { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin, ...(options.hooks || {}) })
 }
 
 // The kit's (shared with the real-DB cases): a relationship_reconfirm hold about one continuation.
@@ -199,9 +203,13 @@ function derivedState(w, { pilot = { enabled: true }, lock = FREE_LOCK } = {}) {
 test('ST-01 migrations 102 / 103: tables, vocabularies set-equal to the pure core, unique indexes, claim mirror, no DROP, no audit re-listing, the G10 / Q-B notes', () => {
   const sql102 = kit.readMigrationText(kit.MIGRATION_FILES.continuation)
   const sql103 = kit.readMigrationText(kit.MIGRATION_FILES.refreshState)
-  const both = `${sql102}\n${sql103}`
+  // Step 5 PR-8: REFRESH_STORE_TABLES names the change-plan table too (migration 104; its own suite pins it).
+  const sql104 = kit.readMigrationText(kit.MIGRATION_FILES.changePlan)
+  // Step 6a-1 (S6-1): REFRESH_STORE_TABLES names the intent journal too (migration 106; KIT-01 pins its shape).
+  const sql106 = kit.readMigrationText(kit.MIGRATION_FILES.recovery)
+  const both = `${sql102}\n${sql103}\n${sql104}\n${sql106}`
   for (const table of Object.values(T)) assert.ok(both.includes(`CREATE TABLE IF NOT EXISTS ${table} (`), table)
-  for (const sql of [sql102, sql103]) {
+  for (const sql of [sql102, sql103, sql104]) {
     assert.doesNotMatch(sql, /\bDROP\s+TABLE\b/i, 'forward migration must not drop tables')
     assert.match(sql, /up-only/, 'the header states the migration is up-only (no down())')
     assert.doesNotMatch(sql, /ADD CONSTRAINT integration_stock_prep_audit_action_check CHECK \(action IN \(/, 'D9: no audit vocabulary re-listing (the audit-migration test would elect this file)')
@@ -325,6 +333,7 @@ test('ST-04 confirm: statement order, rows, the read-back feeds the pure core, d
     ...scope, holdId: holdRow.id, echo: kit.echoOf(hold), basis: { kind: 'puller_confirmed_same_demand', note: '  same demand  ' }, confirmedBy: PULLER, sourceIdentity,
   }, {
     bumpWithin: bump.bumpWithin,
+    pilotWithin: kit.seedPilotWithin,
     auditWithin: async (trx, event) => { events.push({ trxIsHandle: typeof trx.selectOneForUpdate === 'function', event }) },
   })
   assert.equal(confirmed.revision, 1)
@@ -343,6 +352,13 @@ test('ST-04 confirm: statement order, rows, the read-back feeds the pure core, d
   assert.deepEqual(order, [
     'trx.selectOneForUpdate:refresh_state',
     'trx.selectOne:refresh_hold',
+    // PR-4 review N2: the project's open holds re-read under the lock (S25), the last read before the bump.
+    'trx.select:refresh_hold',
+    // PR-4 review N3: the unfinished executions re-read AFTER the bump (one read per unfinished status).
+    'trx.select:refresh_execution',
+    'trx.select:refresh_execution',
+    'trx.select:refresh_execution',
+    'trx.select:refresh_execution',
     'trx.insertOne:continuation',
     'trx.insertMany:continuation_member',
     'trx.updateRow:refresh_hold',
@@ -432,7 +448,7 @@ test('ST-05 confirm refusals: no bumpWithin, absent / resolved / foreign hold, k
   await expectError(store.confirmContinuation(base, {}), { status: 501, code: CODES.STORE_UNAVAILABLE, reason: 'bump_within_missing' })
   assert.equal(db.log.length, 0)
   const bump = kit.createFakeBumpWithin()
-  const hooks = { bumpWithin: bump.bumpWithin }
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
   // Absent hold -> STALE; another tenant's scope -> no state row -> STALE; a hold read under another tenant -> TENANT_MISMATCH.
   await expectError(store.confirmContinuation({ ...base, holdId: 'hold_nope' }, hooks), { status: 409, code: CODES.CONFIRM_STALE, reason: 'hold_absent' })
   await expectError(store.confirmContinuation({ ...base, tenantId: OTHER_TENANT }, hooks), { status: 409, code: CODES.TENANT_MISMATCH })
@@ -623,13 +639,20 @@ test('ST-08 end: escalate keeps the hold open runbook-only (a clean computation 
   // A reconfirm hold about it (structure_changed: not reconfirmable).
   await store.reconcileHolds({ ...scope, decisionVersionObserved: 1, holds: [reconfirmHoldFor(cont.id, { confirmable: false, verdict: 'structure_changed' })], verdicts: { [cont.id]: 'structure_changed' }, computation: computation() })
   const endBase = { ...scope, continuationId: cont.id, revision: 1, endedBy: PULLER }
-  const hooks = { bumpWithin: bump.bumpWithin }
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
   // superseded_by_new_confirmation is confirm-only; release is not admissible here (last verdict structure_changed).
   db.log.length = 0
   await expectError(store.endContinuation({ ...endBase, outcome: 'superseded_by_new_confirmation' }, hooks), { status: 409, code: CODES.END_OUTCOME_NOT_ADMISSIBLE, reason: 'outcome_confirm_only' })
   assert.equal(db.log.length, 0, 'refused before any statement')
-  const notAdmissible = await expectError(store.endContinuation({ ...endBase, outcome: 'release_to_normal_refresh', currentExpansionHoldsNoNewPosition: true }, hooks), { status: 409, code: CODES.END_OUTCOME_NOT_ADMISSIBLE, reason: 'last_verdict' })
+  const structureHold = db.rows(T.hold).find((row) => row.continuation_id === cont.id && row.status === 'open')
+  const notAdmissible = await expectError(store.endContinuation({ ...endBase, outcome: 'release_to_normal_refresh', facts: { holdId: structureHold.id, holdFingerprint: structureHold.fingerprint } }, hooks), { status: 409, code: CODES.END_OUTCOME_NOT_ADMISSIBLE, reason: 'last_verdict' })
   assert.equal(notAdmissible.details.lastVerdict, 'structure_changed')
+  assert.equal(notAdmissible.details.recordedVerdict, 'structure_changed')
+  // A release names the hold it decides from (PR-4 review B1): without `facts` it is 400 before any statement.
+  db.log.length = 0
+  await expectError(store.endContinuation({ ...endBase, outcome: 'release_to_normal_refresh' }, hooks), { status: 400, code: CODES.INPUT_INVALID })
+  await expectError(store.endContinuation({ ...endBase, outcome: 'escalate_special_repair', facts: { holdId: structureHold.id, holdFingerprint: structureHold.fingerprint } }, hooks), { status: 400, code: CODES.INPUT_INVALID })
+  assert.equal(db.log.length, 0, 'the facts shape is refused before any statement')
   await expectError(store.endContinuation({ ...endBase, outcome: 'made_up' }, hooks), { status: 400, code: CODES.INPUT_INVALID })
   await expectError(store.endContinuation({ ...endBase, revision: 2, outcome: 'escalate_special_repair' }, hooks), { status: 409, code: CODES.CONFIRM_STALE, reason: 'continuation_revision' })
   assert.equal(db.rows(T.continuation)[0].status, 'needs_reconfirmation', 'nothing ended')
@@ -664,21 +687,59 @@ test('ST-08 end: escalate keeps the hold open runbook-only (a clean computation 
   assert.equal(rows.continuations.length, 1)
   assert.equal(rows.continuations[0].status, 'ended')
   assert.equal(rows.members.length, 0)
-  // Released claims can be re-claimed: the same hold confirms again after the end.
+  // S25 inside the store (PR-4 review N2): while the runbook-only hold is OPEN, a confirm is refused under the
+  // lock — 409 CONFIRM_NOT_ALLOWED runbook_only_hold_open, nothing persisted, no bump.
   await seedHolds(w, [hold], { decisionVersionObserved: 2 })
+  {
+    const before = tablesSnapshot(db)
+    const bumpsBefore = bump.calls.length
+    const refused = await expectError(confirmHold(w, hold), { status: 409, code: CODES.CONFIRM_NOT_ALLOWED, reason: 'runbook_only_hold_open' })
+    assert.deepEqual(refused.details, { reason: 'runbook_only_hold_open', holdCount: 1, partial: false })
+    assert.equal(bump.calls.length, bumpsBefore, 'refused before the bump')
+    assert.equal(tablesSnapshot(db), before, 'nothing persisted')
+  }
+  // The owner-approved runbook closes the escalated hold (the one path out of S25; no store method writes it).
+  for (const row of db.tables.get(T.hold).values()) {
+    if (row.id === escalatedHold.id) { row.status = 'resolved'; row.resolution = 'runbook_closed' }
+  }
+  // Released claims can be re-claimed: the same hold confirms again after the end.
   const again = await confirmHold(w, hold)
   assert.equal(again.revision, 1)
   assert.equal(db.rows(T.continuation).filter((row) => row.claim_active).length, 1)
   assert.equal(db.rows(T.continuation).length, 2)
-  // release_to_normal_refresh: admissible after new_position_removed AND the caller's no-new-position assertion.
+  // release_to_normal_refresh (PR-4 review B1): decided INSIDE the transaction from THE open relationship_reconfirm
+  // row's recorded facts — never from the caller. A hold without the count: facts_missing; count 1:
+  // new_position_present; the hold named by `facts` no longer the open one (superseded by a later computation
+  // that still admits): STALE facts_moved; count 0 named by the caller: released.
   const live = db.rows(T.continuation).find((row) => row.claim_active)
-  await store.reconcileHolds({ ...scope, decisionVersionObserved: 3, holds: [reconfirmHoldFor(live.id, { confirmable: false, verdict: 'new_position_removed' })], verdicts: { [live.id]: 'new_position_removed' }, computation: computation() })
-  await expectError(store.endContinuation({ ...scope, continuationId: live.id, revision: 1, endedBy: PULLER, outcome: 'release_to_normal_refresh' }, hooks), { status: 409, code: CODES.END_OUTCOME_NOT_ADMISSIBLE, reason: 'new_position_present' })
-  const released = await store.endContinuation({ ...scope, continuationId: live.id, revision: 1, endedBy: PULLER, outcome: 'release_to_normal_refresh', currentExpansionHoldsNoNewPosition: true }, hooks)
+  const reconfirmWithCount = (count, extra = {}) => {
+    const h = reconfirmHoldFor(live.id, { confirmable: false, verdict: 'new_position_removed' })
+    h.detail = { ...h.detail, ...(count === undefined ? {} : { componentNewPositionCount: count }), ...extra }
+    h.fingerprint = require(path.join(LIB, 'stock-preparation-continuation-pairing.cjs')).holdFingerprint(h)
+    return h
+  }
+  const openReconfirm = () => db.rows(T.hold).find((row) => row.continuation_id === live.id && row.status === 'open')
+  const factsOf = (row) => ({ holdId: row.id, holdFingerprint: row.fingerprint })
+  const releaseBase = { ...scope, continuationId: live.id, revision: 1, endedBy: PULLER, outcome: 'release_to_normal_refresh' }
+  await store.reconcileHolds({ ...scope, decisionVersionObserved: 3, holds: [reconfirmWithCount(undefined)], verdicts: { [live.id]: 'new_position_removed' }, computation: computation() })
+  await expectError(store.endContinuation({ ...releaseBase, facts: factsOf(openReconfirm()) }, hooks), { status: 409, code: CODES.END_OUTCOME_NOT_ADMISSIBLE, reason: 'facts_missing' })
+  await store.reconcileHolds({ ...scope, decisionVersionObserved: 3, holds: [reconfirmWithCount(1)], verdicts: { [live.id]: 'new_position_removed' }, computation: computation() })
+  const present = await expectError(store.endContinuation({ ...releaseBase, facts: factsOf(openReconfirm()) }, hooks), { status: 409, code: CODES.END_OUTCOME_NOT_ADMISSIBLE, reason: 'new_position_present' })
+  assert.equal(present.details.componentNewPositionCount, 1)
+  const shown = openReconfirm()
+  // The next computation keeps count 0 but recomputes the hold (another fingerprint): the caller's facts are stale.
+  await store.reconcileHolds({ ...scope, decisionVersionObserved: 3, holds: [reconfirmWithCount(0)], verdicts: { [live.id]: 'new_position_removed' }, computation: computation() })
+  await expectError(store.endContinuation({ ...releaseBase, facts: factsOf(shown) }, hooks), { status: 409, code: CODES.CONFIRM_STALE, reason: 'facts_moved' })
+  await store.reconcileHolds({ ...scope, decisionVersionObserved: 3, holds: [reconfirmWithCount(0, { recomputed: true })], verdicts: { [live.id]: 'new_position_removed' }, computation: computation() })
+  await expectError(store.endContinuation({ ...releaseBase, facts: factsOf(shown) }, hooks), { status: 409, code: CODES.CONFIRM_STALE, reason: 'facts_moved' })
+  assert.equal(db.rows(T.continuation).find((row) => row.id === live.id).status, 'needs_reconfirmation', 'nothing released on stale facts')
+  const decidedFrom = openReconfirm()
+  const released = await store.endContinuation({ ...releaseBase, facts: factsOf(decidedFrom) }, hooks)
   assert.equal(released.holdsResolved, 1)
-  const releasedHold = db.rows(T.hold).find((row) => row.continuation_id === live.id)
+  const releasedHold = db.rows(T.hold).find((row) => row.id === decidedFrom.id)
   assert.equal(releasedHold.status, 'resolved')
   assert.equal(releasedHold.resolution, 'continuation_ended')
+  assert.equal(db.rows(T.hold).filter((row) => row.continuation_id === live.id && row.status === 'open').length, 0, 'the superseded recomputations stay superseded; the decided-from row is resolved')
   // `supersedes`: a new confirmation replaces a live continuation in ONE transaction (claims move with it).
   const w3 = await world()
   await seedHolds(w3, [w3.hold])
@@ -710,7 +771,7 @@ test('ST-09 re-confirm: UPDATE in place (same id, revision + 1, active, reason c
   const holdRow = db.rows(T.hold).find((row) => row.fingerprint === reconfirmHold.fingerprint)
   const newIdentity = { ...sourceIdentity, readPlanDigest: 'c'.repeat(64) }
   const base = { ...scope, continuationId: cont.id, revision: 1, holdId: holdRow.id, echo: kit.echoOf(reconfirmHold), confirmedBy: PULLER, sourceIdentity: newIdentity }
-  const hooks = { bumpWithin: bump.bumpWithin }
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
   await expectError(store.reconfirmContinuation({ ...base, revision: 3 }, hooks), { status: 409, code: CODES.CONFIRM_STALE, reason: 'continuation_revision' })
   await expectError(store.reconfirmContinuation({ ...base, echo: { ...base.echo, evidenceFingerprint: 'z'.repeat(64) } }, hooks), { status: 409, code: CODES.CONFIRM_STALE, reason: 'evidence_fingerprint' })
   await expectError(store.reconfirmContinuation(base, {}), { status: 501, code: CODES.STORE_UNAVAILABLE })
@@ -744,7 +805,7 @@ test('ST-10 executions: begin -> running; finish succeeded stamps the bound cont
   await seedHolds(w, [hold])
   const confirmed = await confirmHold(w, hold)
   const guard = { leaseRunId: 'run_1', leaseId: 'lease_1', fencingEpoch: 3, generation: 9, generationToken: 'tok_9' }
-  const begin = { ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_1', planDigest: 'plan_1', plannedCounts: { add: 2, update: 0, inactive: 0 }, refreshBinding: { continuations: [{ id: confirmed.continuationId, revision: 1 }], holdSetFingerprint: null }, startedBy: PULLER }
+  const begin = { ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_1', planDigest: 'plan_1', plannedCounts: { add: 2, update: 0, inactive: 0 }, refreshBinding: { continuations: [{ id: confirmed.continuationId, revision: 1 }], holdSetFingerprint: null }, startedBy: PULLER, intent: emptyIntentFor('plan_1') }
   await expectError(store.beginExecution({ ...begin, lane: 'large_apply_chunk' }), { status: 500, code: CODES.INPUT_INVALID })
   await expectError(store.beginExecution({ ...begin, guard: { ...guard, leaseId: '' } }), { status: 500, code: CODES.INPUT_INVALID })
   const execution = await store.beginExecution(begin)
@@ -806,7 +867,7 @@ test('ST1-a lock order (TD-23, PR-3a ST-1): a SETTLING finish locks the refresh-
   await seedHolds(w, [w.hold])
   const confirmed = await confirmHold(w, w.hold)
   const guard = { leaseRunId: 'run_1', leaseId: 'lease_1', fencingEpoch: 3, generation: 9, generationToken: 'tok_9' }
-  const begin = { ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_1', planDigest: 'plan_1', plannedCounts: { add: 0, update: 0, inactive: 0 }, refreshBinding: { continuations: [{ id: confirmed.continuationId, revision: 1 }], holdSetFingerprint: null }, startedBy: PULLER }
+  const begin = { ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_1', planDigest: 'plan_1', plannedCounts: { add: 0, update: 0, inactive: 0 }, refreshBinding: { continuations: [{ id: confirmed.continuationId, revision: 1 }], holdSetFingerprint: null }, startedBy: PULLER, intent: emptyIntentFor('plan_1') }
   const settling = await store.beginExecution(begin)
   db.log.length = 0
   await store.finishExecution({ ...scope, executionId: settling.id, status: 'succeeded', written: 0, attemptedWrites: 0, counts: { add: 0, update: 0, inactive: 0, failed: 0 }, settlement: { executionId: settling.id, generationToken: 'tok_9', sourceContentDigest: 'src_1', sheetMachineDigest: 'machine_1' } })
@@ -948,7 +1009,7 @@ test('ST-14 one consult snapshot (review X-1): every read in ONE transaction pin
   assert.deepEqual(log[1], ['trx.setTransactionIsolationLevel', 'repeatable read'], 'the pin is the transaction\'s FIRST statement')
   assert.deepEqual(log[log.length - 1], ['commit', null])
   const reads = log.slice(2, -1)
-  assert.equal(reads.length, 18, 'continuations x2, members x2, holds x2, states x2, executions (2 newest + 8 unfinished)')
+  assert.equal(reads.length, 24, 'continuations x2, members x2, holds x2, states x2, executions (2 newest + 2 newest settlement subjects (step 6a-1) + 8 unfinished), change plans (PR-8: 2 pending statuses x 2; the latest reviewed plan only once a review wrote its digest — review fix N3)')
   assert.ok(reads.every(([method]) => method === 'trx.select'), `every read on the transaction handle, none in autocommit: ${JSON.stringify(reads)}`)
   // readFirst: once, on THE transaction handle, after BEGIN + the pin, before any step-4 read.
   assert.equal(seen.length, 1)
@@ -997,7 +1058,7 @@ test('ST-15 end admissibility (review X-2, design §9.3 / §8.4): an ACTIVE cont
   await seedHolds(w, [hold])
   const confirmed = await confirmHold(w, hold)
   const id = confirmed.continuationId
-  const hooks = { bumpWithin: bump.bumpWithin }
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
   const endBase = { ...scope, continuationId: id, revision: 1, endedBy: PULLER }
   // (a) ACTIVE with an OPEN hold naming it: a content_changed verdict keeps the relationship active and raises a
   //     relationship_content_change hold. Only the status check stands between an escalation and ending an ACTIVE
@@ -1017,7 +1078,7 @@ test('ST-15 end admissibility (review X-2, design §9.3 / §8.4): an ACTIVE cont
   //      both outcomes the end transaction takes (supersede is confirm-only, ST-08), right after the continuation lock.
   await store.reconcileHolds({ ...scope, decisionVersionObserved: 1, holds: [], verdicts: { [id]: 'valid' }, computation: computation({ suspended: false }) })
   assert.equal(db.rows(T.hold).filter((row) => row.status === 'open').length, 0)
-  for (const extra of [{ outcome: 'escalate_special_repair' }, { outcome: 'release_to_normal_refresh', currentExpansionHoldsNoNewPosition: true }]) {
+  for (const extra of [{ outcome: 'escalate_special_repair' }, { outcome: 'release_to_normal_refresh', facts: { holdId: 'hold_named', holdFingerprint: 'f'.repeat(64) } }]) {
     const before = tablesSnapshot(db)
     const bumpsBefore = bump.calls.length
     db.log.length = 0
@@ -1064,6 +1125,11 @@ test('ST-15 end admissibility (review X-2, design §9.3 / §8.4): an ACTIVE cont
     'trx.selectOneForUpdate:refresh_state',
     'trx.selectOneForUpdate:continuation',
     'trx.select:refresh_hold',
+    // PR-4 review N3: the unfinished executions re-read right after the bump, before any write.
+    'trx.select:refresh_execution',
+    'trx.select:refresh_execution',
+    'trx.select:refresh_execution',
+    'trx.select:refresh_execution',
     'trx.updateRow:continuation',
     'trx.updateRow:continuation_member',
     'trx.updateRow:refresh_hold',
@@ -1211,6 +1277,133 @@ test('ST-17 the reviewer\'s ANCESTOR counterexample (review round 2): over the F
     const next = F.plan(scenario.expansion, complete, { continuation: F.continuationInput({ pilot, demandEvidence, ...slice }) })
     const touched = next.decisions.filter((decision) => oldKeys.has(decision.idempotencyKey) && ['add', 'update', 'inactive'].includes(decision.decision))
     assert.deepEqual(touched.map((decision) => decision.decision), [], `pilot ${pilot}: no write to the four old rows`)
+  }
+})
+
+// ── ST-18..ST-21: hermetic kills for the PR-4 delta mutants (step-4 review follow-ups, item 8; #6565 delta N-2/N-3) ──
+
+// Two confirmed relationships on one scope: A (the canonical candidate) and B (a disjoint one).
+async function twoRelationships(w) {
+  const disjoint = kit.disjointCandidateHold(w.hold, { parentId: 'Z-001', suffix: '_st18' })
+  await seedHolds(w, [w.hold, disjoint])
+  const idA = (await confirmHold(w, w.hold)).continuationId
+  const idB = (await confirmHold(w, disjoint)).continuationId
+  return { idA, idB }
+}
+
+const decisionVersionOf = (w) => (w.db.rows(T.state)[0] ? w.db.rows(T.state)[0].decision_version : 0)
+
+// A relationship_reconfirm hold about `continuationId` recording `count` new positions (verdict new_position_removed).
+function reconfirmWithCountFor(continuationId, count) {
+  const h = reconfirmHoldFor(continuationId, { confirmable: false, verdict: 'new_position_removed' })
+  h.detail = { ...h.detail, componentNewPositionCount: count }
+  h.fingerprint = pairing.holdFingerprint(h)
+  return h
+}
+
+test('ST-18 (M2) a release decides ONLY from the continuation\'s OWN open relationship_reconfirm row: A needs re-confirmation with no open row, B has an admissible one — end(A, release) naming B\'s row is 409 no_open_hold, byte-identical to naming an unknown id; nothing persisted, no bump; B itself releases (control)', async () => {
+  const w = await world()
+  const { store, db, scope, bump } = w
+  const { idA, idB } = await twoRelationships(w)
+  const holdB = reconfirmWithCountFor(idB, 0)
+  await store.reconcileHolds({ ...scope, decisionVersionObserved: decisionVersionOf(w), holds: [holdB], verdicts: { [idA]: 'new_position_removed', [idB]: 'new_position_removed' }, computation: computation() })
+  const rowA = db.rows(T.continuation).find((row) => row.id === idA)
+  assert.equal(rowA.status, 'needs_reconfirmation', 'A needs re-confirmation by its verdict')
+  assert.equal(db.rows(T.hold).filter((row) => row.status === 'open' && row.continuation_id === idA).length, 0, 'A has NO open row of its own')
+  const rowB = db.rows(T.hold).find((row) => row.status === 'open' && row.continuation_id === idB)
+  assert.ok(rowB, 'B has its admissible open row')
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
+  const endA = (facts) => store.endContinuation({ ...scope, continuationId: idA, revision: 1, endedBy: PULLER, outcome: 'release_to_normal_refresh', facts }, hooks)
+  const before = tablesSnapshot(db)
+  const bumpsBefore = bump.calls.length
+  const namingB = await expectError(endA({ holdId: rowB.id, holdFingerprint: rowB.fingerprint }), { status: 409, code: CODES.END_OUTCOME_NOT_ADMISSIBLE, reason: 'no_open_hold' })
+  const namingUnknown = await expectError(endA({ holdId: 'hold_st18_unknown', holdFingerprint: 'f'.repeat(64) }), { status: 409, code: CODES.END_OUTCOME_NOT_ADMISSIBLE, reason: 'no_open_hold' })
+  assert.equal(JSON.stringify({ m: namingB.message, d: namingB.details }), JSON.stringify({ m: namingUnknown.message, d: namingUnknown.details }), 'no oracle: naming another relationship\'s row answers exactly as an unknown id')
+  assert.equal(bump.calls.length, bumpsBefore, 'refused before the bump')
+  assert.equal(tablesSnapshot(db), before, 'nothing persisted')
+  assert.equal(db.rows(T.continuation).find((row) => row.id === idA).status, 'needs_reconfirmation', 'A still protected')
+  assert.equal(db.rows(T.continuation).find((row) => row.id === idA).claim_active, true)
+  // Control: B's own row IS admissible — B releases.
+  const released = await store.endContinuation({ ...scope, continuationId: idB, revision: 1, endedBy: PULLER, outcome: 'release_to_normal_refresh', facts: { holdId: rowB.id, holdFingerprint: rowB.fingerprint } }, hooks)
+  assert.equal(released.holdsResolved, 1)
+})
+
+test('ST-19 (M3c) S25 on the RELEASE: while A\'s escalated hold is open runbook-only, B\'s otherwise admissible release is 409 runbook_only_hold_open { holdCount: 1 } — refused before the bump, nothing persisted', async () => {
+  const w = await world()
+  const { store, db, scope, bump } = w
+  const { idA, idB } = await twoRelationships(w)
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
+  // A: a structure_changed reconfirm row, then escalated (its row stays OPEN, runbook-only).
+  await store.reconcileHolds({ ...scope, decisionVersionObserved: decisionVersionOf(w), holds: [reconfirmHoldFor(idA, { confirmable: false, verdict: 'structure_changed' })], verdicts: { [idA]: 'structure_changed' }, computation: computation() })
+  await store.endContinuation({ ...scope, continuationId: idA, revision: 1, endedBy: PULLER, outcome: 'escalate_special_repair' }, hooks)
+  // B: an admissible reconfirm row (count 0). The computation keeps A's runbook-only row open.
+  await store.reconcileHolds({ ...scope, decisionVersionObserved: decisionVersionOf(w), holds: [reconfirmWithCountFor(idB, 0)], verdicts: { [idB]: 'new_position_removed' }, computation: computation() })
+  assert.equal(db.rows(T.hold).filter((row) => row.status === 'open' && row.runbook_only === true).length, 1, 'A\'s escalated row is open runbook-only')
+  const rowB = db.rows(T.hold).find((row) => row.status === 'open' && row.continuation_id === idB)
+  const before = tablesSnapshot(db)
+  const bumpsBefore = bump.calls.length
+  const refused = await expectError(store.endContinuation({ ...scope, continuationId: idB, revision: 1, endedBy: PULLER, outcome: 'release_to_normal_refresh', facts: { holdId: rowB.id, holdFingerprint: rowB.fingerprint } }, hooks), { status: 409, code: CODES.END_OUTCOME_NOT_ADMISSIBLE, reason: 'runbook_only_hold_open' })
+  assert.equal(refused.details.holdCount, 1)
+  assert.equal(refused.details.partial, false)
+  assert.equal(bump.calls.length, bumpsBefore, 'refused before the bump')
+  assert.equal(tablesSnapshot(db), before, 'nothing persisted')
+})
+
+test('ST-20 (M4) the confirm re-reads the executions AFTER the bump: (i) a running execution + the lock refusing => the lock\'s 409 WRITE_LOCKED and no execution read; (ii) a failed execution + a free bump => 409 RECOVERY_PENDING after ONE bump, rolled back', async () => {
+  // (i)
+  {
+    const w = await world()
+    const { store, db, scope, bump } = w
+    await seedHolds(w, [w.hold])
+    const guard = { leaseRunId: 'run_st20', leaseId: 'lease_st20', fencingEpoch: 3, generation: 9, generationToken: 'tok_9' }
+    await store.beginExecution({ ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_st20', planDigest: 'plan_st20', plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [] }, startedBy: PULLER, intent: emptyIntentFor('plan_st20') })
+    const before = tablesSnapshot(db)
+    bump.refuseWith(kit.writeLockedError())
+    db.log.length = 0
+    await expectError(confirmHold(w, w.hold), { status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED' })
+    assert.equal(statementsOf(db).some((statement) => statement.endsWith(':refresh_execution')), false, `(i) no execution read before the bump: ${statementsOf(db).join(' ')}`)
+    assert.equal(db.log[db.log.length - 1][0], 'rollback')
+    assert.equal(tablesSnapshot(db), before, '(i) nothing persisted')
+  }
+  // (ii)
+  {
+    const w = await world()
+    const { store, db, scope, bump } = w
+    await seedHolds(w, [w.hold])
+    const guard = { leaseRunId: 'run_st20b', leaseId: 'lease_st20b', fencingEpoch: 3, generation: 9, generationToken: 'tok_9' }
+    const execution = await store.beginExecution({ ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_st20b', planDigest: 'plan_st20b', plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [] }, startedBy: PULLER, intent: emptyIntentFor('plan_st20b') })
+    await store.finishExecution({ ...scope, executionId: execution.id, status: 'failed', written: 0, attemptedWrites: 1 })
+    const before = tablesSnapshot(db)
+    const bumpsBefore = bump.calls.length
+    const refused = await expectError(confirmHold(w, w.hold), { status: 409, code: CODES.RECOVERY_PENDING })
+    assert.equal(refused.details.openExecutions, 1)
+    assert.equal(bump.calls.length, bumpsBefore + 1, '(ii) the bump ran first')
+    assert.equal(db.log[db.log.length - 1][0], 'rollback')
+    assert.equal(tablesSnapshot(db), before, '(ii) nothing persisted')
+  }
+})
+
+test('ST-21 (M7) a COMMIT-time failure is mapped: an untyped SQLSTATE error => 503 STORE_FAILED { operation: commit, sqlState }; a connection error => 503 commit without sqlState; a typed error passes as itself — nothing persisted in each case', async () => {
+  for (const [label, fault, expect] of [
+    ['42501', Object.assign(new Error('deferred'), { code: '42501' }), { status: 503, code: CODES.STORE_FAILED, sqlState: '42501' }],
+    ['ECONNRESET', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), { status: 503, code: CODES.STORE_FAILED, sqlState: undefined }],
+    ['typed', Object.assign(new Error('typed'), { status: 409, code: 'STOCK_PREP_ST21_TYPED' }), { status: 409, code: 'STOCK_PREP_ST21_TYPED' }],
+  ]) {
+    const w = await world()
+    const { db } = w
+    await seedHolds(w, [w.hold])
+    const before = tablesSnapshot(db)
+    db.faults.commit = fault
+    const error = await expectError(confirmHold(w, w.hold), { status: expect.status, code: expect.code })
+    if (expect.code === CODES.STORE_FAILED) {
+      assert.equal(error.details.operation, 'commit', label)
+      assert.equal(error.details.sqlState, expect.sqlState, label)
+      assert.equal(error.details.partial, false, label)
+      assert.equal(JSON.stringify({ m: error.message, d: error.details }).includes('socket hang up'), false, `${label}: no driver text`)
+    } else {
+      assert.equal(error, fault, `${label}: the typed error itself`)
+    }
+    assert.equal(tablesSnapshot(db), before, `${label}: nothing persisted`)
   }
 })
 

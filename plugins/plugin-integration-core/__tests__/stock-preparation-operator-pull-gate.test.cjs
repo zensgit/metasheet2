@@ -484,7 +484,10 @@ function mountWithSource({
   const logLines = []
   httpRoutes.registerIntegrationRoutes({
     context,
-    services,
+    // Batch-refresh step 4 PR-3b: the large expansion start / run / plan / approve consult the REAL refresh governance
+    // (support/stock-preparation-refresh-governance-wiring.cjs) right after their pilot gate — a not-governed project
+    // pays one consult and is served exactly as before; an unwired deployment would be 501 by name.
+    services: require('./support/stock-preparation-refresh-governance-wiring.cjs').withRefreshGovernance(services),
     logger: { info(message, detail) { logLines.push({ message, detail }) }, warn() {}, error() {} },
   })
   return {
@@ -1307,8 +1310,20 @@ async function theFloorOperatorNoLongerPullsAndThePullerDoes() {
     pullTier.map((entry) => entry.capability).sort(),
     // S3 fix round 1 (R6): + the overview ENSURE — creating the read-only overview is provisioning, the
     // PULL tier's (R-35), so the OPERATE refresh no longer creates it.
-    ['projectOverview.ensure', 'projectTarget.archive', 'projectTarget.create', 'projectTarget.restore'],
-    'P-14: exactly four PULL-tier manifest capabilities — create, archive, restore, overview ensure',
+    [
+      'projectOverview.ensure', 'projectTarget.archive', 'projectTarget.create', 'projectTarget.restore',
+      // Batch-refresh step 4 PR-4 (R-59, D-14): the puller confirms — the six refresh routes (the private hold page,
+      // the evidence behind a hold, a relationship's detail, confirm / 「暂不处理」 / end) are PULL members.
+      'refresh.confirm', 'refresh.continuation', 'refresh.end', 'refresh.evidence', 'refresh.holds', 'refresh.keep',
+      // Batch-refresh step 5 PR-8 (R-63): the change plan — its page, its confirm and the review (the puller reviews).
+      'refresh.changePlan', 'refresh.changePlanConfirm', 'refresh.reviewComplete',
+      // Batch-refresh step 6a-2 (R-91): the puller lists the executions and recovers one (close-unverified stays ADMIN).
+      'refresh.executions', 'refresh.recover',
+      // 人工补充行 B4 fix round 1 (OQ4; R-68): the puller READS the per-sheet switch and the last pull's reminder (the
+      // SET stays ADMIN, OQ6).
+      'projectTarget.manualRowsRead',
+    ].sort(),
+    'P-14: exactly sixteen PULL-tier manifest capabilities — create, archive, restore, the manual-rows switch read, overview ensure, the six refresh routes, the three change-plan routes and the two recovery routes',
   )
   for (const entry of pullTier) {
     for (const [user, expected, who] of [

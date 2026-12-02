@@ -5,7 +5,9 @@ import type {
   StockPreparationPersistUnitOfWorkInput,
 } from '../types/plugin'
 import { validateStockPreparationPersistUnitOfWorkInput } from './stock-preparation-persist-unit-of-work'
-import { refusePluginWriteFenceOnUnfencedSurface, resolvePluginWriteFence } from './plugin-write-fence'
+import {
+  readPluginWriteCondition, refusePluginWriteConditionOnSurface, refusePluginWriteFenceOnUnfencedSurface, resolvePluginWriteFence,
+} from './plugin-write-fence'
 import {
   StockPreparationProjectSheetGrantError,
   isStockPreparationProjectSheetObjectId,
@@ -680,6 +682,19 @@ export function createPluginScopedMultitableApi(
               await hooks.assertObjectScope?.({ pluginName, projectId, objectId })
               return surface.ensureMissingObjectFields({ ...rest, projectId, objectId } as typeof input)
             },
+            // Y7 review MEDIUM-2: the max field order read — exposed iff the host's surface has it (the optional-
+            // capability idiom), and object-scoped like every other read inside the tx (read-once values).
+            ...(typeof surface.readObjectMaxFieldOrder === 'function'
+              ? {
+                  readObjectMaxFieldOrder: async (input: Parameters<NonNullable<MultitableRepairTransactionSurface['readObjectMaxFieldOrder']>>[0]) => {
+                    const projectId = input.projectId
+                    const objectId = input.objectId
+                    assertProjectIdAllowedForPlugin(pluginName, projectId)
+                    await hooks.assertObjectScope?.({ pluginName, projectId, objectId })
+                    return surface.readObjectMaxFieldOrder!({ projectId, objectId })
+                  },
+                }
+              : {}),
           }
           return fn(scoped)
         })
@@ -1000,6 +1015,48 @@ export function createPluginScopedMultitableApi(
         if (typeof multitable.provisioning.findObjectView !== 'function') return null
         return multitable.provisioning.findObjectView({ ...rest, projectId, objectId } as typeof input)
       },
+      // 批次标识 BI-5: the landing promotion (a WRITE of one view's created_at) and the values-free layout read. Both
+      // are exposed iff the host exposes them (the optional-capability idiom of `ensureSystemBase` above) and take
+      // exactly the gates of `findObjectView` / the object-keyed writes: project namespace (pure), the overview object
+      // refused (pure, before any IO — its views and layout are the overview module's), then object scope; values are
+      // read ONCE and the checked values are what the host receives. Not plugin-name gated: they act only on an
+      // object the scope hook attributes to the caller.
+      ...(typeof multitable.provisioning?.promoteObjectViewToFirst === 'function'
+        ? {
+            promoteObjectViewToFirst: async (
+              input: Parameters<NonNullable<MultitableAPI['provisioning']['promoteObjectViewToFirst']>>[0],
+            ) => {
+              const projectId = input.projectId
+              const objectId = input.objectId
+              const viewLogicalId = input.viewLogicalId
+              assertProjectIdAllowedForPlugin(pluginName, projectId)
+              refuseOverviewObjectStructureWrite(objectId)
+              await hooks.assertObjectScope?.({ pluginName, projectId, objectId })
+              return multitable.provisioning.promoteObjectViewToFirst!({ projectId, objectId, viewLogicalId })
+            },
+          }
+        : {}),
+      ...(typeof multitable.provisioning?.describeObjectSheetLayout === 'function'
+        ? {
+            describeObjectSheetLayout: async (
+              input: Parameters<NonNullable<MultitableAPI['provisioning']['describeObjectSheetLayout']>>[0],
+            ) => {
+              const projectId = input.projectId
+              const objectId = input.objectId
+              const candidateViewLogicalIds = input.candidateViewLogicalIds
+              const leftInsertCount = input.leftInsertCount
+              assertProjectIdAllowedForPlugin(pluginName, projectId)
+              refuseOverviewObjectStructureWrite(objectId)
+              await hooks.assertObjectScope?.({ pluginName, projectId, objectId })
+              return multitable.provisioning.describeObjectSheetLayout!({
+                projectId,
+                objectId,
+                candidateViewLogicalIds: Array.isArray(candidateViewLogicalIds) ? [...candidateViewLogicalIds] : candidateViewLogicalIds,
+                leftInsertCount,
+              })
+            },
+          }
+        : {}),
       patchObjectFieldProperty: async (input) => {
         // Fix round 1 (read-once): the checked values are the forwarded values (see ensureMissingObjectFields).
         const projectId = input.projectId
@@ -1087,6 +1144,8 @@ export function createPluginScopedMultitableApi(
       // otherwise, before any scope work) and forwarded only in its host-resolved form — the core write path
       // honours nothing else. Absent -> the write is exactly what it was.
       createRecord: async (input) => {
+        // #6812 review P2: only patchRecord takes a write condition; here it is refused, never dropped.
+        refusePluginWriteConditionOnSurface(input, 'records.createRecord')
         const writeFence = resolvePluginWriteFence(pluginName, (input as { writeFence?: unknown }).writeFence)
         const sheetId = input.sheetId
         await assertSheetScopeOnce(sheetId)
@@ -1100,14 +1159,21 @@ export function createPluginScopedMultitableApi(
       },
       patchRecord: async (input) => {
         const writeFence = resolvePluginWriteFence(pluginName, (input as { writeFence?: unknown }).writeFence)
+        // #6812 review P2: the host-minted write condition, read once, listed plugins only; the core re-decides it inside
+        // the write transaction and refuses anything the host did not mint.
+        const writeCondition = readPluginWriteCondition(pluginName, input)
         const sheetId = input.sheetId
         await assertSheetScopeOnce(sheetId)
         await refuseGenericOverviewRecordWrite(sheetId)
-        return multitable.records.patchRecord({ ...copyInputValuesExcept(input, ['sheetId', 'writeFence']), sheetId, ...(writeFence ? { writeFence } : {}) } as unknown as typeof input)
+        return multitable.records.patchRecord({
+          ...copyInputValuesExcept(input, ['sheetId', 'writeFence', 'writeCondition']), sheetId,
+          ...(writeFence ? { writeFence } : {}), ...(writeCondition !== undefined ? { writeCondition } : {}),
+        } as unknown as typeof input)
       },
       deleteRecord: async (input) => {
         // PR #6501 round 6 (S2): delete implements no fence — a `writeFence` here is refused, never dropped.
         refusePluginWriteFenceOnUnfencedSurface(input, 'records.deleteRecord')
+        refusePluginWriteConditionOnSurface(input, 'records.deleteRecord')
         const sheetId = input.sheetId
         await assertSheetScopeOnce(sheetId)
         await refuseGenericOverviewRecordWrite(sheetId)
@@ -1132,11 +1198,13 @@ export function createPluginScopedMultitableApi(
             stockPreparationOverview: {
               createRecord: async (input: { projectId: string; data: Record<string, unknown> }) => {
                 refusePluginWriteFenceOnUnfencedSurface(input, 'records.stockPreparationOverview.createRecord')
+                refusePluginWriteConditionOnSurface(input, 'records.stockPreparationOverview.createRecord')
                 const sheetId = await resolveOverviewRecordsSheet(input?.projectId)
                 return multitable.records.createRecord({ sheetId, data: input.data })
               },
               patchRecord: async (input: { projectId: string; recordId: string; changes: Record<string, unknown>; expectedVersion?: number }) => {
                 refusePluginWriteFenceOnUnfencedSurface(input, 'records.stockPreparationOverview.patchRecord')
+                refusePluginWriteConditionOnSurface(input, 'records.stockPreparationOverview.patchRecord')
                 const sheetId = await resolveOverviewRecordsSheet(input?.projectId)
                 return multitable.records.patchRecord({
                   sheetId,
@@ -1147,6 +1215,7 @@ export function createPluginScopedMultitableApi(
               },
               deleteRecord: async (input: { projectId: string; recordId: string }) => {
                 refusePluginWriteFenceOnUnfencedSurface(input, 'records.stockPreparationOverview.deleteRecord')
+                refusePluginWriteConditionOnSurface(input, 'records.stockPreparationOverview.deleteRecord')
                 const sheetId = await resolveOverviewRecordsSheet(input?.projectId)
                 return multitable.records.deleteRecord({ sheetId, recordId: input.recordId })
               },

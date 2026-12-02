@@ -29,6 +29,10 @@ const { createConfirmationDecisionReconcileLease } = require('./lib/stock-prepar
 const { createStockPreparationProjectWriteLock } = require('./lib/stock-preparation-project-write-lock.cjs')
 const { createStockPreparationContinuationStore } = require('./lib/stock-preparation-continuation-store.cjs')
 const { createStockPreparationRefreshGovernance } = require('./lib/stock-preparation-refresh-governance.cjs')
+const { createStockPreparationGovernedSheetProbe } = require('./lib/stock-preparation-governed-sheet-probe.cjs')
+const { createStockPreparationPullBatchStore } = require('./lib/stock-preparation-pull-batch-store.cjs')
+const { createStockPreparationComponentRulingStore } = require('./lib/stock-preparation-component-ruling-store.cjs')
+const { createStockPreparationSheetRepairStore } = require('./lib/stock-preparation-sheet-repair-store.cjs')
 const { createB2aOperationClaim } = require('./lib/b2a-trial-registry.cjs')
 const {
   createStockPreparationPackInstallStore,
@@ -96,6 +100,10 @@ let stockPreparationConfirmationDecisionLease = null
 let stockPreparationProjectWriteLock = null
 let stockPreparationContinuationStore = null
 let stockPreparationRefreshGovernance = null
+let stockPreparationGovernedSheetProbe = null
+let stockPreparationPullBatchStore = null
+let stockPreparationComponentRulingStore = null
+let stockPreparationSheetRepairStore = null
 let b2aOperationClaim = null
 let readSourceCompositionConfigStore = null
 let bridgeAgentChecklistStore = null
@@ -112,6 +120,11 @@ let stockPreparationSqlServerRuntime = null
 let stockPreparationRuntimeDatabase = null
 let stopYidaOwnerRuntime = null
 let stopYidaInitializationRuntime = null
+let stopYidaConnectionTestRuntime = null
+let stopYidaReconciliationRuntime = null
+// R-69 1b-ii: the unbind of the IntegrationRunPort registered with the host (null when the host did not offer
+// the capability — only plugin-integration-core receives it — or before activate).
+let unbindIntegrationRunPort = null
 
 function buildCapabilityStatus() {
   return {
@@ -123,6 +136,7 @@ function buildCapabilityStatus() {
     deadLetters: Boolean(deadLetterStore),
     deadLetterReplay: Boolean(pipelineRunner && typeof pipelineRunner.replayDeadLetter === 'function'),
     staging: Boolean(stagingInstaller),
+    governedSheetProbe: Boolean(stockPreparationGovernedSheetProbe),
     stockPreparationSqlServerSealedSnapshot:
       Boolean(stockPreparationSqlServerRuntime),
   }
@@ -377,6 +391,26 @@ module.exports = {
       projectTargetStore: stockPreparationProjectTargetStore,
       projectWriteLock: stockPreparationProjectWriteLock,
     })
+    // Batch-refresh step 4 PR-6 (design §7.1 rows 17-18, D-21): the GOVERNED-SHEET PROBE for the generic configured
+    // writers — the pipelines target adapter and the ERP feedback writer below, and the C6 write-source the routes
+    // build (services). Built from the SAME continuation store and registry store the governance reads, so
+    // "governed" means one thing in the codebase; it answers by SHEET (a generic writer holds nothing else). A read
+    // that fails refuses the write (503), never "not governed".
+    stockPreparationGovernedSheetProbe = createStockPreparationGovernedSheetProbe({
+      continuationStore: stockPreparationContinuationStore,
+      projectTargetStore: stockPreparationProjectTargetStore,
+    })
+    // 批次标识 BI-1b (migration 105; register R-65): the pull-batch ledger (首次批次 / 本次拉取). The routes hand it to a
+    // lane only while the pull-batch switch is exactly 'true' (read per request); off, nothing ever touches it.
+    stockPreparationPullBatchStore = createStockPreparationPullBatchStore({ db })
+    // Batch-refresh step 6d-1b (migration 107; register R-91): the component ruling ledger — the admin's recorded
+    // acknowledgement that a doubled-sheet remnant is no longer separately ordered. The census / acknowledgement routes
+    // and readiness v5's remnant check read it; absent (no SQL db) the acknowledgement routes answer 501 by name.
+    stockPreparationComponentRulingStore = createStockPreparationComponentRulingStore({ db })
+    // Batch-refresh step 6d-2a (migration 108; register R-91): the doubled-sheet repair ledger — run rows with their
+    // backup and the one-shot claims. The repair routes reach it only while the repair switch is exactly 'true' (read per
+    // request); pilot readiness v7 (S6-5b, no_open_sheet_repair_run) READS its open runs whatever the switch says.
+    stockPreparationSheetRepairStore = createStockPreparationSheetRepairStore({ db })
     // HG v1.2 PR-C: DB-enforced one-shot source-read operation claim (migration 078). Built here so
     // the B2a guard's `sourceReadOperationLimit: 1` is a PRIMARY KEY, not a read-then-write over the
     // plugin kv store — whose `set` is an unconditional upsert and cannot decide a race between two
@@ -395,7 +429,7 @@ module.exports = {
       .registerAdapter('erp:k3-wise-sqlserver', createK3WiseSqlServerChannelFactory({ queryExecutor: sqlServerQueryExecutor }), { metadata: K3_WISE_SQLSERVER_ADAPTER_METADATA })
       .registerAdapter('bridge:legacy-sql-readonly', createBridgeAgentReadonlyAdapterFactory(), { metadata: BRIDGE_READONLY_ADAPTER_METADATA })
       .registerAdapter('metasheet:staging', createMetaSheetStagingSourceAdapterFactory({ context }), { metadata: METASHEET_STAGING_ADAPTER_METADATA })
-      .registerAdapter('metasheet:multitable', createMetaSheetMultitableTargetAdapterFactory({ context }), { metadata: METASHEET_MULTITABLE_ADAPTER_METADATA })
+      .registerAdapter('metasheet:multitable', createMetaSheetMultitableTargetAdapterFactory({ context, governedSheetProbe: stockPreparationGovernedSheetProbe }), { metadata: METASHEET_MULTITABLE_ADAPTER_METADATA })
       .registerAdapter('data-source:sql-readonly', createDataSourceSqlReadonlySourceAdapterFactory({ context }), { metadata: DATA_SOURCE_SQL_READONLY_ADAPTER_METADATA })
       .registerAdapter('data-source:sql-write-gated', createDataSourceSqlWriteGatedTargetAdapterFactory({ context }), { metadata: DATA_SOURCE_SQL_WRITE_GATED_ADAPTER_METADATA })
     pipelineRegistry = createPipelineRegistry({ db })
@@ -408,6 +442,8 @@ module.exports = {
     erpFeedbackWriter = createErpFeedbackWriter({
       context,
       logger,
+      // PR-6: a governed stock-prep sheet is refused before any feedback write.
+      governedSheetProbe: stockPreparationGovernedSheetProbe,
     })
     stagingInstaller = {
       listStagingDescriptors,
@@ -446,6 +482,16 @@ module.exports = {
       // Assigned earlier in this same activation, before this call. Null on a DORMANT deployment,
       // where the runner's fence returns before it is ever read.
       b2aOperationClaim,
+      // R-69 1c: one integration.run_finished summary per api / manual / replay run, after finishRun, through the
+      // host's publish port (offered to this plugin only; absent on an older host ⇒ nothing is published).
+      // INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED (exact 'true') is read before anything is built. R-69 is OPEN.
+      notifyRunFinished: require('./lib/integration-run-events.cjs').createRunFinishedNotifier({
+        publish: context.services && context.services.integrationRunEvents
+          && typeof context.services.integrationRunEvents.publish === 'function'
+          ? (summary, route) => context.services.integrationRunEvents.publish(summary, route)
+          : null,
+        logger,
+      }),
     })
 
     try {
@@ -497,7 +543,7 @@ module.exports = {
       res.json(buildHealthPayload())
     })
     registeredRoutes.push('GET /api/integration/health')
-    registeredRoutes.push(...registerIntegrationRoutes({
+    const integrationRoutes = registerIntegrationRoutes({
       context,
       logger,
       services: {
@@ -567,6 +613,10 @@ module.exports = {
         stockPreparationProjectWriteLock,
         stockPreparationContinuationStore,
         stockPreparationRefreshGovernance,
+        stockPreparationGovernedSheetProbe,
+        stockPreparationPullBatchStore,
+        stockPreparationComponentRulingStore,
+        stockPreparationSheetRepairStore,
         b2aOperationClaim,
         readSourceCompositionConfigStore,
         bridgeAgentChecklistStore,
@@ -580,10 +630,24 @@ module.exports = {
           ? { stockPreparationSqlServerRuntime }
           : {}),
       },
-    }))
+    })
+    registeredRoutes.push(...integrationRoutes)
 
     // --- Cross-plugin communication --------------------------------------
     context.communication.register(COMMUNICATION_NAMESPACE, buildCommunicationApi())
+
+    // --- R-69 1b-ii: IntegrationRunPort (plugin → host) --------------------
+    // The core `run_integration_job` action reaches the SAME governed entries the HTTP handlers run
+    // (runGovernedStockPrepPull / runGovernedPipeline) through this port — never through
+    // buildCommunicationApi(), never by HTTP, never with a runAs or write-lifecycle marker of its own. Only the
+    // host offers `services.integrationRun`, and only to this plugin. Dry-run only; R-69 is OPEN.
+    const integrationRun = context.services && context.services.integrationRun
+    if (integrationRun && typeof integrationRun.register === 'function' && integrationRoutes.governedEntries) {
+      const { createIntegrationRunPort } = require('./lib/integration-run-port.cjs')
+      unbindIntegrationRunPort = integrationRun.register(createIntegrationRunPort({
+        governedEntries: integrationRoutes.governedEntries,
+      }))
+    }
 
     logger.info(`[${PLUGIN_ID}] activated (${PLUGIN_PHASE}). routes=${registeredRoutes.length}`)
     // Only the host receives these actual factories. Never publish them, their
@@ -596,9 +660,31 @@ module.exports = {
         throw new Error('YIDA_OWNER_RUNTIME_UNAVAILABLE')
       }
       const { createYidaOwnerRuntimeBinding } = await import('./lib/yida-owner-runtime-factory.mjs')
-      const binding = createYidaOwnerRuntimeBinding({ db, security: Object.freeze({
+      const ownerSecurity = Object.freeze({
         encrypt: security.encrypt.bind(security), decrypt: security.decrypt.bind(security),
-      }) })
+      })
+      // YiDa 发料确认日期回写 (design baseline v2.3 §7.3, slice Y9): one more frozen capability, assembled from what this
+      // plugin already owns — its db (ledger / audit / trace reads, the trace insert), the project-sheet registry, the
+      // sheet write lease and its own multitable records + provisioning. The host supplies the live re-check per call.
+      // Default OFF: every run reads INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED (exact 'true') first.
+      // Fails SOFT: a capability that cannot be assembled leaves only the write-back inactive (the send binding is the
+      // original two-member one, the recovery route answers its generic 404) and never takes the owner runtime down.
+      let issueConfirmWriteback = null
+      try {
+        const { createIssueConfirmWritebackCapability } = await import('./lib/yida-issue-confirm-writeback-ports.mjs')
+        issueConfirmWriteback = createIssueConfirmWritebackCapability({
+          db,
+          security: ownerSecurity,
+          projectTargetStore: stockPreparationProjectTargetStore,
+          projectWriteLock: stockPreparationProjectWriteLock,
+          multitable: () => (context.api && context.api.multitable) || null,
+          logger,
+        })
+      } catch {
+        if (typeof logger.warn === 'function') logger.warn(`[${PLUGIN_ID}] YIDA_ISSUE_CONFIRM_WRITEBACK_INACTIVE`)
+      }
+      const binding = createYidaOwnerRuntimeBinding({ db, security: ownerSecurity,
+        ...(issueConfirmWriteback ? { issueConfirmWriteback } : {}) })
       const handle = await yidaOwnerRuntime.activate(binding)
       if (!handle || typeof handle.stop !== 'function') throw new Error('YIDA_OWNER_RUNTIME_UNAVAILABLE')
       stopYidaOwnerRuntime = handle.stop.bind(handle)
@@ -620,14 +706,76 @@ module.exports = {
         stopYidaInitializationRuntime = handle.stop.bind(handle)
       } catch { throw new Error('YIDA_INITIALIZATION_RUNTIME_UNAVAILABLE') }
     }
+    // Owner-run token-only 测试连接 (ADR adr-yida-connection-test-20261028). Fails SOFT: a missing or
+    // refused probe binding leaves only this capability inactive (the host route then answers 503
+    // YIDA_CONNECTION_TEST_INACTIVE) and never takes the integration plugin down.
+    const yidaConnectionTestRuntime = context.services && context.services.yidaConnectionTestRuntime
+    if (yidaConnectionTestRuntime !== undefined) {
+      try {
+        if (!yidaConnectionTestRuntime || typeof yidaConnectionTestRuntime.activate !== 'function') {
+          throw new Error('YIDA_CONNECTION_TEST_RUNTIME_UNAVAILABLE')
+        }
+        const { createYidaConnectionProbeBinding } = require('./lib/yida-connection-probe.cjs')
+        const handle = await yidaConnectionTestRuntime.activate(createYidaConnectionProbeBinding())
+        if (!handle || typeof handle.stop !== 'function') throw new Error('YIDA_CONNECTION_TEST_RUNTIME_UNAVAILABLE')
+        stopYidaConnectionTestRuntime = handle.stop.bind(handle)
+      } catch {
+        if (typeof logger.warn === 'function') logger.warn(`[${PLUGIN_ID}] YIDA_CONNECTION_TEST_RUNTIME_INACTIVE`)
+      }
+    }
+    // R-71 ⑦.5 cut-over reconciliation (read-only paginated search + local insert-only evidence). Fails SOFT like
+    // the connection test: a missing or refused binding leaves only this capability inactive.
+    const yidaReconciliationRuntime = context.services && context.services.yidaReconciliationRuntime
+    if (yidaReconciliationRuntime !== undefined) {
+      try {
+        const security = context.services && context.services.security
+        if (!yidaReconciliationRuntime || typeof yidaReconciliationRuntime.activate !== 'function'
+          || !security || typeof security.encrypt !== 'function' || typeof security.decrypt !== 'function') {
+          throw new Error('YIDA_RECONCILIATION_RUNTIME_UNAVAILABLE')
+        }
+        const { createYidaReconciliationBinding } = await import('./lib/yida-reconciliation-binding.mjs')
+        const handle = await yidaReconciliationRuntime.activate(createYidaReconciliationBinding({ db, security: Object.freeze({
+          encrypt: security.encrypt.bind(security), decrypt: security.decrypt.bind(security),
+        }) }))
+        if (!handle || typeof handle.stop !== 'function') throw new Error('YIDA_RECONCILIATION_RUNTIME_UNAVAILABLE')
+        stopYidaReconciliationRuntime = handle.stop.bind(handle)
+      } catch {
+        if (typeof logger.warn === 'function') logger.warn(`[${PLUGIN_ID}] YIDA_RECONCILIATION_RUNTIME_INACTIVE`)
+      }
+    }
   },
 
   async deactivate() {
     if (!activeContext) return
     const logger = activeContext.logger || console
+    // R-69 1b-ii: unbind the IntegrationRunPort first, so no new job is admitted into a plugin that is
+    // going away (the host also unbinds by owner on deactivate / reload / activation failure).
+    if (unbindIntegrationRunPort) {
+      const unbind = unbindIntegrationRunPort
+      unbindIntegrationRunPort = null
+      try { unbind() } catch { /* the host's owner-scoped cleanup is the backstop */ }
+    }
     // Latch the private runtimes before the legacy read drain's first await. A stopped
     // owner request retains actual pending work, so observe its rejection now
     // but await the original drain before any plugin DB is closed below.
+    let yidaReconciliationDrain, reconciliationStopFailed = false
+    if (stopYidaReconciliationRuntime) {
+      const stop = stopYidaReconciliationRuntime
+      stopYidaReconciliationRuntime = null
+      try {
+        yidaReconciliationDrain = stop()
+        void yidaReconciliationDrain.catch(() => {})
+      } catch { reconciliationStopFailed = true }
+    }
+    let yidaConnectionTestDrain, connectionTestStopFailed = false
+    if (stopYidaConnectionTestRuntime) {
+      const stop = stopYidaConnectionTestRuntime
+      stopYidaConnectionTestRuntime = null
+      try {
+        yidaConnectionTestDrain = stop()
+        void yidaConnectionTestDrain.catch(() => {})
+      } catch { connectionTestStopFailed = true }
+    }
     let yidaInitializationDrain, initializationStopFailed = false
     if (stopYidaInitializationRuntime) {
       const stop = stopYidaInitializationRuntime
@@ -652,6 +800,14 @@ module.exports = {
     if (initializationStopFailed) throw new Error('YIDA_INITIALIZATION_RUNTIME_STOP_UNAVAILABLE')
     if (yidaInitializationDrain) {
       try { await yidaInitializationDrain } catch { throw new Error('YIDA_INITIALIZATION_RUNTIME_STOP_UNAVAILABLE') }
+    }
+    if (connectionTestStopFailed) throw new Error('YIDA_CONNECTION_TEST_RUNTIME_STOP_UNAVAILABLE')
+    if (yidaConnectionTestDrain) {
+      try { await yidaConnectionTestDrain } catch { throw new Error('YIDA_CONNECTION_TEST_RUNTIME_STOP_UNAVAILABLE') }
+    }
+    if (reconciliationStopFailed) throw new Error('YIDA_RECONCILIATION_RUNTIME_STOP_UNAVAILABLE')
+    if (yidaReconciliationDrain) {
+      try { await yidaReconciliationDrain } catch { throw new Error('YIDA_RECONCILIATION_RUNTIME_STOP_UNAVAILABLE') }
     }
     if (stockPreparationRuntimeDatabase) {
       try {
@@ -682,6 +838,10 @@ module.exports = {
     erpFeedbackWriter = null
     pipelineRunner = null
     stagingInstaller = null
+    stockPreparationGovernedSheetProbe = null
+    stockPreparationPullBatchStore = null
+    stockPreparationComponentRulingStore = null
+    stockPreparationSheetRepairStore = null
     stockPreparationSqlServerRuntime = null
     stockPreparationRuntimeDatabase = null
     activeContext = null

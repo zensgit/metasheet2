@@ -1,5 +1,5 @@
 <template>
-  <div class="mt-workbench" @keydown="onGlobalKeydown">
+  <div ref="workbenchRootRef" class="mt-workbench" @keydown="onGlobalKeydown">
     <MetaToast ref="toastRef" />
     <div v-if="grid.conflict.value" class="mt-workbench__conflict" role="alert">
       <div class="mt-workbench__conflict-copy">
@@ -228,12 +228,32 @@
       <span>{{ capabilityOriginNotice.message }}</span>
     </div>
     <div
-      v-if="recordCreateBlockedByLock && caps.canCreateRecord.value"
+      v-if="recordCreateBlockedByLock && caps.canCreateRecord.value && !manualRowsBlock"
       class="mt-workbench__capability-banner mt-workbench__create-locked-note"
       role="status"
       data-testid="record-create-locked-note"
     >
       <span>{{ wb('notice.recordCreateBlockedByLock', isZh) }}</span>
+    </div>
+    <!-- 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.1 / §3.7 / §8 B3.3): on a registered project sheet the
+         R68 note above gives way to this one — in state `allowed` the line that points to 「新增人工补充行」, otherwise the
+         state's reason (an unlocked sheet: 「需管理员修复本表」). Every generic create entry is hidden meanwhile
+         (canCreateRecordByHand); in `allowed` the toolbar's, the inline row's and the footer's places hold
+         「新增人工补充行」 instead (`manualRowsCreateAvailable`), so this note carries no button of its own. -->
+    <div
+      v-if="manualRowsBannerVisible && manualRowsNotice"
+      class="mt-workbench__capability-banner mt-workbench__manual-rows-note"
+      role="status"
+      data-testid="manual-rows-note"
+      :data-manual-rows-state="manualRowsBlock?.state"
+    >
+      <template v-if="manualRowsNotice.kind === 'entry'">
+        <span>{{ manualRowLabel('notice.useManualRow', isZh) }}</span>
+      </template>
+      <template v-else>
+        <strong v-if="manualRowsNotice.headlineKey" data-testid="manual-rows-reason-headline">{{ manualRowLabel(manualRowsNotice.headlineKey, isZh) }}</strong>
+        <span data-testid="manual-rows-reason">{{ manualRowLabel(manualRowsNotice.key, isZh) }}</span>
+      </template>
     </div>
     <MetaMentionPopover
       :visible="showMentionPopover"
@@ -259,6 +279,7 @@
       :group-field-ids="grid.groupFieldIds.value"
       :search-text="searchText" :total-rows="grid.page.value.total" :row-density="rowDensity"
       :can-reset-to-shared="canResetToShared"
+      :manual-row-create="manualRowsCreateAvailable" @add-manual-row="openManualRowDialog"
       @apply-sort-filter="grid.applySortFilter" @add-record="onAddRecord" @undo="grid.undo" @redo="grid.redo"
       @set-group-fields="onSetGroupFields" @export-csv="onExportCsv" @export-xlsx="onExportXlsx" @import="onOpenImportModal" @update:search-text="onSearchTextUpdate"
       @print="onPrint" @set-row-density="onSetRowDensity" @auto-fit-columns="onAutoFitColumns"
@@ -296,6 +317,20 @@
         <MetaSheetViewRail v-show="!railCollapsed" :sheets="workbench.sheets.value" :views="visibleWorkbenchViews" :active-sheet-id="workbench.activeSheetId.value" :active-view-id="workbench.activeViewId.value" :can-create-sheet="canCreateBasesAndSheets" :can-manage-fields="caps.canManageFields.value" :can-delete-sheet="canDeleteSheet" :can-copy-sheet="canCopySheet" :personal-views-enabled="personalViewsEnabled" :is-personal-mode="personalView.isPersonalMode" @select-sheet="onSelectSheet" @select-view="onSelectView" @create-sheet="onCreateSheet" @toggle-personal="onTogglePersonalView" @rename-sheet="onRenameSheet" @delete-sheet="onDeleteSheet" @copy-sheet="onOpenCopySheet" />
       </aside>
       <div class="mt-workbench__main">
+        <!-- 备料 「查看子件」 / 「查看所有使用位置」: the viewer filter the drawer set (utils/bom-relations.ts). Per-viewer and
+             never stored; 清除 drops it and reloads the page the grid was on, with the view exactly as stored. -->
+        <div
+          v-if="viewerFilterState && !showDashboardView"
+          class="mt-workbench__viewer-filter"
+          role="status"
+          data-testid="workbench-viewer-filter-banner"
+        >
+          <div class="mt-workbench__viewer-filter-copy">
+            <strong data-testid="workbench-viewer-filter-label">{{ viewerFilterState.label }}</strong>
+            <span class="mt-workbench__viewer-filter-note">{{ bomRelationsLabel('banner.note', isZh) }}</span>
+          </div>
+          <MtButton size="sm" data-testid="workbench-viewer-filter-clear" @click="onClearViewerFilter">{{ bomRelationsLabel('banner.clear', isZh) }}</MtButton>
+        </div>
         <MetaDashboardView
           v-if="showDashboardView"
           :sheet-id="workbench.activeSheetId.value"
@@ -421,6 +456,8 @@
           :start-index="pageStartIndex" :selected-record-id="selectedRecordId" :can-edit="effectiveRowActions.canEdit"
           :can-delete="gridAllowsAnyDelete" :can-bulk-edit="effectiveRowActions.canEdit" :can-bulk-restore="effectiveRowActions.canEdit" :can-create="canCreateRecordByHand" :frozen-left-column-ids="activeFrozenLeftColumnIds" :frozen-top-row-count="activeFrozenTopRowCount" :aggregation-config="activeAggregationConfig" :aggregates="aggregateValues" :aggregate-too-large="aggregateTooLarge" :aggregate-groups="aggregateGroups" :field-read-only-ids="readOnlyFieldIds" :column-widths="activeColumnWidths" :collapsed-group-keys="activeCollapsedGroupKeys"
           :row-action-overrides="grid.rowActionOverrides.value"
+          :manual-row-record-ids="manualRowRecordIdsInGrid" :manual-row-field-ids="manualRowEditableFieldIds"
+          :manual-row-create="manualRowsCreateAvailable"
           :commit-range="grid.patchRange"
           :range-context-key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value])"
           :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
@@ -429,6 +466,7 @@
           :search-text="searchText" :row-density="rowDensity"
           :can-load-more="gridCanLoadMore" :infinite-scroll="gridIsFlatPath"
           :page-size="grid.pageSize?.value" :page-size-options="GRID_PAGE_SIZE_OPTIONS" @set-page-size="onSetGridPageSize"
+          :total-rows="grid.page.value.total"
           :upload-fn="uploadAttachmentFn"
           :delete-attachment-fn="deleteAttachmentFn"
           :can-comment="effectiveRowActions.canComment"
@@ -448,6 +486,7 @@
           @go-to-page="grid.goToPage" @load-more="grid.loadMore" @open-link-picker="onGridLinkPicker" @open-person-picker="onGridPersonPicker" @resize-column="onSetColumnWidth"
           @bulk-delete="onBulkDelete" @bulk-edit="onBulkEditRequest" @bulk-restore="onBulkRestoreRequest" @reorder-field="onReorderField"
           @create-record="onAddRecord"
+          @create-manual-row="openManualRowDialog"
           @duplicate-record="onDuplicateRecord"
           @set-frozen="onSetFrozen"
           @set-frozen-rows="onSetFrozenRows"
@@ -477,17 +516,21 @@
         :api-client="workbench.client"
         :can-edit="effectiveRowActions.canEdit" :can-comment="effectiveRowActions.canComment" :can-delete="effectiveRowActions.canDelete"
         :can-create="canCreateRecordByHand"
+        :duplicate-blocked-reason="recordDuplicateBlockedReason"
+        :manual-copy-available="manualRowsCreateAvailable"
+        :bom-relations="inspectorBomRelations"
+        :manual-parent="inspectorManualParent"
         :can-submit-approval="canSubmitApproval"
         :can-manage-automation="canOpenWorkflowDesigner"
-        :field-permissions="effectiveFieldPermissions"
+        :field-permissions="inspectorFieldPermissions"
         :row-actions="effectiveRowActions"
         :comment-presence="selectedRecordCommentPresence"
         :link-summaries-by-field="selectedRecordLinkSummaries"
         :person-summaries-by-field="selectedRecordPersonSummaries"
         :attachment-summaries-by-field="selectedRecordAttachmentSummaries"
         :record-ids="drawerRecordIds"
-        :upload-fn="uploadAttachmentFn"
-        :delete-attachment-fn="deleteAttachmentFn"
+        :upload-fn="drawerUploadAttachmentFn"
+        :delete-attachment-fn="drawerDeleteAttachmentFn"
         :ai-shortcut="aiShortcut.state"
         :ai-available="aiAvailable"
         :button-run-pending="buttonRunPending"
@@ -513,6 +556,9 @@
         :comment-composer-initial-mentions="commentComposerInitialMentions"
         :open-comments="showComments"
         @close="onCloseDrawer" @delete="onDeleteRecord" @duplicate="onDuplicateRecord(selectedRecordId)" @patch="onDrawerPatch"
+        @manual-copy="onManualCopyRecord(selectedRecordId)"
+        @bom-relations="onBomRelations"
+        @edit-manual-parent="openManualParentDialog"
         @copy-link="onCopyRecordLink"
         @toggle-comments="onToggleComments" @comment-field="onToggleFieldComments" @open-automation="openWorkflowDesigner(selectedRecordId ?? undefined)" @open-link-picker="openLinkPicker" @open-person-picker="openPersonPicker"
         @toggle-lock="onToggleRecordLock"
@@ -557,6 +603,28 @@
       :result-message="bulkEditDialog.resultMessage"
       @apply="onBulkEditApply"
       @cancel="onBulkEditCancel"
+    />
+    <MetaManualRowDialog
+      :visible="manualRowDialog.visible"
+      :plan="manualRowDialogPlan"
+      :submitting="manualRowDialog.submitting"
+      :error="manualRowDialog.error"
+      :field-errors="manualRowDialog.fieldErrors"
+      :parent-field-ids="manualRowParentFieldIds"
+      :own-code-field-id="manualRowCodeFieldId"
+      :search-parent-options="searchManualRowParentOptions"
+      @submit="onManualRowDialogSubmit"
+      @cancel="closeManualRowDialog"
+    />
+    <MetaManualRowParentDialog
+      :visible="manualParentDialog.visible"
+      :current="manualParentDialog.current"
+      :own-code="manualParentDialog.ownCode"
+      :search="searchManualRowParentOptions"
+      :submitting="manualParentDialog.submitting"
+      :error="manualParentDialog.error"
+      @submit="onManualParentDialogSubmit"
+      @cancel="closeManualParentDialog"
     />
     <MetaImportModal
       :visible="showImportModal"
@@ -825,6 +893,7 @@ import {
   saveTplSource as fmtSaveTplSource,
 } from '../utils/workbench-labels'
 import { recordApprovalSubmittedToast, recordLabel } from '../utils/meta-record-labels'
+import { createWorkbenchUndo, drawerCommitContainers, installWorkbenchUndo, isWorkbenchGridSurface, isWorkbenchGridTarget } from '../utils/workbench-undo'
 import { resolveMentionDisplayField, resolvePrimaryField } from '../utils/recordDisplay'
 import { DEFAULT_GRID_PAGE_SIZE, GRID_PAGE_SIZE_OPTIONS, clampGridPageSize, readGridPageSize, writeGridPageSize } from '../utils/grid-page-size'
 import type { MetaRecordInspectorFieldLayout } from '../utils/recordDisplay'
@@ -863,9 +932,33 @@ import type {
   RowDensity,
 } from '../types'
 import type { MultitableRole } from '../composables/useMultitableCapabilities'
-import type { SortRule, FilterConjunction } from '../composables/useMultitableGrid'
+import type { SortRule, FilterConjunction, ManualCellWrite } from '../composables/useMultitableGrid'
+import { manualRowLabel } from '../utils/manual-row-labels'
+import { confirmManualRowParentDependents } from '../utils/manual-row-parent-dependents'
+import {
+  isManualSupplementMarked,
+  manualRowCodeChangeNeedsDependentsCheck,
+  manualRowParentCellText,
+  manualRowsCreateEnabled,
+  manualRowsCreateRefusalKey,
+  manualRowsEditEnabled,
+  manualRowsNoticeOf,
+  readManualRowsBlock,
+  resolveManualRowDialogPlan,
+  resolveManualRowEditableFieldIds,
+} from '../utils/manual-rows'
+import MetaManualRowDialog from '../components/MetaManualRowDialog.vue'
+import MetaManualRowParentDialog from '../components/MetaManualRowParentDialog.vue'
+import {
+  bomRelationsLabel,
+  bomRelationsSourceValue,
+  buildBomRelationsViewerFilter,
+  readBomRelationsBlock,
+  type BomRelationKind,
+} from '../utils/bom-relations'
 import { useMultitableWorkbench } from '../composables/useMultitableWorkbench'
 import { useMultitableGrid } from '../composables/useMultitableGrid'
+import { CELL_WRITE_SUPERSEDED } from '../utils/cell-write'
 import { fieldAnchoredPatchMessage, resolvePatchFailureRoute } from '../utils/patch-failure-routing'
 import { metaCoreLabel, fieldTypeLabel } from '../utils/meta-core-labels'
 import { viewTypeLabel } from '../utils/meta-manager-labels'
@@ -1067,14 +1160,28 @@ onBeforeUnmount(() => {
 const workbench = useMultitableWorkbench({ initialBaseId: props.baseId, initialSheetId: props.sheetId, initialViewId: props.viewId })
 const capabilitySource = computed(() => workbench.capabilities.value ?? role.value)
 const caps = useMultitableCapabilities(capabilitySource)
+// 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.7, OQ3–OQ8): /context sends `stockPreparationManualRows`
+// ONLY on a registered project sheet (P_reg), to an actor who can create, edit or delete. While it is present — WHATEVER
+// its state — every generic create entry below is hidden (`canCreateRecordByHand`). In state `allowed` the toolbar's, the
+// grid's inline row's and the footer's places hold 「新增人工补充行」 instead (`manualRowsCreateAvailable`, R74's footer
+// kept); in every other state there is no entry at all and the note shows the state's reason. Every manual-row control
+// is gated on THIS block, never on a row's `manualSupplement` mark (#6664 note N2), which is only the 「人工补充」 label.
+// Read fail-closed (utils/manual-rows.ts): absent ⇒ exactly the old behaviour; present but malformed ⇒ `unavailable`,
+// no manual control.
+const manualRowsBlock = computed(() => readManualRowsBlock(capabilitySource.value))
 // R68 (#6454 judge note): /context sends `recordCreateBlockedByLock: true` when the sheet has a column people may
 // not write (the 备料 project sheet's PLM columns) that its own validation also marks required, so a record a
 // person creates can never pass. Every hand-create entry below (toolbar add / import, grid "+ row", the
 // duplicate action, kanban / gallery / calendar / timeline / gantt / hierarchy create, a new form submission)
 // reads `canCreateRecordByHand`, and the note under the capability banner says why. Same fail-closed read as
-// canDeleteSheet (`=== true` off the /context object): absent ⇒ exactly the old `caps.canCreateRecord`.
+// canDeleteSheet (`=== true` off the /context object): absent ⇒ exactly the old `caps.canCreateRecord`. (Since B3 the
+// new form submission reads `canSubmitNewFormRecord` — this same R68 rule without the manual-rows block, OQ7.)
 const recordCreateBlockedByLock = computed(() => capabilitySource.value?.recordCreateBlockedByLock === true)
-const canCreateRecordByHand = computed(() => caps.canCreateRecord.value && !recordCreateBlockedByLock.value)
+const canCreateRecordByHand = computed(() => caps.canCreateRecord.value && !recordCreateBlockedByLock.value && manualRowsBlock.value === null)
+// 人工补充行 OQ7 「表单不改」: a NEW form-view submission goes through the form route (POST /views/:viewId/submit), which
+// the series leaves exactly as it was — so it keeps the pre-B3 rule (R68 only), not the manual-rows block. (On an
+// unlocked registered sheet the form's create stays usable until the lock is repaired; on a locked one R68 closes it.)
+const canSubmitNewFormRecord = computed(() => caps.canCreateRecord.value && !recordCreateBlockedByLock.value)
 // 备料分批拉取第一期 step 3: /context sends `gridExportClosure` ONLY on a sheet the host stamped closed for generic
 // grid export (canExport is then already false). The toolbar keeps its export buttons visible but disabled with
 // this reason, and every client-side export entry below re-checks `canRunGridExport()` before it builds a file.
@@ -1117,6 +1224,18 @@ const personalView = usePersonalViewToggle({ client: workbench.client, enabled: 
 // resolvePageSize, before `currentUserId` further down exists. Null until the user id resolves (onMounted) =>
 // the default size; the resolve then applies the stored size (see onGridPageSizeOwnerResolved).
 const gridPageSizeUserId = ref<string | null>(null)
+// An attachment upload or delete is a write the grid's history does not hold yet: the drawer, and a grid upload,
+// patch the field once it is done (the grid's cell editor patches a remove or clear when it closes; the form view
+// keeps it in its draft). The grid's undo and redo wait for it as they do for a cell patch (`holdsHistory`).
+let attachmentWrites = 0
+async function holdingHistory<T>(write: () => Promise<T>): Promise<T> {
+  attachmentWrites += 1
+  try {
+    return await write()
+  } finally {
+    attachmentWrites -= 1
+  }
+}
 const grid = useMultitableGrid({
   sheetId: workbench.activeSheetId,
   viewId: workbench.activeViewId,
@@ -1126,6 +1245,10 @@ const grid = useMultitableGrid({
   // mismatch, network) — the reload after it shows the view's stored rules again, so the edit would otherwise just
   // vanish. Shown with the toast the other grid write failures use; values-free copy (no rules, no server prose).
   onSortFilterWriteFailed: () => showError(wb('toast.sortFilterSaveFailed', isZh.value)),
+  // 人工补充行 B3 (ADR §3.4, N12): the six fillable cells of a manual row write through PATCH …/manual-fields — edit,
+  // undo, redo and the conflict retry alike (see `resolveManualCellWrite` below; gated on the /context block).
+  resolveManualCellWrite: (recordId, fieldId) => resolveManualCellWrite(recordId, fieldId),
+  holdsHistory: () => attachmentWrites > 0,
 })
 
 // W2 exact-anchor recovery entry wiring. Both capability signals already encode canManageSheetAccess; the picker
@@ -1895,6 +2018,19 @@ function onRecordApprovalSubmitted(submission: MetaRecordApprovalSubmission): vo
 
 function ensureCanCreateRecord(): boolean {
   if (canCreateRecordByHand.value) return true
+  // 人工补充行 B3: on a P_reg sheet a stale generic-create gesture says what the note says (ADR §3.1 by state) — to an
+  // actor who could create; anyone else keeps the plain "no permission" toast.
+  if (caps.canCreateRecord.value && manualRowsBlock.value) {
+    showError(manualRowLabel(manualRowsCreateRefusalKey(manualRowsBlock.value), isZh.value))
+    return false
+  }
+  showError(wb(recordCreateBlockedByLock.value ? 'notice.recordCreateBlockedByLock' : 'toast.recordCreateBlocked', isZh.value))
+  return false
+}
+
+// OQ7: the form view's NEW submission (the form route) keeps its pre-B3 gate — see `canSubmitNewFormRecord`.
+function ensureCanSubmitNewFormRecord(): boolean {
+  if (canSubmitNewFormRecord.value) return true
   showError(wb(recordCreateBlockedByLock.value ? 'notice.recordCreateBlockedByLock' : 'toast.recordCreateBlocked', isZh.value))
   return false
 }
@@ -1907,9 +2043,11 @@ function ensureCanEditRecord(recordId?: string | null): boolean {
 }
 
 function ensureCanDeleteRecord(recordId?: string | null): boolean {
-  const allowed = recordId ? (grid.resolveRowActions(recordId)?.canDelete ?? effectiveRowActions.value.canDelete) : effectiveRowActions.value.canDelete
+  const actions = recordId ? (grid.resolveRowActions(recordId) ?? effectiveRowActions.value) : effectiveRowActions.value
+  const allowed = actions.canDelete
   if (allowed) return true
-  showError(wb('toast.recordDeleteBlocked', isZh.value))
+  // R-66: a PLM row (server-derived `deleteBlockedReason`) says why — nobody may delete it.
+  showError(wb(actions.deleteBlockedReason === 'plm_row' ? 'notice.plmRowDeleteBlocked' : 'toast.recordDeleteBlocked', isZh.value))
   return false
 }
 
@@ -2156,7 +2294,7 @@ const importFieldResolvers = computed<Record<string, ImportValueResolver>>(() =>
   return resolvers
 })
 const formReadOnly = computed(() => {
-  return selectedRecordResolved.value ? !effectiveRowActions.value.canEdit : !canCreateRecordByHand.value
+  return selectedRecordResolved.value ? !effectiveRowActions.value.canEdit : !canSubmitNewFormRecord.value
 })
 const pageStartIndex = computed(() => grid.page.value.offset)
 // A1 infinite-scroll activation. The FLAT (ungrouped) grid path accumulates rows via scroll (loadMore)
@@ -2872,34 +3010,72 @@ const hierarchyParentFieldIds = computed(() =>
 const propertyVisibleGridFields = computed(() => filterPropertyVisibleFields(grid.fields.value))
 
 const uploadAttachmentFn: MetaAttachmentUploadFn = async (file: File, context?: MetaAttachmentUploadContext) =>
-  workbench.client.uploadAttachment(file, {
+  holdingHistory(() => workbench.client.uploadAttachment(file, {
     sheetId: workbench.activeSheetId.value || undefined,
     recordId: context?.recordId,
     fieldId: context?.fieldId,
-  })
+  }))
 
-const deleteAttachmentFn: MetaAttachmentDeleteFn = async (attachmentId: string, context?: MetaAttachmentUploadContext) => {
+const deleteAttachmentFn: MetaAttachmentDeleteFn = async (attachmentId: string, context?: MetaAttachmentUploadContext) =>
+  holdingHistory(() => deleteAttachment(attachmentId, context))
+
+// The drawer's own upload and delete. One that fails after the drawer moved to another record has nowhere to show
+// it: the panel's error line belongs to the record shown, and the panel leaves it alone. The failure is toasted here
+// instead, with the generic text (not the server's message, which can carry a file name), and passed on unchanged:
+// the panel's own handling stays as it was, and the shown record's field alerts are not touched. While the record
+// is still shown the panel shows the failure itself, and nothing is toasted.
+async function reportingLateDrawerFailure<T>(
+  recordId: string | undefined,
+  label: 'cell.uploadFailed' | 'cell.removeFailed',
+  write: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await write()
+  } catch (error) {
+    if (recordId && selectedRecordResolved.value?.id !== recordId) showError(metaCoreLabel(label, isZh.value))
+    throw error
+  }
+}
+
+const drawerUploadAttachmentFn: MetaAttachmentUploadFn = (file: File, context?: MetaAttachmentUploadContext) =>
+  reportingLateDrawerFailure(context?.recordId, 'cell.uploadFailed', () => uploadAttachmentFn(file, context))
+
+const drawerDeleteAttachmentFn: MetaAttachmentDeleteFn = (attachmentId: string, context?: MetaAttachmentUploadContext) =>
+  reportingLateDrawerFailure(context?.recordId, 'cell.removeFailed', () => deleteAttachmentFn(attachmentId, context))
+
+async function deleteAttachment(attachmentId: string, context?: MetaAttachmentUploadContext) {
   await workbench.client.deleteAttachment(attachmentId)
-  if (context?.recordId && selectedRecordId.value === context.recordId) {
-    const updatedIds = (selectedRecordResolved.value?.data[context.fieldId ?? ''] as unknown[] | undefined)
-      ?.map(String)
-      .filter((id) => id !== attachmentId) ?? []
-    if (deepLinkedRecord.value?.id === context.recordId && context.fieldId) {
+  // The page's rows are reloaded at once: a save made meanwhile goes from the row the delete left.
+  const reload = Promise.resolve(grid.loadViewData(grid.page.value.offset))
+  reload.catch(() => undefined)
+  // The record's drawer saves still out when the delete is answered (also those made after it was sent) went at the
+  // version before it: the copy takes them (at their answers) before it takes the delete, which then moves it one
+  // version on from theirs.
+  await Promise.allSettled(context?.recordId ? drawerSavesOutOf(context.recordId) : [])
+  // The deep-linked copy (the reload refreshes the page's rows only) takes the delete as the server does for an
+  // attachment bound to that record (the id out of its list, version + 1), also when the drawer has moved on: a
+  // later patch of that record starts from it. The server moves the record only when its stored list holds the
+  // attachment; one the copy's list does not hold (uploaded in a form and removed again before Save) leaves the copy
+  // as it is, as the server leaves the record.
+  const linked = deepLinkedRecord.value
+  if (context?.recordId && context.fieldId && linked?.id === context.recordId) {
+    const storedIds = (linked.data[context.fieldId] as unknown[] | undefined)?.map(String) ?? []
+    if (storedIds.includes(attachmentId)) {
       deepLinkedRecord.value = {
-        ...deepLinkedRecord.value,
-        version: deepLinkedRecord.value.version + 1,
+        ...linked,
+        version: linked.version + 1,
         data: {
-          ...deepLinkedRecord.value.data,
-          [context.fieldId]: updatedIds,
+          ...linked.data,
+          [context.fieldId]: storedIds.filter((id) => id !== attachmentId),
         },
       }
-      deepLinkedRecordAttachmentSummaries.value = {
-        ...deepLinkedRecordAttachmentSummaries.value,
-        [context.fieldId]: (deepLinkedRecordAttachmentSummaries.value[context.fieldId] ?? []).filter((item) => item.id !== attachmentId),
-      }
+    }
+    deepLinkedRecordAttachmentSummaries.value = {
+      ...deepLinkedRecordAttachmentSummaries.value,
+      [context.fieldId]: (deepLinkedRecordAttachmentSummaries.value[context.fieldId] ?? []).filter((item) => item.id !== attachmentId),
     }
   }
-  await grid.loadViewData(grid.page.value.offset)
+  await reload
 }
 
 async function loadCommentsForRecord(recordId: string, options?: { highlightCommentId?: string | null; markReadCommentId?: string | null }) {
@@ -2991,9 +3167,19 @@ async function searchCommentMentions(query: string): Promise<MetaCommentMentionS
 // every one of those callers already threads it through this single function. `select-record` from
 // the grid (plain click/arrow navigation, `openComments` absent) is UNCHANGED — it still only moves
 // the cursor (see `onSelectRecord` below), never this branch.
-async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null }) {
-  if (recordId !== selectedRecordId.value && !confirmDiscardRecordChanges()) return
+async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null; discardConfirmed?: boolean }) {
+  // Every move to another record (the drawer's previous / next, a duplicate, a new record, a deep link, the browser's
+  // back / forward) commits the drawer's focused control first, and gives it the focus back after the move, or after
+  // a declined discard prompt (the control still shows this record).
+  const restoreDrawerFocus = recordId !== selectedRecordId.value ? releaseDrawerFocus() : null
+  // `discardConfirmed`: the caller has run the discard check for this move already (`resolveDeepLink`, before it
+  // replaces the deep-linked copy), so the prompt is not shown a second time.
+  if (recordId !== selectedRecordId.value && !opts?.discardConfirmed && !confirmDiscardRecordChanges()) {
+    void restoreDrawerFocus?.()
+    return
+  }
   selectedRecordId.value = recordId
+  void restoreDrawerFocus?.()
   // `open` (from `openRecord`/`resolveDeepLink`) or `openComments` — set ONLY after the discard
   // guard above has already passed (not before calling this function): setting it earlier let a
   // DECLINED discard leave `inspectorOpen=true` with the navigation itself cancelled, opening the
@@ -3095,6 +3281,8 @@ function onSetConjunction(c: FilterConjunction) { grid.filterConjunction.value =
 
 async function onPatchCell(recordId: string, fieldId: string, value: unknown, version: number) {
   if (!ensureCanEditRecord(recordId)) return
+  // ADR §12.7 ①: a manual row's 图号 that other manual rows name as their parent asks first (only then is this awaited).
+  if (manualRowCodeChangeChecked(recordId, fieldId, value) && !(await confirmManualRowDependents([recordId]))) return
   await grid.patchCell(recordId, fieldId, value, version)
 }
 async function onTimelinePatchDates(payload: {
@@ -3153,9 +3341,16 @@ async function onHierarchyReparentRecord(payload: {
     showError(error?.message ?? wb('toast.hierarchyParentUpdateFailed', isZh.value))
   }
 }
+// Toolbar 「+ 新建记录」 and the grid's inline row / footer entry. 客户反馈 2026-10-27 (R74): the new record used to
+// land as an empty last row with the grid back on its first page, so a person scrolled to the bottom to fill it
+// in. It now opens in the inspector; resolveDeepLink fetches it when it is not among the loaded rows.
 async function onAddRecord() {
   if (!ensureCanCreateRecord()) return
-  await grid.createRecord()
+  const newRecordId = await grid.createRecord()
+  if (newRecordId) {
+    await resolveDeepLink(newRecordId)
+    return
+  }
   if (grid.error.value) showError(grid.error.value)
 }
 async function onKanbanCreateRecord(data: Record<string, unknown>) {
@@ -3165,7 +3360,12 @@ async function onKanbanCreateRecord(data: Record<string, unknown>) {
 async function onDeleteRecord() {
   if (!selectedRecordId.value) return
   if (!ensureCanDeleteRecord(selectedRecordId.value)) return
-  const deleted = await grid.deleteRecord(selectedRecordId.value)
+  const deletingId = selectedRecordId.value
+  // ADR §12.7 ①: deleting a manual row other manual rows name as their parent asks first.
+  const manualIds = manualRowIdsForDependentsCheck([deletingId])
+  if (manualIds.length > 0 && !(await confirmManualRowDependents(manualIds))) return
+  if (selectedRecordId.value !== deletingId) return
+  const deleted = await grid.deleteRecord(deletingId)
   if (deleted) {
     selectedRecordId.value = null
     showComments.value = false
@@ -3176,13 +3376,29 @@ async function onDeleteRecord() {
   if (grid.error.value) showError(grid.error.value)
 }
 
-// Duplicate / clone record (design 2026-06-16). Both the drawer Duplicate button and the grid right-click
-// affordance route here. Gated on canCreateRecord (the server re-enforces it + the field-mask). On success
-// the new clone is opened in the drawer (Airtable/feishu staple) so the user lands on the copy to tweak it.
+// Customer feedback 2026-10-27: /context sends `recordDuplicateBlocked` on a sheet whose rows the stock-preparation
+// plugin maintains (the duplicate route answers 409 there). The drawer shows its 复制 entry disabled with this
+// reason, and a stale emit is refused below with the same copy. Same fail-closed read: absent ⇒ unchanged.
+const recordDuplicateBlocked = computed(() => capabilitySource.value?.recordDuplicateBlocked === true)
+const recordDuplicateBlockedReason = computed(() => (
+  recordDuplicateBlocked.value ? wb('notice.recordDuplicateBlocked', isZh.value) : null
+))
+
+// Duplicate / clone record (design 2026-06-16). The drawer's 复制 entry routes here; the grid declares
+// `duplicate-record` but no gesture emits it since the right-click duplicate was removed (customer feedback
+// 2026-10-27: a right-click created a row, and 「记录已复制」 read as a clipboard copy). Gated on
+// canCreateRecord (the server re-enforces it + the field-mask) and on `recordDuplicateBlocked`, then it ASKS
+// first — the copy is a new record in this sheet. On success the new clone is selected (the drawer, already
+// open, follows it) and the toast says a record was ADDED.
 async function onDuplicateRecord(recordId?: string | null) {
   const sourceId = recordId ?? selectedRecordId.value
   if (!sourceId) return
+  if (recordDuplicateBlocked.value) {
+    showError(wb('notice.recordDuplicateBlocked', isZh.value))
+    return
+  }
   if (!ensureCanCreateRecord()) return
+  if (!window.confirm(wb('confirm.duplicateRecord', isZh.value))) return
   const newRecordId = await grid.duplicateRecord(sourceId)
   if (newRecordId) {
     showSuccess(wb('toast.recordDuplicated', isZh.value))
@@ -3190,6 +3406,268 @@ async function onDuplicateRecord(recordId?: string | null) {
     return
   }
   if (grid.error.value) showError(grid.error.value)
+}
+
+// ── 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.2–§3.4, §3.7, §8 B3) ─────────────────────────────────
+//
+// Every gate below reads `manualRowsBlock` (/context), never a row's `manualSupplement` mark alone (#6664 N2): the mark
+// says WHICH row is a manual row; only the block says the sheet is P_reg, its state, and that this actor may act. The
+// block's id lists are sheet-level and are narrowed by the actor's field permissions here (utils/manual-rows.ts, N5).
+// While the active sheet's /context is still on its way (`capabilitiesStale`) no manual-row control is offered.
+
+const manualRowsNotice = computed(() => (manualRowsBlock.value ? manualRowsNoticeOf(manualRowsBlock.value) : null))
+// The note above the table (the R68 note's place): only for an actor who could create (a reader lost nothing).
+const manualRowsBannerVisible = computed(() => manualRowsBlock.value !== null && caps.canCreateRecord.value && !capabilitiesStale.value)
+// 「新增人工补充行」 (toolbar / inline row / footer, in the generic entries' places) and 「复制为新行」: state `allowed`
+// only (ADR §3.1).
+const manualRowsCreateAvailable = computed(() => (
+  caps.canCreateRecord.value && !capabilitiesStale.value && manualRowsCreateEnabled(manualRowsBlock.value)
+))
+// Editing the six fillable cells of a manual row: allowed / disabled, or an archived project / the deployment switch.
+const manualRowsEditGate = computed(() => (
+  caps.canEditRecord.value && !capabilitiesStale.value && manualRowsEditEnabled(manualRowsBlock.value)
+))
+const manualRowEditableFieldIds = computed(() => (
+  manualRowsEditGate.value
+    ? resolveManualRowEditableFieldIds(manualRowsBlock.value, grid.fields.value, effectiveFieldPermissions.value)
+    : []
+))
+// The page's manual rows whose fillable cells the grid opens as editors (empty unless the block allows editing).
+const manualRowRecordIdsInGrid = computed(() => {
+  if (!manualRowsEditGate.value || manualRowEditableFieldIds.value.length === 0) return []
+  return Object.entries(grid.rowActionOverrides.value ?? {})
+    .filter(([, actions]) => isManualSupplementMarked(actions))
+    .map(([recordId]) => recordId)
+})
+
+function isManualRowRecord(recordId: string): boolean {
+  if (isManualSupplementMarked(grid.rowActionOverrides.value?.[recordId])) return true
+  return deepLinkedRecord.value?.id === recordId && isManualSupplementMarked(deepLinkedRecordRowActions.value)
+}
+
+/** The grid's route choice (patchCell / undo / redo / conflict retry): PATCH …/manual-fields or null for /patch. */
+function resolveManualCellWrite(recordId: string, fieldId: string): ManualCellWrite | null {
+  const block = manualRowsBlock.value
+  if (!block || !manualRowsEditGate.value) return null
+  if (!manualRowEditableFieldIds.value.includes(fieldId) || !isManualRowRecord(recordId)) return null
+  return { required: block.requiredFieldIds.includes(fieldId) }
+}
+
+// The drawer's field permissions: on a manual row the fillable columns this actor may edit lose the lock's read-only
+// (and only those; the panel's own canEdit / row-action checks still apply). Its patch then routes like the grid's.
+const inspectorFieldPermissions = computed<Record<string, MetaFieldPermission>>(() => {
+  const base = effectiveFieldPermissions.value
+  const recordId = selectedRecordId.value
+  if (!recordId || manualRowEditableFieldIds.value.length === 0 || !isManualRowRecord(recordId)) return base
+  const lifted: Record<string, MetaFieldPermission> = { ...base }
+  for (const fieldId of manualRowEditableFieldIds.value) lifted[fieldId] = { visible: base[fieldId]?.visible ?? true, readOnly: false }
+  return lifted
+})
+
+// 新增人工补充行 (ADR §8 B3.3): the dialog's columns = the block's dialog / required ids ∩ the actor's field permissions;
+// a column the current VIEW hides is still offered (the host folds view-hidden ids into `visible`, utils/manual-rows.ts).
+const manualRowDialogPlan = computed(() => resolveManualRowDialogPlan(
+  manualRowsBlock.value,
+  grid.fields.value.length > 0 ? grid.fields.value : workbench.fields.value,
+  effectiveFieldPermissions.value,
+  new Set([...(grid.hiddenFieldIds.value ?? []), ...(workbench.activeView.value?.hiddenFieldIds ?? [])]),
+))
+const manualRowDialog = ref<{ visible: boolean; submitting: boolean; error: string | null; fieldErrors: Record<string, string> }>({
+  visible: false, submitting: false, error: null, fieldErrors: {},
+})
+
+function manualRowsUnavailableToast(): void {
+  const block = manualRowsBlock.value
+  showError(block ? manualRowLabel(manualRowsCreateRefusalKey(block), isZh.value) : wb('toast.recordCreateBlocked', isZh.value))
+}
+
+function openManualRowDialog(): void {
+  if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
+  manualRowDialog.value = { visible: true, submitting: false, error: null, fieldErrors: {} }
+}
+
+function closeManualRowDialog(): void {
+  if (manualRowDialog.value.submitting) return
+  manualRowDialog.value = { visible: false, submitting: false, error: null, fieldErrors: {} }
+}
+
+async function onManualRowDialogSubmit(data: Record<string, unknown>): Promise<void> {
+  const sheetId = workbench.activeSheetId.value
+  if (!sheetId || !manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
+  manualRowDialog.value = { ...manualRowDialog.value, submitting: true, error: null, fieldErrors: {} }
+  try {
+    const { record } = await workbench.client.createManualRow(sheetId, data)
+    manualRowDialog.value = { visible: false, submitting: false, error: null, fieldErrors: {} }
+    showSuccess(manualRowLabel('toast.created', isZh.value))
+    await grid.loadViewData(grid.page.value.offset)
+    // ADR §8 B3.3: open the new row (resolveDeepLink fetches it when it is not on the loaded page).
+    if (record?.id) await resolveDeepLink(record.id)
+  } catch (error: any) {
+    manualRowDialog.value = {
+      ...manualRowDialog.value,
+      submitting: false,
+      error: error?.message ?? manualRowLabel('dialog.failed', isZh.value),
+      fieldErrors: error?.fieldErrors && typeof error.fieldErrors === 'object' ? { ...error.fieldErrors } : {},
+    }
+  }
+}
+
+// 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
+// row's own key, 项目号 and 有效. Asks first — like 复制, it adds a row to this sheet.
+async function onManualCopyRecord(recordId?: string | null): Promise<void> {
+  const sourceId = recordId ?? selectedRecordId.value
+  if (!sourceId) return
+  if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
+  if (!window.confirm(manualRowLabel('confirm.copy', isZh.value))) return
+  try {
+    const { record } = await workbench.client.copyAsManualRow(sourceId, { sheetId: workbench.activeSheetId.value || undefined })
+    showSuccess(manualRowLabel('toast.copied', isZh.value))
+    await grid.loadViewData(grid.page.value.offset)
+    if (record?.id) await resolveDeepLink(record.id)
+  } catch (error: any) {
+    showError(error?.message ?? manualRowLabel('toast.copyFailed', isZh.value))
+  }
+}
+
+// ── 人工补充行的父组件 (ADR §12.2 / §12.6 / §12.7 ①, slice P2) ────────────────────────────────────────────────────────
+//
+// /context names the pair (`parentFieldIds`) only where a manual-row route accepts it AND this actor may write both
+// columns (rule P7); absent ⇒ no picker in the 新增 dialog and no 「修改父组件」 in the drawer. The pair is never a grid
+// cell editor (it is not in `editableFieldIds`; resolveManualRowEditableFieldIds drops it besides), and there is no grid
+// context menu (customer feedback 2026-10-27). 复制为新行 needs nothing here: the server carries the pair (OQ-P1).
+const manualRowParentFieldIds = computed(() => (capabilitiesStale.value ? null : manualRowsBlock.value?.parentFieldIds ?? null))
+// The row's own 图号 column (`componentCodeFieldId`): the manual-rows block names it beside the pair, and only to an
+// actor who may READ it. The client-side self-parent check (P5) compares with this column; without it the check is
+// skipped in the 新增 dialog (the server still refuses a self-parent, and a new row may still be given a parent) and
+// the drawer offers no 「修改父组件」 — PATCH …/manual-fields would refuse that actor's change of the pair (403).
+const manualRowCodeFieldId = computed(() =>
+  (manualRowParentFieldIds.value ? manualRowsBlock.value?.componentCodeFieldId ?? null : null))
+// The 图号 change warning (ADR §12.7 ①) protects OTHER rows, so it is asked of anyone who edits a manual row's 图号 —
+// also an actor who may not write the pair (no `parentFieldIds`, hence no `componentCodeFieldId`). For them the same
+// physical column comes from the BOM-relations block of the sheet (sent only to an actor who can read it). Without
+// either id no warning is asked; the edit itself is the server's to judge.
+const manualRowDependentsCodeFieldId = computed(() =>
+  manualRowCodeFieldId.value ?? bomRelationsBlock.value?.componentCodeFieldId ?? null)
+
+function searchManualRowParentOptions(q: string): Promise<unknown> {
+  const sheetId = workbench.activeSheetId.value
+  if (!sheetId) return Promise.resolve({ items: [], truncated: false })
+  return workbench.client.listManualRowParentOptions(sheetId, q ? { q } : undefined)
+}
+
+// The drawer's 「修改父组件」: a manual row, on a sheet whose /context names the pair, for an actor who may edit it.
+const inspectorManualParent = computed<{ code: string | null; name: string | null } | null>(() => {
+  const ids = manualRowParentFieldIds.value
+  const record = selectedRecordResolved.value
+  // No `componentCodeFieldId` beside the pair = this actor cannot read the row's own 图号, and the edit route refuses
+  // their change of an existing row's parent (rule P5 would compare with that cell): nothing to offer.
+  if (!ids || !manualRowCodeFieldId.value || !record || !manualRowsEditGate.value || !isManualRowRecord(record.id)) return null
+  return { code: manualRowParentCellText(record.data[ids.code]), name: manualRowParentCellText(record.data[ids.name]) }
+})
+
+const manualParentDialog = ref<{
+  visible: boolean
+  submitting: boolean
+  error: string | null
+  recordId: string | null
+  current: { code: string | null; name: string | null }
+  ownCode: unknown
+}>({ visible: false, submitting: false, error: null, recordId: null, current: { code: null, name: null }, ownCode: null })
+
+function openManualParentDialog(): void {
+  const record = selectedRecordResolved.value
+  const current = inspectorManualParent.value
+  if (!record || !current || !ensureCanEditRecord(record.id)) return
+  const codeFieldId = manualRowCodeFieldId.value
+  if (!codeFieldId) return
+  manualParentDialog.value = {
+    visible: true, submitting: false, error: null, recordId: record.id, current,
+    ownCode: record.data[codeFieldId] ?? null,
+  }
+}
+
+function closeManualParentDialog(): void {
+  if (manualParentDialog.value.submitting) return
+  manualParentDialog.value = { ...manualParentDialog.value, visible: false, error: null, recordId: null }
+}
+
+// Both columns through PATCH …/manual-fields with the row's version, after the drawer's own saves of the row (their
+// versions first); then the row is read again. Not in the grid's undo history (ADR §12.7 ④).
+async function onManualParentDialogSubmit(values: { code: string | null; name: string | null }): Promise<void> {
+  const ids = manualRowParentFieldIds.value
+  const recordId = manualParentDialog.value.recordId
+  if (!ids || !recordId || manualParentDialog.value.submitting) return
+  manualParentDialog.value = { ...manualParentDialog.value, submitting: true, error: null }
+  try {
+    await Promise.allSettled([manualDrawerWriteTails.get(recordId) ?? Promise.resolve(), ...drawerSavesOutOf(recordId)])
+    const record = drawerRecordById(recordId)
+    await workbench.client.patchManualRowFields(recordId, {
+      sheetId: workbench.activeSheetId.value || undefined,
+      ...(typeof record?.version === 'number' ? { expectedVersion: record.version } : {}),
+      data: { [ids.code]: values.code, [ids.name]: values.name },
+    })
+    manualParentDialog.value = { ...manualParentDialog.value, visible: false, submitting: false, error: null, recordId: null }
+    showSuccess(manualRowLabel('parent.edit.saved', isZh.value))
+    await refreshRecordAfterManualParentSave(recordId)
+  } catch (error: any) {
+    manualParentDialog.value = {
+      ...manualParentDialog.value,
+      submitting: false,
+      error: error?.message ?? manualRowLabel('parent.edit.failed', isZh.value),
+    }
+  }
+}
+
+async function refreshRecordAfterManualParentSave(recordId: string): Promise<void> {
+  await grid.loadViewData(grid.page.value.offset)
+  if (deepLinkedRecord.value?.id !== recordId) return
+  try {
+    const ctx = await workbench.client.getRecord(recordId, {
+      sheetId: workbench.activeSheetId.value || undefined,
+      viewId: workbench.activeViewId.value || undefined,
+    })
+    if (deepLinkedRecord.value?.id === recordId && ctx?.record) deepLinkedRecord.value = ctx.record
+  } catch {
+    // The page reload above already shows the row when it is on the page; a copy stays as it was until reopened.
+  }
+}
+
+// ADR §12.7 ①: the count of manual rows that name a manual row's 图号 as their parent, asked before that 图号 changes or
+// the row is deleted. Wherever the manual-row edit route works (the dependents route shares its gate).
+function manualRowDependentsCheckable(): boolean {
+  return !capabilitiesStale.value && manualRowsEditEnabled(manualRowsBlock.value)
+}
+
+function manualRowIdsForDependentsCheck(recordIds: readonly string[]): string[] {
+  if (!manualRowDependentsCheckable()) return []
+  return recordIds.filter((recordId) => isManualRowRecord(recordId))
+}
+
+/** Synchronous, so every other cell write keeps its timing: is this a manual row's 图号 actually changing? */
+function manualRowCodeChangeChecked(recordId: string, fieldId: string, value: unknown): boolean {
+  const codeFieldId = manualRowDependentsCodeFieldId.value
+  if (!codeFieldId || fieldId !== codeFieldId || !manualRowDependentsCheckable() || !isManualRowRecord(recordId)) return false
+  const record = drawerRecordById(recordId)
+  return !!record && manualRowCodeChangeNeedsDependentsCheck(record.data[fieldId], value)
+}
+
+function confirmManualRowDependents(recordIds: readonly string[]): Promise<boolean> {
+  return confirmManualRowParentDependents({
+    recordIds,
+    count: (recordId) => workbench.client.countManualRowParentDependents(recordId),
+    confirm: (message) => window.confirm(message),
+    isZh: isZh.value,
+  })
+}
+
+// A drawer box whose commit was cancelled shows the stored value again: the record it shows is replaced (the page is
+// read again for a row on the page; a copy is renewed), and the box takes the value it did not commit.
+function redrawDrawerRecord(recordId: string): void {
+  if (pageRowFor(recordId)) {
+    void grid.reloadCurrentPage()
+    return
+  }
+  if (deepLinkedRecord.value?.id === recordId) deepLinkedRecord.value = { ...deepLinkedRecord.value }
 }
 
 async function onToggleRecordLock(payload: { recordId: string; locked: boolean }) {
@@ -3403,14 +3881,19 @@ async function onReloadConflict() {
 
 async function onRetryConflict() {
   const retried = await grid.retryConflict()
-  if (retried) {
+  if (retried === true) {
     if (selectedRecordId.value) {
       await resolveDeepLink(selectedRecordId.value)
     }
     showSuccess(wb('toast.changeReapplied', isZh.value))
     return
   }
-  if (grid.error.value) showError(grid.error.value)
+  // The retry's own failure, not the grid's shared error (an older save of the record that fails while the retry
+  // waits its turn sets that one). Nothing to show when there was no conflict left to retry, or when a newer save of
+  // the cell replaced the retry unsent: that save answers for the cell.
+  if (retried && typeof retried === 'object') {
+    showError(retried.message || metaCoreLabel('grid.errorPatchCell', isZh.value))
+  }
 }
 
 // PR-B2 (§1.3): immutable per-key writes so MetaRecordFieldsPanel's shallow `fieldErrors` watch sees a
@@ -3429,17 +3912,155 @@ function clearInspectorFieldError(fieldId: string, onlyOrigin?: InspectorFieldEr
   inspectorFieldErrorEntries.value = next
 }
 
-async function onDrawerPatch(fieldId: string, value: unknown) {
-  if (!selectedRecordResolved.value) return
-  const record = selectedRecordResolved.value
+async function onDrawerPatch(fieldId: string, value: unknown, recordId?: string, removed?: string[], added?: string[]) {
+  // An attachment write names the record it was made on: it can end after the drawer moved to another record,
+  // and its patch belongs to the first one. A record that is no longer in the page (nor deep-linked) has no
+  // version to send: the patch is dropped (an upload's file stays on the server, unattached, as when the drawer
+  // closes while it runs). Every other edit is the shown record's.
+  const record = recordId ? drawerRecordById(recordId) : selectedRecordResolved.value
+  if (!record) return
+  const shown = record.id === selectedRecordResolved.value?.id
+  // A remove or clear-all that ended after the drawer moved on names the ids it took out: they come out of the
+  // record's list as it is now (the delete's reload, or its update of a deep-linked copy, refreshed it, and it may
+  // hold an attachment added meanwhile), not the list it started from. With none of them left in it, there is
+  // nothing to write.
+  let patchValue = value
+  if (added?.length) {
+    // An upload that adds to the list names the ids it added: they go after the record's list as it is now (each id
+    // once), not after the list the upload started from, which lacks an attachment added to the field while it ran
+    // (from elsewhere, or by an earlier upload of this drawer). Also for the record shown: its list can change
+    // during an upload too. An upload that replaces the list names none, and is written as given.
+    const raw = record.data[fieldId]
+    const next = Array.isArray(raw) ? raw.map(String) : raw ? [String(raw)] : []
+    pushUniqueIds(next, added)
+    patchValue = next
+  } else if (removed && !shown) {
+    const raw = record.data[fieldId]
+    const current = Array.isArray(raw) ? raw.map(String) : raw ? [String(raw)] : []
+    const next = current.filter((id) => !removed.includes(id))
+    if (next.length === current.length) return
+    patchValue = next
+  }
   if (!ensureCanEditRecord(record.id)) return
+  // ADR §12.7 ①: a manual row's 图号 that other manual rows name as their parent asks first. Cancelled, nothing is
+  // sent and the drawer's box goes back to the stored 图号.
+  if (manualRowCodeChangeChecked(record.id, fieldId, patchValue) && !(await confirmManualRowDependents([record.id]))) {
+    redrawDrawerRecord(record.id)
+    return
+  }
+  // Once the server accepts the field, its controls' own edit history ends at this commit, so Cmd+Z there
+  // is the grid's again (which undoes this very commit). Marked now, settled only on success: a rejected
+  // patch keeps the typing undoable. Only for the record shown: the controls show it, not a record left.
+  const settleUndo = shown
+    ? workbenchUndo.beginCommit(drawerCommitContainers(fieldId, resolvePrimaryField(scopedAllFields.value)?.id))
+    : undefined
+  // A manual row shown as a copy (off the page) chains its own saves (below); one on the page is the grid's row, whose
+  // saves the grid sends one at a time (and a newer save of a cell replaces one still waiting). A step still held when
+  // the row came onto the page keeps the ones after it behind it, so they go out in the order made.
+  if (manualRowsEditGate.value && isManualRowRecord(record.id) && (!pageRowFor(record.id) || manualDrawerWriteTails.has(record.id))) {
+    await runManualDrawerPatch(record.id, fieldId, patchValue, settleUndo)
+    return
+  }
+  await commitDrawerPatch(record, fieldId, patchValue, settleUndo)
+}
+
+// 人工补充行 B3 (ADR §3.4 「抽屉里一次保存分两步」): on a manual row the drawer's saves run ONE AT A TIME per record — a
+// fillable column through PATCH …/manual-fields, every other column through /patch (the grid routes each patch). The two
+// routes are not one transaction, so each step waits for the one before it and carries the version THAT step returned;
+// a conflict surfaces through the conflict banner like on any row (reload / retry), and a failed step does not stop the
+// next one from trying with the version actually stored.
+// It is kept for a manual row the drawer shows as a copy (off the page), which the grid's own one-at-a-time sending
+// does not chain (it never chains a record off the page). A step is made on the copy (`copyFirstRecordById`), and
+// sent at the copy's version as given (`commitDrawerPatch`): a row that came onto the page meanwhile may hold a
+// change the step was not made on (another user's, or a grid edit), which it then conflicts with, as on main.
+const manualDrawerWriteTails = new Map<string, Promise<void>>()
+// The drawer's saves of a record that are not answered yet. A manual row's step made after the row left the page waits
+// for them, so that it reads the copy they moved on; so does an attachment delete's update of the copy.
+const drawerSavesOut = new Map<string, Set<Promise<unknown>>>()
+
+function drawerSavesOutOf(recordId: string): Array<Promise<unknown>> {
+  return [...(drawerSavesOut.get(recordId) ?? [])]
+}
+
+function trackDrawerSave(recordId: string, save: Promise<unknown>): void {
+  let saves = drawerSavesOut.get(recordId)
+  if (!saves) drawerSavesOut.set(recordId, (saves = new Set()))
+  saves.add(save)
+  const done = () => {
+    saves!.delete(save)
+    if (saves!.size === 0 && drawerSavesOut.get(recordId) === saves) drawerSavesOut.delete(recordId)
+  }
+  Promise.resolve(save).then(done, done)
+}
+
+// The drawer shows the grid's row of a record that is on the page, also when it holds a copy of it (`deepLinkedRecord`:
+// made by a realtime merge, or by a link applied before the page's rows came): the grid sends that row's saves one at a
+// time, each with the version the one before returned, and its row shows every save at once. The copy is shown for a
+// record off the page, and in a form view (which shows its own record).
+function pageRowFor(recordId: string): MetaRecord | null {
+  if (activeViewType.value === 'form') return null
+  return grid.rows.value.find((row) => row.id === recordId) ?? null
+}
+
+function drawerRecordById(recordId: string): MetaRecord | null {
+  const row = pageRowFor(recordId)
+  if (row) return row
+  if (deepLinkedRecord.value?.id === recordId) return deepLinkedRecord.value
+  return grid.rows.value.find((row) => row.id === recordId) ?? null
+}
+
+/** The drawer's own rule's lookup (main's order): the copy, else the row. */
+function copyFirstRecordById(recordId: string): MetaRecord | null {
+  if (deepLinkedRecord.value?.id === recordId) return deepLinkedRecord.value
+  return grid.rows.value.find((row) => row.id === recordId) ?? null
+}
+
+async function runManualDrawerPatch(recordId: string, fieldId: string, value: unknown, onCommitted?: () => void): Promise<void> {
+  const previous = manualDrawerWriteTails.get(recordId) ?? Promise.resolve()
+  const saves = drawerSavesOutOf(recordId)
+  const step = previous.then(async () => {
+    await Promise.allSettled(saves)
+    // Re-read AFTER the previous step: its returned version is on the copy by now.
+    const current = copyFirstRecordById(recordId)
+    if (current) await commitDrawerPatch(current, fieldId, value, onCommitted)
+  })
+  const tail = step.then(() => undefined, () => undefined)
+  manualDrawerWriteTails.set(recordId, tail)
+  try {
+    await step
+  } finally {
+    if (manualDrawerWriteTails.get(recordId) === tail) manualDrawerWriteTails.delete(recordId)
+  }
+}
+
+async function commitDrawerPatch(record: MetaRecord, fieldId: string, value: unknown, onCommitted?: () => void) {
   const patchOwner = {}
-  inspectorPatchOwners.set(fieldId, patchOwner)
+  // The owners and the field alerts are the shown record's (keyed by field): a patch for a record the drawer no
+  // longer shows (an attachment write that ended after a switch) takes neither, so it is never the latest.
+  if (record.id === selectedRecordResolved.value?.id) inspectorPatchOwners.set(fieldId, patchOwner)
+  // The version the server returned for this save, asked for on every save: a copy of the record made while the save
+  // is out takes it too (see the copy's update below; 人工补充行 B3: a manual row's step carries it to the next).
+  const committed: { version: number | null } = { version: null }
+  // A save made on the copy is sent at the copy's version as given: the grid never chains it past one of the record's
+  // own writes the copy does not show (a copy shown with the record on the page: a form view, a held manual step).
+  const sentOnCopy = record === deepLinkedRecord.value
   // PR-B2 round 2 (§1.3): `patchCell` returns THIS call's structured rejection (null on success and on
   // its local row-action refusal), so two in-flight drawer patches can never read each other's failure
   // — the round-1 shape (a shared "last failure" ref read after `await`) let the first settled call
   // toast the second's message and lose its own alert when both rejections landed in one flush.
-  const failure = await grid.patchCell(record.id, fieldId, value, record.version)
+  // The grid sends a record's writes one at a time, each with the version the one before returned (`patchCell`), for
+  // a record on the page; a copy keeps the version given, and takes a save only once it is accepted.
+  const write = grid.patchCell(record.id, fieldId, value, record.version, {
+    onCommitted: (version: number) => { committed.version = version },
+    ...(sentOnCopy ? { chainVersion: false } : {}),
+  })
+  trackDrawerSave(record.id, write)
+  // The composable's local row-action refusal sets its error before the call returns (an older write of the record
+  // that fails while this one waits sets it later, and is not this one's).
+  const refusedLocally = grid.error.value
+  const failure = await write
+  // Replaced before it was sent by a newer save of the same field, whose answer is the field's.
+  if (failure === CELL_WRITE_SUPERSEDED) return
   const latestRequest = inspectorPatchOwners.get(fieldId) === patchOwner
   if (failure) {
     // Route by the failure the composable returned for THIS patch — still guarded on record + field
@@ -3479,21 +4100,23 @@ async function onDrawerPatch(fieldId: string, value: unknown) {
     showError(toastText(failure.message))
     return
   }
-  if (grid.error.value) {
+  if (refusedLocally) {
     // The composable's LOCAL row-action refusal (never reaches the server, returns no failure) — today's
     // toast, unchanged. (Normally unreachable from the drawer: `ensureCanEditRecord` above already gates.)
-    showError(grid.error.value)
+    showError(refusedLocally)
     return
   }
+  onCommitted?.()
   // A successful patch of a field clears that field's error, whichever path wrote it (and, via the
   // panel's watch, its draft). Other fields' errors are untouched.
   if (latestRequest) clearInspectorFieldError(fieldId)
-  if (deepLinkedRecord.value?.id === record.id) {
-    deepLinkedRecord.value = {
-      ...deepLinkedRecord.value,
-      version: deepLinkedRecord.value.version + 1,
-      data: { ...deepLinkedRecord.value.data, [fieldId]: value },
-    }
+  // The copy takes the save only as the step it is: when the version returned is the copy's own plus one (the server
+  // moves a record one version per accepted write), the copy was the record the save was made on. Otherwise it keeps
+  // what it holds: one behind lacks a change it never showed (its next save conflicts), and one refreshed meanwhile
+  // already holds this save, or more.
+  const copy = deepLinkedRecord.value
+  if (copy?.id === record.id && committed.version !== null && committed.version === copy.version + 1) {
+    deepLinkedRecord.value = { ...copy, version: committed.version, data: { ...copy.data, [fieldId]: value } }
   }
   showSuccess(wb('toast.recordUpdated', isZh.value), historyLinkAction(grid.lastBatchId.value))
 }
@@ -3516,7 +4139,7 @@ async function onCopyRecordLink() {
 async function onFormSubmit(data: Record<string, unknown>) {
   const viewId = workbench.activeViewId.value
   if (viewId && activeViewType.value === 'form') {
-    if (!(selectedRecordResolved.value ? ensureCanEditRecord(selectedRecordResolved.value.id) : ensureCanCreateRecord())) return
+    if (!(selectedRecordResolved.value ? ensureCanEditRecord(selectedRecordResolved.value.id) : ensureCanSubmitNewFormRecord())) return
     try {
       formSubmitting.value = true
       formSuccessMessage.value = null
@@ -3654,12 +4277,23 @@ async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: Li
   const previousSummaries = selectedRecordLinkSummaries.value[fieldId] ?? grid.linkSummaries.value[recordId]?.[fieldId]
   const row = grid.rows.value.find((r) => r.id === recordId)
   if (row) {
-    await grid.patchCell(row.id, fieldId, payload.recordIds, row.version, {
+    // This save's own result, as in `commitDrawerPatch`: the grid's shared error read after the await may be an
+    // older save's (one of the same record that fails while this one waits its turn).
+    const write = grid.patchCell(row.id, fieldId, payload.recordIds, row.version, {
       previousLinkSummaries: previousSummaries,
       nextLinkSummaries: payload.summaries,
     })
-    if (grid.error.value) {
-      showError(grid.error.value)
+    // The composable's local row-action refusal sets its error before the call returns.
+    const refusedLocally = grid.error.value
+    const failure = await write
+    // Replaced before it was sent by a newer save of the same cell, whose answer is the cell's.
+    if (failure === CELL_WRITE_SUPERSEDED) return
+    if (failure) {
+      showError(failure.message || metaCoreLabel('grid.errorPatchCell', isZh.value))
+      return
+    }
+    if (refusedLocally) {
+      showError(refusedLocally)
       return
     }
   } else if (selectedRecordResolved.value?.id === recordId) {
@@ -3715,9 +4349,18 @@ async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: Pe
   const fieldId = personPickerField.value.id
   const row = grid.rows.value.find((r) => r.id === recordId)
   if (row) {
-    await grid.patchCell(row.id, fieldId, payload.userIds, row.version)
-    if (grid.error.value) {
-      showError(grid.error.value)
+    // This save's own result (see `onLinkPickerConfirm`).
+    const write = grid.patchCell(row.id, fieldId, payload.userIds, row.version)
+    const refusedLocally = grid.error.value
+    const failure = await write
+    // Replaced unsent by a newer save of the cell: that save's summaries are the cell's, not these.
+    if (failure === CELL_WRITE_SUPERSEDED) return
+    if (failure) {
+      showError(failure.message || metaCoreLabel('grid.errorPatchCell', isZh.value))
+      return
+    }
+    if (refusedLocally) {
+      showError(refusedLocally)
       return
     }
     applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
@@ -3987,7 +4630,7 @@ async function loadAggregates() {
     return
   }
   try {
-    const r = await workbench.client.aggregateView({ sheetId, viewId: viewId || undefined, search: searchText.value || undefined })
+    const r = await workbench.client.aggregateView({ sheetId, viewId: viewId || undefined, search: searchText.value || undefined, viewerFilter: grid.viewerFilterParam?.value })
     if (seq !== aggregateReqSeq) return // a newer request superseded this one
     aggregateValues.value = r.aggregates ?? {}
     aggregateGroups.value = r.groups ?? []
@@ -4000,7 +4643,7 @@ async function loadAggregates() {
   }
 }
 watch(
-  [() => workbench.activeViewId.value, () => workbench.activeSheetId.value, () => JSON.stringify(activeAggregationConfig.value), () => searchText.value],
+  [() => workbench.activeViewId.value, () => workbench.activeSheetId.value, () => JSON.stringify(activeAggregationConfig.value), () => searchText.value, () => grid.viewerFilterParam?.value],
   () => { void loadAggregates() },
   { immediate: true },
 )
@@ -4020,7 +4663,7 @@ async function loadScaleStats() {
     return
   }
   try {
-    const r = await workbench.client.aggregateView({ sheetId, viewId: viewId || undefined, search: searchText.value || undefined, statsFields })
+    const r = await workbench.client.aggregateView({ sheetId, viewId: viewId || undefined, search: searchText.value || undefined, viewerFilter: grid.viewerFilterParam?.value, statsFields })
     if (seq !== scaleStatsReqSeq) return // a newer request superseded this one
     scaleServerStats.value = r.stats ?? {}
   } catch {
@@ -4048,6 +4691,7 @@ const scaleStatsKey = () => JSON.stringify([
   grid.filterRules.value,
   grid.filterGroups.value,
   searchText.value,
+  grid.viewerFilterParam?.value ?? null,
   autoScaleStatsFieldIds.value,
 ])
 let lastScaleStatsKey = ''
@@ -4553,8 +5197,15 @@ function discardWorkbenchDraftsForExternalContextChange() {
   importAbortController.value = null
 }
 
+// Cell writes the grid has not had an answer for yet (waiting for their record's turn, or out): leaving the page now
+// may lose them. Asked by the leave-page prompts only, and not part of `hasBlockingUnloadState`, which also defers an
+// external context sync. A grid without the count reads as none.
+function pendingCellWrites(): number {
+  return grid.pendingCellWriteCount?.value ?? 0
+}
+
 function confirmPageLeave() {
-  if (formSubmitting.value || importSubmitting.value) {
+  if (formSubmitting.value || importSubmitting.value || pendingCellWrites() > 0) {
     return window.confirm(wb('confirm.pageLeaveBusy', isZh.value))
   }
   if (!hasUnsavedWorkbenchDrafts.value) return true
@@ -5447,7 +6098,39 @@ async function doExportXlsx(fields: GridExportField[], rowList: GridExportRow[])
 const drawerRecordIds = computed(() => grid.rows.value.map((r) => r.id))
 
 function onDrawerNavigate(recordId: string) {
+  // The drawer's previous / next, and its chord, which works with the caret still in a field: selectRecord commits
+  // that field first and gives it the focus back after the move (releaseDrawerFocus).
   void selectRecord(recordId)
+}
+
+/** Before the drawer moves to another record: blur its focused control, so the control commits while its own record
+ *  is still the one shown (the drawer's fields commit on blur, and the rich text editor keeps its draft while
+ *  focused), as closing the drawer does (see flushActiveFieldEdit). Returns what gives the focus back once the drawer
+ *  shows the next record: to that control (the drawer reuses it), with the caret at the end of a rich text editor, or
+ *  to the drawer's open tab when the control is gone (a field hidden there), so the chord, Esc and typing go on
+ *  working, unless something else has the focus by then. Null when the focus is not in the drawer. */
+function releaseDrawerFocus(): (() => Promise<void>) | null {
+  const active = document.activeElement
+  const drawer = active instanceof HTMLElement ? active.closest<HTMLElement>('.meta-record-drawer') : null
+  if (!drawer) return null
+  const focused = active as HTMLElement
+  focused.blur()
+  return async () => {
+    await nextTick()
+    const now = document.activeElement
+    if (now && now !== document.body) return
+    if (focused.isConnected) {
+      focused.focus({ preventScroll: true })
+      // A rich text editor takes the caret at its start: put it at the end, as a text box keeps it.
+      if (focused.isContentEditable) {
+        const selection = document.getSelection()
+        selection?.selectAllChildren(focused)
+        selection?.collapseToEnd()
+      }
+    } else if (drawer.isConnected) {
+      drawer.querySelector<HTMLElement>('[role="tabpanel"]')?.focus({ preventScroll: true })
+    }
+  }
 }
 
 // --- Beforeunload: warn on unsaved changes ---
@@ -5456,16 +6139,35 @@ function onBeforeUnload(e: BeforeUnloadEvent) {
   // before the page unloads (#1672). The async PATCH may not finish before a
   // hard reload, but the optimistic update + request are at least issued.
   flushActiveFieldEdit()
-  if (!hasBlockingUnloadState.value) return
+  // Read after the flush: the edit it dispatched is a cell write still out.
+  if (!hasBlockingUnloadState.value && pendingCellWrites() === 0) return
   e.preventDefault()
   e.returnValue = ''
 }
 
+// mod+z / mod+y / mod+shift+z belong to the workbench while it is mounted (utils/workbench-undo.ts,
+// installed on the document in onMounted): the browser's own undo never runs on the page, since it is
+// page-wide and can revert another field. A text control's chord is its own step or nothing; the grid's
+// undo/redo runs from a non-text target in the workbench, or from the page itself after a press on the
+// grid's cells or the drawer's title or fields (their edits are cell patches; a button or file input
+// there, the grid's footer, the drawer's comments, or a rail or manager rename is not:
+// `isWorkbenchGridSurface`).
+const workbenchRootRef = ref<HTMLElement | null>(null)
+const workbenchUndo = createWorkbenchUndo({
+  isInsideWorkbench: (node) => !!workbenchRootRef.value?.contains(node),
+  isGridSurface: isWorkbenchGridSurface,
+  isGridTarget: isWorkbenchGridTarget,
+})
+let removeWorkbenchUndo: (() => void) | null = null
+// The drawer's controls are reused when it shows another record (and the sheet's and view's controls
+// when those change), so a control's history must not outlive what it was typed for: with equal content
+// in both (commonly empty), an undo would bring record A's typing into record B and save it there.
+watch([selectedRecordId, () => workbench.activeSheetId.value, () => workbench.activeViewId.value], () => workbenchUndo.reset())
+
 function onGlobalKeydown(e: KeyboardEvent) {
-  const mod = e.metaKey || e.ctrlKey
-  if (mod && e.key === 'z' && !e.shiftKey) { e.preventDefault(); grid.undo() }
-  else if (mod && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) { e.preventDefault(); grid.redo() }
-  else if (e.key === '?' && !(e.target as HTMLElement)?.closest('input, textarea, select')) { showShortcuts.value = !showShortcuts.value }
+  // '?' toggles the shortcuts overlay, except while typing: in a form control or in an editable surface
+  // (the rich-text editor is a contenteditable div, not an input).
+  if (e.key === '?' && !(e.target as HTMLElement)?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) { showShortcuts.value = !showShortcuts.value }
   // UI-P2-2c: Escape closes the narrow-width drawer — scoped to events that originate FROM WITHIN the
   // rail (the toggle button, a tree node, the base picker) so it never steals Escape from an unrelated
   // in-progress interaction elsewhere in the workbench (e.g. a cell editor) that isn't inside the rail
@@ -5646,6 +6348,9 @@ function startDialogMetaRefresh() {
 // --- Bulk delete ---
 async function onBulkDelete(recordIds: string[]) {
   if (recordIds.some((recordId) => !ensureCanDeleteRecord(recordId))) return
+  // ADR §12.7 ①: one question for the whole selection, with the manual rows' dependents summed.
+  const manualIds = manualRowIdsForDependentsCheck(recordIds)
+  if (manualIds.length > 0 && !(await confirmManualRowDependents(manualIds))) return
   const results = await Promise.all(recordIds.map((rid) => grid.deleteRecord(rid)))
   const deletedIds = recordIds.filter((_, i) => results[i])
   const failedIds = recordIds.filter((_, i) => !results[i])
@@ -5753,6 +6458,17 @@ async function resolveDeepLink(recordId: string, options?: { openComments?: bool
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
+    // When the record shown is itself deep-linked, the drawer shows another record from here on: commit its focused
+    // control first (selectRecord then finds none in the drawer, so the focus comes back from here).
+    const moves = recordId !== selectedRecordId.value
+    const restoreDrawerFocus = moves ? releaseDrawerFocus() : null
+    // The copy below is the record the drawer shows when that one is deep-linked too: it is replaced only once the
+    // move is accepted. A declined discard prompt keeps the record shown, with its copy (replaced first, the drawer
+    // was left empty), and the focus goes back to its control. selectRecord is told not to ask again.
+    if (moves && !confirmDiscardRecordChanges()) {
+      void restoreDrawerFocus?.()
+      return
+    }
     deepLinkedRecord.value = ctx.record
     deepLinkedRecordLinkSummaries.value = ctx.linkSummaries ?? {}
     deepLinkedRecordPersonSummaries.value = ctx.personSummaries ?? {}
@@ -5761,7 +6477,10 @@ async function resolveDeepLink(recordId: string, options?: { openComments?: bool
     deepLinkedRecordFieldPermissions.value = ctx.fieldPermissions ?? {}
     deepLinkedRecordViewPermissions.value = ctx.viewPermissions ?? {}
     deepLinkedRecordRowActions.value = ctx.rowActions ?? null
-    await selectRecord(recordId, selectOpts)
+    // The focus comes back as soon as the drawer shows the record, not after its comments load.
+    const selected = selectRecord(recordId, { ...selectOpts, discardConfirmed: true })
+    void restoreDrawerFocus?.()
+    await selected
   } catch (e: any) {
     showError(fmtRecordNotFound(recordId, isZh.value))
   }
@@ -5879,15 +6598,49 @@ async function refreshSelectedRecordContext(recordId: string) {
   }
 }
 
-// Override selectedRecord to also consider deep-linked record
+// Override selectedRecord to also consider deep-linked record (the grid's row first for a record on the page: see
+// `pageRowFor`)
 const selectedRecordResolved = computed<MetaRecord | null>(() => {
   if (selectedRecordId.value) {
+    const row = pageRowFor(selectedRecordId.value)
+    if (row) return row
     if (deepLinkedRecord.value?.id === selectedRecordId.value) return deepLinkedRecord.value
     const inPage = grid.rows.value.find((r) => r.id === selectedRecordId.value)
     if (inPage) return inPage
   }
   return null
 })
+
+// 备料 「查看子件」 / 「查看所有使用位置」 (owner question 2026-11-07; utils/bom-relations.ts). The buttons exist only when
+// /context sends the stockPreparationBomRelations block for the ACTIVE sheet (never from stale capabilities of the
+// previous sheet). Pressing one sets the grid's VIEWER filter (useMultitableGrid setViewerFilter): GET /view narrows
+// this viewer's rows; nothing is written to the shared view or the personal overlay. 查看子件 closes the drawer first
+// (the open row is the parent and is not among its own children); 查看所有使用位置 keeps it open (the row is one of
+// the positions).
+const bomRelationsBlock = computed(() => (capabilitiesStale.value ? null : readBomRelationsBlock(capabilitySource.value)))
+const inspectorBomRelations = computed<{ disabledReason: string | null } | null>(() => {
+  const block = bomRelationsBlock.value
+  const record = selectedRecordResolved.value
+  if (!block || !record) return null
+  return { disabledReason: bomRelationsSourceValue(block, record) === null ? bomRelationsLabel('action.noSource', isZh.value) : null }
+})
+const viewerFilterState = computed(() => grid.viewerFilter?.value ?? null)
+async function onBomRelations(kind: BomRelationKind) {
+  const block = bomRelationsBlock.value
+  const record = selectedRecordResolved.value
+  if (!block || !record) return
+  const state = buildBomRelationsViewerFilter(kind, block, record, isZh.value)
+  if (!state) return
+  if (kind === 'children') {
+    onCloseDrawer()
+    // A pending edit the user chose to keep (confirmDiscardRecordChanges declined) keeps the drawer — and the grid as it is.
+    if (inspectorOpen.value) return
+  }
+  await grid.setViewerFilter(state)
+}
+async function onClearViewerFilter() {
+  await grid.clearViewerFilter()
+}
 
 watch(
   [() => workbench.activeSheetId.value, visibleCommentPresenceRecordIds, () => effectiveRowActions.value.canComment],
@@ -6155,6 +6908,7 @@ watch(
 )
 
 onMounted(async () => {
+  removeWorkbenchUndo = installWorkbenchUndo(workbenchUndo, { undo: () => grid.undo(), redo: () => grid.redo() })
   window.addEventListener('beforeunload', onBeforeUnload)
   syncRailViewportState() // UI-P2-2c: establish narrow/wide state at mount. Runs in onMounted (AFTER the
   // first paint), so a narrow viewport may show the expanded rail for one frame before auto-collapse;
@@ -6241,6 +6995,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  removeWorkbenchUndo?.()
+  removeWorkbenchUndo = null
   workbenchAlive = false
   closeConfigHistory()
   window.removeEventListener('beforeunload', onBeforeUnload)
@@ -6293,6 +7049,20 @@ defineExpose({
    against — inert for every other child, which all stay in normal flow. */
 .mt-workbench__content { display: flex; flex: 1; min-height: 0; position: relative; }
 .mt-workbench__main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.mt-workbench__viewer-filter {
+  margin: 8px 16px 0;
+  padding: 8px 12px;
+  border: 1px solid #b3d8ff;
+  border-radius: 10px;
+  background: #ecf5ff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.mt-workbench__viewer-filter-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mt-workbench__viewer-filter-note { font-size: 12px; line-height: 1.4; color: #606266; }
 .mt-workbench__conflict {
   margin: 8px 16px 0;
   padding: 10px 12px;

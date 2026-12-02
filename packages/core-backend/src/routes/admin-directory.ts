@@ -32,8 +32,22 @@ import {
   testDirectoryIntegration,
   unbindDirectoryAccount,
   updateDirectoryIntegration,
+  updateDirectoryIntegrationIdentity,
 } from '../directory/directory-sync'
 import { getDirectoryInactiveLinkedMetric, getDirectoryManagerBindingCoverage } from '../directory/directory-sync-alert-delivery'
+import {
+  DIRECTORY_ROUTING_POLICY_REQUIRED_CODE,
+  DIRECTORY_ROUTING_POLICY_REQUIRED_MESSAGE,
+  DirectoryRoutingPolicyRequiredError,
+} from '../directory/pull-source-rule'
+import {
+  DIRECTORY_ROUTING_GATE_BUSY_CODE,
+  DIRECTORY_ROUTING_GATE_BUSY_MESSAGE,
+  DIRECTORY_ROUTING_GATE_UNAVAILABLE_CODE,
+  DIRECTORY_ROUTING_GATE_UNAVAILABLE_MESSAGE,
+  DirectoryRoutingGateBusyError,
+  DirectoryRoutingGateUnavailableError,
+} from '../directory/pull-source-write-gate'
 import { classifyDirectoryFailureText, type FixedSentenceErrorClass } from '../directory/directory-failure-text'
 import { isDingTalkOutcomeUnknown } from '../integrations/dingtalk/client'
 import { DingTalkConfigValidationError } from '../integrations/dingtalk/config-validation-error'
@@ -43,6 +57,10 @@ import {
   saveDingTalkWorkNotificationAgentId,
   testDingTalkWorkNotificationAgentId,
 } from '../integrations/dingtalk/work-notification-settings'
+import {
+  buildDingTalkWorkNotificationVerifyAuditMeta,
+  verifyDingTalkWorkNotificationIntegration,
+} from '../integrations/dingtalk/work-notification-verify'
 import {
   generateApprovalCardLinkSecret,
   getApprovalCardConfigStatus,
@@ -62,6 +80,7 @@ import { LoginNameRuleError } from '../auth/login-name-rule'
 import { PasswordPolicyError } from '../auth/password-policy-error'
 // NOT a directory error: thrown by the alias claim inside admission (directory-sync.ts) with a fixed sentence.
 import { LoginAliasClaimError } from '../auth/login-alias-service'
+import { StrictLoginGrantError } from '../auth/strict-login-grant-store'
 import { isAdmin as isRbacAdmin } from '../rbac/service'
 // R-41: values-free by design (names the env vars, never their values) — shown as it is on the config routes.
 import { EncryptionMaterialError } from '../security/encrypted-secrets'
@@ -123,6 +142,42 @@ function readErrorMessage(error: unknown, fallback: string): string {
 function sendIfLoginAliasConflict(res: Response, error: unknown): boolean {
   if (!(error instanceof LoginAliasClaimError) || error.code !== 'ALIAS_CONFLICT') return false
   jsonError(res, 409, 'LOGIN_ALIAS_CONFLICT', error.message)
+  return true
+}
+
+/**
+ * A refusal of the pull-source write gate, decided by the error's TYPE: no policy while the organisation
+ * would hold a further source is 409; a gate transaction that lost a lock race or ran out of time, and a
+ * source count that could not be read, are retryable 503s. Every body is the gate's fixed sentence. A
+ * refusal writes one values-free log line (the code, the operator, the integration when there is one) and
+ * no audit row. Returns false for any other error, with nothing sent.
+ */
+export function sendIfPullSourceGateRefusal(
+  res: Response,
+  error: unknown,
+  context: { actorId: string; integrationId?: string },
+): boolean {
+  if (error instanceof DirectoryRoutingPolicyRequiredError) {
+    logger.warn('Directory source write refused: a routing policy is required', { code: DIRECTORY_ROUTING_POLICY_REQUIRED_CODE, ...context })
+    jsonError(res, 409, DIRECTORY_ROUTING_POLICY_REQUIRED_CODE, DIRECTORY_ROUTING_POLICY_REQUIRED_MESSAGE)
+    return true
+  }
+  if (error instanceof DirectoryRoutingGateBusyError) {
+    logger.warn('Directory source check busy', { code: DIRECTORY_ROUTING_GATE_BUSY_CODE, sqlState: error.sqlState, ...context })
+    jsonError(res, 503, DIRECTORY_ROUTING_GATE_BUSY_CODE, DIRECTORY_ROUTING_GATE_BUSY_MESSAGE)
+    return true
+  }
+  if (error instanceof DirectoryRoutingGateUnavailableError) {
+    logger.warn('Directory source check unavailable', { code: DIRECTORY_ROUTING_GATE_UNAVAILABLE_CODE, ...context })
+    jsonError(res, 503, DIRECTORY_ROUTING_GATE_UNAVAILABLE_CODE, DIRECTORY_ROUTING_GATE_UNAVAILABLE_MESSAGE)
+    return true
+  }
+  return false
+}
+
+function sendIfStrictUnbindUnavailable(res: Response, error: unknown, code: string): boolean {
+  if (!(error instanceof StrictLoginGrantError) || error.code !== 'STRICT_LOGIN_GRANT_INSTALLATION_REFUSED') return false
+  jsonError(res, 503, code, 'Directory authorization is unavailable')
   return true
 }
 
@@ -371,6 +426,10 @@ export function adminDirectoryRouter(): Router {
     }
   })
 
+  // PRE-SWITCH check, unchanged: the service builds the tuple env-first per field (and lets the request
+  // override the Agent ID), which is not the integration-scoped resolution. Its result says so
+  // (`credentialResolution: 'pre_switch_env_first'`, `integrationScopedEvidence: false`); the check for
+  // that resolution is POST /dingtalk/work-notification/verify below.
   router.post('/dingtalk/work-notification/test', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
@@ -401,6 +460,7 @@ export function adminDirectoryRouter(): Router {
     }
   })
 
+  // PRE-SWITCH check before the save, unchanged (same env-first rule as /test; see the note there).
   router.put('/dingtalk/work-notification', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
@@ -425,6 +485,50 @@ export function adminDirectoryRouter(): Router {
       jsonOk(res, { result })
     } catch (error) {
       sendDirectoryConfigFailure(res, error, 'DINGTALK_WORK_NOTIFICATION_SAVE_FAILED', 'Failed to save DingTalk work notification Agent ID', DINGTALK_CONFIG_FIXED_SENTENCES)
+    }
+  })
+
+  // Explicit verification of ONE integration's work-notification credentials, resolved the way the
+  // integration-scoped send path resolves them (work-notification-verify.ts), at the requested level of
+  // evidence (config / token / send). The verdict is a 200 REPORT (`result.passed`), failure included; 400
+  // is for a request that cannot be run (no uuid, bad level, no recipient at level send) or a failure to
+  // read the row (encryption material, database). Does not read or change the switch.
+  router.post('/dingtalk/work-notification/verify', async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+    const body = (req.body ?? {}) as Record<string, unknown>
+    // Required here, unlike the status route: there is deliberately no "preferred integration" fallback.
+    const integrationId = typeof body.integrationId === 'string' ? body.integrationId.trim() : ''
+    if (!UUID_SHAPE_RE.test(integrationId)) {
+      jsonError(res, 400, ID_PARAM_INVALID.integrationId.code, ID_PARAM_INVALID.integrationId.message)
+      return
+    }
+
+    try {
+      const result = await verifyDingTalkWorkNotificationIntegration({
+        integrationId,
+        level: body.level,
+        recipientUserId: body.recipientUserId,
+      })
+      await auditLog({
+        actorId: adminUserId,
+        actorType: 'user',
+        action: 'verify',
+        resourceType: 'dingtalk-work-notification-verification',
+        resourceId: integrationId,
+        meta: buildDingTalkWorkNotificationVerifyAuditMeta(result, body.recipientUserId),
+      })
+      logger.info('DingTalk work-notification verification', {
+        integrationId,
+        requestedLevel: result.requestedLevel,
+        reachedLevel: result.reachedLevel,
+        passed: result.passed,
+        failureLevel: result.failure?.level ?? null,
+        failureCode: result.failure?.code ?? null,
+      })
+      jsonOk(res, { result })
+    } catch (error) {
+      sendDirectoryConfigFailure(res, error, 'DINGTALK_WORK_NOTIFICATION_VERIFY_FAILED', 'Failed to verify DingTalk work notification integration', DINGTALK_CONFIG_FIXED_SENTENCES)
     }
   })
 
@@ -465,10 +569,11 @@ export function adminDirectoryRouter(): Router {
     }
 
     try {
-      const integration = await createDirectoryIntegration(req.body as Record<string, unknown> as never)
+      const integration = await createDirectoryIntegration(req.body as Record<string, unknown> as never, { actorId: adminUserId })
       await refreshDirectoryIntegrationSchedule(integration.id)
       jsonOk(res, { integration })
     } catch (error) {
+      if (sendIfPullSourceGateRefusal(res, error, { actorId: adminUserId })) return
       // The corp allowlist refusing the submitted corpId is a policy verdict on the caller's input, typed by
       // its own class: it keeps the 400 (and its sentence) it always had.
       if (error instanceof DingTalkCorpNotAllowedError) {
@@ -548,7 +653,7 @@ export function adminDirectoryRouter(): Router {
     }
 
     try {
-      const integration = await updateDirectoryIntegration(req.params.integrationId, req.body as Record<string, unknown> as never)
+      const integration = await updateDirectoryIntegration(req.params.integrationId, req.body as Record<string, unknown> as never, { actorId: adminUserId })
       if (!integration) {
         jsonError(res, 404, 'DIRECTORY_NOT_FOUND', 'Directory integration not found')
         return
@@ -556,6 +661,7 @@ export function adminDirectoryRouter(): Router {
       await refreshDirectoryIntegrationSchedule(integration.id)
       jsonOk(res, { integration })
     } catch (error) {
+      if (sendIfPullSourceGateRefusal(res, error, { actorId: adminUserId, integrationId: req.params.integrationId })) return
       // R-41: the class's own developer-authored sentence (its one thrower interpolates only the path's
       // integration id), never a caught text read generically.
       if (error instanceof DirectoryTenantChangeBlockedError) {
@@ -573,6 +679,27 @@ export function adminDirectoryRouter(): Router {
         return
       }
       sendDirectoryFailure(res, error, 'DIRECTORY_UPDATE_FAILED', 'Failed to update directory integration')
+    }
+  })
+
+  router.put('/integrations/:integrationId/identity', async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+    if (!validateIdParam(req, res, 'integrationId')) return
+    try {
+      const integration = await updateDirectoryIntegrationIdentity(req.params.integrationId, req.body, adminUserId)
+      if (!integration) {
+        jsonError(res, 404, 'DIRECTORY_NOT_FOUND', 'Directory integration not found')
+        return
+      }
+      await auditLog({
+        actorId: adminUserId, actorType: 'user', action: 'update',
+        resourceType: 'directory-integration-identity', resourceId: integration.id,
+        meta: { identityStatus: integration.config.identityStatus },
+      })
+      jsonOk(res, { integration })
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_IDENTITY_UPDATE_FAILED', 'Failed to save directory identity metadata')
     }
   })
 
@@ -1345,6 +1472,7 @@ export function adminDirectoryRouter(): Router {
     } catch (error) {
       // O2-S2: named retryable RecoveryConflictError from the unbind write → retryable 409.
       if (sendIfRecoveryConflict(res, error)) return
+      if (sendIfStrictUnbindUnavailable(res, error, 'DIRECTORY_UNBIND_FAILED')) return
       sendDirectoryFailure(res, error, 'DIRECTORY_UNBIND_FAILED', 'Failed to unbind directory account')
     }
   })
@@ -1397,6 +1525,7 @@ export function adminDirectoryRouter(): Router {
     } catch (error) {
       // O2-S2: named retryable RecoveryConflictError from an unbind write → retryable 409.
       if (sendIfRecoveryConflict(res, error)) return
+      if (sendIfStrictUnbindUnavailable(res, error, 'DIRECTORY_BATCH_UNBIND_FAILED')) return
       sendDirectoryFailure(res, error, 'DIRECTORY_BATCH_UNBIND_FAILED', 'Failed to batch unbind directory accounts')
     }
   })

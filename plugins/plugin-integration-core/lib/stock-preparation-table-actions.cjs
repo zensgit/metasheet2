@@ -76,12 +76,18 @@ const {
   STOCK_PREPARATION_CONFIRMATION_DECISION_TABLE_TEMPLATE,
   STOCK_PREPARATION_PROJECT_OVERVIEW_TABLE_TEMPLATE,
   STOCK_PREPARATION_MVP_TABLE_TEMPLATES,
+  // 批次标识 (BI-1a, R-65; design Q-BI-13): the two band ids join the `ext_` collision catalog (only there).
+  STOCK_PREPARATION_PULL_BATCH_FIELD_IDS,
+  // The machine write-back column(s) (today `issueConfirmDate`): out of the ARCHIVE revision only (withoutPeopleOwnedColumns).
+  MACHINE_WRITEBACK_FIELD_IDS,
   normalizeStockPreparationTemplate,
 } = require('./stock-preparation-templates.cjs')
 // Batch-refresh step 4 PR-3a: the lane helpers (the consult, the planner input, the one reconcile, the apply's
 // refusals, the execution ledger). The lane module requires this module only lazily (its one call back is the
 // source-content digest), so this top-level require is cycle-free.
 const {
+  assertChangePlanCurrent,
+  assertNoReviewPending,
   assertNoUnfinishedExecution,
   assertPullNotSuspended,
   assertRefreshBindingCurrent,
@@ -93,10 +99,17 @@ const {
   isCompleteComputation,
   mapContinuationStraddle,
   planDigestOf,
-  previewRecoveryOf,
+  previewRecoveryRechecked,
+  previewReviewOf,
   reconcileComputation,
+  recoverySettlementFor,
   selfSettlementFor,
 } = require('./stock-preparation-refresh-lanes.cjs')
+// Batch-refresh step 6a-1 (S6-1; R-91): the execution intent journal, built from the in-lease recompute.
+const { buildExecutionIntent } = require('./stock-preparation-execution-intent.cjs')
+// Batch-refresh step 6a-2 (S6-2; R-91): the recovery assessment (pure) and the refresh store's recovery vocabulary.
+const executionRecovery = require('./stock-preparation-execution-recovery.cjs')
+const { REFRESH_STORE_ERROR_CODES, StockPreparationRefreshStoreError, UNFINISHED_EXECUTION_STATUSES } = require('./stock-preparation-continuation-store.cjs')
 const {
   applyStockPreparationPlan,
   countAttemptedHostWrites,
@@ -150,6 +163,26 @@ const {
   assertWriteBindingMatchesGuard,
   sheetWriteScopeKey,
 } = require('./stock-preparation-project-write-lock.cjs')
+// 人工补充行 B1 (ADR adr-stock-prep-manual-rows-20261030 §5.1 / §5.3): the `manual:` namespace, the predicate M′, the
+// reminder and its one values-free plugin_kv record. Pure (the store is handed in), and it requires nothing of this
+// module, so the edge is cycle-free.
+const {
+  classifyManualPrefixRow,
+  createManualPrefixCollector,
+  persistManualRowsLastPull,
+  summarizeManualSupplement,
+} = require('./stock-preparation-manual-rows.cjs')
+// R-69 1b-i: the optional abort signal / checkpoint of a governed entry (see the module header). With
+// neither passed every helper below is a no-op and this module behaves exactly as before.
+const {
+  governSourceAdapterReads,
+  normalizeGovernedEntryOptions,
+  passGovernedCheckpoint,
+} = require('./governed-entry-checkpoint.cjs')
+// 批次标识 BI-1b (design §4.4, §6.1; register R-65): the reader's band strip (pure module) and the small lane's
+// evaluation (the lanes helper; it requires nothing of this module — the canonical row order is injected).
+const { normalizePullBatchReaderBand, stripPullBatchBand } = require('./stock-preparation-pull-batch.cjs')
+const pullBatchLanes = require('./stock-preparation-pull-batch-lanes.cjs')
 
 const PLM_STOCK_PREPARATION_ACTION_ID = 'plm.stock-preparation.pull-bom.v1'
 const TABLE_ACTION_KIND = 'parameterized_table_action'
@@ -290,7 +323,7 @@ function normalizeActionExtensionFieldIds(input, template) {
       field: 'extensionFieldIds',
     })
   }
-  const templateIds = template.fields.map((field) => field.id)
+  const templateIds = template.fields.map((field) => field.id).concat(STOCK_PREPARATION_PULL_BATCH_FIELD_IDS)
   const seen = new Set()
   const out = []
   for (let index = 0; index < input.length; index += 1) {
@@ -786,11 +819,15 @@ function assertStockPreparationTargetReady(input = {}) {
  * the object id and nothing else (the original stays on `cause` for the server log), the same
  * posture the source side takes for an unreachable source database (SOURCE_UNAVAILABLE, #5586).
  */
-async function assertTargetFieldsExist(action, targetFieldExistence) {
-  if (!isPlainObject(targetFieldExistence)) return
+async function assertTargetFieldsExist(action, targetFieldExistence, { optionalFieldIds = [] } = {}) {
+  // 批次标识 BI-1b (design §6.1 step 2): OPTIONAL ids (the pull-batch band) ride the same round trip and NEVER refuse —
+  // appended only when non-empty, so every call without them is byte-identical. The probe answers null on every early
+  // return and `{ fieldExistenceMode, optional: { [id]: physical | null } }` once a verdict exists.
+  const optionalIds = Array.isArray(optionalFieldIds) ? optionalFieldIds.filter((id) => typeof id === 'string' && id) : []
+  if (!isPlainObject(targetFieldExistence)) return null
   const provisioning = targetFieldExistence.provisioning
   const projectId = optionalString(targetFieldExistence.projectId)
-  if (!provisioning || !projectId) return
+  if (!provisioning || !projectId) return null
   // The DB read, the compute-only fallback `resolveFieldExistence` degrades through, and the
   // derivation that names the sheet the read is about: the contract the shared probe calls into,
   // and what every real host has exposed since the provisioning surface existed.
@@ -798,7 +835,7 @@ async function assertTargetFieldsExist(action, targetFieldExistence) {
     typeof provisioning.resolveExistingObjectFieldIds !== 'function'
     || typeof provisioning.resolveFieldIds !== 'function'
     || typeof provisioning.getObjectSheetId !== 'function'
-  ) return
+  ) return null
   const objectId = action.target.objectId
   const extensionFieldIds = Array.isArray(action.extensionFieldIds) ? action.extensionFieldIds : []
   let verdict
@@ -831,12 +868,13 @@ async function assertTargetFieldsExist(action, targetFieldExistence) {
       throw new Error('provisioning.getObjectSheetId must answer a string sheet id synchronously')
     }
     const judgedSheetId = optionalString(derivedSheetId)
-    if (!judgedSheetId || judgedSheetId !== action.target.sheetId) return
+    if (!judgedSheetId || judgedSheetId !== action.target.sheetId) return null
+    const probedFieldIds = templateLogicalFieldIds(action.template).concat(extensionFieldIds)
     verdict = await resolveFieldExistence({
       provisioning,
       projectId,
       objectId,
-      fieldIds: templateLogicalFieldIds(action.template).concat(extensionFieldIds),
+      fieldIds: optionalIds.length > 0 ? probedFieldIds.concat(optionalIds) : probedFieldIds,
     })
   } catch (error) {
     const unavailable = new StockPreparationTableActionError(
@@ -848,9 +886,14 @@ async function assertTargetFieldsExist(action, targetFieldExistence) {
     unavailable.cause = error
     throw unavailable
   }
-  if (verdict.fieldExistenceMode !== 'db') return
+  const resolvedIds = isPlainObject(verdict.resolved) ? verdict.resolved : {}
+  const answer = Object.freeze({
+    fieldExistenceMode: verdict.fieldExistenceMode,
+    optional: Object.freeze(Object.fromEntries(optionalIds.map((id) => [id, typeof resolvedIds[id] === 'string' && resolvedIds[id] ? resolvedIds[id] : null]))),
+  })
+  if (verdict.fieldExistenceMode !== 'db') return answer
   const missingFields = missingLogicalFields(action.template, verdict.resolved, extensionFieldIds)
-  if (missingFields.length === 0) return
+  if (missingFields.length === 0) return answer
   throw new StockPreparationTableActionError(
     422,
     'TARGET_SCHEMA_INCOMPLETE',
@@ -1138,11 +1181,33 @@ function withExistingRowRecordRef(row, record) {
   return row
 }
 
+// 人工补充行 B1 (ADR §5.1): which `manual:` prefix row a record is — 'manual' (M′), 'unbound_prefix', or null (not a
+// prefix row). M′ reads the record ENVELOPE directly (its `id` and `createdBy`, never a `data` cell and never the
+// EXISTING_ROW_RECORD_REF Symbol) and the key from the unmapped row; (a′) is the bound target's objectId.
+function manualPrefixKindOf(target, record, row) {
+  const envelope = isPlainObject(record) && isPlainObject(record.data) ? record : null
+  return classifyManualPrefixRow({
+    objectId: target && target.objectId,
+    createdBy: envelope ? envelope.createdBy : undefined,
+    recordId: envelope ? envelope.id : undefined,
+    key: row.idempotencyKey,
+  })
+}
+
 async function readExistingStockPreparationRows(recordsApi, target, projectNo, options = {}) {
   const api = ensureRecordsApi(recordsApi)
   const limit = positiveInteger(options.limit, 'existingRows.limit', DEFAULT_EXISTING_ROWS_PAGE_LIMIT)
   const maxPages = positiveInteger(options.maxPages, 'existingRows.maxPages', DEFAULT_EXISTING_ROWS_MAX_PAGES)
+  // 批次标识 BI-1b (design §4.4): the server-held band (PHYSICAL ids), validated before the first page. Absent => the
+  // rows and the parked-prefix Symbol are byte-identical (no strip, no Symbol).
+  const pullBatchBand = normalizePullBatchReaderBand(options.pullBatchBand, { fieldIdMap: target.fieldIdMap })
   const rows = []
+  // 人工补充行 B1 (ADR §5.1): EVERY row whose key starts with `manual:` leaves planning here, page by page — the M′
+  // rows as manual rows, the rest counted as unbound prefix rows. Neither enters the array the planner, the
+  // revision, the settlement digest, the change plan, the export gate's digest or pilot readiness read; both ride on
+  // the array's non-enumerable Symbol (stock-preparation-manual-rows.cjs EXISTING_ROWS_MANUAL_PREFIX), attached only
+  // when the read found one, so a sheet without a prefix row reads byte-identically (continuation golden).
+  const prefixRows = createManualPrefixCollector()
   const filters = {
     [mapFieldName('projectNo', target.fieldIdMap)]: projectNo,
   }
@@ -1157,8 +1222,21 @@ async function readExistingStockPreparationRows(recordsApi, target, projectNo, o
     if (!Array.isArray(pageRows)) {
       throw new StockPreparationTableActionError(500, 'TABLE_ACTION_RECORDS_API_INVALID', 'queryRecords must return an array')
     }
-    rows.push(...pageRows.map((row) => withExistingRowRecordRef(unmapRecordFields(row, target.fieldIdMap), row)))
-    if (pageRows.length < limit) return rows
+    for (const record of pageRows) {
+      const row = withExistingRowRecordRef(unmapRecordFields(record, target.fieldIdMap), record)
+      // 批次标识 BI-1b: BEFORE the prefix classification, so a parked manual row carries the Symbol too (BI-2 reads it).
+      if (pullBatchBand) stripPullBatchBand(row, record, pullBatchBand)
+      const prefixKind = manualPrefixKindOf(target, record, row)
+      if (prefixKind) {
+        prefixRows.add(prefixKind, row, isPlainObject(record) && isPlainObject(record.data) ? record.id : null)
+        continue
+      }
+      rows.push(row)
+    }
+    // THE RAW PAGE decides (ADR §5.1, the two fixed rules): the last page is the one the HOST returned short, and
+    // maxPages counts the host's pages — never the rows left after the prefix rows came out, or a page that held a
+    // manual row would read as the last one and the PLM rows behind it would never be planned.
+    if (pageRows.length < limit) return prefixRows.attachTo(rows)
   }
   throw new StockPreparationTableActionError(422, 'TABLE_ACTION_EXISTING_ROWS_TOO_LARGE', 'existing stock-preparation rows exceeded maxPages', {
     maxPages,
@@ -1619,6 +1697,12 @@ function canonicalHashOrder(value, identityOf) {
     .map((entry) => entry.item)
 }
 
+// 批次标识 BI-1b (design §3.7): the canonical order the pull-batch source digest hashes the expansion rows in — the
+// same order buildSourceContentRevision uses, injected into the portable digest on BOTH lanes (cross-lane join).
+function pullBatchCanonicalRows(rows) {
+  return canonicalHashOrder(rows, expandedRowHashIdentity)
+}
+
 // X4-c: THE PLANNER'S OWN DIAGNOSTIC ARRAYS, which are hashed WHOLE and are themselves built by
 // walking the expansion. `buildConflictPolicyReview` maps over the duplicate diagnostics' groups
 // (stock-preparation-conflict-policies.cjs `groups.map(...)`, groups being keyed off `expansion.rows`)
@@ -1813,15 +1897,24 @@ const STOCK_PREPARATION_MVP_SYNC_PARITY_MISMATCH_CODE = 'STOCK_PREPARATION_MVP_S
 // existing row loses the columns PEOPLE own — the template's human_preserved columns, and every tenant
 // `ext_` column outside the action's declared extension band (the only `ext_` columns a sync writes:
 // `assertExtFieldMappingAgreesWithAction` refuses a mapping that writes an undeclared one).
+// It also loses the machine write-back column(s) (MACHINE_WRITEBACK_FIELD_IDS, today `issueConfirmDate`): the
+// sync never writes them (the planner and the apply writer refuse to), their only originating writer is the
+// YiDa issue-confirm write-back (lib/yida-issue-confirm-writeback.cjs; the carry confirm only copies an existing
+// value onto the re-keyed successor row), and that date is not batch content — left
+// in, one write-back moved the run id and, under the default rule, minted a second batch of identical lines.
+// The key is dropped whenever present: a row never written back has no such key (no sync or host write
+// path creates it), so absent, null, '' and a date all hash alike and no kept batch is re-keyed.
 // Everything the sync itself wrote stays, the refresh stamps included, so a sync that really rewrote
 // the sheet still mints a new run (a BOM that changed and changed back still gets its own batch under
 // the default rule, as before). For rows that carry no such column it is byte-identical to `revision`,
-// so a batch kept from an untouched sheet keeps its id. Not used for tokens or the ledger.
+// so a batch kept from an untouched sheet keeps its id. Not used for tokens or the ledger: `revision`
+// (buildRevision) keeps every column, so a dry-run token minted before a write-back still mismatches after it.
 function withoutPeopleOwnedColumns(row, humanFieldIds, declaredExtensionFieldIds) {
   if (!isPlainObject(row)) return row
   const out = {}
   for (const [key, value] of Object.entries(row)) {
     if (humanFieldIds.has(key)) continue
+    if (MACHINE_WRITEBACK_FIELD_IDS.includes(key)) continue
     if (isTenantExtensionField(key) && !declaredExtensionFieldIds.has(key)) continue
     out[key] = value
   }
@@ -2036,15 +2129,51 @@ function projectWriteAbortError(applyResult) {
   return new StockPreparationProjectWriteLockError(status, code, message, details)
 }
 
+// Batch-refresh step 5 PR-8 (design §10.3 (2) last sentence, D-2; the F15 hazard): the VERSION each UPDATE /
+// INACTIVE decision of THIS in-lease recompute was planned against — `Map<idempotencyKey, { id, version, row }>` from
+// the record reference the project-scoped reader attached to the ONE existing row of that key
+// (`withExistingRowRecordRef`). Built from THIS request's read (O-10), never from the token, a preview or a stored
+// artifact. A key whose existing group is not exactly one row with an integer version gets no entry, and the writer
+// patches it exactly as before. Every small apply passes it, governed or not (register R-63 ①).
+// Pre-pilot fix batch 8(e) (R-91): for a DUPLICATED key "exactly as before" means NOT AT ALL — the writer's lookup
+// (per key and the batched prefetch alike) refuses a key matching more than one row `duplicate_target_key` before any
+// patch (stock-preparation-apply-writer.cjs findExistingRecord), so no unfenced UPDATE / INACTIVE of a duplicated key is
+// ever sent (EV-12). The remaining unfenced case is a single row whose record carries no integer version.
+function expectedRecordsOf(dryRun) {
+  const groups = new Map()
+  for (const row of Array.isArray(dryRun.existingRows) ? dryRun.existingRows : []) {
+    const key = isPlainObject(row) && typeof row.idempotencyKey === 'string' ? row.idempotencyKey.trim() : ''
+    if (!key) continue
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(row)
+  }
+  const out = new Map()
+  const decisions = dryRun.plan && Array.isArray(dryRun.plan.decisions) ? dryRun.plan.decisions : []
+  for (const decision of decisions) {
+    if (!decision || (decision.decision !== DECISIONS.UPDATE && decision.decision !== DECISIONS.INACTIVE)) continue
+    const key = typeof decision.idempotencyKey === 'string' ? decision.idempotencyKey.trim() : ''
+    const group = key ? groups.get(key) : null
+    if (!group || group.length !== 1) continue
+    const ref = group[0][EXISTING_ROW_RECORD_REF]
+    if (!ref || typeof ref.id !== 'string' || ref.id.trim() === '' || !Number.isSafeInteger(ref.version) || ref.version < 1) continue
+    out.set(key, Object.freeze({ id: ref.id, version: ref.version, row: group[0] }))
+  }
+  return out
+}
+
 // PR-3a (P3-X3): an execution whose apply THREW is finished `failed` with the thrown error's code (a closed
 // token, or `apply_threw`), best effort. A finish that fails here leaves the row `running` — after the
 // release it derives 失败待恢复 and blocks the next apply (RECOVERY_PENDING) until step 6 — and is logged
 // values-free (codes only). The caller rethrows the ORIGINAL error either way.
+// Step 6a-1 (design §3.3, RR G8): ONLY a throw the writer itself marked `writerPhase === 'pre_io'` (its closed
+// WRITER_PRE_IO_REASONS list) reports `written: 0, attemptedWrites: 0` — then the store self-verifies the run. Any other
+// throw (a `details.partial === false` included) reports no counts and stays recoverable.
 const EXECUTION_ERROR_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
 async function finishExecutionFailedBestEffort(handle, input, error, logger) {
   const code = error && typeof error.code === 'string' && EXECUTION_ERROR_CODE_PATTERN.test(error.code) ? error.code : 'apply_threw'
+  const preIo = Boolean(error) && error.writerPhase === 'pre_io'
   try {
-    await handle.store.finishExecution({ ...input, status: 'failed', errorCodes: [code] })
+    await handle.store.finishExecution({ ...input, status: 'failed', errorCodes: [code], ...(preIo ? { written: 0, attemptedWrites: 0 } : {}) })
   } catch (finishError) {
     const finishCode = finishError && typeof finishError.code === 'string' && EXECUTION_ERROR_CODE_PATTERN.test(finishError.code) ? finishError.code : 'finish_threw'
     if (logger && typeof logger.warn === 'function') {
@@ -2325,13 +2454,14 @@ async function assertB2aReadHardeningBeforeExpansion({ b2aTrialRegistration, b2a
 // 422 refuses before any source read. For a GOVERNED project it also replaces `installedFieldProperties` and
 // `extFieldMapping` with the strict inputs the handle reads (TD-22): a governed computation plans, verifies,
 // settles and writes with those only.
-async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, plannedAt, runId, runOnlyReview, tableScopeReview, installedFieldProperties, extFieldMapping, confirmationDecisionResolver, b2aTrialRegistration, b2aClaimStore, b2aSourceObjects, b2aNow, targetFieldExistence, refreshGovernance }) {
+async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, plannedAt, runId, runOnlyReview, tableScopeReview, installedFieldProperties, extFieldMapping, confirmationDecisionResolver, b2aTrialRegistration, b2aClaimStore, b2aSourceObjects, b2aNow, targetFieldExistence, refreshGovernance, governedEntry = null, pullBatchLane = null }) {
   assertExtFieldMappingAgreesWithAction(action, extFieldMapping)
   // 目标表字段存在性 — BEFORE the B2a contract, before the first source row, before any plan. A target
   // whose template/ext columns are gone refuses here (422 TARGET_SCHEMA_INCOMPLETE), so no source read,
   // no records read and no plan ever happens on a schema the writer could not address. Every entry
   // point that plans (dry-run, reconcile, mvp-persist, apply) comes through this one line.
-  await assertTargetFieldsExist(action, targetFieldExistence)
+  // 批次标识 BI-1b: while the switch is on, the two band ids ride the same round trip as OPTIONAL ids (never refusing).
+  const pullBatch = pullBatchLanes.pullBatchProbeStanza(pullBatchLane, await assertTargetFieldsExist(action, targetFieldExistence, pullBatchLanes.pullBatchProbeOptions(pullBatchLane)))
   // THE GOVERNANCE CONSULT (PR-3a, P3-G1): before the B2a pre-read pin below (it can read the source schema
   // when B2a is armed), so before every source read.
   const refresh = refreshGovernance === undefined ? null : await consultForPlanning(refreshGovernance, { action, parameters })
@@ -2340,13 +2470,24 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     extFieldMapping = refresh.planningInputs.extFieldMapping
     assertExtFieldMappingAgreesWithAction(action, extFieldMapping)
   }
+  // R-69 1b-i — CHECKPOINT 1, BEFORE THE SOURCE READ: the signal, then `await checkpoint()`, ahead of the
+  // first call that can touch the source (the armed B2a schema pin just below reads its schema). No-op
+  // unless a governed entry passed a signal or a checkpoint.
+  await passGovernedCheckpoint(governedEntry, 'read')
   // R-06, BEFORE the first source row. A drifted schema refuses here, which is before `expansion`,
   // before `plan`, before `revision` and before any evidence exists to be produced.
   const b2aSchemaContract = await assertB2aReadHardeningBeforeExpansion({
     b2aTrialRegistration, b2aClaimStore, b2aSourceObjects, sourceAdapter, extFieldMapping, now: b2aNow,
   })
+  // The expansion records a failed read as a global error and returns; a governed refusal is kept here and
+  // re-raised right after it, so a stop is never reported as a source fault. Stays null ungoverned.
+  let governedReadRefusal = null
   const expansion = await runB2aGuardedSourceRead(b2aTrialRegistration, () => expandPlmProjectBom({
-    sourceAdapter,
+    // R-69 1b-i — CHECKPOINT 2, BEFORE EACH PAGE: every `read()` the expansion issues passes the signal and
+    // `checkpoint()` first. Without a governed entry this is the adapter itself (same object).
+    sourceAdapter: governSourceAdapterReads(sourceAdapter, governedEntry, (refusal) => {
+      if (!governedReadRefusal) governedReadRefusal = refusal
+    }),
     projectNo: parameters.projectNo,
     readPlan: action.source.readPlan,
     pageLimit: action.pageLimit,
@@ -2376,6 +2517,7 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     // spread, never `demandEvidence: undefined`): a not-governed expansion stays byte-identical.
     ...(refresh && refresh.governed ? { demandEvidence: refresh.evidenceOptions } : {}),
   }))
+  if (governedReadRefusal) throw governedReadRefusal
   // R-05 + E3-02, result side: the expander CATCHES its own bounds and returns them as global error
   // entries, so a truncated batch arrives as data rather than as a throw. Classified here, before
   // the plan.
@@ -2408,6 +2550,8 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
       hasGlobalErrors,
       extFieldMapping,
       b2aSchemaContract,
+      // 批次标识 BI-1b: the probe stanza rides this early return too (ON only; RESULT only, never hashed or answered).
+      ...(pullBatch ? { pullBatch } : {}),
       // PR-3a: the verdict and the private refresh context ride the RESULT (never `plan`, never hashed). A
       // not_found read is never complete, so nothing reconciles from it.
       ...(refresh ? {
@@ -2416,7 +2560,10 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
       } : {}),
     }
   }
-  const existingRows = await readExistingStockPreparationRows(recordsApi, action.target, parameters.projectNo)
+  // R-69 1b-i — CHECKPOINT 3, BEFORE PLANNING: the source read is over; nothing of the plan (the target
+  // sheet read, the planner, the ledger readback) starts once the caller must stop. No-op ungoverned.
+  await passGovernedCheckpoint(governedEntry, 'plan')
+  const existingRows = await readExistingStockPreparationRows(recordsApi, action.target, parameters.projectNo, { pullBatchBand: pullBatchLanes.readerBandOf(pullBatchLane) })
   // #5860: one sheet = one project. BEFORE the plan (dry-run) and, because apply recomputes this very
   // dry-run before its first write, BEFORE any write on the apply path. Sits after the project-scoped
   // read so the first records read stays the project read every caller and test already pins.
@@ -2427,6 +2574,10 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     runOnlyReview,
     tableScopeReview,
   })
+  // #6475 round 2: the content half of the read (see buildSourceContentRevision) — built ONCE, BEFORE planning (step 5
+  // PR-8: a confirmed change plan is bound to the source content digest of the computation that opened its holds, and
+  // the planner compares it with THIS one); the same value rides the result below.
+  const sourceContentRevision = buildSourceContentRevision({ action, parameters, expansion })
   // PR-3a: BOTH planner calls (the first plan and the re-plan after the ledger readback) carry the projection
   // for a governed project (P3-G10), and a straddling consult maps to a retryable 409 (P3-G9).
   const planConflicts = mapContinuationStraddle(planStockPreparationConflicts)
@@ -2454,8 +2605,9 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
       // W4 carry: threaded from the deploy-time action config (undefined when the
       // config never opted in — the planner is then byte-identical to pre-wiring).
       carryPolicy: action.carryPolicy,
-      // PR-3a (O-16 + AMB-1): exactly the 9-key continuation input, governed only; absent otherwise.
-      ...(refresh && refresh.governed ? { continuation: continuationInputFor(refresh, { action, expansion }) } : {}),
+      // PR-3a (O-16 + AMB-1) + PR-8 (`changePlan`, review fix N3 `expectedContent`): exactly the 11-key continuation input,
+      // governed only; absent otherwise.
+      ...(refresh && refresh.governed ? { continuation: continuationInputFor(refresh, { action, expansion, sourceContentDigest: stockPreparationSourceContentDigest(sourceContentRevision) }) } : {}),
     })
   }
   let plan = planWithReview(conflictPolicyReview)
@@ -2485,6 +2637,9 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   const revision = buildRevision({ action, parameters, expansion, existingRows, conflictPolicyReview, plan })
   // PR-3a (AMB-2, TD-24): only a COMPLETE computation reconciles; a governed incomplete one never mints.
   const complete = isCompleteComputation(expansion, { hasGlobalErrors })
+  // 人工补充行 B1 (ADR §5.1 / §5.3): the manual rows the read took out, compared with THIS plan's ADD decisions only.
+  // Computed AFTER the revision and outside the plan, so nothing hashed moves; null for a sheet without a prefix row.
+  const manualSupplement = summarizeManualSupplement({ existingRows, addRecords: addRecordsOfPlan(plan) })
   return {
     expansion,
     existingRows,
@@ -2492,7 +2647,7 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     revision,
     // #6475 round 2: the content half only — see buildSourceContentRevision. NOT an input to
     // `revision` (which keeps hashing exactly what it always did, so no token or batch id moves).
-    sourceContentRevision: buildSourceContentRevision({ action, parameters, expansion }),
+    sourceContentRevision,
     // PR-3a (O-2): a SUSPENDED plan is never applicable — no token, no `small_preview` bump; a governed
     // computation over an incomplete read is never applicable either. `plan.suspended` is absent on every
     // not-governed plan, so that term is true and the not-governed answer is unchanged.
@@ -2507,6 +2662,12 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     extFieldMapping,
     // `null` when dormant, so a caller merging it into evidence adds no key at all.
     b2aSchemaContract,
+    // 人工补充行 B1: on the RESULT only (precedent: `governance` / `refresh` below) — never on `plan`, never hashed.
+    // Present only when the read took a prefix row out (rowCount or unboundKeyCount > 0).
+    ...(manualSupplement ? { manualSupplement } : {}),
+    // 批次标识 BI-1b (design §6.1 step 2): `{ fieldIds, mode, present }` while the switch is on — on the RESULT only
+    // (precedent: `governance` / `refresh` below): never on `plan`, never hashed, never serialized by any caller.
+    ...(pullBatch ? { pullBatch } : {}),
     // PR-3a: the verdict the writer requires (design §7.2) and the PRIVATE refresh context the lanes use (the
     // handle, the consult with its private member keys, the strict band) — on the RESULT only: never on
     // `plan`, never hashed, never serialized by any caller (the egress suites pin that).
@@ -2515,6 +2676,34 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
       refresh: Object.freeze({ handle: refreshGovernance, consult: refresh.consult, governed: refresh.governed, complete, installedFieldProperties }),
     } : {}),
   }
+}
+
+// The `record` of every ADD decision of `plan` — what the manual-row reminder compares against (ADR §5.3: ADD only).
+function addRecordsOfPlan(plan) {
+  const decisions = plan && Array.isArray(plan.decisions) ? plan.decisions : []
+  return decisions.filter((decision) => isPlainObject(decision) && decision.decision === DECISIONS.ADD && isPlainObject(decision.record)).map((decision) => decision.record)
+}
+
+// 人工补充行 B1 (ADR §5.3): the last small-lane pull's reminder, persisted through the server-held store the route
+// hands in (`manualRowsStore`, the plugin's own context.storage) — best effort, never the answer (the timestamp is
+// taken inside the store helper's own try, so not even a bad clock value escapes). A direct lib caller without the
+// store persists nothing. Two computations have no authoritative ADD set and so leave the record alone:
+//   * one that never read the sheet — the source does not know the project (`not_found`);
+//   * one over a TRUNCATED or BOUNDED read (`hasGlobalErrors`: a small-lane cap, a page bound, a source read error) —
+//     its plan holds only part of the ADD rows, so its "nothing matched" would overwrite a true reminder with a
+//     false one (verification r1 MF-1).
+async function persistManualRowsReminder(input, dryRun, mode, action) {
+  if (!input || !input.manualRowsStore) return
+  if (dryRun.expansion && dryRun.expansion.status === 'not_found') return
+  if (dryRun.hasGlobalErrors === true) return
+  await persistManualRowsLastPull({
+    store: input.manualRowsStore,
+    sheetId: action.target.sheetId,
+    mode,
+    now: input.now,
+    summary: dryRun.manualSupplement || null,
+    logger: input.logger,
+  })
 }
 
 function evidenceForDryRun({ action, parameters, expansion, plan, revision, canApply, conflictPolicyReview, extFieldMapping, confirmationDecision }) {
@@ -2556,6 +2745,14 @@ function dryRunStatus(dryRun, outcome = null) {
   return 'failed'
 }
 
+// Step 5 PR-8: `review_pending` (a written change awaits its review and this preview is not its controlled update)
+// replaces only what would otherwise read as applicable — recovery_pending and suspended keep precedence; not_found /
+// large_bom_bounded / failed say something else about the read and stay.
+function withReviewStatus(status, review) {
+  if (review && review.blocksMint && (status === 'ready' || status === 'manual_confirm_required')) return 'review_pending'
+  return status
+}
+
 // D-C FAIL-CLOSED. Once `rowErrors` is a bounded SAMPLE, "no hard-blocking entry in the array" stops
 // being the same claim as "no hard-blocking rowError happened": a project whose every
 // `missing_child_bom` landed past the cap would look applicable. The per-type TOTALS the expander
@@ -2575,6 +2772,11 @@ function hasHardApplyBlockingRowErrors(expansion) {
 async function dryRunStockPreparationAction(input = {}) {
   const action = assertStockPreparationTargetReady(input.action)
   const parameters = normalizeActionParameters(input.parameters)
+  // R-69 1b-i: `input.signal` / `input.checkpoint` come only from a governed entry; `null` (neither) is
+  // the pre-1b-i path. Validated here, before the B2a claim, so a malformed one costs nothing.
+  const governedEntry = normalizeGovernedEntryOptions({ signal: input.signal, checkpoint: input.checkpoint })
+  // 批次标识 BI-1b: the route's server-held lane input (band + switch + ledger), validated before any IO.
+  const pullBatchLane = pullBatchLanes.normalizePullBatchLaneInput(input.pullBatch)
   // B2a: BEFORE the source is read. Dormant unless INTEGRATION_CORE_B2A_REGISTRY_PATH is set.
   // R-02: the ONE object list — resolved by the route, unioned with the plan — that the guard
   // matches and the schema contract pins. Ahead of the guard, so its fail-closed leg spends no claim.
@@ -2627,6 +2829,10 @@ async function dryRunStockPreparationAction(input = {}) {
     b2aNow: input.now,
     // PR-3a: the route's governance handle (absent = a direct lib caller = the pre-step-4 path).
     refreshGovernance: input.refreshGovernance,
+    // R-69 1b-i: `null` unless a governed entry passed a signal or a checkpoint.
+    governedEntry,
+    // 批次标识 BI-1b: the reader strip (always) and, while the switch is on, the band probe fold.
+    pullBatchLane,
   })
   // 备料分批拉取第一期 step 3 PR B (plan §5.1 「超过小车道上限时明确拒绝,不自动转大车道」): when the
   // expansion hit a small-lane cap, the route's pilot guard runs HERE — after the expansion (that is when
@@ -2645,14 +2851,23 @@ async function dryRunStockPreparationAction(input = {}) {
   // refusal of the apply. The apply's order is kept — the hold reconciliation below still runs — but it NEVER
   // settles: `settlementForComputation` reads only the NEWEST execution, so an older failure beside a newer
   // success would otherwise settle a project the apply refuses.
-  const recovery = dryRun.refresh && dryRun.refresh.governed ? previewRecoveryOf(dryRun.refresh.consult) : null
+  // PR-3a follow-up (delta verification, 2026-10-26): the consult reads the executions inside its snapshot and the
+  // lock after it, so a run that finished between the two looks like a dead `running` row. When the answer rests
+  // only on such rows, the preview consults ONCE more (RL `previewRecoveryRechecked`): still open => recovery_pending;
+  // none left => 409 STATE_MOVED `execution_finished_during_preview` (preview again), before the reconciliation. The
+  // preview's answer is advisory; the apply's in-lease row check is the guarantee.
+  const recovery = dryRun.refresh && dryRun.refresh.governed ? await previewRecoveryRechecked(dryRun.refresh) : null
   // PR-3a (design §8.4, D-13 / TD-24): THE ONE hold reconciliation of a governed, COMPLETE preview — after the
   // pilot guard and BEFORE the token block, so a store failure (503) or a decision that landed since the consult
   // (409 STATE_MOVED) leaves no token and no `small_preview` bump. A settling preview settles here.
   const refreshOutcome = await reconcileComputation(dryRun, { lane: 'small_preview', ...(recovery ? {} : { settle: { template: action.template } }) })
-  // A preview mints only when it is applicable, its reconcile left the pull unsuspended (no hold open) and no
-  // earlier execution awaits recovery.
-  const mintable = dryRun.canApply && !(refreshOutcome && refreshOutcome.suspended) && !recovery
+  // Step 5 PR-8 (design §9.3, C04 / C12): a WRITTEN change awaiting review (变更待复核). The preview still reconciled and
+  // settled above (the 核对 of what the controlled update wrote); it mints no token unless THIS computation is the
+  // controlled update of a confirmed plan it matches — the apply's REVIEW_PENDING refusal, answered in advance.
+  const review = dryRun.refresh && dryRun.refresh.governed ? previewReviewOf(dryRun.refresh.consult, refreshOutcome ? refreshOutcome.changePlan : null) : null
+  // A preview mints only when it is applicable, its reconcile left the pull unsuspended (no hold open), no
+  // earlier execution awaits recovery and no written change awaits its review (unless this IS a bound update).
+  const mintable = dryRun.canApply && !(refreshOutcome && refreshOutcome.suspended) && !recovery && !(review && review.blocksMint)
   let dryRunToken = null
   if (mintable) {
     // PLAN GENERATION (batch-refresh phase 0 step 1): an applicable preview SUPERSEDES every earlier
@@ -2675,6 +2890,8 @@ async function dryRunStockPreparationAction(input = {}) {
       ...(refreshOutcome ? { refreshBinding: refreshOutcome.binding } : {}),
     })
   }
+  // 批次标识 BI-1b (P-2): ON only, AFTER the token — whether the coming apply would stamp; fail-soft, never refuses.
+  const pullBatchPreview = await pullBatchLanes.previewSmallPullBatch({ lane: pullBatchLane, dryRun, action, parameters })
   // W3a. Computed ONLY when the caller explicitly asked and the route's operator-scope gate let the
   // flag through (http-routes.cjs `tableActionDryRun`) — see the module header. Note the position:
   // AFTER the token was minted from `dryRun.revision`, so it is structurally impossible for this to
@@ -2682,9 +2899,11 @@ async function dryRunStockPreparationAction(input = {}) {
   const missingComponents = input.includeMissingComponents === true
     ? summarizeMissingComponents(dryRun.expansion)
     : null
+  // 人工补充行 B1 (ADR §5.3): every refusal above has passed — this preview finished, so its reminder is the latest.
+  await persistManualRowsReminder(input, dryRun, 'dry_run', action)
   return {
     action: publicActionMetadata(action),
-    status: recovery ? 'recovery_pending' : dryRunStatus(dryRun, refreshOutcome),
+    status: recovery ? 'recovery_pending' : withReviewStatus(dryRunStatus(dryRun, refreshOutcome), review),
     largeBom: isLargeBomBoundedExpansion(dryRun.expansion),
     boundedPreview: largeBomBoundedPreview(dryRun.expansion),
     dryRunToken,
@@ -2729,6 +2948,14 @@ async function dryRunStockPreparationAction(input = {}) {
     // Review round 1: the values-free recovery stanza (a count) of a governed preview awaiting recovery; absent
     // otherwise (every not-governed response is byte-identical).
     ...(recovery ? { refreshRecovery: recovery } : {}),
+    // Step 5 PR-8: the values-free review stanza (a count and whether it blocks this preview's token) of a governed
+    // project whose written change awaits review; absent otherwise.
+    ...(review ? { refreshReview: { pending: true, pendingReviews: review.pendingReviews, blocksMint: review.blocksMint } } : {}),
+    // 人工补充行 B1 (ADR §5.1): counts and record handles only (never a cell), beside `evidence` and never inside it;
+    // absent for a sheet without a `manual:` prefix row, so every such response is byte-identical.
+    ...(dryRun.manualSupplement ? { manualSupplement: cloneJson(dryRun.manualSupplement) } : {}),
+    // 批次标识 BI-1b: { preview, wouldStamp, reason, gapRows? } while the switch is on; absent otherwise (byte-identical).
+    ...(pullBatchPreview ? { pullBatch: pullBatchPreview } : {}),
     // W3a — THE VALUE-BEARING KEY, and the only one. Top-level and AFTER `evidence`, never inside
     // it: `evidence` is what gets stored, compared and shipped to an audit row, and this must not
     // ride along into any of that. Conditional in the same style as the two stanzas above, on BOTH
@@ -2767,6 +2994,8 @@ async function prepareStockPreparationConfirmationDecisions(input = {}) {
     targetFieldExistence: input.targetFieldExistence,
     // PR-3a: the route's governance handle (this lane plans through computeDryRun like every other).
     refreshGovernance: input.refreshGovernance,
+    // 批次标识 BI-1b: the reader strip only (this lane hashes rows; no probe fold, no ledger IO, no stanza).
+    pullBatchLane: pullBatchLanes.readerOnlyLaneOf(input.pullBatch),
   })
   if (dryRun.expansion.status === 'not_found') {
     throw new StockPreparationTableActionError(404, 'CONFIRMATION_DECISION_SOURCE_PROJECT_NOT_FOUND', 'source project was not found')
@@ -2843,6 +3072,8 @@ async function prepareStockPreparationMvpSnapshot(input = {}) {
     // R-02: the list the guard above matched, unchanged — the contract pins and re-checks it.
     b2aSourceObjects,
     b2aNow: input.now,
+    // 批次标识 BI-1b: the reader strip only (the archive revision hashes rows; no probe fold, no ledger IO, no stanza).
+    pullBatchLane: pullBatchLanes.readerOnlyLaneOf(input.pullBatch),
   })
   if (dryRun.expansion.status === 'not_found') {
     throw new StockPreparationTableActionError(404, 'STOCK_PREPARATION_MVP_SOURCE_PROJECT_NOT_FOUND', 'source project was not found')
@@ -3048,6 +3279,8 @@ async function applyStockPreparationAction(input = {}) {
     projectSheetGate: input.projectSheetGate,
   })
   const parameters = normalizeActionParameters(input.parameters)
+  // 批次标识 BI-1b: the route's server-held lane input (band + switch + ledger + holder), validated before any IO.
+  const pullBatchLane = pullBatchLanes.normalizePullBatchLaneInput(input.pullBatch)
   // PROJECT WRITE GUARD (S5): held by the route around this whole call. Required — no guard, no write
   // (501) — and for exactly this target sheet (500 otherwise). Both refusals come before
   // the B2a claim, the reads and the token claim, so neither burns the token.
@@ -3139,6 +3372,8 @@ async function applyStockPreparationAction(input = {}) {
     b2aNow: input.now,
     // PR-3a: the consult runs HERE, under the lease (no confirm can bump meanwhile, I2).
     refreshGovernance: input.refreshGovernance,
+    // 批次标识 BI-1b: the reader strip (always) and, while the switch is on, the band probe fold.
+    pullBatchLane,
   })
   // PR-3a — THE APPLY LIB'S REFUSALS (E-1 layer (a); design §7.1 row 1; TD-11 as replaced by R-4), from the
   // in-lease recompute and its consult, BEFORE the revision compare (a plan that turned suspended also moves the
@@ -3155,7 +3390,13 @@ async function applyStockPreparationAction(input = {}) {
     if (!dryRun.refresh.complete) {
       throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_NOT_APPLYABLE', 'current dry-run is not applyable', { reason: 'refresh_incomplete_computation', partial: false })
     }
+    // Step 5 PR-8 (design §10.3 (2), §9.3): a token minted for a confirmed change plan applies only while THIS in-lease
+    // recompute still authorizes that plan (else 409 STOCK_PREP_CHANGE_PLAN_STALE — its reconciliation above has just
+    // invalidated it); before SUSPENDED / BINDING_STALE / TOKEN_MISMATCH, so the specific code answers.
+    assertChangePlanCurrent(tokenRecord, refreshOutcome.changePlan)
     assertPullNotSuspended(dryRun, refreshOutcome)
+    // A written change awaiting review refuses every write but the controlled update of a plan this recompute matches.
+    assertNoReviewPending(dryRun.refresh.consult, refreshOutcome.changePlan)
     assertRefreshBindingCurrent(tokenRecord, refreshOutcome)
   } else {
     assertTokenCarriesNoRefreshBinding(tokenRecord)
@@ -3177,6 +3418,10 @@ async function applyStockPreparationAction(input = {}) {
   // No-op on the sandbox path (mode!=='production'); rejects before any write on the production path.
   const cleanRowCount = (dryRun.plan.counts[DECISIONS.ADD] || 0) + (dryRun.plan.counts[DECISIONS.UPDATE] || 0)
   assertProductionCleanRowsWithinBound(applyGate, cleanRowCount)
+  // 批次标识 BI-1b (design §6.1, P-1): the ONE evaluation of this execution — after every refusal above, BEFORE the
+  // execution is begun (a pull-batch refusal — 409 INSTALL_IN_PROGRESS, 503 STORE_FAILED — never leaves a governed
+  // execution behind). Switch off => null: zero ledger IO, byte-identical writer call and answer.
+  const pullBatchRun = await pullBatchLanes.prepareSmallApplyPullBatch({ lane: pullBatchLane, dryRun, action, parameters, runId: input.projectWriteRunId, canonicalRows: pullBatchCanonicalRows, writeFence: projectWriteGuard, logger: input.logger })
   // C4 apply: the writer already maps every payload key through the operator-configured
   // target.fieldIdMap, so the scoped API must NOT translate a second time (#4160). PR-3a (TD-30, R-11):
   // built BEFORE the execution is begun, so a throw here leaves no `running` row behind.
@@ -3184,9 +3429,27 @@ async function applyStockPreparationAction(input = {}) {
   const governedApply = Boolean(dryRun.refresh && dryRun.refresh.governed)
   const refreshScope = governedApply ? dryRun.refresh.consult.scope : null
   const storeScope = refreshScope ? { tenantId: refreshScope.tenantId, sheetId: refreshScope.sheetId, projectNo: refreshScope.projectNo } : null
+  // Batch-refresh step 6a-1 (S6-1, design §3.2; R-91): the values-free INTENT JOURNAL of this execution, from THIS
+  // in-lease recompute (O-10: the plan the writer receives, the versions it fences on, the writer's own pack-aware band)
+  // — never the token or a preview. Governed only: a not-governed apply begins no execution and journals nothing (C09).
+  const executionPlanDigest = governedApply ? planDigestOf(dryRun.plan) : null
+  const intentExpectedRecords = governedApply ? expectedRecordsOf(dryRun) : null
+  const executionIntent = governedApply
+    ? buildExecutionIntent({
+      plan: dryRun.plan,
+      planDigest: executionPlanDigest,
+      // The SAME versions the writer fences on (expectedRecordsOf is a pure function of this dryRun; the writer call below
+      // computes its own copy, so EV-10's one-writer-call pin stays exact).
+      expectedRecords: intentExpectedRecords,
+      template: action.template,
+      installedFieldProperties: dryRun.refresh.installedFieldProperties,
+    })
+    : null
   // PR-3a (O-13; design §4.2 / §9.3): THE EXECUTION LEDGER — governed only (TD-4), begun BEFORE the first
   // write, bound to the lease grant (its lease id only through the host fence), the token, the plan digest and
   // the refresh binding the apply just verified. A begin failure refuses before any write (partial: false).
+  // Step 6a-1: ONE transaction with the journal; 批次标识's unprefixed source digest rides along only when this run
+  // stamps (R-65; the switch off => no pull-batch run => no key at all).
   const execution = governedApply
     ? await dryRun.refresh.handle.store.beginExecution({
       ...storeScope,
@@ -3199,10 +3462,12 @@ async function applyStockPreparationAction(input = {}) {
         generationToken: projectWriteGuard.generationToken,
       },
       tokenRevision: tokenRecord.revision,
-      planDigest: planDigestOf(dryRun.plan),
+      planDigest: executionPlanDigest,
       plannedCounts: dryRun.plan.counts,
       refreshBinding: refreshOutcome.binding,
       startedBy: input.startedBy,
+      intent: executionIntent,
+      ...(pullBatchRun && pullBatchRun.evaluation.ready && typeof pullBatchRun.sourceDigest === 'string' ? { pullBatchSourceDigest: pullBatchRun.sourceDigest } : {}),
     })
     : null
   // From the moment the execution exists, every way out finishes it (P3-X3): a throw — the writer's or anything
@@ -3226,13 +3491,24 @@ async function applyStockPreparationAction(input = {}) {
       writeFenceRequired: true,
       // PR-3a (design §7.2 (b)): the verdict of THIS computation's consult; the writer refuses without it.
       governance: dryRun.governance,
+      // PR-8 (register R-63 ①): every UPDATE / INACTIVE carries the version of the row THIS in-lease recompute
+      // planned against; a conflict re-reads once (human-only move => one retry; a plugin-written column moved =>
+      // the run stops 409 STOCK_PREP_CHANGE_PLAN_STALE). Governed or not.
+      expectedRecords: expectedRecordsOf(dryRun),
+      // 批次标识 BI-1b (design §3.4): the create leg's side input — built AFTER the execution exists (critic M9), so the
+      // lazy allocation links the exec_ id. Absent => byte-identical writer call.
+      ...(pullBatchRun && pullBatchRun.evaluation.ready ? { pullBatchStamp: pullBatchRun.stampFor(execution) } : {}),
     })
   } catch (error) {
+    if (pullBatchRun) await pullBatchRun.finishFailed()
     if (execution) {
       await finishExecutionFailedBestEffort(dryRun.refresh.handle, { ...storeScope, executionId: execution.id }, error, input.logger)
     }
     throw error
   }
+  // 批次标识 BI-1b (design §3.6): the link is finished by value (best effort, never the answer), before the execution
+  // finish and the abort rethrow below.
+  if (pullBatchRun) await pullBatchRun.finish(applyResult)
   // PR-3a (TD-9, design §9.2): close the execution inside the lease with the mapped status; a zero-write run of
   // a plan with nothing pending settles itself in the same statement. A finish that fails is never a success:
   // a typed error whose `partial` says whether a host write was attempted (P3-X4).
@@ -3258,6 +3534,9 @@ async function applyStockPreparationAction(input = {}) {
   // The fence stopped the run (lease lost / plan superseded / lock store failed): an ERROR, carrying
   // the partial counts and the decision index it stopped at — never a plausible `partial` success.
   if (applyResult.status === 'aborted') throw projectWriteAbortError(applyResult)
+  // 人工补充行 B1 (ADR §5.3): the run finished (its execution, if governed, is closed above), so the in-lease
+  // recompute's reminder is the latest — persisted best effort, after every write and never instead of the answer.
+  await persistManualRowsReminder(input, dryRun, 'apply', action)
   return {
     action: publicActionMetadata(action),
     status: applyResult.status,
@@ -3267,6 +3546,10 @@ async function applyStockPreparationAction(input = {}) {
     // (`stockPreparationSourceContentDigest`) and strips this key from the response.
     sourceContentRevision: dryRun.sourceContentRevision,
     apply: summarizeApplyResultForEvidence(applyResult),
+    // 批次标识 BI-1b (design §6.1 step 6): beside apply, never inside evidence; while the switch is on only.
+    ...(pullBatchRun ? { pullBatch: pullBatchRun.answer(applyResult) } : {}),
+    // 人工补充行 B1 (ADR §5.1): the in-lease recompute's stanza (counts + record handles), absent without a prefix row.
+    ...(dryRun.manualSupplement ? { manualSupplement: cloneJson(dryRun.manualSupplement) } : {}),
     evidence: {
       actionId: action.actionId,
       projectNoPresent: Boolean(parameters.projectNo),
@@ -3289,6 +3572,272 @@ async function applyStockPreparationAction(input = {}) {
       ...(dryRun.b2aSchemaContract ? { b2aSchemaContract: b2aSchemaContractEvidence(dryRun.b2aSchemaContract) } : {}),
     },
   }
+}
+
+// ── batch-refresh step 6a-2 (S6-2; register R-91): the recovery verify-and-close ─────────────────────────────────────
+
+const RECOVERY_OPERATIONS = Object.freeze(['verify', 'close', 'inspect', 'close_unverified'])
+
+function recoveryError(status, code, message, details = {}) {
+  return new StockPreparationRefreshStoreError(status, code, message, { ...details, partial: false })
+}
+
+/**
+ * THE RECOVERY of one unfinished governed execution (design §3.5-§3.8; G4 「恢复入口」). Called by the route INSIDE the
+ * `recovery_verify` lease it holds (`projectWriteGuard`), never with a token, and it performs NO record write.
+ *   verify            read -> in-lease recompute -> classify -> the values-free report + ONE audited page of the pending list
+ *   close             the same, then (refusals: UNPROVABLE / STALE) the store's close transaction inside guard.withHostWrite
+ *                     (the heartbeat skips while it holds the lock row — rebaseline (d), N6)
+ *   inspect           close-unverified's read: the SHEET only (no source read — the escape works when the source cannot be
+ *                     read), a best-effort classification and its `inspectDigest`
+ *   close_unverified  the runbook close: `verified_result = unknown`, no settlement, every write record of a bound plan to
+ *                     review (P5 / P9), 批次标识's link finished with the sheet-only count, the batch kept open
+ * 批次标识 (rebaseline (a), (b)): readBatchLink / batchWithin only when the lane is ON and has a ledger; the close hands the
+ * execution's UNPREFIXED source digest. The guard's holder assert (`holderWithin`, reason recovery_close) and the audit
+ * hooks are the route's. Allowed while 批次标识's sheet install is in progress (N-INSTALLING): the recovery never touches
+ * the `_sheet` row and classifies band-blind.
+ */
+async function recoverStockPreparationExecution(input = {}) {
+  const operation = input.operation
+  if (!RECOVERY_OPERATIONS.includes(operation)) throw recoveryError(500, REFRESH_STORE_ERROR_CODES.INPUT_INVALID, 'the recovery operation is not one of verify / close / inspect / close_unverified', { field: 'operation' })
+  const action = assertStockPreparationTargetReady(input.action)
+  const parameters = normalizeActionParameters(input.parameters)
+  const pullBatchLane = pullBatchLanes.normalizePullBatchLaneInput(input.pullBatch)
+  const guard = requireProjectWriteGuard(input.projectWriteGuard)
+  assertProjectWriteGuardScope(guard, action)
+  if (typeof guard.withHostWrite !== 'function' || typeof guard.hostWriteFence !== 'function') {
+    throw new StockPreparationProjectWriteLockError(501, PROJECT_WRITE_ERROR_CODES.UNAVAILABLE, 'the recovery needs the sheet write guard\'s host-write bracket; nothing is closed without it')
+  }
+  const handle = input.refreshGovernance
+  const store = handle && handle.store
+  if (!store || typeof store.readExecutionForRecovery !== 'function' || typeof store.closeExecution !== 'function') {
+    throw recoveryError(501, REFRESH_STORE_ERROR_CODES.STORE_UNAVAILABLE, 'the refresh store on this deployment cannot recover an execution', { reason: 'recovery_store' })
+  }
+  const executionId = optionalString(input.executionId)
+  if (!executionId) throw recoveryError(404, REFRESH_STORE_ERROR_CODES.EXECUTION_NOT_FOUND, 'this project has no such execution')
+  const tenantId = optionalString(input.tenantId)
+  if (!tenantId) throw recoveryError(500, REFRESH_STORE_ERROR_CODES.INPUT_INVALID, 'the recovery needs the proven tenant', { field: 'tenantId' })
+  const scope = { tenantId, sheetId: action.target.sheetId, projectNo: parameters.projectNo }
+  const runbook = operation === 'inspect' || operation === 'close_unverified'
+
+  // a. THE READ (one snapshot), in scope and unfinished — decided again under the close's locks.
+  const read = await store.readExecutionForRecovery({ ...scope, executionId })
+  if (!read) throw recoveryError(404, REFRESH_STORE_ERROR_CODES.EXECUTION_NOT_FOUND, 'this project has no such execution')
+  if (!UNFINISHED_EXECUTION_STATUSES.includes(read.execution.status)) {
+    throw recoveryError(409, REFRESH_STORE_ERROR_CODES.EXECUTION_NOT_UNFINISHED, 'this execution is not unfinished; there is nothing to recover', { reason: read.execution.status === 'verified_closed' ? 'verified_closed' : 'execution_finished' })
+  }
+  const bandOn = Boolean(pullBatchLane && pullBatchLane.enabled === true && pullBatchLane.store && typeof pullBatchLane.store.readBatchLink === 'function')
+  const link = bandOn ? await pullBatchLane.store.readBatchLink({ ...scope, refreshExecutionId: executionId }) : null
+
+  // b. THE RECOMPUTE under the lease (verify / close): the same read the apply makes, its consult and the band strip —
+  // never reconciled (no computation lane is recorded). close-unverified reads the SHEET only.
+  let dryRun = null
+  let rows
+  if (!runbook) {
+    const b2aSourceObjects = stockPreparationB2aSourceObjects({ registry: input.b2aTrialRegistry, action, resolvedSourceObjects: input.b2aSourceObjects })
+    const b2aTrialRegistration = await assertB2aTrialForStockPreparationRead({
+      registry: input.b2aTrialRegistry,
+      store: input.b2aClaimStore,
+      operationClaim: input.b2aOperationClaim,
+      tenantId,
+      action,
+      parameters,
+      runId: input.b2aRunId,
+      purpose: B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
+      now: input.now,
+      sourceObjects: b2aSourceObjects,
+    })
+    const tableScopeReview = input.policyStore ? await loadTableScopeConflictPolicies({ action, policyStore: input.policyStore }) : null
+    dryRun = await computeDryRun({
+      action,
+      parameters,
+      sourceAdapter: input.sourceAdapter,
+      recordsApi: input.recordsApi,
+      plannedAt: input.plannedAt,
+      runId: input.runId,
+      runOnlyReview: normalizeRunOnlyConflictPolicyReview(undefined),
+      tableScopeReview,
+      installedFieldProperties: input.installedFieldProperties,
+      targetFieldExistence: input.targetFieldExistence,
+      extFieldMapping: input.extFieldMapping,
+      confirmationDecisionResolver: input.confirmationDecisionResolver,
+      b2aTrialRegistration,
+      b2aClaimStore: input.b2aClaimStore,
+      b2aSourceObjects,
+      b2aNow: input.now,
+      refreshGovernance: input.refreshGovernance,
+      // 批次标识 (BI §3.4, RS-2): the reader strip (always) and, while the switch is on, the band probe fold.
+      pullBatchLane,
+    })
+    if (!dryRun.refresh || dryRun.refresh.governed !== true) {
+      throw recoveryError(500, REFRESH_STORE_ERROR_CODES.INPUT_INVALID, 'an execution exists, so the project must be governed; the recompute says otherwise', { reason: 'recovery_recompute_not_governed' })
+    }
+    if (dryRun.refresh.complete !== true) {
+      throw recoveryError(409, REFRESH_STORE_ERROR_CODES.RECOVERY_RECOMPUTE_INCOMPLETE, 'the source could not be read completely under the recovery lease; nothing was closed — retry once the source reads cleanly')
+    }
+    rows = dryRun.existingRows
+  } else {
+    if (typeof input.readSheetRows !== 'function') throw recoveryError(500, REFRESH_STORE_ERROR_CODES.INPUT_INVALID, 'close-unverified needs the route\'s sheet read', { field: 'readSheetRows' })
+    rows = await input.readSheetRows()
+  }
+
+  // c-e. CLASSIFY over the lease's own read, the consistency rule, the plan-bound mapping, 批次标识's sheet count.
+  const assessment = executionRecovery.assessExecutionRecovery({ read, rows, plan: dryRun ? dryRun.plan : null, link, template: action.template })
+  const intentDigest = read.execution.intentDigest
+  const transparentShape = read.changePlanBound !== true
+
+  if (runbook) {
+    const inspectDigest = executionRecovery.inspectDigestOf({ executionId, intentDigest, assessment })
+    if (operation === 'inspect') {
+      const report = executionRecovery.recoveryReportOf({ read, assessment, plan: null, bandOn, link, settlesIfClosedNow: false, digestKey: 'inspectDigest', digest: inspectDigest })
+      if (typeof input.auditVerifyRead !== 'function') throw recoveryError(500, REFRESH_STORE_ERROR_CODES.INPUT_INVALID, 'the inspect read is audited', { field: 'auditVerifyRead' })
+      await input.auditVerifyRead({ operation: 'execution_inspect_read', pageIndex: 0, entryCount: 0, pendingTotal: assessment.pendingTotal, intended: assessment.counts.intended })
+      return Object.freeze({ operation, report })
+    }
+    if (input.inspectDigest !== inspectDigest) throw recoveryError(409, REFRESH_STORE_ERROR_CODES.RECOVERY_STALE, 'the sheet changed since it was inspected; inspect again')
+    if (!input.acknowledge || input.acknowledge.resultUnknown !== true) throw recoveryError(500, REFRESH_STORE_ERROR_CODES.INPUT_INVALID, 'close-unverified acknowledges resultUnknown', { field: 'acknowledge' })
+    // P5 / P9: EVERY write record of the bound plan goes to review (fail-safe); the store takes them all for `unknown`.
+    const closed = await guard.withHostWrite(() => store.closeExecution({
+      ...scope,
+      executionId,
+      mode: 'runbook',
+      classification: {
+        result: 'unknown',
+        intentDigest,
+        counts: assessment.counts,
+        landedRecordIds: [],
+        landedAddCount: assessment.landedAddCount,
+        verifiedCreatedRows: assessment.verifiedCreatedRows,
+      },
+      lease: { leaseId: guard.hostWriteFence().leaseId, leaseRunId: input.projectWriteRunId, fencingEpoch: guard.fencingEpoch },
+      closedBy: input.closedBy,
+      runbookRef: input.runbookRef,
+    }, {
+      auditWithin: input.auditCloseWithin,
+      holderWithin: input.holderWithin,
+      batchWithin: bandOn && typeof pullBatchLane.store.batchWithin === 'function' ? (trx, args) => pullBatchLane.store.batchWithin(trx, args) : null,
+    }))
+    return Object.freeze({ operation, closed })
+  }
+
+  // f. The report and its digest; the settlement a close would carry (re-decided by the store under its lock).
+  const verifyDigest = executionRecovery.verifyDigestOf({ executionId, intentDigest, assessment })
+  const settlement = assessment.result === 'landed' || assessment.result === 'mixed' || (assessment.result === 'nothing_landed' && !transparentShape)
+    ? recoverySettlementFor({ dryRun, guard, template: action.template })
+    : null
+  const report = executionRecovery.recoveryReportOf({ read, assessment, plan: dryRun.plan, bandOn, link, settlesIfClosedNow: assessment.refusalReasons.length === 0 && settlement !== null, digestKey: 'verifyDigest', digest: verifyDigest })
+
+  // g. verify: the report + ONE page of the private pending list, audited FIRST (a refusing audit => no values).
+  if (operation === 'verify') {
+    const page = executionRecovery.pendingPageOf({ assessment, expansionRows: dryRun.expansion && dryRun.expansion.rows, existingRows: rows, cursor: input.pageCursor === undefined ? null : input.pageCursor })
+    if (typeof input.auditVerifyRead !== 'function') throw recoveryError(500, REFRESH_STORE_ERROR_CODES.INPUT_INVALID, 'the verify page is audited', { field: 'auditVerifyRead' })
+    await input.auditVerifyRead({ operation: 'execution_verify_read', pageIndex: page.pageIndex, entryCount: page.entries.length, pendingTotal: assessment.pendingTotal, intended: assessment.counts.intended })
+    return Object.freeze({ operation, report, pending: page })
+  }
+  if (assessment.refusalReasons.length > 0) {
+    throw recoveryError(409, REFRESH_STORE_ERROR_CODES.RECOVERY_UNPROVABLE, 'what landed cannot be proven from the sheet; the execution stays unfinished — follow the runbook', {
+      reasons: assessment.refusalReasons.slice(),
+      counts: { ...assessment.counts },
+    })
+  }
+  if (input.verifyDigest !== verifyDigest) throw recoveryError(409, REFRESH_STORE_ERROR_CODES.RECOVERY_STALE, 'the sheet or the source changed since it was verified; verify again')
+  const closed = await guard.withHostWrite(() => store.closeExecution({
+    ...scope,
+    executionId,
+    mode: 'puller_verified',
+    classification: {
+      result: assessment.result,
+      intentDigest,
+      counts: assessment.counts,
+      landedRecordIds: assessment.landedRecordIds,
+      landedAddCount: assessment.landedAddCount,
+      verifiedCreatedRows: assessment.verifiedCreatedRows,
+    },
+    lease: { leaseId: guard.hostWriteFence().leaseId, leaseRunId: input.projectWriteRunId, fencingEpoch: guard.fencingEpoch },
+    closedBy: input.closedBy,
+    ...(settlement ? { settlement } : {}),
+  }, {
+    auditWithin: input.auditCloseWithin,
+    holderWithin: input.holderWithin,
+    batchWithin: bandOn && typeof pullBatchLane.store.batchWithin === 'function' ? (trx, args) => pullBatchLane.store.batchWithin(trx, args) : null,
+  }))
+  return Object.freeze({ operation, closed })
+}
+
+// ── batch-refresh step 6d-2a (S6-6; register R-91): the doubled-sheet repair's source read ─────────────────────────
+
+/**
+ * THE SOURCE READ OF A SHEET REPAIR (step-6 design §6.6 「Recipes」: 「S's old root key is absent from the current
+ * expansion (fresh admin dry-run in the lease)」). The same read every pull makes — the B2a authorization, the target
+ * field probe, the governance consult, the source expansion, the project-scoped sheet read with the batch band stripped —
+ * and NOTHING ELSE: no token, no reconciliation, no record write. Called by the repair route twice: for a preview
+ * (no guard) and, for an execute, INSIDE the `sheet_repair` lease it holds (`projectWriteGuard`, scope-checked here).
+ * Answers what the repair's preconditions are decided from:
+ *   governed        the consult's verdict (a governed project is never repaired — RP-01)
+ *   complete        the source was read completely (no global error, no row error, not truncated, found): only then
+ *                   does a key's absence from `expansionKeys` prove anything
+ *   rows            the project's existing rows (logical ids, the record ref on its Symbol, band cells stripped)
+ *   expansionKeys   the idempotency keys of the current expansion
+ * A deployment without the refresh governance wired is refused 501: "not governed" is never assumed.
+ */
+async function readStockPreparationSheetRepairSource(input = {}) {
+  const action = assertStockPreparationTargetReady(input.action)
+  const parameters = normalizeActionParameters(input.parameters)
+  const pullBatchLane = pullBatchLanes.normalizePullBatchLaneInput(input.pullBatch)
+  if (input.projectWriteGuard !== undefined && input.projectWriteGuard !== null) {
+    assertProjectWriteGuardScope(requireProjectWriteGuard(input.projectWriteGuard), action)
+  }
+  if (input.refreshGovernance === undefined || input.refreshGovernance === null) {
+    throw recoveryError(501, REFRESH_STORE_ERROR_CODES.STORE_UNAVAILABLE, 'the refresh governance is not wired on this deployment; a sheet repair never assumes a project is not governed', { reason: 'governance_handle' })
+  }
+  const tenantId = optionalString(input.tenantId)
+  if (!tenantId) throw recoveryError(500, REFRESH_STORE_ERROR_CODES.INPUT_INVALID, 'the sheet repair needs the proven tenant', { field: 'tenantId' })
+  const b2aSourceObjects = stockPreparationB2aSourceObjects({ registry: input.b2aTrialRegistry, action, resolvedSourceObjects: input.b2aSourceObjects })
+  const b2aTrialRegistration = await assertB2aTrialForStockPreparationRead({
+    registry: input.b2aTrialRegistry,
+    store: input.b2aClaimStore,
+    operationClaim: input.b2aOperationClaim,
+    tenantId,
+    action,
+    parameters,
+    runId: input.b2aRunId,
+    purpose: B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
+    now: input.now,
+    sourceObjects: b2aSourceObjects,
+  })
+  const tableScopeReview = input.policyStore ? await loadTableScopeConflictPolicies({ action, policyStore: input.policyStore }) : null
+  const dryRun = await computeDryRun({
+    action,
+    parameters,
+    sourceAdapter: input.sourceAdapter,
+    recordsApi: input.recordsApi,
+    plannedAt: input.plannedAt,
+    runId: input.runId,
+    runOnlyReview: normalizeRunOnlyConflictPolicyReview(undefined),
+    tableScopeReview,
+    installedFieldProperties: input.installedFieldProperties,
+    targetFieldExistence: input.targetFieldExistence,
+    extFieldMapping: input.extFieldMapping,
+    b2aTrialRegistration,
+    b2aClaimStore: input.b2aClaimStore,
+    b2aSourceObjects,
+    b2aNow: input.now,
+    refreshGovernance: input.refreshGovernance,
+    // 批次标识 (BI §3.4, RS-2): the reader strip (always) — a repair never reads or writes a band cell (ruling C7).
+    pullBatchLane,
+  })
+  if (!dryRun.refresh) throw recoveryError(501, REFRESH_STORE_ERROR_CODES.STORE_UNAVAILABLE, 'the source read of the sheet repair carries no governance verdict; nothing was decided', { reason: 'governance_verdict' })
+  const expansionRows = dryRun.expansion && Array.isArray(dryRun.expansion.rows) ? dryRun.expansion.rows : []
+  const expansionKeys = new Set()
+  for (const row of expansionRows) {
+    if (isPlainObject(row) && typeof row.idempotencyKey === 'string' && row.idempotencyKey.trim() !== '') expansionKeys.add(row.idempotencyKey)
+  }
+  return Object.freeze({
+    governed: dryRun.refresh.governed === true,
+    complete: dryRun.refresh.complete === true,
+    rows: dryRun.existingRows,
+    expansionKeys,
+  })
 }
 
 module.exports = {
@@ -3320,7 +3869,14 @@ module.exports = {
   normalizeActionParameters,
   normalizeStockPreparationActionConfig,
   publicActionMetadata,
+  // Batch-refresh step 6a-2 (S6-2).
+  RECOVERY_OPERATIONS,
+  recoverStockPreparationExecution,
+  // Batch-refresh step 6d-2a (S6-6).
+  readStockPreparationSheetRepairSource,
   __internals: {
+    // Step 6a-1 (XS-03): the best-effort failed finish and its pre-IO rule.
+    finishExecutionFailedBestEffort,
     assertB2aTrialForStockPreparationRead,
     assertExtFieldMappingAgreesWithAction,
     assertTargetFieldMapCompleteness,
@@ -3328,6 +3884,10 @@ module.exports = {
     buildArchiveRevision,
     buildRevision,
     buildSourceContentRevision,
+    // 批次标识 BI-1b: the canonical row order of the pull-batch digest (the large lane hashes with it too).
+    canonicalHashOrder,
+    expandedRowHashIdentity,
+    pullBatchCanonicalRows,
     confirmationDecisionEvidence,
     hasHardApplyBlockingRowErrors,
     mergeTableScopeConflictPolicyReviews,
@@ -3338,6 +3898,7 @@ module.exports = {
     requireConsumableTokenStore,
     WRITE_BINDING_KEYS,
     assertProjectWriteGuardScope,
+    expectedRecordsOf,
     normalizeWriteBinding,
     projectWriteAbortError,
     requireProjectWriteGuard,
@@ -3345,6 +3906,8 @@ module.exports = {
     hashJson,
     normalizeActionExtensionFieldIds,
     plmSystemFieldIds,
+    addRecordsOfPlan,
+    manualPrefixKindOf,
     readExistingStockPreparationRows,
     assertTargetSheetHoldsNoForeignActiveRows,
     stockPreparationRowIsActive,

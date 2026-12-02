@@ -75,8 +75,8 @@
         @keydown.up="onMentionNavigate(-1, $event)"
         @keydown.enter="onMentionEnter($event)"
         @keydown.tab="onMentionTab($event)"
-        @keydown.meta.enter.prevent="onConfirm"
-        @keydown.ctrl.enter.prevent="onConfirm"
+        @keydown.meta.enter="onConfirmKey"
+        @keydown.ctrl.enter="onConfirmKey"
         @keydown.escape="onEscape($event)"
         @keyup="onEditableKeyup($event)"
         @mouseup="onCaretMoved"
@@ -124,13 +124,18 @@ import {
   detectMentionQuery,
   filterMentionSuggestions,
   insertMentionChipAtRange,
+  MENTION_CHIP_ATTR,
 } from '../../utils/rich-longtext-mention'
 import type { MetaCommentMentionSearch, MetaCommentMentionSuggestion } from '../../types'
 import { metaCoreLabel, type MetaCoreLabelKey } from '../../utils/meta-core-labels'
+import { isImeKeyEvent } from '../../utils/ime-keys'
 
 const props = defineProps<{
   /** Current rich-`longText` HTML value (server-sanitized). */
   modelValue: unknown
+  /** What the value belongs to (the record drawer passes the record id): the editor is reused across records, and
+   *  shows the value again when this changes, also when the value itself is the same. */
+  syncKey?: string | number | null
   isZh?: boolean
   /**
    * People-mention candidates (B5). Fed ONLY by authenticated hosts (cell editor +
@@ -320,8 +325,15 @@ function onInput(): void {
   emitLive()
 }
 
+// The content when the editor took the focus (or last committed with Cmd/Ctrl+Enter): a blur commits only a
+// change from it, as an input's `change` does.
+let committedOnFocus: string | null = null
+// Whether the model (or the sync key) changed while the editor was focused, and so was not shown.
+let modelChangedWhileFocused = false
+
 function onFocus(): void {
   focused.value = true
+  committedOnFocus = currentValue()
 }
 
 // --- B5 mention detection + insertion ---
@@ -404,6 +416,9 @@ const CARET_MOVE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Page
 let verticalKeyMovedCaret = false
 
 function onMentionNavigate(direction: 1 | -1, event: KeyboardEvent): void {
+  // An arrow during an input-method composition moves through the input method's candidates, not the
+  // mention list (and not the caret).
+  if (isImeKeyEvent(event)) return
   const len = mentionSuggestionsFiltered.value.length
   // #5795: the "type to search" prompt is not a list. With no option to move to, the arrow keeps its
   // normal caret-moving job (checked BEFORE preventDefault), exactly as when no popover is showing.
@@ -433,6 +448,8 @@ function onEditableKeyup(event: KeyboardEvent): void {
 }
 
 function onMentionEnter(event: KeyboardEvent): void {
+  // An Enter that commits an input-method composition picks no suggestion.
+  if (isImeKeyEvent(event)) return
   // Plain Enter while the popover is open selects the active suggestion; otherwise
   // Enter falls through to its normal newline behaviour. (Cmd/Ctrl+Enter commit is
   // handled by its own dedicated listener and never reaches here.)
@@ -443,12 +460,16 @@ function onMentionEnter(event: KeyboardEvent): void {
 }
 
 function onMentionTab(event: KeyboardEvent): void {
+  if (isImeKeyEvent(event)) return
   if (!showMentionSuggestions.value || !activeMention.value) return
   event.preventDefault()
   selectMention(activeMention.value)
 }
 
 function onEscape(event: KeyboardEvent): void {
+  // An Escape that cancels an input-method composition neither closes the popover nor cancels the
+  // edit. It is left unprevented, so the hosts' own Escape handlers apply the same rule.
+  if (isImeKeyEvent(event)) return
   // Esc dismisses the popover first (one Esc closes the suggester); a second Esc (or
   // Esc with no popover) cancels the edit, matching the textarea's Esc contract.
   // #5795: this deliberately includes the prompt-only popover — a visible popover is closed first so
@@ -463,7 +484,9 @@ function onEscape(event: KeyboardEvent): void {
   emit('cancel')
 }
 
-/** Blur = commit. Emit BOTH the final live value and the `change` commit event. */
+/** Blur = commit. Emit BOTH the final live value and, when it changed since the editor took the focus, the
+ *  `change` commit event (as an input's `change`): focus that only passes through (the drawer focusing its title
+ *  on open, a click, the focus coming back after a record switch) commits nothing. */
 function onBlur(): void {
   focused.value = false
   // Dismiss the mention popover on blur. The suggestion buttons use
@@ -472,7 +495,15 @@ function onBlur(): void {
   dismissMention()
   const value = currentValue()
   emit('update:modelValue', value)
-  emit('change', value)
+  if (value !== committedOnFocus) {
+    emit('change', value)
+    // This commit supersedes a value that came while the editor was focused.
+    modelChangedWhileFocused = false
+  } else if (modelChangedWhileFocused) {
+    // Nothing to commit: show the value that came while the editor was focused. (Not otherwise: the model can
+    // still lag behind this editor's own commit, which must stay shown until the host takes it.)
+    syncFromModel()
+  }
 }
 
 /**
@@ -486,7 +517,17 @@ function onConfirm(): void {
   const value = currentValue()
   emit('update:modelValue', value)
   emit('change', value)
+  committedOnFocus = value
+  modelChangedWhileFocused = false
   emit('confirm')
+}
+
+/** The Cmd/Ctrl+Enter keydown: an Enter that commits an input-method composition confirms nothing,
+ *  so `preventDefault` is called here after the check, not by a `.prevent` modifier. */
+function onConfirmKey(event: KeyboardEvent): void {
+  if (isImeKeyEvent(event)) return
+  event.preventDefault()
+  onConfirm()
 }
 
 /** Paste as PLAIN text only — never trust pasted HTML in the editor surface. */
@@ -551,10 +592,28 @@ function syncFromModel(): void {
   // NEVER rewrite innerHTML while the user is editing: a sanitized value flowing
   // back from our own emit (or a normalization round-trip) would stomp the live
   // DOM and jump the caret. Re-sync only applies external changes received while
-  // the surface is blurred.
-  if (focused.value) return
-  const next = sanitizeRichLongTextHtml(props.modelValue)
+  // the surface is blurred (a blur that commits nothing applies one that came
+  // while it was focused, see onBlur).
+  if (focused.value) {
+    modelChangedWhileFocused = true
+    return
+  }
+  modelChangedWhileFocused = false
+  const next = withAtomicMentions(sanitizeRichLongTextHtml(props.modelValue))
   if (el.innerHTML !== next) el.innerHTML = next
+}
+
+/**
+ * The HTML with every @-mention chip non-editable, as buildMentionChip inserts it: the
+ * sanitizer drops that attribute, so a redrawn chip would otherwise take the caret (and
+ * the typing after it). The emitted value is sanitized again, so it never carries it.
+ */
+function withAtomicMentions(html: string): string {
+  if (!html.includes(MENTION_CHIP_ATTR)) return html
+  const template = document.createElement('template')
+  template.innerHTML = html
+  for (const chip of template.content.querySelectorAll(`span[${MENTION_CHIP_ATTR}]`)) chip.setAttribute('contenteditable', 'false')
+  return template.innerHTML
 }
 
 onMounted(() => {
@@ -563,7 +622,7 @@ onMounted(() => {
 })
 
 watch(
-  () => props.modelValue,
+  [() => props.modelValue, () => props.syncKey],
   () => {
     // Only re-sync external changes; the focus guard in syncFromModel prevents a
     // mid-type caret jump from our own emitted value flowing back.

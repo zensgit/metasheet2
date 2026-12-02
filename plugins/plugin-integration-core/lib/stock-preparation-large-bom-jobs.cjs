@@ -38,6 +38,8 @@ const {
   generationMatchesObservation,
   normalizeGenerationExpectation,
 } = require('./stock-preparation-project-write-lock.cjs')
+// 批次标识 BI-1b (design §6.4; register R-65): the stored pull-batch plan's shape and the job's values-free run summary.
+const { mergeLargePullBatchRun, normalizeStoredPullBatchPlan } = require('./stock-preparation-pull-batch-lanes.cjs')
 
 const WRITE_BINDING_KEYS = Object.freeze(['writeScope', 'writeGeneration', 'writeGenerationToken'])
 
@@ -742,6 +744,63 @@ function storedWriteObservation(value) {
   }
 }
 
+// ── the refresh governance of the large lane (batch-refresh step 4 PR-3b; design §7.1 rows 9-10, D-7, O-1) ──
+// The plan route consults the governance reader and plans ONLY a project it answered not governed (a governed one is
+// refused 409 STOCK_PREP_REFRESH_LARGE_LANE_REFUSED before the existing-row read); the verdict it hands the plan is
+// recorded on the expansion job beside `planWriteObservation`, values-free and closed to three keys. It is NOT part of
+// `largeBomPlanRevision` (the plan revision and the artifact stay byte-identical) and the planner is never handed a
+// `continuation` (O-1: the call below is an explicit literal), so a large `planArtifact.plan` never carries holds.
+const LARGE_PLAN_GOVERNANCE_VERDICT_KEYS = Object.freeze(['consulted', 'generationToken', 'verdict'])
+
+// The one verdict a large plan may carry: consulted, `not_governed`, and the generation token the consult observed —
+// a non-blank string, or null for a sheet whose lock row does not exist yet (a never-leased, never-bumped sheet; the
+// writer's non-blank rule is a chunk-time rule, checked again by every chunk's own in-lease consult).
+function isLargePlanGovernanceVerdict(value) {
+  if (!isPlainObject(value)) return false
+  if (Object.keys(value).sort().join(',') !== LARGE_PLAN_GOVERNANCE_VERDICT_KEYS.join(',')) return false
+  if (value.consulted !== true || value.verdict !== 'not_governed') return false
+  return value.generationToken === null || (typeof value.generationToken === 'string' && value.generationToken.trim() !== '')
+}
+
+// The plan's input: absent (a direct caller) => the job records none; anything else must be the route's verdict, or the
+// route is defective (500, before any IO).
+function normalizeLargePlanGovernanceVerdict(value) {
+  if (value === undefined) return null
+  if (!isLargePlanGovernanceVerdict(value)) {
+    throw new StockPreparationLargeBomJobError(
+      'LARGE_BOM_PLAN_GOVERNANCE_VERDICT_INVALID',
+      'the large-BOM plan was handed a governance verdict that is not a consulted not-governed verdict; nothing was planned',
+      { partial: false },
+      500,
+    )
+  }
+  return { consulted: true, verdict: 'not_governed', generationToken: value.generationToken }
+}
+
+// APPROVAL REFUSALS (O-1, E-3; §7.1 row 10), before the binder bumps and before any apply job is stored: a stored plan
+// in a GOVERNED shape (suspended, carrying holds or a continuation stanza — the private, values-bearing channel) is never
+// copied into an apply job; and an expansion planned without the not-governed verdict (planned before this change, or
+// by a caller that never consulted) is never approved — it is re-planned (the plan route consults).
+function assertLargePlanApprovable(sourceJob, plan) {
+  if (plan.suspended !== undefined || plan.holds !== undefined || plan.continuation !== undefined) {
+    throw new StockPreparationLargeBomJobError(
+      'LARGE_BOM_APPLY_PLAN_SUSPENDED',
+      'this large-BOM plan carries refresh holds or a suspension; it is never approved — plan the expansion again',
+      { reason: plan.suspended === true ? 'suspended' : (plan.holds !== undefined ? 'holds' : 'projected'), partial: false },
+      409,
+    )
+  }
+  const verdict = sourceJob.governanceVerdict
+  if (verdict === undefined || verdict === null || !isLargePlanGovernanceVerdict(verdict)) {
+    throw new StockPreparationLargeBomJobError(
+      'LARGE_BOM_APPLY_GOVERNANCE_UNCONSULTED',
+      'this large-BOM expansion was planned without a refresh governance verdict; plan it again before approving',
+      { reason: verdict === undefined || verdict === null ? 'verdict_absent' : 'verdict_invalid', partial: false },
+      409,
+    )
+  }
+}
+
 async function loadLargeBomBackgroundExpansionJob(input = {}) {
   const storage = ensureDurableJobStorage(input.storage)
   const key = backgroundJobKey(input)
@@ -1267,6 +1326,9 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
   assertAuthoritativeLargeBomPlan(sourceJob)
   const planArtifact = sourceJob.planArtifact
   const plan = cloneJson(planArtifact.plan)
+  // Batch-refresh step 4 PR-3b: a governed-shape plan or an unconsulted expansion is refused HERE — before the
+  // manual-confirm acknowledgement, before the binder's bump (a refusal supersedes nothing) and before the job is stored.
+  assertLargePlanApprovable(sourceJob, plan)
   const manualConfirmCount = countManualConfirmDecisions(plan)
   if (manualConfirmCount > 0 && input.acceptManualConfirmHold !== true) {
     throw new StockPreparationLargeBomJobError(
@@ -1342,6 +1404,10 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
     ...(input.installedFieldProperties === undefined || input.installedFieldProperties === null
       ? {}
       : { installedFieldProperties: cloneJson(input.installedFieldProperties) }),
+    // 批次标识 BI-1b (design §6.4): the expansion's pull-batch plan rides into the apply job (a conditional key: a job
+    // planned while the sheet did not stamp carries none, byte-identical to the pre-BI-1b job). Every chunk stamps from
+    // THIS copy, never from a live read, exactly like the ownership band above.
+    ...(isPlainObject(sourceJob.pullBatchPlan) ? { pullBatchPlan: cloneJson(sourceJob.pullBatchPlan) } : {}),
     totalDecisions: Array.isArray(plan.decisions) ? plan.decisions.length : 0,
     checkpoint: {
       nextDecisionIndex: 0,
@@ -1511,12 +1577,18 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
     }
     const governance = await input.refreshGovernanceGate({ target: cloneJson(job.target), applyJobId: job.jobId })
     assertWriterAdmitsPlan({ plan, governance, writeFence: projectWriteGuard })
+    // 批次标识 BI-1b (design §6.4): the route's pull-batch gate, INSIDE the lease and BEFORE the job turns `running`, on
+    // every chunk (resumes and takeovers included): 409 INSTALL_IN_PROGRESS / JOB_REPLAN_REQUIRED and 503 leave the job
+    // untouched. No gate (a direct lib caller) / switch off => null: the chunk is byte-identical.
+    const pullBatchRun = typeof input.pullBatchGate === 'function' ? await input.pullBatchGate({ job: cloneJson(job) }) : null
     const start = nextDecisionIndex(job)
     const decisions = plan.decisions
     if (start >= decisions.length) {
       job.status = terminalApplyStatus(job.counts)
       job.updatedAt = isoNow(typeof input.now === 'function' ? input.now() : undefined)
       await storage.set(key, job)
+      // 批次标识 BI-1b (design §3.6): the link is finished ONCE, at the job's terminal status, with the job's total.
+      if (pullBatchRun && pullBatchRun.stamp) await pullBatchRun.finish({ writerStatus: job.status === 'succeeded' ? 'succeeded' : 'partial', createdRowCount: Number.isSafeInteger(job.pullBatchStampedRowCount) ? job.pullBatchStampedRowCount : 0 })
       return cloneJson(job)
     }
 
@@ -1554,10 +1626,20 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
       writeFenceRequired: true,
       // PR-3a (LB-2): the gate's verdict (consulted inside this lease) — the writer re-checks it.
       governance,
+      // 批次标识 BI-1b: the create leg's side input, keyed large:<apply job id> (absent => byte-identical writer call).
+      ...(pullBatchRun && pullBatchRun.stamp ? { pullBatchStamp: pullBatchRun.stamp } : {}),
     })
 
     job.counts = mergeCounts(job.counts, applyResult.counts)
     mergeApplyEvidence(job, applyResult)
+    // 批次标识 BI-1b: conditional job keys (ON only, values-free, never in a public projection): the running total of
+    // CONFIRMED stamped creates — what the link records BY VALUE at the terminal status — and the run summary.
+    if (pullBatchRun) {
+      if (pullBatchRun.stamp && isPlainObject(applyResult.pullBatch) && Number.isSafeInteger(applyResult.pullBatch.stampedRowCount)) {
+        job.pullBatchStampedRowCount = (Number.isSafeInteger(job.pullBatchStampedRowCount) ? job.pullBatchStampedRowCount : 0) + applyResult.pullBatch.stampedRowCount
+      }
+      job.pullBatchRun = mergeLargePullBatchRun(job.pullBatchRun, pullBatchRun, applyResult)
+    }
     if (applyResult.status === 'aborted') {
       // FENCED STOP mid-chunk: decisions [start, start + k) ran, k did not. The checkpoint records exactly
       // that, the job is `failed` (resumable from start + k by a later run that holds the lease and whose
@@ -1598,6 +1680,10 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
     job.status = end >= decisions.length ? terminalApplyStatus(job.counts) : 'paused'
     job.updatedAt = isoNow(typeof input.now === 'function' ? input.now() : undefined)
     await storage.set(key, job)
+    // 批次标识 BI-1b (design §3.6): finished ONCE, at the terminal status, with the job's total (best effort).
+    if (pullBatchRun && pullBatchRun.stamp && LARGE_BOM_CHECKPOINT_APPLY_TERMINAL_STATUSES.includes(job.status)) {
+      await pullBatchRun.finish({ writerStatus: job.status === 'succeeded' ? 'succeeded' : 'partial', createdRowCount: Number.isSafeInteger(job.pullBatchStampedRowCount) ? job.pullBatchStampedRowCount : 0 })
+    }
     return cloneJson(job)
   } finally {
     release()
@@ -1607,6 +1693,8 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
 async function planLargeBomBackgroundExpansionJob(input = {}) {
   const storage = ensureDurableJobStorage(input.storage)
   const key = backgroundJobKey(input)
+  // PR-3b: the route's not-governed verdict, checked before any IO (a malformed one is a route defect, 500).
+  const governanceVerdict = normalizeLargePlanGovernanceVerdict(input.governanceVerdict)
   const job = await storage.get(key)
   if (!job) {
     throw new StockPreparationLargeBomJobError(
@@ -1637,6 +1725,9 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
   const expandedRows = Array.isArray(artifact.rows) ? artifact.rows.map(cloneJson) : []
   const existingRows = normalizeExistingRows(input.existingRows)
   const conflictPolicyReview = isPlainObject(input.conflictPolicyReview) ? cloneJson(input.conflictPolicyReview) : undefined
+  // O-1 (batch-refresh step 4 PR-3b): an EXPLICIT literal — no `continuation` key and no spread of `input`, so the large
+  // planner never plans a governed project's projection and its plan never carries `holds` (a governed project is
+  // refused by the route before this point). Pinned by the step-4 scan suite (SC-7) and the O-1 planner spy.
   const plan = planStockPreparationConflicts({
     template: job.actionSnapshot && job.actionSnapshot.template,
     conflictStrategy: job.actionSnapshot && job.actionSnapshot.conflictStrategy,
@@ -1668,6 +1759,12 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
     carryPolicy: job.actionSnapshot && job.actionSnapshot.carryPolicy,
   })
   const revision = largeBomPlanRevision({ job, plan, existingRows, conflictPolicyReview })
+  // 批次标识 BI-1b (design §6.4, P-3): the route's pull-batch planner, called with the plan and the artifact rows AFTER the
+  // revision (never hashed) and BEFORE the job is touched; its answer is the job's SIBLING pullBatchPlan, kept out of
+  // every public projection (the evidence summaries are allow-lists). Absent / null => no key.
+  const pullBatchPlan = typeof input.pullBatchPlanFor === 'function'
+    ? normalizeStoredPullBatchPlan(await input.pullBatchPlanFor({ plan, artifactRows: expandedRows }))
+    : null
   job.planRevision = revision
   job.planArtifact = {
     revision,
@@ -1677,10 +1774,16 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
     plannedAt: plan.plannedAt,
   }
   job.planEvidence = summarizeConflictPlanForEvidence(plan)
+  // 批次标识 BI-1b: replaced on every plan, like the write observation below.
+  if (pullBatchPlan) job.pullBatchPlan = pullBatchPlan
+  else delete job.pullBatchPlan
   // Replaced on every plan: a plan made without the reader carries none (and a lock-wired approval
   // refuses it), never the observation an earlier plan recorded.
   if (planWriteObservation) job.planWriteObservation = planWriteObservation
   else delete job.planWriteObservation
+  // PR-3b: the same rule for the governance verdict — a plan made without one carries none (and approval refuses it).
+  if (governanceVerdict) job.governanceVerdict = governanceVerdict
+  else delete job.governanceVerdict
   job.updatedAt = isoNow(typeof input.now === 'function' ? input.now() : undefined)
   await storage.set(key, job)
   return cloneJson(job)
@@ -1811,5 +1914,10 @@ module.exports = {
     nonNegativeInteger,
     normalizeChunkSize,
     requireCheckpointRecordsApi,
+    // PR-3b: the large lane's governance verdict and approval refusals (direct lib tests).
+    LARGE_PLAN_GOVERNANCE_VERDICT_KEYS,
+    assertLargePlanApprovable,
+    isLargePlanGovernanceVerdict,
+    normalizeLargePlanGovernanceVerdict,
   },
 }

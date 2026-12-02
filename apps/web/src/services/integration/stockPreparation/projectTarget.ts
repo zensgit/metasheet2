@@ -62,6 +62,7 @@ import {
   type StockPreparationProjectSyncHooks,
   type StockPreparationProjectSyncReport,
 } from './projectSync'
+import type { StockPrepPullBatchPreview } from './pullBatch'
 
 // ---------------------------------------------------------------------------
 // vocabulary
@@ -122,6 +123,12 @@ export const STOCK_PREP_PROJECT_TARGET_ERROR_CODES: readonly string[] = Object.f
   'STOCK_PREPARATION_PROJECT_OVERVIEW_REFRESH_INCOMPLETE',
   // 2026-10-10 audit: the project-target routes' (list / get / create / archive / restore) one values-free 500.
   'STOCK_PREPARATION_ROUTE_FAILED',
+  // 备料分批拉取第一期 step 4 PR-7b (PR-7 review: codes still on the generic sentence): a malformed project number,
+  // the registry's scope refusal, an unwired registry and the PLM column-lock read on a sheet that is not one.
+  'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID',
+  'STOCK_PREPARATION_PROJECT_TARGET_SCOPE_INVALID',
+  'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE',
+  'STOCK_PREPARATION_PROJECT_TARGET_PLM_LOCK_OBJECT_REFUSED',
 ])
 
 /**
@@ -820,7 +827,8 @@ export async function probeStockPreparationProjectTarget(
 export type StockPrepProjectTargetConfirmRequest =
   | { kind: 'create' }
   | { kind: 'repull'; rowCount: number | null; activeRowCount: number | null; rowCountBounded: boolean | null }
-  | { kind: 'write'; planned: NonNullable<StockPreparationProjectSyncReport['planned']> }
+  // 批次标识 BI-3 (P-4): the dry run's pull-batch preview, for the write prompt's one batch line (`null` / absent: none).
+  | { kind: 'write'; planned: NonNullable<StockPreparationProjectSyncReport['planned']>; pullBatch?: StockPrepPullBatchPreview | null }
 
 export type StockPrepProjectPullOutcome =
   /** The four-step run happened. `mode` says on which path; `after` is the re-read sheet (counts). */
@@ -900,7 +908,7 @@ export async function runStockPreparationProjectPull(
       }
       // EXISTS: a colleague's create won the race — it is this project's one sheet; carry on.
     }
-    const report = await deps.runSync({ projectSheet: true, confirmWrite: (planned) => deps.confirm({ kind: 'write', planned }) })
+    const report = await deps.runSync({ projectSheet: true, confirmWrite: (planned, ctx) => deps.confirm({ kind: 'write', planned, pullBatch: ctx?.pullBatch ?? null }) })
     return { kind: 'synced', mode: 'created', createdSheet, report, after: await rereadCounts(api, projectNo) }
   }
 

@@ -1,15 +1,21 @@
+/* eslint-disable vue/one-component-per-file -- Tests mount isolated apps with local component stubs. */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, nextTick, type App } from 'vue'
 import UserManagementView from '../src/views/UserManagementView.vue'
+import { useLocale } from '../src/composables/useLocale'
 import { describeCreateUserError } from '../src/utils/createUserValidationCopy'
 
 const apiFetchMock = vi.fn()
+const authState = vi.hoisted(() => ({ adminId: 'admin-actor' }))
+const AUTHORIZATION_PENDING_KEY = 'metasheet.adminAuthorizationOperation.pending.v1'
 
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
     hasAdminAccess: () => true,
+    getCurrentUser: () => (authState.adminId ? { id: authState.adminId } : null),
+    getCurrentUserId: async () => authState.adminId || null,
   }),
 }))
 
@@ -33,12 +39,132 @@ async function waitForCondition(predicate: () => boolean, attempts = 40): Promis
   throw new Error('Condition not reached in time')
 }
 
+async function settleRendered(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
+}
+
+function clearAuthorizationRecovery(): void {
+  sessionStorage.removeItem(AUTHORIZATION_PENDING_KEY)
+}
+
+function authorizationImpact(admissionChanges: unknown[] = []) {
+  const impactAdmissions = admissionChanges.flatMap((change) => {
+    if (!change || typeof change !== 'object') return []
+    const row = change as Record<string, unknown>
+    if (typeof row.namespace !== 'string' || row.namespace.trim().length === 0) return []
+    if (typeof row.after === 'boolean' && (row.cause === 'explicit' || row.cause === 'role_revoke')) {
+      return [{
+        namespace: row.namespace,
+        before: row.before === null || typeof row.before === 'boolean' ? row.before : null,
+        after: row.after,
+        cause: row.cause,
+      }]
+    }
+    if (typeof row.enabled !== 'boolean') return []
+    return [{
+      namespace: row.namespace,
+      before: null,
+      after: row.enabled,
+      cause: 'explicit' as const,
+    }]
+  })
+  return {
+    sourceChanges: [],
+    admissionChanges: impactAdmissions,
+    scopeCleanup: [],
+    effectiveBefore: [],
+    effectiveAfter: [],
+    retainedOtherGrants: [],
+    warnings: [],
+  }
+}
+
+function readAuthorizationBody(init?: RequestInit): Record<string, unknown> {
+  if (typeof init?.body !== 'string' || init.body.length === 0) return {}
+  return JSON.parse(init.body) as Record<string, unknown>
+}
+
+function authorizationPreviewResponse(init?: RequestInit) {
+  const parsed = readAuthorizationBody(init)
+  const admissionChanges = Array.isArray(parsed.admissionChanges) ? parsed.admissionChanges : []
+  return createJsonResponse({
+    expectedVersion: 'member-version-1',
+    impact: authorizationImpact(admissionChanges),
+  })
+}
+
+function applyCommittedAdmission(state: UserFixture[], parsed: Record<string, unknown>): void {
+  const action = parsed.action
+  if (!action || typeof action !== 'object' || (action as { kind?: unknown }).kind !== 'admission.set') return
+  const targetUserId = typeof parsed.targetUserId === 'string' ? parsed.targetUserId : ''
+  const user = state.find((item) => item.id === targetUserId)
+  if (!user || !Array.isArray(parsed.admissionChanges)) return
+  for (const change of parsed.admissionChanges) {
+    if (!change || typeof change !== 'object') continue
+    const namespace = typeof (change as { namespace?: unknown }).namespace === 'string'
+      ? (change as { namespace: string }).namespace
+      : ''
+    if (!namespace) continue
+    const enabled = (change as { enabled?: unknown }).enabled === true
+    const existing = user.namespaceAdmissions.find((item) => item.namespace === namespace)
+    if (existing) {
+      existing.enabled = enabled
+      existing.effective = enabled && existing.hasRole
+      existing.updatedAt = '2026-04-10T00:00:00.000Z'
+    } else {
+      user.namespaceAdmissions = [
+        ...user.namespaceAdmissions,
+        { namespace, enabled, effective: enabled, hasRole: true, updatedAt: '2026-04-10T00:00:00.000Z' },
+      ]
+    }
+  }
+}
+
+function authorizationCommitResponse(init?: RequestInit, state?: UserFixture[]) {
+  const parsed = readAuthorizationBody(init)
+  if (state) applyCommittedAdmission(state, parsed)
+  const clientOperationId = typeof parsed.clientOperationId === 'string'
+    ? parsed.clientOperationId
+    : '11111111-1111-4111-8111-111111111111'
+  return createJsonResponse({
+    status: 'committed',
+    clientOperationId,
+    receipt: {
+      targetUserId: parsed.targetUserId,
+      action: parsed.action,
+      impact: authorizationImpact(Array.isArray(parsed.admissionChanges) ? parsed.admissionChanges : []),
+      resultVersion: 'member-version-2',
+    },
+  })
+}
+
 function createJsonResponse(payload: unknown, status = 200) {
   return {
     ok: status >= 200 && status < 300,
     status,
     json: async () => payload,
   }
+}
+
+function oneShotJsonResponse(payload: unknown, status = 200) {
+  let used = false
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => {
+      if (used) throw new Error('body already read')
+      used = true
+      return payload
+    },
+  }
+}
+
+function realJsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
 }
 
 function findButtonByText(container: HTMLElement, text: string): HTMLButtonElement {
@@ -55,6 +181,31 @@ function findUserRow(container: HTMLElement, keyword: string): HTMLElement {
     throw new Error(`User row not found: ${keyword}`)
   }
   return row
+}
+
+async function openListedUser(container: HTMLElement, name: string): Promise<void> {
+  const button = findUserRow(container, name).querySelector('button.user-admin__user-body')
+  if (!(button instanceof HTMLButtonElement)) throw new Error(`User button missing: ${name}`)
+  button.click()
+  await waitForCondition(() => container.querySelector('[data-testid="selected-user-heading"]')?.textContent?.includes(name) ?? false)
+}
+
+async function confirmAdminAuthorization(container: HTMLElement, phrase?: string): Promise<void> {
+  await waitForCondition(() => Boolean(container.querySelector('[data-testid="admin-authorization-confirm"]')))
+  if (phrase) {
+    const input = container.querySelector('[data-testid="admin-authorization-phrase"]')
+    if (!(input instanceof HTMLInputElement)) throw new Error('authorization phrase input missing')
+    input.value = phrase
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+  }
+  await waitForCondition(() => {
+    const button = container.querySelector('[data-testid="admin-authorization-confirm"]')
+    return button instanceof HTMLButtonElement && !button.disabled
+  })
+  const confirm = container.querySelector('[data-testid="admin-authorization-confirm"]')
+  if (!(confirm instanceof HTMLButtonElement)) throw new Error('authorization confirm missing')
+  confirm.click()
 }
 
 function findNamespaceSelect(container: HTMLElement): HTMLSelectElement {
@@ -83,7 +234,7 @@ async function setSelectValue(select: HTMLSelectElement, value: string): Promise
 
 function registerRouterLink(app: App<Element>, withHref = false): void {
   app.component('RouterLink', {
-    props: ['to'],
+    props: { to: { type: [String, Object], default: '' } },
     computed: {
       resolvedHref(): string {
         return typeof this.to === 'string' ? this.to : String(this.to || '')
@@ -104,6 +255,7 @@ type UserFixture = {
   position?: string | null
   hireDate?: string | null
   role: string
+  roleIds?: string[]
   is_active: boolean
   grantEnabled: boolean
   dingtalkGrantUpdatedAt?: string | null
@@ -290,6 +442,7 @@ function createApiImplementation(
       position: user.position ?? null,
       hireDate: user.hireDate ?? null,
       role: user.role,
+      roleIds: user.roleIds ?? [],
       is_active: user.is_active,
       is_admin: user.role === 'admin',
       last_login_at: '2026-04-09T00:00:00.000Z',
@@ -431,6 +584,7 @@ function createApiImplementation(
       return createJsonResponse({
         ok: true,
         data: { items: [] },
+        capabilities: { explicitNamespaceAdmission: true },
       })
     }
 
@@ -525,25 +679,87 @@ function createApiImplementation(
 
     if (pathname === '/api/admin/users') {
       const pinUserId = url.searchParams.get('userId')?.trim() || ''
-      const visible = typeof options.paginatedPageSize === 'number'
-        ? filteredUsers.slice(0, Math.max(options.paginatedPageSize, 0))
-        : filteredUsers
+      const role = url.searchParams.get('role')?.trim() || ''
+      const accountStatus = url.searchParams.get('accountStatus')?.trim() || ''
+      const listFilter = url.searchParams.get('listFilter')?.trim() || ''
+      const sort = url.searchParams.get('sort')?.trim() || ''
+      const direction = url.searchParams.get('dir') === 'desc' ? -1 : 1
+      const requestedPage = Math.max(1, Number(url.searchParams.get('page') || '1') || 1)
+      const requestedPageSize = Number(url.searchParams.get('pageSize') || '')
+      const openIdMissing = (user: UserFixture) => (
+        user.dingtalkIdentityExists !== false
+        && Boolean(user.dingtalkCorpId ?? 'dingcorp')
+        && !user.hasOpenId
+      )
+      let listed = filteredUsers.filter((user) => {
+        if (role && user.role !== role) return false
+        if (accountStatus === 'active' && !user.is_active) return false
+        if (accountStatus === 'inactive' && user.is_active) return false
+        if (listFilter === 'account-disabled' && user.is_active) return false
+        if (listFilter === 'dingtalk-disabled' && user.grantEnabled !== false) return false
+        if (listFilter === 'directory-unlinked' && user.directoryLinked === true) return false
+        if (listFilter === 'dingtalk-openid-missing' && !openIdMissing(user)) return false
+        if (listFilter === 'platform-admin' && user.role !== 'admin') return false
+        return true
+      })
+      if (sort === 'name' || sort === 'role' || sort === 'status') {
+        const valueOf = (user: UserFixture) => {
+          if (sort === 'name') return user.name
+          if (sort === 'role') return user.role
+          return user.is_active ? '0' : '1'
+        }
+        listed = [...listed].sort((left, right) => valueOf(left).localeCompare(valueOf(right), 'zh') * direction)
+      }
+      const pageSize = typeof options.paginatedPageSize === 'number'
+        ? Math.max(options.paginatedPageSize, 0)
+        : (Number.isFinite(requestedPageSize) && requestedPageSize > 0 ? requestedPageSize : listed.length)
+      const start = (requestedPage - 1) * pageSize
+      const visible = listed.slice(start, start + pageSize)
       const items = visible.map((user) => buildUserPayload(user))
       if (pinUserId && !items.some((item) => item.id === pinUserId)) {
         const pinned = state.find((user) => user.id === pinUserId)
         if (pinned) {
           items.unshift(buildUserPayload(pinned))
-          if (typeof options.paginatedPageSize === 'number' && items.length > options.paginatedPageSize) {
-            items.length = options.paginatedPageSize
-          }
+          if (items.length > pageSize) items.length = pageSize
         }
       }
+      const roleOptions = [...new Set(filteredUsers.map((user) => user.role).filter(Boolean))]
+        .sort((left, right) => left.localeCompare(right, 'zh'))
       return createJsonResponse({
         ok: true,
         data: {
           items,
+          page: requestedPage,
+          pageSize,
+          total: listed.length,
+          roleOptions,
           pinUserId,
           pinUserIncluded: pinUserId ? items.some((item) => item.id === pinUserId) : null,
+        },
+      })
+    }
+
+    if (pathname === '/api/admin/users/batch/disable') {
+      const rawBody = typeof init?.body === 'string' ? init.body : ''
+      const parsed = rawBody ? JSON.parse(rawBody) as { userIds?: unknown[] } : {}
+      const count = Array.isArray(parsed.userIds) ? parsed.userIds.length : 0
+      return createJsonResponse({
+        ok: true,
+        data: { successCount: count, failureCount: 0, results: [] },
+      })
+    }
+
+    if (pathname === '/api/admin/users/batch/create' || pathname === '/api/admin/users/batch/update') {
+      const rawBody = typeof init?.body === 'string' ? init.body : ''
+      const parsed = rawBody ? JSON.parse(rawBody) as { items?: unknown[]; dryRun?: boolean } : {}
+      const count = Array.isArray(parsed.items) ? parsed.items.length : 0
+      return oneShotJsonResponse({
+        ok: true,
+        data: {
+          successCount: count,
+          failureCount: 0,
+          dryRun: parsed.dryRun === true,
+          results: Array.from({ length: count }, (_item, index) => ({ index, ok: true, code: null, message: 'ok' })),
         },
       })
     }
@@ -695,22 +911,69 @@ function createApiImplementation(
     }
 
     const namespaceAdmissionMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/namespaces\/([^/]+)\/admission$/)
-    if (namespaceAdmissionMatch) {
+    if (namespaceAdmissionMatch && (init?.method || 'GET').toUpperCase() === 'PATCH') {
+      const user = findUserById(decodeURIComponent(namespaceAdmissionMatch[1]))
       const namespace = decodeURIComponent(namespaceAdmissionMatch[2])
+      const rawBody = typeof init?.body === 'string' ? init.body : ''
+      const parsed = rawBody ? JSON.parse(rawBody) as { enabled?: unknown } : {}
+      const enabled = parsed.enabled === true
+      const existing = user.namespaceAdmissions.find((item) => item.namespace === namespace)
+      if (existing) {
+        existing.enabled = enabled
+        existing.effective = enabled && existing.hasRole
+        existing.updatedAt = '2026-04-10T00:00:00.000Z'
+      } else {
+        user.namespaceAdmissions = [
+          ...user.namespaceAdmissions,
+          {
+            namespace,
+            enabled,
+            effective: enabled,
+            hasRole: true,
+            updatedAt: '2026-04-10T00:00:00.000Z',
+          },
+        ]
+      }
       return createJsonResponse({
         ok: true,
         data: {
-          namespaceAdmissions: [
-            {
-              namespace,
-              enabled: true,
-              effective: true,
-              hasRole: true,
-              updatedAt: '2026-04-10T00:00:00.000Z',
-            },
-          ],
+          namespaceAdmissions: user.namespaceAdmissions.map((item) => ({ ...item })),
         },
       })
+    }
+
+    if (pathname === '/api/admin/users/recycle' && (init?.method || 'GET').toUpperCase() !== 'POST') {
+      return createJsonResponse({
+        ok: true,
+        data: {
+          total: 1,
+          retentionDays: 30,
+          items: [{
+            id: 'user-gone',
+            email: 'gone@example.com',
+            name: '已删除同事',
+            department: '装配',
+            deletedAt: '2026-10-01T00:00:00.000Z',
+            deletedBy: 'admin-1',
+            purgeAfter: '2026-10-31T00:00:00.000Z',
+          }],
+        },
+      })
+    }
+
+    if (pathname === '/api/admin/users/recycle/restore') {
+      return createJsonResponse({
+        ok: true,
+        data: { successCount: 1, failureCount: 0, results: [{ ok: true, userId: 'user-gone', message: '已恢复' }] },
+      })
+    }
+
+    const authorizationMethod = (init?.method || 'GET').toUpperCase()
+    if (pathname === '/api/admin/authorization-operations/preview' && authorizationMethod === 'POST') {
+      return authorizationPreviewResponse(init)
+    }
+    if (pathname === '/api/admin/authorization-operations' && authorizationMethod === 'POST') {
+      return authorizationCommitResponse(init, state)
     }
 
     throw new Error(`Unhandled apiFetch call: ${rawUrl}`)
@@ -730,6 +993,8 @@ describe('UserManagementView', () => {
   let createdBlobParts: string[] = []
 
   beforeEach(() => {
+    clearAuthorizationRecovery()
+    authState.adminId = 'admin-actor'
     apiFetchMock.mockReset()
     callLog = []
     apiFetchMock.mockImplementation(createApiImplementation(callLog))
@@ -755,6 +1020,8 @@ describe('UserManagementView', () => {
   })
 
   afterEach(() => {
+    clearAuthorizationRecovery()
+    useLocale().setLocale('en')
     if (app) app.unmount()
     if (container) container.remove()
     window.history.replaceState({}, '', '/')
@@ -769,11 +1036,12 @@ describe('UserManagementView', () => {
   it('distinguishes DingTalk login from plugin usage and can open namespace admission', async () => {
     app = createApp(UserManagementView)
     app.component('RouterLink', {
-      props: ['to'],
+      props: { to: { type: [String, Object], default: '' } },
       template: '<a><slot /></a>',
     })
     app.mount(container!)
     await flushUi(20)
+    await openListedUser(container!, 'Alpha')
 
     expect(container?.textContent).toContain('钉钉扫码登录')
     expect(container?.textContent).toContain('插件使用')
@@ -799,6 +1067,7 @@ describe('UserManagementView', () => {
       throw new Error('Namespace open button not found')
     }
     namespaceOpenButton.click()
+    await confirmAdminAuthorization(container!)
     await waitForCondition(() => container?.textContent?.includes('已开通 crm 插件使用') ?? false)
 
     expect(container?.textContent).toContain('已开通 crm 插件使用')
@@ -808,7 +1077,7 @@ describe('UserManagementView', () => {
   it('can select filtered users and batch update DingTalk grants', async () => {
     app = createApp(UserManagementView)
     app.component('RouterLink', {
-      props: ['to'],
+      props: { to: { type: [String, Object], default: '' } },
       template: '<a><slot /></a>',
     })
     app.mount(container!)
@@ -856,7 +1125,11 @@ describe('UserManagementView', () => {
 
     await setSearchValue(container!, '')
     findButtonByText(container!, '查询').click()
-    await waitForCondition(() => callLog.filter((url) => url === '/api/admin/users?q=').length >= 1)
+    await waitForCondition(() => callLog.some((url) => {
+      if (!url.startsWith('/api/admin/users?')) return false
+      const params = new URL(url, 'http://localhost').searchParams
+      return params.get('q') === '' && params.get('page') === '1'
+    }))
 
     findButtonByText(container!, '选择当前筛选结果').click()
     await flushUi()
@@ -1329,6 +1602,63 @@ describe('UserManagementView', () => {
     expect(container?.textContent).toContain('Bravo')
   })
 
+  it('keeps unrelated query fields and the hash when a member filter changes', async () => {
+    window.history.replaceState({}, '', '/admin/users?userId=user-2&source=directory-sync&integrationId=ding-1&accountId=user-2-directory&directoryFailure=missing_account&handoff=keep#member-detail')
+    const state = createApiState()
+    state[1].hasOpenId = false
+    app = createApp(UserManagementView)
+    registerRouterLink(app, true)
+    apiFetchMock.mockImplementation(createApiImplementation(callLog, state))
+    app.mount(container!)
+    await flushUi(20)
+
+    findButtonByText(container!, '缺 OpenID').click()
+    await flushUi()
+
+    const url = new URL(window.location.href)
+    expect(url.searchParams.get('userId')).toBe('user-2')
+    expect(url.searchParams.get('source')).toBe('directory-sync')
+    expect(url.searchParams.get('integrationId')).toBe('ding-1')
+    expect(url.searchParams.get('accountId')).toBe('user-2-directory')
+    expect(url.searchParams.get('directoryFailure')).toBe('missing_account')
+    expect(url.searchParams.get('filter')).toBe('dingtalk-openid-missing')
+    expect(url.searchParams.get('handoff')).toBe('keep')
+    expect(url.hash).toBe('#member-detail')
+    expect(container?.textContent).toContain('目录定位未完成')
+  })
+
+  it('links the selected member to permission sources and management scope', async () => {
+    app = createApp(UserManagementView)
+    registerRouterLink(app, true)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+
+    const permissionLink = container!.querySelector('[data-testid="member-permission-source-link"]')
+    const scopeLink = container!.querySelector('[data-testid="management-scope-link"]')
+    expect(permissionLink?.getAttribute('href')).toBe('/admin/permissions?userId=user-1')
+    expect(scopeLink?.getAttribute('href')).toBe('/admin/role-delegation?userId=user-1')
+    expect(container?.textContent).toContain('不是最终业务访问结论')
+    expect(container?.textContent).toContain('每条部门范围单独设置是否包含下级部门')
+    expect(container?.textContent).not.toContain('部门范围包含该部门及其下级')
+    expect(container?.textContent).toContain('共享成员组')
+    expect(container?.textContent).toContain('取并集')
+    expect(container?.textContent).toContain('委派管理员只能给允许的成员分配允许的角色')
+    expect(container?.textContent).toContain('平台管理员配置管理范围')
+    expect(container?.textContent).not.toContain('必须开通插件')
+    expect(container?.textContent).toContain('管理委派不要求先开通插件使用')
+    expect(container?.textContent).not.toContain('私有圈定')
+    expect(container?.textContent).not.toContain('不新增范围类型')
+    expect(container?.textContent).not.toContain('中文名只用于阅读')
+    expect(container?.textContent).not.toContain('保存仍使用角色 ID')
+
+    const bravo = Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.includes('Bravo'))
+    bravo?.click()
+    await waitForCondition(() => container!.querySelector('[data-testid="member-permission-source-link"]')?.getAttribute('href') === '/admin/permissions?userId=user-2')
+    expect(container!.querySelector('[data-testid="member-permission-source-link"]')?.getAttribute('href')).toBe('/admin/permissions?userId=user-2')
+    expect(container!.querySelector('[data-testid="management-scope-link"]')?.getAttribute('href')).toBe('/admin/role-delegation?userId=user-2')
+  })
+
   it('bulk disables dingtalk grant for the current missing-openid screening list', async () => {
     const state = createApiState()
     state[1].hasOpenId = false
@@ -1369,7 +1699,7 @@ describe('UserManagementView', () => {
   it('can batch update plugin usage with namespace selection and refresh the current detail user', async () => {
     app = createApp(UserManagementView)
     app.component('RouterLink', {
-      props: ['to'],
+      props: { to: { type: [String, Object], default: '' } },
       template: '<a><slot /></a>',
     })
     app.mount(container!)
@@ -1399,6 +1729,16 @@ describe('UserManagementView', () => {
     const admissionBefore = callLog.filter((url) => url.includes('/api/admin/users/user-2/member-admission')).length
 
     findButtonByText(container!, '批量开通插件使用').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="bulk-admission-target"]') !== null)
+    expect(apiFetchMock.mock.calls.some((args) => String(args[0]).includes('/admission/bulk'))).toBe(false)
+    const frozenTarget = container!.querySelector('[data-testid="bulk-admission-target"]')?.textContent || ''
+    expect(frozenTarget).toContain('Bravo')
+    expect(frozenTarget).toContain('user-2')
+    expect(container!.textContent).toContain('将开通插件使用「finance」。不改变这些用户的角色，也不写入直接权限。')
+    const confirm = container!.querySelector('[data-testid="bulk-confirm-submit"]')
+    if (!(confirm instanceof HTMLButtonElement)) throw new Error('bulk admission confirm missing')
+    expect(confirm.disabled).toBe(false)
+    confirm.click()
     await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users/namespaces/finance/admission/bulk'))
 
     const bulkCall = apiFetchMock.mock.calls.find((args) => String(args[0]) === '/api/admin/users/namespaces/finance/admission/bulk')
@@ -1408,7 +1748,7 @@ describe('UserManagementView', () => {
       enabled: true,
     })
     await waitForCondition(() => callLog.filter((url) => url.includes('/api/admin/users/user-2/member-admission')).length > admissionBefore)
-    await flushUi()
+    await waitForCondition(() => container?.textContent?.includes('已批量开通 finance 插件使用') === true)
     expect(container?.textContent).toContain('已批量开通 finance 插件使用')
     expect(container?.textContent).toContain('finance')
     expect(container?.textContent).toContain('插件使用已开通')
@@ -1674,7 +2014,9 @@ describe('UserManagementView', () => {
     shiftStartDateInput.dispatchEvent(new Event('input', { bubbles: true }))
     await flushUi(2)
 
+    await waitForCondition(() => !findButtonByText(container!, '创建用户').disabled)
     findButtonByText(container!, '创建用户').click()
+    await confirmAdminAuthorization(container!)
     await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users' && (args[1] as RequestInit | undefined)?.method === 'POST'))
     await flushUi(8)
 
@@ -1694,6 +2036,7 @@ describe('UserManagementView', () => {
       defaultShiftStartDate: '2026-06-01',
       role: 'user',
       isActive: true,
+      admissionNamespaces: [],
     })
     expect(container?.textContent).toContain('用户已创建')
     expect(container?.textContent).toContain('新用户临时密码：Temp#123456')
@@ -1749,7 +2092,9 @@ describe('UserManagementView', () => {
         input.dispatchEvent(new Event('input', { bubbles: true }))
       }
       await flushUi(2)
+      await waitForCondition(() => !findButtonByText(container!, '创建用户').disabled)
       findButtonByText(container!, '创建用户').click()
+      await confirmAdminAuthorization(container!)
       await waitForCondition(() => Boolean(container!.querySelector('.user-admin__status--error')))
     }
 
@@ -1860,7 +2205,9 @@ describe('UserManagementView', () => {
       usernameInput.value = 'org.tester'
       usernameInput.dispatchEvent(new Event('input', { bubbles: true }))
       await flushUi(2)
+      await waitForCondition(() => !findButtonByText(container!, '创建用户').disabled)
       findButtonByText(container!, '创建用户').click()
+      await confirmAdminAuthorization(container!)
       await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users' && (args[1] as RequestInit | undefined)?.method === 'POST'))
       await flushUi(8)
       const createCall = apiFetchMock.mock.calls.find((args) => String(args[0]) === '/api/admin/users' && (args[1] as RequestInit | undefined)?.method === 'POST')
@@ -2140,7 +2487,7 @@ describe('UserManagementView', () => {
 
     await setSearchValue(container!, 'Alpha')
     findButtonByText(container!, '查询').click()
-    await waitForCondition(() => callLog.includes('/api/admin/users?q=Alpha'))
+    await waitForCondition(() => callLog.some((url) => url.includes('/api/admin/users?') && url.includes('q=Alpha')))
     expect(container?.textContent).toContain('Alpha')
 
     window.history.replaceState({}, '', '/admin/users?userId=user-2&source=directory-sync&integrationId=ding-1&accountId=user-2-directory')
@@ -2219,6 +2566,7 @@ describe('UserManagementView', () => {
       registerRouterLink(app)
       app.mount(container!)
       await flushUi(20)
+      await openListedUser(container!, 'Alpha')
       await waitForCondition(() => callLog.some((url) => url.endsWith('/member-admission')))
       await flushUi(8)
     }
@@ -2311,6 +2659,326 @@ describe('UserManagementView', () => {
       expect(orgBlock()).toBeNull()
       expect(container!.textContent).not.toContain(NONE_NOTICE)
     })
+  })
+
+  it('keeps the current member session refresh spinning when an older read finishes', async () => {
+    let releaseAlpha: () => void = () => {}
+    let releaseBravo: () => void = () => {}
+    const alphaGate = new Promise<void>((resolve) => {
+      releaseAlpha = resolve
+    })
+    const bravoGate = new Promise<void>((resolve) => {
+      releaseBravo = resolve
+    })
+    let alphaReads = 0
+    let bravoReads = 0
+    let alphaSettled = false
+    const sessionItem = (id: string) => ({
+      id,
+      issuedAt: '2026-04-09T00:00:00.000Z',
+      expiresAt: '2026-04-10T00:00:00.000Z',
+      lastSeenAt: '2026-04-09T01:00:00.000Z',
+    })
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      const sessions = pathname.match(/^\/api\/admin\/users\/([^/]+)\/sessions$/)
+      if (sessions) {
+        const userId = decodeURIComponent(sessions[1] ?? '')
+        if (userId === 'user-1') {
+          alphaReads += 1
+          await alphaGate
+          return {
+            ok: true,
+            status: 200,
+            json: async () => {
+              setTimeout(() => {
+                alphaSettled = true
+              }, 0)
+              return { ok: true, data: { items: [sessionItem('stale-alpha')] } }
+            },
+          }
+        }
+        if (userId === 'user-2') {
+          bravoReads += 1
+          await bravoGate
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, data: { items: [sessionItem('bravo-live')] } }),
+          }
+        }
+      }
+      return base(input, init)
+    })
+
+    function sessionRefreshButton(): HTMLButtonElement {
+      const section = Array.from(container!.querySelectorAll('.user-admin__section')).find((node) => node.querySelector('h3')?.textContent?.trim() === '会话')
+      const button = section?.querySelector('button')
+      if (!(button instanceof HTMLButtonElement)) throw new Error('session refresh missing')
+      return button
+    }
+
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => alphaReads >= 1)
+    await openListedUser(container!, 'Bravo')
+    await waitForCondition(() => (
+      bravoReads >= 1
+      && sessionRefreshButton().textContent?.includes('刷新中...') === true
+    ))
+    releaseAlpha()
+    await waitForCondition(() => alphaSettled)
+    await settleRendered()
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(sessionRefreshButton().textContent).toContain('刷新中...')
+    expect(container!.textContent).not.toContain('stale-alpha')
+
+    releaseBravo()
+    await waitForCondition(() => (
+      container!.textContent?.includes('bravo-live') === true
+      && sessionRefreshButton().textContent?.includes('刷新会话') === true
+    ))
+    await settleRendered()
+    expect(container!.textContent).toContain('bravo-live')
+    expect(container!.textContent).not.toContain('stale-alpha')
+    expect(sessionRefreshButton().textContent).toContain('刷新会话')
+  })
+
+  it('drops the previous member sessions when the next member session read fails', async () => {
+    let bravoSessionSettled = false
+    const sessionItem = (id: string) => ({
+      id,
+      issuedAt: '2026-04-09T00:00:00.000Z',
+      expiresAt: '2026-04-10T00:00:00.000Z',
+      lastSeenAt: '2026-04-09T01:00:00.000Z',
+    })
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      const sessions = pathname.match(/^\/api\/admin\/users\/([^/]+)\/sessions$/)
+      if (sessions) {
+        const userId = decodeURIComponent(sessions[1] ?? '')
+        if (userId === 'user-1') {
+          return { ok: true, status: 200, json: async () => ({ ok: true, data: { items: [sessionItem('alpha-sess-1')] } }) }
+        }
+        if (userId === 'user-2') {
+          return {
+            ok: false,
+            status: 500,
+            json: async () => {
+              setTimeout(() => {
+                bravoSessionSettled = true
+              }, 0)
+              return { ok: false, error: { message: 'sessions failed' } }
+            },
+          }
+        }
+      }
+      return base(input, init)
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => (container!.textContent || '').includes('alpha-sess-1'))
+    expect(Array.from(container!.querySelectorAll('button')).some((button) => button.textContent?.trim() === '踢下线')).toBe(true)
+
+    await openListedUser(container!, 'Bravo')
+    await waitForCondition(() => (
+      bravoSessionSettled
+      && container!.querySelector('[data-testid="selected-user-heading"]')?.textContent?.includes('Bravo') === true
+    ))
+    await settleRendered()
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(container!.textContent).not.toContain('alpha-sess-1')
+    expect(Array.from(container!.querySelectorAll('button')).some((button) => button.textContent?.trim() === '踢下线')).toBe(false)
+  })
+
+  function lateDingTalkPayload(openId: string, enabled: boolean) {
+    return {
+      provider: 'dingtalk',
+      userId: 'user-1',
+      requireGrant: true,
+      server: {
+        configured: true,
+        available: true,
+        corpId: 'dingcorp',
+        allowedCorpIds: ['dingcorp'],
+        requireGrant: true,
+        autoLinkEmail: false,
+        autoProvision: false,
+        unavailableReason: null,
+      },
+      grant: { exists: true, enabled, grantedBy: 'admin-1', createdAt: '2026-04-09T00:00:00.000Z', updatedAt: '2026-04-10T00:00:00.000Z' },
+      identity: {
+        exists: true,
+        corpId: 'dingcorp',
+        unionId: 'user-1-union',
+        openId,
+        hasUnionId: true,
+        hasOpenId: true,
+        lastLoginAt: null,
+        createdAt: '2026-04-09T00:00:00.000Z',
+        updatedAt: '2026-04-10T00:00:00.000Z',
+      },
+    }
+  }
+
+  it('keeps a late DingTalk grant from the previous member off the member selected now', async () => {
+    let releaseGrant: () => void = () => {}
+    const grantGate = new Promise<void>((resolve) => {
+      releaseGrant = resolve
+    })
+    let grantSettled = false
+    let grantEntered = false
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      if (/^\/api\/admin\/users\/user-1\/dingtalk-grant$/.test(pathname) && (init?.method || 'GET').toUpperCase() === 'PATCH') {
+        grantEntered = true
+        await grantGate
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            setTimeout(() => {
+              grantSettled = true
+            }, 0)
+            return { ok: true, data: lateDingTalkPayload('alpha-grant-openid', false) }
+          },
+        }
+      }
+      return base(input, init)
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => {
+      const button = Array.from(container!.querySelectorAll('button')).find((item) => item.textContent?.trim() === '关闭钉钉扫码')
+      return button instanceof HTMLButtonElement && !button.disabled
+    })
+    const disableGrant = Array.from(container!.querySelectorAll('button')).find((item) => item.textContent?.trim() === '关闭钉钉扫码')
+    if (!(disableGrant instanceof HTMLButtonElement)) throw new Error('disable DingTalk grant missing')
+    disableGrant.click()
+    await waitForCondition(() => grantEntered)
+    await openListedUser(container!, 'Bravo')
+    await waitForCondition(() => (container!.textContent || '').includes('Open ID：user-2-open'))
+    releaseGrant()
+    await waitForCondition(() => grantSettled)
+    await settleRendered()
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(container!.textContent).toContain('Open ID：user-2-open')
+    expect(container!.textContent).not.toContain('alpha-grant-openid')
+    expect(container!.textContent).toContain('未开通钉钉扫码')
+  })
+
+  it('keeps a late DingTalk read from the previous member off the member selected now', async () => {
+    let releaseRead: () => void = () => {}
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    let readSettled = false
+    let alphaReads = 0
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      if (pathname === '/api/admin/users/user-1/dingtalk-access') {
+        alphaReads += 1
+        await readGate
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            setTimeout(() => {
+              readSettled = true
+            }, 0)
+            return { ok: true, data: lateDingTalkPayload('alpha-late-openid', true) }
+          },
+        }
+      }
+      return base(input, init)
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => alphaReads >= 1)
+    await openListedUser(container!, 'Bravo')
+    await waitForCondition(() => (container!.textContent || '').includes('Open ID：user-2-open'))
+    releaseRead()
+    await waitForCondition(() => readSettled)
+    await settleRendered()
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(container!.textContent).toContain('Open ID：user-2-open')
+    expect(container!.textContent).not.toContain('alpha-late-openid')
+    expect(container!.textContent).toContain('未开通钉钉扫码')
+  })
+
+  it('keeps a late invite list from the previous member off the member selected now', async () => {
+    let releaseInvites: () => void = () => {}
+    const inviteGate = new Promise<void>((resolve) => {
+      releaseInvites = resolve
+    })
+    let alphaInviteSettled = false
+    let alphaInviteReads = 0
+    const inviteItem = (id: string, email: string) => ({
+      id,
+      email,
+      user_name: email,
+      status: 'pending',
+      product_mode: 'platform',
+      created_at: '2026-04-09T00:00:00.000Z',
+      last_sent_at: '2026-04-09T00:00:00.000Z',
+      invite_token: id,
+    })
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/admin/invites' && url.searchParams.get('userId') === 'user-1') {
+        alphaInviteReads += 1
+        await inviteGate
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            setTimeout(() => {
+              alphaInviteSettled = true
+            }, 0)
+            return { ok: true, data: { items: [inviteItem('invite-alpha', 'alpha-invite@example.com')] } }
+          },
+        }
+      }
+      if (url.pathname === '/api/admin/invites' && url.searchParams.get('userId') === 'user-2') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, data: { items: [inviteItem('invite-bravo', 'bravo-invite@example.com')] } }),
+        }
+      }
+      return base(input, init)
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => alphaInviteReads >= 1)
+    await openListedUser(container!, 'Bravo')
+    await waitForCondition(() => (container!.textContent || '').includes('bravo-invite@example.com'))
+    releaseInvites()
+    await waitForCondition(() => alphaInviteSettled)
+    await settleRendered()
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+    expect(container!.textContent).toContain('bravo-invite@example.com')
+    expect(container!.textContent).not.toContain('alpha-invite@example.com')
   })
 
   describe('slice C: 加入默认组织 for a zero-org user (owner 2026-10-13)', () => {
@@ -2407,6 +3075,7 @@ describe('UserManagementView', () => {
       registerRouterLink(app)
       app.mount(container!)
       await flushUi(20)
+      await openListedUser(container!, 'Alpha')
       await waitForCondition(() => callLog.some((url) => url.endsWith('/member-admission')))
       await flushUi(8)
       await waitForCondition(() => container!.textContent?.includes('平台账号') ?? false)
@@ -2556,6 +3225,7 @@ describe('UserManagementView', () => {
       app.mount(container!)
       await flushUi(20)
       await waitForCondition(() => container!.querySelector('.user-admin__user') !== null)
+      await openListedUser(container!, 'Alpha')
     }
 
     it("refuter scenario: user-1's slow admission landing while user-2 is shown neither replaces user-2's panel nor offers a join", async () => {
@@ -2596,12 +3266,21 @@ describe('UserManagementView', () => {
       expect(container!.querySelector('[data-testid="member-admission-load-failure"]')).toBeNull()
     })
 
-    it('an admission whose userId is not the selected user never offers a join', async () => {
+    it('a member-admission success for another user clears the panel and records a load failure', async () => {
       installJoin(ZERO_ORG_CLEAR, { admissionUserId: 'user-other' })
-      await mountPage()
-      await waitForCondition(() => container!.querySelector('[data-testid="member-admission-org-none"]') !== null)
+      app = createApp(UserManagementView)
+      registerRouterLink(app)
+      app.mount(container!)
+      await flushUi(20)
+      await openListedUser(container!, 'Alpha')
+      await waitForCondition(() => container!.querySelector('[data-testid="member-admission-load-failure"]') !== null)
+      await settleRendered()
 
+      expect(container!.querySelector('[data-testid="member-admission-org-none"]')).toBeNull()
+      expect(container!.querySelector('[data-testid="member-admission-organizations"]')).toBeNull()
       expect(joinButton()).toBeNull()
+      expect(container!.textContent).not.toContain('user-other')
+      expect(container!.querySelector('[data-testid="member-admission-load-failure"]')!.textContent).toContain('成员准入信息暂时无法加载')
     })
 
     it('a confirm clicked after the selection moved (before the page re-rendered) posts nothing and says so', async () => {
@@ -2768,6 +3447,7 @@ describe('UserManagementView', () => {
       registerRouterLink(app)
       app.mount(container!)
       await flushUi(20)
+      await openListedUser(container!, 'Alpha')
       await waitForCondition(() => callLog.some((url) => url.endsWith('/dingtalk-access'))
         && callLog.some((url) => url.endsWith('/member-admission')))
       await flushUi(8)
@@ -2815,6 +3495,7 @@ describe('UserManagementView', () => {
       const openButton = Array.from(namespaceCard?.querySelectorAll('button') ?? []).find((candidate) => candidate.textContent?.trim() === '开通插件使用')
       if (!(openButton instanceof HTMLButtonElement)) throw new Error('Namespace open button not found')
       openButton.click()
+      await confirmAdminAuthorization(container!)
       await waitForCondition(() => topBanner()?.textContent?.includes('已开通 crm 插件使用') ?? false)
       const bannerBefore = { text: topBanner()!.textContent, className: topBanner()!.className }
 
@@ -3001,6 +3682,8 @@ describe('UserManagementView', () => {
       app = createApp(UserManagementView)
       registerRouterLink(app)
       app.mount(container!)
+      await waitForCondition(() => container!.querySelector('.user-admin__user') !== null)
+      await openListedUser(container!, 'Alpha')
       await waitForCondition(() => ruleEl() !== null)
     }
 
@@ -3171,10 +3854,10 @@ describe('UserManagementView', () => {
     })
   })
 
-  // Customer field report 2026-10-21 (#4): at ~1270px the left card's export buttons were clipped and
-  // the bulk-action buttons were drawn over the right panel. jsdom cannot lay out, so this pins the
-  // DOM structure the fix relies on plus the CSS contract in the SFC's style block; the real-browser
-  // measurement was done against a lab harness (see the PR body).
+  // Customer field report 2026-10-21 (#4), kept after the member-table redesign: long unbreakable
+  // identifiers must not widen the page. The list is one minmax(0, 1fr) track and the editor is a
+  // fixed drawer, so it cannot be drawn over the table. jsdom cannot lay out; this pins the DOM
+  // structure and the CSS contract in the SFC.
   it('keeps the left-card buttons in wrapping containers and caps the card track at the card width', async () => {
     const originalInnerWidth = window.innerWidth
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1270 })
@@ -3189,7 +3872,7 @@ describe('UserManagementView', () => {
     apiFetchMock.mockImplementation(createApiImplementation(callLog, state))
     app = createApp(UserManagementView)
     app.component('RouterLink', {
-      props: ['to'],
+      props: { to: { type: [String, Object], default: '' } },
       template: '<a><slot /></a>',
     })
     app.mount(container!)
@@ -3221,7 +3904,9 @@ describe('UserManagementView', () => {
       expect(start, selector).toBeGreaterThan(-1)
       return style.slice(start, style.indexOf('}', start)).replace(/\/\*[\s\S]*?\*\//g, '')
     }
-    expect(rule('.user-admin__layout')).toContain('grid-template-columns: minmax(0, 320px) minmax(0, 1fr);')
+    expect(rule('.user-admin__layout')).toContain('grid-template-columns: minmax(0, 1fr);')
+    expect(rule('.user-admin__panel--detail')).toContain('position: fixed;')
+    expect(rule('.user-admin__panel--detail')).toContain('width: min(640px, 100%);')
     expect(rule('.user-admin__layout > *')).toContain('min-width: 0;')
     expect(rule('.user-admin__panel')).toContain('grid-template-columns: minmax(0, 1fr);')
     expect(rule('.user-admin__panel')).toContain('min-width: 0;')
@@ -3233,8 +3918,2255 @@ describe('UserManagementView', () => {
     expect(rule('.user-admin__user > .user-admin__hint')).toContain('flex-basis: 100%;')
     expect(rule('.user-admin__user > .user-admin__hint')).toContain('min-width: 0;')
     expect(rule('.user-admin__user > .user-admin__hint')).toContain('overflow-wrap: anywhere;')
-    expect(style).toMatch(/\.user-admin__user-body > span,\n\.user-admin__detail-head h2,\n\.user-admin__detail-head p \{\n  overflow-wrap: anywhere;/)
+    expect(style).toMatch(/\.user-admin__user-body > span,\n\.user-admin__detail-head h2,\n\.user-admin__detail-head p \{\n {2}overflow-wrap: anywhere;/)
     // The shared flex-wrap rule for every action row is still in place.
-    expect(style).toMatch(/\.user-admin__role-actions,\n\.user-admin__role-list \{\n  display: flex;\n  flex-wrap: wrap;/)
+    expect(style).toMatch(/\.user-admin__role-actions,\n\.user-admin__role-list \{\n {2}display: flex;\n {2}flex-wrap: wrap;/)
+  })
+
+  it('keeps invite and editing off the member table until the admin opens them', async () => {
+    app = createApp(UserManagementView)
+    registerRouterLink(app, true)
+    app.mount(container!)
+    await flushUi(20)
+
+    const modal = container!.querySelector('.user-admin__modal')
+    const detail = container!.querySelector('.user-admin__panel--detail')
+    expect(modal?.classList.contains('user-admin__modal--open')).toBe(false)
+    expect(detail?.classList.contains('user-admin__panel--detail-open')).toBe(false)
+    expect(container!.querySelector('.user-admin__panel--create input[aria-label="登录名（可选）"]')).toBeTruthy()
+    expect(container!.querySelectorAll('.user-admin__user').length).toBeGreaterThan(0)
+
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    expect(container!.querySelector('.user-admin__modal')?.classList.contains('user-admin__modal--open')).toBe(true)
+    expect(container!.querySelector('.user-admin__panel--create')?.textContent).toContain('一次邀请一名成员')
+
+    findButtonByText(container!, '待处理邀请').click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="pending-invites-tab"]')?.getAttribute('aria-selected')).toBe('true')
+    expect(container!.textContent).toContain('邀请记录')
+
+    const alphaRow = findUserRow(container!, 'Alpha')
+    const alphaButton = Array.from(alphaRow.querySelectorAll('button')).find((candidate) => candidate.textContent?.includes('Alpha'))
+    if (!(alphaButton instanceof HTMLButtonElement)) throw new Error('Alpha row button not found')
+    alphaButton.click()
+    await flushUi()
+    expect(container!.querySelector('.user-admin__panel--detail')?.classList.contains('user-admin__panel--detail-open')).toBe(true)
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha')
+  })
+
+  it('filters the member table by role and status and sorts by name without dropping rows', async () => {
+    app = createApp(UserManagementView)
+    registerRouterLink(app, true)
+    app.mount(container!)
+    await flushUi(20)
+
+    const roleSelect = container!.querySelector<HTMLSelectElement>('select[aria-label="角色筛选"]')
+    const statusSelect = container!.querySelector<HTMLSelectElement>('select[aria-label="账号状态"]')
+    if (!roleSelect || !statusSelect) throw new Error('Role or status filter not found')
+
+    await setSelectValue(roleSelect, 'admin')
+    const adminRows = Array.from(container!.querySelectorAll('.user-admin__user')).map((row) => row.textContent || '')
+    expect(adminRows).toHaveLength(1)
+    expect(adminRows[0]).toContain('Delta')
+
+    await setSelectValue(roleSelect, '')
+    await setSelectValue(statusSelect, 'inactive')
+    const inactiveRows = Array.from(container!.querySelectorAll('.user-admin__user')).map((row) => row.textContent || '')
+    expect(inactiveRows).toHaveLength(1)
+    expect(inactiveRows[0]).toContain('Charlie')
+
+    await setSelectValue(statusSelect, '')
+    const nameSort = container!.querySelector<HTMLButtonElement>('.user-admin__table-head button')
+    if (!nameSort) throw new Error('Name sort button not found')
+    nameSort.click()
+    nameSort.click()
+    await flushUi()
+    const names = Array.from(container!.querySelectorAll('.user-admin__user strong')).map((node) => node.textContent?.trim())
+    expect(names).toEqual(['Delta', 'Charlie', 'Bravo', 'Alpha'])
+  })
+
+  it('checks the server admission filter for both the visible page and bulk selection', async () => {
+    const base = createApiImplementation(callLog)
+    let echoVisibleFilter = true
+    let filterRequests = 0
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const response = await base(input, init)
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname !== '/api/admin/users' || url.searchParams.get('admissionStatus') !== 'enabled') return response
+      expect(url.searchParams.get('admissionNamespace')).toBe('crm')
+      filterRequests += 1
+      const payload = await response.json()
+      if (url.searchParams.get('meta') !== '1' || !echoVisibleFilter) return createJsonResponse(payload)
+      expect(url.searchParams.get('includeAdmissionSummary')).toBe('1')
+      payload.data = {
+        ...payload.data,
+        total: 30,
+        appliedAdmissionFilter: { namespace: 'crm', status: 'enabled' },
+        items: [{ ...payload.data.items[0], enabledAdmissionNamespaces: ['crm'] }],
+      }
+      return createJsonResponse(payload)
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app, true)
+    app.mount(container!)
+    await flushUi(20)
+    const namespace = container!.querySelector<HTMLSelectElement>('[data-testid="member-admission-namespace"]')
+    const status = container!.querySelector<HTMLSelectElement>('[data-testid="member-admission-status"]')
+    if (!namespace || !status) throw new Error('Admission filters not found')
+    await setSelectValue(namespace, 'crm')
+    await setSelectValue(status, 'enabled')
+    await waitForCondition(() => container!.querySelector('[data-testid="member-list-admission-summary"]') !== null)
+    expect(container!.querySelector('[data-testid="member-list-admission-summary"]')?.textContent).toContain('crm')
+    expect(container!.querySelectorAll('.user-admin__user')).toHaveLength(1)
+
+    findButtonByText(container!, '选择当前筛选结果').click()
+    await waitForCondition(() => (container!.textContent || '').includes('服务器未确认插件准入筛选'))
+    expect(filterRequests).toBeGreaterThanOrEqual(2)
+    expect(container!.querySelector<HTMLInputElement>('.user-admin__user input[type="checkbox"]')?.checked).toBe(false)
+    expect(apiFetchMock.mock.calls.some((args) => ((args[1] as RequestInit | undefined)?.method || 'GET') !== 'GET')).toBe(false)
+
+    echoVisibleFilter = false
+    findButtonByText(container!, '查询').click()
+    await waitForCondition(() => container!.querySelectorAll('.user-admin__user').length === 0)
+    expect(container!.querySelector('.user-admin__bulkbar')).toBeNull()
+  })
+
+  it('shows the recycle bin and restores a deleted account', async () => {
+    useLocale().setLocale('zh-CN')
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(12)
+
+    findButtonByText(container!, '回收站').click()
+    await waitForCondition(() => container!.textContent?.includes('已删除同事') === true)
+    expect(container!.textContent).toContain('不能登录')
+    expect(container!.textContent).toContain('30')
+
+    const row = findUserRow(container!, '已删除同事')
+    findButtonByText(row, '恢复').click()
+    await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users/recycle/restore'))
+    const restoreCall = apiFetchMock.mock.calls.find((args) => String(args[0]) === '/api/admin/users/recycle/restore')
+    expect(JSON.parse(String((restoreCall?.[1] as RequestInit | undefined)?.body))).toEqual({ userIds: ['user-gone'] })
+    useLocale().setLocale('en')
+  })
+
+  it.each(['restore', 'purge'] as const)('reloads the previous recycle page after the last %s on the last page', async (action) => {
+    useLocale().setLocale('zh-CN')
+    let finished = false
+    const kept = {
+      id: 'user-keep',
+      email: 'keep@example.com',
+      name: '仍在回收站',
+      department: '装配',
+      deletedAt: '2026-10-01T00:00:00.000Z',
+      deletedBy: 'admin-1',
+      purgeAfter: '2026-10-31T00:00:00.000Z',
+    }
+    const last = {
+      id: 'user-last',
+      email: 'last@example.com',
+      name: '最后一条',
+      department: '装配',
+      deletedAt: '2026-10-02T00:00:00.000Z',
+      deletedBy: 'admin-1',
+      purgeAfter: '2026-11-01T00:00:00.000Z',
+    }
+    const base = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (rawUrl: unknown, init?: RequestInit) => {
+      const url = String(rawUrl)
+      const path = url.split('?')[0]
+      if (path === '/api/admin/users/recycle') {
+        const page = new URL(url, 'http://localhost').searchParams.get('page') || '1'
+        if (!finished && page === '2') {
+          return createJsonResponse({ ok: true, data: { total: 21, retentionDays: 30, items: [last] } })
+        }
+        if (finished && page === '2') {
+          return createJsonResponse({ ok: true, data: { total: 20, retentionDays: 30, items: [] } })
+        }
+        return createJsonResponse({ ok: true, data: { total: finished ? 20 : 21, retentionDays: 30, items: [kept] } })
+      }
+      if (path === '/api/admin/users/recycle/restore' || path === '/api/admin/users/recycle/purge') {
+        finished = true
+        return createJsonResponse({ ok: true, data: { successCount: 1, failureCount: 0, results: [{ ok: true, message: 'ok' }] } })
+      }
+      if (!base) throw new Error(`Unhandled apiFetch call: ${url}`)
+      return base(rawUrl, init)
+    })
+
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(12)
+    findButtonByText(container!, '回收站').click()
+    await waitForCondition(() => container!.textContent?.includes('仍在回收站') === true)
+    findButtonByText(container!, '下一页').click()
+    await waitForCondition(() => container!.textContent?.includes('最后一条') === true)
+    if (action === 'restore') {
+      findButtonByText(findUserRow(container!, '最后一条'), '恢复').click()
+    } else {
+      const row = findUserRow(container!, '最后一条')
+      const checkbox = row.querySelector<HTMLInputElement>('input[type="checkbox"]')
+      if (!checkbox) throw new Error('recycle checkbox missing')
+      checkbox.click()
+      const phrase = container!.querySelector<HTMLInputElement>('[data-testid="recycle-purge-phrase"]')
+      if (!phrase) throw new Error('purge phrase missing')
+      phrase.value = '立即清除'
+      phrase.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      const purge = findButtonByText(container!, '立即清除所选')
+      if (purge.disabled) throw new Error('purge button stayed disabled')
+      purge.click()
+    }
+    await waitForCondition(() => container!.textContent?.includes('仍在回收站') === true && container!.textContent?.includes('回收站是空的') !== true)
+    expect(container!.textContent).not.toContain('最后一条')
+    expect(container!.querySelector('[data-testid="recycle-pager"]')).toBeNull()
+    const pages = apiFetchMock.mock.calls
+      .map((args) => String(args[0]))
+      .filter((url) => url.split('?')[0] === '/api/admin/users/recycle')
+      .map((url) => new URL(url, 'http://localhost').searchParams.get('page'))
+    expect(pages).toEqual(['1', '2', '2', '1'])
+  })
+
+  it('pages, filters, and bulk-selects every user when the server has 110', async () => {
+    const state: UserFixture[] = Array.from({ length: 110 }, (_, index) => {
+      const number = index + 1
+      return {
+        id: `user-${number}`,
+        email: `user${number}@example.com`,
+        username: `user${number}`,
+        name: `Member ${String(number).padStart(3, '0')}`,
+        mobile: null,
+        role: number % 10 === 0 ? 'auditor' : 'user',
+        is_active: true,
+        grantEnabled: true,
+        directoryLinked: false,
+        hasOpenId: true,
+        hasUnionId: true,
+        namespaceAdmissions: [],
+      }
+    })
+    apiFetchMock.mockImplementation(createApiImplementation(callLog, state))
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+
+    expect(container!.textContent).toContain('第 1 / 6 页 · 共 110 人')
+    expect(container!.querySelectorAll('.user-admin__user')).toHaveLength(20)
+    const firstRequest = callLog.find((url) => url.startsWith('/api/admin/users?'))
+    const firstParams = new URL(firstRequest || 'http://localhost/missing', 'http://localhost').searchParams
+    expect(firstParams.get('page')).toBe('1')
+    expect(firstParams.get('pageSize')).toBe('20')
+    expect(Number(firstParams.get('pageSize'))).toBeLessThanOrEqual(100)
+
+    const seen = new Set<string>()
+    for (let pageNumber = 1; pageNumber <= 6; pageNumber += 1) {
+      for (const name of container!.querySelectorAll('.user-admin__user strong')) {
+        seen.add(name.textContent?.trim() || '')
+      }
+      if (pageNumber === 6) break
+      const nextFirst = `Member ${String(pageNumber * 20 + 1).padStart(3, '0')}`
+      findButtonByText(container!, '下一页').click()
+      await waitForCondition(() => container!.textContent?.includes(nextFirst) === true)
+    }
+    expect(seen.size).toBe(110)
+    expect(seen.has('Member 001')).toBe(true)
+    expect(seen.has('Member 110')).toBe(true)
+
+    const roleSelect = container!.querySelector<HTMLSelectElement>('select[aria-label="角色筛选"]')
+    if (!roleSelect) throw new Error('Role filter not found')
+    await setSelectValue(roleSelect, 'auditor')
+    await waitForCondition(() => container!.querySelectorAll('.user-admin__user').length === 11)
+    const auditorNames = Array.from(container!.querySelectorAll('.user-admin__user strong')).map((node) => node.textContent?.trim())
+    expect(auditorNames).toHaveLength(11)
+    expect(auditorNames).toContain('Member 010')
+    expect(auditorNames).toContain('Member 110')
+
+    findButtonByText(container!, '选择当前筛选结果').click()
+    await waitForCondition(() => container!.textContent?.includes('已选择 11 / 11 个当前筛选结果') === true)
+    findButtonByText(container!, '批量停用').click()
+    await flushUi()
+    const confirm = container!.querySelector<HTMLButtonElement>('[data-testid="bulk-confirm-submit"]')
+    if (!confirm) throw new Error('Bulk confirm button not found')
+    confirm.click()
+    await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users/batch/disable'))
+    const disableCall = apiFetchMock.mock.calls.find((args) => String(args[0]) === '/api/admin/users/batch/disable')
+    const disabledIds = JSON.parse(String((disableCall?.[1] as RequestInit | undefined)?.body)).userIds as string[]
+    expect(disabledIds).toHaveLength(11)
+    expect(disabledIds).toEqual(Array.from({ length: 11 }, (_, index) => `user-${(index + 1) * 10}`))
+  })
+
+  it('drops the previous selection when the search changes so bulk deactivate cannot submit it', async () => {
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+
+    await setSearchValue(container!, 'Alpha')
+    findButtonByText(container!, '查询').click()
+    await waitForCondition(() => callLog.some((url) => url.includes('q=Alpha')))
+    findButtonByText(container!, '选择当前筛选结果').click()
+    await flushUi()
+    expect(container!.textContent).toContain('已选择 1 / 1 个当前筛选结果')
+    findButtonByText(container!, '批量停用').click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="bulk-confirm"]')).toBeTruthy()
+
+    await setSearchValue(container!, 'bravo')
+    expect(container!.querySelector('[data-testid="bulk-confirm"]')).toBeNull()
+    expect(container!.textContent).toContain('已选择 0 /')
+    findButtonByText(container!, '查询').click()
+    await waitForCondition(() => callLog.some((url) => url.includes('q=bravo')))
+    await waitForCondition(() => container!.textContent?.includes('已选择 0 / 1 个当前筛选结果') === true)
+    expect(findUserRow(container!, 'Bravo')).toBeTruthy()
+
+    findButtonByText(container!, '选择当前筛选结果').click()
+    await flushUi()
+    expect(container!.textContent).toContain('已选择 1 / 1 个当前筛选结果')
+    findButtonByText(container!, '批量停用').click()
+    await flushUi()
+    const confirm = container!.querySelector<HTMLButtonElement>('[data-testid="bulk-confirm-submit"]')
+    if (!confirm) throw new Error('Bulk confirm button not found')
+    confirm.click()
+    await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users/batch/disable'))
+    const disableCalls = apiFetchMock.mock.calls.filter((args) => String(args[0]) === '/api/admin/users/batch/disable')
+    const submitted = disableCalls.map((args) => JSON.parse(String((args[1] as RequestInit | undefined)?.body)).userIds as string[])
+    expect(submitted.some((ids) => ids.includes('user-1'))).toBe(false)
+    expect(submitted.at(-1)).toEqual(['user-2'])
+  })
+
+  it('does not apply a stale select-all after the search changes', async () => {
+    const state: UserFixture[] = [
+      ...Array.from({ length: 25 }, (_, index) => {
+        const number = index + 1
+        return {
+          id: `alpha-${number}`,
+          email: `alpha${number}@example.com`,
+          username: `alpha${number}`,
+          name: `Alpha ${String(number).padStart(2, '0')}`,
+          mobile: null,
+          role: 'user',
+          is_active: true,
+          grantEnabled: true,
+          directoryLinked: false,
+          hasOpenId: true,
+          hasUnionId: true,
+          namespaceAdmissions: [],
+        }
+      }),
+      {
+        id: 'bravo-1',
+        email: 'bravo-only@example.com',
+        username: 'bravo-only',
+        name: 'Bravo',
+        mobile: null,
+        role: 'user',
+        is_active: true,
+        grantEnabled: true,
+        directoryLinked: false,
+        hasOpenId: true,
+        hasUnionId: true,
+        namespaceAdmissions: [],
+      },
+    ]
+    const base = createApiImplementation(callLog, state)
+    let releaseSelectAll: (() => void) | null = null
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('pageSize=100') && url.includes('q=Alpha') && !releaseSelectAll) {
+        await new Promise<void>((resolve) => {
+          releaseSelectAll = resolve
+        })
+      }
+      return base(input, init)
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+
+    await setSearchValue(container!, 'Alpha')
+    findButtonByText(container!, '查询').click()
+    await waitForCondition(() => container!.textContent?.includes('共 25 人') === true)
+    findButtonByText(container!, '选择当前筛选结果').click()
+    await waitForCondition(() => releaseSelectAll !== null)
+
+    await setSearchValue(container!, 'Bravo')
+    findButtonByText(container!, '查询').click()
+    await waitForCondition(() => container!.textContent?.includes('已选择 0 / 1 个当前筛选结果') === true)
+    releaseSelectAll?.()
+    await flushUi(12)
+    expect(container!.textContent).toContain('已选择 0 / 1 个当前筛选结果')
+    expect(apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users/batch/disable')).toBe(false)
+  })
+
+  async function uploadCsv(testId: string, csv: string, fileName: string): Promise<void> {
+    const input = container!.querySelector<HTMLInputElement>(`[data-testid="${testId}"]`)
+    if (!input) throw new Error(`File input not found: ${testId}`)
+    const file = new File([csv], fileName, { type: 'text/csv' })
+    if (typeof file.text !== 'function') {
+      Object.defineProperty(file, 'text', { value: async () => csv })
+    }
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi(12)
+  }
+
+  function createImportCsv(count: number): string {
+    const lines = ['name,email,roleId,department']
+    for (let index = 1; index <= count; index += 1) {
+      lines.push(`用户${String(index).padStart(3, '0')},batch${index}@example.com,crm_admin,装配`)
+    }
+    return lines.join('\n')
+  }
+
+  function updateImportCsv(count: number): string {
+    const lines = ['userId,email,name,roleId,department,isActive,roleIds']
+    for (let index = 1; index <= count; index += 1) {
+      lines.push(`import-${index},batch${index}@example.com,用户${String(index).padStart(3, '0')},,装配,true,`)
+    }
+    return lines.join('\n')
+  }
+
+  it.each([100, 101, 105])('create import of %i rows rejects the file before any write when it is over 100', async (count) => {
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    const before = apiFetchMock.mock.calls.filter((args) => String(args[0]) === '/api/admin/users/batch/create').length
+    await uploadCsv('batch-import-file', createImportCsv(count), 'create.csv')
+    if (count <= 100) {
+      expect(container!.textContent).toContain('可导入 100 行')
+      findButtonByText(container!, '确认导入').click()
+      await waitForCondition(() => Boolean(container!.querySelector('[data-testid="batch-create-confirm"]')))
+      expect(apiFetchMock.mock.calls.filter((args) => String(args[0]) === '/api/admin/users/batch/create').length).toBe(before)
+      const confirm = container!.querySelector('[data-testid="batch-create-confirm"]')
+      if (!(confirm instanceof HTMLButtonElement) || confirm.disabled) throw new Error('batch create confirm is not ready')
+      confirm.click()
+      await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users/batch/create'))
+      const call = apiFetchMock.mock.calls.find((args) => String(args[0]) === '/api/admin/users/batch/create')
+      const body = JSON.parse(String((call?.[1] as RequestInit | undefined)?.body)) as { items?: Array<Record<string, unknown>> }
+      expect(body.items).toHaveLength(100)
+      expect(body.items?.[0]).toEqual({
+        name: '用户001',
+        email: 'batch1@example.com',
+        roleId: 'crm_admin',
+        department: '装配',
+      })
+      expect(Object.prototype.hasOwnProperty.call(body, 'admissionNamespaces')).toBe(false)
+      expect(body.items?.some((item) => Object.prototype.hasOwnProperty.call(item, 'admissionNamespaces'))).toBe(false)
+    } else {
+      expect(container!.textContent).toContain(`共 ${count} 行，超出 ${count - 100} 行`)
+      expect(container!.textContent).toContain('未写入任何数据')
+      expect(apiFetchMock.mock.calls.filter((args) => String(args[0]) === '/api/admin/users/batch/create').length).toBe(before)
+      expect(container!.textContent).not.toContain('可导入 100 行')
+    }
+  })
+
+  it.each([100, 101, 105])('update import of %i rows rejects the file before any write when it is over 100', async (count) => {
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    findButtonByText(container!, '导入更新').click()
+    await flushUi()
+    const before = apiFetchMock.mock.calls.filter((args) => String(args[0]) === '/api/admin/users/batch/update').length
+    await uploadCsv('reimport-file', updateImportCsv(count), 'update.csv')
+    if (count <= 100) {
+      findButtonByText(container!, '预览差异').click()
+      await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users/batch/update'))
+      const call = apiFetchMock.mock.calls.find((args) => String(args[0]) === '/api/admin/users/batch/update')
+      const body = JSON.parse(String((call?.[1] as RequestInit | undefined)?.body)) as { items: unknown[]; dryRun?: boolean }
+      expect(body.items).toHaveLength(100)
+      expect(body.dryRun).toBe(true)
+    } else {
+      expect(container!.textContent).toContain(`共 ${count} 行，超出 ${count - 100} 行`)
+      expect(container!.textContent).toContain('未写入任何数据')
+      expect(apiFetchMock.mock.calls.filter((args) => String(args[0]) === '/api/admin/users/batch/update').length).toBe(before)
+    }
+  })
+
+  it('round-trips an editable export without writing the legacy profile role or dropping multiple roles', async () => {
+    const state = createApiState()
+    const alpha = state.find((user) => user.id === 'user-1')
+    const bravo = state.find((user) => user.id === 'user-2')
+    if (!alpha || !bravo) throw new Error('fixture missing')
+    alpha.role = 'user'
+    alpha.roleIds = ['crm_admin']
+    bravo.role = 'user'
+    bravo.roleIds = ['finance_admin', 'crm_admin']
+    apiFetchMock.mockImplementation(createApiImplementation(callLog, state))
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+
+    findButtonByText(container!, '导出以便修改').click()
+    await waitForCondition(() => createdBlobParts.some((part) => part.includes('roleIds')))
+    const csv = createdBlobParts.join('')
+    const { parseCsv, previewUpdateRows } = await import('../src/views/adminUserBatch')
+    const parsed = parseCsv(csv)
+    const exportedAlpha = parsed.find((row) => row.userId === 'user-1')
+    const exportedBravo = parsed.find((row) => row.userId === 'user-2')
+    expect(exportedAlpha?.roleId).toBe('')
+    expect(exportedAlpha?.roleIds).toBe('crm_admin')
+    expect(exportedBravo?.roleId).toBe('')
+    expect(exportedBravo?.roleIds).toBe('crm_admin;finance_admin')
+    expect(parsed.some((row) => row.roleId === 'user')).toBe(false)
+    const preview = previewUpdateRows(parsed, state.map((user) => ({
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      roleIds: user.roleIds,
+      department: user.department,
+      is_active: user.is_active,
+    })), new Set(['crm_admin', 'finance_admin']))
+    expect(preview.filter((row) => row.userId === 'user-1' || row.userId === 'user-2').every((row) => row.ok)).toBe(true)
+    expect(preview.filter((row) => row.userId === 'user-1' || row.userId === 'user-2').every((row) => row.changes.every((change) => change.field !== '角色'))).toBe(true)
+
+    const unknown = previewUpdateRows(
+      [{ userId: 'user-1', email: alpha.email || '', roleId: 'not-a-real-role', department: alpha.department || '' }],
+      [{ id: 'user-1', email: alpha.email, name: alpha.name, role: 'user', roleIds: ['crm_admin'], department: alpha.department, is_active: true }],
+      new Set(['crm_admin', 'finance_admin']),
+    )
+    expect(unknown[0]?.ok).toBe(false)
+    expect(unknown[0]?.message).toBe('角色不存在')
+
+    findButtonByText(container!, '导入更新').click()
+    await flushUi()
+    await uploadCsv('reimport-file', csv, 'user-update.csv')
+    expect(container!.textContent).not.toContain('角色不存在')
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users/batch/update'))
+    const call = apiFetchMock.mock.calls.find((args) => String(args[0]) === '/api/admin/users/batch/update')
+    const items = JSON.parse(String((call?.[1] as RequestInit | undefined)?.body)).items as Array<{ userId?: string; roleId?: string }>
+    expect(items.find((item) => item.userId === 'user-1')?.roleId).toBeUndefined()
+    expect(items.find((item) => item.userId === 'user-2')?.roleId).toBeUndefined()
+  })
+
+  function userCheckbox(name: string): HTMLInputElement {
+    const input = findUserRow(container!, name).querySelector('input[type="checkbox"]')
+    if (!(input instanceof HTMLInputElement)) throw new Error(`checkbox missing: ${name}`)
+    return input
+  }
+
+  function setUserChecked(name: string, checked: boolean): void {
+    const input = userCheckbox(name)
+    input.checked = checked
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+
+  function batchUpdateBodies(): Array<Record<string, unknown>> {
+    return apiFetchMock.mock.calls
+      .filter((args) => String(args[0]).includes('/api/admin/users/batch/update'))
+      .map((args) => JSON.parse(String((args[1] as RequestInit | undefined)?.body || '{}')) as Record<string, unknown>)
+  }
+
+  async function mountMembers(): Promise<void> {
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+  }
+
+  async function chooseBulkRole(roleId: string): Promise<void> {
+    await waitForCondition(() => container!.querySelector(`select[aria-label="批量角色"] option[value="${roleId}"]`) !== null)
+    const select = container!.querySelector('select[aria-label="批量角色"]')
+    if (!(select instanceof HTMLSelectElement)) throw new Error('bulk role select missing')
+    await setSelectValue(select, roleId)
+    findButtonByText(container!, '应用角色').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="bulk-role-target"]') !== null)
+  }
+
+  it('shows role-catalog codes in the admission dialog and does not relabel the access snapshot as inherited', async () => {
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const response = await base(input, init)
+      if (new URL(String(input), 'http://localhost').pathname !== '/api/admin/users/user-1/access') return response
+      const payload = await response.json() as { data: { permissions: string[] } }
+      payload.data.permissions = ['aggregate:only', 'crm:admin']
+      return createJsonResponse(payload)
+    })
+    await mountMembers()
+    await openListedUser(container!, 'Alpha')
+    const codes = Array.from(container!.querySelectorAll('.user-admin__chip--permission .user-admin__code')).map((node) => node.textContent?.trim())
+    expect(codes).toContain('aggregate:only')
+    const namespaceCard = container!.querySelector('.user-admin__role-card--namespace')
+    const openButton = Array.from(namespaceCard?.querySelectorAll('button') ?? []).find((candidate) => candidate.textContent?.trim() === '开通插件使用')
+    if (!(openButton instanceof HTMLButtonElement)) throw new Error('Namespace open button not found')
+    openButton.click()
+    await waitForCondition(() => Boolean(container!.querySelector('[data-testid="admin-authorization-dialog"]')))
+    const dialog = container!.querySelector('[data-testid="admin-authorization-dialog"]')
+    const inherited = dialog?.querySelector('[data-testid="admin-authorization-inherited-permissions"]')
+    expect(inherited?.textContent).toContain('crm:admin')
+    expect(inherited?.textContent).not.toContain('aggregate:only')
+    expect(dialog?.textContent).toContain('下列权限码来自这些角色在角色目录中的清单。')
+    expect(dialog?.textContent).not.toContain('aggregate:only')
+    ;(dialog?.querySelector('[data-testid="admin-authorization-cancel"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(apiFetchMock.mock.calls.some((args) => (
+      new URL(String(args[0]), 'http://localhost').pathname.includes('/admission')
+      && ((args[1] as RequestInit | undefined)?.method || 'GET').toUpperCase() === 'PATCH'
+    ))).toBe(false)
+  })
+
+  it('does not apply a stale admission write when the same user is selected again', async () => {
+    const base = createApiImplementation(callLog)
+    let releasePatch: (() => void) | null = null
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const method = (init?.method || 'GET').toUpperCase()
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      if (method === 'POST' && pathname === '/api/admin/authorization-operations') {
+        await new Promise<void>((resolve) => {
+          releasePatch = resolve
+        })
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    await openListedUser(container!, 'Alpha')
+    const openButton = Array.from(container!.querySelectorAll('.user-admin__role-card--namespace button')).find((candidate) => candidate.textContent?.trim() === '开通插件使用')
+    if (!(openButton instanceof HTMLButtonElement)) throw new Error('Namespace open button not found')
+    openButton.click()
+    await confirmAdminAuthorization(container!)
+    await waitForCondition(() => releasePatch !== null)
+    const admissionCount = () => callLog.filter((url) => url.includes('/api/admin/users/user-1/member-admission')).length
+    const accessCount = () => callLog.filter((url) => url.includes('/api/admin/users/user-1/access')).length
+    const admissionsBeforeReturn = admissionCount()
+    await openListedUser(container!, 'Bravo')
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => admissionCount() > admissionsBeforeReturn)
+    await flushUi(8)
+    const admissionsBeforeRelease = admissionCount()
+    const accessBeforeRelease = accessCount()
+    releasePatch?.()
+    releasePatch = null
+    await flushUi(16)
+    const status = container!.querySelector('.user-admin__status')?.textContent || ''
+    expect(status).not.toContain('已开通')
+    expect(container!.textContent).toContain('插件使用未开通')
+    expect(accessCount()).toBe(accessBeforeRelease)
+    expect(admissionCount()).toBe(admissionsBeforeRelease)
+    expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha')
+  })
+
+  it('cancels bulk role replacement without a write and drops it when the selection changes', async () => {
+    await mountMembers()
+    setUserChecked('Delta', true)
+    await flushUi()
+    expect(userCheckbox('Delta').checked).toBe(true)
+    await chooseBulkRole('finance_admin')
+    const preview = container!.querySelector('[data-testid="bulk-role-target"]')?.textContent || ''
+    expect(preview).toContain('user-4')
+    expect(preview).toContain('finance_admin')
+    expect(preview).toContain('finance:admin')
+    expect(preview).toContain('目前看不出这次会不会关闭插件使用。')
+    expect(container!.querySelector('[data-testid="bulk-admin-removal-phrase"]')).toBeTruthy()
+    const dialog = container!.querySelector('[data-testid="bulk-confirm"]')
+    const cancel = Array.from(dialog?.querySelectorAll('button') ?? []).find((button) => button.textContent?.trim() === '取消')
+    if (!(cancel instanceof HTMLButtonElement)) throw new Error('bulk cancel missing')
+    cancel.click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="bulk-confirm"]')).toBeNull()
+    expect(batchUpdateBodies()).toEqual([])
+    expect(userCheckbox('Delta').checked).toBe(true)
+
+    setUserChecked('Alpha', true)
+    await flushUi()
+    await chooseBulkRole('finance_admin')
+    setUserChecked('Alpha', false)
+    await flushUi()
+    expect(container!.querySelector('[data-testid="bulk-confirm"]')).toBeNull()
+    expect(batchUpdateBodies()).toEqual([])
+    expect(userCheckbox('Delta').checked).toBe(true)
+    expect(userCheckbox('Alpha').checked).toBe(false)
+  })
+
+  it('requires the platform-admin phrase before bulk role replacement can remove an admin', async () => {
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const method = (init?.method || 'GET').toUpperCase()
+      if (String(input).includes('/api/admin/users/batch/update') && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as { dryRun?: boolean }
+        if (body.dryRun !== true) {
+          return oneShotJsonResponse({
+            ok: true,
+            data: {
+              successCount: 0,
+              failureCount: 1,
+              results: [{
+                index: 0,
+                ok: false,
+                userId: 'user-4',
+                email: 'delta@example.com',
+                code: 'LAST_PLATFORM_ADMIN',
+                message: '至少保留一名可登录的平台管理员',
+              }],
+            },
+          })
+        }
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    setUserChecked('Delta', true)
+    await flushUi()
+    await chooseBulkRole('finance_admin')
+    const submit = container!.querySelector('[data-testid="bulk-confirm-submit"]')
+    if (!(submit instanceof HTMLButtonElement)) throw new Error('bulk submit missing')
+    expect(submit.disabled).toBe(true)
+    const phrase = container!.querySelector('[data-testid="bulk-admin-removal-phrase"]')
+    if (!(phrase instanceof HTMLInputElement)) throw new Error('bulk phrase missing')
+    phrase.value = '取消'
+    phrase.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(submit.disabled).toBe(true)
+    expect(batchUpdateBodies()).toEqual([])
+    phrase.value = '取消平台管理员'
+    phrase.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(submit.disabled).toBe(false)
+    submit.click()
+    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('不能取消最后一名平台管理员') === true)
+    expect(batchUpdateBodies()).toEqual([{
+      items: [{ userId: 'user-4', email: 'delta@example.com', roleId: 'finance_admin' }],
+    }])
+    const status = container!.querySelector('.user-admin__status')?.textContent || ''
+    expect(status).toContain('不能取消最后一名平台管理员')
+    expect(status).not.toContain('已撤销')
+    expect(status).not.toContain('至少保留一名可登录的平台管理员')
+    expect(userCheckbox('Delta').checked).toBe(true)
+  })
+
+  it('keeps a top-level last-admin rejection in Chinese and does not claim the role was removed', async () => {
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const method = (init?.method || 'GET').toUpperCase()
+      if (String(input).includes('/api/admin/users/batch/update') && method === 'POST') {
+        return oneShotJsonResponse({
+          ok: false,
+          error: { code: 'LAST_PLATFORM_ADMIN', message: 'Cannot remove the last platform administrator' },
+        }, 409)
+      }
+      return createApiImplementation(callLog)(input, init)
+    })
+    await mountMembers()
+    setUserChecked('Delta', true)
+    await flushUi()
+    await chooseBulkRole('finance_admin')
+    const phrase = container!.querySelector('[data-testid="bulk-admin-removal-phrase"]')
+    if (!(phrase instanceof HTMLInputElement)) throw new Error('bulk phrase missing')
+    phrase.value = '取消平台管理员'
+    phrase.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    ;(container!.querySelector('[data-testid="bulk-confirm-submit"]') as HTMLButtonElement).click()
+    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('不能取消最后一名平台管理员') === true)
+    const status = container!.querySelector('.user-admin__status')?.textContent || ''
+    expect(status).not.toContain('已撤销')
+    expect(status).not.toContain('Cannot remove the last platform administrator')
+    expect(batchUpdateBodies()).toHaveLength(1)
+  })
+
+  it('previews a role-bearing reimport before writing and leaves selection unchanged on cancel', async () => {
+    await mountMembers()
+    setUserChecked('Delta', true)
+    await flushUi()
+    findButtonByText(container!, '导入更新').click()
+    await flushUi()
+    const csv = [
+      'userId,email,name,roleId,department,isActive,roleIds',
+      'user-4,delta@example.com,Delta,finance_admin,装配,true,admin',
+    ].join('\n')
+    await uploadCsv('reimport-file', csv, 'role-update.csv')
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => batchUpdateBodies().length === 1)
+    expect(batchUpdateBodies()[0]?.dryRun).toBe(true)
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="reimport-role-target"]') !== null)
+    expect(batchUpdateBodies()).toHaveLength(1)
+    const target = container!.querySelector('[data-testid="reimport-role-target"]')?.textContent || ''
+    expect(target).toContain('user-4')
+    expect(target).toContain('finance_admin')
+    expect(target).toContain('finance:admin')
+    expect(target).toContain('目前看不出这次会不会关闭插件使用。')
+    const write = container!.querySelector('[data-testid="reimport-role-confirm"]')
+    if (!(write instanceof HTMLButtonElement)) throw new Error('reimport role confirm missing')
+    expect(write.disabled).toBe(true)
+    findButtonByText(container!, '取消这次角色更新').click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    expect(batchUpdateBodies()).toHaveLength(1)
+    expect(userCheckbox('Delta').checked).toBe(true)
+
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="reimport-role-target"]') !== null)
+    const phrase = container!.querySelector('[data-testid="bulk-admin-removal-phrase"]')
+    if (!(phrase instanceof HTMLInputElement)) throw new Error('reimport phrase missing')
+    phrase.value = '取消平台管理员'
+    phrase.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    ;(container!.querySelector('[data-testid="reimport-role-confirm"]') as HTMLButtonElement).click()
+    await waitForCondition(() => batchUpdateBodies().length === 2)
+    expect(batchUpdateBodies()[1]).toEqual({
+      dryRun: false,
+      items: [{
+        userId: 'user-4',
+        email: 'delta@example.com',
+        name: 'Delta',
+        roleId: 'finance_admin',
+        department: '装配',
+        isActive: true,
+      }],
+    })
+    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('更新完成') === true)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    const status = container!.querySelector('.user-admin__status')?.textContent || ''
+    expect(status).toContain('更新完成：成功 1，失败 0')
+    expect(status).not.toContain('批量操作完成')
+    expect(userCheckbox('Delta').checked).toBe(true)
+  })
+
+  it('still writes a department-only reimport without a role confirmation', async () => {
+    await mountMembers()
+    findButtonByText(container!, '导入更新').click()
+    await flushUi()
+    const csv = [
+      'userId,email,name,roleId,department,isActive,roleIds',
+      'user-2,bravo@example.com,Bravo,,新部门,true,',
+    ].join('\n')
+    await uploadCsv('reimport-file', csv, 'department-update.csv')
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => batchUpdateBodies().some((body) => body.dryRun === true))
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => batchUpdateBodies().some((body) => body.dryRun === false))
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    const write = batchUpdateBodies().find((body) => body.dryRun === false)
+    const items = write?.items as Array<{ userId?: string; roleId?: string; department?: string }>
+    expect(items).toEqual([{
+      userId: 'user-2',
+      email: 'bravo@example.com',
+      name: 'Bravo',
+      department: '新部门',
+      isActive: true,
+    }])
+    expect(items?.some((item) => item.roleId)).toBe(false)
+    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('更新完成') === true)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
+    const departmentStatus = container!.querySelector('.user-admin__status')?.textContent || ''
+    expect(departmentStatus).toContain('更新完成')
+    expect(departmentStatus).not.toContain('批量操作完成')
+  })
+
+  function pageStatus(): string {
+    return container!.querySelector('.user-admin__status')?.textContent || ''
+  }
+
+  function namespaceBulkPosts(): Array<Record<string, unknown>> {
+    return apiFetchMock.mock.calls
+      .filter((args) => String(args[0]).includes('/namespaces/') && String(args[0]).includes('/admission/bulk'))
+      .map((args) => JSON.parse(String((args[1] as RequestInit | undefined)?.body || '{}')) as Record<string, unknown>)
+  }
+
+  function installRealBatchUpdate(payload: unknown, status = 200): void {
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      if (pathname === '/api/admin/users/batch/update') return realJsonResponse(payload, status)
+      return base(input, init)
+    })
+  }
+
+  async function confirmDepartmentUpdate(): Promise<void> {
+    setUserChecked('Alpha', true)
+    await flushUi()
+    const input = container!.querySelector('input[aria-label="批量部门"]')
+    if (!(input instanceof HTMLInputElement)) throw new Error('department input missing')
+    input.value = '装配车间'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    findButtonByText(container!, '应用部门').click()
+    await flushUi()
+    const submit = container!.querySelector('[data-testid="bulk-confirm-submit"]')
+    if (!(submit instanceof HTMLButtonElement)) throw new Error('department confirm missing')
+    submit.click()
+  }
+
+  async function openFinanceAdmissionConfirm(name = 'Bravo'): Promise<void> {
+    await setSelectValue(findNamespaceSelect(container!), 'finance')
+    setUserChecked(name, true)
+    await flushUi()
+    findButtonByText(container!, '批量开通插件使用').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="bulk-admission-target"]') !== null)
+  }
+
+  function roleUpdateCsv(roleId: string): string {
+    return [
+      'userId,email,name,roleId,department,isActive,roleIds',
+      `user-4,delta@example.com,Delta,${roleId},装配,true,admin`,
+    ].join('\n')
+  }
+
+  async function openReimportRolePreview(csv: string, fileName: string): Promise<void> {
+    if (!container!.querySelector('[data-testid="reimport-dialog"]')) {
+      findButtonByText(container!, '导入更新').click()
+      await flushUi()
+    }
+    await uploadCsv('reimport-file', csv, fileName)
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => {
+      const button = Array.from(container!.querySelectorAll('button')).find((candidate) => candidate.textContent?.includes('确认更新'))
+      return Boolean(button && !button.disabled && batchUpdateBodies().some((body) => body.dryRun === true))
+    })
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="reimport-role-target"]') !== null)
+  }
+
+  async function typeBulkAdminPhrase(): Promise<void> {
+    const phrase = container!.querySelector('[data-testid="bulk-admin-removal-phrase"]')
+    if (!(phrase instanceof HTMLInputElement)) throw new Error('bulk phrase missing')
+    phrase.value = '取消平台管理员'
+    phrase.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+  }
+
+  it('reads a real batch-update Response once for success, failure, and last-admin', async () => {
+    installRealBatchUpdate({
+      ok: true,
+      data: {
+        successCount: 1,
+        failureCount: 0,
+        results: [{ index: 0, ok: true, userId: 'user-1', code: null, message: 'ok' }],
+      },
+    })
+    await mountMembers()
+    await confirmDepartmentUpdate()
+    await waitForCondition(() => pageStatus().includes('批量操作完成：成功 1，失败 0'))
+    expect(pageStatus()).not.toContain('批量操作失败')
+    expect(batchUpdateBodies()).toEqual([{
+      items: [{ userId: 'user-1', email: 'alpha@example.com', department: '装配车间' }],
+    }])
+
+    app?.unmount()
+    installRealBatchUpdate({ ok: false, error: { message: '批量写入失败' } }, 500)
+    await mountMembers()
+    await confirmDepartmentUpdate()
+    await waitForCondition(() => pageStatus().includes('批量写入失败'))
+    expect(pageStatus()).not.toContain('批量操作完成')
+    expect(pageStatus()).not.toContain('成功 1')
+
+    app?.unmount()
+    installRealBatchUpdate({
+      ok: true,
+      data: {
+        successCount: 0,
+        failureCount: 1,
+        results: [{
+          index: 0,
+          ok: false,
+          userId: 'user-1',
+          code: 'LAST_PLATFORM_ADMIN',
+          message: '至少保留一名可登录的平台管理员',
+        }],
+      },
+    })
+    await mountMembers()
+    await confirmDepartmentUpdate()
+    await waitForCondition(() => pageStatus().includes('不能取消最后一名平台管理员'))
+    const itemStatus = pageStatus()
+    expect(itemStatus).toContain('批量操作完成：成功 0，失败 1。不能取消最后一名平台管理员')
+    expect(itemStatus).not.toContain('已撤销')
+    expect(itemStatus).not.toContain('至少保留一名可登录的平台管理员')
+
+    app?.unmount()
+    installRealBatchUpdate({
+      ok: false,
+      error: { code: 'LAST_PLATFORM_ADMIN', message: 'Cannot remove the last platform administrator' },
+    }, 409)
+    await mountMembers()
+    await confirmDepartmentUpdate()
+    await waitForCondition(() => pageStatus().includes('不能取消最后一名平台管理员'))
+    const topStatus = pageStatus()
+    expect(topStatus).not.toContain('Cannot remove the last platform administrator')
+    expect(topStatus).not.toContain('批量操作完成')
+    expect(topStatus).not.toContain('已撤销')
+  })
+
+  it('requires the platform-admin phrase when the access payload belongs to a different user', async () => {
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const match = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/access$/)
+      if (match && decodeURIComponent(match[1]) === 'user-4') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            user: { id: 'user-1', name: 'Alpha', role: 'user', is_active: true, is_admin: false },
+            roles: ['crm_admin'],
+            permissions: ['crm:admin'],
+            isAdmin: false,
+          },
+        })
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    setUserChecked('Delta', true)
+    await flushUi()
+    await chooseBulkRole('finance_admin')
+    const submit = container!.querySelector('[data-testid="bulk-confirm-submit"]')
+    if (!(submit instanceof HTMLButtonElement)) throw new Error('bulk submit missing')
+    expect(submit.disabled).toBe(true)
+    expect(container!.querySelector('[data-testid="bulk-admin-removal-phrase"]')).toBeTruthy()
+    expect(batchUpdateBodies()).toEqual([])
+
+    const dialog = container!.querySelector('[data-testid="bulk-confirm"]')
+    const cancel = Array.from(dialog?.querySelectorAll('button') ?? []).find((button) => button.textContent?.trim() === '取消')
+    if (!(cancel instanceof HTMLButtonElement)) throw new Error('bulk cancel missing')
+    cancel.click()
+    await flushUi()
+    setUserChecked('Delta', false)
+    setUserChecked('Alpha', true)
+    await flushUi()
+    await chooseBulkRole('finance_admin')
+    expect(container!.querySelector('[data-testid="bulk-admin-removal-phrase"]')).toBeNull()
+    const alphaSubmit = container!.querySelector('[data-testid="bulk-confirm-submit"]')
+    if (!(alphaSubmit instanceof HTMLButtonElement)) throw new Error('alpha bulk submit missing')
+    expect(alphaSubmit.disabled).toBe(false)
+    expect(batchUpdateBodies()).toEqual([])
+  })
+
+  it('drops a frozen role reimport when a new file arrives, even with the same rows', async () => {
+    await mountMembers()
+    const csv = roleUpdateCsv('finance_admin')
+    await openReimportRolePreview(csv, 'role-update.csv')
+    await typeBulkAdminPhrase()
+    const confirm = container!.querySelector('[data-testid="reimport-role-confirm"]')
+    if (!(confirm instanceof HTMLButtonElement)) throw new Error('reimport role confirm missing')
+    expect(confirm.disabled).toBe(false)
+    const writesBefore = batchUpdateBodies().filter((body) => body.dryRun === false).length
+    await uploadCsv('reimport-file', csv, 'role-update-again.csv')
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    expect(batchUpdateBodies().filter((body) => body.dryRun === false)).toHaveLength(writesBefore)
+    expect(findButtonByText(container!, '确认更新').disabled).toBe(true)
+  })
+
+  it('drops a frozen role reimport when the uploaded role rows change', async () => {
+    await mountMembers()
+    await openReimportRolePreview(roleUpdateCsv('finance_admin'), 'role-finance.csv')
+    await typeBulkAdminPhrase()
+    await uploadCsv('reimport-file', roleUpdateCsv('crm_admin'), 'role-crm.csv')
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => {
+      const button = Array.from(container!.querySelectorAll('button')).find((candidate) => candidate.textContent?.includes('确认更新'))
+      return Boolean(button && !button.disabled && batchUpdateBodies().filter((body) => body.dryRun === true).length >= 2)
+    })
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="reimport-role-target"]') !== null)
+    expect(container!.querySelector('[data-testid="reimport-role-target"]')?.textContent).toContain('crm_admin')
+    expect(container!.querySelector('[data-testid="reimport-role-target"]')?.textContent).not.toContain('finance_admin')
+    expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+  })
+
+  it('drops a frozen role reimport when the role catalog changes', async () => {
+    let catalogChanged = false
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.pathname === '/api/admin/roles' && catalogChanged) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [
+              { id: 'crm_admin', name: 'CRM 管理员', memberCount: 1, permissions: ['crm:admin'] },
+              {
+                id: 'finance_admin',
+                name: '财务管理员',
+                memberCount: 1,
+                permissions: ['finance:changed'],
+                admissionNamespaces: ['finance'],
+              },
+            ],
+          },
+        })
+      }
+      if (method === 'POST' && url.pathname === '/api/admin/authorization-operations') {
+        catalogChanged = true
+        return createJsonResponse({ ok: false, error: { code: 'ROLE_MODIFIED', message: 'Role catalog version mismatch' } }, 409)
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    await openListedUser(container!, 'Alpha')
+    await openReimportRolePreview(roleUpdateCsv('finance_admin'), 'role-catalog.csv')
+    await typeBulkAdminPhrase()
+    expect((container!.querySelector('[data-testid="reimport-role-confirm"]') as HTMLButtonElement).disabled).toBe(false)
+    const roleSelect = container!.querySelector('[data-testid="user-role-select"]')
+    if (!(roleSelect instanceof HTMLSelectElement)) throw new Error('role select missing')
+    await setSelectValue(roleSelect, 'finance_admin')
+    const assign = container!.querySelector('[data-testid="assign-role-button"]')
+    if (!(assign instanceof HTMLButtonElement)) throw new Error('assign missing')
+    expect(assign.disabled).toBe(false)
+    assign.click()
+    await confirmAdminAuthorization(container!)
+    await waitForCondition(() => container!.querySelector('[data-testid="reimport-role-preview"]') === null)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    expect(pageStatus()).toContain('角色目录已变化，本次未写入。请刷新角色后再确认。')
+    expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+  })
+
+  it('cancels bulk plugin admission without posting and drops a stale selection or namespace', async () => {
+    await mountMembers()
+    await openFinanceAdmissionConfirm()
+    expect(container!.querySelector('[data-testid="bulk-admission-preview"]')?.textContent).toContain('不改变这些用户的角色，也不写入直接权限。')
+    expect(container!.textContent).toContain('确认开通插件使用：finance？')
+    const dialog = container!.querySelector('[data-testid="bulk-confirm"]')
+    const cancel = Array.from(dialog?.querySelectorAll('button') ?? []).find((button) => button.textContent?.trim() === '取消')
+    if (!(cancel instanceof HTMLButtonElement)) throw new Error('admission cancel missing')
+    cancel.click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="bulk-confirm"]')).toBeNull()
+    expect(namespaceBulkPosts()).toEqual([])
+    expect(userCheckbox('Bravo').checked).toBe(true)
+
+    findButtonByText(container!, '批量开通插件使用').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="bulk-admission-target"]') !== null)
+    setUserChecked('Bravo', false)
+    const staleSubmit = container!.querySelector('[data-testid="bulk-confirm-submit"]')
+    if (!(staleSubmit instanceof HTMLButtonElement)) throw new Error('stale admission confirm missing')
+    staleSubmit.click()
+    await flushUi()
+    expect(namespaceBulkPosts()).toEqual([])
+    expect(container!.querySelector('[data-testid="bulk-confirm"]')).toBeNull()
+
+    setUserChecked('Bravo', true)
+    await flushUi()
+    findButtonByText(container!, '批量开通插件使用').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="bulk-admission-target"]') !== null)
+    await setSelectValue(findNamespaceSelect(container!), 'crm')
+    const namespaceSubmit = container!.querySelector('[data-testid="bulk-confirm-submit"]')
+    if (namespaceSubmit instanceof HTMLButtonElement) namespaceSubmit.click()
+    await flushUi()
+    expect(namespaceBulkPosts()).toEqual([])
+    expect(container!.querySelector('[data-testid="bulk-confirm"]')).toBeNull()
+    expect(userCheckbox('Bravo').checked).toBe(true)
+  })
+
+  it('posts bulk plugin admission once when confirm is clicked twice', async () => {
+    await mountMembers()
+    await openListedUser(container!, 'Bravo')
+    await openFinanceAdmissionConfirm()
+    const submit = container!.querySelector('[data-testid="bulk-confirm-submit"]')
+    if (!(submit instanceof HTMLButtonElement)) throw new Error('admission confirm missing')
+    submit.click()
+    submit.click()
+    await waitForCondition(() => pageStatus().includes('已批量开通 finance 插件使用'))
+    expect(namespaceBulkPosts()).toEqual([{ userIds: ['user-2'], enabled: true }])
+    expect(pageStatus()).toContain('已批量开通 finance 插件使用')
+  })
+
+  it('does not claim bulk plugin admission succeeded before the enabled readback matches', async () => {
+    const state = createApiState()
+    const base = createApiImplementation(callLog, state)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (method === 'POST' && url.pathname === '/api/admin/users/namespaces/finance/admission/bulk') {
+        return createJsonResponse({
+          ok: true,
+          data: { namespace: 'finance', userIds: ['user-2'], enabled: true, updatedCount: 1 },
+        })
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    await openListedUser(container!, 'Bravo')
+    await openFinanceAdmissionConfirm()
+    ;(container!.querySelector('[data-testid="bulk-confirm-submit"]') as HTMLButtonElement).click()
+    await waitForCondition(() => pageStatus().includes('插件使用回读未显示「finance」已对所选用户开通，本次未记为成功。'))
+    expect(namespaceBulkPosts()).toEqual([{ userIds: ['user-2'], enabled: true }])
+    expect(pageStatus()).not.toContain('已批量开通')
+    expect(container!.textContent).not.toContain('插件使用已开通')
+  })
+
+  function installDeferredBulkDetailAccess(): { waiting: () => boolean; release: () => void } {
+    const state = createApiState()
+    const base = createApiImplementation(callLog, state)
+    let bulkPosted = false
+    let heldBulkAccess = false
+    let bulkAccessWaiting = false
+    let releaseBulkAccess: () => void = () => {}
+    const bulkAccessHold = new Promise<void>((resolve) => {
+      releaseBulkAccess = resolve
+    })
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (method === 'POST' && url.pathname === '/api/admin/users/namespaces/finance/admission/bulk') {
+        bulkPosted = true
+      }
+      if (method === 'GET' && url.pathname === '/api/admin/users/user-1/access' && bulkPosted && !heldBulkAccess) {
+        heldBulkAccess = true
+        bulkAccessWaiting = true
+        await bulkAccessHold
+        const response = await base(input, init)
+        const payload = await response.json() as { data: { user: { name: string }; permissions: string[] } }
+        payload.data.user.name = 'Stale Alpha'
+        payload.data.permissions = ['stale-bulk-access']
+        return createJsonResponse(payload)
+      }
+      if (method === 'GET' && url.pathname === '/api/admin/users/user-1/access' && heldBulkAccess) {
+        const response = await base(input, init)
+        const payload = await response.json() as { data: { user: { name: string }; permissions: string[] } }
+        payload.data.user.name = 'Alpha Again'
+        payload.data.permissions = ['alpha-reselected']
+        return createJsonResponse(payload)
+      }
+      if (method === 'GET' && url.pathname === '/api/admin/users/user-2/access') {
+        const response = await base(input, init)
+        const payload = await response.json() as { data: { permissions: string[] } }
+        payload.data.permissions = ['bravo-live-access']
+        return createJsonResponse(payload)
+      }
+      return base(input, init)
+    })
+    return {
+      waiting: () => bulkAccessWaiting,
+      release: () => releaseBulkAccess(),
+    }
+  }
+
+  it('leaves the current detail untouched when bulk access readback returns after A switches to B', async () => {
+    const deferred = installDeferredBulkDetailAccess()
+    try {
+      await mountMembers()
+      await openListedUser(container!, 'Alpha')
+      await openFinanceAdmissionConfirm('Alpha')
+      ;(container!.querySelector('[data-testid="bulk-confirm-submit"]') as HTMLButtonElement).click()
+      await waitForCondition(() => deferred.waiting())
+      expect(namespaceBulkPosts()).toEqual([{ userIds: ['user-1'], enabled: true }])
+      expect(apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users/user-1/member-admission')).toBe(true)
+      expect(pageStatus()).not.toContain('已批量开通')
+      await openListedUser(container!, 'Bravo')
+      await waitForCondition(() => container!.textContent?.includes('bravo-live-access') === true)
+      deferred.release()
+      await waitForCondition(() => pageStatus().includes('已批量开通 finance 插件使用'))
+      expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Bravo')
+      expect(container!.querySelector('[data-testid="user-access-unread"]')).toBeNull()
+      expect(container!.textContent).toContain('bravo-live-access')
+      expect(container!.textContent).not.toContain('stale-bulk-access')
+      expect(container!.textContent).not.toContain('Stale Alpha')
+      expect(pageStatus()).not.toContain('生效权限回读与当前用户不一致')
+      const namespaceCards = Array.from(container!.querySelectorAll('.user-admin__role-card--namespace')).map((card) => card.textContent || '')
+      expect(namespaceCards.some((text) => text.includes('finance'))).toBe(false)
+      expect(namespaceCards.some((text) => text.includes('crm') && text.includes('插件使用未开通'))).toBe(true)
+    } finally {
+      deferred.release()
+    }
+  })
+
+  it('does not apply a stale bulk access readback when the detail returns from B to A', async () => {
+    const deferred = installDeferredBulkDetailAccess()
+    try {
+      await mountMembers()
+      await openListedUser(container!, 'Alpha')
+      await openFinanceAdmissionConfirm('Alpha')
+      ;(container!.querySelector('[data-testid="bulk-confirm-submit"]') as HTMLButtonElement).click()
+      await waitForCondition(() => deferred.waiting())
+      expect(pageStatus()).not.toContain('已批量开通')
+      await openListedUser(container!, 'Bravo')
+      await waitForCondition(() => container!.textContent?.includes('bravo-live-access') === true)
+      await openListedUser(container!, 'Alpha')
+      await waitForCondition(() => container!.textContent?.includes('alpha-reselected') === true)
+      expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha Again')
+      deferred.release()
+      await waitForCondition(() => pageStatus().includes('已批量开通 finance 插件使用'))
+      expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha Again')
+      expect(container!.querySelector('[data-testid="user-access-unread"]')).toBeNull()
+      expect(container!.textContent).toContain('alpha-reselected')
+      expect(container!.textContent).not.toContain('stale-bulk-access')
+      expect(container!.textContent).not.toContain('Stale Alpha')
+      expect(pageStatus()).not.toContain('生效权限回读与当前用户不一致')
+      expect(namespaceBulkPosts()).toEqual([{ userIds: ['user-1'], enabled: true }])
+    } finally {
+      deferred.release()
+    }
+  })
+
+  it('does not claim bulk plugin admission succeeded when the access readback is for another user', async () => {
+    const base = createApiImplementation(callLog)
+    let bulkPosted = false
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (method === 'POST' && url.pathname === '/api/admin/users/namespaces/finance/admission/bulk') {
+        bulkPosted = true
+      }
+      const response = await base(input, init)
+      if (bulkPosted && url.pathname === '/api/admin/users/user-2/access') {
+        const payload = await response.json() as { data: { user: { id: string } } }
+        payload.data.user.id = 'user-9'
+        return createJsonResponse(payload)
+      }
+      return response
+    })
+    await mountMembers()
+    await openListedUser(container!, 'Bravo')
+    await openFinanceAdmissionConfirm()
+    ;(container!.querySelector('[data-testid="bulk-confirm-submit"]') as HTMLButtonElement).click()
+    await waitForCondition(() => pageStatus().includes('生效权限回读与当前用户不一致，本次插件使用未记为成功。'))
+    expect(namespaceBulkPosts()).toEqual([{ userIds: ['user-2'], enabled: true }])
+    expect(pageStatus()).not.toContain('已批量开通')
+  })
+})
+
+describe('UserManagementView authorization handlers', () => {
+  let app: App<Element> | null = null
+  let container: HTMLDivElement | null = null
+
+  beforeEach(() => {
+    clearAuthorizationRecovery()
+    authState.adminId = 'admin-actor'
+  })
+
+  afterEach(() => {
+    clearAuthorizationRecovery()
+    app?.unmount()
+    container?.remove()
+    app = null
+    container = null
+    window.history.replaceState({}, '', '/')
+    apiFetchMock.mockReset()
+  })
+
+  function adminSideResponse(pathname: string) {
+    if (pathname.endsWith('/sessions')) return createJsonResponse({ ok: true, data: { items: [] } })
+    if (pathname.endsWith('/dingtalk-access')) {
+      return createJsonResponse({
+        ok: true,
+        data: {
+          provider: 'dingtalk',
+          requireGrant: false,
+          grant: { exists: false, enabled: false, grantedBy: null, createdAt: null, updatedAt: null },
+          identity: { exists: false, corpId: null, unionId: null, openId: null, hasUnionId: false, hasOpenId: false, lastLoginAt: null, createdAt: null, updatedAt: null },
+        },
+      })
+    }
+    if (pathname.endsWith('/member-admission')) {
+      return createJsonResponse({
+        ok: true,
+        data: {
+          userId: pathname.split('/')[4] || '',
+          accountEnabled: true,
+          platformAdminEnabled: false,
+          attendanceAdminEnabled: false,
+          businessRoleIds: [],
+          directoryMemberships: [],
+          dingtalk: { grant: { enabled: false } },
+          namespaceAdmissions: [],
+        },
+      })
+    }
+    return null
+  }
+
+  function postCalls(): Array<{ url: string; body: Record<string, unknown> }> {
+    return apiFetchMock.mock.calls
+      .filter((args) => ((args[1] as RequestInit | undefined)?.method || 'GET').toUpperCase() === 'POST')
+      .map((args) => ({
+        url: String(args[0]),
+        body: JSON.parse(String((args[1] as RequestInit).body || '{}')) as Record<string, unknown>,
+      }))
+  }
+
+  function install(handlers: {
+    capability?: boolean
+    users?: Array<Record<string, unknown>>
+    presets?: Array<Record<string, unknown>>
+    roleItems?: Array<Record<string, unknown>>
+    roleWrite?: { status: number; error?: Record<string, unknown> }
+  } = {}): void {
+    const users = handlers.users ?? [
+      { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, is_admin: false },
+      { id: 'user-2', email: 'bravo@example.com', name: 'Bravo', role: 'user', is_active: true, is_admin: false },
+    ]
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {}
+      if (url.pathname === '/api/admin/roles') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: handlers.roleItems ?? [
+              {
+                id: 'crm_admin',
+                name: 'CRM 管理员',
+                memberCount: 1,
+                permissions: ['crm:read'],
+                updatedAt: '2026-11-01T00:00:00.000Z',
+                admissionNamespaces: ['stock-prep'],
+              },
+              {
+                id: 'admin',
+                name: '平台管理员',
+                memberCount: 1,
+                permissions: [],
+                updatedAt: '2026-11-01T00:00:00.000Z',
+                admissionNamespaces: [],
+              },
+            ],
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/access-presets') {
+        return createJsonResponse({
+          ok: true,
+          data: { items: handlers.presets ?? [] },
+          capabilities: handlers.capability === false ? { explicitNamespaceAdmission: false } : { explicitNamespaceAdmission: true },
+        })
+      }
+      if (url.pathname === '/api/admin/users' && method === 'GET') {
+        const query = url.searchParams.get('q')
+        const items = query ? users.filter((user) => String(user.name || '').includes(query)) : users
+        return createJsonResponse({ ok: true, data: { items, total: items.length } })
+      }
+      if (url.pathname === '/api/admin/users' && method === 'POST') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            user: { id: 'user-created', name: String(body.name || '新用户'), role: 'user', is_active: true, is_admin: false },
+            roles: [],
+            permissions: [],
+            isAdmin: false,
+          },
+        })
+      }
+      const accessMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/access$/)
+      if (accessMatch) {
+        const userId = decodeURIComponent(accessMatch[1])
+        const user = users.find((item) => item.id === userId) || { id: userId, name: userId, role: 'user', is_active: true, is_admin: false }
+        return createJsonResponse({
+          ok: true,
+          data: {
+            user,
+            roles: userId === 'user-1' ? ['crm_admin', 'attendance_employee', 'approval_viewer', 'legacy_role'] : [],
+            roleAssignments: [
+              { roleId: 'crm_admin', source: 'manual' },
+              { roleId: 'attendance_employee', source: 'creation' },
+              { roleId: 'approval_viewer', source: 'unknown' },
+              { roleId: 'unlisted_role', source: 'manual' },
+            ],
+            permissions: userId === 'user-1' ? ['crm:read'] : [],
+            isAdmin: false,
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/authorization-operations/preview' && method === 'POST') {
+        return authorizationPreviewResponse(init)
+      }
+      if (url.pathname === '/api/admin/authorization-operations' && method === 'POST') {
+        if (handlers.roleWrite) {
+          return createJsonResponse({ ok: false, error: handlers.roleWrite.error || { message: 'conflict' } }, handlers.roleWrite.status)
+        }
+        return authorizationCommitResponse(init)
+      }
+      const roleMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/roles\/(assign|unassign)$/)
+      if (roleMatch && method === 'POST') {
+        if (handlers.roleWrite) {
+          return createJsonResponse({ ok: false, error: handlers.roleWrite.error || { message: 'conflict' } }, handlers.roleWrite.status)
+        }
+        const userId = decodeURIComponent(roleMatch[1])
+        const roleId = String(body.roleId || '')
+        return createJsonResponse({
+          ok: true,
+          data: {
+            user: { id: userId, name: userId === 'user-1' ? 'Alpha' : 'Bravo' },
+            roles: roleMatch[2] === 'assign' ? ['crm_admin', roleId] : [],
+            permissions: [],
+            isAdmin: false,
+            changedRoleId: roleId,
+            roleHeld: roleMatch[2] === 'assign',
+            membershipChanged: true,
+          },
+        })
+      }
+      const side = adminSideResponse(url.pathname)
+      if (side) return side
+      if (method === 'GET') return createJsonResponse({ ok: true, data: { items: [] } })
+      return createJsonResponse({ ok: false, error: { message: 'unexpected' } }, 500)
+    })
+  }
+
+  async function mount(): Promise<HTMLDivElement> {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(UserManagementView)
+    registerRouterLink(app, true)
+    app.mount(container)
+    await flushUi(20)
+    return container
+  }
+
+  it('does not select the first user, keeps an explicit selection when the deep link is removed, and skips a missing deep link', async () => {
+    install()
+    const root = await mount()
+    await waitForCondition(() => root.textContent?.includes('Alpha') ?? false)
+    expect(root.querySelector('[data-testid="selected-user-heading"]')).toBeNull()
+    expect(apiFetchMock.mock.calls.some((args) => /\/api\/admin\/users\/[^/]+\/access(?:\?|$)/.test(String(args[0])))).toBe(false)
+
+    await openListedUser(root, 'Alpha')
+    expect(root.querySelector('[data-testid="effective-access-title"]')?.textContent).toBe('生效权限')
+    expect(root.querySelector('[data-testid="effective-access-note"]')?.textContent).toContain('服务端控制')
+    const assigned = Array.from(root.querySelectorAll('[data-testid="assigned-role"]'), node => node.textContent?.trim())
+    expect(assigned).toEqual([
+      expect.stringContaining('手动分配'),
+      expect.stringContaining('创建时联动'),
+      expect.stringContaining('来源未记录'),
+      expect.stringContaining('来源未记录'),
+    ])
+    expect(root.textContent).toContain('不是最终业务访问结论')
+
+    window.history.replaceState({}, '', '/admin/users')
+    await flushUi(8)
+    expect(root.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha')
+
+    app?.unmount()
+    container?.remove()
+    apiFetchMock.mockReset()
+    window.history.replaceState({}, '', '/admin/users?userId=missing-user')
+    install()
+    const missing = await mount()
+    await waitForCondition(() => missing.textContent?.includes('Alpha') ?? false)
+    expect(missing.querySelector('[data-testid="selected-user-heading"]')).toBeNull()
+    expect(apiFetchMock.mock.calls.some((args) => /\/api\/admin\/users\/[^/]+\/access(?:\?|$)/.test(String(args[0])))).toBe(false)
+  })
+
+  it('sends no create request before confirm, defaults admission to an empty list, and opts in only checked namespaces', async () => {
+    install({
+      presets: [{
+        id: 'preset-stock',
+        name: '备料预设',
+        description: '给备料同事',
+        productMode: 'platform',
+        role: 'user',
+        roleId: 'missing-role',
+        permissions: ['crm:read'],
+        admissionNamespaces: ['stock-prep'],
+        homePath: '/stock',
+        welcomeTitle: '欢迎',
+        checklist: [],
+      }],
+    })
+    const root = await mount()
+    const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '姓名')
+    if (!nameInput) throw new Error('name input missing')
+    nameInput.value = '林岚'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    const preset = Array.from(root.querySelectorAll('select')).find((select) => select.innerHTML.includes('备料预设'))
+    if (!(preset instanceof HTMLSelectElement)) throw new Error('preset select missing')
+    preset.value = 'preset-stock'
+    preset.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(root.querySelector('[data-testid="preset-direct-permissions"]')?.textContent).toContain('crm:read')
+    expect(root.querySelector('[data-testid="preset-inherited-permissions"]')?.textContent).toContain('不能把预设自带的权限说成角色继承')
+    const namespaceBox = Array.from(root.querySelectorAll('[data-testid="create-admission-namespaces"] input')).find((input) => input.parentElement?.textContent?.includes('stock-prep'))
+    expect(namespaceBox).toBeTruthy()
+    expect(root.querySelector('[data-testid="create-admission-namespaces"]')?.textContent).not.toContain('crm:read')
+    expect((namespaceBox as HTMLInputElement).checked).toBe(false)
+
+    findButtonByText(root, '创建用户').click()
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="admin-authorization-dialog"]')))
+    expect(postCalls()).toEqual([])
+    expect(root.querySelector('[data-testid="admin-authorization-dialog"]')?.textContent).not.toContain('admissionNamespaces')
+    expect(root.querySelector('[data-testid="admin-authorization-dialog"]')?.textContent).not.toContain('前缀')
+    ;(root.querySelector('[data-testid="admin-authorization-cancel"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(postCalls()).toEqual([])
+
+    ;(namespaceBox as HTMLInputElement).checked = true
+    namespaceBox?.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    findButtonByText(root, '创建用户').click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => postCalls().some((call) => call.url === '/api/admin/users'))
+    const created = postCalls().find((call) => call.url === '/api/admin/users')
+    expect(created?.body.admissionNamespaces).toEqual(['stock-prep'])
+    expect(created?.body.roleId).toBe('missing-role')
+  })
+
+  it('blocks create until explicit namespace capability is loaded and does not replay a 409 role write', async () => {
+    let capability = false
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.pathname === '/api/admin/access-presets') {
+        return createJsonResponse({
+          ok: true,
+          data: { items: [] },
+          capabilities: { explicitNamespaceAdmission: capability },
+        })
+      }
+      if (url.pathname === '/api/admin/roles') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [{ id: 'crm_admin', name: 'CRM 管理员', memberCount: 1, permissions: ['crm:read'], updatedAt: '2026-11-01T00:00:00.000Z', admissionNamespaces: [] }],
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/users' && method === 'GET') {
+        return createJsonResponse({
+          ok: true,
+          data: { items: [{ id: 'user-1', name: 'Alpha', email: 'alpha@example.com', role: 'user', is_active: true, is_admin: false }], total: 1 },
+        })
+      }
+      if (url.pathname === '/api/admin/authorization-operations/preview' && method === 'POST') {
+        return authorizationPreviewResponse(init)
+      }
+      if (url.pathname === '/api/admin/authorization-operations' && method === 'POST') {
+        return createJsonResponse({ ok: false, error: { code: 'ROLE_MODIFIED', message: 'Role catalog version mismatch' } }, 409)
+      }
+      const accessMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/access$/)
+      if (accessMatch) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            user: { id: 'user-1', name: 'Alpha', role: 'user', is_active: true, is_admin: false },
+            roles: [],
+            permissions: [],
+            isAdmin: false,
+          },
+        })
+      }
+      const side = adminSideResponse(url.pathname)
+      if (side) return side
+      if (method === 'GET') return createJsonResponse({ ok: true, data: { items: [] } })
+      return createJsonResponse({ ok: false, error: { message: 'unexpected' } }, 500)
+    })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="namespace-admission-capability"]')?.textContent).toContain('已暂停创建')
+    expect(findButtonByText(root, '创建用户').disabled).toBe(true)
+    findButtonByText(root, '创建用户').click()
+    await flushUi()
+    expect(postCalls()).toEqual([])
+
+    capability = true
+    ;(root.querySelector('[data-testid="retry-access-presets"]') as HTMLButtonElement).click()
+    await waitForCondition(() => !findButtonByText(root, '创建用户').disabled)
+    const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '姓名')
+    if (!nameInput) throw new Error('name input missing')
+    nameInput.value = '林岚'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    findButtonByText(root, '创建用户').click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => postCalls().some((call) => call.url === '/api/admin/users'))
+    expect(postCalls().find((call) => call.url === '/api/admin/users')?.body.admissionNamespaces).toEqual([])
+
+    await openListedUser(root, 'Alpha')
+    const select = root.querySelector('[data-testid="user-role-select"]') as HTMLSelectElement
+    select.value = 'crm_admin'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    ;(root.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => root.textContent?.includes('角色目录已变化，本次未写入。请刷新角色后再确认。') ?? false)
+    expect(root.textContent).not.toContain('已分配角色')
+    expect(root.textContent).not.toContain('Role catalog version mismatch')
+    const rejectedClose = root.querySelector('[data-testid="admin-authorization-close"]') as HTMLButtonElement | null
+    const rejectedConfirm = root.querySelector('[data-testid="admin-authorization-confirm"]') as HTMLButtonElement | null
+    expect(rejectedClose && !rejectedClose.disabled).toBe(true)
+    expect(rejectedConfirm?.disabled).toBe(true)
+    expect(root.querySelector('[data-testid="user-access-unread"]')).toBeNull()
+    const commits = postCalls().filter((call) => call.url === '/api/admin/authorization-operations')
+    expect(commits).toHaveLength(1)
+    expect(commits[0]?.body.action).toEqual({ kind: 'role.assign', roleId: 'crm_admin' })
+    expect(commits[0]?.body.admissionChanges).toEqual([])
+    expect(commits[0]?.body.expectedVersion).toBe('member-version-1')
+    expect(postCalls().some((call) => call.url.includes('/roles/assign'))).toBe(false)
+  })
+
+  it('drops a pending role confirmation when the user changes and refuses the last platform admin in Chinese', async () => {
+    install({
+      users: [
+        { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'admin', is_active: true, is_admin: true },
+        { id: 'user-2', email: 'bravo@example.com', name: 'Bravo', role: 'user', is_active: true, is_admin: false },
+      ],
+    })
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.pathname === '/api/admin/access-presets') {
+        return createJsonResponse({ ok: true, data: { items: [] }, capabilities: { explicitNamespaceAdmission: true } })
+      }
+      if (url.pathname === '/api/admin/roles') {
+        return createJsonResponse({
+          ok: true,
+          data: { items: [{ id: 'admin', name: '平台管理员', memberCount: 1, permissions: [], updatedAt: '2026-11-01T00:00:00.000Z', admissionNamespaces: [] }] },
+        })
+      }
+      if (url.pathname === '/api/admin/users' && method === 'GET') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [
+              { id: 'user-1', name: 'Alpha', email: 'alpha@example.com', role: 'admin', is_active: true, is_admin: true },
+              { id: 'user-2', name: 'Bravo', email: 'bravo@example.com', role: 'user', is_active: true, is_admin: false },
+            ],
+            total: 2,
+          },
+        })
+      }
+      const accessMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/access$/)
+      if (accessMatch) {
+        const userId = decodeURIComponent(accessMatch[1])
+        return createJsonResponse({
+          ok: true,
+          data: {
+            user: { id: userId, name: userId === 'user-1' ? 'Alpha' : 'Bravo', role: userId === 'user-1' ? 'admin' : 'user', is_active: true, is_admin: userId === 'user-1' },
+            roles: userId === 'user-1' ? ['admin'] : [],
+            permissions: [],
+            isAdmin: userId === 'user-1',
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/authorization-operations/preview' && method === 'POST') {
+        return authorizationPreviewResponse(init)
+      }
+      if (url.pathname === '/api/admin/authorization-operations' && method === 'POST') {
+        return createJsonResponse({ ok: false, error: { code: 'LAST_PLATFORM_ADMIN', message: 'Cannot remove the last platform administrator' } }, 409)
+      }
+      const side = adminSideResponse(url.pathname)
+      if (side) return side
+      if (method === 'GET') return createJsonResponse({ ok: true, data: { items: [] } })
+      return createJsonResponse({ ok: false, error: { message: 'unexpected' } }, 500)
+    })
+    const root = await mount()
+    await openListedUser(root, 'Alpha')
+    ;(root.querySelector('[data-testid="revoke-platform-admin-button"]') as HTMLButtonElement).click()
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="admin-authorization-dialog"]')))
+    expect(root.querySelector('[data-testid="admin-authorization-platform-admin"]')?.textContent).toContain('权限码列表即使为空')
+    await openListedUser(root, 'Bravo')
+    expect(root.querySelector('[data-testid="admin-authorization-dialog"]')).toBeNull()
+    expect(postCalls().some((call) => call.url.includes('/roles/'))).toBe(false)
+
+    await openListedUser(root, 'Alpha')
+    ;(root.querySelector('[data-testid="revoke-platform-admin-button"]') as HTMLButtonElement).click()
+    await confirmAdminAuthorization(root, '取消平台管理员')
+    await waitForCondition(() => root.textContent?.includes('不能取消最后一名平台管理员') ?? false)
+    const outcome = `${root.querySelector('.user-admin__status')?.textContent || ''} ${root.querySelector('[data-testid="role-action-feedback"]')?.textContent || ''}`
+    expect(outcome).toContain('不能取消最后一名平台管理员')
+    expect(outcome).not.toContain('已撤销')
+    expect(outcome).not.toContain('Cannot remove the last platform administrator')
+    expect(root.querySelector('[data-testid="user-access-unread"]')).toBeTruthy()
+  })
+
+  it('shows an unknown inherited list when unassigning a role the catalog does not describe', async () => {
+    install({
+      users: [
+        { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'admin', is_active: true, is_admin: true },
+      ],
+      roleItems: [
+        {
+          id: 'crm_admin',
+          name: 'CRM 管理员',
+          memberCount: 1,
+          permissions: ['crm:read'],
+          updatedAt: '2026-11-01T00:00:00.000Z',
+          admissionNamespaces: ['stock-prep'],
+        },
+      ],
+    })
+    const root = await mount()
+    await openListedUser(root, 'Alpha')
+    const revoke = root.querySelector('[data-testid="revoke-platform-admin-button"]') as HTMLButtonElement
+    expect(revoke.disabled).toBe(false)
+    revoke.click()
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="admin-authorization-dialog"]')))
+    const inherited = root.querySelector('[data-testid="admin-authorization-inherited-permissions"]')
+    expect(inherited?.textContent).toContain('角色目录没有这份角色，不能把缺失列表当作没有继承权限。')
+    expect(inherited?.textContent).not.toContain('无')
+    const confirm = root.querySelector('[data-testid="admin-authorization-confirm"]') as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    expect(postCalls().some((call) => call.url.includes('/roles/unassign'))).toBe(false)
+    expect(postCalls().some((call) => call.url === '/api/admin/authorization-operations')).toBe(false)
+    await confirmAdminAuthorization(root, '取消平台管理员')
+    await waitForCondition(() => postCalls().some((call) => call.url === '/api/admin/authorization-operations'))
+    expect(postCalls().filter((call) => call.url === '/api/admin/authorization-operations')).toHaveLength(1)
+    expect(postCalls().find((call) => call.url === '/api/admin/authorization-operations')?.body.action).toEqual({ kind: 'role.revoke', roleId: 'admin' })
+    expect(postCalls().some((call) => call.url.includes('/roles/unassign'))).toBe(false)
+  })
+
+  it('does not present a malformed catalog permission list as an empty inherited list', async () => {
+    install({
+      users: [
+        { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'admin', is_active: true, is_admin: true },
+      ],
+      roleItems: [
+        {
+          id: 'admin',
+          name: '平台管理员',
+          memberCount: 1,
+          permissions: ['crm:read', 1],
+          updatedAt: '2026-11-01T00:00:00.000Z',
+          admissionNamespaces: [],
+        },
+      ],
+    })
+    const root = await mount()
+    await openListedUser(root, 'Alpha')
+    ;(root.querySelector('[data-testid="revoke-platform-admin-button"]') as HTMLButtonElement).click()
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="admin-authorization-dialog"]')))
+    const inherited = root.querySelector('[data-testid="admin-authorization-inherited-permissions"]')
+    expect(inherited?.textContent).toContain('角色目录没有这份角色，不能把缺失列表当作没有继承权限。')
+    expect(inherited?.textContent).not.toContain('无')
+    expect(inherited?.textContent).not.toContain('crm:read')
+    await confirmAdminAuthorization(root, '取消平台管理员')
+    await waitForCondition(() => postCalls().some((call) => call.url === '/api/admin/authorization-operations'))
+    expect(postCalls().filter((call) => call.url === '/api/admin/authorization-operations')).toHaveLength(1)
+    expect(postCalls().find((call) => call.url === '/api/admin/authorization-operations')?.body.action).toEqual({ kind: 'role.revoke', roleId: 'admin' })
+    expect(postCalls().some((call) => call.url.includes('/roles/unassign'))).toBe(false)
+  })
+
+  function batchCreatePosts(): Array<{ url: string; body: Record<string, unknown> }> {
+    return postCalls().filter((call) => call.url === '/api/admin/users/batch/create')
+  }
+
+  function allowBatchCreate(): void {
+    const base = apiFetchMock.getMockImplementation()
+    if (!base) throw new Error('api mock missing')
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.pathname === '/api/admin/users/batch/create' && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body || '{}')) as { items?: Array<Record<string, unknown>> }
+        const items = Array.isArray(parsed.items) ? parsed.items : []
+        return createJsonResponse({
+          ok: true,
+          data: {
+            successCount: items.length,
+            failureCount: 0,
+            results: items.map((item, index) => ({
+              index,
+              ok: true,
+              email: typeof item.email === 'string' ? item.email : '',
+              temporaryPassword: 'Temp#123456',
+              message: 'ok',
+            })),
+          },
+        })
+      }
+      return base(input, init)
+    })
+  }
+
+  async function uploadCsv(root: HTMLElement, testId: string, csv: string, fileName: string): Promise<void> {
+    const input = root.querySelector<HTMLInputElement>(`[data-testid="${testId}"]`)
+    if (!input) throw new Error(`File input not found: ${testId}`)
+    const file = new File([csv], fileName, { type: 'text/csv' })
+    if (typeof file.text !== 'function') {
+      Object.defineProperty(file, 'text', { value: async () => csv })
+    }
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi(12)
+  }
+
+  function deferredCsvFile(csv: string, fileName: string): { file: File; release: () => void; fail: (error?: Error) => void } {
+    let resolveText: (value: string) => void = () => {}
+    let rejectText: (error: Error) => void = () => {}
+    const pending = new Promise<string>((resolve, reject) => {
+      resolveText = resolve
+      rejectText = reject
+    })
+    const file = new File([csv], fileName, { type: 'text/csv' })
+    Object.defineProperty(file, 'text', { configurable: true, value: () => pending })
+    return {
+      file,
+      release: () => resolveText(csv),
+      fail: (error?: Error) => rejectText(error ?? new Error('读取文件失败')),
+    }
+  }
+
+  async function chooseImportFile(root: HTMLElement, file: File): Promise<void> {
+    const input = root.querySelector<HTMLInputElement>('[data-testid="batch-import-file"]')
+    if (!input) throw new Error('File input not found: batch-import-file')
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+  }
+
+  async function setPasteEmails(root: HTMLElement, value: string): Promise<void> {
+    const input = root.querySelector('textarea[aria-label="粘贴多个邮箱"]')
+    if (!(input instanceof HTMLTextAreaElement)) throw new Error('paste box missing')
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+  }
+
+  async function setPasteRole(root: HTMLElement, roleId: string): Promise<void> {
+    const select = root.querySelector('select[aria-label="粘贴邀请角色"]')
+    if (!(select instanceof HTMLSelectElement)) throw new Error('paste role missing')
+    select.value = roleId
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+  }
+
+  it('cancels an import preview and drops it when the file or rows change before any create', async () => {
+    install()
+    allowBatchCreate()
+    const root = await mount()
+    const csv = 'name,email,roleId,department\n林岚,lin@example.com,crm_admin,装配\n'
+    await uploadCsv(root, 'batch-import-file', csv, 'create.csv')
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    const preview = root.querySelector('[data-testid="batch-create-preview"]')
+    expect(preview?.textContent).toContain('crm:read')
+    expect(preview?.textContent).toContain('不写入直接权限')
+    expect(preview?.textContent).toContain('默认都不开通')
+    expect(root.querySelector('[data-testid="batch-create-platform-admin"]')).toBeNull()
+    ;(root.querySelector('[data-testid="batch-create-cancel"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(batchCreatePosts()).toEqual([])
+
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    const confirm = root.querySelector('[data-testid="batch-create-confirm"]') as HTMLButtonElement
+    await uploadCsv(root, 'batch-import-file', csv, 'create-again.csv')
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    confirm.click()
+    await flushUi()
+    expect(batchCreatePosts()).toEqual([])
+
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-target"]')?.textContent).toContain('lin@example.com')
+    await uploadCsv(root, 'batch-import-file', 'name,email,roleId,department\n周宁,zhou@example.com,crm_admin,财务\n', 'other.csv')
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(root.textContent).toContain('zhou@example.com')
+    expect(batchCreatePosts()).toEqual([])
+  })
+
+  it('posts the frozen import rows only after confirmation and then clears temporary passwords', async () => {
+    install()
+    allowBatchCreate()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      const root = await mount()
+      await uploadCsv(root, 'batch-import-file', 'name,email,roleId,department\n林岚,lin@example.com,crm_admin,装配\n', 'create.csv')
+      findButtonByText(root, '确认导入').click()
+      await flushUi()
+      expect(batchCreatePosts()).toEqual([])
+      const confirm = root.querySelector('[data-testid="batch-create-confirm"]') as HTMLButtonElement
+      expect(confirm.disabled).toBe(false)
+      confirm.click()
+      confirm.click()
+      await waitForCondition(() => root.textContent?.includes('Temp#123456') === true)
+      expect(batchCreatePosts()).toEqual([{
+        url: '/api/admin/users/batch/create',
+        body: { items: [{ name: '林岚', email: 'lin@example.com', roleId: 'crm_admin', department: '装配' }] },
+      }])
+      ;(root.querySelector('[data-testid="copy-batch-passwords"]') as HTMLButtonElement).click()
+      await waitForCondition(() => root.textContent?.includes('临时密码已复制，并从页面上清除') === true)
+      expect(root.querySelector('[data-testid="batch-temporary-passwords"]')).toBeNull()
+      expect(root.textContent).not.toContain('Temp#123456')
+      expect(writeText).toHaveBeenCalledWith('lin@example.com\tTemp#123456')
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+      else delete (navigator as { clipboard?: unknown }).clipboard
+    }
+  })
+
+  it('cancels a paste preview and drops it when the emails or role change before any create', async () => {
+    install()
+    allowBatchCreate()
+    const root = await mount()
+    await setPasteEmails(root, 'a@example.com, b@example.com')
+    await setPasteRole(root, 'crm_admin')
+    findButtonByText(root, '邀请这些邮箱').click()
+    await flushUi()
+    expect(root.querySelectorAll('[data-testid="batch-create-target"]')).toHaveLength(2)
+    expect(root.querySelector('[data-testid="batch-create-effects"]')?.textContent).toContain('直接权限：无')
+    ;(root.querySelector('[data-testid="batch-create-cancel"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(batchCreatePosts()).toEqual([])
+
+    findButtonByText(root, '邀请这些邮箱').click()
+    await flushUi()
+    await setPasteEmails(root, 'c@example.com')
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(batchCreatePosts()).toEqual([])
+
+    findButtonByText(root, '邀请这些邮箱').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-target"]')?.textContent).toContain('c@example.com')
+    await setPasteRole(root, 'admin')
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(batchCreatePosts()).toEqual([])
+  })
+
+  it('requires confirmation before a pasted admin invite and posts only the frozen email and role', async () => {
+    install()
+    allowBatchCreate()
+    const root = await mount()
+    await setPasteEmails(root, 'Admin-Invite@example.com')
+    await setPasteRole(root, 'admin')
+    findButtonByText(root, '邀请这些邮箱').click()
+    await flushUi()
+    expect(batchCreatePosts()).toEqual([])
+    const target = root.querySelector('[data-testid="batch-create-target"]')
+    expect(target?.textContent).toContain('admin-invite@example.com')
+    expect(target?.textContent).toContain('角色继承权限：无')
+    expect(target?.textContent).not.toContain('角色目录没有这份角色')
+    expect(root.querySelector('[data-testid="batch-create-platform-admin"]')?.textContent).toContain('平台管理员拥有平台管理权限')
+    expect(root.querySelector('[data-testid="batch-create-effects"]')?.textContent).toContain('插件使用默认都不开通')
+    ;(root.querySelector('[data-testid="batch-create-confirm"]') as HTMLButtonElement).click()
+    await waitForCondition(() => batchCreatePosts().length === 1)
+    expect(batchCreatePosts()).toEqual([{
+      url: '/api/admin/users/batch/create',
+      body: { items: [{ email: 'admin-invite@example.com', roleId: 'admin' }] },
+    }])
+  })
+
+  it('says inherited permissions are unknown when a batch role has no honest catalog list', async () => {
+    install({
+      roleItems: [
+        { id: 'gap', name: '缺口角色', memberCount: 0 },
+        { id: 'crm_admin', name: 'CRM 管理员', memberCount: 1, permissions: ['crm:read', 1], admissionNamespaces: [] },
+      ],
+    })
+    allowBatchCreate()
+    const root = await mount()
+    await uploadCsv(
+      root,
+      'batch-import-file',
+      'name,email,roleId,department\n林岚,lin@example.com,gap,装配\n周宁,zhou@example.com,crm_admin,财务\n',
+      'gaps.csv',
+    )
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    const targets = Array.from(root.querySelectorAll('[data-testid="batch-create-target"]'))
+    expect(targets).toHaveLength(2)
+    expect(targets[0]?.textContent).toContain('角色目录没有这份角色，不能把缺失列表当作没有继承权限。')
+    expect(targets[0]?.textContent).not.toContain('角色继承权限：无')
+    expect(targets[1]?.textContent).toContain('角色目录没有这份角色，不能把缺失列表当作没有继承权限。')
+    expect(targets[1]?.textContent).not.toContain('crm:read')
+    expect(batchCreatePosts()).toEqual([])
+  })
+
+  it('drops a frozen paste preview when the role catalog changes and sends no create', async () => {
+    install()
+    allowBatchCreate()
+    const base = apiFetchMock.getMockImplementation()
+    if (!base) throw new Error('api mock missing')
+    let permissions = ['crm:read']
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/admin/roles') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [{
+              id: 'crm_admin',
+              name: 'CRM 管理员',
+              memberCount: 1,
+              permissions: [...permissions],
+              updatedAt: '2026-11-01T00:00:00.000Z',
+              admissionNamespaces: [],
+            }],
+          },
+        })
+      }
+      return base(input, init)
+    })
+    const root = await mount()
+    await setPasteEmails(root, 'a@example.com')
+    await setPasteRole(root, 'crm_admin')
+    findButtonByText(root, '邀请这些邮箱').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-target"]')?.textContent).toContain('crm:read')
+    permissions = ['crm:write']
+    await openListedUser(root, 'Alpha')
+    const select = root.querySelector('[data-testid="user-role-select"]') as HTMLSelectElement
+    select.value = 'crm_admin'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    ;(root.querySelector('[data-testid="assign-role-button"]') as HTMLButtonElement).click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => root.querySelector('[data-testid="batch-create-preview"]') === null)
+    expect(batchCreatePosts()).toEqual([])
+    expect(postCalls().some((call) => call.url === '/api/admin/authorization-operations' && (call.body.action as { kind?: string } | undefined)?.kind === 'role.assign')).toBe(true)
+    expect(postCalls().some((call) => call.url.includes('/roles/assign'))).toBe(false)
+  })
+
+  it('sends no batch create when the server has no explicit admission capability', async () => {
+    let releasePresets: (() => void) | null = null
+    let presetsSettled = false
+    let explicitCapability: boolean | null = null
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.pathname === '/api/admin/access-presets') {
+        if (!presetsSettled) {
+          await new Promise<void>((resolve) => {
+            releasePresets = () => {
+              presetsSettled = true
+              resolve()
+            }
+          })
+        }
+        const payload: Record<string, unknown> = { ok: true, data: { items: [] } }
+        if (explicitCapability !== null) payload.capabilities = { explicitNamespaceAdmission: explicitCapability }
+        return createJsonResponse(payload)
+      }
+      if (url.pathname === '/api/admin/roles') {
+        return createJsonResponse({
+          ok: true,
+          data: { items: [{ id: 'crm_admin', name: 'CRM 管理员', memberCount: 1, permissions: ['crm:read'], admissionNamespaces: [] }] },
+        })
+      }
+      if (url.pathname === '/api/admin/users' && method === 'GET') {
+        return createJsonResponse({ ok: true, data: { items: [], total: 0 } })
+      }
+      if (url.pathname === '/api/admin/users/batch/create' && method === 'POST') {
+        return createJsonResponse({ ok: true, data: { successCount: 1, failureCount: 0, results: [] } })
+      }
+      if (method === 'GET') return createJsonResponse({ ok: true, data: { items: [] } })
+      return createJsonResponse({ ok: false, error: { message: 'unexpected' } }, 500)
+    })
+    const root = await mount()
+    await uploadCsv(root, 'batch-import-file', 'name,email,roleId,department\n林岚,lin@example.com,crm_admin,装配\n', 'create.csv')
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="namespace-admission-capability"]')).toBeNull()
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(root.textContent).not.toContain('已暂停创建')
+    expect(batchCreatePosts()).toEqual([])
+
+    releasePresets?.()
+    await waitForCondition(() => root.querySelector('[data-testid="namespace-admission-capability"]')?.textContent?.includes('已暂停创建') === true)
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    await setPasteEmails(root, 'a@example.com')
+    findButtonByText(root, '邀请这些邮箱').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(root.querySelector('p.user-admin__status')?.textContent).toContain('已暂停创建')
+    expect(root.querySelector('[data-testid="retry-access-presets"]')).toBeTruthy()
+    expect(batchCreatePosts()).toEqual([])
+
+    explicitCapability = false
+    ;(root.querySelector('[data-testid="retry-access-presets"]') as HTMLButtonElement).click()
+    await flushUi(12)
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(batchCreatePosts()).toEqual([])
+
+    explicitCapability = true
+    ;(root.querySelector('[data-testid="retry-access-presets"]') as HTMLButtonElement).click()
+    await waitForCondition(() => !findButtonByText(root, '创建用户').disabled)
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeTruthy()
+    expect(batchCreatePosts()).toEqual([])
+    ;(root.querySelector('[data-testid="batch-create-confirm"]') as HTMLButtonElement).click()
+    await waitForCondition(() => batchCreatePosts().length === 1)
+    expect(batchCreatePosts()[0]?.body).toEqual({
+      items: [{ name: '林岚', email: 'lin@example.com', roleId: 'crm_admin', department: '装配' }],
+    })
+  })
+
+  it('does not preview or write the previous import while the next file is still reading', async () => {
+    install()
+    allowBatchCreate()
+    const root = await mount()
+    await uploadCsv(root, 'batch-import-file', 'name,email,roleId,department\n林岚,import-a@example.com,crm_admin,装配\n', 'a.csv')
+    expect(root.textContent).toContain('import-a@example.com')
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-target"]')?.textContent).toContain('import-a@example.com')
+
+    const pending = deferredCsvFile('name,email,roleId,department\n周宁,import-b@example.com,crm_admin,财务\n', 'b.csv')
+    await chooseImportFile(root, pending.file)
+    expect(root.textContent).not.toContain('import-a@example.com')
+    expect(root.textContent).not.toContain('import-b@example.com')
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(findButtonByText(root, '确认导入').disabled).toBe(true)
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(batchCreatePosts()).toEqual([])
+
+    pending.release()
+    await waitForCondition(() => root.textContent?.includes('import-b@example.com') === true)
+    expect(root.textContent).not.toContain('import-a@example.com')
+    expect(findButtonByText(root, '确认导入').disabled).toBe(false)
+    expect(batchCreatePosts()).toEqual([])
+  })
+
+  it('keeps the faster import when an earlier file read finishes later', async () => {
+    install()
+    allowBatchCreate()
+    const root = await mount()
+    const slowA = deferredCsvFile('name,email,roleId,department\n林岚,import-a@example.com,crm_admin,装配\n', 'a.csv')
+    const fastB = deferredCsvFile('name,email,roleId,department\n周宁,import-b@example.com,crm_admin,财务\n', 'b.csv')
+    await chooseImportFile(root, slowA.file)
+    await chooseImportFile(root, fastB.file)
+    fastB.release()
+    await waitForCondition(() => root.textContent?.includes('import-b@example.com') === true)
+    expect(root.textContent).not.toContain('import-a@example.com')
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    ;(root.querySelector('[data-testid="batch-create-confirm"]') as HTMLButtonElement).click()
+    await waitForCondition(() => root.textContent?.includes('Temp#123456') === true)
+    expect(batchCreatePosts()).toEqual([{
+      url: '/api/admin/users/batch/create',
+      body: { items: [{ name: '周宁', email: 'import-b@example.com', roleId: 'crm_admin', department: '财务' }] },
+    }])
+
+    slowA.release()
+    await flushUi(12)
+    expect(root.textContent).toContain('import-b@example.com')
+    expect(root.textContent).not.toContain('import-a@example.com')
+    expect(root.textContent).toContain('Temp#123456')
+    expect(batchCreatePosts()).toHaveLength(1)
+  })
+
+  it('drops the previous import rows when the current file cannot be read', async () => {
+    install()
+    allowBatchCreate()
+    const root = await mount()
+    await uploadCsv(root, 'batch-import-file', 'name,email,roleId,department\n林岚,import-a@example.com,crm_admin,装配\n', 'a.csv')
+    expect(root.textContent).toContain('import-a@example.com')
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeTruthy()
+
+    const broken = deferredCsvFile('name,email,roleId,department\n周宁,import-b@example.com,crm_admin,财务\n', 'b.csv')
+    await chooseImportFile(root, broken.file)
+    expect(root.textContent).not.toContain('import-a@example.com')
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    broken.fail(new Error('读取文件失败'))
+    await waitForCondition(() => root.querySelector('p.user-admin__status')?.textContent?.includes('读取文件失败') === true)
+    expect(root.textContent).not.toContain('import-a@example.com')
+    expect(root.textContent).not.toContain('import-b@example.com')
+    expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+    expect(findButtonByText(root, '确认导入').disabled).toBe(true)
+    findButtonByText(root, '确认导入').click()
+    await flushUi()
+    expect(batchCreatePosts()).toEqual([])
   })
 })

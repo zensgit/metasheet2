@@ -20,6 +20,7 @@ const path = require('node:path')
 
 const LIB = path.join(__dirname, '..', '..', 'lib')
 const refreshKit = require('./stock-preparation-refresh-store-kit.cjs')
+const { emptyIntentFor } = refreshKit
 const { createStockPreparationContinuationStore, REFRESH_STORE_TABLES } = require(path.join(LIB, 'stock-preparation-continuation-store.cjs'))
 const { createStockPreparationRefreshGovernance } = require(path.join(LIB, 'stock-preparation-refresh-governance.cjs'))
 const { createStockPreparationProjectTargetStore } = require(path.join(LIB, 'stock-preparation-project-target-store.cjs'))
@@ -109,13 +110,22 @@ function serializeTransactions(db) {
 
 function createRefreshGovernanceEnv(options = {}) {
   const clock = options.clock || refreshKit.createClock()
-  const db = serializeTransactions(options.refreshDb || refreshKit.createFakeRefreshDb({ clock, registryPilotColumns: options.registryPilotColumns !== false }))
+  // PR-4 `lockOnRefreshDb`: ONE fake db serves the store AND the REAL lock module (the lock table of migration
+  // 100 modelled beside the five step-4 tables), so a route suite drives the real composition — the decision
+  // transaction's `bumpGenerationWithin` on the store's transaction handle, a lease the routes take on the same
+  // row. The lock built here is the suite's lock (`lockOf` / `lock` are then ignored).
+  const lockOnRefreshDb = options.lockOnRefreshDb === true
+  const db = serializeTransactions(options.refreshDb || refreshKit.createFakeRefreshDb({ clock, registryPilotColumns: options.registryPilotColumns !== false, lockTable: lockOnRefreshDb }))
   let n = 0
   const idPrefix = options.idPrefix || 'rgw'
   const store = createStockPreparationContinuationStore({ db, now: clock.now, idGenerator: (kind) => `${kind}_${idPrefix}_${String((n += 1)).padStart(4, '0')}` })
   const registryStore = createStockPreparationProjectTargetStore({ db })
+  const sharedLock = lockOnRefreshDb
+    ? require(path.join(LIB, 'stock-preparation-project-write-lock.cjs')).createStockPreparationProjectWriteLock({ db, now: clock.now, ...(options.lockOptions || {}) })
+    : null
   let fallbackLock = null
   function currentLock() {
+    if (sharedLock) return sharedLock
     const lock = typeof options.lockOf === 'function' ? options.lockOf() : options.lock
     if (lock) return lock
     if (!fallbackLock) {
@@ -148,10 +158,30 @@ function createRefreshGovernanceEnv(options = {}) {
     getPilotState: (input, readOptions) => readerRegistry().getPilotState(input, readOptions),
     getPilotStateBySheetId: (input, readOptions) => readerRegistry().getPilotStateBySheetId(input, readOptions),
   })
-  const governance = createStockPreparationRefreshGovernance({ continuationStore: store, projectTargetStore: registryProxy, projectWriteLock: lockProxy })
+  const realGovernance = createStockPreparationRefreshGovernance({ continuationStore: store, projectTargetStore: registryProxy, projectWriteLock: lockProxy })
+  // Step-4 review follow-ups (item 10): an optional `consultHook(n, scope)` runs after the n-th `consult` answered
+  // (a run that finishes between a consult's snapshot and the next one). Absent => the real service, untouched.
+  let consults = 0
+  const governance = typeof options.consultHook === 'function'
+    ? Object.freeze({
+      ...realGovernance,
+      consult: async (scope) => {
+        const answer = await realGovernance.consult(scope)
+        consults += 1
+        await options.consultHook(consults, scope)
+        return answer
+      },
+    })
+    : realGovernance
   const packInstallStore = options.packInstallStore === undefined ? createPackInstallStoreFake() : options.packInstallStore
   const sourceBindingStore = options.sourceBindingStore === undefined ? null : options.sourceBindingStore
   const bump = refreshKit.createFakeBumpWithin()
+  // Step 5 PR-8: the audit row a reconciliation appends when it invalidates a confirmed change plan — recorded here
+  // (with the handle it rode, so a suite can assert it is the reconciliation's own transaction handle).
+  const invalidationAudits = []
+  async function recordInvalidationAudit(trx, event) {
+    invalidationAudits.push({ trx, event: refreshKit.clone(event) })
+  }
 
   function handleFor(tenantId = DEFAULT_TENANT, overrides = {}) {
     const pick = (name, fallback) => (Object.prototype.hasOwnProperty.call(overrides, name) ? overrides[name] : fallback)
@@ -164,6 +194,7 @@ function createRefreshGovernanceEnv(options = {}) {
       projectId: pick('projectId', `${tenantId}:integration-core`),
       defaultObjectId: STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.objectId,
       extFieldMapping: pick('extFieldMapping', options.extFieldMapping || null),
+      auditWithin: pick('auditWithin', recordInvalidationAudit),
     })
   }
 
@@ -190,6 +221,7 @@ function createRefreshGovernanceEnv(options = {}) {
     packInstallStore,
     sourceBindingStore,
     bump,
+    invalidationAudits,
     lock: currentLock,
     handleFor,
     chunkGateFor,
@@ -222,7 +254,7 @@ function createRefreshGovernanceEnv(options = {}) {
       if (!row) throw new Error('wiring: the candidate hold was not persisted')
       return store.confirmContinuation({
         ...scope, holdId: row.id, echo: refreshKit.echoOf(hold), basis: { kind: 'puller_confirmed_same_demand' }, confirmedBy, sourceIdentity,
-      }, { bumpWithin: bump.bumpWithin })
+      }, { bumpWithin: bump.bumpWithin, pilotWithin: refreshKit.seedPilotWithin })
     },
     // R-6's corrected recipe: confirm -> reconcile a reconfirm hold WITH a status-reason verdict -> escalate.
     async seedEscalatedContinuation(input, hold, { sourceIdentity, verdict = 'source_scope_changed' } = {}) {
@@ -244,8 +276,9 @@ function createRefreshGovernanceEnv(options = {}) {
         plannedCounts: { add: 0, update: 0, inactive: 0 },
         refreshBinding,
         startedBy: 'u_rgw_puller',
+        intent: emptyIntentFor('plan_rgw_dead'),
       })
-      if (status !== 'running') await store.finishExecution({ ...scope, executionId: execution.id, status, written: 0, attemptedWrites: 0 })
+      if (status !== 'running') await store.finishExecution({ ...scope, executionId: execution.id, status, written: 0, attemptedWrites: status === 'succeeded' ? 0 : 1 })
       return execution
     },
   }
@@ -264,6 +297,8 @@ function wireRefreshGovernance(services, options = {}) {
   })
   services.stockPreparationRefreshGovernance = env.governance
   services.stockPreparationContinuationStore = env.store
+  // PR-4: the routes' lock IS the env's shared lock when the suite asked for one db (see createRefreshGovernanceEnv).
+  if (options.lockOnRefreshDb === true) services.stockPreparationProjectWriteLock = env.lock()
   if (options.wirePackInstallStore === true) services.stockPreparationPackInstallStore = env.packInstallStore
   if (options.sourceBindingStore && options.wireSourceBindingStore === true) services.stockPreparationSourceBindingStore = options.sourceBindingStore
   return env

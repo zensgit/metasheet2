@@ -133,6 +133,9 @@ const OPERATOR_PROJECT_SOURCE_PULL_TARGET = 'pull_target'
 
 /** The action the materials export stamps its own audit row with. */
 const PREP_LINE_EXPORT_AUDIT_ACTION = 'prep_line_export'
+// PR-5: the audit mode of a formal export the gate REFUSED (nothing delivered) — skipped by the
+// 「最近导出」 window and never a timestamp a reader could mistake for a delivery.
+const PREP_LINE_EXPORT_REFUSED_MODE = 'export_refused'
 
 /**
  * The audit window `lastExportAtByProjectNo` reads. The store clamps `limit` to its own
@@ -216,6 +219,9 @@ async function lastExportAtByProjectNo(audit, { tenantId, limit = EXPORT_AUDIT_W
     const entries = result && Array.isArray(result.entries) ? result.entries : []
     const byProjectNo = new Map()
     for (const entry of entries) {
+      // PR-5: a REFUSED formal export (mode `export_refused`, the gate's audit row) delivered nothing —
+      // it is not a 「最近导出」 and must not shadow the real one behind it in the window.
+      if (entry && entry.mode === PREP_LINE_EXPORT_REFUSED_MODE) continue
       // `project_id` is where the export route stamps the customer's projectNo. A row without one
       // cannot be attributed to a project, so it is skipped — never guessed at.
       const projectNo = optionalString(entry && entry.projectId)
@@ -432,6 +438,20 @@ async function listOperatorProjectDirectory({
   // own bounded counts and its archived flag. `null` (the default, and the switch-off value) leaves
   // every response below byte-identical to S2.
   projectTargets = null,
+  // PR-5 (design §11): the tenant's OPEN refresh holds counted by project number — the second
+  // pending-work ledger (batch-refresh step 4's hold table), read by the route through the continuation
+  // store. `{ ready, byProjectNo }`: `pendingDecisionCount` becomes the UNION of the confirmation
+  // ledger's pending rows and the open holds, and `ledgerReady` is true only when BOTH ledgers answered
+  // (a hold table that could not be read never degrades to "no holds" — plan §8 / design §9.5; the
+  // directory then says the pending counts cannot be trusted, which the FE already renders). Absent
+  // (`null`, a direct module caller that did not ask): the confirmation ledger alone, as before PR-5.
+  refreshHoldCounts = null,
+  // Pre-pilot fix batch 8(c) (register R-91; PR-9 residual 5): the per-row REFRESH FACTS the route derived for the
+  // registry rows — `{ ready, byProjectNo: Map<projectNo, { refreshBlocked, pendingReviewCount }> }`, where a project
+  // absent from the map is NOT governed (null token, zero reviews) and `ready: false` (the governed index could not be
+  // read) makes every registry row `unreadable`. Projected only on REGISTRY rows (the S3 keys), so the switch-off and
+  // non-union answers stay byte-identical; `null` (governance not wired, or a direct module caller) adds no key.
+  refreshFacts = null,
 } = {}) {
   if (!scope || !optionalString(scope.tenantId)) {
     throw new StockPreparationOperatorDirectoryError(500, 'OPERATOR_DIRECTORY_SCOPE_REQUIRED', 'operator project directory requires a resolved operator value scope')
@@ -460,6 +480,19 @@ async function listOperatorProjectDirectory({
   const exceptionSheet = await findMvpSheet(recordsApi, provisioning, stagingProjectId, EXCEPTION_OBJECT_ID)
   const prepLineSheet = await findMvpSheet(recordsApi, provisioning, stagingProjectId, PREP_LINE_OBJECT_ID)
   const pending = await pendingDecisionCountsByProjectNo(recordsApi, provisioning, stagingProjectId, narrowTo)
+  // PR-5: the UNION of the two pending-work ledgers — the confirmation ledger's pending rows and the
+  // open refresh holds the route counted — keyed by project number. The rows AND the index below are
+  // projected from this one map, so a row and the board (which consumes the index) cannot disagree.
+  const holdCounts = refreshHoldCounts === null || refreshHoldCounts === undefined
+    ? null
+    : { ready: refreshHoldCounts.ready === true, byProjectNo: refreshHoldCounts.byProjectNo instanceof Map ? refreshHoldCounts.byProjectNo : new Map() }
+  const pendingUnion = new Map(pending.byProjectNo)
+  if (holdCounts) {
+    for (const [no, n] of holdCounts.byProjectNo) {
+      if (Number.isInteger(n) && n > 0) pendingUnion.set(no, (pendingUnion.get(no) || 0) + n)
+    }
+  }
+  const pendingUnionOf = (no) => pendingUnion.get(no) || 0
 
   // THE SECOND STORE — AND THE ONE SWITCH THAT DECIDES WHETHER IT IS READ AT ALL.
   //
@@ -570,7 +603,7 @@ async function listOperatorProjectDirectory({
       openExceptionCount: counts.openExceptionCount,
       heldLineCount: counts.heldLineCount,
       readyLineCount: counts.readyLineCount,
-      pendingDecisionCount: rowProjectNo ? (pending.byProjectNo.get(rowProjectNo) || 0) : 0,
+      pendingDecisionCount: rowProjectNo ? pendingUnionOf(rowProjectNo) : 0,
     }
     if (!unioned) return row
     const pullFacts = rowProjectNo ? pullScan.byProjectNo.get(rowProjectNo) : undefined
@@ -593,6 +626,22 @@ async function listOperatorProjectDirectory({
       row.archived = registry ? registry.status === 'archived' : null
       row.pulledRowCount = registry && Number.isInteger(registry.rowCount) ? registry.rowCount : null
       row.missingComponentsCount = registry && Number.isInteger(registry.missingComponentsCount) ? registry.missingComponentsCount : null
+      // 8(c): the hold count alone (the union above folds it into pendingDecisionCount), the pending reviews, and the
+      // closed blocked token — null for a not-governed or settled-complete project, never a guessed 「可以导出」.
+      if (refreshFacts) {
+        const facts = rowProjectNo && refreshFacts.byProjectNo instanceof Map ? refreshFacts.byProjectNo.get(rowProjectNo) : undefined
+        row.openRefreshHoldCount = holdCounts && holdCounts.ready && rowProjectNo ? (holdCounts.byProjectNo.get(rowProjectNo) || 0) : null
+        if (refreshFacts.ready !== true) {
+          row.pendingReviewCount = null
+          row.refreshBlocked = 'unreadable'
+        } else if (!facts) {
+          row.pendingReviewCount = 0
+          row.refreshBlocked = null
+        } else {
+          row.pendingReviewCount = Number.isInteger(facts.pendingReviewCount) ? facts.pendingReviewCount : null
+          row.refreshBlocked = typeof facts.refreshBlocked === 'string' ? facts.refreshBlocked : null
+        }
+      }
     }
     return row
   }
@@ -681,7 +730,9 @@ async function listOperatorProjectDirectory({
     // gate that did was deleted when the owner ruled against project ownership (2026-09-06), and it
     // took its `archiveEmpty` opt-in with it.
     directoryReady: projectSheet !== null,
-    ledgerReady: pending.ready,
+    // PR-5: both pending-work ledgers answered (the confirmation ledger, and — when the route consulted
+    // it — the refresh hold table); an unreadable hold table is `false`, never "zero holds".
+    ledgerReady: pending.ready && (holdCounts === null || holdCounts.ready === true),
     // ─────────────────────────────────────────────────────────────────────────
     // THE UNION'S OWN KEYS — PRESENT ONLY UNDER `includePullTargets` (核验裁决 r3).
     //
@@ -773,8 +824,8 @@ async function listOperatorProjectDirectory({
     // set is frozen and asserted (S-02a). Making either default would be an unreviewed widening of a
     // value-bearing response projection — the index's KEYS are customer project numbers — so only a
     // caller that asks gets it, and the route's default shape is unchanged by construction.
-    ...(includePendingIndex ? { pendingByProjectNo: pending.byProjectNo } : {}),
-    ...(includePendingCounts ? { pendingCountsByProjectNo: pendingCountsObject(pending.byProjectNo) } : {}),
+    ...(includePendingIndex ? { pendingByProjectNo: pendingUnion } : {}),
+    ...(includePendingCounts ? { pendingCountsByProjectNo: pendingCountsObject(pendingUnion) } : {}),
     projects,
   }
 }
@@ -791,6 +842,7 @@ module.exports = {
   OPERATOR_PROJECT_SOURCE_MVP,
   OPERATOR_PROJECT_SOURCE_PULL_TARGET,
   PREP_LINE_EXPORT_AUDIT_ACTION,
+  PREP_LINE_EXPORT_REFUSED_MODE,
   PROJECT_OBJECT_ID,
   StockPreparationOperatorDirectoryError,
   StockPreparationProjectReadsError,

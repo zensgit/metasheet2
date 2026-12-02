@@ -1,14 +1,99 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { createApp, nextTick, ref, type App } from 'vue'
+import { compileStyle, parse } from 'vue/compiler-sfc'
 import { ElMessageBox } from 'element-plus'
 import DirectoryManagementView from '../src/views/DirectoryManagementView.vue'
+import DirectoryOperationResults from '../src/components/directory/DirectoryOperationResults.vue'
+import { directoryManagementKey, type useDirectoryManagement } from '../src/components/directory/useDirectoryManagement'
 import AttendanceDingTalkMicroappHelpView from '../src/views/AttendanceDingTalkMicroappHelpView.vue'
+
+const directoryStyleSources = import.meta.glob<string>([
+  '../src/views/DirectoryManagementView.vue',
+  '../src/components/directory/Directory*.vue',
+  '!../src/components/directory/DirectoryDeprovisionEvidencePanel.vue',
+  '!../src/components/directory/DirectoryIntegrationIdentityPanel.vue',
+  '!../src/components/directory/DirectoryOptionPicker.vue',
+], { eager: true, query: '?raw', import: 'default' })
+
+const directoryStyleComponents: Record<string, object> = {
+  '../src/views/DirectoryManagementView.vue': DirectoryManagementView,
+  ...import.meta.glob<object>('../src/components/directory/Directory*.vue', { eager: true, import: 'default' }),
+}
+
+function compileDirectoryStyle(filename: string, source: string): string {
+  const style = parse(source).descriptor.styles.find((entry) => entry.src?.endsWith('directory-admin.css'))
+  expect(style).toBeDefined()
+  expect(style?.scoped).toBe(true)
+  const scopeId = Reflect.get(directoryStyleComponents[filename], '__scopeId') as string | undefined
+  expect(scopeId).toMatch(/^data-v-/)
+  const stylesheetUrl = new URL(style!.src!, new URL(filename, import.meta.url))
+  const compiled = compileStyle({
+    source: readFileSync(fileURLToPath(stylesheetUrl), 'utf8'),
+    filename,
+    id: scopeId!,
+    scoped: style?.scoped,
+  })
+  expect(compiled.errors).toEqual([])
+  return compiled.code
+}
 
 const apiFetchMock = vi.fn()
 
 vi.mock('../src/utils/api', () => ({
   apiFetch: (...args: unknown[]) => apiFetchMock(...args),
 }))
+
+function scopesSharedDirectoryStylesheet(source: string): boolean {
+  return /<style\b[^>]*\sscoped\b[^>]*\bsrc=["'][^"']*directory-admin\.css["']/.test(source)
+}
+
+describe('directory component style isolation', () => {
+  it('covers the view and every extracted section', () => {
+    expect(Object.keys(directoryStyleSources)).toEqual(expect.arrayContaining([
+      '../src/views/DirectoryManagementView.vue',
+      '../src/components/directory/DirectoryAccountsSection.vue',
+    ]))
+  })
+
+  it('includes every directory block that scopes the shared stylesheet', () => {
+    const webRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+    const directoryDir = join(webRoot, 'src/components/directory')
+    const componentSources = readdirSync(directoryDir)
+      .filter((name) => name.startsWith('Directory') && name.endsWith('.vue'))
+      .filter((name) => scopesSharedDirectoryStylesheet(readFileSync(join(directoryDir, name), 'utf8')))
+      .map((name) => `../src/components/directory/${name}`)
+    const viewSource = readFileSync(join(webRoot, 'src/views/DirectoryManagementView.vue'), 'utf8')
+    const expected = [
+      ...(scopesSharedDirectoryStylesheet(viewSource) ? ['../src/views/DirectoryManagementView.vue'] : []),
+      ...componentSources,
+    ].sort()
+    expect(Object.keys(directoryStyleSources).sort()).toEqual(expected)
+  })
+
+  it.each(Object.entries(directoryStyleSources))('keeps shared styles scoped in %s', (filename, source) => {
+    const stylesheet = document.createElement('style')
+    const inside = document.createElement('button')
+    const outside = document.createElement('button')
+    stylesheet.textContent = compileDirectoryStyle(filename, source)
+    inside.className = 'directory-admin__button'
+    inside.setAttribute(Reflect.get(directoryStyleComponents[filename], '__scopeId'), '')
+    outside.className = 'directory-admin__button'
+    document.body.append(inside, outside)
+    const outsideBackground = getComputedStyle(outside).backgroundColor
+    document.head.append(stylesheet)
+    try {
+      expect(getComputedStyle(inside).backgroundColor).toBe('rgb(29, 78, 216)')
+      expect(getComputedStyle(outside).backgroundColor).toBe(outsideBackground)
+    } finally {
+      stylesheet.remove()
+      inside.remove()
+      outside.remove()
+    }
+  })
+})
 
 async function flushUi(cycles = 6): Promise<void> {
   for (let index = 0; index < cycles; index += 1) {
@@ -227,7 +312,7 @@ function createTestResultPayload(overrides: Record<string, unknown> = {}) {
       summary: {
         code: 'scope_or_root_misconfigured',
         title: '通讯录范围或根部门疑似配置不当',
-        nextAction: '请检查应用「通讯录管理」权限范围是否覆盖全员，并确认根部门 ID 是否正确。',
+        nextAction: '请按预期的同步范围核对应用通讯录权限范围与根部门 ID；正常的叶子部门或小范围目录也可能出现此结果。本次只验证了已抽样的接口，未验证全员可见范围、所有成员详情或扫码登录。',
       },
       warnings: [
         '根部门 1 未返回任何子部门。',
@@ -238,6 +323,131 @@ function createTestResultPayload(overrides: Record<string, unknown> = {}) {
   }
 }
 
+function createApiErrorResponse(message: string) {
+  return createJsonResponse({ ok: false, error: { code: 'INTERNAL_ERROR', message } }, 500)
+}
+
+// Review-queue fixtures for the batch follow-up tests: a pending row without a recommendation
+// (手动 / admit), a pending row with one (推荐), and an inactive linked row (停权).
+function createManualPendingReviewItem(id: string, name: string, accountOverrides: Record<string, unknown> = {}) {
+  return {
+    kind: 'pending_binding',
+    reason: '目录成员尚未绑定本地用户。',
+    account: createAccount({ id, name, externalUserId: `ext-${id}`, ...accountOverrides }),
+    recommendations: [],
+    recommendationStatus: {
+      code: 'no_exact_match',
+      message: '未命中唯一的邮箱或手机号精确匹配，请人工搜索本地用户。',
+    },
+    flags: { missingUnionId: false, missingOpenId: false },
+    actionable: { canBatchUnbind: false, canConfirmRecommendation: false },
+  }
+}
+
+function createRecommendedPendingReviewItem(id: string, name: string, localUser: Record<string, unknown>, accountOverrides: Record<string, unknown> = {}) {
+  return {
+    kind: 'pending_binding',
+    reason: '目录成员尚未绑定本地用户。',
+    account: createAccount({ id, name, externalUserId: `ext-${id}`, ...accountOverrides }),
+    recommendations: [{
+      localUser: { ...localUser, role: 'user', isActive: true },
+      reasons: ['email'],
+    }],
+    recommendationStatus: {
+      code: 'recommended',
+      message: '已命中唯一精确候选，可直接确认推荐绑定。',
+    },
+    flags: { missingUnionId: false, missingOpenId: false },
+    actionable: { canBatchUnbind: false, canConfirmRecommendation: true },
+  }
+}
+
+function createInactiveLinkedReviewItem(id: string, name: string, localUser: Record<string, unknown>) {
+  return {
+    kind: 'inactive_linked',
+    reason: '目录成员已停用，但仍绑定本地用户，需要停权处理。',
+    account: createAccount({
+      id,
+      name,
+      externalUserId: `ext-${id}`,
+      isActive: false,
+      linkStatus: 'linked',
+      matchStrategy: 'external_identity',
+      localUser,
+    }),
+    recommendations: [],
+    recommendationStatus: null,
+    flags: { missingUnionId: false, missingOpenId: false },
+    actionable: { canBatchUnbind: true, canConfirmRecommendation: false },
+  }
+}
+
+function createLinkedAccount(id: string, name: string, localUser: Record<string, unknown>) {
+  return createAccount({ id, name, externalUserId: `ext-${id}`, linkStatus: 'linked', matchStrategy: 'manual_admin', localUser })
+}
+
+function readReviewCheckboxes(container: HTMLElement) {
+  return Array.from(container.querySelectorAll('.directory-admin__review-item .directory-admin__review-select input[type="checkbox"]')) as HTMLInputElement[]
+}
+
+function findReviewCheckbox(container: HTMLElement, name: string) {
+  return readReviewCheckboxes(container).find((checkbox) => checkbox.closest('.directory-admin__review-item')?.textContent?.includes(name))
+}
+
+function setReviewChecked(container: HTMLElement, name: string, checked: boolean) {
+  const checkbox = findReviewCheckbox(container, name)
+  if (!checkbox) throw new Error(`Review checkbox not found: ${name}`)
+  checkbox.checked = checked
+  checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+function setBindingDraft(container: HTMLElement, name: string, value: string) {
+  const item = Array.from(container.querySelectorAll('.directory-admin__review-item')).find((row) => row.textContent?.includes(name))
+  const input = item?.querySelector('input[placeholder="例如 user-123 或 alpha@example.com"]')
+  if (!(input instanceof HTMLInputElement)) throw new Error(`Binding input not found: ${name}`)
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function findButtonByLabel(container: HTMLElement, label: string) {
+  return Array.from(container.querySelectorAll('button')).find((button) => button.textContent?.trim().startsWith(label))
+}
+
+function clickButton(container: HTMLElement, label: string) {
+  const button = findButtonByLabel(container, label)
+  if (!button) throw new Error(`Button not found: ${label}`)
+  button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+}
+
+// The six requests the view makes on mount with one integration selected.
+function mockInitialLoad(reviewItems: Record<string, unknown>[], accounts: Record<string, unknown>[]) {
+  apiFetchMock
+    .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [createIntegration()] } }))
+    .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [] } }))
+    .mockResolvedValueOnce(createJsonResponse(createScheduleSnapshotPayload()))
+    .mockResolvedValueOnce(createJsonResponse(createAlertListPayload([])))
+    .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload(reviewItems)))
+    .mockResolvedValueOnce(createJsonResponse(createAccountListPayload(accounts)))
+}
+
+// The three reloads a batch action issues, in request order; a string stands for a 500 with that message.
+function mockBatchReload(responses: {
+  integrations?: string
+  reviewItems: Record<string, unknown>[] | string
+  accounts: Record<string, unknown>[] | string
+}) {
+  apiFetchMock
+    .mockResolvedValueOnce(typeof responses.integrations === 'string'
+      ? createApiErrorResponse(responses.integrations)
+      : createJsonResponse({ ok: true, data: { items: [createIntegration()] } }))
+    .mockResolvedValueOnce(typeof responses.reviewItems === 'string'
+      ? createApiErrorResponse(responses.reviewItems)
+      : createJsonResponse(createReviewItemsPayload(responses.reviewItems)))
+    .mockResolvedValueOnce(typeof responses.accounts === 'string'
+      ? createApiErrorResponse(responses.accounts)
+      : createJsonResponse(createAccountListPayload(responses.accounts)))
+}
+
 describe('DirectoryManagementView', () => {
   let app: App<Element> | null = null
   let container: HTMLDivElement | null = null
@@ -245,7 +455,9 @@ describe('DirectoryManagementView', () => {
   let scrollIntoViewMock = vi.fn()
 
   beforeEach(() => {
+    window.history.replaceState({}, '', '/admin/directory')
     apiFetchMock.mockReset()
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     scrollIntoViewMock = vi.fn()
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
       configurable: true,
@@ -266,6 +478,848 @@ describe('DirectoryManagementView', () => {
     window.history.replaceState({}, '', '/')
     app = null
     container = null
+    vi.restoreAllMocks()
+  })
+
+  it('groups the nine integration actions once by purpose without changing their enabled state', async () => {
+    mockInitialLoad([], [])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    const groups = [
+      ['directory-connection-settings', ['保存变更', '测试连通性']],
+      ['directory-notification-settings', ['测试工作通知', '保存 Agent ID']],
+      ['directory-approval-settings', ['生成随机密钥', '保存对外访问地址']],
+      ['directory-sync-actions', ['预览同步', '手动同步', '后台同步']],
+    ] as const
+    for (const [testId, labels] of groups) {
+      const group = container!.querySelector(`[data-testid="${testId}"]`)!
+      expect(group).toBeInstanceOf(HTMLElement)
+      for (const label of labels) {
+        expect(Array.from(container!.querySelectorAll('button')).filter((button) => button.textContent?.trim() === label)).toHaveLength(1)
+        expect(findButtonByLabel(group as HTMLElement, label)).toBeTruthy()
+      }
+    }
+    expect(findButtonByLabel(container!, '保存 Agent ID')?.disabled).toBe(true)
+    expect(findButtonByLabel(container!, '手动同步')?.disabled).toBe(false)
+    expect(findButtonByLabel(container!, '生成随机密钥')?.classList.contains('directory-admin__button--danger')).toBe(true)
+    expect(container!.querySelector('#directory-panel-sync [data-testid="directory-sync-actions"]')).not.toBeNull()
+    expect(container!.querySelector('#directory-panel-settings [data-testid="directory-connection-settings"]')).not.toBeNull()
+  })
+
+  it('shows overview cards with explicit count scopes instead of subtracting incompatible totals', async () => {
+    apiFetchMock
+      .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [createIntegration({
+        stats: { departmentCount: 12, accountCount: 1, linkedCount: 88, pendingLinkCount: 4, lastRunStatus: 'completed' },
+      })] } }))
+      .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [] } }))
+      .mockResolvedValueOnce(createJsonResponse(createScheduleSnapshotPayload()))
+      .mockResolvedValueOnce(createJsonResponse(createAlertListPayload([
+        { id: 'alert-overview', level: 'warning', code: 'TEST_ALERT', message: 'Test alert', createdAt: '2026-04-08T01:00:00Z', acknowledgedAt: null },
+      ])))
+      .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([])))
+      .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([
+        createAccount(),
+        createAccount({ id: 'pending', linkStatus: 'pending' }),
+      ], { total: 50 })))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    const cards = container!.querySelector('[data-testid="directory-overview-cards"]')!
+    expect(cards.querySelectorAll('article')).toHaveLength(8)
+    const numbers = Array.from(cards.querySelectorAll('strong')).map((node) => node.textContent)
+    expect(numbers.slice(0, 5)).toEqual(['12', '1', '88', '4', '1'])
+    expect(cards.textContent).toContain('不是全量统计')
+    expect(cards.textContent).toContain('自动同步已启用')
+    expect(cards.textContent).toContain('待确认 1 条')
+    expect(cards.textContent).toContain('TEST_ALERT')
+    expect(apiFetchMock).toHaveBeenCalledTimes(6)
+  })
+
+  it.each(['loading', 'out-of-order'])('keeps overview data bound to its current integration during %s responses', async (mode) => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const slowId = mode === 'loading' ? 'dir-2' : 'dir-1'
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/admin/directory/integrations') {
+        return createJsonResponse({ ok: true, data: { items: [createIntegration({ name: 'Alpha' }), createIntegration({ id: 'dir-2', name: 'Beta' })] } })
+      }
+      const id = url.includes('/dir-2/') ? 'dir-2' : 'dir-1'
+      if (id === slowId && /\/(accounts|alerts|schedule)[?]?/.test(url)) await pending
+      if (url.includes('/accounts?')) {
+        return createJsonResponse(createAccountListPayload(
+          Array.from({ length: id === 'dir-1' ? 3 : 1 }, (_, index) => createAccount({ id: `${id}-${index}` })),
+        ))
+      }
+      if (url.includes('/alerts?')) {
+        return createJsonResponse(createAlertListPayload([{ id, code: id === 'dir-1' ? 'A_ONLY' : 'B_ONLY', level: 'warning', createdAt: '2026-04-08T01:00:00Z', acknowledgedAt: null }]))
+      }
+      if (url.includes('/schedule')) return createJsonResponse(createScheduleSnapshotPayload({ syncEnabled: id === 'dir-1', observationStatus: id === 'dir-1' ? 'awaiting_first_run' : 'disabled' }))
+      return createJsonResponse({ ok: true, data: { items: [], total: 0 } })
+    })
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const unmatched = () => container!.querySelector('[data-overview="unmatched"] strong')?.textContent
+    const alerts = () => container!.querySelector('[data-overview="alerts"]')?.textContent
+    if (mode === 'loading') expect(unmatched()).toBe('3')
+    const beta = Array.from(container!.querySelectorAll<HTMLButtonElement>('.directory-admin__item')).find((button) => button.textContent?.includes('用途：Beta'))!
+    expect(beta).toBeTruthy()
+    beta.click()
+    await flushUi()
+    if (mode === 'loading') {
+      expect(unmatched()).toBe('加载中...')
+      expect(alerts()).toContain('加载中...')
+      expect(alerts()).not.toContain('A_ONLY')
+    } else {
+      expect(unmatched()).toBe('1')
+      expect(alerts()).toContain('B_ONLY')
+    }
+    release()
+    await flushUi(12)
+    expect(unmatched()).toBe('1')
+    expect(alerts()).toContain('B_ONLY')
+    expect(alerts()).not.toContain('A_ONLY')
+    expect(container!.querySelector('[data-overview="schedule"]')?.textContent).toContain('仅手动同步')
+  })
+
+  it('ignores an earlier member search when a newer search in the same integration has finished', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/admin/directory/integrations') return createJsonResponse({ ok: true, data: { items: [createIntegration()] } })
+      if (url.includes('/accounts?')) {
+        if (!url.includes('q=newer')) await pending
+        return createJsonResponse(createAccountListPayload([createAccount({ name: url.includes('q=newer') ? 'Newer result' : 'Stale result', linkStatus: url.includes('q=newer') ? 'linked' : 'unmatched' })]))
+      }
+      if (url.includes('/schedule')) return createJsonResponse(createScheduleSnapshotPayload())
+      return createJsonResponse({ ok: true, data: { items: [], total: 0 } })
+    })
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const search = container!.querySelector<HTMLInputElement>('input[placeholder="搜索姓名 / 邮箱 / 手机 / 钉钉 ID / 本地用户"]')!
+    search.value = 'newer'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    search.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    await flushUi()
+    expect(container!.querySelector('[data-overview="unmatched"] strong')?.textContent).toBe('0')
+    expect(container!.querySelector('.directory-admin__account-head strong')?.textContent).toBe('Newer result')
+    release()
+    await flushUi()
+    expect(container!.querySelector('[data-overview="unmatched"] strong')?.textContent).toBe('0')
+    expect(container!.querySelector('.directory-admin__account-head strong')?.textContent).toBe('Newer result')
+  })
+
+  it.each([200, 404, 'network'] as const)('does not restore an obsolete deep-link focus after reset (result %s)', async (status) => {
+    window.history.replaceState({}, '', '/admin/directory?integrationId=dir-1&accountId=late-account')
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/admin/directory/integrations') return createJsonResponse({ ok: true, data: { items: [createIntegration({ name: 'Alpha' }), createIntegration({ id: 'dir-2', name: 'Beta' })] } })
+      if (url === '/api/admin/directory/accounts/late-account') {
+        await pending
+        if (status === 'network') throw new Error('Obsolete navigation read failed')
+        return createJsonResponse({ ok: status === 200, data: { account: createAccount({ id: 'late-account', externalUserId: 'obsolete-query' }) } }, status)
+      }
+      if (url.includes('/schedule')) return createJsonResponse({ ok: true, data: { snapshot: null } })
+      return createJsonResponse({ ok: true, data: { items: [], total: 0 } })
+    })
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    clickButton(container!, '新建集成')
+    await flushUi()
+    release()
+    await flushUi()
+    expect(container!.textContent).not.toContain('Obsolete navigation read failed')
+    expect(container!.querySelector('.directory-admin__focus-card')).toBeNull()
+    expect(container!.querySelector('.directory-admin__route-banner')).toBeNull()
+    const beta = Array.from(container!.querySelectorAll<HTMLButtonElement>('.directory-admin__item')).find((button) => button.textContent?.includes('用途：Beta'))!
+    beta.click()
+    await flushUi()
+    const search = container!.querySelector<HTMLInputElement>('input[placeholder="搜索姓名 / 邮箱 / 手机 / 钉钉 ID / 本地用户"]')!
+    expect(search.value).toBe('')
+    expect(apiFetchMock.mock.calls.some(([url]) => String(url).includes('q=obsolete-query'))).toBe(false)
+    expect(container!.querySelector('.directory-admin__focus-card')).toBeNull()
+    expect(container!.querySelector('.directory-admin__route-banner')).toBeNull()
+  })
+
+  it('recovers the created integration and loads its detail after the first list refresh fails', async () => {
+    const created = createIntegration({ id: 'dir-new', name: '新建测试集成' })
+    const member = createAccount({ integrationId: created.id, name: '新集成成员' })
+    apiFetchMock
+      .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [] } }))
+      .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { integration: created } }))
+      .mockResolvedValueOnce(createApiErrorResponse('列表暂不可用'))
+      .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [createIntegration(), created] } }))
+      .mockImplementation(async (url: string) => {
+        if (url.includes('/accounts?')) return createJsonResponse(createAccountListPayload([member]))
+        if (url.includes('/schedule')) return createJsonResponse(createScheduleSnapshotPayload({ integrationId: created.id }))
+        if (url.includes('/alerts?')) return createJsonResponse(createAlertListPayload([]))
+        if (url.includes('/review-items')) return createJsonResponse(createReviewItemsPayload([]))
+        return createJsonResponse({ ok: true, data: { items: [] } })
+      })
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    clickButton(container!, '新建集成')
+    await flushUi()
+    clickButton(container!, '创建集成')
+    await flushUi()
+    expect(apiFetchMock.mock.calls[1]).toEqual(['/api/admin/directory/integrations', expect.objectContaining({ method: 'POST' })])
+    expect(findButtonByLabel(container!, '重试加载集成')).toBeDefined()
+    expect(apiFetchMock).toHaveBeenCalledTimes(3)
+    clickButton(container!, '重试加载集成')
+    await flushUi()
+    expect(findAccountsSection(container!).textContent).toContain('新集成成员')
+    expect(container!.querySelector('[data-overview="unmatched"] strong')?.textContent).toBe('1')
+    expect(container!.querySelector('[data-overview="alerts"] strong')?.textContent).toBe('0')
+    expect(container!.querySelector('[data-overview="schedule"] strong')?.textContent).toBe('等待首次自动触发')
+    const detailUrls = apiFetchMock.mock.calls.slice(4).map(([url]) => String(url))
+    expect(detailUrls).toHaveLength(5)
+    expect(detailUrls.every((url) => url.startsWith('/api/admin/directory/integrations/dir-new/'))).toBe(true)
+  })
+
+  it('shows failed overview reads as unavailable rather than successful zero counts', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/admin/directory/integrations') return createJsonResponse({ ok: true, data: { items: [createIntegration()] } })
+      if (url.includes('/accounts?') || url.includes('/alerts?') || url.includes('/schedule')) return createJsonResponse({ ok: false, error: { code: 'TEST_READ_FAILED', message: 'Read failed' } }, 503)
+      return createJsonResponse({ ok: true, data: { items: [], total: 0 } })
+    })
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('[data-overview="unmatched"] strong')?.textContent).toBe('加载失败')
+    expect(container!.querySelector('[data-overview="alerts"] strong')?.textContent).toBe('加载失败')
+    expect(container!.querySelector('[data-overview="schedule"] strong')?.textContent).toBe('加载失败')
+    expect(container!.querySelector('[data-overview="alerts"] small')).toBeNull()
+  })
+
+  it('renders key regeneration in a scoped warning color rather than the base button color', async () => {
+    mockInitialLoad([], [])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const stylesheet = document.createElement('style')
+    stylesheet.textContent = Object.entries(directoryStyleSources).map(([filename, source]) => compileDirectoryStyle(filename, source)).join('\n')
+    document.head.append(stylesheet)
+    try {
+      const button = findButtonByLabel(container!, '生成随机密钥')!
+      expect(getComputedStyle(button).color).toBe('rgb(185, 28, 28)')
+      expect(getComputedStyle(button).backgroundColor).toBe('rgb(254, 242, 242)')
+      expect(getComputedStyle(button).borderTopColor).toBe('rgb(185, 28, 28)')
+    } finally {
+      stylesheet.remove()
+    }
+  })
+
+  it('filters account states on the current page without changing requests, totals or review selection', async () => {
+    const items = [
+      createAccount({ id: 'linked', name: 'Linked', linkStatus: 'linked', reviewNote: 'unbound by admin', localUser: { id: 'linked-user', name: 'Linked' } }),
+      createAccount({ id: 'pending', name: 'Pending', linkStatus: 'pending' }),
+      createAccount({ id: 'unmatched', name: 'Unmatched' }),
+      createAccount({ id: 'manual', name: 'Manual', linkStatus: 'pending', reviewNote: 'unbound by admin', reviewedBy: null }),
+      createAccount({ id: 'reviewed', name: 'Reviewed', reviewedBy: 'admin-1' }),
+    ]
+    mockInitialLoad([], items)
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const initialCalls = apiFetchMock.mock.calls.length
+    const filter = container!.querySelector<HTMLSelectElement>('[aria-label="本页成员状态"]')!
+    expect(Array.from(filter.options).map((option) => option.value)).toEqual(['all', 'linked', 'pending', 'unmatched', 'manual_unbound'])
+    const expected = [
+      ['linked', ['Linked']],
+      ['pending', ['Pending', 'Manual']],
+      ['unmatched', ['Unmatched', 'Reviewed']],
+      ['manual_unbound', ['Manual']],
+      ['all', ['Linked', 'Pending', 'Unmatched', 'Manual', 'Reviewed']],
+    ] as const
+    for (const [state, names] of expected) {
+      filter.value = state
+      filter.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+      expect(Array.from(container!.querySelectorAll('.directory-admin__account-head strong')).map((node) => node.textContent)).toEqual(names)
+    }
+    expect(apiFetchMock).toHaveBeenCalledTimes(initialCalls)
+    expect(container!.querySelector('.directory-admin__pagination')?.textContent).toContain('/ 5')
+    expect(container!.querySelector('[data-testid="directory-account-filter-scope"]')?.textContent).toContain('不改变分页总数或待处理批量选择')
+    const more = container!.querySelector<HTMLDetailsElement>('.directory-admin__account-more')!
+    expect(more.open).toBe(false)
+    expect(more.querySelector('summary')?.textContent).toBe('更多操作')
+    expect(findButtonByLabel(more, '解除绑定')).not.toBeNull()
+  })
+
+  it('distinguishes an empty current-page state match from an empty directory and resets the filter for a new draft', async () => {
+    mockInitialLoad([], [createAccount()])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const filter = container!.querySelector<HTMLSelectElement>('[aria-label="本页成员状态"]')!
+    filter.value = 'linked'
+    filter.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(container!.textContent).toContain('当前页没有符合状态的成员')
+    expect(container!.querySelector('.directory-admin__pagination')?.textContent).toContain('/ 1')
+    clickButton(container!, '新建集成')
+    await flushUi()
+    expect(container!.querySelector('#directory-panel-settings')?.getAttribute('style')).not.toContain('display: none')
+    expect(apiFetchMock).toHaveBeenCalledTimes(6)
+  })
+
+  it('clears all three one-time credential results without persistence or requests', async () => {
+    const packets = [{ userId: 'packet-user', name: 'Packet', username: 'packet', temporaryPassword: 'Test-only-password', onboarding: null }]
+    const context = {
+      manualAdmissionResult: ref<Record<string, unknown> | null>({ userId: 'manual-user', accountId: 'manual-account', integrationId: 'dir-1', accountName: 'Manual', username: 'manual', bound: true, temporaryPassword: 'Test-only-manual' }),
+      autoAdmissionOnboardingPackets: ref([...packets]),
+      batchAdmissionOnboardingPackets: ref([...packets]),
+      buildUserManagementLocation: () => '/admin/users',
+      clearManualAdmissionResult: () => { context.manualAdmissionResult.value = null },
+      clearAutoAdmissionOnboardingPackets: () => { context.autoAdmissionOnboardingPackets.value = [] },
+      clearBatchAdmissionOnboardingPackets: () => { context.batchAdmissionOnboardingPackets.value = [] },
+    }
+    const storage = vi.spyOn(Storage.prototype, 'setItem')
+    const locationBefore = window.location.href
+    app = createApp(DirectoryOperationResults)
+    app.provide(directoryManagementKey, context as unknown as ReturnType<typeof useDirectoryManagement>)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelectorAll('[data-testid="directory-operation-results"]')).toHaveLength(1)
+    expect(container!.querySelectorAll('.directory-admin__progress-card')).toHaveLength(3)
+    expect(container!.textContent).toContain('Test-only-password')
+    clickButton(container!, '关闭全部结果')
+    await flushUi()
+    expect(container!.querySelector('[data-testid="directory-operation-results"]')).toBeNull()
+    expect(context.manualAdmissionResult.value).toBeNull()
+    expect(context.autoAdmissionOnboardingPackets.value).toEqual([])
+    expect(context.batchAdmissionOnboardingPackets.value).toEqual([])
+    expect(container!.textContent).not.toContain('Test-only')
+    expect(storage).not.toHaveBeenCalled()
+    expect(apiFetchMock).not.toHaveBeenCalled()
+    expect(window.location.href).toBe(locationBefore)
+  })
+
+  it('labels each operation result with the integration that produced it', async () => {
+    const context = {
+      manualAdmissionResult: ref<Record<string, unknown> | null>({
+        userId: 'manual-user',
+        accountId: 'manual-account',
+        integrationId: 'dir-north',
+        integrationName: 'North Integration',
+        accountName: 'North Member',
+        username: 'north',
+        bound: true,
+        temporaryPassword: 'North-Password',
+      }),
+      autoAdmissionOnboardingPackets: ref([{
+        userId: 'auto-user',
+        name: 'South Member',
+        username: 'south',
+        temporaryPassword: 'South-Password',
+        integrationName: 'South Integration',
+        onboarding: null,
+      }]),
+      batchAdmissionOnboardingPackets: ref([{
+        userId: 'batch-user',
+        name: 'Unlabeled Batch',
+        username: 'batch',
+        temporaryPassword: 'Batch-Password',
+        onboarding: null,
+      }]),
+      buildUserManagementLocation: () => '/admin/users',
+      clearManualAdmissionResult: () => { context.manualAdmissionResult.value = null },
+      clearAutoAdmissionOnboardingPackets: () => { context.autoAdmissionOnboardingPackets.value = [] },
+      clearBatchAdmissionOnboardingPackets: () => { context.batchAdmissionOnboardingPackets.value = [] },
+    }
+    app = createApp(DirectoryOperationResults)
+    app.provide(directoryManagementKey, context as unknown as ReturnType<typeof useDirectoryManagement>)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('[data-testid="directory-operation-result-manual-integration"]')?.textContent).toContain('所属集成：North Integration')
+    expect(container!.querySelector('[data-testid="directory-operation-result-auto-integration"]')?.textContent).toContain('所属集成：South Integration')
+    expect(container!.querySelector('[data-testid="directory-operation-result-batch-integration"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="directory-operation-result-integration"]')).toBeNull()
+  })
+
+  it('styles the mounted view and extracted sections without styling outside elements', async () => {
+    mockInitialLoad([], [])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    const stylesheet = document.createElement('style')
+    stylesheet.textContent = Object.entries(directoryStyleSources).map(([filename, source]) => compileDirectoryStyle(filename, source)).join('\n')
+    const outside = document.createElement('button')
+    outside.className = 'directory-admin__button'
+    document.body.append(outside)
+    const outsideBackground = getComputedStyle(outside).backgroundColor
+    document.head.append(stylesheet)
+    try {
+      const pageButton = container!.querySelector<HTMLButtonElement>('header button.directory-admin__button:not(.directory-admin__button--secondary)')!
+      const formInput = container!.querySelector<HTMLInputElement>('.directory-admin__form-grid .directory-admin__input')!
+      const integrationDetail = container!.querySelector<HTMLElement>('.directory-admin__item small')!
+      expect(getComputedStyle(pageButton).backgroundColor).toBe('rgb(29, 78, 216)')
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await nextTick()
+      const syncPanel = container!.querySelector<HTMLElement>('#directory-panel-sync')!
+      expect(getComputedStyle(syncPanel).display).toBe('flex')
+      expect(getComputedStyle(syncPanel).gap).toBe('20px')
+      expect(getComputedStyle(formInput).borderTopWidth).toBe('1px')
+      expect(getComputedStyle(formInput).borderTopColor).toBe('rgb(203, 213, 225)')
+      expect(getComputedStyle(integrationDetail).color).toBe('rgb(71, 85, 105)')
+      expect(getComputedStyle(outside).backgroundColor).toBe(outsideBackground)
+    } finally {
+      stylesheet.remove()
+      outside.remove()
+    }
+  })
+
+  it('changes detail tabs without reloading data and restores the selected tab from the URL', async () => {
+    window.history.replaceState({}, '', '/admin/directory?tab=organization&keep=one#tree')
+    mockInitialLoad([], [])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('#directory-tab-organization')?.getAttribute('aria-selected')).toBe('true')
+    const requestCount = apiFetchMock.mock.calls.length
+    const nameInput = container!.querySelector<HTMLInputElement>('.directory-admin__form-grid input')!
+    nameInput.value = 'draft-name'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    for (const tab of ['accounts', 'settings', 'sync', 'organization']) {
+      container!.querySelector<HTMLButtonElement>(`#directory-tab-${tab}`)!.click()
+      await flushUi(2)
+      expect(container!.querySelector(`#directory-tab-${tab}`)?.getAttribute('aria-selected')).toBe('true')
+      expect(getComputedStyle(container!.querySelector<HTMLElement>(`#directory-panel-${tab}`)!).display).not.toBe('none')
+    }
+    expect(apiFetchMock).toHaveBeenCalledTimes(requestCount)
+    expect(nameInput.value).toBe('draft-name')
+    expect(window.location.search).toContain('tab=organization')
+    expect(window.location.search).toContain('keep=one')
+    expect(window.location.hash).toBe('#tree')
+    app.unmount()
+    mockInitialLoad([], [])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('#directory-tab-organization')?.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('returns to the overview tab when the tab query is not a directory tab', async () => {
+    window.history.replaceState({}, '', '/admin/directory?tab=not-a-directory-tab&keep=1')
+    mockInitialLoad([], [])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('#directory-tab-overview')?.getAttribute('aria-selected')).toBe('true')
+    expect(getComputedStyle(container!.querySelector<HTMLElement>('#directory-panel-overview')!).display).not.toBe('none')
+    expect(getComputedStyle(container!.querySelector<HTMLElement>('#directory-panel-settings')!).display).toBe('none')
+    expect(getComputedStyle(container!.querySelector<HTMLElement>('#directory-panel-accounts')!).display).toBe('none')
+    expect(getComputedStyle(container!.querySelector<HTMLElement>('#directory-panel-sync')!).display).toBe('none')
+    expect(window.location.search).toContain('tab=not-a-directory-tab')
+    expect(window.location.search).toContain('keep=1')
+  })
+
+  it('supports keyboard tab navigation and opens settings when creating an integration', async () => {
+    mockInitialLoad([], [])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const overview = container!.querySelector<HTMLButtonElement>('#directory-tab-overview')!
+    overview.focus()
+    overview.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flushUi(2)
+    expect(document.activeElement?.id).toBe('directory-tab-accounts')
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    await flushUi(2)
+    expect(document.activeElement?.id).toBe('directory-tab-settings')
+    expect(window.location.search).toContain('tab=settings')
+    clickButton(container!, '新建集成')
+    await flushUi(2)
+    expect(container!.querySelector('#directory-tab-settings')?.getAttribute('aria-selected')).toBe('true')
+    expect(getComputedStyle(container!.querySelector<HTMLElement>('#directory-panel-settings')!).display).not.toBe('none')
+  })
+
+  it('keeps integration name order and selection after saving and separates paused and unknown states', async () => {
+    const zeta = createIntegration({ id: 'dir-z', name: 'Zeta' })
+    const alpha = createIntegration({ id: 'dir-a', name: 'Alpha' })
+    const paused = createIntegration({ id: 'dir-p', name: 'Paused', status: 'paused' })
+    const unknown = createIntegration({ id: 'dir-u', name: 'Unknown', status: 'inactive' })
+    let items = [zeta, paused, unknown, alpha]
+    apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+      if (options?.method === 'PUT') {
+        items = [unknown, alpha, paused, zeta]
+        return createJsonResponse({ ok: true, data: { integration: zeta } })
+      }
+      return createJsonResponse({ ok: true, data: { items: url === '/api/admin/directory/integrations' ? items : [] } })
+    })
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const readNames = () => Array.from(container!.querySelectorAll('.directory-admin__item')).map((item) => item.querySelector('span')?.textContent)
+    expect(readNames()).toEqual(['用途：Alpha', '用途：Zeta', '用途：Unknown', '用途：Paused'])
+    const pausedGroup = container!.querySelector<HTMLDetailsElement>('.directory-admin__integration-group:is(details)')!
+    expect(pausedGroup.open).toBe(false)
+    expect(pausedGroup.querySelector('[data-testid="directory-integration-status"]')?.textContent).toBe('已暂停')
+    expect(container!.querySelectorAll('[data-testid="directory-integration-status"]')[2].textContent).toBe('状态未知')
+    container!.querySelector<HTMLButtonElement>('#directory-tab-settings')!.click()
+    clickButton(container!, '保存变更')
+    await flushUi(16)
+    expect(apiFetchMock).toHaveBeenCalledWith('/api/admin/directory/integrations/dir-z', expect.objectContaining({ method: 'PUT' }))
+    expect(readNames()).toEqual(['用途：Alpha', '用途：Zeta', '用途：Unknown', '用途：Paused'])
+    expect(container!.querySelector('.directory-admin__item--active')?.textContent).toContain('用途：Zeta')
+    pausedGroup.open = true
+    pausedGroup.querySelector<HTMLButtonElement>('button')!.click()
+    await flushUi()
+    expect(container!.querySelector('.directory-admin__item--active')?.textContent).toContain('用途：Paused')
+  })
+
+  it('cancels a single unbind without sending a request or changing the account', async () => {
+    mockInitialLoad([], [createLinkedAccount('account-1', 'linked-member', { id: 'user-1', name: 'Member', email: 'member@example.com' })])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const requests = apiFetchMock.mock.calls.length
+    const accountBefore = container!.querySelector('.directory-admin__account')!.textContent
+    vi.mocked(ElMessageBox.confirm).mockRejectedValueOnce('cancel')
+    clickButton(container!, '解除绑定')
+    await flushUi()
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      expect.stringContaining('已登录的会话不会被结束'),
+      '确认解除绑定',
+      expect.objectContaining({ confirmButtonText: '确认解除绑定', cancelButtonText: '取消' }),
+    )
+    expect(apiFetchMock).toHaveBeenCalledTimes(requests)
+    expect(container!.querySelector('.directory-admin__account')?.textContent).toBe(accountBefore)
+  })
+
+  it('explains a second unbind while the first request is pending', async () => {
+    const local = { id: 'user-a', name: 'Member', email: 'member@example.com' }
+    mockInitialLoad([], [
+      createLinkedAccount('account-a', 'first member', local),
+      createLinkedAccount('account-b', 'second member', { ...local, id: 'user-b' }),
+    ])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    let finish!: (response: unknown) => void
+    apiFetchMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    const [first, second] = Array.from(findAccountsSection(container!).querySelectorAll<HTMLElement>('.directory-admin__account'))
+    clickButton(first, '解除绑定')
+    await flushUi()
+    clickButton(second, '解除绑定')
+    await flushUi()
+    expect(container!.textContent).toContain('已有解绑操作正在处理，请稍后再试')
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(apiFetchMock.mock.calls.filter(([url]) => String(url).endsWith('/unbind')).map(([url]) => url)).toEqual([
+      '/api/admin/directory/accounts/account-a/unbind',
+    ])
+    finish(createApiErrorResponse('操作结束'))
+    await flushUi()
+  })
+
+  it('explains a review-queue deprovision while another unbind is still pending', async () => {
+    const local = { id: 'user-a', name: 'Member', email: 'member@example.com' }
+    mockInitialLoad(
+      [createInactiveLinkedReviewItem('account-review', 'review member', { ...local, id: 'user-review' })],
+      [createLinkedAccount('account-a', 'first member', local)],
+    )
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    let finish!: (response: unknown) => void
+    apiFetchMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    clickButton(findAccountsSection(container!), '解除绑定')
+    await flushUi()
+    clickButton(container!, '停权处理')
+    await flushUi()
+    expect(container!.textContent).toContain('已有解绑操作正在处理，请稍后再试')
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(apiFetchMock.mock.calls.filter(([url]) => String(url).endsWith('/unbind')).map(([url]) => url)).toEqual([
+      '/api/admin/directory/accounts/account-a/unbind',
+    ])
+    finish(createApiErrorResponse('操作结束'))
+    await flushUi()
+  })
+
+  it('cancels a batch unbind without sending a request or clearing the selection', async () => {
+    const item = createInactiveLinkedReviewItem('account-1', 'inactive-member', { id: 'user-1', name: 'Member', email: 'member@example.com' })
+    mockInitialLoad([item], [])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const checkbox = readReviewCheckboxes(container!)[0]
+    expect(checkbox).toBeDefined()
+    checkbox.checked = true
+    checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi(2)
+    const requests = apiFetchMock.mock.calls.length
+    vi.mocked(ElMessageBox.confirm).mockRejectedValueOnce('cancel')
+    clickButton(container!, '批量停权处理')
+    await flushUi()
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(expect.stringContaining('组织成员身份'), '确认解除绑定', expect.any(Object))
+    expect(apiFetchMock).toHaveBeenCalledTimes(requests)
+    expect(checkbox.checked).toBe(true)
+  })
+
+  it.each(['single', 'batch'])('does not submit a delayed %s unbind after the context changes', async (kind) => {
+    const localUser = { id: 'user-1', name: 'Member', email: 'member@example.com' }
+    mockInitialLoad(
+      [createInactiveLinkedReviewItem('account-1', 'inactive-member', localUser)],
+      [createLinkedAccount('account-1', 'linked-member', localUser)],
+    )
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    if (kind === 'batch') {
+      const checkbox = readReviewCheckboxes(container!)[0]
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi(2)
+    }
+    let confirm!: (value: never) => void
+    vi.mocked(ElMessageBox.confirm).mockReturnValueOnce(new Promise((resolve) => { confirm = resolve }))
+    const requests = apiFetchMock.mock.calls.length
+    clickButton(container!, kind === 'single' ? '解除绑定' : '批量停权处理')
+    await flushUi(2)
+    clickButton(container!, '新建集成')
+    confirm('confirm' as never)
+    await flushUi()
+    expect(apiFetchMock).toHaveBeenCalledTimes(requests)
+    expect(container!.textContent).toContain('页面上下文已变化')
+  })
+
+  it.each(['single', 'batch'])('does not submit a delayed %s unbind after unmounting', async (kind) => {
+    const localUser = { id: 'user-1', name: 'Member', email: 'member@example.com' }
+    mockInitialLoad(
+      [createInactiveLinkedReviewItem('account-1', 'inactive-member', localUser)],
+      [createLinkedAccount('account-1', 'linked-member', localUser)],
+    )
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    if (kind === 'batch') {
+      const checkbox = readReviewCheckboxes(container!)[0]
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi(2)
+    }
+    let confirm!: (value: never) => void
+    vi.mocked(ElMessageBox.confirm).mockReturnValueOnce(new Promise((resolve) => { confirm = resolve }))
+    const requests = apiFetchMock.mock.calls.length
+    clickButton(container!, kind === 'single' ? '解除绑定' : '批量停权处理')
+    await flushUi(2)
+    app.unmount()
+    app = null
+    confirm('confirm' as never)
+    await flushUi()
+    expect(apiFetchMock).toHaveBeenCalledTimes(requests)
+  })
+
+  it('freezes batch targets and the grant option before asking for confirmation', async () => {
+    const localUser = { id: 'user-1', name: 'Member', email: 'member@example.com' }
+    mockInitialLoad([createInactiveLinkedReviewItem('account-1', 'inactive-member', localUser)], [])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const checkbox = readReviewCheckboxes(container!)[0]
+    checkbox.checked = true
+    checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi(2)
+    let confirm!: (value: never) => void
+    vi.mocked(ElMessageBox.confirm).mockReturnValueOnce(new Promise((resolve) => { confirm = resolve }))
+    clickButton(container!, '批量停权处理')
+    await flushUi(2)
+    const grantOption = Array.from(container!.querySelectorAll('label')).find((label) => label.textContent?.includes('停权时同时关闭钉钉登录'))!.querySelector<HTMLInputElement>('input')!
+    grantOption.checked = false
+    grantOption.dispatchEvent(new Event('change', { bubbles: true }))
+    checkbox.checked = false
+    checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [], updatedCount: 1, failedCount: 0 } }))
+    mockBatchReload({ reviewItems: [], accounts: [] })
+    confirm('confirm' as never)
+    await flushUi(12)
+    expect(apiFetchMock).toHaveBeenCalledWith('/api/admin/directory/accounts/batch-unbind', {
+      method: 'POST',
+      body: JSON.stringify({ accountIds: ['account-1'], disableDingTalkGrant: true }),
+    })
+  })
+
+  it('shows member deep links even when an incoming URL requests another tab', async () => {
+    const account = createAccount()
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/admin/directory/integrations') return createJsonResponse({ ok: true, data: { items: [createIntegration()] } })
+      if (url === '/api/admin/directory/accounts/account-1') return createJsonResponse({ ok: true, data: { account } })
+      if (url.includes('/accounts?')) return createJsonResponse(createAccountListPayload([account]))
+      if (url.includes('/review-items')) return createJsonResponse(createReviewItemsPayload([]))
+      return createJsonResponse({ ok: true, data: { items: [] } })
+    })
+    window.history.replaceState({}, '', '/admin/directory?tab=review&integrationId=dir-1&accountId=account-1')
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(12)
+    expect(container!.querySelector('#directory-tab-accounts')?.getAttribute('aria-selected')).toBe('true')
+    expect(getComputedStyle(container!.querySelector<HTMLElement>('#directory-panel-accounts')!).display).not.toBe('none')
+    container!.querySelector<HTMLButtonElement>('#directory-tab-review')!.click()
+    await flushUi(2)
+    expect(new URL(window.location.href).searchParams.has('accountId')).toBe(false)
+    expect(container!.querySelector('#directory-tab-review')?.getAttribute('aria-selected')).toBe('true')
+    window.history.pushState({}, '', '/admin/directory?tab=settings&integrationId=dir-1&accountId=account-1')
+    await flushUi(12)
+    expect(container!.querySelector('#directory-tab-accounts')?.getAttribute('aria-selected')).toBe('true')
+    expect(getComputedStyle(container!.querySelector<HTMLElement>('#directory-panel-accounts')!).display).not.toBe('none')
+    const requests = apiFetchMock.mock.calls.length
+    window.history.replaceState({}, '', '/admin/directory?tab=review&integrationId=dir-1&accountId=account-1')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await flushUi(2)
+    expect(new URL(window.location.href).searchParams.get('tab')).toBe('accounts')
+    expect(container!.querySelector('#directory-tab-accounts')?.getAttribute('aria-selected')).toBe('true')
+    expect(apiFetchMock).toHaveBeenCalledTimes(requests)
+  })
+
+  it('distinguishes loading, list failure and confirmed empty, and allows a read-only retry', async () => {
+    let finish!: (value: unknown) => void
+    apiFetchMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.textContent).toContain('正在加载目录集成')
+    expect(container!.textContent).not.toContain('暂无目录集成')
+
+    finish(createJsonResponse({ error: { code: 'DIRECTORY_LIST_FAILED', message: 'Failed to load directory integrations' } }, 500))
+    await flushUi()
+    expect(container!.querySelector('[data-testid="directory-list-error"]')?.textContent).toContain('无法确认当前集成')
+    expect(container!.textContent).not.toContain('暂无目录集成')
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [] } }))
+    container!.querySelector<HTMLButtonElement>('[data-testid="directory-list-error"] button')!.click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="directory-list-error"]')).toBeNull()
+    expect(container!.textContent).toContain('暂无目录集成')
+    expect(apiFetchMock.mock.calls).toEqual([
+      ['/api/admin/directory/integrations'],
+      ['/api/admin/directory/integrations'],
+    ])
+  })
+
+  it.each(['network', 'malformed'])('does not interpret a %s failure as an empty integration list', async (kind) => {
+    if (kind === 'network') apiFetchMock.mockRejectedValue(new Error('network failed'))
+    else apiFetchMock.mockResolvedValue(createJsonResponse({ ok: true, data: {} }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('[data-testid="directory-list-error"]')).not.toBeNull()
+    expect(container!.textContent).not.toContain('暂无目录集成')
+  })
+
+  it.each([null, '合成企业'])('labels the enterprise name, Corp ID and local organization separately (%s)', async (corpName) => {
+    const integration = createIntegration({ orgId: 'synthetic-org' })
+    apiFetchMock.mockImplementation(async (url: string) => createJsonResponse({ ok: true, data: {
+      items: url === '/api/admin/directory/integrations'
+        ? [{ ...integration, config: { ...integration.config, corpName } }] : [],
+    } }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const item = container!.querySelector('.directory-admin__item')!
+    expect(item.textContent).toContain(`钉钉 · ${corpName || '企业名称未提供'}`)
+    expect(item.textContent).toContain('应用名称未提供')
+    expect(item.textContent).toContain('身份：未核验')
+    expect(item.textContent).toContain('Corp ID：dingcorp')
+    expect(item.textContent).toContain('本地组织：synthetic-org')
+    expect(container!.querySelector<HTMLInputElement>('input[placeholder="填写已确认的企业名称"]')?.value).toBe(corpName || '')
+    expect(apiFetchMock.mock.calls.every((call) => call.length === 1)).toBe(true)
+  })
+
+  it.each(['verified', 'mismatch', 'unverified'])('shows enterprise, application and independent identity status (%s)', async (identityStatus) => {
+    const base = createIntegration({ syncEnabled: false })
+    const integration = { ...base, config: { ...base.config, corpName: '合成企业', appName: '合成应用', identityStatus,
+      identityVerification: identityStatus === 'unverified' ? null : { appCorpId: 'other-synthetic-corp', appCorpName: '应用所属企业', checkedAt: '2026-10-30T00:00:00Z' },
+    } }
+    apiFetchMock.mockImplementation(async (url: string) => createJsonResponse({ ok: true, data: { items: url === '/api/admin/directory/integrations' ? [integration] : [] } }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const item = container!.querySelector('.directory-admin__item')!
+    expect(item.querySelector('strong')?.textContent).toContain('合成企业')
+    expect(item.textContent).toContain('应用：合成应用')
+    expect(item.textContent).toContain('用途：DingTalk CN')
+    expect(item.textContent).toContain('自动同步：关闭')
+    expect(item.querySelector('[data-testid="directory-identity-status"]')?.textContent).toContain(identityStatus === 'verified' ? '管理员已核验' : identityStatus === 'mismatch' ? '企业与应用归属不一致' : '未核验')
+    expect(item.querySelector('[role="alert"]') !== null).toBe(identityStatus === 'mismatch')
+    expect(apiFetchMock.mock.calls.every((call) => call.length === 1)).toBe(true)
+  })
+
+  it.each([null, '合成企业'])('omits an unchanged enterprise name on unrelated saves (%s)', async (corpName) => {
+    const base = createIntegration()
+    const integration = { ...base, config: { ...base.config, corpName } }
+    apiFetchMock.mockImplementation(async (url: string) => createJsonResponse({ ok: true, data: {
+      items: url === '/api/admin/directory/integrations' ? [integration] : [],
+    } }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.trim() === '保存变更')!.click()
+    await flushUi()
+    const writes = apiFetchMock.mock.calls.filter((call) => call[1]?.method)
+    expect(writes).toHaveLength(1)
+    expect(JSON.parse(writes[0][1].body)).not.toHaveProperty('corpName')
+  })
+
+  it.each([' 新企业 ', ''])('sends enterprise name changes only on explicit form save (%s)', async (name) => {
+    const base = createIntegration()
+    const integration = { ...base, config: { ...base.config, corpName: '原企业' } }
+    apiFetchMock.mockImplementation(async (url: string) => createJsonResponse({ ok: true, data: {
+      items: url === '/api/admin/directory/integrations' ? [integration] : [],
+    } }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const nameInput = container!.querySelector<HTMLInputElement>('input[placeholder="填写已确认的企业名称"]')!
+    nameInput.value = name
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(apiFetchMock.mock.calls.every((call) => call.length === 1)).toBe(true)
+    Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.trim() === '保存变更')!.click()
+    await flushUi()
+    const writes = apiFetchMock.mock.calls.filter((call) => call[1]?.method)
+    expect(writes).toHaveLength(1)
+    expect(writes[0][0]).toBe('/api/admin/directory/integrations/dir-1')
+    expect(writes[0][1].method).toBe('PUT')
+    expect(JSON.parse(writes[0][1].body)).toMatchObject({ corpName: name.trim(), corpId: integration.corpId, syncEnabled: integration.syncEnabled })
   })
 
   it('offers server OAuth configuration guidance before a directory integration exists', async () => {
@@ -304,7 +1358,7 @@ describe('DirectoryManagementView', () => {
     [
       'available',
       { success: true, data: { available: true, unavailableReason: null, missingEnv: [] } },
-      '当前钉钉登录：可用。',
+      '登录配置检查：配置检查通过，尚未验证实际扫码、身份关联及账号授权。',
     ],
     [
       'several missing',
@@ -316,27 +1370,27 @@ describe('DirectoryManagementView', () => {
           missingEnv: ['DINGTALK_CLIENT_ID|DINGTALK_APP_KEY', 'private-secret-value', 'DINGTALK_REDIRECT_URI'],
         },
       },
-      '当前钉钉登录：不可用，缺少服务端环境变量 DINGTALK_CLIENT_ID（或 DINGTALK_APP_KEY）、DINGTALK_REDIRECT_URI；DINGTALK_REDIRECT_URI 须与钉钉开放平台的登录回调地址一致。',
+      '登录配置检查：未通过，缺少服务端环境变量 DINGTALK_CLIENT_ID（或 DINGTALK_APP_KEY）、DINGTALK_REDIRECT_URI；DINGTALK_REDIRECT_URI 须与钉钉开放平台的登录回调地址一致。',
     ],
     [
       'older backend without missingEnv',
       { success: true, data: { available: false, unavailableReason: 'missing_client_secret' } },
-      '当前钉钉登录：不可用，缺少服务端环境变量 DINGTALK_CLIENT_SECRET（或 DINGTALK_APP_SECRET）。',
+      '登录配置检查：未通过，缺少服务端环境变量 DINGTALK_CLIENT_SECRET（或 DINGTALK_APP_SECRET）。',
     ],
     [
       'corp not allowed',
       { success: true, data: { available: false, unavailableReason: 'corp_not_allowed', missingEnv: [], corpId: 'private-corp-value' } },
-      '当前钉钉登录：不可用，企业白名单未放行，请检查 DINGTALK_CORP_ID 与 DINGTALK_ALLOWED_CORP_IDS。',
+      '登录配置检查：未通过，企业白名单未放行，请检查 DINGTALK_CORP_ID 与 DINGTALK_ALLOWED_CORP_IDS。',
     ],
     [
       'unknown reason',
       { success: true, data: { available: false, unavailableReason: 'unexpected-private-value' } },
-      '当前钉钉登录：不可用。',
+      '登录配置检查：未通过，服务端钉钉登录当前不可用。',
     ],
     [
       'probe failure',
       { success: false, error: 'private-error-value' },
-      '当前钉钉登录：无法获取状态，请稍后重试。',
+      '登录配置检查：无法获取检查结果，请稍后重试。',
     ],
   ])('#6467 login probe button reports %s', async (_label, probePayload, expected) => {
     apiFetchMock.mockImplementation(async (url: string) => (
@@ -361,6 +1415,62 @@ describe('DirectoryManagementView', () => {
     for (const value of ['private-secret-value', 'private-corp-value', 'private-error-value', 'unexpected-private-value']) {
       expect(container!.textContent).not.toContain(value)
     }
+  })
+
+  it('names the login probe a configuration check, shows a loading state, and words a pass as configuration-only', async () => {
+    let resolveProbe: (value: unknown) => void = () => undefined
+    apiFetchMock.mockImplementation((url: string) => (
+      url === '/api/auth/dingtalk/launch?probe=1'
+        ? new Promise((resolve) => { resolveProbe = resolve })
+        : Promise.resolve(createJsonResponse({ ok: true, data: { items: [] } }))
+    ))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app, true)
+    app.mount(container!)
+    await flushUi()
+
+    const button = container!.querySelector<HTMLButtonElement>('[data-testid="dingtalk-login-probe-button"]')!
+    expect(button.textContent?.trim()).toBe('登录配置检查')
+    expect(button.disabled).toBe(false)
+    // Mounting the page sent no probe request.
+    expect(apiFetchMock.mock.calls.filter(([url]) => url === '/api/auth/dingtalk/launch?probe=1')).toHaveLength(0)
+
+    button.click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="dingtalk-login-probe-status"]')?.textContent).toBe('正在进行登录配置检查…')
+    expect(button.disabled).toBe(true)
+    button.click()
+    await flushUi()
+    // A second click while busy does not send another request.
+    expect(apiFetchMock.mock.calls.filter(([url]) => url === '/api/auth/dingtalk/launch?probe=1')).toHaveLength(1)
+
+    resolveProbe(createJsonResponse({ success: true, data: { available: true, unavailableReason: null, missingEnv: [] } }))
+    await flushUi()
+    const text = container!.querySelector('[data-testid="dingtalk-login-probe-status"]')?.textContent ?? ''
+    expect(text).toBe('登录配置检查：配置检查通过，尚未验证实际扫码、身份关联及账号授权。')
+    expect(container!.textContent).not.toContain('登录：可用')
+    expect(button.disabled).toBe(false)
+    // Only the configuration probe ran: no sign-in, callback or other login request.
+    expect(apiFetchMock.mock.calls.map(([url]) => url).filter((url) => String(url).startsWith('/api/auth/'))).toEqual([
+      '/api/auth/dingtalk/launch?probe=1',
+    ])
+  })
+
+  it('reports a failed configuration check when the probe request itself fails', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/auth/dingtalk/launch?probe=1') throw new TypeError('private-network-detail')
+      return createJsonResponse({ ok: true, data: { items: [] } })
+    })
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app, true)
+    app.mount(container!)
+    await flushUi()
+
+    container!.querySelector<HTMLButtonElement>('[data-testid="dingtalk-login-probe-button"]')!.click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="dingtalk-login-probe-status"]')?.textContent).toBe('登录配置检查：无法获取检查结果，请稍后重试。')
+    expect(container!.textContent).not.toContain('private-network-detail')
+    expect(container!.querySelector<HTMLButtonElement>('[data-testid="dingtalk-login-probe-button"]')!.disabled).toBe(false)
   })
 
   it('renders the linked OAuth help without fetching or editing credentials', async () => {
@@ -1915,6 +3025,16 @@ describe('DirectoryManagementView', () => {
     expect(container?.textContent).toContain('https://example.com/invite/abc')
     expect(container?.textContent).toContain('请使用邀请链接加入平台')
     expect(container?.textContent).toContain('已创建本地用户并完成绑定')
+    expect(container!.querySelector('[data-testid="directory-operation-results"]')).not.toBeNull()
+    app.unmount()
+    mockInitialLoad([], [])
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('[data-testid="directory-operation-results"]')).toBeNull()
+    expect(container!.textContent).not.toContain('Temp#123456')
+    expect(container!.textContent).not.toContain('https://example.com/invite/abc')
   })
 
   it('supports no-email manual admission with username/mobile and shows temporary-password onboarding', async () => {
@@ -2312,7 +3432,7 @@ describe('DirectoryManagementView', () => {
     expect(container?.textContent).not.toContain(LOGIN_NAME_RULE_ZH)
   })
 
-  it('focuses a reviewed account and quick-binds it from the accounts banner', async () => {
+  it.each([false, true])('focuses a reviewed account and quick-binds it with visible grant=%s', async (enableGrant) => {
     apiFetchMock
       .mockResolvedValueOnce(createJsonResponse({
         ok: true,
@@ -2453,7 +3573,19 @@ describe('DirectoryManagementView', () => {
     const focusedAccountBindInput = focusedAccount?.querySelector('input[placeholder="例如 user-123 或 alpha@example.com"]') as HTMLInputElement | null
     expect(focusedAccountBindInput?.value).toBe('alpha@example.com')
 
-    const quickBindButton = Array.from(focusCard?.querySelectorAll('button') ?? []).find((button) => button.textContent?.includes('绑定当前成员'))
+    const focusedRow = container!.querySelector('.directory-admin__account--focused')!
+    const quickBindButton = focusedRow.querySelector<HTMLButtonElement>('[data-testid="directory-focused-bind"]')!
+    const targetInput = focusedRow.querySelector('input[placeholder="例如 user-123 或 alpha@example.com"]')!
+    const grantInput = focusedRow.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(targetInput.closest('details')).toBeNull()
+    expect(grantInput.closest('details')).toBeNull()
+    expect(quickBindButton.closest('.directory-admin__form-grid')).toBe(targetInput.closest('.directory-admin__form-grid'))
+    expect(quickBindButton.closest('.directory-admin__form-grid')).toBe(grantInput.closest('.directory-admin__form-grid'))
+    expect(focusCard?.querySelector('[data-testid="directory-focused-bind"]')).toBeNull()
+    expect(grantInput.checked).toBe(true)
+    grantInput.checked = enableGrant
+    grantInput.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
     expect(quickBindButton).toBeTruthy()
     quickBindButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await flushUi(8)
@@ -2464,7 +3596,7 @@ describe('DirectoryManagementView', () => {
         method: 'POST',
         body: JSON.stringify({
           localUserRef: 'alpha@example.com',
-          enableDingTalkGrant: true,
+          enableDingTalkGrant: enableGrant,
         }),
       }),
     )
@@ -2531,6 +3663,13 @@ describe('DirectoryManagementView', () => {
 
     const userLink = Array.from(container!.querySelectorAll('a')).find((candidate) => candidate.textContent?.includes('前往用户管理'))
     expect(userLink?.getAttribute('href')).toBe('/admin/users?userId=user-1&source=directory-sync&integrationId=dir-1&accountId=account-focus')
+    const destination = userLink!.getAttribute('href')!
+    const requests = apiFetchMock.mock.calls.length
+    window.history.pushState({}, '', destination)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await flushUi()
+    expect(window.location.pathname + window.location.search).toBe(destination)
+    expect(apiFetchMock).toHaveBeenCalledTimes(requests)
   })
 
   it('clears stale focus and shows a specific error when query targets a missing integration', async () => {
@@ -2643,7 +3782,7 @@ describe('DirectoryManagementView', () => {
     expect(retainButton).toBeTruthy()
     retainButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await flushUi(4)
-    expect(window.location.search).toBe('?integrationId=dir-1')
+    expect(window.location.search).toBe('?integrationId=dir-1&tab=accounts')
     expect(container?.textContent).toContain('已保留当前目录上下文 DingTalk CN')
     expect(findAccountsSection(container!).querySelector('.directory-admin__route-banner')).toBeNull()
   })
@@ -3931,8 +5070,26 @@ describe('DirectoryManagementView', () => {
           items: [createIntegration()],
         },
       }))
+      // Realistic reload: the committed row left the queue; the failed row is unchanged.
       .mockResolvedValueOnce(createJsonResponse(
-        createReviewItemsPayload([]),
+        createReviewItemsPayload([
+          {
+            kind: 'pending_binding',
+            reason: '目录成员尚未绑定本地用户。',
+            account: createAccount({
+              id: 'account-2',
+              name: '成员二',
+              externalUserId: '0447654442691175',
+            }),
+            flags: {
+              missingUnionId: true,
+              missingOpenId: false,
+            },
+            actionable: {
+              canBatchUnbind: false,
+            },
+          },
+        ]),
       ))
       .mockResolvedValueOnce(createJsonResponse(
         createAccountListPayload([
@@ -4011,6 +5168,14 @@ describe('DirectoryManagementView', () => {
     const statusEl = container!.querySelector('.directory-admin__status')
     expect(statusEl).toBeTruthy()
     expect(statusEl?.className).toContain('directory-admin__status--error')
+
+    // The failed row (draft kept) is re-selected for retry; it is already visible under 需人工处理,
+    // so the view is not switched.
+    expect(findButtonByLabel(container!, '需人工处理')?.className).toContain('directory-admin__button--active')
+    expect(findButtonByLabel(container!, '全部待绑定')?.className).not.toContain('directory-admin__button--active')
+    expect(readReviewCheckboxes(container!)).toHaveLength(1)
+    expect(findReviewCheckbox(container!, '成员二')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '批量绑定')?.textContent).toContain('批量绑定 (1)')
   })
 
   it('batch-confirms recommended pending bindings', async () => {
@@ -4337,8 +5502,41 @@ describe('DirectoryManagementView', () => {
           items: [createIntegration()],
         },
       }))
+      // Realistic reload: the committed row left the queue; the failed row is unchanged.
       .mockResolvedValueOnce(createJsonResponse(
-        createReviewItemsPayload([]),
+        createReviewItemsPayload([
+          {
+            kind: 'pending_binding',
+            reason: '目录成员尚未绑定本地用户。',
+            account: createAccount({
+              id: 'account-2',
+              name: '成员二',
+              externalUserId: '0447654442691175',
+            }),
+            recommendations: [{
+              localUser: {
+                id: 'user-2',
+                email: 'beta@example.com',
+                name: 'Beta',
+                role: 'user',
+                isActive: true,
+              },
+              reasons: ['mobile'],
+            }],
+            recommendationStatus: {
+              code: 'recommended',
+              message: '已命中唯一精确候选，可直接确认推荐绑定。',
+            },
+            flags: {
+              missingUnionId: false,
+              missingOpenId: false,
+            },
+            actionable: {
+              canBatchUnbind: false,
+              canConfirmRecommendation: true,
+            },
+          },
+        ]),
       ))
       .mockResolvedValueOnce(createJsonResponse(
         createAccountListPayload([
@@ -4824,6 +6022,224 @@ describe('DirectoryManagementView', () => {
     expect(reviewCardsAfterManualFilter.join(' ')).toContain('人工成员')
     expect(reviewCardsAfterManualFilter.join(' ')).toContain('未命中唯一的邮箱或手机号精确匹配，请人工搜索本地用户。')
     expect(reviewCardsAfterManualFilter.join(' ')).not.toContain('可推荐成员')
+  })
+
+  it('does not bulk-select a row the admin just unbound when the reload still recommends it', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    mockInitialLoad([], [createLinkedAccount('account-1', '解绑成员', alpha)])
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        account: createAccount({
+          id: 'account-1',
+          name: '解绑成员',
+          externalUserId: 'ext-account-1',
+          linkStatus: 'unmatched',
+          matchStrategy: 'manual_unbound',
+          reviewedBy: 'admin-1',
+          reviewNote: 'unbound by admin',
+        }),
+      },
+    }))
+    // The reload proposes the same local user again for the account that was just unbound; the
+    // account keeps the fixed note the server writes on an admin unbind.
+    mockBatchReload({
+      reviewItems: [
+        createRecommendedPendingReviewItem('account-1', '解绑成员', alpha, {
+          linkStatus: 'unmatched',
+          matchStrategy: 'manual_unbound',
+          reviewedBy: 'admin-1',
+          reviewNote: 'unbound by admin',
+        }),
+        createRecommendedPendingReviewItem('account-2', '成员二', beta),
+      ],
+      accounts: [
+        createAccount({ id: 'account-1', name: '解绑成员', linkStatus: 'unmatched', matchStrategy: 'manual_unbound', reviewedBy: 'admin-1', reviewNote: 'unbound by admin' }),
+        createAccount({ id: 'account-2', name: '成员二' }),
+      ],
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    clickButton(container!, '解除绑定')
+    await flushUi(12)
+
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      '/api/admin/directory/accounts/account-1/unbind',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    // Default pre-selection after the reload: only the other recommended row.
+    expect(findButtonByLabel(container!, '可推荐处理')?.className).toContain('directory-admin__button--active')
+    expect(readReviewCheckboxes(container!)).toHaveLength(2)
+    expect(findReviewCheckbox(container!, '解绑成员')?.checked).toBe(false)
+    expect(findReviewCheckbox(container!, '成员二')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '选择可推荐')?.textContent).toContain('选择可推荐 (1)')
+    expect(findButtonByLabel(container!, '选择当前筛选')?.textContent).toContain('选择当前筛选 (1)')
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (1)')
+
+    // The bulk buttons do not pick it either.
+    clickButton(container!, '清空选择')
+    await flushUi(2)
+    clickButton(container!, '选择可推荐')
+    await flushUi(2)
+    expect(findReviewCheckbox(container!, '解绑成员')?.checked).toBe(false)
+    expect(findReviewCheckbox(container!, '成员二')?.checked).toBe(true)
+    clickButton(container!, '选择当前筛选')
+    await flushUi(2)
+    expect(findReviewCheckbox(container!, '解绑成员')?.checked).toBe(false)
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (1)')
+
+    // The per-row checkbox still works for it.
+    setReviewChecked(container!, '解绑成员', true)
+    await flushUi(2)
+    expect(findReviewCheckbox(container!, '解绑成员')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (2)')
+  })
+
+  it('keeps the default bulk selection for recommended rows that do not carry an active unbind note', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    const gamma = { id: 'user-3', email: 'gamma@example.com', name: 'Gamma' }
+    const delta = { id: 'user-4', email: 'delta@example.com', name: 'Delta' }
+    mockInitialLoad(
+      [
+        // Bound by an admin (or unbound and then bound again, which clears the note), later made
+        // non-linked by an identity ambiguity: the reviewer is kept, the note is empty.
+        createRecommendedPendingReviewItem('account-1', '歧义成员', alpha, {
+          linkStatus: 'unmatched',
+          matchStrategy: 'none',
+          reviewedBy: 'admin-1',
+          reviewNote: null,
+        }),
+        // Unbound by an admin, then a sync proposed the same user again: the note is kept.
+        createRecommendedPendingReviewItem('account-2', '同步成员', beta, {
+          linkStatus: 'pending',
+          matchStrategy: 'email',
+          reviewedBy: 'admin-1',
+          reviewNote: 'unbound by admin',
+          localUser: beta,
+        }),
+        // The note alone is not enough: a row whose link is currently linked is not excluded.
+        createRecommendedPendingReviewItem('account-3', '链接成员', gamma, {
+          linkStatus: 'linked',
+          matchStrategy: 'external_identity',
+          reviewedBy: 'admin-1',
+          reviewNote: 'unbound by admin',
+        }),
+        createRecommendedPendingReviewItem('account-4', '正常成员', delta),
+      ],
+      [
+        createAccount({ id: 'account-1', name: '歧义成员' }),
+        createAccount({ id: 'account-2', name: '同步成员' }),
+        createAccount({ id: 'account-3', name: '链接成员' }),
+        createAccount({ id: 'account-4', name: '正常成员' }),
+      ],
+    )
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    expect(findButtonByLabel(container!, '可推荐处理')?.className).toContain('directory-admin__button--active')
+    expect(readReviewCheckboxes(container!)).toHaveLength(4)
+    expect(findReviewCheckbox(container!, '歧义成员')?.checked).toBe(true)
+    expect(findReviewCheckbox(container!, '同步成员')?.checked).toBe(false)
+    expect(findReviewCheckbox(container!, '链接成员')?.checked).toBe(true)
+    expect(findReviewCheckbox(container!, '正常成员')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '选择可推荐')?.textContent).toContain('选择可推荐 (3)')
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (3)')
+  })
+
+  it('does not bulk-select an inactive recommended row but still lets the admin check it by hand', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    mockInitialLoad(
+      [
+        createRecommendedPendingReviewItem('account-1', '停用成员', alpha, { isActive: false }),
+        createRecommendedPendingReviewItem('account-2', '正常成员', beta),
+      ],
+      [
+        createAccount({ id: 'account-1', name: '停用成员', isActive: false }),
+        createAccount({ id: 'account-2', name: '正常成员' }),
+      ],
+    )
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    expect(findReviewCheckbox(container!, '停用成员')?.checked).toBe(false)
+    expect(findReviewCheckbox(container!, '正常成员')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '选择可推荐')?.textContent).toContain('选择可推荐 (1)')
+    expect(findButtonByLabel(container!, '选择当前筛选')?.textContent).toContain('选择当前筛选 (1)')
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (1)')
+
+    setReviewChecked(container!, '停用成员', true)
+    await flushUi(2)
+    expect(findReviewCheckbox(container!, '停用成员')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (2)')
+  })
+
+  it('applies the inactive and unbind exclusions to 选择当前筛选 only on pending rows, not on inactive linked rows', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    const gamma = { id: 'user-3', email: 'gamma@example.com', name: 'Gamma' }
+    const delta = { id: 'user-4', email: 'delta@example.com', name: 'Delta' }
+    mockInitialLoad(
+      [
+        createRecommendedPendingReviewItem('account-1', '推荐成员', alpha),
+        createRecommendedPendingReviewItem('account-2', '停用推荐', beta, { isActive: false }),
+        createRecommendedPendingReviewItem('account-3', '解绑推荐', gamma, {
+          linkStatus: 'unmatched',
+          matchStrategy: 'manual_unbound',
+          reviewedBy: 'admin-1',
+          reviewNote: 'unbound by admin',
+        }),
+        createManualPendingReviewItem('account-4', '人工成员'),
+        createManualPendingReviewItem('account-5', '解绑人工', {
+          linkStatus: 'unmatched',
+          matchStrategy: 'manual_unbound',
+          reviewedBy: 'admin-1',
+          reviewNote: 'unbound by admin',
+        }),
+        createInactiveLinkedReviewItem('account-6', '停权成员', delta),
+      ],
+      [
+        createAccount({ id: 'account-1', name: '推荐成员' }),
+        createAccount({ id: 'account-2', name: '停用推荐', isActive: false }),
+        createAccount({ id: 'account-3', name: '解绑推荐' }),
+        createAccount({ id: 'account-4', name: '人工成员' }),
+        createAccount({ id: 'account-5', name: '解绑人工' }),
+        createAccount({ id: 'account-6', name: '停权成员', isActive: false }),
+      ],
+    )
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    clickButton(container!, '全部待绑定')
+    await flushUi(2)
+    expect(readReviewCheckboxes(container!)).toHaveLength(6)
+    expect(findButtonByLabel(container!, '选择当前筛选')?.textContent).toContain('选择当前筛选 (3)')
+    expect(findButtonByLabel(container!, '选择可推荐')?.textContent).toContain('选择可推荐 (1)')
+
+    clickButton(container!, '选择当前筛选')
+    await flushUi(2)
+    expect(findReviewCheckbox(container!, '推荐成员')?.checked).toBe(true)
+    expect(findReviewCheckbox(container!, '停用推荐')?.checked).toBe(false)
+    expect(findReviewCheckbox(container!, '解绑推荐')?.checked).toBe(false)
+    expect(findReviewCheckbox(container!, '人工成员')?.checked).toBe(true)
+    expect(findReviewCheckbox(container!, '解绑人工')?.checked).toBe(false)
+    expect(findReviewCheckbox(container!, '停权成员')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '批量停权处理')?.textContent).toContain('批量停权处理 (1)')
   })
 
   it('loads additional review queue pages and resets to the first page on refresh', async () => {
@@ -6349,8 +7765,34 @@ describe('DirectoryManagementView', () => {
           })],
         },
       }))
+      // Realistic reload: the committed row left the queue; the failed row is unchanged.
       .mockResolvedValueOnce(createJsonResponse(
-        createReviewItemsPayload([]),
+        createReviewItemsPayload([
+          {
+            kind: 'pending_binding',
+            reason: '目录成员尚未绑定本地用户。',
+            account: createAccount({
+              id: 'account-2',
+              externalUserId: '0447654442691175',
+              name: '次页成员',
+              email: null,
+              openId: null,
+            }),
+            recommendations: [],
+            recommendationStatus: {
+              code: 'no_exact_match',
+              message: '未命中唯一的邮箱或手机号精确匹配，请人工搜索本地用户。',
+            },
+            flags: {
+              missingUnionId: false,
+              missingOpenId: true,
+            },
+            actionable: {
+              canBatchUnbind: false,
+              canConfirmRecommendation: false,
+            },
+          },
+        ]),
       ))
       .mockResolvedValueOnce(createJsonResponse(
         createAccountListPayload([
@@ -6417,6 +7859,12 @@ describe('DirectoryManagementView', () => {
     const statusEl = container!.querySelector('.directory-admin__status')
     expect(statusEl).toBeTruthy()
     expect(statusEl?.className).toContain('directory-admin__status--error')
+
+    // The failed row is re-selected for retry; the user's 需人工处理 view already shows it.
+    expect(findButtonByLabel(container!, '需人工处理')?.className).toContain('directory-admin__button--active')
+    expect(readReviewCheckboxes(container!)).toHaveLength(1)
+    expect(findReviewCheckbox(container!, '次页成员')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '批量创建并绑定')?.textContent).toContain('批量创建并绑定 (1)')
   })
 
   it('tests a saved integration with diagnostics and reuses the saved secret on the backend', async () => {
@@ -6510,7 +7958,89 @@ describe('DirectoryManagementView', () => {
     expect(container?.textContent).toContain('根部门 1 当前仅返回 1 个直属成员')
     expect(container?.querySelector('.directory-admin__diagnostic-summary')).toBeTruthy()
     expect(container?.textContent).toContain('通讯录范围或根部门疑似配置不当')
-    expect(container?.textContent).toContain('请检查应用「通讯录管理」权限范围是否覆盖全员，并确认根部门 ID 是否正确。')
+    expect(container?.textContent).toContain('请按预期的同步范围核对应用通讯录权限范围与根部门 ID；正常的叶子部门或小范围目录也可能出现此结果。本次只验证了已抽样的接口，未验证全员可见范围、所有成员详情或扫码登录。')
+    // A non-healthy diagnosis is not reported as a pass.
+    expect(container?.querySelector('.directory-admin__status')?.textContent?.trim()).toBe('目录连通性测试完成，请查看诊断结论')
+    expect(container?.textContent).not.toContain('目录连通性测试通过')
+  })
+
+  it('reports only the sampled reads on a healthy test, and drops the earlier result when a later test fails', async () => {
+    const healthy = createTestResultPayload({
+      departmentSampleCount: 2,
+      summary: {
+        code: 'healthy',
+        title: '部门、成员列表与一名成员详情抽样读取成功',
+        nextAction: '本次只验证了已抽样的接口，未验证全员可见范围、所有成员详情或扫码登录。',
+      },
+      warnings: [],
+    })
+    apiFetchMock
+      .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [createIntegration()] } }))
+      .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [] } }))
+      .mockResolvedValueOnce(createJsonResponse(createScheduleSnapshotPayload()))
+      .mockResolvedValueOnce(createJsonResponse(createAlertListPayload([])))
+      .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([])))
+      .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([createAccount()])))
+      .mockResolvedValueOnce(createJsonResponse(healthy))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: false,
+        error: { code: 'DIRECTORY_TEST_FAILED', message: 'Failed to test directory integration: DingTalk rejected the request (errcode 60011)' },
+      }, 400))
+
+    app = createApp(DirectoryManagementView)
+    app.component('RouterLink', { props: ['to'], template: '<a><slot /></a>' })
+    app.mount(container!)
+    await flushUi()
+
+    const testButton = () => Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.includes('测试连通性'))
+    testButton()?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(6)
+    expect(container?.querySelector('.directory-admin__status')?.textContent?.trim()).toBe('目录连通性测试：抽样接口读取成功（未验证全员范围与扫码登录）')
+    expect(container?.textContent).toContain('部门、成员列表与一名成员详情抽样读取成功')
+    expect(container?.querySelector('.directory-admin__diagnostic-summary')).toBeTruthy()
+    expect(container?.textContent).not.toContain('目录连通性测试通过')
+
+    testButton()?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(6)
+    const statusNode = container?.querySelector('.directory-admin__status')
+    expect(statusNode?.textContent?.trim()).toBe('Failed to test directory integration: DingTalk rejected the request (errcode 60011)')
+    expect(statusNode?.classList.contains('directory-admin__status--error')).toBe(true)
+    expect(container?.querySelector('.directory-admin__diagnostic-summary')).toBeNull()
+    expect(container?.textContent).not.toContain('部门、成员列表与一名成员详情抽样读取成功')
+    expect(container?.textContent).not.toContain('根部门直属成员 1')
+  })
+
+  it('shows an unverified member-detail result as a diagnosis to read, not a pass', async () => {
+    apiFetchMock
+      .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [createIntegration()] } }))
+      .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [] } }))
+      .mockResolvedValueOnce(createJsonResponse(createScheduleSnapshotPayload()))
+      .mockResolvedValueOnce(createJsonResponse(createAlertListPayload([])))
+      .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([])))
+      .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([createAccount()])))
+      .mockResolvedValueOnce(createJsonResponse(createTestResultPayload({
+        departmentSampleCount: 2,
+        userSampleCount: 0,
+        sampledUsers: [],
+        summary: {
+          code: 'member_detail_unverified',
+          title: '成员详情权限未验证',
+          nextAction: '部门与成员列表抽样读取成功，但没有普通可见成员样本可供读取详情，成员详情权限未验证；不能据此确认目录同步或扫码登录可用。本次只验证了已抽样的接口，未验证全员可见范围、所有成员详情或扫码登录。',
+        },
+        warnings: ['没有普通可见成员样本，成员详情权限未验证；不能据此确认目录同步或扫码登录可用。'],
+      })))
+
+    app = createApp(DirectoryManagementView)
+    app.component('RouterLink', { props: ['to'], template: '<a><slot /></a>' })
+    app.mount(container!)
+    await flushUi()
+
+    Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.includes('测试连通性'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(6)
+    expect(container?.querySelector('.directory-admin__status')?.textContent?.trim()).toBe('目录连通性测试完成，请查看诊断结论')
+    expect(container?.textContent).toContain('成员详情权限未验证')
+    expect(container?.textContent).toContain('没有普通可见成员样本，成员详情权限未验证；不能据此确认目录同步或扫码登录可用。')
   })
 
   it('renders connectivity diagnostics without a summary for legacy responses', async () => {
@@ -6557,6 +8087,8 @@ describe('DirectoryManagementView', () => {
     expect(container?.textContent).toContain('根部门子部门 0')
     expect(container?.textContent).toContain('根部门 1 当前仅返回 1 个直属成员')
     expect(container?.querySelector('.directory-admin__diagnostic-summary')).toBeNull()
+    // Without a summary there is no diagnosis to vouch for a pass.
+    expect(container?.querySelector('.directory-admin__status')?.textContent?.trim()).toBe('目录连通性测试完成，请查看诊断结论')
   })
 
   it('tests and saves DingTalk work notification Agent ID from the directory page', async () => {
@@ -6934,8 +8466,59 @@ describe('DirectoryManagementView', () => {
           })],
         },
       }))
+      // Realistic reload: committed rows keep their link row with the local user cleared, so they
+      // come back as pending_binding, with the previous user recommended back.
       .mockResolvedValueOnce(createJsonResponse(
-        createReviewItemsPayload([]),
+        createReviewItemsPayload([
+          {
+            kind: 'pending_binding',
+            reason: '目录成员尚未绑定本地用户。',
+            account: createAccount({
+              id: 'account-1',
+              isActive: false,
+              linkStatus: 'unmatched',
+              matchStrategy: 'manual_unbound',
+              localUser: null,
+            }),
+            recommendations: [{
+              localUser: { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', isActive: true },
+              reasons: ['email'],
+            }],
+            flags: {
+              missingUnionId: false,
+              missingOpenId: false,
+            },
+            actionable: {
+              canBatchUnbind: false,
+              canConfirmRecommendation: true,
+            },
+          },
+          {
+            kind: 'pending_binding',
+            reason: '目录成员尚未绑定本地用户。',
+            account: createAccount({
+              id: 'account-2',
+              externalUserId: '0447654442691175',
+              name: '次页成员',
+              isActive: false,
+              linkStatus: 'unmatched',
+              matchStrategy: 'manual_unbound',
+              localUser: null,
+            }),
+            recommendations: [{
+              localUser: { id: 'user-2', email: 'beta@example.com', name: 'Beta', role: 'user', isActive: true },
+              reasons: ['email'],
+            }],
+            flags: {
+              missingUnionId: false,
+              missingOpenId: false,
+            },
+            actionable: {
+              canBatchUnbind: false,
+              canConfirmRecommendation: true,
+            },
+          },
+        ]),
       ))
       .mockResolvedValueOnce(createJsonResponse(
         createAccountListPayload([
@@ -6978,7 +8561,7 @@ describe('DirectoryManagementView', () => {
     const batchButton = Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.includes('批量停权处理'))
     expect(batchButton).toBeTruthy()
     batchButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await flushUi(8)
+    await flushUi(12)
 
     expect(apiFetchMock).toHaveBeenCalledWith(
       '/api/admin/directory/accounts/batch-unbind',
@@ -6994,7 +8577,1336 @@ describe('DirectoryManagementView', () => {
     expect(container?.textContent).toContain('处理进度')
     expect(container?.textContent).toContain('已完成')
     expect(container?.textContent).toContain('进度 2 / 2')
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('已完成 2 个目录成员的批量停权处理')
+    expect(statusEl?.className).not.toContain('directory-admin__status--error')
+
+    // Full success keeps the selection state the reload produces: the recommended view is chosen,
+    // but the reloaded rows are inactive directory accounts (the server rejects binding them), so
+    // the default pre-selection leaves them unchecked; they stay checkable by hand.
+    const findButton = (label: string) => Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.trim().startsWith(label))
+    expect(findButton('全部待处理')?.className).toContain('directory-admin__button--active')
+    expect(findButton('可推荐处理')?.className).toContain('directory-admin__button--active')
+    const reloadedCheckboxes = Array.from(container!.querySelectorAll('.directory-admin__review-item .directory-admin__review-select input[type="checkbox"]')) as HTMLInputElement[]
+    expect(reloadedCheckboxes).toHaveLength(2)
+    expect(reloadedCheckboxes.map((checkbox) => checkbox.checked)).toEqual([false, false])
+    expect(findButton('选择可推荐')?.textContent).toContain('选择可推荐 (0)')
+    expect(findButton('批量确认推荐')?.textContent).toContain('批量确认推荐 (0)')
+    expect(findButton('批量停权处理')?.textContent).toContain('批量停权处理 (0)')
+  })
+
+  it('reports a partial-failure status and re-selects the still-eligible failed rows when batch-unbind commits some items but not all', async () => {
+    const inactiveLinkedReviewItem = (id: string, externalUserId: string, name: string, localUser: Record<string, unknown>) => ({
+      kind: 'inactive_linked',
+      reason: '目录成员已停用，但仍绑定本地用户，需要停权处理。',
+      account: createAccount({
+        id,
+        externalUserId,
+        name,
+        isActive: false,
+        linkStatus: 'linked',
+        matchStrategy: 'external_identity',
+        localUser,
+      }),
+      flags: {
+        missingUnionId: false,
+        missingOpenId: false,
+      },
+      actionable: {
+        canBatchUnbind: true,
+      },
+    })
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    const gamma = { id: 'user-3', email: 'gamma@example.com', name: 'Gamma' }
+    apiFetchMock
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [createIntegration()],
+        },
+      }))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: { items: [] },
+      }))
+      .mockResolvedValueOnce(createJsonResponse(
+        createScheduleSnapshotPayload(),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAlertListPayload([]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createReviewItemsPayload([
+          inactiveLinkedReviewItem('account-1', '0447654442691174', '成员一', alpha),
+          inactiveLinkedReviewItem('account-2', '0447654442691175', '成员二', beta),
+          inactiveLinkedReviewItem('account-3', '0447654442691176', '成员三', gamma),
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAccountListPayload([
+          createAccount({ id: 'account-1', name: '成员一', isActive: false, linkStatus: 'linked', localUser: alpha }),
+          createAccount({ id: 'account-2', name: '成员二', isActive: false, linkStatus: 'linked', localUser: beta }),
+          createAccount({ id: 'account-3', name: '成员三', isActive: false, linkStatus: 'linked', localUser: gamma }),
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [
+            { id: 'account-1' },
+          ],
+          updatedCount: 1,
+          failedCount: 2,
+          failed: [
+            { accountId: 'account-2', error: 'Failed to unbind directory account' },
+            { accountId: 'account-3', error: 'Directory account not found' },
+          ],
+          disableDingTalkGrant: true,
+        },
+      }))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [createIntegration()],
+        },
+      }))
+      // Realistic reload: the committed row comes back as pending_binding (link kept, local user
+      // cleared), with a recommendation; the failed row is unchanged; the missing row is gone.
+      .mockResolvedValueOnce(createJsonResponse(
+        createReviewItemsPayload([
+          {
+            kind: 'pending_binding',
+            reason: '目录成员尚未绑定本地用户。',
+            account: createAccount({
+              id: 'account-1',
+              externalUserId: '0447654442691174',
+              name: '成员一',
+              isActive: false,
+              linkStatus: 'unmatched',
+              matchStrategy: 'manual_unbound',
+              localUser: null,
+            }),
+            recommendations: [{
+              localUser: { ...alpha, role: 'user', isActive: true },
+              reasons: ['email'],
+            }],
+            flags: {
+              missingUnionId: false,
+              missingOpenId: false,
+            },
+            actionable: {
+              canBatchUnbind: false,
+              canConfirmRecommendation: true,
+            },
+          },
+          inactiveLinkedReviewItem('account-2', '0447654442691175', '成员二', beta),
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAccountListPayload([
+          createAccount({ id: 'account-1', name: '成员一', isActive: false, linkStatus: 'unmatched', matchStrategy: 'manual_unbound', localUser: null }),
+          createAccount({ id: 'account-2', name: '成员二', isActive: false, linkStatus: 'linked', localUser: beta }),
+        ]),
+      ))
+
+    app = createApp(DirectoryManagementView)
+    app.component('RouterLink', {
+      props: ['to'],
+      template: '<a><slot /></a>',
+    })
+    app.mount(container!)
+    await flushUi()
+
+    const readReviewCheckboxes = () => Array.from(container!.querySelectorAll('.directory-admin__review-item .directory-admin__review-select input[type="checkbox"]')) as HTMLInputElement[]
+    const findButton = (label: string) => Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.trim().startsWith(label))
+    const reviewCheckboxes = readReviewCheckboxes()
+    expect(reviewCheckboxes).toHaveLength(3)
+    for (const checkbox of reviewCheckboxes) {
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushUi(2)
+
+    const batchButton = findButton('批量停权处理')
+    expect(batchButton?.textContent).toContain('批量停权处理 (3)')
+    batchButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(12)
+
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      '/api/admin/directory/accounts/batch-unbind',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          accountIds: ['account-1', 'account-2', 'account-3'],
+          disableDingTalkGrant: true,
+        }),
+      }),
+    )
+    // Must NOT claim blanket success for a batch that only partially committed.
+    expect(container?.textContent).not.toContain('已完成 3 个目录成员的批量停权处理')
+    expect(container?.textContent).toContain('进度 1 / 3')
+
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    expect(statusEl?.textContent?.trim()).toBe(
+      '已停权处理 1 个目录成员，另有 2 个失败：account-2: Failed to unbind directory account；account-3: Directory account not found',
+    )
+
+    // The still-eligible failed row is re-selected and shown under 停用待停权 (the reload would
+    // otherwise switch to the pending-binding view and hide it).
+    expect(findButton('停用待停权')?.className).toContain('directory-admin__button--active')
+    const retryCheckboxes = readReviewCheckboxes()
+    expect(retryCheckboxes).toHaveLength(1)
+    expect(retryCheckboxes[0].closest('.directory-admin__review-item')?.textContent).toContain('成员二')
+    expect(retryCheckboxes[0].checked).toBe(true)
+    expect(findButton('批量停权处理')?.textContent).toContain('批量停权处理 (1)')
+
+    // The committed row (now pending_binding with a recommendation) is not pre-selected.
+    findButton('全部待处理')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(2)
+    const pendingCheckboxes = readReviewCheckboxes()
+    expect(pendingCheckboxes).toHaveLength(1)
+    expect(pendingCheckboxes[0].closest('.directory-admin__review-item')?.textContent).toContain('成员一')
+    expect(pendingCheckboxes[0].checked).toBe(false)
+    expect(findButton('批量确认推荐')?.textContent).toContain('批量确认推荐 (0)')
+
+    // Nothing else is selected: neither the committed row nor the failed row missing from the queue.
+    findButton('停用待停权')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(2)
+    const retryCheckbox = readReviewCheckboxes()[0]
+    retryCheckbox.checked = false
+    retryCheckbox.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi(2)
+    expect((findButton('清空选择') as HTMLButtonElement | undefined)?.disabled).toBe(true)
+  })
+
+  it('does not re-select a committed row or a failed row that is no longer eligible after a partial batch-unbind', async () => {
+    const inactiveLinkedReviewItem = (id: string, externalUserId: string, name: string, localUser: Record<string, unknown>) => ({
+      kind: 'inactive_linked',
+      reason: '目录成员已停用，但仍绑定本地用户，需要停权处理。',
+      account: createAccount({
+        id,
+        externalUserId,
+        name,
+        isActive: false,
+        linkStatus: 'linked',
+        matchStrategy: 'external_identity',
+        localUser,
+      }),
+      flags: {
+        missingUnionId: false,
+        missingOpenId: false,
+      },
+      actionable: {
+        canBatchUnbind: true,
+      },
+    })
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    const gamma = { id: 'user-3', email: 'gamma@example.com', name: 'Gamma' }
+    apiFetchMock
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [createIntegration()],
+        },
+      }))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: { items: [] },
+      }))
+      .mockResolvedValueOnce(createJsonResponse(
+        createScheduleSnapshotPayload(),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAlertListPayload([]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createReviewItemsPayload([
+          inactiveLinkedReviewItem('account-1', '0447654442691174', '成员一', alpha),
+          inactiveLinkedReviewItem('account-2', '0447654442691175', '成员二', beta),
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAccountListPayload([
+          createAccount({ id: 'account-1', name: '成员一', isActive: false, linkStatus: 'linked', localUser: alpha }),
+          createAccount({ id: 'account-2', name: '成员二', isActive: false, linkStatus: 'linked', localUser: beta }),
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [
+            { id: 'account-1' },
+          ],
+          updatedCount: 1,
+          failedCount: 1,
+          failed: [
+            { accountId: 'account-2', error: 'Directory account binding changed' },
+          ],
+          disableDingTalkGrant: true,
+        },
+      }))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [createIntegration()],
+        },
+      }))
+      // Concurrent changes: the committed row was linked again and is still eligible; the failed
+      // row was unlinked elsewhere and is now pending_binding without a recommendation.
+      .mockResolvedValueOnce(createJsonResponse(
+        createReviewItemsPayload([
+          inactiveLinkedReviewItem('account-1', '0447654442691174', '成员一', gamma),
+          {
+            kind: 'pending_binding',
+            reason: '目录成员尚未绑定本地用户。',
+            account: createAccount({
+              id: 'account-2',
+              externalUserId: '0447654442691175',
+              name: '成员二',
+              isActive: false,
+              linkStatus: 'unmatched',
+              matchStrategy: 'manual_unbound',
+              localUser: null,
+            }),
+            recommendations: [],
+            flags: {
+              missingUnionId: false,
+              missingOpenId: false,
+            },
+            actionable: {
+              canBatchUnbind: false,
+              canConfirmRecommendation: false,
+            },
+          },
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAccountListPayload([
+          createAccount({ id: 'account-1', name: '成员一', isActive: false, linkStatus: 'linked', localUser: gamma }),
+          createAccount({ id: 'account-2', name: '成员二', isActive: false, linkStatus: 'unmatched', matchStrategy: 'manual_unbound', localUser: null }),
+        ]),
+      ))
+
+    app = createApp(DirectoryManagementView)
+    app.component('RouterLink', {
+      props: ['to'],
+      template: '<a><slot /></a>',
+    })
+    app.mount(container!)
+    await flushUi()
+
+    const findButton = (label: string) => Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.trim().startsWith(label))
+    const reviewCheckboxes = Array.from(container!.querySelectorAll('.directory-admin__review-item .directory-admin__review-select input[type="checkbox"]')) as HTMLInputElement[]
+    expect(reviewCheckboxes).toHaveLength(2)
+    for (const checkbox of reviewCheckboxes) {
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushUi(2)
+    findButton('批量停权处理')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(12)
+
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    expect(statusEl?.textContent?.trim()).toBe(
+      '已停权处理 1 个目录成员，另有 1 个失败：account-2: Directory account binding changed',
+    )
+    // No row is selected and the queue filter is left as the reload set it.
+    expect(findButton('全部待处理')?.className).toContain('directory-admin__button--active')
+    expect(findButton('停用待停权')?.className).not.toContain('directory-admin__button--active')
+    expect((findButton('清空选择') as HTMLButtonElement | undefined)?.disabled).toBe(true)
+    expect(findButton('批量创建并绑定')?.textContent).toContain('批量创建并绑定 (0)')
+    expect(findButton('批量停权处理')?.textContent).toContain('批量停权处理 (0)')
+  })
+
+  it('keeps the queue view when the re-selected batch-unbind retry row is already visible', async () => {
+    const inactiveLinkedReviewItem = (id: string, externalUserId: string, name: string, localUser: Record<string, unknown>) => ({
+      kind: 'inactive_linked',
+      reason: '目录成员已停用，但仍绑定本地用户，需要停权处理。',
+      account: createAccount({
+        id,
+        externalUserId,
+        name,
+        isActive: false,
+        linkStatus: 'linked',
+        matchStrategy: 'external_identity',
+        localUser,
+      }),
+      flags: {
+        missingUnionId: false,
+        missingOpenId: false,
+      },
+      actionable: {
+        canBatchUnbind: true,
+      },
+    })
+    const recommendedPendingReviewItem = (id: string, externalUserId: string, name: string, localUser: Record<string, unknown>) => ({
+      kind: 'pending_binding',
+      reason: '目录成员尚未绑定本地用户。',
+      account: createAccount({
+        id,
+        externalUserId,
+        name,
+        isActive: false,
+        linkStatus: 'unmatched',
+        matchStrategy: 'manual_unbound',
+        localUser: null,
+      }),
+      recommendations: [{
+        localUser: { ...localUser, role: 'user', isActive: true },
+        reasons: ['email'],
+      }],
+      flags: {
+        missingUnionId: false,
+        missingOpenId: false,
+      },
+      actionable: {
+        canBatchUnbind: false,
+        canConfirmRecommendation: true,
+      },
+    })
+    const zeta = { id: 'user-0', email: 'zeta@example.com', name: 'Zeta' }
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    apiFetchMock
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [createIntegration()],
+        },
+      }))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: { items: [] },
+      }))
+      .mockResolvedValueOnce(createJsonResponse(
+        createScheduleSnapshotPayload(),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAlertListPayload([]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createReviewItemsPayload([
+          inactiveLinkedReviewItem('account-1', '0447654442691174', '成员一', alpha),
+          inactiveLinkedReviewItem('account-2', '0447654442691175', '成员二', beta),
+          recommendedPendingReviewItem('account-0', '0447654442691173', '成员零', zeta),
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAccountListPayload([
+          createAccount({ id: 'account-0', name: '成员零', isActive: false, linkStatus: 'unmatched', matchStrategy: 'manual_unbound', localUser: null }),
+          createAccount({ id: 'account-1', name: '成员一', isActive: false, linkStatus: 'linked', localUser: alpha }),
+          createAccount({ id: 'account-2', name: '成员二', isActive: false, linkStatus: 'linked', localUser: beta }),
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [
+            { id: 'account-1' },
+          ],
+          updatedCount: 1,
+          failedCount: 1,
+          failed: [
+            { accountId: 'account-2', error: 'Failed to unbind directory account' },
+          ],
+          disableDingTalkGrant: true,
+        },
+      }))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [createIntegration()],
+        },
+      }))
+      // Realistic reload: the committed row comes back as pending_binding with a recommendation; the
+      // failed row is unchanged.
+      .mockResolvedValueOnce(createJsonResponse(
+        createReviewItemsPayload([
+          inactiveLinkedReviewItem('account-2', '0447654442691175', '成员二', beta),
+          recommendedPendingReviewItem('account-0', '0447654442691173', '成员零', zeta),
+          recommendedPendingReviewItem('account-1', '0447654442691174', '成员一', alpha),
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAccountListPayload([
+          createAccount({ id: 'account-0', name: '成员零', isActive: false, linkStatus: 'unmatched', matchStrategy: 'manual_unbound', localUser: null }),
+          createAccount({ id: 'account-1', name: '成员一', isActive: false, linkStatus: 'unmatched', matchStrategy: 'manual_unbound', localUser: null }),
+          createAccount({ id: 'account-2', name: '成员二', isActive: false, linkStatus: 'linked', localUser: beta }),
+        ]),
+      ))
+
+    app = createApp(DirectoryManagementView)
+    app.component('RouterLink', {
+      props: ['to'],
+      template: '<a><slot /></a>',
+    })
+    app.mount(container!)
+    await flushUi()
+
+    const readReviewCheckboxes = () => Array.from(container!.querySelectorAll('.directory-admin__review-item .directory-admin__review-select input[type="checkbox"]')) as HTMLInputElement[]
+    const findButton = (label: string) => Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.trim().startsWith(label))
+    const findReviewCheckbox = (name: string) => readReviewCheckboxes().find((checkbox) => checkbox.closest('.directory-admin__review-item')?.textContent?.includes(name))
+
+    // The user opens 全部待绑定, which shows every row, and selects the two inactive linked rows.
+    findButton('全部待绑定')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(2)
+    expect(readReviewCheckboxes()).toHaveLength(3)
+    for (const name of ['成员一', '成员二']) {
+      const checkbox = findReviewCheckbox(name)!
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushUi(2)
+    const batchButton = findButton('批量停权处理')
+    expect(batchButton?.textContent).toContain('批量停权处理 (2)')
+    batchButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(12)
+
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    expect(statusEl?.textContent?.trim()).toBe(
+      '已停权处理 1 个目录成员，另有 1 个失败：account-2: Failed to unbind directory account',
+    )
+    // The retry row is already visible in this view, so the view does not switch.
+    expect(findButton('全部待处理')?.className).toContain('directory-admin__button--active')
+    expect(findButton('停用待停权')?.className).not.toContain('directory-admin__button--active')
+    expect(findButton('全部待绑定')?.className).toContain('directory-admin__button--active')
+    expect(readReviewCheckboxes()).toHaveLength(3)
+    expect(findReviewCheckbox('成员二')?.checked).toBe(true)
+    expect(findReviewCheckbox('成员一')?.checked).toBe(false)
+    expect(findReviewCheckbox('成员零')?.checked).toBe(false)
+    expect(findButton('批量停权处理')?.textContent).toContain('批量停权处理 (1)')
+    expect(findButton('批量确认推荐')?.textContent).toContain('批量确认推荐 (0)')
+  })
+
+  it('keeps the review reload error visible when it fails after a fully successful batch-unbind', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    const inactiveLinkedReviewItem = (id: string, externalUserId: string, name: string, localUser: Record<string, unknown>) => ({
+      kind: 'inactive_linked',
+      reason: '目录成员已停用，但仍绑定本地用户，需要停权处理。',
+      account: createAccount({
+        id,
+        externalUserId,
+        name,
+        isActive: false,
+        linkStatus: 'linked',
+        matchStrategy: 'external_identity',
+        localUser,
+      }),
+      flags: {
+        missingUnionId: false,
+        missingOpenId: false,
+      },
+      actionable: {
+        canBatchUnbind: true,
+      },
+    })
+    apiFetchMock
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [createIntegration()],
+        },
+      }))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: { items: [] },
+      }))
+      .mockResolvedValueOnce(createJsonResponse(
+        createScheduleSnapshotPayload(),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAlertListPayload([]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createReviewItemsPayload([
+          inactiveLinkedReviewItem('account-1', '0447654442691174', '成员一', alpha),
+          inactiveLinkedReviewItem('account-2', '0447654442691175', '成员二', beta),
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAccountListPayload([
+          createAccount({ id: 'account-1', name: '成员一', isActive: false, linkStatus: 'linked', localUser: alpha }),
+          createAccount({ id: 'account-2', name: '成员二', isActive: false, linkStatus: 'linked', localUser: beta }),
+        ]),
+      ))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [
+            { id: 'account-1' },
+            { id: 'account-2' },
+          ],
+          updatedCount: 2,
+          failedCount: 0,
+          failed: [],
+          disableDingTalkGrant: true,
+        },
+      }))
+      .mockResolvedValueOnce(createJsonResponse({
+        ok: true,
+        data: {
+          items: [createIntegration()],
+        },
+      }))
+      .mockResolvedValueOnce(createJsonResponse(
+        { ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load directory review items' } },
+        500,
+      ))
+      .mockResolvedValueOnce(createJsonResponse(
+        createAccountListPayload([
+          createAccount({ id: 'account-1', name: '成员一', isActive: false, linkStatus: 'unmatched', matchStrategy: 'manual_unbound', localUser: null }),
+          createAccount({ id: 'account-2', name: '成员二', isActive: false, linkStatus: 'unmatched', matchStrategy: 'manual_unbound', localUser: null }),
+        ]),
+      ))
+
+    app = createApp(DirectoryManagementView)
+    app.component('RouterLink', {
+      props: ['to'],
+      template: '<a><slot /></a>',
+    })
+    app.mount(container!)
+    await flushUi()
+
+    const reviewCheckboxes = Array.from(container!.querySelectorAll('.directory-admin__review-item .directory-admin__review-select input[type="checkbox"]')) as HTMLInputElement[]
+    expect(reviewCheckboxes).toHaveLength(2)
+    for (const checkbox of reviewCheckboxes) {
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushUi(2)
+    Array.from(container!.querySelectorAll('button'))
+      .find((button) => button.textContent?.trim().startsWith('批量停权处理'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(8)
+
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      '/api/admin/directory/accounts/batch-unbind',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    // The batch result is still on the progress card; the status line reports the failed reload.
+    expect(container?.textContent).toContain('进度 2 / 2')
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('Failed to load directory review items')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+  })
+
+  it('keeps the review reload error visible when it fails after a fully successful batch-bind', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    mockInitialLoad(
+      [createManualPendingReviewItem('account-1', '成员一'), createManualPendingReviewItem('account-2', '成员二')],
+      [createAccount({ id: 'account-1', name: '成员一' }), createAccount({ id: 'account-2', name: '成员二' })],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        items: [{ accountId: 'account-1' }, { accountId: 'account-2' }],
+        updatedCount: 2,
+        failedCount: 0,
+        failed: [],
+      },
+    }))
+    mockBatchReload({
+      reviewItems: 'Failed to load directory review items',
+      accounts: [createLinkedAccount('account-1', '成员一', alpha), createLinkedAccount('account-2', '成员二', beta)],
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    setBindingDraft(container!, '成员一', 'alpha@example.com')
+    setBindingDraft(container!, '成员二', 'beta@example.com')
+    setReviewChecked(container!, '成员一', true)
+    setReviewChecked(container!, '成员二', true)
+    await flushUi(2)
+    expect(findButtonByLabel(container!, '批量绑定')?.textContent).toContain('批量绑定 (2)')
+    clickButton(container!, '批量绑定')
+    await flushUi(8)
+
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      '/api/admin/directory/accounts/batch-bind',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    // The batch result is still on the progress card; the status line reports the failed reload.
+    expect(container?.textContent).toContain('进度 2 / 2')
+    expect(container?.textContent).toContain('已完成 2 个目录成员的批量绑定')
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('Failed to load directory review items')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+  })
+
+  it('reports the review reload error after a partial batch-bind and selects nothing from the empty queue', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    mockInitialLoad(
+      [createManualPendingReviewItem('account-1', '成员一'), createManualPendingReviewItem('account-2', '成员二')],
+      [createAccount({ id: 'account-1', name: '成员一' }), createAccount({ id: 'account-2', name: '成员二' })],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        items: [{ accountId: 'account-1' }],
+        updatedCount: 1,
+        failedCount: 1,
+        failed: [{ accountId: 'account-2', error: 'Directory account is already linked to a local user' }],
+      },
+    }))
+    mockBatchReload({
+      reviewItems: 'Failed to load directory review items',
+      accounts: [createLinkedAccount('account-1', '成员一', alpha), createAccount({ id: 'account-2', name: '成员二' })],
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    setBindingDraft(container!, '成员一', 'alpha@example.com')
+    setBindingDraft(container!, '成员二', 'beta@example.com')
+    setReviewChecked(container!, '成员一', true)
+    setReviewChecked(container!, '成员二', true)
+    await flushUi(2)
+    clickButton(container!, '批量绑定')
+    await flushUi(8)
+
+    // The partial result stays on the progress card; the status line reports the failed reload.
+    expect(container?.textContent).toContain('进度 1 / 2')
+    expect(container?.textContent).toContain('已绑定 1 个目录成员，另有 1 个失败：account-2: Directory account is already linked to a local user')
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('Failed to load directory review items')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    // The failed reload emptied the queue, so there is nothing to re-select.
+    expect(readReviewCheckboxes(container!)).toHaveLength(0)
     expect(container?.textContent).toContain('暂无待处理项')
+  })
+
+  it('re-selects only the still-eligible failed batch-bind rows and shows them when the reload hides them', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const delta = { id: 'user-4', email: 'delta@example.com', name: 'Delta' }
+    mockInitialLoad(
+      [
+        createManualPendingReviewItem('account-1', '成员一'),
+        createManualPendingReviewItem('account-2', '成员二'),
+        createManualPendingReviewItem('account-3', '成员三'),
+      ],
+      [
+        createAccount({ id: 'account-1', name: '成员一' }),
+        createAccount({ id: 'account-2', name: '成员二' }),
+        createAccount({ id: 'account-3', name: '成员三' }),
+      ],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        items: [{ accountId: 'account-1' }],
+        updatedCount: 1,
+        failedCount: 2,
+        failed: [
+          { accountId: 'account-2', error: 'Directory account is already linked to a local user' },
+          { accountId: 'account-3', error: 'Directory account is inactive and cannot be bound' },
+        ],
+      },
+    }))
+    // Realistic reload: the committed row left the queue; one failed row is unchanged, the other
+    // was deactivated in the directory meanwhile; a new recommended row appeared.
+    mockBatchReload({
+      reviewItems: [
+        createManualPendingReviewItem('account-2', '成员二'),
+        createManualPendingReviewItem('account-3', '成员三', { isActive: false }),
+        createRecommendedPendingReviewItem('account-4', '成员四', delta),
+      ],
+      accounts: [
+        createLinkedAccount('account-1', '成员一', alpha),
+        createAccount({ id: 'account-2', name: '成员二' }),
+        createAccount({ id: 'account-3', name: '成员三', isActive: false }),
+        createAccount({ id: 'account-4', name: '成员四' }),
+      ],
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    // Only manual rows exist, so the queue opens on 需人工处理.
+    expect(findButtonByLabel(container!, '需人工处理')?.className).toContain('directory-admin__button--active')
+    setBindingDraft(container!, '成员一', 'alpha@example.com')
+    setBindingDraft(container!, '成员二', 'beta@example.com')
+    setBindingDraft(container!, '成员三', 'gamma@example.com')
+    for (const name of ['成员一', '成员二', '成员三']) setReviewChecked(container!, name, true)
+    await flushUi(2)
+    expect(findButtonByLabel(container!, '批量绑定')?.textContent).toContain('批量绑定 (3)')
+    clickButton(container!, '批量绑定')
+    await flushUi(8)
+
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    expect(statusEl?.textContent?.trim()).toBe(
+      '已绑定 1 个目录成员，另有 2 个失败：account-2: Directory account is already linked to a local user；account-3: Directory account is inactive and cannot be bound',
+    )
+    // The reload would open 可推荐处理 (hiding the retry row) and pre-select the new recommended row;
+    // instead the eligible failed row is re-selected and shown under 全部待绑定.
+    expect(findButtonByLabel(container!, '全部待绑定')?.className).toContain('directory-admin__button--active')
+    expect(findButtonByLabel(container!, '可推荐处理')?.className).not.toContain('directory-admin__button--active')
+    expect(readReviewCheckboxes(container!)).toHaveLength(3)
+    expect(findReviewCheckbox(container!, '成员二')?.checked).toBe(true)
+    expect(findReviewCheckbox(container!, '成员三')?.checked).toBe(false)
+    expect(findReviewCheckbox(container!, '成员四')?.checked).toBe(false)
+    expect(findButtonByLabel(container!, '批量绑定')?.textContent).toContain('批量绑定 (1)')
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (0)')
+  })
+
+  it('keeps the accounts reload error visible when it fails after a fully successful batch-confirm', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    mockInitialLoad(
+      [createRecommendedPendingReviewItem('account-1', '成员一', alpha), createRecommendedPendingReviewItem('account-2', '成员二', beta)],
+      [createAccount({ id: 'account-1', name: '成员一' }), createAccount({ id: 'account-2', name: '成员二' })],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        items: [{ accountId: 'account-1' }, { accountId: 'account-2' }],
+        updatedCount: 2,
+        failedCount: 0,
+        failed: [],
+      },
+    }))
+    mockBatchReload({
+      reviewItems: [],
+      accounts: 'Failed to load directory accounts',
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    // Recommended rows are pre-selected on first load.
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (2)')
+    clickButton(container!, '批量确认推荐')
+    await flushUi(8)
+
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      '/api/admin/directory/accounts/batch-bind',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    expect(container?.textContent).toContain('进度 2 / 2')
+    expect(container?.textContent).toContain('已完成 2 个目录成员的推荐绑定确认')
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('Failed to load directory accounts')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+  })
+
+  it('reports the review reload error after a partial batch-confirm and selects nothing from the empty queue', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    mockInitialLoad(
+      [createRecommendedPendingReviewItem('account-1', '成员一', alpha), createRecommendedPendingReviewItem('account-2', '成员二', beta)],
+      [createAccount({ id: 'account-1', name: '成员一' }), createAccount({ id: 'account-2', name: '成员二' })],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        items: [{ accountId: 'account-1' }],
+        updatedCount: 1,
+        failedCount: 1,
+        failed: [{ accountId: 'account-2', error: 'Directory account is already linked to a local user' }],
+      },
+    }))
+    mockBatchReload({
+      reviewItems: 'Failed to load directory review items',
+      accounts: [createLinkedAccount('account-1', '成员一', alpha), createAccount({ id: 'account-2', name: '成员二' })],
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    clickButton(container!, '批量确认推荐')
+    await flushUi(8)
+
+    expect(container?.textContent).toContain('进度 1 / 2')
+    expect(container?.textContent).toContain('已绑定 1 个目录成员，另有 1 个失败：account-2: Directory account is already linked to a local user')
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('Failed to load directory review items')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    expect(readReviewCheckboxes(container!)).toHaveLength(0)
+    expect(container?.textContent).toContain('暂无待处理项')
+  })
+
+  it('re-selects only the still-eligible failed batch-confirm rows and drops what the reload pre-selected', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    const gamma = { id: 'user-3', email: 'gamma@example.com', name: 'Gamma' }
+    const delta = { id: 'user-4', email: 'delta@example.com', name: 'Delta' }
+    mockInitialLoad(
+      [
+        createRecommendedPendingReviewItem('account-1', '成员一', alpha),
+        createRecommendedPendingReviewItem('account-2', '成员二', beta),
+        createRecommendedPendingReviewItem('account-3', '成员三', gamma),
+        createRecommendedPendingReviewItem('account-4', '成员四', delta),
+      ],
+      [
+        createAccount({ id: 'account-1', name: '成员一' }),
+        createAccount({ id: 'account-2', name: '成员二' }),
+        createAccount({ id: 'account-3', name: '成员三' }),
+        createAccount({ id: 'account-4', name: '成员四' }),
+      ],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        items: [{ accountId: 'account-1' }],
+        updatedCount: 1,
+        failedCount: 2,
+        failed: [
+          { accountId: 'account-2', error: 'Directory account is already linked to a local user' },
+          { accountId: 'account-4', error: 'Directory account is inactive and cannot be bound' },
+        ],
+      },
+    }))
+    // Realistic reload: the committed row left the queue; the row the user left out is still
+    // recommended (the reload would pre-select it again); one failed row is unchanged, the other
+    // was deactivated in the directory meanwhile.
+    mockBatchReload({
+      reviewItems: [
+        createRecommendedPendingReviewItem('account-2', '成员二', beta),
+        createRecommendedPendingReviewItem('account-3', '成员三', gamma),
+        createRecommendedPendingReviewItem('account-4', '成员四', delta, { isActive: false }),
+      ],
+      accounts: [
+        createLinkedAccount('account-1', '成员一', alpha),
+        createAccount({ id: 'account-2', name: '成员二' }),
+        createAccount({ id: 'account-3', name: '成员三' }),
+        createAccount({ id: 'account-4', name: '成员四', isActive: false }),
+      ],
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    // All four are pre-selected on first load; the user deliberately leaves 成员三 out.
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (4)')
+    setReviewChecked(container!, '成员三', false)
+    await flushUi(2)
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (3)')
+    clickButton(container!, '批量确认推荐')
+    await flushUi(8)
+
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      '/api/admin/directory/accounts/batch-bind',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          bindings: [
+            { accountId: 'account-1', localUserRef: 'user-1', enableDingTalkGrant: true },
+            { accountId: 'account-2', localUserRef: 'user-2', enableDingTalkGrant: true },
+            { accountId: 'account-4', localUserRef: 'user-4', enableDingTalkGrant: true },
+          ],
+        }),
+      }),
+    )
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    expect(statusEl?.textContent?.trim()).toBe(
+      '已绑定 1 个目录成员，另有 2 个失败：account-2: Directory account is already linked to a local user；account-4: Directory account is inactive and cannot be bound',
+    )
+    // Only the eligible failed row is selected: not the row the user left out (which the reload
+    // pre-selected), not the failed row that is now inactive. The view stays on 可推荐处理.
+    expect(findButtonByLabel(container!, '可推荐处理')?.className).toContain('directory-admin__button--active')
+    expect(readReviewCheckboxes(container!)).toHaveLength(3)
+    expect(findReviewCheckbox(container!, '成员二')?.checked).toBe(true)
+    expect(findReviewCheckbox(container!, '成员三')?.checked).toBe(false)
+    expect(findReviewCheckbox(container!, '成员四')?.checked).toBe(false)
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (1)')
+  })
+
+  it('keeps the integrations reload error visible after a successful batch-admit and restores the next outcome the stale flag would clear', async () => {
+    const alpha = { id: 'user-1', username: 'dt_account-1', email: null, name: '成员一' }
+    const beta = { id: 'user-2', username: 'dt_account-2', email: null, name: '成员二' }
+    const gamma = { id: 'user-3', username: 'dt_account-3', email: null, name: '成员三' }
+    const delta = { id: 'user-4', username: 'dt_account-4', email: null, name: '成员四' }
+    const admitResponse = (entries: Array<{ id: string, localUser: Record<string, unknown> }>) => createJsonResponse({
+      ok: true,
+      data: {
+        items: entries,
+        onboardingPackets: [],
+        updatedCount: entries.length,
+        failedCount: 0,
+        failed: [],
+        enableDingTalkGrant: false,
+      },
+    })
+    mockInitialLoad(
+      [createManualPendingReviewItem('account-1', '成员一'), createManualPendingReviewItem('account-2', '成员二')],
+      [createAccount({ id: 'account-1', name: '成员一' }), createAccount({ id: 'account-2', name: '成员二' })],
+    )
+    apiFetchMock.mockResolvedValueOnce(admitResponse([{ id: 'account-1', localUser: alpha }, { id: 'account-2', localUser: beta }]))
+    mockBatchReload({
+      integrations: 'Failed to load directory integrations',
+      reviewItems: [createManualPendingReviewItem('account-3', '成员三'), createManualPendingReviewItem('account-4', '成员四')],
+      accounts: [
+        createLinkedAccount('account-1', '成员一', alpha),
+        createLinkedAccount('account-2', '成员二', beta),
+        createAccount({ id: 'account-3', name: '成员三' }),
+        createAccount({ id: 'account-4', name: '成员四' }),
+      ],
+    })
+    apiFetchMock.mockResolvedValueOnce(admitResponse([{ id: 'account-3', localUser: gamma }, { id: 'account-4', localUser: delta }]))
+    mockBatchReload({
+      reviewItems: [],
+      accounts: [
+        createLinkedAccount('account-1', '成员一', alpha),
+        createLinkedAccount('account-2', '成员二', beta),
+        createLinkedAccount('account-3', '成员三', gamma),
+        createLinkedAccount('account-4', '成员四', delta),
+      ],
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    setReviewChecked(container!, '成员一', true)
+    setReviewChecked(container!, '成员二', true)
+    await flushUi(2)
+    clickButton(container!, '批量创建并绑定')
+    await flushUi(8)
+
+    // First batch: the integrations reload failed; its error is not overwritten by the success line.
+    expect(container?.textContent).toContain('进度 2 / 2')
+    expect(container?.textContent).toContain('已创建并绑定 2 个目录成员')
+    let statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('Failed to load directory integrations')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+
+    // Second batch: the reload starts by clearing the status left by the failed integrations load;
+    // every reload succeeds, so the outcome must be written back rather than left empty.
+    setReviewChecked(container!, '成员三', true)
+    setReviewChecked(container!, '成员四', true)
+    await flushUi(2)
+    expect(findButtonByLabel(container!, '批量创建并绑定')?.textContent).toContain('批量创建并绑定 (2)')
+    clickButton(container!, '批量创建并绑定')
+    await flushUi(8)
+
+    statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('已创建并绑定 2 个目录成员')
+    expect(statusEl?.className).not.toContain('directory-admin__status--error')
+  })
+
+  it('reports the accounts reload error after a partial batch-admit and still re-selects the failed row', async () => {
+    const alpha = { id: 'user-1', username: 'dt_account-1', email: null, name: '成员一' }
+    mockInitialLoad(
+      [createManualPendingReviewItem('account-1', '成员一'), createManualPendingReviewItem('account-2', '成员二')],
+      [createAccount({ id: 'account-1', name: '成员一' }), createAccount({ id: 'account-2', name: '成员二' })],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        items: [{ id: 'account-1', localUser: alpha }],
+        onboardingPackets: [],
+        updatedCount: 1,
+        failedCount: 1,
+        failed: [{ accountId: 'account-2', error: 'Directory account is already linked to a local user' }],
+        enableDingTalkGrant: false,
+      },
+    }))
+    mockBatchReload({
+      reviewItems: [createManualPendingReviewItem('account-2', '成员二')],
+      accounts: 'Failed to load directory accounts',
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    setReviewChecked(container!, '成员一', true)
+    setReviewChecked(container!, '成员二', true)
+    await flushUi(2)
+    clickButton(container!, '批量创建并绑定')
+    await flushUi(8)
+
+    expect(container?.textContent).toContain('进度 1 / 2')
+    expect(container?.textContent).toContain('已创建并绑定 1 个目录成员，另有 1 个失败：account-2: Directory account is already linked to a local user')
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('Failed to load directory accounts')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    // The queue reload succeeded, so the failed row is still re-selected.
+    expect(findButtonByLabel(container!, '需人工处理')?.className).toContain('directory-admin__button--active')
+    expect(readReviewCheckboxes(container!)).toHaveLength(1)
+    expect(findReviewCheckbox(container!, '成员二')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '批量创建并绑定')?.textContent).toContain('批量创建并绑定 (1)')
+  })
+
+  it('re-selects only the still-eligible failed batch-admit rows and shows them when the reload hides them', async () => {
+    const alpha = { id: 'user-1', username: 'dt_account-1', email: null, name: '成员一' }
+    const delta = { id: 'user-4', email: 'delta@example.com', name: 'Delta' }
+    mockInitialLoad(
+      [
+        createManualPendingReviewItem('account-1', '成员一'),
+        createManualPendingReviewItem('account-2', '成员二'),
+        createManualPendingReviewItem('account-3', '成员三'),
+      ],
+      [
+        createAccount({ id: 'account-1', name: '成员一' }),
+        createAccount({ id: 'account-2', name: '成员二' }),
+        createAccount({ id: 'account-3', name: '成员三' }),
+      ],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        items: [{ id: 'account-1', localUser: alpha }],
+        onboardingPackets: [],
+        updatedCount: 1,
+        failedCount: 2,
+        failed: [
+          { accountId: 'account-2', error: 'Directory account is already linked to a local user' },
+          { accountId: 'account-3', error: 'Directory account is inactive and cannot be bound' },
+        ],
+        enableDingTalkGrant: false,
+      },
+    }))
+    // Realistic reload: the committed row left the queue; one failed row is unchanged, the other
+    // was deactivated in the directory meanwhile; a new recommended row appeared.
+    mockBatchReload({
+      reviewItems: [
+        createManualPendingReviewItem('account-2', '成员二'),
+        createManualPendingReviewItem('account-3', '成员三', { isActive: false }),
+        createRecommendedPendingReviewItem('account-4', '成员四', delta),
+      ],
+      accounts: [
+        createLinkedAccount('account-1', '成员一', alpha),
+        createAccount({ id: 'account-2', name: '成员二' }),
+        createAccount({ id: 'account-3', name: '成员三', isActive: false }),
+        createAccount({ id: 'account-4', name: '成员四' }),
+      ],
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    expect(findButtonByLabel(container!, '需人工处理')?.className).toContain('directory-admin__button--active')
+    for (const name of ['成员一', '成员二', '成员三']) setReviewChecked(container!, name, true)
+    await flushUi(2)
+    expect(findButtonByLabel(container!, '批量创建并绑定')?.textContent).toContain('批量创建并绑定 (3)')
+    clickButton(container!, '批量创建并绑定')
+    await flushUi(8)
+
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    expect(statusEl?.textContent?.trim()).toBe(
+      '已创建并绑定 1 个目录成员，另有 2 个失败：account-2: Directory account is already linked to a local user；account-3: Directory account is inactive and cannot be bound',
+    )
+    // The reload would open 可推荐处理 (hiding the retry row) and pre-select the new recommended row;
+    // instead the eligible failed row is re-selected and shown under 需人工处理.
+    expect(findButtonByLabel(container!, '需人工处理')?.className).toContain('directory-admin__button--active')
+    expect(findButtonByLabel(container!, '可推荐处理')?.className).not.toContain('directory-admin__button--active')
+    expect(readReviewCheckboxes(container!)).toHaveLength(2)
+    expect(findReviewCheckbox(container!, '成员二')?.checked).toBe(true)
+    expect(findReviewCheckbox(container!, '成员三')?.checked).toBe(false)
+    expect(findButtonByLabel(container!, '批量创建并绑定')?.textContent).toContain('批量创建并绑定 (1)')
+
+    // The recommended row the reload pre-selected is not kept.
+    clickButton(container!, '全部待绑定')
+    await flushUi(2)
+    expect(findReviewCheckbox(container!, '成员四')?.checked).toBe(false)
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (0)')
+  })
+
+  it('shows the re-selected failed batch-admit row when a manual-reason sub-filter would hide it', async () => {
+    const alpha = { id: 'user-1', username: 'dt_account-1', email: null, name: '成员一' }
+    const conflictStatus = { code: 'ambiguous_exact_match', message: '命中多个精确候选，请人工确认绑定目标。' }
+    mockInitialLoad(
+      [
+        createManualPendingReviewItem('account-1', '成员一'),
+        createManualPendingReviewItem('account-2', '成员二'),
+        createManualPendingReviewItem('account-3', '成员三'),
+        { ...createManualPendingReviewItem('account-5', '成员五'), recommendationStatus: conflictStatus },
+      ],
+      [
+        createAccount({ id: 'account-1', name: '成员一' }),
+        createAccount({ id: 'account-2', name: '成员二' }),
+        createAccount({ id: 'account-3', name: '成员三' }),
+        createAccount({ id: 'account-5', name: '成员五' }),
+      ],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        items: [{ id: 'account-1', localUser: alpha }],
+        onboardingPackets: [],
+        updatedCount: 1,
+        failedCount: 1,
+        failed: [{ accountId: 'account-2', error: 'Directory account binding changed' }],
+        enableDingTalkGrant: false,
+      },
+    }))
+    // Realistic reload: the committed row left the queue; the failed row now has a conflict reason,
+    // so the 无精确匹配 sub-filter (still matching 成员三) would hide it.
+    mockBatchReload({
+      reviewItems: [
+        { ...createManualPendingReviewItem('account-2', '成员二'), recommendationStatus: conflictStatus },
+        createManualPendingReviewItem('account-3', '成员三'),
+        { ...createManualPendingReviewItem('account-5', '成员五'), recommendationStatus: conflictStatus },
+      ],
+      accounts: [
+        createLinkedAccount('account-1', '成员一', alpha),
+        createAccount({ id: 'account-2', name: '成员二' }),
+        createAccount({ id: 'account-3', name: '成员三' }),
+        createAccount({ id: 'account-5', name: '成员五' }),
+      ],
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    clickButton(container!, '无精确匹配')
+    await flushUi(2)
+    expect(readReviewCheckboxes(container!)).toHaveLength(3)
+    setReviewChecked(container!, '成员一', true)
+    setReviewChecked(container!, '成员二', true)
+    await flushUi(2)
+    expect(findButtonByLabel(container!, '批量创建并绑定')?.textContent).toContain('批量创建并绑定 (2)')
+    clickButton(container!, '批量创建并绑定')
+    await flushUi(8)
+
+    // The failed row is re-selected and the sub-filter is cleared so it is shown under 全部人工.
+    expect(readReviewCheckboxes(container!)).toHaveLength(3)
+    expect(findReviewCheckbox(container!, '成员二')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '需人工处理')?.className).toContain('directory-admin__button--active')
+    expect(findButtonByLabel(container!, '全部人工')?.className).toContain('directory-admin__button--active')
+    expect(findButtonByLabel(container!, '无精确匹配')?.className).not.toContain('directory-admin__button--active')
+    expect(findReviewCheckbox(container!, '成员三')?.checked).toBe(false)
+    expect(findReviewCheckbox(container!, '成员五')?.checked).toBe(false)
+    expect(findButtonByLabel(container!, '批量创建并绑定')?.textContent).toContain('批量创建并绑定 (1)')
+  })
+
+  it('keeps the review reload error visible after a successful single create-and-bind and still shows the created user', async () => {
+    mockInitialLoad(
+      [createManualPendingReviewItem('account-1', '成员一')],
+      [createAccount({ id: 'account-1', name: '成员一' })],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        user: {
+          id: 'user-created',
+          email: null,
+          name: '成员一',
+          mobile: '13900001234',
+          role: 'user',
+          is_active: true,
+        },
+        temporaryPassword: 'Temp#123456',
+      },
+    }))
+    mockBatchReload({
+      reviewItems: 'Failed to load directory review items',
+      accounts: [createLinkedAccount('account-1', '成员一', { id: 'user-created', email: null, name: '成员一' })],
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    // The draft is prefilled from the directory member (name and mobile), which is enough to submit.
+    const reviewItem = Array.from(container!.querySelectorAll('.directory-admin__review-item')).find((row) => row.textContent?.includes('成员一'))
+    const toggleButton = Array.from(reviewItem?.querySelectorAll('button') ?? []).find((button) => button.textContent?.includes('手动创建用户'))
+    if (!toggleButton) throw new Error('Manual admission toggle not found')
+    toggleButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(2)
+    const createAndBindButton = Array.from(reviewItem?.querySelectorAll('button') ?? []).find((button) => button.textContent?.includes('创建用户并绑定'))
+    if (!createAndBindButton) throw new Error('Create-and-bind button not found')
+    createAndBindButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi(12)
+
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      '/api/admin/directory/accounts/account-1/admit-user',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    // The status line reports the failed reload instead of the success line.
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('Failed to load directory review items')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    // The result panel still shows the created user.
+    expect(container?.textContent).toContain('最近创建并绑定结果')
+    expect(container?.textContent).toContain('已为目录成员 成员一 创建本地用户并完成绑定。')
+    expect(container?.textContent).toContain('user-created')
+    expect(container?.textContent).toContain('新用户临时密码：Temp#123456')
+  })
+
+  it('reports the accounts reload error after a partial batch-unbind and still re-selects the inactive linked failed row', async () => {
+    const alpha = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha' }
+    const beta = { id: 'user-2', email: 'beta@example.com', name: 'Beta' }
+    mockInitialLoad(
+      [createInactiveLinkedReviewItem('account-1', '成员一', alpha), createInactiveLinkedReviewItem('account-2', '成员二', beta)],
+      [
+        createAccount({ id: 'account-1', name: '成员一', isActive: false, linkStatus: 'linked', localUser: alpha }),
+        createAccount({ id: 'account-2', name: '成员二', isActive: false, linkStatus: 'linked', localUser: beta }),
+      ],
+    )
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: true,
+      data: {
+        items: [{ id: 'account-1' }],
+        updatedCount: 1,
+        failedCount: 1,
+        failed: [{ accountId: 'account-2', error: 'Failed to unbind directory account' }],
+        disableDingTalkGrant: true,
+      },
+    }))
+    // Realistic reload: the committed row comes back as pending_binding with a recommendation (the
+    // reload would open 可推荐处理 and pre-select it); the failed row is unchanged.
+    mockBatchReload({
+      reviewItems: [
+        createRecommendedPendingReviewItem('account-1', '成员一', alpha, { isActive: false, matchStrategy: 'manual_unbound' }),
+        createInactiveLinkedReviewItem('account-2', '成员二', beta),
+      ],
+      accounts: 'Failed to load directory accounts',
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    setReviewChecked(container!, '成员一', true)
+    setReviewChecked(container!, '成员二', true)
+    await flushUi(2)
+    expect(findButtonByLabel(container!, '批量停权处理')?.textContent).toContain('批量停权处理 (2)')
+    clickButton(container!, '批量停权处理')
+    await flushUi(12)
+
+    expect(container?.textContent).toContain('进度 1 / 2')
+    expect(container?.textContent).toContain('已停权处理 1 个目录成员，另有 1 个失败：account-2: Failed to unbind directory account')
+    const statusEl = container!.querySelector('.directory-admin__status')
+    expect(statusEl?.textContent?.trim()).toBe('Failed to load directory accounts')
+    expect(statusEl?.className).toContain('directory-admin__status--error')
+    // The queue reload succeeded: the inactive linked failed row is re-selected and shown.
+    expect(findButtonByLabel(container!, '停用待停权')?.className).toContain('directory-admin__button--active')
+    expect(readReviewCheckboxes(container!)).toHaveLength(1)
+    expect(findReviewCheckbox(container!, '成员二')?.checked).toBe(true)
+    expect(findButtonByLabel(container!, '批量停权处理')?.textContent).toContain('批量停权处理 (1)')
+    expect(findButtonByLabel(container!, '批量确认推荐')?.textContent).toContain('批量确认推荐 (0)')
   })
 
   it('acknowledges a pending directory alert and refreshes the alert list', async () => {
@@ -7423,25 +10335,1209 @@ describe('DirectoryManagementView', () => {
     })
   })
 
+  describe('cross-integration operation results', () => {
+    function secondIntegration() {
+      return createIntegration({
+        id: 'dir-2',
+        name: 'DingTalk US',
+        corpId: 'dingcorp-us',
+        stats: {
+          departmentCount: 2,
+          accountCount: 3,
+          pendingLinkCount: 0,
+          linkedCount: 1,
+          lastRunStatus: 'completed',
+        },
+      })
+    }
+
+    function detailResponse(path: string, accounts: Record<string, unknown>[] = []) {
+      if (path === '/api/admin/directory/integrations') {
+        return createJsonResponse({ ok: true, data: { items: [createIntegration(), secondIntegration()] } })
+      }
+      if (path.includes('/runs')) {
+        return createJsonResponse({ ok: true, data: { items: [] } })
+      }
+      if (path.includes('/schedule')) {
+        return createJsonResponse(createScheduleSnapshotPayload({
+          integrationId: path.includes('/dir-2/') ? 'dir-2' : 'dir-1',
+        }))
+      }
+      if (path.includes('/alerts')) return createJsonResponse(createAlertListPayload([]))
+      if (path.includes('/review-items')) return createJsonResponse(createReviewItemsPayload([]))
+      if (path.includes('/accounts')) {
+        return createJsonResponse(createAccountListPayload(path.includes('/dir-2/') ? [] : accounts))
+      }
+      if (path.includes('/departments')) return createJsonResponse({ ok: true, data: { items: [] } })
+      return createJsonResponse({ ok: true, data: {} })
+    }
+
+    function mountDirectory() {
+      app = createApp(DirectoryManagementView)
+      registerRouterLink(app!)
+      app!.mount(container!)
+    }
+
+    function clickIntegration(name: string) {
+      const button = Array.from(container!.querySelectorAll('.directory-admin__item'))
+        .find((item) => item.textContent?.includes(`用途：${name}`))
+      if (!(button instanceof HTMLButtonElement)) throw new Error(`Integration button not found: ${name}`)
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    }
+
+    function runRecord(id: string, accountsSynced: number) {
+      return {
+        id,
+        status: 'completed',
+        startedAt: '2026-04-08T02:00:00.000Z',
+        finishedAt: '2026-04-08T02:05:00.000Z',
+        stats: {
+          accountsSynced,
+          departmentsSynced: 1,
+          pendingCount: 0,
+          linkedCount: 1,
+        },
+        errorMessage: null,
+      }
+    }
+
+    function batchAdmitMember() {
+      return createManualPendingReviewItem('admit-1', 'BatchAdmitMember')
+    }
+
+    function admitPayload(userId: string, name: string, temporaryPassword: string) {
+      return createJsonResponse({
+        ok: true,
+        data: {
+          user: {
+            id: userId,
+            email: null,
+            username: null,
+            name,
+            mobile: '13900001234',
+            role: 'user',
+            is_active: true,
+          },
+          temporaryPassword,
+          onboarding: null,
+        },
+      })
+    }
+
+    function batchAdmitPayload(userId: string, name: string, temporaryPassword: string, username: string) {
+      return createJsonResponse({
+        ok: true,
+        data: {
+          updatedCount: 1,
+          failedCount: 0,
+          items: [],
+          onboardingPackets: [{
+            userId,
+            name,
+            username,
+            temporaryPassword,
+            onboarding: null,
+          }],
+        },
+      })
+    }
+
+    it('discards a connectivity result that arrives after another integration is selected', async () => {
+      let finishTest: ((value: unknown) => void) | undefined
+      apiFetchMock.mockImplementation(async (url: string) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/integrations/test') {
+          return new Promise((resolve) => { finishTest = resolve })
+        }
+        return detailResponse(path, [createAccount()])
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '测试连通性')
+      await flushUi()
+      expect(typeof finishTest).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      finishTest!(createJsonResponse(createTestResultPayload({
+        sampledUsers: [{ userId: 'stale-user', name: 'StaleConnectivityUser' }],
+      })))
+      await flushUi()
+      expect(container!.textContent).not.toContain('StaleConnectivityUser')
+    })
+
+    it('discards automatic admission credentials that arrive after another integration is selected', async () => {
+      let finishSync: ((value: unknown) => void) | undefined
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && !body.includes('async')) {
+          return new Promise((resolve) => { finishSync = resolve })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '手动同步')
+      await flushUi()
+      expect(typeof finishSync).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      finishSync!(createJsonResponse({
+        ok: true,
+        data: {
+          integration: { id: 'dir-1' },
+          run: {
+            id: 'run-stale-auto',
+            status: 'completed',
+            stats: { autoAdmittedCount: 1, autoAdmittedNoEmailCount: 1 },
+          },
+          autoAdmissionOnboardingPackets: [{
+            userId: 'user-stale-auto',
+            name: 'StaleAutoMember',
+            email: null,
+            username: 'stale_auto',
+            mobile: null,
+            temporaryPassword: 'Stale-Auto-Password-91',
+            onboarding: null,
+          }],
+        },
+      }))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('Stale-Auto-Password-91')
+      expect(container!.textContent).not.toContain('StaleAutoMember')
+      expect(container!.textContent).not.toContain('本次自动准入临时凭据')
+      expect(container!.textContent).not.toContain('目录同步已完成，自动准入')
+    })
+
+    it('labels automatic admission credentials with the integration that produced them', async () => {
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && !body.includes('async')) {
+          return createJsonResponse({
+            ok: true,
+            data: {
+              run: {
+                id: 'run-named-auto',
+                status: 'completed',
+                stats: { autoAdmittedNoEmailCount: 1 },
+              },
+              autoAdmissionOnboardingPackets: [{
+                userId: 'user-named-auto',
+                name: 'NamedAutoMember',
+                email: null,
+                username: 'named_auto',
+                mobile: null,
+                temporaryPassword: 'Named-Auto-Password-11',
+                onboarding: null,
+              }],
+            },
+          })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '手动同步')
+      await flushUi(8)
+      expect(container!.textContent).toContain('所属集成：DingTalk CN')
+      expect(container!.textContent).toContain('Named-Auto-Password-11')
+    })
+
+    it('does not attach a background sync that is accepted after another integration is selected', async () => {
+      let finishSync: ((value: unknown) => void) | undefined
+      let acceptStaleRuns = false
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST') {
+          return new Promise((resolve) => { finishSync = resolve })
+        }
+        if (path.includes('/dir-1/runs') && acceptStaleRuns) {
+          return createJsonResponse({ ok: true, data: { items: [runRecord('stale-bg-run', 515151)] } })
+        }
+        if (path.includes('/dir-2/runs')) {
+          return createJsonResponse({ ok: true, data: { items: [runRecord('run-us', 7)] } })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '后台同步')
+      await flushUi()
+      expect(typeof finishSync).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      acceptStaleRuns = true
+      finishSync!(createJsonResponse({
+        ok: true,
+        data: { accepted: true, runId: 'stale-bg-run', integrationId: 'dir-1' },
+      }, 202))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('stale-bg-run')
+      expect(container!.textContent).not.toContain('515151')
+      expect(container!.textContent).not.toContain('后台同步已启动')
+    })
+
+    it('labels a created-user result with its integration and clears it when another integration is selected', async () => {
+      const account = createAccount({ id: 'account-named-manual', name: 'NamedManualMember' })
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path.endsWith('/admit-user') && options?.method === 'POST') return admitPayload('user-named-manual', 'NamedManualMember', 'Temp-Keep-Name-42')
+        return detailResponse(path, [account])
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '手动创建用户')
+      await flushUi()
+      clickButton(container!, '创建用户并绑定')
+      await flushUi(12)
+      expect(container!.textContent).toContain('所属集成：DingTalk CN')
+      expect(container!.textContent).toContain('Temp-Keep-Name-42')
+      expect(container!.textContent).toContain('最近创建并绑定结果')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      expect(container!.textContent).not.toContain('最近创建并绑定结果')
+      expect(container!.textContent).not.toContain('Temp-Keep-Name-42')
+    })
+
+    it('discards a created-user result that arrives after another integration is selected', async () => {
+      let finishAdmit: ((value: unknown) => void) | undefined
+      const account = createAccount({ id: 'account-stale-manual', name: 'StaleManualMember' })
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path.endsWith('/admit-user') && options?.method === 'POST') {
+          return new Promise((resolve) => { finishAdmit = resolve })
+        }
+        return detailResponse(path, [account])
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '手动创建用户')
+      await flushUi()
+      clickButton(container!, '创建用户并绑定')
+      await flushUi()
+      expect(typeof finishAdmit).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      finishAdmit!(admitPayload('user-stale-manual', 'StaleManualMember', 'Stale-Manual-Password-77'))
+      await flushUi(12)
+      expect(container!.textContent).not.toContain('Stale-Manual-Password-77')
+      expect(container!.textContent).not.toContain('最近创建并绑定结果')
+      expect(container!.textContent).not.toContain('已创建本地用户并完成绑定')
+    })
+
+    it('discards a created-user result when the integration changes before that result is shown', async () => {
+      let finishAccounts: ((value: unknown) => void) | undefined
+      let accountReads = 0
+      const account = createAccount({ id: 'account-refresh-manual', name: 'RefreshManualMember' })
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path.endsWith('/admit-user') && options?.method === 'POST') {
+          return admitPayload('user-refresh-manual', 'RefreshManualMember', 'Refresh-Manual-Password-55')
+        }
+        if (path.includes('/dir-1/accounts')) {
+          accountReads += 1
+          if (accountReads > 1) {
+            return new Promise((resolve) => { finishAccounts = resolve })
+          }
+        }
+        return detailResponse(path, [account])
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '手动创建用户')
+      await flushUi()
+      clickButton(container!, '创建用户并绑定')
+      await flushUi()
+      expect(typeof finishAccounts).toBe('function')
+      expect(container!.textContent).not.toContain('Refresh-Manual-Password-55')
+      expect(container!.textContent).toContain('已创建本地用户并完成绑定')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      expect(container!.textContent).not.toContain('已创建本地用户并完成绑定')
+      finishAccounts!(createJsonResponse(createAccountListPayload([account])))
+      await flushUi(12)
+      expect(container!.textContent).not.toContain('Refresh-Manual-Password-55')
+      expect(container!.textContent).not.toContain('最近创建并绑定结果')
+      expect(container!.textContent).not.toContain('已创建本地用户并完成绑定')
+    })
+
+    it('keeps an older integration run list from replacing the selected integration', async () => {
+      let finishRuns: ((value: unknown) => void) | undefined
+      let heldFirstDir1Runs = false
+      apiFetchMock.mockImplementation(async (url: string) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/integrations/dir-1/runs?page=1&pageSize=10' && !heldFirstDir1Runs) {
+          heldFirstDir1Runs = true
+          return new Promise((resolve) => { finishRuns = resolve })
+        }
+        if (path.includes('/dir-2/runs')) {
+          return createJsonResponse({ ok: true, data: { items: [runRecord('run-us', 7)] } })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      expect(container!.textContent).toContain('用途：DingTalk US')
+      clickIntegration('DingTalk US')
+      await flushUi(8)
+      expect(container!.textContent).toContain('账号 7 /')
+      finishRuns!(createJsonResponse({ ok: true, data: { items: [runRecord('run-stale', 424242)] } }))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('424242')
+      expect(container!.textContent).toContain('账号 7 /')
+    })
+
+    it('keeps a newer integration review queue when an older refresh arrives later', async () => {
+      let finishReview: ((value: unknown) => void) | undefined
+      let dir1ReviewReads = 0
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && !body.includes('async')) {
+          return createJsonResponse({
+            ok: true,
+            data: { run: { id: 'run-review-refresh', status: 'completed', stats: {} } },
+          })
+        }
+        if (path.includes('/dir-1/review-items')) {
+          dir1ReviewReads += 1
+          if (dir1ReviewReads > 1) {
+            return new Promise((resolve) => { finishReview = resolve })
+          }
+        }
+        if (path.includes('/dir-2/review-items')) {
+          return createJsonResponse(createReviewItemsPayload([
+            createManualPendingReviewItem('kept-review', 'KeptReviewMember'),
+          ]))
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '手动同步')
+      await flushUi()
+      expect(typeof finishReview).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi(8)
+      expect(container!.textContent).toContain('KeptReviewMember')
+      finishReview!(createJsonResponse(createReviewItemsPayload([
+        createManualPendingReviewItem('stale-review', 'StaleReviewMember'),
+      ])))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('StaleReviewMember')
+      expect(container!.textContent).toContain('KeptReviewMember')
+    })
+
+    it('does not clear the selected review queue when an older refresh fails', async () => {
+      let rejectReview: ((reason: unknown) => void) | undefined
+      let dir1ReviewReads = 0
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && !body.includes('async')) {
+          return createJsonResponse({
+            ok: true,
+            data: { run: { id: 'run-review-fail', status: 'completed', stats: {} } },
+          })
+        }
+        if (path.includes('/dir-1/review-items')) {
+          dir1ReviewReads += 1
+          if (dir1ReviewReads > 1) {
+            return new Promise((_resolve, reject) => { rejectReview = reject })
+          }
+        }
+        if (path.includes('/dir-2/review-items')) {
+          return createJsonResponse(createReviewItemsPayload([
+            createManualPendingReviewItem('kept-review-fail', 'KeptReviewAfterFailure'),
+          ]))
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '手动同步')
+      await flushUi()
+      expect(typeof rejectReview).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi(8)
+      expect(container!.textContent).toContain('KeptReviewAfterFailure')
+      rejectReview!(new Error('StaleReviewLoadFailed'))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('StaleReviewLoadFailed')
+      expect(container!.textContent).toContain('KeptReviewAfterFailure')
+    })
+
+    it('discards a batch admission result that arrives after another integration is selected', async () => {
+      let finishBatch: ((value: unknown) => void) | undefined
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/accounts/batch-admit-users' && options?.method === 'POST') {
+          return new Promise((resolve) => { finishBatch = resolve })
+        }
+        if (path.includes('/dir-1/review-items')) {
+          return createJsonResponse(createReviewItemsPayload([batchAdmitMember()]))
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      setReviewChecked(container!, 'BatchAdmitMember', true)
+      await flushUi()
+      clickButton(container!, '批量创建并绑定')
+      await flushUi()
+      expect(typeof finishBatch).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      finishBatch!(createJsonResponse({
+        ok: true,
+        data: {
+          updatedCount: 1,
+          failedCount: 0,
+          items: [],
+          onboardingPackets: [{
+            userId: 'user-batch-stale',
+            name: 'BatchStaleMember',
+            username: 'batch_stale',
+            temporaryPassword: 'Batch-Stale-Password-81',
+            onboarding: null,
+          }],
+        },
+      }))
+      await flushUi(12)
+      expect(container!.textContent).not.toContain('Batch-Stale-Password-81')
+      expect(container!.textContent).not.toContain('已创建并绑定 1 个目录成员')
+    })
+
+    it('does not show a batch admission failure after the integration changes', async () => {
+      let rejectBatch: ((reason: unknown) => void) | undefined
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/accounts/batch-admit-users' && options?.method === 'POST') {
+          return new Promise((_resolve, reject) => { rejectBatch = reject })
+        }
+        if (path.includes('/dir-1/review-items')) {
+          return createJsonResponse(createReviewItemsPayload([batchAdmitMember()]))
+        }
+        if (path.includes('/dir-2/review-items')) {
+          return createJsonResponse(createReviewItemsPayload([
+            createManualPendingReviewItem('admit-us', 'UsBatchMember'),
+          ]))
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      setReviewChecked(container!, 'BatchAdmitMember', true)
+      await flushUi()
+      clickButton(container!, '批量创建并绑定')
+      await flushUi()
+      expect(typeof rejectBatch).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      rejectBatch!(new Error('StaleBatchAdmitFailed'))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('StaleBatchAdmitFailed')
+      expect(findButtonByLabel(container!, '批量创建并绑定')?.textContent?.trim()).toBe('批量创建并绑定 (0)')
+    })
+
+    it('does not show completed batch admission progress when the integration changes during refresh', async () => {
+      let finishAccounts: ((value: unknown) => void) | undefined
+      let accountReads = 0
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/accounts/batch-admit-users' && options?.method === 'POST') {
+          return createJsonResponse({
+            ok: true,
+            data: { updatedCount: 23, failedCount: 0, items: [], onboardingPackets: [] },
+          })
+        }
+        if (path.includes('/dir-1/accounts')) {
+          accountReads += 1
+          if (accountReads > 1) {
+            return new Promise((resolve) => { finishAccounts = resolve })
+          }
+        }
+        if (path.includes('/dir-1/review-items')) {
+          return createJsonResponse(createReviewItemsPayload([batchAdmitMember()]))
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      setReviewChecked(container!, 'BatchAdmitMember', true)
+      await flushUi()
+      clickButton(container!, '批量创建并绑定')
+      await flushUi()
+      expect(typeof finishAccounts).toBe('function')
+      expect(container!.textContent).toContain('进度 23 / 1')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      expect(container!.textContent).not.toContain('进度 23 / 1')
+      finishAccounts!(createJsonResponse(createAccountListPayload([])))
+      await flushUi(12)
+      expect(container!.textContent).not.toContain('进度 23 / 1')
+    })
+
+    it('keeps one-time admission credentials when the same integration is selected again', async () => {
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && !body.includes('async')) {
+          return createJsonResponse({
+            ok: true,
+            data: {
+              run: { id: 'run-same-auto', status: 'completed', stats: { autoAdmittedNoEmailCount: 1 } },
+              autoAdmissionOnboardingPackets: [{
+                userId: 'user-same-auto',
+                name: 'SameIntegrationMember',
+                email: null,
+                username: 'same_auto',
+                mobile: null,
+                temporaryPassword: 'Kept-Same-Integration-Password-64',
+                onboarding: null,
+              }],
+            },
+          })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '手动同步')
+      await flushUi(8)
+      expect(container!.textContent).toContain('Kept-Same-Integration-Password-64')
+      expect(container!.textContent).toContain('本次自动准入临时凭据')
+      clickIntegration('DingTalk CN')
+      await flushUi(8)
+      expect(container!.textContent).toContain('Kept-Same-Integration-Password-64')
+      expect(container!.textContent).toContain('本次自动准入临时凭据')
+      clickIntegration('DingTalk US')
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('Kept-Same-Integration-Password-64')
+      expect(container!.textContent).not.toContain('本次自动准入临时凭据')
+    })
+
+    it('drops a one-shot result when the original integration is selected again after a switch', async () => {
+      let finishTest: ((value: unknown) => void) | undefined
+      apiFetchMock.mockImplementation(async (url: string) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/integrations/test') {
+          return new Promise((resolve) => { finishTest = resolve })
+        }
+        return detailResponse(path, [createAccount()])
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '测试连通性')
+      await flushUi()
+      expect(typeof finishTest).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      clickIntegration('DingTalk CN')
+      await flushUi()
+      finishTest!(createJsonResponse(createTestResultPayload({
+        sampledUsers: [{ userId: 'round-trip-user', name: 'RoundTripConnectivityUser' }],
+      })))
+      await flushUi()
+      expect(container!.textContent).not.toContain('RoundTripConnectivityUser')
+    })
+
+    it('keeps the newer run list when an older load of the same integration arrives last', async () => {
+      let finishFirstRuns: ((value: unknown) => void) | undefined
+      let finishSecondRuns: ((value: unknown) => void) | undefined
+      let dir1RunReads = 0
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations/dir-1/runs?page=1&pageSize=10') {
+          dir1RunReads += 1
+          if (dir1RunReads === 1) return new Promise((resolve) => { finishFirstRuns = resolve })
+          if (dir1RunReads === 2) return new Promise((resolve) => { finishSecondRuns = resolve })
+        }
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && !body.includes('async')) {
+          return createJsonResponse({
+            ok: true,
+            data: { run: { id: 'run-newer', status: 'completed', stats: {} } },
+          })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      expect(typeof finishFirstRuns).toBe('function')
+      clickButton(container!, '手动同步')
+      await flushUi()
+      expect(typeof finishSecondRuns).toBe('function')
+      finishSecondRuns!(createJsonResponse({ ok: true, data: { items: [runRecord('run-newer', 11)] } }))
+      await flushUi(8)
+      expect(container!.textContent).toContain('账号 11 /')
+      finishFirstRuns!(createJsonResponse({ ok: true, data: { items: [runRecord('run-older', 424242)] } }))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('424242')
+      expect(container!.textContent).toContain('账号 11 /')
+    })
+
+    it('does not apply a background sync poll that finishes after a new integration draft is opened', async () => {
+      let finishPoll: ((value: unknown) => void) | undefined
+      let dir1RunReads = 0
+      let integrationReads = 0
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations') {
+          integrationReads += 1
+          // A late poll that still writes its summary then reloads the list. An empty reload
+          // must not select an integration and wipe that summary before the assertion.
+          if (integrationReads > 1) return createJsonResponse({ ok: true, data: { items: [] } })
+        }
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && body.includes('async')) {
+          return createJsonResponse({
+            ok: true,
+            data: { accepted: true, runId: 'stale-new-draft-run', integrationId: 'dir-1' },
+          }, 202)
+        }
+        if (path.includes('/dir-1/runs')) {
+          dir1RunReads += 1
+          if (dir1RunReads > 1) return new Promise((resolve) => { finishPoll = resolve })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '后台同步')
+      await flushUi()
+      expect(typeof finishPoll).toBe('function')
+      clickButton(container!, '新建集成')
+      await flushUi()
+      finishPoll!(createJsonResponse({
+        ok: true,
+        data: {
+          items: [{
+            id: 'stale-new-draft-run',
+            status: 'completed',
+            startedAt: '2026-04-08T02:00:00.000Z',
+            finishedAt: '2026-04-08T02:05:00.000Z',
+            stats: { accountsSynced: 616161, departmentsSynced: 1, pendingCount: 0, linkedCount: 1 },
+            errorMessage: null,
+          }],
+        },
+      }))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('后台同步已完成（运行 stale-new-draft-run）')
+      expect(container!.textContent).not.toContain('616161')
+    })
+
+    it('does not replace the selected connectivity result when an older test fails', async () => {
+      let rejectTest: ((reason: unknown) => void) | undefined
+      let testReads = 0
+      apiFetchMock.mockImplementation(async (url: string) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/integrations/test') {
+          testReads += 1
+          if (testReads === 1) return new Promise((_resolve, reject) => { rejectTest = reject })
+          return createJsonResponse(createTestResultPayload({
+            sampledUsers: [{ userId: 'kept-user', name: 'KeptConnectivityUser' }],
+          }))
+        }
+        return detailResponse(path, [createAccount()])
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '测试连通性')
+      await flushUi()
+      expect(typeof rejectTest).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      const testButton = findButtonByLabel(container!, '测试连通性')
+      if (!(testButton instanceof HTMLButtonElement)) throw new Error('Connectivity button not found')
+      testButton.disabled = false
+      testButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi()
+      expect(container!.textContent).toContain('KeptConnectivityUser')
+      rejectTest!(new Error('StaleConnectivityFailed'))
+      await flushUi()
+      expect(container!.textContent).not.toContain('StaleConnectivityFailed')
+      expect(container!.textContent).toContain('KeptConnectivityUser')
+    })
+
+    it('does not show a manual sync failure after the integration changes', async () => {
+      let rejectSync: ((reason: unknown) => void) | undefined
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && !body.includes('async')) {
+          return new Promise((_resolve, reject) => { rejectSync = reject })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '手动同步')
+      await flushUi()
+      expect(typeof rejectSync).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      rejectSync!(new Error('StaleSyncFailed'))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('StaleSyncFailed')
+    })
+
+    it('does not show a background sync start failure after the integration changes', async () => {
+      let rejectSync: ((reason: unknown) => void) | undefined
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && body.includes('async')) {
+          return new Promise((_resolve, reject) => { rejectSync = reject })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '后台同步')
+      await flushUi()
+      expect(typeof rejectSync).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      rejectSync!(new Error('StaleAsyncStartFailed'))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('StaleAsyncStartFailed')
+      expect(findButtonByLabel(container!, '后台同步')?.disabled).toBe(false)
+    })
+
+    it('does not clear the selected run list when an older load fails', async () => {
+      let rejectRuns: ((reason: unknown) => void) | undefined
+      let heldFirstDir1Runs = false
+      apiFetchMock.mockImplementation(async (url: string) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/integrations/dir-1/runs?page=1&pageSize=10' && !heldFirstDir1Runs) {
+          heldFirstDir1Runs = true
+          return new Promise((_resolve, reject) => { rejectRuns = reject })
+        }
+        if (path.includes('/dir-2/runs')) {
+          return createJsonResponse({ ok: true, data: { items: [runRecord('run-us', 7)] } })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      expect(typeof rejectRuns).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi(8)
+      expect(container!.textContent).toContain('账号 7 /')
+      rejectRuns!(new Error('StaleRunsLoadFailed'))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('StaleRunsLoadFailed')
+      expect(container!.textContent).toContain('账号 7 /')
+    })
+
+    it('does not show a created-user failure after the integration changes', async () => {
+      let rejectAdmit: ((reason: unknown) => void) | undefined
+      const account = createAccount({ id: 'account-stale-fail', name: 'StaleFailMember' })
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path.endsWith('/admit-user') && options?.method === 'POST') {
+          return new Promise((_resolve, reject) => { rejectAdmit = reject })
+        }
+        return detailResponse(path, [account])
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '手动创建用户')
+      await flushUi()
+      clickButton(container!, '创建用户并绑定')
+      await flushUi()
+      expect(typeof rejectAdmit).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      rejectAdmit!(new Error('StaleCreateUserFailed'))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('StaleCreateUserFailed')
+    })
+
+    it('does not start a background sync confirmed after the integration changes', async () => {
+      const autoIntegration = createIntegration({
+        config: {
+          ...(createIntegration().config as Record<string, unknown>),
+          admissionMode: 'auto_for_scoped_departments',
+          admissionDepartmentIds: ['100'],
+        },
+      })
+      apiFetchMock.mockImplementation(async (url: string) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/integrations') {
+          return createJsonResponse({ ok: true, data: { items: [autoIntegration, secondIntegration()] } })
+        }
+        return detailResponse(path)
+      })
+      let finishConfirm: ((value: never) => void) | undefined
+      vi.mocked(ElMessageBox.confirm).mockReturnValueOnce(new Promise((resolve) => { finishConfirm = resolve }))
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '后台同步')
+      await flushUi()
+      expect(typeof finishConfirm).toBe('function')
+      clickIntegration('DingTalk US')
+      await flushUi()
+      finishConfirm!('confirm' as never)
+      await flushUi(8)
+      const staleAsyncPosts = apiFetchMock.mock.calls.filter(([url, options]) => (
+        String(url) === '/api/admin/directory/integrations/dir-1/sync'
+        && String((options as { body?: string } | undefined)?.body ?? '').includes('"async":true')
+      ))
+      expect(staleAsyncPosts).toHaveLength(0)
+      expect(container!.textContent).not.toContain('后台同步已启动')
+      expect(container!.textContent).not.toContain('stale-confirm-run')
+    })
+
+    it('renders the connectivity result inside the settings tab panel', async () => {
+      apiFetchMock.mockImplementation(async (url: string) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/integrations/test') {
+          return createJsonResponse(createTestResultPayload({
+            sampledUsers: [{ userId: 'kept-user', name: 'KeptConnectivityUser' }],
+          }))
+        }
+        return detailResponse(path, [createAccount()])
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '测试连通性')
+      await flushUi()
+      const panel = container!.querySelector('#directory-panel-settings')
+      const heading = Array.from(panel?.querySelectorAll('h3') ?? []).find((node) => node.textContent === '连通性测试')
+      expect(heading).toBeTruthy()
+      expect(panel?.textContent).toContain('KeptConnectivityUser')
+      const accountsTab = container!.querySelector('#directory-tab-accounts')
+      if (!(accountsTab instanceof HTMLButtonElement)) throw new Error('Accounts tab not found')
+      accountsTab.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi()
+      expect(panel ? getComputedStyle(panel).display : '').toBe('none')
+    })
+
+    it('restores background sync controls after a new draft and reselecting the polled integration', async () => {
+      let finishPoll: ((value: unknown) => void) | undefined
+      let dir1RunReads = 0
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && body.includes('async')) {
+          return createJsonResponse({ ok: true, data: { accepted: true, runId: 'draft-return-run', integrationId: 'dir-1' } }, 202)
+        }
+        if (path.includes('/dir-1/runs')) {
+          dir1RunReads += 1
+          if (dir1RunReads === 2) return new Promise((resolve) => { finishPoll = resolve })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '后台同步')
+      await flushUi()
+      expect(typeof finishPoll).toBe('function')
+      clickButton(container!, '新建集成')
+      await flushUi()
+      finishPoll!(createJsonResponse({ ok: true, data: { items: [runRecord('draft-return-run', 3)] } }))
+      await flushUi(12)
+      clickIntegration('DingTalk CN')
+      await flushUi(12)
+      const button = findButtonByLabel(container!, '后台同步')
+      expect(container!.textContent).not.toContain('后台同步进行中（运行 draft-return-run）')
+      expect(button?.disabled).toBe(false)
+      expect(button?.textContent?.trim()).toBe('后台同步')
+    })
+
+    it('recovers the load-more control when a queue refresh overtakes a load-more request', async () => {
+      let finishAppend: ((value: unknown) => void) | undefined
+      apiFetchMock.mockImplementation(async (url: string) => {
+        const path = String(url)
+        if (path.includes('/dir-1/review-items')) {
+          if (path.includes('?page=2&')) return new Promise((resolve) => { finishAppend = resolve })
+          return createJsonResponse(createReviewItemsPayload([
+            createManualPendingReviewItem('more-1', 'MoreMemberOne'),
+          ], { total: 3 }))
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      expect(findButtonByLabel(container!, '加载更多')?.textContent?.trim()).toBe('加载更多 (2)')
+      clickButton(container!, '加载更多')
+      await flushUi()
+      expect(typeof finishAppend).toBe('function')
+      clickButton(container!, '刷新队列')
+      await flushUi(8)
+      finishAppend!(createJsonResponse(createReviewItemsPayload([
+        createManualPendingReviewItem('more-2', 'MoreMemberTwo'),
+      ], { total: 3, page: 2 })))
+      await flushUi(8)
+      const loadButtons = Array.from(container!.querySelectorAll('button'))
+        .filter((node) => /^(加载更多|加载中\.\.\.)/.test(node.textContent?.trim() ?? ''))
+        .map((node) => ({ text: node.textContent?.trim(), disabled: node.disabled }))
+      expect(loadButtons).toHaveLength(1)
+      expect(loadButtons[0].text?.startsWith('加载更多')).toBe(true)
+      expect(loadButtons[0].disabled).toBe(false)
+      expect(container!.textContent).toContain('MoreMemberOne')
+      expect(container!.textContent).not.toContain('MoreMemberTwo')
+    })
+
+    it('keeps the created message after creating an integration', async () => {
+      const created = createIntegration({ id: 'dir-new', name: 'CreatedDraftIntegration' })
+      let createdDone = false
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/integrations' && options?.method === 'POST') {
+          createdDone = true
+          return createJsonResponse({ ok: true, data: { integration: created } })
+        }
+        if (path === '/api/admin/directory/integrations') {
+          return createJsonResponse({ ok: true, data: { items: createdDone ? [createIntegration(), created] : [createIntegration()] } })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      clickButton(container!, '新建集成')
+      await flushUi()
+      clickButton(container!, '创建集成')
+      await flushUi(12)
+      const statuses = Array.from(container!.querySelectorAll('.directory-admin__status')).map((node) => node.textContent?.trim())
+      expect(createdDone).toBe(true)
+      expect(statuses).toContain('目录集成已创建')
+    })
+
+    it('shows the missing-integration status for a deep link without a member', async () => {
+      window.history.replaceState({}, '', '/admin/directory?integrationId=dir-missing')
+      apiFetchMock.mockImplementation(async (url: string) => detailResponse(String(url)))
+      mountDirectory()
+      await flushUi(12)
+      const statuses = Array.from(container!.querySelectorAll('.directory-admin__status')).map((node) => node.textContent?.trim())
+      expect(statuses).toContain('未找到目录集成 dir-missing，请确认该集成仍存在或稍后刷新列表重试')
+    })
+
+    it('keeps a created-user credential when only the tab changes after a member deep link', async () => {
+      window.history.replaceState({}, '', '/admin/directory?integrationId=dir-1&accountId=account-deep')
+      let finishAdmit: ((value: unknown) => void) | undefined
+      const account = createAccount({ id: 'account-deep', name: 'DeepLinkMember' })
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path.endsWith('/admit-user') && options?.method === 'POST') {
+          return new Promise((resolve) => { finishAdmit = resolve })
+        }
+        if (path === '/api/admin/directory/accounts/account-deep') {
+          return createJsonResponse({ ok: true, data: { account } })
+        }
+        return detailResponse(path, [account])
+      })
+      mountDirectory()
+      await flushUi(12)
+      clickButton(container!, '手动创建用户')
+      await flushUi()
+      clickButton(container!, '创建用户并绑定')
+      await flushUi()
+      expect(typeof finishAdmit).toBe('function')
+      const overviewTab = container!.querySelector('#directory-tab-overview')
+      if (!(overviewTab instanceof HTMLButtonElement)) throw new Error('Overview tab not found')
+      overviewTab.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi()
+      finishAdmit!(admitPayload('user-deep', 'DeepLinkMember', 'Deep-Link-Password-33'))
+      await flushUi(12)
+      expect(container!.textContent).toContain('Deep-Link-Password-33')
+      expect(container!.textContent).toContain('目录成员 DeepLinkMember 已创建本地用户并完成绑定')
+    })
+
+    it('keeps batch admission credentials when the same integration is selected again', async () => {
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/accounts/batch-admit-users' && options?.method === 'POST') {
+          return batchAdmitPayload('user-batch-kept', 'KeptBatchMember', 'Kept-Batch-Password-37', 'kept_batch')
+        }
+        if (path.includes('/dir-1/review-items')) {
+          return createJsonResponse(createReviewItemsPayload([batchAdmitMember()]))
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      setReviewChecked(container!, 'BatchAdmitMember', true)
+      await flushUi()
+      clickButton(container!, '批量创建并绑定')
+      await flushUi(12)
+      expect(container!.textContent).toContain('Kept-Batch-Password-37')
+      clickIntegration('DingTalk CN')
+      await flushUi(8)
+      expect(container!.textContent).toContain('Kept-Batch-Password-37')
+      expect(container!.textContent).toContain('批量创建临时凭据')
+    })
+
+    it('clears batch admission credentials when another integration is selected', async () => {
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/accounts/batch-admit-users' && options?.method === 'POST') {
+          return batchAdmitPayload('user-batch-switch', 'SwitchBatchMember', 'Switch-Batch-Password-38', 'switch_batch')
+        }
+        if (path.includes('/dir-1/review-items')) {
+          return createJsonResponse(createReviewItemsPayload([batchAdmitMember()]))
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      setReviewChecked(container!, 'BatchAdmitMember', true)
+      await flushUi()
+      clickButton(container!, '批量创建并绑定')
+      await flushUi(12)
+      expect(container!.textContent).toContain('Switch-Batch-Password-38')
+      clickIntegration('DingTalk US')
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('Switch-Batch-Password-38')
+      expect(container!.textContent).not.toContain('批量创建临时凭据')
+    })
+
+    it('labels a batch admission result with the integration that produced it', async () => {
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+        const path = String(url)
+        if (path === '/api/admin/directory/accounts/batch-admit-users' && options?.method === 'POST') {
+          return batchAdmitPayload('user-batch-named', 'NamedBatchMember', 'Named-Batch-Password-55', 'named_batch')
+        }
+        if (path.includes('/dir-1/review-items')) {
+          return createJsonResponse(createReviewItemsPayload([batchAdmitMember()]))
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      setReviewChecked(container!, 'BatchAdmitMember', true)
+      await flushUi()
+      clickButton(container!, '批量创建并绑定')
+      await flushUi(12)
+      const label = container!.querySelector('[data-testid="directory-operation-result-batch-integration"]')
+      expect(label?.textContent).toContain('所属集成：DingTalk CN')
+      expect(container!.textContent).toContain('Named-Batch-Password-55')
+    })
+
+    it('keeps the newer review queue when an older load of the same integration arrives last', async () => {
+      let finishFirstReview: ((value: unknown) => void) | undefined
+      let finishSecondReview: ((value: unknown) => void) | undefined
+      let dir1ReviewReads = 0
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path.includes('/dir-1/review-items')) {
+          dir1ReviewReads += 1
+          if (dir1ReviewReads === 1) return new Promise((resolve) => { finishFirstReview = resolve })
+          if (dir1ReviewReads === 2) return new Promise((resolve) => { finishSecondReview = resolve })
+        }
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && !body.includes('async')) {
+          return createJsonResponse({
+            ok: true,
+            data: { run: { id: 'run-review-newer', status: 'completed', stats: {} } },
+          })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      expect(typeof finishFirstReview).toBe('function')
+      clickButton(container!, '手动同步')
+      await flushUi()
+      expect(typeof finishSecondReview).toBe('function')
+      finishSecondReview!(createJsonResponse(createReviewItemsPayload([
+        createManualPendingReviewItem('review-newer', 'NewerQueueMember'),
+      ])))
+      await flushUi(8)
+      expect(container!.textContent).toContain('NewerQueueMember')
+      finishFirstReview!(createJsonResponse(createReviewItemsPayload([
+        createManualPendingReviewItem('review-older', 'OlderQueueMember'),
+      ])))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('OlderQueueMember')
+      expect(container!.textContent).toContain('NewerQueueMember')
+    })
+
+    it('does not clear the selected review queue when an older load of the same integration fails', async () => {
+      let rejectFirstReview: ((reason: unknown) => void) | undefined
+      let dir1ReviewReads = 0
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path.includes('/dir-1/review-items')) {
+          dir1ReviewReads += 1
+          if (dir1ReviewReads === 1) return new Promise((_resolve, reject) => { rejectFirstReview = reject })
+          return createJsonResponse(createReviewItemsPayload([
+            createManualPendingReviewItem('review-same-newer', 'NewerSameIntegrationReview'),
+          ]))
+        }
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && !body.includes('async')) {
+          return createJsonResponse({
+            ok: true,
+            data: { run: { id: 'run-review-fail-same', status: 'completed', stats: {} } },
+          })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      expect(typeof rejectFirstReview).toBe('function')
+      clickButton(container!, '手动同步')
+      await flushUi(8)
+      expect(container!.textContent).toContain('NewerSameIntegrationReview')
+      rejectFirstReview!(new Error('StaleReviewSameIntegrationFailed'))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('StaleReviewSameIntegrationFailed')
+      expect(container!.textContent).toContain('NewerSameIntegrationReview')
+    })
+
+    it('does not clear the selected run list when an older load of the same integration fails', async () => {
+      let rejectFirstRuns: ((reason: unknown) => void) | undefined
+      let dir1RunReads = 0
+      apiFetchMock.mockImplementation(async (url: string, options?: { method?: string; body?: string }) => {
+        const path = String(url)
+        const body = String(options?.body ?? '')
+        if (path === '/api/admin/directory/integrations/dir-1/runs?page=1&pageSize=10') {
+          dir1RunReads += 1
+          if (dir1RunReads === 1) return new Promise((_resolve, reject) => { rejectFirstRuns = reject })
+          return createJsonResponse({ ok: true, data: { items: [runRecord('run-same-newer', 909090)] } })
+        }
+        if (path === '/api/admin/directory/integrations/dir-1/sync' && options?.method === 'POST' && !body.includes('async')) {
+          return createJsonResponse({
+            ok: true,
+            data: { run: { id: 'run-same-newer', status: 'completed', stats: {} } },
+          })
+        }
+        return detailResponse(path)
+      })
+      mountDirectory()
+      await flushUi()
+      expect(typeof rejectFirstRuns).toBe('function')
+      clickButton(container!, '手动同步')
+      await flushUi(8)
+      expect(container!.textContent).toContain('账号 909090 /')
+      rejectFirstRuns!(new Error('StaleRunsSameIntegrationFailed'))
+      await flushUi(8)
+      expect(container!.textContent).not.toContain('StaleRunsSameIntegrationFailed')
+      expect(container!.textContent).toContain('账号 909090 /')
+    })
+  })
+
   describe('Wave 2: 预览同步 / 后台同步 polling / R5 run-card stats', () => {
-    function mockInitialLoad(integration: Record<string, unknown>, runsPayload?: unknown): void {
+    function mockIntegrationDetails(runsPayload: unknown = createRunsPayload([])): void {
       apiFetchMock
-        .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [integration] } }))
-        .mockResolvedValueOnce(createJsonResponse(runsPayload ?? { ok: true, data: { items: [] } }))
+        .mockResolvedValueOnce(createJsonResponse(runsPayload))
         .mockResolvedValueOnce(createJsonResponse(createScheduleSnapshotPayload()))
         .mockResolvedValueOnce(createJsonResponse(createAlertListPayload([])))
         .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([])))
         .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([])))
     }
 
+    function mockInitialLoad(integration: Record<string, unknown>, runsPayload?: unknown): void {
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [integration] } }))
+      mockIntegrationDetails(runsPayload)
+    }
+
     function mockPostSyncRefresh(runsPayload: unknown): void {
-      apiFetchMock
-        .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [createIntegration()] } }))
-        .mockResolvedValueOnce(createJsonResponse(runsPayload))
-        .mockResolvedValueOnce(createJsonResponse(createScheduleSnapshotPayload()))
-        .mockResolvedValueOnce(createJsonResponse(createAlertListPayload([])))
-        .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([])))
-        .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([])))
+      mockInitialLoad(createIntegration(), runsPayload)
     }
 
     function createPreviewPayload(overrides: Record<string, unknown> = {}) {
@@ -7546,6 +11642,83 @@ describe('DirectoryManagementView', () => {
       expect(container?.textContent).toContain('新成员甲 (ext-new-1) 等 3 人')
       expect(container?.textContent).toContain('离职乙 (ext-gone-1，已绑定本地用户) 等 2 人')
       expect(container?.textContent).toContain('同步预览已生成（未写入任何数据）')
+    })
+
+    it('replaces the previous preview when a retry fails and displays fresh counts on the next success', async () => {
+      mockInitialLoad(createIntegration())
+      mountView()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await flushUi()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
+      findButton('预览同步')!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('将新增账号 3')
+
+      let finishRetry!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise(resolve => { finishRetry = resolve }))
+      findButton('重新预览')!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('同步预览生成中')
+      expect.soft(container!.textContent).not.toContain('同步预览已生成')
+      finishRetry(createSyncInProgressResponse('run-retry'))
+      await flushUi()
+      expect(container!.textContent).toContain('已有同步在进行中（运行 run-retry）')
+      expect(container!.textContent).not.toContain('将新增账号 3')
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ wouldCreateAccounts: 7 })))
+      findButton('预览同步')!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('将新增账号 7')
+      expect(container!.textContent).not.toContain('run-retry')
+    })
+
+    it.each([
+      { navigation: 'switching integration', previous: 'success' },
+      { navigation: 'reopening the same integration', previous: 'failure' },
+      { navigation: 'switching integration', previous: 'network error' },
+    ])('ignores a late preview $previous after $navigation', async ({ navigation, previous }) => {
+      const initial = createIntegration()
+      const other = createIntegration({ id: 'dir-2', name: 'Second directory' })
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [initial, other] } }))
+      mockIntegrationDetails()
+      mountView()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await flushUi()
+      let finishOld!: (response: ReturnType<typeof createJsonResponse>) => void
+      let rejectOld!: (error: Error) => void
+      apiFetchMock.mockReturnValueOnce(new Promise((resolve, reject) => {
+        finishOld = resolve
+        rejectOld = reject
+      }))
+      findButton('预览同步')!.click()
+      await flushUi()
+      const next = navigation === 'switching integration' ? other : initial
+      if (next === initial) {
+        findButton('新建集成')!.click()
+        await flushUi()
+      }
+      mockIntegrationDetails()
+      findIntegrationButton(next.name)!.click()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await flushUi()
+
+      let finishCurrent!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise(resolve => { finishCurrent = resolve }))
+      expect(findButton('预览同步')?.disabled).toBe(false)
+      findButton('预览同步')!.click()
+      await flushUi()
+      if (previous === 'network error') rejectOld(new Error('先前预览失败'))
+      else finishOld(previous === 'success' ? createJsonResponse(createPreviewPayload()) : createApiErrorResponse('先前预览失败'))
+      await flushUi()
+      expect(container!.textContent).toContain('同步预览生成中')
+      expect(container!.textContent).not.toContain('先前预览失败')
+      expect(container!.textContent).not.toContain('同步预览已生成')
+      finishCurrent(createJsonResponse(createPreviewPayload({ integrationId: next.id, integrationName: next.name, wouldCreateAccounts: 8 })))
+      await flushUi()
+      expect(container!.textContent).toContain('将新增账号 8')
     })
 
     it('preview 409 (DIRECTORY_SYNC_IN_PROGRESS, #4049) shows 已有同步在进行中 with the active runId, not the raw error', async () => {
@@ -7668,6 +11841,58 @@ describe('DirectoryManagementView', () => {
       expect(container?.textContent).toContain('后台同步进行中（运行 run-bg-1）')
 
       confirmSpy.mockRestore()
+    })
+
+    it('continues polling the accepted run after saving the same integration', async () => {
+      vi.useFakeTimers()
+      try {
+        const integrationsPath = '/api/admin/directory/integrations'
+        const runsPath = `${integrationsPath}/dir-1/runs?page=1&pageSize=10`
+        const integration = createIntegration()
+        const saved = createIntegration({ name: 'Updated directory' })
+        const running = createRunsPayload([createBackgroundRun('running')])
+        const completed = createRunsPayload([createBackgroundRun('completed')])
+        mockInitialLoad(integration)
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { accepted: true, runId: 'run-bg-1', integrationId: integration.id } }, 202))
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse(running))
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { integration: saved } }))
+        mockInitialLoad(saved, running)
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse(completed))
+        mockInitialLoad(saved, completed)
+
+        mountView()
+        await flushUi()
+        container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+        await flushUi()
+        findButton('后台同步')!.click()
+        await flushUi()
+        expect(container!.textContent).toContain('后台同步进行中（运行 run-bg-1）')
+
+        container!.querySelector<HTMLButtonElement>('#directory-tab-settings')!.click()
+        await flushUi()
+        const input = container!.querySelector<HTMLInputElement>('input[placeholder="例如 DingTalk CN"]')!
+        input.value = saved.name
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        const saveIndex = apiFetchMock.mock.calls.length
+        findButton('保存变更')!.click()
+        await flushUi(16)
+        expect(apiFetchMock.mock.calls.slice(saveIndex, saveIndex + 3)).toEqual([
+          [`${integrationsPath}/dir-1`, expect.objectContaining({ method: 'PUT' })],
+          [integrationsPath],
+          [runsPath],
+        ])
+        expect(findIntegrationButton(saved.name)?.classList.contains('directory-admin__item--active')).toBe(true)
+        container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+        await flushUi()
+        expect(container!.textContent).toContain('后台同步进行中（运行 run-bg-1）')
+        const nextPoll = apiFetchMock.mock.calls.length
+        await vi.advanceTimersByTimeAsync(5000)
+        await flushUi(8)
+        expect(apiFetchMock.mock.calls[nextPoll]).toEqual([runsPath])
+        expect(container!.textContent).toContain('后台同步已完成（运行 run-bg-1）')
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('polls every 5s while running, stops at terminal completed, renders the summary, refreshes panels, and leaks no timer', async () => {

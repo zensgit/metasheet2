@@ -5,7 +5,9 @@ const authServiceMocks = vi.hoisted(() => ({
   login: vi.fn(),
   register: vi.fn(),
   refreshToken: vi.fn(),
+  switchOrdinarySessionOrg: vi.fn(),
   verifyToken: vi.fn(),
+  sessionExpiresAt: vi.fn((iat: number) => iat + 86400),
   createToken: vi.fn(),
   readTokenPayload: vi.fn(),
   resolveSessionTenantId: vi.fn(),
@@ -18,6 +20,23 @@ const inviteTokenMocks = vi.hoisted(() => ({
 
 const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
+}))
+
+const ordinarySource = vi.hoisted(() => ({
+  connectionId: null, orgId: null, corpId: null, configuredCorp: null, appKey: 'test-app', explicit: false, strict: false,
+}))
+const issuerClient = vi.hoisted(() => ({
+  query: vi.fn(async (sql: string) => {
+    if (sql.includes('floor(extract(epoch')) return { rows: [{ issued_at: 1800000000 }] }
+    if (sql.includes('FROM users')) return { rows: [{ id: 'test-user' }] }
+    if (sql.startsWith('SET TRANSACTION')) return { rows: [] }
+    throw new Error('Unexpected issuer query')
+  }),
+}))
+vi.mock('../../src/auth/dingtalk-login-source', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/auth/dingtalk-login-source')>(),
+  resolveDingTalkLoginSource: vi.fn(async () => ordinarySource),
+  checkOrdinaryDingTalkSource: vi.fn(async () => undefined),
 }))
 
 const bcryptMocks = vi.hoisted(() => ({
@@ -54,6 +73,7 @@ const dingtalkOauthMocks = vi.hoisted(() => ({
   exchangeCodeForUser: vi.fn(),
   exchangeEnterpriseAuthCodeForUser: vi.fn(),
   exchangeCodeForDingTalkProfile: vi.fn(),
+  readDingTalkLoginContext: vi.fn(),
   bindDingTalkIdentityToUser: vi.fn(),
   unbindSelfManagedDingTalkIdentity: vi.fn(),
   DingTalkLoginPolicyError: class DingTalkLoginPolicyError extends Error {
@@ -84,6 +104,7 @@ vi.mock('../../src/auth/invite-tokens', () => ({
 
 vi.mock('../../src/db/pg', () => ({
   query: pgMocks.query,
+  transaction: (work: (client: typeof issuerClient) => Promise<unknown>) => work(issuerClient),
 }))
 
 vi.mock('bcryptjs', () => bcryptMocks)
@@ -117,6 +138,7 @@ vi.mock('../../src/auth/dingtalk-oauth', () => ({
   exchangeCodeForUser: dingtalkOauthMocks.exchangeCodeForUser,
   exchangeEnterpriseAuthCodeForUser: dingtalkOauthMocks.exchangeEnterpriseAuthCodeForUser,
   exchangeCodeForDingTalkProfile: dingtalkOauthMocks.exchangeCodeForDingTalkProfile,
+  readDingTalkLoginContext: dingtalkOauthMocks.readDingTalkLoginContext,
   bindDingTalkIdentityToUser: dingtalkOauthMocks.bindDingTalkIdentityToUser,
   unbindSelfManagedDingTalkIdentity: dingtalkOauthMocks.unbindSelfManagedDingTalkIdentity,
   DingTalkLoginPolicyError: dingtalkOauthMocks.DingTalkLoginPolicyError,
@@ -139,12 +161,31 @@ vi.mock('../../src/integrations/dingtalk/client', async () => {
   }
 })
 
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { DingTalkBusinessError, DingTalkRequestError } from '../../src/integrations/dingtalk/transport'
+import { ACCOUNT_ACTIVATION_INVALID_CODE, ACCOUNT_PENDING_ACTIVATION_CODE } from '../../src/auth/user-activation'
 import { authRouter } from '../../src/routes/auth'
 import express from 'express'
 import request from 'supertest'
 import { jwtAuthMiddleware, isWhitelisted } from '../../src/auth/jwt-middleware'
 import { usePinnedServer } from '../utils/pinned-server'
+
+const actorInputsAbsent = {
+  schema_name: 'public',
+  version_column: false,
+  version_ready: false,
+  establishments: false,
+  bindings: false,
+  version_fn: false,
+  establishment_fn: false,
+  browser_fn: false,
+  version_trigger: false,
+  establishment_truncate: false,
+  browser_truncate: false,
+  establishment_row: false,
+  browser_row: false,
+}
 
 function createMockResponse() {
   return {
@@ -221,10 +262,10 @@ describe('explicit session organization routes', () => {
     vi.clearAllMocks()
     authServiceMocks.verifyToken.mockResolvedValue({ id: 'actor', tenantId: 'org-a' })
     authServiceMocks.listActiveMembershipOrgIds.mockResolvedValue(['org-a', 'org-b'])
-    authServiceMocks.resolveSessionTenantId.mockResolvedValue('org-b')
+    authServiceMocks.switchOrdinarySessionOrg.mockResolvedValue({ kind: 'ok', token: 'signed-new-token', user: { id: 'actor', tenantId: 'org-b' } })
     authServiceMocks.readTokenPayload.mockReturnValue({ sid: 'session', exp: 2000000000 })
     authServiceMocks.createToken.mockReturnValue('signed-new-token')
-    sessionRegistryMocks.createUserSession.mockResolvedValue(undefined)
+    sessionRegistryMocks.createUserSession.mockResolvedValue({id:'synthetic-session'})
   })
 
   it('lists only the authenticated actor memberships, ignoring submitted actor selectors', async () => {
@@ -241,13 +282,23 @@ describe('explicit session organization routes', () => {
       headers: { authorization: 'Bearer current' }, body: { orgId: 'org-b' },
     })
     expect(res.statusCode).toBe(200)
-    expect(authServiceMocks.resolveSessionTenantId).toHaveBeenCalledWith('actor', 'org-b')
-    expect(authServiceMocks.createToken).toHaveBeenCalledWith({ id: 'actor', tenantId: 'org-b' }, { sid: 'session' })
-    expect(sessionRegistryMocks.createUserSession).toHaveBeenCalledTimes(1)
+    expect(res.body).toEqual({ success: true, data: { token: 'signed-new-token', currentOrgId: 'org-b', user: { id: 'actor', tenantId: 'org-b' } } })
+    expect(authServiceMocks.switchOrdinarySessionOrg).toHaveBeenCalledWith('current', { id: 'actor', tenantId: 'org-a' }, 'org-b', expect.any(Object))
+  })
+
+  it('fences the reminted session on the authenticated access generation and returns 409 when it moved', async () => {
+    authServiceMocks.verifyToken.mockResolvedValue({ id: 'actor', tenantId: 'org-a', access_generation: 3 })
+    authServiceMocks.switchOrdinarySessionOrg.mockResolvedValue({ kind: 'changed' })
+    const res = await invokeRoute('post', '/session-org', {
+      headers: { authorization: 'Bearer current' }, body: { orgId: 'org-b' },
+    })
+    expect(authServiceMocks.switchOrdinarySessionOrg).toHaveBeenCalledWith('current', expect.objectContaining({ access_generation: 3 }), 'org-b', expect.any(Object))
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toEqual({ success: false, error: 'Authentication changed; please sign in again', code: 'authentication_changed' })
   })
 
   it.each(['non-member', 'revoked-member'])('refuses %s without token or session writes', async () => {
-    authServiceMocks.resolveSessionTenantId.mockResolvedValue(undefined)
+    authServiceMocks.switchOrdinarySessionOrg.mockResolvedValue({ kind: 'not_member' })
     const res = await invokeRoute('post', '/session-org', {
       headers: { authorization: 'Bearer current' }, body: { orgId: 'org-b' },
     })
@@ -260,18 +311,24 @@ describe('explicit session organization routes', () => {
   it.each([{}, { orgId: '' }, { orgId: 'org-b', userId: 'other' }])('rejects a missing or expanded selector %j', async body => {
     const res = await invokeRoute('post', '/session-org', { headers: { authorization: 'Bearer current' }, body })
     expect(res.statusCode).toBe(400)
-    expect(authServiceMocks.resolveSessionTenantId).not.toHaveBeenCalled()
+    expect(authServiceMocks.switchOrdinarySessionOrg).not.toHaveBeenCalled()
     expect(authServiceMocks.createToken).not.toHaveBeenCalled()
   })
 
   it('requires a real bearer authentication result, not an actor header', async () => {
     const res = await invokeRoute('post', '/session-org', { headers: { 'x-user-id': 'actor' }, body: { orgId: 'org-b' } })
     expect(res.statusCode).toBe(401)
-    expect(authServiceMocks.resolveSessionTenantId).not.toHaveBeenCalled()
+    expect(authServiceMocks.switchOrdinarySessionOrg).not.toHaveBeenCalled()
   })
 })
 
 describe('auth login routes', () => {
+  const selfServiceDisabledBody = {
+    success: false,
+    error: 'Self-service DingTalk identity changes are unavailable. Please contact an administrator.',
+    code: 'self_service_disabled',
+  }
+
   beforeEach(() => {
     vi.unstubAllEnvs()
     authServiceMocks.login.mockReset()
@@ -288,8 +345,9 @@ describe('auth login routes', () => {
     bcryptMocks.compare.mockReset()
     sessionMocks.revokeUserSessions.mockReset()
     activationMocks.activatePendingUser.mockReset()
+    dingtalkOauthMocks.readDingTalkLoginContext.mockImplementation(async () => ({ config: { corpId: dingtalkOauthMocks.getDingTalkRuntimeStatus().corpId } }))
     auditMocks.auditLog.mockReset()
-    sessionRegistryMocks.createUserSession.mockReset()
+    sessionRegistryMocks.createUserSession.mockReset().mockResolvedValue({id:'synthetic-session'})
     sessionRegistryMocks.listUserSessions.mockReset()
     sessionRegistryMocks.getUserSession.mockReset()
     sessionRegistryMocks.revokeUserSession.mockReset()
@@ -300,6 +358,7 @@ describe('auth login routes', () => {
     dingtalkOauthMocks.buildAuthUrl.mockReset()
     dingtalkOauthMocks.validateState.mockReset()
     dingtalkOauthMocks.exchangeCodeForUser.mockReset()
+    dingtalkOauthMocks.exchangeEnterpriseAuthCodeForUser.mockReset()
     dingtalkOauthMocks.exchangeCodeForDingTalkProfile.mockReset()
     dingtalkOauthMocks.bindDingTalkIdentityToUser.mockReset()
     dingtalkOauthMocks.unbindSelfManagedDingTalkIdentity.mockReset()
@@ -459,6 +518,103 @@ describe('auth login routes', () => {
     }))
     expect(response.statusCode).toBe(200)
     expect((response.body as Record<string, any>).data.features.tasks).toBe(expected)
+  })
+
+  // R-69 1b-iii (I4 verifier F2): the rule editor offers run_integration_job only when the session says
+  // integrationAutomationRunAction=true, which must be exactly when INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED is the
+  // literal 'true' (the same predicate as the save gate and the executor's per-trigger check). Login and /me.
+  const RUN_ACTION_FLAG = 'INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED'
+  const RUN_ACTION_FLAG_CASES = [
+    ['unset', undefined, false],
+    ['empty', '', false],
+    ['TRUE', 'TRUE', false],
+    ['1', '1', false],
+    ['leading space', ' true', false],
+    ['trailing space', 'true ', false],
+    ['false', 'false', false],
+    ['exact true', 'true', true],
+  ] as const
+
+  async function withRunActionEnv<T>(value: string | undefined, run: () => Promise<T>): Promise<T> {
+    const had = Object.prototype.hasOwnProperty.call(process.env, RUN_ACTION_FLAG)
+    const previous = process.env[RUN_ACTION_FLAG]
+    if (value === undefined) delete process.env[RUN_ACTION_FLAG]
+    else process.env[RUN_ACTION_FLAG] = value
+    try {
+      return await run()
+    } finally {
+      if (had) process.env[RUN_ACTION_FLAG] = previous
+      else delete process.env[RUN_ACTION_FLAG]
+    }
+  }
+
+  it.each(RUN_ACTION_FLAG_CASES)('login as an administrator with INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED %s (%j): features.integrationAutomationRunAction is %s', async (_label, value, expected) => {
+    const response = await withRunActionEnv(value, () => loginAdminForElearningPayload())
+    expect(response.statusCode).toBe(200)
+    const features = (response.body as Record<string, any>).data.features
+    expect(features.integrationAutomationRunAction).toBe(expected)
+    // Not inferred from role: the administrator's role-derived features are unaffected.
+    expect(features.attendanceAdmin).toBe(true)
+  })
+
+  it.each(RUN_ACTION_FLAG_CASES)('/me for an administrator with INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED %s (%j): features.integrationAutomationRunAction is %s', async (_label, value, expected) => {
+    authServiceMocks.verifyToken.mockResolvedValue({
+      id: 'user-1',
+      email: 'admin@example.com',
+      name: 'Admin',
+      role: 'admin',
+      permissions: [],
+      created_at: new Date('2026-03-13T00:00:00.000Z'),
+      updated_at: new Date('2026-03-13T00:00:00.000Z'),
+    })
+    const response = await withRunActionEnv(value, () => invokeRoute('get', '/me', {
+      headers: { authorization: 'Bearer live-token' },
+    }))
+    expect(response.statusCode).toBe(200)
+    expect((response.body as Record<string, any>).data.features.integrationAutomationRunAction).toBe(expected)
+  })
+
+  // R-69 1c: the rule editor offers integration.run_finished only when the session says
+  // integrationAutomationRunEvent=true, which must be exactly when INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED is the
+  // literal 'true' (the same predicate as publish, receipt and dispatch). Login and /me; independent of the action key.
+  const RUN_EVENT_FLAG = 'INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED'
+
+  async function withRunEventEnv<T>(value: string | undefined, run: () => Promise<T>): Promise<T> {
+    const had = Object.prototype.hasOwnProperty.call(process.env, RUN_EVENT_FLAG)
+    const previous = process.env[RUN_EVENT_FLAG]
+    if (value === undefined) delete process.env[RUN_EVENT_FLAG]
+    else process.env[RUN_EVENT_FLAG] = value
+    try {
+      return await run()
+    } finally {
+      if (had) process.env[RUN_EVENT_FLAG] = previous
+      else delete process.env[RUN_EVENT_FLAG]
+    }
+  }
+
+  it.each(RUN_ACTION_FLAG_CASES)('login as an administrator with INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED %s (%j): features.integrationAutomationRunEvent is %s', async (_label, value, expected) => {
+    const response = await withRunEventEnv(value, () => loginAdminForElearningPayload())
+    expect(response.statusCode).toBe(200)
+    const features = (response.body as Record<string, any>).data.features
+    expect(features.integrationAutomationRunEvent).toBe(expected)
+    expect(features.attendanceAdmin).toBe(true)
+  })
+
+  it.each(RUN_ACTION_FLAG_CASES)('/me for an administrator with INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED %s (%j): features.integrationAutomationRunEvent is %s', async (_label, value, expected) => {
+    authServiceMocks.verifyToken.mockResolvedValue({
+      id: 'user-1',
+      email: 'admin@example.com',
+      name: 'Admin',
+      role: 'admin',
+      permissions: [],
+      created_at: new Date('2026-03-13T00:00:00.000Z'),
+      updated_at: new Date('2026-03-13T00:00:00.000Z'),
+    })
+    const response = await withRunEventEnv(value, () => invokeRoute('get', '/me', {
+      headers: { authorization: 'Bearer live-token' },
+    }))
+    expect(response.statusCode).toBe(200)
+    expect((response.body as Record<string, any>).data.features.integrationAutomationRunEvent).toBe(expected)
   })
 
   it('accepts a generic identifier payload for login', async () => {
@@ -675,6 +831,7 @@ describe('auth login routes', () => {
       exp: Math.floor(new Date('2026-03-14T00:00:00.000Z').getTime() / 1000),
     })
     pgMocks.query
+      .mockResolvedValueOnce({ rows: [actorInputsAbsent] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
 
@@ -690,11 +847,11 @@ describe('auth login routes', () => {
 
     expect(response.statusCode).toBe(200)
     expect(pgMocks.query).toHaveBeenNthCalledWith(
-      1,
+      2,
       expect.stringContaining('must_change_password = FALSE'),
       ['hashed-password', 'user-1'],
     )
-    expect(String(pgMocks.query.mock.calls[0]?.[0] || '')).toContain('local_password_set = TRUE')
+    expect(String(pgMocks.query.mock.calls[1]?.[0] || '')).toContain('local_password_set = TRUE')
     expect(sessionMocks.revokeUserSessions).toHaveBeenCalledWith('user-1', expect.objectContaining({
       updatedBy: 'user-1',
       reason: 'password-change-required-cleared',
@@ -715,10 +872,96 @@ describe('auth login routes', () => {
         expiresAt: '2026-03-14T00:00:00.000Z',
         ipAddress: '127.0.0.1',
         userAgent: 'Vitest',
+        expectedAccessGeneration: 0,
       }),
     )
     expect((response.body as Record<string, any>).data.passwordChangeRequired).toBe(false)
     expect((response.body as Record<string, any>).data.token).toBe('fresh-token')
+  })
+
+  it('fences the forced password change session with the access generation read at authentication', async () => {
+    authServiceMocks.verifyToken.mockResolvedValue({
+      id: 'user-1',
+      email: 'manager@example.com',
+      name: 'Manager',
+      role: 'user',
+      permissions: ['attendance:read'],
+      must_change_password: true,
+      access_generation: 4,
+      created_at: new Date('2026-03-13T00:00:00.000Z'),
+      updated_at: new Date('2026-03-13T00:00:00.000Z'),
+    })
+    bcryptMocks.hash.mockResolvedValue('hashed-password')
+    sessionMocks.revokeUserSessions.mockResolvedValue({ revokedAfter: '2026-03-13T00:10:00.000Z' })
+    authServiceMocks.createToken.mockReturnValue('fresh-token')
+    authServiceMocks.readTokenPayload.mockReturnValue({
+      sub: 'user-1',
+      sid: 'fresh-session',
+      exp: Math.floor(new Date('2026-03-14T00:00:00.000Z').getTime() / 1000),
+    })
+    pgMocks.query.mockResolvedValueOnce({ rows: [actorInputsAbsent] }).mockResolvedValue({ rows: [] })
+
+    const response = await invokeRoute('post', '/password/change', {
+      headers: { authorization: 'Bearer live-token' },
+      body: { password: 'WelcomePass9A' },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(sessionRegistryMocks.createUserSession).toHaveBeenCalledTimes(1)
+    expect(sessionRegistryMocks.createUserSession).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ expectedAccessGeneration: 4 }),
+    )
+    expect((response.body as Record<string, any>).data.token).toBe('fresh-token')
+  })
+
+  it('returns 409 authentication_changed and no token when the generation moved during a forced password change', async () => {
+    authServiceMocks.verifyToken.mockResolvedValue({
+      id: 'user-1',
+      email: 'manager@example.com',
+      name: 'Manager',
+      role: 'user',
+      permissions: ['attendance:read'],
+      must_change_password: true,
+      access_generation: 3,
+      created_at: new Date('2026-03-13T00:00:00.000Z'),
+      updated_at: new Date('2026-03-13T00:00:00.000Z'),
+    })
+    bcryptMocks.hash.mockResolvedValue('hashed-password')
+    sessionMocks.revokeUserSessions.mockResolvedValue({ revokedAfter: '2026-03-13T00:10:00.000Z' })
+    authServiceMocks.createToken.mockReturnValue('fresh-token')
+    authServiceMocks.readTokenPayload.mockReturnValue({
+      sub: 'user-1',
+      sid: 'fresh-session',
+      exp: Math.floor(new Date('2026-03-14T00:00:00.000Z').getTime() / 1000),
+    })
+    sessionRegistryMocks.createUserSession.mockResolvedValue(null)
+    pgMocks.query.mockResolvedValueOnce({ rows: [actorInputsAbsent] }).mockResolvedValue({ rows: [] })
+
+    const response = await invokeRoute('post', '/password/change', {
+      headers: { authorization: 'Bearer live-token' },
+      body: { password: 'WelcomePass9A' },
+    })
+
+    expect(response.statusCode).toBe(409)
+    expect(response.body).toEqual({
+      success: false,
+      error: 'Authentication changed; please sign in again with the new password',
+      code: 'authentication_changed',
+    })
+    // The password write and the session revocation stay committed; only the re-issued session is refused.
+    expect(pgMocks.query).toHaveBeenCalledTimes(2)
+    expect(pgMocks.query).toHaveBeenCalledWith(
+      expect.stringContaining('must_change_password = FALSE'),
+      ['hashed-password', 'user-1'],
+    )
+    expect(sessionMocks.revokeUserSessions).toHaveBeenCalledWith('user-1', expect.objectContaining({
+      reason: 'password-change-required-cleared',
+    }))
+    expect(sessionRegistryMocks.createUserSession).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ sessionId: expect.any(String), expectedAccessGeneration: 3 }),
+    )
   })
 
   it('rejects a forced password change that hits the weak-pattern rule with the weak_pattern reason code', async () => {
@@ -1042,7 +1285,114 @@ describe('auth login routes', () => {
     })
   })
 
-  it('unbinds a self-managed DingTalk identity for the current user', async () => {
+  describe('B1 self-service refusal matrix', () => {
+    it.each(['launch', 'callback', 'unbind'].flatMap(endpoint => [false, true].map(hasToken => ({ endpoint, hasToken }))))(
+      'keeps authentication first for $endpoint with hasToken=$hasToken',
+      async ({ endpoint, hasToken }) => {
+        dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+        dingtalkOauthMocks.validateState.mockResolvedValue({ valid: true, intent: 'bind', bindUserId: 'user-1' })
+        authServiceMocks.verifyToken.mockResolvedValue(null)
+        const response = await invokeRoute(endpoint === 'launch' ? 'get' : 'post', `/dingtalk/${endpoint}`, {
+          headers: hasToken ? { authorization: 'Bearer invalid-token' } : {},
+          query: { intent: 'bind' },
+          body: { code: 'synthetic-code', state: 'old-valid-bind-state' },
+        })
+        expect(response.statusCode).toBe(401)
+        expect(response.body).toEqual({ success: false, error: hasToken ? 'Invalid token' : 'No token provided' })
+        expect(pgMocks.query).not.toHaveBeenCalled()
+        expect(dingtalkOauthMocks.generateState).not.toHaveBeenCalled()
+        expect(dingtalkOauthMocks.exchangeCodeForDingTalkProfile).not.toHaveBeenCalled()
+        expect(dingtalkOauthMocks.bindDingTalkIdentityToUser).not.toHaveBeenCalled()
+        expect(dingtalkOauthMocks.unbindSelfManagedDingTalkIdentity).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each(['probe', 'configuration', 'intent'])('keeps launch %s precedence before authentication', async priority => {
+      const runtimeStatus = { available: priority !== 'configuration', configured: priority !== 'configuration' }
+      dingtalkOauthMocks.getDingTalkRuntimeStatus.mockReturnValue(runtimeStatus)
+      dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(priority !== 'configuration')
+      const response = await invokeRoute('get', '/dingtalk/launch', {
+        query: { intent: priority === 'intent' ? 'unknown' : 'bind', ...(priority === 'probe' ? { probe: 'true' } : {}) },
+      })
+      expect(response.statusCode).toBe(priority === 'probe' ? 200 : priority === 'configuration' ? 503 : 400)
+      expect(response.body).toEqual(priority === 'probe'
+        ? { success: true, data: runtimeStatus }
+        : priority === 'configuration'
+          ? { success: false, error: 'DingTalk login is not configured on this server' }
+          : { success: false, error: 'Unsupported DingTalk OAuth intent', code: 'invalid_dingtalk_intent' })
+      expect(authServiceMocks.verifyToken).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.generateState).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.buildAuthUrl).not.toHaveBeenCalled()
+    })
+
+    it.each(['missing-code', 'invalid-state', 'unconfigured'])('keeps callback %s precedence before bind authentication', async priority => {
+      dingtalkOauthMocks.validateState.mockResolvedValue({ valid: priority !== 'invalid-state', intent: 'bind', bindUserId: 'user-1', error: 'Invalid or unknown state parameter' })
+      dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(priority !== 'unconfigured')
+      const response = await invokeRoute('post', '/dingtalk/callback', {
+        headers: { authorization: 'Bearer live-token' },
+        body: { ...(priority === 'missing-code' ? {} : { code: 'synthetic-code' }), state: 'old-bind-state' },
+      })
+      expect(response.statusCode).toBe(priority === 'unconfigured' ? 503 : 400)
+      expect(response.body).toEqual({
+        success: false,
+        error: priority === 'missing-code' ? 'Missing required parameter: code' : priority === 'invalid-state' ? 'Invalid or unknown state parameter' : 'DingTalk login is not configured on this server',
+      })
+      expect(authServiceMocks.verifyToken).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.exchangeCodeForDingTalkProfile).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.bindDingTalkIdentityToUser).not.toHaveBeenCalled()
+      expect(pgMocks.query).not.toHaveBeenCalled()
+      if (priority === 'missing-code') expect(dingtalkOauthMocks.validateState).not.toHaveBeenCalled()
+      else expect(dingtalkOauthMocks.validateState).toHaveBeenCalledWith('old-bind-state')
+    })
+
+    it.each(
+      ['user', 'admin'].flatMap(role => [false, true].flatMap(directoryManaged =>
+        ['launch', 'callback', 'unbind'].map(endpoint => ({ role, directoryManaged, endpoint })),
+      )),
+    )('rejects $endpoint for $role with directoryManaged=$directoryManaged', async ({ role, directoryManaged, endpoint }) => {
+      dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+      authServiceMocks.verifyToken.mockResolvedValue({ id: 'user-1', role, permissions: role === 'admin' ? ['*:*'] : [] })
+      rbacMocks.isAdmin.mockResolvedValue(role === 'admin')
+      pgMocks.query.mockResolvedValue({ rows: [{ linked_count: directoryManaged ? 1 : 0 }] })
+      dingtalkOauthMocks.validateState.mockResolvedValue({ valid: true, intent: 'bind', bindUserId: 'user-1' })
+
+      const response = await invokeRoute(endpoint === 'launch' ? 'get' : 'post', `/dingtalk/${endpoint}`, {
+        headers: { authorization: 'Bearer live-token' },
+        query: { intent: 'bind' },
+        body: { code: 'synthetic-code', state: 'old-valid-bind-state' },
+      })
+
+      expect(response.statusCode).toBe(403)
+      expect(response.body).toEqual({
+        success: false,
+        error: 'Self-service DingTalk identity changes are unavailable. Please contact an administrator.',
+        code: 'self_service_disabled',
+      })
+      expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('live-token')
+      if (endpoint === 'callback') {
+        expect(dingtalkOauthMocks.validateState).toHaveBeenCalledTimes(1)
+        expect(dingtalkOauthMocks.validateState).toHaveBeenCalledWith('old-valid-bind-state')
+        expect(dingtalkOauthMocks.validateState.mock.invocationCallOrder[0]).toBeLessThan(authServiceMocks.verifyToken.mock.invocationCallOrder[0])
+      } else {
+        expect(dingtalkOauthMocks.validateState).not.toHaveBeenCalled()
+      }
+      expect(pgMocks.query).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.generateState).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.buildAuthUrl).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.exchangeCodeForDingTalkProfile).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.exchangeCodeForUser).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.exchangeEnterpriseAuthCodeForUser).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.bindDingTalkIdentityToUser).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.unbindSelfManagedDingTalkIdentity).not.toHaveBeenCalled()
+      expect(authServiceMocks.createToken).not.toHaveBeenCalled()
+      expect(sessionRegistryMocks.createUserSession).not.toHaveBeenCalled()
+      expect(sessionRegistryMocks.revokeUserSession).not.toHaveBeenCalled()
+      expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
+      expect(activationMocks.activatePendingUser).not.toHaveBeenCalled()
+    })
+  })
+
+  it('refuses self-managed DingTalk unbind without removing the identity', async () => {
     authServiceMocks.verifyToken.mockResolvedValue({
       id: 'user-1',
       email: 'manager@example.com',
@@ -1072,13 +1422,10 @@ describe('auth login routes', () => {
       },
     })
 
-    expect(response.statusCode).toBe(200)
-    expect(dingtalkOauthMocks.unbindSelfManagedDingTalkIdentity).toHaveBeenCalledWith({
-      localUserId: 'user-1',
-      actorId: 'user-1',
-    })
-    expect((response.body as Record<string, any>).data.identity.exists).toBe(false)
-    expect((response.body as Record<string, any>).data.directory.linked).toBe(false)
+    expect(response.statusCode).toBe(403)
+    expect(response.body).toEqual(selfServiceDisabledBody)
+    expect(dingtalkOauthMocks.unbindSelfManagedDingTalkIdentity).not.toHaveBeenCalled()
+    expect(pgMocks.query).not.toHaveBeenCalled()
   })
 
   it('blocks DingTalk self-unbind when the identity is directory-managed', async () => {
@@ -1107,12 +1454,13 @@ describe('auth login routes', () => {
       },
     })
 
-    expect(response.statusCode).toBe(409)
-    expect((response.body as Record<string, any>).error).toContain('directory-managed')
-    expect(pgMocks.query).toHaveBeenCalledTimes(3)
+    expect(response.statusCode).toBe(403)
+    expect(response.body).toEqual(selfServiceDisabledBody)
+    expect(pgMocks.query).not.toHaveBeenCalled()
+    expect(dingtalkOauthMocks.unbindSelfManagedDingTalkIdentity).not.toHaveBeenCalled()
   })
 
-  it('maps the transactional directory-managed recheck to 409', async () => {
+  it('refuses unbind before the transactional directory-managed recheck', async () => {
     authServiceMocks.verifyToken.mockResolvedValue({
       id: 'user-1',
       email: 'manager@example.com',
@@ -1147,11 +1495,10 @@ describe('auth login routes', () => {
       },
     })
 
-    expect(response.statusCode).toBe(409)
-    expect(response.body).toMatchObject({
-      success: false,
-      code: 'directory_managed_identity',
-    })
+    expect(response.statusCode).toBe(403)
+    expect(response.body).toEqual(selfServiceDisabledBody)
+    expect(dingtalkOauthMocks.unbindSelfManagedDingTalkIdentity).not.toHaveBeenCalled()
+    expect(pgMocks.query).not.toHaveBeenCalled()
   })
 
   it('requires authentication before issuing a DingTalk bind auth URL', async () => {
@@ -1170,7 +1517,7 @@ describe('auth login routes', () => {
     expect(dingtalkOauthMocks.buildAuthUrl).not.toHaveBeenCalled()
   })
 
-  it('builds a DingTalk bind auth URL tagged with the current user', async () => {
+  it('refuses a DingTalk bind auth URL for the current user', async () => {
     dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
     dingtalkOauthMocks.generateState.mockResolvedValue('state-bind-1')
     dingtalkOauthMocks.buildAuthUrl.mockReturnValue('https://login.dingtalk.test/oauth-bind')
@@ -1192,18 +1539,10 @@ describe('auth login routes', () => {
       },
     })
 
-    expect(response.statusCode).toBe(200)
-    expect(dingtalkOauthMocks.generateState).toHaveBeenCalledWith({
-      redirectPath: '/settings?dingtalk=bound',
-      intent: 'bind',
-      bindUserId: 'user-1',
-    })
-    expect(dingtalkOauthMocks.buildAuthUrl).toHaveBeenCalledWith('state-bind-1')
-    expect((response.body as Record<string, any>).data).toMatchObject({
-      url: 'https://login.dingtalk.test/oauth-bind',
-      state: 'state-bind-1',
-      mode: 'bind',
-    })
+    expect(response.statusCode).toBe(403)
+    expect(response.body).toEqual(selfServiceDisabledBody)
+    expect(dingtalkOauthMocks.generateState).not.toHaveBeenCalled()
+    expect(dingtalkOauthMocks.buildAuthUrl).not.toHaveBeenCalled()
   })
 
   it('rejects unknown DingTalk launch intents instead of falling back to login', async () => {
@@ -1341,15 +1680,13 @@ describe('auth login routes', () => {
     })
     rbacMocks.isAdmin.mockResolvedValue(true)
     rbacMocks.listUserPermissions.mockResolvedValue(['attendance:read'])
-    let resolveActivation!: (result: {
-      userId: string
-      activationStatus: 'activated'
-      isActive: true
-      localPasswordSet: boolean
-    }) => void
-    activationMocks.activatePendingUser.mockReturnValue(new Promise((resolve) => {
-      resolveActivation = resolve
-    }))
+    let finishActivation!: () => void
+    const commit = new Promise<void>(resolve => { finishActivation = resolve })
+    activationMocks.activatePendingUser.mockImplementation(async (_input, registerSession) => {
+      const session = await registerSession(issuerClient)
+      await commit
+      return { session }
+    })
     pgMocks.query
       .mockResolvedValueOnce({
         rows: [{
@@ -1381,12 +1718,8 @@ describe('auth login routes', () => {
       expect(activationMocks.activatePendingUser).toHaveBeenCalledTimes(1)
     })
     expect(authServiceMocks.createToken).not.toHaveBeenCalled()
-    resolveActivation({
-      userId: 'pending-user',
-      activationStatus: 'activated',
-      isActive: true,
-      localPasswordSet: false,
-    })
+    expect(sessionRegistryMocks.createUserSession).toHaveBeenCalledTimes(1)
+    finishActivation()
     const response = await responsePromise
 
     expect(response.statusCode).toBe(200)
@@ -1396,13 +1729,14 @@ describe('auth login routes', () => {
       mode: 'sso',
       adminUserId: 'platform-admin',
       directoryAccountId: 'account-1',
+      loginSource: ordinarySource,
       enableDingTalkGrant: true,
       expectedDingTalkIdentity: {
         corpId: 'ding-corp',
         openId: 'open-1',
         unionId: 'union-1',
       },
-    })
+    }, expect.any(Function))
     expect((response.body as Record<string, any>).data).toMatchObject({
       mode: 'activate',
       token: 'activated-session-token',
@@ -1555,12 +1889,12 @@ describe('auth login routes', () => {
     expect(dingtalkOauthMocks.bindDingTalkIdentityToUser).not.toHaveBeenCalled()
   })
 
-  it('rejects a bind callback when the session user does not match the bind target', async () => {
+  it.each(['', 'user-1'])('rejects a bind callback when target %j does not match the session user', async bindUserId => {
     dingtalkOauthMocks.validateState.mockResolvedValue({
       valid: true,
       redirectPath: '/settings?dingtalk=bound',
       intent: 'bind',
-      bindUserId: 'user-1',
+      bindUserId,
     })
     dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
     authServiceMocks.verifyToken.mockResolvedValue({
@@ -1582,7 +1916,11 @@ describe('auth login routes', () => {
     })
 
     expect(response.statusCode).toBe(403)
-    expect((response.body as Record<string, any>).code).toBe('bind_user_mismatch')
+    expect(response.body).toEqual({
+      success: false,
+      error: 'DingTalk bind session does not match the current user',
+      code: 'bind_user_mismatch',
+    })
     expect(dingtalkOauthMocks.exchangeCodeForDingTalkProfile).not.toHaveBeenCalled()
     expect(dingtalkOauthMocks.bindDingTalkIdentityToUser).not.toHaveBeenCalled()
   })
@@ -1624,13 +1962,13 @@ describe('auth login routes', () => {
       },
     })
 
-    expect(response.statusCode).toBe(409)
-    expect((response.body as Record<string, any>).code).toBe('directory_managed_conflict')
+    expect(response.statusCode).toBe(403)
+    expect(response.body).toEqual(selfServiceDisabledBody)
     expect(dingtalkOauthMocks.exchangeCodeForDingTalkProfile).not.toHaveBeenCalled()
     expect(dingtalkOauthMocks.bindDingTalkIdentityToUser).not.toHaveBeenCalled()
   })
 
-  it('surfaces 409 when the DingTalk identity is already bound to another user', async () => {
+  it('refuses self-bind before checking whether the DingTalk identity is already bound', async () => {
     dingtalkOauthMocks.validateState.mockResolvedValue({
       valid: true,
       redirectPath: '/settings?dingtalk=bound',
@@ -1672,11 +2010,13 @@ describe('auth login routes', () => {
       },
     })
 
-    expect(response.statusCode).toBe(409)
-    expect((response.body as Record<string, any>).error).toContain('already bound')
+    expect(response.statusCode).toBe(403)
+    expect(response.body).toEqual(selfServiceDisabledBody)
+    expect(dingtalkOauthMocks.exchangeCodeForDingTalkProfile).not.toHaveBeenCalled()
+    expect(dingtalkOauthMocks.bindDingTalkIdentityToUser).not.toHaveBeenCalled()
   })
 
-  it('binds a DingTalk identity to the current user without reissuing a token', async () => {
+  it('refuses self-bind without binding an identity or reissuing a token', async () => {
     dingtalkOauthMocks.validateState.mockResolvedValue({
       valid: true,
       redirectPath: '/settings?dingtalk=bound',
@@ -1699,11 +2039,9 @@ describe('auth login routes', () => {
     })
     dingtalkOauthMocks.bindDingTalkIdentityToUser.mockResolvedValue(undefined)
     pgMocks.query
-      // preSnapshot: directory-managed check must pass (linked_count=0)
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ linked_count: 0 }] })
-      // postSnapshot: returned in success payload
       .mockResolvedValueOnce({
         rows: [{
           enabled: true,
@@ -1732,27 +2070,14 @@ describe('auth login routes', () => {
       },
     })
 
-    expect(response.statusCode).toBe(200)
-    expect(dingtalkOauthMocks.exchangeCodeForDingTalkProfile).toHaveBeenCalledWith('auth-code')
-    expect(dingtalkOauthMocks.bindDingTalkIdentityToUser).toHaveBeenCalledWith(
-      expect.objectContaining({
-        localUserId: 'user-1',
-        boundBy: 'user-1',
-        enableGrant: true,
-      }),
-    )
+    expect(response.statusCode).toBe(403)
+    expect(response.body).toEqual(selfServiceDisabledBody)
+    expect(dingtalkOauthMocks.exchangeCodeForDingTalkProfile).not.toHaveBeenCalled()
+    expect(dingtalkOauthMocks.bindDingTalkIdentityToUser).not.toHaveBeenCalled()
+    expect(pgMocks.query).not.toHaveBeenCalled()
     expect(authServiceMocks.createToken).not.toHaveBeenCalled()
     expect(sessionRegistryMocks.createUserSession).not.toHaveBeenCalled()
-    expect((response.body as Record<string, any>).data).toMatchObject({
-      mode: 'bind',
-      bound: true,
-      redirectPath: '/settings?dingtalk=bound',
-      identity: expect.objectContaining({
-        userId: 'user-1',
-        identity: expect.objectContaining({ exists: true }),
-      }),
-    })
-    expect((response.body as Record<string, any>).data.token).toBeUndefined()
+    expect(response.body).not.toHaveProperty('data')
   })
 
   it('builds a DingTalk auth URL and preserves a safe redirect path in state', async () => {
@@ -1873,6 +2198,7 @@ describe('auth login routes', () => {
     })
     dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
     dingtalkOauthMocks.exchangeCodeForUser.mockResolvedValue({
+        externalOrigin: null,
       dingtalkUser: {
         openId: 'open-id-1',
         unionId: 'union-id-1',
@@ -1880,6 +2206,7 @@ describe('auth login routes', () => {
         email: 'manager@example.com',
       },
       localUserId: 'user-1',
+      sessionGeneration: 7,
       localUserEmail: 'manager@example.com',
       localUserName: 'Manager',
       localUserRole: 'admin',
@@ -1891,7 +2218,7 @@ describe('auth login routes', () => {
     authServiceMocks.readTokenPayload.mockReturnValue({
       exp: expSeconds,
     })
-    sessionRegistryMocks.createUserSession.mockResolvedValue(undefined)
+    sessionRegistryMocks.createUserSession.mockResolvedValue({id:'synthetic-session'})
     pgMocks.query.mockResolvedValue({ rows: [] })
 
     const response = await invokeRoute('post', '/dingtalk/callback', {
@@ -1907,7 +2234,7 @@ describe('auth login routes', () => {
 
     expect(response.statusCode).toBe(200)
     expect(dingtalkOauthMocks.validateState).toHaveBeenCalledWith('state-1')
-    expect(dingtalkOauthMocks.exchangeCodeForUser).toHaveBeenCalledWith('auth-code')
+    expect(dingtalkOauthMocks.exchangeCodeForUser).toHaveBeenCalledWith('auth-code', ordinarySource)
     expect(rbacMocks.listUserPermissions).toHaveBeenCalledWith('user-1')
     expect(authServiceMocks.createToken).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1923,8 +2250,10 @@ describe('auth login routes', () => {
       'user-1',
       expect.objectContaining({
         ipAddress: '127.0.0.1',
+        expectedAccessGeneration: 7,
         userAgent: 'Vitest Browser',
       }),
+      issuerClient,
     )
     expect((response.body as Record<string, any>).data).toMatchObject({
       token: 'jwt-dingtalk-token',
@@ -1935,6 +2264,35 @@ describe('auth login routes', () => {
         role: 'admin',
       },
     })
+  })
+
+  it('refuses an ordinary session when its final empty-scope check sees a scope', async () => {
+    const sources = await import('../../src/auth/dingtalk-login-source')
+    const store = await import('../../src/auth/strict-login-grant-store')
+    vi.mocked(sources.resolveDingTalkLoginSource).mockResolvedValueOnce({
+      ...ordinarySource, connectionId: '00000000-0000-4000-8000-000000000011',
+      orgId: 'test-org', corpId: 'test-corp',
+    })
+    const empty = vi.spyOn(store, 'lockEmptyConnectionLoginScope').mockResolvedValue(false)
+    try {
+      dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+      dingtalkOauthMocks.validateState.mockResolvedValue({ valid: true, intent: 'login' })
+      dingtalkOauthMocks.exchangeCodeForUser.mockResolvedValue({
+        localUserId: 'user-1', localUserName: 'Ding User', localUserRole: 'user',
+        externalOrigin: null, requiresEmptyScope: true, sessionGeneration: 7,
+      })
+      rbacMocks.listUserPermissions.mockResolvedValue([])
+      const response = await invokeRoute('post', '/dingtalk/callback', {
+        body: { code: 'auth-code', state: 'state-1' },
+      })
+      expect(response.statusCode).toBe(403)
+      expect(response.body).toMatchObject({ success: false, code: 'strict_connection' })
+      expect(response.body).not.toHaveProperty('data.token')
+      expect(sessionRegistryMocks.createUserSession).not.toHaveBeenCalled()
+      expect(authServiceMocks.createToken).not.toHaveBeenCalled()
+    } finally {
+      empty.mockRestore()
+    }
   })
 
   it('rejects DingTalk callback when state validation fails', async () => {
@@ -2075,6 +2433,208 @@ describe('auth login routes', () => {
     expect((response.body as Record<string, any>).error).toContain('same email')
   })
 
+  describe('DingTalk callback refusals keep their stable code', () => {
+    function armLoginRefusal(error: Error) {
+      dingtalkOauthMocks.validateState.mockResolvedValue({ valid: true, redirectPath: '/attendance' })
+      dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+      dingtalkOauthMocks.exchangeCodeForUser.mockRejectedValue(error)
+    }
+
+    function expectNoSessionIssued() {
+      expect(sessionRegistryMocks.createUserSession).not.toHaveBeenCalled()
+      expect(authServiceMocks.createToken).not.toHaveBeenCalled()
+      expect(rbacMocks.listUserPermissions).not.toHaveBeenCalled()
+    }
+
+    it.each([
+      ['unlinked_enabled_local_user', 403, 'DingTalk account is not linked to an enabled local user'],
+      ['unlinked_local_user', 403, 'DingTalk account is not linked to a local user'],
+      ['local_user_disabled', 403, 'DingTalk login is disabled for this user'],
+      ['ACCOUNT_PENDING_ACTIVATION', 403, 'Account is pending activation and cannot sign in'],
+      ['ACCOUNT_ACTIVATION_INVALID', 403, 'Account activation status is invalid'],
+      ['grant_required', 403, 'DingTalk login is not enabled for this user'],
+      ['grant_disabled', 403, 'DingTalk login is disabled for this user'],
+      ['identity_ambiguous', 409, 'DingTalk identity matches multiple accounts; configure the intended enterprise'],
+      ['identity_already_bound', 409, 'DingTalk identity is already bound to another local user'],
+      ['identity_mismatch', 409, 'Local user is bound to a different DingTalk identity'],
+      ['repair_identity_mismatch', 409, 'Verified profile does not match the active identity repair'],
+      ['directory_managed_identity', 409, 'Local user is directory-managed for DingTalk. Please contact an administrator.'],
+      ['auto_provision_corp_required', 409, 'An enterprise must be configured before DingTalk auto-provisioning'],
+      ['auto_provision_alias_conflict', 409, 'Refusing to auto-provision DingTalk user because a login identifier is already claimed'],
+      ['grant_state_unavailable', 503, 'Unable to verify DingTalk login authorization; please retry'],
+    ])('a login refusal %s keeps HTTP %i and its code, and issues no session', async (code, statusCode, message) => {
+      armLoginRefusal(new dingtalkOauthMocks.DingTalkLoginPolicyError(message, { statusCode, code }))
+      const response = await invokeRoute('post', '/dingtalk/callback', { body: { code: 'synthetic-code', state: 'synthetic-state' } })
+      expect(response.statusCode).toBe(statusCode)
+      expect(response.body).toEqual({ success: false, error: message, code })
+      expectNoSessionIssued()
+    })
+
+    it('a bind refusal precedes any identity-write policy error', async () => {
+      dingtalkOauthMocks.validateState.mockResolvedValue({
+        valid: true, redirectPath: '/settings?dingtalk=bound', intent: 'bind', bindUserId: 'user-1',
+      })
+      dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+      authServiceMocks.verifyToken.mockResolvedValue({ id: 'user-1', email: 'synthetic@example.test', name: 'Synthetic', role: 'user', permissions: [] })
+      pgMocks.query
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ linked_count: 0 }] })
+      dingtalkOauthMocks.exchangeCodeForDingTalkProfile.mockResolvedValue({ openId: 'open-x', unionId: 'union-x', nick: 'Synthetic', email: 'synthetic@example.test' })
+      dingtalkOauthMocks.bindDingTalkIdentityToUser.mockRejectedValue(
+        new dingtalkOauthMocks.DingTalkLoginPolicyError('DingTalk identity is already bound to another local user', { statusCode: 409, code: 'identity_already_bound' }),
+      )
+      const response = await invokeRoute('post', '/dingtalk/callback', {
+        headers: { authorization: 'Bearer live-token' },
+        body: { code: 'synthetic-code', state: 'synthetic-state' },
+      })
+      expect(response.statusCode).toBe(403)
+      expect(response.body).toEqual(selfServiceDisabledBody)
+      expect(dingtalkOauthMocks.exchangeCodeForDingTalkProfile).not.toHaveBeenCalled()
+      expect(dingtalkOauthMocks.bindDingTalkIdentityToUser).not.toHaveBeenCalled()
+      expectNoSessionIssued()
+    })
+
+    it('a lost session write after a successful exchange answers 409 authentication_changed', async () => {
+      dingtalkOauthMocks.validateState.mockResolvedValue({ valid: true, redirectPath: '/attendance' })
+      dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+      dingtalkOauthMocks.exchangeCodeForUser.mockResolvedValue({
+        externalOrigin: null,
+        localUserId: 'user-1', localUserEmail: 'synthetic@example.test', localUserName: 'Synthetic', isNewUser: false,
+        dingtalkUser: { openId: 'open-x', unionId: 'union-x', nick: 'Synthetic', email: 'synthetic@example.test' },
+      })
+      rbacMocks.listUserPermissions.mockResolvedValue([])
+      rbacMocks.isAdmin.mockResolvedValue(false)
+      pgMocks.query.mockResolvedValue({ rows: [{ role: 'user', is_active: true, activation_status: 'activated' }] })
+      authServiceMocks.createToken.mockReturnValue('synthetic-token')
+      authServiceMocks.readTokenPayload.mockReturnValue({ exp: Math.floor(Date.now() / 1000) + 3600, sid: 'synthetic-sid', ag: 0 })
+      sessionRegistryMocks.createUserSession.mockResolvedValue(null)
+      const response = await invokeRoute('post', '/dingtalk/callback', { body: { code: 'synthetic-code', state: 'synthetic-state' } })
+      expect(response.statusCode).toBe(409)
+      expect(response.body).toEqual({ success: false, error: 'Authentication changed; please sign in again', code: 'authentication_changed' })
+    })
+
+    it.each([
+      ['an upstream request failure', () => new DingTalkRequestError('Failed to obtain access token from DingTalk', 401, {}), 502],
+      ['a DingTalk business rejection', () => new DingTalkBusinessError('rejected', { errcode: 40078 }), 500],
+      ['an unexpected local failure', () => new Error('synthetic local failure'), 500],
+    ])('%s still answers without a code', async (_label, makeError, statusCode) => {
+      armLoginRefusal(makeError())
+      const response = await invokeRoute('post', '/dingtalk/callback', { body: { code: 'synthetic-code', state: 'synthetic-state' } })
+      expect(response.statusCode).toBe(statusCode)
+      expect(response.body).not.toHaveProperty('code')
+      expectNoSessionIssued()
+    })
+
+    it('state, configuration and missing-code refusals still answer without a code', async () => {
+      const missing = await invokeRoute('post', '/dingtalk/callback', { body: { state: 'synthetic-state' } })
+      expect(missing.statusCode).toBe(400)
+      expect(missing.body).toEqual({ success: false, error: 'Missing required parameter: code' })
+
+      dingtalkOauthMocks.validateState.mockResolvedValue({ valid: false, error: 'Invalid or unknown state parameter' })
+      const badState = await invokeRoute('post', '/dingtalk/callback', { body: { code: 'synthetic-code', state: 'synthetic-state' } })
+      expect(badState.statusCode).toBe(400)
+      expect(badState.body).toEqual({ success: false, error: 'Invalid or unknown state parameter' })
+
+      dingtalkOauthMocks.validateState.mockResolvedValue({ valid: true, redirectPath: '/attendance' })
+      dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(false)
+      dingtalkOauthMocks.getDingTalkRuntimeStatus.mockReturnValue({ configured: false, available: false })
+      const unconfigured = await invokeRoute('post', '/dingtalk/callback', { body: { code: 'synthetic-code', state: 'synthetic-state' } })
+      expect(unconfigured.statusCode).toBe(503)
+      expect(unconfigured.body).not.toHaveProperty('code')
+      expect(dingtalkOauthMocks.exchangeCodeForUser).not.toHaveBeenCalled()
+      expectNoSessionIssued()
+    })
+
+    /**
+     * The top-level `code` values the callback can answer, derived mechanically from the sources:
+     * every literal `code:` of a DingTalk login policy refusal (dingtalk-oauth.ts) plus the two
+     * activation-denial codes it forwards, every activation-intent code and policy code thrown in
+     * routes/auth.ts, and the literal codes of the callback route's own early answers — minus the
+     * codes only another route can reach. This test pins the backend's set: a new code written in
+     * those two source files, in the forms scanned below, fails it until the literal list below is
+     * updated. It scans only those two files.
+     * The next test compares this list with the code list the callback page exports
+     * (apps/web/src/utils/dingtalkLoginErrors.ts, imported as a module), so a code added to or
+     * removed from either side fails until both sides match.
+     */
+    const CALLBACK_TOP_LEVEL_CODES = [
+      'ACCOUNT_ACTIVATION_INVALID',
+      'ACCOUNT_PENDING_ACTIVATION',
+      'activate_admin_required',
+      'activate_commit_incomplete',
+      'activate_connection_ambiguous',
+      'activate_failed',
+      'activate_source_ineligible',
+      'activate_state_invalid',
+      'activate_strict_connection',
+      'activate_target_not_found',
+      'authentication_changed',
+      'auto_provision_alias_conflict',
+      'auto_provision_corp_required',
+      'auto_provision_email_conflict',
+      'bind_user_mismatch',
+      'directory_managed_identity',
+      'grant_disabled',
+      'grant_required',
+      'grant_state_unavailable',
+      'identity_already_bound',
+      'identity_ambiguous',
+      'identity_mismatch',
+      'local_user_disabled',
+      'repair_identity_mismatch',
+      'self_service_disabled',
+      'strict_connection',
+      'strict_connection_ambiguous',
+      'unlinked_enabled_local_user',
+      'unlinked_local_user',
+    ]
+    /** Policy codes no callback branch reaches: the container login's identity-key refusal. */
+    const OTHER_ROUTE_ONLY_CODES = ['identity_key_unavailable']
+
+    it('pins the set of top-level codes the callback can answer (mirrored by the callback page code table)', () => {
+      const source = (relative: string) => readFileSync(path.join(__dirname, '../../src', relative), 'utf8')
+      const literals = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].map((match) => match[1])
+
+      const oauth = source('auth/dingtalk-oauth.ts')
+      // Every policy refusal names its code: the literal ones plus the forwarded activation denial.
+      const policyCalls = (oauth.match(/\b(?:createPolicyError|new DingTalkLoginPolicyError)\(/g) ?? []).length
+        - 1 /* createPolicyError's own body */ - 1 /* its declaration */
+      const policyCodes = literals(oauth, /\bcode:\s*'([A-Za-z_]+)'/g)
+      expect(policyCodes.length + (oauth.match(/\bcode:\s*denial\.code\b/g) ?? []).length).toBe(policyCalls)
+
+      const routes = source('routes/auth.ts')
+      const callbackStart = routes.indexOf("authRouter.post('/dingtalk/callback'")
+      const callbackEnd = routes.indexOf('authRouter.', callbackStart + 1)
+      expect(callbackStart).toBeGreaterThan(0)
+      const callbackBlock = routes.slice(callbackStart, callbackEnd)
+
+      const derived = new Set([
+        ...policyCodes,
+        ACCOUNT_PENDING_ACTIVATION_CODE,
+        ACCOUNT_ACTIVATION_INVALID_CODE,
+        ...literals(routes, /new DingTalkActivationIntentError\(\s*\d+,\s*'([a-z_]+)'/g),
+        ...literals(routes, /new DingTalkLoginPolicyError\([^)]*?code:\s*'([a-z_]+)'/g),
+        ...literals(callbackBlock, /\bcode:\s*'([a-z_]+)'/g),
+      ])
+      for (const code of OTHER_ROUTE_ONLY_CODES) derived.delete(code)
+      expect([...derived].sort()).toEqual([...CALLBACK_TOP_LEVEL_CODES].sort())
+    })
+
+    /**
+     * Cross-package guard: the callback page's code table (apps/web/src/utils/dingtalkLoginErrors.ts)
+     * exports its keys as DINGTALK_CALLBACK_FAILURE_CODES. The module is imported, so the comparison
+     * uses the table's runtime keys, however they are written.
+     */
+    it('the callback page code table keys equal the backend callback code list', async () => {
+      const page = await import('../../../../apps/web/src/utils/dingtalkLoginErrors')
+      const keys = [...page.DINGTALK_CALLBACK_FAILURE_CODES]
+      expect(keys.length).toBeGreaterThan(0)
+      expect(new Set(keys).size).toBe(keys.length)
+      expect([...keys].sort()).toEqual([...CALLBACK_TOP_LEVEL_CODES].sort())
+    })
+  })
+
   describe('E1 POST /dingtalk/container (容器免登)', () => {
     it('404s with container_login_disabled when the flag is off', async () => {
       const response = await invokeRoute('post', '/login/dingtalk/container', {
@@ -2095,8 +2655,10 @@ describe('auth login routes', () => {
     it('mints the same-shape session token on success', async () => {
       vi.stubEnv('DINGTALK_CONTAINER_LOGIN_ENABLED', 'true')
       dingtalkOauthMocks.exchangeEnterpriseAuthCodeForUser.mockResolvedValue({
+        externalOrigin: null,
         dingtalkUser: { unionId: 'union-1', nick: 'Alpha' },
         localUserId: 'user-1',
+        sessionGeneration: 9,
         localUserEmail: 'alpha@example.com',
         localUserName: 'Alpha',
         localUserRole: 'user',
@@ -2105,7 +2667,7 @@ describe('auth login routes', () => {
       rbacMocks.listUserPermissions.mockResolvedValue(['attendance:read'])
       authServiceMocks.createToken.mockReturnValue('jwt-container-token')
       authServiceMocks.readTokenPayload.mockReturnValue({ exp: Math.floor(Date.now() / 1000) + 3600 })
-      sessionRegistryMocks.createUserSession.mockResolvedValue(undefined)
+      sessionRegistryMocks.createUserSession.mockResolvedValue({id:'synthetic-session'})
       pgMocks.query.mockResolvedValue({ rows: [] })
 
       const response = await invokeRoute('post', '/login/dingtalk/container', {
@@ -2114,9 +2676,10 @@ describe('auth login routes', () => {
       })
 
       expect(response.statusCode).toBe(200)
-      expect(dingtalkOauthMocks.exchangeEnterpriseAuthCodeForUser).toHaveBeenCalledWith('auth-code-9')
+      expect(dingtalkOauthMocks.exchangeEnterpriseAuthCodeForUser).toHaveBeenCalledWith('auth-code-9', ordinarySource)
       const body = response.body as Record<string, any>
       expect(body.success).toBe(true)
+      expect(sessionRegistryMocks.createUserSession).toHaveBeenCalledWith('user-1',expect.objectContaining({expectedAccessGeneration:9}), issuerClient)
       expect(body.data).toMatchObject({
         mode: 'login',
         token: 'jwt-container-token',
@@ -2264,5 +2827,39 @@ describe('E1 container login — full HTTP wire (whitelist + route mount)', () =
       .send({ authCode: 'x' })
     // Not whitelisted → global gate returns 401 before any container handler runs.
     expect(res.status).toBe(401)
+  })
+})
+
+describe('GET /api/auth/users', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('uses verifyToken and hides recycled or purged accounts', async () => {
+    authServiceMocks.verifyToken.mockResolvedValue({ id: 'admin-1', role: 'admin', email: 'admin@example.com' })
+    pgMocks.query
+      .mockResolvedValueOnce({ rows: [{ total: 0 }] })
+      .mockResolvedValueOnce({ rows: [] })
+
+    const response = await invokeRoute('get', '/users', {
+      headers: { authorization: 'Bearer signed-token' },
+      query: { q: '100%' },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('signed-token')
+    const sql = String(pgMocks.query.mock.calls[0]?.[0])
+    expect(sql).toContain('deleted_at IS NULL')
+    expect(sql).toContain('purged_at IS NULL')
+    expect(pgMocks.query.mock.calls[0]?.[1]).toEqual(['%100\\%%'])
+  })
+
+  it('rejects a token verifyToken does not accept', async () => {
+    authServiceMocks.verifyToken.mockResolvedValue(null)
+    const response = await invokeRoute('get', '/users', {
+      headers: { authorization: 'Bearer stale' },
+    })
+    expect(response.statusCode).toBe(401)
+    expect(pgMocks.query).not.toHaveBeenCalled()
   })
 })

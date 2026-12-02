@@ -52,7 +52,7 @@
 
 ## 5 测试清单与执行状态
 
-视图的新测试都在 `apps/web/tests/approval-center.spec.ts` 的 `attendance pending entry (#6524 N0-a)` 组里；门审后另在 `approvalApiErrorSurfacing.spec.ts` 加了一条、在 `approval-store-detail-generation.spec.ts` 加了两条（见表末）。三个文件都已在必需 web 测试脚本与 approval-web-guard 里（令牌 `approval-center`、`approvalApiErrorSurfacing`、`approval-store-detail-generation`），不需要另行登记。原来两条断言「跳到考勤模块」的旧测试已删除（它们断言的正是这个缺陷）。
+视图的新测试都在 `apps/web/tests/approval-center.spec.ts` 的 `attendance pending entry (#6524 N0-a)` 组里；另在 `approvalApiErrorSurfacing.spec.ts` 加了一条、在 `approval-store-detail-generation.spec.ts` 加了两条（见表末）。三个文件都已在必需 web 测试脚本与 approval-web-guard 里（令牌 `approval-center`、`approvalApiErrorSurfacing`、`approval-store-detail-generation`），不需要另行登记。原来两条断言「跳到考勤模块」的旧测试已删除（它们断言的正是这个缺陷）。
 
 | # | 测试 | 在 `fdb30a671686` 上（读代码推演） | 在本分支上（预期） |
 |---|---|---|---|
@@ -78,7 +78,7 @@
 
 第 13–16 条在组内排在第 6 条之后。第 2、5、6、13–16 条在基线上红，只是因为找不到新按钮或新提示，不是断言了旧行为。
 
-### 执行状态
+### 执行状态（原分支历史记录，非本轮读数）
 
 开发所在的机器没有装依赖，只做了语法检查（测试文件、`api.ts`、`approvalCenterLabels.ts` 与视图的 `<script setup>` 块都用 esbuild 解析通过）。测试与 type-check 在另一台执行机器（macOS，Node 20.20.2、pnpm 10.16.1，依赖按本分支的 `pnpm-lock.yaml` 安装）上跑，于 2026-10-24 晚上完成。
 
@@ -89,7 +89,7 @@
 pnpm --filter @metasheet/web exec vitest run --watch=false tests/approval-center.spec.ts
 # (b) 同一视图的相邻用例（会挂载或扫描 ApprovalCenterView）—— 20 个文件、498 条，496 条过、2 条红（两条既有红，见下）
 pnpm --filter @metasheet/web exec vitest run --watch=false approval-center approvalCenter approvalMobileResponsive cancelRoundEntryCenterRoute approval-e2e-permissions newTodoPill ui-foundation-style-guard uiFoundationTexture approval-ui-workspace templateCenterI18n templateDetailI18n approvalApiErrorSurfacing platform-shell-nav
-# (c) 门审后新加测试所在的另两个文件 —— 通过，84/84
+# (c) 另两个文件中新加的测试 —— 通过，84/84
 pnpm --filter @metasheet/web exec vitest run --watch=false approvalApiErrorSurfacing approval-store-detail-generation
 # (d) 必需 web 测试脚本 —— 通过：20 次 vitest 调用全过，最后一次 598 个文件 / 12644 条
 bash apps/web/scripts/run-required-web-tests.sh
@@ -121,3 +121,12 @@ pnpm --filter @metasheet/web type-check
 - 撤销申请（另一种流程标识）不计入「考勤待审 N」，仍在完整的「待我处理」列表里。
 - 点开考勤行以后能否看到详情，仍按考勤模块现有的读权；本步不改。
 - 点行时带上的申请编号取自实例里的 `attendanceRequestId`。考勤实例从第一版起（#2071）就写这个字段，所以考勤视图里的行点开都会带上申请编号；本步没有改行点击的逻辑。若某条考勤实例缺申请编号（今天的写入路径不会），点行仍会落到考勤模块的申请区而不是那张申请；这是既有行为，归 N0-b。
+
+## 7 刷新到新的 main（2026-12-02）
+
+- 本分支已并入 main `cdd1f7bc`。
+- 原分支改动保持不变，main 的后续内容全部保留。
+- 补强 `approval-center.spec.ts` 的 issue 原样场景：初始页只有非考勤行，点击后必须恰好发起一次完整考勤筛选请求、显示返回的考勤行，且没有导航。仅“按钮无动作”不能通过。
+- 上节是原分支当时的测试读数。并入 main 之后，三个相关测试文件重新跑过，共 147 项，全部通过。
+- 登记册保留 main 已有的 R-58 占用说明，不再重复添加旧编号沿革句；补回 R-58 决策行与 AGENTS.md 对应说明。
+- 这次没有做浏览器走查、截图、数据库测试或部署；这次刷新也不代表可以合并。

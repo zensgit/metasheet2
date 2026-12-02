@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { createOnlinePunchDbFixture, punchClock } from '../utils/attendance-online-punch-db'
+import { SUBJECT_AUTHORIZATION_VERSIONS_BUMP_SQL } from '../../src/multitable/authz-version-protocol'
 if (!process.env.ATTENDANCE_TEST_DATABASE_URL) throw new Error('ATTENDANCE_TIMEZONE_READ_CONTEXT_REAL_DATABASE_REQUIRED')
 const require = createRequire(import.meta.url)
 const { setBusinessTripInstantForTests } = require('../../../../plugins/plugin-attendance/lib/attendance-business-trip.cjs')
@@ -13,13 +14,18 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
   let admin: Awaited<ReturnType<typeof live.user>>
   let employee: Awaited<ReturnType<typeof live.user>>
   let authRoleStatements = 0
+  let authzVersionStatements = 0
   let existingAuditStatements = 0
+  // D21 (Y5a): assignUserRoles bumps the subject authorization version row as its first protocol
+  // statement (zzzz20261106110500) — the companion of the exempted role materialization, not a
+  // business write. Exempted by its exact statement text, like the materialization itself.
+  const authzVersionBump = SUBJECT_AUTHORIZATION_VERSIONS_BUMP_SQL.trim().replace(/\s+/g, ' ')
   async function readWithoutBusinessDml<T>(work: () => Promise<T>): Promise<T> {
     const clientPrototype = require('pg').Client.prototype as { query: (...args: unknown[]) => unknown }
     const original = clientPrototype.query
     const writes: string[] = []
     clientPrototype.query = function (this: unknown, ...args: unknown[]) {
-      const arg = args[0] as string | { text?: string }
+      const arg = args[0] as string | { text?: string; values?: unknown[] }
       const sql = typeof arg === 'string' ? arg : arg?.text || ''
       const verb = sql.trimStart().split(/\s+/, 1)[0].toUpperCase()
       if (['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'TRUNCATE', 'CREATE', 'ALTER', 'DROP'].includes(verb)) {
@@ -27,9 +33,12 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         // read semantics. Exempt only the exact assignUserRoles statement;
         // pg-pool defers the client call and does not retain the caller's stack.
         const normalized = sql.trim().replace(/\s+/g, ' ')
-        const roleMaterialization = normalized === 'INSERT INTO user_roles (user_id, role_id) SELECT unnest($1::text[]), $2 ON CONFLICT DO NOTHING RETURNING user_id'
+        const values = typeof arg === 'string' ? args[1] : arg?.values
+        const roleMaterialization = normalized === 'INSERT INTO user_roles (user_id, role_id, assignment_source) SELECT unnest($1::text[]), $2, $3::text ON CONFLICT DO NOTHING RETURNING user_id'
+          && Array.isArray(values) && values[1] === 'attendance_employee' && values[2] === null
         const existingAttendanceAudit = normalized === 'INSERT INTO operation_audit_logs ( actor_id, actor_type, action, resource_type, resource_id, request_id, ip, user_agent, route, status_code, latency_ms, meta, occurred_at, created_at ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb, now(), now())'
         if (roleMaterialization) authRoleStatements += 1
+        else if (normalized === authzVersionBump) authzVersionStatements += 1
         else if (existingAttendanceAudit) existingAuditStatements += 1
         else writes.push(verb + ':' + (sql.match(/(?:INTO|UPDATE|FROM|TABLE)\s+([a-zA-Z_][a-zA-Z_0-9]*)/i)?.[1] ?? 'unknown'))
       }
@@ -71,7 +80,7 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     admin = await live.start(); employee = await live.user(false)
   }, 180000)
   beforeEach(() => punchClock.setOnlinePunchInstantForTests(instant(0, 0.5)))
-  afterAll(async () => { console.info('readonly-existing-infrastructure-statements', { authRoleStatements, existingAuditStatements }); setBusinessTripInstantForTests(null); await live.stop() }, 60000)
+  afterAll(async () => { console.info('readonly-existing-infrastructure-statements', { authRoleStatements, authzVersionStatements, existingAuditStatements }); setBusinessTripInstantForTests(null); await live.stop() }, 60000)
 
   it('missing organization default produces explicit 422 on all three reads with policy OFF; saving the default restores them', async () => {
     expect((await live.pool.query('SELECT enabled FROM attendance_timezone_policies WHERE org_id=$1', [live.orgId])).rows).toEqual([])
@@ -375,6 +384,12 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         affected = result.rowCount ?? 0
       })).rejects.toThrow()
       expect(affected).toBe(1)
+      await expect(readWithoutBusinessDml(async () => {
+        await client.query(
+          'INSERT INTO user_roles (user_id, role_id, assignment_source) SELECT unnest($1::text[]), $2, $3::text ON CONFLICT DO NOTHING RETURNING user_id',
+          [[employee.userId], 'attendance_employee', 'manual'],
+        )
+      })).rejects.toThrow(/INSERT:user_roles/)
     } finally {
       await client.query('ROLLBACK')
       client.release()
@@ -382,8 +397,11 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
   })
 
   it('fresh published calendar metadata follows same-TX holiday and policy inputs while stored history stays unchanged', async () => {
+    // Keep the history, policy change and future shift on a fixed timeline away from DST transitions.
+    const historyDate = '2026-08-18'
+    punchClock.setOnlinePunchInstantForTests('2026-08-20T00:30:00Z')
     const subject = await live.user()
-    const workDate = day(20)
+    const workDate = '2026-09-09'
     const shiftId = randomUUID()
     const assignmentId = randomUUID()
     await live.pool.query(`INSERT INTO attendance_shifts(id,org_id,name,timezone,work_start_time,work_end_time,working_days)
@@ -398,8 +416,8 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     await assertCalendarTargetParity(original, subject.token)
     await live.pool.query(`INSERT INTO attendance_records(id,org_id,user_id,work_date,timezone,first_in_at,last_out_at,status,is_workday,work_minutes)
       VALUES($1,$2,$3,$4,'America/New_York',$5,$6,'normal',true,480)`,
-    [randomUUID(),live.orgId,subject.userId,day(-2),instant(-2,14),instant(-2,22)])
-    const historical = await get(calendar(day(-2), day(-2), subject.userId), subject.token)
+    [randomUUID(),live.orgId,subject.userId,historyDate,historyDate+'T14:00:00Z',historyDate+'T22:00:00Z'])
+    const historical = await get(calendar(historyDate, historyDate, subject.userId), subject.token)
     expect(historical.status, historical.body.error?.code).toBe(200)
     expect(historical.body.data.items[0].attendanceTimeContext).toMatchObject({
       effectiveTimezone:'America/New_York',timezoneSource:'legacy_record',frozen:true,
@@ -456,7 +474,7 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         isWorkingDay:false,source:'user',label:'Synthetic external rest',policyId:override.id,
       })
       await assertCalendarTargetParity(refreshed, subject.token)
-      const old = await get(calendar(day(-2), day(-2), subject.userId), subject.token)
+      const old = await get(calendar(historyDate, historyDate, subject.userId), subject.token)
       expect(old.status, old.body.error?.code).toBe(200)
       expect(old.body.data).toEqual(historical.body.data)
     } finally {
