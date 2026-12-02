@@ -2045,6 +2045,46 @@ describe('creating a task in the current list', () => {
     expect(shown(el, 'list-create-message')).toBeNull()
   })
 
+  it.each(['edit', 'read'] as const)('keeps the add retry only while the refreshed role permits it (%s)', async (role) => {
+    lists.tl_1.myRole = 'edit'
+    h_.addItemReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    expectRetryOffer(el)
+    expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+    const reads = listReads()
+    lists.tl_1.myRole = role
+    await click(el, 'tasks-groups-refresh')
+    expect(listReads()).toBe(reads + 1)
+    expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe(role)
+    if (role === 'read') {
+      expect(shown(el, 'list-create-form')).toBeNull()
+      expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+    } else {
+      expectRetryOffer(el)
+      expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+    }
+    expect(writeBodies()).toEqual([createWrite, addWrite])
+  })
+
+  it('preserves a later rename error when the refreshed role becomes read-only', async () => {
+    lists.tl_1.myRole = 'edit'
+    h_.addItemReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    h_.renameReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    await rename(el, 'Renamed')
+    expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+    const reads = listReads()
+    lists.tl_1.myRole = 'read'
+    await click(el, 'tasks-groups-refresh')
+    expect(listReads()).toBe(reads + 1)
+    expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('read')
+    expect(shown(el, 'list-create-form')).toBeNull()
+    expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+    expect(writeBodies()).toEqual([createWrite, addWrite, ['/api/task-lists/tl_1', { name: 'Renamed' }]])
+  })
+
   it('keeps the created task after repeated add failures and retries the same ID until the add succeeds', async () => {
     h_.addItemReply.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'ORG_MISSING' } }))
       .mockResolvedValueOnce(jsonResponse(500, {}))

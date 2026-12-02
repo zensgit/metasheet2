@@ -618,6 +618,7 @@ async function loadList(options: { quiet?: boolean } = {}): Promise<void> {
   const result = await getTaskList(listId.value)
   if (mine !== listGeneration) return
   listResult.value = result.kind === 'ok' ? { kind: 'ok', list: result.list } : { kind: result.kind }
+  if (result.kind === 'ok' && result.list.myRole === 'read') clearCreateRetryBanner()
 }
 
 // RULED(2026-10-07): [R04] — the rows link to the task's own page; nothing assumes a list
