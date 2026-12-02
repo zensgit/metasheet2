@@ -279,7 +279,7 @@ async function flush(cycles = 12): Promise<void> {
 
 /** The multitable route of the app (router/types.ts `MULTITABLE`), so a source link resolves to a
  *  match; nothing navigates to it. */
-const MultitableStub = defineComponent({ name: 'MultitableStub', render: () => h('div') })
+const MultitableStub = { name: 'MultitableStub', render: () => h('div') }
 
 async function mountAt(path: string, base?: string): Promise<HTMLElement> {
   router = createRouter({
@@ -2199,7 +2199,11 @@ describe('package 1b — the names on the task', () => {
   const thread = (...items: Array<Record<string, unknown>>) => () => jsonResponse(200, { items, total: items.length })
   const authorTexts = (el: HTMLElement) => shownAll(el, 'tasks-detail-comment-author').map((node) => node.textContent?.trim())
 
-  it('comment authors use task names, including tombstones; only assignees and followers are looked up for access', async () => {
+  function resolvedIdBatches(): string[][] {
+    return h_.peopleResolveReply.mock.calls.map(([query]) => new URLSearchParams(query as string).get('ids')?.split(',') ?? [])
+  }
+
+  it('comment authors use task names, including tombstones; assignees and followers are looked up for access, and an author the task does not name is looked up on its own', async () => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, body()))
     h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
       u1: { name: '张三', status: 'active' },
@@ -2216,11 +2220,14 @@ describe('package 1b — the names on the task', () => {
     expect(shownAll(el, 'tasks-detail-comment-author-inactive')).toEqual([])
     expect(requests('GET', '/api/tasks/t1/people')).toHaveLength(1)
     expect(h_.peopleSearchReply).not.toHaveBeenCalled()
-    expect(h_.peopleResolveReply.mock.calls.map(([query]) => new URLSearchParams(query as string).get('ids')?.split(','))).toEqual([['u1', 'u2', 'u3', 'u5']])
-    expect(fetchCalls().filter(([path]) => path.startsWith('/api/tasks/people')).map(([path]) => path)).toEqual(['/api/tasks/people?ids=u1,u2,u3,u5'])
+    expect(resolvedIdBatches()).toEqual([['u1', 'u2', 'u3', 'u5'], ['u8']])
+    expect(fetchCalls().filter(([path]) => path.startsWith('/api/tasks/people')).map(([path]) => path)).toEqual([
+      '/api/tasks/people?ids=u1,u2,u3,u5',
+      '/api/tasks/people?ids=u8',
+    ])
   })
 
-  it('a read-only viewer sees comment authors from task names without any people search or access lookup', async () => {
+  it('a read-only viewer sees task names, looks up only an author the task does not name, and does not search', async () => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), canEdit: false }))
     h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
       u1: { name: '张三', status: 'active' },
@@ -2231,14 +2238,20 @@ describe('package 1b — the names on the task', () => {
       commentRow('c2', 'u5', { body: null, deleted: true }),
       commentRow('c3', 'u8'),
     ))
+    h_.peopleResolveReply.mockImplementation((query: string) => {
+      const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
+      const items = ids.filter((id) => id === 'u8').map((id) => ({ id, name: '钱七', detail: '', canUseTasks: true }))
+      return jsonResponse(200, { items, truncated: false })
+    })
     const el = await mountAt('/tasks/t1')
-    expect(authorTexts(el)).toEqual(['张三', '王五', 'u8'])
+    expect(authorTexts(el)).toEqual(['张三', '王五', '钱七'])
     expect(shownAll(el, 'tasks-detail-comment-author').map((node) => node.getAttribute('data-author-id'))).toEqual(['u1', 'u5', 'u8'])
     expect(shownAll(el, 'tasks-detail-comment-author-inactive')).toEqual([])
+    expect(shownAll(el, 'tasks-detail-person-no-access')).toEqual([])
     expect(requests('GET', '/api/tasks/t1/people')).toHaveLength(1)
     expect(h_.peopleSearchReply).not.toHaveBeenCalled()
-    expect(h_.peopleResolveReply).not.toHaveBeenCalled()
-    expect(fetchCalls().filter(([path]) => path.startsWith('/api/tasks/people'))).toEqual([])
+    expect(resolvedIdBatches()).toEqual([['u8']])
+    expect(fetchCalls().filter(([path]) => path.startsWith('/api/tasks/people')).map(([path]) => path)).toEqual(['/api/tasks/people?ids=u8'])
   })
 
   it("a former member's comment carries 已停用 under its own mark; the marks on the assignee and follower rows count as before", async () => {
@@ -2277,6 +2290,160 @@ describe('package 1b — the names on the task', () => {
     const el = await mountAt('/tasks/t1')
     expect(authorTexts(el)).toEqual(['u1', 'u2'])
     expect(shownAll(el, 'tasks-detail-comment-author-inactive')).toEqual([])
+  })
+
+  it('a task name wins over the directory, and an author outside the task shows the directory name', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, body()))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: '张三', status: 'active' },
+      u2: { name: '李四', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1'), commentRow('c2', 'u8')))
+    h_.peopleResolveReply.mockImplementation((query: string) => {
+      const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
+      const named: Record<string, string> = { u1: '目录张三', u2: '目录李四', u8: '钱七' }
+      const items = ids.flatMap((id) => {
+        if (id === 'u2') return [{ id, name: named[id], detail: '', canUseTasks: false }]
+        if (named[id] === undefined) return []
+        return [{ id, name: named[id], detail: '', canUseTasks: true }]
+      })
+      return jsonResponse(200, { items, truncated: false })
+    })
+    const el = await mountAt('/tasks/t1')
+    expect(authorTexts(el)).toEqual(['张三', '钱七'])
+    expect(assigneeTexts(el)).toEqual(['张三', '李四', 'u3'])
+    expect(shownAll(el, 'tasks-detail-assignee').map((row) => row.querySelector('[data-testid="tasks-detail-person-no-access"]') !== null)).toEqual([false, true, false])
+    expect(shownAll(el, 'tasks-detail-comment-author-inactive')).toEqual([])
+    expect(resolvedIdBatches()).toEqual([['u1', 'u2', 'u3', 'u5'], ['u8']])
+  })
+
+  for (const first of ['the comments', 'the task people'] as const) {
+    it(`with ${first} finishing first, an author the task does not name is asked for once both reads have settled`, async () => {
+      const taskPeopleRead = deferred<Response>()
+      const commentRead = deferred<Response>()
+      h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), canEdit: false }))
+      h_.peopleReply.mockImplementation(() => taskPeopleRead.promise)
+      h_.commentsReply.mockImplementation(() => commentRead.promise)
+      h_.peopleResolveReply.mockImplementation((query: string) => {
+        const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
+        const items = ids.filter((id) => id === 'u8').map((id) => ({ id, name: '钱七', detail: '', canUseTasks: true }))
+        return jsonResponse(200, { items, truncated: false })
+      })
+      const el = await mountAt('/tasks/t1')
+      expect(resolvedIdBatches()).toEqual([])
+      const peopleBody = jsonResponse(200, { people: { u1: { name: '张三', status: 'active' } } })
+      const commentsBody = jsonResponse(200, { items: [commentRow('c1', 'u1'), commentRow('c2', 'u8')], total: 2 })
+      if (first === 'the comments') {
+        commentRead.resolve(commentsBody)
+        await flush()
+        expect(resolvedIdBatches()).toEqual([])
+        expect(authorTexts(el)).toEqual(['u1', 'u8'])
+        taskPeopleRead.resolve(peopleBody)
+      } else {
+        taskPeopleRead.resolve(peopleBody)
+        await flush()
+        expect(resolvedIdBatches()).toEqual([])
+        expect(shown(el, 'tasks-detail-comments-list')).toBeNull()
+        commentRead.resolve(commentsBody)
+      }
+      await flush()
+      expect(resolvedIdBatches()).toEqual([['u8']])
+      expect(authorTexts(el)).toEqual(['张三', '钱七'])
+    })
+  }
+
+  it('an old comment uses the directory name after its author is removed as an assignee', async () => {
+    const me = { userId: 'u1', completedAt: null }
+    const author = { userId: 'u2', completedAt: null }
+    let assignees = [author, me]
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), assignees }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: assignees.includes(author)
+      ? { u2: { name: 'Task name', status: 'active' } } : {} }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u2')))
+    h_.peopleResolveReply.mockImplementation((query: string) => {
+      const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
+      const items = ids.includes('u2') ? [{ id: 'u2', name: 'Directory name', detail: '', canUseTasks: true }] : []
+      return jsonResponse(200, { items, truncated: false })
+    })
+    h_.apiFetch.mockImplementation((path: string, init?: FetchInit) => {
+      if (init?.method !== 'DELETE' || path !== '/api/tasks/t1/assignees/u2') return fakeFetch(path, init)
+      assignees = [me]
+      return jsonResponse(200, { id: 't1', status: 'open', completionMode: 'all', assignees })
+    })
+
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Task name', 'u1'])
+    expect(authorTexts(el)).toEqual(['Task name'])
+    await click(el, 'tasks-detail-assignee-remove')
+    expect(requests('DELETE', '/api/tasks/t1/assignees/u2')).toHaveLength(1)
+    expect(h_.peopleReply).toHaveBeenCalledTimes(2)
+    expect(assigneeTexts(el)).toEqual(['u1'])
+    expect(h_.commentsReply).toHaveBeenCalledTimes(1)
+    expect(authorTexts(el)).toEqual(['Directory name'])
+  })
+
+  it('one lookup lists each missing author once, including a repeated id', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, {
+      ...body(),
+      assignees: [{ userId: 'u2', completedAt: null }, { userId: 'u3', completedAt: null }],
+    }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: '张三', status: 'active' },
+      u2: { name: '李四', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(
+      commentRow('c1', 'u1'),
+      commentRow('c2', 'u8'),
+      commentRow('c3', 'u8'),
+      commentRow('c4', 'u4'),
+    ))
+    h_.peopleResolveReply.mockImplementation((query: string) => {
+      const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
+      const named: Record<string, string> = { u1: '目录张三', u8: '钱七', u4: '孙八' }
+      const items = ids.filter((id) => named[id] !== undefined).map((id) => ({ id, name: named[id], detail: '', canUseTasks: true }))
+      return jsonResponse(200, { items, truncated: false })
+    })
+    const el = await mountAt('/tasks/t1')
+    expect(authorTexts(el)).toEqual(['张三', '钱七', '钱七', '孙八'])
+    expect(shownAll(el, 'tasks-detail-comment-author-inactive')).toEqual([])
+    expect(resolvedIdBatches()).toEqual([['u2', 'u3', 'u5'], ['u8', 'u4']])
+  })
+
+  it('a forbidden lookup still shows the author id and does not ask for the next task', async () => {
+    h_.detailReply.mockImplementation((id: string) => jsonResponse(200, { ...body(), id, canEdit: false }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {} }))
+    h_.commentsReply.mockImplementation((id: string) => jsonResponse(200, {
+      items: [commentRow(id === 't1' ? 'c1' : 'c2', id === 't1' ? 'u8' : 'u9', { taskId: id })],
+      total: 1,
+    }))
+    h_.peopleResolveReply.mockImplementation(() => jsonResponse(403, {}))
+    const el = await mountAt('/tasks/t1')
+    expect(authorTexts(el)).toEqual(['u8'])
+    expect(resolvedIdBatches()).toEqual([['u8']])
+    await go('/tasks/t2')
+    expect(authorTexts(el)).toEqual(['u9'])
+    expect(resolvedIdBatches()).toEqual([['u8']])
+  })
+
+  it('a failed lookup leaves the author id and the next task asks again', async () => {
+    h_.detailReply.mockImplementation((id: string) => jsonResponse(200, { ...body(), id, canEdit: false }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {} }))
+    h_.commentsReply.mockImplementation((id: string) => jsonResponse(200, {
+      items: [commentRow(id === 't1' ? 'c1' : 'c2', id === 't1' ? 'u8' : 'u9', { taskId: id })],
+      total: 1,
+    }))
+    h_.peopleResolveReply.mockImplementationOnce(() => jsonResponse(500, {}))
+    h_.peopleResolveReply.mockImplementation((query: string) => {
+      const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
+      const items = ids.filter((id) => id === 'u9').map((id) => ({ id, name: '钱七', detail: '', canUseTasks: true }))
+      return jsonResponse(200, { items, truncated: false })
+    })
+    const el = await mountAt('/tasks/t1')
+    expect(authorTexts(el)).toEqual(['u8'])
+    expect(resolvedIdBatches()).toEqual([['u8']])
+    await go('/tasks/t2')
+    expect(authorTexts(el)).toEqual(['钱七'])
+    expect(resolvedIdBatches()).toEqual([['u8'], ['u9']])
   })
 })
 
@@ -2598,6 +2765,62 @@ describe('package 1b — account switches on the detail page', () => {
     await flush()
     expect(authors()).toEqual(['u1', 'u2'])
     expect(shownAll(el, 'tasks-detail-comment-author-inactive')).toEqual([])
+  })
+
+  function commentThread(...ids: string[]): void {
+    const items = ids.map((authorId, i) => ({
+      id: `c${i}`, taskId: 't1', authorId, body: 'Hello', deleted: false, createdAt: '2031-03-01T08:00:00.000Z',
+    }))
+    h_.commentsReply.mockImplementation(() => jsonResponse(200, { items, total: items.length }))
+  }
+  const authorTexts = (el: HTMLElement) => shownAll(el, 'tasks-detail-comment-author').map((node) => node.textContent?.trim())
+  const directoryAuthor = { id: 'u8', name: '钱七', detail: '', canUseTasks: true }
+  function serveDirectoryAuthor(): void {
+    h_.peopleResolveReply.mockImplementation((query: string) => {
+      const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
+      return jsonResponse(200, { items: ids.includes('u8') ? [directoryAuthor] : [], truncated: false })
+    })
+  }
+
+  it('a directory name for an author outside the task drops back to the id when another tab switches the account', async () => {
+    commentThread('u8')
+    serveDirectoryAuthor()
+    const el = await mountAt('/tasks/t1')
+    expect(authorTexts(el)).toEqual(['钱七'])
+    expect(shown(el, 'tasks-detail-comment-author')?.getAttribute('data-author-id')).toBe('u8')
+    signInElsewhereWithEvent(TOKEN_B)
+    await flush()
+    expect(authorTexts(el)).toEqual(['u8'])
+  })
+
+  it('a picker search that notices a silent account switch clears a directory name on a comment', async () => {
+    commentThread('u8')
+    serveDirectoryAuthor()
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-pick-assignee')
+    expect(authorTexts(el)).toEqual(['钱七'])
+    signInSilently(TOKEN_B)
+    await searchFor(el, '赵')
+    expect(h_.peopleSearchReply).not.toHaveBeenCalled()
+    expect(shown(el, 'task-people-picker')).toBeNull()
+    expect(authorTexts(el)).toEqual(['u8'])
+  })
+
+  it('a directory answer that notices a silent account switch clears task names and discards its late author name', async () => {
+    commentThread('u1', 'u8')
+    const late = deferred<Response>()
+    h_.peopleResolveReply.mockImplementation((query: string) => {
+      const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
+      return ids.includes('u8') ? late.promise : jsonResponse(200, { items: [], truncated: false })
+    })
+    const el = await mountAt('/tasks/t1')
+    expect(authorTexts(el)).toEqual(['张三', 'u8'])
+    expect(requests('GET', '/api/tasks/people?ids=u8')).toHaveLength(1)
+    signInSilently(TOKEN_B)
+    late.resolve(jsonResponse(200, { items: [directoryAuthor], truncated: false }))
+    await flush()
+    expect(authorTexts(el)).toEqual(['u1', 'u8'])
+    expect(assigneeTexts(el)).toEqual(['u1', 'u2'])
   })
 
   it('after a silent switch with no read out, the next task read shows the new account\'s names', async () => {
