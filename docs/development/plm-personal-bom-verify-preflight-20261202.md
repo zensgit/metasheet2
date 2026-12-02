@@ -23,6 +23,8 @@ This branch therefore:
 
 Parent that must stay the head of `#6425` (`cursor/plm-upgrade-chain-metasheet-316e`): `139c5f53b9680bc5fb7d46f24c752a5d1b0cd9bb`. `#6425` base remains `codex/plm-visual-consumer-20261015` at `a5977db1c2afb0106d87e60fe066cd4a3427dc4c`.
 
+Implementation commit, parent `139c5f53b9680bc5fb7d46f24c752a5d1b0cd9bb`: `13245dc134f10d4ccee5d4fb15ccfd0bd1ad653c`. This sentence is a later commit on the same branch. The pull request head is that later commit, not `139c5f53`.
+
 ## Undone
 
 - The full paired HTTP chain was not run. This environment did not clone `zensgit/yuantus-plm` and did not start PostgreSQL, Node, tsx, or Chromium for `verify.py`.
