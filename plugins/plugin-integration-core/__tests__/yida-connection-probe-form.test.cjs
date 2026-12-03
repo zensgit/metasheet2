@@ -74,28 +74,100 @@ test('a failed exchange never reads the form: form outcome not_attempted', async
   }
 })
 
-test('any non-2xx, redirect, malformed, oversized or unexpected definitions answer is upstream_rejected', async () => {
+const rejected = (category, httpStatus, code = null, subcode = null) => ({ outcome: 'ok',
+  form: { outcome: 'upstream_rejected', rejection: { category, httpStatus, code, subcode } } })
+
+test('any non-2xx, redirect, malformed, oversized or unexpected definitions answer is upstream_rejected with a closed rejection', async () => {
   const samples = [
-    () => new Response('{"code":"Forbidden.AccessDenied"}', { status: 403 }),
-    () => new Response('{}', { status: 400 }),
-    () => new Response('{}', { status: 500 }),
-    () => new Response('<html>synthetic proxy page</html>', { status: 200 }),
-    () => new Response('{"result":{}}', { status: 200 }),
-    () => new Response('{"data":[]}', { status: 200 }),
-    () => new Response(definitions([{ fieldId: 'bad id', componentName: 'TextField' }]), { status: 200 }),
-    () => new Response(definitions([{ fieldId: 'textField_a', componentName: '' }]), { status: 200 }),
-    () => new Response(definitions([{ fieldId: 'textField_a', componentName: 'TextField' }, { fieldId: 'textField_a', componentName: 'TextField' }]), { status: 200 }),
-    () => new Response(definitions(Array.from({ length: 257 }, (_v, index) => ({ fieldId: `textField_${index}`, componentName: 'TextField' }))), { status: 200 }),
-    () => new Response('{}', { status: 200, headers: { 'content-length': String(256 * 1024 + 1) } }),
-    () => new Response('x'.repeat(256 * 1024 + 1), { status: 200 }),
-    () => new Response(new Uint8Array([0xff, 0xfe, 0x7b]), { status: 200 }),
+    [() => new Response('{"code":"Forbidden.AccessDenied"}', { status: 403 }), rejected('permission_denied', 403, 'Forbidden.AccessDenied')],
+    [() => new Response('{}', { status: 400 }), rejected('invalid_request', 400)],
+    [() => new Response('{}', { status: 500 }), rejected('server_error', 500)],
+    [() => new Response('<html>synthetic proxy page</html>', { status: 200 }), rejected('unexpected_response', 200)],
+    [() => new Response('{"result":{}}', { status: 200 }), rejected('unexpected_response', 200)],
+    [() => new Response('{"data":[]}', { status: 200 }), rejected('unexpected_response', 200)],
+    [() => new Response(definitions([{ fieldId: 'bad id', componentName: 'TextField' }]), { status: 200 }), rejected('unexpected_response', 200)],
+    [() => new Response(definitions([{ fieldId: 'textField_a', componentName: '' }]), { status: 200 }), rejected('unexpected_response', 200)],
+    [() => new Response(definitions([{ fieldId: 'textField_a', componentName: 'TextField' }, { fieldId: 'textField_a', componentName: 'TextField' }]), { status: 200 }), rejected('unexpected_response', 200)],
+    [() => new Response(definitions(Array.from({ length: 257 }, (_v, index) => ({ fieldId: `textField_${index}`, componentName: 'TextField' }))), { status: 200 }), rejected('unexpected_response', 200)],
+    [() => new Response('{}', { status: 200, headers: { 'content-length': String(256 * 1024 + 1) } }), rejected('unexpected_response', 200)],
+    [() => new Response('x'.repeat(256 * 1024 + 1), { status: 200 }), rejected('unexpected_response', 200)],
+    [() => new Response(new Uint8Array([0xff, 0xfe, 0x7b]), { status: 200 }), rejected('unexpected_response', 200)],
+  ]
+  for (const [index, [respond, expected]] of samples.entries()) {
+    const h = harness(respond)
+    const result = await h.probe.probeForm(credentials(), form(), { signal: signal() })
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), expected, `sample ${index}`)
+    assert.equal(Object.isFrozen(result.form.rejection), true, `sample ${index}`)
+    assert.equal(h.calls.length, 2, `sample ${index}`)
+  }
+})
+
+// Issue #7062: the DingTalk answers a field read most often meets, as synthetic bodies. Only the code identifiers
+// and the HTTP status survive; the message, request id and any other body text never reach the host.
+test('issue #7062: DingTalk error codes classify the rejection; the message and request id are dropped', async () => {
+  const MESSAGE = 'synthetic-upstream-message-SENTINEL'
+  const REQUEST_ID = 'synthetic-request-id-SENTINEL'
+  const body = (fields) => JSON.stringify({ ...fields, message: MESSAGE, requestid: REQUEST_ID, errmsg: MESSAGE })
+  const samples = [
+    [403, { code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied' },
+      rejected('permission_denied', 403, 'Forbidden.AccessDenied.AccessTokenPermissionDenied')],
+    [400, { code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied' },
+      rejected('permission_denied', 400, 'Forbidden.AccessDenied.AccessTokenPermissionDenied')],
+    [401, { code: 'InvalidAuthentication' }, rejected('auth_failed', 401, 'InvalidAuthentication')],
+    [429, { code: 'Throttling.Api' }, rejected('throttled', 429, 'Throttling.Api')],
+    [400, { code: 'Throttling.User' }, rejected('throttled', 400, 'Throttling.User')],
+    [404, { code: 'resource.not.found' }, rejected('not_found', 404, 'resource.not.found')],
+    [400, { code: 'InvalidParameter.SystemToken' }, rejected('invalid_request', 400, 'InvalidParameter.SystemToken')],
+    [400, { code: 'MissingParameter' }, rejected('invalid_request', 400, 'MissingParameter')],
+    [400, { errcode: 60011, sub_code: 'user.no.permission' }, rejected('permission_denied', 400, '60011', 'user.no.permission')],
+    [400, { errorCode: 'NoPermission' }, rejected('permission_denied', 400, 'NoPermission')],
+    [200, { success: false, errorCode: 'FORM_NOT_EXIST' }, rejected('not_found', 200, 'FORM_NOT_EXIST')],
+    [503, { code: 'ServiceUnavailable' }, rejected('server_error', 503, 'ServiceUnavailable')],
+    [400, { code: 'has space', subcode: 'x'.repeat(97) }, rejected('invalid_request', 400)],
+    [400, { code: { nested: 'Forbidden' }, errcode: 1.5 }, rejected('invalid_request', 400)],
+  ]
+  for (const [index, [status, fields, expected]] of samples.entries()) {
+    const h = harness(() => new Response(body(fields), { status }))
+    const result = await h.probe.probeForm(credentials(), form(), { signal: signal() })
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), expected, `sample ${index}`)
+    const text = JSON.stringify(result)
+    for (const secret of [MESSAGE, REQUEST_ID, TOKEN, 'synthetic-system-token', 'synthetic-user', 'synthetic-form-key', 'synthetic-form-secret']) {
+      assert.equal(text.includes(secret), false, `sample ${index}`)
+    }
+  }
+})
+
+test('issue #7062: a code that carries a private value of the call is dropped', async () => {
+  for (const code of ['synthetic-system-token', 'bad.synthetic-user.code', `x.${TOKEN}`, 'APP_SYNTHETIC01.missing', 'synthetic-form-key']) {
+    const h = harness(() => new Response(JSON.stringify({ code: 'Forbidden.AccessDenied', subcode: code }), { status: 403 }))
+    const result = await h.probe.probeForm(credentials(), form(), { signal: signal() })
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), rejected('permission_denied', 403, 'Forbidden.AccessDenied'), code)
+  }
+})
+
+test('issue #7062: an oversized or unreadable error body still reports its HTTP status, without a code', async () => {
+  const samples = [
+    () => new Response('{"code":"Forbidden.AccessDenied"}', { status: 403, headers: { 'content-length': String(16 * 1024 + 1) } }),
+    () => new Response(JSON.stringify({ code: 'Forbidden.AccessDenied', pad: 'x'.repeat(16 * 1024) }), { status: 403 }),
+    () => new Response(new Uint8Array([0xff, 0xfe, 0x7b]), { status: 403 }),
+    () => new Response(null, { status: 403 }),
   ]
   for (const [index, respond] of samples.entries()) {
     const h = harness(respond)
     const result = await h.probe.probeForm(credentials(), form(), { signal: signal() })
-    assert.deepEqual(JSON.parse(JSON.stringify(result)), { outcome: 'ok', form: { outcome: 'upstream_rejected' } }, `sample ${index}`)
-    assert.equal(h.calls.length, 2, `sample ${index}`)
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), rejected('permission_denied', 403), `sample ${index}`)
   }
+})
+
+test('issue #7062: an error body that drops mid-read stays unreachable; an abort mid-read stays a timeout', async () => {
+  const broken = () => new Response(new ReadableStream({ pull(controller) { controller.error(new TypeError('socket closed')) } }), { status: 403 })
+  let h = harness(broken)
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.probe.probeForm(credentials(), form(), { signal: signal() }))),
+    { outcome: 'ok', form: { outcome: 'unreachable' } })
+  const control = new AbortController()
+  h = harness(() => new Response(new ReadableStream({ pull(controller) { control.abort(); controller.error(new DOMException('aborted', 'AbortError')) } }), { status: 403 }))
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.probe.probeForm(credentials(), form(), { signal: control.signal }))),
+    { outcome: 'ok', form: { outcome: 'timeout' } })
 })
 
 test('a definitions fetch that cannot connect is unreachable; the pair itself stays ok', async () => {

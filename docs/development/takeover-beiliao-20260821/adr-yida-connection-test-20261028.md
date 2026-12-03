@@ -207,3 +207,18 @@
 **测试**：插件 `__tests__/yida-connection-probe-form.test.cjs`（8 项，端点写死字面量）；宿主与路由 `packages/core-backend/tests/unit/yida-connection-test-form-fields.test.ts`（30 项：两个开关的每个非字面量值都在任何事务和出网之前 DISABLED、授权后开关被关也在出网前停、畸形插件回执一律 UNAVAILABLE、路由在开关关时 400）；前端客户端 `apps/web/tests/yidaInitializationClient.spec.ts` 的读字段一组。
 
 **待确认（彩排时实测）**：官方文档只列出 `label / componentName / fieldId / parentId`，没说返回不返回下拉选项和必填标记；本实现不依赖它们（选项、必填由操作人在映射里确认）。真实应答若多带键，探针只取这四个键，其余丢弃。
+
+## 13. 补充说明（2026-12-03）：读字段被拒时给出拒绝类别与钉钉错误码（issue #7062）
+
+> **基线**：`main` `0cb66ddfb`。现场在 R86（`cdd1f7bcc`）上换令牌成功、读字段 `upstream_rejected`，界面与日志都分不出原因。
+
+**做了什么**
+
+- **只改读字段这一步**：插件对非 2xx 应答在 16 KiB 内读一次应答体，只取钉钉错误码标识（`code` / `errorCode` / `errcode`，以及 `subcode` / `sub_code` / `subCode`，形状 `[A-Za-z0-9][A-Za-z0-9._:-]{0,95}`），不取 `message`、`requestid` 或其它文字；码里若含本次的 appKey、appSecret、systemToken、userId、appType、formUuid 或令牌，丢弃该码（`plugins/plugin-integration-core/lib/yida-connection-probe.cjs` `rejection()`）。
+- **回复**：`formRead.outcome === 'upstream_rejected'` 时可多一个闭合的 `rejection: { category, httpStatus, code, subcode }`。`category` 七类：`permission_denied`、`auth_failed`、`invalid_request`、`not_found`、`throttled`、`server_error`、`unexpected_response`（2xx 但格式不符 / 过大）。宿主（`yida-connection-test-runtime.ts` `rejectionReceipt`）、路由（`formReadRejection`）、前端客户端各自再校验一遍闭合形状；其它结果带 `rejection` 一律 UNAVAILABLE / 503 / RESPONSE_INVALID。旧插件不带 `rejection` 时照旧解析，页面退回原来的通用说明。
+- **界面**：按类别给出下一步该查哪一项，并附「HTTP 状态，错误码，子错误码」（`StockPreparationYidaPreviewPanel.vue` `formReadRejectionCopy`）。
+- **日志**：每次真正出网的测试结束写一行固定消息 `YIDA_CONNECTION_TEST_RESULT`（成功 info、其它 warn），只带服务器关联 id（UUID 形状）和闭合字段 `outcome`、`formReadOutcome`、`rejectionCategory`、`upstreamHttpStatus`、`upstreamCode`、`upstreamSubcode`。该行在请求 / 日志 / 追踪上下文之外写出（与 `warnShortSealMaterial` 同法），所以不会被改写成 `YIDA_OWNER_HTTP_{LEVEL}`，也不会带上用户、租户或请求里的任何值。
+
+**不变的**：仍是一次换令牌、一次读字段、不写宜搭、不落库；换令牌那一步仍只给四类（封存模块不动，§9 仍成立）；HTTP 仍是 200 + `outcome`；开关、权限、限流、预算都不变。
+
+**现场排查**：`docs/operations/yida-form-read-rejection-troubleshooting.md`（含不升级时的只读手工调用与错误码对照表）。
