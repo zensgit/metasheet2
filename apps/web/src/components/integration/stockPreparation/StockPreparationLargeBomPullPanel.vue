@@ -81,6 +81,7 @@ import {
   createStockPreparationLargeBomJobApi,
   runStockPreparationLargeBomPull,
   type StockPreparationLargeBomJobApi,
+  type StockPreparationLargeBomPullOptions,
   type StockPreparationLargeBomPullState,
 } from '../../../services/integration/stockPreparation/largeBomPull'
 import { STOCK_PREPARATION_PULL_BOM_ACTION_ID } from '../../../services/integration/stockPreparation/projectSync'
@@ -97,6 +98,7 @@ import {
 const props = withDefaults(
   defineProps<{
     projectNo: string
+    confirmWrite?: StockPreparationLargeBomPullOptions['confirmWrite']
     scope?: IntegrationScope
     actionId?: string
     /** Test seam ONLY — production always builds its own client from `scope`/`actionId`. */
@@ -208,6 +210,7 @@ let announcedCompletion = false
 onMounted(async () => {
   const api = props.api ?? createStockPreparationLargeBomJobApi(props.scope, props.actionId)
   await runStockPreparationLargeBomPull(api, props.projectNo, {
+    confirmWrite: props.confirmWrite,
     onUpdate: (next) => {
       Object.assign(state, next)
       // ROWS ARE IN THE SHEET -> tell the parent, so the board re-reads. Guarded by `cancelled` for

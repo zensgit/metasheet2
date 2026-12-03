@@ -188,6 +188,7 @@ function createMockContext(options = {}) {
 
   return {
     context: {
+      services: { stockPreparationProjectWriterActivity: options.writerActivity },
       api: {
         http: {
           addRoute(method, routePath, handler) {
@@ -9544,7 +9545,7 @@ function t3bNormalizedPlmConfig(fieldMap) {
 // harness counts adapter CREATION separately from reads: the config-guard rejection path must show the
 // adapter was never even constructed (design-lock: rejection with records/provisioning/source-adapter
 // call counts at ZERO).
-function createPlmAutoPersistHarness({ recordsApi, provisioningApi, fieldMap = T3B_DEFAULT_FIELD_MAP, rows = T3B_DEFAULT_ROWS } = {}) {
+function createPlmAutoPersistHarness({ recordsApi, provisioningApi, writerActivity, fieldMap = T3B_DEFAULT_FIELD_MAP, rows = T3B_DEFAULT_ROWS } = {}) {
   const plmConfig = t3bNormalizedPlmConfig(Array.isArray(fieldMap) ? fieldMap.map((entry) => ({ ...entry })) : fieldMap)
   const sourceReadCalls = []
   const adapterCreateCalls = []
@@ -9568,7 +9569,7 @@ function createPlmAutoPersistHarness({ recordsApi, provisioningApi, fieldMap = T
         adapterCreateCalls.push(system.kind)
         return {
           async read(request) {
-            sourceReadCalls.push({ kind: system.kind, request })
+            sourceReadCalls.push({ kind: system.kind, tenantId: system.tenantId, request })
             const pageRows = rows.map((row) => ({ ...row }))
             return { records: pageRows, raw: { Rows: pageRows }, metadata: { totalCount: pageRows.length, returnedRecordCount: pageRows.length } }
           },
@@ -9580,7 +9581,7 @@ function createPlmAutoPersistHarness({ recordsApi, provisioningApi, fieldMap = T
       },
     },
   })
-  const { routes } = mountRoutes(services, { recordsApi, provisioningApi })
+  const { routes } = mountRoutes(services, { recordsApi, provisioningApi, writerActivity })
   return { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls }
 }
 
@@ -9861,6 +9862,33 @@ async function testStockPreparationPlmSourceRunAutoPersistLineStatus() {
   console.log('  testStockPreparationPlmSourceRunAutoPersistLineStatus OK')
 }
 
+async function testStockPreparationPlmSourceRunWriterCoordination() {
+  const lockKeys = []
+  const writerActivity = { withConnection: work => work({ async query(sql, [, key]) {
+    assert.match(sql, /pg_try_advisory_lock_shared/)
+    lockKeys.push(JSON.parse(key))
+    return [{ locked: false }]
+  } }) }
+  const { routes, sourceReadCalls } = createPlmAutoPersistHarness({ writerActivity })
+  const body = t3bRequestBody()
+  const tenantId = 'synthetic-read-tenant'
+  await withPlmAutoPersistFlag('false', async () => {
+    const read = await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: TENANTLESS_ADMIN, query: { tenantId }, body })
+    assertOkResponse(read, 200)
+    assert.equal(read.body.data.mode, 'dry_run')
+    assert.equal(read.body.data.evidence.internalWriteExecuted, false)
+    assert.deepEqual(sourceReadCalls.map(call => call.tenantId), [tenantId])
+    assert.deepEqual(lockKeys, [])
+  })
+  await withPlmAutoPersistFlag('true', async () => {
+    const write = await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: ADMIN_USER, authenticatedTenantId: ADMIN_USER.tenantId, body })
+    assert.equal(write.statusCode, 409)
+    assert.equal(write.body.error.code, 'STOCK_PREPARATION_PROJECT_DELETE_BUSY')
+    assert.deepEqual(lockKeys, [[ADMIN_USER.tenantId, null]])
+    assert.equal(sourceReadCalls.length, 1)
+  })
+}
+
 async function testStockPreparationPlmSourceRunAutoPersistOffInert() {
   const offBody = t3bRequestBody({ syncRunId: 'plm_autopersist_off_1', snapshotBatchId: 'plm_autopersist_snapshot_off_1' })
   const responses = []
@@ -10120,6 +10148,7 @@ async function main() {
   await testStockPreparationPlmSourceRunAutoPersistConfigGuard()
   await testStockPreparationPlmSourceRunAutoPersistLineStatus()
   await testStockPreparationPlmSourceRunAutoPersistOffInert()
+  await testStockPreparationPlmSourceRunWriterCoordination()
   await testStockPreparationPlmSourceRunAutoPersistFailureIsCoarse()
   await testStockPreparationSqlServerSealedSnapshotInternalRoute()
   await testExternalSystemUpsertPreservesObjectSchema()

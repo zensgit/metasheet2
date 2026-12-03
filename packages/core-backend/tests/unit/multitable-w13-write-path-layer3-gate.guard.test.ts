@@ -1244,6 +1244,8 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
       'multitable/record-service.ts': 'IN SCOPE — the RecordService surface itself (patch/create/restore/delete).',
       'multitable/records.ts': 'IN SCOPE — the plugin-lane module surface itself.',
       // ── OUT OF SCOPE: raw-SQL writers the surface-level enumeration above can never see ──────────
+      'collab/yjs-record-incarnation.ts':
+        'OUT OF SCOPE — updates only the Yjs document owner on rows already locked by a guarded record edit.',
       'routes/univer-meta.ts':
         'OUT OF SCOPE for the surface enumeration (route-level raw SQL: field-value cleanup on field delete, ' +
         'row lock/unlock, seed/import inserts). Its per-field-gated writes go through the surfaces and ARE ' +

@@ -91,7 +91,7 @@ import {
   type StockPreparationProjectSyncApi,
 } from '../src/services/integration/stockPreparation/projectSync'
 import type { StockPreparationLargeBomJobApi } from '../src/services/integration/stockPreparation/largeBomPull'
-import type { StockPreparationProjectTargetApi } from '../src/services/integration/stockPreparation/projectTarget'
+import { StockPreparationProjectTargetCallError, type StockPreparationProjectTargetApi } from '../src/services/integration/stockPreparation/projectTarget'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 
 const PROJECT_NO = 'P2026-001'
@@ -590,6 +590,28 @@ describe('StockPreparationProjectSyncPanel', () => {
   })
 
   // ---- L-BOM: the audit's second dead-end ---------------------------------------------------
+  it.each([true, false])('waits for a row-count confirmation on a recreated shared project with a large BOM (write=%s)', async write => {
+    const deletionId = 'fed811eb-3e31-46dc-973b-f6871557eb07'
+    const targetApi: StockPreparationProjectTargetApi = {
+      get: vi.fn().mockRejectedValue(new StockPreparationProjectTargetCallError(404, 'target', { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' })),
+      create: vi.fn(), list: vi.fn(),
+      sharedRecreation: vi.fn().mockResolvedValueOnce({ status: 'deleted', deletionId }).mockResolvedValueOnce({ status: 'ready', deletionId }),
+    }
+    const double = api({ dryRun: vi.fn()
+      .mockRejectedValueOnce(new StockPreparationProjectSyncCallError(409, 'dry-run', { code: 'STOCK_PREPARATION_PROJECT_ABSENT' }))
+      .mockResolvedValue({ status: 'large_bom_bounded', canApply: false, counts: {} }) })
+    const largeBomApi = largeBomJobApi()
+    const root = mountPanel({ api: double, targetApi, largeBomApi, largeBomPollWait: async () => {} })
+    const button = (id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
+    await runSync(root)
+    button('stock-prep-shared-recreate').click()
+    await vi.waitFor(() => expect(button('stock-prep-project-sync-target-prompt-preview')?.textContent).toContain('50 行'))
+    expect(largeBomApi.startApply).not.toHaveBeenCalled()
+    button(write ? 'stock-prep-project-sync-target-prompt-confirm' : 'stock-prep-project-sync-target-prompt-cancel').click()
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe(write ? 'done' : 'write_declined'))
+    expect(largeBomApi.startApply).toHaveBeenCalledTimes(write ? 1 : 0)
+  })
+
   it('L-BOM: a large_bom_bounded plan mounts the background channel, which drives itself to done', async () => {
     const jobApi = largeBomJobApi()
     const double = api({

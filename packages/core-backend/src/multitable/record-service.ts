@@ -45,6 +45,7 @@ import { getDefaultValidationRules, validateRecord } from './field-validation-en
 import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-recheck'
 import type { FieldValidationConfig } from './field-validation'
 import { loadFieldsForSheet } from './loaders'
+import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
   createYjsInvalidationPostCommitHook,
   type RecordPostCommitContext,
@@ -1834,7 +1835,8 @@ export class RecordService {
       data: patch,
       actorId: access.userId ?? 'system',
     })
-    await this.pool.transaction(async ({ query }) => {
+    const committedOwners = await this.pool.transaction(async ({ query }) => {
+      const owners: YjsRecordIncarnation[] = []
       // W0-1 L4 (canonical fence): fence FIRST, then refuse if a recovery holds a durable block. No-op &
       // byte-identical when MULTITABLE_ENABLE_WRITER_FENCE is off.
       if (linkWriterFencePlan) {
@@ -1920,10 +1922,14 @@ export class RecordService {
           `UPDATE meta_records
            SET data = data || $1::jsonb, updated_at = now(), version = version + 1, modified_by = $4
            WHERE id = $2 AND sheet_id = $3
-           RETURNING version`,
+           RETURNING version, yjs_incarnation`,
           [JSON.stringify(patch), recordId, sheetId, patchActorId],
         )
-        nextVersion = Number((updateRes.rows[0] as { version?: unknown } | undefined)?.version ?? serverVersion)
+        const row = updateRes.rows[0] as { version: number; yjs_incarnation: string | null } | undefined
+        if (!row) throw new RecordNotFoundError(`Record not found: ${recordId}`)
+        nextVersion = Number(row.version)
+        owners.push({ recordId, incarnation: row.yjs_incarnation })
+        if (this.postCommitHooks.length) await retireYjsRecordDocuments(query, [recordId])
         const revisionId = await recordRecordRevision(query, {
           sheetId,
           recordId,
@@ -1945,6 +1951,7 @@ export class RecordService {
         }
       } else {
         nextVersion = serverVersion
+        if (this.postCommitHooks.length) owners.push(...await readYjsRecordOwners(query, [recordId]))
       }
 
       // Bidirectional / mirror links (design 2026-06-14 §4): same as the create path above — the mirror
@@ -2006,6 +2013,7 @@ export class RecordService {
       // revision above (a version-conflict/permission throw rolls back and enqueues nothing). Fires even for a
       // zero-field patch, mirroring the legacy emit (which fired unconditionally post-commit). Flag OFF ⇒ no-op.
       await enqueueRecordEventIfDurable(asProducerTrx(query), 'multitable.record.updated', updatedEventPayload)
+      return owners
     })
 
     if (pendingSubscriberNotification) {
@@ -2019,6 +2027,7 @@ export class RecordService {
     if (this.postCommitHooks.length > 0) {
       const context: RecordPostCommitContext = {
         recordIds: [recordId],
+        committedOwners,
         sheetId,
         actorId: access.userId ?? 'system',
         source: 'rest',

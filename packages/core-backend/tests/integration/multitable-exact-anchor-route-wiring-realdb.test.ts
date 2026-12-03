@@ -556,7 +556,7 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
     enableRecoveryExecute()
     const rtSpy = vi.spyOn(realtimeMod, 'publishMultitableSheetRealtime')
     const busSpy = vi.spyOn(eventBus, 'emit')
-    const yjsSpy = vi.fn(async (_ids: string[]) => {})
+    const yjsSpy = vi.fn(async (_ids: string[], _owners?: Array<{ recordId: string; incarnation: string | null }>) => {})
     setYjsInvalidatorForRoutes(yjsSpy)
     try {
       const { anchorOp } = await seedWorld({ withSideEffects: true })
@@ -701,6 +701,8 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
       expect(yjsIds.has(REC_TGT_LIVE)).toBe(true)
       expect(yjsIds.has(REC_REL_UNRELATED)).toBe(false)
       expect(yjsIds.has(REC_B)).toBe(false)
+      const observed = await q('SELECT id AS "recordId", yjs_incarnation AS incarnation FROM meta_records WHERE id = ANY($1::text[])', [[REC_A, REC_REL, REC_TGT_ANCHOR, REC_TGT_LIVE]])
+      expect(yjsSpy.mock.calls.flatMap(call => call[1] ?? [])).toEqual(expect.arrayContaining(observed.rows))
 
       // Negative golden: unrelated related-sheet row untouched
       const unrelAfter = (await q('SELECT data FROM meta_records WHERE id = $1', [REC_REL_UNRELATED])).rows[0] as {
@@ -775,10 +777,11 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
   test('RESET LINK INVALIDATION: deleting a target invalidates the surviving inbound source record', async () => {
     enableRecoveryExecute()
     const rtSpy = vi.spyOn(realtimeMod, 'publishMultitableSheetRealtime')
-    const yjsSpy = vi.fn(async (_ids: string[]) => {})
+    const yjsSpy = vi.fn(async (_ids: string[], _owners?: Array<{ recordId: string; incarnation: string | null }>) => {})
     setYjsInvalidatorForRoutes(yjsSpy)
     try {
       const { anchorOp } = await seedWorld({ withSideEffects: true })
+      const prior = await q('SELECT id AS "recordId", yjs_incarnation AS incarnation FROM meta_records WHERE id = ANY($1::text[])', [[REC_B, REC_REL]])
       await q('DELETE FROM meta_links WHERE field_id = $1', [F_REL_LINK])
       await q('INSERT INTO meta_links (field_id, record_id, foreign_record_id) VALUES ($1,$2,$3)', [
         F_REL_LINK,
@@ -808,6 +811,7 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
       expect(related!.recordPatches).toBeUndefined()
       const yjsIds = new Set((yjsSpy.mock.calls as Array<[string[]]>).flatMap((call) => call[0] ?? []))
       expect(yjsIds.has(REC_REL)).toBe(true)
+      expect(yjsSpy.mock.calls.flatMap(call => call[1] ?? [])).toEqual(expect.arrayContaining(prior.rows))
       expect((await q(
         'SELECT 1 FROM meta_links WHERE field_id = $1 AND record_id = $2 AND foreign_record_id = $3',
         [F_REL_LINK, REC_REL, REC_B],

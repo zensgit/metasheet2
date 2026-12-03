@@ -13,6 +13,7 @@ import * as syncProtocol from 'y-protocols/sync'
 import * as Y from 'yjs'
 import { composeRefusalHandlers, createAuthorizationRefusalHandler, createYjsInvalidator, type YjsInvalidate } from '../../src/collab/yjs-invalidation'
 import { YjsRecordBridge, type YjsContribution } from '../../src/collab/yjs-record-bridge'
+import type { YjsRecordIncarnation } from '../../src/collab/yjs-record-incarnation'
 import { YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { YjsWebSocketAdapter } from '../../src/collab/yjs-websocket-adapter'
 import { FieldWritePermissionDeniedError } from '../../src/multitable/permission-derivation'
@@ -136,6 +137,7 @@ export function persistenceOf(world: World) {
 
 export interface StageOptions {
   protectedMode?: boolean
+  owner?: YjsRecordIncarnation
   mergeWindowMs?: number
   /** Passed to the adapter as its second constructor argument. */
   adapterOptions?: Record<string, number>
@@ -168,7 +170,19 @@ async function permissionRead(world: World, userId: string): Promise<void> {
 
 export async function stage(options: StageOptions = {}): Promise<Stage> {
   const world = createWorld()
-  const sync = new YjsSyncService(persistenceOf(world) as never, async (recordId) => world.records.get(recordId) ?? null)
+  const persistence = persistenceOf(world)
+  const owner = options.owner
+  const adapterWithOwners = owner && {
+    ...persistence,
+    getRecordIncarnation: async () => owner,
+    getRecordIncarnations: async () => [owner],
+    purgeRecords: async (ids: string[], owners: YjsRecordIncarnation[]) => {
+      if (owners.some(row => row.recordId === owner.recordId && row.incarnation === owner.incarnation)) {
+        await persistence.purgeRecords(ids)
+      }
+    },
+  }
+  const sync = new YjsSyncService((adapterWithOwners ?? persistence) as never, async (recordId) => world.records.get(recordId) ?? null)
   const adapter = new (YjsWebSocketAdapter as unknown as new (sync: YjsSyncService, options?: Record<string, number>) => YjsWebSocketAdapter)(sync, options.adapterOptions)
   const recordWriter = {
     async patchRecords(input: { actorId: string; changesByRecord: Map<string, Array<{ fieldId: string; value: unknown }>> }) {
