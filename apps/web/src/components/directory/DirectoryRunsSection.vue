@@ -18,17 +18,17 @@
               <small>{{ formatDateTime(run.startedAt) }} → {{ formatDateTime(run.finishedAt) }}</small>
             </div>
             <p class="directory-admin__hint">
-              账号 {{ readNumericStat(run.stats, 'accountsSynced') }} / 部门 {{ readNumericStat(run.stats, 'departmentsSynced') }} /
+              目录账号 {{ readNumericStat(run.stats, 'accountsSynced') }} / 目录部门 {{ readNumericStat(run.stats, 'departmentsSynced') }} /
               待确认 {{ readNumericStat(run.stats, 'pendingCount') }} / 已链接 {{ readNumericStat(run.stats, 'linkedCount') }}
             </p>
             <!-- R5 per-run change summary (#4054): keys are additive jsonb — gate each line on key
                  presence so pre-R5 runs (keys absent) don't render a misleading all-zero summary. -->
             <p
-              v-if="hasRunStat(run.stats, 'accountsCreatedCount') || hasRunStat(run.stats, 'accountsUpdatedCount') || hasRunStat(run.stats, 'departmentsCreatedCount')"
+              v-for="summary in formatDirectoryRunChanges(run.stats)"
+              :key="summary"
               class="directory-admin__hint"
             >
-              本次变更：账号 新增 {{ readNumericStat(run.stats, 'accountsCreatedCount') }} · 更新 {{ readNumericStat(run.stats, 'accountsUpdatedCount') }} · 停用 {{ readNumericStat(run.stats, 'accountsDeactivatedCount') }}
-              / 部门 新增 {{ readNumericStat(run.stats, 'departmentsCreatedCount') }} · 更新 {{ readNumericStat(run.stats, 'departmentsUpdatedCount') }} · 停用 {{ readNumericStat(run.stats, 'departmentsDeactivatedCount') }}
+              {{ summary }}
             </p>
             <p
               v-if="hasRunStat(run.stats, 'managerCoverage') || hasRunStat(run.stats, 'durationMs')"
@@ -61,6 +61,7 @@
 
 <script setup lang="ts">
 import { inject } from 'vue'
+import { formatDirectoryRunChanges } from './directoryRunChangeSummary'
 import { directoryManagementKey } from './useDirectoryManagement'
 
 const {
