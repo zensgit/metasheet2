@@ -275,6 +275,7 @@ jobs:
           bash -n scripts/ops/attendance-staging-window-runner-remote.sh
           bash -n scripts/ops/attendance-window-runner-pipeline.lib.sh
           node --check scripts/ops/attendance-window-runner-mint-token.mjs
+          node --check scripts/ops/staging-rehearsal-authorization-check.cjs
           node --check scripts/ops/attendance-w4w7-soak-load-generator.mjs
           node --check scripts/ops/staging-attendance-ae4-result-edit-smoke.mjs
           node --check scripts/ops/staging-attendance-report-digest-rd45-smoke.mjs
@@ -317,6 +318,7 @@ jobs:
           tar -czf - \
             scripts/ops/attendance-staging-window-runner-remote.sh \
             scripts/ops/attendance-window-runner-pipeline.lib.sh \
+            scripts/ops/staging-rehearsal-authorization-check.cjs \
             scripts/ops/attendance-window-runner-mint-token.mjs \
             scripts/ops/attendance-w4w7-soak-load-generator.mjs \
             scripts/ops/staging-attendance-ae4-result-edit-smoke.mjs \
@@ -557,6 +559,7 @@ jobs:
             output/window-runner/rehearsal-migrate-run.log
             output/window-runner/rehearsal-isolation-check.txt
             output/window-runner/rehearsal-migrate-list-after.txt
+            output/window-runner/rehearsal-authorization.json
             output/window-runner/apply-migrate-list-before.txt
             output/window-runner/apply-migrate-run.log
             output/window-runner/apply-migrate-list-after.txt

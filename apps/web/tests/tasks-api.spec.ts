@@ -11,10 +11,13 @@ vi.mock('../src/utils/api', () => ({
 }))
 
 import {
+  addTaskListMember,
   completeTask,
   createTask,
   fetchPendingCount,
   getTask,
+  listTaskListEvents,
+  listTaskListMembers,
   listTasks,
   reopenTask,
 } from '../src/tasks/tasksApi'
@@ -411,5 +414,77 @@ describe('fetchPendingCount', () => {
   it('resolves error when apiFetch rejects (network failure)', async () => {
     h.apiFetch.mockRejectedValue(new TypeError('Failed to fetch'))
     await expect(fetchPendingCount()).resolves.toEqual({ kind: 'error', status: 0 })
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// List-scoped names on the paged reads. A member write's roster still has no name field.
+// ---------------------------------------------------------------------------------------------
+
+const LIST_NAME_ISO = '2031-01-01T00:00:00.000Z'
+
+function namedMember(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return { userId: 'u2', role: 'edit', createdAt: LIST_NAME_ISO, ...over }
+}
+
+function namedEvent(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'tlev_1',
+    listId: 'tlst_1',
+    actorId: 'u1',
+    eventType: 'created',
+    payload: {},
+    occurredAt: LIST_NAME_ISO,
+    ...over,
+  }
+}
+
+describe('paged list names', () => {
+  it('keeps a string, blank, or null displayName across member pages, and keeps a row that omits it', async () => {
+    const first = Array.from({ length: 100 }, (_, index) => namedMember({
+      userId: `u${index}`,
+      displayName: index === 0 ? '张三' : index === 1 ? '' : null,
+    }))
+    const omitted = namedMember({ userId: 'u100' })
+    h.apiFetch
+      .mockResolvedValueOnce(jsonResponse(200, { items: first, total: 101 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [omitted], total: 101 }))
+    const result = await listTaskListMembers('tlst_1')
+    expect(h.apiFetch.mock.calls.map((call) => call[0])).toEqual([
+      '/api/task-lists/tlst_1/members?limit=100&offset=0',
+      '/api/task-lists/tlst_1/members?limit=100&offset=100',
+    ])
+    expect(result).toEqual({ kind: 'ok', items: [...first, omitted], total: 101 })
+    if (result.kind === 'ok') expect(result.items[100]).not.toHaveProperty('displayName')
+  })
+
+  it('resolves error when displayName is not a string or null', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [namedMember({ displayName: 1 })], total: 1 }))
+    await expect(listTaskListMembers('tlst_1')).resolves.toEqual({ kind: 'error', status: 200 })
+  })
+
+  it('keeps a string, blank, or null actorName, and keeps an event that omits it', async () => {
+    const named = namedEvent({ id: 'tlev_1', actorName: 'Ann' })
+    const blank = namedEvent({ id: 'tlev_2', actorName: '' })
+    const absentName = namedEvent({ id: 'tlev_3', actorName: null })
+    const omitted = namedEvent({ id: 'tlev_4' })
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [named, blank, absentName, omitted], total: 4 }))
+    const result = await listTaskListEvents('tlst_1', { offset: 0 })
+    expect(h.apiFetch.mock.calls[0][0]).toBe('/api/task-lists/tlst_1/events?limit=100&offset=0')
+    expect(result).toEqual({ kind: 'ok', items: [named, blank, absentName, omitted], total: 4 })
+    if (result.kind === 'ok') expect(result.items[3]).not.toHaveProperty('actorName')
+    await listTaskListEvents('tlst_1', { offset: 100 })
+    expect(h.apiFetch.mock.calls[1][0]).toBe('/api/task-lists/tlst_1/events?limit=100&offset=100')
+  })
+
+  it('resolves error when actorName is not a string or null', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [namedEvent({ actorName: { name: 'Ann' } })], total: 1 }))
+    await expect(listTaskListEvents('tlst_1', { offset: 0 })).resolves.toEqual({ kind: 'error', status: 200 })
+  })
+
+  it('accepts a member write roster that has no name fields', async () => {
+    const body = { id: 'tlst_1', members: [{ userId: 'u1', role: 'owner' }, { userId: 'u2', role: 'edit' }] }
+    h.apiFetch.mockResolvedValue(jsonResponse(200, body))
+    await expect(addTaskListMember('tlst_1', 'u2', 'edit')).resolves.toEqual({ kind: 'ok', ...body })
   })
 })

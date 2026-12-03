@@ -431,7 +431,7 @@
                   </template>
                   <template v-else>
                     <span data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
-                    <!-- The author by the name on the task (the id when it has none there); edit and delete go by the id. -->
+                    <!-- Scoped name, else the directory name, else the id. Edit and delete go by the id. -->
                     <span data-testid="tasks-detail-comment-author" :data-author-id="comment.authorId">{{ personName(comment.authorId) }}</span>
                     <span
                       v-if="isDeactivatedPerson(comment.authorId)"
@@ -1085,6 +1085,8 @@ const addAssigneeByIdOpen = ref(false)
 const addFollowerByIdOpen = ref(false)
 const taskPeople = shallowRef<Map<string, TaskPerson> | null>(null)
 let taskPeopleGeneration = 0
+/** The scoped-people read for the task on screen has finished, including a failed read. */
+const taskPeopleReady = ref(false)
 // The identity (`readDispatchIdentity`: the user and org a request would carry, read the way the
 // record dispatch dialog reads it) the names and the picker's rows on screen belong to. When another
 // one is seen — a storage change from another tab, a session switch in this tab, right before a
@@ -1097,6 +1099,8 @@ let peopleIdentity = readDispatchIdentity()
 // batch of picked people is bound to the count it started under, so a switch away and back during
 // the batch still ends it: coming back to the starting identity does not resume the writes.
 let peopleIdentitySwitches = 0
+/** Comment authors may be looked up only for the task and account this visit loaded them under. */
+let authorScope: { taskId: string; switches: number } | undefined
 
 /** `true` while the identity a request would carry is the one the names belong to; otherwise drops
  *  the names and closes the picker (see above), takes the new identity and answers `false`. */
@@ -1105,6 +1109,9 @@ function peopleIdentityHolds(): boolean {
   if (current === peopleIdentity) return true
   peopleIdentity = current
   peopleIdentitySwitches += 1
+  memberPeople.identityHolds()
+  taskPeopleReady.value = false
+  authorScope = undefined
   taskPeople.value = null
   taskPeopleGeneration += 1
   pickerMode.value = null
@@ -1126,7 +1133,7 @@ function detailAbility(flag: 'canEdit' | 'canDelete' | 'canComment'): boolean {
   return state.kind === 'ok' && state.task[flag] !== false
 }
 const canEditTask = computed(() => detailAbility('canEdit'))
-const memberPeople = createTaskPeopleNames()
+const memberPeople = createTaskPeopleNames({ onSwitch: peopleIdentityHolds })
 const canViewTaskAccess = computed(() => detailResult.value.kind === 'ok' && detailResult.value.task.canEdit === true)
 let memberTaskId: string | undefined
 let memberCanEdit = false
@@ -1431,26 +1438,29 @@ async function loadDetail(id: string): Promise<void> {
 }
 
 /** Package 1b: the names on the task. Read after every detail read; only an `ok` answer for the
- *  task still on screen is kept. A failure, a thrown call or any other answer changes nothing. */
+ *  task still on screen is kept. A failure, a thrown call or any other answer writes no names,
+ *  but the read still finishes so authors missing here can be looked up. */
 async function loadTaskPeople(id: string): Promise<void> {
   // Asked under the identity held from here on: one seen to differ now is taken first.
   peopleIdentityHolds()
   taskPeopleGeneration += 1
   const mine = taskPeopleGeneration
+  taskPeopleReady.value = false
   let result: Awaited<ReturnType<typeof getTaskPeople>> | undefined
   try {
     result = await getTaskPeople(id)
   } catch {
-    return
+    result = undefined
   }
   if (mine !== taskPeopleGeneration || taskId.value !== id) return
   // An answer that lands under another identity than the one it was asked under is dropped.
   if (!peopleIdentityHolds()) return
   if (result && result.kind === 'ok') taskPeople.value = result.people
+  taskPeopleReady.value = true
 }
 
 function personName(userId: string): string {
-  return taskPeople.value?.get(userId)?.name || userId
+  return taskPeople.value?.get(userId)?.name || memberPeople.nameOf(userId) || userId
 }
 
 function isDeactivatedPerson(userId: string): boolean {
@@ -1465,13 +1475,25 @@ function isDeactivatedPerson(userId: string): boolean {
 async function loadComments(id: string): Promise<void> {
   commentsGeneration += 1
   const mine = commentsGeneration
+  peopleIdentityHolds()
+  const switches = peopleIdentitySwitches
   commentsResult.value = { kind: 'loading' }
   commentsTruncated.value = false
+  authorScope = undefined
   const result = await listComments(id, { isSuperseded: () => mine !== commentsGeneration })
   if (mine !== commentsGeneration) return
   commentsResult.value = result.kind === 'ok' ? { kind: 'ok', items: result.items } : { kind: 'error' }
   commentsTruncated.value = result.kind === 'ok' && result.items.length < result.total
+  if (switches !== peopleIdentitySwitches) return
+  authorScope = { taskId: id, switches }
 }
+
+watch([taskId, commentsResult, taskPeople, taskPeopleReady], ([id, comments, people, ready]) => {
+  if (!ready || comments.kind !== 'ok' || !peopleIdentityHolds()) return
+  if (!authorScope || authorScope.taskId !== id || authorScope.switches !== peopleIdentitySwitches) return
+  const missing = comments.items.map((comment) => comment.authorId).filter((authorId) => !people?.has(authorId))
+  void memberPeople.request(missing)
+})
 
 /** Entry point for landing on `/tasks/:id` — used by the `taskId` watch and `onMounted`, NOT by
  *  the M3 action handlers below (those call `loadDetail` directly when they need a refresh; a
@@ -2636,6 +2658,8 @@ watch(taskId, (id) => {
   setParentByIdOpen.value = false
   taskPeople.value = null
   taskPeopleGeneration += 1
+  taskPeopleReady.value = false
+  authorScope = undefined
   newCommentBody.value = ''
   commentError.value = null
   editingCommentId.value = null
