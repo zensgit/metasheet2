@@ -1750,6 +1750,7 @@ exec npx vitest run \
   DirectoryDeprovisionEvidencePanel.spec.ts \
   DirectoryIntegrationIdentityPanel.spec.ts \
   directoryManagementView \
+  employeeCardOAuthFlow \
   featureFlagsApprovalMobile \
   formViewValidation \
   guardPolicy.managementScope.spec.ts \

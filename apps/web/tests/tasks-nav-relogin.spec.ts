@@ -410,7 +410,8 @@ describe('task navigation with the app session', () => {
         window.dispatchEvent(new Event('focus'))
         clock.mockRestore()
         expect(readUser.mock.calls).toEqual([[readerBearer]])
-        expect(auth!.getCurrentUser()?.id).toBe(USERS.admin.id)
+        expect(auth!.getCurrentUser()).toBeNull()
+        expect(created).toEqual([])
         window.dispatchEvent(new StorageEvent('storage', {
           key: 'auth_token', oldValue: fakeJwt(USERS.admin), newValue: nextToken,
         }))
@@ -420,6 +421,7 @@ describe('task navigation with the app session', () => {
         await settle()
       }
 
+      expect(auth!.getCurrentUser()?.id).toBe(USERS.reader.id)
       expect(control<HTMLInputElement>('tasks-create-assign-self').checked).toBe(true)
       control<HTMLButtonElement>('tasks-create-pick-assignees').click()
       await settle()

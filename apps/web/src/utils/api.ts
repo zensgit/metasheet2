@@ -29,6 +29,8 @@ let authRedirecting = false
 
 export interface ApiFetchOptions extends RequestInit {
   suppressUnauthorizedRedirect?: boolean
+  /** A 401 leaves this page open so it can offer its own sign-in flow. */
+  reauthenticateInPlace?: boolean
   /**
    * Header names to REMOVE after the global auth headers are applied. Needed for
    * self-service routes whose contract REJECTS subject-override headers instead of
@@ -350,7 +352,13 @@ export async function apiFetch(
   options: ApiFetchOptions = {},
 ): Promise<Response> {
   const base = getApiBase()
-  const { suppressUnauthorizedRedirect = false, omitHeaders = [], bypassDeleteFallback = false, ...requestOptions } = options
+  const {
+    suppressUnauthorizedRedirect = false,
+    reauthenticateInPlace = false,
+    omitHeaders = [],
+    bypassDeleteFallback = false,
+    ...requestOptions
+  } = options
   // `headers` is a HeadersInit: a plain record, `[name, value]` pairs, OR a Headers instance.
   // OBJECT-SPREADING the last shape yields `{}` — every entry lives behind prototype methods, none
   // is an own enumerable property — so a caller that handed us a Headers instance had its headers
@@ -377,7 +385,13 @@ export async function apiFetch(
   }, bypassDeleteFallback)
 
   if (response.status === 401 && !suppressUnauthorizedRedirect) {
-    handleUnauthorized(path)
+    if (reauthenticateInPlace) {
+      // Another tab may have completed sign-in while this request was in flight.
+      const currentToken = getStoredAuthToken()
+      if (currentToken && headers.get('Authorization') === `Bearer ${currentToken}`) clearStoredAuthState()
+    } else {
+      handleUnauthorized(path)
+    }
   }
 
   if (response.status === 403 && !suppressUnauthorizedRedirect) {
