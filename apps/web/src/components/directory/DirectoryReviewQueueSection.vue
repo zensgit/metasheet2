@@ -217,9 +217,12 @@
                 已绑定、升级前用钉钉登录过的成员：升级后请让成员再用钉钉扫码登录一次，点「刷新当前成员」后在本页开通（这类成员不要到用户管理开通）。
               </p>
               <div v-if="shouldWarnMissingOpenIdForGrant(item.account)" class="directory-admin__actions">
-                <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="reviewProcessingAccountId === item.account.id" @click="void refreshSingleReviewItem(item.account.id)">
+                <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="reviewProcessingAccountId === item.account.id || readMemberRefreshPending('review', item.account.id)" @click="void refreshMember('review', item.account.id)">
                   刷新当前成员
                 </button>
+                <p v-if="readMemberRefreshError('review', item.account.id)" class="directory-admin__status directory-admin__status--error" data-testid="directory-review-refresh-error">
+                  {{ readMemberRefreshError('review', item.account.id) }}
+                </p>
                 <router-link
                   v-if="item.account.localUser"
                   class="directory-admin__button directory-admin__button--secondary"
@@ -498,6 +501,8 @@ const {
   readBindingSearchResults,
   readManualAdmissionDraft,
   readMobileConflictHint,
+  readMemberRefreshError,
+  readMemberRefreshPending,
   readRecommendationReasonLabel,
   readReviewBatchProgressKindLabel,
   readReviewBatchProgressPhaseClass,
@@ -505,7 +510,7 @@ const {
   readReviewKindClass,
   readReviewKindLabel,
   readSelectedBindingUser,
-  refreshSingleReviewItem,
+  refreshMember,
   retryBackfillUserMobileAndBindReviewItem,
   reviewBatchProcessing,
   reviewBatchProgress,

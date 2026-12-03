@@ -14,7 +14,7 @@
 ## 一、装前只读检查
 
 0. **重新验窗。** 开工前实际读一次带时区的当前时间（PowerShell `Get-Date -Format o`），记录窗口与当前时刻的关系、批准引用和当前附件批次。未到、已过、剩余时间不足以验收或交接、双方时区不一致、批次已作废、收到新版附件，任一项立即停。窗口改期时先作废旧单及其附件，按新窗口重签文字和构件清单，现场用新单从第 0 步重核。第 20 步前再验一次；中断后只从新确认的窗口继续。归档旧批次标识、停在哪一步和新版校验结果。
-1. `.\http\h01-health.ps1 -P3Commit $p3Commit`（从切包时已核验的包内提交取得）应答 `HEALTH status=200` 且构建为 {{BASELINE_LABEL}}。基线已有签收记录。本单回退目标为已签收的 R85。R85 尚未签收或需要其它目标时暂停，交 owner 重新裁定。
+1. `.\http\h01-health.ps1 -P3Commit $p3Commit`（从切包时已核验的包内提交取得）应答 `HEALTH status=200` 且构建为 {{BASELINE_LABEL}}。基线已有签收记录。本单回退目标为已签收的 R85。另核对发布启动器默认环回 HTTP 端口的 `/health` 与 `/api/plugins` 路径均指向同一现场服务并正常响应。任一路径不满足、R85 尚未签收或需要其它回退目标时，在装前暂停并由 owner 确定窗口和回退方式。
 2. 同一个 Windows 帐号、同一个 `PM2_HOME`，在日后实际装包的 PowerShell 窗口运行以下命令。只抄固定结果行。
    ```powershell
    .\ps\02-pm2-owner-check.ps1
@@ -23,6 +23,7 @@
    `02` 必须为 `owned=true`、`status=complete`。若重新打开终端，先从第 2 步复核。
 3. **开关闸门。** 现场与协调者逐行检查 `LIVEENV`。必须有 `LIVEENV_GATE on=0 review=0 unknown=0`、完整的 `LIVEENV_RESULT`，以及 `LIVEENV_DBURL relation=same` 或 `relation=root_absent`、`LIVEENV_DBURL_PROCESS process=same`。`process` 是正在运行的后端，`launch` 是即将启动安装器的 PowerShell 环境。两列都参与闸门。换终端或修改环境后，在实际执行安装的同一终端重跑。DB 条件和任一开关条件不满足就停。装机窗口、以往窗口的许可都不放行某个开关。宜搭表数据源 `INTEGRATION_YIDA_SHEET_SOURCE_ENABLED` 也必须为 `verdict=off`。布尔 OFF 写法为 `=false`；列表、路径和 JSON 的空白写法依 `03` 各键定义。严格会话时限 `EXTERNAL_LOGIN_STRICT_SESSION_MAX_AGE_SECONDS` 缺失为 OFF，合法整数为 ON，空白或非法配置交 owner。
    - **第 11 项单列签字** `INTEGRATION_YIDA_CONNECTION_TEST_ENABLED` 必须为 `verdict=off`，并且该行与总闸门均有记录。只要有 `literal-true` 或其它非 OFF 状态，记录停止位置及状态所在列，报 owner。若 owner 本次批准改动，备份每份待改的 `app.env`，把该键明确改为 `false`，依批准的启动流程重启后重跑 `02`、`03`。验证进程为 `literal-false`，文件列为 `literal-false` 或 `absent`；然后才继续。记录初值状态、改动批准、复查结果。租户声明开关按第 4 步维持原状。
+   - `INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED` 必须单列显示 `verdict=off`。该行缺失或任一列显示非 OFF 状态就停止，按第 11 项的处置流程复查。安装后和结束窗口时仍按同一口径检查。
 4. 记下 `03` 中 `gate=record` 的行，尤其是租户声明、项目表开关和 Class B 外发。双值、缺列或其它异常另记并交协调者。后续做逐列对照。
 5. 用本次批准的连接设置建立只读核对会话。确认服务、迁移和探针指向同一库及 schema。用 `sql\s05-admin-for-tenant.sql` 核对批准租户有唯一可签令牌的管理员；照抄计数与完成状态。发行与持有令牌只按本次单独批准的时点、期限和次数。令牌放进仅操作者可读的临时文件，用 `.\http\h00-token-check.ps1 -TokenFile $tokenFile` 核 `usable=true expired=false`。过期即停在依赖它的步骤，先清理旧文件，等新的次数批复。窗口审批与令牌可用期各自核对。
 
@@ -46,23 +47,34 @@ psql -X -w -qAt -v ON_ERROR_STOP=1 -v "schema=$schema" -f .\sql\s06-new-migratio
 | 6f 运行计数 | `sql\r12-install-counts.sql`（T-01） | 记录同次的 `R12COUNT` 两个计数与 `R12COUNT_RESULT` 完成行。缺完成行、报错或附件缺失记未取得。 |
 | 6g 拉取基线 | `http\h31-pull-dry-run.ps1`，按已批准项目序号记录响应和 `PULLDRY_COUNTS` 计划计数 | 默认跳过。须单批真实 PLM 只读及令牌预算。记录序号、HTTP 码、状态和计数。 |
 | 6h P5 | `sql\p5-switch-off-row-counts.sql` | 记录完成状态、计数和 `all_zero`。缺权限或缺结果记未取得。 |
+| 6i D21 旧外键 | 另获只读批准后按 [探针说明](sql/d21/README-zh.md) 运行 `sql\d21\01-probe-033-fk.sql` | 要有完成行、`d21_recorded=no` 且账本计数与 `s06` 一致。`present` 时按探针说明确认目录同步和删除角色的隔离。`unverified`，或者旧外键的个数、有效状态、删除动作或其它指向 `roles` 的外键与已验证形状不符时，先在一次性合成库重建同样的约束形状，复跑 D21 并发矩阵并由 owner 确认结果和隔离方式。报错、结果不完整或待复验时停止装机。只读身份的超时结果仅用于核对目录探针。 |
+| 6j R85 回退条件 | 在第 5 步确认的同库同 schema 分别运行 `sql\r2-stock-prep-stop.sql` 和 `sql\p4-include-children-false-rows.sql`，参数同 `s06` | 两条命令均退出 0。前者要求 `STOP_PULLBATCH settings=0 sheet=0 batch=0 execution=0`，最后一行为 `STOP_SP_RESULT file=r2-stock-prep-stop.sql status=complete`。后者要求 `P4_SUMMARY tables=2 columns_present=0 false_rows_total=0`、`P4_VERDICT blocking=pass` 和最后的 `P4_RESULT file=p4-include-children-false-rows.sql status=complete`。任一非零、缺失、重复或异常即停止装机，由 owner 明确回退路径，在隔离环境验证后重签窗口。关闭批次开关无法清除已有台账。 |
 
 7–11. 用 `s07-stock-prep-pre-counts.sql`、`01-interval-editor-rules-count.sql` 和已签收基线清单记录装前备料、平台及定时规则计数。记录专用测试表。用 `.\ps\09-scheduled-task-read.ps1 -InstallRoot $installRoot` 核到批准的脚本版本和定时任务参数形态，记录最近一次定时结果及失败数；目标错、状态异常或出现未批准的活动任务就停。任何启动批次标识的独立窗口还要先核 `is=package2`。
 12. 由现场和协调者勾选 0–11 步全部阻断项通过、D21 隔离和等待时限获批、工具与基线匹配。任何阻断项证据缺失时停在装前。
 
 ## 二、下载、备份和暂停
 
-13–16. 从本次批准的发布记录下载 P3 和已批准回退的旧版 ZIP 与各自的 bootstrap sidecar（BAT 和 PS1）。用 `Get-FileHash -Algorithm SHA256 -LiteralPath $archive` 等方式逐项对照；在现场回报只写相符与否。检查包内提交、前后端构件、三插件、待迁移名单和 `scripts\ops\web-dist-retain-assets.mjs`。核对装后操作文件及旧版本定时脚本已备齐。基线为 R84 且需要补列时，单列两份辅助脚本的来源和哈希。
+13–16. 从本次批准的发布记录下载 P3 和已批准回退的旧版 ZIP 与各自的 bootstrap sidecar（BAT 和 PS1）。用 `Get-FileHash -Algorithm SHA256 -LiteralPath $archive` 等方式逐项对照；在现场回报只写相符与否。检查包内提交、前后端构件、三插件、待迁移名单和 `scripts\ops\web-dist-retain-assets.mjs`。核对装后操作文件及旧版本定时脚本已备齐。基线为 R84 且需要补列时，单列两份辅助脚本的来源和哈希。停机前将验签的 P3 ZIP 解到独立临时目录，按包内 `pnpmVersion` 和锁文件安装依赖（如 `corepack pnpm@9.15.9 --dir $p3PreparedRoot install --frozen-lockfile`），供第 19 步只读探测用。`$p3PreparedRoot` 指解包树根目录。
 17–18. 做完整数据库备份并验证可还原，备份安装树和两份 `app.env`。用 `.pre-p3` 记录现场副本，记录定时脚本的旧版本和哈希。只抄备份、验读和校验结果。任何一项失败就停。
-19. 暂停每日定时拉取，核 `09` 状态，并按获批的 D21 方式隔离。重跑 P2 和第 0、2–3、6d 步；复查本窗口迁移环境。
+19. 暂停每日定时拉取，核 `09` 状态。趁 R85 后端仍运行，在将执行安装的同一终端重跑第 0、2–3、6d 步，核实进程归属和实际配置。按 R-103 在该 PM2 实例执行 `pm2 stop metasheet-backend`，保留 PM2 daemon 和应用定义。确认命令成功、该应用为 `stopped`、后端已停止监听。按批准的 D21 方式隔离其它写入来源。隔离生效后重跑 P2、6i、6j，再按[回退操作](stock-preparation-p3-rollback.md)用已验签 R85 文件做状态 C 预检。用 `Target=R85`、`InstallState=C`，省略 `-Execute`，要求退出 0 和 `P3_ROLLBACK_RESULT status=preflight_pass target=R85 install_state=C`。
 ```powershell
 "MIGENV exclude=$(Test-Path Env:MIGRATION_EXCLUDE) include_legacy=$(Test-Path Env:MIGRATION_INCLUDE_SUPERSEDED_LEGACY_SQL) reset=$(Test-Path Env:ALLOW_DB_RESET)"
 ```
-只接受三个 `False`。第 11 项、6 列环境、数据库比对与 P2 均重新过关后才执行第 20 步。
+只接受三个 `False`。保留停机前的 `02`、`03` 证据和停机状态。继续用同一终端和两份 `app.env`，终端、配置、库或窗口有变动时暂停并从第 0 步重新核验。
+
+迁移身份已获准用于本次只读探测后，在同一装机终端执行：
+
+```powershell
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\ps\Test-P3MigrationTimeouts.ps1 `
+  -PackageRoot $p3PreparedRoot -InstallRoot $installRoot -ApprovedWaitMs $d21ApprovedWaitMs
+```
+
+`$d21ApprovedWaitMs` 取本次批准的毫秒上限。此脚本沿用装机的启动环境和 `docker\app.env` 覆盖顺序，用同一 P3 构件的迁移连接池只读查询 PostgreSQL 会话的超时，同时核客户端 `query_timeout`。要求退出 0、`P3_MIGRATION_TIMEOUT status=pass statement=bounded query=bounded lock=off|on`。服务端语句与客户端查询超时均须为正且不超过获批上限。`lock=off` 表示靠已经核实的语句超时限制等待。连接、设置或证据无法核实时停止。只报固定结果行。
 
 ## 三、装包和失败分流
 
-20. 在同一窗口将批准的新版包覆盖到已验签安装根目录。
+20. 现场与协调者逐项核验第 19 步的放行证据。确认后端仍停、其它写入保持隔离、迁移连接超时核验通过、旧外键已按第 6i 步验收、R85 同库回退预检通过，并且第 0、2–3、6d 步及 P2 均通过。任一项缺失、失败或证据过期即停止。全部通过后，在同一窗口将批准的新版包覆盖到已验签安装根目录。
 ```powershell
 & $p3BootstrapBat $p3Archive $installRoot 1 1
 $applyExit = $LASTEXITCODE
@@ -132,4 +144,4 @@ if ($LASTEXITCODE -ne 0) { throw 'PM2 重启失败，保持暂停并报告现场
 
 ## 十一、回退
 
-47–49. 保持拉取暂停。获 owner 批准并确定目标后，严格按同目录的 [P3 回退操作](stock-preparation-p3-rollback.md) 执行。回到 R85 要求 P4 通过、批次标识台账全零、旧包和启动器校验、迁移参数 0、覆盖前后账本一致和旧端构建确认。如果旧版运行在 D21 已应用的数据库，保持多用户角色写入隔离，按回退手册核状态并报 owner。
+47–49. 保持拉取暂停。获 owner 批准并确定目标后，严格按同目录的 [P3 回退操作](stock-preparation-p3-rollback.md) 执行。回到 R85 要求 P4 通过、批次标识台账全零、旧包和启动器校验、迁移参数 0、覆盖前后账本一致和旧端构建确认。如果 R85 使用已应用 D21 的库，持续隔离多用户角色写入，直到回退手册要求的恢复条件验证通过且 owner 批准恢复。健康 200 只用于确认服务在线。

@@ -231,7 +231,7 @@
         </div>
         <div class="user-admin__tabs" role="tablist" aria-label="邀请方式">
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'single' }" type="button" @click="inviteTab = 'single'">单个邀请</button>
-          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'import' }" type="button" data-testid="batch-import-tab" @click="inviteTab = 'import'">批量导入</button>
+          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'import' }" type="button" data-testid="batch-import-tab" @click="showBatchImportTab()">批量导入</button>
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'paste' }" type="button" data-testid="paste-emails-tab" @click="inviteTab = 'paste'">粘贴邮箱</button>
         </div>
       <div v-show="inviteTab === 'single'">
@@ -454,7 +454,7 @@
             <span>{{ row.message }}</span>
           </div>
         </div>
-        <div v-if="batchReport" class="user-admin__preset" data-testid="batch-import-report">
+        <div v-if="batchReport && batchReportFromInvite" class="user-admin__preset" data-testid="batch-import-report">
           <strong>导入结果：成功 {{ batchReport.successCount }}，失败 {{ batchReport.failureCount }}</strong>
           <p v-for="item in batchReport.results" :key="`${item.index}-${item.email}`">{{ item.email || '—' }}：{{ item.message }}</p>
           <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="batchReport.failureCount === 0" @click="downloadFailedRows()">下载失败行</button>
@@ -667,7 +667,7 @@
             <button class="user-admin__button" type="button" :disabled="bulkBusy || selectedUserIds.length === 0" @click="openBulkConfirm('enable')">批量启用</button>
             <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="bulkBusy || selectedUserIds.length === 0" @click="openBulkConfirm('disable')">批量停用</button>
             <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="displayedUsers.length === 0 && userTotal === 0" @click="void exportUsersForUpdate()">导出以便修改</button>
-            <button class="user-admin__button user-admin__button--secondary" type="button" @click="reimportOpen = true">导入更新</button>
+            <button class="user-admin__button user-admin__button--secondary" type="button" @click="openReimport()">导入更新</button>
           </div>
           <div v-if="bulkConfirm" class="user-admin__confirm" role="dialog" aria-label="确认批量操作" data-testid="bulk-confirm">
             <strong>{{ bulkConfirmTitle }}</strong>
@@ -729,12 +729,12 @@
             <button class="user-admin__button" type="button" data-testid="reimport-role-confirm" :disabled="roleReplacementConfirmDisabled" @click="void submitRoleReplacement()">确认写入角色</button>
             <button class="user-admin__button user-admin__button--secondary" type="button" @click="cancelRoleReplacement()">取消这次角色更新</button>
           </div>
+          <p v-if="reimportReceipt" class="user-admin__hint" data-testid="reimport-receipt">{{ reimportReceipt.text }}</p>
           <div class="user-admin__role-actions">
             <button class="user-admin__button" type="button" :disabled="bulkBusy || reimportPreview.length === 0" @click="void submitReimport(true)">预览差异</button>
             <button class="user-admin__button" type="button" :disabled="bulkBusy || !reimportReady || roleReplacementPreview?.source === 'reimport'" @click="void requestReimportWrite()">确认更新</button>
             <button class="user-admin__button user-admin__button--secondary" type="button" @click="closeReimport()">取消</button>
           </div>
-          <p v-if="batchReport" class="user-admin__hint">成功 {{ batchReport.successCount }}，失败 {{ batchReport.failureCount }}</p>
         </div>
         <div v-if="loading && users.length === 0" class="user-admin__empty">正在加载成员…</div>
         <div v-else-if="displayedUsers.length === 0" class="user-admin__empty">暂无用户数据</div>
@@ -1447,11 +1447,13 @@ import {
   buildImportTemplateCsv,
   buildUpdateExportCsv,
   describeImportLimitExceeded,
+  describeReimportReceipt,
   parseCsv,
   parsePastedEmails,
   previewUpdateRows,
   validateImportRows,
   type ImportPreviewRow,
+  type ReimportReceipt,
   type UpdatePreviewRow,
 } from './adminUserBatch'
 import { copyText } from '../utils/clipboard'
@@ -1854,6 +1856,7 @@ const reimportOpen = ref(false)
 const reimportPreview = ref<UpdatePreviewRow[]>([])
 const reimportReady = ref(false)
 const reimportInputGeneration = ref(0)
+const reimportReceipt = ref<ReimportReceipt | null>(null)
 const bulkRoleId = ref('')
 const bulkDepartment = ref('')
 const bulkConfirm = ref<null | 'role' | 'department' | 'enable' | 'disable' | 'namespace'>(null)
@@ -1924,7 +1927,9 @@ type RecycleBinUser = {
   purgeAfter: string | null
 }
 const recycleUsers = ref<RecycleBinUser[]>([])
-const batchReport = ref<{ successCount: number; failureCount: number; results: Array<Record<string, unknown>> } | null>(null)
+type StoredBatchReport = { successCount: number; failureCount: number; results: Array<Record<string, unknown>>; dryRun?: boolean }
+const batchReport = ref<StoredBatchReport | null>(null)
+const batchReportFromInvite = ref(false)
 const batchTemporaryPasswords = computed(() => (batchReport.value?.results || []).flatMap((item) => {
   const temporaryPassword = typeof item.temporaryPassword === 'string' ? item.temporaryPassword : ''
   if (!temporaryPassword) return []
@@ -2804,15 +2809,40 @@ function releaseMemberBusy(token: MemberToken): void {
   busyToken = null
 }
 
+let reimportStatusOwned = false
+
 function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
   status.value = message
   statusTone.value = tone
   statusScope = 'page'
   statusMemberId = ''
+  reimportStatusOwned = false
+}
+
+function setReimportStatus(message: string, tone: 'info' | 'error' = 'info'): void {
+  setStatus(message, tone)
+  reimportStatusOwned = true
+}
+
+function clearReimportStatus(): void {
+  if (statusScope === 'member') {
+    reimportStatusOwned = false
+    return
+  }
+  if (!reimportStatusOwned) return
+  status.value = ''
+  statusTone.value = 'info'
+  reimportStatusOwned = false
+}
+
+function dismissReimportOutcome(): void {
+  reimportReceipt.value = null
+  clearReimportStatus()
 }
 
 function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'error' = 'info'): void {
   if (!memberTokenCurrent(token)) return
+  reimportStatusOwned = false
   status.value = message
   statusTone.value = tone
   statusScope = 'member'
@@ -3084,6 +3114,12 @@ function toggleRowMenu(userId: string): void {
 function openInvite(): void {
   inviteOpen.value = true
   surface.value = 'members'
+  dismissReimportOutcome()
+}
+
+function showBatchImportTab(): void {
+  inviteTab.value = 'import'
+  dismissReimportOutcome()
 }
 
 function closeInvite(): void {
@@ -3852,7 +3888,7 @@ const JOIN_DEFAULT_ORG_CONFLICT_MESSAGES: Readonly<Record<string, string>> = {
 // The route answers 404 DIRECTORY_LOCAL_NOT_FOUND when the platform user no longer exists.
 const JOIN_DEFAULT_ORG_USER_GONE = '该账号已不存在，请刷新列表'
 
-type JoinDefaultOrgResult = { ok: true } | { ok: false; status: number; code: string | null }
+type JoinDefaultOrgResult = { ok: true } | { ok: false; status: number; code: string | null; unverifiedReceipt?: true }
 
 async function postJoinDefaultOrg(userId: string): Promise<JoinDefaultOrgResult> {
   const response = await apiFetch('/api/admin/directory/local/accounts', {
@@ -3863,17 +3899,19 @@ async function postJoinDefaultOrg(userId: string): Promise<JoinDefaultOrgResult>
   if (response.ok && payload.ok === true) {
     const data = payload.data
     const account = data && typeof data === 'object' ? (data as Record<string, unknown>).account : null
-    if (account && typeof account === 'object' && typeof (account as Record<string, unknown>).id === 'string') {
-      return { ok: true }
+    if (account && typeof account === 'object') {
+      const row = account as Record<string, unknown>
+      if (typeof row.id === 'string' && row.id.trim() !== '' && row.localUserId === userId) return { ok: true }
     }
-    return { ok: false, status: response.status, code: null }
+    return { ok: false, status: response.status, code: null, unverifiedReceipt: true }
   }
   const error = payload.error
   const code = error && typeof error === 'object' ? (error as Record<string, unknown>).code : undefined
   return { ok: false, status: response.status, code: typeof code === 'string' ? code : null }
 }
 
-function describeJoinDefaultOrgFailure(result: { status: number; code: string | null }): string {
+function describeJoinDefaultOrgFailure(result: Extract<JoinDefaultOrgResult, { ok: false }>): string {
+  if (result.unverifiedReceipt) return '本次回执无法确认加入结果；请以「刷新准入状态」后的组织归属为准。'
   if (result.status === 409 && result.code && Object.prototype.hasOwnProperty.call(JOIN_DEFAULT_ORG_CONFLICT_MESSAGES, result.code)) {
     return JOIN_DEFAULT_ORG_CONFLICT_MESSAGES[result.code]
   }
@@ -5211,6 +5249,21 @@ function cancelBulkConfirm(): void {
 function closeReimport(): void {
   reimportOpen.value = false
   if (roleReplacementPreview.value?.source === 'reimport') cancelRoleReplacement()
+  reimportInputGeneration.value += 1
+}
+
+function openReimport(): void {
+  dismissReimportOutcome()
+  if (!reimportOpen.value) {
+    reimportPreview.value = []
+    reimportReady.value = false
+  }
+  reimportOpen.value = true
+}
+
+function storeBatchReport(report: StoredBatchReport | null, source: 'invite' | 'other'): void {
+  batchReport.value = report
+  batchReportFromInvite.value = source === 'invite' && report !== null
 }
 
 function cancelRoleReplacement(): void {
@@ -5447,7 +5500,7 @@ async function onImportFile(event: Event): Promise<void> {
   }
   if (generation !== importInputGeneration.value) return
   const limitMessage = describeImportLimitExceeded(rows.length)
-  batchReport.value = null
+  storeBatchReport(null, 'other')
   input.value = ''
   if (limitMessage) {
     importPreview.value = []
@@ -5469,9 +5522,10 @@ async function submitBatchCreate(items: Array<Record<string, unknown>>): Promise
       method: 'POST',
       body: JSON.stringify({ items }),
     })
-    batchReport.value = await readBatchPayload(response)
+    const report = await readBatchPayload(response)
+    storeBatchReport(report, 'invite')
     await loadUsers()
-    setStatus(`批量邀请完成：成功 ${batchReport.value.successCount}，失败 ${batchReport.value.failureCount}`)
+    setStatus(`批量邀请完成：成功 ${report.successCount}，失败 ${report.failureCount}`)
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '批量邀请失败', 'error')
   } finally {
@@ -5618,7 +5672,7 @@ async function submitBulkConfirm(): Promise<void> {
         method: 'POST',
         body: JSON.stringify({ userIds: selectedUserIds.value, isActive: kind === 'enable' }),
       })
-      batchReport.value = await readBatchPayload(response)
+      storeBatchReport(await readBatchPayload(response), 'other')
     } else {
       const items = selectedUsers.value.map((user) => ({
         userId: user.id,
@@ -5663,15 +5717,27 @@ function reimportRoleFingerprint(): string {
 async function onReimportFile(event: Event): Promise<void> {
   const input = event.target
   if (!(input instanceof HTMLInputElement) || !input.files?.[0]) return
-  reimportInputGeneration.value += 1
-  const rows = await rowsFromUpload(input.files[0])
-  const limitMessage = describeImportLimitExceeded(rows.length)
-  reimportReady.value = false
-  batchReport.value = null
+  const file = input.files[0]
   input.value = ''
+  reimportInputGeneration.value += 1
+  const generation = reimportInputGeneration.value
+  reimportPreview.value = []
+  reimportReady.value = false
+  reimportReceipt.value = null
+  if (roleReplacementPreview.value?.source === 'reimport') cancelRoleReplacement()
+  let rows: Array<Record<string, string>>
+  try {
+    rows = await rowsFromUpload(file)
+  } catch {
+    if (generation !== reimportInputGeneration.value) return
+    setReimportStatus('读取文件失败', 'error')
+    return
+  }
+  if (generation !== reimportInputGeneration.value) return
+  const limitMessage = describeImportLimitExceeded(rows.length)
   if (limitMessage) {
     reimportPreview.value = []
-    setStatus(limitMessage, 'error')
+    setReimportStatus(limitMessage, 'error')
     return
   }
   reimportPreview.value = previewUpdateRows(rows, users.value, knownRoleIds.value)
@@ -5706,45 +5772,73 @@ async function postUserBatchUpdate(
 ): Promise<void> {
   const limitMessage = describeImportLimitExceeded(items.length)
   if (limitMessage) {
-    setStatus(limitMessage, 'error')
+    if (options.reimport) setReimportStatus(limitMessage, 'error')
+    else setStatus(limitMessage, 'error')
     return
   }
+  const reimportGeneration = options.reimport ? reimportInputGeneration.value : 0
   const manageBusy = options.manageBusy !== false
   if (manageBusy) bulkBusy.value = true
+  if (options.reimport && dryRun !== true) setReimportStatus('正在提交确认更新…')
   try {
     const response = await apiFetch('/api/admin/users/batch/update', {
       method: 'POST',
       body: JSON.stringify(dryRun === undefined ? { items } : { items, dryRun }),
     })
     const payload = await readJson(response)
+    if (options.reimport && dryRun === true && reimportGeneration !== reimportInputGeneration.value) return
     if (readErrorCode(payload) === 'LAST_PLATFORM_ADMIN') {
+      let report: StoredBatchReport | null = null
       try {
-        batchReport.value = batchReportFromPayload(payload, response.ok)
+        report = batchReportFromPayload(payload, response.ok)
       } catch {
-        batchReport.value = null
+        report = null
       }
-      setStatus(LAST_PLATFORM_ADMIN_MESSAGE, 'error')
+      if (options.reimport && reimportGeneration !== reimportInputGeneration.value) {
+        await loadUsers()
+        setStatus(`上一份文件的确认写入：${LAST_PLATFORM_ADMIN_MESSAGE}`, 'error')
+      } else if (options.reimport) {
+        reimportReceipt.value = report
+          ? describeReimportReceipt(dryRun === true ? 'preview' : 'confirmed', (payload.error as { details?: unknown } | undefined)?.details, items.length)
+          : null
+        setReimportStatus(LAST_PLATFORM_ADMIN_MESSAGE, 'error')
+      } else {
+        storeBatchReport(report, 'other')
+        setStatus(LAST_PLATFORM_ADMIN_MESSAGE, 'error')
+      }
       return
     }
-    batchReport.value = batchReportFromPayload(payload, response.ok)
+    const report = batchReportFromPayload(payload, response.ok)
     if (options.reimport) {
-      reimportReady.value = dryRun === true && (batchReport.value.failureCount === 0 || batchReport.value.successCount > 0)
       if (dryRun !== true) {
         await loadUsers()
-        reimportOpen.value = false
+        if (reimportGeneration === reimportInputGeneration.value) reimportOpen.value = false
       }
-      const completion = describeBatchCompletion('更新完成', batchReport.value)
-      setStatus(
-        dryRun === true ? '已生成差异预览，确认后才会写入' : completion,
-        dryRun === true || !completion.includes(LAST_PLATFORM_ADMIN_MESSAGE) ? 'info' : 'error',
-      )
+      const currentReimport = reimportGeneration === reimportInputGeneration.value
+      if (currentReimport) reimportReady.value = dryRun === true && (report.failureCount === 0 || report.successCount > 0)
+      const receipt = describeReimportReceipt(dryRun === true ? 'preview' : 'confirmed', payload.data, items.length)
+      if (currentReimport) reimportReceipt.value = dryRun === true ? receipt : null
+      const lastAdmin = report.results.some((item) => item?.code === 'LAST_PLATFORM_ADMIN')
+      const classified = receipt.trustworthy || !receipt.totalsKnown
+        ? receipt.text : `更新完成：成功 ${report.successCount}，失败 ${report.failureCount}`
+      const completion = dryRun === true ? '已生成差异预览，确认后才会写入'
+        : lastAdmin ? `${classified}。${LAST_PLATFORM_ADMIN_MESSAGE}` : classified
+      const tone = completion.includes(LAST_PLATFORM_ADMIN_MESSAGE) ? 'error' : 'info'
+      if (currentReimport) setReimportStatus(completion, tone)
+      else setStatus(`上一份文件的确认写入：${completion}`, tone)
       return
     }
+    storeBatchReport(report, 'other')
     await loadUsers()
-    const completion = describeBatchCompletion('批量操作完成', batchReport.value)
+    const completion = describeBatchCompletion('批量操作完成', report)
     setStatus(completion, completion.includes(LAST_PLATFORM_ADMIN_MESSAGE) ? 'error' : 'info')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : (options.reimport ? '导入更新失败' : '批量操作失败'), 'error')
+    if (options.reimport && dryRun === true && reimportGeneration !== reimportInputGeneration.value) return
+    const message = error instanceof Error ? error.message : (options.reimport ? '导入更新失败' : '批量操作失败')
+    if (options.reimport && reimportGeneration !== reimportInputGeneration.value) {
+      setStatus(`上一份文件的确认写入失败：${message}`, 'error')
+    } else if (options.reimport) setReimportStatus(message, 'error')
+    else setStatus(message, 'error')
   } finally {
     if (manageBusy) bulkBusy.value = false
   }
@@ -5774,11 +5868,12 @@ async function submitHardDelete(): Promise<void> {
         confirmText: hardDeletePhrase.value,
       }),
     })
-    batchReport.value = await readBatchPayload(response)
+    const report = await readBatchPayload(response)
+    storeBatchReport(report, 'other')
     selectedUserIds.value = []
     await loadUsers()
     await refreshRecycleTotal()
-    setStatus(recycleText('moved', { ok: batchReport.value.successCount, fail: batchReport.value.failureCount }), batchReport.value.failureCount > 0 ? 'error' : 'info')
+    setStatus(recycleText('moved', { ok: report.successCount, fail: report.failureCount }), report.failureCount > 0 ? 'error' : 'info')
   } catch (error) {
     setStatus(error instanceof Error ? error.message : recycleText('moved', { ok: 0, fail: selectedUserIds.value.length }), 'error')
   } finally {
