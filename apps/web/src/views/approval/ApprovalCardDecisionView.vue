@@ -2,17 +2,29 @@
   <section class="card-decision" data-testid="card-decision-page">
     <div v-if="loading" v-loading="true" class="card-decision__loading" />
 
-    <el-alert
-      v-else-if="loadError"
-      :title="loadError"
-      type="error"
-      show-icon
-      :closable="false"
-      data-testid="card-decision-load-error"
-    />
+    <template v-else-if="loadError">
+      <el-alert
+        :title="outcomeNote === 'unconfirmed' ? t.decisionOutcomeUnconfirmed : loadError"
+        :description="outcomeNote === 'unconfirmed' ? loadError : undefined"
+        type="error"
+        show-icon
+        :closable="false"
+        data-testid="card-decision-load-error"
+      />
+      <el-button
+        v-if="canRetrySummaryRead || loadErrorKey === 'identityUnavailable'"
+        type="primary"
+        size="large"
+        class="card-decision__retry"
+        data-testid="card-decision-retry"
+        @click="retryCurrentDelivery"
+      >
+        {{ t.retry }}
+      </el-button>
+    </template>
 
     <div v-else-if="needsLogin" class="card-decision__login" data-testid="card-decision-login">
-      <p class="card-decision__meta">{{ launchMessage || t.loginRequired }}</p>
+      <p class="card-decision__meta">{{ launchMessage || t[loginPromptKey] }}</p>
       <el-button type="primary" size="large" data-testid="card-decision-launch" @click="startDingTalkLaunch">
         {{ t.loginWithDingTalk }}
       </el-button>
@@ -36,6 +48,13 @@
       />
 
       <template v-else>
+        <el-alert
+          v-if="outcomeNote === 'pending'"
+          :title="t.decisionOutcomePending"
+          type="info"
+          show-icon
+          :closable="false"
+        />
         <el-alert
           v-if="!summary.viewerIsRecipient"
           :title="t.notRecipient"
@@ -101,20 +120,26 @@
 // Deep link carries ONLY ?d=<deliveryId>&t=<HMAC token>; the page resolves everything through the
 // card-delivery endpoints (cardDecision.ts) and MUST NOT call the raw per-instance action route —
 // direct calls would bypass the ledger card_state writeback + channel attribution (tripwire spec).
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   fetchApprovalCardSummary,
   launchDingTalkLoginForDecision,
   submitApprovalCardDecision,
+  UnreadableApprovalCardSummary,
   type ApprovalCardActionError,
   type ApprovalCardSummary,
 } from '../../approvals/cardDecision'
 import { useAuth } from '../../composables/useAuth'
+import { readAuthSessionSignature } from '../../composables/authPrincipal'
 import { useLocale } from '../../composables/useLocale'
+import { isNetworkUnavailableError } from '../../utils/networkErrors'
 import { CARD_EN, CARD_ZH, type CardOwnErrorKey } from './approvalCardDecisionLabels'
 
 const route = useRoute()
+const auth = useAuth()
+let unmounted = false
+onBeforeUnmount(() => { unmounted = true })
 
 // O-8 / F8-1: this page follows the shell locale (module-scope `useLocale()` singleton); its copy
 // lives in approvalCardDecisionLabels.ts. Its own error copy is kept as a label KEY (a server
@@ -128,11 +153,15 @@ const loadErrorServerMessage = ref('')
 const loadError = computed(() =>
   loadErrorServerMessage.value || (loadErrorKey.value ? t.value[loadErrorKey.value] : ''),
 )
+const canRetrySummaryRead = ref(false)
+const outcomeNote = ref<'unconfirmed' | 'pending' | null>(null)
 // Lock §5: unauthenticated deep link auto-launches DingTalk OAuth ONCE per delivery; a bounce-back
 // still unauthenticated (cancelled/failed OAuth) renders a manual retry button instead of looping.
 const needsLogin = ref(false)
+const loginPromptKey = ref<'loginRequired' | 'sessionExpired'>('loginRequired')
 const launchMessage = ref('')
 const summary = ref<ApprovalCardSummary | null>(null)
+let summarySession = ''
 const comment = ref('')
 const submitting = ref<'' | 'approve' | 'reject'>('')
 const submitErrorKey = ref<CardOwnErrorKey | ''>('')
@@ -180,12 +209,44 @@ function cardErrorOf(error: unknown): ApprovalCardActionError | null {
   return holder?.cardError ?? null
 }
 
+function outcomeMayBeUnknown(error: unknown, cardError: ApprovalCardActionError | null): boolean {
+  const status = cardError?.status ?? 0
+  return isNetworkUnavailableError(error) || error instanceof UnreadableApprovalCardSummary
+    || status === 408 || status >= 500
+}
+
+function handleExpiredSession(): void {
+  summary.value = null
+  summarySession = ''
+  comment.value = ''
+  outcomeNote.value = null
+  submitErrorKey.value = ''
+  submitErrorServerMessage.value = ''
+  loadErrorServerMessage.value = ''
+  launchMessage.value = ''
+
+  // apiFetch clears only the credential it sent. A newer sign-in can read this card on demand.
+  if (auth.getToken()) {
+    loadErrorKey.value = 'sessionChanged'
+    canRetrySummaryRead.value = true
+    return
+  }
+  auth.clearToken()
+  loadErrorKey.value = ''
+  canRetrySummaryRead.value = false
+  loginPromptKey.value = 'sessionExpired'
+  needsLogin.value = true
+}
+
 function launchGuardKey(): string {
   return `approval-card-launch-attempted:${deliveryId.value}`
 }
 
 async function startDingTalkLaunch(): Promise<void> {
   launchMessage.value = ''
+  try {
+    window.sessionStorage.setItem(launchGuardKey(), '1')
+  } catch { /* storage unavailable */ }
   const result = await launchDingTalkLoginForDecision(route.fullPath)
   if (!result.ok) {
     needsLogin.value = true
@@ -194,10 +255,17 @@ async function startDingTalkLaunch(): Promise<void> {
   // ok → browser is navigating away; nothing else to render.
 }
 
-async function load() {
+function retryCurrentDelivery(): void {
+  if (loading.value) return
+  if (loadErrorKey.value === 'identityUnavailable') void load(true)
+  else if (canRetrySummaryRead.value) void readSummary()
+}
+
+async function load(refreshIdentity = false) {
   loading.value = true
   loadErrorKey.value = ''
   loadErrorServerMessage.value = ''
+  canRetrySummaryRead.value = false
   needsLogin.value = false
   if (!deliveryId.value || !token.value) {
     loading.value = false
@@ -206,13 +274,29 @@ async function load() {
   }
   // Lock §5: session check BEFORE any api call — missing session drives the DingTalk launch flow
   // directly (never the generic /login page).
-  const userId = await useAuth().getCurrentUserId().catch(() => null)
+  const initialToken = auth.getToken()
+  const userId = await auth.getCurrentUserId(refreshIdentity).catch(() => null)
+  if (unmounted) return
   if (!userId) {
+    if (initialToken && auth.getToken() === initialToken && !auth.getCurrentUser()) {
+      // getCurrentUserId uses this cached bootstrap result. An explicit retry refreshes it.
+      const { ok, status } = await auth.bootstrapSession().catch(() => ({ ok: false, status: 0 }))
+      if (unmounted) return
+      if (auth.getToken() === initialToken && !ok && (status === 0 || status === 408 || status === 429 || status >= 500)) {
+        loadErrorKey.value = 'identityUnavailable'
+        loading.value = false
+        return
+      }
+    }
     loading.value = false
+    const currentToken = auth.getToken()
+    if (currentToken && (initialToken !== currentToken || auth.getCurrentUser())) {
+      handleExpiredSession()
+      return
+    }
     let attempted = false
     try {
       attempted = window.sessionStorage.getItem(launchGuardKey()) === '1'
-      window.sessionStorage.setItem(launchGuardKey(), '1')
     } catch { /* storage unavailable → still attempt once */ }
     if (!attempted) {
       await startDingTalkLaunch()
@@ -225,34 +309,82 @@ async function load() {
   try {
     window.sessionStorage.removeItem(launchGuardKey())
   } catch { /* noop */ }
+  await readSummary()
+}
+
+async function readSummary() {
+  loading.value = true
+  canRetrySummaryRead.value = false
+  loadErrorKey.value = ''
+  loadErrorServerMessage.value = ''
+  const requestSession = readAuthSessionSignature()
+  if (summarySession && summarySession !== requestSession) {
+    comment.value = ''
+    outcomeNote.value = null
+    submitErrorKey.value = ''
+    submitErrorServerMessage.value = ''
+  }
   try {
-    summary.value = await fetchApprovalCardSummary(deliveryId.value, token.value)
+    const result = await fetchApprovalCardSummary(deliveryId.value, token.value)
+    if (requestSession !== readAuthSessionSignature()) {
+      handleExpiredSession()
+      return
+    }
+    summary.value = result
+    summarySession = requestSession
+    if (outcomeNote.value === 'unconfirmed') outcomeNote.value = summary.value.actionable ? 'pending' : null
   } catch (error) {
     const cardError = cardErrorOf(error)
-    if (cardError?.code === 'APPROVAL_CARD_DELIVERY_NOT_FOUND') loadErrorKey.value = 'linkExpired'
-    else if (typeof cardError?.message === 'string') loadErrorServerMessage.value = cardError.message
-    else loadErrorKey.value = 'loadFailed'
+    if (requestSession !== readAuthSessionSignature() || cardError?.status === 401) handleExpiredSession()
+    else if (cardError?.code === 'APPROVAL_CARD_DELIVERY_NOT_FOUND') loadErrorKey.value = 'linkExpired'
+    else {
+      canRetrySummaryRead.value = outcomeMayBeUnknown(error, cardError) || cardError?.status === 429
+      if (cardError?.message) loadErrorServerMessage.value = cardError.message
+      else loadErrorKey.value = 'loadFailed'
+    }
   } finally {
     loading.value = false
   }
 }
 
 async function submit(decision: 'approve' | 'reject') {
-  if (submitting.value) return
+  if (submitting.value || loading.value || outcomeNote.value === 'unconfirmed') return
+  const requestSession = readAuthSessionSignature()
+  if (summarySession !== requestSession) {
+    handleExpiredSession()
+    return
+  }
+  outcomeNote.value = null
   submitErrorKey.value = ''
   submitErrorServerMessage.value = ''
   submitting.value = decision
   try {
-    summary.value = await submitApprovalCardDecision(
+    const result = await submitApprovalCardDecision(
       deliveryId.value,
       token.value,
       decision,
       comment.value.trim() || undefined,
     )
+    if (requestSession !== readAuthSessionSignature()) {
+      handleExpiredSession()
+      return
+    }
+    summary.value = result
   } catch (error) {
     const cardError = cardErrorOf(error)
+    if (requestSession !== readAuthSessionSignature() || cardError?.status === 401) {
+      handleExpiredSession()
+      return
+    }
     // A stale/terminal response carries the REAL summary — render it instead of a dead form.
-    if (cardError?.summary) summary.value = cardError.summary
+    if (cardError?.summary) {
+      summary.value = cardError.summary
+    } else if (outcomeMayBeUnknown(error, cardError)) {
+      // The service may have committed before the response was lost. Only reread the delivery.
+      outcomeNote.value = 'unconfirmed'
+      await readSummary()
+      return
+    }
     if (typeof cardError?.message === 'string') submitErrorServerMessage.value = cardError.message
     else submitErrorKey.value = 'submitFailed'
   } finally {
@@ -260,7 +392,7 @@ async function submit(decision: 'approve' | 'reject') {
   }
 }
 
-onMounted(load)
+onMounted(() => load())
 </script>
 
 <style scoped>
@@ -275,6 +407,10 @@ onMounted(load)
 
 .card-decision__loading {
   min-height: 200px;
+}
+
+.card-decision__retry {
+  min-height: 44px;
 }
 
 .card-decision__header h1 {

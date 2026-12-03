@@ -231,6 +231,7 @@ directoryConfigPickers
 DirectoryDeprovisionEvidencePanel.spec.ts
 DirectoryIntegrationIdentityPanel.spec.ts
 directoryManagementView
+employeeCardOAuthFlow
 featureFlags.plm.spec.ts
 featureFlagsApprovalAttachments
 featureFlagsApprovalMobile

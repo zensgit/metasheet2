@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { installPermissionSnapshotRefresh, useAuth } from '../src/composables/useAuth'
 import { effectScope } from 'vue'
-import { onAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { getAuthPrincipalKey, onAuthPrincipalChange } from '../src/composables/authPrincipal'
 
 describe('useAuth', () => {
   const store: Record<string, string> = {}
@@ -362,6 +362,174 @@ describe('useAuth', () => {
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('tenantId=tenant_42'))
   })
 
+  describe('when the same employee scans again during a session lookup', () => {
+    const employee = { id: 'synthetic-employee', name: 'Current profile' }
+
+    function deferred<T>() {
+      let finish!: (value: T) => void
+      const promise = new Promise<T>(resolve => { finish = resolve })
+      return { promise, finish }
+    }
+
+    function signInAgain(token: string) {
+      const auth = useAuth()
+      auth.setToken(token)
+      auth.primeSession({ data: { user: employee } })
+    }
+
+    it('preserves a same-employee token renewed in another tab after a late 401', async () => {
+      const jwt = (issuedAt: number) => `header.${btoa(JSON.stringify({ sub: employee.id, iat: issuedAt }))}.signature`
+      const oldToken = jwt(1)
+      const renewedToken = jwt(2)
+      const oldRead = deferred<Response>()
+      const fetchMock = vi.fn()
+        .mockReturnValueOnce(oldRead.promise)
+        .mockResolvedValue(new Response(null, { status: 401 }))
+      vi.stubGlobal('fetch', fetchMock)
+      const auth = useAuth()
+      auth.setToken(oldToken)
+      const principal = getAuthPrincipalKey()
+      const lookup = auth.bootstrapSession()
+
+      // Another document updates shared storage without resetting this document's bootstrap.
+      localStorage.setItem('auth_token', renewedToken)
+      localStorage.setItem('jwt', renewedToken)
+      expect(renewedToken).not.toBe(oldToken)
+      expect(principal).toBe(`sub:${employee.id}`)
+      expect(getAuthPrincipalKey()).toBe(principal)
+      oldRead.finish(new Response(null, { status: 401 }))
+      const result = await lookup
+
+      expect(auth.getToken()).toBe(renewedToken)
+      expect(localStorage.getItem('auth_token')).toBe(renewedToken)
+      expect(localStorage.getItem('jwt')).toBe(renewedToken)
+      expect(result).toEqual({ ok: false, status: 0, payload: null })
+      expect(fetchMock).toHaveBeenCalledOnce()
+    })
+
+    it.each([401, 200])('retains the new sign-in after the old lookup returns %s', async status => {
+      const oldRead = deferred<Response>()
+      const fetchMock = vi.fn().mockReturnValueOnce(oldRead.promise)
+      vi.stubGlobal('fetch', fetchMock)
+      const auth = useAuth()
+      auth.setToken('first-scan')
+      const lookup = auth.bootstrapSession()
+      signInAgain('second-scan')
+      oldRead.finish(Response.json({ data: { user: { ...employee, name: 'Earlier profile' } } }, { status }))
+      await lookup
+
+      expect(auth.getToken()).toBe('second-scan')
+      expect(auth.getCurrentUser()).toEqual(employee)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('ignores the earlier response body if the new scan reuses the same token', async () => {
+      const body = deferred<unknown>()
+      const json = vi.fn(() => body.promise)
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, json }))
+      const auth = useAuth()
+      auth.setToken('same-session')
+      const lookup = auth.bootstrapSession()
+      await vi.waitFor(() => expect(json).toHaveBeenCalledOnce())
+      signInAgain('same-session')
+      body.finish({ data: { user: { ...employee, name: 'Earlier profile' } } })
+      await lookup
+
+      expect(auth.getToken()).toBe('same-session')
+      expect(auth.getCurrentUser()).toEqual(employee)
+    })
+
+    it('resolves a pending development sign-in with the employee session installed in the meantime', async () => {
+      const oldRefresh = deferred<Response>()
+      const fetchMock = vi.fn().mockReturnValueOnce(oldRefresh.promise)
+      vi.stubGlobal('fetch', fetchMock)
+      const auth = useAuth()
+      const pending = auth.ensureToken()
+      expect(new URL(fetchMock.mock.calls[0][0]).pathname).toBe('/api/auth/dev-token')
+      signInAgain('second-scan')
+      oldRefresh.finish(Response.json({ token: 'earlier-dev-session' }))
+
+      expect(await pending).toBe('second-scan')
+      expect(auth.getCurrentUser()).toEqual(employee)
+      expect(store.devToken).toBeUndefined()
+      expect(fetchMock).toHaveBeenCalledOnce()
+    })
+
+    it('discards a pending development fallback after a new sign-in', async () => {
+      const oldRefresh = deferred<Response>()
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockReturnValueOnce(oldRefresh.promise)
+      vi.stubGlobal('fetch', fetchMock)
+      const auth = useAuth()
+      auth.setToken('first-scan')
+      const lookup = auth.bootstrapSession()
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+      expect(new URL(fetchMock.mock.calls[1][0]).pathname).toBe('/api/auth/dev-token')
+      signInAgain('second-scan')
+      oldRefresh.finish(Response.json({ token: 'earlier-dev-session' }))
+      await lookup
+
+      expect(auth.getToken()).toBe('second-scan')
+      expect(auth.getCurrentUser()).toEqual(employee)
+      expect(store.devToken).toBeUndefined()
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('retries the current dev session with its refreshed token and caches the verified user', async () => {
+    const auth = useAuth()
+    auth.setToken('expired-dev-session')
+    const user = { id: 'synthetic-employee', roles: ['user'], permissions: ['approvals:read'] }
+    const payload = { data: { user } }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ token: 'refreshed-dev-session' }))
+      .mockResolvedValueOnce(Response.json(payload))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const verified = await auth.bootstrapSession()
+    expect(verified).toEqual({ ok: true, status: 200, payload })
+    expect(auth.getToken()).toBe('refreshed-dev-session')
+    expect(auth.getCurrentUser()).toEqual(user)
+    expect(await auth.getCurrentUserId()).toBe(user.id)
+    expect(auth.getAccessSnapshot().permissions).toEqual(user.permissions)
+    expect(await auth.bootstrapSession()).toBe(verified)
+
+    const calls = fetchMock.mock.calls.map(([url, init]) => [
+      new URL(String(url)).pathname, new Headers(init?.headers).get('Authorization'),
+    ])
+    expect(calls).toEqual([
+      ['/api/auth/me', 'Bearer expired-dev-session'],
+      ['/api/auth/dev-token', null],
+      ['/api/auth/me', 'Bearer refreshed-dev-session'],
+    ])
+  })
+
+  it('loads the newly selected employee without returning the previous cached user during the read', async () => {
+    const auth = useAuth()
+    auth.setToken('employee-a-session')
+    auth.primeSession({ data: { user: { id: 'employee-a' } } })
+    expect(auth.getCurrentUser()?.id).toBe('employee-a')
+    // Model another tab changing the ordinary login before this tab receives a storage event.
+    store.auth_token = 'employee-b-session'
+    store.jwt = 'employee-b-session'
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    const fetchMock = vi.fn().mockReturnValue(pending)
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(auth.getCurrentUser()).toBeNull()
+    const currentUserId = auth.getCurrentUserId()
+    expect(auth.getCurrentUser()).toBeNull()
+    finish(Response.json({ data: { user: { id: 'employee-b' } } }))
+    expect(await currentUserId).toBe('employee-b')
+    expect(auth.getCurrentUser()?.id).toBe('employee-b')
+    expect(await auth.getCurrentUserId()).toBe('employee-b')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBe('Bearer employee-b-session')
+  })
+
   it('derives admin access from token payload and stored permissions', () => {
     const payload = {
       email: 'admin@example.com',
@@ -548,19 +716,19 @@ describe('useAuth', () => {
       ls.setItem('jwt', token)
     }
 
-    function userResponse(id: string, status = 200) {
-      return new Response(JSON.stringify({ data: { user: { id } } }), { status })
+    function userResponse(id: string, status = 200, roles: string[] = []) {
+      return new Response(JSON.stringify({ data: { user: { id, roles } } }), { status })
     }
 
-    function holdUserResponse(id: string) {
+    function holdUserResponse(id: string, roles: string[] = []) {
       let release!: () => void
       const wait = new Promise<void>((resolve) => { release = resolve })
-      return { response: wait.then(() => userResponse(id)), release }
+      return { response: wait.then(() => userResponse(id, 200, roles)), release }
     }
 
     function stubSessionReads(previous = previousToken, current = currentToken) {
-      const previousRead = vi.fn(async () => userResponse('previous-user'))
-      const currentRead = vi.fn(async () => userResponse('current-user'))
+      const previousRead = vi.fn(async () => userResponse('previous-user', 200, ['admin']))
+      const currentRead = vi.fn(async () => userResponse('current-user', 200, ['user']))
       const me = vi.fn((authorization: string | null) => {
         if (authorization === `Bearer ${previous}`) return previousRead()
         if (authorization === `Bearer ${current}`) return currentRead()
@@ -619,10 +787,11 @@ describe('useAuth', () => {
       const tokenFor = (subject: string, userId: string) => `header.${btoa(JSON.stringify({ sub: subject, userId }))}.sig`
       const previous = tokenFor('shared-subject', 'previous-user')
       const current = tokenFor(sub, 'current-user')
+      const third = tokenFor('third-subject', 'third-user')
       const { me, previousRead } = stubSessionReads(previous, current)
       await bootstrapPrevious(previous)
       me.mockClear()
-      const held = holdUserResponse('previous-user')
+      const held = holdUserResponse('previous-user', ['admin'])
       previousRead.mockReturnValueOnce(held.response)
       const auth = useAuth()
       const previousBootstrap = auth.bootstrapSession(true)
@@ -634,8 +803,18 @@ describe('useAuth', () => {
         held.release()
         await previousBootstrap
       }
+      expect(await previousBootstrap).toEqual({ ok: false, status: 0, payload: null })
+      expect(auth.getCurrentUser()).toMatchObject({ id: 'current-user', roles: ['user'] })
+      expect(await auth.getCurrentUserId()).toBe('current-user')
+      expect(JSON.parse(ls.getItem('user_roles')!)).toEqual(['user'])
+
       expect(await auth.getCurrentUserId(false, { revalidate: true })).toBe('current-user')
-      expect(me.mock.calls).toEqual([[`Bearer ${previous}`], [`Bearer ${current}`], [`Bearer ${current}`]])
+      expect(me.mock.calls).toEqual([[`Bearer ${previous}`], [`Bearer ${current}`]])
+
+      storeSignIn(third)
+      me.mockImplementationOnce(async () => userResponse('third-user', 200, ['viewer']))
+      expect(await auth.getCurrentUserId(false, { revalidate: true })).toBe('third-user')
+      expect(me.mock.calls).toEqual([[`Bearer ${previous}`], [`Bearer ${current}`], [`Bearer ${third}`]])
     })
 
     it.each(['network', 502, 401] as const)('keeps the new sign-in usable when its current-user read fails with %s', async (failure) => {
