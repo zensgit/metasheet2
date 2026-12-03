@@ -2977,6 +2977,19 @@ describe('default approval catalog presentation', () => {
   })
 
   it.each([
+    { field: 'publication', value: 'draft' },
+    { field: 'visibility', value: 'hidden' },
+  ] as const)('keeps the makeup $field unavailable for conflicting known values in either order', ({ field, value }) => {
+    const rows = variants.map(v => makeup(v, v === 'time_correction' ? { [field]: value } : {}))
+    for (const input of [rows, [...rows].reverse()]) {
+      const items = read(input).groups.flatMap(group => group.items)
+      expect(items).toHaveLength(1)
+      expect(items[0][field]).toBe('unavailable')
+      expect(items[0].reason).toBe(ZH.catalogReasonMakeupSet)
+    }
+  })
+
+  it.each([
     { issue: 'missing variant', rows: [makeup(variants[0]), makeup(variants[1])] },
     { issue: 'repeated variant', rows: [makeup(variants[0]), makeup(variants[1]), makeup(variants[1])] },
     { issue: 'extra variant', rows: [...variants.map(v => makeup(v)), makeup('future')] },
