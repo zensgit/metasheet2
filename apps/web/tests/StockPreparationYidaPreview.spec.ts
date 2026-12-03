@@ -250,6 +250,29 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(sentBody(4).material[input]).toBe(value)
   })
 
+  it.each([
+    [{ category: 'permission_denied', httpStatus: 403, code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied', subcode: null },
+      ['权限不足', '宜搭表单数据读权限', 'HTTP 403', '错误码 Forbidden.AccessDenied.AccessTokenPermissionDenied']],
+    [{ category: 'invalid_request', httpStatus: 400, code: 'InvalidParameter', subcode: 'user.invalid' },
+      ['请求参数不对', 'systemToken', 'HTTP 400', '错误码 InvalidParameter', '子错误码 user.invalid']],
+    [{ category: 'not_found', httpStatus: 404, code: null, subcode: null }, ['找不到这张表单', 'HTTP 404']],
+    [{ category: 'throttled', httpStatus: 429, code: null, subcode: null }, ['限流']],
+  ] as const)('issue #7062: a refused field read names the DingTalk reason (%o)', async (rejection, expected) => {
+    await mount(); await fillStep1()
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'upstream_rejected', fields: [], rejection })))
+    await click('connection-test')
+    const text = q('form-read-result').textContent ?? ''
+    for (const part of expected) expect(text).toContain(part)
+    expect(text).not.toContain('系统无法区分')
+  })
+
+  it('issue #7062: a refused read without a reason keeps the generic copy', async () => {
+    await mount(); await fillStep1()
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'upstream_rejected', fields: [] })))
+    await click('connection-test')
+    expect(q('form-read-result').textContent).toContain('系统无法区分')
+  })
+
   it('a late field read does not restore mappings after the target changes during the request', async () => {
     await mount(); await fillStep1()
     let reply!: (response: Response) => void

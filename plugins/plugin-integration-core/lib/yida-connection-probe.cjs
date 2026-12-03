@@ -66,7 +66,6 @@ function exchangeCode(error) {
 // The access token lives only in this call frame; the host receives { outcome, form } and nothing else.
 const DEFINITIONS_ENDPOINT = 'https://api.dingtalk.com/v1.0/yida/forms/definitions/'
 const FORM_MAX_BYTES = 256 * 1024
-const FORM_MAX_READS = FORM_MAX_BYTES + 1
 const FORM_MAX_FIELDS = 256
 const PATH_ID = /^[A-Za-z0-9_-]{1,128}$/
 const FIELD_ID = /^[A-Za-z0-9_-]{1,128}$/
@@ -79,14 +78,61 @@ const responseRedirected = Object.getOwnPropertyDescriptor(Response.prototype, '
 const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, 'headers').get
 const responseBody = Object.getOwnPropertyDescriptor(Response.prototype, 'body').get
 const typedArrayByteLength = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength').get
-// RESPONSE: non-2xx, redirect, malformed or unexpected body (a wrong systemToken/userId/appType/formUuid,
-// a missing permission, throttling and schema drift all look alike here). UNAVAILABLE: no answer at all.
+// RESPONSE: non-2xx, redirect, malformed or unexpected body. UNAVAILABLE: no answer at all.
 const FORM_OUTCOME_BY_READ = Object.freeze({ RESPONSE: 'upstream_rejected', TOO_LARGE: 'upstream_rejected', UNAVAILABLE: 'unreachable' })
 const readErrors = new WeakMap()
-function readFail(kind) {
+function readFail(kind, answer) {
   const error = new Error('YiDa form definition read failed')
-  readErrors.set(error, kind)
+  readErrors.set(error, { kind, answer })
   throw error
+}
+
+// Issue #7062: a rejected read keeps a closed, values-free rejection { category, httpStatus, code, subcode }, so the
+// owner can tell a missing 宜搭表单数据读权限 from a wrong systemToken/userId/appType/formUuid or throttling. Only the
+// DingTalk error code identifiers are kept (closed identifier shape; never the message or any other body text), and
+// a code that contains one of the private values of this call is dropped.
+const ERROR_BODY_MAX_BYTES = 16 * 1024
+const UPSTREAM_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/
+const NO_CODES = Object.freeze({ code: null, subcode: null })
+function upstreamCode(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value)
+  return typeof value === 'string' && UPSTREAM_CODE.test(value) ? value : null
+}
+function firstCode(parsed, keys) {
+  for (const key of keys) {
+    if (!Object.hasOwn(parsed, key)) continue
+    const code = upstreamCode(parsed[key])
+    if (code !== null) return code
+  }
+  return null
+}
+function errorCodes(text) {
+  if (typeof text !== 'string') return NO_CODES
+  let parsed
+  try { parsed = JSON.parse(text) } catch { return NO_CODES }
+  if (!plainObject(parsed)) return NO_CODES
+  // v1.0 OpenAPI answers { code, message, requestid }; older or business errors use errcode/errorCode and sub_code.
+  return { code: firstCode(parsed, ['code', 'errorCode', 'errcode']), subcode: firstCode(parsed, ['subcode', 'sub_code', 'subCode']) }
+}
+function rejectionCategory(httpStatus, code, subcode) {
+  const codes = `${code ?? ''} ${subcode ?? ''}`
+  if (/invalid[._-]?authentication|invalid[._-]?access[._-]?token|token[._-]?expired/i.test(codes) || httpStatus === 401) return 'auth_failed'
+  if (/forbidden|access[._-]?denied|permission[._-]?denied|no[._-]?permission/i.test(codes) || httpStatus === 403) return 'permission_denied'
+  if (/throttl|qps[._-]?limit|rate[._-]?limit|too[._-]?many[._-]?requests/i.test(codes) || httpStatus === 429) return 'throttled'
+  if (/not[._-]?found|not[._-]?exist/i.test(codes) || httpStatus === 404) return 'not_found'
+  if (httpStatus !== null && httpStatus >= 500) return 'server_error'
+  if (/invalid|missing|illegal|param/i.test(codes) || (httpStatus !== null && httpStatus >= 400)) return 'invalid_request'
+  return 'unexpected_response'
+}
+function rejection(answer, privateValues) {
+  const status = answer ? answer.status : undefined
+  const httpStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null
+  const found = errorCodes(answer ? answer.text : undefined)
+  const scrub = (code) => code !== null
+    && privateValues.some((value) => typeof value === 'string' && value.length >= 4 && code.includes(value)) ? null : code
+  const code = scrub(found.code)
+  const subcode = scrub(found.subcode)
+  return Object.freeze({ category: rejectionCategory(httpStatus, code, subcode), httpStatus, code, subcode })
 }
 
 function formTarget(value) {
@@ -118,15 +164,15 @@ function labelOf(value) {
   const trimmed = text.trim()
   return trimmed.length <= 256 && !CONTROL.test(trimmed) ? trimmed : ''
 }
-function definitionFields(text) {
+function definitionFields(text, answer) {
   let parsed
-  try { parsed = JSON.parse(text) } catch { readFail('RESPONSE') }
-  if (!plainObject(parsed) || !Array.isArray(parsed.result)) readFail('RESPONSE')
-  if (parsed.result.length > FORM_MAX_FIELDS) readFail('TOO_LARGE')
+  try { parsed = JSON.parse(text) } catch { readFail('RESPONSE', answer) }
+  if (!plainObject(parsed) || !Array.isArray(parsed.result)) readFail('RESPONSE', answer)
+  if (parsed.result.length > FORM_MAX_FIELDS) readFail('TOO_LARGE', answer)
   const seen = new Set()
   const fields = parsed.result.map((item) => {
     if (!plainObject(item) || typeof item.fieldId !== 'string' || !FIELD_ID.test(item.fieldId)
-      || typeof item.componentName !== 'string' || !COMPONENT.test(item.componentName) || seen.has(item.fieldId)) readFail('RESPONSE')
+      || typeof item.componentName !== 'string' || !COMPONENT.test(item.componentName) || seen.has(item.fieldId)) readFail('RESPONSE', answer)
     seen.add(item.fieldId)
     const parentId = typeof item.parentId === 'string' && FIELD_ID.test(item.parentId) ? item.parentId : null
     return Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label), componentName: item.componentName, parentId })
@@ -142,6 +188,31 @@ function releaseBody(response, reader) {
     }
   } catch { /* Best effort only, not a physical socket termination guarantee. */ }
 }
+// Reads the whole body, at most maxBytes; any failure is readFail(kind) with no answer attached.
+async function readBody(reader, signal, maxBytes) {
+  const chunks = []
+  let byteLength = 0
+  for (let reads = 0; ; reads += 1) {
+    if (reads > maxBytes) readFail('TOO_LARGE')
+    let step
+    try { step = await ReadableStreamDefaultReader.prototype.read.call(reader) } catch { readFail(signalAborted.call(signal) ? 'ABORTED' : 'UNAVAILABLE') }
+    if (signalAborted.call(signal)) readFail('ABORTED')
+    if (step.done) break
+    if (isProxy(step.value) || !(step.value instanceof Uint8Array)) readFail('RESPONSE')
+    const length = typedArrayByteLength.call(step.value)
+    byteLength += length
+    if (byteLength > maxBytes) readFail('TOO_LARGE')
+    if (length > 0) {
+      const chunk = new Uint8Array(length)
+      Uint8Array.prototype.set.call(chunk, step.value)
+      chunks.push(chunk)
+    }
+  }
+  const bytes = new Uint8Array(byteLength)
+  let offset = 0
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { readFail('RESPONSE') }
+}
 async function readDefinitions(fetch, target, accessToken, signal) {
   let response
   let reader
@@ -155,41 +226,33 @@ async function readDefinitions(fetch, target, accessToken, signal) {
     if (signalAborted.call(signal)) readFail('ABORTED')
     if (!response || typeof response !== 'object' || isProxy(response) || Object.getPrototypeOf(response) !== Response.prototype) readFail('RESPONSE')
     const statusCode = responseStatus.call(response)
-    if (responseRedirected.call(response) || statusCode < 200 || statusCode > 299) readFail('RESPONSE')
+    // Status and (once read) body text stay inside this module; only rejection() below derives anything from them.
+    const answer = { status: statusCode, text: undefined }
+    if (responseRedirected.call(response)) readFail('RESPONSE', answer)
+    const success = statusCode >= 200 && statusCode <= 299
+    // A non-2xx answer is read only for its error code, under a much smaller cap.
+    const maxBytes = success ? FORM_MAX_BYTES : ERROR_BODY_MAX_BYTES
     const declared = Headers.prototype.get.call(responseHeaders.call(response), 'content-length')
     if (declared !== null) {
-      if (!/^[0-9]+$/.test(declared)) readFail('RESPONSE')
-      if (Number(declared) > FORM_MAX_BYTES) readFail('TOO_LARGE')
+      if (!/^[0-9]+$/.test(declared)) readFail('RESPONSE', answer)
+      if (Number(declared) > maxBytes) readFail(success ? 'TOO_LARGE' : 'RESPONSE', answer)
     }
     const body = responseBody.call(response)
-    if (body === null) readFail('RESPONSE')
+    if (body === null) readFail('RESPONSE', answer)
     reader = ReadableStream.prototype.getReader.call(body)
-    const chunks = []
-    let byteLength = 0
-    for (let reads = 0; ; reads += 1) {
-      if (reads >= FORM_MAX_READS) readFail('TOO_LARGE')
-      let step
-      try { step = await ReadableStreamDefaultReader.prototype.read.call(reader) } catch { readFail(signalAborted.call(signal) ? 'ABORTED' : 'UNAVAILABLE') }
-      if (signalAborted.call(signal)) readFail('ABORTED')
-      if (step.done) break
-      if (isProxy(step.value) || !(step.value instanceof Uint8Array)) readFail('RESPONSE')
-      const length = typedArrayByteLength.call(step.value)
-      byteLength += length
-      if (byteLength > FORM_MAX_BYTES) readFail('TOO_LARGE')
-      if (length > 0) {
-        const chunk = new Uint8Array(length)
-        Uint8Array.prototype.set.call(chunk, step.value)
-        chunks.push(chunk)
-      }
-    }
-    const bytes = new Uint8Array(byteLength)
-    let offset = 0
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
     let text
-    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { readFail('RESPONSE') }
-    const fields = definitionFields(text)
+    try { text = await readBody(reader, signal, maxBytes) } catch (error) {
+      const failed = readErrors.get(error)
+      // A cancel or deadline stays a timeout, and a 2xx body that cannot be read keeps its kind. A non-2xx answer
+      // whose body cannot be read is still a rejection carrying its HTTP status.
+      if (!failed) throw error
+      if (failed.kind === 'ABORTED' || failed.kind === 'UNAVAILABLE' || success) readFail(failed.kind, success ? answer : undefined)
+      readFail('RESPONSE', answer)
+    }
     complete = true
-    return fields
+    answer.text = text
+    if (!success) readFail('RESPONSE', answer)
+    return definitionFields(text, answer)
   } catch (error) {
     if (readErrors.has(error)) throw error
     readFail('UNAVAILABLE')
@@ -227,7 +290,8 @@ function createConnectionProbe(options) {
     async probeForm(credentials, form, callOptions) {
       const target = formTarget(form)
       const { signal } = closedRecord(callOptions, ['signal'])
-      const exchanged = await exchangeOnce(credentials, signal)
+      const pair = closedRecord(credentials, ['appKey', 'appSecret'])
+      const exchanged = await exchangeOnce({ appKey: pair.appKey, appSecret: pair.appSecret }, signal)
       if (exchanged.outcome !== 'ok') return Object.freeze({ outcome: exchanged.outcome, form: Object.freeze({ outcome: 'not_attempted' }) })
       let accessToken = exchanged.accessToken
       exchanged.accessToken = undefined
@@ -235,12 +299,17 @@ function createConnectionProbe(options) {
         const fields = await readDefinitions(fetch, target, accessToken, signal)
         return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome: 'ok', fields }) })
       } catch (error) {
-        const kind = readErrors.get(error)
+        const failed = readErrors.get(error)
+        const kind = failed ? failed.kind : undefined
         // The deadline (or the caller) aborted the read: the pair was fine, the form answer is unknown.
         // A caller cancel is still reported as CANCELLED by the host's own checkpoint.
         if (kind === 'ABORTED') return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome: 'timeout' }) })
         if (kind !== undefined && Object.hasOwn(FORM_OUTCOME_BY_READ, kind)) {
-          return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome: FORM_OUTCOME_BY_READ[kind] }) })
+          const outcome = FORM_OUTCOME_BY_READ[kind]
+          if (outcome !== 'upstream_rejected') return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome }) })
+          const privateValues = [pair.appKey, pair.appSecret, target.systemToken, target.userId,
+            target.appType, target.formUuid, accessToken]
+          return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome, rejection: rejection(failed.answer, privateValues) }) })
         }
         fail('UNAVAILABLE')
       } finally { accessToken = undefined }

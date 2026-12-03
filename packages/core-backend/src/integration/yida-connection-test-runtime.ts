@@ -1,6 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { getRequestContext, getRequestContextStorage } from '../context/request-context'
+import { Logger, runWithLogContext, runWithRootTraceContext } from '../core/logger'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
 import { lockYidaInitializationSlot, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
 import type { YidaInitializationInput } from './yida-initialization-runtime'
@@ -22,7 +24,16 @@ export type YidaConnectionTestInput = Readonly<{
 export type YidaConnectionTestOutcome = 'ok' | 'upstream_rejected' | 'unreachable' | 'timeout'
 export type YidaFormReadOutcome = 'ok' | 'upstream_rejected' | 'unreachable' | 'timeout' | 'not_attempted'
 export type YidaFormFieldDefinition = Readonly<{ fieldId: string; label: string; componentName: string; parentId: string | null }>
-export type YidaFormReadView = Readonly<{ outcome: YidaFormReadOutcome; fields: readonly YidaFormFieldDefinition[] }>
+/** Issue #7062: why DingTalk refused the field read. Values-free: a closed category, the HTTP status and the DingTalk
+ * error code identifiers only (never the upstream message, a credential, the token or a form identifier). */
+export type YidaFormReadRejectionCategory = 'permission_denied' | 'auth_failed' | 'invalid_request' | 'not_found'
+  | 'throttled' | 'server_error' | 'unexpected_response'
+export type YidaFormReadRejection = Readonly<{
+  category: YidaFormReadRejectionCategory; httpStatus: number | null; code: string | null; subcode: string | null
+}>
+export type YidaFormReadView = Readonly<{ outcome: YidaFormReadOutcome; fields: readonly YidaFormFieldDefinition[]
+  /** Present only with outcome 'upstream_rejected', and only when the plugin build reports it. */
+  rejection?: YidaFormReadRejection }>
 export type YidaConnectionTestView = Readonly<{
   commandId: string; mode: 'candidate'; outcome: YidaConnectionTestOutcome; tokenIssued: boolean
   tokenRetained: false; externalWriteAttempted: false; canSend: false
@@ -119,6 +130,18 @@ const FIELD_ID = /^[A-Za-z0-9_-]{1,128}$/u
 const COMPONENT = /^[A-Za-z][A-Za-z0-9]{0,63}$/u
 const FORM_OUTCOMES = new Set<unknown>(['ok', 'upstream_rejected', 'unreachable', 'timeout', 'not_attempted'])
 const MAX_FORM_FIELDS = 256
+const REJECTION_CATEGORIES = new Set<unknown>(['permission_denied', 'auth_failed', 'invalid_request', 'not_found',
+  'throttled', 'server_error', 'unexpected_response'])
+const UPSTREAM_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u
+function rejectionReceipt(value: unknown): YidaFormReadRejection {
+  if (!Object.isFrozen(value)) fail('UNAVAILABLE')
+  const row = record(value, ['category', 'httpStatus', 'code', 'subcode'])
+  if (!REJECTION_CATEGORIES.has(row.category)) fail('UNAVAILABLE')
+  if (row.httpStatus !== null && (!Number.isInteger(row.httpStatus) || (row.httpStatus as number) < 100 || (row.httpStatus as number) > 599)) fail('UNAVAILABLE')
+  for (const key of ['code', 'subcode']) if (row[key] !== null && (typeof row[key] !== 'string' || !UPSTREAM_CODE.test(row[key] as string))) fail('UNAVAILABLE')
+  return Object.freeze({ category: row.category as YidaFormReadRejectionCategory, httpStatus: row.httpStatus as number | null,
+    code: row.code as string | null, subcode: row.subcode as string | null })
+}
 function captureForm(value: unknown): YidaConnectionTestForm {
   const form = record(value, ['appType', 'formUuid', 'systemToken', 'userId'])
   // appType/formUuid become URL path segments: a closed identifier shape, nothing else.
@@ -181,8 +204,11 @@ function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'u
     if (!Object.isFrozen(value)) fail('UNAVAILABLE')
     const row = record(value, ['outcome', 'form'])
     if (!RECEIPT_OUTCOMES.has(row.outcome) || !Object.isFrozen(row.form)) fail('UNAVAILABLE')
-    const form = record(row.form, ['outcome', 'fields'], ['outcome'])
+    const form = record(row.form, ['outcome', 'fields', 'rejection'], ['outcome'])
     if (!FORM_OUTCOMES.has(form.outcome)) fail('UNAVAILABLE')
+    // Issue #7062: a rejection travels only with upstream_rejected; an older plugin build without it still parses.
+    if (Object.hasOwn(form, 'rejection') && form.outcome !== 'upstream_rejected') fail('UNAVAILABLE')
+    const rejection = Object.hasOwn(form, 'rejection') ? rejectionReceipt(form.rejection) : undefined
     // A failed exchange never reads the form; an ok form answer always carries its fields, nothing else does.
     if ((row.outcome !== 'ok') !== (form.outcome === 'not_attempted') || (form.outcome === 'ok') !== Object.hasOwn(form, 'fields')) fail('UNAVAILABLE')
     let fields: YidaFormFieldDefinition[] = []
@@ -201,12 +227,39 @@ function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'u
       })
     }
     return { outcome: row.outcome as 'ok' | 'upstream_rejected' | 'unreachable',
-      form: Object.freeze({ outcome: form.outcome as YidaFormReadOutcome, fields: Object.freeze(fields) }) }
+      form: Object.freeze({ outcome: form.outcome as YidaFormReadOutcome, fields: Object.freeze(fields),
+        ...(rejection === undefined ? {} : { rejection }) }) }
   } catch { fail('UNAVAILABLE') }
 }
 function view(commandId: string, outcome: YidaConnectionTestOutcome, formRead?: YidaFormReadView): YidaConnectionTestView {
   return Object.freeze({ commandId, mode: 'candidate', outcome, tokenIssued: outcome === 'ok',
     tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRead === undefined ? {} : { formRead }) })
+}
+// Issue #7062: one fixed, values-free line per finished test. The owner HTTP request context rewrites every log
+// message to YIDA_OWNER_HTTP_{LEVEL} (core/logger.ts), so this line is written outside the request, log and trace
+// contexts with only the server correlation id it captured plus closed outcome fields; never a credential, token,
+// userId, form identifier or upstream message.
+const CORRELATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+export const YIDA_CONNECTION_TEST_RESULT_LOG = 'YIDA_CONNECTION_TEST_RESULT'
+let resultLogger: Logger | undefined
+function logResult(outcome: YidaConnectionTestOutcome, formRead: YidaFormReadView | undefined): void {
+  try {
+    const correlationId = getRequestContext()?.correlationId
+    const rejection = formRead?.rejection
+    const meta: Record<string, unknown> = {
+      correlation_id: typeof correlationId === 'string' && CORRELATION.test(correlationId) ? correlationId : null,
+      outcome, formReadOutcome: formRead?.outcome ?? null,
+      ...(rejection ? { rejectionCategory: rejection.category, upstreamHttpStatus: rejection.httpStatus,
+        upstreamCode: rejection.code, upstreamSubcode: rejection.subcode } : {}),
+    }
+    const ok = outcome === 'ok' && (formRead === undefined || formRead.outcome === 'ok')
+    const write = () => {
+      const logger = resultLogger ??= new Logger('YidaConnectionTest')
+      if (ok) logger.info(YIDA_CONNECTION_TEST_RESULT_LOG, meta)
+      else logger.warn(YIDA_CONNECTION_TEST_RESULT_LOG, meta)
+    }
+    getRequestContextStorage().exit(() => runWithLogContext({}, () => runWithRootTraceContext(write)))
+  } catch { /* diagnostic only */ }
 }
 type Run = { controller: AbortController; pending: Promise<unknown>; dependencies: Set<Promise<unknown>> }
 type VerifiedFormRead = { fingerprint: string; fieldIds: ReadonlySet<string> }
@@ -371,6 +424,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
               fieldIds: new Set(formRead.fields.filter(field => field.parentId === null).map(field => field.fieldId)),
             }
           }
+          logResult(outcome, formRead)
           return view(commandId, outcome, formRead)
         } catch (error) {
           try { checkpoint() } catch (control) { closeError(control) }
