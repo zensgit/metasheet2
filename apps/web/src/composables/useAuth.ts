@@ -38,6 +38,8 @@ type SessionBootstrapResult = {
 let sessionPromise: Promise<SessionBootstrapResult> | null = null
 let sessionToken: string | null = null
 let sessionCache: SessionBootstrapResult | null = null
+// An earlier read can finish after a different sign-in starts.
+let sessionCacheOwner: { token: string | null; identity: string | null } | null = null
 let explicitSessionRevision = 0
 let sessionIdentity: string | null = null
 let sessionWasExplicit = false
@@ -126,6 +128,7 @@ function resetSessionBootstrap(clearUserSnapshot = false, clearTenantHint = fals
   sessionPromise = null
   sessionToken = null
   sessionCache = null
+  sessionCacheOwner = null
   sessionIdentity = null
   sessionWasExplicit = false
   if (clearUserSnapshot) {
@@ -433,6 +436,7 @@ export function useAuth() {
     sessionWasExplicit = startedExplicit
     sessionPromise = (async (): Promise<SessionBootstrapResult> => {
       let resolvedToken = existingToken
+      let resolvedIdentity = startedIdentity
       const staleExplicitSession = () => startedExplicitRevision !== explicitSessionRevision
         || ((startedExplicit || Boolean(explicitSessionOrg(getToken())))
           && (resolvedToken !== getToken() || startedIdentity !== getAuthPrincipalKey()))
@@ -446,6 +450,7 @@ export function useAuth() {
         const refreshedToken = await refreshDevToken()
         if (refreshedToken && refreshedToken !== resolvedToken) {
           resolvedToken = refreshedToken
+          resolvedIdentity = getAuthPrincipalKey()
           sessionToken = refreshedToken
           response = await fetch(`${getApiBase()}/api/auth/me`, {
             headers: buildAuthHeaders(resolvedToken),
@@ -461,6 +466,7 @@ export function useAuth() {
           status: 0,
           payload: null,
         }
+        sessionCacheOwner = { token: resolvedToken, identity: resolvedIdentity }
         return sessionCache
       }
 
@@ -486,6 +492,7 @@ export function useAuth() {
           status: response.status,
           payload,
         }
+        sessionCacheOwner = { token: resolvedToken, identity: resolvedIdentity }
         return sessionCache
       }
 
@@ -496,6 +503,7 @@ export function useAuth() {
         status: response.status,
         payload,
       }
+      sessionCacheOwner = { token: resolvedToken, identity: resolvedIdentity }
       return sessionCache
     })()
 
@@ -520,6 +528,7 @@ export function useAuth() {
       status: 200,
       payload,
     }
+    sessionCacheOwner = { token, identity: sessionIdentity }
     sessionPromise = null
     persistUserSnapshot(extractSessionUser(payload))
     if (!explicitOrg) persistTenantHint(extractTenantHint(extractSessionUser(payload)))
@@ -568,7 +577,17 @@ export function useAuth() {
     return (extractSessionUser(sessionCache?.payload ?? null) as SessionUserRecord | null) ?? null
   }
 
-  async function getCurrentUserId(force = false): Promise<string | null> {
+  // Reuse a matching session or read the current user again without signing out on failure.
+  async function getCurrentUserId(force = false, options: { revalidate?: boolean } = {}): Promise<string | null> {
+    if (!force && options.revalidate === true) {
+      const token = getToken()
+      if (token && sessionCache?.ok === true && sessionCacheOwner?.token === token
+        && sessionCacheOwner.identity === getAuthPrincipalKey()) {
+        return extractUserId(extractSessionUser(sessionCache.payload))
+      }
+      const session = await bootstrapSession(true, { keepSessionOnFailure: true })
+      return session.ok ? extractUserId(extractSessionUser(session.payload)) : null
+    }
     const cached = extractUserId(getCurrentUser())
     if (cached && !force) return cached
     const session = await bootstrapSession(force)

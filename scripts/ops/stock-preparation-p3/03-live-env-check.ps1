@@ -172,6 +172,7 @@ $Spec = [ordered]@{
   'INTEGRATION_YIDA_OWNER_SEND_ENABLED'              = @('boolean', 'true-stops')
   'INTEGRATION_YIDA_MULTI_TARGET_ENABLED'            = @('boolean', 'true-stops')
   'INTEGRATION_YIDA_CONNECTION_TEST_ENABLED'         = @('boolean', 'true-stops')
+  'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED'        = @('boolean', 'true-stops')
   'RBAC_BYPASS'                                      = @('boolean', 'nonfalse-stops')
   'TASKS_ENABLED'                                    = @('boolean', 'true-stops')
   'TASKS_SCHEDULER_ENABLED'                          = @('boolean', 'true-stops')

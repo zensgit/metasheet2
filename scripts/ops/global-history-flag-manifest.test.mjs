@@ -103,6 +103,28 @@ test('INTEGRATION_YIDA_CONNECTION_TEST_ENABLED manifest entry: exact true, dange
   for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
 })
 
+// YiDa 测试连接 form-definition read (ADR adr-yida-connection-test-20261028, addendum 2026-11-23): its own
+// default-OFF switch, danger high, exact literal only, independent of the send switch, every cited file real.
+test('INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED manifest entry: exact true, danger high, independent, sources exist', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.ok(spec.purpose.includes('Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED'))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  const host = readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8')
+  assert.ok(host.includes('readFormFieldsEnablement: () => process.env.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED,'))
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
+})
+
 // YiDa 发料确认日期回写 (slice Y9a): the switch is danger high, exact literal only, read by the plugin module through
 // the exported predicate; the target list is a list (never a dependsOn). Both are read in the plugin lib, so the
 // completeness scan below covers the INTEGRATION_YIDA_ISSUE_CONFIRM_ family there (a phantom otherwise).
@@ -1175,6 +1197,27 @@ test('YiDa unbound test-target list (design baseline v2.3 D20): a list, danger h
   assert.match(readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8'), /process\.env\.INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS/)
   assert.match(readFileSync(path.join(root, 'packages/core-backend/src/integration/yida-send-approval-service.ts'), 'utf8'),
     /if \(slot === 1 \|\| unboundTargets\.has\(targetRef\)\) return/)
+})
+
+test('YiDa sheet-source switch (design baseline v2.3 D17 b, R-88): boolean, exact true, danger high, no dependsOn, every cited file real, the host index reads this exact env name', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_SHEET_SOURCE_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const near of ['TRUE', ' true', 'true ', '1', 'yes', '']) assert.equal(isActivated(spec, near), false, JSON.stringify(near))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  assert.match(readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8'),
+    /readSheetSourceEnablement: \(\) => process\.env\.INTEGRATION_YIDA_SHEET_SOURCE_ENABLED,/)
+  const runtime = readFileSync(path.join(root, 'packages/core-backend/src/integration/yida-owner-runtime.ts'), 'utf8')
+  assert.match(runtime, /function sheetSourceOn\(\): boolean \{/)
+  assert.match(runtime, /const on = flag === 'true'/)
 })
 
 test('stock-prep members page switch (ADR §11.4-11.6 S5b, R-39): boolean, exact true, danger high, sourced from the plugin predicate, same literal in the host port', () => {

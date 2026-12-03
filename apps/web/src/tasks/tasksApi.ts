@@ -740,6 +740,46 @@ export async function setParent(id: string, parentId: string | null): Promise<Se
   return { kind: 'error', status: response.status }
 }
 
+// ---- the parent picker: GET /api/tasks/:id/parent-candidates ------------------------------
+
+export interface ParentCandidate {
+  id: string
+  title: string
+}
+
+export type ParentCandidatesResult =
+  | { kind: 'ok'; items: ParentCandidate[] }
+  | { kind: 'not_found' }
+  | { kind: 'forbidden' }
+  | { kind: 'error'; status: number }
+
+function isParentCandidate(value: unknown): value is ParentCandidate {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return typeof record.id === 'string' && isPathSafeSegment(record.id) && typeof record.title === 'string'
+}
+
+/** The parent candidates of a task, each with its title. Strict: `ok` only for a 200 of exactly
+ *  `{ items: [{ id, title }] }`; other fields of a row are left out, and one malformed row makes the
+ *  whole answer an error. An id that cannot be placed in a request path reads as not found and sends
+ *  nothing. Never throws. */
+export async function getParentCandidates(id: string): Promise<ParentCandidatesResult> {
+  if (!isPathSafeSegment(id)) return { kind: 'not_found' }
+  let response: Response
+  try {
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/parent-candidates`)
+  } catch {
+    return { kind: 'error', status: 0 }
+  }
+  if (response.status === 403) return { kind: 'forbidden' }
+  if (response.status === 404) return { kind: 'not_found' }
+  if (response.status !== 200) return { kind: 'error', status: response.status }
+  const body = await safeJson(response)
+  const rows = body && typeof body === 'object' ? (body as Record<string, unknown>).items : undefined
+  if (!Array.isArray(rows) || !rows.every(isParentCandidate)) return { kind: 'error', status: 200 }
+  return { kind: 'ok', items: (rows as ParentCandidate[]).map((row) => ({ id: row.id, title: row.title })) }
+}
+
 // ---- 3.3 assignees, 3.4 completion-mode ------------------------------------------------------
 
 /** The shared success shape of `addAssignee`/`removeAssignee`/`setCompletionMode` (§3.3/§3.4):
@@ -1073,7 +1113,7 @@ export async function deleteComment(id: string, commentId: string): Promise<Comm
  *  server's own `validation` result would — never a substitute for the server's check: a caller
  *  still submits through `createComment`/`editComment`, whose 422 `validation` result is the
  *  actual source of truth. */
-const COMMENT_EDGE_TRIM_RE = /^[\p{White_Space}\u200B\u200C\u200D\uFEFF]+|[\p{White_Space}\u200B\u200C\u200D\uFEFF]+$/gu
+const COMMENT_EDGE_TRIM_RE = /^[\p{White_Space}\uFEFF\u200B-\u200D]+|[\p{White_Space}\uFEFF\u200B-\u200D]+$/gu
 
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
@@ -1527,11 +1567,20 @@ export interface TaskListEvent {
   id: string
   listId: string
   actorId: string
+  /** Present on a paged read: the list-scoped actor name, or null when the list has none.
+   *  Absent on an older response, which still uses the directory lookup. */
+  actorName?: string | null
   /** A word of the server's closed set; the client checks only that it is a string and shows an
    *  unknown word as is. */
   eventType: string
   payload: unknown
   occurredAt: string
+}
+
+/** A present list-scoped name is a string or null. Absent is allowed; any other value is not. */
+function isScopedNameField(record: object, key: string): boolean {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return true
+  return isNullableString((record as Record<string, unknown>)[key])
 }
 
 function isTaskListEvent(value: unknown): value is TaskListEvent {
@@ -1540,6 +1589,7 @@ function isTaskListEvent(value: unknown): value is TaskListEvent {
   if (typeof record.id !== 'string') return false
   if (typeof record.listId !== 'string') return false
   if (typeof record.actorId !== 'string') return false
+  if (!isScopedNameField(record, 'actorName')) return false
   if (typeof record.eventType !== 'string') return false
   if (record.payload === undefined) return false
   if (typeof record.occurredAt !== 'string') return false
@@ -1558,12 +1608,19 @@ export interface TaskListMember {
   userId: string
   role: TaskListRole
   createdAt: string
+  /** Present on a paged read: the list-scoped member name, or null when the list has none.
+   *  Absent on an older response, which still uses the directory lookup. A member write's roster
+   *  does not carry this field. */
+  displayName?: string | null
 }
 
 function isTaskListMember(value: unknown): value is TaskListMember {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
-  return typeof record.userId === 'string' && isTaskListRole(record.role) && typeof record.createdAt === 'string'
+  return typeof record.userId === 'string'
+    && isTaskListRole(record.role)
+    && typeof record.createdAt === 'string'
+    && isScopedNameField(record, 'displayName')
 }
 
 /** One row of a member write's `members` (no `createdAt`). */

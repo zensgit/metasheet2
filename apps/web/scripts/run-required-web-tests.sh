@@ -2073,7 +2073,6 @@ exec npx vitest run \
   StockPreparationUnconfirmableHold \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
-  StockPreparationYidaInitialization \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   stockPrepPermissionMatrix \
@@ -2084,8 +2083,10 @@ exec npx vitest run \
   tasks-badge.spec.ts \
   tasks-context.spec.ts \
   tasks-counts-realtime.spec.ts \
+  tasks-create-assignees.spec.ts \
   tasks-detail-m3.spec.ts \
   tasks-detail-m4.spec.ts \
+  tasks-detail-people-access.spec.ts \
   tasks-detail-view.spec.ts \
   tasks-dispatch-key.spec.ts \
   tasks-groups.spec.ts \
@@ -2097,6 +2098,7 @@ exec npx vitest run \
   tasks-nav-badge.spec.ts \
   tasks-nav-feature-gate.spec.ts \
   tasks-nav-relogin.spec.ts \
+  tasks-pagination.spec.ts \
   tasks-people-picker.spec.ts \
   tasks-record-dispatch.spec.ts \
   tasks-record-panel.spec.ts \
@@ -2133,6 +2135,7 @@ exec npx vitest run \
   webhook-target-hint \
   workflowHubView \
   xlsx-mapping \
+  yidaInitializationClient \
   yjs-document-reopen.spec.ts \
   yjs-document-resync.spec.ts \
   --reporter=dot
