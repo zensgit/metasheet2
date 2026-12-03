@@ -344,6 +344,12 @@ function group(disposition: AllowlistEntry['disposition'], reason: string, entri
 }
 
 const ALLOWLIST: AllowlistEntry[] = [
+  ...group('OUT-OF-SCOPE', 'Catalog category validation checks that a template group has a nonempty key; it does not render a member identity', [
+    ['src/approvals/defaultCatalogPresentation.ts', "typeof group.id !== 'string' || group.id.trim() === ''"],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Custom catalog categories use their template group key for grouping and as the unnamed category label; this is a template category, not a person or assignee group', [
+    ['src/approvals/defaultCatalogPresentation.ts', 'pushTrailing(`custom:${group.id}`, group.name ?? group.id, row)'],
+  ]),
   // ---- VALUES-FREE-FIXED: the pattern IS the fix (an ordinal/resolver-backed fallback, not a leak) ----
   // O-8 / F8-1 (approval member-surface locale): the ordinal is now locale-aware
   // (`成员 N` / `Member N`) — same values-free fix, the entry follows the line.
