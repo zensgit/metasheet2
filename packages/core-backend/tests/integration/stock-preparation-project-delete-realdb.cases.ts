@@ -13,7 +13,7 @@ import { registerProjectDeleteAdoptionCases } from './stock-preparation-project-
 import { defineStockPreparationProjectDeleteAuthorityRealDbCases } from './stock-preparation-project-delete-authority-realdb.cases'
 import { defineProjectDeleteConcurrencyRealDbCases } from './stock-preparation-project-delete-concurrency-realdb.cases'
 import { defineStockPreparationProjectDeleteWriterActivityRealDbCases } from './stock-preparation-project-delete-writer-activity-realdb.cases'
-import { checkProjectDeleteYjs } from './stock-preparation-project-delete-yjs-realdb.cases'
+import { checkProjectDeleteYjs, checkRelatedBatchEditYjs } from './stock-preparation-project-delete-yjs-realdb.cases'
 import { MetaSheetServer } from '../../src/index'
 import { authorizeStockPreparationProjectDeleteWithin } from '../../src/services/stock-preparation-project-delete-authority'
 import { poolManager } from '../../src/integration/db/connection-pool'
@@ -393,6 +393,32 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
         await api.patch(`/api/multitable/records/${recordId}`).send({ sheetId, data: { [fieldId]: value } }).expect(200)
       }, async (sheetId, recordId, fieldId, value) => {
         await api.post('/api/multitable/patch').send({ sheetId, changes: [{ recordId, fieldId, value }] }).expect(200)
+      })
+    }, 60000)
+
+    test('preserves new Yjs state when a bulk edit also recomputes a directly edited record', async () => {
+      const { sheetId, fields, ids: [sourceId, dependentId] } = await fixture.dedicated(newScope('yjs-related-batch'))
+      const linkId = randomUUID()
+      const lookupId = randomUUID()
+      await q(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES
+        ($1, $3, 'Linked row', 'link', $4::jsonb, 100),
+        ($2, $3, 'Linked notes', 'lookup', $5::jsonb, 101)`, [
+        linkId, lookupId, sheetId, { foreignSheetId: sheetId },
+        { linkFieldId: linkId, targetFieldId: fields.notes, foreignSheetId: sheetId },
+      ])
+      await q('INSERT INTO meta_links (field_id, record_id, foreign_record_id) VALUES ($1, $2, $3)', [
+        linkId, dependentId, sourceId,
+      ])
+      pinned.setApp(genericApp())
+      const api = request(pinned.url())
+      await checkRelatedBatchEditYjs(sourceId, dependentId, fields.notes, async () => {
+        const response = await api.post('/api/multitable/patch').send({ sheetId, changes: [
+          { recordId: sourceId, fieldId: fields.notes, value: 'source REST edit' },
+          { recordId: dependentId, fieldId: fields.notes, value: 'dependent REST edit' },
+        ] }).expect(200)
+        expect(response.body.data.records).toContainEqual({
+          recordId: dependentId, data: expect.objectContaining({ [lookupId]: ['source REST edit'] }),
+        })
       })
     }, 60000)
 

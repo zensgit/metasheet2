@@ -15,6 +15,58 @@ type Service = {
   confirm(input: Scope & Preview): Promise<unknown>
 }
 
+export async function checkRelatedBatchEditYjs(sourceId: string, recordId: string, fieldId: string, patch: () => Promise<void>) {
+  const query = poolManager.get().query.bind(poolManager.get())
+  const readRecord = async (id: string) =>
+    (await query('SELECT data FROM meta_records WHERE id=$1', [id])).rows[0]?.data ?? null
+  const restReplica = new YjsSyncService(new YjsPersistenceAdapter(db), readRecord)
+  const persistence = new YjsPersistenceAdapter(db)
+  const editingReplica = new YjsSyncService(persistence, readRecord)
+  const coldReplica = new YjsSyncService(new YjsPersistenceAdapter(db), readRecord)
+  const invalidate = createYjsInvalidator({
+    syncService: restReplica,
+    bridge: { cancelPending: vi.fn() },
+    adapter: { notifyInvalidated: vi.fn() },
+  })
+  const previous = getYjsInvalidatorForRoutes()
+  let saved = false
+  try {
+    await restReplica.getOrCreateDoc(recordId)
+    setYjsInvalidatorForRoutes(async (recordIds, owners) => {
+      await invalidate(recordIds, owners)
+      if (!recordIds.includes(sourceId) || !recordIds.includes(recordId)) return
+
+      // The batch already committed. A second replica saves a snapshot and then an incremental
+      // edit before the REST replica finishes processing the dependent lookup.
+      const doc = await editingReplica.getOrCreateDoc(recordId)
+      const notes = doc.getMap<Y.Text>('fields').get(fieldId)
+      if (!notes) throw new Error('The new document did not load the edited note')
+      expect.soft(notes.toString()).toBe('dependent REST edit')
+      // Persist explicitly so both writes complete before the related invalidation runs.
+      doc.transact(() => notes.insert(notes.length, ' + snapshot edit'), 'persistence')
+      await persistence.storeSnapshot(recordId, doc)
+      const snapshotVector = Y.encodeStateVector(doc)
+      doc.transact(() => notes.insert(notes.length, ' + incremental edit'), 'persistence')
+      await persistence.storeUpdate(recordId, Y.encodeStateAsUpdate(doc, snapshotVector), getYjsRecordOwner(doc))
+      saved = true
+    })
+    await patch()
+    expect(saved).toBe(true)
+    const { rows } = await query(
+      `SELECT (SELECT count(*)::int FROM meta_record_yjs_states WHERE record_id=$1) AS states,
+              (SELECT count(*)::int FROM meta_record_yjs_updates WHERE record_id=$1) AS updates`, [recordId],
+    )
+    expect.soft(rows[0]).toEqual({ states: 1, updates: 1 })
+    const reopened = await coldReplica.getOrCreateDoc(recordId)
+    expect(reopened.getMap('fields').get(fieldId)?.toString()).toBe('dependent REST edit + snapshot edit + incremental edit')
+  } finally {
+    setYjsInvalidatorForRoutes(previous)
+    await restReplica.destroy()
+    await editingReplica.destroy()
+    await coldReplica.destroy()
+  }
+}
+
 export async function checkProjectDeleteYjs(
   scope: Scope, service: Service, targetId: string, controlId: string, controlSheetId: string,
   recreate: () => Promise<{ sheetId: string; fields: { notes: string } }>,

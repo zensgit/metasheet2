@@ -1367,10 +1367,12 @@ export class RecordWriteService {
     // publish gate is the AFFECTED gate, NOT echo presence: the helper echoes every readable
     // linked sheet, and broadcasting on echo would fan any edit out to all of them).
     const affectedRelatedBySheet = new Map<string, { recordIds: string[]; fieldIds: Set<string> }>()
-    const relatedOwners = new Map(mirrorOwners.map(owner => [owner.recordId, owner]))
+    // A directly edited row may also be a mirror or lookup dependent in this batch.
+    // Keep its retired owner so delayed cleanup cannot purge a document opened after commit.
+    const relatedOwners = new Map([...mirrorOwners, ...committedOwners].map(owner => [owner.recordId, owner]))
     for (const record of relatedRecords) {
       if (record.affectedFieldIds.length === 0) continue
-      if (record.owner) relatedOwners.set(record.recordId, record.owner)
+      if (record.owner && !relatedOwners.has(record.recordId)) relatedOwners.set(record.recordId, record.owner)
       let group = affectedRelatedBySheet.get(record.sheetId)
       if (!group) {
         group = { recordIds: [], fieldIds: new Set<string>() }
