@@ -19,6 +19,7 @@ import type { EventBus } from '../integration/events/event-bus'
 import { withAutomationEventId } from './automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from './automation-producer-emit'
 import type { TransactionalQueryable } from './pg-transaction-guard'
+import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import { publishMultitableSheetRealtime } from './realtime-publish'
 import {
   createYjsInvalidationPostCommitHook,
@@ -416,7 +417,7 @@ export interface RecordWriteHelpers {
     sourceSheetId: string,
     updatedRecordIds: string[],
     changedFieldIds: string[],
-  ) => Promise<Array<{ sheetId: string; recordId: string; data: Record<string, unknown>; affectedFieldIds: string[] }>>
+  ) => Promise<Array<{ sheetId: string; recordId: string; data: Record<string, unknown>; affectedFieldIds: string[]; owner?: YjsRecordIncarnation }>>
   /**
    * Recalculate `formula` fields for the given just-updated records when a
    * changed field has a dependent formula (per `formula_dependencies`). Returns
@@ -837,7 +838,8 @@ export class RecordWriteService {
     if (linkWriterFencePlan) {
       assertLinkWriterFencePlanMatchesFieldGuards(linkWriterFencePlan, fieldById)
     }
-    const updates = await this.pool.transaction(async ({ query }) => {
+    const { updates, committedOwners, mirrorOwners } = await this.pool.transaction(async ({ query }) => {
+      const committedOwners: YjsRecordIncarnation[] = []
       // W0-1 L4 (canonical fence): fence FIRST — before the preWriteGuard check and every mutation — then
       // refuse if a recovery holds a durable block. Covers the bulk / AI / OAPI patch family in one place.
       // No-op & byte-identical when MULTITABLE_ENABLE_WRITER_FENCE is off. `bypassWriterBlock` is set only by
@@ -1074,7 +1076,7 @@ export class RecordWriteService {
               `UPDATE meta_records
                SET data = (data - $5::text[]) || $1::jsonb, updated_at = now(), version = version + 1, modified_by = $4
                WHERE sheet_id = $2 AND id = $3
-               RETURNING version`,
+               RETURNING version, yjs_incarnation`,
               [JSON.stringify(patch), sheetId, recordId, actorId, unsetIds],
             )
           // lock-guarded: ensureRecordNotLocked enforced per record above (set-only path)
@@ -1083,13 +1085,15 @@ export class RecordWriteService {
               `UPDATE meta_records
                SET data = data || $1::jsonb, updated_at = now(), version = version + 1, modified_by = $4
                WHERE sheet_id = $2 AND id = $3
-               RETURNING version`,
+               RETURNING version, yjs_incarnation`,
               [JSON.stringify(patch), sheetId, recordId, actorId],
             )
         if ((updateRes.rows as any[]).length === 0) {
           throw new RecordNotFoundError(`Record not found: ${recordId}`)
         }
-        const nextVersion = Number((updateRes.rows[0] as any).version)
+        const row = updateRes.rows[0] as { version: number; yjs_incarnation: string | null }
+        const nextVersion = Number(row.version)
+        committedOwners.push({ recordId, incarnation: row.yjs_incarnation })
         // After-image MUST drop the removed keys (not just the live row) so a later
         // restore-of-this-revision reproduces the absence; `changedFieldIds` lists the
         // removed ids and the revision `patch` marks each removal with the `null` sentinel.
@@ -1200,6 +1204,10 @@ export class RecordWriteService {
         updated.push({ recordId, version: nextVersion })
       }
 
+      if (this.postCommitHooks.length && source !== 'yjs-bridge') {
+        await retireYjsRecordDocuments(query, updated.map(({ recordId }) => recordId))
+      }
+
       // OAPI-2a §6: committed token-write audit, INSIDE the mutation txn → a failed insert rolls back the
       // write (fail-closed). No-op for session writes (no oapiAudit context).
       if (input.oapiAudit) {
@@ -1223,7 +1231,10 @@ export class RecordWriteService {
           await enqueueRecordEventIfDurable(asProducerTrx(query), 'multitable.record.updated', payload)
         }
       }
-      return updated
+      const mirrorIds = [...mirrorInvalidationBySheet.values()].flatMap(group => [...group.recordIds])
+      const mirrorOwners = this.postCommitHooks.length && source !== 'yjs-bridge'
+        ? await readYjsRecordOwners(query, mirrorIds) : []
+      return { updates: updated, committedOwners, mirrorOwners }
     })
 
     // -----------------------------------------------------------------------
@@ -1243,6 +1254,7 @@ export class RecordWriteService {
     if (this.postCommitHooks.length > 0 && updates.length > 0) {
       const context: RecordPostCommitContext = {
         recordIds: updates.map((update) => update.recordId),
+        committedOwners,
         sheetId,
         actorId,
         source: input.source,
@@ -1355,8 +1367,12 @@ export class RecordWriteService {
     // publish gate is the AFFECTED gate, NOT echo presence: the helper echoes every readable
     // linked sheet, and broadcasting on echo would fan any edit out to all of them).
     const affectedRelatedBySheet = new Map<string, { recordIds: string[]; fieldIds: Set<string> }>()
+    // A directly edited row may also be a mirror or lookup dependent in this batch.
+    // Keep its retired owner so delayed cleanup cannot purge a document opened after commit.
+    const relatedOwners = new Map([...mirrorOwners, ...committedOwners].map(owner => [owner.recordId, owner]))
     for (const record of relatedRecords) {
       if (record.affectedFieldIds.length === 0) continue
+      if (record.owner && !relatedOwners.has(record.recordId)) relatedOwners.set(record.recordId, record.owner)
       let group = affectedRelatedBySheet.get(record.sheetId)
       if (!group) {
         group = { recordIds: [], fieldIds: new Set<string>() }
@@ -1396,6 +1412,7 @@ export class RecordWriteService {
       for (const [relatedSheetId, group] of affectedRelatedBySheet.entries()) {
         const relatedContext: RecordPostCommitContext = {
           recordIds: group.recordIds,
+          committedOwners: group.recordIds.flatMap(id => relatedOwners.get(id) ?? []),
           sheetId: relatedSheetId,
           actorId,
           source: input.source,

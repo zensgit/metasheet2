@@ -1,3 +1,4 @@
+import { getYjsRecordOwner, lockYjsRecordSql, YjsRecordRetiredError, type YjsRecordIncarnation } from './yjs-record-incarnation'
 /**
  * Yjs → RecordWriteService bridge.
  *
@@ -46,7 +47,7 @@ export type ActorResolver = (socketId: string) => string | undefined
  * HTTP response to answer on, so this is the one place a refusal can be turned into something the editors are
  * told. Optional: with no handler the bridge counts and logs the failure, exactly as before.
  */
-export type YjsBridgeRefusalHandler = (recordId: string, error: unknown) => void | Promise<void>
+export type YjsBridgeRefusalHandler = (recordId: string, error: unknown, owner?: YjsRecordIncarnation) => void | Promise<void>
 
 /** What one connection contributed to a pending write: who it was bound to and which fields it changed. */
 export interface YjsContribution {
@@ -94,6 +95,7 @@ export class YjsContributionUndecidedError extends YjsContributionRefusedError {
 }
 
 interface PendingWrite {
+  owner?: YjsRecordIncarnation
   fields: Record<string, unknown>
   actorIds: Set<string>
   /** Keyed by origin connection ('' for an unattributable change). */
@@ -218,6 +220,9 @@ export class YjsRecordBridge {
       this.observedDocs.delete(recordId)
     }
 
+    const owner = getYjsRecordOwner(doc)
+    const previousOwner = existing && getYjsRecordOwner(existing.doc)
+    if (previousOwner && previousOwner.incarnation !== owner?.incarnation) this.cancelPending([recordId])
     const fields = doc.getMap('fields')
 
     const handler = (events: Y.YEvent<any>[], transaction: Y.Transaction) => {
@@ -260,7 +265,7 @@ export class YjsRecordBridge {
       }
 
       if (Object.keys(changedFields).length > 0) {
-        this.scheduleFlush(recordId, changedFields, actorId, originSocketId ?? null)
+        this.scheduleFlush(recordId, changedFields, actorId, originSocketId ?? null, owner)
       }
     }
 
@@ -306,6 +311,7 @@ export class YjsRecordBridge {
     changedFields: Record<string, unknown>,
     actorId: string,
     originId: string | null = null,
+    owner?: YjsRecordIncarnation,
   ): void {
     const existing = this.pendingWrites.get(recordId)
 
@@ -323,6 +329,7 @@ export class YjsRecordBridge {
     }
 
     const entry: PendingWrite = existing ?? {
+      owner,
       fields: { ...changedFields },
       actorIds: new Set([actorId]),
       contributions: new Map(),
@@ -394,7 +401,7 @@ export class YjsRecordBridge {
           this.deferPending(recordId, pending)
           return false
         }
-        return this.executePatch(recordId, fields, primaryActorId, actorIds, contributions)
+        return this.executePatch(recordId, fields, primaryActorId, actorIds, contributions, pending.owner)
       })
       .then((applied) => {
         if (applied) this._flushSuccessCount++
@@ -402,7 +409,7 @@ export class YjsRecordBridge {
       .catch((err) => {
         this._flushFailureCount++
         console.error(`[yjs-bridge] Failed to flush patch for record ${recordId}:`, err)
-        this.tellRefusal(recordId, err)
+        this.tellRefusal(recordId, err, pending.owner)
       })
       .finally(() => {
         // Whatever the outcome — written, refused, put back, void, nothing to write — the record
@@ -453,6 +460,7 @@ export class YjsRecordBridge {
     const delay = Math.min(this.deferRetryMinMs * 2 ** Math.min(older.deferrals - 1, 16), this.deferRetryMaxMs)
     const newer = this.pendingWrites.get(recordId)
     if (newer) {
+      if (older.owner?.incarnation !== newer.owner?.incarnation) return
       // Whatever waits arrived after this write was taken out, because writes of a record are taken
       // out one at a time: field by field the waiting values are the later ones and win.
       clearTimeout(newer.timer)
@@ -487,11 +495,11 @@ export class YjsRecordBridge {
   }
 
   /** Never throws and never rejects: a handler that fails is logged, the flush outcome stands. */
-  private tellRefusal(recordId: string, error: unknown): void {
+  private tellRefusal(recordId: string, error: unknown, owner?: YjsRecordIncarnation): void {
     const handler = this.refusalHandler
     if (!handler) return
     Promise.resolve()
-      .then(() => handler(recordId, error))
+      .then(() => handler(recordId, error, owner))
       .catch((handlerError) => {
         console.error(`[yjs-bridge] Refusal handler failed for record ${recordId}:`, handlerError)
       })
@@ -528,6 +536,7 @@ export class YjsRecordBridge {
     primaryActorId: string,
     allActorIds: string[],
     contributions: YjsContribution[] = [],
+    owner?: YjsRecordIncarnation,
   ): Promise<boolean> {
     // The contribution records are handed to the builder only where they are re-checked: without a
     // contribution checker the builder is called exactly as before.
@@ -536,6 +545,16 @@ export class YjsRecordBridge {
       : await this.getWriteInput(recordId, fields, primaryActorId, allActorIds)
     if (!input) return false // record context not available (e.g., deleted)
 
+    // The record may have been recreated since the debounce started or while the write waited
+    // for a sheet lock. Bind the row in the transaction that actually writes the patch.
+    if (owner) {
+      const existingGuard = input.preWriteGuard
+      input.preWriteGuard = async (query) => {
+        await existingGuard?.(query)
+        const row = await query(lockYjsRecordSql, [owner.recordId, owner.incarnation])
+        if (!row.rows.length) throw new YjsRecordRetiredError()
+      }
+    }
     const result = await this.recordWriteService.patchRecords(input)
     return result.updated.length > 0
   }
@@ -548,8 +567,13 @@ export class YjsRecordBridge {
    * invalidation and re-materialize the stale Yjs-cached values on top
    * of the just-committed REST write.
    */
-  cancelPending(recordIds: string[]): void {
+  cancelPending(recordIds: string[], owners?: YjsRecordIncarnation[]): void {
+    const targets = new Map(owners?.map(owner => [owner.recordId, owner.incarnation]))
     for (const recordId of recordIds) {
+      const observed = this.observedDocs.get(recordId)
+      const owner = (observed && getYjsRecordOwner(observed.doc))
+        ?? this.pendingWrites.get(recordId)?.owner ?? this.flushing.get(recordId)?.owner
+      if (owners && owner && targets.get(recordId) !== owner.incarnation) continue
       // A write of this record whose re-check is running right now is void as well.
       this.cancelEpochs.set(recordId, (this.cancelEpochs.get(recordId) ?? 0) + 1)
       this.wantFlush.delete(recordId)

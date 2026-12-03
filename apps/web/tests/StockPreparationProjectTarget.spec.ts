@@ -654,6 +654,102 @@ describe('PT-PANEL — the pull panel', () => {
     expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
   })
 
+  describe('shared project recreation', () => {
+    const deletionId = 'e6b82fd3-f0be-4132-9049-cb86d384f21c'
+    const state = { tenantId: SCOPE.tenantId, projectNo: PROJECT, status: 'deleted', deletionId }
+    const url = `/api/integration/stock-preparation/projects/${PROJECT}/shared-recreation?tenantId=${SCOPE.tenantId}`
+
+    function setup(get: () => Response, post: () => Response, committedOnDisconnect = false) {
+      let deleted = true
+      const sync = syncDouble([])
+      const preview = syncDouble([]).dryRun
+      vi.mocked(sync.dryRun).mockImplementation(async (projectNo, options) => {
+        if (deleted) throw new StockPreparationProjectSyncCallError(409, 'dry-run', { code: 'STOCK_PREPARATION_PROJECT_ABSENT' })
+        return preview(projectNo, options)
+      })
+      h.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+        if (path.includes('/target?')) return refused(404, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
+        expect(path).toBe(url)
+        if (init?.method !== 'POST') return get()
+        expect(JSON.parse(String(init.body))).toEqual({ deletionId })
+        if (committedOnDisconnect) deleted = false
+        const result = post()
+        deleted = !result.ok
+        return result
+      })
+      const onTarget = vi.fn()
+      const root = mount(StockPreparationProjectSyncPanel as Component, {
+        scope: SCOPE, api: sync, targetApi: createStockPreparationProjectTargetApi(SCOPE), onProjectTargetChanged: onTarget,
+      })
+      return { root, sync, onTarget }
+    }
+
+    it.each([true, false])('requires both the recreation and fresh row preview decisions (write=%s)', async write => {
+      const post = vi.fn(() => ok({ ...state, status: 'ready' }))
+      const { root, sync, onTarget } = setup(() => ok(state), post)
+      await typeAndRun(root)
+      expect(testid(root, 'stock-prep-project-sync-target-prompt')?.textContent).toContain('现有定时策略')
+      await press(root, 'stock-prep-project-sync-target-prompt-cancel')
+      expect(post).not.toHaveBeenCalled()
+      expect(sync.dryRun).toHaveBeenCalledTimes(1)
+      await typeAndRun(root)
+      await press(root, 'stock-prep-shared-recreate')
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(testid(root, 'stock-prep-project-sync-target-prompt-preview')?.textContent).toContain('5')
+      expect(sync.apply).not.toHaveBeenCalled()
+      await press(root, write ? 'stock-prep-project-sync-target-prompt-confirm' : 'stock-prep-project-sync-target-prompt-cancel')
+      expect(sync.dryRun).toHaveBeenCalledTimes(3)
+      expect(sync.apply).toHaveBeenCalledTimes(write ? 1 : 0)
+      expect(testid(root, 'stock-prep-project-recreated')).not.toBeNull()
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe(write ? 'imported' : 'not_written')
+      expect(root.textContent).not.toContain('不会再建第二张表')
+      expect(onTarget).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      () => ok({ ...state, status: 'ready', deletionId: null }),
+      () => ok({ ...state, projectNo: 'other' }),
+      () => ok({ ...state, tenantId: 'other' }),
+      () => ok({ ...state, deletionId: null }),
+      () => refused(403, 'FORBIDDEN'),
+    ])('requires a current deletion in the same tenant and project', async get => {
+      const post = vi.fn()
+      const { root, sync } = setup(get, post)
+      await typeAndRun(root)
+      expect(testid(root, 'stock-prep-shared-recreate')).toBeNull()
+      expect(testid(root, 'stock-prep-project-sync-target-notice')?.dataset.notice).toBe('shared_recreation_unavailable')
+      expect(post).not.toHaveBeenCalled()
+      expect(sync.dryRun).toHaveBeenCalledTimes(1)
+      expect(sync.apply).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      () => refused(409, 'STOCK_PREPARATION_PROJECT_RECREATE_STALE'),
+      () => ok({ ...state, status: 'ready', deletionId: 'f4ca545f-f29e-44ba-b7eb-81f092c4c8ac' }),
+    ])('stops before pulling when the acknowledgement does not confirm this deletion', async post => {
+      const { root, sync } = setup(() => ok(state), post)
+      await typeAndRun(root)
+      await press(root, 'stock-prep-shared-recreate')
+      expect(testid(root, 'stock-prep-project-sync-target-notice')?.dataset.notice).toBe('shared_recreation_unavailable')
+      expect(sync.dryRun).toHaveBeenCalledTimes(1)
+      expect(sync.apply).not.toHaveBeenCalled()
+    })
+
+    it('recovers a lost acknowledgement by rereading the same deletion before a manual write', async () => {
+      const get = vi.fn().mockImplementationOnce(() => ok(state)).mockImplementation(() => ok({ ...state, status: 'ready' }))
+      const post = vi.fn(() => { throw new TypeError('connection lost after commit') })
+      const { root, sync } = setup(get, post, true)
+      await typeAndRun(root)
+      await press(root, 'stock-prep-shared-recreate')
+      expect(get).toHaveBeenCalledTimes(2)
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(sync.apply).not.toHaveBeenCalled()
+      expect(testid(root, 'stock-prep-project-sync-target-prompt')?.dataset.prompt).toBe('write')
+      await press(root, 'stock-prep-project-sync-target-prompt-confirm')
+      expect(sync.apply).toHaveBeenCalledWith(PROJECT, 'tok_syn')
+    })
+  })
+
   it('UNREADABLE state (fix round 1): the panel stops with a plain line and 重试; the retry reads again', async () => {
     const log: string[] = []
     const { root } = mountPanel(log, [new StockPreparationProjectTargetCallError(503, 'GET', { code: 'UPSTREAM_DOWN' }), disabledError()])

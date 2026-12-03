@@ -374,6 +374,7 @@ import {
   tryResolveView as tryResolveViewShared,
   type MultitableViewConfig as SharedMultitableViewConfig,
 } from '../multitable/loaders'
+import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metadata-cache'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
 import {
@@ -559,6 +560,7 @@ import { activateCheckpoint, CheckpointUnattributableTrashError } from '../multi
 import type { QueryFn as TrustCheckpointQueryFn } from '../multitable/permission-service'
 import { applyFencedDerivedDataMerge, type DerivedMergeQueryFn } from '../multitable/derived-write-fence'
 import { normalizeAutoNumberProperty } from '../multitable/auto-number-property'
+import { readYjsRecordOwners, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
   createYjsInvalidationPostCommitHook,
   type YjsInvalidator,
@@ -899,7 +901,7 @@ type PeopleSheetPreset = {
    * UPDATE (rows it inserted are not listed — a fresh id has no Yjs state). The prepare route purges
    * their Yjs state after the transaction commits.
    */
-  rewrittenRecordIds: string[]
+  rewrittenOwners: YjsRecordIncarnation[]
 }
 
 type PeopleSheetProvisionPlan = {
@@ -4199,6 +4201,7 @@ function extractLookupRollupData(fields: UniverMetaField[], rowData: Record<stri
 }
 
 type RelatedComputedRecord = {
+  owner?: YjsRecordIncarnation
   sheetId: string
   recordId: string
   data: Record<string, unknown>
@@ -4264,17 +4267,18 @@ async function computeDependentLookupRollupRecords(
   if (recordIds.length === 0) return []
 
   const recordRes = await query(
-    'SELECT id, sheet_id, data FROM meta_records WHERE id = ANY($1::text[])',
+    'SELECT id, sheet_id, data, yjs_incarnation FROM meta_records WHERE id = ANY($1::text[])',
     [recordIds],
   )
   if (recordRes.rows.length === 0) return []
 
-  const rowsBySheet = new Map<string, UniverMetaRecord[]>()
+  const rowsBySheet = new Map<string, Array<UniverMetaRecord & { incarnation: string | null }>>()
   for (const row of recordRes.rows as any[]) {
     const sheetId = String(row.sheet_id)
     const list = rowsBySheet.get(sheetId) ?? []
     list.push({
       id: String(row.id),
+      incarnation: row.yjs_incarnation,
       version: 0,
       data: normalizeJson(row.data),
     })
@@ -4486,6 +4490,7 @@ async function computeDependentLookupRollupRecords(
       results.push({
         sheetId,
         recordId: row.id,
+        owner: { recordId: row.id, incarnation: row.incarnation },
         data: filterRecordDataByFieldIds(
           { ...extractLookupRollupData(fields, row.data), ...(recomputedFormulaData ?? {}) },
           allowedFieldIds,
@@ -4903,8 +4908,8 @@ async function loadSheetSummary(
   pool: { query: QueryFn },
   sheetId: string,
 ): Promise<{ id: string; name: string } | null> {
-  const cached = metaSheetSummaryCache.get(sheetId)
-  if (cached) return cached
+  const entry = await currentSheetMetadataEntry(pool.query.bind(pool), sheetId, metaSheetSummaryCache, sheetId)
+  if (entry.cached) return entry.cached
 
   const result = await pool.query(
     'SELECT id, name FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL',
@@ -4917,7 +4922,7 @@ async function loadSheetSummary(
     id: String(row.id),
     name: String(row.name),
   }
-  metaSheetSummaryCache.set(sheetId, sheet)
+  entry.store(sheet)
   return sheet
 }
 
@@ -4925,15 +4930,15 @@ async function loadSheetFields(
   pool: { query: QueryFn },
   sheetId: string,
 ): Promise<UniverMetaField[]> {
-  const cached = metaFieldCache.get(sheetId)
-  if (cached) return cached
+  const entry = await currentSheetMetadataEntry(pool.query.bind(pool), sheetId, metaFieldCache, sheetId)
+  if (entry.cached) return entry.cached
 
   const fieldRes = await pool.query(
     'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC',
     [sheetId],
   )
   const fields = fieldRes.rows.map((f: any) => serializeFieldRow(f))
-  metaFieldCache.set(sheetId, fields)
+  entry.store(fields)
   return fields
 }
 
@@ -6293,7 +6298,7 @@ async function ensurePeopleSheetPreset(
     }
   }
 
-  const rewrittenRecordIds: string[] = []
+  const rewrittenOwners: YjsRecordIncarnation[] = []
   if (userRows.length > 0) {
     const existingRecords = await query(
       'SELECT id, data FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC',
@@ -6350,16 +6355,17 @@ async function ensurePeopleSheetPreset(
         // above still parses) cannot take `-`, so it is replaced wholesale, as every rewrite used to be.
         // lock-exempt: internal people-directory sync — system sheet, not a user-facing record edit path.
         // revision-exempt: internal people-directory sync (UPDATE) — system sheet, not a user-content edit.
-        await query(
+        const rewritten = await query(
           `UPDATE meta_records
            SET data = (CASE WHEN jsonb_typeof(data) = 'object' THEN data - $3::text[] ELSE '{}'::jsonb END) || $1::jsonb,
                version = version + 1, updated_at = now()
-           WHERE id = $2`,
+           WHERE id = $2 RETURNING yjs_incarnation`,
           [JSON.stringify(nextData), existing.id, retiredFieldIds],
         )
         // A persisted Y.Doc of this row would still hold the old Email / Avatar / Name and win over the
         // rewritten `data` on the next open; the route purges it after COMMIT (never from in here).
-        rewrittenRecordIds.push(existing.id)
+        const row = rewritten.rows[0] as { yjs_incarnation: string | null } | undefined
+        if (row) rewrittenOwners.push({ recordId: existing.id, incarnation: row.yjs_incarnation })
       }
     }
   }
@@ -6376,7 +6382,7 @@ async function ensurePeopleSheetPreset(
       limitSingleRecord: true,
       refKind: 'user',
     },
-    rewrittenRecordIds,
+    rewrittenOwners,
   }
 }
 
@@ -7803,7 +7809,7 @@ type AppliedRevertFact = { recordId: string; version: number; fieldIds: string[]
  * (derived values are NOT restored history — they are recomputed AFTER the source commit), then
  * source-sheet true-delta realtime (+ recomputed formula keys; the shared publisher strips patch values
  * before broadcast), subscriber notifications, and related-sheet PURE-INVALIDATION fan-out (fieldIds +
- * recordIds only, no recordPatches). Returns the Yjs record-id set to invalidate.
+ * recordIds only, no recordPatches). Returns the observed owners of the recomputed related records.
  */
 const runRecoveryPostCommitSideEffects = async (
   query: QueryFn,
@@ -7812,7 +7818,7 @@ const runRecoveryPostCommitSideEffects = async (
   appliedReverts: AppliedRevertFact[],
   linkInvalidations: ExactAnchorLinkInvalidation[],
   helpers: Pick<RecordWriteHelpers, 'applyLookupRollup' | 'computeDependentLookupRollupRecords' | 'recalculateFormulaFields' | 'loadLinkValuesByRecord'>,
-): Promise<{ yjsRecordIds: string[] }> => {
+): Promise<YjsRecordIncarnation[]> => {
   const formulaByRecord = new Map<string, Record<string, unknown>>()
   let relatedRecords: RelatedComputedRecord[] = []
   try {
@@ -7928,11 +7934,7 @@ const runRecoveryPostCommitSideEffects = async (
     console.warn('[univer-meta] recovery related-sheet invalidation publish failed (non-fatal):', err)
   }
 
-  const yjsRecordIds = [
-    ...appliedReverts.map((r) => r.recordId),
-    ...[...affectedRelatedBySheet.values()].flatMap((g) => g.recordIds),
-  ]
-  return { yjsRecordIds: [...new Set(yjsRecordIds)] }
+  return relatedRecords.flatMap(record => record.affectedFieldIds.length && record.owner ? [record.owner] : [])
 }
 
 /** Internal reservation admission uses canonical fresh authority; no capture route is exposed. */
@@ -8003,6 +8005,7 @@ export function createRecoveryArchiveDerivedProcessor(database: Pick<RecoveryArc
   const authorization = createRecoveryArchiveWorkerAuthorization()
   return async (work: RecoveryArchiveDerivedWork): Promise<boolean> => {
     let notifications: Array<{ sheetId: string; recordIds: string[]; fieldIds: string[] }> = []
+    let owners: YjsRecordIncarnation[] = []
     const completed = await runRecoveryArchiveDerivedTransaction(database.transaction, work, query =>
       bindRecoveryArchiveDerivedProcessor({
         query,
@@ -8024,7 +8027,10 @@ export function createRecoveryArchiveDerivedProcessor(database: Pick<RecoveryArc
           ...createRecoveryComputedHelpers(authority.access, true),
           loadLinkValuesByRecord, parseLinkFieldConfig, normalizeJson,
         }),
-        invalidate: async groups => { notifications = groups },
+        invalidate: async groups => {
+          notifications = groups
+          if (yjsInvalidator) owners = await readYjsRecordOwners(query, groups.flatMap(group => group.recordIds))
+        },
       })(work))
     if (completed) {
       for (const group of notifications) publishMultitableSheetRealtime({
@@ -8032,7 +8038,7 @@ export function createRecoveryArchiveDerivedProcessor(database: Pick<RecoveryArc
         recordIds: group.recordIds, fieldIds: group.fieldIds,
       })
       const ids = [...new Set(notifications.flatMap(group => group.recordIds))]
-      if (yjsInvalidator && ids.length) await yjsInvalidator(ids)
+      if (yjsInvalidator && ids.length) await yjsInvalidator(ids, owners)
     }
     return completed
   }
@@ -8050,7 +8056,8 @@ export function createRecoveryArchiveWorkerCallbacks(database: Pick<RecoveryArch
       const reverted = mutations.filter((m): m is Extract<ExactAnchorAppliedMutation, { kind: 'revert' }> => m.kind === 'revert')
       const deleted = mutations.filter(m => m.kind === 'delete').map(m => m.recordId)
       const invalidations = mutations.flatMap(m => m.linkInvalidations)
-      let yjsIds = [...mutations.map(m => m.recordId), ...invalidations.flatMap(i => i.recordIds)]
+      const owners = mutations.flatMap(mutation => mutation.yjsOwners ?? [])
+      const ids = new Set([...mutations.map(m => m.recordId), ...invalidations.flatMap(link => link.recordIds)])
       if (await authorization.recheckAuthority(database.query, identity)) {
         const authority = await resolveDatabaseRecoverySheetAuthority(database.query, identity.sheetId, identity.actorId)
         const side = await runRecoveryPostCommitSideEffects(
@@ -8059,7 +8066,10 @@ export function createRecoveryArchiveWorkerCallbacks(database: Pick<RecoveryArch
           invalidations,
           { ...createRecoveryComputedHelpers(authority.access), loadLinkValuesByRecord },
         )
-        yjsIds = [...yjsIds, ...side.yjsRecordIds]
+        for (const owner of side) {
+          owners.push(owner)
+          ids.add(owner.recordId)
+        }
       } else {
         // The write committed before revocation. Invalidate IDs without reading or computing values.
         for (const target of [{ sheetId: identity.sheetId, recordIds: reverted.map(m => m.recordId), fieldIds: [] as string[] }, ...invalidations]) {
@@ -8067,7 +8077,7 @@ export function createRecoveryArchiveWorkerCallbacks(database: Pick<RecoveryArch
         }
       }
       if (deleted.length) publishMultitableSheetRealtime({ spreadsheetId: identity.sheetId, actorId: identity.actorId, source: 'multitable', kind: 'record-deleted', recordIds: deleted })
-      if (yjsInvalidator && yjsIds.length) await yjsInvalidator([...new Set(yjsIds)])
+      if (yjsInvalidator && ids.size) await yjsInvalidator([...ids], owners)
     },
   }
   return { recheckAuthority: authorization.recheckAuthority, apply, processDerivedWork: createRecoveryArchiveDerivedProcessor(database) }
@@ -13622,10 +13632,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   }
 
   /** Post-commit only. `context` labels the log line (recovery keeps its original wording). */
-  const bestEffortYjsInvalidate = async (recordIds: string[], context = 'recovery') => {
-    if (!yjsInvalidator || recordIds.length === 0) return
+  const bestEffortYjsInvalidate = async (owners: YjsRecordIncarnation[], context = 'recovery') => {
+    if (!yjsInvalidator || owners.length === 0) return
     try {
-      await yjsInvalidator(recordIds)
+      await yjsInvalidator([...new Set(owners.map(owner => owner.recordId))], owners)
     } catch (err) {
       console.warn(`[univer-meta] yjs invalidation after ${context} failed (non-fatal):`, err)
     }
@@ -13661,6 +13671,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   ) => {
     const appliedReverts: AppliedRevertFact[] = []
     const appliedDeleteIds: string[] = []
+    const owners: YjsRecordIncarnation[] = []
     const appliedLinkInvalidations: ExactAnchorLinkInvalidation[] = []
     const updatedEventPayloads: Array<Record<string, unknown> & { _eventId: string }> = []
     const deletedEventPayloads: Array<Record<string, unknown> & { _eventId: string }> = []
@@ -13669,6 +13680,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       query: QueryFn,
       mutation: ExactAnchorAppliedMutation,
     ): Promise<void> => {
+      owners.push(...(mutation.yjsOwners ?? []))
       appliedLinkInvalidations.push(...mutation.linkInvalidations)
       const { payload } = await enqueueRecoveryMutationEvent(query, sheetId, actorId, mutation)
       if (mutation.kind === 'revert') {
@@ -13711,7 +13723,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             emitRecordEventIfLegacy(eventBus, 'multitable.record.deleted', payload)
           }
         }
-        await bestEffortYjsInvalidate([...new Set([...side.yjsRecordIds, ...appliedDeleteIds])])
+        await bestEffortYjsInvalidate([...owners, ...side])
         void bestEffortPruneRecoveryBurns(database.transaction)
       } catch (error) {
         console.warn('[univer-meta] exact-anchor recovery post-commit side effects failed (non-fatal):', error)
@@ -14854,7 +14866,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // re-sync rewrote, so a persisted Y.Doc cannot re-serve their old Email / Avatar / Name. Nothing on
       // first provisioning (inserts only) or on a re-sync that rewrote nothing; a failure is logged, never
       // fails the request (same contract as the record post-commit hook).
-      await bestEffortYjsInvalidate(preset.rewrittenRecordIds, 'people-sheet sync')
+      await bestEffortYjsInvalidate(preset.rewrittenOwners, 'people-sheet sync')
 
       return res.json({ ok: true, data: { targetSheet: preset.sheet, fieldProperty: preset.fieldProperty } })
     } catch (err) {
@@ -15622,7 +15634,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       invalidateFieldCache(sheetId)
       // every live record of the sheet, not only the rewritten ones: the column changed type for all of them, and an
       // open collaborative document still holds the cell in its old representation
-      await bestEffortYjsInvalidate(result.liveRecordIds, 'field retype convert')
+      await bestEffortYjsInvalidate(result.liveRecordOwners, 'field retype convert')
       return res.json({
         ok: true,
         data: {
@@ -15690,7 +15702,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       const { result } = outcome
       invalidateFieldCache(sheetId)
-      await bestEffortYjsInvalidate(result.liveRecordIds, 'field retype undo')
+      await bestEffortYjsInvalidate(result.liveRecordOwners, 'field retype undo')
       return res.json({
         ok: true,
         data: {

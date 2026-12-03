@@ -312,6 +312,24 @@ describe('every contributor of a merged write is checked again before it is pers
 })
 
 describe('a refused write invalidates the document generation', () => {
+  it('an old invalidation keeps the replacement editor subscribed and lets its buffered edit commit', async () => {
+    const owner = { recordId: RECORD, incarnation: 'replacement' }
+    const s = current = await stage({ owner, mergeWindowMs: 1000, bridgeOptions: { maxDelayMs: 2000 } })
+    const writer = await editor(s, 'writer')
+    sendUpdate(writer, change(writer, 'f1', 'replacement edit'))
+    await until(() => s.bridge.getMetrics().pendingWriteCount === 1)
+    const doc = s.sync.getDoc(RECORD)
+    await s.invalidate([RECORD], [{ recordId: RECORD, incarnation: null }])
+    expect(s.sync.getDoc(RECORD)).toBe(doc)
+    expect(s.world.updates.get(RECORD)).toHaveLength(1)
+    expect(s.bridge.getMetrics().pendingWriteCount).toBe(1)
+    await s.bridge.flushAll()
+    await until(() => s.world.records.get(RECORD)?.f1 === 'replacement edit')
+    expect(writer.invalidated).toEqual([])
+    await s.invalidate([RECORD], [owner])
+    await until(() => writer.invalidated.length === 1)
+    expect(s.world.updates.has(RECORD)).toBe(false)
+  })
   async function refusedGeneration(): Promise<{ s: Stage }> {
     const s = current = await stage({ mergeWindowMs: 100 })
     const a = await editor(s, 'a')
