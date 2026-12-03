@@ -1054,6 +1054,63 @@ describe('ApprovalCenterView', () => {
       expect(reason()).toBeNull()
     })
 
+    it('a late success from an older count read keeps the newer zero total and the button disabled', async () => {
+      let resolveFirstCount: (value: unknown) => void = () => {}
+      const firstCount = new Promise((resolve) => { resolveFirstCount = resolve })
+      listApprovalsSpy.mockReturnValueOnce(firstCount)
+      listApprovalsSpy.mockResolvedValue({ data: [], total: 0 })
+
+      await mountView()
+      await flushUi()
+      expect(listApprovalsSpy).toHaveBeenCalledTimes(1)
+      expect(listApprovalsSpy).toHaveBeenLastCalledWith(ATTENDANCE_COUNT_QUERY)
+
+      const source = container!.querySelector('[data-testid="approval-source-filter"]') as HTMLSelectElement
+      source.value = 'platform'
+      source.dispatchEvent(new Event('change'))
+      await flushUi()
+
+      expect(listApprovalsSpy).toHaveBeenCalledTimes(2)
+      expect(listApprovalsSpy).toHaveBeenLastCalledWith(ATTENDANCE_COUNT_QUERY)
+      expect(filterButton()!.textContent).toContain('考勤待审 0')
+      expect(filterButton()!.disabled).toBe(true)
+
+      resolveFirstCount({ data: [attendanceRow('apv_a1', 'req-a1')], total: 5 })
+      await flushUi()
+
+      expect(filterButton()!.textContent).toContain('考勤待审 0')
+      expect(filterButton()!.disabled).toBe(true)
+    })
+
+    it('a late failure from an older count read keeps the newer total and the button enabled', async () => {
+      let rejectFirstCount: (reason: unknown) => void = () => {}
+      const firstCount = new Promise((_resolve, reject) => { rejectFirstCount = reject })
+      listApprovalsSpy.mockReturnValueOnce(firstCount)
+      listApprovalsSpy.mockResolvedValue({ data: [attendanceRow('apv_a1', 'req-a1')], total: 3 })
+
+      await mountView()
+      await flushUi()
+      expect(listApprovalsSpy).toHaveBeenCalledTimes(1)
+      expect(listApprovalsSpy).toHaveBeenLastCalledWith(ATTENDANCE_COUNT_QUERY)
+
+      const source = container!.querySelector('[data-testid="approval-source-filter"]') as HTMLSelectElement
+      source.value = 'platform'
+      source.dispatchEvent(new Event('change'))
+      await flushUi()
+
+      expect(listApprovalsSpy).toHaveBeenCalledTimes(2)
+      expect(listApprovalsSpy).toHaveBeenLastCalledWith(ATTENDANCE_COUNT_QUERY)
+      expect(filterButton()!.textContent).toContain('考勤待审 3')
+      expect(filterButton()!.disabled).toBe(false)
+
+      rejectFirstCount(new Error('API error: 403'))
+      await flushUi()
+
+      expect(filterButton()!.textContent).toContain('考勤待审 3')
+      expect(filterButton()!.disabled).toBe(false)
+      expect(reason()).toBeNull()
+    })
+
     it('nothing pending: the button is disabled and says why', async () => {
       listApprovalsSpy.mockResolvedValue({ data: [], total: 0 })
 
