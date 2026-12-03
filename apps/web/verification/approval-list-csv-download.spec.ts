@@ -107,6 +107,13 @@ async function openHarness(page: Page, csv: CsvFixture): Promise<Interception> {
           body: csv.body,
         })
       }
+      // The attendance entry reads a separate pending count through the same list endpoint.
+      // Keep its response independent from the rows whose filters drive the CSV export.
+      if (url.searchParams.get('workflowKey') === 'attendance.request'
+        && url.searchParams.get('tab') === 'pending'
+        && url.searchParams.get('pageSize') === '1') {
+        return route.fulfill(json({ data: [], total: 0 }))
+      }
       seen.listRequests.push(url.searchParams)
       return route.fulfill(json({ data: [listRow('apv_export_1', ROW_TITLE)], total: 1 }))
     }
