@@ -2,9 +2,11 @@ import { createRequire } from 'node:module'
 import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import type { Request, Response } from 'express'
-import { describe, expect, it, vi } from 'vitest'
+import winston from 'winston'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { runWithRequestContext } from '../../src/context/request-context'
 import {
-  createYidaConnectionTestRuntime, type YidaConnectionTestInput, type YidaConnectionTestRuntimeBinding,
+  createYidaConnectionTestRuntime, YIDA_CONNECTION_TEST_RESULT_LOG, type YidaConnectionTestInput, type YidaConnectionTestRuntimeBinding,
 } from '../../src/integration/yida-connection-test-runtime'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
@@ -117,7 +119,30 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     expect(await pair.runtime.test(actor, input())).toEqual({ ...base('upstream_rejected'), formRead: { outcome: 'not_attempted', fields: [] } })
     expect(pair.fetchCalls.map(call => call.url)).toEqual([DINGTALK_OAUTH_ENDPOINT])
     const read = await active({ respondDefinitions: () => new Response('{"code":"Forbidden"}', { status: 403 }) })
-    expect(await read.runtime.test(actor, input())).toEqual({ ...base(), formRead: { outcome: 'upstream_rejected', fields: [] } })
+    expect(await read.runtime.test(actor, input())).toEqual({ ...base(), formRead: { outcome: 'upstream_rejected', fields: [],
+      rejection: { category: 'permission_denied', httpStatus: 403, code: 'Forbidden', subcode: null } } })
+  })
+  // Issue #7062: the refusal reason reaches the view as a closed, values-free record.
+  it.each([
+    [403, { code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied' }, 'permission_denied', 'Forbidden.AccessDenied.AccessTokenPermissionDenied'],
+    [400, { code: 'InvalidParameter' }, 'invalid_request', 'InvalidParameter'],
+    [404, {}, 'not_found', null],
+    [429, { code: 'Throttling.Api' }, 'throttled', 'Throttling.Api'],
+  ])('issue #7062: HTTP %i keeps its category and code in the view, never the message', async (status, fields, category, code) => {
+    const f = await active({ respondDefinitions: () => new Response(JSON.stringify({ ...fields, message: 'synthetic-upstream-message' }), { status }) })
+    const result = await f.runtime.test(actor, input())
+    expect(result.formRead).toEqual({ outcome: 'upstream_rejected', fields: [], rejection: { category, httpStatus: status, code, subcode: null } })
+    expect(Object.isFrozen(result.formRead?.rejection)).toBe(true)
+    expect(JSON.stringify(result)).not.toMatch(/synthetic-upstream-message|synthetic-access-token|synthetic-system-token|synthetic-user|synthetic-secret/u)
+    expect(f.fetchCalls).toHaveLength(2)
+  })
+  it('issue #7062: an older plugin receipt without a rejection still parses (the generic copy stays on the page)', async () => {
+    const binding = Object.freeze({ createConnectionProbe: () => Object.freeze({
+      async probe() { return Object.freeze({ outcome: 'ok' }) },
+      async probeForm() { return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected' }) }) },
+    }) })
+    const f = await active({ binding: binding as unknown as YidaConnectionTestRuntimeBinding })
+    expect(await f.runtime.test(actor, input())).toEqual({ ...base(), formRead: { outcome: 'upstream_rejected', fields: [] } })
   })
   it.each([
     ['path traversal appType', { ...form(), appType: 'APP/../x' }],
@@ -151,6 +176,18 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     ['form read after a rejected pair', { outcome: 'upstream_rejected', form: Object.freeze({ outcome: 'upstream_rejected' }) }],
     ['field with an extra key', { outcome: 'ok', form: Object.freeze({ outcome: 'ok', fields: Object.freeze([Object.freeze({ fieldId: 'textField_a', label: '', componentName: 'TextField', parentId: null, value: 'x' })]) }) }],
     ['unfrozen form', { outcome: 'ok', form: { outcome: 'not_attempted' } }],
+    ['rejection on an unreachable read', { outcome: 'ok', form: Object.freeze({ outcome: 'unreachable',
+      rejection: Object.freeze({ category: 'server_error', httpStatus: 500, code: null, subcode: null }) }) }],
+    ['rejection with an unknown category', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
+      rejection: Object.freeze({ category: 'other', httpStatus: 400, code: null, subcode: null }) }) }],
+    ['rejection with free text as code', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
+      rejection: Object.freeze({ category: 'invalid_request', httpStatus: 400, code: 'user synthetic not found', subcode: null }) }) }],
+    ['rejection with an extra message key', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
+      rejection: Object.freeze({ category: 'invalid_request', httpStatus: 400, code: null, subcode: null, message: 'x' }) }) }],
+    ['unfrozen rejection', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
+      rejection: { category: 'invalid_request', httpStatus: 400, code: null, subcode: null } }) }],
+    ['rejection with a bad status', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
+      rejection: Object.freeze({ category: 'invalid_request', httpStatus: 4000, code: null, subcode: null }) }) }],
   ])('a malformed plugin receipt (%s) is UNAVAILABLE and nothing of it reaches the view', async (_name, receipt) => {
     const binding = Object.freeze({ createConnectionProbe: () => Object.freeze({
       async probe() { return Object.freeze({ outcome: 'ok' }) },
@@ -158,6 +195,71 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     }) })
     const f = await active({ binding: binding as unknown as YidaConnectionTestRuntimeBinding })
     await rejected(f.runtime.test(actor, input()), 'UNAVAILABLE')
+  })
+})
+
+// Issue #7062: the owner HTTP context rewrites ordinary log lines to YIDA_OWNER_HTTP_{LEVEL}; the result line is written
+// outside it, with the server correlation id and closed outcome fields only.
+describe('YiDa connection test — result log line (issue #7062)', () => {
+  // Spy where every Logger level method hands its (level, message, meta) to winston, i.e. after the owner-surface
+  // rewrite would have happened and independent of the test LOG_LEVEL.
+  type Line = { level: unknown; message: unknown; meta: Record<string, unknown> }
+  let lines: Line[]
+  beforeEach(() => {
+    lines = []
+    vi.spyOn(winston.Logger.prototype, 'log').mockImplementation(function (this: winston.Logger, level: unknown, message: unknown, meta?: unknown) {
+      lines.push({ level, message, meta: (meta ?? {}) as Record<string, unknown> })
+      return this
+    } as never)
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+  const CORRELATION = '6f1c2b1e-0000-4000-8000-00000000c0de'
+  const inOwnerContext = <T>(work: () => Promise<T>) => runWithRequestContext({ correlationId: CORRELATION,
+    privateObservationSurface: 'yida-owner-http', userId: 'synthetic-owner', tenantId: 'synthetic-tenant' }, work)
+  const resultLines = () => lines.filter(line => line.message === YIDA_CONNECTION_TEST_RESULT_LOG)
+
+  it('a rejected read logs category, status and code with the correlation id; no private value', async () => {
+    const f = await active({ respondDefinitions: () => new Response(JSON.stringify({
+      code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied', message: 'synthetic-upstream-message', requestid: 'synthetic-request-id' }), { status: 403 }) })
+    await inOwnerContext(() => f.runtime.test(actor, input()))
+    const found = resultLines()
+    expect(found).toHaveLength(1)
+    expect(found[0].level).toBe('warn')
+    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'upstream_rejected',
+      rejectionCategory: 'permission_denied', upstreamHttpStatus: 403,
+      upstreamCode: 'Forbidden.AccessDenied.AccessTokenPermissionDenied', upstreamSubcode: null })
+    expect(lines.some(line => line.message === 'YIDA_OWNER_HTTP_WARN' || line.message === 'YIDA_OWNER_HTTP_INFO')).toBe(false)
+    const text = JSON.stringify(lines)
+    for (const secret of ['synthetic-upstream-message', 'synthetic-request-id', 'synthetic-access-token', 'synthetic-system-token',
+      'synthetic-user', 'synthetic-app', 'synthetic-secret', 'APP_SYNTHETIC01', 'FORM-SYNTHETIC-01', 'synthetic-owner', 'synthetic-tenant']) {
+      expect(text).not.toContain(secret)
+    }
+  })
+  it('a successful read logs one info line without rejection fields', async () => {
+    const f = await active()
+    await inOwnerContext(() => f.runtime.test(actor, input()))
+    const found = resultLines()
+    expect(found).toHaveLength(1)
+    expect(found[0].level).toBe('info')
+    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok' })
+  })
+  it('outside a request the correlation id is null; a non-UUID correlation id is never copied', async () => {
+    const f = await active({ respondDefinitions: () => new Response('{}', { status: 500 }) })
+    await f.runtime.test(actor, input())
+    expect(resultLines().map(line => line.meta.correlation_id)).toEqual([null])
+    lines.length = 0
+    const g = await active()
+    await runWithRequestContext({ correlationId: 'synthetic-free-text correlation' }, () => g.runtime.test(actor, input()))
+    expect(resultLines().map(line => line.meta.correlation_id)).toEqual([null])
+  })
+  it('a rejected pair logs outcome and not_attempted; a refusal before the exchange logs nothing', async () => {
+    const pair = await active({ respondToken: () => new Response('{}', { status: 401 }) })
+    await inOwnerContext(() => pair.runtime.test(actor, input()))
+    expect(resultLines().map(line => [line.meta.outcome, line.meta.formReadOutcome])).toEqual([['upstream_rejected', 'not_attempted']])
+    lines.length = 0
+    const off = await active({ formEnablement: 'false' })
+    await rejected(inOwnerContext(() => off.runtime.test(actor, input())), 'DISABLED')
+    expect(resultLines()).toHaveLength(0)
   })
 })
 
@@ -224,6 +326,25 @@ describe('YiDa connection test — form-definition read (HTTP contract)', () => 
     const f = port(base(), true)
     expect((await dispatch('POST', '/initialization/connection-test', { ...body(false), form: bad }, f.value)).status).toBe(400)
     expect(f.calls).toHaveLength(0)
+  })
+  it('issue #7062: a closed rejection passes through the router; a malformed one is refused', async () => {
+    const rejection = { category: 'permission_denied', httpStatus: 403, code: 'Forbidden.AccessDenied', subcode: null }
+    const view = { ...base(), formRead: { outcome: 'upstream_rejected', fields: [], rejection } }
+    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value))
+      .toEqual({ status: 200, result: { ok: true, data: view } })
+    for (const bad of [
+      { ...rejection, message: 'synthetic-upstream-message' },
+      { ...rejection, category: 'other' },
+      { ...rejection, code: 'has space' },
+      { ...rejection, httpStatus: '403' },
+    ]) {
+      const refused = await dispatch('POST', '/initialization/connection-test', body(),
+        port({ ...base(), formRead: { outcome: 'upstream_rejected', fields: [], rejection: bad } }, true).value)
+      expect(refused.status).toBe(503)
+    }
+    const misplaced = await dispatch('POST', '/initialization/connection-test', body(),
+      port({ ...base(), formRead: { outcome: 'timeout', fields: [], rejection } }, true).value)
+    expect(misplaced.status).toBe(503)
   })
   it('a port view with a malformed field is refused (no field text leaks through an unchecked shape)', async () => {
     const f = port({ ...base(), formRead: { outcome: 'ok', fields: [{ ...fields[0], value: 'x' }] } }, true)

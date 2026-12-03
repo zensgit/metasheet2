@@ -70,6 +70,15 @@ export interface YidaFormFieldDefinition {
   readonly componentName: string
   readonly parentId: string | null
 }
+/** Issue #7062: why DingTalk refused the field read; values-free (category, HTTP status, DingTalk code identifiers). */
+export type YidaFormReadRejectionCategory = 'permission_denied' | 'auth_failed' | 'invalid_request' | 'not_found'
+  | 'throttled' | 'server_error' | 'unexpected_response'
+export interface YidaFormReadRejection {
+  readonly category: YidaFormReadRejectionCategory
+  readonly httpStatus: number | null
+  readonly code: string | null
+  readonly subcode: string | null
+}
 export interface YidaConnectionTestResult {
   readonly commandId: string
   readonly mode: 'candidate' | 'saved'
@@ -79,7 +88,9 @@ export interface YidaConnectionTestResult {
   readonly externalWriteAttempted: false
   readonly canSend: false
   /** Present exactly when the request named a form. */
-  readonly formRead?: Readonly<{ outcome: YidaFormReadOutcome; fields: readonly YidaFormFieldDefinition[] }>
+  readonly formRead?: Readonly<{ outcome: YidaFormReadOutcome; fields: readonly YidaFormFieldDefinition[]
+    /** Only with outcome 'upstream_rejected', when the server reports it. */
+    rejection?: YidaFormReadRejection }>
 }
 /** Issue #7066: one named connection of one YiDa application, as the browser sees it (never any credential). */
 export interface YidaSavedConnection {
@@ -183,11 +194,29 @@ function state(value: unknown, expectedCommand: string | null): YidaInitializati
 }
 const formReadOutcomes: readonly string[] = [...connectionTestOutcomes, 'not_attempted']
 const fieldIdPattern = /^[A-Za-z0-9_-]{1,128}$/u, componentPattern = /^[A-Za-z][A-Za-z0-9]{0,63}$/u
+const rejectionCategories: readonly string[] = ['permission_denied', 'auth_failed', 'invalid_request', 'not_found',
+  'throttled', 'server_error', 'unexpected_response']
+const upstreamCodePattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u
+function rejection(value: unknown): YidaFormReadRejection {
+  const row = object(value, ['category', 'httpStatus', 'code', 'subcode'])
+  if (typeof row.category !== 'string' || !rejectionCategories.includes(row.category)) invalid()
+  if (row.httpStatus !== null && (typeof row.httpStatus !== 'number' || !Number.isInteger(row.httpStatus)
+    || row.httpStatus < 100 || row.httpStatus > 599)) invalid()
+  for (const key of ['code', 'subcode']) {
+    const code = row[key]
+    if (code !== null && (typeof code !== 'string' || !upstreamCodePattern.test(code))) invalid()
+  }
+  return Object.freeze({ category: row.category as YidaFormReadRejectionCategory, httpStatus: row.httpStatus as number | null,
+    code: row.code as string | null, subcode: row.subcode as string | null })
+}
 function formRead(value: unknown, pairOutcome: unknown): NonNullable<YidaConnectionTestResult['formRead']> {
-  const row = object(value, ['outcome', 'fields'])
+  const withRejection = !!value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'rejection')
+  const row = object(value, withRejection ? ['outcome', 'fields', 'rejection'] : ['outcome', 'fields'])
   if (typeof row.outcome !== 'string' || !formReadOutcomes.includes(row.outcome) || !Array.isArray(row.fields)
     || row.fields.length > 256 || (row.outcome !== 'ok' && row.fields.length !== 0)
-    || (pairOutcome !== 'ok') !== (row.outcome === 'not_attempted')) invalid()
+    || (pairOutcome !== 'ok') !== (row.outcome === 'not_attempted')
+    || (withRejection && row.outcome !== 'upstream_rejected')) invalid()
+  const reason = withRejection ? rejection(row.rejection) : undefined
   const seen = new Set<string>()
   const fields = row.fields.map((item) => {
     const field = object(item, ['fieldId', 'label', 'componentName', 'parentId'])
@@ -198,7 +227,8 @@ function formRead(value: unknown, pairOutcome: unknown): NonNullable<YidaConnect
     seen.add(field.fieldId)
     return Object.freeze({ fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId as string | null })
   })
-  return Object.freeze({ outcome: row.outcome as YidaFormReadOutcome, fields: Object.freeze(fields) })
+  return Object.freeze({ outcome: row.outcome as YidaFormReadOutcome, fields: Object.freeze(fields),
+    ...(reason === undefined ? {} : { rejection: reason }) })
 }
 function connectionTestResult(value: unknown, expectedCommand: string | null, formRequested = false): YidaConnectionTestResult {
   const row = object(value, ['commandId', 'mode', 'outcome', 'tokenIssued', 'tokenRetained', 'externalWriteAttempted', 'canSend',

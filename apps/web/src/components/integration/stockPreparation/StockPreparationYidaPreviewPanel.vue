@@ -151,8 +151,9 @@ import { buildYidaProjectAllocationPreview, YidaAllocationError, type YidaProjec
 import { exportYidaRuleTemplate } from '../../../../../../plugins/plugin-integration-core/lib/yida-rule-template.mjs'
 import StockPreparationYidaOwnerSendPanel from './StockPreparationYidaOwnerSendPanel.vue'
 import { createYidaInitializationClient, YidaInitializationClientError, yidaCredentialHasInnerBlank,
-  type YidaConnectionTestOutcome, type YidaConnectionTestForm, type YidaConnectionTestResult, type YidaFormFieldDefinition, type YidaInitializationMaterial,
-  type YidaInitializationState, type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
+  type YidaConnectionTestOutcome, type YidaConnectionTestForm, type YidaConnectionTestResult, type YidaFormFieldDefinition,
+  type YidaFormReadRejection, type YidaFormReadRejectionCategory, type YidaInitializationMaterial, type YidaInitializationState,
+  type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
 import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwner'
 import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS,
   stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
@@ -327,6 +328,23 @@ const shownOutcome = computed(() => {
 const shownFormOutcome = computed(() => formFieldsReadOn.value && shownOutcome.value !== '' ? formRead.value?.outcome ?? '' : '')
 const currentFormReadOk = computed(() => shownOutcome.value === 'ok' && shownFormOutcome.value === 'ok')
 const formReadBlocksPreview = computed(() => state.value?.status === 'ready' && formFieldsReadOn.value && !currentFormReadOk.value)
+// Issue #7062: name the refusal class DingTalk gave, plus its HTTP status and error code (values-free), so the owner
+// knows which of appKey permission / systemToken / userId / appType / formUuid to check first.
+const formReadRejectionHints: Readonly<Record<YidaFormReadRejectionCategory, string>> = Object.freeze({
+  permission_denied: '钉钉拒绝了读取表单字段：权限不足。先查钉钉开发者后台这个应用是否已开通「宜搭表单数据读权限」（开通后要等审批生效）；若已开通，再查 userId 是否有这个宜搭应用的权限（建议用宜搭应用管理员）。',
+  auth_failed: '钉钉拒绝了读取表单字段：访问令牌无效。appKey/appSecret 刚换到了令牌，多半是钉钉侧临时问题，请稍后重试；反复出现请联系钉钉支持并附上下面的错误码。',
+  invalid_request: '钉钉拒绝了读取表单字段：请求参数不对。请逐项核对 systemToken（宜搭应用设置里复制，首尾无空格）、userId（钉钉用户 userId，不是手机号或 unionId）、appType（APP_ 开头）、formUuid（FORM- 开头）。',
+  not_found: '钉钉拒绝了读取表单字段：找不到这张表单或应用。请核对 appType 和 formUuid 是否来自同一个宜搭应用，表单是否已发布、未删除。',
+  throttled: '钉钉拒绝了读取表单字段：调用太频繁被限流。请等一分钟后再试。',
+  server_error: '钉钉拒绝了读取表单字段：钉钉服务端出错。与填写的值无关，请稍后重试。',
+  unexpected_response: '钉钉的应答不是预期的表单字段格式（可能是代理页面、表单字段过多或接口格式变化）。请把下面的错误码交给实施人员。',
+})
+function formReadRejectionCopy(rejection: YidaFormReadRejection | undefined): string {
+  if (!rejection) return '钉钉拒绝了读取表单字段：常见原因是钉钉应用没有开通「宜搭表单数据读权限」、systemToken 或 userId 不对、appType/formUuid 填错，或 userId 没有这个宜搭应用的权限；系统无法区分。'
+  const detail = [rejection.httpStatus === null ? '' : `HTTP ${rejection.httpStatus}`,
+    rejection.code === null ? '' : `错误码 ${rejection.code}`, rejection.subcode === null ? '' : `子错误码 ${rejection.subcode}`].filter(Boolean)
+  return detail.length > 0 ? `${formReadRejectionHints[rejection.category]}（${detail.join('，')}）` : formReadRejectionHints[rejection.category]
+}
 const formReadCopy = computed(() => {
   const read = formRead.value
   if (!read) return ''
@@ -335,7 +353,7 @@ const formReadCopy = computed(() => {
     return `已读到这张表单的 ${read.fields.length} 个字段（可映射 ${usable} 个），第 2 步可直接选择。这也说明 systemToken、userId、appType、formUuid 能读取这张表单；写入权限要到首次发送才验证。`
   }
   if (read.outcome === 'not_attempted') return 'appKey/appSecret 没通过，未读取表单字段。'
-  if (read.outcome === 'upstream_rejected') return '钉钉拒绝了读取表单字段：常见原因是钉钉应用没有开通「宜搭表单数据读权限」、systemToken 或 userId 不对、appType/formUuid 填错，或 userId 没有这个宜搭应用的权限；系统无法区分。'
+  if (read.outcome === 'upstream_rejected') return formReadRejectionCopy(read.rejection)
   if (read.outcome === 'unreachable') return '读取表单字段时连不上钉钉；与凭据无关，可稍后重试。'
   return '读取表单字段超时（12 秒内没有应答）；可稍后重试。'
 })

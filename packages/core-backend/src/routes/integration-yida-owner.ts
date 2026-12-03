@@ -361,10 +361,23 @@ function savedConnectionList(value: unknown) {
 }
 const connectionTestOutcomes = ['ok', 'upstream_rejected', 'unreachable', 'timeout']
 const formReadOutcomes = ['ok', 'upstream_rejected', 'unreachable', 'timeout', 'not_attempted']
+const formReadRejectionCategories = ['permission_denied', 'auth_failed', 'invalid_request', 'not_found', 'throttled',
+  'server_error', 'unexpected_response']
+const UPSTREAM_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u
+// Issue #7062: closed, values-free reason for a refused field read (category, HTTP status, DingTalk code identifiers).
+function formReadRejection(value: unknown) {
+  const row = record(value, ['category', 'httpStatus', 'code', 'subcode'])
+  if (typeof row.category !== 'string' || !formReadRejectionCategories.includes(row.category)
+    || (row.httpStatus !== null && (!Number.isInteger(row.httpStatus) || (row.httpStatus as number) < 100 || (row.httpStatus as number) > 599))) fail()
+  for (const key of ['code', 'subcode']) if (row[key] !== null && (typeof row[key] !== 'string' || !UPSTREAM_CODE.test(row[key] as string))) fail()
+  return { category: row.category, httpStatus: row.httpStatus as number | null, code: row.code as string | null, subcode: row.subcode as string | null }
+}
 function formReadView(value: unknown) {
-  const row = record(value, ['outcome', 'fields'])
+  const row = record(value, ['outcome', 'fields'], ['rejection'])
   if (typeof row.outcome !== 'string' || !formReadOutcomes.includes(row.outcome) || !Array.isArray(row.fields)
-    || row.fields.length > 256 || (row.outcome !== 'ok' && row.fields.length !== 0)) fail()
+    || row.fields.length > 256 || (row.outcome !== 'ok' && row.fields.length !== 0)
+    || (Object.hasOwn(row, 'rejection') && row.outcome !== 'upstream_rejected')) fail()
+  const rejection = Object.hasOwn(row, 'rejection') ? formReadRejection(row.rejection) : undefined
   const seen = new Set<string>()
   const fields = row.fields.map(item => {
     const field = record(item, ['fieldId', 'label', 'componentName', 'parentId'])
@@ -375,7 +388,7 @@ function formReadView(value: unknown) {
     seen.add(field.fieldId)
     return { fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId }
   })
-  return { outcome: row.outcome, fields }
+  return { outcome: row.outcome, fields, ...(rejection === undefined ? {} : { rejection }) }
 }
 function connectionTestView(value: unknown, commandId: string, formRequested = false, mode: 'candidate' | 'saved' = 'candidate') {
   const row = record(value, ['commandId', 'mode', 'outcome', 'tokenIssued', 'tokenRetained', 'externalWriteAttempted', 'canSend'],
