@@ -86,9 +86,9 @@ const typedArrayByteLength = Object.getOwnPropertyDescriptor(Object.getPrototype
 // RESPONSE: non-2xx, redirect, malformed or unexpected body. UNAVAILABLE: no answer at all.
 const FORM_OUTCOME_BY_READ = Object.freeze({ RESPONSE: 'upstream_rejected', TOO_LARGE: 'upstream_rejected', UNAVAILABLE: 'unreachable' })
 const readErrors = new WeakMap()
-function readFail(kind, answer) {
+function readFail(kind, answer, parseFailure) {
   const error = new Error('YiDa form definition read failed')
-  readErrors.set(error, { kind, answer })
+  readErrors.set(error, { kind, answer, parseFailure })
   throw error
 }
 
@@ -183,7 +183,7 @@ function labelOf(value) {
 }
 function componentOf(name, answer) {
   if (typeof name !== 'string' || !name || name.length > 64 || name.trim() !== name || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(name)) {
-    readFail('RESPONSE', answer)
+    readFail('RESPONSE', answer, 'component_type')
   }
   if (COMPONENT.test(name)) return name
   // The definitions API can return a display name, including a generic “文本组件”.
@@ -192,17 +192,20 @@ function componentOf(name, answer) {
 }
 function definitionFields(text, answer) {
   let parsed
-  try { parsed = JSON.parse(text) } catch { readFail('RESPONSE', answer) }
-  if (!plainObject(parsed) || !Array.isArray(parsed.result)) readFail('RESPONSE', answer)
-  if (parsed.result.length > FORM_MAX_FIELDS) readFail('TOO_LARGE', answer)
+  try { parsed = JSON.parse(text) } catch { readFail('RESPONSE', answer, 'invalid_json') }
+  if (!plainObject(parsed) || !Object.hasOwn(parsed, 'result')) readFail('RESPONSE', answer, 'result_missing')
+  if (!Array.isArray(parsed.result)) readFail('RESPONSE', answer, 'result_type')
+  if (parsed.result.length > FORM_MAX_FIELDS) readFail('TOO_LARGE', answer, 'field_limit')
   const seen = new Set()
   const fields = []
   for (const item of parsed.result) {
-    if (!plainObject(item) || typeof item.fieldId !== 'string' || !FIELD_ID.test(item.fieldId)
-      || seen.has(item.fieldId)) readFail('RESPONSE', answer)
+    if (!plainObject(item)) readFail('RESPONSE', answer, 'entry_type')
+    if (item.fieldId === undefined || item.fieldId === null || item.fieldId === '') readFail('RESPONSE', answer, 'field_id_missing')
+    if (typeof item.fieldId !== 'string' || !FIELD_ID.test(item.fieldId)) readFail('RESPONSE', answer, 'field_id_invalid')
+    if (seen.has(item.fieldId)) readFail('RESPONSE', answer, 'duplicate_field_id')
     seen.add(item.fieldId)
     const parentId = item.parentId === '' ? null : item.parentId ?? null
-    if (parentId !== null && typeof parentId !== 'string') readFail('RESPONSE', answer)
+    if (parentId !== null && typeof parentId !== 'string') readFail('RESPONSE', answer, 'parent_type')
     // A child of a container whose ID we cannot represent must never become a top-level mapping.
     if (parentId !== null && !FIELD_ID.test(parentId)) continue
     fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label), componentName: componentOf(item.componentName, answer), parentId }))
@@ -339,7 +342,9 @@ function createConnectionProbe(options) {
           if (outcome !== 'upstream_rejected') return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome }) })
           const privateValues = [pair.appKey, pair.appSecret, target.systemToken, target.userId,
             target.appType, target.formUuid, accessToken]
-          return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome, rejection: rejection(failed.answer, privateValues) }) })
+          const detail = rejection(failed.answer, privateValues)
+          return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome, rejection: detail,
+            ...(detail.category === 'unexpected_response' && failed.parseFailure ? { parseFailure: failed.parseFailure } : {}) }) })
         }
         fail('UNAVAILABLE')
       } finally { accessToken = undefined }
