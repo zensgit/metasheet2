@@ -8,6 +8,7 @@ import { resolveMentionDisplayField, resolvePrimaryField } from '../src/multitab
 import { recordLabel } from '../src/multitable/utils/meta-record-labels'
 import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
 import type { MetaField } from '../src/multitable/types'
+import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
 
 const showErrorSpy = vi.fn()
 const showSuccessSpy = vi.fn()
@@ -3470,6 +3471,91 @@ describe('MultitableWorkbench view wiring', () => {
     expect(workbenchMock.client.submitForm).toHaveBeenCalledWith('view_form', expect.objectContaining({
       recordId: recordB.id, expectedVersion: 9,
     }))
+  })
+
+  it.each([
+    ['a silent account switch', 'link'],
+    ['a rejected save after an account switch', 'person'],
+    ['an observed account round trip', 'link'],
+    ['a tenant switch for the same account', 'person'],
+    ['a token refresh for the same account', 'link'],
+    ['an incomplete session switch at confirmation', 'person'],
+  ] as const)('settles a form picker save under %s', async (change, kind) => {
+    const keys = ['auth_token', EXPLICIT_SESSION_ORG_KEY, 'tenantId']
+    const previous = keys.map((key) => localStorage.getItem(key))
+    const token = (sub: string, serial: number) => `test.${btoa(JSON.stringify({ sub, serial }))}.test`
+    const first = token('picker-a', 1)
+    try {
+      localStorage.setItem('auth_token', first)
+      localStorage.setItem('tenantId', 'org-a')
+      localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+      const recordId = 'rec_1'
+      const fieldId = kind === 'link' ? 'fld_parts' : 'fld_owner'
+      const picked = kind === 'link' ? 'rec_part_1' : 'user_jamie'
+      const summaries = kind === 'link' ? gridMock.linkSummaries : gridMock.personSummaries
+      const original = [{ id: 'original', display: 'Original' }]
+      summaries.value[recordId] = { [fieldId]: original }
+      workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+      workbenchMock.client.loadFormContext.mockResolvedValue({
+        fields: [{ id: fieldId, name: 'Selection', type: kind }],
+        record: { id: recordId, version: 9, data: { [fieldId]: ['original'] } },
+        rowActions: { canEdit: true, canDelete: true, canComment: true },
+      })
+      let finish!: () => void
+      workbenchMock.client.patchRecords.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => change === 'a rejected save after an account switch'
+          ? reject(new Error('Old picker failed')) : resolve({ updated: [{ recordId, version: 10 }] })
+      }))
+      mountWorkbench({ viewId: 'view_form', recordId })
+      await flushUi(8)
+      const shown = formStubSeen.record
+      container!.querySelector<HTMLButtonElement>(`[data-form-open-${kind}-picker]`)!.click()
+      await flushUi()
+      showErrorSpy.mockClear()
+      showSuccessSpy.mockClear()
+      if (change === 'an incomplete session switch at confirmation') {
+        localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing' }))
+      }
+      container!.querySelector<HTMLButtonElement>(`[data-${kind}-picker-confirm="true"]`)!.click()
+      await flushUi()
+      if (change === 'an incomplete session switch at confirmation') {
+        expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+      } else {
+        expect(workbenchMock.client.patchRecords).toHaveBeenCalledWith(expect.objectContaining({
+          changes: [{ recordId, fieldId, value: [picked], expectedVersion: 9 }],
+        }))
+        if (change === 'a token refresh for the same account') {
+          localStorage.setItem('auth_token', token('picker-a', 2))
+        } else if (change === 'a tenant switch for the same account') {
+          localStorage.setItem('tenantId', 'org-b')
+        } else {
+          localStorage.setItem('auth_token', token('picker-b', 1))
+          if (change === 'an observed account round trip') {
+            window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+            localStorage.setItem('auth_token', first)
+          }
+        }
+        finish()
+        await flushUi()
+      }
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      if (change === 'a token refresh for the same account') {
+        expect(formStubSeen.record).toEqual({ id: recordId, version: 10, data: { [fieldId]: [picked] } })
+        expect(summaries.value[recordId]?.[fieldId]).toEqual([{ id: picked, display: 'Part 1' }])
+        expect(showSuccessSpy).toHaveBeenCalledWith('Linked records updated', undefined)
+      } else {
+        expect(formStubSeen.record).toBe(shown)
+        expect(formStubSeen.record).toEqual({ id: recordId, version: 9, data: { [fieldId]: ['original'] } })
+        expect(summaries.value[recordId]?.[fieldId]).toEqual(original)
+        expect(showSuccessSpy).not.toHaveBeenCalled()
+      }
+    } finally {
+      keys.forEach((key, index) => {
+        const value = previous[index]
+        if (value == null) localStorage.removeItem(key)
+        else localStorage.setItem(key, value)
+      })
+    }
   })
 
   it('blocks form submit updates when scoped rowActions disallow edits', async () => {

@@ -861,6 +861,8 @@ import { ref, shallowRef, reactive, computed, nextTick, onMounted, onBeforeUnmou
 import { RouterLink, useRouter, isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { AppRouteNames } from '../../router/types'
 import { useAuth } from '../../composables/useAuth'
+import { getAuthPrincipalKey, onAuthSessionSwitch } from '../../composables/authPrincipal'
+import { authHeaders } from '../../utils/api'
 import { useLocale } from '../../composables/useLocale'
 import { scheduleIdle } from '../../utils/scheduleIdle'
 import { randomUuid } from '../../utils/uuid'
@@ -1154,10 +1156,36 @@ const { isZh } = useLocale()
 // the identity has changed back since. The signal is app-wide (every multitable client tells it), so no
 // client the page reads through is left out.
 const dispatchBinding = createDispatchBinding()
-const stopDispatchSendChecks = onMultitableBeforeSend(() => { dispatchBinding.check() })
+// While picker saves are outstanding, changing the principal or request tenant creates a new owner.
+// Holding the object also distinguishes an observed switch away and back from a token refresh.
+let pickerSaveSession: { principal: string | null; tenant: string | undefined } | null = null
+let pendingPickerSaves = 0
+function readPickerSaveSession() {
+  try {
+    const principal = getAuthPrincipalKey()
+    const tenant = authHeaders()['x-tenant-id']
+    if (!pickerSaveSession || principal !== pickerSaveSession.principal || tenant !== pickerSaveSession.tenant) {
+      pickerSaveSession = { principal, tenant }
+    }
+  } catch {
+    pickerSaveSession = null
+  }
+  return pickerSaveSession
+}
+function observePickerSaveSession() {
+  if (pendingPickerSaves) readPickerSaveSession()
+}
+const stopPickerSessionWatch = onAuthSessionSwitch(observePickerSaveSession)
+if (typeof window !== 'undefined') window.addEventListener('storage', observePickerSaveSession)
+const stopDispatchSendChecks = onMultitableBeforeSend(() => {
+  dispatchBinding.check()
+  observePickerSaveSession()
+})
 onBeforeUnmount(() => {
   stopDispatchSendChecks()
   dispatchBinding.dispose()
+  stopPickerSessionWatch()
+  if (typeof window !== 'undefined') window.removeEventListener('storage', observePickerSaveSession)
 })
 const workbench = useMultitableWorkbench({ initialBaseId: props.baseId, initialSheetId: props.sheetId, initialViewId: props.viewId })
 const capabilitySource = computed(() => workbench.capabilities.value ?? role.value)
@@ -4292,15 +4320,18 @@ async function saveSelectedPickerField(
   const sheetId = workbench.activeSheetId.value
   const viewId = workbench.activeViewId.value
   const viewType = activeViewType.value
-  const sameView = () => workbenchAlive && workbench.activeSheetId.value === sheetId
-    && workbench.activeViewId.value === viewId && activeViewType.value === viewType
+  const session = readPickerSaveSession()
+  if (!session) return
+  const stillCurrent = () => workbenchAlive && workbench.activeSheetId.value === sheetId
+    && workbench.activeViewId.value === viewId && activeViewType.value === viewType && readPickerSaveSession() === session
+  pendingPickerSaves++
   try {
     const result = await workbench.client.patchRecords({
       sheetId: sheetId || undefined,
       viewId: viewId || undefined,
       changes: [{ recordId, fieldId, value, expectedVersion }],
     })
-    if (!sameView()) return
+    if (!stillCurrent()) return
     const current = selectedRecordResolved.value
     if (current?.id !== recordId) {
       // Names are cached by record. Keep the saved record's names unless a newer copy is already known.
@@ -4318,8 +4349,11 @@ async function saveSelectedPickerField(
     showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
   } catch (error) {
     const current = selectedRecordResolved.value
-    if (!sameView() || current?.id !== recordId || current.version !== expectedVersion) return
+    if (!stillCurrent() || current?.id !== recordId || current.version !== expectedVersion) return
     showError(error instanceof Error ? error.message : wb('toast.linkedRecordsUpdateFailed', isZh.value))
+  } finally {
+    pendingPickerSaves--
+    if (!pendingPickerSaves) pickerSaveSession = null
   }
 }
 
