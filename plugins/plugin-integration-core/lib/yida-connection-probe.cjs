@@ -36,15 +36,15 @@ function fail(kind) {
   throw new YidaConnectionProbeError(kind)
 }
 
-function closedRecord(value, keys) {
+function closedRecord(value, keys, optional = []) {
   if (!value || typeof value !== 'object' || isProxy(value)) fail('UNAVAILABLE')
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) fail('UNAVAILABLE')
   const descriptors = Object.getOwnPropertyDescriptors(value)
   const actual = Reflect.ownKeys(descriptors)
-  if (actual.length !== keys.length || actual.some((key) => !keys.includes(key))) fail('UNAVAILABLE')
+  if (keys.some(key => !actual.includes(key)) || actual.some(key => !keys.includes(key) && !optional.includes(key))) fail('UNAVAILABLE')
   const result = Object.create(null)
-  for (const key of keys) {
+  for (const key of actual) {
     if (!Object.hasOwn(descriptors[key], 'value')) fail('UNAVAILABLE')
     result[key] = descriptors[key].value
   }
@@ -65,11 +65,18 @@ function exchangeCode(error) {
 // prefix: appType and formUuid are path segments, so both must match the closed identifier shape below.
 // The access token lives only in this call frame; the host receives { outcome, form } and nothing else.
 const DEFINITIONS_ENDPOINT = 'https://api.dingtalk.com/v1.0/yida/forms/definitions/'
+const FORM_FIELDS_ENDPOINT = 'https://api.dingtalk.com/v1.0/yida/forms/formFields'
 const FORM_MAX_BYTES = 256 * 1024
 const FORM_MAX_FIELDS = 256
 const PATH_ID = /^[A-Za-z0-9_-]{1,128}$/
 const FIELD_ID = /^[A-Za-z0-9_-]{1,128}$/
 const COMPONENT = /^[A-Za-z][A-Za-z0-9]{0,63}$/
+const TYPED_CONTROLS = new Set(['TextField', 'TextareaField', 'NumberField', 'SelectField', 'RadioField'])
+const LOCALIZED_COMPONENTS = new Map([
+  ['单行文本', 'TextField'], ['多行文本', 'TextareaField'],
+  ['数值', 'NumberField'], ['数字', 'NumberField'],
+  ['下拉单选', 'SelectField'], ['单选', 'RadioField'],
+])
 // eslint-disable-next-line no-control-regex -- refuse control characters in the private query values and labels.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get
@@ -81,9 +88,9 @@ const typedArrayByteLength = Object.getOwnPropertyDescriptor(Object.getPrototype
 // RESPONSE: non-2xx, redirect, malformed or unexpected body. UNAVAILABLE: no answer at all.
 const FORM_OUTCOME_BY_READ = Object.freeze({ RESPONSE: 'upstream_rejected', TOO_LARGE: 'upstream_rejected', UNAVAILABLE: 'unreachable' })
 const readErrors = new WeakMap()
-function readFail(kind, answer) {
+function readFail(kind, answer, parseFailure) {
   const error = new Error('YiDa form definition read failed')
-  readErrors.set(error, { kind, answer })
+  readErrors.set(error, { kind, answer, parseFailure })
   throw error
 }
 
@@ -158,7 +165,12 @@ function formTarget(value) {
   }
   return row
 }
-function definitionsUrl(target) {
+function definitionsUrl(target, typed) {
+  if (typed) {
+    const url = new URL(FORM_FIELDS_ENDPOINT)
+    url.search = new URLSearchParams({ appType: target.appType, formUuid: target.formUuid, systemToken: target.systemToken, userId: target.userId }).toString()
+    return url.href
+  }
   const url = new URL(`${DEFINITIONS_ENDPOINT}${target.appType}/${target.formUuid}`)
   url.search = new URLSearchParams({ systemToken: target.systemToken, userId: target.userId, language: 'zh_CN' }).toString()
   return url.href
@@ -167,28 +179,86 @@ function plainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value)
     && [Object.prototype, null].includes(Object.getPrototypeOf(value))
 }
-function labelOf(value) {
+function labelOf(value, typed) {
   // A plain string, or an i18n object whose zh_CN (else en_US) is a string. Anything else is blank:
   // the page then shows the field ID. A label is display text only and never decides anything.
+  // GetFieldDefByUuid also serializes the i18n label as JSON. Read language entries only.
+  if (typed && typeof value === 'string' && value.trimStart().startsWith('{')) {
+    if (value.length > 4096) return ''
+    try { value = JSON.parse(value) } catch { return '' }
+  }
   const text = typeof value === 'string' ? value
     : plainObject(value) && typeof value.zh_CN === 'string' ? value.zh_CN
       : plainObject(value) && typeof value.en_US === 'string' ? value.en_US : ''
   const trimmed = text.trim()
   return trimmed.length <= 256 && !CONTROL.test(trimmed) ? trimmed : ''
 }
-function definitionFields(text, answer) {
+function componentOf(name, answer) {
+  if (typeof name !== 'string' || !name || name.length > 64 || name.trim() !== name || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(name)) {
+    readFail('RESPONSE', answer, 'component_type')
+  }
+  if (COMPONENT.test(name)) return name
+  // The definitions API can return a display name, including a generic “文本组件”.
+  // Preserve its field ID for the read result; only specific control types can enter a mapping.
+  return LOCALIZED_COMPONENTS.get(name) ?? 'UnsupportedComponent'
+}
+function tableChildIds(rows, answer) {
+  const ids = new Set()
+  let nodes = 0
+  function visit(raw, depth) {
+    if (raw == null || raw === '') return
+    if (depth > 12) readFail('RESPONSE', answer, 'subtable_children')
+    let children = raw
+    if (typeof raw === 'string') {
+      try { children = JSON.parse(raw) } catch { readFail('RESPONSE', answer, 'subtable_children') }
+    }
+    if (!Array.isArray(children)) readFail('RESPONSE', answer, 'subtable_children')
+    nodes += children.length
+    if (nodes > FORM_MAX_FIELDS) readFail('TOO_LARGE', answer, 'field_limit')
+    for (const child of children) {
+      if (!plainObject(child)) readFail('RESPONSE', answer, 'subtable_children')
+      if (typeof child.fieldId === 'string' && FIELD_ID.test(child.fieldId)) ids.add(child.fieldId)
+      else if (TYPED_CONTROLS.has(child.componentName)) readFail('RESPONSE', answer, 'subtable_children')
+      visit(child.children, depth + 1)
+    }
+  }
+  for (const row of rows) if (row?.componentName === 'TableField') visit(row.children, 1)
+  return ids
+}
+function definitionFields(text, answer, typed) {
   let parsed
-  try { parsed = JSON.parse(text) } catch { readFail('RESPONSE', answer) }
-  if (!plainObject(parsed) || !Array.isArray(parsed.result)) readFail('RESPONSE', answer)
-  if (parsed.result.length > FORM_MAX_FIELDS) readFail('TOO_LARGE', answer)
+  try { parsed = JSON.parse(text) } catch { readFail('RESPONSE', answer, 'invalid_json') }
+  if (!plainObject(parsed)) readFail('RESPONSE', answer, 'result_missing')
+  if (typed && parsed.success !== true) readFail('RESPONSE', answer, parsed.success === false ? 'upstream_unsuccessful' : 'success_type')
+  if (!Object.hasOwn(parsed, 'result')) readFail('RESPONSE', answer, 'result_missing')
+  if (!Array.isArray(parsed.result)) readFail('RESPONSE', answer, 'result_type')
+  if (parsed.result.length > FORM_MAX_FIELDS) readFail('TOO_LARGE', answer, 'field_limit')
+  const childIds = typed ? tableChildIds(parsed.result, answer) : null
   const seen = new Set()
-  const fields = parsed.result.map((item) => {
-    if (!plainObject(item) || typeof item.fieldId !== 'string' || !FIELD_ID.test(item.fieldId)
-      || typeof item.componentName !== 'string' || !COMPONENT.test(item.componentName) || seen.has(item.fieldId)) readFail('RESPONSE', answer)
+  const fields = []
+  for (const item of parsed.result) {
+    if (!plainObject(item)) readFail('RESPONSE', answer, 'entry_type')
+    // The definitions list includes non-addressable components. Only its documented fieldId can identify a field.
+    if (item.fieldId === undefined || item.fieldId === null || item.fieldId === '') continue
+    if (typeof item.fieldId !== 'string' || !FIELD_ID.test(item.fieldId)) readFail('RESPONSE', answer, 'field_id_invalid')
+    if (childIds?.has(item.fieldId)) continue
+    if (seen.has(item.fieldId)) readFail('RESPONSE', answer, 'duplicate_field_id')
     seen.add(item.fieldId)
-    const parentId = typeof item.parentId === 'string' && FIELD_ID.test(item.parentId) ? item.parentId : null
-    return Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label), componentName: item.componentName, parentId })
-  })
+    const parentId = item.parentId === '' ? null : item.parentId ?? null
+    if (parentId !== null && typeof parentId !== 'string') readFail('RESPONSE', answer, 'parent_type')
+    // A child of a container whose ID we cannot represent must never become a top-level mapping.
+    if (parentId !== null && !FIELD_ID.test(parentId)) continue
+    let componentName = componentOf(item.componentName, answer)
+    // This endpoint declares a machine type and behavior. Never infer an editable control from its label or ID.
+    // Nested IDs can exclude a flattened child from the main form, never add a target.
+    if (typed) {
+      if (!TYPED_CONTROLS.has(item.componentName)) componentName = 'UnsupportedComponent'
+      else if (item.behavior == null || item.behavior === '') componentName = 'MissingBehaviorComponent'
+      else if (item.behavior !== 'NORMAL') componentName = 'NonEditableComponent'
+    }
+    fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label, typed), componentName, parentId }))
+  }
+  if (parsed.result.length && fields.length === 0) readFail('RESPONSE', answer, seen.size === 0 ? 'field_id_missing' : 'parent_type')
   return Object.freeze(fields)
 }
 function releaseBody(response, reader) {
@@ -225,14 +295,14 @@ async function readBody(reader, signal, maxBytes) {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { readFail('RESPONSE') }
 }
-async function readDefinitions(fetch, target, accessToken, signal) {
+async function readDefinitions(fetch, target, accessToken, signal, typed) {
   let response
   let reader
   let complete = false
   try {
     if (signalAborted.call(signal)) readFail('ABORTED')
     try {
-      response = await fetch(definitionsUrl(target), { method: 'GET',
+      response = await fetch(definitionsUrl(target, typed), { method: 'GET',
         headers: { Accept: 'application/json', 'x-acs-dingtalk-access-token': accessToken }, redirect: 'error', signal })
     } catch { readFail(signalAborted.call(signal) ? 'ABORTED' : 'UNAVAILABLE') }
     if (signalAborted.call(signal)) readFail('ABORTED')
@@ -264,7 +334,7 @@ async function readDefinitions(fetch, target, accessToken, signal) {
     complete = true
     answer.text = text
     if (!success) readFail('RESPONSE', answer)
-    return definitionFields(text, answer)
+    return definitionFields(text, answer, typed)
   } catch (error) {
     if (readErrors.has(error)) throw error
     readFail('UNAVAILABLE')
@@ -301,14 +371,16 @@ function createConnectionProbe(options) {
     },
     async probeForm(credentials, form, callOptions) {
       const target = formTarget(form)
-      const { signal } = closedRecord(callOptions, ['signal'])
+      const options = closedRecord(callOptions, ['signal'], ['schema'])
+      if (Object.hasOwn(options, 'schema') && options.schema !== 'formFields') fail('UNAVAILABLE')
+      const { signal } = options
       const pair = closedRecord(credentials, ['appKey', 'appSecret'])
       const exchanged = await exchangeOnce({ appKey: pair.appKey, appSecret: pair.appSecret }, signal)
       if (exchanged.outcome !== 'ok') return Object.freeze({ outcome: exchanged.outcome, form: Object.freeze({ outcome: 'not_attempted' }) })
       let accessToken = exchanged.accessToken
       exchanged.accessToken = undefined
       try {
-        const fields = await readDefinitions(fetch, target, accessToken, signal)
+        const fields = await readDefinitions(fetch, target, accessToken, signal, options.schema === 'formFields')
         return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome: 'ok', fields }) })
       } catch (error) {
         const failed = readErrors.get(error)
@@ -321,7 +393,9 @@ function createConnectionProbe(options) {
           if (outcome !== 'upstream_rejected') return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome }) })
           const privateValues = [pair.appKey, pair.appSecret, target.systemToken, target.userId,
             target.appType, target.formUuid, accessToken]
-          return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome, rejection: rejection(failed.answer, privateValues) }) })
+          const detail = rejection(failed.answer, privateValues)
+          return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome, rejection: detail,
+            ...(detail.category === 'unexpected_response' && failed.parseFailure ? { parseFailure: failed.parseFailure } : {}) }) })
         }
         fail('UNAVAILABLE')
       } finally { accessToken = undefined }

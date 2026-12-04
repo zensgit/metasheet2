@@ -61,6 +61,43 @@ test('ok: one exchange then one GET of the fixed definitions path; the reply has
   assert.equal(read.init.body, undefined)
 })
 
+test('localized component names survive a field read without making unknown components mappable', async () => {
+  const rows = [
+    { fieldId: 'A', componentName: '文本组件', label: '备注', parentId: 'tableField_example' },
+    { fieldId: 'B', componentName: '单行文本' }, { fieldId: 'C', componentName: '多行文本' },
+    { fieldId: 'D', componentName: '数值' }, { fieldId: 'E', componentName: '下拉单选' },
+    { fieldId: 'F', componentName: '单选' }, { fieldId: 'G', componentName: '数字' },
+    { fieldId: 'textField_custom', componentName: '只读·计算结果' },
+  ]
+  const child = { fieldId: 'H', componentName: '数值', parentId: 'custom.container' }
+  const h = harness(() => Response.json({ result: [...rows, child] }))
+  const result = await h.probe.probeForm(credentials(), form(), { signal: signal() })
+  assert.equal(result.form.outcome, 'ok')
+  assert.deepEqual(result.form.fields.map(field => field.fieldId), rows.map(row => row.fieldId))
+  assert.deepEqual(result.form.fields.map(field => field.componentName), [
+    'UnsupportedComponent', 'TextField', 'TextareaField', 'NumberField', 'SelectField', 'RadioField', 'NumberField', 'UnsupportedComponent',
+  ])
+  assert.equal(result.form.fields[0].parentId, 'tableField_example')
+})
+
+test('the same connection reads each application with its selected form, system token and execution user', async () => {
+  const first = form()
+  const second = { appType: 'APP_SYNTHETIC02', formUuid: 'FORM-SYNTHETIC-02', systemToken: 'synthetic-second-system', userId: 'synthetic-second-user' }
+  const h = harness(url => Response.json({ result: [{ fieldId: url.includes(second.formUuid) ? 'B' : 'A', componentName: 'NumberField' }] }))
+  for (const [index, target] of [first, second].entries()) {
+    const result = await h.probe.probeForm(credentials(), target, { signal: signal() })
+    assert.equal(result.form.outcome, 'ok')
+    assert.deepEqual(result.form.fields.map(field => field.fieldId), [index === 0 ? 'A' : 'B'])
+    const read = h.calls[index * 2 + 1]
+    const url = new URL(read.url)
+    assert.equal(url.origin + url.pathname, DEFINITIONS_PREFIX + target.appType + '/' + target.formUuid)
+    assert.equal(url.searchParams.get('systemToken'), target.systemToken)
+    assert.equal(url.searchParams.get('userId'), target.userId)
+    assert.equal(read.init.method, 'GET')
+  }
+  assert.equal(h.calls.length, 4)
+})
+
 test('a failed exchange never reads the form: form outcome not_attempted', async () => {
   for (const [respond, outcome] of [
     [() => new Response('{}', { status: 401 }), 'upstream_rejected'],
@@ -77,18 +114,105 @@ test('a failed exchange never reads the form: form outcome not_attempted', async
 const rejected = (category, httpStatus, code = null, subcode = null) => ({ outcome: 'ok',
   form: { outcome: 'upstream_rejected', rejection: { category, httpStatus, code, subcode } } })
 
+const malformed = parseFailure => {
+  const expected = rejected('unexpected_response', 200)
+  expected.form.parseFailure = parseFailure
+  return expected
+}
+
+test('the typed schema uses one GET with four query parameters and returns only direct component metadata', async () => {
+  const rows = [
+    { fieldId: 'quantity', componentName: 'NumberField', behavior: 'NORMAL',
+      label: JSON.stringify({ zh_CN: '数量', type: 'JSExpression', value: 'ignored-expression' }), props: { ignored: true } },
+    { fieldId: 'details', componentName: 'TableField', behavior: 'NORMAL',
+      children: JSON.stringify([{ fieldId: 'child', componentName: 'TextField', behavior: 'NORMAL' }]) },
+    ...['DISABLED', 'HIDDEN', 'READONLY', undefined].map((behavior, n) => ({ fieldId: 'closed' + n, componentName: 'TextField', behavior })),
+    { fieldId: 'textField_unknown', componentName: '单行文本', behavior: 'NORMAL' },
+  ]
+  const h = harness(() => Response.json({ success: true, result: rows }))
+  const result = await h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'formFields' })
+  assert.equal(result.form.outcome, 'ok')
+  assert.deepEqual(result.form.fields.map(field => field.fieldId), rows.map(row => row.fieldId))
+  assert.deepEqual(result.form.fields[0], { fieldId: 'quantity', label: '数量', componentName: 'NumberField', parentId: null })
+  assert.deepEqual(result.form.fields.slice(2).map(x => x.componentName), [
+    'NonEditableComponent', 'NonEditableComponent', 'NonEditableComponent', 'MissingBehaviorComponent', 'UnsupportedComponent',
+  ])
+  assert.equal(h.calls.length, 2)
+  const url = new URL(h.calls[1].url)
+  assert.equal(url.origin + url.pathname, 'https://api.dingtalk.com/v1.0/yida/forms/formFields')
+  assert.deepEqual(Object.fromEntries(url.searchParams), form())
+  assert.equal(h.calls[1].init.method, 'GET')
+  assert.equal(h.calls[1].init.headers['x-acs-dingtalk-access-token'], TOKEN)
+  assert.doesNotMatch(JSON.stringify(result), /ignored-expression|children|props/)
+})
+
+test('typed fields exclude a flattened child even if it precedes its table; ordinary layout children do not exclude main fields', async () => {
+  const field = fieldId => ({ fieldId, componentName: 'NumberField', behavior: 'NORMAL' })
+  const result = [field('duplicate'), field('ordinary'),
+    { fieldId: 'layout', componentName: 'Layout', children: JSON.stringify([field('ordinary')]) },
+    { fieldId: 'table', componentName: 'TableField', children: JSON.stringify([{ componentName: 'Group', children: [field('duplicate')] }]) },
+  ]
+  const h = harness(() => Response.json({ success: true, result }))
+  const read = await h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'formFields' })
+  assert.equal(read.form.outcome, 'ok')
+  assert.deepEqual(read.form.fields.map(item => item.fieldId), ['ordinary', 'layout', 'table'])
+  assert.equal(read.form.fields[0].componentName, 'NumberField')
+})
+
+test('a failed or malformed typed response never falls back, and a DingTalk business rejection keeps its upstream code', async () => {
+  const code = 'invalidParameter.parameter.accessKeyNotMatch'
+  for (const [reply, expected] of [
+    [{ success: false, code, result: sample() }, rejected('invalid_request', 200, code)],
+    [{ success: false, result: sample() }, malformed('upstream_unsuccessful')],
+    [{ result: sample() }, malformed('success_type')],
+    [{ success: true, result: [{ componentName: 'TableField', children: 'opaque' }, ...sample()] }, malformed('subtable_children')],
+    [{ success: true, result: [{ componentName: 'TableField', children: Array(257).fill({}) }] }, malformed('field_limit')],
+  ]) {
+    const h = harness(() => Response.json(reply))
+    assert.deepEqual(await h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'formFields' }), expected)
+    assert.equal(h.calls.length, 2)
+  }
+  const h = harness(() => { throw new Error('unexpected fetch') })
+  await assert.rejects(h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'unknown' }), YidaConnectionProbeError)
+  assert.equal(h.calls.length, 0)
+})
+
+test('mixed definitions skip unaddressable layout nodes and keep the parent of a declared child', async () => {
+  const root = { fieldId: 'textField_a', componentName: 'TextField' }
+  const child = { fieldId: 'numberField_b', componentName: 'NumberField', parentId: 'tableField_a' }
+  const layout = { componentName: 'Layout', id: 'layoutId', fieldName: 'displayName', children: [{ ...child, parentId: '' }] }
+  const h = harness(() => Response.json({ result: [layout, child, { fieldId: null }, root, { fieldId: '' }] }))
+  const result = await h.probe.probeForm(credentials(), form(), { signal: signal() })
+  assert.deepEqual(result.form, { outcome: 'ok', fields: [
+    { ...child, label: '' }, { ...root, parentId: null, label: '' },
+  ] })
+})
+
+test('a nonempty list with no addressable fields cannot produce a successful field read', async () => {
+  for (const [rows, reason] of [
+    [[{ id: 'notFieldId', fieldName: 'notFieldId', componentName: 'TextField' }, { fieldId: null }, { fieldId: '' }], 'field_id_missing'],
+    [[{ componentName: 'Layout' }, { fieldId: 'child_a', componentName: 'TextField', parentId: 'unsupported.parent' }], 'parent_type'],
+  ]) {
+    const h = harness(() => Response.json({ result: rows }))
+    const result = await h.probe.probeForm(credentials(), form(), { signal: signal() })
+    assert.deepEqual(result, malformed(reason))
+  }
+})
+
 test('any non-2xx, redirect, malformed, oversized or unexpected definitions answer is upstream_rejected with a closed rejection', async () => {
   const samples = [
     [() => new Response('{"code":"Forbidden.AccessDenied"}', { status: 403 }), rejected('permission_denied', 403, 'Forbidden.AccessDenied')],
     [() => new Response('{}', { status: 400 }), rejected('invalid_request', 400)],
     [() => new Response('{}', { status: 500 }), rejected('server_error', 500)],
-    [() => new Response('<html>synthetic proxy page</html>', { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response('{"result":{}}', { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response('{"data":[]}', { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response(definitions([{ fieldId: 'bad id', componentName: 'TextField' }]), { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response(definitions([{ fieldId: 'textField_a', componentName: '' }]), { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response(definitions([{ fieldId: 'textField_a', componentName: 'TextField' }, { fieldId: 'textField_a', componentName: 'TextField' }]), { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response(definitions(Array.from({ length: 257 }, (_v, index) => ({ fieldId: `textField_${index}`, componentName: 'TextField' }))), { status: 200 }), rejected('unexpected_response', 200)],
+    [() => new Response('<html>synthetic proxy page</html>', { status: 200 }), malformed('invalid_json')],
+    [() => new Response('{"result":{}}', { status: 200 }), malformed('result_type')],
+    [() => new Response('{"data":[]}', { status: 200 }), malformed('result_missing')],
+    [() => new Response(definitions([{ fieldId: 'bad id', componentName: 'TextField' }]), { status: 200 }), malformed('field_id_invalid')],
+    [() => new Response(definitions([{ fieldId: 'textField_a', componentName: '' }]), { status: 200 }), malformed('component_type')],
+    [() => Response.json({ result: [{ fieldId: 'A', componentName: '文本\u200b组件' }] }), malformed('component_type')],
+    [() => Response.json({ result: [{ fieldId: 'A', componentName: 'TextField', parentId: 42 }] }), malformed('parent_type')],
+    [() => new Response(definitions([{ fieldId: 'textField_a', componentName: 'TextField' }, { fieldId: 'textField_a', componentName: 'TextField' }]), { status: 200 }), malformed('duplicate_field_id')],
+    [() => new Response(definitions(Array.from({ length: 257 }, (_v, index) => ({ fieldId: `textField_${index}`, componentName: 'TextField' }))), { status: 200 }), malformed('field_limit')],
     [() => new Response('{}', { status: 200, headers: { 'content-length': String(256 * 1024 + 1) } }), rejected('unexpected_response', 200)],
     [() => new Response('x'.repeat(256 * 1024 + 1), { status: 200 }), rejected('unexpected_response', 200)],
     [() => new Response(new Uint8Array([0xff, 0xfe, 0x7b]), { status: 200 }), rejected('unexpected_response', 200)],

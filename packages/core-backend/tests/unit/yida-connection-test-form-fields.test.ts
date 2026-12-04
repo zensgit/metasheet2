@@ -25,16 +25,16 @@ const { createYidaConnectionProbeBinding } = requireCjs(path.resolve(__dirname, 
 }
 // Literals on purpose: never imported from the plugin.
 const DINGTALK_OAUTH_ENDPOINT = 'https://api.dingtalk.com/v1.0/oauth2/accessToken'
-const DEFINITIONS = 'https://api.dingtalk.com/v1.0/yida/forms/definitions/APP_SYNTHETIC01/FORM-SYNTHETIC-01'
+const FORM_FIELDS = 'https://api.dingtalk.com/v1.0/yida/forms/formFields'
 const actor = Object.freeze({ actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null })
 const commandId = '00000000-0000-4000-8000-000000000001'
 const form = () => ({ appType: 'APP_SYNTHETIC01', formUuid: 'FORM-SYNTHETIC-01', systemToken: 'synthetic-system-token', userId: 'synthetic-user' })
 const input = (overrides: Row = {}): YidaConnectionTestInput => ({ commandId, mode: 'candidate',
   material: { appKey: 'synthetic-app', appSecret: 'synthetic-secret' }, form: form(), ...overrides } as YidaConnectionTestInput)
 const tokenResponse = () => new Response(JSON.stringify({ accessToken: 'synthetic-access-token', expireIn: 7200 }), { status: 200 })
-const definitionsResponse = () => new Response(JSON.stringify({ result: [
-  { fieldId: 'textField_proj01', label: '项目号', componentName: 'TextField' },
-  { fieldId: 'numberField_qty01', label: '数量', componentName: 'NumberField' },
+const definitionsResponse = () => new Response(JSON.stringify({ success: true, result: [
+  { fieldId: 'textField_proj01', label: '项目号', componentName: 'TextField', behavior: 'NORMAL' },
+  { fieldId: 'numberField_qty01', label: '数量', componentName: 'NumberField', behavior: 'NORMAL' },
 ] }), { status: 200 })
 
 function fixture(options: { enablement?: unknown; formEnablement?: unknown; binding?: YidaConnectionTestRuntimeBinding
@@ -110,9 +110,40 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     expect(JSON.stringify(result)).not.toMatch(/synthetic-access-token|synthetic-system-token|synthetic-secret/u)
     expect(f.fetchCalls).toHaveLength(2)
     const read = new URL(f.fetchCalls[1].url)
-    expect(read.origin + read.pathname).toBe(DEFINITIONS)
+    expect(read.origin + read.pathname).toBe(FORM_FIELDS)
+    expect(Object.fromEntries(read.searchParams)).toEqual(form())
     expect(f.fetchCalls[1].init?.method).toBe('GET')
     expect((f.fetchCalls[1].init?.headers as Row)['x-acs-dingtalk-access-token']).toBe('synthetic-access-token')
+  })
+  it('only proves top-level supported controls with their observed types for initialization', async () => {
+    const supported = [
+      ['name', 'TextField', 'text'], ['notes', 'TextareaField', 'text'], ['quantity', 'NumberField', 'number'],
+      ['priority', 'SelectField', 'select'], ['choice', 'RadioField', 'radio'],
+    ] as const
+    const definitions = [
+      ...supported.map(([fieldId, componentName]) => ({ fieldId, componentName, behavior: 'NORMAL' })),
+      { fieldId: 'computed', componentName: 'FormulaField', behavior: 'NORMAL' },
+      { fieldId: 'custom', componentName: '只读展示' },
+      { fieldId: 'table', componentName: 'TableField', behavior: 'NORMAL', children: JSON.stringify([{ fieldId: 'child', componentName: 'TextField', behavior: 'NORMAL' }]) },
+      { fieldId: 'readonly', componentName: 'TextField', behavior: 'READONLY' },
+    ]
+    const f = await active({ respondDefinitions: () => Response.json({ success: true, result: definitions }) })
+    expect((await f.runtime.test(actor, input())).formRead?.outcome).toBe('ok')
+
+    const { appType, formUuid, systemToken, userId } = form()
+    const verify = (fieldMap: Row[], fieldCatalog: Row[]) => f.runtime.hasVerifiedFormRead(actor, {
+      commandId, material: { ...input().material, systemToken, userId },
+      draft: { config: { target: { appType, formUuid }, fieldMap, fieldCatalog } }, attestation: {},
+    })
+    const fieldMap = supported.map(([target, , control]) => ({ target, type: control === 'number' ? 'number' : 'string' }))
+    const fieldCatalog = supported.map(([id, , control]) => ({ id, control }))
+    expect(verify(fieldMap, fieldCatalog)).toBe(true)
+    expect(verify([{ target: 'quantity', type: 'string' }], fieldCatalog)).toBe(false)
+    expect(verify(fieldMap, [{ id: 'priority', control: 'text' }])).toBe(false)
+    for (const id of ['computed', 'custom', 'child', 'readonly', 'unread']) {
+      expect(verify([{ target: id, type: 'string' }], fieldCatalog)).toBe(false)
+      expect(verify(fieldMap, [{ id, control: 'text' }])).toBe(false)
+    }
   })
   it('a rejected pair never reads the form; a rejected form read keeps the pair ok', async () => {
     const pair = await active({ respondToken: () => new Response('{}', { status: 401 }) })
@@ -186,6 +217,8 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
       rejection: Object.freeze({ category: 'invalid_request', httpStatus: 400, code: 'user synthetic not found', subcode: null }) }) }],
     ['rejection with an extra message key', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
       rejection: Object.freeze({ category: 'invalid_request', httpStatus: 400, code: null, subcode: null, message: 'x' }) }) }],
+    ['free text as a parser reason', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected', parseFailure: 'a private message',
+      rejection: Object.freeze({ category: 'unexpected_response', httpStatus: 200, code: null, subcode: null }) }) }],
     ['unfrozen rejection', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
       rejection: { category: 'invalid_request', httpStatus: 400, code: null, subcode: null } }) }],
     ['rejection with a bad status', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
@@ -220,6 +253,17 @@ describe('YiDa connection test — result log line (issue #7062)', () => {
     privateObservationSurface: 'yida-owner-http', userId: 'synthetic-owner', tenantId: 'synthetic-tenant' }, work)
   const resultLines = () => lines.filter(line => line.message === YIDA_CONNECTION_TEST_RESULT_LOG)
 
+  it('logs a closed parser reason only on the server, without a field ID or the response', async () => {
+    const f = await active({ respondDefinitions: () => Response.json({ success: true, result: [
+      { fieldId: 'synthetic_private', componentName: 'TextField' }, { fieldId: 'synthetic_private', componentName: 'TextField' },
+    ] }) })
+    const result = await inOwnerContext(() => f.runtime.test(actor, input()))
+    expect(result.formRead).toEqual({ outcome: 'upstream_rejected', fields: [],
+      rejection: { category: 'unexpected_response', httpStatus: 200, code: null, subcode: null } })
+    expect(resultLines().map(line => line.meta.parseFailure)).toEqual(['duplicate_field_id'])
+    expect(JSON.stringify(resultLines())).not.toContain('synthetic_private')
+  })
+
   it('a rejected read logs category, status and code with the correlation id; no private value', async () => {
     const f = await active({ respondDefinitions: () => new Response(JSON.stringify({
       code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied', message: 'synthetic-upstream-message', requestid: 'synthetic-request-id' }), { status: 403 }) })
@@ -237,13 +281,19 @@ describe('YiDa connection test — result log line (issue #7062)', () => {
       expect(text).not.toContain(secret)
     }
   })
-  it('a successful read logs one info line without rejection fields', async () => {
-    const f = await active()
+  it('a successful read logs only counts, with mappable controls counted independently', async () => {
+    const f = await active({ respondDefinitions: () => Response.json({ success: true, result: [
+      { fieldId: 'observed_text', componentName: 'TextField', behavior: 'NORMAL' },
+      { fieldId: 'observed_table', componentName: 'TableField', behavior: 'NORMAL' },
+      { fieldId: 'observed_missing', componentName: 'RadioField' },
+      { fieldId: 'observed_hidden', componentName: 'TextField', behavior: 'HIDDEN' },
+    ] }) })
     await inOwnerContext(() => f.runtime.test(actor, input()))
     const found = resultLines()
     expect(found).toHaveLength(1)
     expect(found[0].level).toBe('info')
-    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok' })
+    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok', fieldCount: 4,
+      mappableFieldCount: 1, topLevelMissingBehaviorCount: 1, topLevelNonEditableCount: 1 })
   })
   it('outside a request the correlation id is null; a non-UUID correlation id is never copied', async () => {
     const f = await active({ respondDefinitions: () => new Response('{}', { status: 500 }) })
@@ -336,8 +386,10 @@ describe('YiDa connection test — form-definition read (HTTP contract)', () => 
     const current = { 'x-metasheet-yida-form-read-version': '2' }
     expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value, current))
       .toEqual({ status: 200, result: { ok: true, data: view } })
-    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value))
-      .toEqual({ status: 200, result: { ok: true, data: { ...base(), formRead: { outcome: 'upstream_rejected', fields: [] } } } })
+    const legacy = { status: 200, result: { ok: true, data: { ...base(), formRead: { outcome: 'upstream_rejected', fields: [] } } } }
+    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value)).toEqual(legacy)
+    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value,
+      { 'x-metasheet-yida-form-read-version': '3' })).toEqual(legacy)
     for (const bad of [
       { ...rejection, message: 'synthetic-upstream-message' },
       { ...rejection, category: 'other' },
