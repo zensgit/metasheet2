@@ -36,15 +36,15 @@ function fail(kind) {
   throw new YidaConnectionProbeError(kind)
 }
 
-function closedRecord(value, keys) {
+function closedRecord(value, keys, optional = []) {
   if (!value || typeof value !== 'object' || isProxy(value)) fail('UNAVAILABLE')
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) fail('UNAVAILABLE')
   const descriptors = Object.getOwnPropertyDescriptors(value)
   const actual = Reflect.ownKeys(descriptors)
-  if (actual.length !== keys.length || actual.some((key) => !keys.includes(key))) fail('UNAVAILABLE')
+  if (keys.some(key => !actual.includes(key)) || actual.some(key => !keys.includes(key) && !optional.includes(key))) fail('UNAVAILABLE')
   const result = Object.create(null)
-  for (const key of keys) {
+  for (const key of actual) {
     if (!Object.hasOwn(descriptors[key], 'value')) fail('UNAVAILABLE')
     result[key] = descriptors[key].value
   }
@@ -65,6 +65,7 @@ function exchangeCode(error) {
 // prefix: appType and formUuid are path segments, so both must match the closed identifier shape below.
 // The access token lives only in this call frame; the host receives { outcome, form } and nothing else.
 const DEFINITIONS_ENDPOINT = 'https://api.dingtalk.com/v1.0/yida/forms/definitions/'
+const FORM_FIELDS_ENDPOINT = 'https://api.dingtalk.com/v1.0/yida/forms/formFields'
 const FORM_MAX_BYTES = 256 * 1024
 const FORM_MAX_FIELDS = 256
 const PATH_ID = /^[A-Za-z0-9_-]{1,128}$/
@@ -151,7 +152,12 @@ function formTarget(value) {
   }
   return row
 }
-function definitionsUrl(target) {
+function definitionsUrl(target, typed) {
+  if (typed) {
+    const url = new URL(FORM_FIELDS_ENDPOINT)
+    url.search = new URLSearchParams({ appType: target.appType, formUuid: target.formUuid, systemToken: target.systemToken, userId: target.userId }).toString()
+    return url.href
+  }
   const url = new URL(`${DEFINITIONS_ENDPOINT}${target.appType}/${target.formUuid}`)
   url.search = new URLSearchParams({ systemToken: target.systemToken, userId: target.userId, language: 'zh_CN' }).toString()
   return url.href
@@ -160,9 +166,14 @@ function plainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value)
     && [Object.prototype, null].includes(Object.getPrototypeOf(value))
 }
-function labelOf(value) {
+function labelOf(value, typed) {
   // A plain string, or an i18n object whose zh_CN (else en_US) is a string. Anything else is blank:
   // the page then shows the field ID. A label is display text only and never decides anything.
+  // GetFieldDefByUuid also serializes the i18n label as JSON. Read language entries only.
+  if (typed && typeof value === 'string' && value.trimStart().startsWith('{')) {
+    if (value.length > 4096) return ''
+    try { value = JSON.parse(value) } catch { return '' }
+  }
   const text = typeof value === 'string' ? value
     : plainObject(value) && typeof value.zh_CN === 'string' ? value.zh_CN
       : plainObject(value) && typeof value.en_US === 'string' ? value.en_US : ''
@@ -178,10 +189,12 @@ function componentOf(name, answer) {
   // Preserve its field ID for the read result; only specific control types can enter a mapping.
   return LOCALIZED_COMPONENTS.get(name) ?? 'UnsupportedComponent'
 }
-function definitionFields(text, answer) {
+function definitionFields(text, answer, typed) {
   let parsed
   try { parsed = JSON.parse(text) } catch { readFail('RESPONSE', answer, 'invalid_json') }
-  if (!plainObject(parsed) || !Object.hasOwn(parsed, 'result')) readFail('RESPONSE', answer, 'result_missing')
+  if (!plainObject(parsed)) readFail('RESPONSE', answer, 'result_missing')
+  if (typed && parsed.success !== true) readFail('RESPONSE', answer, parsed.success === false ? 'upstream_unsuccessful' : 'success_type')
+  if (!Object.hasOwn(parsed, 'result')) readFail('RESPONSE', answer, 'result_missing')
   if (!Array.isArray(parsed.result)) readFail('RESPONSE', answer, 'result_type')
   if (parsed.result.length > FORM_MAX_FIELDS) readFail('TOO_LARGE', answer, 'field_limit')
   const seen = new Set()
@@ -197,7 +210,11 @@ function definitionFields(text, answer) {
     if (parentId !== null && typeof parentId !== 'string') readFail('RESPONSE', answer, 'parent_type')
     // A child of a container whose ID we cannot represent must never become a top-level mapping.
     if (parentId !== null && !FIELD_ID.test(parentId)) continue
-    fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label), componentName: componentOf(item.componentName, answer), parentId }))
+    let componentName = componentOf(item.componentName, answer)
+    // This endpoint declares a machine type and behavior. Never infer an editable control from its label or ID.
+    // Only direct result entries are inspected; do not expand the embedded child schema or props.
+    if (typed && (item.behavior !== 'NORMAL' || !COMPONENT.test(item.componentName))) componentName = 'UnsupportedComponent'
+    fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label, typed), componentName, parentId }))
   }
   if (parsed.result.length && fields.length === 0) readFail('RESPONSE', answer, seen.size === 0 ? 'field_id_missing' : 'parent_type')
   return Object.freeze(fields)
@@ -236,14 +253,14 @@ async function readBody(reader, signal, maxBytes) {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { readFail('RESPONSE') }
 }
-async function readDefinitions(fetch, target, accessToken, signal) {
+async function readDefinitions(fetch, target, accessToken, signal, typed) {
   let response
   let reader
   let complete = false
   try {
     if (signalAborted.call(signal)) readFail('ABORTED')
     try {
-      response = await fetch(definitionsUrl(target), { method: 'GET',
+      response = await fetch(definitionsUrl(target, typed), { method: 'GET',
         headers: { Accept: 'application/json', 'x-acs-dingtalk-access-token': accessToken }, redirect: 'error', signal })
     } catch { readFail(signalAborted.call(signal) ? 'ABORTED' : 'UNAVAILABLE') }
     if (signalAborted.call(signal)) readFail('ABORTED')
@@ -275,7 +292,7 @@ async function readDefinitions(fetch, target, accessToken, signal) {
     complete = true
     answer.text = text
     if (!success) readFail('RESPONSE', answer)
-    return definitionFields(text, answer)
+    return definitionFields(text, answer, typed)
   } catch (error) {
     if (readErrors.has(error)) throw error
     readFail('UNAVAILABLE')
@@ -312,14 +329,16 @@ function createConnectionProbe(options) {
     },
     async probeForm(credentials, form, callOptions) {
       const target = formTarget(form)
-      const { signal } = closedRecord(callOptions, ['signal'])
+      const options = closedRecord(callOptions, ['signal'], ['schema'])
+      if (Object.hasOwn(options, 'schema') && options.schema !== 'formFields') fail('UNAVAILABLE')
+      const { signal } = options
       const pair = closedRecord(credentials, ['appKey', 'appSecret'])
       const exchanged = await exchangeOnce({ appKey: pair.appKey, appSecret: pair.appSecret }, signal)
       if (exchanged.outcome !== 'ok') return Object.freeze({ outcome: exchanged.outcome, form: Object.freeze({ outcome: 'not_attempted' }) })
       let accessToken = exchanged.accessToken
       exchanged.accessToken = undefined
       try {
-        const fields = await readDefinitions(fetch, target, accessToken, signal)
+        const fields = await readDefinitions(fetch, target, accessToken, signal, options.schema === 'formFields')
         return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome: 'ok', fields }) })
       } catch (error) {
         const failed = readErrors.get(error)
