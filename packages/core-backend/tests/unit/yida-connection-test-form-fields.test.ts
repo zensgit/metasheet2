@@ -213,6 +213,8 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
       rejection: Object.freeze({ category: 'invalid_request', httpStatus: 400, code: 'user synthetic not found', subcode: null }) }) }],
     ['rejection with an extra message key', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
       rejection: Object.freeze({ category: 'invalid_request', httpStatus: 400, code: null, subcode: null, message: 'x' }) }) }],
+    ['free text as a parser reason', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected', parseFailure: 'a private message',
+      rejection: Object.freeze({ category: 'unexpected_response', httpStatus: 200, code: null, subcode: null }) }) }],
     ['unfrozen rejection', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
       rejection: { category: 'invalid_request', httpStatus: 400, code: null, subcode: null } }) }],
     ['rejection with a bad status', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected',
@@ -247,6 +249,17 @@ describe('YiDa connection test — result log line (issue #7062)', () => {
     privateObservationSurface: 'yida-owner-http', userId: 'synthetic-owner', tenantId: 'synthetic-tenant' }, work)
   const resultLines = () => lines.filter(line => line.message === YIDA_CONNECTION_TEST_RESULT_LOG)
 
+  it('logs a closed parser reason only on the server, without a field ID or the response', async () => {
+    const f = await active({ respondDefinitions: () => Response.json({ result: [
+      { fieldId: 'synthetic_private', componentName: 'TextField' }, { fieldId: 'synthetic_private', componentName: 'TextField' },
+    ] }) })
+    const result = await inOwnerContext(() => f.runtime.test(actor, input()))
+    expect(result.formRead).toEqual({ outcome: 'upstream_rejected', fields: [],
+      rejection: { category: 'unexpected_response', httpStatus: 200, code: null, subcode: null } })
+    expect(resultLines().map(line => line.meta.parseFailure)).toEqual(['duplicate_field_id'])
+    expect(JSON.stringify(resultLines())).not.toContain('synthetic_private')
+  })
+
   it('a rejected read logs category, status and code with the correlation id; no private value', async () => {
     const f = await active({ respondDefinitions: () => new Response(JSON.stringify({
       code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied', message: 'synthetic-upstream-message', requestid: 'synthetic-request-id' }), { status: 403 }) })
@@ -270,7 +283,7 @@ describe('YiDa connection test — result log line (issue #7062)', () => {
     const found = resultLines()
     expect(found).toHaveLength(1)
     expect(found[0].level).toBe('info')
-    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok' })
+    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok', fieldCount: fields.length })
   })
   it('outside a request the correlation id is null; a non-UUID correlation id is never copied', async () => {
     const f = await active({ respondDefinitions: () => new Response('{}', { status: 500 }) })

@@ -199,16 +199,22 @@ function receipt(value: unknown): 'ok' | 'upstream_rejected' | 'unreachable' {
 }
 // probeForm receipt: closed, frozen { outcome, form }; form is { outcome } or (ok only) { outcome, fields }.
 // Each field is re-checked and copied here, so nothing but the four closed keys reaches the view.
-function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'unreachable'; form: YidaFormReadView } {
+const parseFailures = new Set(['invalid_json', 'result_missing', 'result_type', 'field_limit', 'entry_type',
+  'field_id_missing', 'field_id_invalid', 'duplicate_field_id', 'component_type', 'parent_type'])
+function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'unreachable'; form: YidaFormReadView; parseFailure?: string } {
   try {
     if (!Object.isFrozen(value)) fail('UNAVAILABLE')
     const row = record(value, ['outcome', 'form'])
     if (!RECEIPT_OUTCOMES.has(row.outcome) || !Object.isFrozen(row.form)) fail('UNAVAILABLE')
-    const form = record(row.form, ['outcome', 'fields', 'rejection'], ['outcome'])
+    const form = record(row.form, ['outcome', 'fields', 'rejection', 'parseFailure'], ['outcome'])
     if (!FORM_OUTCOMES.has(form.outcome)) fail('UNAVAILABLE')
     // Issue #7062: a rejection travels only with upstream_rejected; an older plugin build without it still parses.
     if (Object.hasOwn(form, 'rejection') && form.outcome !== 'upstream_rejected') fail('UNAVAILABLE')
     const rejection = Object.hasOwn(form, 'rejection') ? rejectionReceipt(form.rejection) : undefined
+    const parseFailure = form.parseFailure
+    if (Object.hasOwn(form, 'parseFailure') && (typeof parseFailure !== 'string' || !parseFailures.has(parseFailure)
+      || form.outcome !== 'upstream_rejected' || !rejection || rejection.httpStatus === null
+      || rejection.httpStatus < 200 || rejection.httpStatus >= 300)) fail('UNAVAILABLE')
     // A failed exchange never reads the form; an ok form answer always carries its fields, nothing else does.
     if ((row.outcome !== 'ok') !== (form.outcome === 'not_attempted') || (form.outcome === 'ok') !== Object.hasOwn(form, 'fields')) fail('UNAVAILABLE')
     let fields: YidaFormFieldDefinition[] = []
@@ -227,6 +233,7 @@ function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'u
       })
     }
     return { outcome: row.outcome as 'ok' | 'upstream_rejected' | 'unreachable',
+      ...(typeof parseFailure === 'string' ? { parseFailure } : {}),
       form: Object.freeze({ outcome: form.outcome as YidaFormReadOutcome, fields: Object.freeze(fields),
         ...(rejection === undefined ? {} : { rejection }) }) }
   } catch { fail('UNAVAILABLE') }
@@ -242,13 +249,15 @@ function view(commandId: string, outcome: YidaConnectionTestOutcome, formRead?: 
 const CORRELATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 export const YIDA_CONNECTION_TEST_RESULT_LOG = 'YIDA_CONNECTION_TEST_RESULT'
 let resultLogger: Logger | undefined
-function logResult(outcome: YidaConnectionTestOutcome, formRead: YidaFormReadView | undefined): void {
+function logResult(outcome: YidaConnectionTestOutcome, formRead: YidaFormReadView | undefined, parseFailure?: string): void {
   try {
     const correlationId = getRequestContext()?.correlationId
     const rejection = formRead?.rejection
     const meta: Record<string, unknown> = {
       correlation_id: typeof correlationId === 'string' && CORRELATION.test(correlationId) ? correlationId : null,
       outcome, formReadOutcome: formRead?.outcome ?? null,
+      ...(formRead?.outcome === 'ok' ? { fieldCount: formRead.fields.length } : {}),
+      ...(parseFailure ? { parseFailure } : {}),
       ...(rejection ? { rejectionCategory: rejection.category, upstreamHttpStatus: rejection.httpStatus,
         upstreamCode: rejection.code, upstreamSubcode: rejection.subcode } : {}),
     }
@@ -393,6 +402,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           exchangeInFlight = true; lastExchangeStartedAt = Date.now()
           let outcome: YidaConnectionTestOutcome
           let formRead: YidaFormReadView | undefined
+          let parseFailure: string | undefined
           // The one anchor slot keeps only the latest admitted form read. Drop its previous evidence
           // before the exchange so a rejected or interrupted read cannot leave it usable.
           if (input.form) state.verifiedFormRead = undefined
@@ -406,7 +416,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
                 credentials, target, { signal: deadline.signal }))
               if (timedOut) fail('CANCELLED')
               const parsed = formReceipt(value)
-              outcome = parsed.outcome; formRead = parsed.form
+              outcome = parsed.outcome; formRead = parsed.form; parseFailure = parsed.parseFailure
             } else {
               const value = await checked(() => (probe.probe as YidaConnectionProbe['probe'])(credentials, { signal: deadline.signal }))
               outcome = receipt(value)
@@ -434,7 +444,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
               controlsByFieldId,
             }
           }
-          logResult(outcome, formRead)
+          logResult(outcome, formRead, parseFailure)
           return view(commandId, outcome, formRead)
         } catch (error) {
           try { checkpoint() } catch (control) { closeError(control) }

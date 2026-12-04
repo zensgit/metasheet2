@@ -114,20 +114,26 @@ test('a failed exchange never reads the form: form outcome not_attempted', async
 const rejected = (category, httpStatus, code = null, subcode = null) => ({ outcome: 'ok',
   form: { outcome: 'upstream_rejected', rejection: { category, httpStatus, code, subcode } } })
 
+const malformed = parseFailure => {
+  const expected = rejected('unexpected_response', 200)
+  expected.form.parseFailure = parseFailure
+  return expected
+}
+
 test('any non-2xx, redirect, malformed, oversized or unexpected definitions answer is upstream_rejected with a closed rejection', async () => {
   const samples = [
     [() => new Response('{"code":"Forbidden.AccessDenied"}', { status: 403 }), rejected('permission_denied', 403, 'Forbidden.AccessDenied')],
     [() => new Response('{}', { status: 400 }), rejected('invalid_request', 400)],
     [() => new Response('{}', { status: 500 }), rejected('server_error', 500)],
-    [() => new Response('<html>synthetic proxy page</html>', { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response('{"result":{}}', { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response('{"data":[]}', { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response(definitions([{ fieldId: 'bad id', componentName: 'TextField' }]), { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response(definitions([{ fieldId: 'textField_a', componentName: '' }]), { status: 200 }), rejected('unexpected_response', 200)],
-    [() => Response.json({ result: [{ fieldId: 'A', componentName: '文本\u200b组件' }] }), rejected('unexpected_response', 200)],
-    [() => Response.json({ result: [{ fieldId: 'A', componentName: 'TextField', parentId: 42 }] }), rejected('unexpected_response', 200)],
-    [() => new Response(definitions([{ fieldId: 'textField_a', componentName: 'TextField' }, { fieldId: 'textField_a', componentName: 'TextField' }]), { status: 200 }), rejected('unexpected_response', 200)],
-    [() => new Response(definitions(Array.from({ length: 257 }, (_v, index) => ({ fieldId: `textField_${index}`, componentName: 'TextField' }))), { status: 200 }), rejected('unexpected_response', 200)],
+    [() => new Response('<html>synthetic proxy page</html>', { status: 200 }), malformed('invalid_json')],
+    [() => new Response('{"result":{}}', { status: 200 }), malformed('result_type')],
+    [() => new Response('{"data":[]}', { status: 200 }), malformed('result_missing')],
+    [() => new Response(definitions([{ fieldId: 'bad id', componentName: 'TextField' }]), { status: 200 }), malformed('field_id_invalid')],
+    [() => new Response(definitions([{ fieldId: 'textField_a', componentName: '' }]), { status: 200 }), malformed('component_type')],
+    [() => Response.json({ result: [{ fieldId: 'A', componentName: '文本\u200b组件' }] }), malformed('component_type')],
+    [() => Response.json({ result: [{ fieldId: 'A', componentName: 'TextField', parentId: 42 }] }), malformed('parent_type')],
+    [() => new Response(definitions([{ fieldId: 'textField_a', componentName: 'TextField' }, { fieldId: 'textField_a', componentName: 'TextField' }]), { status: 200 }), malformed('duplicate_field_id')],
+    [() => new Response(definitions(Array.from({ length: 257 }, (_v, index) => ({ fieldId: `textField_${index}`, componentName: 'TextField' }))), { status: 200 }), malformed('field_limit')],
     [() => new Response('{}', { status: 200, headers: { 'content-length': String(256 * 1024 + 1) } }), rejected('unexpected_response', 200)],
     [() => new Response('x'.repeat(256 * 1024 + 1), { status: 200 }), rejected('unexpected_response', 200)],
     [() => new Response(new Uint8Array([0xff, 0xfe, 0x7b]), { status: 200 }), rejected('unexpected_response', 200)],
