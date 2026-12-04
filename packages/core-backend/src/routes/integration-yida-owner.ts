@@ -294,7 +294,7 @@ function formReadRejection(value: unknown) {
   for (const key of ['code', 'subcode']) if (row[key] !== null && (typeof row[key] !== 'string' || !UPSTREAM_CODE.test(row[key] as string))) fail()
   return { category: row.category, httpStatus: row.httpStatus as number | null, code: row.code as string | null, subcode: row.subcode as string | null }
 }
-function formReadView(value: unknown) {
+function formReadView(value: unknown, includeRejection: boolean) {
   const row = record(value, ['outcome', 'fields'], ['rejection'])
   if (typeof row.outcome !== 'string' || !formReadOutcomes.includes(row.outcome) || !Array.isArray(row.fields)
     || row.fields.length > 256 || (row.outcome !== 'ok' && row.fields.length !== 0)
@@ -310,9 +310,10 @@ function formReadView(value: unknown) {
     seen.add(field.fieldId)
     return { fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId }
   })
-  return { outcome: row.outcome, fields, ...(rejection === undefined ? {} : { rejection }) }
+  // Older clients accept only outcome and fields. Both versions validate the full port result above.
+  return { outcome: row.outcome, fields, ...(includeRejection && rejection !== undefined ? { rejection } : {}) }
 }
-function connectionTestView(value: unknown, commandId: string, formRequested = false) {
+function connectionTestView(value: unknown, commandId: string, formRequested: boolean, includeRejection: boolean) {
   const row = record(value, ['commandId', 'mode', 'outcome', 'tokenIssued', 'tokenRetained', 'externalWriteAttempted', 'canSend'],
     formRequested ? ['formRead'] : [])
   if (id(row.commandId) !== commandId || row.mode !== 'candidate' || typeof row.outcome !== 'string'
@@ -320,7 +321,7 @@ function connectionTestView(value: unknown, commandId: string, formRequested = f
     || row.tokenRetained !== false || row.externalWriteAttempted !== false || row.canSend !== false
     || formRequested !== Object.hasOwn(row, 'formRead')) fail()
   return { commandId, mode: 'candidate', outcome: row.outcome, tokenIssued: row.outcome === 'ok',
-    tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRequested ? { formRead: formReadView(row.formRead) } : {}) }
+    tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRequested ? { formRead: formReadView(row.formRead, includeRejection) } : {}) }
 }
 function initialization(value: unknown, sendEnabled: boolean, connectionTestEnabled: boolean, multiTargetEnabled = false,
   formFieldsReadEnabled = false) {
@@ -665,7 +666,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     const input = connectionTestInput(req.body, formFieldsReadEnabled())
     if (!connectionTestPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await connectionTestPort.test(owner, input, { signal })
-    return dto(() => connectionTestView(result, input.commandId, Object.hasOwn(input, 'form')))
+    const includeRejection = req.headers['x-metasheet-yida-form-read-version'] === '2'
+    return dto(() => connectionTestView(result, input.commandId, Object.hasOwn(input, 'form'), includeRejection))
   }))
   // R-71 ⑦.5 cut-over reconciliation. While its switch is OFF all three paths fall through to the generic 404 below
   // (a feature that is off is not visible); the runtime checks the switch again (DISABLED) as depth.
