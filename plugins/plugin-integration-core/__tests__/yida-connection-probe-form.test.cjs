@@ -134,7 +134,9 @@ test('the typed schema uses one GET with four query parameters and returns only 
   assert.equal(result.form.outcome, 'ok')
   assert.deepEqual(result.form.fields.map(field => field.fieldId), rows.map(row => row.fieldId))
   assert.deepEqual(result.form.fields[0], { fieldId: 'quantity', label: '数量', componentName: 'NumberField', parentId: null })
-  assert.deepEqual(result.form.fields.slice(2).map(x => x.componentName), Array(5).fill('UnsupportedComponent'))
+  assert.deepEqual(result.form.fields.slice(2).map(x => x.componentName), [
+    'NonEditableComponent', 'NonEditableComponent', 'NonEditableComponent', 'MissingBehaviorComponent', 'UnsupportedComponent',
+  ])
   assert.equal(h.calls.length, 2)
   const url = new URL(h.calls[1].url)
   assert.equal(url.origin + url.pathname, 'https://api.dingtalk.com/v1.0/yida/forms/formFields')
@@ -144,12 +146,27 @@ test('the typed schema uses one GET with four query parameters and returns only 
   assert.doesNotMatch(JSON.stringify(result), /ignored-expression|children|props/)
 })
 
+test('typed fields exclude a flattened child even if it precedes its table; ordinary layout children do not exclude main fields', async () => {
+  const field = fieldId => ({ fieldId, componentName: 'NumberField', behavior: 'NORMAL' })
+  const result = [field('duplicate'), field('ordinary'),
+    { fieldId: 'layout', componentName: 'Layout', children: JSON.stringify([field('ordinary')]) },
+    { fieldId: 'table', componentName: 'TableField', children: JSON.stringify([{ componentName: 'Group', children: [field('duplicate')] }]) },
+  ]
+  const h = harness(() => Response.json({ success: true, result }))
+  const read = await h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'formFields' })
+  assert.equal(read.form.outcome, 'ok')
+  assert.deepEqual(read.form.fields.map(item => item.fieldId), ['ordinary', 'layout', 'table'])
+  assert.equal(read.form.fields[0].componentName, 'NumberField')
+})
+
 test('a failed or malformed typed response never falls back, and a DingTalk business rejection keeps its upstream code', async () => {
   const code = 'invalidParameter.parameter.accessKeyNotMatch'
   for (const [reply, expected] of [
     [{ success: false, code, result: sample() }, rejected('invalid_request', 200, code)],
     [{ success: false, result: sample() }, malformed('upstream_unsuccessful')],
     [{ result: sample() }, malformed('success_type')],
+    [{ success: true, result: [{ componentName: 'TableField', children: 'opaque' }, ...sample()] }, malformed('subtable_children')],
+    [{ success: true, result: [{ componentName: 'TableField', children: Array(257).fill({}) }] }, malformed('field_limit')],
   ]) {
     const h = harness(() => Response.json(reply))
     assert.deepEqual(await h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'formFields' }), expected)

@@ -71,6 +71,7 @@ const FORM_MAX_FIELDS = 256
 const PATH_ID = /^[A-Za-z0-9_-]{1,128}$/
 const FIELD_ID = /^[A-Za-z0-9_-]{1,128}$/
 const COMPONENT = /^[A-Za-z][A-Za-z0-9]{0,63}$/
+const TYPED_CONTROLS = new Set(['TextField', 'TextareaField', 'NumberField', 'SelectField', 'RadioField'])
 const LOCALIZED_COMPONENTS = new Map([
   ['单行文本', 'TextField'], ['多行文本', 'TextareaField'],
   ['数值', 'NumberField'], ['数字', 'NumberField'],
@@ -189,6 +190,29 @@ function componentOf(name, answer) {
   // Preserve its field ID for the read result; only specific control types can enter a mapping.
   return LOCALIZED_COMPONENTS.get(name) ?? 'UnsupportedComponent'
 }
+function tableChildIds(rows, answer) {
+  const ids = new Set()
+  let nodes = 0
+  function visit(raw, depth) {
+    if (raw == null || raw === '') return
+    if (depth > 12) readFail('RESPONSE', answer, 'subtable_children')
+    let children = raw
+    if (typeof raw === 'string') {
+      try { children = JSON.parse(raw) } catch { readFail('RESPONSE', answer, 'subtable_children') }
+    }
+    if (!Array.isArray(children)) readFail('RESPONSE', answer, 'subtable_children')
+    nodes += children.length
+    if (nodes > FORM_MAX_FIELDS) readFail('TOO_LARGE', answer, 'field_limit')
+    for (const child of children) {
+      if (!plainObject(child)) readFail('RESPONSE', answer, 'subtable_children')
+      if (typeof child.fieldId === 'string' && FIELD_ID.test(child.fieldId)) ids.add(child.fieldId)
+      else if (TYPED_CONTROLS.has(child.componentName)) readFail('RESPONSE', answer, 'subtable_children')
+      visit(child.children, depth + 1)
+    }
+  }
+  for (const row of rows) if (row?.componentName === 'TableField') visit(row.children, 1)
+  return ids
+}
 function definitionFields(text, answer, typed) {
   let parsed
   try { parsed = JSON.parse(text) } catch { readFail('RESPONSE', answer, 'invalid_json') }
@@ -197,6 +221,7 @@ function definitionFields(text, answer, typed) {
   if (!Object.hasOwn(parsed, 'result')) readFail('RESPONSE', answer, 'result_missing')
   if (!Array.isArray(parsed.result)) readFail('RESPONSE', answer, 'result_type')
   if (parsed.result.length > FORM_MAX_FIELDS) readFail('TOO_LARGE', answer, 'field_limit')
+  const childIds = typed ? tableChildIds(parsed.result, answer) : null
   const seen = new Set()
   const fields = []
   for (const item of parsed.result) {
@@ -204,6 +229,7 @@ function definitionFields(text, answer, typed) {
     // The definitions list includes non-addressable components. Only its documented fieldId can identify a field.
     if (item.fieldId === undefined || item.fieldId === null || item.fieldId === '') continue
     if (typeof item.fieldId !== 'string' || !FIELD_ID.test(item.fieldId)) readFail('RESPONSE', answer, 'field_id_invalid')
+    if (childIds?.has(item.fieldId)) continue
     if (seen.has(item.fieldId)) readFail('RESPONSE', answer, 'duplicate_field_id')
     seen.add(item.fieldId)
     const parentId = item.parentId === '' ? null : item.parentId ?? null
@@ -212,8 +238,12 @@ function definitionFields(text, answer, typed) {
     if (parentId !== null && !FIELD_ID.test(parentId)) continue
     let componentName = componentOf(item.componentName, answer)
     // This endpoint declares a machine type and behavior. Never infer an editable control from its label or ID.
-    // Only direct result entries are inspected; do not expand the embedded child schema or props.
-    if (typed && (item.behavior !== 'NORMAL' || !COMPONENT.test(item.componentName))) componentName = 'UnsupportedComponent'
+    // Nested IDs can exclude a flattened child from the main form, never add a target.
+    if (typed) {
+      if (!TYPED_CONTROLS.has(item.componentName)) componentName = 'UnsupportedComponent'
+      else if (item.behavior == null || item.behavior === '') componentName = 'MissingBehaviorComponent'
+      else if (item.behavior !== 'NORMAL') componentName = 'NonEditableComponent'
+    }
     fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label, typed), componentName, parentId }))
   }
   if (parsed.result.length && fields.length === 0) readFail('RESPONSE', answer, seen.size === 0 ? 'field_id_missing' : 'parent_type')

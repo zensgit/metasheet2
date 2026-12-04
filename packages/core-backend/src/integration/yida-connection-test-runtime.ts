@@ -200,7 +200,7 @@ function receipt(value: unknown): 'ok' | 'upstream_rejected' | 'unreachable' {
 // probeForm receipt: closed, frozen { outcome, form }; form is { outcome } or (ok only) { outcome, fields }.
 // Each field is re-checked and copied here, so nothing but the four closed keys reaches the view.
 const parseFailures = new Set(['invalid_json', 'result_missing', 'result_type', 'field_limit', 'entry_type',
-  'field_id_missing', 'field_id_invalid', 'duplicate_field_id', 'component_type', 'parent_type', 'success_type', 'upstream_unsuccessful'])
+  'field_id_missing', 'field_id_invalid', 'duplicate_field_id', 'component_type', 'parent_type', 'success_type', 'upstream_unsuccessful', 'subtable_children'])
 function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'unreachable'; form: YidaFormReadView; parseFailure?: string } {
   try {
     if (!Object.isFrozen(value)) fail('UNAVAILABLE')
@@ -256,7 +256,11 @@ function logResult(outcome: YidaConnectionTestOutcome, formRead: YidaFormReadVie
     const meta: Record<string, unknown> = {
       correlation_id: typeof correlationId === 'string' && CORRELATION.test(correlationId) ? correlationId : null,
       outcome, formReadOutcome: formRead?.outcome ?? null,
-      ...(formRead?.outcome === 'ok' ? { fieldCount: formRead.fields.length, mappableFieldCount } : {}),
+      ...(formRead?.outcome === 'ok' ? {
+        fieldCount: formRead.fields.length, mappableFieldCount,
+        topLevelMissingBehaviorCount: formRead.fields.filter(f => f.parentId === null && f.componentName === 'MissingBehaviorComponent').length,
+        topLevelNonEditableCount: formRead.fields.filter(f => f.parentId === null && f.componentName === 'NonEditableComponent').length,
+      } : {}),
       ...(parseFailure ? { parseFailure } : {}),
       ...(rejection ? { rejectionCategory: rejection.category, upstreamHttpStatus: rejection.httpStatus,
         upstreamCode: rejection.code, upstreamSubcode: rejection.subcode } : {}),
