@@ -84,13 +84,14 @@ const MAX_PROVENANCE_EVENTS = 500
 // T-77 (D2 feedback recovery). An ERP feedback row the feedback writer could not write because its version kept moving
 // (ERP_FEEDBACK_VERSION_CONFLICT after the bounded fenced re-read) is REGISTERED as an open dead letter under this
 // error code — the existing integration_dead_letters table, no new storage — carrying the feedback update only
-// (sourcePayload = { erpFeedbackPending: true, projectId, objectId, keyField, update: { key, fields, status, source } }).
-// The target write of that row succeeded and the watermark advances past it, so the row is NOT fed again; instead the
-// next live run of the same pipeline re-sends the registered update FEEDBACK ONLY (erpFeedbackWriter.writePending —
-// no source read, no target adapter: the target write happens exactly once), before it reads its first page and
-// after that page's governed checkpoint. At most one registration per row stays open: a newer registration or a
-// fresh feedback written for the same row closes the older one (markReplayed with the closing run's id), so a stale
-// update never lands over a newer one. Such a letter is refused by replayDeadLetter: its payload is not a source record.
+// (sourcePayload = { erpFeedbackPending: true, projectId, objectId, keyField, update: { key, fields } }; the row key is
+// also the letter's idempotency_key column, which is authoritative). The target write of that row succeeded and the
+// watermark advances past it, so the row is NOT fed again; instead the next live run of the same pipeline re-sends the
+// registered update FEEDBACK ONLY (erpFeedbackWriter.writePending — no source read, no target adapter: the target write
+// happens exactly once; update-only, never re-creating a row), after its first page's governed checkpoint and before
+// it reads that page. The newest registration of a row wins and an older one is DISCARDED unsent; before any fresher
+// feedback for a row is sent, its open registrations are discarded (createPendingErpFeedbackLedger states the rules).
+// A re-sent registration is closed `replayed`. Such a letter is refused by replayDeadLetter: it is not a source record.
 const ERP_FEEDBACK_PENDING_ERROR_CODE = 'ERP_FEEDBACK_PENDING'
 const MAX_PENDING_ERP_FEEDBACK_PER_RUN = 200
 
