@@ -11,8 +11,8 @@ const lists = fileURLToPath(new URL('../../src/services/task-list-records.ts', i
 const probe = new URL('../helpers/task-page-snapshot-probe.ts', import.meta.url).href
 
 describe('task page snapshots across two PostgreSQL sessions', () => {
-  it('the named page retains membership, its original item and its total in one snapshot', async () => {
-    expect(await observeTaskPage('named')).toEqual({
+  it('the read member sees only the original list page when its membership and the list change together', async () => {
+    expect(await observeTaskPage('named', { changeMembership: true })).toEqual({
       rows: 1, total: 1, currentCount: 2, containsOriginal: true, membershipInTransaction: true, unavailableAfterRemoval: true,
     })
   })
