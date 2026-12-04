@@ -130,6 +130,8 @@ function createDeadLetterStore({ db, idGenerator = crypto.randomUUID } = {}) {
     if (input.runId) where.run_id = requiredString(input.runId, 'runId')
     if (input.idempotencyKey) where.idempotency_key = requiredString(input.idempotencyKey, 'idempotencyKey')
     if (input.status) where.status = normalizeStatus(input.status)
+    // T-77: the runner lists a pipeline's open pending-ERP-feedback registrations by their error code.
+    if (input.errorCode) where.error_code = requiredString(input.errorCode, 'errorCode')
     const rows = unwrapRows(await db.select(TABLE, {
       where,
       orderBy: ['created_at', 'DESC'],
