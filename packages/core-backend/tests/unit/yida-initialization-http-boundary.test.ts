@@ -63,7 +63,8 @@ async function dispatch(method: string, body: unknown, value?: YidaInitializatio
 }
 function actualInputBoundary(removeIdentityGuard = false): (value: unknown) => unknown {
   const source = ts.createSourceFile('integration-yida-owner.ts', readFileSync(new URL('../../src/routes/integration-yida-owner.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
-  const names = ['record', 'literalId', 'credential', 'id', 'initializationInput']
+  // initializationDraft is the shared draft-shape check behind initializationInput and the #7066 connectionId body.
+  const names = ['record', 'literalId', 'credential', 'id', 'initializationDraft', 'initializationInput']
   const functions = names.map(name => {
     const found = source.statements.filter(ts.isFunctionDeclaration).filter(node => node.name?.text === name)
     expect(found).toHaveLength(1); return found[0].getText(source)

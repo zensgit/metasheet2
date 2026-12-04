@@ -16,14 +16,43 @@
     <fieldset class="sp-yida-setup__step" data-testid="sp-yida-form-info" :disabled="formLocked">
       <legend>1 表单信息与测试连接</legend>
       <p>凭据只在本页内存里，不保存到文件、不写日志；离开本页即清空。测试连接只换一次令牌、读一次表单字段，不写宜搭。</p>
-      <div class="sp-yida-setup__grid">
-        <label>appType（宜搭应用编码）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="appType" data-testid="sp-yida-app-type" autocomplete="off" required aria-required="true"></label>
-        <label>formUuid（表单 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="formUuid" data-testid="sp-yida-form-uuid" autocomplete="off" required aria-required="true"></label>
-        <label>organizationId（钉钉组织 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" required aria-required="true" @input="setText('organization', $event)"></label>
-        <label v-for="field in secretFields" :key="field">{{ field }}<span class="sp-yida-setup__req" aria-hidden="true">*</span><input type="password" :value="material[field]" :data-testid="`sp-yida-${field}`" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial(field, $event)" @paste="pasteMaterial(field, $event)"></label>
-        <label>userId（执行人钉钉 userId）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="material.userId" data-testid="sp-yida-userId" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial('userId', $event)"></label>
+      <!-- Issue #7066: reuse one verified application connection for the next form of the same application. -->
+      <div v-if="savedConnectionsOn" class="sp-yida-setup__connection" data-testid="sp-yida-connection">
+        <label>应用连接
+          <select :value="selectedConnectionId" data-testid="sp-yida-connection-select" :disabled="initialized" @change="selectConnection($event)">
+            <option value="">不使用已保存连接，本次直接填写凭据</option>
+            <option v-for="connection in connections" :key="connection.connectionId" :value="connection.connectionId">{{ connection.name }} · {{ connection.appType }} · {{ connection.appKeyHint }}</option>
+          </select>
+        </label>
+        <p v-if="selectedConnection" data-testid="sp-yida-connection-summary">已选连接 {{ selectedConnection.name }}：所属组织 {{ selectedConnection.organizationId }}；宜搭应用 {{ selectedConnection.appType }}；appKey {{ selectedConnection.appKeyHint }}；默认执行人 {{ selectedConnection.executorHint }}。凭据保存在服务器，本页只显示脱敏摘要。</p>
+        <p v-if="connectionAppMismatch" data-testid="sp-yida-connection-app-mismatch">当前填写的宜搭应用与所选连接不一致：请选择与该应用匹配的连接，或取消连接并为该应用输入自己的凭据重新验证。</p>
+        <p v-if="usingConnection" data-testid="sp-yida-connection-hint">使用已保存连接：只需填写表单 ID（formUuid），字段映射按这张表单独配置。</p>
+        <div v-if="selectedConnection && !initialized" class="sp-yida-setup__connection-actions">
+          <button v-if="!replacingConnection" type="button" data-testid="sp-yida-connection-replace-open" :disabled="busy" @click="openReplace">更换凭据</button>
+          <template v-else>
+            <button type="button" data-testid="sp-yida-connection-replace-save" :disabled="busy || !mayReplaceConnection" @click="replaceConnection">保存更换（{{ selectedConnection.appType }}）</button>
+            <button type="button" data-testid="sp-yida-connection-replace-cancel" :disabled="busy" @click="cancelReplace">取消更换</button>
+          </template>
+          <button v-if="!pendingRevoke" type="button" data-testid="sp-yida-connection-revoke" :disabled="busy" @click="pendingRevoke = true">撤销这条连接</button>
+          <template v-else>
+            <button type="button" data-testid="sp-yida-connection-revoke-confirm" :disabled="busy" @click="revokeConnection">确认撤销（服务器删除已保存的凭据）</button>
+            <button type="button" data-testid="sp-yida-connection-revoke-cancel" :disabled="busy" @click="pendingRevoke = false">取消撤销</button>
+          </template>
+        </div>
+        <p v-if="connectionNotice" data-testid="sp-yida-connection-notice">{{ connectionNotice }}</p>
+        <p v-if="connectionError" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-connection-error">{{ connectionError }}</p>
       </div>
-      <p class="sp-yida-setup__note">带 * 的七项都必填。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
+      <div class="sp-yida-setup__grid">
+        <label>appType（宜搭应用编码）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="appType" data-testid="sp-yida-app-type" :disabled="usingConnection" autocomplete="off" required aria-required="true"></label>
+        <label>formUuid（表单 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="formUuid" data-testid="sp-yida-form-uuid" autocomplete="off" required aria-required="true"></label>
+        <label v-if="!usingConnection">organizationId（钉钉组织 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" required aria-required="true" @input="setText('organization', $event)"></label>
+        <template v-if="!usingConnection">
+          <label v-for="field in secretFields" :key="field">{{ field }}<span class="sp-yida-setup__req" aria-hidden="true">*</span><input type="password" :value="material[field]" :data-testid="`sp-yida-${field}`" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial(field, $event)" @paste="pasteMaterial(field, $event)"></label>
+          <label>userId（执行人钉钉 userId）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="material.userId" data-testid="sp-yida-userId" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial('userId', $event)"></label>
+        </template>
+      </div>
+      <p v-if="!usingConnection" class="sp-yida-setup__note">带 * 的七项都必填。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
+      <p v-else class="sp-yida-setup__note">使用已保存连接时凭据由服务器保管，本页只填表单 ID；字段映射与预演照常。</p>
       <p v-if="blockedFields.length > 0" data-testid="sp-yida-material-hint">{{ blockedFields.join('、') }} 去掉首尾空白后仍含空白、换行或不可见字符，本页不会发送；请从原处重新复制。</p>
       <button type="button" data-testid="sp-yida-connection-test" :disabled="!mayTestConnection" @click="testConnection">测试连接{{ formFieldsReadOn ? '并读取表单字段' : '' }}</button>
       <p v-if="connectionTestBlockedReason" data-testid="sp-yida-connection-blocked">暂不能测试：{{ connectionTestBlockedReason }}</p>
@@ -32,6 +61,12 @@
       <p v-if="testedPairMismatch" data-testid="sp-yida-connection-mismatch">已测试的 appKey/appSecret 与当前输入不一致，请重新测试。</p>
       <p v-if="formFieldsReadOn && fieldsStale" data-testid="sp-yida-fields-stale">宜搭应用、表单或读取凭据已改，请重新测试连接并读取字段。</p>
       <p v-if="state && !formFieldsReadOn && state.status === 'ready'" data-testid="sp-yida-fields-manual">服务器未开启「读取表单字段」：第 2 步请手动填写宜搭组件 ID。</p>
+      <!-- Saving one named connection after a passing read-only test (issue #7066); the server re-checks that test. -->
+      <div v-if="canOfferSaveConnection" data-testid="sp-yida-connection-save">
+        <label>连接名称<input v-model="connectionName" data-testid="sp-yida-connection-name" maxlength="64" autocomplete="off"></label>
+        <button type="button" data-testid="sp-yida-connection-save-submit" :disabled="busy || connectionName.trim().length === 0" @click="saveConnection">保存并命名这条连接</button>
+        <p class="sp-yida-setup__note">保存后，同一宜搭应用新增表单时选择该连接、只填表单 ID；凭据由服务器加密保管。</p>
+      </div>
     </fieldset>
 
     <!-- ── 第 2 步：字段映射 ── -->
@@ -116,7 +151,8 @@ import { buildYidaProjectAllocationPreview, YidaAllocationError, type YidaProjec
 import { exportYidaRuleTemplate } from '../../../../../../plugins/plugin-integration-core/lib/yida-rule-template.mjs'
 import StockPreparationYidaOwnerSendPanel from './StockPreparationYidaOwnerSendPanel.vue'
 import { createYidaInitializationClient, YidaInitializationClientError, yidaCredentialHasInnerBlank,
-  type YidaConnectionTestOutcome, type YidaConnectionTestResult, type YidaFormFieldDefinition, type YidaInitializationMaterial, type YidaInitializationState } from '../../../services/integration/yidaInitialization'
+  type YidaConnectionTestOutcome, type YidaConnectionTestForm, type YidaConnectionTestResult, type YidaFormFieldDefinition, type YidaInitializationMaterial,
+  type YidaInitializationState, type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
 import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwner'
 import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS,
   stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
@@ -142,6 +178,15 @@ function clearPrivate(): void {
 
 // ── server status: read automatically, never a step ─────────────────────────────────────────────────
 const state = shallowRef<YidaInitializationState | null>(null)
+// ── saved application connections (issue #7066) ──────────────────────────────────────────────────────
+const connections = shallowRef<readonly YidaSavedConnection[]>([])
+const selectedConnectionId = ref(''), connectionName = ref(''), replacingConnection = ref(false)
+const pendingRevoke = ref(false), connectionNotice = ref(''), connectionError = ref('')
+const selectedConnection = computed(() => connections.value.find(connection => connection.connectionId === selectedConnectionId.value) ?? null)
+// While replacing, the connection stays selected but its material is typed again (and tested) for the same application.
+const usingConnection = computed(() => selectedConnection.value !== null && !replacingConnection.value)
+const connectionAppMismatch = computed(() => selectedConnection.value !== null && appType.value.trim() !== ''
+  && selectedConnection.value.appType !== appType.value.trim())
 const commandId = ref<string | null>(null)
 const busy = ref(false), uncertain = ref(false), invalidated = ref(false), errorCode = ref(''), probeErrorCode = ref('')
 const retriesLeft = ref(0)
@@ -149,6 +194,7 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null
 let generation = 0
 let client: ReturnType<typeof createYidaInitializationClient> | null = null
 const formFieldsReadOn = computed(() => state.value?.formFieldsReadEnabled === true)
+const savedConnectionsOn = computed(() => state.value?.savedConnectionsEnabled === true)
 const initialized = computed(() => state.value?.status === 'initialized')
 const formLocked = computed(() => busy.value || invalidated.value || uncertain.value || ownerSendLocked.value)
 // Steps 2 and 3 are local only (no request, no credential): they stay editable while the status is being read.
@@ -158,6 +204,7 @@ function invalidateSession(code?: string): void {
   generation += 1; client?.dispose(); client = null; clearRetry()
   clearPrivate(); state.value = null; commandId.value = null
   busy.value = false; uncertain.value = false; invalidated.value = true; probeErrorCode.value = ''
+  connectionNotice.value = ''; connectionError.value = ''
   errorCode.value = code ?? 'YIDA_INITIALIZATION_SESSION_CHANGED'
 }
 function sessionClient(): ReturnType<typeof createYidaInitializationClient> {
@@ -210,6 +257,7 @@ async function refresh(manual = true): Promise<void> {
     if (commandId.value !== null && result.commandId !== commandId.value) clearPrivate()
     commandId.value = result.commandId; state.value = result; uncertain.value = false; retriesLeft.value = 0
     if (result.status === 'initialized') clearPrivate()
+    if (result.status === 'ready' && result.savedConnectionsEnabled) void loadConnections()
   } catch (error) {
     if (active !== generation) return
     errorCode.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
@@ -262,15 +310,20 @@ const errorHint = computed(() => {
 const connectionOutcome = ref<YidaConnectionTestOutcome | ''>(''), overrideTested = ref(false), testedVersion = ref(0)
 let testedPair: { appKey: string; appSecret: string } | null = null
 let outcomePair: { appKey: string; appSecret: string } | null = null
+// A saved-connection test has no typed pair: its outcome belongs to the connection id it was run with.
+let outcomeConnection: string | null = null
 const formRead = shallowRef<NonNullable<YidaConnectionTestResult['formRead']> | null>(null)
 const fieldsStale = ref(false)
 const yidaFields = computed(() => formFieldsReadOn.value && formRead.value?.outcome === 'ok' ? formRead.value.fields : [])
 let formInputsVersion = 0
-function forgetTestedPair(): void { testedPair = null; outcomePair = null; testedVersion.value += 1; overrideTested.value = false; connectionOutcome.value = ''; formRead.value = null }
+function forgetTestedPair(): void { testedPair = null; outcomePair = null; outcomeConnection = null; testedVersion.value += 1; overrideTested.value = false; connectionOutcome.value = ''; formRead.value = null }
 const testedPairMismatch = computed(() => testedVersion.value >= 0 && testedPair !== null
   && (testedPair.appKey !== sendable('appKey') || testedPair.appSecret !== sendable('appSecret')))
-const shownOutcome = computed(() => testedVersion.value >= 0 && outcomePair !== null
-  && outcomePair.appKey === sendable('appKey') && outcomePair.appSecret === sendable('appSecret') ? connectionOutcome.value : '')
+const shownOutcome = computed(() => {
+  if (testedVersion.value < 0) return ''
+  if (outcomeConnection !== null) return usingConnection.value && selectedConnectionId.value === outcomeConnection ? connectionOutcome.value : ''
+  return outcomePair !== null && outcomePair.appKey === sendable('appKey') && outcomePair.appSecret === sendable('appSecret') ? connectionOutcome.value : ''
+})
 const shownFormOutcome = computed(() => formFieldsReadOn.value && shownOutcome.value !== '' ? formRead.value?.outcome ?? '' : '')
 const currentFormReadOk = computed(() => shownOutcome.value === 'ok' && shownFormOutcome.value === 'ok')
 const formReadBlocksPreview = computed(() => state.value?.status === 'ready' && formFieldsReadOn.value && !currentFormReadOk.value)
@@ -295,6 +348,13 @@ const connectionTestBlockedReason = computed(() => {
   if (busy.value) return '请求进行中，请稍候。'
   if (uncertain.value || !state.value || !commandId.value) return '服务器状态还没确认，系统正在读取。'
   if (state.value.connectionTestEnabled !== true) return '服务器未开启测试连接：请服务器管理员在 docker\\app.env 打开测试开关并用包内脚本重启后端，本页会在重新打开时读到新状态。'
+  if (usingConnection.value) {
+    // A saved connection already holds the four values: only the form has to be named, and its fields must be readable.
+    if (!formFieldsReadOn.value) return '服务器未开启「读取表单字段」：使用已保存连接读取新表单需要该开关。'
+    if (connectionAppMismatch.value) return '当前填写的宜搭应用与所选连接不一致。'
+    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(appType.value.trim()) || !/^[A-Za-z0-9_-]{1,128}$/u.test(formUuid.value.trim())) return '请填写 appType 和 formUuid。'
+    return ''
+  }
   if (material.appKey.trim().length === 0 || material.appSecret.trim().length === 0) return '请先填写 appKey 和 appSecret。'
   if (blockedFields.value.some(field => field === 'appKey' || field === 'appSecret')) return 'appKey 或 appSecret 含不可发送的字符。'
   if (formFieldsReadOn.value && !formTargetReady.value) return '读取表单字段还需要 appType、formUuid、systemToken 和 userId（userId 不能有首尾空白）。'
@@ -307,15 +367,24 @@ async function testConnection(): Promise<void> {
   const active = generation
   const testedFormInputsVersion = formInputsVersion
   const sent = { appKey: sendable('appKey'), appSecret: sendable('appSecret') }
-  const target = formFieldsReadOn.value ? { appType: appType.value.trim(), formUuid: formUuid.value.trim(), systemToken: sendable('systemToken'), userId: material.userId } : null
+  const connection = usingConnection.value ? selectedConnection.value : null
+  const candidateForm: YidaConnectionTestForm | null = formFieldsReadOn.value && !connection
+    ? { appType: appType.value.trim(), formUuid: formUuid.value.trim(), systemToken: sendable('systemToken'), userId: material.userId } : null
+  const savedForm = formFieldsReadOn.value && connection ? { appType: connection.appType, formUuid: formUuid.value.trim() } : null
+  const target = candidateForm ?? savedForm
   busy.value = true; errorCode.value = ''; probeErrorCode.value = ''; forgetTestedPair()
+  connectionError.value = ''; connectionNotice.value = ''
   if (target) clearPreview()
   let refreshAfter = false
   try {
-    const tested = await sessionClient().testConnection({ commandId: commandId.value, mode: 'candidate', material: { ...sent }, ...(target ? { form: { ...target } } : {}) })
+    const tested = connection && savedForm
+      ? await sessionClient().testConnection({ commandId: commandId.value, mode: 'saved', connectionId: connection.connectionId, form: { ...savedForm } })
+      : await sessionClient().testConnection({ commandId: commandId.value, mode: 'candidate', material: { ...sent }, ...(candidateForm ? { form: { ...candidateForm } } : {}) })
     if (active !== generation || (target && testedFormInputsVersion !== formInputsVersion)) return
-    connectionOutcome.value = tested.outcome; outcomePair = { ...sent }
-    if (tested.outcome === 'ok') testedPair = { ...sent }
+    connectionOutcome.value = tested.outcome
+    outcomeConnection = connection ? connection.connectionId : null
+    outcomePair = connection ? null : { ...sent }
+    if (tested.outcome === 'ok' && !connection) testedPair = { ...sent }
     if (tested.formRead && target) {
       formRead.value = tested.formRead
       fieldsStale.value = false
@@ -470,9 +539,15 @@ const ruleArchiveText = ref(''), archivedName = ref('')
 const saveBlockedReason = computed(() => {
   if (!state.value || uncertain.value) return '服务器状态还没确认。'
   if (state.value.status !== 'ready') return ''
-  if (!appType.value.trim() || !formUuid.value.trim() || !organizationId.value) return '第 1 步的表单信息没有填完。'
-  if (!(['appKey', 'appSecret', 'systemToken', 'userId'] as const).every(field => material[field].trim().length > 0)) return '第 1 步的四项凭据没有填完。'
-  if (blockedFields.value.length > 0) return '有凭据含不可发送的字符。'
+  if (!appType.value.trim() || !formUuid.value.trim()) return '第 1 步的表单信息没有填完。'
+  if (usingConnection.value) {
+    if (!selectedConnection.value) return '请选择应用连接。'
+    if (connectionAppMismatch.value) return '表单的应用与所选连接不一致。'
+  } else {
+    if (!organizationId.value) return '第 1 步的表单信息没有填完。'
+    if (!(['appKey', 'appSecret', 'systemToken', 'userId'] as const).every(field => material[field].trim().length > 0)) return '第 1 步的四项凭据没有填完。'
+    if (blockedFields.value.length > 0) return '有凭据含不可发送的字符。'
+  }
   if (formReadBlocksPreview.value) return '请在第 1 步成功读取当前表单字段。'
   if (shownOutcome.value !== 'ok' && !(testedPairMismatch.value && overrideTested.value)) return '第 1 步的测试连接还没有通过。'
   if (!persistentInput.value) return '第 3 步的预演还没有通过。'
@@ -508,9 +583,13 @@ async function save(): Promise<void> {
   archiveRuleDraft(draft)
   busy.value = true; uncertain.value = true; errorCode.value = ''; probeErrorCode.value = ''
   try {
-    const pending = sessionClient().initialize({ commandId: commandId.value, material: { appKey: sendable('appKey'),
-      appSecret: sendable('appSecret'), systemToken: sendable('systemToken'), userId: material.userId }, draft,
-      attestation: { kind: 'owner-reviewed-target', reviewRef: reviewRef.value, organizationId: organizationId.value, executionIdentity: material.userId } })
+    // Issue #7066: with a saved connection the browser names the connection; the server seals its own material.
+    const pending = usingConnection.value && selectedConnection.value
+      ? sessionClient().initialize({ commandId: commandId.value, connectionId: selectedConnection.value.connectionId, draft,
+        attestation: { kind: 'owner-reviewed-target', reviewRef: reviewRef.value } })
+      : sessionClient().initialize({ commandId: commandId.value, material: { appKey: sendable('appKey'),
+        appSecret: sendable('appSecret'), systemToken: sendable('systemToken'), userId: material.userId }, draft,
+        attestation: { kind: 'owner-reviewed-target', reviewRef: reviewRef.value, organizationId: organizationId.value, executionIdentity: material.userId } })
     // The request owns its detached strings; the inputs no longer hold them.
     clearPrivate()
     const result = await pending
@@ -524,6 +603,107 @@ async function save(): Promise<void> {
     }
   } finally { if (active === generation) { clearPrivate(); busy.value = false } }
   if (active === generation && uncertain.value) { const code = errorCode.value; await refresh(false); if (code && !errorCode.value && state.value?.status !== 'initialized') errorCode.value = code }
+}
+
+// ── saved application connections (issue #7066) ─────────────────────────────────────────────────────
+// The browser holds the list (id, name, appType, organization, masked hints) and never a credential. Saving and
+// replacing need the server's own evidence that the same material just read this application; each action re-reads
+// the list afterwards so another window's change shows up.
+async function loadConnections(): Promise<void> {
+  if (!savedConnectionsOn.value || invalidated.value || !client) return
+  try {
+    const loaded = await sessionClient().listConnections()
+    connections.value = loaded
+    if (!loaded.some(connection => connection.connectionId === selectedConnectionId.value) && !replacingConnection.value) selectedConnectionId.value = ''
+  } catch (error) {
+    connectionError.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+  }
+}
+function selectConnection(event: Event): void {
+  if (!editAllowed()) return
+  const value = (event.target as HTMLSelectElement).value
+  selectedConnectionId.value = value
+  replacingConnection.value = false; pendingRevoke.value = false; connectionNotice.value = ''; connectionError.value = ''
+  forgetTestedPair()
+  const connection = connections.value.find(candidate => candidate.connectionId === value)
+  if (!connection) return
+  // The connection's own application and organization; the form is what is typed next.
+  appType.value = connection.appType
+  organizationId.value = connection.organizationId
+  for (const field of secretFields) material[field] = ''
+  material.userId = ''
+  fieldsStale.value = formRead.value !== null
+}
+function openReplace(): void {
+  if (!editAllowed() || !selectedConnection.value) return
+  replacingConnection.value = true; pendingRevoke.value = false
+  connectionNotice.value = ''; connectionError.value = ''
+  forgetTestedPair()
+}
+function cancelReplace(): void {
+  replacingConnection.value = false
+  for (const field of Object.keys(material) as Array<keyof YidaInitializationMaterial>) material[field] = ''
+  forgetTestedPair(); connectionNotice.value = ''; connectionError.value = ''
+}
+async function replaceConnection(): Promise<void> {
+  const connection = selectedConnection.value
+  if (!connection || !mayReplaceConnection.value) return
+  const active = generation
+  busy.value = true; connectionError.value = ''; connectionNotice.value = ''
+  try {
+    const replaced = await sessionClient().replaceConnection(connection.connectionId, { expectedVersion: connection.version,
+      material: { appKey: sendable('appKey'), appSecret: sendable('appSecret'), systemToken: sendable('systemToken'), userId: material.userId } })
+    if (active !== generation) return
+    connections.value = connections.value.map(candidate => candidate.connectionId === replaced.connectionId ? replaced : candidate)
+    connectionNotice.value = `已更换 ${replaced.name} 的凭据（第 ${replaced.version} 代）。旧凭据不再被使用。`
+    replacingConnection.value = false; forgetTestedPair(); clearPrivate()
+    await loadConnections()
+  } catch (error) {
+    if (active !== generation) return
+    connectionError.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+  } finally { if (active === generation) busy.value = false }
+}
+async function revokeConnection(): Promise<void> {
+  const connection = selectedConnection.value
+  if (!connection) return
+  const active = generation
+  busy.value = true; connectionError.value = ''; connectionNotice.value = ''
+  try {
+    await sessionClient().revokeConnection(connection.connectionId, connection.version)
+    if (active !== generation) return
+    connectionNotice.value = `已撤销 ${connection.name}：服务器不再保留它的凭据。`
+    selectedConnectionId.value = ''; pendingRevoke.value = false; replacingConnection.value = false
+    forgetTestedPair(); clearPrivate()
+    await loadConnections()
+  } catch (error) {
+    if (active !== generation) return
+    connectionError.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+  } finally { if (active === generation) busy.value = false }
+}
+// A connection may only be saved or replaced from a candidate test of exactly these four values that also read a form.
+const canOfferSaveConnection = computed(() => savedConnectionsOn.value && !usingConnection.value && !replacingConnection.value
+  && currentFormReadOk.value && !initialized.value && !invalidated.value)
+const maySaveConnection = computed(() => canOfferSaveConnection.value && !busy.value && connectionName.value.trim().length > 0
+  && appType.value.trim().length > 0 && organizationId.value.length > 0)
+const mayReplaceConnection = computed(() => replacingConnection.value && currentFormReadOk.value && !busy.value
+  && selectedConnection.value !== null && appType.value.trim() === selectedConnection.value.appType)
+async function saveConnection(): Promise<void> {
+  if (!maySaveConnection.value) return
+  const active = generation
+  busy.value = true; connectionError.value = ''; connectionNotice.value = ''
+  try {
+    const saved = await sessionClient().saveConnection({ name: connectionName.value.trim(), appType: appType.value.trim(),
+      organizationId: organizationId.value, material: { appKey: sendable('appKey'), appSecret: sendable('appSecret'),
+        systemToken: sendable('systemToken'), userId: material.userId } })
+    if (active !== generation) return
+    connections.value = [...connections.value, saved].sort((left, right) => left.name.localeCompare(right.name, 'zh'))
+    connectionNotice.value = `已保存连接「${saved.name}」。同一宜搭应用新增表单时，选择它并只填表单 ID。`
+    connectionName.value = ''
+    selectedConnectionId.value = saved.connectionId
+  } catch (error) {
+    if (active !== generation) return
+    connectionError.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+  } finally { if (active === generation) busy.value = false }
 }
 
 // ── step guide (display only) ───────────────────────────────────────────────────────────────────────

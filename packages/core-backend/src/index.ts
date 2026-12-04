@@ -495,6 +495,7 @@ import { createYidaOwnerRuntime, type YidaOwnerRuntimeDependencies } from './int
 import type { TransactionalQueryable } from './multitable/pg-transaction-guard'
 import { createYidaInitializationRuntime } from './integration/yida-initialization-runtime'
 import { createYidaConnectionTestRuntime } from './integration/yida-connection-test-runtime'
+import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from './integration/yida-saved-connection-runtime'
 import { createYidaReconciliationRuntime } from './integration/yida-reconciliation-runtime'
 import { createYidaSheetSourceHostDependencies } from './integration/yida-sheet-source-host'
 import { createYidaSourceBindingReauthorizer } from './integration/yida-source-reauthorization-host'
@@ -704,6 +705,9 @@ export class MetaSheetServer {
     reauthorizeSourceBinding: createYidaSourceBindingReauthorizer(),
     warn: yidaOwnerRuntimeWarn,
   })
+  // Issue #7066: reads one tenant's active saved connection inside the caller's already authorized transaction.
+  // The decrypted material goes to the connection-test and initialization runtimes only, never to a reply.
+  private yidaSavedConnectionResolver = createYidaSavedConnectionResolver(this.pluginRuntimeSecurityService)
   // Local initialization is an independent authority, not the send switch or
   // an existing target owner check. The immutable server anchor and live ACL
   // are enforced by this host runtime before any private plugin writer.
@@ -712,6 +716,9 @@ export class MetaSheetServer {
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
     hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
+    // Issue #7066: the connectionId form of initialize/register; its own default-OFF switch (exact 'true').
+    readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    resolveSavedConnection: this.yidaSavedConnectionResolver,
   })
   // Owner-run token-only 测试连接 before initialization: its own default-OFF switch, never the send
   // switch. Anchor owner + live integration admin are re-proved per call; nothing is persisted.
@@ -721,6 +728,18 @@ export class MetaSheetServer {
     readEnablement: () => process.env.INTEGRATION_YIDA_CONNECTION_TEST_ENABLED,
     // ADR addendum 2026-11-23: the one form-definition read inside the same test click; its own default-OFF switch.
     readFormFieldsEnablement: () => process.env.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED,
+    // Issue #7066: mode 'saved' (test one more form of an application with a saved connection); its own switch.
+    readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    resolveSavedConnection: this.yidaSavedConnectionResolver,
+  })
+  // Issue #7066: named application connections. Local table only, no network, no send authority; the material is
+  // encrypted with the host security service and every reply carries the id and masked hints only. Own default-OFF
+  // switch (exact 'true'). Saving or replacing needs this owner's just-passed candidate test with a form read.
+  private yidaSavedConnectionRuntime = createYidaSavedConnectionRuntime({
+    database: { transaction: yidaOwnerTransaction },
+    security: this.pluginRuntimeSecurityService,
+    readEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    hasVerifiedConnection: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedConnection(actor, input),
   })
   // R-71 ⑦.5 cut-over reconciliation: read-only paginated search + local insert-only evidence. Its own
   // default-OFF switch (exact 'true'), never the send switch; anchor owner + live admin re-proved per call.
