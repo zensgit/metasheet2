@@ -229,4 +229,14 @@ describe('保存启用 with a saved connection (connectionId instead of material
     // The browser named the id and the draft only: no material key came from it.
     expect(Object.keys(supplied).sort()).toEqual(['attestation', 'commandId', 'draft', 'material'])
   })
+  // R-107 revision: a connection saved without an organization seals an attestation WITHOUT the key (never undefined,
+  // '' or a default), so the plugin's exact-replay rule (omitted vs supplied = CONFLICT) sees what the connection holds.
+  it('a connection without an organization seals an attestation without the organizationId key', async () => {
+    const { organizationId: _organizationId, ...withoutOrganization } = resolved()
+    const f = await active({ connection: Object.freeze(withoutOrganization) })
+    expect(await f.runtime.initialize(actor, body() as never)).toMatchObject({ status: 'initialized' })
+    const supplied = f.initialize.mock.calls[0][1] as Row
+    expect(supplied.attestation).toEqual({ kind: 'owner-reviewed-target', reviewRef: 'synthetic-review', executionIdentity: 'synthetic-executor-01' })
+    expect(Object.hasOwn(supplied.attestation as Row, 'organizationId')).toBe(false)
+  })
 })

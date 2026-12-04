@@ -139,6 +139,24 @@ describe('YiDa setup drafts — runtime', () => {
     expect(() => captureYidaSetupDraftContent(content({ rowsText: 'x'.repeat(128 * 1024 + 1) }))).toThrow()
     expect(() => captureYidaSetupDraftContent(content({ formUuid: 'FORM\u0000' }))).toThrow()
   })
+  // R-107 revision (2026-12-04): the organization is optional. A draft may hold '' (typed nothing) or no organizationId key
+  // at all; both write and read back exactly as given. The content stays a closed set; a present value is still checked.
+  it('a draft without an organization ("" or no key) writes and reads back exactly; any other key is still INPUT', async () => {
+    const { organizationId: _organizationId, ...withoutOrganization } = content()
+    const f = fixture()
+    await f.runtime.write(actor, { commandId, expectedVersion: 0, content: withoutOrganization })
+    const view = await f.runtime.read(actor)
+    expect(view.draft?.content).toEqual(withoutOrganization)
+    expect(Object.hasOwn(view.draft!.content, 'organizationId')).toBe(false)
+    await write(f, 1, { organizationId: '' })
+    expect((await f.runtime.read(actor)).draft).toMatchObject({ version: 2, content: content({ organizationId: '' }) })
+    const before = f.transactions
+    for (const bad of [{ ...withoutOrganization, organisationId: '' }, { ...content(), organizationId: null },
+      { ...content(), organizationId: 'x'.repeat(129) }, { ...content(), organizationId: 'ORG\u0000' }]) {
+      await rejected(f.runtime.write(actor, { commandId, expectedVersion: 2, content: bad }), 'INPUT')
+    }
+    expect(f.transactions).toBe(before)
+  })
   it('isolation: another admin, a non-admin and another tenant are DENIED and read nothing', async () => {
     const f = fixture()
     await write(f, 0)
