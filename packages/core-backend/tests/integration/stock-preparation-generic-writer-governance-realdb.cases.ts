@@ -836,9 +836,11 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
         .updateRecords({ tenantId: s.tenantId, projectId: s.projectId, objectId: s.objectId, keyField: 'idempotencyKey', updates: [{ key: rec.idempotencyKey, fields: { [MACHINE]: null, material: 'M-PORT-FB' } }] })
       legs.feedback = { ok: first.ok, date: await dateNow(), material: await materialNow() }
       // T-77: a registered update re-sent FEEDBACK ONLY (what the runner's drain calls) — stripped and fenced like a first
-      // send. The field map routes the feedback status to `material` and (adversarially) its timestamp to the MACHINE
-      // column, so the machine column survives the re-send's field-map narrowing and must be removed by the D2 strip.
-      const pipeline = { id: `pipe_s11_${TOKEN}`, projectId: s.projectId, options: { erpFeedback: { objectId: s.objectId, keyField: 'idempotencyKey', fieldMap: { status: 'material', syncedAt: MACHINE } } } }
+      // send. The field map routes the feedback roles to `material` (a column this sheet has) and, adversarially, its
+      // timestamp to the MACHINE column, so the machine column survives the re-send's field-map narrowing and must be
+      // removed by the D2 strip. (A re-send writes the field map's whole feedback set; every column must exist.)
+      const fieldMap = { status: 'material', externalId: 'material', billNo: 'material', responseCode: 'material', responseMessage: 'material', syncedAt: MACHINE }
+      const pipeline = { id: `pipe_s11_${TOKEN}`, projectId: s.projectId, options: { erpFeedback: { objectId: s.objectId, keyField: 'idempotencyKey', fieldMap } } }
       const resent = await createErpFeedbackWriter({ context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe }).writePending({
         tenantId: s.tenantId, pipeline, projectId: s.projectId, objectId: s.objectId, keyField: 'idempotencyKey',
         updates: [{ key: rec.idempotencyKey, fields: { [MACHINE]: '1999-01-01', material: 'M-PORT-RESENT' } }],

@@ -84,13 +84,13 @@ const MAX_PROVENANCE_EVENTS = 500
 // T-77 (D2 feedback recovery). An ERP feedback row the feedback writer could not write because its version kept moving
 // (ERP_FEEDBACK_VERSION_CONFLICT after the bounded fenced re-read) is REGISTERED as an open dead letter under this
 // error code — the existing integration_dead_letters table, no new storage — carrying the feedback update only
-// (sourcePayload = { erpFeedbackPending: true, projectId, objectId, keyField, update: { key, fields } }; the row key is
-// also the letter's idempotency_key column, which is authoritative). The target write of that row succeeded and the
+// (sourcePayload = { erpFeedbackPending: true, projectId, objectId, keyField, update: { keyHex, fields } }; the row key
+// travels hex-encoded and must match the letter's idempotency_key column). The target write of that row succeeded and the
 // watermark advances past it, so the row is NOT fed again; instead the next live run of the same pipeline re-sends the
 // registered update FEEDBACK ONLY (erpFeedbackWriter.writePending — no source read, no target adapter: the target write
 // happens exactly once; update-only, never re-creating a row), after its first page's governed checkpoint and before
-// it reads that page. The newest registration of a row wins and an older one is DISCARDED unsent; before any fresher
-// feedback for a row is sent, its open registrations are discarded (createPendingErpFeedbackLedger states the rules).
+// it reads that page. The newest registration of a row wins and an older one is DISCARDED unsent; a fresher feedback
+// that lands for a row discards its registration (createPendingErpFeedbackLedger states the rules).
 // A re-sent registration is closed `replayed`. Such a letter is refused by replayDeadLetter: it is not a source record.
 const ERP_FEEDBACK_PENDING_ERROR_CODE = 'ERP_FEEDBACK_PENDING'
 const MAX_PENDING_ERP_FEEDBACK_PER_RUN = 200
@@ -765,31 +765,18 @@ function createPipelineRunner(deps = {}) {
     // T-77: ERP_FEEDBACK_PENDING is reserved for the runner's own feedback registrations (written by the ledger, never
     // through here). A target adapter's error code is adapter- (and, for a generic HTTP target, remote-) supplied, so
     // one that names the reserved code is recorded as a plain target failure, never as a re-sendable registration.
-    if (input.errorCode === ERP_FEEDBACK_PENDING_ERROR_CODE) {
+    if (typeof input.errorCode === 'string' && input.errorCode.trim().toUpperCase() === ERP_FEEDBACK_PENDING_ERROR_CODE) {
       await deadLetterStore.createDeadLetter({ ...input, errorCode: 'TARGET_WRITE_FAILED' })
       return
     }
     await deadLetterStore.createDeadLetter(input)
   }
 
-  // T-77: the rows a feedback send left conflicted, for the pending-feedback ledger to register: on the returned result
-  // (`pendingUpdates`), on the failOnError ErpFeedbackError's details, or on a non-version error that stopped the batch
-  // after some rows had already been left conflicted (`erpFeedbackPending`). Null when there are none.
-  function erpFeedbackPendingOf(source) {
-    if (!source || typeof source !== 'object') return null
-    const pendingUpdates = Array.isArray(source.pendingUpdates) ? source.pendingUpdates : []
-    if (pendingUpdates.length === 0) return null
-    if (source.projectId == null || source.objectId == null || source.keyField == null) return null
-    return {
-      projectId: String(source.projectId),
-      objectId: String(source.objectId),
-      keyField: String(source.keyField),
-      pendingUpdates,
-    }
-  }
-
-  async function writeErpFeedback({ context, run, writeResult, cleanRecords, pendingErpFeedback }) {
+  async function writeErpFeedback({ context, run, writeResult, cleanRecords }) {
     if (!erpFeedbackWriter || cleanRecords.length === 0) return null
+    // T-77: filled by the feedback writer row by row as it writes (lib/erp-feedback.cjs, `rowReport`): the resolved
+    // target, the rows that landed, the rows left conflicted, the rows read without a version — whatever happens after.
+    const rows = { target: null, writtenKeys: [], pendingUpdates: [], unreadableKeys: [] }
     try {
       const feedback = await erpFeedbackWriter.writeBack({
         tenantId: context.tenantId,
@@ -798,8 +785,7 @@ function createPipelineRunner(deps = {}) {
         pipeline: context.pipeline,
         cleanRecords,
         writeResult,
-        // T-77: older registrations of these rows are closed before the fresher feedback is sent.
-        ...(pendingErpFeedback ? { beforeWrite: (target) => pendingErpFeedback.beforeFreshFeedback(target) } : {}),
+        rowReport: rows,
       })
       return {
         summary: {
@@ -814,7 +800,7 @@ function createPipelineRunner(deps = {}) {
             ? Number(feedback.result.written)
             : undefined,
         },
-        pending: erpFeedbackPendingOf(feedback),
+        rows,
       }
     } catch (error) {
       return {
@@ -824,10 +810,7 @@ function createPipelineRunner(deps = {}) {
           reason: 'ERP_FEEDBACK_THROWN',
           error: error && error.message ? error.message : String(error),
         },
-        // failOnError: the conflicted rows still travel, on the version error's details or on the stopping error.
-        pending: error && error.name === 'ErpFeedbackError'
-          ? erpFeedbackPendingOf(error.details)
-          : erpFeedbackPendingOf(error && error.erpFeedbackPending),
+        rows,
       }
     }
   }
@@ -841,18 +824,30 @@ function createPipelineRunner(deps = {}) {
     return NaN
   }
 
+  // The registration's row key travels hex-encoded: the dead-letter store trims idempotency_key and the payload goes
+  // through the payload sanitizer, either of which may change a key; hex survives both unchanged.
+  const encodeRowKey = (key) => Buffer.from(String(key), 'utf8').toString('hex')
+  function decodeRowKey(hex) {
+    if (typeof hex !== 'string' || hex === '' || hex.length % 2 !== 0 || !/^[0-9a-f]+$/.test(hex)) return null
+    const key = Buffer.from(hex, 'hex').toString('utf8')
+    return encodeRowKey(key) === hex ? key : null
+  }
+
   /**
    * T-77: the per-run ledger of pending ERP feedback (see ERP_FEEDBACK_PENDING_ERROR_CODE). Never throws: a failure
    * to read, register or close a registration is counted in the run details and never fails the run — the target
    * writes are committed by then, and failing the run would hold the watermark and repeat them.
    *
-   * ONE OPEN REGISTRATION PER ROW, THE NEWEST. Kept by three rules: (1) a re-send takes the newest registration of a row
-   * (by created_at as an instant) and DISCARDS the older ones unsent; (2) before ANY fresher feedback for a row is sent,
-   * every open registration of that row is discarded (beforeFreshFeedback), so a registration is never left behind a
-   * newer feedback — and if the fresher send conflicts in turn, it is registered anew; (3) when the drain could not
-   * see every registration (its listing failed, or filled its window), rule (2) looks the row up by key. A bookkeeping
-   * write that fails anyway is backed by the writer's re-send guard: a row whose feedback timestamp is later than the
-   * registration's is left alone (writePending, `supersededKeys`).
+   * ONE OPEN REGISTRATION PER ROW, THE NEWEST — and a registration is only ever closed for a row whose feedback is
+   * accounted for:
+   *   (1) a re-send takes the newest registration of a row (created_at as an instant) and discards the older ones;
+   *   (2) after a fresh send, a row that LANDED closes its older registration; a row left conflicted is registered
+   *       anew FIRST and only then closes the older one; a row not written for any other reason (refused, unreadable,
+   *       not reached because an earlier row threw) keeps its registration — nothing is closed on a hope;
+   *   (3) when the drain could not see every registration (its listing failed or filled the window), (1) and (2) look
+   *       the row up by key.
+   * Behind them, the writer's re-send guard: a row whose feedback timestamp is a later instant than the registration's
+   * is left alone, so a close that could not be written cannot let a stale update land.
    */
   function createPendingErpFeedbackLedger({ context, getRun }) {
     const stats = {
@@ -870,11 +865,10 @@ function createPipelineRunner(deps = {}) {
     // row id -> the open registration this run knows of (from the drain's listing, or registered this run)
     const openByRow = new Map()
     const closed = new Set()
-    // The drain could not prove it saw every open registration of this pipeline: rule (3) applies.
     let mayHaveUnlisted = false
     let touched = false
     let wrote = false
-    const rowId = (projectId, objectId, keyField, key) => JSON.stringify([projectId, objectId, keyField, key])
+    const rowId = (target, key) => JSON.stringify([target.projectId, target.objectId, target.keyField, key])
     const noteReason = (reason) => {
       if (reason && !stats.reasons.includes(reason) && stats.reasons.length < 10) stats.reasons.push(reason)
     }
@@ -894,8 +888,10 @@ function createPipelineRunner(deps = {}) {
     async function close(letter, counter) {
       if (!letter || !letter.id || closed.has(letter.id)) return true
       touched = true
+      wrote = true
       try {
         if (counter === 'resent') {
+          if (!canReplay) throw new Error('markReplayed unavailable')
           await deadLetterStore.markReplayed({
             tenantId: letter.tenantId,
             workspaceId: letter.workspaceId,
@@ -904,6 +900,7 @@ function createPipelineRunner(deps = {}) {
             retryCount: (letter.retryCount || 0) + 1,
           })
         } else {
+          if (!canDiscard) throw new Error('markDiscarded unavailable')
           await deadLetterStore.markDiscarded({
             tenantId: letter.tenantId,
             workspaceId: letter.workspaceId,
@@ -920,58 +917,48 @@ function createPipelineRunner(deps = {}) {
       }
     }
 
-    // The registration as stored, or null when it cannot be re-sent faithfully. The row key is the letter's own
-    // idempotency_key COLUMN (stored as given); the payload's copy went through the payload sanitizer and must equal it.
-    // A field whose value the sanitizer rewrote (a redaction / truncation marker) is dropped, never written as the marker.
+    // The registration as stored, or null when it cannot be re-sent faithfully: the row key is decoded from the
+    // payload's hex copy and must match the letter's idempotency_key column (which the store trims). Field values are
+    // handed on as stored; the writer decides what a sanitizer-rewritten value may become (writePending).
     function payloadOf(letter) {
       const payload = letter && letter.sourcePayload
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || isTruncatedReplayPayload(payload)) return null
       if (payload.erpFeedbackPending !== true) return null
       const update = payload.update
-      if (!update || typeof update !== 'object' || Array.isArray(update)) return null
-      const key = typeof letter.idempotencyKey === 'string' && letter.idempotencyKey !== '' ? letter.idempotencyKey : null
-      if (!key || update.key !== key || !isPlainObject(update.fields)) return null
+      if (!update || typeof update !== 'object' || Array.isArray(update) || !isPlainObject(update.fields)) return null
+      const key = decodeRowKey(update.keyHex)
+      if (!key || typeof letter.idempotencyKey !== 'string' || key.trim() !== letter.idempotencyKey) return null
       if (typeof payload.objectId !== 'string' || typeof payload.keyField !== 'string' ||
           (typeof payload.projectId !== 'string' && typeof payload.projectId !== 'number')) return null
-      if (SANITIZATION_MARKER_PATTERN.test(payload.objectId) || SANITIZATION_MARKER_PATTERN.test(payload.keyField) ||
-          SANITIZATION_MARKER_PATTERN.test(String(payload.projectId))) return null
-      const fields = {}
-      for (const [field, value] of Object.entries(update.fields)) {
-        if (SANITIZATION_MARKER_PATTERN.test(field)) continue
-        if (value !== null && typeof value === 'object') continue
-        if (typeof value === 'string' && SANITIZATION_MARKER_PATTERN.test(value)) continue
-        fields[field] = value
+      for (const value of [payload.objectId, payload.keyField, String(payload.projectId)]) {
+        if (value === '' || SANITIZATION_MARKER_PATTERN.test(value)) return null
       }
       return {
-        projectId: String(payload.projectId),
-        objectId: payload.objectId,
-        keyField: payload.keyField,
-        update: { key, fields },
+        target: { projectId: String(payload.projectId), objectId: payload.objectId, keyField: payload.keyField },
+        update: { key, fields: update.fields },
       }
     }
 
-    // Rule (3): every open registration of one row beyond what this run already knows — looked up by key.
-    async function closeUnlisted(target, key) {
+    // (3): the open registrations of one row this run does not already hold — looked up by key, same target only.
+    async function closeUnlisted(target, key, keepId) {
       let letters
       try {
-        letters = await listOpen({ idempotencyKey: key })
+        letters = await listOpen({ idempotencyKey: key.trim(), limit: 50 })
       } catch {
         stats.closeFailed += 1
         return
       }
       for (const letter of Array.isArray(letters) ? letters : []) {
-        if (!letter || !letter.id || closed.has(letter.id)) continue
+        if (!letter || !letter.id || letter.id === keepId || closed.has(letter.id)) continue
         const payload = payloadOf(letter)
-        if (!payload) continue
-        if (payload.projectId === target.projectId && payload.objectId === target.objectId &&
-            payload.keyField === target.keyField && payload.update.key === key) {
-          await close(letter, 'superseded')
-        }
+        if (!payload || payload.update.key !== key) continue
+        if (rowId(payload.target, key) !== rowId(target, key)) continue
+        await close(letter, 'superseded')
       }
     }
 
     // Before the first page: re-send every open registration of this pipeline (newest per row), feedback only.
-    // Answers true when it wrote (or tried to write) anything, so the runner re-checks its governed checkpoint.
+    // Answers true when it wrote anything (a re-send or a close), so the runner passes its governed checkpoint again.
     async function drain() {
       if (!erpFeedbackWriter || typeof erpFeedbackWriter.writePending !== 'function' || !canList || !canReplay || !canDiscard) {
         return false
@@ -988,8 +975,6 @@ function createPipelineRunner(deps = {}) {
       if (!Array.isArray(letters) || letters.length === 0) return false
       touched = true
       mayHaveUnlisted = letters.length >= MAX_PENDING_ERP_FEEDBACK_PER_RUN
-      // Newest first, by created_at as an instant (the store already lists created_at DESC; an unreadable timestamp
-      // keeps the store's order).
       const ordered = letters
         .map((letter, index) => ({ letter, index, at: createdAtMillis(letter && letter.createdAt) }))
         .sort((a, b) => {
@@ -1005,16 +990,14 @@ function createPipelineRunner(deps = {}) {
           await close(letter, 'invalid')
           continue
         }
-        const id = rowId(payload.projectId, payload.objectId, payload.keyField, payload.update.key)
+        const id = rowId(payload.target, payload.update.key)
         if (openByRow.has(id)) {
           await close(letter, 'superseded')
           continue
         }
         openByRow.set(id, letter)
-        const groupId = JSON.stringify([payload.projectId, payload.objectId, payload.keyField])
-        if (!groups.has(groupId)) {
-          groups.set(groupId, { projectId: payload.projectId, objectId: payload.objectId, keyField: payload.keyField, entries: [] })
-        }
+        const groupId = rowId(payload.target, '')
+        if (!groups.has(groupId)) groups.set(groupId, { target: payload.target, entries: [] })
         groups.get(groupId).entries.push({ id, letter, update: payload.update })
       }
       for (const group of groups.values()) {
@@ -1026,9 +1009,7 @@ function createPipelineRunner(deps = {}) {
             workspaceId: context.workspaceId,
             runId: getRun().id,
             pipeline: context.pipeline,
-            projectId: group.projectId,
-            objectId: group.objectId,
-            keyField: group.keyField,
+            ...group.target,
             updates: group.entries.map((entry) => entry.update),
           })
         } catch {
@@ -1040,17 +1021,12 @@ function createPipelineRunner(deps = {}) {
         const written = keySet(result.writtenKeys)
         const gone = keySet(result.goneKeys)
         const superseded = keySet(result.supersededKeys)
-        const empty = keySet(result.emptyKeys)
         for (const entry of group.entries) {
           const key = entry.update.key
-          let counter = null
-          if (written.has(key)) counter = 'resent'
-          else if (gone.has(key)) counter = 'gone'
-          else if (superseded.has(key)) counter = 'superseded'
-          else if (empty.has(key)) counter = 'invalid'
+          const counter = written.has(key) ? 'resent' : gone.has(key) ? 'gone' : superseded.has(key) ? 'superseded' : null
           if (counter) {
             if (await close(entry.letter, counter)) openByRow.delete(entry.id)
-            if (mayHaveUnlisted) await closeUnlisted(group, key)
+            if (mayHaveUnlisted) await closeUnlisted(group.target, key, entry.letter.id)
           } else if (result.skipped === true) {
             stats.skipped += 1
           } else {
@@ -1061,32 +1037,23 @@ function createPipelineRunner(deps = {}) {
       return wrote
     }
 
-    // Rule (2), called by the feedback writer after it resolved its target and rows and BEFORE it writes them.
-    async function beforeFreshFeedback(target) {
-      try {
-        if (!target || !Array.isArray(target.keys) || !canDiscard) return
-        for (const rawKey of target.keys) {
-          if (typeof rawKey !== 'string' || rawKey === '') continue
-          const id = rowId(target.projectId, target.objectId, target.keyField, rawKey)
-          const known = openByRow.get(id)
-          if (known) {
-            if (await close(known, 'superseded')) openByRow.delete(id)
-          }
-          if (mayHaveUnlisted) await closeUnlisted(target, rawKey)
-        }
-      } catch {
-        stats.closeFailed += 1
+    // (2), after each fresh feedback send, from the writer's row report (whatever the send's outcome).
+    async function afterFreshFeedback(rows) {
+      const target = rows && rows.target
+      if (!target || !target.projectId || !target.objectId || !target.keyField) return
+      // A row that landed: its older registration is now stale.
+      for (const key of Array.isArray(rows.writtenKeys) ? rows.writtenKeys : []) {
+        if (typeof key !== 'string' || key === '') continue
+        const id = rowId(target, key)
+        const older = openByRow.get(id)
+        if (older && await close(older, 'superseded')) openByRow.delete(id)
+        if (mayHaveUnlisted) await closeUnlisted(target, key, null)
       }
-    }
-
-    // After each fresh feedback send: register every row it left conflicted (one open registration per row).
-    async function afterFreshFeedback(pending) {
-      if (!pending || !canDiscard) return
-      const { projectId, objectId, keyField } = pending
-      for (const update of pending.pendingUpdates) {
+      // A row left conflicted: registered anew first, then its older registration is closed.
+      for (const update of Array.isArray(rows.pendingUpdates) ? rows.pendingUpdates : []) {
         if (!update || typeof update.key !== 'string' || update.key === '' || !isPlainObject(update.fields)) continue
         touched = true
-        const id = rowId(projectId, objectId, keyField, update.key)
+        const id = rowId(target, update.key)
         let created
         try {
           created = await deadLetterStore.createDeadLetter({
@@ -1097,10 +1064,10 @@ function createPipelineRunner(deps = {}) {
             idempotencyKey: update.key,
             sourcePayload: {
               erpFeedbackPending: true,
-              projectId,
-              objectId,
-              keyField,
-              update: { key: update.key, fields: update.fields },
+              projectId: target.projectId,
+              objectId: target.objectId,
+              keyField: target.keyField,
+              update: { keyHex: encodeRowKey(update.key), fields: update.fields },
             },
             transformedPayload: null,
             errorCode: ERP_FEEDBACK_PENDING_ERROR_CODE,
@@ -1109,15 +1076,15 @@ function createPipelineRunner(deps = {}) {
           stats.registered += 1
         } catch {
           stats.registerFailed += 1
-          continue
+          continue // the older registration (if any) stays open: it is the only record left
         }
         if (!created || !created.id) continue
-        // Rule (2) already closed what was open before this send; a row registered twice in one run (two pages) keeps
-        // the newer — the new registration exists before the older one is closed.
         const older = openByRow.get(id)
         if (older && older.id !== created.id) await close(older, 'superseded')
+        if (mayHaveUnlisted) await closeUnlisted(target, update.key, created.id)
         openByRow.set(id, created)
       }
+      // A row read without a version, refused, or not reached: nothing is closed.
     }
 
     function details() {
@@ -1131,7 +1098,7 @@ function createPipelineRunner(deps = {}) {
       }
     }
 
-    return { drain, beforeFreshFeedback, afterFreshFeedback, details }
+    return { drain, afterFreshFeedback, details }
   }
 
   async function processRecord({ context, run, sourceRecord, cleanRecords, metrics, preview, dryRun }) {
@@ -1551,10 +1518,10 @@ function createPipelineRunner(deps = {}) {
               provenanceAttributionSkipped += 1
             }
           }
-          const feedback = await writeErpFeedback({ context, run, writeResult, cleanRecords, pendingErpFeedback })
+          const feedback = await writeErpFeedback({ context, run, writeResult, cleanRecords })
           if (feedback) {
             erpFeedback.push(feedback.summary)
-            if (pendingErpFeedback) await pendingErpFeedback.afterFreshFeedback(feedback.pending)
+            if (pendingErpFeedback) await pendingErpFeedback.afterFreshFeedback(feedback.rows)
           }
         }
 

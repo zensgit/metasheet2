@@ -16,6 +16,7 @@ const {
   isStockPreparationNamespaceObjectId,
 } = require('./stock-preparation-governed-sheet-probe.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('./stock-preparation-templates.cjs')
+const { SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
 const {
   MACHINE_COLUMN_WRITE_CODES,
   assertNoMachineKeyField,
@@ -437,11 +438,14 @@ async function patchFeedbackRowFenced({ recordsApi, sheetId, physicalKeyField, k
 // (the feedback's own syncedAt field, compared as instants; only when both parse — a date-only or unparsable value
 // proves nothing and the re-send goes ahead). The runner's ledger closes a registration BEFORE any fresher feedback
 // for its row is sent, so this only matters when that bookkeeping could not be written.
+// A date-time with an explicit zone (Z or ±hh:mm): the only form compared — a date-only, zone-less or free-form value
+// is read differently by different processes, so it proves nothing.
+const ZONED_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/
 function resendSupersededBy(row, physicalField, sentValue) {
   if (!row || !isPlainObject(row.data) || !physicalField) return false
   const onRow = row.data[physicalField]
   if (typeof onRow !== 'string' || typeof sentValue !== 'string') return false
-  if (!onRow.includes('T') || !sentValue.includes('T')) return false
+  if (!ZONED_INSTANT.test(onRow) || !ZONED_INSTANT.test(sentValue)) return false
   const rowAt = Date.parse(onRow)
   const sentAt = Date.parse(sentValue)
   return Number.isFinite(rowAt) && Number.isFinite(sentAt) && rowAt > sentAt
@@ -564,11 +568,22 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
       const supersededKeys = []
       const writtenKeys = []
       const physicalKeyField = fieldIdMap[keyField] || keyField
+      // T-77: `input.rowReport` (a plain object the caller owns) is filled row by row AS the rows are written, so the
+      // caller knows which rows landed and which were left conflicted even when a later row throws. The result object
+      // itself is unchanged for every caller (E-03), except in re-send mode.
+      const report = isPlainObject(input.rowReport) ? input.rowReport : null
+      const noteRow = (bucket, value) => {
+        if (report) {
+          if (!Array.isArray(report[bucket])) report[bucket] = []
+          report[bucket].push(value)
+        }
+      }
+      const failedKeys = []
 
-      try {
-        for (const update of updates) {
-          const key = normalizeString(update.key)
-          if (!key) continue
+      for (const update of updates) {
+        const key = normalizeString(update.key)
+        if (!key) continue
+        try {
           const physicalChanges = toPhysicalData(update.fields || {}, fieldIdMap)
           const existing = await findRecordByKey(recordsApi, sheetId, physicalKeyField, key)
           if (resend && !(existing && existing.id)) {
@@ -585,14 +600,18 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
             if (outcome === 'patched') {
               patched += 1
               writtenKeys.push(key)
+              noteRow('writtenKeys', key)
             } else if (outcome === 'superseded') {
               supersededKeys.push(key)
             } else if (outcome === 'unreadable') {
               unreadable += 1
               unreadableKeys.push(key)
+              noteRow('unreadableKeys', key)
             } else {
               conflicted += 1
-              pendingUpdates.push(pendingUpdateOf(update, key))
+              const pending = pendingUpdateOf(update, key)
+              pendingUpdates.push(pending)
+              noteRow('pendingUpdates', pending)
             }
             continue
           }
@@ -607,7 +626,6 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
               changes: physicalChanges,
             })
             patched += 1
-            writtenKeys.push(key)
           } else {
             await recordsApi.createRecord({
               sheetId,
@@ -618,35 +636,26 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
               },
             })
             created += 1
-            writtenKeys.push(key)
           }
+          writtenKeys.push(key)
+          noteRow('writtenKeys', key)
+        } catch (error) {
+          // A row-level failure that is not a version conflict stops a FIRST send as before (the rows before it are
+          // already in the report). A RE-SEND isolates it: that registration stays open, the others go on.
+          if (!resend) throw error
+          failedKeys.push(key)
         }
-      } catch (error) {
-        // T-77: a row-level failure that is NOT a version conflict stops the batch as before; the rows already left
-        // conflicted travel on the error so they are still registered (and the rows already written are named).
-        if (error && typeof error === 'object') {
-          try {
-            Object.defineProperty(error, 'erpFeedbackProgress', {
-              value: Object.freeze({ pendingUpdates: pendingUpdates.slice(), unreadableKeys: unreadableKeys.slice(), writtenKeys: writtenKeys.slice() }),
-              enumerable: false,
-              configurable: true,
-            })
-          } catch {
-            // a frozen error carries no progress: its rows are reported as before
-          }
-        }
-        throw error
       }
 
       return {
-        ok: conflicted === 0 && unreadable === 0,
+        ok: conflicted === 0 && unreadable === 0 && failedKeys.length === 0,
         sheetId,
         objectId,
         patched,
         created,
         written: patched + created,
         // T-77 re-send mode only (every other caller's result is byte-identical to before): the rows by outcome.
-        ...(resend ? { writtenKeys, goneKeys, supersededKeys } : {}),
+        ...(resend ? { writtenKeys, goneKeys, supersededKeys, failedKeys } : {}),
         // D2: rows left unwritten (a stock-prep target only); absent when there were none. An unreadable version is
         // not retryable and outranks a conflict as the reason (round 2, F5).
         ...(conflicted > 0 ? { conflicted, pendingUpdates } : {}),
@@ -710,10 +719,10 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
     }
 
     try {
-      // T-77: the caller (the runner's pending-feedback ledger) closes any older registration of these rows BEFORE the
-      // fresher feedback is sent, so a registration can never be re-sent over it later. Never throws by contract.
-      if (typeof input.beforeWrite === 'function') {
-        await input.beforeWrite({ projectId: String(projectId), objectId: String(objectId), keyField: String(keyField), keys: items.map((item) => item.key) })
+      // T-77: the caller's row report (the runner's pending-feedback ledger) learns the resolved target here and is
+      // filled row by row by the staging writer — so it knows which rows landed even if a later row throws.
+      if (isPlainObject(input.rowReport)) {
+        input.rowReport.target = { projectId: String(projectId), objectId: String(objectId), keyField: String(keyField) }
       }
       const result = await resolvedWriter.updateRecords({
         tenantId: input.tenantId,
@@ -729,6 +738,7 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
           status: item.status,
           source: item.source,
         })),
+        ...(isPlainObject(input.rowReport) ? { rowReport: input.rowReport } : {}),
       })
       // D2: rows left unwritten — a version still moving after the bounded re-read (retryable), or a version that
       // could not be read (not retryable). An incremental run that advances its watermark will NOT feed these rows
@@ -783,24 +793,7 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
       if (logger && typeof logger.warn === 'function') {
         logger.warn(`[plugin-integration-core] ERP feedback writeback failed: ${error && error.message ? error.message : error}`)
       }
-      // T-77: a batch stopped by a non-version failure still hands back the rows it had left conflicted before it
-      // stopped (lib/erp-feedback.cjs updateRecords, `erpFeedbackProgress`), so they are registered, not lost.
-      const progress = error && error.erpFeedbackProgress ? error.erpFeedbackProgress : null
-      const progressPending = progress ? normalizePendingUpdates(progress.pendingUpdates) : []
-      if (failOnError) {
-        if (progressPending.length > 0 && error && typeof error === 'object' && !(error instanceof ErpFeedbackError)) {
-          try {
-            Object.defineProperty(error, 'erpFeedbackPending', {
-              value: Object.freeze({ projectId: String(projectId), objectId: String(objectId), keyField: String(keyField), pendingUpdates: progressPending }),
-              enumerable: false,
-              configurable: true,
-            })
-          } catch {
-            // a frozen error carries no pending rows
-          }
-        }
-        throw error
-      }
+      if (failOnError) throw error
       // PR-6: a governance refusal / unreadable governance is reported by its own reason token and code (the
       // runner's run details carry `reason`); nothing was written. Every other failure is reported as before.
       const governance = governanceFeedbackReasonOf(error) || machineColumnFeedbackReasonOf(error)
@@ -813,7 +806,6 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
         objectId,
         keyField,
         items,
-        ...(progressPending.length > 0 ? { pendingUpdates: progressPending } : {}),
         error: error && error.message ? error.message : String(error),
       }
     }
@@ -822,26 +814,24 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
   /**
    * T-77: re-send registered feedback updates — FEEDBACK ONLY: no target adapter, no source read, nothing but the
    * staging writer's updateRecords (so the governance probe, the machine-column strip and the fenced re-read all apply
-   * exactly as on the first send). Re-sent only while this pipeline still resolves the SAME (projectId, objectId,
-   * keyField) the update was registered against, and only while feedback is enabled. Only the CURRENT field map's
-   * feedback columns are re-sent (a registration cannot widen what feedback writes). Only to a row that still exists
-   * (never re-created: `goneKeys`), and not over a row that already carries a newer feedback (`supersededKeys`). Never
-   * throws (failOnError does not apply: a re-send that fails leaves the registration open for the next run). Answers
-   * { ok, skipped, reason?, code?, written, writtenKeys, goneKeys, supersededKeys, pendingUpdates, unreadableKeys }.
+   * exactly as on the first send). Sent only:
+   *   - while feedback is enabled and this pipeline still resolves the SAME (projectId, objectId, keyField) the update
+   *     was registered against (else skipped, the registration kept: ERP_FEEDBACK_PENDING_TARGET_CHANGED);
+   *   - as the WHOLE feedback set of the current field map (status, ids, code, message, timestamp), and only when the
+   *     registration carries every one of those columns (else skipped, kept: ERP_FEEDBACK_PENDING_FIELDMAP_CHANGED) —
+   *     never a partial set that mixes a new status with an old message. A column the dead-letter sanitizer rewrote is
+   *     written as the sanitized text when it is the message column, and as null otherwise; never more than the field
+   *     map's columns (a registration cannot widen what feedback writes);
+   *   - to a row that still exists (never re-created: `goneKeys`), and not over a row that already carries a newer
+   *     feedback (`supersededKeys`); a row that fails for another reason does not stop the others (`failedKeys`).
+   * Never throws (failOnError does not apply: a re-send that fails leaves the registration open for the next run).
+   * Answers { ok, skipped, reason?, code?, written, writtenKeys, goneKeys, supersededKeys, failedKeys, pendingUpdates,
+   * unreadableKeys }.
    */
   async function writePending(input = {}) {
     const pipeline = input.pipeline || {}
     const options = normalizeFeedbackOptions(pipeline, input.options)
-    const fieldMap = mergeFieldMap(options)
-    const feedbackColumns = new Set(Object.values(fieldMap).filter((field) => typeof field === 'string' && field !== ''))
-    const narrowed = normalizePendingUpdates(input.updates).map((update) => ({
-      ...update,
-      fields: Object.fromEntries(Object.entries(update.fields).filter(([field]) => feedbackColumns.has(field))),
-    }))
-    const updates = narrowed.filter((update) => Object.keys(update.fields).length > 0)
-    // A registration with nothing left to re-send under the current field map: reported so it can be closed.
-    const emptyKeys = narrowed.filter((update) => Object.keys(update.fields).length === 0).map((update) => update.key)
-    const empty = { written: 0, writtenKeys: [], goneKeys: [], supersededKeys: [], pendingUpdates: [], unreadableKeys: [], emptyKeys: [] }
+    const empty = { written: 0, writtenKeys: [], goneKeys: [], supersededKeys: [], failedKeys: [], pendingUpdates: [], unreadableKeys: [] }
     let enabled
     try {
       enabled = normalizeOptionalBoolean(options.enabled, 'erpFeedback.enabled')
@@ -849,7 +839,6 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
       return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_OPTIONS_INVALID', ...empty }
     }
     if (enabled === false) return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_DISABLED', ...empty }
-    if (updates.length === 0) return { ok: true, skipped: true, reason: 'ERP_FEEDBACK_NO_ITEMS', ...empty, emptyKeys }
     const projectId = normalizeString(input.projectId)
     const objectId = normalizeString(input.objectId)
     const keyField = normalizeString(input.keyField)
@@ -861,6 +850,34 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
     ) {
       return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_PENDING_TARGET_CHANGED', ...empty }
     }
+    // The feedback columns of the CURRENT field map, by role (DEFAULT_FIELD_MAP's six roles; a column may serve more
+    // than one role, as buildFeedbackFields allows).
+    const fieldMap = mergeFieldMap(options)
+    const columns = []
+    for (const role of Object.keys(DEFAULT_FIELD_MAP)) {
+      const column = fieldMap[role]
+      if (typeof column !== 'string' || column === '') {
+        return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_PENDING_FIELDMAP_CHANGED', ...empty }
+      }
+      if (!columns.includes(column)) columns.push(column)
+    }
+    const messageColumn = fieldMap.responseMessage
+    const updates = []
+    for (const update of normalizePendingUpdates(input.updates)) {
+      if (!columns.every((column) => Object.prototype.hasOwnProperty.call(update.fields, column))) {
+        return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_PENDING_FIELDMAP_CHANGED', ...empty }
+      }
+      const fields = {}
+      for (const column of columns) {
+        const value = update.fields[column]
+        const rewritten = typeof value === 'string' && SANITIZATION_MARKER_PATTERN.test(value)
+        if (value !== null && typeof value === 'object') fields[column] = null
+        else if (rewritten) fields[column] = column === messageColumn ? value : null
+        else fields[column] = value === undefined ? null : value
+      }
+      updates.push({ key: update.key, fields })
+    }
+    if (updates.length === 0) return { ok: true, skipped: true, reason: 'ERP_FEEDBACK_NO_ITEMS', ...empty }
     if (!resolvedWriter || typeof resolvedWriter.updateRecords !== 'function') {
       return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_WRITER_MISSING', ...empty }
     }
@@ -874,11 +891,12 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
         objectId,
         keyField,
         updates,
-        resend: { syncedAtField: typeof fieldMap.syncedAt === 'string' && fieldMap.syncedAt !== '' ? fieldMap.syncedAt : null },
+        resend: { syncedAtField: fieldMap.syncedAt },
       })
       const keysOf = (value) => (result && Array.isArray(value) ? value.map(String) : [])
       const pendingUpdates = normalizePendingUpdates(result && result.pendingUpdates)
       const unreadableKeys = keysOf(result && result.unreadableKeys)
+      const failedKeys = keysOf(result && result.failedKeys)
       const conflictedRows = result && Number.isInteger(result.conflicted) ? result.conflicted : 0
       const unreadableRows = result && Number.isInteger(result.unreadable) ? result.unreadable : 0
       // Only a writer that names its rows (the multitable writer does) proves any row written / gone / superseded; a
@@ -886,18 +904,19 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
       const named = Boolean(result) && Array.isArray(result.writtenKeys) &&
         conflictedRows <= pendingUpdates.length && unreadableRows <= unreadableKeys.length
       return {
-        ok: conflictedRows === 0 && unreadableRows === 0,
+        ok: conflictedRows === 0 && unreadableRows === 0 && failedKeys.length === 0,
         skipped: false,
         ...(unreadableRows > 0
           ? { reason: ERP_FEEDBACK_VERSION_UNREADABLE }
-          : conflictedRows > 0 ? { reason: ERP_FEEDBACK_VERSION_CONFLICT } : {}),
+          : conflictedRows > 0 ? { reason: ERP_FEEDBACK_VERSION_CONFLICT }
+            : failedKeys.length > 0 ? { reason: 'ERP_FEEDBACK_WRITE_FAILED' } : {}),
         written: result && Number.isFinite(Number(result.written)) ? Number(result.written) : 0,
         writtenKeys: named ? keysOf(result.writtenKeys) : [],
         goneKeys: named ? keysOf(result.goneKeys) : [],
         supersededKeys: named ? keysOf(result.supersededKeys) : [],
+        failedKeys,
         pendingUpdates,
         unreadableKeys,
-        emptyKeys,
       }
     } catch (error) {
       if (logger && typeof logger.warn === 'function') {
@@ -910,7 +929,6 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
         reason: governance ? governance.reason : 'ERP_FEEDBACK_WRITE_FAILED',
         ...(governance ? { code: governance.code } : {}),
         ...empty,
-        emptyKeys,
       }
     }
   }
