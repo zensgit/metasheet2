@@ -1,6 +1,7 @@
 <template>
   <AttendanceView
     mode="admin"
+    :enrollment-schedule="enrollmentSchedule"
     :initial-section-id="initialSectionId"
     :route-group-context="routeGroupContext"
     @clear-section="emit('clear-section')"
@@ -9,6 +10,7 @@
 </template>
 
 <script setup lang="ts">
+import type { EnrollmentScheduleTarget } from './enrollmentSchedule'
 import AttendanceView from '../AttendanceView.vue'
 import type { AttendanceGroupRouteStep, AttendanceGroupRouteSurface } from '../../router/attendanceGroupContextRoute'
 import type { AttendanceAuthorizedGroup } from './useAttendanceGroupRouteContext'
@@ -23,6 +25,7 @@ const emit = defineEmits<{
 }>()
 
 withDefaults(defineProps<{
+  enrollmentSchedule?: EnrollmentScheduleTarget | null
   initialSectionId?: string
   routeGroupContext?: {
     group: AttendanceAuthorizedGroup

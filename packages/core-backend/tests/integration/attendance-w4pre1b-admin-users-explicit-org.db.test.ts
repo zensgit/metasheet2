@@ -163,6 +163,33 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
     expect((await query('SELECT id FROM users WHERE email = $1', [email])).rows).toEqual([])
   })
 
+  it.each([
+    ['account', false, 0], ['link', true, 1], ['legacy', undefined, 1],
+  ] as const)('enrollment %s keeps email login independent of the invitation ledger', async (mode, createInvite, count) => {
+    const email = `${NS}-enroll-${mode}@example.test`
+    const { status, body } = await createUser({ name: 'Synthetic employee', email, createInvite })
+    expect(status).toBe(200)
+    const data = body.data!
+    const user = data.user as { id: string; email: string }
+    const packet = data.onboarding as { acceptInviteUrl: string; inviteMessage: string }
+    expect(user.email).toBe(email)
+    expect((await query('SELECT id FROM user_invites WHERE user_id = $1', [user.id])).rows).toHaveLength(count)
+    expect(Boolean(packet.acceptInviteUrl)).toBe(Boolean(count))
+    expect(Boolean(data.inviteToken)).toBe(Boolean(count))
+    expect(data.temporaryPassword).toEqual(expect.any(String))
+    if (mode !== 'legacy') expect(packet.inviteMessage).not.toContain(data.temporaryPassword as string)
+  })
+
+  it('rejects an invitation without email or with a non-boolean choice before creating a user', async () => {
+    const username = 'invalidenroll'
+    for (const flag of [true, 'false']) {
+      const result = await createUser({ name: 'Invalid enrollment', username, createInvite: flag })
+      expect(result.status).toBe(400)
+      expect(result.body.error?.code).toBe(flag === true ? 'INVITE_EMAIL_REQUIRED' : 'INVALID_CREATE_INVITE')
+    }
+    expect((await query('SELECT id FROM users WHERE username = $1', [username])).rows).toHaveLength(0)
+  })
+
   it('fresh-org explicit attendanceOrgId with ZERO attendanceGroupId/defaultShiftId creates active membership (falsifies the old circular dependency)', async () => {
     // Self-verify the "fresh" claim (#4526 review) rather than relying solely on NS-scoped
     // uniqueness: freshOrg has zero attendance_groups/attendance_shifts BEFORE the call.

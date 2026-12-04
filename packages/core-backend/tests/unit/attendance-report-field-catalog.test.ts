@@ -397,6 +397,19 @@ describe('attendance report field catalog multitable foundation', () => {
     ], fields, { headerMode: 'code' })).toBe('work_date,late_duration\n2026-05-13,12')
   })
 
+  it('repairs only the old seeded group wording on read, without renaming the import field or overriding tenant choices', () => {
+    const legacy = { field_code: 'attendance_group', field_name: '考勤组', description: '员工当前匹配的考勤组名称。',
+      dingtalk_field_name: '考勤组', enabled: false, report_visible: false }
+    const group = (data: typeof legacy) => helpers.mergeAttendanceReportFieldDefinitions([{ id: 'existing', data }], {})
+      .find((field: { code: string }) => field.code === 'attendance_group')
+    expect(group(legacy)).toMatchObject({ code: 'attendance_group', name: '记录考勤组', dingtalkFieldName: '考勤组',
+      description: expect.stringContaining('记录未提供'), enabled: false, reportVisible: false })
+    expect(group({ ...legacy, field_name: '来源班组', description: '本租户的备注' })).toMatchObject({
+      name: '来源班组', description: '本租户的备注', enabled: false, reportVisible: false,
+    })
+    expect(helpers.cloneAttendanceReportFieldDefinitions().some((field: { code: string }) => field.code === 'currentAttendanceGroup')).toBe(false)
+  })
+
   it('resolves HR profile fields from joined user columns for record reports', () => {
     const reportFields = helpers.resolveAttendanceRecordReportFields(
       helpers.mergeAttendanceReportFieldDefinitions([], {}),

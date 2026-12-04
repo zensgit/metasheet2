@@ -12,6 +12,7 @@ export const RECORD_REPORT_DEFAULT_VISIBLE_CODES = [
   'employee_name',
   'department',
   'attendance_group',
+  'currentAttendanceGroup',
   'punch_times',
   'attendance_result',
   'work_duration',
