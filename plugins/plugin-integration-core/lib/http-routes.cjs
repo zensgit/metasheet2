@@ -947,6 +947,7 @@ const {
 // gated stock-preparation source read must match a live, in-scope, unexpired entry.
 const {
   readPlanSourceObjects,
+  B2A_ERROR_CODES,
   B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
   B2A_PURPOSE_STOCK_PREPARATION_MVP_PERSIST,
   B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
@@ -2411,10 +2412,87 @@ function toValuesFreeS3RouteError(error) {
  * Anything else — i.e. everything that today answers an untyped 500 — becomes ONE fixed code and message with
  * empty details. A 42703 (missing column) has no special status here: outside the overview it names no
  * deployment state an operator can act on, so it is the same fixed 500 (the S3 handlers keep their 503).
- * The wrapper's existing warn line (route TEMPLATE + one closed-list code, never a message) is unchanged.
  */
 const STOCK_PREPARATION_ROUTE_FAILED_CODE = 'STOCK_PREPARATION_ROUTE_FAILED'
 const STOCK_PREPARATION_ROUTE_FAILED_MESSAGE = 'the request could not be completed; this response does not describe the failure'
+
+// The archive log admits exact response codes from this list. Adapter codes can carry arbitrary text.
+const MVP_PERSIST_DISABLED_CODE = 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED'
+const MVP_PERSIST_LOGGABLE_CODES = new Set([
+  ...ROUTE_FAILURE_LOGGABLE_CODES,
+  ...B2A_ERROR_CODES,
+  STOCK_PREPARATION_ROUTE_FAILED_CODE,
+  MVP_PERSIST_DISABLED_CODE,
+  STOCK_PREPARATION_MVP_SOURCE_BINDING_SPLIT_CODE,
+  'UNAUTHENTICATED',
+  'FORBIDDEN',
+  'TENANT_REQUIRED',
+  'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_STEERING_NOT_ALLOWED',
+  'STOCK_PREPARATION_BATCH_IDENTITY_MODE_INVALID',
+  'STOCK_PREPARATION_MVP_SOURCE_PROJECT_NOT_FOUND',
+  'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_BOUNDED',
+  'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY',
+  'STOCK_PREPARATION_MVP_SYNC_PARITY_MISMATCH',
+  'STOCK_PREPARATION_MVP_PROVISIONING_API_UNAVAILABLE',
+  'STOCK_PREPARATION_PROJECT_ARCHIVED',
+  'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE',
+  'STOCK_PREPARATION_PROJECT_TARGET_PROVISIONING_UNAVAILABLE',
+  'TABLE_ACTION_CONFIG_INVALID',
+  'TABLE_ACTION_PARAMETERS_INVALID',
+  'TABLE_ACTION_REQUEST_INVALID',
+  'TABLE_ACTION_NOT_FOUND',
+  'TABLE_ACTION_NOT_CONFIGURED',
+  'TABLE_ACTION_SOURCE_BINDING_SCOPE_REQUIRED',
+  'TABLE_ACTION_SOURCE_INVALID',
+  'TABLE_ACTION_SOURCE_NOT_ACTIVE',
+  'TABLE_ACTION_RECORDS_API_UNAVAILABLE',
+  'TABLE_ACTION_RECORDS_API_INVALID',
+  'TABLE_ACTION_EXISTING_ROWS_TOO_LARGE',
+  'TABLE_ACTION_FIELD_IDS_UNRESOLVED',
+  'TABLE_ACTION_PROVISIONING_UNAVAILABLE',
+  'TABLE_ACTION_TARGET_OWNER_UNKNOWN',
+  'TABLE_ACTION_TARGET_TENANT_MISMATCH',
+  'TABLE_ACTION_TARGET_UNBOUND',
+  'TARGET_SCHEMA_INCOMPLETE',
+  'TARGET_SCHEMA_UNAVAILABLE',
+  'PERSIST_CONFIG_INVALID',
+  'PERSIST_EXISTING_BATCH_INCOMPLETE',
+  'PERSIST_EXISTING_BATCH_READ_UNPROVABLE',
+  'PERSIST_IDEMPOTENCY_CONFLICT',
+  'PERSIST_PERMISSION_DENIED',
+  'PERSIST_PLAN_LINE_KEY_AMBIGUOUS',
+  'PERSIST_PLAN_TOO_LARGE',
+  'PERSIST_PROJECT_POINTER_STALE',
+  'PERSIST_PROVISIONING_API_UNAVAILABLE',
+  'PERSIST_RECORDS_API_INVALID',
+  'PERSIST_TARGET_NOT_PROVISIONED',
+  'PERSIST_TARGET_OBJECT_ID_INVALID',
+  'PERSIST_UNIT_OF_WORK_UNAVAILABLE',
+  'PERSIST_VERSION_NOT_MONOTONIC',
+])
+
+function logMvpPersistOutcome(logger, status, code = null) {
+  // Keep the skip cases aligned with classifyArchiveFailure in the workbench.
+  let outcome = 'ok'
+  if (status >= 400) {
+    const skipped = status === 401 || status === 403
+      || code === MVP_PERSIST_DISABLED_CODE || code === 'PERSIST_TARGET_NOT_PROVISIONED'
+    outcome = skipped ? 'skip' : 'fail'
+  }
+  const level = outcome === 'fail' ? 'warn' : 'info'
+  const message = '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist'
+  const fields = {
+    outcome,
+    status,
+    code: code === null || MVP_PERSIST_LOGGABLE_CODES.has(code) ? code : ROUTE_FAILURE_UNLISTED_CODE,
+  }
+  try {
+    if (logger === console) console[level](message, fields)
+    else logger?.logWithoutRequestContext?.(level, message, fields)
+  } catch {
+    // The archive response stands if the diagnostic logger fails.
+  }
+}
 
 /**
  * Every stock-prep (`…/stock-preparation/…`, including the internal SQL Server run) and table-action
@@ -9663,7 +9741,7 @@ function requireStockPreparationAudit() {
       if (!stockPreparationTableActionMvpPersistEnabled()) {
         throw new HttpRouteError(
           403,
-          'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED',
+          MVP_PERSIST_DISABLED_CODE,
           'table-action MVP persistence is disabled',
         )
       }
@@ -9803,7 +9881,8 @@ function requireStockPreparationAudit() {
         result = await replayKeptBatchUnderItsOwnRun(persistInput, error)
         replayedUnderKeptRun = true
       }
-      return sendOk(res, {
+      const status = result.persisted ? 201 : 200
+      const response = sendOk(res, {
         status: result.persisted ? 'created' : 'skipped_existing',
         persisted: result.persisted === true,
         created: result.created,
@@ -9815,7 +9894,9 @@ function requireStockPreparationAudit() {
         // be the project's newest kept batch under the run id it was kept with; nothing was written.
         ...(replayedUnderKeptRun && result.persisted === false ? { replayedUnderKeptRun: true } : {}),
         evidence: result.evidence,
-      }, result.persisted ? 201 : 200)
+      }, status)
+      logMvpPersistOutcome(routeLogger, status)
+      return response
     },
 
     // 拉取人员拉数据: same split as the dry run above — the legacy `integration:write` tier is
@@ -16146,6 +16227,12 @@ function registerIntegrationRoutes({ context, services, logger } = {}) {
       try {
         return await handler(req, res)
       } catch (error) {
+        if (handlerName === 'tableActionMvpPersist') {
+          const { status, error: body } = errorResponse(toValuesFree(error))
+          const response = sendJson(res, status, { ok: false, error: body })
+          logMvpPersistOutcome(logger || context.logger, status, body.code)
+          return response
+        }
         // Fix round 1: a failure its handler already logged with a typed line is not logged twice.
         if (logger && typeof logger.warn === 'function' && !(error instanceof HttpRouteError) && !routeFailureLoggedByHandler(error)) {
           // R2: method + route TEMPLATE + one closed-list code (loggableRouteFailureCode). No request
