@@ -343,7 +343,9 @@ function formReadRejectionCopy(rejection: YidaFormReadRejection | undefined): st
   if (!rejection) return '钉钉拒绝了读取表单字段：常见原因是钉钉应用没有开通「宜搭表单数据读权限」、systemToken 或 userId 不对、appType/formUuid 填错，或 userId 没有这个宜搭应用的权限；系统无法区分。'
   const detail = [rejection.httpStatus === null ? '' : `HTTP ${rejection.httpStatus}`,
     rejection.code === null ? '' : `错误码 ${rejection.code}`, rejection.subcode === null ? '' : `子错误码 ${rejection.subcode}`].filter(Boolean)
-  const hint = rejection.code === 'accessKeyNotMatch' || rejection.subcode === 'accessKeyNotMatch'
+  const mismatch = [rejection.code, rejection.subcode].some(code =>
+    code === 'accessKeyNotMatch' || code === 'invalidParameter.parameter.accessKeyNotMatch')
+  const hint = mismatch
     ? '钉钉拒绝了读取表单字段：请核对 systemToken 与 appType、formUuid 是否来自同一个宜搭应用。'
     : formReadRejectionHints[rejection.category]
   return detail.length > 0 ? `${hint}（${detail.join('，')}）` : hint

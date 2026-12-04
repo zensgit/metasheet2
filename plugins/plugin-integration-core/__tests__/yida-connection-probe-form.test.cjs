@@ -125,6 +125,8 @@ test('issue #7062: DingTalk error codes classify the rejection; the message and 
     [503, { code: 'ServiceUnavailable' }, rejected('server_error', 503, 'ServiceUnavailable')],
     [200, { code: 'accessKeyNotMatch' }, rejected('invalid_request', 200, 'accessKeyNotMatch')],
     [400, { subCode: 'accessKeyNotMatch' }, rejected('invalid_request', 400, null, 'accessKeyNotMatch')],
+    [200, { code: 'invalidParameter.parameter.accessKeyNotMatch' },
+      rejected('invalid_request', 200, 'invalidParameter.parameter.accessKeyNotMatch')],
     [400, { code: 'UnknownVendorError', subcode: 'OTHER' }, rejected('invalid_request', 400)],
     [400, { code: 'has space', subcode: 'x'.repeat(97) }, rejected('invalid_request', 400)],
     [400, { code: { nested: 'Forbidden' }, errcode: 1.5 }, rejected('invalid_request', 400)],

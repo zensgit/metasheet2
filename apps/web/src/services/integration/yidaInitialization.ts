@@ -199,7 +199,7 @@ const rejectionCategories: readonly string[] = ['permission_denied', 'auth_faile
 const upstreamCodePattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u
 const upstreamCodes = new Set<unknown>([
   'accessKeyNotMatch', '60011', 'Forbidden', 'Forbidden.AccessDenied', 'Forbidden.AccessDenied.AccessTokenPermissionDenied',
-  'FORM_NOT_EXIST', 'InvalidAuthentication', 'InvalidParameter', 'InvalidParameter.SystemToken', 'MissingParameter',
+  'FORM_NOT_EXIST', 'invalidParameter.parameter.accessKeyNotMatch', 'InvalidAuthentication', 'InvalidParameter', 'InvalidParameter.SystemToken', 'MissingParameter',
   'NoPermission', 'resource.not.found', 'ServiceUnavailable', 'Throttling.Api', 'Throttling.User', 'user.invalid', 'user.no.permission',
 ])
 function rejection(value: unknown): YidaFormReadRejection {

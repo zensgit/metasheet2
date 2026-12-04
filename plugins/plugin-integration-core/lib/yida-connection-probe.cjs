@@ -94,7 +94,7 @@ function readFail(kind, answer) {
 const ERROR_BODY_MAX_BYTES = 16 * 1024
 const UPSTREAM_CODES = new Set([
   'accessKeyNotMatch', '60011', 'Forbidden', 'Forbidden.AccessDenied', 'Forbidden.AccessDenied.AccessTokenPermissionDenied',
-  'FORM_NOT_EXIST', 'InvalidAuthentication', 'InvalidParameter', 'InvalidParameter.SystemToken', 'MissingParameter',
+  'FORM_NOT_EXIST', 'invalidParameter.parameter.accessKeyNotMatch', 'InvalidAuthentication', 'InvalidParameter', 'InvalidParameter.SystemToken', 'MissingParameter',
   'NoPermission', 'resource.not.found', 'ServiceUnavailable', 'Throttling.Api', 'Throttling.User', 'user.invalid', 'user.no.permission',
 ])
 const NO_CODES = Object.freeze({ code: null, subcode: null })
@@ -119,7 +119,7 @@ function errorCodes(text) {
   return { code: firstCode(parsed, ['code', 'errorCode', 'errcode']), subcode: firstCode(parsed, ['subcode', 'sub_code', 'subCode']) }
 }
 function rejectionCategory(httpStatus, code, subcode) {
-  if (code === 'accessKeyNotMatch' || subcode === 'accessKeyNotMatch') return 'invalid_request'
+  if ([code, subcode].some(value => value === 'accessKeyNotMatch' || value === 'invalidParameter.parameter.accessKeyNotMatch')) return 'invalid_request'
   const codes = `${code ?? ''} ${subcode ?? ''}`
   if (/invalid[._-]?authentication|invalid[._-]?access[._-]?token|token[._-]?expired/i.test(codes) || httpStatus === 401) return 'auth_failed'
   if (/forbidden|access[._-]?denied|permission[._-]?denied|no[._-]?permission/i.test(codes) || httpStatus === 403) return 'permission_denied'
