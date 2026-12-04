@@ -450,6 +450,26 @@ describe('task list pagination', () => {
     control('tasks-detail-not-found')
   })
 
+  it('drops a late quiet refresh after a silent account switch and loads the new reader’s first page', async () => {
+    const pending = deferred<ListTasksResult>()
+    const fresh = deferred<ListTasksResult>()
+    mocks.listTasks.mockResolvedValueOnce(ok([row('a')], 2))
+      .mockReturnValueOnce(pending.promise).mockReturnValueOnce(fresh.promise)
+    await mount()
+    expect(titles()).toEqual(['Task a'])
+    await click('tasks-groups-refresh')
+    mocks.identity = 'viewer-b'
+    pending.resolve(ok([row('late-a')]))
+    await flush()
+    expect(titles()).toEqual([])
+    expect(mocks.loadTasksContext).toHaveBeenCalledTimes(2)
+    expect(mocks.listTasks).toHaveBeenCalledTimes(3)
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open')
+    fresh.resolve(ok([row('b')]))
+    await flush()
+    expect(titles()).toEqual(['Task b'])
+  })
+
   it('refreshes from the first page and disables load more until the refresh finishes', async () => {
     const oldPage = deferred<ListTasksResult>()
     const refresh = deferred<ListTasksResult>()

@@ -193,6 +193,53 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
     expect(el.textContent).toContain('Task One')
   })
 
+  it('drops a late first page after a silent account switch and loads the new reader’s first page', async () => {
+    const original = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'reader-a')
+    try {
+      const pending = deferred<{ kind: 'ok'; items: ReturnType<typeof taskItem>[] }>()
+      h.listTasks.mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 'new', title: 'Visible to B' })] })
+      const el = await mountReady()
+      localStorage.setItem('auth_token', 'reader-b')
+      pending.resolve({ kind: 'ok', items: [taskItem({ title: 'Late A response' })] })
+      await flush(16)
+      expect(h.loadTasksContext).toHaveBeenCalledTimes(2)
+      expect(h.listTasks).toHaveBeenCalledTimes(2)
+      expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open')
+      expect(el.textContent).toContain('Visible to B')
+      expect(el.textContent).not.toContain('Late A response')
+    } finally {
+      if (original === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', original)
+    }
+  })
+
+  it('clears loaded personal rows immediately and checks the new organization before fetching tasks', async () => {
+    const original = localStorage.getItem('auth_token')
+    const token = (org: string) => `h.${btoa(JSON.stringify({ sub: 'same-reader', tenantId: org }))}.s`
+    localStorage.setItem('auth_token', token('org-a'))
+    try {
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [taskItem({ title: 'Only in the first org' })] })
+      const el = await mountReady()
+      expect(el.textContent).toContain('Only in the first org')
+      const nextContext = deferred<{ state: 'forbidden' }>()
+      h.loadTasksContext.mockReturnValueOnce(nextContext.promise)
+      localStorage.setItem('auth_token', token('org-b'))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flush()
+      expect(el.textContent).not.toContain('Only in the first org')
+      expect(h.listTasks).toHaveBeenCalledTimes(1)
+      nextContext.resolve({ state: 'forbidden' })
+      await flush()
+      expect(shown(el, 'tasks-view-forbidden')).not.toBeNull()
+      expect(h.listTasks).toHaveBeenCalledTimes(1)
+    } finally {
+      if (original === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', original)
+    }
+  })
+
   // `due_at` used to render as the raw ISO instant. It now goes through the SAME viewer-local
   // formatter the detail page already uses (`tasksDateDisplay.ts`) — mirrored here for the list
   // row, comparing against a live call to the same function (not a hardcoded string) so this
@@ -768,6 +815,36 @@ describe('TasksView create form — optional due date', () => {
     expect(h.createTask).toHaveBeenCalledTimes(1)
     return h.createTask.mock.calls[0][0] as Record<string, unknown>
   }
+
+  it('a successful create from the prior account leaves the current draft and its pending submit alone', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'creator-a')
+    try {
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      const first = deferred<{ kind: 'ok'; id: string }>()
+      const second = deferred<{ kind: 'ok'; id: string }>()
+      h.createTask.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const el = await mountReady()
+      await fillTitle(el, 'A draft')
+      await submit(el)
+      localStorage.setItem('auth_token', 'creator-b')
+      window.dispatchEvent(new Event('storage'))
+      await flush()
+      await fillTitle(el, 'B draft')
+      await submit(el)
+      expect(h.createTask).toHaveBeenCalledTimes(2)
+      first.resolve({ kind: 'ok', id: 'old-task' })
+      await flush()
+      expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('B draft')
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
+      second.resolve({ kind: 'ok', id: 'new-task' })
+      await flush()
+      expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
 
   it('a date and a time send dueDate, dueTime and the browser zone, and no remindAt key', async () => {
     h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })

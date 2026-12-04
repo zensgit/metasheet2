@@ -376,6 +376,42 @@ afterEach(() => {
 // ---------------------------------------------------------------------------------------------
 
 describe('list page — context and page states', () => {
+  it.each(['notified', 'silent'] as const)('a %s account change discards late list details and items and reads the new role', async (change) => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'list-reader-a')
+    try {
+      const oldList = deferred<Response>()
+      const oldItems = deferred<Response>()
+      const oldUser = deferred<string>()
+      h_.getCurrentUserId.mockReturnValueOnce(oldUser.promise).mockResolvedValue('new-reader')
+      h_.listReply.mockReturnValueOnce(oldList.promise)
+      h_.itemsReply.mockReturnValueOnce(oldItems.promise)
+      const el = await mountAt('/task-lists/tl_1')
+      lists.tl_1 = listBody('tl_1', { name: 'New account list', myRole: 'read' })
+      items.tl_1 = [item('new-task', 'New account task')]
+      localStorage.setItem('auth_token', 'list-reader-b')
+      if (change === 'notified') window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      oldItems.resolve(jsonResponse(200, { items: [item('old-task', 'Private old task')], total: 1 }))
+      await flush()
+      oldList.resolve(jsonResponse(200, listBody('tl_1', { name: 'Private old list', myRole: 'owner' })))
+      oldUser.resolve('u1')
+      await flush()
+
+      expect(listReads()).toBe(2)
+      expect(itemReads()).toBe(2)
+      expect(text(el, 'tasks-list-detail-title')).toBe('New account list')
+      expect(itemRows(el)).toEqual([['new-task', 'New account task']])
+      expect(shown(el, 'tasks-list-detail-role')?.dataset.role).toBe('read')
+      expect(shown(el, 'tasks-list-detail-rename')).toBeNull()
+      expect(shown(el, 'tasks-list-detail-archive')).toBeNull()
+      expect(h_.getCurrentUserId).toHaveBeenLastCalledWith(false, { revalidate: true })
+      expect(el.textContent).not.toContain('Private old')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it('shows loading while the context read is in flight, and reads nothing else yet', async () => {
     const context = deferred<unknown>()
     h_.loadTasksContext.mockReturnValue(context.promise)
@@ -1600,7 +1636,7 @@ describe('list page — activity — names', () => {
       localStorage.removeItem('auth_token')
       signIn(TOKEN_A)
       events.tl_1 = [event('ev1', 'renamed', { actorId: 'u2' })]
-      h_.peopleReply.mockImplementation(() => named([['u2', 'Bo']]))
+      h_.peopleReply.mockImplementation(() => named(localStorage.getItem('auth_token') === TOKEN_A ? [['u2', 'Bo']] : []))
     })
 
     afterEach(() => {
@@ -1644,7 +1680,7 @@ describe('list page — activity — names', () => {
       signIn(TOKEN_B)
       late.resolve(named([['u2', 'Bo']]))
       await flush()
-      expect(actorTexts(el)).toEqual(['u2'])
+      await vi.waitFor(() => expect(actorTexts(el)).toEqual(['u2']))
     })
 
     it('negative control: a token refresh for the same person keeps the names', async () => {
@@ -1815,9 +1851,10 @@ describe('list page — activity — scoped names', () => {
         const el = await mountAt('/task-lists/tl_1')
         await click(el, 'tasks-list-detail-events-toggle')
         expect(actorTexts(el)).toEqual(['Ann'])
+        events.tl_1 = [event('new-event', 'renamed', { actorId: 'new-actor', actorName: 'New actor' })]
         switchTo(TOKEN_B)
         await flush()
-        expect(actorTexts(el)).toEqual(['u2'])
+        expect(actorTexts(el)).toEqual(['New actor'])
         expect(lookups()).toEqual([])
       })
     }
@@ -1833,18 +1870,19 @@ describe('list page — activity — scoped names', () => {
       expect(lookups()).toEqual([])
     })
 
-    it('an activity read that lands after an account switch shows the id and does not look anyone up', async () => {
+    it('an old activity page landing after a notified switch leaves only the new account’s events', async () => {
       const late = deferred<Response>()
       h_.eventsReply.mockImplementationOnce(() => late.promise)
       const el = await mountAt('/task-lists/tl_1')
       await click(el, 'tasks-list-detail-events-toggle')
+      events.tl_1 = [event('new-event', 'renamed', { actorId: 'new-actor', actorName: 'New actor' })]
       signInHere(TOKEN_B)
       late.resolve(jsonResponse(200, { items: [
         event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' }),
         event('ev2', 'renamed', { actorId: 'u3' }),
       ], total: 2 }))
       await flush()
-      expect(actorTexts(el)).toEqual(['u2', 'u3'])
+      expect(actorTexts(el)).toEqual(['New actor'])
       expect(lookups()).toEqual([])
     })
 
@@ -1860,15 +1898,16 @@ describe('list page — activity — scoped names', () => {
       expect(lookups()).toEqual([])
     })
 
-    it('an activity read that lands after a silent account switch shows the id and does not look anyone up', async () => {
+    it('an old activity page landing after a silent switch leaves only the new account’s events', async () => {
       const late = deferred<Response>()
       h_.eventsReply.mockImplementationOnce(() => late.promise)
       const el = await mountAt('/task-lists/tl_1')
       await click(el, 'tasks-list-detail-events-toggle')
+      events.tl_1 = [event('new-event', 'renamed', { actorId: 'new-actor', actorName: 'New actor' })]
       signIn(TOKEN_B)
       late.resolve(jsonResponse(200, { items: [event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' })], total: 1 }))
       await flush()
-      expect(actorTexts(el)).toEqual(['u2'])
+      await vi.waitFor(() => expect(actorTexts(el)).toEqual(['New actor']))
       expect(lookups()).toEqual([])
     })
   })
@@ -2578,6 +2617,7 @@ describe('creating a task in the current list', () => {
       expect(writeBodies()).toEqual([createWrite, addWrite])
       expect(titleInput(el).value).toBe('')
       expect(shown(el, 'list-create-message')).toBeNull()
+      expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
     })
   })
 })

@@ -269,6 +269,7 @@ const emit = defineEmits<{
   close: []
   left: []
   'org-missing': []
+  'identity-change': []
 }>()
 
 const { isZh } = useLocale()
@@ -306,7 +307,12 @@ function clearScopedMemberNames(): void {
   scopedMemberNames.value = new Map()
 }
 
-const memberNames = createTaskPeopleNames({ onSwitch: clearScopedMemberNames })
+const memberNames = createTaskPeopleNames({
+  onSwitch() {
+    clearScopedMemberNames()
+    emit('identity-change')
+  },
+})
 
 function acceptMemberNames(items: readonly TaskListMember[], switches: number): void {
   if (!memberNames.identityHolds() || memberNames.identitySwitches() !== switches) return
