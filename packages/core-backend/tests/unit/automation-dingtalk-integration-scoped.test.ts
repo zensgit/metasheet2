@@ -19,6 +19,7 @@
  * query) is a mock, and deps.queryFn dispatches by SQL substring.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import employeeWorkNotice from '../../../../tests/fixtures/approval-employee-work-notice.json'
 import { normalizeStoredSecretValue } from '../../src/security/encrypted-secrets'
 
 const dbMocks = vi.hoisted(() => ({
@@ -131,6 +132,7 @@ interface Harness {
 function makeHarness(options: {
   recipients?: Array<{ userId: string; integrationId: string }>
   assignee?: { integrationId: string | null; linked: boolean }
+  cardDeliveryId?: string
 }): Harness {
   const intent = new Map<string, IntentRow>()
   const personDeliveries: PersonDelivery[] = []
@@ -200,11 +202,11 @@ function makeHarness(options: {
     }
     if (/INSERT INTO dingtalk_approval_card_deliveries/i.test(s)) {
       state.cardInserts += 1
-      return { rows: [{ id: 'del_1' }], rowCount: 1 }
+      return { rows: [{ id: options.cardDeliveryId ?? 'del_1' }], rowCount: 1 }
     }
     if (/dingtalk_approval_card_deliveries/i.test(s)) {
       if (/SET send_status = 'failed'/i.test(s)) state.cardFailedMarks += 1
-      return { rows: [{ id: 'del_1' }], rowCount: 1 }
+      return { rows: [{ id: options.cardDeliveryId ?? 'del_1' }], rowCount: 1 }
     }
     if (/FROM directory_integrations/i.test(s) && /WHERE id = \$1/i.test(s)) {
       const row = integrationRow(String(params[0]))
@@ -395,13 +397,30 @@ describe('send_dingtalk_approval_card — public URL from the assignee integrati
     beforeEach(() => { process.env[SWITCH] = 'true' })
 
     it("no env URL → the assignee integration's stored URL, never the latest-integration pick", async () => {
-      const h = makeHarness({ assignee: { integrationId: 'intg_b', linked: true } })
+      const deliveryId = '00000000-0000-4000-8000-000000000052'
+      const h = makeHarness({ assignee: { integrationId: 'intg_b', linked: true }, cardDeliveryId: deliveryId })
       const exec = await new AutomationExecutor(h.deps).execute(cardRule(), CARD_TRIGGER)
       expect(exec.steps[0]?.status).toBe('success')
-      const sendBody = String((h.fetch.mock.calls[1][1] as RequestInit).body)
-      expect(sendBody).toContain(`${URL_B}/m/approval-decision`)
-      expect(sendBody).not.toContain(URL_LATEST)
-      expect(sendBody).toContain(APP_B_AGENT)
+      const sends = h.fetch.mock.calls.filter(([url]) =>
+        new URL(String(url)).pathname === '/topapi/message/corpconversation/asyncsend_v2')
+      expect(sends).toHaveLength(1)
+      expect(h.cardInserts).toBe(1)
+      const body = JSON.parse(String((sends[0][1] as RequestInit).body)) as {
+        agent_id: number
+        msg: { msgtype: string; action_card: { single_title: string; single_url: string } }
+      }
+      expect(body.agent_id).toBe(Number(APP_B_AGENT))
+      expect(body.msg).toMatchObject(employeeWorkNotice)
+
+      const link = new URL(body.msg.action_card.single_url)
+      expect(link.origin).toBe(URL_B)
+      expect(link.pathname).toBe('/m/approval-decision')
+      expect(link.hash).toBe('')
+      // Known-answer HMAC-SHA256 for this ledger ID and the synthetic link-secret-label, first 32 hex.
+      expect([...link.searchParams.entries()].sort()).toEqual([
+        ['d', deliveryId],
+        ['t', '2c7d67250b5aa32d1badeeacfa6ef4ea'],
+      ])
     })
 
     it('env URL still wins over the stored one', async () => {

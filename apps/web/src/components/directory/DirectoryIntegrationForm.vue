@@ -2,7 +2,7 @@
   <article class="directory-admin__panel directory-admin__section" data-testid="directory-connection-settings">
     <div class="directory-admin__section-head">
       <div>
-        <h2>连接配置 · {{ selectedIntegration ? '编辑集成' : '创建集成' }}</h2>
+        <h2>连接配置 · {{ selectedIntegrationId ? '编辑集成' : '创建集成' }}</h2>
         <p class="directory-admin__hint">`appSecret` 在更新时可留空，系统会继续使用已保存的值。</p>
         <p class="directory-admin__hint" data-testid="dingtalk-login-config-hint">
           此处的 App Key / App Secret 是目录集成（通讯录拉取）的凭据，不会配置钉钉登录。钉钉登录（OAuth）走服务端环境变量
@@ -372,9 +372,10 @@
       @saved="void loadIntegrations()"
     />
 
+    <p v-if="draftIsStale" class="directory-admin__status directory-admin__status--error" role="alert">{{ staleDraftMessage }}</p>
     <footer class="directory-admin__footer">
       <button class="directory-admin__button" type="button" :disabled="busy || !canSave" @click="void saveIntegration()">
-        {{ busy ? '处理中...' : selectedIntegration ? '保存变更' : '创建集成' }}
+        {{ busy ? '处理中...' : !selectedIntegrationId ? '创建集成' : selectedIntegration ? '保存变更' : '请先刷新集成列表' }}
       </button>
       <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy" @click="void testIntegration()">
         测试连通性
@@ -481,6 +482,8 @@ const {
   approvalCardLinkSecretEnvOverrideActive,
   busy,
   canSave,
+  draftIsStale,
+  staleDraftMessage,
   checkDingTalkLoginProbe,
   departmentPickerEmptyText,
   departmentPickerError,
@@ -517,6 +520,7 @@ const {
   saveIntegration,
   saveWorkNotificationAgentId,
   selectedIntegration,
+  selectedIntegrationId,
   testIntegration,
   testWorkNotificationAgentId,
   writeDepartmentTargetText,

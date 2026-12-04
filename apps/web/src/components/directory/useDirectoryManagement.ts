@@ -1,4 +1,5 @@
 import { canCopyText, copyText } from '../../utils/clipboard'
+import { formatDirectoryRunChanges } from './directoryRunChangeSummary'
 import { type InjectionKey, computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { presentRoleTitle } from '../../views/builtinCatalogPresentation'
@@ -402,6 +403,7 @@ let directoryContextVersion = 0
 // a new draft replaces that selection, or the view unmounts. A tab change or a deep-link
 // query update on the same integration leaves an in-flight result in place.
 let directorySelectionVersion = 0
+let integrationListVersion = 0
 let directoryViewActive = true
 const MEMBER_REFRESH_RETRY_MESSAGE = '刷新当前成员失败，请重试'
 type MemberRefreshSection = 'accounts' | 'review'
@@ -453,9 +455,13 @@ const approvalCardBusy = ref(false)
 // full DingTalk pull — it must not silently block/unblock the global `busy` actions).
 const previewBusy = ref(false)
 const previewResult = ref<DirectorySyncPreview | null>(null)
-const asyncSyncBusy = ref(false)
+let previewScopeVersion = 0
+const pendingAsyncLaunches = ref(new Map<symbol, string>())
+const asyncSyncBusy = computed(() => pendingAsyncLaunches.value.size > 0)
 /** Non-empty exactly while this tab is polling a background sync run it started. */
 const pollingRunId = ref('')
+const previewBlockedBySync = computed(() => pollingRunId.value !== ''
+  || [...pendingAsyncLaunches.value.values()].includes(selectedIntegrationId.value))
 /** Which integration the active poll belongs to (poll survives same-integration refreshes). */
 let pollingIntegrationId = ''
 // Self-rescheduling setTimeout (NOT setInterval) so a slow poll never overlaps the next tick;
@@ -644,6 +650,9 @@ const draft = reactive<DirectoryDraft>({
   syncEnabled: false,
 })
 
+const draftRecordBaseline = ref('')
+let draftInputBaseline = ''
+
 const selectedIntegration = computed(() =>
   integrations.value.find((integration) => integration.id === selectedIntegrationId.value) ?? null,
 )
@@ -711,47 +720,58 @@ const focusedVisibleAccount = computed(() => (
   visibleAccounts.value.find((account) => account.id === focusedAccountId.value) ?? null
 ))
 const departmentRows = computed(() => buildDirectoryDepartmentTreeRows(departments.value))
+const rootDepartmentTreeIds = computed(() => new Set(departmentRows.value.map((department) => department.externalDepartmentId)))
+const unexpandedDepartments = computed(() =>
+  departments.value.filter((department) => !rootDepartmentTreeIds.value.has(department.externalDepartmentId)),
+)
+const unexpandedDepartmentById = computed(() => new Map(
+  unexpandedDepartments.value.map((department) => [department.externalDepartmentId, department]),
+))
+const mirrorDepartmentRows = computed<DirectoryDepartment[]>(() => [...departmentRows.value, ...unexpandedDepartments.value])
 const departmentFilterActive = computed(() => departmentQuery.value.trim().length > 0)
 const departmentAccountCount = computed(() =>
-  departmentRows.value.reduce((sum, department) => sum + department.accountCount, 0),
+  departments.value.reduce((sum, department) => sum + department.accountCount, 0),
 )
 const departmentLinkedAccountCount = computed(() =>
-  departmentRows.value.reduce((sum, department) => sum + department.linkedAccountCount, 0),
+  departments.value.reduce((sum, department) => sum + department.linkedAccountCount, 0),
 )
 const departmentUnlinkedAccountCount = computed(() =>
-  departmentRows.value.reduce((sum, department) => sum + readDepartmentUnlinkedAccountCount(department), 0),
+  departments.value.reduce((sum, department) => sum + readDepartmentUnlinkedAccountCount(department), 0),
 )
 const departmentUnlinkedMirrorCount = computed(() =>
-  departmentRows.value.filter((department) => readDepartmentUnlinkedAccountCount(department) > 0).length,
+  departments.value.filter((department) => readDepartmentUnlinkedAccountCount(department) > 0).length,
 )
 const inactiveDepartmentCount = computed(() =>
-  departmentRows.value.filter((department) => !department.isActive).length,
+  departments.value.filter((department) => !department.isActive).length,
 )
 const departmentMirrorLatestSeenAt = computed(() =>
-  readLatestDepartmentTimestamp(departmentRows.value, 'lastSeenAt'),
+  readLatestDepartmentTimestamp(mirrorDepartmentRows.value, 'lastSeenAt'),
 )
 const departmentMirrorLatestUpdatedAt = computed(() =>
-  readLatestDepartmentTimestamp(departmentRows.value, 'updatedAt'),
+  readLatestDepartmentTimestamp(mirrorDepartmentRows.value, 'updatedAt'),
 )
 const departmentMirrorCurrentBatchCount = computed(() => {
   const latestSeenAtMs = readTimestampMs(departmentMirrorLatestSeenAt.value)
-  if (latestSeenAtMs === null) return departmentRows.value.length
-  return departmentRows.value.filter((department) => readTimestampMs(department.lastSeenAt) === latestSeenAtMs).length
+  if (latestSeenAtMs === null) return departments.value.length
+  return departments.value.filter((department) => readTimestampMs(department.lastSeenAt) === latestSeenAtMs).length
 })
 const departmentMirrorStaleSeenCount = computed(() =>
-  Math.max(0, departmentRows.value.length - departmentMirrorCurrentBatchCount.value),
+  departments.value.length - departmentMirrorCurrentBatchCount.value,
 )
 const departmentMirrorObservationHasWarnings = computed(() =>
-  departmentMirrorStaleSeenCount.value > 0 || inactiveDepartmentCount.value > 0,
+  departmentMirrorStaleSeenCount.value > 0 || inactiveDepartmentCount.value > 0 || unexpandedDepartments.value.length > 0,
 )
 const departmentMirrorObservationMessage = computed(() => {
+  const unexpandedMessage = unexpandedDepartments.value.length > 0
+    ? `有 ${unexpandedDepartments.value.length} 个部门未能展开层级，详见独立列表。`
+    : ''
   if (departmentMirrorStaleSeenCount.value > 0) {
-    return `有 ${departmentMirrorStaleSeenCount.value} 个部门未出现在最新同步批次，建议复核是否为钉钉侧停用或本地镜像滞后。`
+    return `有 ${departmentMirrorStaleSeenCount.value} 个部门未出现在最新同步批次，建议复核是否为钉钉侧停用或本地镜像滞后。${unexpandedMessage}`
   }
   if (inactiveDepartmentCount.value > 0) {
-    return `最新镜像中存在 ${inactiveDepartmentCount.value} 个停用部门，建议复核配置引用后再清理。`
+    return `最新镜像中存在 ${inactiveDepartmentCount.value} 个停用部门，建议复核配置引用后再清理。${unexpandedMessage}`
   }
-  return '本地组织镜像批次一致，未发现停用或跨批次部门。'
+  return unexpandedMessage || '本地组织镜像批次一致，未发现停用或跨批次部门。'
 })
 const departmentConfigScope = computed<Record<DirectoryDepartmentTargetField, Set<string>>>(() => ({
   admission: new Set(parseAdmissionDepartmentIdsText(draft.admissionDepartmentIdsText)),
@@ -776,20 +796,28 @@ const departmentDraftScopeRemovedCount = computed(() =>
 const hasScopedDepartmentConfig = computed(() =>
   departmentTargetFields.some((field) => departmentConfigScope.value[field].size > 0),
 )
-const departmentConfigReferenceIssues = computed(() =>
-  buildDepartmentConfigReferenceIssues(departments.value, departmentConfigScope.value),
-)
+const departmentReferencesReady = computed(() => departmentsLoaded.value && !loadingDepartments.value)
+const pickedTreeDepartment = computed(() => departmentReferencesReady.value && pickedDepartmentId.value
+  ? departmentRows.value.find((department) => department.externalDepartmentId === pickedDepartmentId.value)
+  : undefined)
+const departmentConfigReferenceIssues = computed(() => departmentReferencesReady.value
+  ? buildDepartmentConfigReferenceIssues(departments.value, departmentConfigScope.value)
+  : [])
 const configuredDepartmentIds = computed(() => buildConfiguredDepartmentIdSet(departmentConfigScope.value))
 const configuredDepartmentCount = computed(() => configuredDepartmentIds.value.size)
 const departmentReferenceIssueIds = computed(() => new Set(
   departmentConfigReferenceIssues.value.map((issue) => issue.departmentId),
 ))
-const configuredDepartmentMirrorCount = computed(() => departmentRows.value.filter((department) =>
-  configuredDepartmentIds.value.has(department.externalDepartmentId),
-).length)
-const issueDepartmentMirrorCount = computed(() => departmentRows.value.filter((department) =>
-  departmentReferenceIssueIds.value.has(department.externalDepartmentId),
-).length)
+const departmentScopeFilterCounts = computed(() => new Map(departmentScopeFilterOptions.map(({ value }) => [
+  value,
+  filterDirectoryDepartmentRowsByScope(
+    departmentRows.value,
+    value,
+    configuredDepartmentIds.value,
+    departmentReferenceIssueIds.value,
+    departmentConfigScope.value,
+  ).length,
+])))
 const scopeFilteredDepartmentRows = computed(() =>
   filterDirectoryDepartmentRowsByScope(
     departmentRows.value,
@@ -825,11 +853,12 @@ const departmentPickerLoaded = computed(() => departmentsLoaded.value || !select
 const departmentPickerError = computed(() => (
   departmentLoadError.value ? `加载部门失败：${departmentLoadError.value}` : ''
 ))
-const departmentPickerEmptyText = '请先同步一次目录以加载部门'
+const departmentPickerEmptyText = computed(() => unexpandedDepartments.value.length > 0
+  ? '没有可在树中选择的部门；请查看未能展开层级的部门列表'
+  : '请先同步一次目录以加载部门')
 const memberGroupRoleOptions = computed(() => buildMemberGroupRoleOptions(roleCatalog.value))
 const memberGroupNamespaceOptions = computed(() => buildMemberGroupNamespaceOptions(roleCatalog.value))
 const rootDepartmentPickerAvailable = computed(() => departmentsLoaded.value && departmentRows.value.length > 0)
-const rootDepartmentTreeIds = computed(() => new Set(departmentRows.value.map((department) => department.externalDepartmentId)))
 // The mirror only holds departments under the CURRENT root (the sync walks down from it), so
 // 全公司 (ID 1) is always offered as its own option, and any other id outside the tree keeps an
 // option of its own instead of being silently replaced by the first row.
@@ -845,6 +874,11 @@ const showVisibleDepartmentBulkActions = computed(() =>
   && departmentViewFilterActive.value,
 )
 const departmentTreeEmptyMessage = computed(() => {
+  if (unexpandedDepartments.value.length > 0) {
+    return departmentRows.value.length === 0
+      ? '已加载镜像，但没有可展开的部门树；请查看下方独立列表。'
+      : '部门树中没有符合当前筛选的部门；下方独立列表不受树筛选影响。'
+  }
   const query = departmentQuery.value.trim()
   const hasQuery = query.length > 0
   if (departmentScopeFilter.value === 'configured') {
@@ -972,7 +1006,23 @@ const selectedReviewBatchIds = computed(() => (
     .map((item) => item.account.id)
 ))
 
+function integrationDraftVersion(integration: DirectoryIntegration): string {
+  return JSON.stringify([
+    integration.name, integration.corpId, integration.config,
+    integration.status, integration.scheduleCron,
+    integration.defaultDeprovisionPolicy, integration.syncEnabled,
+  ])
+}
+
+const draftIsStale = computed(() => Boolean(
+  selectedIntegration.value && draftRecordBaseline.value
+  && draftRecordBaseline.value !== integrationDraftVersion(selectedIntegration.value),
+))
+const staleDraftMessage = '此表单基于已被替换的版本。请重新选择当前集成以载入已保存配置，再编辑并保存。'
+
 const canSave = computed(() =>
+  !draftIsStale.value &&
+  (!selectedIntegrationId.value || selectedIntegration.value !== null) &&
   draft.name.trim().length > 0 &&
   draft.corpId.trim().length > 0 &&
   draft.appKey.trim().length > 0 &&
@@ -1039,6 +1089,8 @@ function syncDirectoryNavigationFromLocation(): boolean {
 }
 
 function resetDraft() {
+  draftRecordBaseline.value = ''
+  draftInputBaseline = ''
   // Opening a draft leaves the integration context, same as switching integrations.
   // An in-flight poll must stop here; otherwise its run id keeps the sync actions locked
   // after the admin returns to that integration, while the poll itself never resumes.
@@ -1131,30 +1183,69 @@ function resetDraft() {
   draft.syncEnabled = false
 }
 
+function integrationDraftFields(integration: DirectoryIntegration) {
+  return {
+    name: integration.name,
+    corpId: integration.corpId,
+    corpName: integration.config.corpName ?? '',
+    appName: integration.config.appName ?? '',
+    appKey: integration.config.appKey,
+    approvalCardPublicAppUrl: integration.config.approvalCardPublicAppUrl ?? '',
+    rootDepartmentId: integration.config.rootDepartmentId,
+    baseUrl: integration.config.baseUrl ?? '',
+    pageSize: integration.config.pageSize,
+    admissionMode: integration.config.admissionMode,
+    admissionDepartmentIdsText: integration.config.admissionDepartmentIds.join('\n'),
+    excludeDepartmentIdsText: integration.config.excludeDepartmentIds.join('\n'),
+    memberGroupSyncMode: integration.config.memberGroupSyncMode,
+    memberGroupDepartmentIdsText: integration.config.memberGroupDepartmentIds.join('\n'),
+    memberGroupDefaultRoleIdsText: integration.config.memberGroupDefaultRoleIds.join('\n'),
+    memberGroupDefaultNamespacesText: integration.config.memberGroupDefaultNamespaces.join('\n'),
+    status: integration.status,
+    scheduleCron: integration.scheduleCron ?? '',
+    defaultDeprovisionPolicy: integration.defaultDeprovisionPolicy,
+    syncEnabled: integration.syncEnabled,
+  }
+}
+
+function recordDraftBaseline(integration: DirectoryIntegration): void {
+  draftRecordBaseline.value = integrationDraftVersion(integration)
+  // Write-only inputs have no returned value; keep pending entries dirty without clearing them.
+  draftInputBaseline = JSON.stringify({
+    ...draft,
+    appSecret: '',
+    workNotificationAgentId: '',
+    workNotificationTestUserId: '',
+  })
+}
+
 function applyIntegrationToDraft(integration: DirectoryIntegration) {
-  draft.name = integration.name
-  draft.corpId = integration.corpId
-  draft.corpName = integration.config.corpName ?? ''
-  draft.appName = integration.config.appName ?? ''
-  draft.appKey = integration.config.appKey
-  draft.appSecret = ''
-  draft.workNotificationAgentId = ''
-  draft.workNotificationTestUserId = ''
-  draft.approvalCardPublicAppUrl = integration.config.approvalCardPublicAppUrl ?? ''
-  draft.rootDepartmentId = integration.config.rootDepartmentId
-  draft.baseUrl = integration.config.baseUrl ?? ''
-  draft.pageSize = integration.config.pageSize
-  draft.admissionMode = integration.config.admissionMode
-  draft.admissionDepartmentIdsText = integration.config.admissionDepartmentIds.join('\n')
-  draft.excludeDepartmentIdsText = integration.config.excludeDepartmentIds.join('\n')
-  draft.memberGroupSyncMode = integration.config.memberGroupSyncMode
-  draft.memberGroupDepartmentIdsText = integration.config.memberGroupDepartmentIds.join('\n')
-  draft.memberGroupDefaultRoleIdsText = integration.config.memberGroupDefaultRoleIds.join('\n')
-  draft.memberGroupDefaultNamespacesText = integration.config.memberGroupDefaultNamespaces.join('\n')
-  draft.status = integration.status
-  draft.scheduleCron = integration.scheduleCron ?? ''
-  draft.defaultDeprovisionPolicy = integration.defaultDeprovisionPolicy
-  draft.syncEnabled = integration.syncEnabled
+  Object.assign(draft, integrationDraftFields(integration), {
+    appSecret: '',
+    workNotificationAgentId: '',
+    workNotificationTestUserId: '',
+  })
+  recordDraftBaseline(integration)
+}
+
+function reconcileDraft(integration: DirectoryIntegration): void {
+  if (draftRecordBaseline.value === integrationDraftVersion(integration)) return
+  const listFields = new Set([
+    'admissionDepartmentIdsText', 'excludeDepartmentIdsText', 'memberGroupDepartmentIdsText',
+    'memberGroupDefaultRoleIdsText', 'memberGroupDefaultNamespacesText',
+  ])
+  const matchesRecord = Object.entries(integrationDraftFields(integration))
+    .every(([key, value]) => {
+      const input = draft[key as keyof DirectoryDraft]
+      if (listFields.has(key) && typeof input === 'string' && typeof value === 'string') {
+        // Compare the submitted IDs in order, including the parser's deduplication.
+        return JSON.stringify(parseAdmissionDepartmentIdsText(input))
+          === JSON.stringify(parseAdmissionDepartmentIdsText(value))
+      }
+      return input === value
+    })
+  if (matchesRecord) recordDraftBaseline(integration)
+  else if (JSON.stringify(draft) === draftInputBaseline) applyIntegrationToDraft(integration)
 }
 
 function parseAdmissionDepartmentIdsText(value: string): string[] {
@@ -1290,19 +1381,9 @@ function filterDirectoryDepartmentRowsByScope(
 }
 
 function readDepartmentScopeFilterCount(filter: DirectoryDepartmentScopeFilter): string {
-  if (filter === 'unlinked') return departmentUnlinkedMirrorCount.value > 0 ? ` (${departmentUnlinkedMirrorCount.value})` : ''
-  if (filter === 'inactive') return inactiveDepartmentCount.value > 0 ? ` (${inactiveDepartmentCount.value})` : ''
-  if (filter === 'staleBatch') return departmentMirrorStaleSeenCount.value > 0 ? ` (${departmentMirrorStaleSeenCount.value})` : ''
-  if (filter === 'configured') return configuredDepartmentMirrorCount.value > 0 ? ` (${configuredDepartmentMirrorCount.value})` : ''
-  if (filter === 'issues') return issueDepartmentMirrorCount.value > 0 ? ` (${issueDepartmentMirrorCount.value})` : ''
-  if (departmentTargetFields.includes(filter as DirectoryDepartmentTargetField)) {
-    const field = filter as DirectoryDepartmentTargetField
-    const count = departmentRows.value.filter((department) =>
-      departmentConfigScope.value[field].has(department.externalDepartmentId),
-    ).length
-    return count > 0 ? ` (${count})` : ''
-  }
-  return ''
+  if (filter === 'all') return ''
+  const count = departmentScopeFilterCounts.value.get(filter) ?? 0
+  return count > 0 ? ` (${count})` : ''
 }
 
 function readDepartmentScopeFilterLabel(filter: DirectoryDepartmentScopeFilter): string {
@@ -1428,10 +1509,11 @@ function describeDepartmentConfigReference(
   departmentId: string,
   departmentByExternalId: Map<string, DirectoryDepartment>,
 ): string {
+  if (!departmentReferencesReady.value) return departmentId
   const department = departmentByExternalId.get(departmentId)
   if (!department) return `${departmentId} · missing_from_mirror`
   const status = department.isActive ? 'active_department' : 'inactive_department'
-  const name = department.fullPath || department.name
+  const name = readDepartmentReportName(department)
   return `${departmentId} · ${status} · ${name}`
 }
 
@@ -1459,19 +1541,24 @@ function buildDepartmentConfigReferenceReport(): string {
   return lines.join('\n')
 }
 
+function readDepartmentReportName(department: DirectoryDepartment): string {
+  if (rootDepartmentTreeIds.value.has(department.externalDepartmentId)) return department.fullPath || department.name
+  return `${department.name} · hierarchy_unexpanded · recordedParentId=${department.parentExternalDepartmentId ?? 'none'}`
+}
+
 function buildDepartmentBindingGapReport(): string {
-  const gapDepartments = departmentRows.value.filter((department) => readDepartmentUnlinkedAccountCount(department) > 0)
+  const gapDepartments = mirrorDepartmentRows.value.filter((department) => readDepartmentUnlinkedAccountCount(department) > 0)
   if (gapDepartments.length === 0) return ''
   const integrationName = selectedIntegration.value?.name ?? '未选择集成'
   const lines = [
     'DingTalk organization binding gap report',
     `Integration: ${integrationName}`,
-    `Unlinked member count: ${departmentUnlinkedAccountCount.value}`,
+    `Unlinked department memberships: ${departmentUnlinkedAccountCount.value}`,
     `Departments with gaps: ${gapDepartments.length}`,
     '',
     ...gapDepartments.map((department, index) => {
       const status = department.isActive ? 'active_department' : 'inactive_department'
-      const name = department.fullPath || department.name
+      const name = readDepartmentReportName(department)
       const gapCount = readDepartmentUnlinkedAccountCount(department)
       return `${index + 1}. [${status}] ${department.externalDepartmentId} · ${name} · members=${department.accountCount} · linked=${department.linkedAccountCount} · unlinked=${gapCount}`
     }),
@@ -1480,7 +1567,7 @@ function buildDepartmentBindingGapReport(): string {
 }
 
 function buildInactiveDepartmentReport(): string {
-  const inactiveDepartments = departmentRows.value.filter((department) => !department.isActive)
+  const inactiveDepartments = mirrorDepartmentRows.value.filter((department) => !department.isActive)
   if (inactiveDepartments.length === 0) return ''
   const integrationName = selectedIntegration.value?.name ?? '未选择集成'
   const lines = [
@@ -1489,7 +1576,7 @@ function buildInactiveDepartmentReport(): string {
     `Inactive department count: ${inactiveDepartments.length}`,
     '',
     ...inactiveDepartments.map((department, index) => {
-      const name = department.fullPath || department.name
+      const name = readDepartmentReportName(department)
       const gapCount = readDepartmentUnlinkedAccountCount(department)
       return `${index + 1}. [inactive_department] ${department.externalDepartmentId} · ${name} · members=${department.accountCount} · linked=${department.linkedAccountCount} · unlinked=${gapCount}`
     }),
@@ -1498,26 +1585,32 @@ function buildInactiveDepartmentReport(): string {
 }
 
 function buildDepartmentMirrorObservationReport(): string {
-  if (departmentRows.value.length === 0) return ''
+  if (departments.value.length === 0) return ''
   const integrationName = selectedIntegration.value?.name ?? '未选择集成'
-  const staleDepartments = departmentRows.value.filter((department) => !isDepartmentInLatestMirrorBatch(department))
+  const staleDepartments = mirrorDepartmentRows.value.filter((department) => !isDepartmentInLatestMirrorBatch(department))
   const lines = [
     'DingTalk organization mirror observation report',
     `Integration: ${integrationName}`,
     `Latest mirror batch: ${departmentMirrorLatestSeenAt.value ?? 'not_recorded'}`,
     `Latest mirror update: ${departmentMirrorLatestUpdatedAt.value ?? 'not_recorded'}`,
     `Integration last successful sync: ${selectedIntegration.value?.lastSuccessAt ?? 'not_recorded'}`,
-    `Mirror department count: ${departmentRows.value.length}`,
+    `Mirror department count: ${departments.value.length}`,
     `Current batch departments: ${departmentMirrorCurrentBatchCount.value}`,
     `Not seen in latest batch: ${departmentMirrorStaleSeenCount.value}`,
     `Inactive departments: ${inactiveDepartmentCount.value}`,
-    `Unlinked member count: ${departmentUnlinkedAccountCount.value}`,
+    `Unlinked department memberships: ${departmentUnlinkedAccountCount.value}`,
   ]
   if (staleDepartments.length > 0) {
     lines.push('', '[not_seen_in_latest_batch]')
     for (const department of staleDepartments) {
-      const name = department.fullPath || department.name
+      const name = readDepartmentReportName(department)
       lines.push(`- ${department.externalDepartmentId} · ${name} · active=${department.isActive ? 'yes' : 'no'} · lastSeenAt=${department.lastSeenAt}`)
+    }
+  }
+  if (unexpandedDepartments.value.length > 0) {
+    lines.push('', `Unexpanded departments: ${unexpandedDepartments.value.length}`, '[hierarchy_unexpanded]')
+    for (const department of unexpandedDepartments.value) {
+      lines.push(`- ${department.externalDepartmentId} · ${readDepartmentReportName(department)} · active=${department.isActive ? 'yes' : 'no'}`)
     }
   }
   return lines.join('\n')
@@ -1603,7 +1696,7 @@ async function copyInactiveDepartmentReport(): Promise<void> {
 async function copyDepartmentMirrorObservationReport(): Promise<void> {
   await writeClipboardText(
     buildDepartmentMirrorObservationReport(),
-    `已复制 ${departmentRows.value.length} 个部门的同步观测报告`,
+    `已复制 ${departments.value.length} 个部门的同步观测报告`,
     {
       emptyMessage: '当前没有可复制的同步观测数据',
       unsupportedMessage: '当前浏览器不支持自动复制，请手动复制同步观测内容',
@@ -1753,9 +1846,8 @@ function writePickedDepartment(ids: string[]): void {
 }
 
 function addPickedDepartmentToTarget(field: DirectoryDepartmentTargetField): void {
-  const departmentId = pickedDepartmentId.value
-  const department = departments.value.find((item) => item.externalDepartmentId === departmentId)
-  addDepartmentIdToTarget(departmentId, department?.name ?? '', field)
+  const department = pickedTreeDepartment.value
+  if (department) addDepartmentToTarget(department, field)
 }
 
 function readDepartmentTargetIds(field: DirectoryDepartmentTargetField): string[] {
@@ -1781,6 +1873,8 @@ function readDepartmentPreviewLine(department: DirectoryDepartment): string {
 }
 
 function readUnknownDepartmentLabel(departmentId: string): string {
+  const department = unexpandedDepartmentById.value.get(departmentId)
+  if (department) return `${department.name}（ID ${departmentId}，未能展开层级）`
   return `未知部门（ID ${departmentId}）`
 }
 
@@ -1806,10 +1900,7 @@ function readRootDepartmentFallbackLabel(rootDepartmentId: string): string {
 async function loadDepartmentsForPicker(): Promise<void> {
   const integration = selectedIntegration.value
   if (!integration || loadingDepartments.value) return
-  // A failed load leaves departmentsLoaded=true (the mirror section shows the error); reopening a
-  // picker retries it, the same way the role catalog does.
-  if (departmentsLoaded.value && !departmentLoadError.value) return
-  await loadDepartments(integration.id, { force: true })
+  await loadDepartments(integration.id)
 }
 
 async function ensureRoleCatalogLoaded(): Promise<void> {
@@ -1978,7 +2069,7 @@ function describeDepartmentParent(department: DirectoryDepartment): string {
 
 async function selectIntegration(
   integrationId: string,
-  options: { keepDepartments?: boolean; keepStatus?: boolean } = {},
+  options: { keepDepartments?: boolean; keepStatus?: boolean; keepDraft?: boolean } = {},
 ): Promise<void> {
   const integration = integrations.value.find((item) => item.id === integrationId)
   if (selectedIntegrationId.value !== integrationId) {
@@ -2054,7 +2145,8 @@ async function selectIntegration(
   reviewTotal.value = 0
   for (const key of Object.keys(selectedReviewIds)) delete selectedReviewIds[key]
   if (!integration) return
-  applyIntegrationToDraft(integration)
+  if (options.keepDraft) reconcileDraft(integration)
+  else applyIntegrationToDraft(integration)
   await applyInitialDirectoryNavigationBeforeLoads(integrationId)
   await Promise.all([
     loadRuns(integrationId),
@@ -2104,20 +2196,43 @@ async function readJson(response: Response): Promise<any> {
   }
 }
 
-async function loadIntegrations() {
-  if (integrationsLoadError.value) setStatus('')
+async function loadIntegrations(save?: { version: number; integrationId: string; savedId?: string }): Promise<void> {
+  if (!directoryViewActive) return
+  const contextVersion = save?.version ?? directorySelectionVersion
+  const contextId = save?.integrationId ?? selectedIntegrationId.value
+  const listVersion = ++integrationListVersion
+  if (integrationsLoadError.value && isCurrentDirectoryContext(contextVersion, contextId)) setStatus('')
   loading.value = true
   integrationsLoadError.value = false
   integrationsLoaded.value = false
   try {
     const response = await apiFetch('/api/admin/directory/integrations')
     const payload = await readJson(response)
+    if (listVersion !== integrationListVersion || !directoryViewActive) return
     if (!response.ok) throw new Error(readApiError(payload, '加载目录集成失败'))
 
     if (!Array.isArray(payload?.data?.items)) throw new Error('目录集成响应格式错误')
     const hadSelectedIntegration = Boolean(selectedIntegration.value)
     integrations.value = payload.data.items
     integrationsLoaded.value = true
+    loading.value = false
+    if (!isCurrentDirectoryContext(contextVersion, contextId)) {
+      if (selectedIntegration.value) reconcileDraft(selectedIntegration.value)
+      return
+    }
+    if (save?.savedId) {
+      if (integrations.value.some((item) => item.id === save.savedId)) {
+        await selectIntegration(save.savedId, {
+          keepDepartments: true,
+          keepStatus: true,
+          keepDraft: contextId === save.savedId,
+        })
+      } else {
+        integrationsLoaded.value = false
+        throw new Error(readDirectoryIntegrationMissingMessage(save.savedId))
+      }
+      return
+    }
     const navigation = directoryNavigation.value
     const navigationKey = buildDirectoryNavigationKey(navigation)
     const hasPendingCrossIntegrationNavigation = (
@@ -2126,6 +2241,8 @@ async function loadIntegrations() {
       && navigation.integrationId !== selectedIntegrationId.value
       && navigationKey !== appliedDirectoryNavigationKey.value
     )
+    const keepingExplicitDraft = !contextId && contextVersion > 0 && !hasPendingCrossIntegrationNavigation
+    if (keepingExplicitDraft) return
     if (!selectedIntegrationId.value && integrations.value.length > 0) {
       const requestedIntegrationId = navigation.integrationId
       const requestedIntegration = requestedIntegrationId
@@ -2169,15 +2286,21 @@ async function loadIntegrations() {
     } else if (selectedIntegrationId.value) {
       const current = integrations.value.find((item) => item.id === selectedIntegrationId.value)
       if (current) {
-        if (hadSelectedIntegration) applyIntegrationToDraft(current)
+        if (hadSelectedIntegration) reconcileDraft(current)
         else await selectIntegration(current.id)
       }
     }
   } catch (error) {
+    if (listVersion !== integrationListVersion || !directoryViewActive) return
     integrationsLoadError.value = !integrationsLoaded.value
-    setStatus(error instanceof Error ? error.message : '加载目录集成失败', 'error')
+    if (isCurrentDirectoryContext(contextVersion, contextId)) {
+      setStatus(error instanceof Error ? error.message : '加载目录集成失败', 'error')
+      if (integrationsLoadError.value && save?.savedId && !contextId) {
+        await selectIntegration(save.savedId, { keepStatus: true })
+      }
+    }
   } finally {
-    loading.value = false
+    if (listVersion === integrationListVersion) loading.value = false
   }
 }
 
@@ -2644,26 +2767,71 @@ function buildPayload() {
 }
 
 async function saveIntegration() {
+  const savedIntegrationId = selectedIntegrationId.value
+  if (savedIntegrationId && !selectedIntegration.value) return
+  if (draftIsStale.value) {
+    setStatus(staleDraftMessage, 'error')
+    return
+  }
+  const creating = savedIntegrationId.length === 0
+  const contextVersion = directorySelectionVersion
   busy.value = true
   try {
+    const submittedDraft = JSON.stringify(draft)
     const payload = buildPayload()
-    const path = selectedIntegration.value
-      ? `/api/admin/directory/integrations/${selectedIntegration.value.id}`
-      : '/api/admin/directory/integrations'
-    const method = selectedIntegration.value ? 'PUT' : 'POST'
+    const path = creating
+      ? '/api/admin/directory/integrations'
+      : `/api/admin/directory/integrations/${savedIntegrationId}`
+    const method = creating ? 'POST' : 'PUT'
     const response = await apiFetch(path, {
       method,
       body: JSON.stringify(payload),
     })
+    if (directoryViewActive && response.ok && !creating && selectedIntegrationId.value === savedIntegrationId) {
+      previewScopeVersion += 1
+      previewResult.value = null
+    }
     const body = await readJson(response)
+    if (!directoryViewActive) return
     if (!response.ok) throw new Error(readApiError(body, '保存目录集成失败'))
 
     const integration = body?.data?.integration as DirectoryIntegration | undefined
-    setStatus(selectedIntegration.value ? '目录集成已更新' : '目录集成已创建')
-    testResult.value = null
-    await loadIntegrations()
-    if (integration?.id) await selectIntegration(integration.id, { keepDepartments: true, keepStatus: true })
+    if (!creating && integration?.id === savedIntegrationId) {
+      // Record the confirmed write even if the following list refresh fails.
+      integrations.value = integrations.value.map((item) => item.id === savedIntegrationId ? integration : item)
+      if (selectedIntegrationId.value === savedIntegrationId) {
+        const sameContext = isCurrentDirectoryContext(contextVersion, savedIntegrationId)
+        if (sameContext && JSON.stringify(draft) === submittedDraft) {
+          Object.assign(draft, integrationDraftFields(integration))
+          recordDraftBaseline(integration)
+        } else if (sameContext) {
+          // A post-request edit can equal the old input baseline; compare against the confirmed fields.
+          draftInputBaseline = JSON.stringify({
+            ...draft,
+            ...integrationDraftFields(integration),
+            appSecret: '',
+            workNotificationAgentId: '',
+            workNotificationTestUserId: '',
+          })
+          reconcileDraft(integration)
+        } else {
+          reconcileDraft(integration)
+        }
+        if (sameContext && draft.appSecret.trim() === payload.appSecret) draft.appSecret = ''
+        if (!draftIsStale.value) setStatus('目录集成已更新')
+      }
+    }
+    if (isCurrentDirectoryContext(contextVersion, savedIntegrationId)) {
+      setStatus(creating ? '目录集成已创建' : '目录集成已更新')
+      testResult.value = null
+    }
+    await loadIntegrations({
+      version: contextVersion,
+      integrationId: savedIntegrationId,
+      savedId: integration?.id,
+    })
   } catch (error) {
+    if (!isCurrentDirectoryContext(contextVersion, savedIntegrationId)) return
     setStatus(error instanceof Error ? error.message : '保存目录集成失败', 'error')
   } finally {
     busy.value = false
@@ -2945,8 +3113,11 @@ function buildSyncInProgressMessage(payload: unknown): string {
 // hence its own busy flag and the same 409 lease refusal handling as the sync triggers.
 async function previewSync() {
   const integration = selectedIntegration.value
-  if (!integration || previewBusy.value) return
+  if (!integration || previewBusy.value || previewBlockedBySync.value) return
   const contextVersion = directorySelectionVersion
+  const scopeVersion = previewScopeVersion
+  const isCurrentPreview = () => scopeVersion === previewScopeVersion
+    && isCurrentDirectoryContext(contextVersion, integration.id)
   previewBusy.value = true
   previewResult.value = null
   setStatus('')
@@ -2955,7 +3126,7 @@ async function previewSync() {
       method: 'POST',
     })
     const body = await readJson(response)
-    if (!isCurrentDirectoryContext(contextVersion, integration.id)) return
+    if (!isCurrentPreview()) return
     if (!response.ok) {
       if (readApiErrorCode(body) === 'DIRECTORY_SYNC_IN_PROGRESS') {
         setStatus(buildSyncInProgressMessage(body), 'error')
@@ -2968,7 +3139,7 @@ async function previewSync() {
     previewResult.value = preview
     setStatus('同步预览已生成（未写入任何数据）')
   } catch (error) {
-    if (!isCurrentDirectoryContext(contextVersion, integration.id)) return
+    if (!isCurrentPreview()) return
     setStatus(error instanceof Error ? error.message : '同步预览失败', 'error')
   } finally {
     if (isCurrentDirectoryContext(contextVersion, integration.id)) previewBusy.value = false
@@ -3095,13 +3266,9 @@ function buildAsyncRunSummary(run: DirectoryRun): string {
   const stats = run.stats ?? {}
   const parts = [`后台同步已完成（运行 ${run.id}）`]
   parts.push(
-    `账号 ${readNumericStat(stats, 'accountsSynced')} / 部门 ${readNumericStat(stats, 'departmentsSynced')} / 待确认 ${readNumericStat(stats, 'pendingCount')} / 已链接 ${readNumericStat(stats, 'linkedCount')}`,
+    `目录账号 ${readNumericStat(stats, 'accountsSynced')} / 目录部门 ${readNumericStat(stats, 'departmentsSynced')} / 待确认 ${readNumericStat(stats, 'pendingCount')} / 已链接 ${readNumericStat(stats, 'linkedCount')}`,
+    ...formatDirectoryRunChanges(stats),
   )
-  if (hasRunStat(stats, 'accountsCreatedCount') || hasRunStat(stats, 'accountsUpdatedCount')) {
-    parts.push(
-      `本次新增账号 ${readNumericStat(stats, 'accountsCreatedCount')}，更新 ${readNumericStat(stats, 'accountsUpdatedCount')}，停用 ${readNumericStat(stats, 'accountsDeactivatedCount')}`,
-    )
-  }
   const autoAdmittedCount = readNumericStat(stats, 'autoAdmittedCount')
   if (autoAdmittedCount > 0) {
     parts.push(`自动准入 ${autoAdmittedCount} 位成员（后台同步不返回一次性临时凭据）`)
@@ -3122,7 +3289,8 @@ async function startAsyncSync() {
     return
   }
   if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
-  asyncSyncBusy.value = true
+  const launch = Symbol()
+  pendingAsyncLaunches.value.set(launch, integrationId)
   try {
     const response = await apiFetch(`/api/admin/directory/integrations/${integrationId}/sync`, {
       method: 'POST',
@@ -3150,7 +3318,7 @@ async function startAsyncSync() {
     if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     setStatus(error instanceof Error ? error.message : '启动后台同步失败', 'error')
   } finally {
-    asyncSyncBusy.value = false
+    pendingAsyncLaunches.value.delete(launch)
   }
 }
 
@@ -3263,12 +3431,21 @@ async function loadDepartments(integrationId: string, options: { force?: boolean
     const body = await readJson(response)
     if (isStale()) return
     if (!response.ok) throw new Error(readApiError(body, '加载组织架构失败'))
-    departments.value = Array.isArray(body?.data?.items) ? body.data.items : []
+    const items = body?.data?.items
+    if (body?.ok !== true || !Array.isArray(items) || body.data.total !== items.length
+      || !items.every((item) => typeof item?.externalDepartmentId === 'string'
+        && item.externalDepartmentId.length > 0 && item.externalDepartmentId === item.externalDepartmentId.trim()
+        && typeof item.isActive === 'boolean')
+      || new Set(items.map((item) => item.externalDepartmentId)).size !== items.length) {
+      throw new Error('组织架构读取结果无效，请重新加载')
+    }
+    departments.value = items
+    if (pickedDepartmentId.value && !rootDepartmentTreeIds.value.has(pickedDepartmentId.value)) pickedDepartmentId.value = ''
     departmentsLoaded.value = true
   } catch (error) {
     if (isStale()) return
     departments.value = []
-    departmentsLoaded.value = true
+    departmentsLoaded.value = false
     departmentLoadError.value = error instanceof Error ? error.message : '加载组织架构失败'
     setStatus(departmentLoadError.value, 'error')
   } finally {
@@ -4557,6 +4734,7 @@ return {
   busy,
   approvalCardBusy,
   previewBusy,
+  previewBlockedBySync,
   previewResult,
   asyncSyncBusy,
   pollingRunId,
@@ -4584,6 +4762,7 @@ return {
   manualDepartmentId,
   manualDepartmentName,
   pickedDepartmentId,
+  pickedTreeDepartment,
   roleCatalog,
   roleCatalogLoaded,
   roleCatalogLoading,
@@ -4636,6 +4815,7 @@ return {
   showPendingBindingManualReasonFilters,
   focusedVisibleAccount,
   departmentRows,
+  unexpandedDepartments,
   departmentFilterActive,
   departmentAccountCount,
   departmentLinkedAccountCount,
@@ -4656,11 +4836,10 @@ return {
   departmentDraftScopeRemovedCount,
   hasScopedDepartmentConfig,
   departmentConfigReferenceIssues,
+  departmentReferencesReady,
   configuredDepartmentIds,
   configuredDepartmentCount,
   departmentReferenceIssueIds,
-  configuredDepartmentMirrorCount,
-  issueDepartmentMirrorCount,
   scopeFilteredDepartmentRows,
   visibleDepartmentRows,
   visibleDepartmentIdPreview,
@@ -4689,6 +4868,8 @@ return {
   selectedReviewAdmissionIds,
   selectedReviewBatchIds,
   canSave,
+  draftIsStale,
+  staleDraftMessage,
   setStatus,
   readInitialDirectoryNavigation,
   buildDirectoryNavigationKey,

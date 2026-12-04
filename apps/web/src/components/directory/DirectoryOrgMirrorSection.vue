@@ -17,7 +17,7 @@
             </button>
           </div>
           <div v-if="departmentsLoaded" class="directory-admin__chips">
-            <span class="directory-admin__chip">部门 {{ departmentRows.length }}</span>
+            <span class="directory-admin__chip">部门 {{ departments.length }}</span>
             <span v-if="departmentFilterActive" class="directory-admin__chip">匹配 {{ visibleDepartmentRows.length }}</span>
             <span v-if="hasScopedDepartmentConfig" class="directory-admin__chip">
               已配置 {{ configuredDepartmentCount }}
@@ -28,17 +28,20 @@
             >
               异常引用 {{ departmentConfigReferenceIssues.length }}
             </span>
-            <span class="directory-admin__chip">成员 {{ departmentAccountCount }}</span>
-            <span class="directory-admin__chip">已绑定 {{ departmentLinkedAccountCount }}</span>
+            <span class="directory-admin__chip">部门成员归属 {{ departmentAccountCount }}</span>
+            <span class="directory-admin__chip">已关联本地账号的归属 {{ departmentLinkedAccountCount }}</span>
             <span v-if="departmentUnlinkedAccountCount > 0" class="directory-admin__chip directory-admin__chip--warning">
-              未绑定 {{ departmentUnlinkedAccountCount }}
+              未关联本地账号的归属 {{ departmentUnlinkedAccountCount }}
             </span>
             <span v-if="inactiveDepartmentCount > 0" class="directory-admin__chip directory-admin__chip--warning">
               停用部门 {{ inactiveDepartmentCount }}
             </span>
           </div>
+          <p v-if="departmentsLoaded" class="directory-admin__hint">
+            按全部已加载部门汇总；同一账号在多个部门会重复计数，不代表组织去重人数。关联本地账号不代表已开通扫码登录。
+          </p>
           <div
-            v-if="departmentsLoaded && departmentRows.length > 0"
+            v-if="departmentsLoaded && departments.length > 0"
             class="directory-admin__mirror-observation"
             :class="{ 'directory-admin__mirror-observation--warning': departmentMirrorObservationHasWarnings }"
           >
@@ -76,7 +79,7 @@
             </div>
             <div class="directory-admin__department-actions">
               <button
-                v-if="departmentMirrorStaleSeenCount > 0"
+                v-if="readDepartmentScopeFilterCount('staleBatch')"
                 class="directory-admin__link-button"
                 type="button"
                 @click="focusDepartmentScopeFilter('staleBatch')"
@@ -84,7 +87,7 @@
                 查看非最新批次
               </button>
               <button
-                v-if="inactiveDepartmentCount > 0"
+                v-if="readDepartmentScopeFilterCount('inactive')"
                 class="directory-admin__link-button"
                 type="button"
                 @click="focusDepartmentScopeFilter('inactive')"
@@ -92,7 +95,7 @@
                 查看停用部门
               </button>
               <button
-                v-if="departmentUnlinkedAccountCount > 0"
+                v-if="readDepartmentScopeFilterCount('unlinked')"
                 class="directory-admin__link-button"
                 type="button"
                 @click="focusDepartmentScopeFilter('unlinked')"
@@ -102,19 +105,21 @@
             </div>
           </div>
           <div
-            v-if="departmentsLoaded && departmentRows.length > 0"
+            v-if="departmentsLoaded && departments.length > 0"
             class="directory-admin__department-scope-filters"
           >
-            <button
-              v-for="option in departmentScopeFilterOptions"
-              :key="option.value"
-              class="directory-admin__button directory-admin__button--secondary"
-              :class="{ 'directory-admin__button--active': departmentScopeFilter === option.value }"
-              type="button"
-              @click="departmentScopeFilter = option.value"
-            >
-              {{ option.label }}{{ readDepartmentScopeFilterCount(option.value) }}
-            </button>
+            <template v-if="departmentRows.length > 0">
+              <button
+                v-for="option in departmentScopeFilterOptions"
+                :key="option.value"
+                class="directory-admin__button directory-admin__button--secondary"
+                :class="{ 'directory-admin__button--active': departmentScopeFilter === option.value }"
+                type="button"
+                @click="departmentScopeFilter = option.value"
+              >
+                {{ option.label }}{{ readDepartmentScopeFilterCount(option.value) }}
+              </button>
+            </template>
             <button
               v-if="departmentUnlinkedAccountCount > 0"
               class="directory-admin__button directory-admin__button--secondary"
@@ -190,6 +195,7 @@
               <button
                 class="directory-admin__link-button"
                 type="button"
+                :disabled="!departmentReferencesReady"
                 @click="addVisibleDepartmentsToTarget('admission')"
               >
                 批量加入当前可见到准入白名单
@@ -197,6 +203,7 @@
               <button
                 class="directory-admin__link-button"
                 type="button"
+                :disabled="!departmentReferencesReady"
                 @click="removeVisibleDepartmentsFromTarget('admission')"
               >
                 从准入白名单移除当前可见
@@ -204,6 +211,7 @@
               <button
                 class="directory-admin__link-button"
                 type="button"
+                :disabled="!departmentReferencesReady"
                 @click="addVisibleDepartmentsToTarget('exclude')"
               >
                 批量加入当前可见到排除部门
@@ -211,6 +219,7 @@
               <button
                 class="directory-admin__link-button"
                 type="button"
+                :disabled="!departmentReferencesReady"
                 @click="removeVisibleDepartmentsFromTarget('exclude')"
               >
                 从排除部门移除当前可见
@@ -218,6 +227,7 @@
               <button
                 class="directory-admin__link-button"
                 type="button"
+                :disabled="!departmentReferencesReady"
                 @click="addVisibleDepartmentsToTarget('memberGroup')"
               >
                 批量加入当前可见到成员组同步
@@ -225,6 +235,7 @@
               <button
                 class="directory-admin__link-button"
                 type="button"
+                :disabled="!departmentReferencesReady"
                 @click="removeVisibleDepartmentsFromTarget('memberGroup')"
               >
                 从成员组同步移除当前可见
@@ -259,7 +270,7 @@
               <button
                 class="directory-admin__link-button"
                 type="button"
-                :disabled="pickedDepartmentId.length === 0"
+                :disabled="!pickedTreeDepartment"
                 @click="addPickedDepartmentToTarget('admission')"
               >
                 将所选部门加入准入白名单
@@ -267,7 +278,7 @@
               <button
                 class="directory-admin__link-button"
                 type="button"
-                :disabled="pickedDepartmentId.length === 0"
+                :disabled="!pickedTreeDepartment"
                 @click="addPickedDepartmentToTarget('exclude')"
               >
                 将所选部门加入排除部门
@@ -275,7 +286,7 @@
               <button
                 class="directory-admin__link-button"
                 type="button"
-                :disabled="pickedDepartmentId.length === 0"
+                :disabled="!pickedTreeDepartment"
                 @click="addPickedDepartmentToTarget('memberGroup')"
               >
                 将所选部门加入成员组同步
@@ -336,7 +347,7 @@
             </ul>
           </div>
           <div
-            v-if="departmentsLoaded && hasScopedDepartmentConfig"
+            v-if="departmentReferencesReady && hasScopedDepartmentConfig"
             class="directory-admin__reference-issues"
             :class="{ 'directory-admin__reference-issues--ok': departmentConfigReferenceIssues.length === 0 }"
           >
@@ -397,7 +408,7 @@
           <div v-else-if="!departmentsLoaded" class="directory-admin__empty">
             点击“加载组织架构”查看当前钉钉部门树、成员数量和本地绑定覆盖情况。
           </div>
-          <div v-else-if="departmentRows.length === 0" class="directory-admin__empty">
+          <div v-else-if="departments.length === 0" class="directory-admin__empty">
             暂无已同步部门；请先执行手动同步或检查根部门 ID。
           </div>
           <div v-else-if="visibleDepartmentRows.length === 0" class="directory-admin__empty">
@@ -488,6 +499,22 @@
               </div>
             </article>
           </div>
+          <section
+            v-if="departmentsLoaded && unexpandedDepartments.length > 0"
+            class="directory-admin__mirror-observation directory-admin__mirror-observation--warning"
+            aria-label="未能展开层级的部门"
+          >
+            <h4>未能展开层级的部门（{{ unexpandedDepartments.length }}）</h4>
+            <p class="directory-admin__hint">
+              以下记录已计入镜像汇总，不受树筛选影响，不纳入树选择或按当前可见部门批量修改。
+            </p>
+            <ul>
+              <li v-for="department in unexpandedDepartments" :key="department.externalDepartmentId">
+                {{ department.name }} · 部门 ID {{ department.externalDepartmentId }} ·
+                记录父 ID {{ department.parentExternalDepartmentId }} · {{ department.isActive ? '已启用' : '已停用' }}
+              </li>
+            </ul>
+          </section>
         </section>
 </template>
 
@@ -512,6 +539,7 @@ const {
   copyVisibleDepartmentReport,
   departmentAccountCount,
   departmentConfigReferenceIssues,
+  departmentReferencesReady,
   departmentConfigScope,
   departmentDraftScopeAddedCount,
   departmentDraftScopeChanges,
@@ -536,6 +564,7 @@ const {
   departmentTreeEmptyMessage,
   departmentUnlinkedAccountCount,
   departmentViewFilterActive,
+  departments,
   departmentsLoaded,
   describeDepartmentParent,
   focusDepartmentScopeFilter,
@@ -548,6 +577,7 @@ const {
   loadDepartmentsForPicker,
   loadingDepartments,
   pickedDepartmentId,
+  pickedTreeDepartment,
   readDepartmentIndentStyle,
   readDepartmentReferenceIssueLabel,
   readDepartmentScopeFilterCount,
@@ -561,6 +591,7 @@ const {
   restoreDepartmentScopeDraftsToSavedConfig,
   selectedIntegration,
   showVisibleDepartmentBulkActions,
+  unexpandedDepartments,
   visibleDepartmentNamePreview,
   visibleDepartmentRows,
   writePickedDepartment,
