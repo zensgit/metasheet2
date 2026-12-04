@@ -70,6 +70,11 @@ const FORM_MAX_FIELDS = 256
 const PATH_ID = /^[A-Za-z0-9_-]{1,128}$/
 const FIELD_ID = /^[A-Za-z0-9_-]{1,128}$/
 const COMPONENT = /^[A-Za-z][A-Za-z0-9]{0,63}$/
+const LOCALIZED_COMPONENTS = new Map([
+  ['单行文本', 'TextField'], ['多行文本', 'TextareaField'],
+  ['数值', 'NumberField'], ['数字', 'NumberField'],
+  ['下拉单选', 'SelectField'], ['单选', 'RadioField'],
+])
 // eslint-disable-next-line no-control-regex -- refuse control characters in the private query values and labels.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get
@@ -176,19 +181,32 @@ function labelOf(value) {
   const trimmed = text.trim()
   return trimmed.length <= 256 && !CONTROL.test(trimmed) ? trimmed : ''
 }
+function componentOf(name, answer) {
+  if (typeof name !== 'string' || !name || name.length > 64 || name.trim() !== name || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(name)) {
+    readFail('RESPONSE', answer)
+  }
+  if (COMPONENT.test(name)) return name
+  // The definitions API can return a display name, including a generic “文本组件”.
+  // Preserve its field ID for the read result; only specific control types can enter a mapping.
+  return LOCALIZED_COMPONENTS.get(name) ?? 'UnsupportedComponent'
+}
 function definitionFields(text, answer) {
   let parsed
   try { parsed = JSON.parse(text) } catch { readFail('RESPONSE', answer) }
   if (!plainObject(parsed) || !Array.isArray(parsed.result)) readFail('RESPONSE', answer)
   if (parsed.result.length > FORM_MAX_FIELDS) readFail('TOO_LARGE', answer)
   const seen = new Set()
-  const fields = parsed.result.map((item) => {
+  const fields = []
+  for (const item of parsed.result) {
     if (!plainObject(item) || typeof item.fieldId !== 'string' || !FIELD_ID.test(item.fieldId)
-      || typeof item.componentName !== 'string' || !COMPONENT.test(item.componentName) || seen.has(item.fieldId)) readFail('RESPONSE', answer)
+      || seen.has(item.fieldId)) readFail('RESPONSE', answer)
     seen.add(item.fieldId)
-    const parentId = typeof item.parentId === 'string' && FIELD_ID.test(item.parentId) ? item.parentId : null
-    return Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label), componentName: item.componentName, parentId })
-  })
+    const parentId = item.parentId === '' ? null : item.parentId ?? null
+    if (parentId !== null && typeof parentId !== 'string') readFail('RESPONSE', answer)
+    // A child of a container whose ID we cannot represent must never become a top-level mapping.
+    if (parentId !== null && !FIELD_ID.test(parentId)) continue
+    fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label), componentName: componentOf(item.componentName, answer), parentId }))
+  }
   return Object.freeze(fields)
 }
 function releaseBody(response, reader) {

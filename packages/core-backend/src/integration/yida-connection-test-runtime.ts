@@ -294,7 +294,12 @@ function logResult(outcome: YidaConnectionTestOutcome, formRead: YidaFormReadVie
   } catch { /* diagnostic only */ }
 }
 type Run = { controller: AbortController; pending: Promise<unknown>; dependencies: Set<Promise<unknown>> }
-type VerifiedFormRead = { fingerprint: string; fieldIds: ReadonlySet<string> }
+// The four-step configuration accepts these top-level controls (see web yidaSetupMapping.ts).
+const writableComponents = new Map<string, string>([
+  ['TextField', 'text'], ['TextareaField', 'text'], ['NumberField', 'number'],
+  ['SelectField', 'select'], ['RadioField', 'radio'],
+])
+type VerifiedFormRead = { fingerprint: string; controlsByFieldId: ReadonlyMap<string, string> }
 type VerifiedConnection = { fingerprint: string; at: number }
 type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBinding['createConnectionProbe']; runs: Set<Run>;
   verifiedFormRead?: VerifiedFormRead; verifiedConnection?: VerifiedConnection; draining?: Promise<void> }
@@ -496,11 +501,15 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           }
           checkpoint()
           if (formTarget && formRead?.outcome === 'ok' && formFieldsEnabled()) {
-            // Bound to the material actually used: for a saved connection that is the decrypted material, so
-            // initializing with the same connection id (resolved on the server again) finds this evidence.
+            const controlsByFieldId = new Map<string, string>()
+            for (const field of formRead.fields) {
+              const control = writableComponents.get(field.componentName)
+              if (field.parentId === null && control !== undefined) controlsByFieldId.set(field.fieldId, control)
+            }
+            // Bind the controls to the material resolved for this form, including saved connections.
             state.verifiedFormRead = {
               fingerprint: formReadFingerprint(actor, { commandId, material: credentials }, formTarget),
-              fieldIds: new Set(formRead.fields.filter(field => field.parentId === null).map(field => field.fieldId)),
+              controlsByFieldId,
             }
             // Issue #7066: only a pasted (candidate) material that read a form may become or replace a saved connection.
             if (input.mode === 'candidate') state.verifiedConnection = { at: Date.now(),
@@ -558,18 +567,21 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
         const material = record(input.material, ['appKey', 'appSecret', 'systemToken', 'userId'])
         const config = (input.draft as { config?: {
           target?: { appType?: unknown; formUuid?: unknown }
-          fieldMap?: Array<{ target?: unknown }>
-          fieldCatalog?: Array<{ id?: unknown }>
+          fieldMap?: Array<{ target?: unknown; type?: unknown }>
+          fieldCatalog?: Array<{ id?: unknown; control?: unknown }>
         } }).config
         const candidate = captureInput({
           commandId: input.commandId, mode: 'candidate', material: { appKey: material.appKey, appSecret: material.appSecret },
           form: { appType: config?.target?.appType, formUuid: config?.target?.formUuid, systemToken: material.systemToken, userId: material.userId },
         })
-        const form = candidate.mode === 'candidate' ? candidate.form : undefined
-        return form !== undefined && verified.fingerprint === formReadFingerprint(actor, candidate as { commandId: string
-          material: { appKey: string; appSecret: string } }, form)
-          && Array.isArray(config?.fieldMap) && config.fieldMap.every(field => typeof field?.target === 'string' && verified.fieldIds.has(field.target))
-          && Array.isArray(config?.fieldCatalog) && config.fieldCatalog.every(field => typeof field?.id === 'string' && verified.fieldIds.has(field.id))
+        return candidate.mode === 'candidate' && candidate.form !== undefined && verified.fingerprint === formReadFingerprint(actor, candidate, candidate.form)
+          && Array.isArray(config?.fieldMap) && config.fieldMap.every(field => {
+            if (typeof field?.target !== 'string') return false
+            const control = verified.controlsByFieldId.get(field.target)
+            return control !== undefined && field.type === (control === 'number' ? 'number' : 'string')
+          })
+          && Array.isArray(config?.fieldCatalog) && config.fieldCatalog.every(field =>
+            typeof field?.id === 'string' && typeof field.control === 'string' && verified.controlsByFieldId.get(field.id) === field.control)
       } catch { return false }
     },
     // Issue #7066, host only: did this owner's latest successful candidate test (pair + form read), within the

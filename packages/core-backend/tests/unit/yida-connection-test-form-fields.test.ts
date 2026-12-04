@@ -114,6 +114,35 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     expect(f.fetchCalls[1].init?.method).toBe('GET')
     expect((f.fetchCalls[1].init?.headers as Row)['x-acs-dingtalk-access-token']).toBe('synthetic-access-token')
   })
+  it('only proves top-level supported controls with their observed types for initialization', async () => {
+    const supported = [
+      ['name', 'TextField', 'text'], ['notes', '多行文本', 'text'], ['quantity', '数值', 'number'],
+      ['priority', '下拉单选', 'select'], ['choice', 'RadioField', 'radio'],
+    ] as const
+    const definitions = [
+      ...supported.map(([fieldId, componentName]) => ({ fieldId, componentName })),
+      { fieldId: 'computed', componentName: 'FormulaField' },
+      { fieldId: 'custom', componentName: '只读展示' },
+      { fieldId: 'child', componentName: 'TextField', parentId: 'table' },
+    ]
+    const f = await active({ respondDefinitions: () => Response.json({ result: definitions }) })
+    expect((await f.runtime.test(actor, input())).formRead?.outcome).toBe('ok')
+
+    const { appType, formUuid, systemToken, userId } = form()
+    const verify = (fieldMap: Row[], fieldCatalog: Row[]) => f.runtime.hasVerifiedFormRead(actor, {
+      commandId, material: { ...input().material, systemToken, userId },
+      draft: { config: { target: { appType, formUuid }, fieldMap, fieldCatalog } }, attestation: {},
+    })
+    const fieldMap = supported.map(([target, , control]) => ({ target, type: control === 'number' ? 'number' : 'string' }))
+    const fieldCatalog = supported.map(([id, , control]) => ({ id, control }))
+    expect(verify(fieldMap, fieldCatalog)).toBe(true)
+    expect(verify([{ target: 'quantity', type: 'string' }], fieldCatalog)).toBe(false)
+    expect(verify(fieldMap, [{ id: 'priority', control: 'text' }])).toBe(false)
+    for (const id of ['computed', 'custom', 'child', 'unread']) {
+      expect(verify([{ target: id, type: 'string' }], fieldCatalog)).toBe(false)
+      expect(verify(fieldMap, [{ id, control: 'text' }])).toBe(false)
+    }
+  })
   it('a rejected pair never reads the form; a rejected form read keeps the pair ok', async () => {
     const pair = await active({ respondToken: () => new Response('{}', { status: 401 }) })
     expect(await pair.runtime.test(actor, input())).toEqual({ ...base('upstream_rejected'), formRead: { outcome: 'not_attempted', fields: [] } })
