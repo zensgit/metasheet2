@@ -32,10 +32,11 @@ const form = () => ({ appType: 'APP_SYNTHETIC01', formUuid: 'FORM-SYNTHETIC-01',
 const input = (overrides: Row = {}): YidaConnectionTestInput => ({ commandId, mode: 'candidate',
   material: { appKey: 'synthetic-app', appSecret: 'synthetic-secret' }, form: form(), ...overrides } as YidaConnectionTestInput)
 const tokenResponse = () => new Response(JSON.stringify({ accessToken: 'synthetic-access-token', expireIn: 7200 }), { status: 200 })
-const definitionsResponse = () => new Response(JSON.stringify({ result: [
+const definitionFields = [
   { fieldId: 'textField_proj01', label: '项目号', componentName: 'TextField' },
   { fieldId: 'numberField_qty01', label: '数量', componentName: 'NumberField' },
-] }), { status: 200 })
+]
+const definitionsResponse = () => Response.json({ result: definitionFields })
 
 function fixture(options: { enablement?: unknown; formEnablement?: unknown; binding?: YidaConnectionTestRuntimeBinding
   respondDefinitions?: () => Response; respondToken?: () => Response; beforeCommit?: () => void } = {}) {
@@ -283,7 +284,7 @@ describe('YiDa connection test — result log line (issue #7062)', () => {
     const found = resultLines()
     expect(found).toHaveLength(1)
     expect(found[0].level).toBe('info')
-    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok', fieldCount: fields.length })
+    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok', fieldCount: definitionFields.length })
   })
   it('outside a request the correlation id is null; a non-UUID correlation id is never copied', async () => {
     const f = await active({ respondDefinitions: () => new Response('{}', { status: 500 }) })
