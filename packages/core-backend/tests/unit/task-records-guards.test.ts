@@ -826,20 +826,34 @@ describe('task list items (M4 PR-3a S7)', () => {
   })
 
   it('listTaskListItems: a non-member is 404 before the page; a member with a bad page is 422; the read is the in-list condition in the task page order', async () => {
-    const answer = (myRole: string | null) => vi.mocked(query).mockImplementation(
-      (async (sql: string) => ({ rows: sql.includes('FROM task_lists WHERE') ? [listRow(myRole)] : [] })) as never,
-    )
-    answer(null)
+    respondWith({ myRole: null })
     await expect(listTaskListItems({ ...base, query: { limit: '0' } })).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
-    answer('read')
+    expect(state.calls).toHaveLength(2)
+    state.calls.length = 0
+    respondWith({ myRole: 'read' })
     await expect(listTaskListItems({ ...base, query: { limit: '0' } })).rejects.toMatchObject({ status: 422, code: 'INVALID_LIMIT' })
-    vi.mocked(query).mockClear()
-    await expect(listTaskListItems({ ...base, query: { limit: '2', offset: '1' } })).resolves.toEqual({ items: [], total: 0 })
-    const statements = vi.mocked(query).mock.calls.map((call) => ({ sql: String(call[0]).replace(/\s+/g, ' ').trim(), params: call[1] }))
-    const read = statements.find((call) => call.sql.startsWith('SELECT id, title, status, completion_mode, created_by, due_at FROM tasks'))
-    expect(read?.sql).toContain('EXISTS (SELECT 1 FROM task_list_items tli WHERE tli.task_id = tasks.id AND tli.list_id = $1)')
-    expect(read?.sql).toContain('ORDER BY tasks.updated_at DESC, tasks.id DESC LIMIT $3 OFFSET $4')
-    expect(read?.params).toEqual(['tlst_1', 'org-1', 2, 1])
+    expect(state.calls).toHaveLength(2)
+    state.calls.length = 0
+    state.transactions = 0
+    state.respond = (sql) => {
+      if (sql.includes('FROM task_lists WHERE')) return { rows: [listRow('read')] }
+      if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: '1' }] }
+    }
+    await expect(listTaskListItems({ ...base, query: { limit: '2', offset: '1' } })).resolves.toEqual({ items: [], total: 1 })
+    expect(query).not.toHaveBeenCalled()
+    expect(state.transactions).toBe(1)
+    const statements = sqls()
+    expect(statements).toHaveLength(4)
+    expect(statements[0]).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    expect(statements[1]).toContain('FROM task_lists WHERE')
+    expect(state.calls[1].params).toEqual(['tlst_1', 'org-1', 'usr-1'])
+    expect(statements[2]).toContain('SELECT id, title, status, completion_mode, created_by, due_at FROM tasks')
+    expect(statements[3]).toBe(`SELECT count(*)::text AS n FROM tasks WHERE ${statements[2].split(' FROM tasks WHERE ')[1].split(' ORDER BY ')[0]}`)
+    expect(state.calls[3].params).toEqual(['tlst_1', 'org-1'])
+    const read = { sql: statements[2], params: state.calls[2].params }
+    expect(read.sql).toContain('EXISTS (SELECT 1 FROM task_list_items tli WHERE tli.task_id = tasks.id AND tli.list_id = $1)')
+    expect(read.sql).toContain('ORDER BY tasks.updated_at DESC, tasks.id DESC LIMIT $3 OFFSET $4')
+    expect(read.params).toEqual(['tlst_1', 'org-1', 2, 1])
   })
 })
 
