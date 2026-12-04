@@ -420,6 +420,7 @@ describe('Yida connection test client: optional form-definition read', () => {
     const body = JSON.parse(fetchSpy.mock.calls[1][1].body as string)
     expect(Object.keys(body)).toEqual(['commandId', 'mode', 'material', 'form'])
     expect(body.form).toEqual(form)
+    expect(fetchSpy.mock.calls[1][1].headers['X-MetaSheet-Yida-Form-Read-Version']).toBe('2')
     fetchSpy.mockResolvedValueOnce(json(initialized(false, true), 201)); await expect(value.initialize(payload())).resolves.toMatchObject({ status: 'initialized' })
   })
   it.each([
@@ -430,9 +431,23 @@ describe('Yida connection test client: optional form-definition read', () => {
     ['field with a value', view({ outcome: 'ok', fields: [{ ...fields[0], value: 'SYN' }] })],
     ['duplicate field ID', view({ outcome: 'ok', fields: [fields[0], fields[0]] })],
     ['bad component name', view({ outcome: 'ok', fields: [{ ...fields[0], componentName: 'x y' }] })],
+    ['rejection on a timeout', view({ outcome: 'timeout', fields: [], rejection: { category: 'server_error', httpStatus: 500, code: null, subcode: null } })],
+    ['rejection with free text', view({ outcome: 'upstream_rejected', fields: [], rejection: { category: 'invalid_request', httpStatus: 400, code: 'user SYN not found', subcode: null } })],
+    ['rejection with an unknown category', view({ outcome: 'upstream_rejected', fields: [], rejection: { category: 'other', httpStatus: 400, code: null, subcode: null } })],
+    ['rejection with a message key', view({ outcome: 'upstream_rejected', fields: [], rejection: { category: 'invalid_request', httpStatus: 400, code: null, subcode: null, message: 'SYN' } })],
   ])('refuses a probe reply with %s', async (_name, reply) => {
     const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
     fetchSpy.mockResolvedValueOnce(json(reply)); await expect(value.testConnection(request())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+  })
+  it('issue #7062: parses the closed rejection of a refused read, and a reply without it still parses', async () => {
+    const rejection = { category: 'permission_denied', httpStatus: 403, code: 'Forbidden.AccessDenied', subcode: null }
+    let value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
+    fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'upstream_rejected', fields: [], rejection })))
+    await expect(value.testConnection(request())).resolves.toMatchObject({ formRead: { outcome: 'upstream_rejected', fields: [], rejection } })
+    value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
+    fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'upstream_rejected', fields: [] })))
+    const plain = await value.testConnection(request())
+    expect(plain.formRead).toEqual({ outcome: 'upstream_rejected', fields: [] })
   })
   it('a reply with formRead to a pair-only request is refused (no field list without asking)', async () => {
     const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
