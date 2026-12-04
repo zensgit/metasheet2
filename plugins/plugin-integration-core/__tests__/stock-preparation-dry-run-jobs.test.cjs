@@ -190,7 +190,10 @@ test('J-01 202 while the PLM read is still blocked; the poll says running; the f
     assert.equal(syncApply.statusCode, 200, JSON.stringify(syncApply.body))
   } finally { a.restore() }
 
-  const b = mount()
+  const observations = []
+  const b = mount({ logger: { info() {}, warn() {}, error() {}, logWithoutRequestContext(level, message, fields) {
+    observations.push({ level, message, fields })
+  } } })
   try {
     b.seedRegistryRow(PROJECT)
     const gate = blockSource(b)
@@ -209,6 +212,7 @@ test('J-01 202 while the PLM read is still blocked; the poll says running; the f
     assert.equal(running.body.data.status, 'running')
     assert.equal(running.body.data.jobId, job.jobId)
     assert.ok(!('result' in running.body.data), 'no result while running')
+    assert.deepEqual(observations, [], 'neither enqueue nor polling counts the unfinished plan')
 
     gate.release()
     await settle(b)
@@ -219,6 +223,12 @@ test('J-01 202 while the PLM read is still blocked; the poll says running; the f
     assert.ok(typeof done.body.data.finishedAt === 'string')
     assert.ok(Number.isInteger(done.body.data.elapsedMs) && done.body.data.elapsedMs >= 0)
     const jobResult = done.body.data.result
+    await pollJob(b, PULLER)
+    assert.deepEqual(observations, [{
+      level: 'info', message: '[plugin-integration-core] stock-preparation pull counts',
+      fields: { operation: 'dry-run-jobs', status: 'ready', expansionStatus: 'expanded', rowsExpanded: 1, existingRows: 0, plannedAdd: 1, plannedSkip: 0,
+        plannedUpdate: 0, plannedInactive: 0, plannedManualConfirm: 0 },
+    }], 'one event for the completed plan even if its result is read more than once')
     // R67 ③ (#6449) added `plmReadPhase.wallMs`, a clock reading, to the dry-run payload; the job result and
     // the synchronous result are the same payload minus the token and minus that one reading.
     assert.deepEqual(withoutReadPhaseClock(withoutToken(jobResult)), withoutReadPhaseClock(withoutToken(syncResult)), 'the job result IS the synchronous dry-run payload')

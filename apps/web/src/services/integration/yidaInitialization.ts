@@ -72,6 +72,15 @@ export interface YidaFormFieldDefinition {
   readonly componentName: string
   readonly parentId: string | null
 }
+/** Issue #7062: why DingTalk refused the field read; values-free (category, HTTP status, DingTalk code identifiers). */
+export type YidaFormReadRejectionCategory = 'permission_denied' | 'auth_failed' | 'invalid_request' | 'not_found'
+  | 'throttled' | 'server_error' | 'unexpected_response'
+export interface YidaFormReadRejection {
+  readonly category: YidaFormReadRejectionCategory
+  readonly httpStatus: number | null
+  readonly code: string | null
+  readonly subcode: string | null
+}
 export interface YidaConnectionTestResult {
   readonly commandId: string
   readonly mode: 'candidate' | 'saved'
@@ -81,7 +90,9 @@ export interface YidaConnectionTestResult {
   readonly externalWriteAttempted: false
   readonly canSend: false
   /** Present exactly when the request named a form. */
-  readonly formRead?: Readonly<{ outcome: YidaFormReadOutcome; fields: readonly YidaFormFieldDefinition[] }>
+  readonly formRead?: Readonly<{ outcome: YidaFormReadOutcome; fields: readonly YidaFormFieldDefinition[]
+    /** Only with outcome 'upstream_rejected', when the server reports it. */
+    rejection?: YidaFormReadRejection }>
 }
 /** Issue #7066: one named connection of one YiDa application, as the browser sees it (never any credential). */
 export interface YidaSavedConnection {
@@ -218,11 +229,35 @@ function state(value: unknown, expectedCommand: string | null): YidaInitializati
 }
 const formReadOutcomes: readonly string[] = [...connectionTestOutcomes, 'not_attempted']
 const fieldIdPattern = /^[A-Za-z0-9_-]{1,128}$/u, componentPattern = /^[A-Za-z][A-Za-z0-9]{0,63}$/u
+const rejectionCategories: readonly string[] = ['permission_denied', 'auth_failed', 'invalid_request', 'not_found',
+  'throttled', 'server_error', 'unexpected_response']
+const upstreamCodePattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u
+const upstreamCodes = new Set<unknown>([
+  'accessKeyNotMatch', '60011', 'Forbidden', 'Forbidden.AccessDenied', 'Forbidden.AccessDenied.AccessTokenPermissionDenied',
+  'FORM_NOT_EXIST', 'invalidParameter.parameter.accessKeyNotMatch', 'InvalidAuthentication', 'InvalidParameter', 'InvalidParameter.SystemToken', 'MissingParameter',
+  'NoPermission', 'resource.not.found', 'ServiceUnavailable', 'Throttling.Api', 'Throttling.User', 'user.invalid', 'user.no.permission',
+])
+function rejection(value: unknown): YidaFormReadRejection {
+  const row = object(value, ['category', 'httpStatus', 'code', 'subcode'])
+  if (typeof row.category !== 'string' || !rejectionCategories.includes(row.category)) invalid()
+  if (row.httpStatus !== null && (typeof row.httpStatus !== 'number' || !Number.isInteger(row.httpStatus)
+    || row.httpStatus < 100 || row.httpStatus > 599)) invalid()
+  for (const key of ['code', 'subcode']) {
+    const code = row[key]
+    if (code !== null && (typeof code !== 'string' || !upstreamCodePattern.test(code))) invalid()
+  }
+  return Object.freeze({ category: row.category as YidaFormReadRejectionCategory, httpStatus: row.httpStatus as number | null,
+    code: upstreamCodes.has(row.code) ? row.code as string : null,
+    subcode: upstreamCodes.has(row.subcode) ? row.subcode as string : null })
+}
 function formRead(value: unknown, pairOutcome: unknown): NonNullable<YidaConnectionTestResult['formRead']> {
-  const row = object(value, ['outcome', 'fields'])
+  const withRejection = !!value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'rejection')
+  const row = object(value, withRejection ? ['outcome', 'fields', 'rejection'] : ['outcome', 'fields'])
   if (typeof row.outcome !== 'string' || !formReadOutcomes.includes(row.outcome) || !Array.isArray(row.fields)
     || row.fields.length > 256 || (row.outcome !== 'ok' && row.fields.length !== 0)
-    || (pairOutcome !== 'ok') !== (row.outcome === 'not_attempted')) invalid()
+    || (pairOutcome !== 'ok') !== (row.outcome === 'not_attempted')
+    || (withRejection && row.outcome !== 'upstream_rejected')) invalid()
+  const reason = withRejection ? rejection(row.rejection) : undefined
   const seen = new Set<string>()
   const fields = row.fields.map((item) => {
     const field = object(item, ['fieldId', 'label', 'componentName', 'parentId'])
@@ -233,7 +268,8 @@ function formRead(value: unknown, pairOutcome: unknown): NonNullable<YidaConnect
     seen.add(field.fieldId)
     return Object.freeze({ fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId as string | null })
   })
-  return Object.freeze({ outcome: row.outcome as YidaFormReadOutcome, fields: Object.freeze(fields) })
+  return Object.freeze({ outcome: row.outcome as YidaFormReadOutcome, fields: Object.freeze(fields),
+    ...(reason === undefined ? {} : { rejection: reason }) })
 }
 function connectionTestResult(value: unknown, expectedCommand: string | null, formRequested = false): YidaConnectionTestResult {
   const row = object(value, ['commandId', 'mode', 'outcome', 'tokenIssued', 'tokenRetained', 'externalWriteAttempted', 'canSend',
@@ -427,7 +463,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
   // A setup-draft request (issue #7066) is independent of the slot's state: it neither waits for nor blocks the one
   // initialization/test/connection request in flight, so an autosave never refuses an operator click.
   async function request<T>(method: 'GET' | 'POST', path: string, expectedStatus: number, body: unknown, signal: AbortSignal | undefined,
-    parse: (data: unknown) => T, independent = false): Promise<T> {
+    parse: (data: unknown) => T, includeFormReadReason = false, independent = false): Promise<T> {
     assertCurrentSession()
     if (!independent && pending) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
     if (!independent) pending = true
@@ -442,7 +478,8 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       try {
         response = await fetch(path, { method, credentials: 'omit', mode: 'same-origin', redirect: 'error', cache: 'no-store',
           referrerPolicy: 'no-referrer', signal: controller.signal,
-          headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+          headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+            ...(includeFormReadReason ? { 'X-MetaSheet-Yida-Form-Read-Version': '2' } : {}) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         })
       } catch { current(); throw new YidaInitializationClientError('YIDA_INITIALIZATION_UNAVAILABLE') }
@@ -530,7 +567,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       assertCurrentSession()
       const expected = commandId
       if (expected === null) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
-      return await request('GET', `${endpoint}/draft`, 200, undefined, signal, data => draftView(data, expected), true)
+      return await request('GET', `${endpoint}/draft`, 200, undefined, signal, data => draftView(data, expected), false, true)
     },
     /** Autosave: expectedVersion 0 creates; another window's newer save answers YIDA_SETUP_DRAFT_CONFLICT. */
     async writeDraft(value: { expectedVersion: number; content: YidaSetupDraftContent }, signal?: AbortSignal): Promise<YidaSetupDraftSaved> {
@@ -546,7 +583,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
           if (uuid(row.commandId) !== expected || !Number.isSafeInteger(row.version) || (row.version as number) < 1
             || typeof row.updatedAt !== 'string' || !isoPattern.test(row.updatedAt)) invalid()
           return Object.freeze({ version: row.version as number, updatedAt: row.updatedAt })
-        }, true)
+        }, false, true)
     },
     /** 丢弃草稿 (and after 保存启用 succeeded). Idempotent on the server. */
     async discardDraft(signal?: AbortSignal): Promise<void> {
@@ -554,7 +591,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       const expected = commandId
       if (expected === null) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
       await request('POST', `${endpoint}/draft/discard`, 200, { commandId: expected }, signal,
-        data => { const row = object(data, ['commandId', 'discarded']); if (uuid(row.commandId) !== expected || row.discarded !== true) invalid() }, true)
+        data => { const row = object(data, ['commandId', 'discarded']); if (uuid(row.commandId) !== expected || row.discarded !== true) invalid() }, false, true)
     },
     /** One owner click = one token-only probe. Needs the same observed ready command; does not
      * consume it (initialization still needs that ready GET). Never retried. */
@@ -565,7 +602,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       const body = connectionTestInput(value)
       const formRequested = 'form' in body && body.form !== undefined
       return await request('POST', `${endpoint}/connection-test`, 200, body, signal,
-        data => connectionTestResult(data, commandId, formRequested))
+        data => connectionTestResult(data, commandId, formRequested), formRequested)
     },
   }
 }

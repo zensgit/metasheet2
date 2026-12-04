@@ -3895,6 +3895,10 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     zhNext: '可以到多维表里看数据了。',
     enNext: 'You can open the multitable and look at the data.',
   }),
+  WRITE_SUCCEEDED_COUNTS_UNAVAILABLE: Object.freeze({
+    zh: '写入请求成功，服务端未完整返回行数。',
+    en: 'The write request succeeded. The server did not return complete row counts.',
+  }),
   ALREADY_UP_TO_DATE: Object.freeze({
     zh: '表里已经是最新的,这次一行都不用改',
     en: 'The table was already current — not one row needed changing',
@@ -4271,6 +4275,10 @@ export const STOCK_PREP_SYNC_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> 
   imported: Object.freeze({
     zh: '导入完成 —— 这个项目的 BOM 已经在多维表里了。',
     en: 'Imported — this project’s BOM is now in the multitable.',
+  }),
+  write_counts_unavailable: Object.freeze({
+    zh: '写入请求成功，本次变更行数尚不明确。',
+    en: 'The write request succeeded. The number of changed rows is unknown.',
   }),
   already_up_to_date: Object.freeze({
     zh: '已经是最新的 —— 表里的数据和 PLM 一致,这次没有需要改的行。',

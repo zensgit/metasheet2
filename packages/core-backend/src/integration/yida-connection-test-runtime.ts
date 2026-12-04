@@ -1,6 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { getRequestContext, getRequestContextStorage } from '../context/request-context'
+import { Logger, runWithLogContext, runWithRootTraceContext } from '../core/logger'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
 import { lockYidaInitializationSlot, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
 import type { YidaInitializationInput } from './yida-initialization-runtime'
@@ -29,7 +31,16 @@ export type YidaConnectionTestInput = YidaConnectionTestCandidateInput | YidaCon
 export type YidaConnectionTestOutcome = 'ok' | 'upstream_rejected' | 'unreachable' | 'timeout'
 export type YidaFormReadOutcome = 'ok' | 'upstream_rejected' | 'unreachable' | 'timeout' | 'not_attempted'
 export type YidaFormFieldDefinition = Readonly<{ fieldId: string; label: string; componentName: string; parentId: string | null }>
-export type YidaFormReadView = Readonly<{ outcome: YidaFormReadOutcome; fields: readonly YidaFormFieldDefinition[] }>
+/** Issue #7062: why DingTalk refused the field read. Values-free: a closed category, the HTTP status and the DingTalk
+ * error code identifiers only (never the upstream message, a credential, the token or a form identifier). */
+export type YidaFormReadRejectionCategory = 'permission_denied' | 'auth_failed' | 'invalid_request' | 'not_found'
+  | 'throttled' | 'server_error' | 'unexpected_response'
+export type YidaFormReadRejection = Readonly<{
+  category: YidaFormReadRejectionCategory; httpStatus: number | null; code: string | null; subcode: string | null
+}>
+export type YidaFormReadView = Readonly<{ outcome: YidaFormReadOutcome; fields: readonly YidaFormFieldDefinition[]
+  /** Present only with outcome 'upstream_rejected', and only when the plugin build reports it. */
+  rejection?: YidaFormReadRejection }>
 export type YidaConnectionTestView = Readonly<{
   commandId: string; mode: 'candidate' | 'saved'; outcome: YidaConnectionTestOutcome; tokenIssued: boolean
   tokenRetained: false; externalWriteAttempted: false; canSend: false
@@ -38,7 +49,7 @@ export type YidaConnectionTestView = Readonly<{
 }>
 export type YidaConnectionProbe = Readonly<{
   probe(credentials: { appKey: string; appSecret: string }, options: { signal: AbortSignal }): Promise<unknown>
-  probeForm?(credentials: { appKey: string; appSecret: string }, form: YidaConnectionTestForm, options: { signal: AbortSignal }): Promise<unknown>
+  probeForm?(credentials: { appKey: string; appSecret: string }, form: YidaConnectionTestForm, options: { signal: AbortSignal; schema?: 'formFields' }): Promise<unknown>
 }>
 export type YidaConnectionTestRuntimeBinding = Readonly<{
   createConnectionProbe(options: Readonly<{ fetch: typeof fetch }>): YidaConnectionProbe
@@ -133,6 +144,26 @@ const FIELD_ID = /^[A-Za-z0-9_-]{1,128}$/u
 const COMPONENT = /^[A-Za-z][A-Za-z0-9]{0,63}$/u
 const FORM_OUTCOMES = new Set<unknown>(['ok', 'upstream_rejected', 'unreachable', 'timeout', 'not_attempted'])
 const MAX_FORM_FIELDS = 256
+const REJECTION_CATEGORIES = new Set<unknown>(['permission_denied', 'auth_failed', 'invalid_request', 'not_found',
+  'throttled', 'server_error', 'unexpected_response'])
+const UPSTREAM_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u
+const UPSTREAM_CODES = new Set<string>([
+  'accessKeyNotMatch', '60011', 'Forbidden', 'Forbidden.AccessDenied', 'Forbidden.AccessDenied.AccessTokenPermissionDenied',
+  'FORM_NOT_EXIST', 'invalidParameter.parameter.accessKeyNotMatch', 'InvalidAuthentication', 'InvalidParameter', 'InvalidParameter.SystemToken', 'MissingParameter',
+  'NoPermission', 'resource.not.found', 'ServiceUnavailable', 'Throttling.Api', 'Throttling.User', 'user.invalid', 'user.no.permission',
+])
+export function knownYidaFormReadCode(value: unknown): string | null {
+  return typeof value === 'string' && UPSTREAM_CODES.has(value) ? value : null
+}
+function rejectionReceipt(value: unknown): YidaFormReadRejection {
+  if (!Object.isFrozen(value)) fail('UNAVAILABLE')
+  const row = record(value, ['category', 'httpStatus', 'code', 'subcode'])
+  if (!REJECTION_CATEGORIES.has(row.category)) fail('UNAVAILABLE')
+  if (row.httpStatus !== null && (!Number.isInteger(row.httpStatus) || (row.httpStatus as number) < 100 || (row.httpStatus as number) > 599)) fail('UNAVAILABLE')
+  for (const key of ['code', 'subcode']) if (row[key] !== null && (typeof row[key] !== 'string' || !UPSTREAM_CODE.test(row[key] as string))) fail('UNAVAILABLE')
+  return Object.freeze({ category: row.category as YidaFormReadRejectionCategory, httpStatus: row.httpStatus as number | null,
+    code: knownYidaFormReadCode(row.code), subcode: knownYidaFormReadCode(row.subcode) })
+}
 function captureForm(value: unknown): YidaConnectionTestForm {
   const form = record(value, ['appType', 'formUuid', 'systemToken', 'userId'])
   // appType/formUuid become URL path segments: a closed identifier shape, nothing else.
@@ -199,13 +230,22 @@ function receipt(value: unknown): 'ok' | 'upstream_rejected' | 'unreachable' {
 }
 // probeForm receipt: closed, frozen { outcome, form }; form is { outcome } or (ok only) { outcome, fields }.
 // Each field is re-checked and copied here, so nothing but the four closed keys reaches the view.
-function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'unreachable'; form: YidaFormReadView } {
+const parseFailures = new Set(['invalid_json', 'result_missing', 'result_type', 'field_limit', 'entry_type',
+  'field_id_missing', 'field_id_invalid', 'duplicate_field_id', 'component_type', 'parent_type', 'success_type', 'upstream_unsuccessful', 'subtable_children'])
+function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'unreachable'; form: YidaFormReadView; parseFailure?: string } {
   try {
     if (!Object.isFrozen(value)) fail('UNAVAILABLE')
     const row = record(value, ['outcome', 'form'])
     if (!RECEIPT_OUTCOMES.has(row.outcome) || !Object.isFrozen(row.form)) fail('UNAVAILABLE')
-    const form = record(row.form, ['outcome', 'fields'], ['outcome'])
+    const form = record(row.form, ['outcome', 'fields', 'rejection', 'parseFailure'], ['outcome'])
     if (!FORM_OUTCOMES.has(form.outcome)) fail('UNAVAILABLE')
+    // Issue #7062: a rejection travels only with upstream_rejected; an older plugin build without it still parses.
+    if (Object.hasOwn(form, 'rejection') && form.outcome !== 'upstream_rejected') fail('UNAVAILABLE')
+    const rejection = Object.hasOwn(form, 'rejection') ? rejectionReceipt(form.rejection) : undefined
+    const parseFailure = form.parseFailure
+    if (Object.hasOwn(form, 'parseFailure') && (typeof parseFailure !== 'string' || !parseFailures.has(parseFailure)
+      || form.outcome !== 'upstream_rejected' || !rejection || rejection.httpStatus === null
+      || rejection.httpStatus < 200 || rejection.httpStatus >= 300)) fail('UNAVAILABLE')
     // A failed exchange never reads the form; an ok form answer always carries its fields, nothing else does.
     if ((row.outcome !== 'ok') !== (form.outcome === 'not_attempted') || (form.outcome === 'ok') !== Object.hasOwn(form, 'fields')) fail('UNAVAILABLE')
     let fields: YidaFormFieldDefinition[] = []
@@ -224,7 +264,9 @@ function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'u
       })
     }
     return { outcome: row.outcome as 'ok' | 'upstream_rejected' | 'unreachable',
-      form: Object.freeze({ outcome: form.outcome as YidaFormReadOutcome, fields: Object.freeze(fields) }) }
+      ...(typeof parseFailure === 'string' ? { parseFailure } : {}),
+      form: Object.freeze({ outcome: form.outcome as YidaFormReadOutcome, fields: Object.freeze(fields),
+        ...(rejection === undefined ? {} : { rejection }) }) }
   } catch { fail('UNAVAILABLE') }
 }
 function view(commandId: string, outcome: YidaConnectionTestOutcome, formRead?: YidaFormReadView,
@@ -232,8 +274,45 @@ function view(commandId: string, outcome: YidaConnectionTestOutcome, formRead?: 
   return Object.freeze({ commandId, mode, outcome, tokenIssued: outcome === 'ok',
     tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRead === undefined ? {} : { formRead }) })
 }
+// Issue #7062: one fixed, values-free line per finished test. The owner HTTP request context rewrites every log
+// message to YIDA_OWNER_HTTP_{LEVEL} (core/logger.ts), so this line is written outside the request, log and trace
+// contexts with only the server correlation id it captured plus closed outcome fields; never a credential, token,
+// userId, form identifier or upstream message.
+const CORRELATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+export const YIDA_CONNECTION_TEST_RESULT_LOG = 'YIDA_CONNECTION_TEST_RESULT'
+let resultLogger: Logger | undefined
+function logResult(outcome: YidaConnectionTestOutcome, formRead: YidaFormReadView | undefined, parseFailure?: string, mappableFieldCount?: number): void {
+  try {
+    const correlationId = getRequestContext()?.correlationId
+    const rejection = formRead?.rejection
+    const meta: Record<string, unknown> = {
+      correlation_id: typeof correlationId === 'string' && CORRELATION.test(correlationId) ? correlationId : null,
+      outcome, formReadOutcome: formRead?.outcome ?? null,
+      ...(formRead?.outcome === 'ok' ? {
+        fieldCount: formRead.fields.length, mappableFieldCount,
+        topLevelMissingBehaviorCount: formRead.fields.filter(f => f.parentId === null && f.componentName === 'MissingBehaviorComponent').length,
+        topLevelNonEditableCount: formRead.fields.filter(f => f.parentId === null && f.componentName === 'NonEditableComponent').length,
+      } : {}),
+      ...(parseFailure ? { parseFailure } : {}),
+      ...(rejection ? { rejectionCategory: rejection.category, upstreamHttpStatus: rejection.httpStatus,
+        upstreamCode: rejection.code, upstreamSubcode: rejection.subcode } : {}),
+    }
+    const ok = outcome === 'ok' && (formRead === undefined || formRead.outcome === 'ok')
+    const write = () => {
+      const logger = resultLogger ??= new Logger('YidaConnectionTest')
+      if (ok) logger.info(YIDA_CONNECTION_TEST_RESULT_LOG, meta)
+      else logger.warn(YIDA_CONNECTION_TEST_RESULT_LOG, meta)
+    }
+    getRequestContextStorage().exit(() => runWithLogContext({}, () => runWithRootTraceContext(write)))
+  } catch { /* diagnostic only */ }
+}
 type Run = { controller: AbortController; pending: Promise<unknown>; dependencies: Set<Promise<unknown>> }
-type VerifiedFormRead = { fingerprint: string; fieldIds: ReadonlySet<string> }
+// The four-step configuration accepts these top-level controls (see web yidaSetupMapping.ts).
+const writableComponents = new Map<string, string>([
+  ['TextField', 'text'], ['TextareaField', 'text'], ['NumberField', 'number'],
+  ['SelectField', 'select'], ['RadioField', 'radio'],
+])
+type VerifiedFormRead = { fingerprint: string; controlsByFieldId: ReadonlyMap<string, string> }
 type VerifiedConnection = { fingerprint: string; at: number }
 type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBinding['createConnectionProbe']; runs: Set<Run>;
   verifiedFormRead?: VerifiedFormRead; verifiedConnection?: VerifiedConnection; draining?: Promise<void> }
@@ -405,6 +484,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           exchangeInFlight = true; lastExchangeStartedAt = Date.now()
           let outcome: YidaConnectionTestOutcome
           let formRead: YidaFormReadView | undefined
+          let parseFailure: string | undefined
           // The one anchor slot keeps only the latest admitted form read. Drop its previous evidence
           // before the exchange so a rejected or interrupted read cannot leave it usable.
           if (formTarget) state.verifiedFormRead = undefined
@@ -414,10 +494,10 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             if (formTarget) {
               const target = { appType: formTarget.appType, formUuid: formTarget.formUuid, systemToken: formTarget.systemToken, userId: formTarget.userId }
               const value = await checked(() => (probe.probeForm as NonNullable<YidaConnectionProbe['probeForm']>)(
-                credentials, target, { signal: deadline.signal }))
+                credentials, target, { signal: deadline.signal, schema: 'formFields' }))
               if (timedOut) fail('CANCELLED')
               const parsed = formReceipt(value)
-              outcome = parsed.outcome; formRead = parsed.form
+              outcome = parsed.outcome; formRead = parsed.form; parseFailure = parsed.parseFailure
             } else {
               const value = await checked(() => (probe.probe as YidaConnectionProbe['probe'])(credentials, { signal: deadline.signal }))
               outcome = receipt(value)
@@ -434,17 +514,26 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             exchangeInFlight = false
           }
           checkpoint()
-          if (formTarget && formRead?.outcome === 'ok' && formFieldsEnabled()) {
-            // Bound to the material actually used: for a saved connection that is the decrypted material, so
-            // initializing with the same connection id (resolved on the server again) finds this evidence.
-            state.verifiedFormRead = {
-              fingerprint: formReadFingerprint(actor, { commandId, material: credentials }, formTarget),
-              fieldIds: new Set(formRead.fields.filter(field => field.parentId === null).map(field => field.fieldId)),
+          let mappableFieldCount: number | undefined
+          if (formTarget && formRead?.outcome === 'ok') {
+            const controlsByFieldId = new Map<string, string>()
+            for (const field of formRead.fields) {
+              const control = writableComponents.get(field.componentName)
+              if (field.parentId === null && control !== undefined) controlsByFieldId.set(field.fieldId, control)
             }
-            // Issue #7066: only a pasted (candidate) material that read a form may become or replace a saved connection.
-            if (input.mode === 'candidate') state.verifiedConnection = { at: Date.now(),
-              fingerprint: connectionFingerprint(actor, formTarget.appType, { ...credentials, systemToken: formTarget.systemToken, userId: formTarget.userId }) }
+            mappableFieldCount = controlsByFieldId.size
+            if (formFieldsEnabled()) {
+              // Bind the controls to the material resolved for this form, including saved connections.
+              state.verifiedFormRead = {
+                fingerprint: formReadFingerprint(actor, { commandId, material: credentials }, formTarget),
+                controlsByFieldId,
+              }
+              // Only a newly tested candidate may be saved or replace a named connection.
+              if (input.mode === 'candidate') state.verifiedConnection = { at: Date.now(),
+                fingerprint: connectionFingerprint(actor, formTarget.appType, { ...credentials, systemToken: formTarget.systemToken, userId: formTarget.userId }) }
+            }
           }
+          logResult(outcome, formRead, parseFailure, mappableFieldCount)
           return view(commandId, outcome, formRead, input.mode)
         } catch (error) {
           try { checkpoint() } catch (control) { closeError(control) }
@@ -496,18 +585,21 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
         const material = record(input.material, ['appKey', 'appSecret', 'systemToken', 'userId'])
         const config = (input.draft as { config?: {
           target?: { appType?: unknown; formUuid?: unknown }
-          fieldMap?: Array<{ target?: unknown }>
-          fieldCatalog?: Array<{ id?: unknown }>
+          fieldMap?: Array<{ target?: unknown; type?: unknown }>
+          fieldCatalog?: Array<{ id?: unknown; control?: unknown }>
         } }).config
         const candidate = captureInput({
           commandId: input.commandId, mode: 'candidate', material: { appKey: material.appKey, appSecret: material.appSecret },
           form: { appType: config?.target?.appType, formUuid: config?.target?.formUuid, systemToken: material.systemToken, userId: material.userId },
         })
-        const form = candidate.mode === 'candidate' ? candidate.form : undefined
-        return form !== undefined && verified.fingerprint === formReadFingerprint(actor, candidate as { commandId: string
-          material: { appKey: string; appSecret: string } }, form)
-          && Array.isArray(config?.fieldMap) && config.fieldMap.every(field => typeof field?.target === 'string' && verified.fieldIds.has(field.target))
-          && Array.isArray(config?.fieldCatalog) && config.fieldCatalog.every(field => typeof field?.id === 'string' && verified.fieldIds.has(field.id))
+        return candidate.mode === 'candidate' && candidate.form !== undefined && verified.fingerprint === formReadFingerprint(actor, candidate, candidate.form)
+          && Array.isArray(config?.fieldMap) && config.fieldMap.every(field => {
+            if (typeof field?.target !== 'string') return false
+            const control = verified.controlsByFieldId.get(field.target)
+            return control !== undefined && field.type === (control === 'number' ? 'number' : 'string')
+          })
+          && Array.isArray(config?.fieldCatalog) && config.fieldCatalog.every(field =>
+            typeof field?.id === 'string' && typeof field.control === 'string' && verified.controlsByFieldId.get(field.id) === field.control)
       } catch { return false }
     },
     // Issue #7066, host only: did this owner's latest successful candidate test (pair + form read), within the

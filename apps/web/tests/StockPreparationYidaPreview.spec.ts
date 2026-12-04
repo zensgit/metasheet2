@@ -71,7 +71,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   }
   const sentBody = (call: number) => JSON.parse(fetchSpy.mock.calls[call][1].body as string)
 
-  it('reads the server status by itself on open, shows four steps and no internal step, and marks all seven inputs required', async () => {
+  it('reads server status on open, shows four steps, and groups each required marker with its label text', async () => {
     await mount()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
     expect(fetchSpy.mock.calls[0][0]).toBe(endpoint)
@@ -80,9 +80,14 @@ describe('宜搭表单配置 — four operator steps', () => {
     const text = root!.textContent ?? ''
     for (const gone of ['手动 GET', '选合同', '生成并存档规则草稿', '打开本地初始化']) expect(text).not.toContain(gone)
     expect(absent('preview-mode')).toBe(true)
-    for (const id of ['app-type', 'form-uuid', 'organization', 'appKey', 'appSecret', 'systemToken', 'userId']) {
-      expect(q<HTMLInputElement>(id).required).toBe(true)
-      expect(q<HTMLInputElement>(id).closest('label')?.textContent).toContain('*')
+    expect(q('form-info').querySelectorAll('input[required]')).toHaveLength(7)
+    for (const id of ['app-type', 'form-uuid', 'organization', 'appKey', 'appSecret', 'systemToken', 'userId', 'review']) {
+      const input = q<HTMLInputElement>(id)
+      const caption = input.previousElementSibling
+      expect(input.required).toBe(true)
+      expect(input.labels?.[0]).toBe(caption?.parentElement)
+      expect(caption?.textContent).toMatch(/\S.+\*$/)
+      expect(caption?.querySelector('[aria-hidden="true"]')?.textContent).toBe('*')
     }
     expect(q('status').textContent).toContain('服务器已就绪')
     expect(absent('status-retry')).toBe(true)
@@ -123,6 +128,23 @@ describe('宜搭表单配置 — four operator steps', () => {
     // The select field asks for its options.
     expect(q('map-options-8')).toBeTruthy()
     expect(q('map-issues').textContent).toContain('优先级')
+  })
+
+  it('a successful read without mappable fields cannot fall back to manual field IDs', async () => {
+    await mount(); await fillStep1(); await testOk([])
+    expect(q('form-read-result').textContent).toContain('可映射字段为 0 个')
+    expect(q('map-target-0').tagName).toBe('SELECT')
+    expect([...q<HTMLSelectElement>('map-target-0').options].map(option => option.value)).toEqual([''])
+    expect(q<HTMLButtonElement>('run').disabled).toBe(true)
+  })
+
+  it('separates an unreadable MetaSheet response from a DingTalk rejection', async () => {
+    await mount(); await fillStep1()
+    fetchSpy.mockResolvedValueOnce(json({}))
+    await click('connection-test')
+    expect(q('error-hint').textContent).toContain('YIDA_CONNECTION_TEST_RESULT')
+    expect(absent('connection-result')).toBe(true)
+    expect(absent('form-read-result')).toBe(true)
   })
 
   it('with the form read switch off: only the pair is tested and manual mappings can still be saved', async () => {
@@ -209,7 +231,19 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(fetchSpy.mock.calls.filter(call => call[0] === endpoint && call[1].method === 'POST')).toHaveLength(0)
     expect(q<HTMLInputElement>('map-target-0').value).toBe('')
     expect(absent('form-read-result')).toBe(true)
+    for (const key of ['appKey', 'appSecret', 'userId'] as const) expect(q<HTMLInputElement>(key).value).toBe(secrets[key])
+    const systemToken = input === 'app-type' ? 'SYN-SECOND-APP-TOKEN' : secrets.systemToken
+    if (input === 'app-type') {
+      expect(q<HTMLInputElement>('systemToken').value).toBe('')
+      expect(q<HTMLButtonElement>('connection-test').disabled).toBe(true)
+      expect(q('connection-blocked').textContent).toContain('部署运维')
+      await type('systemToken', systemToken)
+    } else {
+      expect(q<HTMLInputElement>('systemToken').value).toBe(systemToken)
+    }
+    expect(q<HTMLButtonElement>('connection-test').disabled).toBe(false)
     await testOk(newFields)
+    expect(sentBody(2).form).toEqual({ ...target, systemToken, userId: secrets.userId })
     await type('map-options-8', 'normal\nrush')
     await click('run'); await check('ack')
     fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
@@ -248,6 +282,74 @@ describe('宜搭表单配置 — four operator steps', () => {
     await click('run')
     fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
     expect(sentBody(4).material[input]).toBe(value)
+  })
+
+  it.each([
+    [{ category: 'permission_denied', httpStatus: 403, code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied', subcode: null },
+      ['权限不足', '宜搭表单数据读权限', 'HTTP 403', '错误码 Forbidden.AccessDenied.AccessTokenPermissionDenied']],
+    [{ category: 'invalid_request', httpStatus: 400, code: 'InvalidParameter', subcode: 'user.invalid' },
+      ['请求参数不对', 'systemToken', 'HTTP 400', '错误码 InvalidParameter', '子错误码 user.invalid']],
+    [{ category: 'invalid_request', httpStatus: 200, code: 'accessKeyNotMatch', subcode: null },
+      ['systemToken', '同一个宜搭应用', 'HTTP 200', 'accessKeyNotMatch']],
+    [{ category: 'invalid_request', httpStatus: 400, code: null, subcode: 'accessKeyNotMatch' },
+      ['systemToken', '同一个宜搭应用', 'HTTP 400', 'accessKeyNotMatch']],
+    [{ category: 'not_found', httpStatus: 404, code: null, subcode: null }, ['找不到这张表单', 'HTTP 404']],
+    [{ category: 'throttled', httpStatus: 429, code: null, subcode: null }, ['限流']],
+  ] as const)('issue #7062: a refused field read names the DingTalk reason (%o)', async (rejection, expected) => {
+    await mount(); await fillStep1()
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'upstream_rejected', fields: [], rejection })))
+    await click('connection-test')
+    const text = q('form-read-result').textContent ?? ''
+    for (const part of expected) expect(text).toContain(part)
+    expect(text).not.toContain('系统无法区分')
+  })
+
+  it('issue #7062: a refused read without a reason keeps the generic copy', async () => {
+    await mount(); await fillStep1()
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'upstream_rejected', fields: [] })))
+    await click('connection-test')
+    expect(q('form-read-result').textContent).toContain('系统无法区分')
+  })
+
+  it.each([
+    [{ category: 'invalid_request', httpStatus: 400, code: 'invalidParameter.parameter.accessKeyNotMatch', subcode: null },
+      ['当前 appType', '部署运维', 'systemToken', 'HTTP 400', '错误码 invalidParameter.parameter.accessKeyNotMatch']],
+    [{ category: 'unexpected_response', httpStatus: 200, code: null, subcode: null },
+      ['钉钉已应答', 'MetaSheet 未能从应答中解析出表单字段', 'HTTP 200']],
+  ] as const)('diagnoses a failed field read for a new application after the old application succeeded (%o)', async (rejection, expected) => {
+    await mount(); await fillStep1(); await testOk()
+    expect(q('step-1').textContent).toContain('已完成')
+    await type('app-type', 'APP_SYN02'); await type('form-uuid', 'FORM-SYN-02')
+    expect(q<HTMLButtonElement>('connection-test').disabled).toBe(true)
+    await type('systemToken', 'SYN-SECOND-APP-TOKEN')
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'upstream_rejected', fields: [], rejection })))
+    await click('connection-test')
+    const text = q('form-read-result').textContent ?? ''
+    for (const part of expected) expect(text).toContain(part)
+    expect(text).not.toContain('请逐项核对')
+    expect(q('connection-result').textContent).toContain('钉钉发了令牌')
+    expect(q('step-1').textContent).toContain('当前')
+    expect(q<HTMLButtonElement>('run').disabled).toBe(true)
+  })
+
+  it('keeps a token entered before the first app and clears it when the committed app is erased', async () => {
+    await mount(); await type('systemToken', secrets.systemToken)
+    for (const value of ['A', 'AP', 'APP_SYN01']) await type('app-type', value)
+    q('app-type').dispatchEvent(new Event('change')); await flush()
+    await type('app-type', ' APP_SYN01 ')
+    expect(q<HTMLInputElement>('systemToken').value).toBe(secrets.systemToken)
+    await type('app-type', '')
+    await type('app-type', 'APP_SYN02')
+    expect(q<HTMLInputElement>('systemToken').value).toBe('')
+  })
+
+  it('can still test the DingTalk pair alone on an application change when field reading is off', async () => {
+    await mount(json(ready({ fields: false }))); await fillStep1()
+    await type('app-type', 'APP_SYN02')
+    expect(q<HTMLInputElement>('systemToken').value).toBe('')
+    expect(q<HTMLButtonElement>('connection-test').disabled).toBe(false)
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok'))); await click('connection-test')
+    expect(sentBody(1)).toEqual({ commandId: ids.command, mode: 'candidate', material: { appKey: secrets.appKey, appSecret: secrets.appSecret } })
   })
 
   it('a late field read does not restore mappings after the target changes during the request', async () => {

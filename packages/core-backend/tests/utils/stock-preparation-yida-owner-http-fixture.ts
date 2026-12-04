@@ -253,14 +253,15 @@ export async function createYidaOwnerHttpRealdbFixture(options: { initialization
       connectionCalls.push('token')
       return Response.json({ accessToken: 'synthetic-probe-access-token', expireIn: 7200 })
     }
-    if (url.origin === 'https://api.dingtalk.com' && url.pathname === '/v1.0/yida/forms/definitions/synthetic_http_app/synthetic_http_form'
+    if (url.origin === 'https://api.dingtalk.com' && url.pathname === '/v1.0/yida/forms/formFields'
+      && url.searchParams.get('appType') === 'synthetic_http_app' && url.searchParams.get('formUuid') === 'synthetic_http_form'
       && url.searchParams.get('systemToken') === material.systemToken
-      && url.searchParams.get('language') === 'zh_CN' && init?.method === 'GET' && init.redirect === 'error'
+      && init?.method === 'GET' && init.redirect === 'error'
       && new Headers(init.headers).get('x-acs-dingtalk-access-token') === 'synthetic-probe-access-token') {
       connectionCalls.push('definitions')
       if (url.searchParams.get('userId') !== material.userId) return new Response('{}', { status: 403 })
-      return Response.json({ result: setupFields.map(([, fieldId, label, control]) => ({
-        fieldId, label, componentName: control === 'number' ? 'NumberField' : 'TextField',
+      return Response.json({ success: true, result: setupFields.map(([, fieldId, label, control]) => ({
+        fieldId, label, componentName: control === 'number' ? 'NumberField' : 'TextField', behavior: 'NORMAL',
       })) })
     }
     throw new Error('SYNTHETIC_PROBE_ROUTE')
