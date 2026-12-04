@@ -236,6 +236,7 @@ describe('Yida connection test client: observed ready command, closed probe DTO'
     await expect(value.testConnection({ ...request(), commandId: ids.other })).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
     await expect(value.testConnection({ ...request(), material: { appKey: '   ', appSecret: 'SYN' } })).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT_INVALID' })
     fetchSpy.mockResolvedValueOnce(json(probeView('ok'))); await expect(value.testConnection(request())).resolves.toEqual(probeView('ok'))
+    expect(new Headers(fetchSpy.mock.calls[1][1].headers).has('X-MetaSheet-Yida-Form-Read-Version')).toBe(false)
     for (const bad of [{ ...probeView(), token: 'SYN-LEAKED-TOKEN' }, { ...probeView(), tokenRetained: true }, { ...probeView(), canSend: true },
       { ...probeView(), externalWriteAttempted: true }, { ...probeView(), tokenIssued: false }, { ...probeView('timeout'), tokenIssued: true },
       { ...probeView(), outcome: 'SYN' }, { ...probeView(), commandId: ids.other }, { ...probeView(), mode: 'stored' }]) {
@@ -346,6 +347,8 @@ describe('Yida connection test client: optional form-definition read', () => {
     expect(Object.keys(body)).toEqual(['commandId', 'mode', 'material', 'form'])
     expect(body.form).toEqual(form)
     fetchSpy.mockResolvedValueOnce(json(initialized(false, true), 201)); await expect(value.initialize(payload())).resolves.toMatchObject({ status: 'initialized' })
+    expect(fetchSpy.mock.calls.map(([, init]) => new Headers(init.headers).get('X-MetaSheet-Yida-Form-Read-Version')))
+      .toEqual([null, '2', null]) // observe, form read, initialize
   })
   it.each([
     ['missing formRead', (() => { const { formRead: _f, ...rest } = view({ outcome: 'ok', fields }); return rest })()],

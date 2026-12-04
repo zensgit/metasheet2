@@ -304,8 +304,8 @@ function port(result: unknown, formOn: boolean) {
   return { value, calls }
 }
 const initPort: YidaInitializationHttpPort = { async status() { return ready() }, async initialize() { return ready() } }
-async function dispatch(method: string, url: string, payload: unknown, connection: YidaConnectionTestHttpPort) {
-  const req = Object.assign(new EventEmitter(), { method, url, originalUrl: PREFIX + url, headers: {}, query: {}, body: payload,
+async function dispatch(method: string, url: string, payload: unknown, connection: YidaConnectionTestHttpPort, headers: Record<string, string> = {}) {
+  const req = Object.assign(new EventEmitter(), { method, url, originalUrl: PREFIX + url, headers, query: {}, body: payload,
     user: { id: actor.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
   let status = 0
   const owner = { sendEnabled: () => false } as unknown as YidaOwnerHttpPort
@@ -356,11 +356,22 @@ describe('YiDa connection test — form-definition read (HTTP contract)', () => 
     expect((await dispatch('POST', '/initialization/connection-test', { ...body(false), form: bad }, f.value)).status).toBe(400)
     expect(f.calls).toHaveLength(0)
   })
-  it('issue #7062: a closed rejection passes through the router; a malformed one is refused', async () => {
+  it('sends rejection details only to clients that request the supported form-read version', async () => {
     const rejection = { category: 'permission_denied', httpStatus: 403, code: 'Forbidden.AccessDenied', subcode: null }
-    const view = { ...base(), formRead: { outcome: 'upstream_rejected', fields: [], rejection } }
-    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value))
+    const oldForm = { outcome: 'upstream_rejected', fields: [] }
+    const view = { ...base(), formRead: { ...oldForm, rejection } }
+    const f = port(view, true)
+    const route = '/initialization/connection-test'
+    const legacy = { status: 200, result: { ok: true, data: { ...base(), formRead: oldForm } } }
+    expect(await dispatch('POST', route, body(), f.value)).toEqual(legacy)
+    expect(await dispatch('POST', route, body(), f.value, { 'x-metasheet-yida-form-read-version': '3' })).toEqual(legacy)
+    expect(await dispatch('POST', route, body(), f.value, { 'x-metasheet-yida-form-read-version': '2' }))
       .toEqual({ status: 200, result: { ok: true, data: view } })
+    expect(f.calls).toEqual([body(), body(), body()])
+  })
+  it.each([undefined, '2'])('rejects a malformed port rejection with form-read version %s', async version => {
+    const headers: Record<string, string> = version === undefined ? {} : { 'x-metasheet-yida-form-read-version': version }
+    const rejection = { category: 'permission_denied', httpStatus: 403, code: 'Forbidden.AccessDenied', subcode: null }
     for (const bad of [
       { ...rejection, message: 'synthetic-upstream-message' },
       { ...rejection, category: 'other' },
@@ -368,11 +379,11 @@ describe('YiDa connection test — form-definition read (HTTP contract)', () => 
       { ...rejection, httpStatus: '403' },
     ]) {
       const refused = await dispatch('POST', '/initialization/connection-test', body(),
-        port({ ...base(), formRead: { outcome: 'upstream_rejected', fields: [], rejection: bad } }, true).value)
+        port({ ...base(), formRead: { outcome: 'upstream_rejected', fields: [], rejection: bad } }, true).value, headers)
       expect(refused.status).toBe(503)
     }
     const misplaced = await dispatch('POST', '/initialization/connection-test', body(),
-      port({ ...base(), formRead: { outcome: 'timeout', fields: [], rejection } }, true).value)
+      port({ ...base(), formRead: { outcome: 'timeout', fields: [], rejection } }, true).value, headers)
     expect(misplaced.status).toBe(503)
   })
   it('a port view with a malformed field is refused (no field text leaks through an unchecked shape)', async () => {
