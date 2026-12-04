@@ -43,12 +43,27 @@
         <p v-if="connectionError" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-connection-error">{{ connectionError }}</p>
       </div>
       <div class="sp-yida-setup__grid">
-        <label>appType（宜搭应用编码）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="appType" data-testid="sp-yida-app-type" :disabled="usingConnection" autocomplete="off" required aria-required="true" @change="rememberSystemTokenApp"></label>
-        <label>formUuid（表单 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="formUuid" data-testid="sp-yida-form-uuid" autocomplete="off" required aria-required="true"></label>
-        <label v-if="!usingConnection">organizationId（钉钉组织 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" required aria-required="true" @input="setText('organization', $event)"></label>
+        <label>
+          <span>appType（宜搭应用编码）<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+          <input v-model="appType" data-testid="sp-yida-app-type" :disabled="usingConnection" autocomplete="off" required aria-required="true" @change="rememberSystemTokenApp">
+        </label>
+        <label>
+          <span>formUuid（表单 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+          <input v-model="formUuid" data-testid="sp-yida-form-uuid" autocomplete="off" required aria-required="true">
+        </label>
+        <label v-if="!usingConnection">
+          <span>organizationId（钉钉组织 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+          <input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" required aria-required="true" @input="setText('organization', $event)">
+        </label>
         <template v-if="!usingConnection">
-          <label v-for="field in secretFields" :key="field">{{ field }}<span class="sp-yida-setup__req" aria-hidden="true">*</span><input type="password" :value="material[field]" :data-testid="`sp-yida-${field}`" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial(field, $event)" @paste="pasteMaterial(field, $event)"></label>
-          <label>userId（执行人钉钉 userId）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="material.userId" data-testid="sp-yida-userId" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial('userId', $event)"></label>
+          <label v-for="field in secretFields" :key="field">
+            <span>{{ field }}<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+            <input type="password" :value="material[field]" :data-testid="`sp-yida-${field}`" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial(field, $event)" @paste="pasteMaterial(field, $event)">
+          </label>
+          <label>
+            <span>userId（执行人钉钉 userId）<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+            <input :value="material.userId" data-testid="sp-yida-userId" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial('userId', $event)">
+          </label>
         </template>
       </div>
       <p v-if="!usingConnection" class="sp-yida-setup__note">带 * 的七项都必填。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
@@ -119,7 +134,10 @@
     <fieldset v-if="state?.status !== 'initialized'" class="sp-yida-setup__step" data-testid="sp-yida-save" :disabled="busy || invalidated || uncertain">
       <legend>4 保存启用</legend>
       <p>保存后，凭据由服务器加密封存，这张表单占用一个永久槽位（不能改、删或换表单）；保存不发送任何数据。规则草稿会同时自动存档（下载一份 JSON）。</p>
-      <label>人工审核编号<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="reviewRef" data-testid="sp-yida-review" autocomplete="off" @input="setText('review', $event)"></label>
+      <label>
+        <span>人工审核编号<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+        <input :value="reviewRef" data-testid="sp-yida-review" autocomplete="off" required aria-required="true" @input="setText('review', $event)">
+      </label>
       <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
       <label><input :checked="acknowledged" type="checkbox" data-testid="sp-yida-ack" @change="setAcknowledgement">我已人工核对表单与执行身份，确认这张表单永久占用一个槽位；此操作不发送。</label>
       <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" :disabled="!maySave" @click="save">保存启用</button>

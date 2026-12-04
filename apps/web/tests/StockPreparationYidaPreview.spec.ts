@@ -71,7 +71,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   }
   const sentBody = (call: number) => JSON.parse(fetchSpy.mock.calls[call][1].body as string)
 
-  it('reads the server status by itself on open, shows four steps and no internal step, and marks all seven inputs required', async () => {
+  it('reads server status on open, shows four steps, and groups each required marker with its label text', async () => {
     await mount()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
     expect(fetchSpy.mock.calls[0][0]).toBe(endpoint)
@@ -80,9 +80,14 @@ describe('宜搭表单配置 — four operator steps', () => {
     const text = root!.textContent ?? ''
     for (const gone of ['手动 GET', '选合同', '生成并存档规则草稿', '打开本地初始化']) expect(text).not.toContain(gone)
     expect(absent('preview-mode')).toBe(true)
-    for (const id of ['app-type', 'form-uuid', 'organization', 'appKey', 'appSecret', 'systemToken', 'userId']) {
-      expect(q<HTMLInputElement>(id).required).toBe(true)
-      expect(q<HTMLInputElement>(id).closest('label')?.textContent).toContain('*')
+    expect(q('form-info').querySelectorAll('input[required]')).toHaveLength(7)
+    for (const id of ['app-type', 'form-uuid', 'organization', 'appKey', 'appSecret', 'systemToken', 'userId', 'review']) {
+      const input = q<HTMLInputElement>(id)
+      const caption = input.previousElementSibling
+      expect(input.required).toBe(true)
+      expect(input.labels?.[0]).toBe(caption?.parentElement)
+      expect(caption?.textContent).toMatch(/\S.+\*$/)
+      expect(caption?.querySelector('[aria-hidden="true"]')?.textContent).toBe('*')
     }
     expect(q('status').textContent).toContain('服务器已就绪')
     expect(absent('status-retry')).toBe(true)
