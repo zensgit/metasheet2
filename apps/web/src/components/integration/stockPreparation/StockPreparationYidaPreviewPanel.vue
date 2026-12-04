@@ -17,7 +17,7 @@
       <legend>1 表单信息与测试连接</legend>
       <p>凭据只在本页内存里，不保存到文件、不写日志；离开本页即清空。测试连接只换一次令牌、读一次表单字段，不写宜搭。</p>
       <div class="sp-yida-setup__grid">
-        <label>appType（宜搭应用编码）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="appType" data-testid="sp-yida-app-type" autocomplete="off" required aria-required="true"></label>
+        <label>appType（宜搭应用编码）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="appType" data-testid="sp-yida-app-type" autocomplete="off" required aria-required="true" @change="rememberSystemTokenApp"></label>
         <label>formUuid（表单 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="formUuid" data-testid="sp-yida-form-uuid" autocomplete="off" required aria-required="true"></label>
         <label>organizationId（钉钉组织 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" required aria-required="true" @input="setText('organization', $event)"></label>
         <label v-for="field in secretFields" :key="field">{{ field }}<span class="sp-yida-setup__req" aria-hidden="true">*</span><input type="password" :value="material[field]" :data-testid="`sp-yida-${field}`" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial(field, $event)" @paste="pasteMaterial(field, $event)"></label>
@@ -132,6 +132,10 @@ const material = reactive<Record<keyof YidaInitializationMaterial, string>>({ ap
 // appKey/appSecret/systemToken go out without surrounding whitespace (a paste often brings a hidden line break; the
 // server refuses padding). The inner text is never changed: whitespace or an invisible character inside blocks sending.
 function sendable(field: SecretField): string { return material[field].trim() }
+// When the token is entered first, bind it after the operator finishes entering the application ID.
+let systemTokenApp = ''
+function rememberSystemTokenApp(): void { systemTokenApp = sendable('systemToken') ? appType.value.trim() : '' }
+watch(() => material.systemToken, rememberSystemTokenApp, { flush: 'sync' })
 const blockedFields = computed(() => secretFields.filter(field => yidaCredentialHasInnerBlank(material[field])))
 function clearPrivate(): void {
   forgetTestedPair()
@@ -237,6 +241,7 @@ const outcomeCopy: Readonly<Record<YidaConnectionTestOutcome, string>> = Object.
   timeout: '已连上但 12 秒内钉钉没有应答：可能是钉钉或中间网络慢；与凭据无关。',
 })
 const refusalHints: Readonly<Record<string, string>> = Object.freeze({
+  YIDA_INITIALIZATION_RESPONSE_INVALID: '页面无法解析 MetaSheet 返回的测试结果。请让实施人员按本次点击时间核对后端 YIDA_CONNECTION_TEST_RESULT 日志，确认换令牌和读取字段的结果。',
   YIDA_CONNECTION_TEST_DISABLED: '服务器的测试连接（或读取表单字段）开关现在是关的；系统已重新读取状态。未向钉钉发出请求。',
   YIDA_CONNECTION_TEST_DENIED: '服务器拒绝：当前登录不是部署指定的 owner、租户不符或已无管理员权限；本页材料已清空。未向钉钉发出请求。',
   YIDA_CONNECTION_TEST_CONFLICT: '另一次测试正在进行，或这张表单已保存启用；系统已重新读取状态。未向钉钉发出请求。',
@@ -287,15 +292,23 @@ const formReadRejectionHints: Readonly<Record<YidaFormReadRejectionCategory, str
 })
 function formReadRejectionCopy(rejection: YidaFormReadRejection | undefined): string {
   if (!rejection) return '钉钉拒绝了读取表单字段：常见原因是钉钉应用没有开通「宜搭表单数据读权限」、systemToken 或 userId 不对、appType/formUuid 填错，或 userId 没有这个宜搭应用的权限；系统无法区分。'
+  const accessKeyMismatch = 'invalidParameter.parameter.accessKeyNotMatch'
+  let hint = formReadRejectionHints[rejection.category]
+  if (rejection.category === 'invalid_request' && (rejection.code === accessKeyMismatch || rejection.subcode === accessKeyMismatch)) {
+    hint = '钉钉报告目标宜搭应用的访问凭证不匹配。请打开当前 appType 对应的宜搭应用，在「部署运维」中复制该应用的 systemToken，填回本页后重新测试。'
+  } else if (rejection.category === 'unexpected_response' && rejection.httpStatus !== null && rejection.httpStatus >= 200 && rejection.httpStatus < 300) {
+    hint = '钉钉已应答，但 MetaSheet 未能从应答中解析出表单字段。请将本次诊断信息交给实施人员核对接口返回格式。'
+  }
   const detail = [rejection.httpStatus === null ? '' : `HTTP ${rejection.httpStatus}`,
     rejection.code === null ? '' : `错误码 ${rejection.code}`, rejection.subcode === null ? '' : `子错误码 ${rejection.subcode}`].filter(Boolean)
-  return detail.length > 0 ? `${formReadRejectionHints[rejection.category]}（${detail.join('，')}）` : formReadRejectionHints[rejection.category]
+  return detail.length > 0 ? `${hint}（${detail.join('，')}）` : hint
 }
 const formReadCopy = computed(() => {
   const read = formRead.value
   if (!read) return ''
   if (read.outcome === 'ok') {
     const usable = mappableYidaFields(read.fields).length
+    if (usable === 0) return '已完成表单读取，可映射字段为 0 个。请确认表单中备料所需的字段位于主表，并使用单行文本、多行文本、数值、下拉单选或单选组件。'
     return `已读到这张表单的 ${read.fields.length} 个字段（可映射 ${usable} 个），第 2 步可直接选择。这也说明 systemToken、userId、appType、formUuid 能读取这张表单；写入权限要到首次发送才验证。`
   }
   if (read.outcome === 'not_attempted') return 'appKey/appSecret 没通过，未读取表单字段。'
@@ -314,6 +327,7 @@ const connectionTestBlockedReason = computed(() => {
   if (state.value.connectionTestEnabled !== true) return '服务器未开启测试连接：请服务器管理员在 docker\\app.env 打开测试开关并用包内脚本重启后端，本页会在重新打开时读到新状态。'
   if (material.appKey.trim().length === 0 || material.appSecret.trim().length === 0) return '请先填写 appKey 和 appSecret。'
   if (blockedFields.value.some(field => field === 'appKey' || field === 'appSecret')) return 'appKey 或 appSecret 含不可发送的字符。'
+  if (formFieldsReadOn.value && appType.value.trim() && !sendable('systemToken')) return '请在当前宜搭应用的「部署运维」中复制 systemToken，填入后重新测试。'
   if (formFieldsReadOn.value && !formTargetReady.value) return '读取表单字段还需要 appType、formUuid、systemToken 和 userId（userId 不能有首尾空白）。'
   if (formFieldsReadOn.value && blockedFields.value.includes('systemToken')) return 'systemToken 含不可发送的字符。'
   return ''
@@ -326,7 +340,7 @@ async function testConnection(): Promise<void> {
   const sent = { appKey: sendable('appKey'), appSecret: sendable('appSecret') }
   const target = formFieldsReadOn.value ? { appType: appType.value.trim(), formUuid: formUuid.value.trim(), systemToken: sendable('systemToken'), userId: material.userId } : null
   busy.value = true; errorCode.value = ''; probeErrorCode.value = ''; forgetTestedPair()
-  if (target) clearPreview()
+  if (target) { rememberSystemTokenApp(); clearPreview() }
   let refreshAfter = false
   try {
     const tested = await sessionClient().testConnection({ commandId: commandId.value, mode: 'candidate', material: { ...sent }, ...(target ? { form: { ...target } } : {}) })
@@ -353,12 +367,13 @@ function setOverride(event: Event): void { if (editAllowed()) overrideTested.val
 
 // ── 字段映射 ───────────────────────────────────────────────────────────────────────────────────────
 const mappingRows = reactive<YidaSetupMappingRow[]>(defaultMappingRows([]))
-const manualTargets = computed(() => yidaFields.value.length === 0)
+const manualTargets = computed(() => !formFieldsReadOn.value || formRead.value?.outcome !== 'ok')
 watch(
   [() => appType.value.trim(), () => formUuid.value.trim(), () => sendable('systemToken'), () => material.userId,
     () => sendable('appKey'), () => sendable('appSecret')],
   ([app, form], [oldApp, oldForm]) => {
     formInputsVersion += 1
+    if (systemTokenApp && app !== systemTokenApp) material.systemToken = ''
     if (formRead.value !== null) {
       formRead.value = null
       fieldsStale.value = true

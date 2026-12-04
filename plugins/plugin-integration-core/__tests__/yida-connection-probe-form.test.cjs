@@ -61,6 +61,43 @@ test('ok: one exchange then one GET of the fixed definitions path; the reply has
   assert.equal(read.init.body, undefined)
 })
 
+test('localized component names survive a field read without making unknown components mappable', async () => {
+  const rows = [
+    { fieldId: 'A', componentName: '文本组件', label: '备注', parentId: 'tableField_example' },
+    { fieldId: 'B', componentName: '单行文本' }, { fieldId: 'C', componentName: '多行文本' },
+    { fieldId: 'D', componentName: '数值' }, { fieldId: 'E', componentName: '下拉单选' },
+    { fieldId: 'F', componentName: '单选' }, { fieldId: 'G', componentName: '数字' },
+    { fieldId: 'textField_custom', componentName: '只读·计算结果' },
+  ]
+  const child = { fieldId: 'H', componentName: '数值', parentId: 'custom.container' }
+  const h = harness(() => Response.json({ result: [...rows, child] }))
+  const result = await h.probe.probeForm(credentials(), form(), { signal: signal() })
+  assert.equal(result.form.outcome, 'ok')
+  assert.deepEqual(result.form.fields.map(field => field.fieldId), rows.map(row => row.fieldId))
+  assert.deepEqual(result.form.fields.map(field => field.componentName), [
+    'UnsupportedComponent', 'TextField', 'TextareaField', 'NumberField', 'SelectField', 'RadioField', 'NumberField', 'UnsupportedComponent',
+  ])
+  assert.equal(result.form.fields[0].parentId, 'tableField_example')
+})
+
+test('the same connection reads each application with its selected form, system token and execution user', async () => {
+  const first = form()
+  const second = { appType: 'APP_SYNTHETIC02', formUuid: 'FORM-SYNTHETIC-02', systemToken: 'synthetic-second-system', userId: 'synthetic-second-user' }
+  const h = harness(url => Response.json({ result: [{ fieldId: url.includes(second.formUuid) ? 'B' : 'A', componentName: 'NumberField' }] }))
+  for (const [index, target] of [first, second].entries()) {
+    const result = await h.probe.probeForm(credentials(), target, { signal: signal() })
+    assert.equal(result.form.outcome, 'ok')
+    assert.deepEqual(result.form.fields.map(field => field.fieldId), [index === 0 ? 'A' : 'B'])
+    const read = h.calls[index * 2 + 1]
+    const url = new URL(read.url)
+    assert.equal(url.origin + url.pathname, DEFINITIONS_PREFIX + target.appType + '/' + target.formUuid)
+    assert.equal(url.searchParams.get('systemToken'), target.systemToken)
+    assert.equal(url.searchParams.get('userId'), target.userId)
+    assert.equal(read.init.method, 'GET')
+  }
+  assert.equal(h.calls.length, 4)
+})
+
 test('a failed exchange never reads the form: form outcome not_attempted', async () => {
   for (const [respond, outcome] of [
     [() => new Response('{}', { status: 401 }), 'upstream_rejected'],
@@ -87,6 +124,8 @@ test('any non-2xx, redirect, malformed, oversized or unexpected definitions answ
     [() => new Response('{"data":[]}', { status: 200 }), rejected('unexpected_response', 200)],
     [() => new Response(definitions([{ fieldId: 'bad id', componentName: 'TextField' }]), { status: 200 }), rejected('unexpected_response', 200)],
     [() => new Response(definitions([{ fieldId: 'textField_a', componentName: '' }]), { status: 200 }), rejected('unexpected_response', 200)],
+    [() => Response.json({ result: [{ fieldId: 'A', componentName: '文本\u200b组件' }] }), rejected('unexpected_response', 200)],
+    [() => Response.json({ result: [{ fieldId: 'A', componentName: 'TextField', parentId: 42 }] }), rejected('unexpected_response', 200)],
     [() => new Response(definitions([{ fieldId: 'textField_a', componentName: 'TextField' }, { fieldId: 'textField_a', componentName: 'TextField' }]), { status: 200 }), rejected('unexpected_response', 200)],
     [() => new Response(definitions(Array.from({ length: 257 }, (_v, index) => ({ fieldId: `textField_${index}`, componentName: 'TextField' }))), { status: 200 }), rejected('unexpected_response', 200)],
     [() => new Response('{}', { status: 200, headers: { 'content-length': String(256 * 1024 + 1) } }), rejected('unexpected_response', 200)],
