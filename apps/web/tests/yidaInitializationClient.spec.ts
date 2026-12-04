@@ -45,6 +45,20 @@ describe('Yida initialization actual service boundaries', () => {
   const clients: ReturnType<typeof createYidaInitializationClient>[] = []
   afterEach(() => { for (const client of clients.splice(0)) client.dispose() })
   const client = () => { const value = createYidaInitializationClient(); clients.push(value); return value }
+  it('sends a reviewed target without an organization and retains the other required evidence', async () => {
+    const value = client(), sample = payload()
+    const { organizationId: _organizationId, ...attestation } = sample.attestation
+    fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
+    fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await value.initialize({ ...sample, attestation })
+    expect(JSON.parse(fetchSpy.mock.calls[1][1].body).attestation).toEqual(attestation)
+  })
+  it.each([' SYN-ORG', 'SYN-ORG ', 'x'.repeat(129), null])('rejects an invalid supplied organization ID before POST (%#)', async organizationId => {
+    const value = client(), sample = payload()
+    fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
+    const input = { ...sample, attestation: { ...sample.attestation, organizationId } }
+    await expect(value.initialize(input as YidaInitializationInput)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT_INVALID' })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
   it('requires explicit ready GET, consumes it once, and blocks concurrent/repeated POST', async () => {
     const value = client(); await expect(value.initialize(payload())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
     fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
@@ -126,7 +140,7 @@ function memoryService(anchor: string, replacement: string) {
 }
 describe('actual service guard-removal negative probes', () => {
   it.each([
-    { name: 'closed extra fields', anchor: ' || Object.keys(row).some(key => !keys.includes(key))', replacement: '', data: { ...ready(), material } },
+    { name: 'closed extra fields', anchor: ' || Object.keys(row).some(key => !keys.includes(key) && !optional.includes(key))', replacement: '', data: { ...ready(), material } },
     { name: 'canSend false', anchor: 'row.canSend !== false || row.tokenIssued !== false || row.externalWriteAttempted !== false', replacement: 'row.tokenIssued !== false || row.externalWriteAttempted !== false', data: { ...ready(), canSend: true } },
     { name: 'tokenIssued false', anchor: 'row.canSend !== false || row.tokenIssued !== false || row.externalWriteAttempted !== false', replacement: 'row.canSend !== false || row.externalWriteAttempted !== false', data: { ...ready(), tokenIssued: true } },
     { name: 'externalWrite false', anchor: 'row.canSend !== false || row.tokenIssued !== false || row.externalWriteAttempted !== false', replacement: 'row.canSend !== false || row.tokenIssued !== false', data: { ...ready(), externalWriteAttempted: true } },

@@ -61,8 +61,8 @@ describe('宜搭表单配置 — four operator steps', () => {
   async function choose(id: string, value: string) { const node = q<HTMLSelectElement>(id); node.value = value; node.dispatchEvent(new Event('change')); await flush() }
   async function check(id: string) { const node = q<HTMLInputElement>(id); node.checked = true; node.dispatchEvent(new Event('change')); await flush() }
   async function click(id: string) { q<HTMLButtonElement>(id).click(); await flush() }
-  async function fillStep1() {
-    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01'); await type('organization', 'SYN-ORG')
+  async function fillStep1(organization = 'SYN-ORG') {
+    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01'); await type('organization', organization)
     for (const [key, value] of Object.entries(secrets)) await type(key, key === 'userId' ? value : `${value}\n`)
   }
   async function testOk(fields = yidaFields) {
@@ -71,7 +71,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   }
   const sentBody = (call: number) => JSON.parse(fetchSpy.mock.calls[call][1].body as string)
 
-  it('reads the server status by itself on open, shows four steps and no internal step, and marks all seven inputs required', async () => {
+  it('reads server status on open, shows four steps, and marks only the six required inputs', async () => {
     await mount()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
     expect(fetchSpy.mock.calls[0][0]).toBe(endpoint)
@@ -80,10 +80,12 @@ describe('宜搭表单配置 — four operator steps', () => {
     const text = root!.textContent ?? ''
     for (const gone of ['手动 GET', '选合同', '生成并存档规则草稿', '打开本地初始化']) expect(text).not.toContain(gone)
     expect(absent('preview-mode')).toBe(true)
-    for (const id of ['app-type', 'form-uuid', 'organization', 'appKey', 'appSecret', 'systemToken', 'userId']) {
+    for (const id of ['app-type', 'form-uuid', 'appKey', 'appSecret', 'systemToken', 'userId']) {
       expect(q<HTMLInputElement>(id).required).toBe(true)
       expect(q<HTMLInputElement>(id).closest('label')?.textContent).toContain('*')
     }
+    expect(q<HTMLInputElement>('organization').required).toBe(false)
+    expect(q('organization').closest('label')?.textContent).toContain('选填')
     expect(q('status').textContent).toContain('服务器已就绪')
     expect(absent('status-retry')).toBe(true)
   })
@@ -167,10 +169,10 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q<HTMLInputElement>('map-target-0').tagName).toBe('INPUT')
   })
 
-  it('mapping → preview → 保存启用: one POST with the v2 seven-key contract, trimmed credentials and an auto-archived rule draft', async () => {
+  it.each(['SYN-ORG', '', '  '])('maps, previews and saves the v2 seven-key contract with organization input %j', async organization => {
     const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:synthetic'), revokeObjectURL: vi.fn() }))
-    await mount(); await fillStep1(); await testOk()
+    await mount(); await fillStep1(organization); await testOk()
     const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
     expect(absent('map-issues')).toBe(true)
     expect(q<HTMLButtonElement>('run').disabled).toBe(false)
@@ -185,7 +187,8 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(fetchSpy.mock.calls[2][0]).toBe(endpoint)
     expect(Object.keys(body)).toEqual(['commandId', 'material', 'draft', 'attestation'])
     expect(body.material).toEqual(secrets)
-    expect(body.attestation).toEqual({ kind: 'owner-reviewed-target', reviewRef: 'SYN-REVIEW', organizationId: 'SYN-ORG', executionIdentity: 'SYN-USER' })
+    expect(body.attestation).toEqual({ kind: 'owner-reviewed-target', reviewRef: 'SYN-REVIEW',
+      ...(organization.trim() ? { organizationId: organization } : {}), executionIdentity: 'SYN-USER' })
     expect(body.draft.config).toMatchObject({ version: 2, intent: 'create', target: { appType: 'APP_SYN01', formUuid: 'FORM-SYN-01' },
       businessKey: ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode'], emptyKeyFields: ['parentCode'] })
     expect(body.draft.allocation).toEqual({ mode: 'original' })

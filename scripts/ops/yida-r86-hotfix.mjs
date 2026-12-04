@@ -19,8 +19,21 @@ export const baseline = Object.freeze({
   [ownerRoute]: 'ed8d58d756f94625dfaa02efef899ac4430d54a15865c6ce4d62e27746601705',
   [index]: 'fbab7ea0f22ee88a081753314c19ff570e1c2d7db5fd6f9f6b9e87c70afc117a',
 })
-const serverFiles = [probe, runtime, ownerRoute]
-const controls = [...serverFiles, index]
+// The second patch applies to the installed form-compat release. All replaced files are pinned.
+export const optionalOrgBaseline = Object.freeze({
+  [ownerRoute]: '582a1e1a2b24591424fee8929f5275221a9fb84217c09eb03023102f0d1ed877',
+  'packages/core-backend/dist/src/integration/yida-initialization-runtime.js': '3264d66750825d8ca34ebb35cc7cde3ff4166f26778570382e980983b9a1c9da',
+  'packages/core-backend/dist/src/integration/yida-send-approval-service.js': '370f8ca911b8d208236a697884c98887e3e49943617c39a68071e39bce1d7200',
+  'plugins/plugin-integration-core/lib/yida-send-authority-primitives.mjs': 'ebd74bed276a438b93c539ab022bd6a6c0a4ac7e45101fa68e88feb2a0e2d2ad',
+  'plugins/plugin-integration-core/lib/yida-initialization-producer.mjs': '347dbcbbfe40ced0d829ad157c02ae44b92faeaecb42b695ead878a42da08681',
+  'plugins/plugin-integration-core/lib/yida-approved-target-store.mjs': 'ef570f20a0036b681564b8390d34d9b303165c78688d7c7bfeba1acf70f2dac3',
+  [index]: '4190e95a062a499ddd2605fb72cc74c351a069ec3009467ef053a580d6c6630b',
+})
+function releaseBaseline(version) {
+  if (version === 1) return baseline
+  if (version === 2) return optionalOrgBaseline
+  throw new Error('Unknown hotfix version')
+}
 const script = fileURLToPath(import.meta.url)
 const helper = 'web-dist-retain-assets.mjs'
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
@@ -68,7 +81,8 @@ function publish(from, to, hash, createOnly = false) {
   }
 }
 
-export function buildBundle(staging, out) {
+export function buildBundle(staging, out, version = 1) {
+  const controls = Object.keys(releaseBaseline(version))
   staging = fs.realpathSync.native(staging)
   out = path.resolve(out)
   if (out.toLowerCase().startsWith((path.join(staging, dist) + path.sep).toLowerCase())) throw new Error('Bundle directory must be outside the web dist')
@@ -79,15 +93,16 @@ export function buildBundle(staging, out) {
   for (const rel of Object.keys(files)) copyNew(path.join(staging, rel), path.join(out, 'payload', rel))
   copyNew(script, path.join(out, path.basename(script)))
   copyNew(path.join(path.dirname(script), helper), path.join(out, helper))
-  fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ version: 1, files }, null, 2) + '\n')
+  fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ version, files }, null, 2) + '\n')
 }
 
 function readPackage(bundle) {
   const payload = path.join(bundle, 'payload')
   const { version, files } = JSON.parse(fs.readFileSync(regularFile(path.join(bundle, 'manifest.json')), 'utf8'))
+  const controls = Object.keys(releaseBaseline(version))
   const assets = assetFiles(payload)
   const paths = [...controls, ...assets]
-  if (version !== 1 || !assets.length || !files || Object.keys(files).length !== paths.length) throw new Error('Invalid patch manifest')
+  if (!assets.length || !files || Object.keys(files).length !== paths.length) throw new Error('Invalid patch manifest')
   for (const rel of paths) {
     if (!Object.hasOwn(files, rel) || !/^[0-9a-f]{64}$/.test(files[rel])) throw new Error('Invalid manifest entry: ' + rel)
     expectedHash(path.join(payload, rel), files[rel])
@@ -95,7 +110,7 @@ function readPackage(bundle) {
   const html = fs.readFileSync(path.join(payload, index), 'utf8')
   const entry = /<script\b[^>]*\bsrc=["'](?:\.?\/)?assets\/([^"'?#]+)["']/i.exec(html)
   if (!entry || !assets.includes(dist + '/assets/' + entry[1])) throw new Error('Missing packaged entry script referenced by index.html')
-  return { files, payload, assets }
+  return { version, controls, files, payload, assets }
 }
 
 async function restartAndCheck(port) {
@@ -126,13 +141,16 @@ async function acquireLock(root) {
   return server
 }
 
-export async function applyHotfix({ mode, bundle, root, port = 8900, dryRun = false, before = baseline, restart = restartAndCheck }) {
+export async function applyHotfix({ mode, bundle, root, port = 8900, dryRun = false, before, restart = restartAndCheck }) {
   if (!['check', 'install', 'rollback'].includes(mode)) throw new Error('Unknown hotfix operation')
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
   root = fs.realpathSync.native(root)
-  const { files, payload, assets } = readPackage(bundle)
+  const { version, controls, files, payload, assets } = readPackage(bundle)
+  before ??= releaseBaseline(version)
+  const serverFiles = controls.filter(rel => rel !== index)
   const backups = path.join(root, 'output', 'hotfix-backup')
-  const backup = path.join(backups, 'r86-yida-7063-' + files[index].slice(0, 12))
+  const prefix = version === 1 ? 'r86-yida-7063-' : 'r86-yida-optional-org-'
+  const backup = path.join(backups, prefix + files[index].slice(0, 12))
   function guard(rollback) {
     if (rollback && !fs.existsSync(backup)) throw new Error('Missing hotfix backup: ' + backup)
     for (const rel of controls) {
@@ -195,8 +213,8 @@ export async function applyHotfix({ mode, bundle, root, port = 8900, dryRun = fa
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) {
   try {
     const [mode, ...args] = process.argv.slice(2)
-    if (mode === 'build' && args.length === 2) {
-      buildBundle(...args)
+    if (['build', 'build-optional-org'].includes(mode) && args.length === 2) {
+      buildBundle(args[0], args[1], mode === 'build' ? 1 : 2)
       console.log('Patch bundle prepared: ' + path.resolve(args[1]))
     } else {
       const dryRun = args.at(-1) === '--dry-run'

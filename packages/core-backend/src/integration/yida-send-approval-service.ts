@@ -794,7 +794,8 @@ function createApprovalInternals({ database, security, context, primitives, mult
       const result = await executionPrimitives.previewInTransaction!(trx, targeted({ operationId, rowKey }, targetRef, bound))
       const view = record(result, ['operationId', 'rowKey', 'planDigest', 'rowPayloadDigest', 'target', 'payload',
         'policy', 'canSend', 'externalWriteAttempted'])
-      const target = record(view.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'organizationId', 'appType', 'formUuid'])
+      const requiredTargetKeys = ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'appType', 'formUuid']
+      const target = record(view.target, [...requiredTargetKeys, 'organizationId'], requiredTargetKeys)
       const policy = record(view.policy, ['intent', 'maxAttempts', 'maxTtlMs', 'requiresExplicitConfirmation', 'unknownMustNotRetry'])
       if (!Object.isFrozen(result) || view.operationId !== operationId || view.rowKey !== rowKey
         || view.canSend !== false || view.externalWriteAttempted !== false || target.targetRef !== targetRef
@@ -802,7 +803,8 @@ function createApprovalInternals({ database, security, context, primitives, mult
         || policy.intent !== 'create' || policy.maxAttempts !== 1 || policy.maxTtlMs !== MAX_TTL
         || policy.requiresExplicitConfirmation !== true || policy.unknownMustNotRetry !== true) fail('UNAVAILABLE')
       digest(view.planDigest); digest(view.rowPayloadDigest)
-      for (const key of ['targetRef', 'reviewRef', 'organizationId', 'appType', 'formUuid']) id(target[key])
+      for (const key of ['targetRef', 'reviewRef', 'appType', 'formUuid']) id(target[key])
+      if (Object.hasOwn(target, 'organizationId')) id(target.organizationId)
       if (!view.payload || typeof view.payload !== 'object' || Array.isArray(view.payload)
         || types.isProxy(view.payload) || !Object.isFrozen(view.payload)) fail('UNAVAILABLE')
       canonical(result)

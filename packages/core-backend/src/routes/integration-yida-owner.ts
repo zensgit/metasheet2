@@ -178,13 +178,14 @@ function draft(value: unknown) {
 }
 function preview(value: unknown) {
   const row = record(value, ['operationId', 'rowKey', 'planDigest', 'rowPayloadDigest', 'target', 'payload', 'policy', 'canSend', 'externalWriteAttempted'])
-  const target = record(row.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'organizationId', 'appType', 'formUuid'])
+  const target = record(row.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'appType', 'formUuid'], ['organizationId'])
   const policy = record(row.policy, ['intent', 'maxAttempts', 'maxTtlMs', 'requiresExplicitConfirmation', 'unknownMustNotRetry'])
   if (target.identityKind !== 'owner-attested-single-target' || target.evidenceVersion !== 1
     || policy.intent !== 'create' || policy.maxAttempts !== 1 || policy.maxTtlMs !== 900000
     || policy.requiresExplicitConfirmation !== true || policy.unknownMustNotRetry !== true
     || row.canSend !== false || row.externalWriteAttempted !== false) fail()
-  for (const key of ['reviewRef', 'organizationId', 'appType', 'formUuid']) literalId(target[key])
+  for (const key of ['reviewRef', 'appType', 'formUuid']) literalId(target[key])
+  if (Object.hasOwn(target, 'organizationId')) literalId(target.organizationId)
   const payload = row.payload
   if (!payload || typeof payload !== 'object' || types.isProxy(payload) || Array.isArray(payload)) fail()
   const descriptors = Object.getOwnPropertyDescriptors(payload), entries = Reflect.ownKeys(descriptors)
@@ -252,9 +253,10 @@ function initializationInput(value: unknown) {
   if (allocation.mode === 'original') record(candidate.allocation, ['mode'])
   else if (!['equal_integer', 'equal_decimal_exact'].includes(String(allocation.mode))) fail()
   else record(candidate.allocation, ['mode', 'projects', 'projectField', 'quantityField'], ['quantityRounding'])
-  const attestation = record(parsed.attestation, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'])
+  const attestation = record(parsed.attestation, ['kind', 'reviewRef', 'executionIdentity'], ['organizationId'])
   if (attestation.kind !== 'owner-reviewed-target') fail()
-  for (const key of ['reviewRef', 'organizationId', 'executionIdentity']) literalId(attestation[key])
+  for (const key of ['reviewRef', 'executionIdentity']) literalId(attestation[key])
+  if (Object.hasOwn(attestation, 'organizationId')) literalId(attestation.organizationId)
   if (attestation.executionIdentity !== material.userId) fail()
   return { commandId: id(parsed.commandId), material, draft: candidate, attestation }
 }

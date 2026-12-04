@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { applyHotfix, baseline, buildBundle } from './yida-r86-hotfix.mjs'
+import { applyHotfix, baseline, buildBundle, optionalOrgBaseline } from './yida-r86-hotfix.mjs'
 
 const controls = Object.keys(baseline)
 const index = 'apps/web/dist/index.html'
@@ -12,7 +12,7 @@ const ownerRoute = 'packages/core-backend/dist/src/routes/integration-yida-owner
 const assets = 'apps/web/dist/assets/'
 const html = asset => '<script type="module" src="/assets/' + asset + '"></script>'
 
-function fixture(t) {
+function fixture(t, version = 1) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'yida-r86-test-'))
   t.after(() => {
     assert.equal(path.dirname(fs.realpathSync.native(temp)), fs.realpathSync.native(os.tmpdir()))
@@ -25,7 +25,7 @@ function fixture(t) {
     fs.writeFileSync(target, value)
   }
   const before = {}
-  for (const rel of controls) {
+  for (const rel of Object.keys(version === 1 ? baseline : optionalOrgBaseline)) {
     const old = rel === index ? html('old-11111111.js') : 'old-' + rel
     write(root, rel, old)
     before[rel] = createHash('sha256').update(old).digest('hex')
@@ -33,7 +33,7 @@ function fixture(t) {
   }
   write(root, assets + 'old-11111111.js', 'old asset')
   write(staging, assets + 'new-22222222.js', 'new asset')
-  buildBundle(staging, bundle)
+  buildBundle(staging, bundle, version)
   const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
   const run = (mode, options = {}) => applyHotfix({ root, bundle, before, mode, restart: async () => {}, ...options })
   return { root, bundle, run, read, write }
@@ -97,4 +97,18 @@ test('a modified payload cannot pass dry run', async t => {
   const { bundle, run, write } = fixture(t)
   write(path.join(bundle, 'payload'), index, 'tampered')
   await assert.rejects(run('check'), /hash mismatch/)
+})
+
+test('optional organization patch checks, installs and rolls back every affected runtime module', async t => {
+  const { read, run } = fixture(t, 2)
+  await run('check')
+  const { backup } = await run('install')
+  assert.match(path.basename(backup), /^r86-yida-optional-org-/)
+  for (const rel of Object.keys(optionalOrgBaseline).filter(key => key !== index)) {
+    assert.equal(read(rel), 'new-' + rel)
+    assert.equal(fs.readFileSync(path.join(backup, rel), 'utf8'), 'old-' + rel)
+  }
+  await run('rollback')
+  for (const rel of Object.keys(optionalOrgBaseline).filter(key => key !== index)) assert.equal(read(rel), 'old-' + rel)
+  assert.equal(read(index), html('old-11111111.js'))
 })

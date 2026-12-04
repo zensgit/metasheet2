@@ -12,7 +12,7 @@ export interface YidaInitializationInput {
   readonly commandId: string
   readonly material: YidaInitializationMaterial
   readonly draft: YidaOwnerDraftInput
-  readonly attestation: Readonly<{ kind: 'owner-reviewed-target'; reviewRef: string; organizationId: string; executionIdentity: string }>
+  readonly attestation: Readonly<{ kind: 'owner-reviewed-target'; reviewRef: string; organizationId?: string; executionIdentity: string }>
 }
 export interface YidaInitializationState {
   readonly commandId: string
@@ -95,10 +95,10 @@ export class YidaInitializationClientError extends Error {
 }
 type Row = Record<string, unknown>
 function invalid(): never { throw new YidaInitializationClientError('YIDA_INITIALIZATION_RESPONSE_INVALID') }
-function object(value: unknown, keys: readonly string[]): Row {
+function object(value: unknown, keys: readonly string[], optional: readonly string[] = []): Row {
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid()
   const row = value as Row
-  if (keys.some(key => !Object.prototype.hasOwnProperty.call(row, key)) || Object.keys(row).some(key => !keys.includes(key))) invalid()
+  if (keys.some(key => !Object.prototype.hasOwnProperty.call(row, key)) || Object.keys(row).some(key => !keys.includes(key) && !optional.includes(key))) invalid()
   return row
 }
 function canonical(value: unknown): string {
@@ -231,15 +231,20 @@ function input(value: unknown): YidaInitializationInput {
     for (const key of ['appKey', 'appSecret', 'systemToken']) credential(material[key], 4096)
     // userId keeps its own rule: it must equal executionIdentity, whose canonical() check refuses padding.
     if (typeof material.userId !== 'string' || !material.userId.trim() || material.userId.length > 128) invalid()
-    const reviewed = object(row.attestation, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'])
+    const reviewed = object(row.attestation, ['kind', 'reviewRef', 'executionIdentity'], ['organizationId'])
     if (reviewed.kind !== 'owner-reviewed-target' || reviewed.executionIdentity !== material.userId) invalid()
+    let organizationId: string | undefined
+    if (Object.hasOwn(reviewed, 'organizationId')) {
+      if (typeof reviewed.organizationId !== 'string') invalid()
+      if (reviewed.organizationId.trim()) organizationId = canonical(reviewed.organizationId)
+    }
     const fixedDraft = object(row.draft, ['config', 'rowsText', 'allocation'])
     if (typeof fixedDraft.rowsText !== 'string' || new TextEncoder().encode(fixedDraft.rowsText).length > 128 * 1024) invalid()
     const config = fixedDraft.config as Row | null
     if (!config || config.version !== 2 || config.intent !== 'create') invalid()
     const result = { commandId: uuid(row.commandId), material: { appKey: material.appKey, appSecret: material.appSecret, systemToken: material.systemToken, userId: material.userId },
       draft: fixedDraft, attestation: { kind: 'owner-reviewed-target', reviewRef: canonical(reviewed.reviewRef),
-        organizationId: canonical(reviewed.organizationId), executionIdentity: canonical(reviewed.executionIdentity) } }
+        ...(organizationId === undefined ? {} : { organizationId }), executionIdentity: canonical(reviewed.executionIdentity) } }
     const text = JSON.stringify(result)
     if (new TextEncoder().encode(text).length > maximumBodyBytes) invalid()
     // Detach, but never trim/normalize any material string. The host replays the actual draft.

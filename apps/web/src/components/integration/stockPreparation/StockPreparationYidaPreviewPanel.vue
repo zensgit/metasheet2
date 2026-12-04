@@ -19,11 +19,11 @@
       <div class="sp-yida-setup__grid">
         <label>appType（宜搭应用编码）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="appType" data-testid="sp-yida-app-type" autocomplete="off" required aria-required="true" @change="rememberSystemTokenApp"></label>
         <label>formUuid（表单 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="formUuid" data-testid="sp-yida-form-uuid" autocomplete="off" required aria-required="true"></label>
-        <label>organizationId（钉钉组织 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" required aria-required="true" @input="setText('organization', $event)"></label>
+        <label>organizationId（钉钉组织 ID，选填）<input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" @input="setText('organization', $event)"></label>
         <label v-for="field in secretFields" :key="field">{{ field }}<span class="sp-yida-setup__req" aria-hidden="true">*</span><input type="password" :value="material[field]" :data-testid="`sp-yida-${field}`" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial(field, $event)" @paste="pasteMaterial(field, $event)"></label>
         <label>userId（执行人钉钉 userId）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="material.userId" data-testid="sp-yida-userId" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial('userId', $event)"></label>
       </div>
-      <p class="sp-yida-setup__note">带 * 的七项都必填。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
+      <p class="sp-yida-setup__note">带 * 的六项必填。appKey、appSecret、systemToken 会自动去掉首尾空白和换行。中间含空白或不可见字符时无法提交。</p>
       <p v-if="blockedFields.length > 0" data-testid="sp-yida-material-hint">{{ blockedFields.join('、') }} 去掉首尾空白后仍含空白、换行或不可见字符，本页不会发送；请从原处重新复制。</p>
       <button type="button" data-testid="sp-yida-connection-test" :disabled="!mayTestConnection" @click="testConnection">测试连接{{ formFieldsReadOn ? '并读取表单字段' : '' }}</button>
       <p v-if="connectionTestBlockedReason" data-testid="sp-yida-connection-blocked">暂不能测试：{{ connectionTestBlockedReason }}</p>
@@ -502,7 +502,7 @@ const ruleArchiveText = ref(''), archivedName = ref('')
 const saveBlockedReason = computed(() => {
   if (!state.value || uncertain.value) return '服务器状态还没确认。'
   if (state.value.status !== 'ready') return ''
-  if (!appType.value.trim() || !formUuid.value.trim() || !organizationId.value) return '第 1 步的表单信息没有填完。'
+  if (!appType.value.trim() || !formUuid.value.trim()) return '第 1 步的表单信息没有填完。'
   if (!(['appKey', 'appSecret', 'systemToken', 'userId'] as const).every(field => material[field].trim().length > 0)) return '第 1 步的四项凭据没有填完。'
   if (blockedFields.value.length > 0) return '有凭据含不可发送的字符。'
   if (formReadBlocksPreview.value) return '请在第 1 步成功读取当前表单字段。'
