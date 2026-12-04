@@ -386,8 +386,10 @@ describe('YiDa connection test — form-definition read (HTTP contract)', () => 
     const current = { 'x-metasheet-yida-form-read-version': '2' }
     expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value, current))
       .toEqual({ status: 200, result: { ok: true, data: view } })
-    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value))
-      .toEqual({ status: 200, result: { ok: true, data: { ...base(), formRead: { outcome: 'upstream_rejected', fields: [] } } } })
+    const legacy = { status: 200, result: { ok: true, data: { ...base(), formRead: { outcome: 'upstream_rejected', fields: [] } } } }
+    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value)).toEqual(legacy)
+    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value,
+      { 'x-metasheet-yida-form-read-version': '3' })).toEqual(legacy)
     for (const bad of [
       { ...rejection, message: 'synthetic-upstream-message' },
       { ...rejection, category: 'other' },
