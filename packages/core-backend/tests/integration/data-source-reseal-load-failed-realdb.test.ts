@@ -758,7 +758,7 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
       expect(rejected).toEqual([])
       expect(statements).toHaveLength(TABLES.length + report.stores.length - 2)
       expect(by['dingtalk_group_destinations.webhook_url']).toMatchObject({ status: 'ok', encrypted: 2, undecryptable: 1 })
-      expect(degraded.totals).toMatchObject({ encrypted: 31, undecryptable: 15 + approvedTargetUndecryptable, missing: 2, unreadable: 0 })
+      expect(degraded.totals).toMatchObject({ encrypted: 33, undecryptable: 16 + approvedTargetUndecryptable, missing: 2, unreadable: 0 })
 
       const serialized = JSON.stringify([report, degraded])
       for (const secret of [...sealed, SECRET.secondPassword, SECRET.username, 'MARKER', CURRENT.key, PREVIOUS.key]) {
