@@ -13,7 +13,6 @@
  * (422) → member rows → pure transition (the §4.6 org lookup feeds `applyAddMember`, and follows
  * `applyTransferOwner` when the transfer changes something) → write and event.
  */
-import { transaction } from '../db/pg'
 import {
   applyAddMember,
   applyArchive,
@@ -61,6 +60,7 @@ import {
   parseTaskPage,
   plainDb,
   withOrgStructure,
+  withTaskReadSnapshot,
   type Db,
   type Row,
 } from './task-records'
@@ -384,8 +384,7 @@ async function readListPage<T>(
   read: (db: Db, page: TaskPageParams) => Promise<T>,
 ): Promise<T> {
   if (!isPrintableId(input.listId)) fail(404, 'NOT_FOUND')
-  return transaction(async (db) => {
-    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+  return withTaskReadSnapshot(async (db) => {
     const list = await loadMemberList(db, input)
     assertListAction(list, input.actorId, 'view')
     return read(db, parseTaskPage(input.query))
@@ -715,24 +714,18 @@ async function writeTaskItemEvent(
  * first (404), then the page is parsed (422); no org claim is 404 at the route. The order is the
  * task page order (`TASK_PAGE_SORT_KEY`); `total` is the unpaged count under the same condition.
  */
-export async function listTaskListItems(input: {
-  orgId: string
-  actorId: string
-  listId: string
-  query: { limit?: unknown; offset?: unknown }
-}): Promise<{ items: Row[]; total: number }> {
-  const list = await loadMemberList(plainDb, input)
-  assertListAction(list, input.actorId, 'view')
-  const page = parseTaskPage({ limit: input.query.limit, offset: input.query.offset })
-  const cond = buildTaskInListCondition({ listIdParam: input.listId, orgParam: input.orgId })
-  const n = cond.params.length + 1
-  const rows = await plainDb.query(
-    `SELECT id, title, status, completion_mode, created_by, due_at FROM tasks WHERE ${cond.sql}
-     ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $${n} OFFSET $${n + 1}`,
-    [...cond.params, page.limit, page.offset],
-  )
-  const counted = await plainDb.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
-  return { items: rows.rows, total: Number(counted.rows[0]?.n ?? 0) }
+export async function listTaskListItems(input: TaskListPageInput): Promise<{ items: Row[]; total: number }> {
+  return readListPage(input, async (db, page) => {
+    const cond = buildTaskInListCondition({ listIdParam: input.listId, orgParam: input.orgId })
+    const n = cond.params.length + 1
+    const rows = await db.query(
+      `SELECT id, title, status, completion_mode, created_by, due_at FROM tasks WHERE ${cond.sql}
+       ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $${n} OFFSET $${n + 1}`,
+      [...cond.params, page.limit, page.offset],
+    )
+    const counted = await db.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
+    return { items: rows.rows, total: Number(counted.rows[0]?.n ?? 0) }
+  })
 }
 
 /**

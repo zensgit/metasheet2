@@ -14,6 +14,7 @@
 import express from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { query, transaction } from '../../src/db/pg'
 import { buildTaskScopeCondition, TASK_VIEWS } from '../../src/tasks/task-access'
 import { usePinnedServer } from '../utils/pinned-server'
 
@@ -22,20 +23,21 @@ const state = vi.hoisted(() => ({
   count: '0',
 }))
 
-vi.mock('../../src/db/pg', () => ({
-  query: vi.fn(async (sql: string, params?: unknown[]) => {
+vi.mock('../../src/db/pg', () => {
+  async function record(sql: string, params?: unknown[]) {
     state.calls.push({ sql, params })
     if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: state.count }] }
     return { rows: [] }
-  }),
-  transaction: vi.fn(async () => {
-    throw new Error('no transaction expected on a list read')
-  }),
-}))
+  }
+  return {
+    query: vi.fn(record),
+    transaction: vi.fn(async (read: (db: { query: typeof record }) => Promise<unknown>) => read({ query: record })),
+  }
+})
 
 vi.mock('../../src/middleware/auth', () => {
   const authenticate = (req: express.Request, _res: express.Response, next: express.NextFunction) => {
-    ;(req as unknown as { user: unknown }).user = { id: 'usr_g2', sub: 'usr_g2' }
+    (req as unknown as { user: unknown }).user = { id: 'usr_g2', sub: 'usr_g2' }
     ;(req as unknown as { authenticatedTenantId: string }).authenticatedTenantId = 'org_g2'
     next()
   }
@@ -59,9 +61,18 @@ const CLAUSE = {
 } as const
 
 beforeEach(() => {
+  vi.clearAllMocks()
   state.calls = []
   state.count = '0'
 })
+
+function snapshotReads() {
+  expect(query).not.toHaveBeenCalled()
+  expect(transaction).toHaveBeenCalledTimes(1)
+  expect(state.calls).toHaveLength(3)
+  expect(state.calls[0].sql).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+  return state.calls.slice(1)
+}
 
 function whereOf(sql: string): string {
   const at = sql.indexOf(' WHERE ')
@@ -155,8 +166,7 @@ describe('G2-core route: GET /api/tasks?status=', () => {
     const res = await request(pinned.url()).get('/api/tasks').query({ view: 'created', status })
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ items: [], total: 7 })
-    expect(state.calls).toHaveLength(2)
-    for (const call of state.calls) expect(whereOf(call.sql).endsWith(CLAUSE[status])).toBe(true)
+    for (const call of snapshotReads()) expect(whereOf(call.sql).endsWith(CLAUSE[status])).toBe(true)
   })
 
   it('g2core|route|absent and `all` send the same statements', async () => {
@@ -282,23 +292,23 @@ describe('search service: list and total share one title clause', () => {
 })
 
 describe('search route: GET /api/tasks?q=', () => {
-  it('search|route|list and total read with the same clause and bind', async () => {
+  it('search|route|an empty page keeps the filtered total from its snapshot', async () => {
     state.count = '3'
     const res = await request(pinned.url()).get('/api/tasks').query({ view: 'created', status: 'open', q: ' alpha ', limit: '2', offset: '4' })
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ items: [], total: 3 })
-    expect(state.calls).toHaveLength(2)
+    const reads = snapshotReads()
     const base = buildTaskScopeCondition({ view: 'created', actorParam: ME, orgParam: ORG })
-    for (const call of state.calls) expect(whereOf(call.sql)).toBe(`${base.sql}${CLAUSE.open}${SEARCH(3)}`)
-    expect(state.calls[0].params).toEqual([ME, ORG, '%alpha%', 2, 4])
-    expect(state.calls[1].params).toEqual([ME, ORG, '%alpha%'])
+    for (const call of reads) expect(whereOf(call.sql)).toBe(`${base.sql}${CLAUSE.open}${SEARCH(3)}`)
+    expect(reads[0].params).toEqual([ME, ORG, '%alpha%', 2, 4])
+    expect(reads[1].params).toEqual([ME, ORG, '%alpha%'])
   })
 
   it('search|route|without q the statements are the ones sent before search', async () => {
     await request(pinned.url()).get('/api/tasks').query({ view: 'assigned', status: 'done' })
-    expect(state.calls).toHaveLength(2)
-    for (const call of state.calls) expect(call.sql).not.toContain('ILIKE')
-    expect(state.calls[1].params).toEqual([ME, ORG])
+    const reads = snapshotReads()
+    for (const call of reads) expect(call.sql).not.toContain('ILIKE')
+    expect(reads[1].params).toEqual([ME, ORG])
   })
 
   it.each([

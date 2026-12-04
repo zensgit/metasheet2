@@ -248,8 +248,8 @@ describe('G2-core negative controls (source mutants)', () => {
     const want = expected(view, 'open')
     runSourceMutant(
       RECORDS_FILE,
-      'status?: string; q?: string }): Promise<number> {\n  const cond = taskViewCondition(input)',
-      "status?: string; q?: string }): Promise<number> {\n  const cond = taskViewCondition({ ...input, status: 'all' })",
+      'return readTaskCount(plainDb, taskViewCondition(input))',
+      "return readTaskCount(plainDb, taskViewCondition({ ...input, status: 'all' }))",
       `
       const { listTasks, countTasks } = await import(${JSON.stringify(RECORDS_FILE)})
       const rows = await listTasks({ orgId: ${JSON.stringify(orgId)}, actorId: ${JSON.stringify(me.userId)}, view: ${JSON.stringify(view)}, status: 'open' })
@@ -266,12 +266,12 @@ describe('G2-core negative controls (source mutants)', () => {
     )
   }, 180000)
 
-  it('g2core|nc3|the route passing the status to the list only: the HTTP total goes red', () => {
+  it('g2core|nc3|applying status to the page items only: the HTTP total goes red', () => {
     const want = expected(view, 'done')
     runSourceMutant(
-      ROUTES_FILE,
-      'const total = await countTasks({ orgId: org, actorId: actorId(req), view, status, q })',
-      'const total = await countTasks({ orgId: org, actorId: actorId(req), view, q })',
+      RECORDS_FILE,
+      'const total = await readTaskCount(db, cond)',
+      "const total = await readTaskCount(db, taskViewCondition({ ...input, status: 'all' }))",
       `
       process.env.TASKS_ENABLED = 'true'
       const express = (await import(${JSON.stringify(EXPRESS_PATH)})).default
@@ -297,8 +297,8 @@ describe('G2-core negative controls (source mutants)', () => {
     const want = expected(view, 'done')
     runSourceMutant(
       ROUTES_FILE,
-      'const items = await listTasks({ orgId: org, actorId: actorId(req), view, status, q, page })',
-      'const items = await listTasks({ orgId: org, actorId: actorId(req), view, q, page })',
+      'listTasksPage({ orgId: org, actorId: actorId(req), view, status, q, page })',
+      'listTasksPage({ orgId: org, actorId: actorId(req), view, q, page })',
       `
       process.env.TASKS_ENABLED = 'true'
       const express = (await import(${JSON.stringify(EXPRESS_PATH)})).default
@@ -548,12 +548,12 @@ describe('search on GET /api/tasks', () => {
     expect(plain.body.items.length).toBeGreaterThan(0)
   })
 
-  it('search|nc5|the route passing q to the list only: the HTTP total goes red', () => {
+  it('search|nc5|applying q to the page items only: the HTTP total goes red', () => {
     const want = searchExpected('any_role', 'all', holdsWord)
     runSourceMutant(
-      ROUTES_FILE,
-      'const total = await countTasks({ orgId: org, actorId: actorId(req), view, status, q })',
-      'const total = await countTasks({ orgId: org, actorId: actorId(req), view, status })',
+      RECORDS_FILE,
+      'const total = await readTaskCount(db, cond)',
+      'const total = await readTaskCount(db, taskViewCondition({ ...input, q: undefined }))',
       `
       process.env.TASKS_ENABLED = 'true'
       const express = (await import(${JSON.stringify(EXPRESS_PATH)})).default
