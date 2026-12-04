@@ -1,6 +1,8 @@
 # R86 宜搭读表修复与验证
 
-适用于已安装 #7062 热修的 R86 备料工作台。修复前，两张表都能取得钉钉令牌，但读取表单字段时遇到不同问题。现场验收需要分别测试两张表，并确认字段能进入映射步骤。
+适用于已安装 #7062 热修的 R86 备料工作台。2026-12-04 现场只读复测，旧备料表成功读取 26 个字段，19 个可映射。新表用原参数取得钉钉令牌，宜搭仍以 HTTP 400 拒绝读取。新应用专属令牌尚未取得，使用正确凭据时的结果待验证。
+
+[GitHub 修复包、校验文件和本文下载](https://github.com/zensgit/metasheet2/releases/tag/r86-yida-form-compat-20261204) · [源代码 PR #7075](https://github.com/zensgit/metasheet2/pull/7075)
 
 ## 修复前的结果
 
@@ -23,12 +25,19 @@ R86 基线为 `cdd1f7bcc`，现场 #7062 热修对应 `94e0632b0`，通用分支
 | `568a84304` | 解析器识别明确的中文控件类型，如“单行文本”“数字”“下拉单选”。未知展示名可计入读取结果，映射清单只列出支持的顶层控件。支持的五种为单行文本、多行文本、数字、下拉单选和单选。保存时服务端复核字段 ID、控件类型和映射值类型。 |
 | `719d9d2de` | 新页面只在读表的请求中声明回执版本 `2`，可显示具体错误。无版本或未知版本的请求收到旧结构，也能正常显示拒绝结果。两种客户端都经过完整的服务端校验。 |
 | `e55c97c2e` | 后端日志 `YIDA_CONNECTION_TEST_RESULT` 在成功时记录 `fieldCount`。识别到字段格式问题时记录固定枚举 `parseFailure`，例如 `component_type`、`duplicate_field_id` 或 `result_type`。运维人员可据此定位环节，无需复制原始应答。 |
+| `1ea594bcc` | 旧版定义接口可以返回缺少 `fieldId` 的条目。读取时跳过这些条目，保留有合法 ID 的字段与原有父级信息。如果非空列表里没有可用字段，仍报告解析失败。 |
+| `7e4e03194` | 工作台的测试按钮改用宜搭的 `GET /v1.0/yida/forms/formFields`。一次换令牌、一次读取同一表单的控件信息。原插件调用方式继续支持原定义接口。新路径从控件声明取机器类型，只将允许类型且状态为 `NORMAL` 的顶层控件列为候选。服务端同时记录字段总数和可映射数。 |
+| `c697366fe` | 某字段同时出现在子表的 `children` 和顶层列表时，排除它的顶层映射。服务端可以按数量区分缺少编辑状态和明确不可编辑的控件。 |
 
-中文控件与混合字段结构使用合成数据验证。旧表曾返回 HTTP 200，仅凭该状态无法断定现场一定遇到了中文控件。#7066 跟踪跨次配置复用已验证的应用连接。关闭面板后重新进入，仍要按页面提示填写。
+现场诊断把旧表此前的 HTTP 200 解析失败定位到 `field_id_missing`。修正后，同一旧表通过原定义接口读出 27 个字段，页面显示可映射 0 个。两项计数的含义不同，后者要求同时具有受支持的控件类型和顶层字段身份。
+
+旧程序按已知组件 ID 为每条物料直接构造一组顶层字段。数量使用数字控件，项目号使用下拉控件，多项身份信息使用文本控件。工作台需要从目标表读取字段类型，才能在切换表单后继续校验映射。宜搭的组件信息接口使用“宜搭表单数据读权限”。[官方组件信息接口](https://open.dingtalk.com/document/development/get-form-field-information-based-on-form-uuid) · [跨次配置复用 issue #7066](https://github.com/zensgit/metasheet2/issues/7066)
 
 ## 本地复核
 
 从仓库根目录运行以下合成用例。插件用例验证已知与未知组件、子表和格式异常，后端用例核对保存门禁、新旧回执与日志，页面用例覆盖切表后的凭据状态和映射选项。安装器用例使用临时模拟安装目录。
+
+通用修复分支的专项回归共 565 项通过。前端 158 项、后端 374 项、插件与安装器 33 项。下列命令可复跑核心读表场景。
 
 ```powershell
 node --test plugins/plugin-integration-core/__tests__/yida-connection-probe-form.test.cjs
@@ -45,7 +54,19 @@ node --test scripts/ops/yida-r86-hotfix.test.mjs
 node scripts/ops/yida-r86-hotfix.mjs build "$CompiledTree" "$BundleDir"
 ```
 
-现场将整包解压至同一目录，在该目录用原 PM2 运行账号和原 `PM2_HOME` 执行。Node 需要支持原生 `fetch`，命令行需要能找到 PM2。以下命令使用默认的本地健康检查端口 `8900`。如端口不同，在安装根目录参数后追加实际端口。
+从发布页下载 ZIP 及同名 `.sha256` 文件。在下载目录运行以下 PowerShell 校验，再解压。
+
+```powershell
+$Zip = 'metasheet-r86-yida-form-compat.zip'
+$Expected = ((Get-Content -LiteralPath "$Zip.sha256" -Raw).Trim() -split '\s+')[0]
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash -ne $Expected) {
+  throw '修复包 SHA-256 不匹配'
+}
+Expand-Archive -LiteralPath $Zip -DestinationPath "$BundleDir"
+Set-Location -LiteralPath "$BundleDir"
+```
+
+在解压目录用原 PM2 运行账号和原 `PM2_HOME` 执行。Node 需要支持原生 `fetch`，命令行需要能找到 PM2。以下命令使用默认的本地健康检查端口 `8900`。如端口不同，在安装根目录参数后追加实际端口。
 
 ```powershell
 node yida-r86-hotfix.mjs check "$InstallDir"
@@ -71,8 +92,12 @@ node yida-r86-hotfix.mjs rollback "$InstallDir"
 
 ## 现场验收记录
 
+日期为 2026-12-04，时间使用 UTC+8。现场使用与 GitHub 发布文件相同的 ZIP，SHA-256 为 `031ca1ae44109de3dd069e17a03b4de2503e014582356ffa54b7b51d5434a5da`。R86 功能源提交为 `a94ff0bf8`。前端按 R86 原有根路径和 range-fill 编译配置构建，复建旧基线时 166 个文件与原包逐字节匹配。
+
 | 检查项 | 结果 |
 | --- | --- |
-| 热修包校验、安装与健康检查 | 待现场记录 |
-| 旧表读表与字段映射 | 待现场记录 |
-| 新表读表与字段映射 | 待现场记录 |
+| 热修包校验、安装与健康检查 | ZIP 传输前后 SHA-256 相同。现场回退过中间版本，经四文件基线检查后安装最终包。79 个交付文件哈希匹配，现场完整前端 166/166 匹配。前端入口和后端健康检查均为 HTTP 200。 |
+| 新表 · 11:24 | 钉钉签发令牌；宜搭读表返回 HTTP 400，`invalidParameter.parameter.accessKeyNotMatch`。旧页面能显示读表被拒，未再触发回执校验错误。用新应用自己当前的令牌复测后，才能确认该表的可映射字段。 |
+| 旧表 · 11:28 | 同一旧备料表成功返回 26 个字段，其中 19 个可映射。已打开的旧页面和服务端计数一致。服务端另记录 4 个顶层控件状态为非可编辑。 |
+
+27/0 和 26/19 来自同一旧表的两个不同元数据接口。前者是中间版本的组件定义列表，后者是最终版本的控件信息结果。这两次均仅读取元数据。现场验证止于获得可选映射目标，尚未逐项验收全部业务字段，也未保存配置、写入宜搭记录或触发发送。
