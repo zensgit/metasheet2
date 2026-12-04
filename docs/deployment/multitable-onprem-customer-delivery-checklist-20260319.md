@@ -174,8 +174,12 @@ sections 9a and 9b):
       `.sh` (bash + curl) run from the client LAN shows `fail=0` in its `SUMMARY` line, and the
       same run on the server itself is also `fail=0`. Attach both `SUMMARY` lines (they carry no
       host, address or token).
-- [ ] Any remaining `WARN` (for example a stripped `X-Request-ID`) is recorded here with the
-      request id and the time, for the network administrator.
+- [ ] At least the LAN run was made with `MULTITABLE_SELFCHECK_TOKEN` set, so check 5 reached the
+      JSON `404` and shows PASS. An anonymous run leaves check 5 at WARN
+      (`404_not_exercised_without_token`) and does not accept the error-page item.
+- [ ] Any remaining `WARN` (for example a stripped `X-Request-ID`, or checks 1-4 at
+      `reached_json_without_request_id`) is recorded here with the request id and the time, for
+      the network administrator.
 
 Default operator evidence to collect before final sign-off:
 

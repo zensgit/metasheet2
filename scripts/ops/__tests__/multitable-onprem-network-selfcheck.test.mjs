@@ -9,7 +9,9 @@
 //
 // The property the review on #6868 asked for explicitly: an unauthenticated request that gets the
 // server's own 401 JSON is a PASS (it reached the server, it was not reset), and no run ever
-// prints the base URL, host, port or token.
+// prints the base URL, host, port or token. "The server's own" is proven by X-Request-ID: each
+// request sends a fresh id and only an exact echo counts, so a WAF's JSON block page does not pass.
+// Without a token check 5 cannot reach the JSON 404 (the JWT gate answers 401 first): WARN.
 
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -58,32 +60,39 @@ const runners = [
 /**
  * Start the fixture in `mode`, wait for its port line, and hand the base URL to `fn`.
  * The fixture exits when its stdin closes, so the pipe is always ended.
+ * `host: '::1'` listens on the IPv6 loopback; if that is unavailable, `fn` gets
+ * `{ baseUrl: null, listenError }` and decides what it can still prove.
  */
-async function withFixture(mode, fn) {
+async function withFixture(mode, fn, { host = '127.0.0.1' } = {}) {
   const child = spawn(process.execPath, [fixtureServer], {
-    env: { ...process.env, SELFCHECK_FIXTURE_MODE: mode },
+    env: { ...process.env, SELFCHECK_FIXTURE_MODE: mode, SELFCHECK_FIXTURE_HOST: host },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   let stdout = ''
   let stderr = ''
+  // A fixture that could not listen has already exited: ending its stdin must not throw.
+  child.stdin.on('error', () => {})
   child.stdout.setEncoding('utf8')
   child.stderr.setEncoding('utf8')
   child.stderr.on('data', (chunk) => { stderr += chunk })
   try {
-    const port = await new Promise((resolve, reject) => {
+    const ready = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`fixture (${mode}) did not report a port: ${stderr}`)), 15000)
       child.stdout.on('data', (chunk) => {
         stdout += chunk
         if (!stdout.includes('\n')) return
         clearTimeout(timer)
-        resolve(JSON.parse(stdout.split('\n')[0]).port)
+        resolve(JSON.parse(stdout.split('\n')[0]))
       })
       child.on('exit', (code) => {
+        if (stdout.includes('\n')) return
         clearTimeout(timer)
         reject(new Error(`fixture (${mode}) exited early with code ${code}: ${stderr}`))
       })
     })
-    return await fn({ baseUrl: `http://127.0.0.1:${port}` })
+    if (ready.error) return await fn({ baseUrl: null, listenError: ready.code })
+    const hostPart = host.includes(':') ? `[${host}]` : host
+    return await fn({ baseUrl: `http://${hostPart}:${ready.port}` })
   } finally {
     child.stdin.end()
     child.kill()
@@ -128,6 +137,15 @@ function lineFor(lines, id) {
   return line
 }
 
+/** The HINT item number printed on the line right after check `id`'s line (null when none). */
+function hintAfter(stdout, id) {
+  const outputLines = stdout.split(/\r?\n/)
+  const index = outputLines.findIndex((line) => new RegExp(`^(PASS|FAIL|WARN|SKIP) ${id} `).test(line))
+  assert.ok(index > -1, `check ${id} did not print a line`)
+  const match = (outputLines[index + 1] ?? '').match(/^HINT item (\d+) /)
+  return match ? match[1] : null
+}
+
 function summaryOf(stdout) {
   const line = stdout.split(/\r?\n/).find((entry) => entry.startsWith('SUMMARY '))
   assert.ok(line, 'the run must end with a SUMMARY line')
@@ -144,6 +162,7 @@ function assertNoSecrets(output, { baseUrl, token = TOKEN }) {
   assert.ok(!output.includes(baseUrl), 'the base URL must not be printed')
   assert.ok(!output.includes('127.0.0.1'), 'the host must not be printed')
   assert.ok(!output.includes('localhost'), 'the host must not be printed')
+  assert.ok(!output.includes('::1'), 'the host must not be printed')
   assert.ok(!output.includes(token), 'the token must not be printed')
   assert.ok(!/https?:\/\//.test(output), 'no address of any kind may be printed')
   const port = baseUrl.match(/:(\d+)$/)[1]
@@ -172,7 +191,10 @@ for (const runner of runners) {
       for (const line of lines) {
         assert.equal(line.verdict, 'PASS', `check ${line.id} must PASS on a healthy server: ${line.reason}`)
       }
-      assert.match(lineFor(lines, 5).reason, /NOT_FOUND/, 'with a token the reserved path answers the JSON 404')
+      assert.equal(lineFor(lines, 5).reason, 'error_envelope_NOT_FOUND_404', 'with a token the reserved path answers the JSON 404')
+      for (const id of [1, 2, 3, 4]) {
+        assert.match(lineFor(lines, id).reason, /reached_server/, `check ${id} passes only on the echoed X-Request-ID`)
+      }
       assert.equal(lineFor(lines, 1).status, 200)
       const summary = summaryOf(result.stdout)
       assert.equal(summary.fail, 0)
@@ -204,19 +226,13 @@ for (const runner of runners) {
         assert.match(hint, /multitable-windows-onprem-easy-start-20260319\.md section 9a/)
       }
       // The HINT right after a FAIL names the docs item to raise: a reset DELETE is the method rule
-      // (1), a reset script/SQL body the content rule (2), a rewritten error body the error-page
-      // rule (3) whichever check saw it.
-      const hintAfter = (id) => {
-        const outputLines = result.stdout.split(/\r?\n/)
-        const index = outputLines.findIndex((line) => line.startsWith(`FAIL ${id} `))
-        assert.ok(index > -1 && outputLines[index + 1]?.startsWith('HINT item '), `FAIL ${id} must be followed by its HINT`)
-        return outputLines[index + 1].match(/^HINT item (\d+) /)[1]
-      }
-      assert.equal(hintAfter(1), '1')
-      assert.equal(hintAfter(2), '2')
-      assert.equal(hintAfter(3), '2')
-      assert.equal(hintAfter(4), '3', 'PATCH arrived but its error body was rewritten: the error-page rule')
-      assert.equal(hintAfter(5), '3')
+      // (1), a reset script/SQL body the content rule (2), a rewritten error body on a method probe
+      // or on the error envelope the error-page rule (3).
+      assert.equal(hintAfter(result.stdout, 1), '1')
+      assert.equal(hintAfter(result.stdout, 2), '2')
+      assert.equal(hintAfter(result.stdout, 3), '2')
+      assert.equal(hintAfter(result.stdout, 4), '3', 'PATCH arrived but its error body was rewritten: the error-page rule')
+      assert.equal(hintAfter(result.stdout, 5), '3')
       const summary = summaryOf(result.stdout)
       assert.equal(summary.fail, 5)
       assert.equal(summary.exit, 1)
@@ -224,21 +240,130 @@ for (const runner of runners) {
     })
   })
 
-  test(`${runner.name}: without a token the server's 401 JSON counts as PASS and check 7 is SKIP`, options, async () => {
+  test(`${runner.name}: without a token the server's 401 JSON passes 1-4, check 5 is WARN (404 not exercised), check 7 SKIP`, options, async () => {
     await withFixture('healthy', ({ baseUrl }) => {
       const result = runSelfCheck(runner, baseUrl, { token: null })
       const lines = checkLines(result.stdout)
       assertExitCode(result, 0, `${runner.name} anonymous`)
-      for (const id of [1, 2, 3, 4, 5]) {
+      for (const id of [1, 2, 3, 4]) {
         assert.equal(lineFor(lines, id).verdict, 'PASS', `check ${id} must PASS on the server's own 401 JSON`)
         assert.equal(lineFor(lines, id).status, 401, 'the observed status is the server 401')
       }
+      // The JWT gate answers before routing: the JSON 404 the field gateway rewrote is never
+      // produced without a token, so check 5 cannot accept item 3 on its own.
+      const check5 = lineFor(lines, 5)
+      assert.equal(check5.verdict, 'WARN')
+      assert.equal(check5.status, 401)
+      assert.equal(check5.reason, '404_not_exercised_without_token')
+      assert.equal(hintAfter(result.stdout, 5), '3')
+      assert.match(result.stdout, /^NOTE check 5 did not exercise the JSON 404: full acceptance of section 9a item 3 needs a run with MULTITABLE_SELFCHECK_TOKEN set\.$/m)
       assert.equal(lineFor(lines, 7).verdict, 'SKIP')
       const summary = summaryOf(result.stdout)
       assert.equal(summary.fail, 0)
+      assert.equal(summary.warn, 1)
       assert.equal(summary.skip, 1)
+      assert.equal(summary.exit, 0)
       assert.match(result.stdout, /auth=anonymous/)
+      assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
     })
+  })
+
+  test(`${runner.name}: a WAF JSON block page with its own X-Request-ID fails 1-3 as another hop`, options, async () => {
+    await withFixture('wafjson', ({ baseUrl }) => {
+      const result = runSelfCheck(runner, baseUrl)
+      const lines = checkLines(result.stdout)
+      assertExitCode(result, 1, `${runner.name} wafjson`)
+      assert.equal(lineFor(lines, 0).verdict, 'PASS')
+      for (const id of [1, 2, 3]) {
+        assert.equal(lineFor(lines, id).verdict, 'FAIL', `check ${id}: JSON 403 from the WAF is not the server`)
+        assert.equal(lineFor(lines, id).status, 403)
+        assert.equal(lineFor(lines, id).reason, 'answered_by_other_hop_request_id_mismatch')
+      }
+      // Method probe -> method rule; body probes -> content-inspection rule.
+      assert.equal(hintAfter(result.stdout, 1), '1')
+      assert.equal(hintAfter(result.stdout, 2), '2')
+      assert.equal(hintAfter(result.stdout, 3), '2')
+      assert.equal(lineFor(lines, 4).verdict, 'PASS', 'PATCH is not blocked by this WAF')
+      assert.equal(lineFor(lines, 5).verdict, 'PASS')
+      assert.equal(lineFor(lines, 6).reason, 'x_request_id_present_but_rewritten')
+      const summary = summaryOf(result.stdout)
+      assert.equal(summary.fail, 3)
+      assert.equal(summary.exit, 1)
+      assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
+    })
+  })
+
+  test(`${runner.name}: a WAF JSON block page without X-Request-ID is a WARN on 1-3, never a PASS`, options, async () => {
+    await withFixture('wafjsonnoid', ({ baseUrl }) => {
+      const result = runSelfCheck(runner, baseUrl)
+      const lines = checkLines(result.stdout)
+      assertExitCode(result, 0, `${runner.name} wafjsonnoid`)
+      for (const id of [1, 2, 3]) {
+        assert.equal(lineFor(lines, id).verdict, 'WARN', `check ${id}: JSON without an id cannot prove the server answered`)
+        assert.equal(lineFor(lines, id).reason, 'reached_json_without_request_id')
+        assert.equal(hintAfter(result.stdout, id), '5')
+      }
+      assert.equal(lineFor(lines, 4).verdict, 'PASS')
+      const summary = summaryOf(result.stdout)
+      assert.equal(summary.fail, 0)
+      assert.equal(summary.warn, 4, 'checks 1-3 plus the request-id census')
+      assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
+    })
+  })
+
+  test(`${runner.name}: a WAF HTML block page on the script/SQL bodies points at item 2, not item 3`, options, async () => {
+    await withFixture('wafhtml', ({ baseUrl }) => {
+      const result = runSelfCheck(runner, baseUrl)
+      const lines = checkLines(result.stdout)
+      assertExitCode(result, 1, `${runner.name} wafhtml`)
+      for (const id of [2, 3]) {
+        assert.equal(lineFor(lines, id).verdict, 'FAIL')
+        assert.equal(lineFor(lines, id).reason, 'body_not_json')
+        assert.equal(hintAfter(result.stdout, id), '2', 'a block page on a body probe is content inspection')
+      }
+    })
+  })
+
+  test(`${runner.name}: a redirect on health stops the run with a rerun hint instead of misleading FAILs`, options, async () => {
+    await withFixture('redirect', ({ baseUrl }) => {
+      const result = runSelfCheck(runner, baseUrl)
+      const lines = checkLines(result.stdout)
+      assertExitCode(result, 1, `${runner.name} redirect`)
+      const check0 = lineFor(lines, 0)
+      assert.equal(check0.verdict, 'FAIL')
+      assert.equal(check0.status, 301)
+      assert.equal(check0.reason, 'redirect_status_301')
+      const outputLines = result.stdout.split(/\r?\n/)
+      const index = outputLines.findIndex((line) => line.startsWith('FAIL 0 '))
+      assert.match(outputLines[index + 1], /^HINT redirect -> .*Rerun with the address the browser ends up on/)
+      for (const id of [1, 2, 3, 4, 5, 6, 7]) {
+        assert.equal(lineFor(lines, id).verdict, 'SKIP')
+        assert.equal(lineFor(lines, id).reason, 'skipped_base_url_redirects')
+      }
+      const summary = summaryOf(result.stdout)
+      assert.deepEqual(summary, { pass: 0, fail: 1, warn: 0, skip: 7, exit: 1 })
+      // The Location header is never followed or echoed.
+      assert.ok(!result.stdout.includes('fixture.invalid'), 'the redirect target must not be printed')
+      assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
+    })
+  })
+
+  test(`${runner.name}: self-test accepts the bracketed IPv6 loopback [::1]`, options, async () => {
+    await withFixture('healthy', ({ baseUrl, listenError }) => {
+      // Without IPv6 on this host, still prove the URL is accepted: a closed port is a run (exit 1),
+      // a refused base URL would be a usage error (exit 2).
+      const url = baseUrl ?? 'http://[::1]:9'
+      const result = runSelfCheck(runner, url, { extraArgs: ['--selftest'] })
+      assert.notEqual(result.status, 2, `[::1] must not be refused as non-loopback (listen: ${listenError ?? 'ok'})\n${result.stderr}`)
+      assert.ok(!/loopback/.test(result.stderr), 'no loopback refusal')
+      assert.match(result.stdout, /mode=selftest/)
+      summaryOf(result.stdout)
+      if (baseUrl) {
+        assertExitCode(result, 0, `${runner.name} [::1] selftest`)
+        assert.equal(summaryOf(result.stdout).pass, 8)
+        assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
+      }
+    }, { host: '::1' })
   })
 
   test(`${runner.name}: when nothing gets through, health fails and the run says the results are unreliable`, options, async () => {
@@ -269,9 +394,15 @@ for (const runner of runners) {
       assertExitCode(result, 0, `${runner.name} noheader`)
       assert.equal(lineFor(lines, 6).verdict, 'WARN')
       assert.equal(lineFor(lines, 0).verdict, 'PASS')
+      // JSON with no id cannot be attributed to the server: 1-4 WARN with the item 5 hint.
+      for (const id of [1, 2, 3, 4]) {
+        assert.equal(lineFor(lines, id).verdict, 'WARN')
+        assert.equal(lineFor(lines, id).reason, 'reached_json_without_request_id')
+        assert.equal(hintAfter(result.stdout, id), '5')
+      }
       const summary = summaryOf(result.stdout)
       assert.equal(summary.fail, 0)
-      assert.equal(summary.warn, 1)
+      assert.equal(summary.warn, 5)
       assert.equal(summary.exit, 0)
     })
   })

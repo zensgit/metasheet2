@@ -247,8 +247,10 @@ function assertParallelWorkflow(doc) {
         // EXACT ops subtest count 138 -> 140. Only that number changed; the frozen original command is otherwise
         // preserved byte-for-byte. 批次标识 BI-2 (register R-65): the two scheduled-pull install-skip subtests and the eight
         // install-client subtests move it 140 -> 150. The P3 counts suite moves it 150 -> 151. The on-prem network
-        // self-check suite (#6868; 6 per shell runner x bash/pwsh-7/PowerShell-5.1 + 8 file-level pins) moves it 151 -> 177.
-        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=177\n'
+        // self-check suite (#6868; 7 per shell runner x bash/pwsh-7/PowerShell-5.1 + 5 file-level pins) moves it 151 -> 177;
+        // its review fixes (request-id attribution, anonymous check 5 WARN, health redirect, [::1] self-test; 12 per
+        // shell runner + the same 5 pins) move it 177 -> 192.
+        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=192\n'
         assert.equal(step.run.split(reviewed).length - 1, 1, 'The scripts/ops subtest count must be the reviewed exact count, once')
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }

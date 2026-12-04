@@ -12,8 +12,18 @@
 # public or side-effect free, so nothing is read or written in customer data.
 #
 # PASS RULE (deliberate, see the review on #6868): an unauthenticated request that receives the
-# server's own 401 JSON has already proved "reached the server, was not reset" and PASSES.
-# MULTITABLE_SELFCHECK_TOKEN is optional and only adds the authenticated business-path check.
+# server's own 401 JSON has already proved "reached the server, was not reset" and PASSES checks
+# 1-4. "The server's own" is proven by X-Request-ID: every request sends a fresh id and the server
+# echoes exactly that value. A JSON answer carrying a different id came from another hop (a WAF
+# JSON block page) and FAILs; a JSON answer with no id cannot be attributed and is a WARN.
+#
+# MULTITABLE_SELFCHECK_TOKEN is optional. It adds the authenticated business-path check 7, and it
+# is what lets check 5 reach the server's JSON 404: without a token the global JWT gate answers 401
+# before routing, so check 5 is then a WARN (404_not_exercised_without_token). Full acceptance of
+# section 9a item 3 needs a run with the token.
+#
+# Redirects are never followed. A 3xx on check 0 stops the run (checks 1-7 SKIP) with a HINT to
+# rerun with the address the browser ends up on: following it would test a different address.
 #
 # Windows PowerShell 5.1 counterpart: multitable-onprem-network-selfcheck.ps1. No Node needed.
 #
@@ -21,17 +31,18 @@
 #   bash multitable-onprem-network-selfcheck.sh --base-url <url>
 #   bash multitable-onprem-network-selfcheck.sh --selftest [--base-url <loopback url>]
 #
-#   MULTITABLE_SELFCHECK_TOKEN=<token> bash ... --base-url <url>   # optional, enables check 7
+#   MULTITABLE_SELFCHECK_TOKEN=<token> bash ... --base-url <url>   # optional, checks 5 + 7
 #
 # --selftest defaults the base URL to the loopback front door of an on-prem install
 # (http://127.0.0.1, the same base scripts/ops/multitable-onprem-healthcheck.sh uses) and
-# refuses any non-loopback base URL: the point is to prove the script and the server agree
-# without leaving the machine.
+# refuses any non-loopback base URL (127.0.0.1, localhost, [::1]): the point is to prove the
+# script and the server agree without leaving the machine.
 #
 # Output: one line per check
 #   PASS|FAIL|SKIP|WARN <id> <name> status=<code> <reason>
-# where status=0 means "no HTTP response arrived". A FAIL is followed by a HINT line naming the
-# numbered item in the "网络/网关要求" (network / gateway requirements) section of
+# where status=0 means "no HTTP response arrived". A FAIL (and a WARN on checks 1-5) is followed
+# by a HINT line naming the numbered item in the "网络/网关要求" (network / gateway requirements)
+# section of
 # docs/deployment/multitable-windows-onprem-easy-start-20260319.md.
 #
 # Base URL, host, IP, port and token are never printed. Reasons are a fixed ASCII vocabulary.
@@ -70,6 +81,8 @@ WARN_COUNT=0
 SKIP_COUNT=0
 SUMMARY_PRINTED=0
 HEALTH_HAD_RESPONSE=0
+HEALTH_REDIRECTED=0
+CHECK5_NOT_EXERCISED=0
 
 # Request-id census: every request this run sent, and the X-Request-ID each response carried.
 SENT_IDS=()
@@ -97,7 +110,8 @@ Usage: multitable-onprem-network-selfcheck.sh --base-url <url>
   -h, --help        Show this text.
 
 Optional: MULTITABLE_SELFCHECK_TOKEN=<token> in the environment enables check 7 (one
-authenticated business-path GET). The token is never printed.
+authenticated business-path GET) and lets check 5 reach the JSON 404 (without it check 5 is a
+WARN). The token is never printed.
 
 Exit code: 0 = no FAIL, 1 = at least one FAIL, 2 = usage error.
 EOF
@@ -168,17 +182,30 @@ base_url_issue() {
     *@*) printf 'credentials_not_allowed'; return 0 ;;
   esac
   hostport="${rest}"
-  host="${hostport%%:*}"
+  host="$(host_of_authority "$hostport")"
   case "$host" in
     ''|'[]') printf 'host_missing'; return 0 ;;
   esac
+}
+
+# Host part of host[:port]. A bracketed IPv6 literal ([::1]:8080) keeps its brackets and is cut at
+# its closing bracket, not at its first colon. An unclosed bracket yields an empty host.
+host_of_authority() {
+  local hostport="$1"
+  if [[ "$hostport" == '['* ]]; then
+    if [[ "$hostport" == *']'* ]]; then
+      printf '%s]' "${hostport%%]*}"
+    fi
+    return 0
+  fi
+  printf '%s' "${hostport%%:*}"
 }
 
 is_loopback_base_url() {
   local url="$1" rest hostport host
   rest="${url#*://}"
   hostport="${rest%%/*}"
-  host="${hostport%%:*}"
+  host="$(host_of_authority "$hostport")"
   case "$host" in
     127.0.0.1|localhost|'[::1]'|'::1') return 0 ;;
     *) return 1 ;;
@@ -356,10 +383,19 @@ hint() {
   printf 'HINT item %s -> see %s\n' "$item" "$DOC_ANCHOR"
 }
 
-# A response that arrived but was rewritten (NUL bytes, HTML, padding) is the error-page rule
-# (item 3), whatever the check was probing; only a missing response points at the probed rule.
+# Which section 9a item a FAIL on checks 1-4 points at.
+#   - Checks 2/3 (script / SQL text in the body, probed_item 2): whatever came back instead of the
+#     server's own answer (a reset, an HTML block page, a JSON block page) is content inspection,
+#     item 2. The server never answers these probes with HTML.
+#   - Checks 1/4 (native DELETE / PATCH, probed_item 1): a response that arrived but was rewritten
+#     (NUL bytes, HTML, padding) is the error-page rule, item 3; a reset, or another hop answering
+#     instead of the server, is the method rule, item 1.
 hint_for() {
   local probed_item="$1" reason="$2"
+  if [[ "$probed_item" == '2' ]]; then
+    hint 2
+    return 0
+  fi
   case "$reason" in
     body_*|content_type_*) hint 3 ;;
     *) hint "$probed_item" ;;
@@ -370,17 +406,38 @@ body_ok_true() {
   grep -qE '"ok"[[:space:]]*:[[:space:]]*(true|1)' "$1"
 }
 
-# Shared verdict for checks 1-4, the "did the request reach the server" probes: any HTTP
-# response whose body is JSON and carries no NUL byte proves it was neither reset nor rewritten.
+# Shared verdict for checks 1-4, the "did the request reach the server" probes. A JSON body alone
+# does not prove the server answered: a WAF or proxy can answer with its own JSON block page. Every
+# probe sends a fresh X-Request-ID and the server echoes exactly that value back, so:
+#   response id == sent id            -> the server answered               (server_json_ok)
+#   response id present but different -> another hop answered              (FAIL)
+#   response id absent                -> JSON, but nothing proves who did  (WARN)
 transport_verdict() {
-  local body_file="$1" status="$2" result="$3"
+  local body_file="$1" status="$2" result="$3" sent_id="$4" resp_id="$5"
   [[ "$result" == 'response' ]] || { printf 'no_response'; return 0; }
   has_nul_byte "$body_file" && { printf 'body_contains_nul'; return 0; }
   body_is_json_shape "$body_file" || { printf 'body_not_json'; return 0; }
+  if [[ -n "$resp_id" && "$resp_id" != "$sent_id" ]]; then
+    printf 'answered_by_other_hop_request_id_mismatch'
+    return 0
+  fi
   case "$status" in
-    200|201|204|400|401|403|404|405) printf 'server_json_ok' ;;
-    *) printf 'unexpected_status_json_envelope' ;;
+    200|201|204|400|401|403|404|405) ;;
+    *) printf 'unexpected_status_json_envelope'; return 0 ;;
   esac
+  if [[ -z "$resp_id" ]]; then
+    printf 'reached_json_without_request_id'
+    return 0
+  fi
+  printf 'server_json_ok'
+}
+
+# WARN for checks 1-4: a JSON answer without X-Request-ID cannot be told apart from a gateway's
+# JSON block page, so it is reported, not passed. Item 5 is X-Request-ID passthrough.
+warn_without_request_id() {
+  local id="$1" name="$2" status="$3"
+  record "$id" "$name" 'WARN' "$status" 'reached_json_without_request_id'
+  printf 'HINT item 5 -> see %s (no X-Request-ID came back, so this run cannot prove the server answered rather than a gateway; this is a WARN)\n' "$DOC_ANCHOR"
 }
 
 check_0_health() {
@@ -388,7 +445,12 @@ check_0_health() {
   local verdict='FAIL' reason='no_response'
   if [[ "$PROBE_RESULT" == 'response' ]]; then
     HEALTH_HAD_RESPONSE=1
-    if ((PROBE_STATUS >= 200 && PROBE_STATUS < 300)); then
+    if ((PROBE_STATUS >= 300 && PROBE_STATUS < 400)); then
+      # Redirects are deliberately NOT followed: following one would make every later check test
+      # a different address than the one given. Stop and ask for the final address instead.
+      HEALTH_REDIRECTED=1
+      reason="redirect_status_${PROBE_STATUS}"
+    elif ((PROBE_STATUS >= 200 && PROBE_STATUS < 300)); then
       if has_nul_byte "$PROBE_BODY_FILE"; then
         reason='body_contains_nul'
       elif ! body_is_json_shape "$PROBE_BODY_FILE"; then
@@ -406,7 +468,9 @@ check_0_health() {
     reason="$PROBE_RESULT"
   fi
   record 0 'health' "$verdict" "$PROBE_STATUS" "$reason"
-  if [[ "$verdict" == 'FAIL' ]]; then
+  if ((HEALTH_REDIRECTED == 1)); then
+    printf 'HINT redirect -> the base URL answered with a redirect, which this script does not follow. Rerun with the address the browser ends up on (often the https one, or another port). Checks 1-7 are skipped for this run.\n'
+  elif [[ "$verdict" == 'FAIL' ]]; then
     hint 6
   fi
   if [[ "$HEALTH_HAD_RESPONSE" != '1' ]]; then
@@ -417,7 +481,11 @@ check_0_health() {
 check_1_native_delete() {
   probe DELETE /api/method-probe '' 1
   local verdict='FAIL' reason
-  reason="$(transport_verdict "$PROBE_BODY_FILE" "$PROBE_STATUS" "$PROBE_RESULT")"
+  reason="$(transport_verdict "$PROBE_BODY_FILE" "$PROBE_STATUS" "$PROBE_RESULT" "$PROBE_REQ_ID" "$PROBE_RESP_ID")"
+  if [[ "$reason" == 'reached_json_without_request_id' ]]; then
+    warn_without_request_id 1 'native-delete' "$PROBE_STATUS"
+    return 0
+  fi
   if [[ "$reason" == 'server_json_ok' ]]; then
     if ((PROBE_STATUS == 200)); then
       if grep -qE '"method"[[:space:]]*:[[:space:]]*"DELETE"' "$PROBE_BODY_FILE"; then
@@ -441,7 +509,11 @@ check_2_3_4_transport() {
   local id="$1" name="$2" method="$3" path="$4" body="$5" hint_item="$6"
   probe "$method" "$path" "$body" 1
   local verdict='FAIL' reason
-  reason="$(transport_verdict "$PROBE_BODY_FILE" "$PROBE_STATUS" "$PROBE_RESULT")"
+  reason="$(transport_verdict "$PROBE_BODY_FILE" "$PROBE_STATUS" "$PROBE_RESULT" "$PROBE_REQ_ID" "$PROBE_RESP_ID")"
+  if [[ "$reason" == 'reached_json_without_request_id' ]]; then
+    warn_without_request_id "$id" "$name" "$PROBE_STATUS"
+    return 0
+  fi
   if [[ "$reason" == 'server_json_ok' ]]; then
     verdict='PASS'
     reason="$(printf '%s' "$method" | tr 'A-Z' 'a-z')_reached_server_status_${PROBE_STATUS}_json"
@@ -472,13 +544,24 @@ check_5_error_envelope() {
     else
       code="$(error_code_of "$PROBE_BODY_FILE")"
       case "$code" in
-        UNAUTHORIZED|NOT_FOUND)
+        NOT_FOUND)
           verdict='PASS'
-          if { ((PROBE_STATUS == 404)) && [[ "$code" == 'NOT_FOUND' ]]; } ||
-             { ((PROBE_STATUS == 401)) && [[ "$code" == 'UNAUTHORIZED' ]]; }; then
+          if ((PROBE_STATUS == 404)); then
             reason="error_envelope_${code}_${PROBE_STATUS}"
           else
             reason="error_envelope_${code}_status_${PROBE_STATUS}"
+          fi
+          ;;
+        UNAUTHORIZED)
+          # The global JWT gate answers 401 before routing, so without an accepted token the JSON
+          # 404 this check exists for (the response a field gateway rewrote) is never produced.
+          # The 401 arriving as clean JSON is worth something, but item 3 is not proven: WARN.
+          verdict='WARN'
+          CHECK5_NOT_EXERCISED=1
+          if [[ -z "$TOKEN" ]]; then
+            reason='404_not_exercised_without_token'
+          else
+            reason='404_not_exercised_token_rejected'
           fi
           ;;
         '') reason='error_code_missing' ;;
@@ -491,6 +574,8 @@ check_5_error_envelope() {
   record 5 'json-error-envelope' "$verdict" "$PROBE_STATUS" "$reason"
   if [[ "$verdict" == 'FAIL' ]]; then
     hint 3
+  elif [[ "$verdict" == 'WARN' ]]; then
+    printf 'HINT item 3 -> see %s (the 401 came back as clean JSON, but the JSON 404 path is only reached with an accepted token: full acceptance of item 3 needs a run with %s set)\n' "$DOC_ANCHOR" "$TOKEN_ENV_NAME"
   fi
 }
 
@@ -553,11 +638,32 @@ check_7_business_path() {
   fi
 }
 
+skip_after_redirect() {
+  local id name
+  for id in 1 2 3 4 5 7 6; do
+    case "$id" in
+      1) name='native-delete' ;;
+      2) name='post-script-body' ;;
+      3) name='post-sql-body' ;;
+      4) name='patch-transport' ;;
+      5) name='json-error-envelope' ;;
+      7) name='business-path-auth-me' ;;
+      6) name='request-id-passthrough' ;;
+    esac
+    record "$id" "$name" 'SKIP' 0 'skipped_base_url_redirects'
+  done
+}
+
 print_summary() {
   ((SUMMARY_PRINTED == 0)) || return 0
   SUMMARY_PRINTED=1
   local code=0
   ((FAIL_COUNT > 0)) && code=1
+  # Check 5 cannot reach the JSON 404 without an accepted token (see check_5_error_envelope).
+  # Printed right before SUMMARY so it travels with the line operators paste into a ticket.
+  if ((CHECK5_NOT_EXERCISED == 1)); then
+    printf 'NOTE check 5 did not exercise the JSON 404: full acceptance of section 9a item 3 needs a run with %s set.\n' "$TOKEN_ENV_NAME"
+  fi
   printf 'SUMMARY pass=%s fail=%s warn=%s skip=%s exit=%s\n' \
     "$PASS_COUNT" "$FAIL_COUNT" "$WARN_COUNT" "$SKIP_COUNT" "$code"
 }
@@ -624,6 +730,11 @@ main() {
   RESERVED_PATH="${RESERVED_PATH_PREFIX}/$(random_hex)"
 
   check_0_health
+  if ((HEALTH_REDIRECTED == 1)); then
+    skip_after_redirect
+    print_summary
+    exit 1
+  fi
   check_1_native_delete
   check_2_3_4_transport 2 'post-script-body' POST "$RESERVED_PATH" '{"value":"<script>alert(1)</script>","probe":true}' 2
   check_2_3_4_transport 3 'post-sql-body' POST "$RESERVED_PATH" '{"value":"'"'"' OR 1=1; DROP TABLE x;--","probe":true}' 2

@@ -14,15 +14,25 @@
   public or side-effect free, so nothing is read or written in customer data.
 
   PASS RULE (deliberate, see the review on #6868): an unauthenticated request that receives the
-  server's own 401 JSON has already proved "reached the server, was not reset" and PASSES.
-  MULTITABLE_SELFCHECK_TOKEN is optional and only adds the authenticated business-path check.
+  server's own 401 JSON has already proved "reached the server, was not reset" and PASSES checks
+  1-4. "The server's own" is proven by X-Request-ID: every request sends a fresh id and the server
+  echoes exactly that value. A JSON answer carrying a different id came from another hop (a WAF
+  JSON block page) and FAILs; a JSON answer with no id cannot be attributed and is a WARN.
+
+  MULTITABLE_SELFCHECK_TOKEN is optional. It adds the authenticated business-path check 7, and it
+  is what lets check 5 reach the server's JSON 404: without a token the global JWT gate answers
+  401 before routing, so check 5 is then a WARN (404_not_exercised_without_token). Full acceptance
+  of section 9a item 3 needs a run with the token.
+
+  Redirects are never followed. A 3xx on check 0 stops the run (checks 1-7 SKIP) with a HINT to
+  rerun with the address the browser ends up on: following it would test a different address.
 
   Bash counterpart: multitable-onprem-network-selfcheck.sh. No Node needed.
 
   Output: one line per check
     PASS|FAIL|SKIP|WARN <id> <name> status=<code> <reason>
-  where status=0 means "no HTTP response arrived". A FAIL is followed by a HINT line naming the
-  numbered item in the "network / gateway requirements" section (Chinese title in the doc) of
+  where status=0 means "no HTTP response arrived". A FAIL (and a WARN on checks 1-5) is followed
+  by a HINT line naming the numbered item in the "network / gateway requirements" section (Chinese title in the doc) of
   docs/deployment/multitable-windows-onprem-easy-start-20260319.md.
 
   Base URL, host, IP, port and token are never printed. Reasons are a fixed ASCII vocabulary.
@@ -42,7 +52,7 @@
 .PARAMETER SelfTest
   Run against the loopback front door of this machine instead (default http://127.0.0.1). Use it
   on the server to prove the script and the server agree, then run again from the client LAN and
-  compare. Only a loopback base URL is accepted in this mode.
+  compare. Only a loopback base URL (127.0.0.1, localhost, [::1]) is accepted in this mode.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File .\multitable-onprem-network-selfcheck.ps1 -BaseUrl http://app.example
@@ -84,6 +94,8 @@ $script:FailCount = 0
 $script:WarnCount = 0
 $script:SkipCount = 0
 $script:HealthHadResponse = $false
+$script:HealthRedirected = $false
+$script:Check5NotExercised = $false
 $script:SentIds = New-Object System.Collections.ArrayList
 $script:RespIds = New-Object System.Collections.ArrayList
 $script:SummaryPrinted = $false
@@ -102,7 +114,8 @@ Usage: multitable-onprem-network-selfcheck.ps1 -BaseUrl <url>
   -Help           Show this text.
 
 Optional: set the environment variable MULTITABLE_SELFCHECK_TOKEN to enable check 7 (one
-authenticated business-path GET). The token is never printed.
+authenticated business-path GET) and let check 5 reach the JSON 404 (without it check 5 is a
+WARN). The token is never printed.
 
 Exit code: 0 = no FAIL, 1 = at least one FAIL, 2 = usage error.
 '@
@@ -149,16 +162,28 @@ function Test-BaseUrlIssue {
   }
   $authority = ($Url -replace '^https?://', '')
   if ($authority.Contains('@')) { return 'credentials_not_allowed' }
-  $hostPart = ($authority -split ':', 2)[0]
+  $hostPart = Get-AuthorityHost -Authority $authority
   if ($hostPart -eq '' -or $hostPart -eq '[]') { return 'host_missing' }
   return $null
+}
+
+# Host part of host[:port]. A bracketed IPv6 literal ([::1]:8080) keeps its brackets and is cut at
+# its closing bracket, not at its first colon. An unclosed bracket yields an empty host.
+function Get-AuthorityHost {
+  param([string]$Authority)
+  if ($Authority.StartsWith('[')) {
+    $close = $Authority.IndexOf(']')
+    if ($close -lt 0) { return '' }
+    return $Authority.Substring(0, $close + 1)
+  }
+  return ($Authority -split ':', 2)[0]
 }
 
 function Test-IsLoopbackBaseUrl {
   param([string]$Url)
   $authority = ($Url -replace '^https?://', '')
   $authority = ($authority -split '/', 2)[0]
-  $hostPart = ($authority -split ':', 2)[0]
+  $hostPart = Get-AuthorityHost -Authority $authority
   return @('127.0.0.1', 'localhost', '::1', '[::1]') -contains $hostPart
 }
 
@@ -353,26 +378,47 @@ function Write-Hint {
   Write-Output ("HINT item {0} -> see {1}" -f $Item, $script:DocAnchor)
 }
 
-# A response that arrived but was rewritten (NUL bytes, HTML, padding) is the error-page rule
-# (item 3), whatever the check was probing; only a missing response points at the probed rule.
+# Which section 9a item a FAIL on checks 1-4 points at.
+#   - Checks 2/3 (script / SQL text in the body, ProbedItem 2): whatever came back instead of the
+#     server's own answer (a reset, an HTML block page, a JSON block page) is content inspection,
+#     item 2. The server never answers these probes with HTML.
+#   - Checks 1/4 (native DELETE / PATCH, ProbedItem 1): a response that arrived but was rewritten
+#     (NUL bytes, HTML, padding) is the error-page rule, item 3; a reset, or another hop answering
+#     instead of the server, is the method rule, item 1.
 function Write-HintFor {
   param([string]$ProbedItem, [string]$Reason)
-  if ($Reason -like 'body_*' -or $Reason -like 'content_type_*') {
+  if ($ProbedItem -eq '2') {
+    Write-Hint -Item '2'
+  } elseif ($Reason -like 'body_*' -or $Reason -like 'content_type_*') {
     Write-Hint -Item '3'
   } else {
     Write-Hint -Item $ProbedItem
   }
 }
 
-# Shared verdict for checks 1-4, the "did the request reach the server" probes: any HTTP response
-# whose body is JSON and carries no NUL byte proves it was neither reset nor rewritten.
+# Shared verdict for checks 1-4, the "did the request reach the server" probes. A JSON body alone
+# does not prove the server answered: a WAF or proxy can answer with its own JSON block page. Every
+# probe sends a fresh X-Request-ID and the server echoes exactly that value back, so:
+#   response id == sent id            -> the server answered               (server_json_ok)
+#   response id present but different -> another hop answered              (FAIL)
+#   response id absent                -> JSON, but nothing proves who did  (WARN)
 function Get-TransportVerdict {
   param($Probe)
   if ($Probe.Result -ne 'response') { return 'no_response' }
   if (Test-HasNulByte -Bytes $Probe.Bytes) { return 'body_contains_nul' }
   if (-not (Test-BodyIsJsonShape -Bytes $Probe.Bytes)) { return 'body_not_json' }
-  if (@(200, 201, 204, 400, 401, 403, 404, 405) -contains $Probe.Status) { return 'server_json_ok' }
-  return 'unexpected_status_json_envelope'
+  if ($Probe.ResponseId -ne '' -and $Probe.ResponseId -cne $Probe.RequestId) { return 'answered_by_other_hop_request_id_mismatch' }
+  if (-not (@(200, 201, 204, 400, 401, 403, 404, 405) -contains $Probe.Status)) { return 'unexpected_status_json_envelope' }
+  if ($Probe.ResponseId -eq '') { return 'reached_json_without_request_id' }
+  return 'server_json_ok'
+}
+
+# WARN for checks 1-4: a JSON answer without X-Request-ID cannot be told apart from a gateway's JSON
+# block page, so it is reported, not passed. Item 5 is X-Request-ID passthrough.
+function Write-WarnWithoutRequestId {
+  param([string]$Id, [string]$Name, [int]$Status)
+  Write-Record -Id $Id -Name $Name -Verdict 'WARN' -Status $Status -Reason 'reached_json_without_request_id'
+  Write-Output ("HINT item 5 -> see {0} (no X-Request-ID came back, so this run cannot prove the server answered rather than a gateway; this is a WARN)" -f $script:DocAnchor)
 }
 
 function Invoke-CheckHealth {
@@ -382,7 +428,12 @@ function Invoke-CheckHealth {
   $reason = 'no_response'
   if ($probe.Result -eq 'response') {
     $script:HealthHadResponse = $true
-    if ($probe.Status -ge 200 -and $probe.Status -lt 300) {
+    if ($probe.Status -ge 300 -and $probe.Status -lt 400) {
+      # Redirects are deliberately NOT followed (AllowAutoRedirect=$false): following one would make
+      # every later check test a different address than the one given. Stop and ask for it instead.
+      $script:HealthRedirected = $true
+      $reason = "redirect_status_$($probe.Status)"
+    } elseif ($probe.Status -ge 200 -and $probe.Status -lt 300) {
       if (Test-HasNulByte -Bytes $probe.Bytes) {
         $reason = 'body_contains_nul'
       } elseif (-not (Test-BodyIsJsonShape -Bytes $probe.Bytes)) {
@@ -400,7 +451,11 @@ function Invoke-CheckHealth {
     $reason = $probe.Result
   }
   Write-Record -Id '0' -Name 'health' -Verdict $verdict -Status $probe.Status -Reason $reason
-  if ($verdict -eq 'FAIL') { Write-Hint -Item '6' }
+  if ($script:HealthRedirected) {
+    Write-Output 'HINT redirect -> the base URL answered with a redirect, which this script does not follow. Rerun with the address the browser ends up on (often the https one, or another port). Checks 1-7 are skipped for this run.'
+  } elseif ($verdict -eq 'FAIL') {
+    Write-Hint -Item '6'
+  }
   if (-not $script:HealthHadResponse) {
     Write-Output 'NOTE check 0 received no response at all: the lines below describe one path to one address and are unreliable on their own. Run the same command on the server itself and compare.'
   }
@@ -411,6 +466,10 @@ function Invoke-CheckNativeDelete {
   $probe = $script:Probe
   $verdict = 'FAIL'
   $reason = Get-TransportVerdict -Probe $probe
+  if ($reason -eq 'reached_json_without_request_id') {
+    Write-WarnWithoutRequestId -Id '1' -Name 'native-delete' -Status $probe.Status
+    return
+  }
   if ($reason -eq 'server_json_ok') {
     if ($probe.Status -eq 200) {
       if ((Get-BodyText -Bytes $probe.Bytes) -match '"method"\s*:\s*"DELETE"') {
@@ -435,6 +494,10 @@ function Invoke-CheckTransport {
   $probe = $script:Probe
   $verdict = 'FAIL'
   $reason = Get-TransportVerdict -Probe $probe
+  if ($reason -eq 'reached_json_without_request_id') {
+    Write-WarnWithoutRequestId -Id $Id -Name $Name -Status $probe.Status
+    return
+  }
   if ($reason -eq 'server_json_ok') {
     $verdict = 'PASS'
     $reason = ('{0}_reached_server_status_{1}_json' -f $Method.ToLowerInvariant(), $probe.Status)
@@ -463,12 +526,23 @@ function Invoke-CheckErrorEnvelope {
       $reason = 'body_not_json'
     } else {
       $code = Get-ErrorCode -Bytes $probe.Bytes
-      if ($code -eq 'UNAUTHORIZED' -or $code -eq 'NOT_FOUND') {
+      if ($code -ceq 'NOT_FOUND') {
         $verdict = 'PASS'
-        if (($probe.Status -eq 404 -and $code -eq 'NOT_FOUND') -or ($probe.Status -eq 401 -and $code -eq 'UNAUTHORIZED')) {
+        if ($probe.Status -eq 404) {
           $reason = "error_envelope_${code}_$($probe.Status)"
         } else {
           $reason = "error_envelope_${code}_status_$($probe.Status)"
+        }
+      } elseif ($code -ceq 'UNAUTHORIZED') {
+        # The global JWT gate answers 401 before routing, so without an accepted token the JSON 404
+        # this check exists for (the response a field gateway rewrote) is never produced. The 401
+        # arriving as clean JSON is worth something, but item 3 is not proven: WARN.
+        $verdict = 'WARN'
+        $script:Check5NotExercised = $true
+        if ($script:Token -eq '') {
+          $reason = '404_not_exercised_without_token'
+        } else {
+          $reason = '404_not_exercised_token_rejected'
         }
       } elseif ($code -eq '') {
         $reason = 'error_code_missing'
@@ -480,7 +554,11 @@ function Invoke-CheckErrorEnvelope {
     $reason = $probe.Result
   }
   Write-Record -Id '5' -Name 'json-error-envelope' -Verdict $verdict -Status $probe.Status -Reason $reason
-  if ($verdict -eq 'FAIL') { Write-Hint -Item '3' }
+  if ($verdict -eq 'FAIL') {
+    Write-Hint -Item '3'
+  } elseif ($verdict -eq 'WARN') {
+    Write-Output ("HINT item 3 -> see {0} (the 401 came back as clean JSON, but the JSON 404 path is only reached with an accepted token: full acceptance of item 3 needs a run with {1} set)" -f $script:DocAnchor, $script:TokenEnvName)
+  }
 }
 
 function Invoke-CheckBusinessPath {
@@ -516,8 +594,15 @@ function Invoke-CheckRequestId {
   $total = $script:SentIds.Count
   $present = 0
   $missing = 0
+  $rewritten = 0
   for ($i = 0; $i -lt $total; $i++) {
-    if ([string]$script:RespIds[$i] -eq '') { $missing++ } else { $present++ }
+    $resp = [string]$script:RespIds[$i]
+    if ($resp -eq '') {
+      $missing++
+    } else {
+      $present++
+      if ($resp -cne [string]$script:SentIds[$i]) { $rewritten++ }
+    }
   }
   if ($present -eq 0) {
     Write-Record -Id '6' -Name 'request-id-passthrough' -Verdict 'WARN' -Status 0 -Reason 'x_request_id_header_missing'
@@ -528,7 +613,24 @@ function Invoke-CheckRequestId {
     Write-Record -Id '6' -Name 'request-id-passthrough' -Verdict 'WARN' -Status 0 -Reason "x_request_id_missing_on_${missing}_of_${total}_responses"
     return
   }
+  if ($rewritten -gt 0) {
+    Write-Record -Id '6' -Name 'request-id-passthrough' -Verdict 'WARN' -Status 0 -Reason 'x_request_id_present_but_rewritten'
+    return
+  }
   Write-Record -Id '6' -Name 'request-id-passthrough' -Verdict 'PASS' -Status 0 -Reason 'x_request_id_echoed'
+}
+
+function Write-SkipAfterRedirect {
+  foreach ($entry in @(
+      @('1', 'native-delete'),
+      @('2', 'post-script-body'),
+      @('3', 'post-sql-body'),
+      @('4', 'patch-transport'),
+      @('5', 'json-error-envelope'),
+      @('7', 'business-path-auth-me'),
+      @('6', 'request-id-passthrough'))) {
+    Write-Record -Id $entry[0] -Name $entry[1] -Verdict 'SKIP' -Status 0 -Reason 'skipped_base_url_redirects'
+  }
 }
 
 function Write-Summary {
@@ -536,6 +638,11 @@ function Write-Summary {
   $script:SummaryPrinted = $true
   $code = 0
   if ($script:FailCount -gt 0) { $code = 1 }
+  # Check 5 cannot reach the JSON 404 without an accepted token (see Invoke-CheckErrorEnvelope).
+  # Printed right before SUMMARY so it travels with the line operators paste into a ticket.
+  if ($script:Check5NotExercised) {
+    Write-Output ("NOTE check 5 did not exercise the JSON 404: full acceptance of section 9a item 3 needs a run with {0} set." -f $script:TokenEnvName)
+  }
   Write-Output ("SUMMARY pass={0} fail={1} warn={2} skip={3} exit={4}" -f $script:PassCount, $script:FailCount, $script:WarnCount, $script:SkipCount, $code)
 }
 
@@ -588,13 +695,17 @@ $reservedPath = $script:ReservedPathPrefix + '/' + (Get-RandomHex)
 try {
   Initialize-HttpClientAssemblies
   Invoke-CheckHealth
-  Invoke-CheckNativeDelete
-  Invoke-CheckTransport -Id '2' -Name 'post-script-body' -Method 'POST' -Path $reservedPath -Body '{"value":"<script>alert(1)</script>","probe":true}' -HintItem '2'
-  Invoke-CheckTransport -Id '3' -Name 'post-sql-body' -Method 'POST' -Path $reservedPath -Body '{"value":"'' OR 1=1; DROP TABLE x;--","probe":true}' -HintItem '2'
-  Invoke-CheckTransport -Id '4' -Name 'patch-transport' -Method 'PATCH' -Path $reservedPath -Body '{"value":"network-selfcheck","probe":true}' -HintItem '1'
-  Invoke-CheckErrorEnvelope -ReservedPath $reservedPath
-  Invoke-CheckBusinessPath
-  Invoke-CheckRequestId
+  if ($script:HealthRedirected) {
+    Write-SkipAfterRedirect
+  } else {
+    Invoke-CheckNativeDelete
+    Invoke-CheckTransport -Id '2' -Name 'post-script-body' -Method 'POST' -Path $reservedPath -Body '{"value":"<script>alert(1)</script>","probe":true}' -HintItem '2'
+    Invoke-CheckTransport -Id '3' -Name 'post-sql-body' -Method 'POST' -Path $reservedPath -Body '{"value":"'' OR 1=1; DROP TABLE x;--","probe":true}' -HintItem '2'
+    Invoke-CheckTransport -Id '4' -Name 'patch-transport' -Method 'PATCH' -Path $reservedPath -Body '{"value":"network-selfcheck","probe":true}' -HintItem '1'
+    Invoke-CheckErrorEnvelope -ReservedPath $reservedPath
+    Invoke-CheckBusinessPath
+    Invoke-CheckRequestId
+  }
 } catch {
   # Never echo the exception: its message and stack carry the base URL. A fixed reason plus the
   # SUMMARY line is enough to report, and the exit code stays non-zero.

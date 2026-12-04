@@ -197,7 +197,9 @@ Ask the network owner for all six points below, then prove them with the self-ch
    xlsx imports and attachments must not be buffered, truncated, or throttled below the
    application's own limits.
 5. **透传 `X-Request-ID`.** The request header goes in, the response header comes out. It is how a
-   user's error screen is matched to a server log line; stripping it costs everyone an hour.
+   user's error screen is matched to a server log line; stripping it costs everyone an hour. The
+   server echoes a well-formed incoming id unchanged, and the self-check in 9b relies on that echo
+   to tell the server's own answer from a gateway's block page.
 6. **出现拦截时怎么查.** Run the self-check (9b) twice: once from a machine in the customer's LAN,
    once on the server itself or through a tunnel that bypasses the gateway. A check that fails only
    on the LAN path is the gateway. Then give the network administrator the failing item numbers,
@@ -252,13 +254,28 @@ MULTITABLE_SELFCHECK_TOKEN='<token>' \
   bash scripts/ops/multitable-onprem-network-selfcheck.sh --base-url http://<your-server-host>
 ```
 
-Without a token the checks still work. An unauthenticated request that receives the server's own
+Without a token checks 1-4 still work. An unauthenticated request that receives the server's own
 `401 {"ok":false,"error":{"code":"UNAUTHORIZED",...}}` has already proved the request reached the
-server and was not reset, so that is a PASS, not a skip.
+server and was not reset, so that is a PASS, not a skip. "The server's own" is proven by
+`X-Request-ID`: every request sends a fresh id and only a response that echoes exactly that id
+counts as the server. A JSON answer with a different id came from a hop in between (for example a
+WAF's JSON block page) and FAILs; a JSON answer with no id cannot be attributed and is a WARN.
+
+Check 5 is the exception. The server's login gate answers `401` for every unknown `/api` path
+before routing, so without a token the JSON `404` that a field gateway was seen rewriting is never
+produced: an anonymous check 5 is a WARN (`404_not_exercised_without_token`), and the run prints a
+`NOTE` above `SUMMARY`. **Full acceptance of 9a item 3 needs one run with
+`MULTITABLE_SELFCHECK_TOKEN` set**, where check 5 must answer JSON `404` `NOT_FOUND`.
+
+Redirects are never followed, because following one would test a different address than the one
+given. If `GET /api/health` answers a `3xx` (typically `http` redirecting to `https`), check 0
+FAILs with `redirect_status_<code>`, checks 1-7 are skipped, and the `HINT redirect` line asks you
+to rerun with the address the browser ends up on.
 
 To prove the script and the server agree before blaming the network, run it on the server against
 the loopback front door: `-SelfTest` (PowerShell) or `--selftest` (bash), which defaults the base
-URL to `http://127.0.0.1` and refuses any non-loopback address.
+URL to `http://127.0.0.1` and refuses any non-loopback address (`127.0.0.1`, `localhost` and
+`[::1]` are accepted).
 
 #### Reading the result
 
@@ -269,19 +286,22 @@ multitable-onprem-network-selfcheck mode=live auth=anonymous
 PASS 0 health status=200 health_json_2xx
 FAIL 1 native-delete status=0 no_response_connection_reset
 HINT item 1 -> see docs/deployment/multitable-windows-onprem-easy-start-20260319.md section 9a (network / gateway requirements)
-PASS 2 post-script-body status=401 post_reached_server_status_401_json
-PASS 3 post-sql-body status=401 post_reached_server_status_401_json
-PASS 4 patch-transport status=401 patch_reached_server_status_401_json
-PASS 5 json-error-envelope status=401 error_envelope_UNAUTHORIZED_401
+PASS 2 post-script-body status=404 post_reached_server_status_404_json
+PASS 3 post-sql-body status=404 post_reached_server_status_404_json
+PASS 4 patch-transport status=404 patch_reached_server_status_404_json
+PASS 5 json-error-envelope status=404 error_envelope_NOT_FOUND_404
 SKIP 7 business-path-auth-me status=0 no_token_supplied
 PASS 6 request-id-passthrough status=0 x_request_id_echoed
-SUMMARY pass=6 fail=1 warn=0 skip=1 exit=1
+SUMMARY pass=7 fail=1 warn=0 skip=1 exit=1
 ```
 
 Check 6 is printed last because it reads the `X-Request-ID` of every response the run received.
-`HINT item N` points at item N of section 9a: item 1 for a blocked `DELETE` or `PATCH`, 2 for a
-script / SQL body that was reset, 3 for a rewritten or padded error page, 5 for `X-Request-ID`,
-6 (compare the LAN run with a run on the server) when health or the business path fails.
+`HINT item N` points at item N of section 9a: item 1 for a `DELETE` or `PATCH` that was reset or
+answered by a hop other than the server; 2 for a script / SQL body that was reset or answered with
+any block page (HTML or JSON); 3 for a rewritten or padded error page on the `DELETE` / `PATCH`
+probes or on check 5; 5 for `X-Request-ID` (including a WARN on checks 1-4 whose JSON answer came
+back without one); 6 (compare the LAN run with a run on the server) when health or the business
+path fails. `HINT redirect` means check 0 got a redirect (see above).
 
 `status=` is the HTTP status the client observed; `status=0` means no HTTP response arrived at all.
 The exit code is `0` when nothing failed, `1` when at least one check failed, and `2` for a usage
@@ -289,21 +309,33 @@ error (bad arguments — nothing was checked).
 
 | Item | What it proves |
 | --- | --- |
-| 0 health | `GET /api/health` reaches nginx, the backend and the database and answers JSON. If this fails, nothing else is meaningful: fix it first. |
+| 0 health | `GET /api/health` reaches nginx, the backend and the database and answers JSON. If this fails, nothing else is meaningful: fix it first. A `3xx` is reported as `redirect_status_<code>` and stops the run. |
 | 1 native delete | A native `DELETE /api/method-probe` reaches the server (this endpoint is a side-effect-free echo). |
 | 2 script body | A JSON POST whose body contains `<script>alert(1)</script>` reaches the server. |
 | 3 SQL body | Same, with `' OR 1=1; DROP TABLE x;--`. |
 | 4 patch | A native `PATCH` with a harmless body reaches the server. |
-| 5 JSON error envelope | An unknown `/api` path answers JSON, with `error.code` `UNAUTHORIZED` (no token) or `NOT_FOUND` (token), no NUL bytes, no padding. |
-| 6 request id | The `X-Request-ID` response header is present. WARN if missing: a gateway may strip it, or the server predates it — a WARN never fails the run. |
+| 5 JSON error envelope | With a token: an unknown `/api` path answers JSON `404` with `error.code` `NOT_FOUND`, no NUL bytes, no padding. Without a token only the login gate's `401` is reachable: WARN (still FAIL if that `401` is not clean JSON). |
+| 6 request id | Every response echoed the `X-Request-ID` it was sent. WARN if missing or changed: a gateway may strip or replace it, or the server predates it — a WARN never fails the run. |
 | 7 business path | Only with a token: `GET /api/auth/me` answers 200 JSON. SKIP means unverified, not passed. |
+
+Checks 1-4 count as "reached the server" only when the response echoes the request's own
+`X-Request-ID`; that is what separates the server's JSON `401` / `404` from a gateway's JSON block
+page.
 
 - **0 fails** — the machine cannot reach the server at all: check the address, nginx, the backend
   and the local route. The remaining lines then describe one path and are not conclusive.
-- **0 passes, 1-5 fail** — the signature of a gateway interception. Run the same command on the
+- **0 fails with `redirect_status_3xx`** — the address given redirects (usually to `https`). Rerun
+  with the address the browser ends up on; nothing else was checked.
+- **1-4 fail with `answered_by_other_hop_request_id_mismatch`** — a JSON answer arrived, but not
+  from the server: a WAF / proxy answered with its own block page. Raise the item in the `HINT`.
+- **1-4 say WARN `reached_json_without_request_id`** — JSON arrived without `X-Request-ID`, so the
+  run cannot prove who answered. Fix item 5 (or confirm the server is new enough) and rerun.
+- **0 passes, 1-4 or 5 fail** — the signature of a gateway interception. Run the same command on the
   server itself (or `-SelfTest`); if that run is all PASS, send the LAN run's failing item numbers,
   its time, and the request id from the server log for that moment to the network administrator.
 - **Only 6 says WARN** — worth reporting, not a blocker.
+- **5 says WARN `404_not_exercised_without_token`** — expected on an anonymous run; rerun once
+  with `MULTITABLE_SELFCHECK_TOKEN` to accept item 3.
 
 The output never contains the base URL, host, IP, port or token, so the `SUMMARY` line and the
 check lines can be pasted into a ticket as they are.

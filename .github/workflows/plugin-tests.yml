@@ -1136,9 +1136,9 @@ jobs:
       # (6) + stock-preparation-migrate-legacy-operator-role.test.mjs (46) +
       # multitable-onprem-package-range-fill.test.mjs (39) + stock-preparation-pull-batch-install.test.mjs
       # (8; 批次标识 BI-2, register R-65) + stock-preparation-p3-counts.test.mjs (1) +
-      # multitable-onprem-network-selfcheck.test.mjs (26; #6868 — 7 per shell runner x bash, pwsh 7,
-      # Windows PowerShell 5.1, plus 5 file-level pins; the 7 Windows PowerShell 5.1 subtests SKIP
-      # here and are executed for real by onprem-network-selfcheck-windows.yml) = 177.
+      # multitable-onprem-network-selfcheck.test.mjs (41; #6868 — 12 per shell runner x bash, pwsh 7,
+      # Windows PowerShell 5.1, plus 5 file-level pins; the 12 Windows PowerShell 5.1 subtests SKIP
+      # here and are executed for real by onprem-network-selfcheck-windows.yml) = 192.
       # P3 Windows suites run in stock-prep-powershell51.yml. Get each Linux file's own
       # count locally with
       # `node --test --test-reporter=tap scripts/ops/__tests__/<file>.test.mjs 2>&1 | grep '^# tests'`.
@@ -1146,7 +1146,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          EXPECTED_OPS_TESTS_COUNT=177
+          EXPECTED_OPS_TESTS_COUNT=192
           if ! ops_out="$(node --test --test-reporter=tap scripts/ops/__tests__/*.test.mjs 2>&1)"; then
             printf '%s\n' "$ops_out"
             echo "scripts/ops/__tests__ suites: node --test exited non-zero (output above)" >&2

@@ -15,6 +15,18 @@
 //   noserver   the same gateway, but nothing gets through at all: every connection is destroyed.
 //   htmlpad    the gateway rewrites the 2xx health page too (text/html, NUL-padded).
 //   noheader   a healthy server that never sends X-Request-ID (older build).
+//   wafjson    a WAF in front of a healthy server that answers a native DELETE and script / SQL
+//              bodies with its OWN JSON block page (403) carrying its own X-Request-ID.
+//   wafjsonnoid  the same WAF, but its JSON block page carries no X-Request-ID at all.
+//   wafhtml    the same WAF, answering with a plain HTML block page (403, no NUL padding).
+//   redirect   the front door redirects everything (301 to an https address), the way an http
+//              listener in front of an https-only site does.
+//
+// SELFCHECK_FIXTURE_HOST picks the listen address (default 127.0.0.1; '::1' for the IPv6
+// loopback test). If it cannot listen there it prints {"error":"listen_failed"} and exits 0.
+//
+// X-Request-ID follows the server's rule (packages/core-backend/src/middleware/request-id.ts):
+// a well-formed incoming id is echoed exactly, anything else gets a fresh UUID.
 //
 // Nothing here touches a network, a file or a database: in-memory responses only.
 
@@ -25,9 +37,11 @@ const mode = process.env.SELFCHECK_FIXTURE_MODE || 'healthy'
 const TOKEN = 'fixture-token-not-a-real-credential'
 
 const RESERVED_PREFIX = '/api/__multitable_network_selfcheck__'
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
 
 function requestIdFor(req) {
-  return typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : crypto.randomUUID()
+  const incoming = req.headers['x-request-id']
+  return typeof incoming === 'string' && REQUEST_ID_PATTERN.test(incoming) ? incoming : crypto.randomUUID()
 }
 
 function sendJson(req, res, status, body, extraHeaders = {}) {
@@ -63,6 +77,19 @@ function sendGatewayHtml(req, res, status) {
   res.end(padded)
 }
 
+// A WAF that blocks with a JSON page of its own. It never saw the server, so it cannot echo the
+// request id: it either mints its own or sends none.
+function sendWafJsonBlock(res) {
+  const payload = JSON.stringify({ code: 'BLOCKED', message: 'Request blocked by security policy' })
+  const headers = {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+  }
+  if (mode === 'wafjson') headers['x-request-id'] = `waf-${crypto.randomUUID()}`
+  res.writeHead(403, headers)
+  res.end(payload)
+}
+
 function enforceContentRules(req, bodyText) {
   if (req.method === 'DELETE') return 'delete'
   if (/<script/i.test(bodyText)) return 'script'
@@ -87,6 +114,29 @@ const server = http.createServer((req, res) => {
 
     if (mode === 'noserver') {
       destroy(req.socket)
+      return
+    }
+
+    if (mode === 'redirect') {
+      const html = '<html><body>Moved</body></html>'
+      res.writeHead(301, {
+        location: `https://fixture.invalid${path}`,
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': Buffer.byteLength(html),
+      })
+      res.end(html)
+      return
+    }
+
+    if ((mode === 'wafjson' || mode === 'wafjsonnoid') && enforceContentRules(req, bodyText)) {
+      sendWafJsonBlock(res)
+      return
+    }
+
+    if (mode === 'wafhtml' && enforceContentRules(req, bodyText)) {
+      const html = '<html><head><title>Blocked</title></head><body>Request blocked by security policy</body></html>'
+      res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(html) })
+      res.end(html)
       return
     }
 
@@ -158,7 +208,16 @@ const server = http.createServer((req, res) => {
 
 server.on('clientError', (_error, socket) => socket.destroy())
 
-server.listen(0, '127.0.0.1', () => {
+const listenHost = process.env.SELFCHECK_FIXTURE_HOST || '127.0.0.1'
+
+server.on('error', (error) => {
+  if (!server.listening) {
+    process.stdout.write(`${JSON.stringify({ error: 'listen_failed', code: error.code || 'unknown' })}\n`)
+    process.exit(0)
+  }
+})
+
+server.listen(0, listenHost, () => {
   process.stdout.write(`${JSON.stringify({ port: server.address().port, mode })}\n`)
 })
 
