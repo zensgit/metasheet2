@@ -7,6 +7,7 @@ import { listTasksPage } from '../../src/services/task-records'
 
 type PageKind = 'named' | 'personal'
 const actorId = 'snapshot_reader'
+const listOwnerId = 'snapshot_list_owner'
 const orgId = 'snapshot_org'
 const listId = 'tlst_snapshot'
 
@@ -22,8 +23,11 @@ async function waitForReader(writer: pg.Client, readerPid: number) {
 }
 
 /** The helper only operates on synthetic copies of the migrated tables in a random schema.
- * The reader created every fixture task. A writer changes the rows while that reader remains authorized. */
-export async function observeTaskPage(kind: PageKind) {
+ * The participating reader owns both synthetic tasks independently of list membership. Only the
+ * positive, verified read-only snapshot case changes the reader's membership during the page.
+ * The isolation and connection controls operate on fully authorized fixture rows. */
+export async function observeTaskPage(kind: PageKind, { changeMembership = false } = {}) {
+  if (changeMembership && kind !== 'named') throw new Error('SNAPSHOT_FIXTURE_EXPECTED_NAMED_LIST')
   if (process.env.EXPECT_DB !== '1' || process.env.NODE_ENV !== 'test' || !process.env.DATABASE_URL) {
     throw new Error('SNAPSHOT_FIXTURE_REQUIRES_TEST_DB')
   }
@@ -50,8 +54,11 @@ export async function observeTaskPage(kind: PageKind) {
       [orgId, actorId, kind === 'named' ? 2 : 101],
     )
     if (kind === 'named') {
-      await writer.query("INSERT INTO task_lists (id, org_id, created_by, name) VALUES ($1, $2, $3, 'seed')", [listId, orgId, actorId])
-      await writer.query("INSERT INTO task_list_members (list_id, user_id, role) VALUES ($1, $2, 'owner')", [listId, actorId])
+      await writer.query("INSERT INTO task_lists (id, org_id, created_by, name) VALUES ($1, $2, $3, 'seed')", [listId, orgId, listOwnerId])
+      await writer.query(
+        "INSERT INTO task_list_members (list_id, user_id, role) VALUES ($1, $2, 'owner'), ($1, $3, 'read')",
+        [listId, listOwnerId, actorId],
+      )
       await writer.query("INSERT INTO task_list_items (list_id, task_id, org_id) VALUES ($1, 'tsk_001', $2)", [listId, orgId])
     }
     const [{ rows: [r] }, { rows: [w] }] = await Promise.all([
@@ -78,6 +85,9 @@ export async function observeTaskPage(kind: PageKind) {
           const unlock = async () => {
             try {
               await waitForReader(writer, r.pid)
+              if (changeMembership) {
+                await writer.query('DELETE FROM task_list_members WHERE list_id = $1 AND user_id = $2', [listId, actorId])
+              }
               await writer.query("INSERT INTO task_list_items (list_id, task_id, org_id) VALUES ($1, 'tsk_002', $2)", [listId, orgId])
               await writer.query('COMMIT')
             } catch (error) {
@@ -85,7 +95,18 @@ export async function observeTaskPage(kind: PageKind) {
               throw error
             }
           }
-          return Promise.all([run(), unlock()]).then(([result]) => result)
+          const readWhileWriterHoldsLock = () => Promise.all([run(), unlock()]).then(([result]) => result)
+          if (!changeMembership) return readWhileWriterHoldsLock()
+          // Change fixture membership only after this reader reached the right transaction boundary.
+          // A broken boundary fails this positive case before the writer changes membership.
+          return query<{ isolation: string; read_only: string }>(
+            "SELECT current_setting('transaction_isolation') AS isolation, current_setting('transaction_read_only') AS read_only",
+          ).then(({ rows: [state] }) => {
+            if (!membershipInTransaction || state?.isolation !== 'repeatable read' || state.read_only !== 'on') {
+              throw new Error('SNAPSHOT_FIXTURE_MISSING_READ_BOUNDARY')
+            }
+            return readWhileWriterHoldsLock()
+          })
         }
         if (kind === 'personal' && sql.startsWith('SELECT count(*)::text AS n FROM tasks')) {
           barrierReached = true
@@ -108,7 +129,9 @@ export async function observeTaskPage(kind: PageKind) {
     const membershipInPage = membershipInTransaction
     let unavailableAfterRemoval = false
     if (kind === 'named') {
-      await writer.query('DELETE FROM task_list_members WHERE list_id = $1 AND user_id = $2', [listId, actorId])
+      if (!changeMembership) {
+        await writer.query('DELETE FROM task_list_members WHERE list_id = $1 AND user_id = $2', [listId, actorId])
+      }
       try {
         await listTaskListItems({ orgId, actorId, listId, query: {} })
       } catch (error) {
