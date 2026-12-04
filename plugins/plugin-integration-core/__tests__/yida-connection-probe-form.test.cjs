@@ -120,6 +120,28 @@ const malformed = parseFailure => {
   return expected
 }
 
+test('mixed definitions skip unaddressable layout nodes and keep the parent of a declared child', async () => {
+  const root = { fieldId: 'textField_a', componentName: 'TextField' }
+  const child = { fieldId: 'numberField_b', componentName: 'NumberField', parentId: 'tableField_a' }
+  const layout = { componentName: 'Layout', id: 'layoutId', fieldName: 'displayName', children: [{ ...child, parentId: '' }] }
+  const h = harness(() => Response.json({ result: [layout, child, { fieldId: null }, root, { fieldId: '' }] }))
+  const result = await h.probe.probeForm(credentials(), form(), { signal: signal() })
+  assert.deepEqual(result.form, { outcome: 'ok', fields: [
+    { ...child, label: '' }, { ...root, parentId: null, label: '' },
+  ] })
+})
+
+test('a nonempty list with no addressable fields cannot produce a successful field read', async () => {
+  for (const [rows, reason] of [
+    [[{ id: 'notFieldId', fieldName: 'notFieldId', componentName: 'TextField' }, { fieldId: null }, { fieldId: '' }], 'field_id_missing'],
+    [[{ componentName: 'Layout' }, { fieldId: 'child_a', componentName: 'TextField', parentId: 'unsupported.parent' }], 'parent_type'],
+  ]) {
+    const h = harness(() => Response.json({ result: rows }))
+    const result = await h.probe.probeForm(credentials(), form(), { signal: signal() })
+    assert.deepEqual(result, malformed(reason))
+  }
+})
+
 test('any non-2xx, redirect, malformed, oversized or unexpected definitions answer is upstream_rejected with a closed rejection', async () => {
   const samples = [
     [() => new Response('{"code":"Forbidden.AccessDenied"}', { status: 403 }), rejected('permission_denied', 403, 'Forbidden.AccessDenied')],
