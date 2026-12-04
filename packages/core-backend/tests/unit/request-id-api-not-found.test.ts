@@ -31,6 +31,11 @@ function buildApp() {
     res.json({ ok: true })
   })
   app.get('/api/boom', (_req, _res, next) => next(Object.assign(new Error('secret detail'), { status: 418 })))
+  app.get('/api/stream-fail', (_req, res, next) => {
+    res.setHeader('Content-Type', 'application/octet-stream')
+    res.write('partial-')
+    next(new Error('stream broke'))
+  })
   app.get('/plain', (_req, res) => res.send('plain'))
   return { app, seen }
 }
@@ -123,6 +128,14 @@ describe('withApiJsonNotFound', () => {
     const res = await request(pinned.url()).get('/apifoo')
     expect(res.status).toBe(404)
     expect(res.headers['content-type']).toMatch(/^text\/html/)
+  })
+
+  it('drops the connection when an /api response already started and then failed (no clean truncated body)', async () => {
+    const outcome = await request(pinned.url()).get('/api/stream-fail').then(
+      (res) => ({ ok: true as const, status: res.status }),
+      (error: unknown) => ({ ok: false as const, error }),
+    )
+    expect(outcome.ok).toBe(false)
   })
 
   it('answers an unhandled /api error as JSON without leaking its message', async () => {

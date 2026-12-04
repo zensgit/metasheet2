@@ -414,7 +414,7 @@ export async function apiFetch(
   }
 
   if (diagnose) {
-    noteGatewayResponse(response)
+    noteGatewayResponse(response, requestId)
     const interference = await inspectGatewayResponse(response, requestId)
     if (interference) throw interference
   }

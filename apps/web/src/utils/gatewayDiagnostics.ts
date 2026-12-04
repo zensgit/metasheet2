@@ -7,15 +7,19 @@
  * request, whether a failure looks like that, and if so throws `GatewayInterferenceError` (copy in
  * utils/networkErrors.ts) instead of the generic sentence.
  *
- * THE DISCRIMINATOR IS THE SERVER'S OWN STAMP. The backend sets `X-Request-ID` on every response it
- * writes (packages/core-backend/src/middleware/request-id.ts) and `X-Correlation-ID` from its first
- * middleware. A page a gateway substituted normally carries neither. So a non-JSON error is called
- * interference ONLY when it lacks both — which keeps our own non-JSON answers out of it:
+ * THE DISCRIMINATOR IS THE SERVER'S OWN STAMP. apiFetch sends a fresh `x-request-id` with every
+ * `/api` request and the backend echoes exactly that value as `X-Request-ID` on every response it
+ * writes (packages/core-backend/src/middleware/request-id.ts). Only the ECHO of the id we sent
+ * counts: a proxy that adds its own request id (Envoy, F5, nginx `$request_id`) to a page it
+ * substituted does not. So a non-JSON error is called interference ONLY when the echo is missing —
+ * which keeps our own non-JSON answers out of it:
  *   - NUL bytes in the body → interference, always (no server or proxy of ours pads with NUL);
  *   - 502/503/504 → NOT interference: nginx's own page while the backend restarts / maintenance
  *     (`error_page 503`) / upstream timeout. The existing "service temporarily unavailable" copy
  *     applies (utils/networkErrors.ts SERVICE_UNAVAILABLE_COPY);
  *   - 413 → NOT interference: nginx `client_max_body_size`, the caller's "too large" handling applies;
+ *   - 400/408/414/431/494 → NOT interference: nginx's own request-level refusals (oversized header
+ *     or cookie, slow client, long URI) answer before the backend and carry no echo either;
  *   - an empty body → no evidence either way, left alone;
  *   - any other non-JSON 4xx/5xx without a server stamp → interference.
  * And only once this page has seen at least one server-stamped response: before that there is no
@@ -23,7 +27,9 @@
  *
  * NO RESPONSE AT ALL (status 0) is ambiguous — the user's network may simply be down. It is called
  * interference only when the server was reachable earlier in this page AND a fresh `GET /api/health`
- * answers right now: the server is reachable, this particular request was not.
+ * answers right now WITH the echo of its own id (a captive portal's 200 does not count): the server is
+ * reachable, this particular request was not. Concurrent failures share one probe, and a caller that
+ * aborts while the probe runs gets its original error back.
  */
 import {
   createGatewayInterferenceError,
@@ -35,8 +41,7 @@ import { randomUuid } from './uuid'
 
 /** Same shape the backend accepts (middleware/request-id.ts REQUEST_ID_PATTERN). */
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
-const SERVER_STAMP_HEADERS = ['x-request-id', 'x-correlation-id'] as const
-const NOT_INTERFERENCE_STATUSES = new Set([413, 502, 503, 504])
+const NOT_INTERFERENCE_STATUSES = new Set([400, 408, 413, 414, 431, 494, 502, 503, 504])
 export const GATEWAY_HEALTH_PROBE_PATH = '/api/health'
 export const GATEWAY_HEALTH_PROBE_TIMEOUT_MS = 4000
 
@@ -79,14 +84,14 @@ export function serverRequestIdOf(response: Response): string | undefined {
   return isSafeRequestId(value) ? value : undefined
 }
 
-/** Did this server write the response (carries its stamp)? */
-export function hasServerStamp(response: Response): boolean {
-  return SERVER_STAMP_HEADERS.some((name) => isSafeRequestId(headerOf(response, name)))
+/** Did this server write the response? Only the echo of the id this request sent counts. */
+export function hasServerStamp(response: Response, sentRequestId: string): boolean {
+  return isSafeRequestId(sentRequestId) && serverRequestIdOf(response) === sentRequestId
 }
 
 /** Remember that the server itself answered on this page (proof the path to it works). */
-export function noteGatewayResponse(response: Response): void {
-  if (hasServerStamp(response)) serverSeenAt = Date.now()
+export function noteGatewayResponse(response: Response, sentRequestId: string): void {
+  if (hasServerStamp(response, sentRequestId)) serverSeenAt = Date.now()
 }
 
 export function hasSeenServer(): boolean {
@@ -144,7 +149,7 @@ export async function inspectGatewayResponse(
     status: response.status,
     contentType: headerOf(response, 'content-type'),
     body,
-    serverStamped: hasServerStamp(response),
+    serverStamped: hasServerStamp(response, sentRequestId),
     serverSeen: hasSeenServer(),
   })
   if (!reason) return undefined
@@ -153,6 +158,36 @@ export async function inspectGatewayResponse(
     reason,
     requestId: serverRequestIdOf(response) ?? sentRequestId,
   })
+}
+
+let inflightProbe: Promise<boolean> | null = null
+
+function serverAnswersHealthProbe(
+  apiBase: string,
+  fetchFn: (url: string, init: RequestInit) => Promise<Response>,
+): Promise<boolean> {
+  if (inflightProbe) return inflightProbe
+  inflightProbe = (async () => {
+    const probeId = newGatewayRequestId()
+    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    const timer = setTimeout(() => controller?.abort(), GATEWAY_HEALTH_PROBE_TIMEOUT_MS)
+    try {
+      const probe = await fetchFn(`${apiBase}${GATEWAY_HEALTH_PROBE_PATH}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { 'x-request-id': probeId },
+        signal: controller?.signal ?? undefined,
+      })
+      return hasServerStamp(probe, probeId)
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  })().finally(() => {
+    inflightProbe = null
+  })
+  return inflightProbe
 }
 
 /**
@@ -173,20 +208,9 @@ export async function explainTransportFailure(
   if (!hasSeenServer()) return error
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return error
   const fetchFn = opts.fetchFn ?? ((url: string, init: RequestInit) => fetch(url, init))
-  const controller = typeof AbortController === 'function' ? new AbortController() : null
-  const timer = setTimeout(() => controller?.abort(), GATEWAY_HEALTH_PROBE_TIMEOUT_MS)
-  try {
-    const probe = await fetchFn(`${opts.apiBase}${GATEWAY_HEALTH_PROBE_PATH}`, {
-      method: 'GET',
-      cache: 'no-store',
-      signal: controller?.signal ?? undefined,
-    })
-    if (!probe.ok && !hasServerStamp(probe)) return error
-  } catch {
-    return error
-  } finally {
-    clearTimeout(timer)
-  }
+  const reachable = await serverAnswersHealthProbe(opts.apiBase, fetchFn)
+  // The caller may have given up while the probe ran: an abort is not an interception.
+  if (!reachable || opts.signal?.aborted) return error
   return createGatewayInterferenceError({
     status: 0,
     reason: 'connection-reset',

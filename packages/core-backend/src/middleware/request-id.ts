@@ -26,6 +26,9 @@ import crypto from 'crypto'
 import type { IncomingMessage, RequestListener, ServerResponse } from 'http'
 import type { Application, NextFunction, Request, Response } from 'express'
 import { isApiPath } from '../auth/api-path-policy'
+import { Logger } from '../core/logger'
+
+const fallbackLogger = new Logger('ApiFinalHandler')
 
 export const REQUEST_ID_HEADER = 'X-Request-ID'
 export const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
@@ -92,8 +95,19 @@ export function withApiJsonNotFound(app: Application): RequestListener {
       return
     }
     const done: NextFunction = (err?: unknown) => {
+      if (err) {
+        // finalhandler logged the error; keep that (plugin routes registered after the global error
+        // handler hand errors straight here via `next(err)`).
+        fallbackLogger.error(
+          `Unhandled /api error reached the final handler: ${req.method ?? ''} ${requestPath(req)}`,
+          err instanceof Error ? err : new Error(String(err)),
+        )
+      }
       if (res.headersSent) {
-        if (!res.writableEnded) res.end()
+        // Same as Express's finalhandler: a response that already started cannot be turned into an
+        // error response, so drop the connection rather than let a half-written body (a failed
+        // stream mid-download) end as a clean, complete-looking response.
+        req.socket?.destroy()
         return
       }
       if (err) writeApiUnhandledError(res, err)

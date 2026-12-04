@@ -15,6 +15,7 @@ import {
   newGatewayRequestId,
   resetGatewayDiagnostics,
   serverRequestIdOf,
+  hasServerStamp,
   hasSeenServer,
   noteGatewayResponse,
 } from '../src/utils/gatewayDiagnostics'
@@ -105,10 +106,33 @@ describe('request paths and ids', () => {
     expect(newGatewayRequestId()).toMatch(/^web-[A-Za-z0-9-]{8,128}$/)
   })
 
-  it('reads the server stamp', () => {
+  it('reads the server stamp, and only the ECHO of the id we sent counts as the server', () => {
     expect(serverRequestIdOf(res(500, 'x', { 'x-request-id': 'web-abc123' }))).toBe('web-abc123')
     expect(serverRequestIdOf(res(500, 'x', { 'x-request-id': 'bad id!' }))).toBeUndefined()
     expect(serverRequestIdOf(res(500, 'x'))).toBeUndefined()
+    expect(hasServerStamp(res(500, 'x', { 'x-request-id': 'web-abc123' }), 'web-abc123')).toBe(true)
+    // A proxy that adds ITS OWN request id to a page it substituted is not the server.
+    expect(hasServerStamp(res(500, 'x', { 'x-request-id': 'nginx-0f0f0f0f0f' }), 'web-abc123')).toBe(false)
+    expect(hasServerStamp(res(500, 'x', { 'x-correlation-id': 'web-abc123' }), 'web-abc123')).toBe(false)
+  })
+})
+
+/** Mark the server as seen on this page: a response echoing the id that was sent. */
+function seeServer(): void {
+  noteGatewayResponse(res(200, '{"ok":true}', { 'x-request-id': 'web-seen' }), 'web-seen')
+}
+
+describe('classification of nginx own refusals', () => {
+  it('does not report nginx request-level refusals (header too large, slow client, long URI) as interception', () => {
+    for (const status of [400, 408, 414, 431, 494]) {
+      expect(classifyGatewayResponse({
+        status,
+        body: '<html>nginx</html>',
+        contentType: 'text/html',
+        serverStamped: false,
+        serverSeen: true,
+      })).toBeNull()
+    }
   })
 })
 
@@ -116,7 +140,7 @@ describe('inspectGatewayResponse', () => {
   beforeEach(() => resetGatewayDiagnostics())
 
   it('throws the classified error and leaves the response body readable', async () => {
-    noteGatewayResponse(res(200, '{"ok":true}', { 'x-request-id': 'web-seen' }))
+    seeServer()
     const response = res(500, `Internal Server Error${'\u0000'.repeat(10)}`, { 'content-type': 'text/html' })
     const error = await inspectGatewayResponse(response, 'web-sent')
     expect(error?.reason).toBe('nul-padded-body')
@@ -125,19 +149,39 @@ describe('inspectGatewayResponse', () => {
   })
 
   it('prefers the server id on the response when it has one', async () => {
-    noteGatewayResponse(res(200, '{}', { 'x-request-id': 'web-seen' }))
+    seeServer()
     const error = await inspectGatewayResponse(res(500, '\u0000', { 'x-request-id': 'web-response' }), 'web-sent')
     expect(error?.requestId).toBe('web-response')
   })
 
+  it('a proxy-stamped HTML page is still interception; the echoed one is not', async () => {
+    seeServer()
+    const proxyPage = res(500, '<html>blocked</html>', { 'content-type': 'text/html', 'x-request-id': 'f5-1234567890' })
+    expect((await inspectGatewayResponse(proxyPage, 'web-sent'))?.reason).toBe('rewritten-error-page')
+    const ours = res(404, '<html>Cannot GET</html>', { 'content-type': 'text/html', 'x-request-id': 'web-sent' })
+    expect(await inspectGatewayResponse(ours, 'web-sent')).toBeUndefined()
+  })
+
   it('returns nothing for typed JSON errors', async () => {
-    noteGatewayResponse(res(200, '{}', { 'x-request-id': 'web-seen' }))
+    seeServer()
     const response = res(503, JSON.stringify({ ok: false, error: { code: 'RECOVERY_ARCHIVE_SCOPE_UNAVAILABLE' } }), {
       'content-type': 'application/json',
     })
     expect(await inspectGatewayResponse(response, 'web-sent')).toBeUndefined()
   })
 })
+
+function idOf(init: RequestInit): string {
+  return new Headers(init.headers).get('x-request-id') ?? ''
+}
+
+/** A health endpoint that echoes the probe's id, like the real backend. */
+function echoingHealth() {
+  return vi.fn(async (url: string, init: RequestInit) => {
+    expect(url).toBe(GATEWAY_HEALTH_PROBE_PATH)
+    return res(200, '{"status":"ok"}', { 'x-request-id': idOf(init) })
+  })
+}
 
 describe('explainTransportFailure', () => {
   beforeEach(() => resetGatewayDiagnostics())
@@ -151,21 +195,27 @@ describe('explainTransportFailure', () => {
     expect(fetchFn).not.toHaveBeenCalled()
   })
 
-  it('becomes interception when /api/health answers on a network that served us before', async () => {
-    noteGatewayResponse(res(200, '{"status":"ok"}', { 'x-request-id': 'web-seen' }))
+  it('becomes interception when /api/health echoes its probe id on a network that served us before', async () => {
+    seeServer()
     expect(hasSeenServer()).toBe(true)
-    const fetchFn = vi.fn(async (url: string) => {
-      expect(url).toBe(GATEWAY_HEALTH_PROBE_PATH)
-      return res(200, '{"status":"ok"}', { 'x-request-id': 'web-probe' })
-    })
-    const error = await explainTransportFailure(transport(), { sentRequestId: 'web-1', apiBase: '', fetchFn })
+    const error = await explainTransportFailure(transport(), { sentRequestId: 'web-1', apiBase: '', fetchFn: echoingHealth() })
     expect(isGatewayInterferenceError(error)).toBe(true)
     expect((error as { status: number }).status).toBe(0)
     expect((error as { reason: string }).reason).toBe('connection-reset')
   })
 
+  it('a 200 without the echo (captive portal) does not prove the server is reachable', async () => {
+    seeServer()
+    const original = transport()
+    expect(await explainTransportFailure(original, {
+      sentRequestId: 'web-1',
+      apiBase: '',
+      fetchFn: async () => res(200, '<html>Welcome</html>'),
+    })).toBe(original)
+  })
+
   it('stays a plain network error when the health probe also fails, or the caller aborted', async () => {
-    noteGatewayResponse(res(200, '{}', { 'x-request-id': 'web-seen' }))
+    seeServer()
     const original = transport()
     expect(await explainTransportFailure(original, {
       sentRequestId: 'web-1',
@@ -178,10 +228,47 @@ describe('explainTransportFailure', () => {
       sentRequestId: 'web-1',
       apiBase: '',
       signal: controller.signal,
-      fetchFn: async () => res(200, '{}'),
+      fetchFn: echoingHealth(),
     })).toBe(original)
   })
+
+  it('returns the original error when the caller aborts while the probe runs', async () => {
+    seeServer()
+    const original = transport()
+    const controller = new AbortController()
+    const fetchFn = vi.fn(async (_url: string, init: RequestInit) => {
+      controller.abort()
+      return res(200, '{}', { 'x-request-id': idOf(init) })
+    })
+    expect(await explainTransportFailure(original, {
+      sentRequestId: 'web-1',
+      apiBase: '',
+      signal: controller.signal,
+      fetchFn,
+    })).toBe(original)
+  })
+
+  it('concurrent failures share one health probe', async () => {
+    seeServer()
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const fetchFn = vi.fn(async (_url: string, init: RequestInit) => {
+      await gate
+      return res(200, '{}', { 'x-request-id': idOf(init) })
+    })
+    const pending = [1, 2, 3].map((n) => explainTransportFailure(transport(), { sentRequestId: `web-${n}`, apiBase: '', fetchFn }))
+    release()
+    const results = await Promise.all(pending)
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(results.every((error) => isGatewayInterferenceError(error))).toBe(true)
+    expect(results.map((error) => (error as { requestId: string }).requestId)).toEqual(['web-1', 'web-2', 'web-3'])
+  })
 })
+
+/** A fetch double that behaves like the backend: echoes the x-request-id it receives. */
+function echo(status: number, body: string, headers: Record<string, string> = {}) {
+  return (init: RequestInit) => res(status, body, { ...headers, 'x-request-id': idOf(init) })
+}
 
 describe('apiFetch integration', () => {
   beforeEach(() => {
@@ -190,15 +277,15 @@ describe('apiFetch integration', () => {
     window.localStorage.setItem('metasheet_locale', 'zh')
   })
 
-  it('sends a request id, learns the server stamp, then reports interception on a rewritten error', async () => {
+  it('sends a request id, learns the server echo, then reports interception on a rewritten error', async () => {
     const seen: Array<{ url: string; headers: Headers; method: string }> = []
-    const responses = [
-      () => res(200, '{"ok":true}', { 'x-request-id': 'web-first' }),
+    const responses: Array<(init: RequestInit) => Response> = [
+      echo(200, '{"ok":true}'),
       () => res(500, `Internal Server Error${'\u0000'.repeat(384)}`, { 'content-type': 'text/html' }),
     ]
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
       seen.push({ url, headers: new Headers(init.headers), method: String(init.method ?? 'GET') })
-      return responses.shift()!()
+      return responses.shift()!(init)
     }))
     await expect(apiGet('/api/health')).resolves.toEqual({ ok: true })
     expect(seen[0].headers.get('x-request-id')).toMatch(/^web-/)
@@ -206,13 +293,15 @@ describe('apiFetch integration', () => {
     const failure = await apiFetch('/api/records/1', { method: 'PATCH', body: '{"a":1}' }).catch((error) => error)
     expect(isGatewayInterferenceError(failure)).toBe(true)
     expect(failure.message).toContain('请求可能被网络安全设备拦截')
-    expect(failure.message).toContain('请求 ID：')
+    expect(failure.message).toContain(`请求 ID：${seen[1].headers.get('x-request-id')}`)
   })
 
   it('passes our own JSON errors and typed 503s through untouched', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => res(200, '{}', { 'x-request-id': 'web-a' })))
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => echo(200, '{}')(init)))
     await apiGet('/api/health')
-    vi.stubGlobal('fetch', vi.fn(async () => res(503, JSON.stringify({ ok: false, error: { code: 'SOMETHING_UNAVAILABLE' } }), { 'content-type': 'application/json' })))
+    vi.stubGlobal('fetch', vi.fn(async () => res(503, JSON.stringify({ ok: false, error: { code: 'SOMETHING_UNAVAILABLE' } }), {
+      'content-type': 'application/json',
+    })))
     const response = await apiFetch('/api/archive/restore', { method: 'POST', body: '{}' })
     expect(response.status).toBe(503)
     expect(await response.json()).toEqual({ ok: false, error: { code: 'SOMETHING_UNAVAILABLE' } })
@@ -220,10 +309,10 @@ describe('apiFetch integration', () => {
 
   it('turns a reset into interception only when /api/health still answers', async () => {
     let call = 0
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
       call += 1
-      if (url.endsWith('/api/method-probe')) return res(200, '{}', { 'x-request-id': 'web-a' })
-      if (url.endsWith(GATEWAY_HEALTH_PROBE_PATH)) return res(200, '{"status":"ok"}', { 'x-request-id': 'web-b' })
+      if (url.endsWith('/api/method-probe')) return echo(200, '{}')(init)
+      if (url.endsWith(GATEWAY_HEALTH_PROBE_PATH)) return echo(200, '{"status":"ok"}')(init)
       throw new TypeError('Failed to fetch')
     }))
     await apiGet('/api/method-probe')
@@ -236,7 +325,7 @@ describe('apiFetch integration', () => {
   })
 
   it('leaves the DELETE transport probe raw (bypassDeleteFallback)', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => res(200, '{}', { 'x-request-id': 'web-a' })))
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => echo(200, '{}')(init)))
     await apiGet('/api/health')
     vi.stubGlobal('fetch', vi.fn(async () => res(404, '<html>nope</html>', { 'content-type': 'text/html' })))
     const response = await apiFetch('/api/method-probe', { method: 'DELETE', bypassDeleteFallback: true })
