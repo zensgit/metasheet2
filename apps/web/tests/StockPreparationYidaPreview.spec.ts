@@ -61,8 +61,8 @@ describe('宜搭表单配置 — four operator steps', () => {
   async function choose(id: string, value: string) { const node = q<HTMLSelectElement>(id); node.value = value; node.dispatchEvent(new Event('change')); await flush() }
   async function check(id: string) { const node = q<HTMLInputElement>(id); node.checked = true; node.dispatchEvent(new Event('change')); await flush() }
   async function click(id: string) { q<HTMLButtonElement>(id).click(); await flush() }
-  async function fillStep1() {
-    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01'); await type('organization', 'SYN-ORG')
+  async function fillStep1(organization = 'SYN-ORG') {
+    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01'); await type('organization', organization)
     for (const [key, value] of Object.entries(secrets)) await type(key, key === 'userId' ? value : `${value}\n`)
   }
   async function testOk(fields = yidaFields) {
@@ -71,7 +71,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   }
   const sentBody = (call: number) => JSON.parse(fetchSpy.mock.calls[call][1].body as string)
 
-  it('reads server status on open, shows four steps, and groups each required marker with its label text', async () => {
+  it('reads server status on open, shows four steps, groups each required marker with its label and leaves the organization optional', async () => {
     await mount()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
     expect(fetchSpy.mock.calls[0][0]).toBe(endpoint)
@@ -80,8 +80,9 @@ describe('宜搭表单配置 — four operator steps', () => {
     const text = root!.textContent ?? ''
     for (const gone of ['手动 GET', '选合同', '生成并存档规则草稿', '打开本地初始化']) expect(text).not.toContain(gone)
     expect(absent('preview-mode')).toBe(true)
-    expect(q('form-info').querySelectorAll('input[required]')).toHaveLength(7)
-    for (const id of ['app-type', 'form-uuid', 'organization', 'appKey', 'appSecret', 'systemToken', 'userId', 'review']) {
+    // R-107 revision (2026-12-04): six required inputs in step 1; organizationId is optional.
+    expect(q('form-info').querySelectorAll('input[required]')).toHaveLength(6)
+    for (const id of ['app-type', 'form-uuid', 'appKey', 'appSecret', 'systemToken', 'userId', 'review']) {
       const input = q<HTMLInputElement>(id)
       const caption = input.previousElementSibling
       expect(input.required).toBe(true)
@@ -89,6 +90,13 @@ describe('宜搭表单配置 — four operator steps', () => {
       expect(caption?.textContent).toMatch(/\S.+\*$/)
       expect(caption?.querySelector('[aria-hidden="true"]')?.textContent).toBe('*')
     }
+    const organization = q<HTMLInputElement>('organization')
+    expect(organization.required).toBe(false)
+    expect(organization.getAttribute('aria-required')).toBeNull()
+    expect(organization.labels?.[0]).toBe(organization.previousElementSibling?.parentElement)
+    expect(organization.previousElementSibling?.textContent).toBe('organizationId（钉钉组织 ID，选填）')
+    expect(organization.previousElementSibling?.querySelector('[aria-hidden="true"]')).toBeNull()
+    expect(q('form-info').textContent).toContain('带 * 的六项必填；organizationId 选填')
     expect(q('status').textContent).toContain('服务器已就绪')
     expect(absent('status-retry')).toBe(true)
   })
@@ -209,10 +217,11 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(3)
   })
 
-  it('mapping → preview → 保存启用: one POST with the v2 seven-key contract, trimmed credentials and an auto-archived rule draft', async () => {
+  // R-107 revision: a blank organization input is an explicit omission (no key, never '' or a default organization).
+  it.each(['SYN-ORG', '', '  '])('mapping → preview → 保存启用: one POST with the v2 seven-key contract, trimmed credentials and an auto-archived rule draft (organization input %j)', async organization => {
     const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:synthetic'), revokeObjectURL: vi.fn() }))
-    await mount(); await fillStep1(); await testOk()
+    await mount(); await fillStep1(organization); await testOk()
     const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
     expect(absent('map-issues')).toBe(true)
     expect(q<HTMLButtonElement>('run').disabled).toBe(false)
@@ -227,7 +236,9 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(fetchSpy.mock.calls[2][0]).toBe(endpoint)
     expect(Object.keys(body)).toEqual(['commandId', 'material', 'draft', 'attestation'])
     expect(body.material).toEqual(secrets)
-    expect(body.attestation).toEqual({ kind: 'owner-reviewed-target', reviewRef: 'SYN-REVIEW', organizationId: 'SYN-ORG', executionIdentity: 'SYN-USER' })
+    expect(body.attestation).toEqual({ kind: 'owner-reviewed-target', reviewRef: 'SYN-REVIEW',
+      ...(organization.trim() ? { organizationId: organization } : {}), executionIdentity: 'SYN-USER' })
+    expect('organizationId' in body.attestation).toBe(organization.trim() !== '')
     expect(body.draft.config).toMatchObject({ version: 2, intent: 'create', target: { appType: 'APP_SYN01', formUuid: 'FORM-SYN-01' },
       businessKey: ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode'], emptyKeyFields: ['parentCode'] })
     expect(body.draft.allocation).toEqual({ mode: 'original' })
@@ -510,6 +521,45 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(sentBody(3)).toEqual({ name: '备料测试应用', appType: 'APP_SYN01', organizationId: 'SYN-ORG',
       material: { appKey: 'SYN-KEY', appSecret: 'SYN-SECRET', systemToken: 'SYN-SYSTEM-TOKEN', userId: 'SYN-USER' } })
     expect(q('connection-notice').textContent).toContain('已保存连接「备料测试应用」')
+  })
+  // R-107 revision: a connection may be saved without an organization (no key; the server stores NULL) and shows 未提供.
+  it.each(['', '  '])('saves a connection with a blank organization input (%j) without the key, and shows 未提供', async organization => {
+    await mountWithConnections([])
+    await fillStep1(organization); await testOk()
+    await type('connection-name', '备料测试应用')
+    expect(q<HTMLButtonElement>('connection-save-submit').disabled).toBe(false)
+    const { organizationId: _organizationId, ...withoutOrganization } = connection
+    fetchSpy.mockResolvedValueOnce(json(withoutOrganization, 201))
+    await click('connection-save-submit')
+    const sent = sentBody(3)
+    expect(sent).toEqual({ name: '备料测试应用', appType: 'APP_SYN01',
+      material: { appKey: 'SYN-KEY', appSecret: 'SYN-SECRET', systemToken: 'SYN-SYSTEM-TOKEN', userId: 'SYN-USER' } })
+    expect('organizationId' in sent).toBe(false)
+    expect(q('connection-summary').textContent).toContain('所属组织 未提供')
+  })
+  it('a listed connection without an organization shows 未提供, and initializing with it names the connection only', async () => {
+    const { organizationId: _organizationId, ...withoutOrganization } = connection
+    await mountWithConnections([withoutOrganization])
+    await choose('connection-select', connectionId)
+    expect(q('connection-summary').textContent).toContain('所属组织 未提供')
+    expect(q<HTMLInputElement>('app-type').value).toBe('APP_SYN01')
+    await type('form-uuid', 'FORM-SYN-02')
+    fetchSpy.mockResolvedValueOnce(json({ ...probeView('ok', { outcome: 'ok', fields: yidaFields }), mode: 'saved' }))
+    await click('connection-test')
+    await type('map-options-8', 'normal\nrush')
+    await click('run')
+    await type('review', 'SYN-REVIEW')
+    expect(absent('save-blocked')).toBe(true)
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
+    const sent = sentBody(3)
+    expect(Object.keys(sent)).toEqual(['commandId', 'connectionId', 'draft', 'attestation'])
+    expect(sent.attestation).toEqual({ kind: 'owner-reviewed-target', reviewRef: 'SYN-REVIEW' })
+  })
+  it.each([null, ''])('refuses a saved-connection list whose organization is present but %j', async organizationId => {
+    await mountWithConnections([{ ...connection, organizationId }])
+    expect(q('connection-error').textContent).toBe('YIDA_INITIALIZATION_RESPONSE_INVALID')
+    expect(q<HTMLSelectElement>('connection-select').textContent).not.toContain('备料测试应用')
   })
   it('revoking asks twice, then says so and takes the connection out of the picker', async () => {
     await mountWithConnections()

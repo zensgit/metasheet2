@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App as VueApp } from 'vue'
 import StockPreparationYidaPreviewPanel from '../src/components/integration/stockPreparation/StockPreparationYidaPreviewPanel.vue'
+import { defaultMappingRows } from '../src/services/integration/yidaSetupMapping'
 
 // Issue #7066 「填写过程中刷新后继续」. Mocked HTTP/jsdom only: synthetic identifiers and credentials, no real JWT, anchor,
 // DingTalk call or database. The server's isolation, encryption and switch are covered by yida-setup-draft.test.ts.
@@ -192,6 +193,40 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(q('draft-credentials').textContent).toContain('已撤销或你已无权使用')
   })
 
+  // R-107 revision (2026-12-04): the organization is optional. A draft keeps what was typed ('' for nothing) and an older
+  // or foreign draft may lack the key; either way the input restores blank and 确认并保存启用 sends NO organizationId key.
+  it.each([{ organizationId: '' }, { organizationId: undefined }])('R-107 · a draft without an organization (%j) restores blank and saves with no organizationId key', async overrides => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:synthetic'), revokeObjectURL: vi.fn() }))
+    const mappingRows = defaultMappingRows(yidaFields).map(row => ({ source: row.source, target: row.target, control: row.control,
+      optionsText: row.control === 'select' ? 'normal\nrush' : row.optionsText, yidaRequired: row.yidaRequired }))
+    await mount(json(ready()), json(stored({ ...overrides, formUuid: 'FORM-SYN-01', mappingRows, rowsText: '', allocationMode: 'original',
+      allocationProjectsText: '' })))
+    expect(q('draft-restored').textContent).toContain('继续填写')
+    expect(q<HTMLInputElement>('organization').value).toBe('')
+    for (const [key, value] of Object.entries(secrets)) await type(key, value)
+    fetchSpy.mockResolvedValueOnce(json({ commandId: command, mode: 'candidate', outcome: 'ok', tokenIssued: true, tokenRetained: false,
+      externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok', fields: yidaFields } }))
+    await click('connection-test')
+    await click('run')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    fetchSpy.mockResolvedValueOnce(json({ ...ready(), status: 'initialized', draft: metadata }, 201))
+    fetchSpy.mockResolvedValueOnce(json({ commandId: command, discarded: true }))
+    await click('save-submit'); await flush()
+    expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /connection-test', 'POST ', 'POST /draft/discard'])
+    const sent = body(3)
+    expect(sent.attestation).toEqual({ kind: 'owner-reviewed-target', reviewRef: 'SYN-REVIEW', executionIdentity: 'SYN-USER' })
+    expect('organizationId' in sent.attestation).toBe(false)
+  })
+  it('R-107 · clearing a restored organization autosaves the blank text over the stored value; nothing is defaulted', async () => {
+    await mount(json(ready()), json(stored()))
+    expect(q<HTMLInputElement>('organization').value).toBe('SYN-ORG')
+    await type('organization', '')
+    await autosave(json(savedReply(4)))
+    expect(calls()[2]).toBe('POST /draft')
+    expect(body(2)).toMatchObject({ commandId: command, expectedVersion: 3, content: { organizationId: '', formUuid: 'FORM-SYN-02' } })
+    expect(q('draft-status').textContent).toContain('草稿已保存')
+  })
   it('another window saved first: 尚未同步 with a conflict, and 用本页内容覆盖草稿 re-reads the version and writes', async () => {
     await mount(json(ready()), json(stored()))
     await type('review', 'SYN-REVIEW-B')

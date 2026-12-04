@@ -205,6 +205,35 @@ describe('YiDa saved connections — runtime', () => {
     ]) await rejected(f.runtime.save(actor, bad), 'INPUT')
     expect(f.table.size).toBe(0)
   })
+  // R-107 revision (2026-12-04): the organization is optional. Omitted = no key in, SQL NULL stored, no key out; never ''
+  // and never a default organization. A present value is still an id, so null/''/blank/padded/over-long stays INPUT.
+  it('saves a connection without an organization as NULL and returns it without the key; replace keeps it omitted', async () => {
+    const f = fixture()
+    const { organizationId: _organizationId, ...withoutOrganization } = saved()
+    for (const organizationId of [null, '', '   ', ' synthetic-org', 'x'.repeat(129), undefined]) {
+      await rejected(f.runtime.save(actor, { ...withoutOrganization, organizationId }), 'INPUT')
+    }
+    expect(f.transactions).toBe(0)
+    const summary = await f.runtime.save(actor, withoutOrganization)
+    expect(Object.hasOwn(summary, 'organizationId')).toBe(false)
+    expect(summary).toMatchObject({ name: '备料测试应用', appType: 'APP_SYNTHETIC01', version: 1 })
+    expect([...f.table.values()][0].organization_id).toBeNull()
+    const listed = (await f.runtime.list(actor)).connections
+    expect(listed).toEqual([summary])
+    const next = await f.runtime.replace(actor, summary.connectionId, { expectedVersion: 1, material: material() })
+    expect(next).toEqual({ ...summary, version: 2 })
+    expect([...f.table.values()][0].organization_id).toBeNull()
+  })
+  it('a stored row whose organization is present but not an id is UNAVAILABLE (only NULL means omitted)', async () => {
+    for (const organization_id of ['', ' padded', undefined]) {
+      const f = fixture()
+      const made = await f.runtime.save(actor, saved())
+      const row = f.table.get(made.connectionId)!
+      if (organization_id === undefined) delete row.organization_id
+      else row.organization_id = organization_id
+      await rejected(f.runtime.list(actor), 'UNAVAILABLE')
+    }
+  })
 })
 
 describe('YiDa saved connections — host resolver (inside an authorized transaction)', () => {
@@ -221,6 +250,13 @@ describe('YiDa saved connections — host resolver (inside an authorized transac
   it('returns the decrypted material for the tenant’s active connection', async () => {
     const resolved = await createYidaSavedConnectionResolver(security)(trx([row()]), actor.tenantId, connectionId)
     expect(resolved).toEqual({ connectionId, appType: 'APP_SYNTHETIC01', organizationId: 'synthetic-org', version: 1, material: material() })
+  })
+  it('a connection saved without an organization resolves without the key (never undefined, null or a default)', async () => {
+    const resolved = await createYidaSavedConnectionResolver(security)(trx([row({ organization_id: null })]), actor.tenantId, connectionId)
+    expect(resolved).toEqual({ connectionId, appType: 'APP_SYNTHETIC01', version: 1, material: material() })
+    expect(Object.hasOwn(resolved!, 'organizationId')).toBe(false)
+    await expect(createYidaSavedConnectionResolver(security)(trx([row({ organization_id: '' })]), actor.tenantId, connectionId))
+      .rejects.toMatchObject({ code: 'YIDA_SAVED_CONNECTION_UNAVAILABLE' })
   })
   it('null for another tenant’s, a revoked and an unknown connection', async () => {
     const resolve = createYidaSavedConnectionResolver(security)
@@ -296,6 +332,28 @@ describe('YiDa saved connections — HTTP contract (actual router, fake ports)',
     const f = port()
     expect(await dispatch('POST', '/connections', body, f.value)).toEqual({ status: 400, result: { ok: false, error: { code: 'YIDA_OWNER_HTTP_INPUT' } } })
     expect(f.calls).toHaveLength(0)
+  })
+  it('R-107: saves and lists a connection without an organization; a present null, blank or padded value is refused', async () => {
+    const { organizationId: _organizationId, ...withoutOrganization } = summary
+    const other = { ...summary, connectionId: missingId, name: '备料第二应用' }
+    const f = port()
+    f.value.list = async () => ({ connections: [withoutOrganization, other] })
+    f.value.save = async (owner, input) => { f.calls.push({ method: 'save', args: [owner, input] }); return withoutOrganization }
+    expect(await dispatch('GET', '/connections', undefined, f.value))
+      .toEqual({ status: 200, result: { ok: true, data: { connections: [withoutOrganization, other] } } })
+    const body = { name: '备料测试应用', appType: 'APP_SYNTHETIC01', material: material() }
+    for (const organizationId of [null, '', '  ', ' padded', 'x'.repeat(129)]) {
+      expect((await dispatch('POST', '/connections', { ...body, organizationId }, f.value)).status).toBe(400)
+    }
+    expect(f.calls).toHaveLength(0)
+    expect(await dispatch('POST', '/connections', body, f.value))
+      .toEqual({ status: 201, result: { ok: true, data: withoutOrganization } })
+    expect(f.calls).toEqual([{ method: 'save', args: [actor, body] }])
+    expect(Object.hasOwn(f.calls[0].args[1] as object, 'organizationId')).toBe(false)
+    for (const organizationId of [null, '', ' padded']) {
+      f.value.list = async () => ({ connections: [{ ...summary, organizationId }] })
+      expect((await dispatch('GET', '/connections', undefined, f.value)).status).toBe(503)
+    }
   })
   it('a material echo in a reply is refused as UNAVAILABLE', async () => {
     const f = port()

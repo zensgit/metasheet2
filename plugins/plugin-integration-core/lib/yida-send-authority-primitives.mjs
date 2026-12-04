@@ -474,7 +474,8 @@ function createPrimitives(options) {
       return deepCloneFrozenCanonical({ operationId: selection.operationId, rowKey: selection.rowKey,
         planDigest: selection.planDigest, rowPayloadDigest: selection.rowPayloadDigest,
         target: { targetRef: approved.target.target_ref, identityKind: 'owner-attested-single-target', evidenceVersion: 1,
-          reviewRef: approved.envelope.attestation.reviewRef, organizationId: approved.envelope.attestation.organizationId,
+          reviewRef: approved.envelope.attestation.reviewRef,
+          ...(Object.hasOwn(approved.envelope.attestation, 'organizationId') ? { organizationId: approved.envelope.attestation.organizationId } : {}),
           appType: approved.envelope.locator.appType, formUuid: approved.envelope.locator.formUuid },
         payload, policy: { intent: 'create', maxAttempts: 1, maxTtlMs: 900000,
           requiresExplicitConfirmation: true, unknownMustNotRetry: true }, canSend: false, externalWriteAttempted: false })

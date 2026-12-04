@@ -151,9 +151,11 @@ function captureInput(value: unknown): YidaInitializationInput {
   }
   const draft = record(row.draft, ['config', 'rowsText', 'allocation'])
   if (typeof draft.rowsText !== 'string' || Buffer.byteLength(draft.rowsText, 'utf8') > 128 * 1024) fail('INPUT')
-  const attestation = record(row.attestation, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'])
+  const requiredAttestationKeys = ['kind', 'reviewRef', 'executionIdentity']
+  const attestation = record(row.attestation, [...requiredAttestationKeys, 'organizationId'], requiredAttestationKeys)
   if (attestation.kind !== 'owner-reviewed-target' || attestation.executionIdentity !== material.userId) fail('INPUT')
-  for (const key of ['reviewRef', 'organizationId', 'executionIdentity']) id(attestation[key])
+  for (const key of ['reviewRef', 'executionIdentity']) id(attestation[key])
+  if (Object.hasOwn(attestation, 'organizationId')) id(attestation.organizationId)
   return snapshot({ commandId: command(row.commandId), material, draft, attestation }) as YidaInitializationInput
 }
 function signal(value: unknown): AbortSignal | undefined {
@@ -333,8 +335,11 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               const targetApp = draftAppType(connectionInput.draft)
               if (typeof targetApp !== 'string' || targetApp !== resolved.appType) fail('APP_MISMATCH')
               const reviewed = connectionInput.attestation as { reviewRef: string }
+              // R-107 revision: a connection saved without an organization yields an attestation WITHOUT the key (never
+              // undefined, '' or a default), so the sealed evidence is exactly what the connection holds.
               input = snapshot({ commandId: connectionInput.commandId, material: resolved.material, draft: connectionInput.draft,
-                attestation: { kind: 'owner-reviewed-target', reviewRef: reviewed.reviewRef, organizationId: resolved.organizationId,
+                attestation: { kind: 'owner-reviewed-target', reviewRef: reviewed.reviewRef,
+                  ...(Object.hasOwn(resolved, 'organizationId') ? { organizationId: resolved.organizationId } : {}),
                   executionIdentity: resolved.material.userId } }) as YidaInitializationInput
             }
             if (input && mode === 'initialize' && input.commandId !== commandId) fail('CONFLICT')

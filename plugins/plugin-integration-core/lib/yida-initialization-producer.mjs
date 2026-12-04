@@ -24,11 +24,12 @@ class YidaInitializationProducerError extends Error {
 }
 function fail(code = 'INPUT') { throw new YidaInitializationProducerError(code) }
 function closed(error) { fail(ownErrors.get(error) || 'UNAVAILABLE') }
-function record(value, keys) {
+function record(value, keys, optionalKey) {
   if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value)) fail()
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) fail()
   const descriptors = Object.getOwnPropertyDescriptors(value)
+  if (optionalKey && !Object.hasOwn(descriptors, optionalKey)) keys = keys.filter(key => key !== optionalKey)
   if (Reflect.ownKeys(descriptors).length !== keys.length || keys.some(key => !Object.hasOwn(descriptors, key))) fail()
   const result = Object.create(null)
   for (const key of keys) {
@@ -77,9 +78,11 @@ function capturedInput(input) {
   if (typeof draft.rowsText !== 'string' || Buffer.byteLength(draft.rowsText, 'utf8') > 128 * 1024) fail()
   const compiled = compileYidaDraft({ config: draft.config, rowsText: draft.rowsText, allocation: draft.allocation })
   if (compiled.source.config.intent !== 'create') fail()
-  const attestation = record(parsed.attestation, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'])
+  const attestation = record(parsed.attestation, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'], 'organizationId')
   if (attestation.kind !== 'owner-reviewed-target') fail()
-  for (const name of ['reviewRef', 'organizationId', 'executionIdentity']) id(attestation[name])
+  id(attestation.reviewRef)
+  if (Object.hasOwn(attestation, 'organizationId')) id(attestation.organizationId)
+  id(attestation.executionIdentity)
   if (attestation.executionIdentity !== material.userId) fail()
   return Object.freeze({ commandId: parsed.commandId, material: Object.freeze(material),
     draft: compiled.source, attestation: Object.freeze(attestation) })
