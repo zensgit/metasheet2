@@ -234,7 +234,7 @@ function input(value: unknown): YidaInitializationInput {
     const reviewed = object(row.attestation, ['kind', 'reviewRef', 'executionIdentity'], ['organizationId'])
     if (reviewed.kind !== 'owner-reviewed-target' || reviewed.executionIdentity !== material.userId) invalid()
     let organizationId: string | undefined
-    if (Object.hasOwn(reviewed, 'organizationId')) {
+    if (Object.prototype.hasOwnProperty.call(reviewed, 'organizationId')) {
       if (typeof reviewed.organizationId !== 'string') invalid()
       if (reviewed.organizationId.trim()) organizationId = canonical(reviewed.organizationId)
     }

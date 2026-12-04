@@ -235,7 +235,7 @@ function preview(value: unknown, selected: YidaOwnerSelection): YidaOwnerPreview
   if (new TextEncoder().encode(JSON.stringify(payload)).length > YIDA_SEND_REQUEST_MAX_BYTES) invalid()
   return Object.freeze({ ...selected, planDigest: digest(row.planDigest), rowPayloadDigest: digest(row.rowPayloadDigest),
     target: Object.freeze({ targetRef: uuid(target.targetRef), identityKind: 'owner-attested-single-target', evidenceVersion: 1,
-      reviewRef: canonical(target.reviewRef), ...(Object.hasOwn(target, 'organizationId') ? { organizationId: canonical(target.organizationId) } : {}),
+      reviewRef: canonical(target.reviewRef), ...(Object.prototype.hasOwnProperty.call(target, 'organizationId') ? { organizationId: canonical(target.organizationId) } : {}),
       appType: canonical(target.appType), formUuid: canonical(target.formUuid) }),
     payload: Object.freeze(payload), policy: Object.freeze({ intent: 'create', maxAttempts: 1, maxTtlMs: 900000, requiresExplicitConfirmation: true, unknownMustNotRetry: true }),
     canSend: false, externalWriteAttempted: false })
