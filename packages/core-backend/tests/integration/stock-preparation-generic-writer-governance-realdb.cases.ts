@@ -46,11 +46,15 @@
  *   S6-GW-10 (D2 round 2) the machine column on a registered sheet: the strip set is read from the sheet's binding
  *         (alias, raw physical id, namespace key without projectId, another tenant's registry row); refused when it
  *         cannot be resolved; creates stripped; ERP feedback's bounded retry; no C6 churn.
+ *   S6-GW-11 (T-77, #6812 on main) the REAL write-back sheet port: createIssueConfirmSheets().open() writes the date on
+ *         a registered sheet; the physical column it wrote = the D2 strip id from the sheet's binding = a meta_fields
+ *         id of that sheet; then the pipeline upsert, C6 updateRows and ERP feedback (first send and the T-77 pending
+ *         re-send) each keep that date.
  * Values-free: every id is synthetic and per-run.
  */
 import { createRequire } from 'module'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { PoolClient } from 'pg'
 import { afterAll, describe, expect, test } from 'vitest'
 
@@ -76,6 +80,9 @@ const lockModule = require(path.join(PLUGIN_LIB, 'stock-preparation-project-writ
 const { ensureStockPreparationSandboxTarget } = require(path.join(PLUGIN_LIB, 'stock-preparation-target-provisioning.cjs')) as any
 const { syncStockPreparationContractOptionsForObject } = require(path.join(PLUGIN_LIB, 'stock-preparation-option-sync.cjs')) as any
 const refreshKit = require(path.join(REPO_ROOT, 'plugins/plugin-integration-core/__tests__/support/stock-preparation-refresh-store-kit.cjs')) as any
+const { resolveRegisteredSheetMachineColumns } = require(path.join(PLUGIN_LIB, 'generic-writer-machine-columns.cjs')) as any
+// The YiDa write-back's ports are an ES module; loaded the way the write-back's own real-DB suite loads them.
+const importNative = require('../utils/yida-native-module-import.cjs') as (specifier: string) => Promise<any>
 
 const { REFRESH_STORE_TABLES: RT } = continuationStoreLib
 const { GOVERNED_SHEET_WRITE_CODES: CODES } = probeLib
@@ -541,7 +548,9 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
           .updateRows('mt', 'main', [{ ...rec, material: 'M-D2-C6', [MACHINE]: null }], { keyFields: ['idempotencyKey'] })
         const afterC6 = await rowOf(s, ids, rec.idempotencyKey)
         await writeback(s, ids, row0!.id, SEEDED)
-        // (a) the race: a write-back commits between the writer's read and its update.
+        // (a) the race: a write-back commits between the writer's read and its update. Since #6932 the host's patch
+        // locks the row and merges only `changes`, so the raced date would stand even without the fence (the twin
+        // below shows it); on the registered sheet the fence turns the writer's stale read into a retryable conflict.
         const raced = await adapterLib.createMetaSheetMultitableTargetAdapter({ system: sys, context: racing(s, ids, rec.idempotencyKey), governedSheetProbe: s.probe })
           .upsert({ object: 'main', records: [{ ...rec, material: 'M-D2-RACE' }] })
         const afterRace = await rowOf(s, ids, rec.idempotencyKey)
@@ -594,7 +603,8 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
           afterC6Race: { date: RACED, material: 'M-D2-C6' },
         },
         // Today's behaviour on an unregistered sheet: the configured column is written; the race is last-writer-wins
-        // (the date the racing write-back committed stays only because this payload does not name it).
+        // per key — the date the racing write-back committed stays because this payload does not name it and the
+        // host (#6932) merges the patch into the row it locked, not into this writer's earlier read.
         twin: {
           seeded: ['created'],
           upsert: { statuses: ['updated'], failed: 0 },
@@ -775,6 +785,79 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
         },
         erpStorm: { result: 'false:0:1:ERP_FEEDBACK_VERSION_CONFLICT:true', attempts: 3, materialKept: true },
         c6Churn: { dry1: '0:1', dry2: '0:1', apply: '0:0:1', versionDelta: 0, date: SEEDED },
+      })
+    }, 300000)
+
+    // T-77: S6-GW-09/10 stand the write-back in with a plain SDK patch of the column D2 resolves. Here the date is
+    // written by the write-back's OWN sheet port (yida-issue-confirm-writeback-ports.mjs createIssueConfirmSheets ->
+    // createTargetScopedRecordsApi, logical translation through the frozen template under `${tenant}:integration-core`
+    // and the registry row's objectId) — the records api the executor patches through, minus the host write fence and
+    // the write condition, which gate WHETHER it may write, not WHICH column. Then: the physical column that changed is
+    // exactly one id, it is in the strip set D2 resolves from the sheet's binding, and it is a meta_fields id of this
+    // sheet; and the three generic writers, each naming the machine column, keep that date.
+    test('S6-GW-11 (T-77) the REAL write-back sheet port writes the date on a registered sheet; the column it wrote = the D2 strip id = a meta_fields id of the sheet; pipeline upsert, C6 updateRows and ERP feedback (first send and pending re-send) keep it', async () => {
+      const MACHINE = 'issueConfirmDate'
+      const DATE = '2026-12-03'
+      const s = await stack('s11', { pilot: false })
+      const ids = await s.multitable.provisioning.resolveFieldIds({ projectId: s.projectId, objectId: s.objectId, fieldIds: [MACHINE, 'material', 'idempotencyKey'] }) as Record<string, string>
+      const rec = s.record('d2-port')
+      await s.adapter().upsert({ object: 'main', records: [rec] })
+      const rawRow = async () => (await q('SELECT id, version, data FROM meta_records WHERE sheet_id = $1', [s.sheetId])).rows.find((entry: any) => entry.data && entry.data[ids.idempotencyKey] === rec.idempotencyKey)
+      const before = await rawRow()
+
+      // The real port, opened for the registered project as the executor opens it.
+      const ports = await importNative(pathToFileURL(path.join(PLUGIN_LIB, 'yida-issue-confirm-writeback-ports.mjs')).href)
+      const opened = await ports.createIssueConfirmSheets({ multitable: () => s.multitable })
+        .open({ tenantId: s.tenantId, project: { sheetId: s.sheetId, objectId: s.objectId } })
+      const [logical] = await opened.queryRecords({ filters: { idempotencyKey: rec.idempotencyKey }, limit: 2 })
+      await opened.patchRecord({ recordId: logical.id, changes: { [MACHINE]: DATE }, expectedVersion: logical.version })
+      const after = await rawRow()
+      const changed = Object.keys(after.data).filter((key) => JSON.stringify(after.data[key]) !== JSON.stringify(before.data[key]))
+
+      // The strip set D2 reads from the sheet's binding, exactly as the three writers resolve it on a registered sheet.
+      const stripIds: string[] = await resolveRegisteredSheetMachineColumns({
+        governedSheetProbe: s.probe, provisioning: s.multitable.provisioning, sheetId: s.sheetId, objectId: s.objectId,
+        candidateTenantIds: [s.tenantId], candidateProjectIds: [s.projectId],
+      })
+      const fieldRows = (await q('SELECT id FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [s.sheetId, changed])).rows
+
+      // The three generic writers, each NAMING the machine column (an alias in the operator config; logical in feedback).
+      const main = s.system.config.objects.main
+      const withMachine = { ...s.system, config: { objects: { main: { ...main, fieldIdMap: { ...main.fieldIdMap, confirmDate: ids[MACHINE] }, fields: [...main.fields, { name: 'confirmDate' }] } } } }
+      const dateNow = async () => (await rawRow()).data[ids[MACHINE]] ?? null
+      const materialNow = async () => (await rawRow()).data[ids.material] ?? null
+      const legs: Record<string, unknown> = {}
+      const upsert = await settle(s.adapter(s.probe, withMachine).upsert({ object: 'main', records: [{ ...rec, material: 'M-PORT-UPSERT', confirmDate: null }] }))
+      legs.upsert = { ok: upsert.ok, date: await dateNow(), material: await materialNow() }
+      const c6 = await settle(adapterLib.createMetaSheetMultitableWriteSource({ system: withMachine, context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe })
+        .updateRows('mt', 'main', [{ ...rec, material: 'M-PORT-C6', confirmDate: null }], { keyFields: ['idempotencyKey'] }))
+      legs.c6 = { ok: c6.ok, date: await dateNow(), material: await materialNow() }
+      const first = await createMultitableFeedbackWriter({ context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe })
+        .updateRecords({ tenantId: s.tenantId, projectId: s.projectId, objectId: s.objectId, keyField: 'idempotencyKey', updates: [{ key: rec.idempotencyKey, fields: { [MACHINE]: null, material: 'M-PORT-FB' } }] })
+      legs.feedback = { ok: first.ok, date: await dateNow(), material: await materialNow() }
+      // T-77: a registered update re-sent FEEDBACK ONLY (what the runner's drain calls) — stripped and fenced like a first send.
+      const pipeline = { id: `pipe_s11_${TOKEN}`, projectId: s.projectId, options: { erpFeedback: { objectId: s.objectId, keyField: 'idempotencyKey' } } }
+      const resent = await createErpFeedbackWriter({ context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe }).writePending({
+        tenantId: s.tenantId, pipeline, projectId: s.projectId, objectId: s.objectId, keyField: 'idempotencyKey',
+        updates: [{ key: rec.idempotencyKey, fields: { [MACHINE]: '1999-01-01', material: 'M-PORT-RESENT' } }],
+      })
+      legs.pendingResend = { ok: resent.ok, writtenKeys: resent.writtenKeys.length, date: await dateNow(), material: await materialNow() }
+
+      const observed = {
+        port: { sameRow: logical.id === before.id, versioned: typeof logical.version === 'number', changed: changed.length, value: after.data[changed[0]] ?? null },
+        sameColumn: { portIsDerived: changed[0] === ids[MACHINE], inStripSet: stripIds.includes(changed[0]), metaFieldsId: fieldRows.length === 1 && fieldRows[0].id === changed[0] },
+        legs,
+      }
+      console.log(`[S6-GW-11] ${JSON.stringify(observed)}`)
+      expect(observed).toEqual({
+        port: { sameRow: true, versioned: true, changed: 1, value: DATE },
+        sameColumn: { portIsDerived: true, inStripSet: true, metaFieldsId: true },
+        legs: {
+          upsert: { ok: true, date: DATE, material: 'M-PORT-UPSERT' },
+          c6: { ok: true, date: DATE, material: 'M-PORT-C6' },
+          feedback: { ok: true, date: DATE, material: 'M-PORT-FB' },
+          pendingResend: { ok: true, writtenKeys: 1, date: DATE, material: 'M-PORT-RESENT' },
+        },
       })
     }, 300000)
   })
