@@ -1,7 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { createServer } from 'node:net'
+import { createConnection, createServer } from 'node:net'
+import { get } from 'node:http'
+import { once } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -22,18 +24,25 @@ export const baseline = Object.freeze({
 const serverFiles = [probe, runtime, ownerRoute]
 const controls = [...serverFiles, index]
 const script = fileURLToPath(import.meta.url)
-const helper = 'web-dist-retain-assets.mjs'
-const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+const windows = process.platform === 'win32'
+const comparable = file => windows ? file.toLowerCase() : file
+const healthHost = '127.0.0.1'
+const backendName = 'metasheet-backend'
+const backendEntry = 'packages/core-backend/dist/src/index.js'
 
 function regularFile(file) {
-  if (!fs.lstatSync(file).isFile() || fs.realpathSync.native(file).toLowerCase() !== path.resolve(file).toLowerCase()) {
+  if (!fs.lstatSync(file).isFile() || comparable(fs.realpathSync.native(file)) !== comparable(path.resolve(file))) {
     throw new Error('Expected a regular file without a linked parent: ' + file)
   }
   return file
 }
 
+export function hashFile(file) {
+  return createHash('sha256').update(fs.readFileSync(regularFile(file))).digest('hex')
+}
+
 function expectedHash(file, expected) {
-  if (sha(regularFile(file)) !== expected) throw new Error('File hash mismatch: ' + file)
+  if (hashFile(file) !== expected) throw new Error('File hash mismatch: ' + file)
 }
 
 function assetFiles(root, dir = dist + '/assets') {
@@ -49,7 +58,13 @@ function assetFiles(root, dir = dist + '/assets') {
   return result.sort()
 }
 
-function copyNew(from, to) {
+export function payloadFiles(root) {
+  const assets = assetFiles(root)
+  if (!assets.length) throw new Error('Missing compiled web assets')
+  return { paths: [...controls, ...assets], assets }
+}
+
+export function copyNew(from, to) {
   fs.mkdirSync(path.dirname(to), { recursive: true })
   fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL)
 }
@@ -68,26 +83,11 @@ function publish(from, to, hash, createOnly = false) {
   }
 }
 
-export function buildBundle(staging, out) {
-  staging = fs.realpathSync.native(staging)
-  out = path.resolve(out)
-  if (out.toLowerCase().startsWith((path.join(staging, dist) + path.sep).toLowerCase())) throw new Error('Bundle directory must be outside the web dist')
-  const assets = assetFiles(staging)
-  if (!assets.length) throw new Error('Missing compiled web assets')
-  const files = Object.fromEntries([...controls, ...assets].map(rel => [rel, sha(regularFile(path.join(staging, rel)))]))
-  fs.mkdirSync(out) // Require a new, empty destination.
-  for (const rel of Object.keys(files)) copyNew(path.join(staging, rel), path.join(out, 'payload', rel))
-  copyNew(script, path.join(out, path.basename(script)))
-  copyNew(path.join(path.dirname(script), helper), path.join(out, helper))
-  fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ version: 1, files }, null, 2) + '\n')
-}
-
 function readPackage(bundle) {
   const payload = path.join(bundle, 'payload')
   const { version, files } = JSON.parse(fs.readFileSync(regularFile(path.join(bundle, 'manifest.json')), 'utf8'))
-  const assets = assetFiles(payload)
-  const paths = [...controls, ...assets]
-  if (version !== 1 || !assets.length || !files || Object.keys(files).length !== paths.length) throw new Error('Invalid patch manifest')
+  const { paths, assets } = payloadFiles(payload)
+  if (version !== 1 || !files || Object.keys(files).length !== paths.length) throw new Error('Invalid patch manifest')
   for (const rel of paths) {
     if (!Object.hasOwn(files, rel) || !/^[0-9a-f]{64}$/.test(files[rel])) throw new Error('Invalid manifest entry: ' + rel)
     expectedHash(path.join(payload, rel), files[rel])
@@ -98,20 +98,121 @@ function readPackage(bundle) {
   return { files, payload, assets }
 }
 
-async function restartAndCheck(port) {
-  const pm2 = process.platform === 'win32'
-    ? spawnSync('cmd.exe', ['/d', '/c', 'pm2 restart metasheet-backend'], { stdio: 'ignore', timeout: 60000 })
-    : spawnSync('pm2', ['restart', 'metasheet-backend'], { stdio: 'ignore', timeout: 60000 })
-  if (pm2.status !== 0) throw new Error('PM2 restart failed for metasheet-backend')
-  for (let attempt = 0; attempt < 30; attempt++) {
-    try {
-      const response = await fetch('http://127.0.0.1:' + port + '/health', { signal: AbortSignal.timeout(3000), redirect: 'error' })
-      await response.body?.cancel()
-      if (response.ok) return
-    } catch { /* The API may still be starting. */ }
-    if (attempt < 29) await new Promise(resolve => setTimeout(resolve, 2000))
+function runPm2(...args) {
+  const options = { encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }
+  const result = windows
+    ? spawnSync('cmd.exe', ['/d', '/c', 'pm2 ' + args.join(' ')], options)
+    : spawnSync('pm2', args, options)
+  if (result.status !== 0) throw new Error('PM2 ' + args[0] + ' failed for ' + backendName)
+  return result.stdout
+}
+
+function matchesPath(actual, expected) {
+  if (typeof actual !== 'string' || !path.isAbsolute(actual)) return false
+  try {
+    return comparable(fs.realpathSync.native(actual)) === comparable(expected)
+  } catch {
+    return false
   }
-  throw new Error('MetaSheet /health did not recover')
+}
+
+function readPm2Instance(root, pm2) {
+  let apps
+  try {
+    apps = JSON.parse(pm2('jlist'))
+  } catch {
+    throw new Error('Unable to read PM2 process metadata')
+  }
+  if (!Array.isArray(apps)) throw new Error('Invalid PM2 process metadata')
+  const matches = apps.filter(app => app?.name === backendName)
+  const [app] = matches
+  if (matches.length !== 1 || !Number.isInteger(app.pm_id) || app.pm_id < 0) {
+    throw new Error('Expected exactly one PM2 ' + backendName + ' instance')
+  }
+  const env = app.pm2_env
+  if (!matchesPath(env?.pm_cwd, root) || !matchesPath(env?.pm_exec_path, path.join(root, backendEntry))) {
+    throw new Error('PM2 backend does not match the installation directory and entry script')
+  }
+  if (!Number.isSafeInteger(env.restart_time) || env.restart_time < 0) {
+    throw new Error('Unable to verify the PM2 backend restart count')
+  }
+  return { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: env.status === 'online' }
+}
+
+function healthPeerPid(port, localPort) {
+  const options = { encoding: 'utf8', timeout: 8000, windowsHide: true }
+  if (windows) {
+    const command = [
+      "$ErrorActionPreference = 'Stop'",
+      'function IsLoopback([string]$address) {',
+      '  $ip = [Net.IPAddress]::Parse($address)',
+      '  if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }',
+      "  return $ip.Equals([Net.IPAddress]::Loopback)",
+      '}',
+      '$peers = @(Get-NetTCPConnection -State Established -LocalPort ' + port + ' -RemotePort ' + localPort + ' |',
+      '  Where-Object { (IsLoopback $_.LocalAddress) -and (IsLoopback $_.RemoteAddress) })',
+      'if ($peers.Count -eq 1) { $peers[0].OwningProcess }',
+    ].join('\n')
+    const query = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+      Buffer.from(command, 'utf16le').toString('base64')], options)
+    return query.status === 0 && /^\d+$/.test(query.stdout.trim()) ? Number(query.stdout.trim()) : null
+  }
+
+  const query = spawnSync('ss', ['-Htnp', 'state', 'established', 'sport', '=', ':' + port,
+    'dport', '=', ':' + localPort], options)
+  if (query.status !== 0) return null
+  const rows = query.stdout.trim().split('\n')
+  const pids = [...rows[0].matchAll(/\bpid=(\d+)\b/g)]
+  const loopback = /(?:^|\s)(?:127\.0\.0\.1|\[(?:::ffff:)?127\.0\.0\.1\]):\d+(?=\s|$)/g
+  return rows.length === 1 && rows[0].match(loopback)?.length === 2 && pids.length === 1 ? Number(pids[0][1]) : null
+}
+
+async function boundHealth(port, expectedPid) {
+  const signal = AbortSignal.timeout(12000)
+  const socket = createConnection({ host: healthHost, port, signal })
+  try {
+    await once(socket, 'connect')
+    // Identify the process at the other end of this exact connection before sending HTTP.
+    if (healthPeerPid(port, socket.localPort) !== expectedPid) return false
+    return await new Promise(resolve => {
+      const request = get({ host: healthHost, port, path: '/health', signal, createConnection: () => socket }, response => {
+        resolve(response.statusCode >= 200 && response.statusCode < 300)
+        response.destroy()
+      })
+      request.on('error', () => resolve(false))
+    })
+  } catch {
+    return false
+  } finally {
+    socket.destroy()
+  }
+}
+
+export function preparePm2Restart(root, port, {
+  pm2 = runPm2,
+  health = boundHealth,
+  wait = () => new Promise(resolve => setTimeout(resolve, 2000)),
+} = {}) {
+  const { id } = readPm2Instance(root, pm2)
+  function current() {
+    const app = readPm2Instance(root, pm2)
+    if (app.id !== id) throw new Error('PM2 backend instance changed during the hotfix')
+    return app
+  }
+  return async () => {
+    const previous = current()
+    pm2('restart', String(id))
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const app = current()
+      if (app.online && Number.isSafeInteger(app.pid) && app.pid > 0 &&
+        app.pid !== previous.pid && app.restarts > previous.restarts && await health(port, app.pid)) {
+        const after = current()
+        if (after.online && after.pid === app.pid && after.restarts === app.restarts) return
+      }
+      if (attempt < 29) await wait()
+    }
+    throw new Error('Could not confirm /health from the restarted PM2 backend')
+  }
 }
 
 // Windows releases the named pipe even if an interrupted installer never reaches its finally block.
@@ -126,7 +227,7 @@ async function acquireLock(root) {
   return server
 }
 
-export async function applyHotfix({ mode, bundle, root, port = 8900, dryRun = false, before = baseline, restart = restartAndCheck }) {
+export async function applyHotfix({ mode, bundle, root, port = 8900, dryRun = false, before = baseline, prepareRestart = preparePm2Restart }) {
   if (!['check', 'install', 'rollback'].includes(mode)) throw new Error('Unknown hotfix operation')
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
   root = fs.realpathSync.native(root)
@@ -136,7 +237,7 @@ export async function applyHotfix({ mode, bundle, root, port = 8900, dryRun = fa
   function guard(rollback) {
     if (rollback && !fs.existsSync(backup)) throw new Error('Missing hotfix backup: ' + backup)
     for (const rel of controls) {
-      const active = sha(regularFile(path.join(root, rel)))
+      const active = hashFile(path.join(root, rel))
       if (active !== before[rel] && !(rollback && active === files[rel])) throw new Error('Unexpected live file, refusing replacement: ' + rel)
       if (rollback) expectedHash(path.join(backup, rel), before[rel])
     }
@@ -144,16 +245,17 @@ export async function applyHotfix({ mode, bundle, root, port = 8900, dryRun = fa
   }
   guard(mode === 'rollback')
   if (dryRun || mode === 'check') return { checked: true, backup }
-  fs.mkdirSync(backups, { recursive: true })
-  if (fs.realpathSync.native(backups).toLowerCase() !== backups.toLowerCase()) throw new Error('Linked backup directory refused')
   const lock = await acquireLock(root)
-  async function restore() {
-    guard(true)
-    for (const rel of controls) publish(path.join(backup, rel), path.join(root, rel), before[rel])
-    await restart(port)
-  }
   try {
     guard(mode === 'rollback')
+    const restart = prepareRestart(root, port)
+    fs.mkdirSync(backups, { recursive: true })
+    if (comparable(fs.realpathSync.native(backups)) !== comparable(backups)) throw new Error('Linked backup directory refused')
+    async function restore() {
+      guard(true)
+      for (const rel of controls) publish(path.join(backup, rel), path.join(root, rel), before[rel])
+      await restart()
+    }
     if (mode === 'rollback') {
       await restore()
     } else {
@@ -178,7 +280,7 @@ export async function applyHotfix({ mode, bundle, root, port = 8900, dryRun = fa
           expectedHash(path.join(root, rel), before[rel])
           publish(path.join(payload, rel), path.join(root, rel), files[rel])
         }
-        await restart(port)
+        await restart()
         expectedHash(path.join(root, index), before[index])
         publish(path.join(payload, index), path.join(root, index), files[index])
       } catch (error) {
@@ -195,18 +297,13 @@ export async function applyHotfix({ mode, bundle, root, port = 8900, dryRun = fa
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) {
   try {
     const [mode, ...args] = process.argv.slice(2)
-    if (mode === 'build' && args.length === 2) {
-      buildBundle(...args)
-      console.log('Patch bundle prepared: ' + path.resolve(args[1]))
-    } else {
-      const dryRun = args.at(-1) === '--dry-run'
-      if (dryRun) args.pop()
-      if (!['install', 'check', 'rollback'].includes(mode) || args.length < 1 || args.length > 2) {
-        throw new Error('Usage: build <compiled-tree> <new-bundle-dir> | check|install|rollback <installation> [health-port] [--dry-run]')
-      }
-      const result = await applyHotfix({ mode, root: args[0], port: Number(args[1] ?? 8900), dryRun, bundle: path.dirname(script) })
-      console.log(JSON.stringify(result))
+    const dryRun = args.at(-1) === '--dry-run'
+    if (dryRun) args.pop()
+    if (!['install', 'check', 'rollback'].includes(mode) || args.length < 1 || args.length > 2) {
+      throw new Error('Usage: check|install|rollback <installation> [health-port] [--dry-run]')
     }
+    const result = await applyHotfix({ mode, root: args[0], port: Number(args[1] ?? 8900), dryRun, bundle: path.dirname(script) })
+    console.log(JSON.stringify(result))
   } catch (error) {
     console.error('[yida-r86-hotfix] ' + error.message)
     process.exitCode = 1
