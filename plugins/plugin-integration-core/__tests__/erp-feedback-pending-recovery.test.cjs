@@ -13,27 +13,44 @@
 //   P-01  one conflict, then the re-read succeeds: written in the same run, nothing registered
 //   P-02  three conflicts (exhausted), failOnError off: run succeeded, watermark advanced, one registration; a restarted
 //         runner's next run (no new source rows) re-sends the feedback ONLY and closes it; the target saw ONE upsert
-//   P-03  the same with failOnError ON (the writer throws; the rows travel on the error's details)
-//   P-04  a partial batch: three rows, one exhausted — two written in the run, one registered, re-sent next run
+//   P-03  the same with failOnError ON
+//   P-04  a partial batch (failOnError both ways): two written, one registered, re-sent next run
 //   P-05  still conflicted at the re-send: the registration stays open (no duplicate), and is re-sent by the run after
-//   P-06  newest wins: of two open registrations of a row only the newer is re-sent, the older is DISCARDED unsent; a
-//         fresh feedback for a row discards its older registration BEFORE it is written
-//   P-07  replayDeadLetter refuses a pending-feedback registration (it is not a source record: no target write)
-//   P-08  re-sent only to the target it was registered against (projectId / objectId / keyField), only while feedback
-//         is enabled; never on a dry run
-//   P-09  the machine column, and any field outside the current feedback field map, is never re-sent
-//   P-10  created_at as node-postgres returns it (a Date) across days: the newest registration still wins
-//   P-11  bookkeeping failures never fail the run (register / discard / list): the watermark still advances; a stale
-//         registration left open by a failed discard is NOT written over the newer feedback (the re-send guard)
-//   P-12  a full listing window: the older registration of a resolved row beyond the window is discarded by key
-//   P-13  a registered row that is gone is never re-created: the registration is discarded
-//   P-14  the stored payload went through the sanitizer: a key that differs from the letter's idempotency_key column is
-//         invalid (discarded, nothing written); a field rewritten to a redaction marker is dropped, never written
-//   P-15  a target adapter error that names the reserved code is recorded as TARGET_WRITE_FAILED, never re-sent
-//   P-16  a re-send refused by governance (or by an unreadable version) writes nothing and keeps the registration open
-//   P-17  a governed abort that fires while the drain writes stops the run before its source read and target write
-//   P-18  a batch stopped by a non-version error still registers the rows it had left conflicted (failOnError both ways)
+//   P-06  newest wins; a fresh feedback that LANDS discards the older registration; one that conflicts is registered
+//         first, then the older discarded
+//   P-07  replayDeadLetter refuses a pending-feedback registration
+//   P-08  re-sent only to the registered target, only while feedback is enabled; never on a dry run
+//   P-09  only the current field map's whole feedback set is re-sent (never the machine column); custom maps too
+//   P-10  created_at as a Date across days and months, from a store that ignores ORDER BY: the newest still wins
+//   P-11  bookkeeping failures (register / re-register / discard / list / close in the drain) never fail the run; a
+//         stale registration a failed discard left open is not written over the newer feedback
+//   P-12  a full listing window: the older registration of a resolved row beyond it is discarded by key
+//   P-13  a registered row that is gone is never re-created
+//   P-14  keys the store trims or the sanitizer rewrites still re-send; a bad key is invalid; a rewritten value never
+//         lands as a partial mix
+//   P-15  a target error naming the reserved code (any spacing / case) is recorded as TARGET_WRITE_FAILED
+//   P-16  a re-send refused by governance, or reading no version, writes nothing and stays open
+//   P-17  an abort during the drain stops the run before its source read; a first-checkpoint refusal re-sends nothing
+//   P-18  a batch stopped by a non-version error still registers the rows it had left conflicted
 //   P-19  a failed run still reports what its ledger did
+//   P-20  a fresh send that does not land closes no registration
+//   P-21  a re-send isolates a failing row
+//   P-22  registrations are re-sent per target; a by-key lookup closes only the same target
+//   P-23  the re-send guard: equal stamp re-sends, a newer one seen on the re-read is left, zone-less proves nothing,
+//         a custom map's timestamp column is the one read
+//   P-24  unreadable rows are not registered; a fresh send closes only the rows it wrote
+//   P-25  malformed registrations are invalid and discarded
+//   P-26  the store closes a letter at most once, tenant-scoped; the code filter
+//   P-27  a changed field map skips the registration (kept), never a partial set
+//   P-28  a registration missing a column is skipped on its own; the rest of its group re-sends
+//   P-29  a block of failing registrations does not hide older healthy ones (multi-page drain)
+//   P-30  an identifier echoing a secret-shaped key, and a target whose readable copy was rewritten, survive
+//   P-31  an untrimmed padded key end to end
+//   P-32  listing failed + a fresh conflict: the NEW registration is kept, the older closed
+//   P-33  a multi-page run drains once; the same row landing on a later page closes its registration
+//   P-34  only this pipeline's registrations are touched; ordinary dead letters are not
+//   P-35  a first send stopped by a host error behaves as on main
+//   P-36  a custom staging writer's conflicted rows are still registered
 // Values-free: every id below is synthetic.
 
 const assert = require('node:assert/strict')
@@ -41,7 +58,8 @@ const path = require('node:path')
 
 const LIB = path.join(__dirname, '..', 'lib')
 const { createAdapterRegistry, createReadResult, createUpsertResult } = require(path.join(LIB, 'contracts.cjs'))
-const { createPipelineRunner, ERP_FEEDBACK_PENDING_ERROR_CODE, MAX_PENDING_ERP_FEEDBACK_PER_RUN } = require(path.join(LIB, 'pipeline-runner.cjs'))
+const { createPipelineRunner, ERP_FEEDBACK_PENDING_ERROR_CODE, MAX_PENDING_ERP_FEEDBACK_PER_RUN, MAX_PENDING_ERP_FEEDBACK_PAGES } = require(path.join(LIB, 'pipeline-runner.cjs'))
+const DRAIN_WINDOW = MAX_PENDING_ERP_FEEDBACK_PER_RUN * MAX_PENDING_ERP_FEEDBACK_PAGES
 const { createDeadLetterStore } = require(path.join(LIB, 'dead-letter.cjs'))
 const { createWatermarkStore } = require(path.join(LIB, 'watermark.cjs'))
 const { createRunLogger } = require(path.join(LIB, 'run-log.cjs'))
@@ -62,6 +80,8 @@ const RACED_DATE = '2026-12-02'
 const phys = (fieldId) => `fld_${OBJECT}_${fieldId}`
 const plain = (value) => JSON.parse(JSON.stringify(value))
 const hex = (key) => Buffer.from(String(key), 'utf8').toString('hex')
+const targetHex = (projectId, objectId, keyField) => hex(JSON.stringify([projectId, objectId, keyField]))
+const unhexJson = (value) => JSON.parse(Buffer.from(value, 'hex').toString('utf8'))
 // The full feedback set a first send writes (buildFeedbackFields under the default field map), with overrides.
 const feedbackSet = (overrides = {}) => ({
   erpSyncStatus: 'synced',
@@ -76,6 +96,7 @@ const feedbackSet = (overrides = {}) => ({
 assert.equal(FEEDBACK_FENCED_ATTEMPTS, 3, 'the scenarios below are written for three fenced attempts')
 assert.equal(ERP_FEEDBACK_PENDING_ERROR_CODE, 'ERP_FEEDBACK_PENDING')
 assert.equal(MAX_PENDING_ERP_FEEDBACK_PER_RUN, 200)
+assert.equal(MAX_PENDING_ERP_FEEDBACK_PAGES, 5)
 
 // ── an in-memory scoped db (the subset the stores use) ───────────────────────────────────────────────────────────
 // `dateTimestamps`: created_at comes back as a JS Date, as node-postgres returns TIMESTAMPTZ.
@@ -115,6 +136,7 @@ function createMockDb({ dateTimestamps = false, unsortedList = false } = {}) {
       if (!unsortedList && Array.isArray(options.orderBy) && options.orderBy[0] === 'created_at' && options.orderBy[1] === 'DESC') {
         out = out.slice().sort((a, b) => ms(b.created_at) - ms(a.created_at))
       }
+      if (Number.isInteger(options.offset)) out = out.slice(options.offset)
       if (Number.isInteger(options.limit)) out = out.slice(0, options.limit)
       return out
     },
@@ -220,7 +242,7 @@ const refusingProbe = Object.freeze({
 })
 
 // ── one deployment: db + sheet + source + target persist across "restarts"; each boot builds a fresh runner ─────────
-function createDeployment({ keys, failOnError = false, erpFeedback = {}, dateTimestamps = false, unsortedList = false }) {
+function createDeployment({ keys, failOnError = false, erpFeedback = {}, dateTimestamps = false, unsortedList = false, trimCode = true, pageSize = null }) {
   const db = createMockDb({ dateTimestamps, unsortedList })
   const sheet = createStagingSheet(keys)
   const source = keys.map((key, index) => ({ code: key, revision: 'r1', qty: '2', name: `Part ${key}`, updatedAt: `2026-12-04T0${index}:00:00.000Z` }))
@@ -245,14 +267,14 @@ function createDeployment({ keys, failOnError = false, erpFeedback = {}, dateTim
       erpFeedback: { objectId: OBJECT, keyField: 'FNumber', failOnError, ...erpFeedback },
     },
     fieldMappings: [
-      { sourceField: 'code', targetField: 'FNumber', transform: ['trim'], validation: [{ type: 'required' }] },
+      { sourceField: 'code', targetField: 'FNumber', ...(trimCode ? { transform: ['trim'] } : {}), validation: [{ type: 'required' }] },
       { sourceField: 'name', targetField: 'FName', transform: { fn: 'trim' }, validation: [{ type: 'required' }] },
     ],
   }
   const rawStore = () => createDeadLetterStore({ db, idGenerator: () => `dl_${db.rows('integration_dead_letters').length + 1}` })
   // boot({ at, probe, storeWrap, sourceThrows }): a fresh runner (a restart). `at` is the feedback writer's clock (the
   // feedback's lastSyncedAt); `storeWrap(store)` may replace dead-letter store methods to inject faults.
-  function boot({ at = '2026-12-04T08:00:00.000Z', probe = openProbe, storeWrap = null, sourceThrows = false } = {}) {
+  function boot({ at = '2026-12-04T08:00:00.000Z', probe = openProbe, storeWrap = null, sourceThrows = false, stagingWriter = null } = {}) {
     const adapterRegistry = createAdapterRegistry()
       .registerAdapter('mock-source', () => ({
         async testConnection() { return { ok: true } },
@@ -262,7 +284,11 @@ function createDeployment({ keys, failOnError = false, erpFeedback = {}, dateTim
           sourceReads.push(1)
           if (sourceThrows) throw new Error('source unavailable')
           const watermark = input.watermark && input.watermark.updatedAt
-          return createReadResult({ records: watermark ? source.filter((row) => Date.parse(row.updatedAt) > Date.parse(watermark)) : source.slice() })
+          const rows = watermark ? source.filter((row) => Date.parse(row.updatedAt) > Date.parse(watermark)) : source.slice()
+          if (!pageSize) return createReadResult({ records: rows })
+          const start = input.cursor ? Number(input.cursor) : 0
+          const next = start + pageSize
+          return createReadResult({ records: rows.slice(start, next), nextCursor: next < rows.length ? String(next) : null })
         },
         async upsert() { throw new Error('source upsert must not be called') },
       }))
@@ -297,7 +323,7 @@ function createDeployment({ keys, failOnError = false, erpFeedback = {}, dateTim
       deadLetterStore: storeWrap ? storeWrap(store) : store,
       watermarkStore: createWatermarkStore({ db }),
       runLogger: createRunLogger({ pipelineRegistry }),
-      erpFeedbackWriter: createErpFeedbackWriter({ context: sheet.context, governedSheetProbe: probe, clock: () => at }),
+      erpFeedbackWriter: createErpFeedbackWriter({ context: sheet.context, governedSheetProbe: probe, clock: () => at, ...(stagingWriter ? { stagingWriter } : {}) }),
       clock: () => tick++ * 10,
     })
   }
@@ -307,10 +333,12 @@ function createDeployment({ keys, failOnError = false, erpFeedback = {}, dateTim
   const run = (runner, extra = {}, governed) => runner.runPipeline({ tenantId: TENANT, pipelineId: 'pipe_t77', mode: 'incremental', triggeredBy: 'schedule', ...extra }, governed)
   // A registration written straight through the store (as an earlier run would have), with an explicit created_at.
   // `fields` override a full default feedback set (the six columns of the default field map), as the runner stores it.
-  async function register(key, fields = {}, { at, projectId = PROJECT_ID, objectId = OBJECT, keyField = 'FNumber', keyHex = hex(key), full = true } = {}) {
+  // Stored the way the runner stores one (all fields in the clear here — the sanitizer leaves these values alone);
+  // `pipelineId` lets a registration belong to another pipeline.
+  async function register(key, fields = {}, { at, projectId = PROJECT_ID, objectId = OBJECT, keyField = 'FNumber', keyHex = hex(key), full = true, pipelineId = 'pipe_t77', target = targetHex(projectId, objectId, keyField) } = {}) {
     const letter = await rawStore().createDeadLetter({
-      tenantId: TENANT, runId: 'run_old', pipelineId: 'pipe_t77', idempotencyKey: key, errorCode: ERP_FEEDBACK_PENDING_ERROR_CODE, errorMessage: 'pending',
-      sourcePayload: { erpFeedbackPending: true, projectId, objectId, keyField, update: { keyHex, fields: full ? feedbackSet(fields) : fields } },
+      tenantId: TENANT, runId: 'run_old', pipelineId, idempotencyKey: key, errorCode: ERP_FEEDBACK_PENDING_ERROR_CODE, errorMessage: 'pending',
+      sourcePayload: { erpFeedbackPending: true, targetHex: target, projectId, objectId, keyField, update: { keyHex, fields: full ? feedbackSet(fields) : fields } },
     })
     if (at) db.rows('integration_dead_letters').find((row) => row.id === letter.id).created_at = db.stamp(at)
     return letter
@@ -357,16 +385,14 @@ for (const failOnError of [false, true]) {
     assert.equal(letter.run_id, first.run.id)
     assert.equal(letter.idempotency_key, 'M-1')
     assert.equal(letter.transformed_payload, null)
-    assert.deepEqual(plain(letter.source_payload), {
-      erpFeedbackPending: true,
-      projectId: PROJECT_ID,
-      objectId: OBJECT,
-      keyField: 'FNumber',
-      update: {
-        keyHex: hex('M-1'),
-        fields: { erpSyncStatus: 'synced', erpExternalId: 'k3_M-1', erpBillNo: 'BILL-M-1', erpResponseCode: 'OK', erpResponseMessage: 'ERP write succeeded', lastSyncedAt: '2026-12-04T08:00:00.000Z' },
-      },
-    })
+    const stored = plain(letter.source_payload)
+    assert.deepEqual(Object.keys(stored).sort(), ['erpFeedbackPending', 'keyField', 'objectId', 'projectId', 'targetHex', 'update'])
+    assert.equal(stored.erpFeedbackPending, true)
+    assert.equal(stored.targetHex, targetHex(PROJECT_ID, OBJECT, 'FNumber'))
+    assert.equal(stored.update.keyHex, hex('M-1'))
+    assert.deepEqual(stored.update.fields, { erpResponseMessage: 'ERP write succeeded' }, 'only the message column in the clear')
+    assert.deepEqual(Object.fromEntries(Object.entries(stored.update.fieldsHex).map(([column, value]) => [column, unhexJson(value)])),
+      { erpSyncStatus: 'synced', erpExternalId: 'k3_M-1', erpBillNo: 'BILL-M-1', erpResponseCode: 'OK', lastSyncedAt: '2026-12-04T08:00:00.000Z' })
     assert.equal(dep.letters({ error_code: 'TARGET_WRITE_FAILED' }).length, 0, 'no target dead letter: the target write succeeded')
 
     // Restart: a fresh runner over the same db / sheet / target. No new source rows (the watermark moved past M-1).
@@ -424,7 +450,7 @@ test('P-05 still conflicted at the re-send: the registration stays open (no seco
   assert.deepEqual(dep.upserts, ['M-1'])
 })
 
-test('P-06 newest wins: of two open registrations of a row only the newer is re-sent and the older is discarded unsent; a fresh feedback for a row discards its older registration before it is written', async () => {
+test('P-06 newest wins: of two open registrations of a row only the newer is re-sent and the older is discarded unsent; a fresh feedback that LANDS for a row discards its older registration; one that conflicts is registered first, then the older discarded', async () => {
   const dep = createDeployment({ keys: ['M-1'] })
   // Two registrations of one row already open (as two runs could leave if each conflicted); an empty source, so the
   // only write in this run is the re-send.
@@ -439,7 +465,7 @@ test('P-06 newest wins: of two open registrations of a row only the newer is re-
   assert.deepEqual(dep.pending('replayed').map((row) => row.id), [newer.id])
   assert.deepEqual(dep.pending('discarded').map((row) => row.id), [older.id])
 
-  // A fresh feedback for a row discards its (still open, still conflicting) older registration BEFORE it is sent.
+  // A fresh feedback that lands for a row discards its (still open, still conflicting) older registration.
   const dep2 = createDeployment({ keys: ['M-1'] })
   dep2.sheet.raceByKey['M-1'] = FEEDBACK_FENCED_ATTEMPTS
   await dep2.run(dep2.boot()) // registers M-1
@@ -466,7 +492,7 @@ test('P-06 newest wins: of two open registrations of a row only the newer is re-
   await dep3.run(dep3.boot({ at: '2026-12-04T10:00:00.000Z' }))
   const open3 = dep3.pending('open')
   assert.equal(open3.length, 1)
-  assert.equal(open3[0].source_payload.update.fields.lastSyncedAt, '2026-12-04T10:00:00.000Z', 'the newer feedback is the one kept')
+  assert.equal(unhexJson(open3[0].source_payload.update.fieldsHex.lastSyncedAt), '2026-12-04T10:00:00.000Z', 'the newer feedback is the one kept')
 })
 
 test('P-07 replayDeadLetter refuses a pending-feedback registration: its payload is a feedback update, never a source record for the target', async () => {
@@ -622,16 +648,16 @@ test('P-11 bookkeeping failures never fail the run; a stale registration a faile
   assert.equal(statusOf(depD, 'M-1'), 'synced')
 })
 
-test('P-12 a full listing window: the older registration of a resolved row, beyond the window, is discarded by key', async () => {
+test('P-12 a full drain window (every page full): the older registration of a resolved row, beyond the window, is discarded by key', async () => {
   const dep = createDeployment({ keys: ['M-1'] })
   const old = await dep.register('M-1', { erpSyncStatus: 'failed', erpResponseMessage: 'OLD' }, { at: '2026-12-01T00:00:00.000Z' })
   const fresh = await dep.register('M-1', { erpSyncStatus: 'synced', erpResponseMessage: 'NEW' }, { at: '2026-12-02T00:00:00.000Z' })
-  for (let index = 0; index < MAX_PENDING_ERP_FEEDBACK_PER_RUN - 1; index += 1) {
+  for (let index = 0; index < DRAIN_WINDOW - 1; index += 1) {
     await dep.register(`GONE-${index}`, { erpSyncStatus: 'synced' }, { at: new Date(Date.UTC(2026, 11, 3, 0, 0, index)).toISOString() })
   }
   dep.source.length = 0
   const out = await dep.run(dep.boot())
-  assert.deepEqual(out.run.details.erpFeedbackPending, { resent: 1, superseded: 1, gone: MAX_PENDING_ERP_FEEDBACK_PER_RUN - 1 })
+  assert.deepEqual(out.run.details.erpFeedbackPending, { resent: 1, superseded: 1, gone: DRAIN_WINDOW - 1 })
   assert.equal(fieldOf(dep, 'M-1', 'erpResponseMessage'), 'NEW')
   assert.deepEqual(dep.pending('open'), [], 'nothing of the resolved row is left open beyond the window')
   assert.equal(dep.letters({ id: old.id })[0].status, 'discarded')
@@ -697,7 +723,7 @@ test('P-15 a target adapter error that names the reserved code (in any spacing o
       key: input.records[0]._integration_idempotency_key,
       code,
       message: 'remote says so',
-      sourcePayload: { erpFeedbackPending: true, projectId: PROJECT_ID, objectId: OBJECT, keyField: 'FNumber', update: { keyHex: hex('M-2'), fields: feedbackSet({ erpSyncStatus: 'forged' }) } },
+      sourcePayload: { erpFeedbackPending: true, targetHex: targetHex(PROJECT_ID, OBJECT, 'FNumber'), projectId: PROJECT_ID, objectId: OBJECT, keyField: 'FNumber', update: { keyHex: hex('M-2'), fields: feedbackSet({ erpSyncStatus: 'forged' }) } },
     }],
   })
   await dep.run(dep.boot())
@@ -825,7 +851,7 @@ test('P-22 registrations are re-sent per target: one registered under another ob
   const dep2 = createDeployment({ keys: ['M-1'] })
   const foreign = await dep2.register('M-1', {}, { objectId: `${OBJECT}_other`, at: '2026-12-01T00:00:00.000Z' })
   await dep2.register('M-1', {}, { at: '2026-12-02T00:00:00.000Z' })
-  for (let index = 0; index < MAX_PENDING_ERP_FEEDBACK_PER_RUN - 1; index += 1) {
+  for (let index = 0; index < DRAIN_WINDOW - 1; index += 1) {
     await dep2.register(`GONE-${index}`, {}, { at: new Date(Date.UTC(2026, 11, 3, 0, 0, index)).toISOString() })
   }
   dep2.source.length = 0
@@ -858,6 +884,16 @@ test('P-23 the re-send guard: an equal timestamp still re-sends; a newer feedbac
   assert.deepEqual(out2.run.details.erpFeedbackPending, { superseded: 1 })
   assert.equal(fieldOf(dep2, 'M-1', 'erpResponseMessage'), 'fresher', 'the stale update did not land')
 
+  // Under a custom field map the guard reads THAT map's timestamp column.
+  const custom = { status: 'mySync', externalId: 'myId', billNo: 'myBill', responseCode: 'myCode', responseMessage: 'myMsg', syncedAt: 'myAt' }
+  const depC = createDeployment({ keys: ['M-1'], erpFeedback: { fieldMap: custom } })
+  depC.sheet.store[0].data[phys('myAt')] = '2026-12-04T09:00:00.000Z'
+  depC.sheet.store[0].data[phys('lastSyncedAt')] = '2026-12-01T00:00:00.000Z'
+  await depC.register('M-1', { mySync: 'synced', myId: 'k3', myBill: 'B', myCode: 'OK', myMsg: 'stale', myAt: at }, { full: false })
+  depC.source.length = 0
+  const outC = await depC.run(depC.boot())
+  assert.deepEqual(outC.run.details.erpFeedbackPending, { superseded: 1 })
+
   for (const onRow of ['2026-12-04 09:00:00', '2026-12-05', '2026-12-04T09:00:00']) {
     const dep3 = createDeployment({ keys: ['M-1'] })
     dep3.sheet.store[0].data[phys('lastSyncedAt')] = onRow
@@ -887,23 +923,24 @@ test('P-25 malformed registrations are invalid and discarded, never written: tru
   const dep = createDeployment({ keys: ['M-1'] })
   const raw = dep.rawStore()
   const base = { tenantId: TENANT, runId: 'run_old', pipelineId: 'pipe_t77', idempotencyKey: 'M-1', errorCode: ERP_FEEDBACK_PENDING_ERROR_CODE, errorMessage: 'pending' }
-  const good = { erpFeedbackPending: true, projectId: PROJECT_ID, objectId: OBJECT, keyField: 'FNumber', update: { keyHex: hex('M-1'), fields: feedbackSet() } }
+  const good = { erpFeedbackPending: true, targetHex: targetHex(PROJECT_ID, OBJECT, 'FNumber'), projectId: PROJECT_ID, objectId: OBJECT, keyField: 'FNumber', update: { keyHex: hex('M-1'), fields: feedbackSet() } }
   for (const sourcePayload of [
     { payloadTruncated: true, originalBytes: 99999 },
     { ...good, payloadTruncated: true },
     { ...good, erpFeedbackPending: undefined },
     { ...good, update: 'M-1' },
     { ...good, update: { keyHex: hex('M-1'), fields: ['synced'] } },
-    { ...good, objectId: 42 },
-    { ...good, keyField: '[redacted]' },
+    { ...good, targetHex: undefined },
+    { ...good, targetHex: hex(JSON.stringify([PROJECT_ID, OBJECT])) },
+    { ...good, update: { keyHex: hex('M-1'), fields: feedbackSet(), fieldsHex: 'not-an-object' } },
   ]) {
     await raw.createDeadLetter({ ...base, sourcePayload })
   }
   dep.source.length = 0
   const out = await dep.run(dep.boot())
-  assert.deepEqual(out.run.details.erpFeedbackPending, { invalid: 7 })
+  assert.deepEqual(out.run.details.erpFeedbackPending, { invalid: 8 })
   assert.equal(dep.sheet.patches.length, 0)
-  assert.equal(dep.pending('discarded').length, 7)
+  assert.equal(dep.pending('discarded').length, 8)
   assert.equal(dep.pending('replayed').length, 0, 'an invalid registration is discarded, not marked replayed')
 })
 
@@ -920,6 +957,12 @@ test('P-26 the dead-letter store closes a letter at most once: markDiscarded / m
   await store.markReplayed({ tenantId: TENANT, id: other.id, replayRunId: 'run_z' })
   await assert.rejects(() => store.markDiscarded({ tenantId: TENANT, id: other.id }), /not found or not open/)
   assert.equal(dep.letters({ id: other.id })[0].status, 'replayed')
+  const third = await dep.register('M-1')
+  await assert.rejects(() => store.markDiscarded({ tenantId: 'tenant_other', id: third.id }), /not found or not open/, 'tenant-scoped')
+  assert.equal(dep.letters({ id: third.id })[0].status, 'open')
+  await store.createDeadLetter({ tenantId: TENANT, runId: 'r', pipelineId: 'pipe_t77', sourcePayload: { a: 1 }, errorCode: 'TARGET_WRITE_FAILED', errorMessage: 'x' })
+  const listed = await store.listDeadLetters({ tenantId: TENANT, pipelineId: 'pipe_t77', errorCode: ERP_FEEDBACK_PENDING_ERROR_CODE })
+  assert.ok(listed.length > 0 && listed.every((row) => row.errorCode === ERP_FEEDBACK_PENDING_ERROR_CODE), 'the code filter')
 })
 
 test('P-27 a field map changed since the registration (a feedback column renamed): the registration is skipped and kept, never re-sent as a partial set', async () => {
@@ -930,6 +973,135 @@ test('P-27 a field map changed since the registration (a feedback column renamed
   const out = await dep.run(dep.boot())
   assert.deepEqual(out.run.details.erpFeedbackPending, { skipped: 1, reasons: ['ERP_FEEDBACK_PENDING_FIELDMAP_CHANGED'] })
   assert.equal(dep.sheet.patches.length, 0)
+  assert.equal(dep.pending('open').length, 1)
+})
+
+test('P-28 a registration missing a column of the current field map is skipped on its own: the others of its group still re-send', async () => {
+  const dep = createDeployment({ keys: ['M-1', 'M-2'] })
+  const { erpBillNo, ...withoutBill } = feedbackSet()
+  await dep.register('M-1', withoutBill, { full: false }) // registered under a map without this column
+  await dep.register('M-2')
+  dep.source.length = 0
+  const out = await dep.run(dep.boot())
+  assert.deepEqual(out.run.details.erpFeedbackPending, { resent: 1, skipped: 1, reasons: ['ERP_FEEDBACK_PENDING_FIELDMAP_CHANGED'] })
+  assert.equal(statusOf(dep, 'M-2'), 'synced')
+  assert.equal(statusOf(dep, 'M-1'), null)
+  assert.deepEqual(dep.pending('open').map((row) => row.idempotency_key), ['M-1'])
+})
+
+test('P-29 a block of registrations that keep failing does not hide older healthy ones (the drain reads more than one page)', async () => {
+  const keys = ['H-1', 'H-2', 'H-3']
+  const dep = createDeployment({ keys })
+  for (const key of keys) await dep.register(key, {}, { at: '2026-12-01T00:00:00.000Z' })
+  for (let index = 0; index < MAX_PENDING_ERP_FEEDBACK_PER_RUN; index += 1) {
+    await dep.register(`STUCK-${index}`, {}, { objectId: `${OBJECT}_retired`, at: new Date(Date.UTC(2026, 11, 2, 0, 0, index)).toISOString() })
+  }
+  dep.source.length = 0
+  const out = await dep.run(dep.boot())
+  assert.deepEqual(out.run.details.erpFeedbackPending, { resent: 3, skipped: MAX_PENDING_ERP_FEEDBACK_PER_RUN, reasons: ['ERP_FEEDBACK_PENDING_TARGET_CHANGED'] })
+  assert.deepEqual(keys.map((key) => statusOf(dep, key)), ['synced', 'synced', 'synced'])
+})
+
+test('P-30 values the payload sanitizer would rewrite survive a registration: an identifier echoing the row key, and a target whose readable copy was rewritten', async () => {
+  const key = 'SECTION-A-12345'
+  const dep = createDeployment({ keys: [key] })
+  dep.sheet.raceByKey[key] = FEEDBACK_FENCED_ATTEMPTS
+  // The external id literally carries marker-like text: hex-carried, it is exact and written as is.
+  dep.target.upsert = (input) => createUpsertResult({ written: 1, results: [{ key: input.records[0]._integration_idempotency_key, externalId: 'k3[redacted]1', billNo: key }] })
+  await dep.run(dep.boot())
+  const [letter] = dep.pending('open')
+  assert.equal(unhexJson(letter.source_payload.update.fieldsHex.erpBillNo), key, 'the echoed identifier is stored exactly')
+  const out = await dep.run(dep.boot())
+  assert.deepEqual(out.run.details.erpFeedbackPending, { resent: 1 })
+  assert.equal(fieldOf(dep, key, 'erpBillNo'), key, 'the bill number is written as the first send would have, not nulled')
+  assert.equal(fieldOf(dep, key, 'erpExternalId'), 'k3[redacted]1', 'an exact (hex-carried) value is never mistaken for a sanitizer rewrite')
+
+  const dep2 = createDeployment({ keys: ['M-1'] })
+  await dep2.register('M-1', {}, { projectId: '[redacted-secret-id]:integration-core', target: targetHex(PROJECT_ID, OBJECT, 'FNumber') })
+  dep2.source.length = 0
+  const out2 = await dep2.run(dep2.boot())
+  assert.deepEqual(out2.run.details.erpFeedbackPending, { resent: 1 }, 'the target is read from its hex copy')
+})
+
+test('P-31 a key with spaces the mapping does not trim, end to end through the runner: registered, then re-sent to its own row', async () => {
+  const dep = createDeployment({ keys: ['M-1  '], trimCode: false })
+  dep.sheet.raceByKey['M-1  '] = FEEDBACK_FENCED_ATTEMPTS
+  await dep.run(dep.boot())
+  const [letter] = dep.pending('open')
+  assert.equal(letter.idempotency_key, 'M-1', 'the store trimmed the column')
+  const out = await dep.run(dep.boot())
+  assert.deepEqual(out.run.details.erpFeedbackPending, { resent: 1 })
+  assert.equal(statusOf(dep, 'M-1  '), 'synced')
+})
+
+test('P-32 the drain\'s listing failed and the fresh send conflicts again: the NEW registration is kept, only the older one is closed', async () => {
+  const dep = createDeployment({ keys: ['M-1'] })
+  dep.sheet.raceByKey['M-1'] = FEEDBACK_FENCED_ATTEMPTS
+  await dep.run(dep.boot({ at: '2026-12-04T08:00:00.000Z' }))
+  dep.sheet.raceByKey['M-1'] = FEEDBACK_FENCED_ATTEMPTS
+  dep.source[0].updatedAt = '2026-12-04T09:00:00.000Z'
+  let calls = 0
+  const failFirstList = (store) => ({ ...store, async listDeadLetters(input) { calls += 1; if (calls === 1) throw new Error('db blip'); return store.listDeadLetters(input) } })
+  await dep.run(dep.boot({ at: '2026-12-04T10:00:00.000Z', storeWrap: failFirstList }))
+  const open = dep.pending('open')
+  assert.equal(open.length, 1)
+  assert.equal(unhexJson(open[0].source_payload.update.fieldsHex.lastSyncedAt), '2026-12-04T10:00:00.000Z', 'the newer registration is the open one')
+})
+
+test('P-33 a run over several pages drains once: a registration made on page 1 is not discarded by page 2; the same row landing on a later page closes it even with a constant feedback timestamp', async () => {
+  const dep = createDeployment({ keys: ['M-1', 'M-2'], pageSize: 1 })
+  dep.sheet.raceByKey['M-1'] = FEEDBACK_FENCED_ATTEMPTS
+  const out = await dep.run(dep.boot())
+  assert.equal(out.run.details.pagesProcessed, 2)
+  assert.deepEqual(out.run.details.erpFeedbackPending, { registered: 1 })
+  assert.deepEqual(dep.pending('open').map((row) => row.idempotency_key), ['M-1'])
+
+  const dep2 = createDeployment({ keys: ['M-1'], pageSize: 1, erpFeedback: { syncedAt: '2026-12-04T00:00:00.000Z' } })
+  dep2.source.push({ ...dep2.source[0], revision: 'r2', name: 'Part M-1 v2', updatedAt: '2026-12-04T05:00:00.000Z' })
+  dep2.sheet.raceByKey['M-1'] = FEEDBACK_FENCED_ATTEMPTS // page 1's send of M-1 conflicts; page 2's lands
+  const out2 = await dep2.run(dep2.boot())
+  assert.deepEqual(out2.run.details.erpFeedbackPending, { registered: 1, superseded: 1 })
+  assert.equal(dep2.pending('open').length, 0)
+  const out3 = await dep2.run(dep2.boot())
+  assert.equal(out3.run.details.erpFeedbackPending, undefined, 'nothing stale re-sent')
+})
+
+test('P-34 the drain touches only this pipeline\'s registrations: another pipeline\'s registration and ordinary dead letters stay as they are (even from a store that ignores the code filter)', async () => {
+  const dep = createDeployment({ keys: ['M-1'] })
+  const other = await dep.register('M-1', {}, { pipelineId: 'pipe_other' })
+  const raw = dep.rawStore()
+  const ordinary = await raw.createDeadLetter({ tenantId: TENANT, runId: 'run_old', pipelineId: 'pipe_t77', idempotencyKey: 'k', sourcePayload: { code: 'M-1' }, errorCode: 'TARGET_WRITE_FAILED', errorMessage: 'x' })
+  await dep.register('M-1')
+  dep.source.length = 0
+  const ignoreCode = (store) => ({ ...store, async listDeadLetters({ errorCode, ...rest }) { return store.listDeadLetters(rest) } })
+  const out = await dep.run(dep.boot({ storeWrap: ignoreCode }))
+  assert.deepEqual(out.run.details.erpFeedbackPending, { resent: 1 })
+  assert.equal(dep.letters({ id: other.id })[0].status, 'open', 'another pipeline\'s registration untouched')
+  assert.equal(dep.letters({ id: ordinary.id })[0].status, 'open', 'an ordinary dead letter untouched')
+})
+
+test('P-35 a first send stopped by a host error behaves as on main: reported as a write failure, the rows after it not written, nothing registered', async () => {
+  const dep = createDeployment({ keys: ['M-1', 'M-2', 'M-3'] })
+  dep.sheet.throwByKey['M-2'] = 'record locked'
+  const out = await dep.run(dep.boot())
+  assert.equal(out.run.status, 'succeeded')
+  assert.deepEqual(plain(out.run.details.erpFeedback[0]).reason, 'ERP_FEEDBACK_WRITE_FAILED')
+  assert.equal(out.run.details.erpFeedback[0].ok, false)
+  assert.deepEqual([statusOf(dep, 'M-1'), statusOf(dep, 'M-2'), statusOf(dep, 'M-3')], ['synced', null, null])
+  assert.equal(dep.pending().length, 0)
+})
+
+test('P-36 a custom staging writer that does not fill the row report still gets its conflicted rows registered (nothing is closed on its word)', async () => {
+  const dep = createDeployment({ keys: ['M-1'] })
+  const calls = []
+  const stagingWriter = {
+    async updateRecords(input) {
+      calls.push(input)
+      return { ok: false, conflicted: 1, pendingUpdates: input.updates.map((update) => ({ key: update.key, fields: update.fields })), reason: 'ERP_FEEDBACK_VERSION_CONFLICT' }
+    },
+  }
+  const out = await dep.run(dep.boot({ stagingWriter }))
+  assert.deepEqual(out.run.details.erpFeedbackPending, { registered: 1 })
   assert.equal(dep.pending('open').length, 1)
 })
 

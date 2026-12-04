@@ -84,8 +84,9 @@ const MAX_PROVENANCE_EVENTS = 500
 // T-77 (D2 feedback recovery). An ERP feedback row the feedback writer could not write because its version kept moving
 // (ERP_FEEDBACK_VERSION_CONFLICT after the bounded fenced re-read) is REGISTERED as an open dead letter under this
 // error code — the existing integration_dead_letters table, no new storage — carrying the feedback update only
-// (sourcePayload = { erpFeedbackPending: true, projectId, objectId, keyField, update: { keyHex, fields } }; the row key
-// travels hex-encoded and must match the letter's idempotency_key column). The target write of that row succeeded and the
+// (sourcePayload = { erpFeedbackPending: true, targetHex, projectId, objectId, keyField, update: { keyHex, fields,
+// fieldsHex } }: the row key, the target and every non-message feedback value travel hex-encoded, so neither the
+// store's trim nor the payload sanitizer can change them; the row key must match the letter's idempotency_key column). The target write of that row succeeded and the
 // watermark advances past it, so the row is NOT fed again; instead the next live run of the same pipeline re-sends the
 // registered update FEEDBACK ONLY (erpFeedbackWriter.writePending — no source read, no target adapter: the target write
 // happens exactly once; update-only, never re-creating a row), after its first page's governed checkpoint and before
@@ -94,6 +95,11 @@ const MAX_PROVENANCE_EVENTS = 500
 // A re-sent registration is closed `replayed`. Such a letter is refused by replayDeadLetter: it is not a source record.
 const ERP_FEEDBACK_PENDING_ERROR_CODE = 'ERP_FEEDBACK_PENDING'
 const MAX_PENDING_ERP_FEEDBACK_PER_RUN = 200
+// The drain reads at most this many pages of MAX_PENDING_ERP_FEEDBACK_PER_RUN open registrations per run (newest
+// first), so a block of registrations that keep failing (a locked row, a target the pipeline no longer names) does not
+// hide older, healthy ones behind it — up to this bound. A registration that keeps failing is retried every run and
+// never expires on its own: closing it unsent is an operator decision (the letter stays visible in the dead letters).
+const MAX_PENDING_ERP_FEEDBACK_PAGES = 5
 
 function coerceTruthyFlag(value, field) {
   if (value === undefined || value === null) return false
@@ -787,6 +793,13 @@ function createPipelineRunner(deps = {}) {
         writeResult,
         rowReport: rows,
       })
+      // A staging writer that does not fill the row report (a custom one) still hands back its conflicted rows on the
+      // result: register those (nothing is proven landed, so nothing is closed).
+      if (rows.pendingUpdates.length === 0 && Array.isArray(feedback.pendingUpdates) && feedback.pendingUpdates.length > 0 &&
+          feedback.projectId && feedback.objectId && feedback.keyField) {
+        rows.target = { projectId: String(feedback.projectId), objectId: String(feedback.objectId), keyField: String(feedback.keyField) }
+        rows.pendingUpdates = feedback.pendingUpdates
+      }
       return {
         summary: {
           ok: feedback.ok !== false,
@@ -831,6 +844,18 @@ function createPipelineRunner(deps = {}) {
     if (typeof hex !== 'string' || hex === '' || hex.length % 2 !== 0 || !/^[0-9a-f]+$/.test(hex)) return null
     const key = Buffer.from(hex, 'hex').toString('utf8')
     return encodeRowKey(key) === hex ? key : null
+  }
+  const encodeTarget = (target) => encodeRowKey(JSON.stringify([target.projectId, target.objectId, target.keyField]))
+  function decodeTarget(hex) {
+    const text = decodeRowKey(hex)
+    if (text === null) return null
+    try {
+      const parsed = JSON.parse(text)
+      if (!Array.isArray(parsed) || parsed.length !== 3 || !parsed.every((part) => typeof part === 'string' && part !== '')) return null
+      return { projectId: parsed[0], objectId: parsed[1], keyField: parsed[2] }
+    } catch {
+      return null
+    }
   }
 
   /**
@@ -928,14 +953,14 @@ function createPipelineRunner(deps = {}) {
       if (!update || typeof update !== 'object' || Array.isArray(update) || !isPlainObject(update.fields)) return null
       const key = decodeRowKey(update.keyHex)
       if (!key || typeof letter.idempotencyKey !== 'string' || key.trim() !== letter.idempotencyKey) return null
-      if (typeof payload.objectId !== 'string' || typeof payload.keyField !== 'string' ||
-          (typeof payload.projectId !== 'string' && typeof payload.projectId !== 'number')) return null
-      for (const value of [payload.objectId, payload.keyField, String(payload.projectId)]) {
-        if (value === '' || SANITIZATION_MARKER_PATTERN.test(value)) return null
-      }
+      // The target is read from its hex copy only (the readable projectId / objectId / keyField beside it are for an
+      // operator and may have been rewritten by the sanitizer).
+      const target = decodeTarget(payload.targetHex)
+      if (!target) return null
+      if (update.fieldsHex !== undefined && !isPlainObject(update.fieldsHex)) return null
       return {
-        target: { projectId: String(payload.projectId), objectId: payload.objectId, keyField: payload.keyField },
-        update: { key, fields: update.fields },
+        target,
+        update: { key, fields: update.fields, ...(update.fieldsHex ? { fieldsHex: update.fieldsHex } : {}) },
       }
     }
 
@@ -963,18 +988,25 @@ function createPipelineRunner(deps = {}) {
       if (!erpFeedbackWriter || typeof erpFeedbackWriter.writePending !== 'function' || !canList || !canReplay || !canDiscard) {
         return false
       }
-      let letters
-      try {
-        letters = await listOpen({ limit: MAX_PENDING_ERP_FEEDBACK_PER_RUN })
-      } catch {
-        touched = true
-        mayHaveUnlisted = true
-        noteReason('ERP_FEEDBACK_PENDING_UNREADABLE')
-        return false
+      const letters = []
+      for (let pageIndex = 0; pageIndex < MAX_PENDING_ERP_FEEDBACK_PAGES; pageIndex += 1) {
+        let page
+        try {
+          page = await listOpen({ limit: MAX_PENDING_ERP_FEEDBACK_PER_RUN, offset: pageIndex * MAX_PENDING_ERP_FEEDBACK_PER_RUN })
+        } catch {
+          touched = true
+          mayHaveUnlisted = true
+          noteReason('ERP_FEEDBACK_PENDING_UNREADABLE')
+          if (letters.length === 0) return false
+          break
+        }
+        if (!Array.isArray(page)) break
+        letters.push(...page)
+        if (page.length < MAX_PENDING_ERP_FEEDBACK_PER_RUN) break
+        if (pageIndex === MAX_PENDING_ERP_FEEDBACK_PAGES - 1) mayHaveUnlisted = true
       }
-      if (!Array.isArray(letters) || letters.length === 0) return false
+      if (letters.length === 0) return false
       touched = true
-      mayHaveUnlisted = letters.length >= MAX_PENDING_ERP_FEEDBACK_PER_RUN
       const ordered = letters
         .map((letter, index) => ({ letter, index, at: createdAtMillis(letter && letter.createdAt) }))
         .sort((a, b) => {
@@ -1021,13 +1053,14 @@ function createPipelineRunner(deps = {}) {
         const written = keySet(result.writtenKeys)
         const gone = keySet(result.goneKeys)
         const superseded = keySet(result.supersededKeys)
+        const skipped = keySet(result.skippedKeys)
         for (const entry of group.entries) {
           const key = entry.update.key
           const counter = written.has(key) ? 'resent' : gone.has(key) ? 'gone' : superseded.has(key) ? 'superseded' : null
           if (counter) {
             if (await close(entry.letter, counter)) openByRow.delete(entry.id)
             if (mayHaveUnlisted) await closeUnlisted(group.target, key, entry.letter.id)
-          } else if (result.skipped === true) {
+          } else if (result.skipped === true || skipped.has(key)) {
             stats.skipped += 1
           } else {
             stats.stillPending += 1
@@ -1035,6 +1068,20 @@ function createPipelineRunner(deps = {}) {
         }
       }
       return wrote
+    }
+
+    // A row's fields as the registration stores them: the writer's encoding (message clear, the rest hex) when it has
+    // one, else as they are.
+    function encodeFields(fields) {
+      if (erpFeedbackWriter && typeof erpFeedbackWriter.encodePendingFields === 'function') {
+        try {
+          const encoded = erpFeedbackWriter.encodePendingFields({ pipeline: context.pipeline, fields })
+          if (encoded && isPlainObject(encoded.fields) && isPlainObject(encoded.fieldsHex)) return encoded
+        } catch {
+          // fall through: stored as they are
+        }
+      }
+      return { fields }
     }
 
     // (2), after each fresh feedback send, from the writer's row report (whatever the send's outcome).
@@ -1064,10 +1111,11 @@ function createPipelineRunner(deps = {}) {
             idempotencyKey: update.key,
             sourcePayload: {
               erpFeedbackPending: true,
+              targetHex: encodeTarget(target),
               projectId: target.projectId,
               objectId: target.objectId,
               keyField: target.keyField,
-              update: { keyHex: encodeRowKey(update.key), fields: update.fields },
+              update: { keyHex: encodeRowKey(update.key), ...encodeFields(update.fields) },
             },
             transformedPayload: null,
             errorCode: ERP_FEEDBACK_PENDING_ERROR_CODE,
@@ -1401,7 +1449,13 @@ function createPipelineRunner(deps = {}) {
           // T-77: after the first checkpoint (a refused or aborted run re-sends nothing), before the first read, so a
           // re-sent update always lands before any fresher feedback this run writes for the same row. A drain that
           // wrote passes the checkpoint once more, so an abort that fired while it ran stops the run before the read.
-          if (await pendingErpFeedback.drain()) await passGovernedCheckpoint(governedEntry, 'read')
+          let drained = false
+          try {
+            drained = await pendingErpFeedback.drain()
+          } catch {
+            drained = true // never fails the run; the checkpoint below still runs
+          }
+          if (drained) await passGovernedCheckpoint(governedEntry, 'read')
         }
         page += 1
         const sourceReadOptions = resolveSourceReadOptions(context.pipeline)
@@ -1521,7 +1575,13 @@ function createPipelineRunner(deps = {}) {
           const feedback = await writeErpFeedback({ context, run, writeResult, cleanRecords })
           if (feedback) {
             erpFeedback.push(feedback.summary)
-            if (pendingErpFeedback) await pendingErpFeedback.afterFreshFeedback(feedback.rows)
+            if (pendingErpFeedback) {
+              try {
+                await pendingErpFeedback.afterFreshFeedback(feedback.rows)
+              } catch {
+                // never fails the run: the target writes are committed
+              }
+            }
           }
         }
 
@@ -1779,6 +1839,7 @@ module.exports = {
   createPipelineRunner,
   ERP_FEEDBACK_PENDING_ERROR_CODE,
   MAX_PENDING_ERP_FEEDBACK_PER_RUN,
+  MAX_PENDING_ERP_FEEDBACK_PAGES,
   // Exported for unit tests of the stale-status legibility hint (error→retest / inactive→activate).
   assertActiveSystem,
 }
