@@ -4299,15 +4299,22 @@ async function saveSelectedPickerField(
   const viewType = activeViewType.value
   const session = owner === 'grid' ? pickerSessions.capture() : owner
   if (!session) return
-  const stillCurrent = () => workbenchAlive && workbench.activeSheetId.value === sheetId
-    && workbench.activeViewId.value === viewId && activeViewType.value === viewType && pickerSessions.holds(session)
+  const acceptsReply = () => {
+    if (!workbenchAlive || workbench.activeSheetId.value !== sheetId
+      || workbench.activeViewId.value !== viewId || activeViewType.value !== viewType) return false
+    if (pickerSessions.holds(session)) return true
+    if (owner !== 'grid' && selectedRecordResolved.value?.id === recordId && (viewType === 'form' || inspectorOpen.value)) {
+      toastRef.value?.show(wb('toast.pickerSaveSessionChanged', isZh.value), 'info')
+    }
+    return false
+  }
   try {
     const result = await workbench.client.patchRecords({
       sheetId: sheetId || undefined,
       viewId: viewId || undefined,
       changes: [{ recordId, fieldId, value, expectedVersion }],
     })
-    if (!stillCurrent()) return
+    if (!acceptsReply()) return
     const current = selectedRecordResolved.value
     if (current?.id !== recordId) {
       // Names are cached by record. Keep the saved record's names unless a newer copy is already known.
@@ -4324,8 +4331,7 @@ async function saveSelectedPickerField(
     applySummaries(result)
     showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
   } catch (error) {
-    const current = selectedRecordResolved.value
-    if (!stillCurrent() || current?.id !== recordId || current.version !== expectedVersion) return
+    if (!acceptsReply()) return
     showError(error instanceof Error ? error.message : wb('toast.linkedRecordsUpdateFailed', isZh.value))
   }
 }

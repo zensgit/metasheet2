@@ -8,8 +8,11 @@ import { resolveMentionDisplayField, resolvePrimaryField } from '../src/multitab
 import { recordLabel } from '../src/multitable/utils/meta-record-labels'
 import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
 import type { MetaField } from '../src/multitable/types'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { MultitableApiClient } from '../src/multitable/api/client'
 import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
 
+const showInfoSpy = vi.fn()
 const showErrorSpy = vi.fn()
 const showSuccessSpy = vi.fn()
 // G-10 follow-up: captures the xlsx tab name the export path passes down, without writing a real
@@ -682,7 +685,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       openComments: { type: Boolean, default: false },
     },
     emits: [
-      'close', 'toggle-comments', 'comment-field', 'navigate', 'delete', 'patch',
+      'close', 'toggle-comments', 'comment-field', 'navigate', 'delete', 'patch', 'open-link-picker', 'open-person-picker',
       'comment-submit', 'comment-reply', 'comment-cancel-reply', 'update:comment-draft',
       'comment-edit', 'comment-cancel-edit',
       // Record inspector v3 (2026-09-05, PR-B1 §1.3 "Copy link"): the real inspector's copy-link icon
@@ -746,13 +749,23 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
         ])
       }
       if (!this.$props.visible) return null
-      const recordId = (this.$props.record as { id?: string } | null)?.id ?? ''
+      const record = this.$props.record as { id: string; version: number; data: Record<string, unknown> } | null
+      const recordId = record?.id ?? ''
       return h('div', {
         'data-record-drawer': recordId,
+        'data-record-version': record?.version,
         'data-current-comment-field': this.$props.commentTargetFieldId ?? '',
         'data-highlighted-comment': this.$props.highlightedCommentId ?? '',
         'data-mention-suggestions-count': String((this.$props.mentionSuggestions as unknown[]).length),
       }, [
+        ...(['link', 'person'] as const).map((kind) => {
+          const id = kind === 'link' ? 'fld_parts' : 'fld_owner'
+          return h('button', {
+            'data-drawer-open-picker': kind,
+            'data-selection': JSON.stringify(record?.data[id] ?? []),
+            onClick: () => this.$emit(kind === 'link' ? 'open-link-picker' : 'open-person-picker', { id, name: kind, type: kind }),
+          }, kind)
+        }),
         // PR-B2 (2026-09-05): one node per `fieldErrors` entry, mirroring the real panel's markup, so the
         // `onDrawerPatch` routing tests can assert "inline under THAT field" through this stub. The real
         // panel's alert/aria/draft behaviour is pinned in multitable-record-inspector-field-errors.spec.ts.
@@ -1429,6 +1442,7 @@ vi.mock('../src/multitable/components/MetaToast.vue', () => ({
     name: 'MetaToast',
     setup(_, { expose }) {
       expose({
+        show: showInfoSpy,
         showError: showErrorSpy,
         showSuccess: showSuccessSpy,
       })
@@ -1693,6 +1707,7 @@ describe('MultitableWorkbench view wiring', () => {
     vi.useRealTimers()
     showErrorSpy.mockReset()
     showSuccessSpy.mockReset()
+    showInfoSpy.mockReset()
     pushSpy.mockReset()
     localStorage.removeItem(FAVORITE_BASES_KEY)
     localStorage.removeItem(RECENT_BASES_KEY)
@@ -3549,6 +3564,8 @@ describe('MultitableWorkbench view wiring', () => {
         expect(summaries.value[recordId]?.[fieldId]).toEqual(original)
         expect(showSuccessSpy).not.toHaveBeenCalled()
       }
+      const shouldNotify = change !== 'a token refresh for the same account' && change !== 'an incomplete session switch at confirmation'
+      expect(showInfoSpy.mock.calls).toEqual(shouldNotify ? [['The account or organization changed. The save result was not displayed. Refresh the current record.', 'info']] : [])
     } finally {
       keys.forEach((key, index) => {
         const value = previous[index]
@@ -3611,6 +3628,245 @@ describe('MultitableWorkbench view wiring', () => {
       if (previous === null) localStorage.removeItem('auth_token')
       else localStorage.setItem('auth_token', previous)
     }
+  })
+
+  it.each([
+    'auth session switch',
+    'multitable before-send',
+  ] as const)('invalidates the open form link picker on an account round trip observed by %s', async (subscriber) => {
+    const previousToken = localStorage.getItem('auth_token')
+    const sessionToken = (account: string) => `test.${btoa(JSON.stringify({ sub: account, serial: 1 }))}.test`
+    try {
+      localStorage.setItem('auth_token', sessionToken('acct-a'))
+      const record = { id: 'rec_1', version: 9, data: { fld_parts: [] as string[] } }
+      workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+      workbenchMock.client.loadFormContext.mockResolvedValue({
+        fields: [{ id: 'fld_parts', name: 'Selection', type: 'link' }],
+        record,
+        rowActions: { canEdit: true, canDelete: true, canComment: true },
+      })
+      mountWorkbench({ viewId: 'view_form', recordId: record.id })
+      await flushUi(8)
+      container!.querySelector<HTMLButtonElement>('[data-form-open-link-picker]')!.click()
+      await flushUi()
+      const selector = '[data-link-picker-confirm="true"]'
+      const confirm = container!.querySelector<HTMLButtonElement>(selector)
+      expect(confirm).toBeTruthy()
+      // Same-window storage write does not notify. The picker stays open until the subscriber below runs.
+      localStorage.setItem('auth_token', sessionToken('acct-b'))
+      expect(container!.querySelector(selector)).toBe(confirm)
+
+      if (subscriber === 'auth session switch') {
+        notifyAuthPrincipalChange()
+        await Promise.resolve()
+      } else {
+        const transport = vi.fn(async (_input: string, _init?: RequestInit) => new Response(JSON.stringify({ bases: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }))
+        const api = new MultitableApiClient({ fetchFn: transport })
+        await api.listBases()
+        expect(transport).toHaveBeenCalledTimes(1)
+      }
+      await flushUi()
+
+      expect(container!.querySelector(selector)).toBeNull()
+      // Restored only after the event. A confirm that still holds A's owner would submit, so dropping only that subscriber fails.
+      localStorage.setItem('auth_token', sessionToken('acct-a'))
+      confirm!.click()
+      await flushUi()
+      expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+      expect(workbenchMock.client.submitForm).not.toHaveBeenCalled()
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(showInfoSpy).not.toHaveBeenCalled()
+    } finally {
+      if (previousToken === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previousToken)
+    }
+  })
+
+  describe('picker saves in a form or an off-page drawer', () => {
+    type Kind = 'link' | 'person'
+    const remote = 'rec_remote'
+    const field = { link: 'fld_parts', person: 'fld_owner' }
+    const picked = { link: 'rec_part_1', person: 'user_jamie' }
+    const makeRecord = (id: string, version: number, ids: string[] = []) => ({
+      id, version, data: { fld_parts: ids, fld_owner: ids },
+    })
+
+    function deferSave() {
+      let accept!: (result: { updated: Array<{ recordId: string; version: number }> }) => void
+      let reject!: (error: Error) => void
+      const promise = new Promise<{ updated: Array<{ recordId: string; version: number }> }>((yes, no) => {
+        accept = yes
+        reject = no
+      })
+      workbenchMock.client.patchRecords.mockReturnValueOnce(promise)
+      return { accept, reject }
+    }
+
+    async function mountRemote() {
+      workbenchMock.client.getRecord.mockResolvedValueOnce({ record: makeRecord(remote, 9) })
+      const host = mountWorkbench({ recordId: remote })
+      await flushUi(8)
+      expect(gridMock.rows.value.map((row: { id: string }) => row.id)).not.toContain(remote)
+      expect(container!.querySelector(`[data-record-drawer="${remote}"]`)).toBeTruthy()
+      return host
+    }
+
+    async function openPick(place: 'form' | 'drawer', kind: Kind) {
+      const selector = place === 'form' ? `[data-form-open-${kind}-picker]` : `[data-drawer-open-picker="${kind}"]`
+      container!.querySelector<HTMLButtonElement>(selector)!.click()
+      await flushUi()
+      const confirm = container!.querySelector<HTMLButtonElement>(`[data-${kind}-picker-confirm="true"]`)
+      expect(confirm).toBeTruthy()
+      return confirm!
+    }
+
+    async function confirmPick(place: 'form' | 'drawer', kind: Kind) {
+      const confirm = await openPick(place, kind)
+      confirm.click()
+      await flushUi()
+    }
+
+    it('reports the second form picker save conflict after the first save advances the same record', async () => {
+      workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+      workbenchMock.client.loadFormContext.mockResolvedValue({ record: makeRecord('rec_1', 9) })
+      const first = deferSave()
+      const second = deferSave()
+      mountWorkbench({ viewId: 'view_form', recordId: 'rec_1' })
+      await flushUi(8)
+      await confirmPick('form', 'link')
+      await confirmPick('form', 'person')
+      expect(workbenchMock.client.patchRecords.mock.calls.map(([call]: [{ changes: unknown }]) => call.changes)).toEqual([
+        [{ recordId: 'rec_1', fieldId: field.link, value: [picked.link], expectedVersion: 9 }],
+        [{ recordId: 'rec_1', fieldId: field.person, value: [picked.person], expectedVersion: 9 }],
+      ])
+      first.accept({ updated: [{ recordId: 'rec_1', version: 10 }] })
+      await flushUi()
+      second.reject(new Error('This record has changed'))
+      await flushUi()
+      expect(formStubSeen.record).toEqual({ id: 'rec_1', version: 10, data: { fld_parts: [picked.link], fld_owner: [] } })
+      expect(showErrorSpy.mock.calls).toEqual([['This record has changed']])
+      expect(showInfoSpy).not.toHaveBeenCalled()
+    })
+
+    it.each(['link', 'person'] as const)('uses the returned version when a %s save updates the off-page drawer copy', async (kind) => {
+      const save = deferSave()
+      await mountRemote()
+      await confirmPick('drawer', kind)
+      expect(workbenchMock.client.patchRecords.mock.calls).toEqual([[{
+        sheetId: 'sheet_orders', viewId: 'view_grid', changes: [{ recordId: remote, fieldId: field[kind], value: [picked[kind]], expectedVersion: 9 }],
+      }]])
+      save.accept({ updated: [{ recordId: remote, version: 17 }] })
+      await flushUi()
+      const drawer = container!.querySelector(`[data-record-drawer="${remote}"]`)!
+      expect(drawer.getAttribute('data-record-version')).toBe('17')
+      expect(drawer.querySelector(`[data-drawer-open-picker="${kind}"]`)?.getAttribute('data-selection')).toBe(JSON.stringify([picked[kind]]))
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
+      expect(showSuccessSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the newer off-page drawer copy when a picker save arrives after a record refresh', async () => {
+      const save = deferSave()
+      await mountRemote()
+      await confirmPick('drawer', 'link')
+      expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+      workbenchMock.client.getRecord.mockResolvedValueOnce({ record: makeRecord(remote, 15, ['newer']) })
+      const realtime = useMultitableSheetRealtimeMock.mock.calls[0]?.[0] as { mergeRemoteRecord: (id: string) => Promise<boolean> }
+      expect(await realtime.mergeRemoteRecord(remote)).toBe(true)
+      await flushUi()
+      save.accept({ updated: [{ recordId: remote, version: 10 }] })
+      await flushUi()
+      const drawer = container!.querySelector(`[data-record-drawer="${remote}"]`)!
+      expect(drawer.getAttribute('data-record-version')).toBe('15')
+      expect(drawer.querySelector('[data-drawer-open-picker="link"]')?.getAttribute('data-selection')).toBe('["newer"]')
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    })
+
+    it('reports an off-page drawer save error to the same account after another record is selected', async () => {
+      const save = deferSave()
+      const host = await mountRemote()
+      await confirmPick('drawer', 'link')
+      host.recordId = 'rec_2'
+      await flushUi(8)
+      expect(container!.querySelector('[data-record-drawer="rec_2"]')).toBeTruthy()
+      save.reject(new Error('The selection could not be saved'))
+      await flushUi()
+      expect(showErrorSpy.mock.calls).toEqual([['The selection could not be saved']])
+      expect(showInfoSpy).not.toHaveBeenCalled()
+    })
+
+    it('shows a generic notice when the account changes while the off-page drawer save is pending', async () => {
+      const previous = localStorage.getItem('auth_token')
+      try {
+        localStorage.setItem('auth_token', 'first-drawer-session')
+        const save = deferSave()
+        await mountRemote()
+        await confirmPick('drawer', 'person')
+        expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+        localStorage.setItem('auth_token', 'second-drawer-session')
+        save.reject(new Error('Previous session error'))
+        await flushUi()
+        expect(showInfoSpy.mock.calls).toEqual([['The account or organization changed. The save result was not displayed. Refresh the current record.', 'info']])
+        expect(showErrorSpy).not.toHaveBeenCalled()
+        expect(showSuccessSpy).not.toHaveBeenCalled()
+        expect(container!.querySelector('[data-record-drawer]')?.getAttribute('data-record-version')).toBe('9')
+      } finally {
+        if (previous === null) localStorage.removeItem('auth_token')
+        else localStorage.setItem('auth_token', previous)
+      }
+    })
+
+    it.each(['selecting another record', 'closing the drawer', 'unmounting the workbench'] as const)(
+      'silences a previous account’s off-page drawer reply after %s',
+      async (destination) => {
+        const previous = localStorage.getItem('auth_token')
+        try {
+          localStorage.setItem('auth_token', 'first-drawer-session')
+          const save = deferSave()
+          const host = await mountRemote()
+          await confirmPick('drawer', 'person')
+          expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+          localStorage.setItem('auth_token', 'second-drawer-session')
+          if (destination === 'selecting another record') {
+            host.recordId = 'rec_2'
+            await flushUi(8)
+            expect(container!.querySelector('[data-record-drawer="rec_2"]')).toBeTruthy()
+          } else if (destination === 'closing the drawer') {
+            container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
+            await flushUi()
+            expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+          } else {
+            app!.unmount()
+            app = null
+          }
+          save.reject(new Error('Previous session error'))
+          await flushUi()
+          expect(showInfoSpy).not.toHaveBeenCalled()
+          expect(showSuccessSpy).not.toHaveBeenCalled()
+          expect(showErrorSpy).not.toHaveBeenCalled()
+        } finally {
+          if (previous === null) localStorage.removeItem('auth_token')
+          else localStorage.setItem('auth_token', previous)
+        }
+      },
+    )
+
+    it('refuses an off-page drawer pick when a different record is selected before confirmation', async () => {
+      const host = await mountRemote()
+      const confirm = await openPick('drawer', 'person')
+      host.recordId = 'rec_2'
+      await flushUi(8)
+      expect(container!.querySelector('[data-record-drawer="rec_2"]')).toBeTruthy()
+      confirm.click()
+      await flushUi()
+      expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    })
   })
 
   it('blocks form submit updates when scoped rowActions disallow edits', async () => {

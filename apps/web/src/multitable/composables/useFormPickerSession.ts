@@ -7,7 +7,7 @@ type PickerKind = 'link' | 'person'
 type PickerSession = { principal: string | null; tenant: string | undefined }
 export type PickerOwner = PickerSession | 'grid'
 
-/** A form or drawer selection belongs to the principal and tenant that opened it, through its save reply. */
+/** Form views and off-page drawer copies check this owner from opening the picker through its save reply. */
 export function useFormPickerSession(closeDialog: (kind: PickerKind) => void) {
   const owners = new Map<PickerKind, PickerOwner>()
   let session: PickerSession | null = null
