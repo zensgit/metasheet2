@@ -200,7 +200,8 @@ function definitionFields(text, answer) {
   const fields = []
   for (const item of parsed.result) {
     if (!plainObject(item)) readFail('RESPONSE', answer, 'entry_type')
-    if (item.fieldId === undefined || item.fieldId === null || item.fieldId === '') readFail('RESPONSE', answer, 'field_id_missing')
+    // The definitions list includes non-addressable components. Only its documented fieldId can identify a field.
+    if (item.fieldId === undefined || item.fieldId === null || item.fieldId === '') continue
     if (typeof item.fieldId !== 'string' || !FIELD_ID.test(item.fieldId)) readFail('RESPONSE', answer, 'field_id_invalid')
     if (seen.has(item.fieldId)) readFail('RESPONSE', answer, 'duplicate_field_id')
     seen.add(item.fieldId)
@@ -210,6 +211,7 @@ function definitionFields(text, answer) {
     if (parentId !== null && !FIELD_ID.test(parentId)) continue
     fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label), componentName: componentOf(item.componentName, answer), parentId }))
   }
+  if (parsed.result.length && fields.length === 0) readFail('RESPONSE', answer, seen.size === 0 ? 'field_id_missing' : 'parent_type')
   return Object.freeze(fields)
 }
 function releaseBody(response, reader) {
