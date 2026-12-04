@@ -133,14 +133,16 @@
     <!-- ── 第 4 步：保存启用 ── -->
     <fieldset v-if="state?.status !== 'initialized'" class="sp-yida-setup__step" data-testid="sp-yida-save" :disabled="busy || invalidated || uncertain">
       <legend>4 保存启用</legend>
-      <p>保存后，凭据由服务器加密封存，这张表单占用一个永久槽位（不能改、删或换表单）；保存不发送任何数据。规则草稿会同时自动存档（下载一份 JSON）。</p>
+      <p>保存后，凭据由服务器加密封存，规则草稿会自动下载为 JSON 文件。</p>
       <label>
         <span>人工审核编号<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
         <input :value="reviewRef" data-testid="sp-yida-review" autocomplete="off" required aria-required="true" @input="setText('review', $event)">
       </label>
       <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
-      <label><input :checked="acknowledged" type="checkbox" data-testid="sp-yida-ack" @change="setAcknowledgement">我已人工核对表单与执行身份，确认这张表单永久占用一个槽位；此操作不发送。</label>
-      <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" :disabled="!maySave" @click="save">保存启用</button>
+      <div class="sp-yida-setup__save-action">
+        <p id="sp-yida-save-confirmation">点击即确认你已核对宜搭表单和执行人，并同意这张表单永久占用一个槽位（无法修改、删除或更换表单）。本次仅保存配置，不向宜搭发送数据。</p>
+        <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" aria-describedby="sp-yida-save-confirmation" :disabled="!maySave" @click="save">确认并保存启用</button>
+      </div>
       <p v-if="saveBlockedReason" data-testid="sp-yida-save-blocked">暂不能保存：{{ saveBlockedReason }}</p>
     </fieldset>
     <section v-else-if="state.draft" data-testid="sp-yida-initialized">
@@ -182,7 +184,7 @@ const secretFields = ['appKey', 'appSecret', 'systemToken'] as const
 type SecretField = typeof secretFields[number]
 
 // ── form info and credentials (browser memory only) ────────────────────────────────────────────────
-const appType = ref(''), formUuid = ref(''), organizationId = ref(''), reviewRef = ref(''), acknowledged = ref(false)
+const appType = ref(''), formUuid = ref(''), organizationId = ref(''), reviewRef = ref('')
 const material = reactive<Record<keyof YidaInitializationMaterial, string>>({ appKey: '', appSecret: '', systemToken: '', userId: '' })
 // appKey/appSecret/systemToken go out without surrounding whitespace (a paste often brings a hidden line break; the
 // server refuses padding). The inner text is never changed: whitespace or an invisible character inside blocks sending.
@@ -195,7 +197,7 @@ const blockedFields = computed(() => secretFields.filter(field => yidaCredential
 function clearPrivate(): void {
   forgetTestedPair()
   for (const field of Object.keys(material) as Array<keyof YidaInitializationMaterial>) material[field] = ''
-  organizationId.value = ''; reviewRef.value = ''; acknowledged.value = false
+  organizationId.value = ''; reviewRef.value = ''
   fieldsStale.value = false
 }
 
@@ -253,7 +255,6 @@ function setText(field: 'review' | 'organization', event: Event): void {
   if (field === 'review') reviewRef.value = value
   else organizationId.value = value
 }
-function setAcknowledgement(event: Event): void { if (editAllowed()) acknowledged.value = (event.target as HTMLInputElement).checked }
 function clearRetry(): void { if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null } }
 // After an unconfirmed POST or a failed read the page re-reads by itself (2 s, 5 s, 10 s); only then does it
 // offer one 「重新读取状态」 button. A read never allocates a new command and never infers absence.
@@ -467,13 +468,11 @@ watch(
     if (formRead.value !== null) {
       formRead.value = null
       fieldsStale.value = true
-      acknowledged.value = false
       if (formFieldsReadOn.value) clearPreview()
     }
     if ((oldApp && app !== oldApp) || (oldForm && form !== oldForm)) {
       // Component IDs and their settings belong to the previous form, including manually chosen IDs.
       for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source))
-      acknowledged.value = false
     }
   },
   { flush: 'sync' },
@@ -605,7 +604,6 @@ const saveBlockedReason = computed(() => {
   if (shownOutcome.value !== 'ok' && !(testedPairMismatch.value && overrideTested.value)) return '第 1 步的测试连接还没有通过。'
   if (!persistentInput.value) return '第 3 步的预演还没有通过。'
   if (!reviewRef.value) return '请填写人工审核编号。'
-  if (!acknowledged.value) return '请勾选确认。'
   return ''
 })
 const maySave = computed(() => !busy.value && !invalidated.value && !uncertain.value && state.value?.status === 'ready'
@@ -789,6 +787,7 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); client?.dispose(); client
 .sp-yida-setup__step legend { font-weight: 600; padding: 0 4px; }
 .sp-yida-setup__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--ms-space-3); }
 .sp-yida-setup__map-row { display: flex; flex-wrap: wrap; gap: var(--ms-space-3); align-items: end; }
+.sp-yida-setup__save-action { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ms-space-2); }
 .sp-yida-setup label { display: grid; gap: var(--ms-space-2); min-width: 0; }
 .sp-yida-setup__wide, .sp-yida-setup textarea { width: 100%; box-sizing: border-box; }
 .sp-yida-setup input, .sp-yida-setup select, .sp-yida-setup textarea, .sp-yida-setup button { font: inherit; }
