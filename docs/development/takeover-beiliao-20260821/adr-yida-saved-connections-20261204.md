@@ -21,7 +21,7 @@
 
 | # | 决策 | 层 |
 |---|---|---|
-| D1 | 新表 `integration_yida_saved_connections`（迁移 `packages/core-backend/src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections.ts`）：一行 = 本租户到一张宜搭应用的一条连接。身份列不可改；`version` 只 +1；撤销后行保留为证据、密文清空；无 DELETE/TRUNCATE；活跃名称按租户唯一。 | T |
+| D1 | 新表 `integration_yida_saved_connections`（迁移 `packages/core-backend/src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections.ts`）：一行 = 本租户到一张宜搭应用的一条连接。`version` 只由运行时 +1；撤销后行保留为证据、密文清空；活跃名称按租户唯一。表结构由 CHECK 约束钉住（活跃行必有密文、撤销行必无密文），代码里没有任何 DELETE/TRUNCATE 路径，PUBLIC 无表权限。**不新增任何 public 函数/触发器**：授权围栏把 public 下全部函数按摘要钉死，新函数要按 14–17 四个大版本实测登记，超出本切片边界。 | T |
 | D2 | 四项凭据只存 `material_encrypted`：`enc:` 信封，绑定 `connection_id`、`tenant_id`、`app_type`、`version`，用宿主 `security.encrypt`（与初始化封存同一服务）。解密时逐项比对绑定，不符即 UNKNOWN，绝不返回错误材料。 | T |
 | D3 | 新运行时 `packages/core-backend/src/integration/yida-saved-connection-runtime.ts`：`list / save / replace / revoke`，本地表读写，**无任何网络**。授权与测试连接同构：锚点 slot 1 的 owner/tenant + 实时集成管理员。回包只有 `connectionId / name / appType / organizationId / appKeyHint / executorHint / version`。 | T |
 | D4 | 新开关 `INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED`：boolean、只认原文 `true`、默认关、`danger: 'high'`、`dependsOn: []`。任何 DB 工作之前判一次；测试连接的 `saved` 体、初始化的 `connectionId` 体、四个 `/connections*` 路由与显示位都受它控制。关时路由落回统一 404，请求体保持原有闭合键集。 | T |

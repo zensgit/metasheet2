@@ -9,15 +9,16 @@ import { sql, type Kysely } from 'kysely'
  * `enc:` envelope bound to connection_id, tenant_id, app_type and version. The browser only ever receives
  * the id, the name, app_type, organization_id and the two masked hints.
  *
- * Lifecycle: INSERT (version 1, active) -> UPDATE to version + 1 with new material (更换) -> UPDATE to revoked
- * (material erased, terminal). No DELETE / TRUNCATE; identity columns never change. An active name is unique
- * per tenant. Written only by the host saved-connection runtime, which is default OFF behind
- * INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED (exact 'true').
+ * Lifecycle (enforced by the host runtime, which is the only writer): INSERT version 1 active -> UPDATE to
+ * version + 1 with new material (更换) -> UPDATE to revoked with the material erased (terminal). The CHECK
+ * constraints pin every shape; identity columns are not part of any UPDATE statement. No code path deletes
+ * or truncates a row, and PUBLIC keeps no privilege on the table.
  *
- * It is not a send authority: sealing a target still copies the material into its own generation-1 record,
- * and sending keeps its own switch and approvals.
+ * NOT a send authority: sealing a target still copies the material into its own generation-1 record, and
+ * sending keeps its own switch and approvals. Default OFF behind INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED.
  *
- * down() refuses while any row exists (a revoked row is the evidence that a connection was withdrawn).
+ * No public function is created here: the authorization-operation fence pins every public function by
+ * digest, so this table stays a plain catalog addition (constraints and indexes only).
  */
 
 export const YIDA_SAVED_CONNECTIONS_DOWN_REFUSED_CODE = 'YIDA_SAVED_CONNECTION_ROWS_PRESENT'
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS integration_yida_saved_connections (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   revoked_at TIMESTAMPTZ,
+  -- One live shape: an active row always carries its sealed material; a revoked row never does.
   CONSTRAINT integration_yida_saved_connection_shape CHECK (
     (status = 'active' AND revoked_at IS NULL AND material_encrypted IS NOT NULL
       AND length(material_encrypted) BETWEEN 5 AND 262144 AND material_encrypted LIKE 'enc:%')
@@ -49,50 +51,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS uniq_integration_yida_saved_connection_active_
   ON integration_yida_saved_connections (tenant_id, name) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS idx_integration_yida_saved_connection_tenant
   ON integration_yida_saved_connections (tenant_id, status);
-
-CREATE OR REPLACE FUNCTION integration_yida_saved_connection_guard() RETURNS trigger
-LANGUAGE plpgsql AS $yida_saved_connection$
-BEGIN
-  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'YIDA_SAVED_CONNECTION_IMMUTABLE' USING ERRCODE = '55000'; END IF;
-  IF TG_OP = 'INSERT' THEN
-    IF NEW.version IS DISTINCT FROM 1 OR NEW.status IS DISTINCT FROM 'active' THEN
-      RAISE EXCEPTION 'YIDA_SAVED_CONNECTION_TRANSITION' USING ERRCODE = '55000';
-    END IF;
-    NEW.created_at := NOW();
-    NEW.updated_at := NOW();
-    RETURN NEW;
-  END IF;
-  IF OLD.connection_id IS DISTINCT FROM NEW.connection_id
-    OR OLD.tenant_id IS DISTINCT FROM NEW.tenant_id
-    OR OLD.created_by IS DISTINCT FROM NEW.created_by
-    OR OLD.app_type IS DISTINCT FROM NEW.app_type
-    OR OLD.created_at IS DISTINCT FROM NEW.created_at THEN
-    RAISE EXCEPTION 'YIDA_SAVED_CONNECTION_IMMUTABLE' USING ERRCODE = '55000';
-  END IF;
-  IF NOT (
-    (OLD.status = 'active' AND NEW.status = 'active' AND NEW.version::bigint = OLD.version::bigint + 1)
-    OR (OLD.status = 'active' AND NEW.status = 'revoked' AND NEW.version = OLD.version
-      AND NEW.name = OLD.name AND NEW.organization_id = OLD.organization_id)
-  ) THEN RAISE EXCEPTION 'YIDA_SAVED_CONNECTION_TRANSITION' USING ERRCODE = '55000'; END IF;
-  NEW.updated_at := NOW();
-  RETURN NEW;
-END;
-$yida_saved_connection$;
-DROP TRIGGER IF EXISTS trg_integration_yida_saved_connection_guard ON integration_yida_saved_connections;
-CREATE TRIGGER trg_integration_yida_saved_connection_guard
-  BEFORE INSERT OR UPDATE OR DELETE ON integration_yida_saved_connections
-  FOR EACH ROW EXECUTE FUNCTION integration_yida_saved_connection_guard();
-
-CREATE OR REPLACE FUNCTION integration_yida_saved_connection_truncate_guard() RETURNS trigger
-LANGUAGE plpgsql AS $yida_saved_connection_truncate$
-BEGIN
-  RAISE EXCEPTION 'YIDA_SAVED_CONNECTION_IMMUTABLE' USING ERRCODE = '55000';
-END;
-$yida_saved_connection_truncate$;
-DROP TRIGGER IF EXISTS trg_integration_yida_saved_connection_truncate ON integration_yida_saved_connections;
-CREATE TRIGGER trg_integration_yida_saved_connection_truncate
-  BEFORE TRUNCATE ON integration_yida_saved_connections
-  FOR EACH STATEMENT EXECUTE FUNCTION integration_yida_saved_connection_truncate_guard();
 REVOKE ALL ON TABLE integration_yida_saved_connections FROM PUBLIC;
 `
 
@@ -106,8 +64,6 @@ BEGIN
 END;
 $yida_saved_connections_down$;
 DROP TABLE IF EXISTS integration_yida_saved_connections;
-DROP FUNCTION IF EXISTS integration_yida_saved_connection_guard();
-DROP FUNCTION IF EXISTS integration_yida_saved_connection_truncate_guard();
 `
 
 export async function up(db: Kysely<unknown>): Promise<void> {
