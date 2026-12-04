@@ -42,7 +42,7 @@ export type YidaConnectionTestView = Readonly<{
 }>
 export type YidaConnectionProbe = Readonly<{
   probe(credentials: { appKey: string; appSecret: string }, options: { signal: AbortSignal }): Promise<unknown>
-  probeForm?(credentials: { appKey: string; appSecret: string }, form: YidaConnectionTestForm, options: { signal: AbortSignal }): Promise<unknown>
+  probeForm?(credentials: { appKey: string; appSecret: string }, form: YidaConnectionTestForm, options: { signal: AbortSignal; schema?: 'formFields' }): Promise<unknown>
 }>
 export type YidaConnectionTestRuntimeBinding = Readonly<{
   createConnectionProbe(options: Readonly<{ fetch: typeof fetch }>): YidaConnectionProbe
@@ -200,7 +200,7 @@ function receipt(value: unknown): 'ok' | 'upstream_rejected' | 'unreachable' {
 // probeForm receipt: closed, frozen { outcome, form }; form is { outcome } or (ok only) { outcome, fields }.
 // Each field is re-checked and copied here, so nothing but the four closed keys reaches the view.
 const parseFailures = new Set(['invalid_json', 'result_missing', 'result_type', 'field_limit', 'entry_type',
-  'field_id_missing', 'field_id_invalid', 'duplicate_field_id', 'component_type', 'parent_type'])
+  'field_id_missing', 'field_id_invalid', 'duplicate_field_id', 'component_type', 'parent_type', 'success_type', 'upstream_unsuccessful'])
 function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'unreachable'; form: YidaFormReadView; parseFailure?: string } {
   try {
     if (!Object.isFrozen(value)) fail('UNAVAILABLE')
@@ -249,14 +249,14 @@ function view(commandId: string, outcome: YidaConnectionTestOutcome, formRead?: 
 const CORRELATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 export const YIDA_CONNECTION_TEST_RESULT_LOG = 'YIDA_CONNECTION_TEST_RESULT'
 let resultLogger: Logger | undefined
-function logResult(outcome: YidaConnectionTestOutcome, formRead: YidaFormReadView | undefined, parseFailure?: string): void {
+function logResult(outcome: YidaConnectionTestOutcome, formRead: YidaFormReadView | undefined, parseFailure?: string, mappableFieldCount?: number): void {
   try {
     const correlationId = getRequestContext()?.correlationId
     const rejection = formRead?.rejection
     const meta: Record<string, unknown> = {
       correlation_id: typeof correlationId === 'string' && CORRELATION.test(correlationId) ? correlationId : null,
       outcome, formReadOutcome: formRead?.outcome ?? null,
-      ...(formRead?.outcome === 'ok' ? { fieldCount: formRead.fields.length } : {}),
+      ...(formRead?.outcome === 'ok' ? { fieldCount: formRead.fields.length, mappableFieldCount } : {}),
       ...(parseFailure ? { parseFailure } : {}),
       ...(rejection ? { rejectionCategory: rejection.category, upstreamHttpStatus: rejection.httpStatus,
         upstreamCode: rejection.code, upstreamSubcode: rejection.subcode } : {}),
@@ -413,7 +413,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             if (input.form) {
               const target = { appType: input.form.appType, formUuid: input.form.formUuid, systemToken: input.form.systemToken, userId: input.form.userId }
               const value = await checked(() => (probe.probeForm as NonNullable<YidaConnectionProbe['probeForm']>)(
-                credentials, target, { signal: deadline.signal }))
+                credentials, target, { signal: deadline.signal, schema: 'formFields' }))
               if (timedOut) fail('CANCELLED')
               const parsed = formReceipt(value)
               outcome = parsed.outcome; formRead = parsed.form; parseFailure = parsed.parseFailure
@@ -433,18 +433,20 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             exchangeInFlight = false
           }
           checkpoint()
-          if (input.form && formRead?.outcome === 'ok' && formFieldsEnabled()) {
+          let mappableFieldCount: number | undefined
+          if (input.form && formRead?.outcome === 'ok') {
             const controlsByFieldId = new Map<string, string>()
             for (const field of formRead.fields) {
               const control = writableComponents.get(field.componentName)
               if (field.parentId === null && control !== undefined) controlsByFieldId.set(field.fieldId, control)
             }
-            state.verifiedFormRead = {
+            mappableFieldCount = controlsByFieldId.size
+            if (formFieldsEnabled()) state.verifiedFormRead = {
               fingerprint: formReadFingerprint(actor, input, input.form),
               controlsByFieldId,
             }
           }
-          logResult(outcome, formRead, parseFailure)
+          logResult(outcome, formRead, parseFailure, mappableFieldCount)
           return view(commandId, outcome, formRead)
         } catch (error) {
           try { checkpoint() } catch (control) { closeError(control) }
