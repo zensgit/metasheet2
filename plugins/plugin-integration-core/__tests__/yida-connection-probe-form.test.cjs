@@ -120,6 +120,46 @@ const malformed = parseFailure => {
   return expected
 }
 
+test('the typed schema uses one GET with four query parameters and returns only direct component metadata', async () => {
+  const rows = [
+    { fieldId: 'quantity', componentName: 'NumberField', behavior: 'NORMAL',
+      label: JSON.stringify({ zh_CN: '数量', type: 'JSExpression', value: 'ignored-expression' }), props: { ignored: true } },
+    { fieldId: 'details', componentName: 'TableField', behavior: 'NORMAL',
+      children: JSON.stringify([{ fieldId: 'child', componentName: 'TextField', behavior: 'NORMAL' }]) },
+    ...['DISABLED', 'HIDDEN', 'READONLY', undefined].map((behavior, n) => ({ fieldId: 'closed' + n, componentName: 'TextField', behavior })),
+    { fieldId: 'textField_unknown', componentName: '单行文本', behavior: 'NORMAL' },
+  ]
+  const h = harness(() => Response.json({ success: true, result: rows }))
+  const result = await h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'formFields' })
+  assert.equal(result.form.outcome, 'ok')
+  assert.deepEqual(result.form.fields.map(field => field.fieldId), rows.map(row => row.fieldId))
+  assert.deepEqual(result.form.fields[0], { fieldId: 'quantity', label: '数量', componentName: 'NumberField', parentId: null })
+  assert.deepEqual(result.form.fields.slice(2).map(x => x.componentName), Array(5).fill('UnsupportedComponent'))
+  assert.equal(h.calls.length, 2)
+  const url = new URL(h.calls[1].url)
+  assert.equal(url.origin + url.pathname, 'https://api.dingtalk.com/v1.0/yida/forms/formFields')
+  assert.deepEqual(Object.fromEntries(url.searchParams), form())
+  assert.equal(h.calls[1].init.method, 'GET')
+  assert.equal(h.calls[1].init.headers['x-acs-dingtalk-access-token'], TOKEN)
+  assert.doesNotMatch(JSON.stringify(result), /ignored-expression|children|props/)
+})
+
+test('a failed or malformed typed response never falls back, and a DingTalk business rejection keeps its upstream code', async () => {
+  const code = 'invalidParameter.parameter.accessKeyNotMatch'
+  for (const [reply, expected] of [
+    [{ success: false, code, result: sample() }, rejected('invalid_request', 200, code)],
+    [{ success: false, result: sample() }, malformed('upstream_unsuccessful')],
+    [{ result: sample() }, malformed('success_type')],
+  ]) {
+    const h = harness(() => Response.json(reply))
+    assert.deepEqual(await h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'formFields' }), expected)
+    assert.equal(h.calls.length, 2)
+  }
+  const h = harness(() => { throw new Error('unexpected fetch') })
+  await assert.rejects(h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'unknown' }), YidaConnectionProbeError)
+  assert.equal(h.calls.length, 0)
+})
+
 test('mixed definitions skip unaddressable layout nodes and keep the parent of a declared child', async () => {
   const root = { fieldId: 'textField_a', componentName: 'TextField' }
   const child = { fieldId: 'numberField_b', componentName: 'NumberField', parentId: 'tableField_a' }
