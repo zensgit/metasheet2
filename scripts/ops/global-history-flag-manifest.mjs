@@ -112,6 +112,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/index.ts#yidaSavedConnectionRuntime; packages/core-backend/src/integration/yida-saved-connection-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections.ts',
   },
   {
+    key: 'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true lets the anchor owner\'s 宜搭表单配置 panel autosave its unfinished inputs (issue #7066, refresh and continue) into one local row per tenant, admin and target form (the slot\'s initialization command), encrypted by the host security service, and offer to continue or discard them after a refresh. The closed payload holds appType, formUuid, organizationId, the id of a saved connection, the field mapping (controls and options), the preview rows, the allocation and the review reference; it has no key for appKey, appSecret, systemToken, userId or any token, and a saved connection is restored only while it is an active connection of the tenant. Every call re-proves the 测试连接 authority (live integration admin + slot-1 anchor owner and tenant), so another account, tenant or an admin who lost the permission reads nothing. A draft grants nothing: restoring it re-runs the test, field read and preview and never occupies a slot, attests, authorizes or writes to YiDa; a saved and enabled slot keeps no draft and a draft untouched for 30 days is deleted. While OFF the draft paths are the generic 404 and the initialization reply has no setupDraftsEnabled key. No network. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Keeping customer preview rows at rest on a deployed machine is a separate owner decision (AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaSetupDraftRuntime; packages/core-backend/src/integration/yida-setup-draft-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204180000_create_integration_yida_setup_drafts.ts',
+  },
+  {
     key: 'INTEGRATION_YIDA_MULTI_TARGET_ENABLED',
     type: 'boolean',
     activationValue: 'true',
