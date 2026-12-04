@@ -496,6 +496,7 @@ import type { TransactionalQueryable } from './multitable/pg-transaction-guard'
 import { createYidaInitializationRuntime } from './integration/yida-initialization-runtime'
 import { createYidaConnectionTestRuntime } from './integration/yida-connection-test-runtime'
 import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from './integration/yida-saved-connection-runtime'
+import { createYidaSetupDraftRuntime } from './integration/yida-setup-draft-runtime'
 import { createYidaReconciliationRuntime } from './integration/yida-reconciliation-runtime'
 import { createYidaSheetSourceHostDependencies } from './integration/yida-sheet-source-host'
 import { createYidaSourceBindingReauthorizer } from './integration/yida-source-reauthorization-host'
@@ -740,6 +741,13 @@ export class MetaSheetServer {
     security: this.pluginRuntimeSecurityService,
     readEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
     hasVerifiedConnection: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedConnection(actor, input),
+  })
+  // Issue #7066 (refresh and continue): the setup panel's unfinished, credential-free inputs per admin and target form,
+  // encrypted by the host security service. No network, no send authority, never a slot. Own default-OFF switch (exact 'true').
+  private yidaSetupDraftRuntime = createYidaSetupDraftRuntime({
+    database: { transaction: yidaOwnerTransaction },
+    security: this.pluginRuntimeSecurityService,
+    readEnablement: () => process.env.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED,
   })
   // R-71 ⑦.5 cut-over reconciliation: read-only paginated search + local insert-only evidence. Its own
   // default-OFF switch (exact 'true'), never the send switch; anchor owner + live admin re-proved per call.
@@ -2282,7 +2290,10 @@ export class MetaSheetServer {
     // in the startup sequence than route mounting happens.
     this.app.use('/api/multitable', createAutomationRoutes(() => this.automationService))
     this.app.use(YIDA_OWNER_HTTP_PREFIX, createIntegrationYidaOwnerRouter(this.yidaOwnerRuntime, this.yidaInitializationRuntime,
-      this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(), this.yidaReconciliationRuntime))
+      this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(), this.yidaReconciliationRuntime,
+      // Issue #7066: the saved-connection port (without it the /connections paths and the connectionId bodies stay off even
+      // with the switch ON) and the setup-draft port.
+      this.yidaSavedConnectionRuntime, this.yidaSetupDraftRuntime))
     this.app.use(YIDA_OWNER_HTTP_PREFIX, yidaOwnerParseErrorHandler)
     // AI routes — internal/not-in-OpenAPI, per-route guards; platform JWT
     // comes from the global /api/** middleware above:

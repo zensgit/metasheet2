@@ -5,6 +5,7 @@ import { yidaSendApprovalErrorCode } from '../integration/yida-send-approval-ser
 import { yidaInitializationErrorCode, type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
 import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
+import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
 import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
 import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../integration/yida-owner-http-observation'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from '../integration/yida-send-budget'
@@ -40,6 +41,14 @@ export type YidaSavedConnectionHttpPort = Readonly<{
   save(actor: YidaOwnerActor, input: unknown): Promise<unknown>
   replace(actor: YidaOwnerActor, connectionId: unknown, input: unknown): Promise<unknown>
   revoke(actor: YidaOwnerActor, connectionId: unknown, input: unknown): Promise<unknown>
+  enabled(): boolean
+}>
+/** Issue #7066 (refresh and continue): the setup panel's credential-free draft per admin and target form
+ * (INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED exact 'true' only). Never a slot, an attestation or a send. */
+export type YidaSetupDraftHttpPort = Readonly<{
+  read(actor: YidaOwnerActor): Promise<unknown>
+  write(actor: YidaOwnerActor, input: unknown): Promise<unknown>
+  discard(actor: YidaOwnerActor, input: unknown): Promise<unknown>
   enabled(): boolean
 }>
 /** R-71 ⑦.5 cut-over reconciliation (INTEGRATION_YIDA_RECONCILE_READ_ENABLED exact 'true' only): read-only
@@ -87,6 +96,9 @@ const statuses: Readonly<Record<string, number>> = Object.freeze({
   YIDA_SAVED_CONNECTION_INPUT: 400, YIDA_SAVED_CONNECTION_DISABLED: 403, YIDA_SAVED_CONNECTION_DENIED: 403,
   YIDA_SAVED_CONNECTION_NOT_FOUND: 404, YIDA_SAVED_CONNECTION_CONFLICT: 409, YIDA_SAVED_CONNECTION_VERIFY_REQUIRED: 409,
   YIDA_SAVED_CONNECTION_ENCRYPTION_NOT_READY: 503, YIDA_SAVED_CONNECTION_UNAVAILABLE: 503,
+  // Issue #7066 setup drafts. CONFLICT = another window saved first, or the slot moved on / was saved and enabled.
+  YIDA_SETUP_DRAFT_INPUT: 400, YIDA_SETUP_DRAFT_DISABLED: 403, YIDA_SETUP_DRAFT_DENIED: 403,
+  YIDA_SETUP_DRAFT_CONFLICT: 409, YIDA_SETUP_DRAFT_UNAVAILABLE: 503,
   // Y2 sheet/view source (multi-target switch ON only). Values-free fixed codes.
   YIDA_SHEET_SOURCE_INPUT: 400, YIDA_SHEET_SOURCE_DENIED: 403, YIDA_SHEET_SOURCE_NOT_FOUND: 404,
   YIDA_SHEET_SOURCE_LIMIT: 422, YIDA_SHEET_SOURCE_UNSUPPORTED: 422, YIDA_SHEET_SOURCE_UNAVAILABLE: 503,
@@ -359,6 +371,20 @@ function savedConnectionList(value: unknown) {
   if (new Set(connections.map(connection => connection.connectionId)).size !== connections.length) fail()
   return { connections }
 }
+// Issue #7066 setup-draft DTOs: the closed, credential-free content re-checked on the way out.
+function isoTime(value: unknown): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value)) fail()
+  return value
+}
+function setupDraftView(value: unknown) {
+  const row = record(value, ['commandId', 'draft'])
+  const commandId = id(row.commandId)
+  if (row.draft === null) return { commandId, draft: null }
+  const draft = record(row.draft, ['version', 'updatedAt', 'connectionDropped', 'content'])
+  if (typeof draft.connectionDropped !== 'boolean') fail()
+  return { commandId, draft: { version: integer(draft.version, 1, 2147483647), updatedAt: isoTime(draft.updatedAt),
+    connectionDropped: draft.connectionDropped, content: captureYidaSetupDraftContent(draft.content) } }
+}
 const connectionTestOutcomes = ['ok', 'upstream_rejected', 'unreachable', 'timeout']
 const formReadOutcomes = ['ok', 'upstream_rejected', 'unreachable', 'timeout', 'not_attempted']
 const formReadRejectionCategories = ['permission_denied', 'auth_failed', 'invalid_request', 'not_found', 'throttled',
@@ -403,7 +429,7 @@ function connectionTestView(value: unknown, commandId: string, formRequested: bo
     tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRequested ? { formRead: formReadView(row.formRead, includeRejection) } : {}) }
 }
 function initialization(value: unknown, sendEnabled: boolean, connectionTestEnabled: boolean, multiTargetEnabled = false,
-  formFieldsReadEnabled = false, savedConnections = false) {
+  formFieldsReadEnabled = false, savedConnections = false, setupDrafts = false) {
   const row = record(value, ['commandId', 'status', 'draft', 'canSend', 'tokenIssued', 'externalWriteAttempted'])
   if (!['ready', 'initialized'].includes(String(row.status)) || row.canSend !== false
     || row.tokenIssued !== false || row.externalWriteAttempted !== false
@@ -421,7 +447,9 @@ function initialization(value: unknown, sendEnabled: boolean, connectionTestEnab
     // ADR addendum 2026-11-23: the form-field read bit, same absent-while-OFF rule.
     ...(formFieldsReadEnabled ? { formFieldsReadEnabled: true as const } : {}),
     // Issue #7066: the saved-connection picker bit, same absent-while-OFF rule.
-    ...(savedConnections ? { savedConnectionsEnabled: true as const } : {}) }
+    ...(savedConnections ? { savedConnectionsEnabled: true as const } : {}),
+    // Issue #7066 (refresh and continue): the draft autosave/restore bit, same absent-while-OFF rule.
+    ...(setupDrafts ? { setupDraftsEnabled: true as const } : {}) }
 }
 // YiDa 发料确认日期回写 recovery reply (slice Y9): ledger ids, closed kinds and fixed codes, the written day and zone.
 const writebackKinds = ['skip', 'retryable', 'outcome']
@@ -532,7 +560,7 @@ function reconcileView(value: unknown, runId?: string) {
 function dto(project: () => unknown) { try { return project() } catch { fail('YIDA_OWNER_HTTP_UNAVAILABLE') } }
 function sendError(res: Response, error: unknown) {
   const code = ownErrors.get(error as object) ?? yidaOwnerRuntimeErrorCode(error) ?? yidaSendApprovalErrorCode(error)
-    ?? yidaConnectionTestErrorCode(error) ?? yidaSavedConnectionErrorCode(error) ?? yidaSheetSourceErrorCode(error) ?? yidaReconciliationErrorCode(error)
+    ?? yidaConnectionTestErrorCode(error) ?? yidaSavedConnectionErrorCode(error) ?? yidaSetupDraftErrorCode(error) ?? yidaSheetSourceErrorCode(error) ?? yidaReconciliationErrorCode(error)
   const initializationCode = yidaInitializationErrorCode(error)
   // ENCRYPTION_NOT_READY is 503 like INACTIVE/UNAVAILABLE: a host-configuration readiness refusal,
   // not a conflict with the slot's state.
@@ -574,7 +602,8 @@ export const yidaOwnerParseErrorHandler: ErrorRequestHandler = (error: unknown, 
 export { YIDA_OWNER_HTTP_PREFIX } from '../integration/yida-owner-http-observation'
 export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initializationPort?: YidaInitializationHttpPort,
   connectionTestPort?: YidaConnectionTestHttpPort, sheetSource?: YidaSheetSourceDependencies,
-  reconciliationPort?: YidaReconciliationHttpPort, savedConnectionPort?: YidaSavedConnectionHttpPort): Router {
+  reconciliationPort?: YidaReconciliationHttpPort, savedConnectionPort?: YidaSavedConnectionHttpPort,
+  setupDraftPort?: YidaSetupDraftHttpPort): Router {
   const router = Router()
   // Issue #7066 shape bit, read per request (exact 'true' in the saved-connection runtime). OFF = the connection paths
   // fall through to the generic 404 and the test/initialization bodies keep their original closed key sets.
@@ -584,6 +613,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   // Y2 shape bit, read per request (exact 'true' in the owner runtime). OFF = every body below keeps its
   // original closed key set and the new paths fall through to the same 404 as any unknown path.
   const multiTargetEnabled = () => { try { return port.multiTargetEnabled?.() === true } catch { return false } }
+  // Issue #7066 setup drafts: same shape-bit rule (OFF = the draft paths fall through to the generic 404).
+  const setupDraftsEnabled = () => { try { return setupDraftPort?.enabled() === true } catch { return false } }
   // D17 b (R-88) shape bit: INTEGRATION_YIDA_SHEET_SOURCE_ENABLED exact 'true' (read in the owner runtime). ON while
   // multi-target is OFF = the draft body may name a sheet/view source instead of rowsText, never a targetRef.
   const sheetSourceEnabled = () => { try { return port.sheetSourceEnabled?.() === true } catch { return false } }
@@ -686,14 +717,14 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     if (!initializationPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await initializationPort.status(owner, { signal })
     return dto(() => initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
-      savedConnectionsEnabled()))
+      savedConnectionsEnabled(), setupDraftsEnabled()))
   }))
   router.post('/initialization', route(201, async (req, owner, signal) => {
     const input = initializationBody(req.body, savedConnectionsEnabled())
     if (!initializationPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await initializationPort.initialize(owner, input, { signal })
     return dto(() => initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
-      savedConnectionsEnabled()))
+      savedConnectionsEnabled(), setupDraftsEnabled()))
   }))
   // Y2: list / register additional targets. While OFF these fall through to the generic 404 below.
   const whenMultiTarget = (handler: RequestHandler): RequestHandler => (req, res, next) => {
@@ -792,6 +823,37 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
       const row = record(result, ['connectionId', 'revoked'])
       if (row.connectionId !== connectionId || row.revoked !== true) fail()
       return { connectionId, revoked: true }
+    })
+  })))
+  // Issue #7066 (refresh and continue): the admin's draft for the slot's current target form. While the switch is OFF
+  // every path falls through to the generic 404. No network; the runtime re-proves the 测试连接 authority per call.
+  const whenSetupDrafts = (handler: RequestHandler): RequestHandler => (req, res, next) => {
+    if (!setupDraftsEnabled()) { next(); return }
+    return handler(req, res, next)
+  }
+  router.get('/initialization/draft', whenSetupDrafts(route(200, async (req, owner) => {
+    empty(req.body)
+    const result = await setupDraftPort!.read(owner)
+    return dto(() => setupDraftView(result))
+  })))
+  router.post('/initialization/draft', whenSetupDrafts(route(200, async (req, owner) => {
+    const body = record(req.body, ['commandId', 'expectedVersion', 'content'])
+    const commandId = id(body.commandId)
+    const result = await setupDraftPort!.write(owner, { commandId, expectedVersion: integer(body.expectedVersion, 0, 2147483647),
+      content: body.content })
+    return dto(() => {
+      const row = record(result, ['commandId', 'version', 'updatedAt'])
+      if (row.commandId !== commandId) fail()
+      return { commandId, version: integer(row.version, 1, 2147483647), updatedAt: isoTime(row.updatedAt) }
+    })
+  })))
+  router.post('/initialization/draft/discard', whenSetupDrafts(route(200, async (req, owner) => {
+    const commandId = id(record(req.body, ['commandId']).commandId)
+    const result = await setupDraftPort!.discard(owner, { commandId })
+    return dto(() => {
+      const row = record(result, ['commandId', 'discarded'])
+      if (row.commandId !== commandId || row.discarded !== true) fail()
+      return { commandId, discarded: true }
     })
   })))
   // R-71 ⑦.5 cut-over reconciliation. While its switch is OFF all three paths fall through to the generic 404 below

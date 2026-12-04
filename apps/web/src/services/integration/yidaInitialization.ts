@@ -39,6 +39,8 @@ export interface YidaInitializationState {
   readonly formFieldsReadEnabled: boolean
   /** Issue #7066: the saved-connection picker/save switch, same absent-while-off rule: display only. */
   readonly savedConnectionsEnabled: boolean
+  /** Issue #7066 (refresh and continue): the draft autosave/restore bit, same absent-while-off rule: display only. */
+  readonly setupDraftsEnabled: boolean
 }
 /** Owner-run token-only connection test before initialization (ADR adr-yida-connection-test-20261028). */
 export interface YidaConnectionTestForm {
@@ -103,6 +105,35 @@ export interface YidaSavedConnection {
   readonly version: number
 }
 
+/** Issue #7066 (refresh and continue): the panel's unfinished inputs. A closed shape with no credential key at all. */
+export interface YidaSetupDraftMappingRow {
+  readonly source: string
+  readonly target: string
+  readonly control: string
+  readonly optionsText: string
+  readonly yidaRequired: boolean
+}
+export interface YidaSetupDraftContent {
+  readonly appType: string
+  readonly formUuid: string
+  readonly organizationId: string
+  /** A saved connection's id, or ''. Never its material. */
+  readonly connectionId: string
+  readonly mappingRows: readonly YidaSetupDraftMappingRow[]
+  readonly rowsText: string
+  readonly allocationMode: 'original' | 'equal_integer' | 'equal_decimal_exact'
+  readonly allocationProjectsText: string
+  readonly reviewRef: string
+}
+export interface YidaSetupDraft {
+  readonly version: number
+  readonly updatedAt: string
+  /** The draft named a saved connection this tenant can no longer use; the server dropped it. */
+  readonly connectionDropped: boolean
+  readonly content: YidaSetupDraftContent
+}
+export interface YidaSetupDraftSaved { readonly version: number; readonly updatedAt: string }
+
 const endpoint = '/api/integration/yida-owner-send/initialization'
 const maximumBodyBytes = 1024 * 1024
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u
@@ -118,6 +149,8 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
   YIDA_SAVED_CONNECTION_INPUT: [400], YIDA_SAVED_CONNECTION_DISABLED: [403], YIDA_SAVED_CONNECTION_DENIED: [403],
   YIDA_SAVED_CONNECTION_NOT_FOUND: [404], YIDA_SAVED_CONNECTION_CONFLICT: [409], YIDA_SAVED_CONNECTION_VERIFY_REQUIRED: [409],
   YIDA_SAVED_CONNECTION_ENCRYPTION_NOT_READY: [503], YIDA_SAVED_CONNECTION_UNAVAILABLE: [503],
+  YIDA_SETUP_DRAFT_INPUT: [400], YIDA_SETUP_DRAFT_DISABLED: [403], YIDA_SETUP_DRAFT_DENIED: [403],
+  YIDA_SETUP_DRAFT_CONFLICT: [409], YIDA_SETUP_DRAFT_UNAVAILABLE: [503],
   YIDA_CONNECTION_TEST_INPUT: [400], YIDA_CONNECTION_TEST_DISABLED: [403], YIDA_CONNECTION_TEST_DENIED: [403],
   YIDA_CONNECTION_TEST_CONFLICT: [409], YIDA_CONNECTION_TEST_CANCELLED: [409], YIDA_CONNECTION_TEST_THROTTLED: [429],
   YIDA_CONNECTION_TEST_INACTIVE: [503], YIDA_CONNECTION_TEST_UNAVAILABLE: [503],
@@ -175,9 +208,9 @@ function state(value: unknown, expectedCommand: string | null): YidaInitializati
   const has = (key: string) => !!value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, key)
   const multiBit = has('multiTargetEnabled'), formBit = has('formFieldsReadEnabled')
   // Issue #7066: the saved-connection picker bit, same absent-while-off rule.
-  const savedBit = has('savedConnectionsEnabled')
+  const savedBit = has('savedConnectionsEnabled'), draftBit = has('setupDraftsEnabled')
   const keys = [...stateKeys, ...(probeBit ? ['connectionTestEnabled'] : []), ...(multiBit ? ['multiTargetEnabled'] : []),
-    ...(formBit ? ['formFieldsReadEnabled'] : []), ...(savedBit ? ['savedConnectionsEnabled'] : [])]
+    ...(formBit ? ['formFieldsReadEnabled'] : []), ...(savedBit ? ['savedConnectionsEnabled'] : []), ...(draftBit ? ['setupDraftsEnabled'] : [])]
   const row = object(value, keys)
   const commandId = uuid(row.commandId)
   if (expectedCommand !== null && commandId !== expectedCommand) invalid()
@@ -187,10 +220,12 @@ function state(value: unknown, expectedCommand: string | null): YidaInitializati
   if (multiBit && typeof row.multiTargetEnabled !== 'boolean') invalid()
   if (formBit && typeof row.formFieldsReadEnabled !== 'boolean') invalid()
   if (savedBit && typeof row.savedConnectionsEnabled !== 'boolean') invalid()
+  if (draftBit && typeof row.setupDraftsEnabled !== 'boolean') invalid()
   return Object.freeze({ commandId, status: row.status, draft: row.draft === null ? null : draft(row.draft),
     canSend: false, tokenIssued: false, externalWriteAttempted: false, sendEnabled: row.sendEnabled,
     connectionTestEnabled: row.connectionTestEnabled === true, multiTargetEnabled: row.multiTargetEnabled === true,
-    formFieldsReadEnabled: row.formFieldsReadEnabled === true, savedConnectionsEnabled: row.savedConnectionsEnabled === true })
+    formFieldsReadEnabled: row.formFieldsReadEnabled === true, savedConnectionsEnabled: row.savedConnectionsEnabled === true,
+    setupDraftsEnabled: row.setupDraftsEnabled === true })
 }
 const formReadOutcomes: readonly string[] = [...connectionTestOutcomes, 'not_attempted']
 const fieldIdPattern = /^[A-Za-z0-9_-]{1,128}$/u, componentPattern = /^[A-Za-z][A-Za-z0-9]{0,63}$/u
@@ -316,6 +351,46 @@ function connectionList(value: unknown): readonly YidaSavedConnection[] {
     return Object.freeze(connections)
   } catch { throw new YidaInitializationClientError('YIDA_INITIALIZATION_RESPONSE_INVALID') }
 }
+// Issue #7066 (refresh and continue). The same closed shape in both directions: what is sent and what comes back.
+const draftContentKeys = ['appType', 'formUuid', 'organizationId', 'connectionId', 'mappingRows', 'rowsText', 'allocationMode',
+  'allocationProjectsText', 'reviewRef']
+const draftAllocationModes: readonly string[] = ['original', 'equal_integer', 'equal_decimal_exact']
+function draftLine(value: unknown, maximum: number): string {
+  if (typeof value !== 'string' || Array.from(value).length > maximum || /[\p{Cc}\p{Cs}]/u.test(value)) invalid()
+  return value
+}
+function draftText(value: unknown, maximumBytes: number): string {
+  if (typeof value !== 'string' || new TextEncoder().encode(value).length > maximumBytes
+    || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Cs}]/u.test(value)) invalid()
+  return value
+}
+export function yidaSetupDraftContent(value: unknown): YidaSetupDraftContent {
+  const row = object(value, draftContentKeys)
+  if (!Array.isArray(row.mappingRows) || row.mappingRows.length > 64 || typeof row.allocationMode !== 'string'
+    || !draftAllocationModes.includes(row.allocationMode)) invalid()
+  const mappingRows = row.mappingRows.map((item) => {
+    const entry = object(item, ['source', 'target', 'control', 'optionsText', 'yidaRequired'])
+    if (typeof entry.control !== 'string' || !/^[a-z][a-z_]{0,31}$/u.test(entry.control) || typeof entry.yidaRequired !== 'boolean') invalid()
+    return Object.freeze({ source: draftLine(entry.source, 64), target: draftLine(entry.target, 128), control: entry.control,
+      optionsText: draftText(entry.optionsText, 8 * 1024), yidaRequired: entry.yidaRequired })
+  })
+  return Object.freeze({ appType: draftLine(row.appType, 128), formUuid: draftLine(row.formUuid, 128),
+    organizationId: draftLine(row.organizationId, 128), connectionId: row.connectionId === '' ? '' : uuid(row.connectionId),
+    mappingRows: Object.freeze(mappingRows), rowsText: draftText(row.rowsText, 128 * 1024),
+    allocationMode: row.allocationMode as YidaSetupDraftContent['allocationMode'],
+    allocationProjectsText: draftText(row.allocationProjectsText, 64 * 1024), reviewRef: draftLine(row.reviewRef, 128) })
+}
+const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
+function draftView(value: unknown, expectedCommand: string): YidaSetupDraft | null {
+  const row = object(value, ['commandId', 'draft'])
+  if (uuid(row.commandId) !== expectedCommand) invalid()
+  if (row.draft === null) return null
+  const draft = object(row.draft, ['version', 'updatedAt', 'connectionDropped', 'content'])
+  if (!Number.isSafeInteger(draft.version) || (draft.version as number) < 1 || typeof draft.updatedAt !== 'string'
+    || !isoPattern.test(draft.updatedAt) || typeof draft.connectionDropped !== 'boolean') invalid()
+  return Object.freeze({ version: draft.version as number, updatedAt: draft.updatedAt, connectionDropped: draft.connectionDropped,
+    content: yidaSetupDraftContent(draft.content) })
+}
 function connectionInput(value: YidaInitializationConnectionInput): YidaInitializationConnectionInput {
   try {
     const row = object(value, ['commandId', 'connectionId', 'draft', 'attestation'])
@@ -385,11 +460,13 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
   const assertCurrentSession = () => { checkSession(); if (disposed) throw new YidaInitializationClientError('YIDA_INITIALIZATION_SESSION_CHANGED') }
   // One bounded request: a closed path, the expected success status and a parser for this reply only. Every reply is
   // read into a closed shape before it reaches the page; a refusal passes its own code (or invalidates the session).
+  // A setup-draft request (issue #7066) is independent of the slot's state: it neither waits for nor blocks the one
+  // initialization/test/connection request in flight, so an autosave never refuses an operator click.
   async function request<T>(method: 'GET' | 'POST', path: string, expectedStatus: number, body: unknown, signal: AbortSignal | undefined,
-    parse: (data: unknown) => T, includeFormReadReason = false): Promise<T> {
+    parse: (data: unknown) => T, includeFormReadReason = false, independent = false): Promise<T> {
     assertCurrentSession()
-    if (pending) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
-    pending = true
+    if (!independent && pending) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
+    if (!independent) pending = true
     const controller = new AbortController(), abort = () => controller.abort()
     if (signal?.aborted) controller.abort()
     signal?.addEventListener('abort', abort, { once: true }); controllers.add(controller)
@@ -433,14 +510,14 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
         const error = object(envelope.error, ['code'])
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(errorStatuses, error.code) || !errorStatuses[error.code].includes(response.status)) invalid()
         if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED'
-          || error.code === 'YIDA_CONNECTION_TEST_DENIED') invalidate(error.code)
+          || error.code === 'YIDA_CONNECTION_TEST_DENIED' || error.code === 'YIDA_SETUP_DRAFT_DENIED') invalidate(error.code)
         throw new YidaInitializationClientError(error.code)
       }
       if (response.status !== expectedStatus) invalid()
       const result = parse(envelope.data)
       current()
       return result
-    } finally { pending = false; clearTimeout(timeout); signal?.removeEventListener('abort', abort); controllers.delete(controller) }
+    } finally { if (!independent) pending = false; clearTimeout(timeout); signal?.removeEventListener('abort', abort); controllers.delete(controller) }
   }
   const initializationState = (expectedCommand: string | null) => (data: unknown) => state(data, expectedCommand)
   return {
@@ -484,6 +561,37 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       const id = uuid(connectionId)
       return await request('POST', `${endpoint}/connections/${id}/revoke`, 200, { expectedVersion }, signal,
         data => { const row = object(data, ['connectionId', 'revoked']); if (uuid(row.connectionId) !== id || row.revoked !== true) invalid(); return id })
+    },
+    /** Issue #7066: this admin's draft for the observed target form, or null. Never a credential. */
+    async readDraft(signal?: AbortSignal): Promise<YidaSetupDraft | null> {
+      assertCurrentSession()
+      const expected = commandId
+      if (expected === null) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
+      return await request('GET', `${endpoint}/draft`, 200, undefined, signal, data => draftView(data, expected), false, true)
+    },
+    /** Autosave: expectedVersion 0 creates; another window's newer save answers YIDA_SETUP_DRAFT_CONFLICT. */
+    async writeDraft(value: { expectedVersion: number; content: YidaSetupDraftContent }, signal?: AbortSignal): Promise<YidaSetupDraftSaved> {
+      assertCurrentSession()
+      const expected = commandId
+      if (expected === null || !Number.isSafeInteger(value.expectedVersion) || value.expectedVersion < 0) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
+      let content: YidaSetupDraftContent
+      try { content = JSON.parse(JSON.stringify(yidaSetupDraftContent(value.content))) as YidaSetupDraftContent }
+      catch { throw new YidaInitializationClientError('YIDA_INITIALIZATION_INPUT_INVALID') }
+      return await request('POST', `${endpoint}/draft`, 200, { commandId: expected, expectedVersion: value.expectedVersion, content }, signal,
+        data => {
+          const row = object(data, ['commandId', 'version', 'updatedAt'])
+          if (uuid(row.commandId) !== expected || !Number.isSafeInteger(row.version) || (row.version as number) < 1
+            || typeof row.updatedAt !== 'string' || !isoPattern.test(row.updatedAt)) invalid()
+          return Object.freeze({ version: row.version as number, updatedAt: row.updatedAt })
+        }, false, true)
+    },
+    /** 丢弃草稿 (and after 保存启用 succeeded). Idempotent on the server. */
+    async discardDraft(signal?: AbortSignal): Promise<void> {
+      assertCurrentSession()
+      const expected = commandId
+      if (expected === null) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
+      await request('POST', `${endpoint}/draft/discard`, 200, { commandId: expected }, signal,
+        data => { const row = object(data, ['commandId', 'discarded']); if (uuid(row.commandId) !== expected || row.discarded !== true) invalid() }, false, true)
     },
     /** One owner click = one token-only probe. Needs the same observed ready command; does not
      * consume it (initialization still needs that ready GET). Never retried. */

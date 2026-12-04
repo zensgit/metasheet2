@@ -11,6 +11,16 @@
     <button v-if="showStatusRetry" type="button" data-testid="sp-yida-status-retry" :disabled="busy" @click="refresh()">重新读取状态</button>
     <p v-if="errorCode" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-error">{{ errorCode }}</p>
     <p v-if="errorHint" data-testid="sp-yida-error-hint">{{ errorHint }}</p>
+    <!-- Issue #7066 (refresh and continue): the server keeps this admin's unfinished inputs for this form; never a credential. -->
+    <div v-if="restoredDraft" class="sp-yida-setup__draft" role="status" data-testid="sp-yida-draft-restored">
+      <p>已恢复 {{ restoredDraft.at }} 保存的未完成草稿（表单信息、字段映射、预演数据与数量分配）。可以继续填写，或丢弃草稿从头开始。</p>
+      <p data-testid="sp-yida-draft-recheck">恢复只带回填写内容：测试连接、读取字段和预演都要重新做一遍；恢复本身不占用槽位、不代表确认、不授权、不写宜搭。</p>
+      <p v-if="restoredDraft.credentialHint" data-testid="sp-yida-draft-credentials">{{ restoredDraft.credentialHint }}</p>
+      <button type="button" data-testid="sp-yida-draft-continue" @click="restoredDraft = null">继续填写</button>
+      <button type="button" data-testid="sp-yida-draft-discard" :disabled="draftBusy" @click="discardDraft">丢弃草稿</button>
+    </div>
+    <p v-if="draftStatusText" data-testid="sp-yida-draft-status" :data-state="draftState">{{ draftStatusText }}</p>
+    <button v-if="draftState === 'conflict'" type="button" data-testid="sp-yida-draft-overwrite" :disabled="draftBusy" @click="overwriteDraft">用本页内容覆盖草稿</button>
 
     <!-- ── 第 1 步：表单信息与测试连接 ── -->
     <fieldset class="sp-yida-setup__step" data-testid="sp-yida-form-info" :disabled="formLocked">
@@ -173,7 +183,7 @@ import StockPreparationYidaOwnerSendPanel from './StockPreparationYidaOwnerSendP
 import { createYidaInitializationClient, YidaInitializationClientError, yidaCredentialHasInnerBlank,
   type YidaConnectionTestOutcome, type YidaConnectionTestForm, type YidaConnectionTestResult, type YidaFormFieldDefinition,
   type YidaFormReadRejection, type YidaFormReadRejectionCategory, type YidaInitializationMaterial, type YidaInitializationState,
-  type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
+  type YidaSavedConnection, type YidaSetupDraftContent } from '../../../services/integration/yidaInitialization'
 import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwner'
 import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS,
   stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
@@ -230,6 +240,9 @@ function invalidateSession(code?: string): void {
   clearPrivate(); state.value = null; commandId.value = null
   busy.value = false; uncertain.value = false; invalidated.value = true; probeErrorCode.value = ''
   connectionNotice.value = ''; connectionError.value = ''
+  // Issue #7066: another account, tenant or a lost permission must not see this admin's draft on screen either.
+  if (draftsOn.value || draftTouched) resetDraftInputs()
+  stopDrafts()
   errorCode.value = code ?? 'YIDA_INITIALIZATION_SESSION_CHANGED'
 }
 function sessionClient(): ReturnType<typeof createYidaInitializationClient> {
@@ -280,8 +293,8 @@ async function refresh(manual = true): Promise<void> {
     // A different command means a different slot state: what was typed for the old one is dropped.
     if (commandId.value !== null && result.commandId !== commandId.value) clearPrivate()
     commandId.value = result.commandId; state.value = result; uncertain.value = false; retriesLeft.value = 0
-    if (result.status === 'initialized') clearPrivate()
-    if (result.status === 'ready' && result.savedConnectionsEnabled) void loadConnections()
+    if (result.status === 'initialized') { clearPrivate(); stopDrafts() }
+    if (result.status === 'ready' && (result.savedConnectionsEnabled || result.setupDraftsEnabled)) void loadConnectionsThenDraft()
   } catch (error) {
     if (active !== generation) return
     errorCode.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
@@ -629,7 +642,7 @@ function archiveRuleDraft(input: YidaOwnerDraftInput): void {
 }
 async function save(): Promise<void> {
   if (!maySave.value || !persistentInput.value || !commandId.value) return
-  const active = generation
+  const active = generation, hadDrafts = draftsOn.value
   const draft = JSON.parse(JSON.stringify(persistentInput.value)) as YidaOwnerDraftInput
   archiveRuleDraft(draft)
   busy.value = true; uncertain.value = true; errorCode.value = ''; probeErrorCode.value = ''
@@ -646,6 +659,8 @@ async function save(): Promise<void> {
     const result = await pending
     if (active !== generation) return
     state.value = result; uncertain.value = false
+    // Issue #7066: a saved and enabled form keeps no draft (the server also drops it on its next read).
+    if (result.status === 'initialized') { stopDrafts(); if (hadDrafts) void discardSavedDraft() }
   } catch (error) {
     if (active === generation) {
       errorCode.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
@@ -757,6 +772,155 @@ async function saveConnection(): Promise<void> {
   } finally { if (active === generation) busy.value = false }
 }
 
+// ── setup draft: refresh and continue (issue #7066) ──────────────────────────────────────────────────
+// The server keeps this admin's unfinished inputs for this target form. What is kept is exactly YidaSetupDraftContent: no
+// appKey/appSecret/systemToken/userId, no token, no test outcome, field list, preview result or acknowledgement. Nothing
+// is put in browser storage or the URL. Restoring fills the inputs only; the test, field read and preview run again.
+type DraftState = 'off' | 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'conflict' | 'unavailable'
+const draftState = ref<DraftState>('off'), draftSavedAt = ref(''), draftBusy = ref(false)
+const restoredDraft = ref<{ at: string; credentialHint: string } | null>(null)
+const draftsOn = computed(() => state.value?.setupDraftsEnabled === true && state.value.status === 'ready')
+let draftVersion = 0, draftLoaded = false, draftTouched = false, draftTimer: ReturnType<typeof setTimeout> | null = null
+let draftWriting = false, draftAgain = false, draftLoading = false, lastSavedText = ''
+const DRAFT_DELAY = 1500
+function draftContent(): YidaSetupDraftContent {
+  return { appType: appType.value, formUuid: formUuid.value, organizationId: usingConnection.value ? '' : organizationId.value,
+    connectionId: usingConnection.value && selectedConnection.value ? selectedConnection.value.connectionId : '',
+    mappingRows: mappingRows.map(row => ({ source: row.source, target: row.target, control: row.control, optionsText: row.optionsText,
+      yidaRequired: row.yidaRequired })),
+    rowsText: rowsText.value, allocationMode: allocationMode.value, allocationProjectsText: allocationProjectsText.value, reviewRef: reviewRef.value }
+}
+// What an untouched page holds: never stored as a draft of its own.
+const blankDraftText = JSON.stringify(draftContent())
+function clearDraftTimer(): void { if (draftTimer !== null) { clearTimeout(draftTimer); draftTimer = null } }
+function stopDrafts(): void { clearDraftTimer(); draftLoaded = false; draftAgain = false; restoredDraft.value = null; draftState.value = 'off' }
+function resetDraftInputs(): void {
+  appType.value = ''; formUuid.value = ''; organizationId.value = ''; reviewRef.value = ''; selectedConnectionId.value = ''
+  mappingRows.splice(0, mappingRows.length, ...defaultMappingRows([]))
+  rowsText.value = ''; allocationMode.value = 'original'; allocationProjectsText.value = ''
+}
+const draftStatusText = computed(() => {
+  if (draftState.value === 'saved') return `草稿已保存（${draftSavedAt.value}）：刷新页面后可以接着填。凭据不随草稿保存；正式生效仍要第 4 步「保存启用」。`
+  if (draftState.value === 'pending' || draftState.value === 'saving') return '尚未同步：草稿正在保存…'
+  if (draftState.value === 'error') return '尚未同步：草稿这次没有保存成功，下次修改时会自动重试。'
+  if (draftState.value === 'conflict') return '尚未同步：另一个窗口更新过这份草稿，本页的修改没有保存。'
+  if (draftState.value === 'unavailable') return '草稿暂时读不到：本页内容这次不会自动保存，刷新会丢失；稍后重新打开本页再试。'
+  return ''
+})
+function clock(iso: string): string {
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { hour12: false })
+}
+async function loadConnectionsThenDraft(): Promise<void> {
+  if (savedConnectionsOn.value) await loadConnections()
+  if (draftsOn.value && !draftLoaded) await loadDraft()
+}
+async function loadDraft(): Promise<void> {
+  if (!draftsOn.value || invalidated.value || !client || draftLoading) return
+  const active = generation
+  draftLoading = true
+  try {
+    const found = await sessionClient().readDraft()
+    if (active !== generation || !draftsOn.value) return
+    draftVersion = found?.version ?? 0
+    if (found) {
+      // Typed before the draft arrived: keep what is on the page and let the next autosave replace the stored draft.
+      if (draftTouched) { draftLoaded = true; scheduleDraft(); return }
+      applyDraft(found.content)
+      const connection = found.content.connectionId ? connections.value.find(item => item.connectionId === found.content.connectionId) : undefined
+      const credentialHint = found.connectionDropped || (found.content.connectionId && !connection)
+        ? '草稿里的已保存连接已撤销或你已无权使用：请重新选择应用连接，或重新填写 appKey、appSecret、systemToken、userId 后测试连接。'
+        : connection ? `已选回应用连接「${connection.name}」：凭据由服务器保管，请重新测试连接并读取字段。`
+          : '凭据不随草稿保存：请重新填写 appKey、appSecret、systemToken、userId，再测试连接并读取字段。'
+      restoredDraft.value = { at: clock(found.updatedAt), credentialHint }
+      lastSavedText = JSON.stringify(draftContent())
+      draftSavedAt.value = clock(found.updatedAt); draftState.value = 'saved'
+    } else draftState.value = 'idle'
+    draftLoaded = true
+  } catch (error) {
+    if (active !== generation) return
+    // No draft service now: the page works as before, without autosave (and says so).
+    if (!(error instanceof YidaInitializationClientError && error.code === 'YIDA_INITIALIZATION_SESSION_CHANGED')) draftState.value = 'unavailable'
+  } finally { if (active === generation) draftLoading = false }
+}
+function applyDraft(content: YidaSetupDraftContent): void {
+  const connection = content.connectionId ? connections.value.find(item => item.connectionId === content.connectionId) : undefined
+  selectedConnectionId.value = connection ? connection.connectionId : ''
+  appType.value = connection ? connection.appType : content.appType
+  formUuid.value = content.formUuid
+  organizationId.value = connection ? connection.organizationId : content.organizationId
+  reviewRef.value = content.reviewRef
+  rowsText.value = content.rowsText
+  allocationMode.value = content.allocationMode
+  allocationProjectsText.value = content.allocationProjectsText
+  // Last: a change of application or form above blanks the mapping rows of the previous form.
+  const restored = content.mappingRows.map(row => ({ ...blankMappingRow(row.source), target: row.target,
+    control: row.control as YidaSetupMappingRow['control'], optionsText: row.optionsText, yidaRequired: row.yidaRequired }))
+  mappingRows.splice(0, mappingRows.length, ...restored)
+}
+function scheduleDraft(): void {
+  if (!draftsOn.value || !draftLoaded || invalidated.value || draftState.value === 'conflict') return
+  const text = JSON.stringify(draftContent())
+  if (text === lastSavedText || (draftVersion === 0 && text === blankDraftText)) { if (draftState.value === 'pending') draftState.value = draftVersion ? 'saved' : 'idle'; return }
+  draftState.value = 'pending'
+  clearDraftTimer()
+  draftTimer = setTimeout(() => { draftTimer = null; void flushDraft() }, DRAFT_DELAY)
+}
+async function flushDraft(): Promise<void> {
+  if (draftWriting) { draftAgain = true; return }
+  if (!draftsOn.value || !draftLoaded || invalidated.value) return
+  const active = generation
+  const content = draftContent(), text = JSON.stringify(content)
+  if (text === lastSavedText) { draftState.value = draftVersion ? 'saved' : 'idle'; return }
+  draftWriting = true; draftState.value = 'saving'
+  try {
+    const saved = await sessionClient().writeDraft({ expectedVersion: draftVersion, content })
+    if (active !== generation) return
+    draftVersion = saved.version; lastSavedText = text
+    draftSavedAt.value = clock(saved.updatedAt); draftState.value = 'saved'
+  } catch (error) {
+    if (active !== generation) return
+    const code = error instanceof YidaInitializationClientError ? error.code : ''
+    draftState.value = code === 'YIDA_SETUP_DRAFT_CONFLICT' ? 'conflict' : 'error'
+  } finally {
+    if (active === generation) {
+      draftWriting = false
+      if (draftAgain) { draftAgain = false; scheduleDraft() }
+    }
+  }
+}
+watch(() => JSON.stringify(draftContent()), () => { draftTouched = true; scheduleDraft() })
+async function overwriteDraft(): Promise<void> {
+  if (!draftsOn.value || draftBusy.value) return
+  const active = generation
+  draftBusy.value = true
+  try {
+    const current = await sessionClient().readDraft()
+    if (active !== generation) return
+    draftVersion = current?.version ?? 0; lastSavedText = ''; draftState.value = 'pending'
+    await flushDraft()
+  } catch { if (active === generation) draftState.value = 'error' }
+  finally { if (active === generation) draftBusy.value = false }
+}
+async function discardDraft(): Promise<void> {
+  if (draftBusy.value) return
+  const active = generation
+  draftBusy.value = true
+  try {
+    await sessionClient().discardDraft()
+    if (active !== generation) return
+    clearDraftTimer(); restoredDraft.value = null
+    forgetTestedPair(); clearPrivate(); resetDraftInputs()
+    draftVersion = 0; lastSavedText = JSON.stringify(draftContent()); draftTouched = false
+    draftState.value = 'idle'
+  } catch (error) {
+    if (active === generation) connectionError.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+  } finally { if (active === generation) draftBusy.value = false }
+}
+async function discardSavedDraft(): Promise<void> {
+  try { await sessionClient().discardDraft() } catch { /* the server drops it on its next read */ }
+}
+
 // ── step guide (display only) ───────────────────────────────────────────────────────────────────────
 const stepGuide = computed(() => {
   const initialized = state.value?.status === 'initialized'
@@ -773,7 +937,7 @@ onMounted(() => {
   retriesLeft.value = RETRY_DELAYS.length
   void refresh(false)
 })
-onBeforeUnmount(() => { generation += 1; clearRetry(); client?.dispose(); client = null; clearPrivate(); state.value = null; commandId.value = null })
+onBeforeUnmount(() => { generation += 1; clearRetry(); clearDraftTimer(); client?.dispose(); client = null; clearPrivate(); state.value = null; commandId.value = null })
 </script>
 
 <style scoped>
@@ -797,5 +961,6 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); client?.dispose(); client
 .sp-yida-setup__req { color: var(--ms-danger); margin-left: 2px; }
 .sp-yida-setup__note { color: var(--ms-text-3); }
 .sp-yida-setup__error { color: var(--ms-danger); }
+.sp-yida-setup__draft { display: grid; gap: var(--ms-space-2); padding: var(--ms-space-3); border: 1px solid var(--ms-color-primary); border-radius: 6px; }
 .sp-yida-setup details { display: grid; gap: var(--ms-space-2); }
 </style>
