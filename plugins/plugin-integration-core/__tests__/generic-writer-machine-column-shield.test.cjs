@@ -7,7 +7,9 @@
 // lib/stock-preparation-refresh-governance.cjs:52-54), so before this change the generic writers could
 //   - send the machine column in their patch (a direct overwrite), and
 //   - patch a row without `expectedVersion`, so the host's whole-object UPDATE (records.ts SELECT, JS merge, UPDATE)
-//     could put back a row read before a concurrent write-back committed (the race).
+//     could put back a row read before a concurrent write-back committed (the race). #6932 (platform 1b) has since
+//     closed that lost write on the host (the plugin patchRecord reads the row FOR UPDATE in the UPDATE's transaction);
+//     the fence (a) is kept so a writer's decision taken from a stale read is an explicit, retryable conflict.
 // The fix, per site, applies ONLY to a stock-prep target — an object key in the stock-prep namespace, or a sheet the
 // governed-sheet probe reports as REGISTERED (`registry.present`) — and leaves every other target byte-identical:
 //   (b) the machine column is stripped from the UPDATE payload (the logical id, the configured / provisioned physical id);

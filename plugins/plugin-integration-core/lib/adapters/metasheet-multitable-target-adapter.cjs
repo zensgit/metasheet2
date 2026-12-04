@@ -55,9 +55,14 @@ const INTERNAL_FIELD_PREFIX = '_integration_'
 //       2, F0; lib/generic-writer-machine-columns.cjs): the logical ids, the physical ids the sheet's registry binding
 //       resolves to, and every alias the object's field map sends to one of them — never from the config alone. A
 //       registered sheet whose machine columns cannot be resolved is refused before any records IO;
-//   (a) fences each UPDATE with `expectedVersion` (the version it read), so the host's whole-object UPDATE cannot put
-//       back a row read before a concurrent write-back committed; a conflict is a RETRYABLE row failure, an
-//       unreadable version its own NOT retryable code (round 2, F5).
+//   (a) fences each UPDATE with `expectedVersion` (the version it read); a conflict is a RETRYABLE row failure, an
+//       unreadable version its own NOT retryable code (round 2, F5). Since #6932 (platform 1b, 57a53c2c2) the host's
+//       plugin patchRecord reads the row `FOR UPDATE` in the UPDATE's own transaction and merges only `changes`, so a
+//       stripped patch can no longer put back a date a concurrent write-back committed after this writer's read (the
+//       lost write this fence was first added for; packages/core-backend/src/multitable/records.ts, lockForUpdate).
+//       The fence stays for what the row lock cannot see: every decision this writer took FROM ITS READ (the planned
+//       update, the C6 machine-only skip, the key match) is re-checked against the row as it is when the UPDATE runs,
+//       and a row that moved is an explicit, retryable conflict instead of a silent last-writer-wins.
 // Every other target is byte-identical to before (no strip, no `expectedVersion` key).
 const METASHEET_MULTITABLE_VERSION_CONFLICT = MACHINE_COLUMN_WRITE_CODES.VERSION_CONFLICT
 const METASHEET_MULTITABLE_VERSION_UNREADABLE = MACHINE_COLUMN_WRITE_CODES.VERSION_UNREADABLE

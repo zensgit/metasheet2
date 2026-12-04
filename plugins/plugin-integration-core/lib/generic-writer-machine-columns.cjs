@@ -12,8 +12,8 @@
 // SHEET, never from the writer's own config (round 2, refuter finding 1: a config without a projectId, or one that
 // names the column by another logical name, used to slip past a config-derived set).
 //
-// THE SHEET'S BINDING (round 3; cites refreshed in round 4). `@59876b3d6` = main at 59876b3d6 (#6926); `@5522ba301` =
-// the Y9 write-back branch feat/yida-issue-confirm-writeback-wiring-20261106, NOT merged.
+// THE SHEET'S BINDING (round 3; cites refreshed in round 4). `@59876b3d6` = main at 59876b3d6 (#6926); `@d3c49b13d` =
+// main at d3c49b13d (2026-12-04), which carries the Y9 write-back (#6812, merged e33d44755).
 //
 // WHO WRITES A REGISTRY ROW (integration_stock_prep_project_target: tenant_id, sheet_id, object_id). Two writers:
 //   - CODE: only the store's `create` inserts a row (stock-preparation-project-target-store.cjs:426-431@59876b3d6); no
@@ -40,12 +40,13 @@
 //       refused (FAIL CLOSED below).
 //   (2) THE SWITCH COUPLING with the write-back, the column's only date-producing writer (#6928's carry-confirm only
 //       copies an existing value into an empty successor cell). The write-back skips every row
-//       while MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED is not exactly 'true' (yida-issue-confirm-writeback.cjs:647
-//       @5522ba301). While it is on, table-actions binds a registered sheet through the derived overlay
+//       while MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED is not exactly 'true' (yida-issue-confirm-writeback.cjs:412
+//       `project_sheets_disabled`, :208-211, :601@d3c49b13d). While it is on, table-actions binds a registered sheet through the derived overlay
 //       (stock-preparation-project-targets.cjs:218-220, :171-188 buildProjectTargetBinding), and the write-back's sheet
 //       port binds the registry row's tenant + ':integration-core' and its objectId (yida-issue-confirm-writeback-
-//       ports.mjs createIssueConfirmSheets -> createTargetScopedRecordsApi -> resolveTargetFieldIds,
-//       stock-preparation-table-actions.cjs:1394-1410@59876b3d6): the FIRST candidate tried below. If that pair does
+//       ports.mjs:223-240 createIssueConfirmSheets -> createTargetScopedRecordsApi -> resolveTargetFieldIds,
+//       stock-preparation-table-actions.cjs:1404, :1494@d3c49b13d): the FIRST candidate tried below. The real port is
+//       exercised against the generic writers on one registered sheet by S6-GW-11 (T-77). If that pair does
 //       not derive the sheet, the write-back's ids are not on the sheet and it writes nothing. While the switch is off,
 //       an env explicit `target.fieldIdMap` may name another column on an adopted sheet, but the write-back is idle.
 //   Between 6d2681703 (#6925) and 59876b3d6 (#6928, #6931, #6927, #6929, #6926), four of the files cited here
@@ -54,7 +55,8 @@
 //   :473-623 changed, :555, precheck ④, outside precheck ③ and the INSERT) and the pilot runbook (the UPDATE moved
 //   from :312 to :313). Every other line of every cited range has the same text at both revisions.
 //
-// DEPENDENCY: (2) cites the unmerged 5522ba301; re-check it when Y9 lands.
+// DEPENDENCY: (2) was written against the unmerged Y9 branch 5522ba301; re-checked against main d3c49b13d after #6812
+// landed (T-77): the switch skip, the port's binding and the scoped records API are as described.
 // ASSUMPTION: a machine column's field id is the host's derivation. The REST field-create route accepts a
 // caller-chosen id (packages/core-backend/src/routes/univer-meta.ts:14399@59876b3d6, `parsed.data.id ?? buildId(...)`);
 // a counterexample needs a registry row that does not derive its sheet, a field created by hand under the exact
