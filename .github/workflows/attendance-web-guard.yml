@@ -153,6 +153,10 @@
 # apps/web/tests/delete-fallback.spec.ts, is deliberately NOT listed: it already runs in the
 # always-on required-web-tests lane (apps/web/scripts/run-required-web-tests.sh), and a spec-only
 # change cannot alter this lane's module graph.
+# Gateway diagnostics (#6867): apps/web/src/utils/gatewayDiagnostics.ts is imported by utils/api.ts,
+# so it joins the same module graph; listed at both wiring points for the same reason as
+# delete-fallback.ts. Its spec (apps/web/tests/gateway-diagnostics.spec.ts) runs in the always-on
+# required-web-tests lane.
 # UUID helper (2026-10-12): apps/web/src/utils/uuid.ts is imported by utils/explicitSessionOrg.ts
 # (itself imported by utils/api.ts) and by AttendanceView.vue, so it joins the same module graph;
 # listed at both wiring points for the same reason as delete-fallback.ts. Its spec
@@ -194,6 +198,7 @@ on:
       - 'apps/web/src/composables/useAttendanceSessionGuard.ts'
       - 'apps/web/src/utils/api.ts'
       - 'apps/web/src/utils/delete-fallback.ts'
+      - 'apps/web/src/utils/gatewayDiagnostics.ts'
       - 'apps/web/src/utils/explicitSessionOrg.ts'
       - 'apps/web/src/utils/uuid.ts'
       - 'apps/web/src/utils/clipboard.ts'
@@ -390,6 +395,7 @@ jobs:
               apps/web/src/composables/useAttendanceSessionGuard.ts|\
               apps/web/src/utils/api.ts|\
               apps/web/src/utils/delete-fallback.ts|\
+              apps/web/src/utils/gatewayDiagnostics.ts|\
               apps/web/src/utils/explicitSessionOrg.ts|\
               apps/web/src/utils/uuid.ts|\
               apps/web/src/utils/clipboard.ts|\
