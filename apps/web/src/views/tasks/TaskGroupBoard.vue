@@ -473,6 +473,11 @@ function beginWrite(): number | null {
   return writeToken
 }
 
+// An observed switch unmounts the board; a silent one may first be noticed by the reply.
+function writeIsCurrent(token: number): boolean {
+  return token === writeToken && props.identityHolds()
+}
+
 function endWrite(token: number): void {
   if (token !== writeToken) return
   writing = false
@@ -528,11 +533,11 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
       props.scope === 'list'
         ? await placeTaskInListGroup(props.listId ?? '', move.taskId, move.groupId, move.position)
         : await placeTaskInUserGroup(move.taskId, move.groupId, move.position)
-    if (token !== writeToken) return
+    if (!writeIsCurrent(token)) return
     if (result.kind === 'ok') {
       // The server renumbers the target group and may land the default group's row: both reads.
       await props.reload()
-      if (token !== writeToken) return
+      if (!writeIsCurrent(token)) return
       override.value = null
       liveMessage.value =
         from !== null && from.key === move.key
@@ -657,7 +662,7 @@ async function onCreate(): Promise<void> {
   if (token === null) return
   try {
     const result = props.scope === 'list' ? await createTaskListGroup(props.listId ?? '', name) : await createUserGroup(name)
-    if (token !== writeToken) return
+    if (!writeIsCurrent(token)) return
     if (result.kind === 'ok') {
       newGroupName.value = ''
       await props.reload()
@@ -723,7 +728,7 @@ async function onRename(group: TaskGroup): Promise<void> {
   try {
     const result =
       props.scope === 'list' ? await renameTaskListGroup(props.listId ?? '', groupId, name) : await renameUserGroup(groupId, name)
-    if (token !== writeToken) return
+    if (!writeIsCurrent(token)) return
     if (result.kind === 'ok') {
       closeRename()
       await props.reload()
@@ -747,7 +752,7 @@ async function onDelete(group: TaskGroup): Promise<void> {
   if (token === null) return
   try {
     const result = props.scope === 'list' ? await deleteTaskListGroup(props.listId ?? '', groupId) : await deleteUserGroup(groupId)
-    if (token !== writeToken) return
+    if (!writeIsCurrent(token)) return
     confirmingDeleteKey.value = null
     if (result.kind === 'ok') {
       await props.reload()

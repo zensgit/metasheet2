@@ -92,7 +92,7 @@ async function loadGroups(options: { quiet?: boolean } = {}): Promise<void> {
   const mine = groupsGeneration
   if (!options.quiet) groupsResult.value = { kind: 'loading' }
   const result = await listUserGroups()
-  if (mine !== groupsGeneration) return
+  if (mine !== groupsGeneration || !props.identityHolds()) return
   groupsResult.value =
     result.kind === 'ok' ? { kind: 'ok', groups: result.items, truncated: result.items.length < result.total } : { kind: 'unavailable' }
 }
@@ -101,8 +101,9 @@ async function loadPlacements(options: { quiet?: boolean } = {}): Promise<void> 
   placementsGeneration += 1
   const mine = placementsGeneration
   if (!options.quiet) placementsResult.value = { kind: 'loading' }
-  const result = await listUserGroupItems({ isSuperseded: () => mine !== placementsGeneration })
-  if (mine !== placementsGeneration) return
+  const isSuperseded = () => mine !== placementsGeneration || !props.identityHolds()
+  const result = await listUserGroupItems({ isSuperseded })
+  if (isSuperseded()) return
   placementsResult.value =
     result.kind === 'ok'
       ? { kind: 'ok', placements: result.items, truncated: result.items.length < result.total }
