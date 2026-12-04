@@ -3423,6 +3423,55 @@ describe('MultitableWorkbench view wiring', () => {
     expect(workbenchMock.client.submitForm).toHaveBeenCalledWith('view_form', expect.objectContaining({ recordId: 'rec_1', expectedVersion: 10 }))
   })
 
+  it.each(['link', 'person'] as const)('a delayed form %s pick keeps the next record and its version', async (kind) => {
+    const fieldId = kind === 'link' ? 'fld_parts' : 'fld_owner'
+    const picked = kind === 'link' ? 'rec_part_1' : 'user_jamie'
+    const selected = kind === 'link' ? 'rec_part_2' : 'user_bea'
+    const recordA = { id: 'rec_1', version: 9, data: { fld_title: 'Form A', [fieldId]: [] } }
+    const recordB = { id: 'rec_2', version: 9, data: { fld_title: 'Form B', [fieldId]: [selected] } }
+    workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+    workbenchMock.client.loadFormContext.mockImplementation(async ({ recordId }: { recordId?: string }) => ({
+      fields: [{ id: fieldId, name: 'Selection', type: kind }],
+      record: recordId === recordB.id ? recordB : recordA,
+      rowActions: { canEdit: true, canDelete: true, canComment: true },
+    }))
+    const summaries = kind === 'link' ? gridMock.linkSummaries : gridMock.personSummaries
+    summaries.value[recordB.id] = { [fieldId]: [{ id: selected, display: 'Record B selection' }] }
+    let finish!: () => void
+    workbenchMock.client.patchRecords.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ updated: [{ recordId: recordA.id, version: 10 }] })
+    }))
+    workbenchMock.client.submitForm.mockResolvedValue({ mode: 'update', record: { ...recordB, version: 10 } })
+    const host = mountWorkbench({ viewId: 'view_form', recordId: recordA.id })
+    await flushUi(8)
+    container!.querySelector<HTMLButtonElement>(`[data-form-open-${kind}-picker]`)!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>(`[data-${kind}-picker-confirm="true"]`)!.click()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledWith(expect.objectContaining({
+      changes: [{ recordId: recordA.id, fieldId, value: [picked], expectedVersion: 9 }],
+    }))
+
+    host.recordId = recordB.id
+    await flushUi(8)
+    const shownB = formStubSeen.record
+    expect(shownB).toEqual(recordB)
+    showSuccessSpy.mockClear()
+    showErrorSpy.mockClear()
+    finish()
+    await flushUi()
+    expect(formStubSeen.record).toBe(shownB)
+    expect(formStubSeen.record).toEqual({ id: 'rec_2', version: 9, data: { fld_title: 'Form B', [fieldId]: [selected] } })
+    expect(summaries.value[recordB.id]?.[fieldId]).toEqual([{ id: selected, display: 'Record B selection' }])
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    container!.querySelector<HTMLButtonElement>('[data-form-submit="true"]')!.click()
+    await flushUi()
+    expect(workbenchMock.client.submitForm).toHaveBeenCalledWith('view_form', expect.objectContaining({
+      recordId: recordB.id, expectedVersion: 9,
+    }))
+  })
+
   it('blocks form submit updates when scoped rowActions disallow edits', async () => {
     workbenchMock.views.value = [
       { id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' },

@@ -929,6 +929,7 @@ import type {
   MetaViewPermissionEntry,
   MetaTemplate,
   CreateTemplateFromBaseResult,
+  PatchResult,
   PersonSummary,
   RowDensity,
 } from '../types'
@@ -4281,6 +4282,47 @@ async function onUnreactToComment(commentId: string, emoji: string) {
   }
 }
 
+// A form picker saves on the displayed copy. Its reply can arrive after navigation or a refresh.
+async function saveSelectedPickerField(
+  recordId: string, fieldId: string, value: string[], applySummaries: (result: PatchResult) => void,
+) {
+  const record = selectedRecordResolved.value
+  if (record?.id !== recordId) return
+  const expectedVersion = record.version
+  const sheetId = workbench.activeSheetId.value
+  const viewId = workbench.activeViewId.value
+  const viewType = activeViewType.value
+  const sameView = () => workbenchAlive && workbench.activeSheetId.value === sheetId
+    && workbench.activeViewId.value === viewId && activeViewType.value === viewType
+  try {
+    const result = await workbench.client.patchRecords({
+      sheetId: sheetId || undefined,
+      viewId: viewId || undefined,
+      changes: [{ recordId, fieldId, value, expectedVersion }],
+    })
+    if (!sameView()) return
+    const current = selectedRecordResolved.value
+    if (current?.id !== recordId) {
+      // Names are cached by record. Keep the saved record's names unless a newer copy is already known.
+      const saved = drawerRecordById(recordId)
+      if (!saved || saved.version <= expectedVersion) applySummaries(result)
+      return
+    }
+    if (current.version !== expectedVersion) return
+    deepLinkedRecord.value = {
+      ...current,
+      version: result.updated?.find((item) => item.recordId === recordId)?.version ?? expectedVersion + 1,
+      data: { ...current.data, [fieldId]: value },
+    }
+    applySummaries(result)
+    showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
+  } catch (error) {
+    const current = selectedRecordResolved.value
+    if (!sameView() || current?.id !== recordId || current.version !== expectedVersion) return
+    showError(error instanceof Error ? error.message : wb('toast.linkedRecordsUpdateFailed', isZh.value))
+  }
+}
+
 function openLinkPicker(field: MetaField) { linkPickerField.value = field; linkPickerRecordId.value = selectedRecordId.value; linkPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null; linkPickerVisible.value = true }
 function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) { const row = grid.rows.value.find((r) => r.id === ctx.recordId); linkPickerField.value = ctx.field; linkPickerRecordId.value = ctx.recordId; linkPickerCurrentValue.value = row?.data[ctx.field.id] ?? null; linkPickerVisible.value = true }
 async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: LinkedRecordSummary[] }) {
@@ -4312,29 +4354,10 @@ async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: Li
       showError(refusedLocally)
       return
     }
-  } else if (selectedRecordResolved.value?.id === recordId) {
-    try {
-      const result = await workbench.client.patchRecords({
-        sheetId: workbench.activeSheetId.value || undefined,
-        viewId: workbench.activeViewId.value || undefined,
-        changes: [{ recordId, fieldId, value: payload.recordIds, expectedVersion: selectedRecordResolved.value.version }],
-      })
-      const nextVersion = result.updated?.find((item) => item.recordId === recordId)?.version ?? selectedRecordResolved.value.version + 1
-      deepLinkedRecord.value = {
-        ...selectedRecordResolved.value,
-        version: nextVersion,
-        data: {
-          ...selectedRecordResolved.value.data,
-          [fieldId]: payload.recordIds,
-        },
-      }
-      applyLocalLinkSummaries(recordId, fieldId, result.linkSummaries?.[recordId]?.[fieldId] ?? payload.summaries)
-    } catch (e: any) {
-      showError(e.message ?? wb('toast.linkedRecordsUpdateFailed', isZh.value))
-      return
-    }
   } else {
-    return
+    return saveSelectedPickerField(recordId, fieldId, payload.recordIds, (result) => {
+      applyLocalLinkSummaries(recordId, fieldId, result.linkSummaries?.[recordId]?.[fieldId] ?? payload.summaries)
+    })
   }
   showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
 }
@@ -4381,26 +4404,10 @@ async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: Pe
       return
     }
     applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
-  } else if (selectedRecordResolved.value?.id === recordId) {
-    try {
-      const result = await workbench.client.patchRecords({
-        sheetId: workbench.activeSheetId.value || undefined,
-        viewId: workbench.activeViewId.value || undefined,
-        changes: [{ recordId, fieldId, value: payload.userIds, expectedVersion: selectedRecordResolved.value.version }],
-      })
-      const nextVersion = result.updated?.find((item) => item.recordId === recordId)?.version ?? selectedRecordResolved.value.version + 1
-      deepLinkedRecord.value = {
-        ...selectedRecordResolved.value,
-        version: nextVersion,
-        data: { ...selectedRecordResolved.value.data, [fieldId]: payload.userIds },
-      }
-      applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
-    } catch (e: any) {
-      showError(e.message ?? wb('toast.linkedRecordsUpdateFailed', isZh.value))
-      return
-    }
   } else {
-    return
+    return saveSelectedPickerField(recordId, fieldId, payload.userIds, () => {
+      applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
+    })
   }
   showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
 }
