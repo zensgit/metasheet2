@@ -83,6 +83,7 @@ import { apiFetch, clearStoredAuthState } from '../utils/api'
 import { readErrorMessage } from '../utils/error'
 import { ensureDingTalkJsApi, isDingTalkContainer, requestContainerAuthCode } from '../utils/dingtalkContainer'
 import {
+  DINGTALK_LOGIN_ENV_REQUIREMENTS,
   DINGTALK_REDIRECT_URI_REQUIREMENT,
   formatDingTalkLoginEnvList,
   readDingTalkMissingEnv,
@@ -211,6 +212,13 @@ function readDingTalkStatusMessage(status: DingTalkRuntimeStatus | null): string
   const reason = typeof status?.unavailableReason === 'string' ? status.unavailableReason : null
   if (reason === 'corp_not_allowed') return text.value.dingtalkCorpBlocked
   const missingEnv = readDingTalkMissingEnv(status?.missingEnv)
+  // #7073: every login variable is missing, so DingTalk login was never set up on this server
+  // (password-only installs). The public login page stays quiet: this is an administrator
+  // diagnostic, not something a person signing in can act on. The names stay available to
+  // administrators in the directory integration page's DingTalk login check (#6467). A
+  // partial configuration (one or two variables set) still shows its hint below, because
+  // the operator is evidently trying to enable DingTalk login.
+  if (missingEnv.length === DINGTALK_LOGIN_ENV_REQUIREMENTS.length) return ''
   if (requirementForDingTalkReason(reason) && missingEnv.length > 1) {
     return describeMissingDingTalkEnv(missingEnv)
   }
