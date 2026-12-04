@@ -160,6 +160,7 @@ export type StockPreparationProjectSyncReason =
   // 3. 写入
   | 'IMPORTED'
   | 'ALREADY_UP_TO_DATE'
+  | 'WRITE_SUCCEEDED_COUNTS_UNAVAILABLE'
   | 'WRITE_HELD_FOR_CONFIRMATION'
   | 'WRITE_NO_PLAN'
   | 'WRITE_PARTIAL'
@@ -531,6 +532,7 @@ export function missingComponentsOf(
 export type StockPreparationProjectSyncVerdict =
   | 'imported'
   | 'already_up_to_date'
+  | 'write_counts_unavailable'
   | 'partial'
   | 'held'
   // S2: the operator declined the write after the preview. Not `blocked` — nothing refused anything.
@@ -611,6 +613,10 @@ function result(
 
 function intOf(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : 0
+}
+
+function recordReportedCount(detail: StockPreparationProjectSyncStepResult['detail'], key: string, value: unknown): void {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) detail[key] = value
 }
 
 /** The five planned counts, in the server's own key names (`add`/`update`/`skip`, not insert/…). */
@@ -892,7 +898,7 @@ export function classifyPlanReadFailureReason(
  */
 export function classifyPlanStep(
   index: number,
-  plan: { status?: string; canApply?: boolean; dryRunToken?: string | null; counts?: Record<string, number>; refreshHold?: unknown; refreshRecovery?: unknown; refreshReview?: unknown } | null,
+  plan: StockPreparationProjectSyncPlan | null,
   options: { status?: number; malformed?: boolean; errorCode?: string | null; projectSheet?: boolean; detailReason?: string | null } = {},
 ): StockPreparationProjectSyncStepResult {
   if (options.malformed) {
@@ -909,13 +915,13 @@ export function classifyPlanStep(
   }
   const status = clampToken(plan.status, STOCK_PREPARATION_DRY_RUN_STATUSES)
   const planned = plannedCountsOf(plan.counts)
-  const base: Record<string, string | number> = {
-    planStatus: status,
-    add: planned.add,
-    update: planned.update,
-    skip: planned.skip,
-    inactive: planned.inactive,
-    manualConfirm: planned.manualConfirm,
+  const base: Record<string, string | number> = { planStatus: status }
+  recordReportedCount(base, 'rowsExpanded', plan.evidence?.expansion?.rowsExpanded)
+  // The not-found path returns an empty plan before reading the target sheet.
+  if (status !== 'not_found' && plan.evidence?.expansion?.status !== 'not_found') {
+    recordReportedCount(base, 'existingRows', plan.evidence?.plan?.existingRows)
+    for (const key of ['add', 'update', 'skip', 'inactive']) recordReportedCount(base, key, plan.counts?.[key])
+    recordReportedCount(base, 'manualConfirm', plan.counts?.manual_confirm)
   }
 
   // PR-7 (F-19): AWAITING RECOVERY — first, in the server's own precedence (the preview answers `recovery_pending`
@@ -1006,6 +1012,7 @@ export function summarizeProjectSync(
   let verdict: StockPreparationProjectSyncVerdict = 'not_run'
   if (imported) verdict = 'imported'
   else if (upToDate) verdict = 'already_up_to_date'
+  else if (write?.reason === 'WRITE_SUCCEEDED_COUNTS_UNAVAILABLE') verdict = 'write_counts_unavailable'
   // ROWS ARE IN THE SHEET. Checked before `held`/`blocked` because a partial write is the one outcome
   // where the panel must not say "nothing changed" — see the verdict type's note.
   else if (write?.reason === 'WRITE_PARTIAL') verdict = 'partial'
@@ -1051,6 +1058,11 @@ export interface StockPreparationProjectSyncPlan {
   canApply?: boolean
   dryRunToken?: string | null
   counts?: Record<string, number>
+  evidence?: {
+    expansion?: { rowsExpanded?: unknown; status?: unknown; [key: string]: unknown }
+    plan?: { existingRows?: unknown; [key: string]: unknown }
+    [key: string]: unknown
+  }
   /**
    * Present ONLY when the request asked for it (`includeMissingComponents: true`) AND the plan hit at
    * least one `missing_component` row — the server omits the key rather than sending an empty one.
@@ -1669,24 +1681,22 @@ export async function runStockPreparationProjectSync(
     sourceContentDigest = sourceContentDigestOf(applied?.sourceContentDigest)
     written = writtenCountsOf(applied?.apply?.counts)
     const applyStatus = clampToken(applied?.status, STOCK_PREPARATION_APPLY_STATUSES)
-    const detail: Record<string, string | number> = {
-      applyStatus,
-      created: written.created,
-      updated: written.updated,
-      inactive: written.inactive,
-      skipped: written.skipped,
-      held: written.held,
-      failed: written.failed,
+    const detail: Record<string, string | number> = { applyStatus }
+    for (const key of ['created', 'updated', 'inactive', 'skipped', 'held', 'failed']) {
+      recordReportedCount(detail, key, applied?.apply?.counts?.[key])
     }
-    const touched = written.created + written.updated + written.inactive
-    if (applyStatus === 'succeeded' && touched === 0) {
+    const changes = [detail.created, detail.updated, detail.inactive]
+    if (applyStatus === 'succeeded' && changes.every(count => count === 0)) {
       // The manifest's second acceptance criterion, seen from the operator's side: syncing the same
       // data again writes nothing twice. That is a success, and saying "0 rows written" without
       // saying why reads as a failure.
       record(result(3, 'apply', 'ok', 'ALREADY_UP_TO_DATE', detail))
       writeOk = true
-    } else if (applyStatus === 'succeeded') {
+    } else if (applyStatus === 'succeeded' && changes.some(count => typeof count === 'number' && count > 0)) {
       record(result(3, 'apply', 'ok', 'IMPORTED', detail))
+      writeOk = true
+    } else if (applyStatus === 'succeeded') {
+      record(result(3, 'apply', 'ok', 'WRITE_SUCCEEDED_COUNTS_UNAVAILABLE', detail))
       writeOk = true
     } else if (applyStatus === 'partial') {
       // Some rows landed and some did not. It IS an import, and it is also unfinished work.
@@ -1805,7 +1815,7 @@ export async function runStockPreparationProjectSync(
 // 「核对」 — PR-7 (design §9.2, §13; R-62 ⑦)
 // ---------------------------------------------------------------------------
 
-export type StockPreparationSettlementCheckOutcome = 'settled' | 'changes_pending' | 'suspended' | 'awaiting_recovery' | 'review_pending' | 'failed'
+export type StockPreparationSettlementCheckOutcome = 'settled' | 'changes_pending' | 'counts_unavailable' | 'suspended' | 'awaiting_recovery' | 'review_pending' | 'failed'
 
 export interface StockPreparationSettlementCheckResult {
   /**
@@ -1852,6 +1862,9 @@ export async function runStockPreparationSettlementCheck(
   // PR-9 (R-77 ⑨): 核对 met a written change still awaiting its review — not a failed check; the review comes first.
   if (step.reason === 'PLAN_REVIEW_PENDING') return { outcome: 'review_pending', planned, reason: step.reason, detail: step.detail }
   if (step.reason === 'PLAN_READY') {
+    if (['add', 'update', 'inactive'].some(key => step.detail[key] === undefined)) {
+      return { outcome: 'counts_unavailable', planned, reason: step.reason, detail: step.detail }
+    }
     const writes = planned.add + planned.update + planned.inactive
     return { outcome: writes === 0 ? 'settled' : 'changes_pending', planned, reason: step.reason, detail: step.detail }
   }

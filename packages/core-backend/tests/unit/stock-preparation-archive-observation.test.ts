@@ -38,7 +38,7 @@ const unusedService = new Proxy({}, {
   get: (_target, method) => () => { throw new Error(`Unexpected service call: ${String(method)}`) },
 })
 
-describe('stock-preparation archive observation over host HTTP', () => {
+describe('stock-preparation observations over host HTTP', () => {
   const pinned = usePinnedServer()
   let logger: Logger
   let entries: Record<PropertyKey, unknown>[]
@@ -137,6 +137,38 @@ describe('stock-preparation archive observation over host HTTP', () => {
     expect(res.body.error.code).toBe('PASSWORD_CHANGE_REQUIRED')
     expect(archiveEntered).not.toHaveBeenCalled()
     expectOutcome('info', 'skip', 403, 'PASSWORD_CHANGE_REQUIRED')
+  })
+
+  it('prints the completed pull counts as numbers without request identity or business values', async () => {
+    const { mountProjectSheetRoutes } = createRequire(import.meta.url)(
+      '../../../../plugins/plugin-integration-core/__tests__/support/stock-preparation-project-sheet-harness.cjs',
+    ) as { mountProjectSheetRoutes(options: { tenantId: string; projectNo: string; logger: Logger }): {
+      routes: Map<string, RequestHandler>; seedRegistryRow(projectNo: string): unknown; restore(): void
+    } }
+    const fixture = mountProjectSheetRoutes({ tenantId: tenant, projectNo: project, logger })
+    try {
+      fixture.seedRegistryRow(project)
+      verifyToken.mockResolvedValue({ id: user, tenantId: tenant, role: 'admin', permissions: ['integration:admin'] })
+      const app = express()
+      app.use(correlationIdMiddleware, express.json(), jwtAuthMiddleware, correlationContextEnrichmentMiddleware)
+      const planRoute = '/api/integration/table-actions/:actionId/dry-run'
+      const handler = fixture.routes.get(`POST ${planRoute}`)
+      if (!handler) throw new Error('Missing dry-run route')
+      app.post(planRoute, handler)
+      pinned.setApp(app)
+      const response = await request(pinned.url()).post(planRoute.replace(':actionId', 'plm.stock-preparation.pull-bom.v1'))
+        .set('authorization', `Bearer ${credential}`).set('x-request-id', project).set('x-correlation-id', material)
+        .send({ parameters: { projectNo: project } })
+      expect(response.status).toBe(200)
+      const logs = entries.filter(entry => entry.message === '[plugin-integration-core] stock-preparation pull counts')
+      expect(logs).toHaveLength(1)
+      expect(logs[0]).toMatchObject({ operation: 'dry-run', rowsExpanded: 1, existingRows: 0, plannedAdd: 1, plannedSkip: 0 })
+      const printed = String(logs[0][Symbol.for('message')])
+      for (const value of ['"rowsExpanded":1', '"existingRows":0', '"plannedAdd":1']) expect(printed).toContain(value)
+      for (const value of [user, tenant, project, material, credential, response.body.data.dryRunToken]) expect(printed).not.toContain(value)
+    } finally {
+      fixture.restore()
+    }
   })
 
   it.each([
