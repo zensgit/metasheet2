@@ -554,6 +554,7 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
     const TABLES = [
       'data_sources', 'directory_integrations', 'dingtalk_group_destinations', 'integration_external_systems',
       'attendance_integrations', 'system_configs', 'integration_yida_credential_materials',
+      'integration_yida_saved_connections',
       'integration_yida_draft_targets', 'integration_yida_draft_operations', 'integration_yida_approved_target',
       'integration_yida_send_approvals', 'dingtalk_login_repairs',
     ]
@@ -587,6 +588,8 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
       // permanent single-slot primary key / CHECK, so its two material variants cannot coexist.
       await setupPool.query(`CREATE TABLE integration_yida_credential_materials (
         credential_ref TEXT PRIMARY KEY, material_encrypted TEXT)`)
+      await setupPool.query(`CREATE TABLE integration_yida_saved_connections (
+        connection_id TEXT PRIMARY KEY, material_encrypted TEXT)`)
       await setupPool.query(`CREATE TABLE integration_yida_draft_targets (
         target_ref TEXT PRIMARY KEY, target_encrypted TEXT NOT NULL)`)
       await setupPool.query(`CREATE TABLE integration_yida_draft_operations (
@@ -658,6 +661,11 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         [cur('yida-material'), prev('yida-material')],
       )
       await setupPool.query(
+        `INSERT INTO integration_yida_saved_connections (connection_id, material_encrypted) VALUES
+           ('probe-yida-connection-a', $1), ('probe-yida-connection-b', $2)`,
+        [cur('yida-connection'), prev('yida-connection')],
+      )
+      await setupPool.query(
         `INSERT INTO integration_yida_draft_targets (target_ref, target_encrypted) VALUES
            ('probe-yida-target-a', $1), ('probe-yida-target-b', $2)`,
         [cur('yida-target'), prev('yida-target')],
@@ -722,6 +730,7 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         ['attendance_integrations.config.appSecret|appsecret|app_secret', 'ok', 2, 2, 1, 0, null],
         ['system_configs.value (is_encrypted)', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_credential_materials.material_encrypted', 'ok', 2, 2, 1, 0, null],
+        ['integration_yida_saved_connections.material_encrypted', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_draft_targets.target_encrypted', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_draft_operations.snapshot_encrypted', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_approved_target.evidence_encrypted', 'ok', 1, 1, approvedTargetUndecryptable, 0, null],
@@ -729,7 +738,7 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         ['dingtalk_login_repairs.before_identity', 'ok', 2, 2, 1, 0, null],
       ])
       expect(report.material.status).toBe('ok')
-      expect(report.totals).toMatchObject({ encrypted: 35, undecryptable: 17 + approvedTargetUndecryptable, plaintext: 1, legacyNotChecked: 1, unreadable: 0, missing: 0 })
+      expect(report.totals).toMatchObject({ encrypted: 37, undecryptable: 18 + approvedTargetUndecryptable, plaintext: 1, legacyNotChecked: 1, unreadable: 0, missing: 0 })
       // one existence precheck per table + one SELECT per field, every one a SELECT, none rejected
       expect(statements).toHaveLength(TABLES.length + report.stores.length)
       expect(statements.every((sql) => /^SELECT\s/.test(sql))).toBe(true)
