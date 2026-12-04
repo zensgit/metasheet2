@@ -26,6 +26,11 @@ type TransactionQuery = <T extends QueryResultRow = QueryResultRow>(
   options?: QueryOptions
 ) => Promise<QueryResult<T>>
 
+export interface TransactionOptions {
+  /** Record callback query metrics on the checked-out client. Transaction control stays separate. */
+  measureQueries?: boolean
+}
+
 export interface ConnectionPoolOptions extends PoolConfig {
   slowQueryMs?: number
   name?: string
@@ -178,10 +183,14 @@ export class ConnectionPool {
     params?: unknown[],
     options?: QueryOptions
   ): Promise<QueryResult<T>> {
+    const config = this.buildQueryConfig(sql, params, options)
+    return this.measureQuery(() => this.pool.query<T>(config), sql.slice(0, 160))
+  }
+
+  private async measureQuery<T>(execute: () => Promise<T>, slowQueryLabel: string): Promise<T> {
     const start = Date.now()
     try {
-      const queryConfig = this.buildQueryConfig(sql, params, options)
-      const res = await this.pool.query<T>(queryConfig)
+      const res = await execute()
       const ms = Date.now() - start
 
       // Track query metrics
@@ -189,7 +198,7 @@ export class ConnectionPool {
       coreMetrics.histogram('db_query_duration_ms', ms, { pool: this.name })
 
       if (ms > this.slowMs) {
-        this.logger.warn(`Slow query: ${ms}ms - ${sql.slice(0, 160)}`)
+        this.logger.warn(`Slow query: ${ms}ms - ${slowQueryLabel}`)
         coreMetrics.increment('db_slow_queries_total', { pool: this.name })
       }
 
@@ -201,7 +210,10 @@ export class ConnectionPool {
     }
   }
 
-  async transaction<T>(handler: (client: { query: TransactionQuery; __rawClient: PoolClient }) => Promise<T>): Promise<T> {
+  async transaction<T>(
+    handler: (client: { query: TransactionQuery; __rawClient: PoolClient }) => Promise<T>,
+    options?: TransactionOptions,
+  ): Promise<T> {
     const rawClient = await this.pool.connect()
     const depthContext: TransactionDepthContext = {
       active: true,
@@ -214,13 +226,14 @@ export class ConnectionPool {
         const query: TransactionQuery = async <R extends QueryResultRow = QueryResultRow>(
           sqlOrConfig: string | QueryConfig,
           params?: unknown[],
-          options?: QueryOptions
+          queryOptions?: QueryOptions
         ): Promise<QueryResult<R>> => {
-          if (typeof sqlOrConfig === 'string') {
-            const queryConfig = this.buildQueryConfig(sqlOrConfig, params, options)
-            return rawClient.query<R>(queryConfig)
+          const config = typeof sqlOrConfig === 'string' ? this.buildQueryConfig(sqlOrConfig, params, queryOptions) : sqlOrConfig
+          if (options?.measureQueries) {
+            // Only the duration and a fixed label reach the snapshot slow log.
+            return this.measureQuery(() => rawClient.query<R>(config), 'transaction query')
           }
-          return rawClient.query<R>(sqlOrConfig)
+          return rawClient.query<R>(config)
         }
         const result = await handler({ query, __rawClient: rawClient })
         await rawClient.query('COMMIT')

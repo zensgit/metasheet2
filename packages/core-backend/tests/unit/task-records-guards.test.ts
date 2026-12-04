@@ -1109,26 +1109,43 @@ describe('task groups (M4 PR-3a S8)', () => {
     await expect(deleteUserTaskGroup({ orgId: 'org-1', actorId: 'usr-1', groupId: 'tgrp_a' })).rejects.toThrow('without a default group')
   })
 
-  it('reads: the list-scope groups and placements resolve the member before the page; the placement read numbers each group before LIMIT; the personal read pages the synthetic list', async () => {
-    const answer = (myRole: string | null, groups: Array<Record<string, unknown>> = []) => vi.mocked(query).mockImplementation(
-      (async (sql: string) => ({
-        rows: sql.includes('FROM task_lists WHERE') ? [listRow(myRole)] : sql.includes('FROM task_groups WHERE') ? groups : [],
-      })) as never,
-    )
-    answer(null)
-    await expect(listTaskListGroups({ ...base, query: { limit: '0' } })).rejects.toMatchObject({ status: 404 })
-    await expect(listTaskListGroupItems({ ...base, query: { limit: '0' } })).rejects.toMatchObject({ status: 404 })
-    answer('read')
-    await expect(listTaskListGroups({ ...base, query: { limit: '0' } })).rejects.toMatchObject({ status: 422, code: 'INVALID_LIMIT' })
-    vi.mocked(query).mockClear()
-    await expect(listTaskListGroupItems({ ...base, query: { limit: '2', offset: '1' } })).resolves.toEqual({ items: [], total: 0 })
-    const statements = vi.mocked(query).mock.calls.map((call) => ({ sql: String(call[0]).replace(/\s+/g, ' ').trim(), params: call[1] }))
-    const read = statements.find((call) => call.sql.startsWith('SELECT placement.group_id'))
-    expect(read?.sql).toContain('row_number() OVER (PARTITION BY task_group_items.group_id ORDER BY task_group_items.position, task_group_items.task_id COLLATE "C")')
-    expect(read?.sql).toContain(') AS placement ORDER BY placement.group_id COLLATE "C", placement.position LIMIT $3 OFFSET $4')
-    expect(read?.params).toEqual(['tlst_1', 'org-1', 2, 1])
+  it.each([
+    ['groups', listTaskListGroups, 'SELECT task_groups.id'],
+    ['placements', listTaskListGroupItems, 'SELECT placement.group_id'],
+  ] as const)('list %s reads membership, rows and count on the same snapshot', async (kind, list, projection) => {
+    const input = { ...base, query: { limit: '0' } }
+    respondWith({ myRole: null })
+    await expect(list(input)).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+    expect(state.calls).toHaveLength(2)
+    state.calls.length = 0
+    respondWith({ myRole: 'read' })
+    await expect(list(input)).rejects.toMatchObject({ status: 422, code: 'INVALID_LIMIT' })
+    expect(state.calls).toHaveLength(2)
+    state.calls.length = 0
+    state.transactions = 0
+    state.respond = (sql) => {
+      if (sql.includes('FROM task_lists WHERE')) return { rows: [listRow('read')] }
+      if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: '1' }] }
+    }
+    await expect(list({ ...base, query: { limit: '2', offset: '1' } })).resolves.toEqual({ items: [], total: 1 })
+    expect(query).not.toHaveBeenCalled()
+    expect(state.transactions).toBe(1)
+    const [isolation, membership, read, count] = sqls()
+    expect(state.calls).toHaveLength(4)
+    expect(isolation).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    expect(membership).toContain('FROM task_lists WHERE')
+    expect(read.startsWith(projection)).toBe(true)
+    expect(count.startsWith('SELECT count(*)')).toBe(true)
+    expect(state.calls.map((call) => call.params)).toEqual([
+      undefined, ['tlst_1', 'org-1', 'usr-1'], ['tlst_1', 'org-1', 2, 1], ['tlst_1', 'org-1'],
+    ])
+    if (kind === 'placements') {
+      expect(read).toContain('row_number() OVER (PARTITION BY task_group_items.group_id ORDER BY task_group_items.position, task_group_items.task_id COLLATE "C")')
+      expect(read).toContain(') AS placement ORDER BY placement.group_id COLLATE "C", placement.position LIMIT $3 OFFSET $4')
+    }
+  })
 
-    answer(null, [])
+  it('pages personal groups including their synthetic default and reads personal placements', async () => {
     await expect(listUserTaskGroups({ orgId: 'org-1', actorId: 'usr-1', query: { offset: '1' } })).resolves.toEqual({ items: [], total: 1 })
     await expect(listUserTaskGroups({ orgId: 'org-1', actorId: 'usr-1', query: {} })).resolves.toEqual({
       items: [{ id: null, scope: 'user', name: '默认分组', position: 0, isDefault: true }], total: 1,
