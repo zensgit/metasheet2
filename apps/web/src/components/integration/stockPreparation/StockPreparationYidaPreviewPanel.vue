@@ -174,7 +174,6 @@ function clearPrivate(): void {
   for (const field of Object.keys(material) as Array<keyof YidaInitializationMaterial>) material[field] = ''
   organizationId.value = ''; reviewRef.value = ''; acknowledged.value = false
   fieldsStale.value = false
-  connectionNotice.value = ''; connectionError.value = ''
 }
 
 // ── server status: read automatically, never a step ─────────────────────────────────────────────────
@@ -205,6 +204,7 @@ function invalidateSession(code?: string): void {
   generation += 1; client?.dispose(); client = null; clearRetry()
   clearPrivate(); state.value = null; commandId.value = null
   busy.value = false; uncertain.value = false; invalidated.value = true; probeErrorCode.value = ''
+  connectionNotice.value = ''; connectionError.value = ''
   errorCode.value = code ?? 'YIDA_INITIALIZATION_SESSION_CHANGED'
 }
 function sessionClient(): ReturnType<typeof createYidaInitializationClient> {
