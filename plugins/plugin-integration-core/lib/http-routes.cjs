@@ -647,6 +647,7 @@ const {
 // 批次标识 (pull batch) BI-1b (register R-65): the lanes helper (switch, band, evaluations) and the status read. NOT the
 // mvp archive's batch identity below — a different concept (design §3.1).
 const pullBatchLanes = require('./stock-preparation-pull-batch-lanes.cjs')
+const { PULL_BATCH_RESPONSE_REASONS } = require('./stock-preparation-pull-batch.cjs')
 const pullBatchStatus = require('./stock-preparation-pull-batch-status.cjs')
 // 批次标识 BI-7 (register R-65): the settings routes' helper (bodies, answers, the in-transaction audit adapter).
 const pullBatchSettings = require('./stock-preparation-pull-batch-settings.cjs')
@@ -2481,17 +2482,67 @@ function logMvpPersistOutcome(logger, status, code = null) {
   }
   const level = outcome === 'fail' ? 'warn' : 'info'
   const message = '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist'
-  const fields = {
+  writeStockPrepDiagnostic(logger, level, message, () => ({
     outcome,
     status,
     code: code === null || MVP_PERSIST_LOGGABLE_CODES.has(code) ? code : ROUTE_FAILURE_UNLISTED_CODE,
-  }
+  }))
+}
+
+function writeStockPrepDiagnostic(logger, level, message, projectFields) {
   try {
-    if (logger === console) console[level](message, fields)
-    else logger?.logWithoutRequestContext?.(level, message, fields)
+    if (logger === console) console[level](message, projectFields())
+    else logger?.logWithoutRequestContext?.(level, message, projectFields())
   } catch {
-    // The archive response stands if the diagnostic logger fails.
+    // Diagnostics never change the operation's response.
   }
+}
+
+// Project only the integers, booleans and known reasons. The full evidence, result and request
+// can contain identifiers, cell values or tokens. Missing measurements are never reported as zero.
+function logPullCounts(logger, operation, result) {
+  writeStockPrepDiagnostic(logger, 'info', '[plugin-integration-core] stock-preparation pull counts', () => pullCountFields(operation, result))
+}
+
+const PULL_OBSERVATION_STATUSES = new Set(['ready', 'manual_confirm_required', 'not_found', 'large_bom_bounded',
+  'suspended', 'recovery_pending', 'review_pending', 'failed', 'succeeded'])
+
+function pullCountFields(operation, result) {
+  const applying = operation === 'apply'
+  const evidence = applying ? result.evidence?.dryRun : result.evidence
+  const plan = evidence?.plan
+  const expansion = evidence?.expansion
+  const fields = { operation }
+  if (PULL_OBSERVATION_STATUSES.has(result.status)) fields.status = result.status
+  if (['expanded', 'failed', 'not_found'].includes(expansion?.status)) fields.expansionStatus = expansion.status
+  const counters = { rowsExpanded: expansion?.rowsExpanded }
+  // A missing source project returns emptyPlan() before the target sheet is read. Its zeroes are
+  // placeholders, even when the top-level recovery status takes precedence over not_found.
+  if (result.status !== 'not_found' && (expansion?.status === 'expanded' || expansion?.status === 'failed')) {
+    const counts = applying ? plan?.counts : result.counts
+    Object.assign(counters, {
+      existingRows: plan?.existingRows, plannedAdd: counts?.add, plannedUpdate: counts?.update,
+      plannedSkip: counts?.skip, plannedInactive: counts?.inactive, plannedManualConfirm: counts?.manual_confirm,
+    })
+  }
+  const batch = result.pullBatch
+  if (applying) {
+    const written = result.apply?.counts
+    Object.assign(counters, {
+      created: written?.created, updated: written?.updated, skipped: written?.skipped,
+      inactive: written?.inactive, held: written?.held, failed: written?.failed,
+      batchNo: batch?.batchNo, stampedRowCount: batch?.createdRowCount,
+    })
+    if (typeof batch?.stamped === 'boolean') fields.stamped = batch.stamped
+  } else if (typeof batch?.wouldStamp === 'boolean') {
+    fields.wouldStamp = batch.wouldStamp
+  }
+  for (const [key, value] of Object.entries(counters)) {
+    if (Number.isSafeInteger(value) && value >= 0) fields[key] = value
+  }
+  const reasons = applying ? PULL_BATCH_RESPONSE_REASONS : pullBatchLanes.PULL_BATCH_PREVIEW_REASONS
+  if (reasons.includes(batch?.reason)) fields.batchReason = batch.reason
+  return fields
 }
 
 /**
@@ -8022,7 +8073,11 @@ function requireStockPreparationAudit() {
   function launchTableActionDryRunJob(ticket, run) {
     return launchDryRunJob({
       ticket,
-      run,
+      async run() {
+        const plan = await run()
+        logPullCounts(routeLogger, 'dry-run-jobs', plan)
+        return plan
+      },
       describeFailure(error) {
         const { status, error: body } = errorResponse(toValuesFreeStockPreparationRouteError(error))
         return { httpStatus: status, ...body }
@@ -9467,6 +9522,7 @@ function requireStockPreparationAudit() {
       // the R67 ④ enqueue handler marked this request and the entry launched the job (202).
       const { data, background } = await governedStockPrepPull(governedPrincipalContextFromRequest(req), { actionId }, null)
       if (background) return sendOk(res, data, 202)
+      logPullCounts(routeLogger, 'dry-run', data)
       return sendOk(res, data)
     },
 
@@ -10046,7 +10102,7 @@ function requireStockPreparationAudit() {
       // against. The panel hands it straight back to step ④; it selects nothing there.
       // #6475 round 2: and WHAT it read, as the content digest (the raw revision is not answered).
       const { sourceContentRevision: appliedSourceContentRevision, ...applyAnswer } = applyResult
-      return sendOk(res, {
+      const response = sendOk(res, {
         ...applyAnswer,
         sourceScopeDigest: stockPreparationSourceScopeDigest({
           tenantId: applyTenantId,
@@ -10055,6 +10111,8 @@ function requireStockPreparationAudit() {
         }),
         sourceContentDigest: stockPreparationSourceContentDigest(appliedSourceContentRevision),
       })
+      if (applyResult.status === 'succeeded') logPullCounts(routeLogger, 'apply', applyResult)
+      return response
     },
 
     async tableActionLargeBomExpansionJobStart(req, res) {
@@ -16291,6 +16349,7 @@ module.exports = {
     ROUTE_FAILURE_LOGGABLE_CODES,
     ROUTE_FAILURE_UNLISTED_CODE,
     loggableRouteFailureCode,
+    logPullCounts,
     publicRunInput,
     redactDeadLetter,
     asSampleLimit,

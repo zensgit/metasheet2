@@ -79,6 +79,9 @@
         {{ checkLine.text }}
         <span v-if="checkLine.next">{{ checkLine.next }}</span>
       </p>
+      <p v-if="checkResult && 'planStatus' in checkResult.detail" class="sp-sync__hint" data-testid="stock-prep-project-sync-check-counts">
+        {{ planCountText(checkResult.detail) }}
+      </p>
     </div>
 
     <!-- R67 ④: 试算 runs as a background job — while it reads PLM this line says so, with the time it
@@ -568,6 +571,12 @@
               data-testid="stock-prep-project-sync-pull-batch-refusal"
               :data-pull-batch-code="row.result.detail.code"
             >{{ reasonText(row.result) }}</span><template v-else>{{ reasonText(row.result) }}</template></small>
+            <small v-if="row.result.id === 'dry-run' && 'planStatus' in row.result.detail" class="sp-sync__hint" data-testid="stock-prep-project-sync-plan-counts">
+              {{ planCountText(row.result.detail) }}
+            </small>
+            <small v-if="row.result.id === 'apply' && 'applyStatus' in row.result.detail" class="sp-sync__hint" data-testid="stock-prep-project-sync-created-count">
+              {{ bi('实际新增', 'Actually created') }} {{ reportedRows(row.result.detail.created) }}
+            </small>
             <small v-if="reasonNext(row.result)" class="sp-sync__next-line" data-testid="stock-prep-project-sync-step-next">
               {{ reasonNext(row.result) }}
             </small>
@@ -1450,6 +1459,9 @@ const checkLine = computed<{ text: string; next: string } | null>(() => {
       next: bi('看上面的分批拉取提示。', 'See the batch-refresh note above.'),
     }
   }
+  if (result.outcome === 'counts_unavailable') {
+    return { text: bi('试算未完整返回变更行数，暂时无法判断是否需要写入。', 'The preview returned incomplete change counts. It is unclear whether a write is needed.'), next: '' }
+  }
   if (result.outcome === 'changes_pending') {
     const planned = result.planned
     const n = planned ? planned.add + planned.update + planned.inactive : 0
@@ -1558,6 +1570,18 @@ function stepIcon(status: StockPreparationProjectSyncStepStatus): string {
   return '○'
 }
 
+function reportedRows(value: string | number | undefined): string {
+  return typeof value === 'number' ? bi(`${value}\u00a0行`, `${value}\u00a0rows`) : bi('未取得计数', 'count unavailable')
+}
+
+function planCountText(detail: StockPreparationProjectSyncStepResult['detail']): string {
+  return [
+    `${detail.planStatus === 'large_bom_bounded' ? bi('来源 BOM 展开（受限预演）', 'Source BOM expanded (bounded preview)') : bi('来源 BOM 展开', 'Source BOM expanded')} ${reportedRows(detail.rowsExpanded)}`,
+    `${bi('目标表本项目已有', 'Existing project rows in target')} ${reportedRows(detail.existingRows)}`,
+    `${bi('计划新增', 'Planned additions')} ${reportedRows(detail.add)}`,
+  ].join(bi('，', ', '))
+}
+
 function reasonText(result: StockPreparationProjectSyncStepResult): string {
   // 批次标识 BI-3 (critic C-5): a pull-batch refusal / run stop reads its own code first (`null` for every other step).
   const pullBatch = stockPrepPullBatchStepPlain(result)
@@ -1638,6 +1662,7 @@ const posture = computed<StockPrepPosture>(() => {
   const missingComponentsCount = missingList && hasMissingComponents(missingList) ? effectiveDistinctCount(missingList) : 0
   return stockPrepPosture({
     busy: busy.value,
+    progressUnknown: value.verdict === 'write_counts_unavailable',
     pendingDecisionCount,
     missingComponentsCount,
     pulledRowCount: showsSheetLink.value ? 1 : 0,
@@ -1661,15 +1686,21 @@ const showsLargeBomPull = computed<boolean>(() => {
 const countsSentence = computed<string>(() => {
   const planned = report.value?.planned
   if (!planned) return ''
+  const detail = report.value?.steps.find(step => step.id === 'dry-run')?.detail
   const parts: string[] = []
-  if (planned.add > 0) parts.push(bi(`新增 ${planned.add} 行`, `${planned.add} rows added`))
-  if (planned.update > 0) parts.push(bi(`更新 ${planned.update} 行`, `${planned.update} rows updated`))
-  if (planned.skip > 0) parts.push(bi(`${planned.skip} 行已经是最新的`, `${planned.skip} rows already current`))
-  if (planned.inactive > 0) parts.push(bi(`${planned.inactive} 行在源头没有了`, `${planned.inactive} rows gone from the source`))
-  if (planned.manualConfirm > 0) {
+  if (detail?.add !== undefined && planned.add > 0) parts.push(bi(`新增 ${planned.add} 行`, `${planned.add} rows added`))
+  if (detail?.update !== undefined && planned.update > 0) parts.push(bi(`更新 ${planned.update} 行`, `${planned.update} rows updated`))
+  if (detail?.skip !== undefined && planned.skip > 0) parts.push(bi(`${planned.skip} 行已经是最新的`, `${planned.skip} rows already current`))
+  if (detail?.inactive !== undefined && planned.inactive > 0) parts.push(bi(`${planned.inactive} 行在源头没有了`, `${planned.inactive} rows gone from the source`))
+  if (detail?.manualConfirm !== undefined && planned.manualConfirm > 0) {
     parts.push(bi(`${planned.manualConfirm} 行需要人工确认`, `${planned.manualConfirm} rows need a person to confirm`))
   }
-  if (parts.length === 0) return bi('这次试算没有需要改动的行。', 'The plan found nothing to change.')
+  if (parts.length === 0) {
+    if (!detail || ['add', 'update', 'inactive', 'manualConfirm'].some(key => detail[key] === undefined)) {
+      return bi('试算未完整返回变更行数。', 'The preview returned incomplete change counts.')
+    }
+    return bi('这次试算没有需要改动的行。', 'The plan found nothing to change.')
+  }
   return bi(`这次试算:${parts.join('、')}。`, `This plan: ${parts.join(', ')}.`)
 })
 

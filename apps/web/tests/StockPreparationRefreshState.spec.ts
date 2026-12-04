@@ -696,6 +696,19 @@ describe('PS — projectSync learns the batch refresh (W4)', () => {
     }
   })
 
+  it('keeps a preview-only source count when write counts are missing and does not claim the target is settled', async () => {
+    const api = syncApi({ dryRun: vi.fn().mockResolvedValue({
+      status: 'ready', canApply: true, dryRunToken: 'tok_syn',
+      evidence: { expansion: { rowsExpanded: 12 }, plan: { existingRows: 4 } },
+    }) })
+    const check = await runStockPreparationSettlementCheck(api, SYN_PROJECT)
+    expect(check.outcome).toBe('counts_unavailable')
+    expect(check.detail).toMatchObject({ rowsExpanded: 12, existingRows: 4 })
+    expect(check.detail).not.toHaveProperty('add')
+    expect(api.dryRun).toHaveBeenCalledTimes(1)
+    expect(api.apply).not.toHaveBeenCalled()
+  })
+
   it('RS-DRYRUN (PR-9): every dry-run status the server can answer is in the web vocabulary, and nothing else is', () => {
     const live = serverDryRunStatuses()
     expect(live).toEqual(expect.arrayContaining(['ready', 'manual_confirm_required', 'suspended', 'recovery_pending', 'review_pending']))

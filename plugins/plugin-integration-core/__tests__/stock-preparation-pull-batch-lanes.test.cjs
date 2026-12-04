@@ -107,7 +107,7 @@ function untouchableStore() {
  * 'untouchable', or null (no store service). `band`: whether the band is installed on the seeded sheet (`'one'` = only
  * 本次拉取). `bandless`: the host's getFieldId answers no id for the band (the derivation degrades to "no band").
  */
-function mount({ ledger = 'real', band = true, sheet = 'born_empty', bandless = false, computed = false, wrapStore = null } = {}) {
+function mount({ ledger = 'real', band = true, sheet = 'born_empty', bandless = false, computed = false, wrapStore = null, logger } = {}) {
   const clock = pbKit.createClock('2026-11-08T01:00:00.000Z')
   const ledgerDb = pbKit.createFakePullBatchDb({ clock })
   const lockEnv = lockKit.createInMemoryProjectWriteLock()
@@ -128,6 +128,7 @@ function mount({ ledger = 'real', band = true, sheet = 'born_empty', bandless = 
   const h = harness.mountProjectSheetRoutes({
     tenantId: TENANT,
     projectNo: PROJECT,
+    logger,
     serviceExtras: { stockPreparationProjectWriteLock: lockEnv.lock, ...(store ? { stockPreparationPullBatchStore: store } : {}) },
   })
   const seeded = h.seedRegistryRow(PROJECT)
@@ -330,7 +331,12 @@ function addSecondPart(h) {
 }
 
 test('LN-05 ON, ready: the create leg stamps both physical cells; finished by value; no_creates opens nothing; a later new part is 第2批 / 第2批 and the batch-1 row keeps 第1批', async () => {
-  const h = mount()
+  const observations = []
+  const h = mount({ logger: { info() {}, warn() {}, error() {}, logWithoutRequestContext(level, message, fields) {
+    assert.equal(level, 'info')
+    assert.equal(message, '[plugin-integration-core] stock-preparation pull counts')
+    observations.push(fields)
+  } } })
   try {
     await withSwitch('true', async () => {
       const first = await pull(h)
@@ -360,6 +366,15 @@ test('LN-05 ON, ready: the create leg stamps both physical cells; finished by va
       const byPart = new Map(rows.map((entry) => [entry.data[h.physical('componentSourceId')], entry.data]))
       assert.deepEqual([byPart.get('PART-SYN')[h.physical('firstPullBatch')], byPart.get('PART-SYN')[h.physical('pullBatch')]], ['第1批（2026-11-08）', '第1批（2026-11-08）'])
       assert.deepEqual([byPart.get('PART-SYN2')[h.physical('firstPullBatch')], byPart.get('PART-SYN2')[h.physical('pullBatch')]], ['第2批（2026-11-09）', '第2批（2026-11-09）'])
+      const expected = []
+      for (const [expanded, existing, added, skipped, batchNo] of [[1, 0, 1, 0, 1], [1, 1, 0, 1, null], [2, 1, 1, 1, 2]]) {
+        const plan = { expansionStatus: 'expanded', rowsExpanded: expanded, existingRows: existing, plannedAdd: added, plannedSkip: skipped,
+          plannedUpdate: 0, plannedInactive: 0, plannedManualConfirm: 0 }
+        expected.push({ operation: 'dry-run', status: 'ready', ...plan, wouldStamp: true })
+        expected.push({ operation: 'apply', status: 'succeeded', ...plan, created: added, skipped, updated: 0, inactive: 0, failed: 0, held: 0,
+          ...(batchNo === null ? { stamped: false, batchReason: 'no_creates' } : { stamped: true, batchNo, stampedRowCount: added }) })
+      }
+      assert.deepEqual(observations, expected)
     })
   } finally { h.restore() }
 })
@@ -1035,7 +1050,10 @@ test('LN-26 (MF-5) the defensive guards: a probed id that is not the derived phy
   }
   // (b) LN:445 (critic M11) — a project the source does not know: the dry-run answers NO pullBatch key while ON.
   {
-    const h = mount()
+    const observations = []
+    const h = mount({ logger: { info() {}, warn() {}, error() {}, logWithoutRequestContext(_level, _message, fields) {
+      observations.push(fields)
+    } } })
     try {
       const read = h.source.adapter.read
       h.source.adapter.read = async (input = {}) => {
@@ -1048,6 +1066,7 @@ test('LN-26 (MF-5) the defensive guards: a probed id that is not the derived phy
         assert.equal(dry.statusCode, 200, JSON.stringify(dry.body))
         assert.equal(dry.body.data.status, 'not_found', 'calibration: the source does not know the project')
         assert.equal(hasKeyDeep(dry.body, 'pullBatch'), false, 'no stanza for a project the source does not have')
+        assert.deepEqual(observations, [{ operation: 'dry-run', status: 'not_found', expansionStatus: 'not_found', rowsExpanded: 0 }])
       })
       assert.deepEqual(h.ledgerDb.log, [], 'no ledger IO')
     } finally { h.restore() }
