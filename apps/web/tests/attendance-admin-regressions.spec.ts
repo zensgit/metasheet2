@@ -7689,6 +7689,8 @@ describe('Attendance admin regressions', () => {
     const section = container!.querySelector<HTMLElement>('[data-attendance-comprehensive-hours-preview]')
     expect(section).toBeTruthy()
     expect(window.getComputedStyle(section!).display).not.toBe('none')
+    expect(section!.querySelector('label[for="attendance-comprehensive-hours-cap-hours"]')?.textContent)
+      .toContain('Compare each employee’s total with the cap in minutes shown in the results table. A total that exactly matches that number of minutes is within the cap.')
 
     expect(section!.querySelector('[data-attendance-comprehensive-hours-empty]')?.textContent).toContain('Not previewed yet')
     expect(section!.querySelector('[data-attendance-comprehensive-hours-aggregate]')).toBeNull()

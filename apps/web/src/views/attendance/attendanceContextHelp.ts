@@ -161,12 +161,20 @@ function buildSetupWizardEntries(tr: TranslateFn): AttendanceContextHelpEntry[] 
     ]),
     saveImpactEntry(tr, [
       tr(
-        'Opening or applying a template only fills the group/shift forms in memory — nothing is written yet. Every write still goes through that form\'s own preview, then confirm, then save, and only ever affects the attendance group you actually save.',
-        '打开或应用模板仅在内存中预填考勤组/班次表单——此时尚未写入任何内容。所有写入仍按各自表单原有的「预览 → 确认 → 保存」顺序进行，且只影响您实际保存的那个考勤组。',
+        'Review the prefilled settings and save them in the relevant form to apply them. Create the group first. Add existing employees under Attendance personnel, or select the group when creating a new employee. Check the saved member list.',
+        '模板预填后，在对应表单核对并保存，设置才会生效。先创建考勤组。已有员工可在「考勤人员」加入，新员工可在创建用户时选组。保存后核对成员名单。',
       ),
       tr(
-        'This wizard never silently turns on a feature flag or notifies real people on your behalf — activation always needs an explicit save on the canonical form.',
-        '本向导不会替您静默开启任何 feature flag 或通知真实人员——启用始终需要在各自表单上显式保存。',
+        'If you select a default shift when creating an employee, enter its start date. The shift is already assigned. Check the employee’s first scheduled workday in the calendar.',
+        '创建用户时若选了默认班次，请填写生效日期。保存后该员工已有排班，打开排班日历核对生效后的首个工作日即可。',
+      ),
+      tr(
+        'If you selected only the group and the employee works a fixed schedule, open Attendance time. Check the shift time zone, paid segments, working days and effective dates. Preview the employees and conflicts, then apply the schedule.',
+        '若只选了考勤组，固定班制员工还需要排班。在「考勤时间」核对班次时区、计薪时段、工作日和生效日期，预览涉及的员工及冲突，再应用排班。',
+      ),
+      tr(
+        'Before enabling a makeup approval flow, check its organization, request type and approver. Employees in other attendance groups in the same organization can also match it.',
+        '启用补卡审批流前，核对组织、申请类型和审批人。同组织其他考勤组的同类申请也可能进入该流程。',
       ),
     ]),
   ]
@@ -258,8 +266,8 @@ function buildSelfRequestCenterEntries(tr: TranslateFn): AttendanceContextHelpEn
       tr,
       [
         tr(
-          'Not sure why a day looks flagged? Open the read-only decision trace to see the exact evidence behind it before filing a request.',
-          '不确定某天为何被标记？提交申请前，可先打开只读的决策轨迹查看背后的确切依据。',
+          'Check the missing punch in the decision trace. In the request, confirm the work date and shift time zone, then enter the missing check-in or check-out time. After approval, check that day’s punch times and work minutes in the report.',
+          '先在「决策轨迹」核对缺的是哪次卡。申请时核对工作日期和班次时区，填写缺失的上班或下班时间。审批通过后，再到报表核对当天的打卡时间和工时。',
         ),
       ],
       {
