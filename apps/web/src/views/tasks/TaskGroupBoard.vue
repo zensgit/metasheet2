@@ -323,6 +323,7 @@ import {
 
 const props = defineProps<{
   scope: TaskGroupScope
+  identityHolds: () => boolean
   /** The list every list-scope request goes to (the page's route id). */
   listId?: string
   /** The rows, in the server's order. */
@@ -460,6 +461,7 @@ const createErrorMessage = computed<string | null>(() => {
 /** The token of a write allowed to start now, or `null` while another write is in flight. */
 function beginWrite(): number | null {
   if (props.pending || writing) return null
+  if (!props.identityHolds()) return null
   writing = true
   emit('update:pending', true)
   banner.value = null

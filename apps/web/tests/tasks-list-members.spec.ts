@@ -1796,6 +1796,43 @@ function expectSecondRoster(el: HTMLElement): void {
   expect(errorSpots(el)).toEqual({})
 }
 
+describe('members dialog — first action after an account switch', () => {
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  it('does not leave with the previous reader’s member id when confirmation detects a silent switch', async () => {
+    const first = fakeToken({ sub: 'u2' })
+    signIn(first)
+    viewAs('u2', { myRole: 'edit' })
+    const el = await openDialog()
+    await click(el, 'tasks-list-leave')
+    must(el, 'tasks-list-leave-confirm')
+    serveTwoReaders(true)
+    signIn(TOKEN_B)
+    await click(el, 'tasks-list-leave-confirm-yes')
+    expect(writes()).toEqual([])
+    expect(router!.currentRoute.value.path).toBe('/task-lists/tl_1')
+    expectSecondRoster(el)
+    expect(shown(el, 'tasks-list-leave-confirm')).toBeNull()
+  })
+
+  it.each([
+    { createdBy: 'u9', archive: true, leave: false },
+    { createdBy: 'u8', archive: false, leave: true },
+  ])('looks up the new reader when the list creator is $createdBy so archive and leave follow their identity', async ({ createdBy, archive, leave }) => {
+    signIn(TOKEN_A)
+    viewAs('u1', { ownerId: 'u8', createdBy: 'u8', myRole: 'read' }, [['u8', 'owner'], ['u1', 'read']])
+    const el = await openDialog()
+    expect(shown(el, 'tasks-list-detail-archive')).toBeNull()
+    viewAs('u9', { ownerId: 'u8', createdBy, myRole: 'read' }, [['u8', 'owner'], ['u9', 'read']])
+    signInHere(TOKEN_B)
+    await flush()
+    expect(rows(el)).toEqual([['u8', 'owner'], ['u9', 'read']])
+    expect(shown(el, 'tasks-list-detail-archive') !== null).toBe(archive)
+    expect(dialogControls(el)).toEqual({ add: false, leave })
+    expect(h_.getCurrentUserId).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('members dialog — names', () => {
   it("the rows, the row controls' names and the transfer prompt show the names; a member the lookup leaves out shows the id", async () => {
     h_.peopleReply.mockImplementation(() => named([['u1', '张三'], ['u2', '李四']]))

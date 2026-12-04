@@ -128,6 +128,7 @@
               :unavailable="groupsResult.kind === 'unavailable' || placementsResult.kind === 'unavailable'"
               :truncated="boardTruncated"
               :can-manage="canManage"
+              :identity-holds="actorNames.identityHolds"
               :reload="reloadBoard"
               flat-testid="tasks-list-detail-items"
               row-testid="tasks-list-detail-item"

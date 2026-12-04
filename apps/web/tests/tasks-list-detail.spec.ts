@@ -2320,6 +2320,26 @@ describe('creating a task in the current list', () => {
     expect(writeBodies()).toEqual([createWrite, addWrite])
   })
 
+  it('removes a same-account add retry on quiet downgrade and leaves a fresh form when edit access returns', async () => {
+    lists.tl_1.myRole = 'edit'
+    h_.addItemReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    expectRetryOffer(el)
+    expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+    lists.tl_1.myRole = 'read'
+    await click(el, 'tasks-groups-refresh')
+    expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('read')
+    expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+    expect(shown(el, 'list-create-form')).toBeNull()
+    lists.tl_1.myRole = 'edit'
+    await click(el, 'tasks-groups-refresh')
+    expect(titleInput(el).readOnly).toBe(false)
+    expect(titleInput(el).value).toBe('')
+    expect(shown(el, 'list-create-message')).toBeNull()
+    expect(writeBodies()).toEqual([createWrite, addWrite])
+  })
+
   it('preserves a later rename error when the refreshed role becomes read-only', async () => {
     lists.tl_1.myRole = 'edit'
     h_.addItemReply.mockResolvedValueOnce(jsonResponse(403, {}))
@@ -2588,6 +2608,70 @@ describe('creating a task in the current list', () => {
 
     beforeEach(() => { signIn('viewer') })
     afterEach(() => { localStorage.removeItem('auth_token') })
+
+    it('discards a late quiet rename read before applying the old role and reloads every board resource for the new reader', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      const late = deferred<Response>()
+      const newList = deferred<Response>()
+      h_.listReply.mockReturnValueOnce(late.promise).mockReturnValueOnce(newList.promise)
+      await rename(el, 'Renamed by A')
+      expect(listReads()).toBe(2)
+      const callsBeforeSwitch = fetchCalls().length
+      items.tl_1 = [item('new-task', 'Visible to B')]
+      signIn('other')
+      late.resolve(jsonResponse(200, listBody('tl_1', { name: 'Late A name', myRole: 'read' })))
+      await flush()
+      expect(el.textContent).not.toContain('Late A name')
+      expect(shown(el, 'tasks-list-detail-role')).toBeNull()
+      expect(fetchCalls().slice(callsBeforeSwitch).map(([path]) => path.split('?')[0]).sort()).toEqual([
+        '/api/task-lists/tl_1', '/api/task-lists/tl_1/group-items', '/api/task-lists/tl_1/groups', '/api/task-lists/tl_1/items',
+      ])
+      newList.resolve(jsonResponse(200, listBody('tl_1', { name: 'B list', myRole: 'edit' })))
+      await flush()
+      expect(text(el, 'tasks-list-detail-title')).toBe('B list')
+      expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('edit')
+      expect(itemRows(el)).toEqual([['new-task', 'Visible to B']])
+      expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+      expect(shown(el, 'list-create-message')).toBeNull()
+      expect(titleInput(el).readOnly).toBe(false)
+    })
+
+    it('keeps the new creator’s add retry and banner when a late read-only refresh returns for the old account', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      const late = deferred<Response>()
+      h_.listReply.mockReturnValueOnce(late.promise)
+      await click(el, 'tasks-groups-refresh')
+      expect(listReads()).toBe(2)
+      lists.tl_1 = listBody('tl_1', { name: 'B list', myRole: 'edit' })
+      signIn('other')
+      notifyAuthPrincipalChange()
+      await flush()
+      expect(listReads()).toBe(3)
+      h_.addItemReply.mockResolvedValueOnce(jsonResponse(403, {}))
+      await start(el)
+      expectRetryOffer(el)
+      expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+      late.resolve(jsonResponse(200, listBody('tl_1', { name: 'Late A name', myRole: 'read' })))
+      await flush()
+      expect(text(el, 'tasks-list-detail-title')).toBe('B list')
+      expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('edit')
+      expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+      expectRetryOffer(el)
+      expect(writeBodies()).toEqual([createWrite, addWrite])
+    })
+
+    it('clears the previous account’s missing organization after a switch to a ready list reader', async () => {
+      h_.itemsReply.mockResolvedValueOnce(jsonResponse(200, { items: [], degraded: true, reason: 'org_missing' }))
+      const el = await mountAt('/task-lists/tl_1')
+      must(el, 'tasks-view-org-missing')
+      lists.tl_1 = listBody('tl_1', { name: 'B list', myRole: 'read' })
+      signIn('other')
+      notifyAuthPrincipalChange()
+      await flush()
+      expect(shown(el, 'tasks-view-org-missing')).toBeNull()
+      expect(text(el, 'tasks-list-detail-title')).toBe('B list')
+      expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('read')
+    })
 
     it('drops an in-flight creation after switching away and back before the answer', async () => {
       const create = deferred<Response>()

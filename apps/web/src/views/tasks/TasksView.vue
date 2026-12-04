@@ -728,6 +728,7 @@
               :rows-filtered="currentStatus !== 'all' || activeSearch !== ''"
               :rows-searched="activeSearch !== ''"
               :rows-truncated="listResult.truncated"
+              :identity-holds="peopleIdentityHolds"
               :reload-items="reloadListQuietly"
               @org-missing="onListsOrgMissing"
             >
@@ -1613,7 +1614,10 @@ async function onCreate(): Promise<void> {
     // in the input invites a duplicate submit next time the viewer is back on the list) and still
     // notifies the badge bus; it just has no current list to reload.
     if (!peopleIdentityHolds() || reader !== peopleIdentitySwitches) {
-      if (result.kind === 'ok') notifyTasksChanged()
+      if (result.kind === 'ok') {
+        clearCreateForm()
+        notifyTasksChanged()
+      }
       return
     }
     if (page !== listPageToken) {
