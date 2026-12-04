@@ -69,6 +69,7 @@ const h_ = vi.hoisted(() => ({
 
 vi.mock('../src/utils/api', () => ({
   apiFetch: h_.apiFetch,
+  authHeaders: () => ({}),
 }))
 
 vi.mock('../src/tasks/tasksContext', () => ({
@@ -1564,6 +1565,23 @@ describe('/tasks — drag and drop (design §6.2)', () => {
     const after = dragEvent('dragover')
     rowOf(el, 't1').dispatchEvent(after)
     expect(after.defaultPrevented).toBe(false)
+  })
+})
+
+describe('group writes across accounts', () => {
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  it.each(['/tasks', '/task-lists/tl_1'])('does not submit the old group draft when %s detects a silent switch', async (path) => {
+    localStorage.setItem('auth_token', 'group-reader-a')
+    const el = await mountAt(path)
+    await typeInto(must(el, 'tasks-groups-create-input'), 'A group')
+    const readPath = path === '/tasks' ? USER_GROUPS : listGroupsRead()
+    const readsBefore = reads(readPath)
+    localStorage.setItem('auth_token', 'group-reader-b')
+    await submit(must(el, 'tasks-groups-create-form'))
+    expect(writes()).toEqual([])
+    expect(reads(readPath)).toBe(readsBefore + 1)
+    expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe('')
   })
 })
 

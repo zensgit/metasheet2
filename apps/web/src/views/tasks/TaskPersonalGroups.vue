@@ -10,6 +10,7 @@
     :rows-filtered="rowsFiltered === true && rowsTruncated !== true"
     :rows-searched="rowsSearched"
     :can-manage="true"
+    :identity-holds="identityHolds"
     :reload="reload"
     flat-testid="tasks-list"
     row-testid="tasks-list-item"
@@ -41,6 +42,7 @@ import TaskGroupBoard from './TaskGroupBoard.vue'
 import { listUserGroupItems, listUserGroups, type TaskGroup, type TaskListItem, type TaskPlacement } from '../../tasks/tasksApi'
 
 const props = defineProps<{
+  identityHolds: () => boolean
   /** The assigned view's rows, in the server's order. */
   items: TaskListItem[]
   /** TasksView's quiet re-read of the assigned view's rows. */

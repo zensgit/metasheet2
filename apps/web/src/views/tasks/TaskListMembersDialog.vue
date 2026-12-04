@@ -475,7 +475,7 @@ function writeAccountHolds(): boolean {
 /** The token of a write allowed to start now, or `null` while another write is in flight. */
 function beginWrite(): number | null {
   if (props.pending || writing) return null
-  memberNames.identityHolds()
+  if (!memberNames.identityHolds()) return null
   writeIdentitySwitches = memberNames.identitySwitches()
   writing = true
   const active = document.activeElement
