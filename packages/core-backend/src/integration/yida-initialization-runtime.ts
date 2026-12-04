@@ -128,9 +128,11 @@ function captureInput(value: unknown): YidaInitializationInput {
   }
   const draft = record(row.draft, ['config', 'rowsText', 'allocation'])
   if (typeof draft.rowsText !== 'string' || Buffer.byteLength(draft.rowsText, 'utf8') > 128 * 1024) fail('INPUT')
-  const attestation = record(row.attestation, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'])
+  const requiredAttestationKeys = ['kind', 'reviewRef', 'executionIdentity']
+  const attestation = record(row.attestation, [...requiredAttestationKeys, 'organizationId'], requiredAttestationKeys)
   if (attestation.kind !== 'owner-reviewed-target' || attestation.executionIdentity !== material.userId) fail('INPUT')
-  for (const key of ['reviewRef', 'organizationId', 'executionIdentity']) id(attestation[key])
+  for (const key of ['reviewRef', 'executionIdentity']) id(attestation[key])
+  if (Object.hasOwn(attestation, 'organizationId')) id(attestation.organizationId)
   return snapshot({ commandId: command(row.commandId), material, draft, attestation }) as YidaInitializationInput
 }
 function signal(value: unknown): AbortSignal | undefined {
