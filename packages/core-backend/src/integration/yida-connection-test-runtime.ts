@@ -262,7 +262,12 @@ function logResult(outcome: YidaConnectionTestOutcome, formRead: YidaFormReadVie
   } catch { /* diagnostic only */ }
 }
 type Run = { controller: AbortController; pending: Promise<unknown>; dependencies: Set<Promise<unknown>> }
-type VerifiedFormRead = { fingerprint: string; fieldIds: ReadonlySet<string> }
+// The four-step configuration accepts these top-level controls (see web yidaSetupMapping.ts).
+const writableComponents = new Map<string, string>([
+  ['TextField', 'text'], ['TextareaField', 'text'], ['NumberField', 'number'],
+  ['SelectField', 'select'], ['RadioField', 'radio'],
+])
+type VerifiedFormRead = { fingerprint: string; controlsByFieldId: ReadonlyMap<string, string> }
 type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBinding['createConnectionProbe']; runs: Set<Run>;
   verifiedFormRead?: VerifiedFormRead; draining?: Promise<void> }
 
@@ -419,9 +424,14 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           }
           checkpoint()
           if (input.form && formRead?.outcome === 'ok' && formFieldsEnabled()) {
+            const controlsByFieldId = new Map<string, string>()
+            for (const field of formRead.fields) {
+              const control = writableComponents.get(field.componentName)
+              if (field.parentId === null && control !== undefined) controlsByFieldId.set(field.fieldId, control)
+            }
             state.verifiedFormRead = {
               fingerprint: formReadFingerprint(actor, input, input.form),
-              fieldIds: new Set(formRead.fields.filter(field => field.parentId === null).map(field => field.fieldId)),
+              controlsByFieldId,
             }
           }
           logResult(outcome, formRead)
@@ -476,16 +486,21 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
         const material = record(input.material, ['appKey', 'appSecret', 'systemToken', 'userId'])
         const config = (input.draft as { config?: {
           target?: { appType?: unknown; formUuid?: unknown }
-          fieldMap?: Array<{ target?: unknown }>
-          fieldCatalog?: Array<{ id?: unknown }>
+          fieldMap?: Array<{ target?: unknown; type?: unknown }>
+          fieldCatalog?: Array<{ id?: unknown; control?: unknown }>
         } }).config
         const candidate = captureInput({
           commandId: input.commandId, mode: 'candidate', material: { appKey: material.appKey, appSecret: material.appSecret },
           form: { appType: config?.target?.appType, formUuid: config?.target?.formUuid, systemToken: material.systemToken, userId: material.userId },
         })
         return candidate.form !== undefined && verified.fingerprint === formReadFingerprint(actor, candidate, candidate.form)
-          && Array.isArray(config?.fieldMap) && config.fieldMap.every(field => typeof field?.target === 'string' && verified.fieldIds.has(field.target))
-          && Array.isArray(config?.fieldCatalog) && config.fieldCatalog.every(field => typeof field?.id === 'string' && verified.fieldIds.has(field.id))
+          && Array.isArray(config?.fieldMap) && config.fieldMap.every(field => {
+            if (typeof field?.target !== 'string') return false
+            const control = verified.controlsByFieldId.get(field.target)
+            return control !== undefined && field.type === (control === 'number' ? 'number' : 'string')
+          })
+          && Array.isArray(config?.fieldCatalog) && config.fieldCatalog.every(field =>
+            typeof field?.id === 'string' && typeof field.control === 'string' && verified.controlsByFieldId.get(field.id) === field.control)
       } catch { return false }
     },
     // Values-free display bit for a reply the caller already authorized. Same exact-literal source as
