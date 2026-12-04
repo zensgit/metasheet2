@@ -36,6 +36,9 @@ import { createApp, defineComponent, h, nextTick, provide, ref, type App as VueA
 import { ApprovalApiError } from '../src/approvals/api'
 import { useAuth } from '../src/composables/useAuth'
 import { useLocale } from '../src/composables/useLocale'
+import { presentDefaultCatalogFormPreview } from '../src/approvals/defaultCatalogFormPreview'
+import ApprovalDefaultCatalogFormPreview from '../src/views/approval/ApprovalDefaultCatalogFormPreview.vue'
+import { EN, ZH } from '../src/views/approval/templateCenterLabels'
 import type { ApprovalTemplateGroupDTO, ApprovalTemplateGroupReorderResultDTO } from '../src/types/approval'
 
 const listApprovalTemplateGroupsSpy = vi.fn<[], Promise<ApprovalTemplateGroupDTO[]>>()
@@ -1270,5 +1273,146 @@ describe('TemplateGroupSections — request algebra guard (rapid org switch)', (
     await flushUi()
     expect(container!.textContent).not.toContain('Previous Identity Group')
     expect(container!.querySelector('[data-testid="template-group-sections-error"]')).toBeNull()
+  })
+})
+
+
+// W3-2A r2: static form previews, isolated from catalog loading and page integration.
+describe('default catalog purchase and expense previews', () => {
+  let app: VueApp<Element> | null = null
+  let container: HTMLDivElement
+
+  beforeEach(() => {
+    useLocale().setLocale('zh-CN')
+    vi.clearAllMocks()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    app = null
+    container.remove()
+    vi.unstubAllGlobals()
+  })
+
+  function mountPreview() {
+    app = createApp(ApprovalDefaultCatalogFormPreview)
+    app.mount(container)
+  }
+
+  it.each([
+    {
+      key: 'purchase.request',
+      fields: ['purchase_type', 'supplier', 'amount', 'budget_owner', 'purchase_items', 'reason'],
+      columns: ['name', 'spec', 'quantity', 'unit_price', 'amount', 'note'],
+      roles: ['Budget owner', 'Direct manager', 'Department head'],
+    },
+    {
+      key: 'reimbursement.expense',
+      fields: ['expense_type', 'expense_date', 'amount', 'expense_items', 'reason'],
+      columns: ['item', 'category', 'amount', 'note'],
+      roles: ['Direct manager', 'Second-level manager'],
+    },
+  ])('preserves the basic preset fields, detail columns and role order for $key', ({ key, fields, columns, roles }) => {
+    const form = presentDefaultCatalogFormPreview(EN).forms.find((entry) => entry.builtinKey === key)!
+    expect(form.fields.map((field) => field.key)).toEqual(fields)
+    expect(form.detail.columns.map((column) => column.key)).toEqual(columns)
+    expect(form.roles.map((role) => role.label)).toEqual(roles)
+    expect(form.roles.map((role) => role.order)).toEqual(roles.map((_, index) => index + 1))
+    expect(form.roles.every((role) => role.bindingLabel === 'Needs configuration')).toBe(true)
+  })
+
+  it('shows only display sums for the synthetic detail rows, without a currency or fixed precision', () => {
+    const view = presentDefaultCatalogFormPreview(EN)
+    const [purchase, expense] = view.forms
+    const values = (form: typeof purchase) => form.lines.map((line) =>
+      Object.fromEntries(line.cells.map((cell) => [cell.key, cell.value])),
+    )
+    expect(values(purchase)).toEqual([
+      { name: 'Sample item A', spec: '—', quantity: '2', unit_price: '120', amount: '240', note: '—' },
+      { name: 'Sample item B', spec: '—', quantity: '3', unit_price: '80', amount: '240', note: '—' },
+    ])
+    expect(purchase.total).toBe('480')
+    expect(values(expense)).toEqual([
+      { item: 'Sample expense A', category: 'Office', amount: '120', note: '—' },
+      { item: 'Sample expense B', category: 'Office', amount: '80', note: '—' },
+    ])
+    expect(expense.total).toBe('200')
+    expect(view.unitLabel).toBe('Amount unit needs configuration')
+  })
+
+  it.each([
+    {
+      locale: 'zh-CN', titles: ['采购申请', '费用报销'], unit: '金额单位待配置',
+      purchaseFields: ['采购类型', '供应商', '预算金额', '预算负责人', '采购明细', '采购说明'],
+      expenseFields: ['费用类型', '费用日期', '报销金额', '报销明细', '报销说明'],
+      purchaseColumns: ['物品或服务', '规格', '数量', '单价', '小计', '备注'],
+      expenseColumns: ['项目', '类别', '分项金额', '备注'],
+      purchaseRoles: ['预算负责人', '直属上级', '部门主管'], expenseRoles: ['直属上级', '上两级经理'],
+      total: '合计', pending: '待配置', sample: '静态示例，仅供预览；合计不用于实际审批。金额单位与精度待配置。',
+      effects: ['内部采购审批，不生成订单或付款，也不写外部系统。', '内部报销审核，不表示已经付款，也不产生外部付款。'],
+    },
+    {
+      locale: 'en', titles: ['Purchase request', 'Expense'], unit: 'Amount unit needs configuration',
+      purchaseFields: ['Purchase type', 'Supplier', 'Budget amount', 'Budget owner', 'Purchase detail', 'Purchase description'],
+      expenseFields: ['Expense type', 'Expense date', 'Reimbursement amount', 'Expense detail', 'Expense description'],
+      purchaseColumns: ['Item or service', 'Specification', 'Quantity', 'Unit price', 'Subtotal', 'Note'],
+      expenseColumns: ['Item', 'Category', 'Line amount', 'Note'],
+      purchaseRoles: ['Budget owner', 'Direct manager', 'Department head'], expenseRoles: ['Direct manager', 'Second-level manager'],
+      total: 'Total', pending: 'Needs configuration',
+      sample: 'Static examples for preview only; totals are not used for actual approvals. Amount unit and precision need configuration.',
+      effects: ['Internal purchase approval only. It does not create an order, a payment, or an external write.', 'Internal expense review only. It does not mean the money was paid and it does not create an external payment.'],
+    },
+  ])('renders both complete forms with pending units and internal effects in $locale', (expected) => {
+    useLocale().setLocale(expected.locale)
+    mountPreview()
+    const forms = Array.from(container.querySelectorAll('article'))
+    expect(forms.map((form) => form.querySelector('h3')?.textContent)).toEqual(expected.titles)
+    expect(container.textContent).toContain(expected.sample)
+    forms.forEach((form, index) => {
+      const texts = (selector: string) => Array.from(form.querySelectorAll(selector)).map((el) => el.textContent?.trim())
+      expect(texts('[data-testid="catalog-preview-field"]')).toEqual(index === 0 ? expected.purchaseFields : expected.expenseFields)
+      expect(texts('thead th')).toEqual(index === 0 ? expected.purchaseColumns : expected.expenseColumns)
+      expect(texts('[data-testid="catalog-preview-role-label"]')).toEqual(index === 0 ? expected.purchaseRoles : expected.expenseRoles)
+      expect(texts('[data-testid="catalog-preview-role-binding"]')).toEqual(
+        (index === 0 ? expected.purchaseRoles : expected.expenseRoles).map(() => expected.pending),
+      )
+      expect(texts('[data-testid="catalog-preview-unit-pending"]')).toEqual([expected.unit])
+      expect(texts('[data-testid="catalog-preview-effect"]')).toEqual([expected.effects[index]])
+      expect(form.querySelector('tbody')?.querySelectorAll('tr')).toHaveLength(2)
+      expect(texts('[data-testid="catalog-preview-total"]')).toEqual([`${expected.total} ${index === 0 ? '480' : '200'}`])
+    })
+    if (expected.locale === 'en') expect(container.textContent).not.toMatch(/[㐀-鿿]/)
+    expect(container.textContent).not.toMatch(/\b(?:CNY|USD|TWD|RMB|EUR)\b|[$¥￥€]/)
+  })
+
+  it('updates the full preview on a locale change without loading data or offering a write action', async () => {
+    const fetchSpy = vi.fn(() => { throw new Error('Preview must not fetch') })
+    vi.stubGlobal('fetch', fetchSpy)
+    mountPreview()
+    expect(container.textContent).toContain('金额单位待配置')
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(container.textContent).not.toMatch(/[㐀-鿿]/)
+    expect(container.textContent).toContain('Amount unit needs configuration')
+    expect(container.textContent).toContain('Sample item A')
+    expect(container.textContent).toContain('Second-level manager')
+    expect(container.querySelectorAll('button, input, select, form')).toHaveLength(0)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(httpMocks.apiFetch).not.toHaveBeenCalled()
+    expect(httpMocks.apiGet).not.toHaveBeenCalled()
+    expect(httpMocks.apiPost).not.toHaveBeenCalled()
+    expect(listApprovalTemplateGroupsSpy).not.toHaveBeenCalled()
+    expect(listTemplatesBySectionSpy).not.toHaveBeenCalled()
+  })
+
+  it('supplies translated copy for every preview label', () => {
+    for (const key of Object.keys(ZH) as Array<keyof typeof ZH>) {
+      if (!key.startsWith('catalogPreview')) continue
+      expect(ZH[key], key).toMatch(/[㐀-鿿]/)
+      expect(EN[key], key).not.toMatch(/[㐀-鿿]/)
+      expect(EN[key], key).not.toBe('')
+    }
   })
 })
