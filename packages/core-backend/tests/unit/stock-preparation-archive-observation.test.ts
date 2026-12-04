@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { Logger, setLogContext } from '../../src/core/logger'
 import { correlationContextEnrichmentMiddleware, correlationIdMiddleware } from '../../src/middleware/correlation'
+import { usePinnedServer } from '../utils/pinned-server'
 
 const { verifyToken } = vi.hoisted(() => ({ verifyToken: vi.fn() }))
 vi.mock('../../src/auth/AuthService', () => ({ authService: { verifyToken } }))
@@ -38,6 +39,7 @@ const unusedService = new Proxy({}, {
 })
 
 describe('stock-preparation archive observation over host HTTP', () => {
+  const pinned = usePinnedServer()
   let logger: Logger
   let entries: Record<PropertyKey, unknown>[]
 
@@ -80,7 +82,8 @@ describe('stock-preparation archive observation over host HTTP', () => {
       context: { api: { http: { addRoute } } },
       services: Object.fromEntries(requiredServices.map(name => [name, unusedService])),
     })
-    return { app, archiveEntered }
+    pinned.setApp(app)
+    return archiveEntered
   }
 
   function outcomeLogs() {
@@ -106,8 +109,8 @@ describe('stock-preparation archive observation over host HTTP', () => {
     { expired: false, message: 'Missing Bearer token' },
   ])('records one host refusal (expired=$expired) without entering the archive handler', async ({ expired, message }) => {
     verifyToken.mockRejectedValue(Object.assign(new Error(credential), { name: 'TokenExpiredError' }))
-    const { app, archiveEntered } = hostApp()
-    const post = request(app).post(url).set('x-request-id', project).set('x-correlation-id', material)
+    const archiveEntered = hostApp()
+    const post = request(pinned.url()).post(url).set('x-request-id', project).set('x-correlation-id', material)
     if (expired) post.set('authorization', `Bearer ${credential}`)
     const res = await post.send({ parameters: { projectNo: project } })
 
@@ -119,17 +122,17 @@ describe('stock-preparation archive observation over host HTTP', () => {
   })
 
   it('leaves neighboring paths and methods out of archive diagnostics', async () => {
-    const { app, archiveEntered } = hostApp()
-    await request(app).post(`${url}/extra`).expect(401)
-    await request(app).get(url).expect(401)
+    const archiveEntered = hostApp()
+    await request(pinned.url()).post(`${url}/extra`).expect(401)
+    await request(pinned.url()).get(url).expect(401)
     expect(archiveEntered).not.toHaveBeenCalled()
     expect(outcomeLogs()).toEqual([])
   })
 
   it('reports a password-change refusal with the same code as the HTTP response', async () => {
     verifyToken.mockResolvedValue({ id: user, tenantId: tenant, role: 'admin', must_change_password: true })
-    const { app, archiveEntered } = hostApp()
-    const res = await request(app).post(url).set('authorization', `Bearer ${credential}`)
+    const archiveEntered = hostApp()
+    const res = await request(pinned.url()).post(url).set('authorization', `Bearer ${credential}`)
     expect(res.status).toBe(403)
     expect(res.body.error.code).toBe('PASSWORD_CHANGE_REQUIRED')
     expect(archiveEntered).not.toHaveBeenCalled()
@@ -142,8 +145,8 @@ describe('stock-preparation archive observation over host HTTP', () => {
   ])('keeps request values out of the real Logger on the plugin’s $outcome path', async ({ enabled, level, outcome, status, code }) => {
     vi.stubEnv('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED', enabled)
     verifyToken.mockResolvedValue({ id: user, tenantId: tenant, role: 'admin' })
-    const { app, archiveEntered } = hostApp()
-    const res = await request(app).post(url)
+    const archiveEntered = hostApp()
+    const res = await request(pinned.url()).post(url)
       .set('authorization', `Bearer ${credential}`)
       .set('x-request-id', project)
       .set('x-correlation-id', material)
