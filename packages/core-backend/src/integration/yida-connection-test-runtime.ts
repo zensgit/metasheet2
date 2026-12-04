@@ -4,6 +4,7 @@ import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
 import { lockYidaInitializationSlot, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
 import type { YidaInitializationInput } from './yida-initialization-runtime'
+import type { YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
 
 // Owner-run YiDa 测试连接 (ADR docs/development/takeover-beiliao-20260821/adr-yida-connection-test-20261028.md).
 // A third host-private runtime beside the owner and initialization runtimes, which stay untouched.
@@ -15,16 +16,22 @@ export type YidaConnectionTestActor = Readonly<{ actorId: string; tenantId: stri
 /** ADR addendum 2026-11-23: the form whose component definitions are read once with the same token.
  * Accepted only while INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED reads exact 'true'. */
 export type YidaConnectionTestForm = Readonly<{ appType: string; formUuid: string; systemToken: string; userId: string }>
-export type YidaConnectionTestInput = Readonly<{
+export type YidaConnectionTestCandidateInput = Readonly<{
   commandId: string; mode: 'candidate'; material: Readonly<{ appKey: string; appSecret: string }>
   form?: YidaConnectionTestForm
 }>
+/** Issue #7066: test a new form of the same application with a saved connection. The browser names the
+ * connection and the form only; the four credential values are read and decrypted on the server. */
+export type YidaConnectionTestSavedInput = Readonly<{
+  commandId: string; mode: 'saved'; connectionId: string; form: Readonly<{ appType: string; formUuid: string }>
+}>
+export type YidaConnectionTestInput = YidaConnectionTestCandidateInput | YidaConnectionTestSavedInput
 export type YidaConnectionTestOutcome = 'ok' | 'upstream_rejected' | 'unreachable' | 'timeout'
 export type YidaFormReadOutcome = 'ok' | 'upstream_rejected' | 'unreachable' | 'timeout' | 'not_attempted'
 export type YidaFormFieldDefinition = Readonly<{ fieldId: string; label: string; componentName: string; parentId: string | null }>
 export type YidaFormReadView = Readonly<{ outcome: YidaFormReadOutcome; fields: readonly YidaFormFieldDefinition[] }>
 export type YidaConnectionTestView = Readonly<{
-  commandId: string; mode: 'candidate'; outcome: YidaConnectionTestOutcome; tokenIssued: boolean
+  commandId: string; mode: 'candidate' | 'saved'; outcome: YidaConnectionTestOutcome; tokenIssued: boolean
   tokenRetained: false; externalWriteAttempted: false; canSend: false
   /** Present exactly when the request named a form. */
   formRead?: YidaFormReadView
@@ -43,9 +50,16 @@ export type YidaConnectionTestRuntimeDependencies = {
   // ADR addendum 2026-11-23: INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED (exact 'true'); absent = OFF. Gates
   // only the optional form-definition read; the test itself still needs readEnablement.
   readFormFieldsEnablement?: () => unknown
+  // Issue #7066: INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED (exact 'true'); absent = OFF. Gates mode 'saved' only.
+  readSavedConnectionsEnablement?: () => unknown
+  resolveSavedConnection?: YidaSavedConnectionResolver
 }
+// APP_MISMATCH / CONNECTION_REVOKED (issue #7066, mode 'saved' only): the connection belongs to another YiDa
+// application than the form named, or it is revoked, unknown or another tenant's. Both before any network.
 type Code = 'INPUT' | 'DISABLED' | 'DENIED' | 'CONFLICT' | 'THROTTLED' | 'CANCELLED' | 'INACTIVE' | 'UNAVAILABLE'
-const CODES = new Set<unknown>(['INPUT', 'DISABLED', 'DENIED', 'CONFLICT', 'THROTTLED', 'CANCELLED', 'INACTIVE', 'UNAVAILABLE'])
+  | 'APP_MISMATCH' | 'CONNECTION_REVOKED'
+const CODES = new Set<unknown>(['INPUT', 'DISABLED', 'DENIED', 'CONFLICT', 'THROTTLED', 'CANCELLED', 'INACTIVE', 'UNAVAILABLE',
+  'APP_MISMATCH', 'CONNECTION_REVOKED'])
 const ownErrors = new WeakMap<object, Code>()
 export class YidaConnectionTestError extends Error {
   readonly code: string
@@ -131,7 +145,16 @@ function captureForm(value: unknown): YidaConnectionTestForm {
   if (/[\p{Cf}\p{Cs}]/u.test(userId)) fail('INPUT')
   return Object.freeze({ appType: form.appType as string, formUuid: form.formUuid as string, systemToken, userId })
 }
+function captureSavedInput(value: unknown): YidaConnectionTestSavedInput {
+  const row = record(value, ['commandId', 'mode', 'connectionId', 'form'])
+  const form = record(row.form, ['appType', 'formUuid'])
+  for (const key of ['appType', 'formUuid']) if (typeof form[key] !== 'string' || !PATH_ID.test(form[key] as string)) fail('INPUT')
+  return Object.freeze({ commandId: command(row.commandId), mode: 'saved', connectionId: command(row.connectionId),
+    form: Object.freeze({ appType: form.appType as string, formUuid: form.formUuid as string }) })
+}
 function captureInput(value: unknown): YidaConnectionTestInput {
+  if (value && typeof value === 'object' && !types.isProxy(value)
+    && Object.getOwnPropertyDescriptor(value, 'mode')?.value === 'saved') return captureSavedInput(value)
   const row = record(value, ['commandId', 'mode', 'material', 'form'], ['commandId', 'mode', 'material'])
   if (row.mode !== 'candidate') fail('INPUT')
   const material = record(row.material, ['appKey', 'appSecret'])
@@ -204,14 +227,18 @@ function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'u
       form: Object.freeze({ outcome: form.outcome as YidaFormReadOutcome, fields: Object.freeze(fields) }) }
   } catch { fail('UNAVAILABLE') }
 }
-function view(commandId: string, outcome: YidaConnectionTestOutcome, formRead?: YidaFormReadView): YidaConnectionTestView {
-  return Object.freeze({ commandId, mode: 'candidate', outcome, tokenIssued: outcome === 'ok',
+function view(commandId: string, outcome: YidaConnectionTestOutcome, formRead?: YidaFormReadView,
+  mode: 'candidate' | 'saved' = 'candidate'): YidaConnectionTestView {
+  return Object.freeze({ commandId, mode, outcome, tokenIssued: outcome === 'ok',
     tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRead === undefined ? {} : { formRead }) })
 }
 type Run = { controller: AbortController; pending: Promise<unknown>; dependencies: Set<Promise<unknown>> }
 type VerifiedFormRead = { fingerprint: string; fieldIds: ReadonlySet<string> }
+type VerifiedConnection = { fingerprint: string; at: number }
 type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBinding['createConnectionProbe']; runs: Set<Run>;
-  verifiedFormRead?: VerifiedFormRead; draining?: Promise<void> }
+  verifiedFormRead?: VerifiedFormRead; verifiedConnection?: VerifiedConnection; draining?: Promise<void> }
+/** How long a successful candidate test (pair + form read) lets the owner save or replace that exact material. */
+export const YIDA_CONNECTION_TEST_SAVE_WINDOW_MS = 15 * 60 * 1000
 
 /** Owner-only, token-only connection test. Order: capture -> enabled() -> one RC authorization
  * transaction (live ACL, anchor owner/tenant, commandId, not yet initialized) -> COMMIT -> per-process
@@ -227,14 +254,33 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
   if (typeof readEnablement !== 'function') fail('UNAVAILABLE')
   const readFormFieldsEnablement = dependencies.readFormFieldsEnablement ?? (() => 'false')
   if (typeof readFormFieldsEnablement !== 'function') fail('UNAVAILABLE')
+  const readSavedEnablement = dependencies.readSavedConnectionsEnablement ?? (() => 'false')
+  if (typeof readSavedEnablement !== 'function') fail('UNAVAILABLE')
+  const resolveSaved = dependencies.resolveSavedConnection
   let active: Registration | undefined, generation = 0, terminal = false, terminalDrain: Promise<void> | undefined
   const formReadKey = randomBytes(32)
-  function formReadFingerprint(actor: YidaConnectionTestActor, input: YidaConnectionTestInput, form: YidaConnectionTestForm): string {
+  function formReadFingerprint(actor: YidaConnectionTestActor, input: { commandId: string; material: { appKey: string; appSecret: string } },
+    form: YidaConnectionTestForm): string {
     const { commandId, material } = input
     return createHmac('sha256', formReadKey).update(JSON.stringify([
       actor.actorId, actor.tenantId, commandId, material.appKey, material.appSecret,
       form.appType, form.formUuid, form.systemToken, form.userId,
     ])).digest('hex')
+  }
+  // Issue #7066: the material a saved connection may be created or replaced with. Not bound to the command or
+  // the form: a connection is per application, so the appType and all four values are bound.
+  function connectionFingerprint(actor: YidaConnectionTestActor, appType: string,
+    material: Readonly<{ appKey: string; appSecret: string; systemToken: string; userId: string }>): string {
+    return createHmac('sha256', formReadKey).update(JSON.stringify(['saved-connection',
+      actor.actorId, actor.tenantId, appType, material.appKey, material.appSecret, material.systemToken, material.userId,
+    ])).digest('hex')
+  }
+  function savedEnabled(): boolean {
+    let value: unknown
+    try { value = readSavedEnablement() } catch { return false }
+    if (value === 'true') return true
+    consumeRejection(value)
+    return false
   }
   // Admission limiter. Per process; only callers that already passed authorization reach it.
   let exchangeInFlight = false, lastExchangeStartedAt = Number.NEGATIVE_INFINITY
@@ -255,6 +301,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
   function drain(state: Registration): Promise<void> {
     state.closed = true
     state.verifiedFormRead = undefined
+    state.verifiedConnection = undefined
     for (const run of state.runs) run.controller.abort()
     return state.draining ??= Promise.allSettled([...state.runs].map(run => run.pending)).then(() => { if (active === state) active = undefined })
   }
@@ -268,6 +315,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
       // Fail closed before any DB work while the switch is not the exact literal.
       enabled()
       if (input.form && !formFieldsEnabled()) fail('DISABLED')
+      if (input.mode === 'saved' && (!savedEnabled() || typeof resolveSaved !== 'function')) fail('DISABLED')
       if (state.runs.size >= MAX_RUNS) fail('UNAVAILABLE')
       const controller = new AbortController(), abort = () => controller.abort()
       if (caller) addListener.call(caller, 'abort', abort, { once: true })
@@ -285,7 +333,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
       run.pending = Promise.resolve().then(async () => {
         try {
           checkpoint()
-          const commandId = await checked(() => transaction(async raw => {
+          const authorized = await checked(() => transaction(async raw => {
             const trx: Queryable = Object.freeze({ query: (sql: string, params?: unknown[]) => checked(() => raw.query(sql, params)) })
             try { await checked(() => assertAutomationIntegrationActor(trx, actor)) }
             catch (error) {
@@ -303,13 +351,34 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             try { anchored = command(anchor.command_id) } catch { fail('UNAVAILABLE') }
             if (anchor.owner_id !== actor.actorId || anchor.tenant_id !== actor.tenantId) fail('DENIED')
             if (input.commandId !== anchored) fail('CONFLICT')
+            if (input.mode === 'saved') {
+              // Issue #7066: a saved connection already holds verified material; reading one more form of its
+              // application seals nothing, so the slot state does not matter. The connection must be this
+              // tenant's, active, and of the application the form names.
+              let resolved: Awaited<ReturnType<YidaSavedConnectionResolver>>
+              try { resolved = await checked(() => resolveSaved!(trx, actor.tenantId, input.connectionId)) }
+              catch (error) { checkpoint(); if (ownErrors.has(error as object)) throw error; fail('UNAVAILABLE') }
+              if (resolved === null) fail('CONNECTION_REVOKED')
+              if (resolved.connectionId !== input.connectionId) fail('UNAVAILABLE')
+              if (resolved.appType !== input.form.appType) fail('APP_MISMATCH')
+              checkpoint(); return { commandId: anchored, material: resolved.material }
+            }
             // Candidate mode exists to verify a pair BEFORE it is sealed; once the slot holds an
             // initialization or an approved target, the pasted pair can no longer become generation 1.
             const results = await trx.query('SELECT slot FROM integration_yida_initializations WHERE slot=1')
             const targets = await trx.query('SELECT slot FROM integration_yida_approved_target WHERE slot=1')
             if (results.rows.length !== 0 || targets.rows.length !== 0) fail('CONFLICT')
-            checkpoint(); return anchored
+            checkpoint(); return { commandId: anchored, material: undefined }
           }))
+          const commandId = authorized.commandId
+          // The exchanged pair and the form read, from the request (candidate) or the saved connection (saved).
+          const credentials = input.mode === 'saved'
+            ? { appKey: authorized.material!.appKey, appSecret: authorized.material!.appSecret }
+            : { appKey: input.material.appKey, appSecret: input.material.appSecret }
+          const formTarget: YidaConnectionTestForm | undefined = input.mode === 'saved'
+            ? Object.freeze({ appType: input.form.appType, formUuid: input.form.formUuid,
+              systemToken: authorized.material!.systemToken, userId: authorized.material!.userId })
+            : input.form
           // COMMITTED. No network happened above. Only now does the caller meet the limiter.
           checkpoint()
           if (exchangeInFlight) fail('CONFLICT')
@@ -317,13 +386,14 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           if (sinceLast >= 0 && sinceLast < YIDA_CONNECTION_TEST_COOLDOWN_MS) fail('THROTTLED')
           enabled()
           if (input.form && !formFieldsEnabled()) fail('DISABLED')
+          if (input.mode === 'saved' && !savedEnabled()) fail('DISABLED')
           const probe = record(state.createProbe(Object.freeze({
             // Charged to this run until the request actually settles, and aborted with it.
             fetch: ((request, init) => checked(() => fetcher(request, init))) as typeof fetch,
           })), ['probe', 'probeForm'], ['probe'])
           if (typeof probe.probe !== 'function' || types.isProxy(probe.probe)) fail('UNAVAILABLE')
           // A plugin build without probeForm cannot read the form: INACTIVE (the page names the missing component).
-          if (input.form && (typeof probe.probeForm !== 'function' || types.isProxy(probe.probeForm))) fail('INACTIVE')
+          if (formTarget && (typeof probe.probeForm !== 'function' || types.isProxy(probe.probeForm))) fail('INACTIVE')
           // Last refusal before the exchange: a slow authorization phase never starts a late exchange.
           if (elapsedSince(enteredAt) > YIDA_CONNECTION_TEST_START_WINDOW_MS) fail('UNAVAILABLE')
           // Nothing below refuses before the exchange starts; the cooldown is stamped together with it.
@@ -337,13 +407,12 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           let formRead: YidaFormReadView | undefined
           // The one anchor slot keeps only the latest admitted form read. Drop its previous evidence
           // before the exchange so a rejected or interrupted read cannot leave it usable.
-          if (input.form) state.verifiedFormRead = undefined
+          if (formTarget) state.verifiedFormRead = undefined
           try {
             // The view is decided only after the probe (and so its fetch) settled; a fetch that
             // ignores the abort keeps this run, the limiter and stop()/drain waiting.
-            const credentials = { appKey: input.material.appKey, appSecret: input.material.appSecret }
-            if (input.form) {
-              const target = { appType: input.form.appType, formUuid: input.form.formUuid, systemToken: input.form.systemToken, userId: input.form.userId }
+            if (formTarget) {
+              const target = { appType: formTarget.appType, formUuid: formTarget.formUuid, systemToken: formTarget.systemToken, userId: formTarget.userId }
               const value = await checked(() => (probe.probeForm as NonNullable<YidaConnectionProbe['probeForm']>)(
                 credentials, target, { signal: deadline.signal }))
               if (timedOut) fail('CANCELLED')
@@ -358,20 +427,25 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             if (!timedOut) closeError(error)
             // The deadline fired inside the exchange itself: the form was never read.
             outcome = 'timeout'
-            if (input.form) formRead = Object.freeze({ outcome: 'not_attempted', fields: Object.freeze([]) })
+            if (formTarget) formRead = Object.freeze({ outcome: 'not_attempted', fields: Object.freeze([]) })
           } finally {
             clearTimeout(timer)
             removeListener.call(controller.signal, 'abort', abortProbe)
             exchangeInFlight = false
           }
           checkpoint()
-          if (input.form && formRead?.outcome === 'ok' && formFieldsEnabled()) {
+          if (formTarget && formRead?.outcome === 'ok' && formFieldsEnabled()) {
+            // Bound to the material actually used: for a saved connection that is the decrypted material, so
+            // initializing with the same connection id (resolved on the server again) finds this evidence.
             state.verifiedFormRead = {
-              fingerprint: formReadFingerprint(actor, input, input.form),
+              fingerprint: formReadFingerprint(actor, { commandId, material: credentials }, formTarget),
               fieldIds: new Set(formRead.fields.filter(field => field.parentId === null).map(field => field.fieldId)),
             }
+            // Issue #7066: only a pasted (candidate) material that read a form may become or replace a saved connection.
+            if (input.mode === 'candidate') state.verifiedConnection = { at: Date.now(),
+              fingerprint: connectionFingerprint(actor, formTarget.appType, { ...credentials, systemToken: formTarget.systemToken, userId: formTarget.userId }) }
           }
-          return view(commandId, outcome, formRead)
+          return view(commandId, outcome, formRead, input.mode)
         } catch (error) {
           try { checkpoint() } catch (control) { closeError(control) }
           closeError(error)
@@ -429,11 +503,27 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           commandId: input.commandId, mode: 'candidate', material: { appKey: material.appKey, appSecret: material.appSecret },
           form: { appType: config?.target?.appType, formUuid: config?.target?.formUuid, systemToken: material.systemToken, userId: material.userId },
         })
-        return candidate.form !== undefined && verified.fingerprint === formReadFingerprint(actor, candidate, candidate.form)
+        const form = candidate.mode === 'candidate' ? candidate.form : undefined
+        return form !== undefined && verified.fingerprint === formReadFingerprint(actor, candidate as { commandId: string
+          material: { appKey: string; appSecret: string } }, form)
           && Array.isArray(config?.fieldMap) && config.fieldMap.every(field => typeof field?.target === 'string' && verified.fieldIds.has(field.target))
           && Array.isArray(config?.fieldCatalog) && config.fieldCatalog.every(field => typeof field?.id === 'string' && verified.fieldIds.has(field.id))
       } catch { return false }
     },
+    // Issue #7066, host only: did this owner's latest successful candidate test (pair + form read), within the
+    // save window, use exactly this material for this application? Nothing from the browser claims it.
+    hasVerifiedConnection(actor: YidaConnectionTestActor, input: { appType: string; material: Readonly<{ appKey: string; appSecret: string; systemToken: string; userId: string }> }): boolean {
+      const verified = active?.verifiedConnection
+      if (!verified || terminal || active?.closed) return false
+      try {
+        const age = elapsedSince(verified.at)
+        if (age < 0 || age > YIDA_CONNECTION_TEST_SAVE_WINDOW_MS) return false
+        const owner = captureActor(actor)
+        return verified.fingerprint === connectionFingerprint(owner, input.appType, input.material)
+      } catch { return false }
+    },
+    // Display bit for the saved-connection picker (issue #7066); every saved-mode test rechecks it twice.
+    savedConnectionsEnabled(): boolean { return savedEnabled() && typeof resolveSaved === 'function' },
     // Values-free display bit for a reply the caller already authorized. Same exact-literal source as
     // enabled(); never throws and is never authority: every test() rechecks enabled() twice.
     connectionTestEnabled(): boolean {

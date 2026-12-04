@@ -117,13 +117,88 @@ describe('Yida initialization actual service boundaries', () => {
 // removed. They do not rewrite product files or claim native/PG mutation proof.
 const serviceSource = readFileSync(resolve(__dirname, '../src/services/integration/yidaInitialization.ts'), 'utf8')
 function memoryService(anchor: string, replacement: string) {
-  expect(serviceSource.split(anchor).length - 1).toBe(1)
-  const code = ts.transpileModule(serviceSource.replace(anchor, replacement), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  // A multi-line anchor is written with LF; checked out on Windows the same file holds CRLF, so fall back to the
+  // LF-normalized source before asserting the anchor is unique.
+  const source = serviceSource.split(anchor).length > 1 ? serviceSource : serviceSource.replace(/\r\n/gu, '\n')
+  expect(source.split(anchor).length - 1).toBe(1)
+  const code = ts.transpileModule(source.replace(anchor, replacement), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports: Record<string, unknown> = {}
   const require = (id: string) => { if (id === '../../composables/authPrincipal') return principal; if (id === '../../utils/explicitSessionOrg') return explicitSession; throw new Error('MUTATION_IMPORT_OUT_OF_SCOPE') }
   new Function('require', 'exports', code)(require, exports)
   return exports.createYidaInitializationClient as typeof createYidaInitializationClient
 }
+describe('saved application connections (issue #7066)', () => {
+  const endpoint = '/api/integration/yida-owner-send/initialization'
+  const connectionId = '77777777-7777-4777-8777-777777777777'
+  const summary = { connectionId, name: '备料测试应用', appType: 'APP_SYNTHETIC01', organizationId: 'SYN-ORG',
+    appKeyHint: 'SY**01', executorHint: 'SY**ER', version: 1 }
+  const clients: ReturnType<typeof createYidaInitializationClient>[] = []
+  afterEach(() => { for (const client of clients.splice(0)) client.dispose() })
+  const observed = async (options = {}) => {
+    const value = createYidaInitializationClient(); clients.push(value)
+    fetchSpy.mockResolvedValueOnce(json({ ...ready(), connectionTestEnabled: true, formFieldsReadEnabled: true, savedConnectionsEnabled: true, ...options }))
+    await value.observe()
+    return value
+  }
+  it('reads the saved-connection display bit, and its absence means off', async () => {
+    expect((await observed()).observe).toBeTruthy()
+    fetchSpy.mockResolvedValueOnce(json({ ...ready(), connectionTestEnabled: true, formFieldsReadEnabled: true }))
+    const value = createYidaInitializationClient(); clients.push(value)
+    expect((await value.observe()).savedConnectionsEnabled).toBe(false)
+  })
+  it('lists the tenant connections through a closed reply', async () => {
+    const value = await observed()
+    fetchSpy.mockResolvedValueOnce(json({ connections: [summary] }))
+    await expect(value.listConnections()).resolves.toEqual([summary])
+    for (const bad of [{ connections: [{ ...summary, material }] }, { connections: [{ ...summary, version: 0 }] },
+      { connections: 'none' }, { connections: [summary], extra: true }]) {
+      fetchSpy.mockResolvedValueOnce(json(bad))
+      await expect(value.listConnections()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+    }
+  })
+  it('tests one more form of the application with the connection id and no credential', async () => {
+    const value = await observed()
+    fetchSpy.mockResolvedValueOnce(json({ commandId: ids.command, mode: 'saved', outcome: 'ok', tokenIssued: true,
+      tokenRetained: false, externalWriteAttempted: false, canSend: false,
+      formRead: { outcome: 'ok', fields: [{ fieldId: 'textField_proj', label: '项目号', componentName: 'TextField', parentId: null }] } }))
+    await expect(value.testConnection({ commandId: ids.command, mode: 'saved', connectionId,
+      form: { appType: 'APP_SYNTHETIC01', formUuid: 'FORM-SYNTHETIC-02' } })).resolves.toMatchObject({ mode: 'saved', outcome: 'ok' })
+    const sent = JSON.parse(String((fetchSpy.mock.calls[1][1] as RequestInit).body)) as Record<string, unknown>
+    expect(sent).toEqual({ commandId: ids.command, mode: 'saved', connectionId, form: { appType: 'APP_SYNTHETIC01', formUuid: 'FORM-SYNTHETIC-02' } })
+    expect((fetchSpy.mock.calls[1][0] as string).endsWith('/initialization/connection-test')).toBe(true)
+  })
+  it('saves, replaces and revokes through their own closed paths and bodies', async () => {
+    const value = await observed()
+    fetchSpy.mockResolvedValueOnce(json(summary, 201))
+    await expect(value.saveConnection({ name: '备料测试应用', appType: 'APP_SYNTHETIC01', organizationId: 'SYN-ORG', material })).resolves.toEqual(summary)
+    expect(fetchSpy.mock.calls[1][0]).toBe(`${endpoint}/connections`)
+    fetchSpy.mockResolvedValueOnce(json({ ...summary, version: 2 }))
+    await expect(value.replaceConnection(connectionId, { expectedVersion: 1, material })).resolves.toMatchObject({ version: 2 })
+    expect(fetchSpy.mock.calls[2][0]).toBe(`${endpoint}/connections/${connectionId}/replace`)
+    expect(JSON.parse(String((fetchSpy.mock.calls[2][1] as RequestInit).body))).toEqual({ expectedVersion: 1, material })
+    fetchSpy.mockResolvedValueOnce(json({ connectionId, revoked: true }))
+    await expect(value.revokeConnection(connectionId, 2)).resolves.toBe(connectionId)
+    expect(fetchSpy.mock.calls[3][0]).toBe(`${endpoint}/connections/${connectionId}/revoke`)
+  })
+  it('saves 保存启用 with a connection id instead of material', async () => {
+    const value = await observed()
+    fetchSpy.mockResolvedValueOnce(json(initialized(), 201))
+    await expect(value.initialize({ commandId: ids.command, connectionId, draft: draftInput(),
+      attestation: { kind: 'owner-reviewed-target', reviewRef: 'SYN-REVIEW' } })).resolves.toMatchObject({ status: 'initialized' })
+    expect(JSON.parse(String((fetchSpy.mock.calls[1][1] as RequestInit).body))).toEqual({ commandId: ids.command, connectionId,
+      draft: draftInput(), attestation: { kind: 'owner-reviewed-target', reviewRef: 'SYN-REVIEW' } })
+  })
+  it.each([
+    ['YIDA_SAVED_CONNECTION_VERIFY_REQUIRED', 409], ['YIDA_SAVED_CONNECTION_CONFLICT', 409], ['YIDA_SAVED_CONNECTION_NOT_FOUND', 404],
+    ['YIDA_CONNECTION_TEST_APP_MISMATCH', 409], ['YIDA_CONNECTION_TEST_CONNECTION_REVOKED', 409],
+    ['YIDA_INITIALIZATION_APP_MISMATCH', 409], ['YIDA_INITIALIZATION_CONNECTION_REVOKED', 409],
+  ])('passes %s through with its own status', async (code, status) => {
+    const value = await observed()
+    fetchSpy.mockResolvedValueOnce(error(code, status))
+    await expect(value.listConnections()).rejects.toMatchObject({ code })
+  })
+})
+
 describe('actual service guard-removal negative probes', () => {
   it.each([
     { name: 'closed extra fields', anchor: ' || Object.keys(row).some(key => !keys.includes(key))', replacement: '', data: { ...ready(), material } },
@@ -159,7 +234,7 @@ describe('actual service guard-removal negative probes', () => {
       value.dispose()
     }
     await check(createYidaInitializationClient, false)
-    await check(memoryService('      ready = false\n      const result = await request(\'POST\'', '      const result = await request(\'POST\''), true)
+    await check(memoryService("      ready = false\n      const result = await request('POST', endpoint, 201", "      const result = await request('POST', endpoint, 201"), true)
   })
   it('removing explicit observed-ready admission allows a first POST without GET', async () => {
     const baseline = createYidaInitializationClient()
@@ -185,7 +260,7 @@ describe('actual service guard-removal negative probes', () => {
       value.dispose()
     }
     await check(createYidaInitializationClient, false)
-    await check(memoryService("      if (response.status !== (method === 'GET' ? 200 : 201)) invalid()", ''), true)
+    await check(memoryService('      if (response.status !== expectedStatus) invalid()', ''), true)
   })
   it('removing post initialized outcome validation accepts an unsuccessful ready POST DTO', async () => {
     const check = async (factory: typeof createYidaInitializationClient, accepts: boolean) => {

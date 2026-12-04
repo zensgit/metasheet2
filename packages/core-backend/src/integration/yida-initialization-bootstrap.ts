@@ -8,10 +8,12 @@ import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from 
 // ENCRYPTION_KEY / ENCRYPTION_SALT fail the production checks, or are public or obviously invalid for a
 // permanent seal (getYidaSealMaterialIssues in yida-initialization-runtime.ts).
 // DISABLED (Y2): a multi-target entry was called while INTEGRATION_YIDA_MULTI_TARGET_ENABLED is not exact 'true'.
+// APP_MISMATCH / CONNECTION_REVOKED (issue #7066): the saved connection named instead of material belongs to another
+// YiDa application than the draft's target, or is revoked, unknown or another tenant's; before any writer.
 export type YidaInitializationCode = 'INPUT' | 'DENIED' | 'CONFLICT' | 'INACTIVE' | 'CANCELLED' | 'UNAVAILABLE'
-  | 'ENCRYPTION_NOT_READY' | 'DISABLED' | 'FORM_READ_REQUIRED'
+  | 'ENCRYPTION_NOT_READY' | 'DISABLED' | 'FORM_READ_REQUIRED' | 'APP_MISMATCH' | 'CONNECTION_REVOKED'
 const codes = new Set<unknown>(['INPUT', 'DENIED', 'CONFLICT', 'INACTIVE', 'CANCELLED', 'UNAVAILABLE', 'ENCRYPTION_NOT_READY', 'DISABLED',
-  'FORM_READ_REQUIRED'])
+  'FORM_READ_REQUIRED', 'APP_MISMATCH', 'CONNECTION_REVOKED'])
 const ownErrors = new WeakMap<object, YidaInitializationCode>()
 export class YidaInitializationError extends Error {
   readonly code: string

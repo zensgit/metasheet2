@@ -9,9 +9,14 @@ import {
   type YidaInitializationDatabase, yidaInitializationErrorCode,
 } from './yida-initialization-bootstrap'
 
+import type { YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
+
 export { YidaInitializationError, yidaInitializationErrorCode } from './yida-initialization-bootstrap'
 export type YidaInitializationActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
 export type YidaInitializationInput = Readonly<{ commandId: string; material: unknown; draft: unknown; attestation: unknown }>
+/** Issue #7066: the same request naming a saved connection instead of carrying material. The attestation keeps
+ * the owner's review reference only; organizationId and executionIdentity come from the connection. */
+export type YidaInitializationConnectionInput = Readonly<{ commandId: string; connectionId: string; draft: unknown; attestation: unknown }>
 type Row = Record<string, unknown>
 export type YidaInitializationDraft = Readonly<{
   targetRef: string; operationId: string; status: 'unverified'; identityKind: 'local-unverified';
@@ -48,6 +53,9 @@ export type YidaInitializationRuntimeDependencies = {
   readMultiTargetEnablement?: () => unknown
   readFormFieldsEnablement?: () => unknown
   hasVerifiedFormRead?: (actor: YidaInitializationActor, input: YidaInitializationInput) => boolean
+  // Issue #7066: INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED (exact 'true'); gates the connectionId form only.
+  readSavedConnectionsEnablement?: () => unknown
+  resolveSavedConnection?: YidaSavedConnectionResolver
 }
 type Mode = 'status' | 'initialize' | 'targets' | 'register'
 const MAX_TARGET_SLOT = 16
@@ -114,6 +122,21 @@ function snapshot(value: unknown): unknown {
   const copied = copy(value, 0)
   if (Buffer.byteLength(JSON.stringify(copied), 'utf8') > 192 * 1024) fail('INPUT')
   return copied
+}
+function captureConnectionInput(value: unknown): YidaInitializationConnectionInput {
+  const row = record(value, ['commandId', 'connectionId', 'draft', 'attestation'])
+  const draft = record(row.draft, ['config', 'rowsText', 'allocation'])
+  if (typeof draft.rowsText !== 'string' || Buffer.byteLength(draft.rowsText, 'utf8') > 128 * 1024) fail('INPUT')
+  const attestation = record(row.attestation, ['kind', 'reviewRef'])
+  if (attestation.kind !== 'owner-reviewed-target') fail('INPUT')
+  id(attestation.reviewRef)
+  return snapshot({ commandId: command(row.commandId), connectionId: command(row.connectionId), draft, attestation }) as YidaInitializationConnectionInput
+}
+function namesConnection(value: unknown): boolean {
+  return !!value && typeof value === 'object' && !types.isProxy(value) && Object.getOwnPropertyDescriptor(value, 'connectionId') !== undefined
+}
+function draftAppType(draft: unknown): unknown {
+  try { return ((draft as { config?: { target?: { appType?: unknown } } }).config?.target?.appType) } catch { return undefined }
 }
 function captureInput(value: unknown): YidaInitializationInput {
   const row = record(value, ['commandId', 'material', 'draft', 'attestation'])
@@ -232,6 +255,10 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
   const readMultiTarget = dependencies.readMultiTargetEnablement ?? (() => 'false')
   if (typeof readMultiTarget !== 'function') fail('UNAVAILABLE')
   const multiTargetOn = () => { try { return readMultiTarget() === 'true' } catch { return false } }
+  // Issue #7066: the connectionId form of initialize/register needs its own exact 'true' switch and a resolver.
+  const readSaved = dependencies.readSavedConnectionsEnablement ?? (() => 'false')
+  const resolveSaved = dependencies.resolveSavedConnection
+  const savedOn = () => { try { return readSaved() === 'true' && typeof resolveSaved === 'function' } catch { return false } }
   const readFormFields = dependencies.readFormFieldsEnablement ?? (() => process.env.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED)
   const hasVerifiedFormRead = dependencies.hasVerifiedFormRead
   let active: Registration | undefined, generation = 0, terminal = false, terminalDrain: Promise<void> | undefined
@@ -244,10 +271,15 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
     try {
       // Capture immutable caller data synchronously, before any await/dependency.
       const multiTargetMode = mode === 'targets' || mode === 'register'
-      const actor = captureActor(actorInput), input = mode === 'initialize' || mode === 'register' ? captureInput(supplied) : undefined
+      const actor = captureActor(actorInput)
+      // Issue #7066: a body naming a saved connection replaces the pasted material; the server resolves it later.
+      const savedMode = (mode === 'initialize' || mode === 'register') && namesConnection(supplied)
+      const connectionInput = savedMode ? captureConnectionInput(supplied) : undefined
+      const suppliedInput = (mode === 'initialize' || mode === 'register') && !savedMode ? captureInput(supplied) : undefined
       const caller = signal(options), state = active
       // Y2: the switch is read before any transaction, and again inside it, for the two new entries only.
       if (multiTargetMode && !multiTargetOn()) fail('DISABLED')
+      if (savedMode && !savedOn()) fail('DISABLED')
       if (terminal || !state || state.closed) fail('INACTIVE')
       if (caller && abortGetter.call(caller)) fail('CANCELLED')
       if (state.runs.size >= 32) fail('UNAVAILABLE')
@@ -287,6 +319,24 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
             let commandId: string
             try { commandId = command(anchor.command_id) } catch { fail('UNAVAILABLE') }
             if (anchor.owner_id !== actor.actorId || anchor.tenant_id !== actor.tenantId) fail('DENIED')
+            let input = suppliedInput
+            if (connectionInput) {
+              // Issue #7066: resolve the tenant's active saved connection inside this authorized transaction and build the
+              // same closed input a pasted request would have carried. organizationId and executionIdentity come from the
+              // connection, never from the browser; a connection of another application is refused before any writer.
+              if (mode === 'initialize' && connectionInput.commandId !== commandId) fail('CONFLICT')
+              let resolved: Awaited<ReturnType<YidaSavedConnectionResolver>>
+              try { resolved = await checked(() => resolveSaved!(trx, actor.tenantId, connectionInput.connectionId)) }
+              catch (error) { checkpoint(); if (yidaInitializationErrorCode(error) !== undefined) throw error; fail('UNAVAILABLE') }
+              if (resolved === null) fail('CONNECTION_REVOKED')
+              if (resolved.connectionId !== connectionInput.connectionId) fail('UNAVAILABLE')
+              const targetApp = draftAppType(connectionInput.draft)
+              if (typeof targetApp !== 'string' || targetApp !== resolved.appType) fail('APP_MISMATCH')
+              const reviewed = connectionInput.attestation as { reviewRef: string }
+              input = snapshot({ commandId: connectionInput.commandId, material: resolved.material, draft: connectionInput.draft,
+                attestation: { kind: 'owner-reviewed-target', reviewRef: reviewed.reviewRef, organizationId: resolved.organizationId,
+                  executionIdentity: resolved.material.userId } }) as YidaInitializationInput
+            }
             if (input && mode === 'initialize' && input.commandId !== commandId) fail('CONFLICT')
             function producer() {
               checkpoint()
@@ -454,10 +504,10 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
       } })
     },
     status(actor: YidaInitializationActor, options: { signal?: AbortSignal } = {}) { return execute(actor, undefined, options) as Promise<YidaInitializationView> },
-    initialize(actor: YidaInitializationActor, input: YidaInitializationInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options, 'initialize') as Promise<YidaInitializationView> },
+    initialize(actor: YidaInitializationActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options, 'initialize') as Promise<YidaInitializationView> },
     // Y2, multi-target switch ON only: list the anchor owner's targets / register one more (slot 2..16).
     targets(actor: YidaInitializationActor, options: { signal?: AbortSignal } = {}) { return execute(actor, undefined, options, 'targets') as Promise<YidaTargetsView> },
-    registerTarget(actor: YidaInitializationActor, input: YidaInitializationInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options, 'register') as Promise<YidaTargetsView> },
+    registerTarget(actor: YidaInitializationActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options, 'register') as Promise<YidaTargetsView> },
     multiTargetEnabled(): boolean { return multiTargetOn() },
     deactivate() { ++generation; return active ? drain(active) : Promise.resolve() },
     stop() { if (terminalDrain) return terminalDrain; terminal = true; ++generation; return terminalDrain = active ? drain(active) : Promise.resolve() },

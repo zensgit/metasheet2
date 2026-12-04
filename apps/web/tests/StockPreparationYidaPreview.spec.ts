@@ -321,6 +321,66 @@ describe('宜搭表单配置 — four operator steps', () => {
       for (const call of spy.mock.calls) for (const value of Object.values(secrets)) expect(JSON.stringify(call)).not.toContain(value)
     }
   })
+  // ── saved application connections (issue #7066) ─────────────────────────────────────────────────────
+  const connectionId = '77777777-7777-4777-8777-777777777777'
+  const connection = { connectionId, name: '备料测试应用', appType: 'APP_SYN01', organizationId: 'SYN-ORG',
+    appKeyHint: 'SY**01', executorHint: 'SY**ER', version: 1 }
+  const savedReady = () => ({ ...ready(), savedConnectionsEnabled: true })
+  async function mountWithConnections(connections: unknown[] = [connection]) {
+    fetchSpy.mockResolvedValueOnce(json(savedReady()))
+    fetchSpy.mockResolvedValueOnce(json({ connections }))
+    root = document.createElement('div'); document.body.appendChild(root)
+    app = createApp(StockPreparationYidaPreviewPanel); app.mount(root)
+    await flush()
+  }
+  it('lists saved connections, and picking one fills appType/organization and hides the credential inputs', async () => {
+    await mountWithConnections()
+    expect(fetchSpy.mock.calls[1][0]).toBe(`${endpoint}/connections`)
+    expect(q('connection-select').textContent).toContain('备料测试应用 · APP_SYN01 · SY**01')
+    await choose('connection-select', connectionId)
+    expect(q('connection-summary').textContent).toContain('SYN-ORG')
+    expect(q('connection-summary').textContent).toContain('SY**ER')
+    expect((q<HTMLInputElement>('app-type') as HTMLInputElement).value).toBe('APP_SYN01')
+    for (const id of ['appKey', 'appSecret', 'systemToken', 'userId', 'organization']) expect(absent(id)).toBe(true)
+    expect(q('connection-hint').textContent).toContain('只需填写表单 ID')
+  })
+  it('a picked connection tests the new form by id only: no credential leaves the browser, fields still load', async () => {
+    await mountWithConnections()
+    await choose('connection-select', connectionId)
+    await type('form-uuid', 'FORM-SYN-02')
+    fetchSpy.mockResolvedValueOnce(json({ ...probeView('ok', { outcome: 'ok', fields: yidaFields }), mode: 'saved' }))
+    await click('connection-test')
+    expect(sentBody(2)).toEqual({ commandId: ids.command, mode: 'saved', connectionId,
+      form: { appType: 'APP_SYN01', formUuid: 'FORM-SYN-02' } })
+    expect(q('form-read-result').textContent).toContain('10 个字段')
+    expect(q<HTMLSelectElement>('map-target-0').value).toBe('textField_proj')
+  })
+  it('editing the application away from the picked connection asks for a matching connection instead', async () => {
+    await mountWithConnections()
+    await choose('connection-select', connectionId)
+    await type('app-type', 'APP_OTHER')
+    expect(q('connection-app-mismatch').textContent).toContain('请选择与该应用匹配的连接')
+    expect(q('connection-blocked').textContent).toContain('与所选连接不一致')
+    expect(q<HTMLButtonElement>('connection-test').disabled).toBe(true)
+  })
+  it('after a passing candidate read it saves the connection under a name, then keeps it selected', async () => {
+    await mountWithConnections([])
+    await fillStep1(); await testOk()
+    await type('connection-name', '备料测试应用')
+    fetchSpy.mockResolvedValueOnce(json(connection, 201))
+    await click('connection-save-submit')
+    expect(fetchSpy.mock.calls[3][0]).toBe(`${endpoint}/connections`)
+    expect(sentBody(3)).toEqual({ name: '备料测试应用', appType: 'APP_SYN01', organizationId: 'SYN-ORG',
+      material: { appKey: 'SYN-KEY', appSecret: 'SYN-SECRET', systemToken: 'SYN-SYSTEM-TOKEN', userId: 'SYN-USER' } })
+    expect(q('connection-notice').textContent).toContain('已保存连接「备料测试应用」')
+  })
+  it('no save-connection block without the switch or without a passing form read', async () => {
+    await mount(); await fillStep1()
+    expect(absent('connection-save')).toBe(true)
+    await mountWithConnections([])
+    await fillStep1()
+    expect(absent('connection-save')).toBe(true)
+  })
 })
 
 describe('宜搭表单配置 — mapping rules (pure)', () => {
