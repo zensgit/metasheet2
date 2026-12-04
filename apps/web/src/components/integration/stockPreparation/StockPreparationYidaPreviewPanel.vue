@@ -350,7 +350,7 @@ function formReadRejectionCopy(rejection: YidaFormReadRejection | undefined): st
     code === 'accessKeyNotMatch' || code === 'invalidParameter.parameter.accessKeyNotMatch')
   let hint = formReadRejectionHints[rejection.category]
   if (rejection.category === 'invalid_request' && accessKeyMismatch) {
-    hint = '钉钉报告目标宜搭应用的访问凭证不匹配。请核对 systemToken 与 appType、formUuid 是否来自同一个宜搭应用，并在「部署运维」中重新复制该应用的 systemToken。'
+    hint = '钉钉报告目标宜搭应用的访问凭证不匹配。请核对 systemToken 与当前 appType、formUuid 是否来自同一个宜搭应用，并在「部署运维」中重新复制该应用的 systemToken。'
   } else if (rejection.category === 'unexpected_response' && rejection.httpStatus !== null && rejection.httpStatus >= 200 && rejection.httpStatus < 300) {
     hint = '钉钉已应答，但 MetaSheet 未能从应答中解析出表单字段。请将本次诊断信息交给实施人员核对接口返回格式。'
   }
