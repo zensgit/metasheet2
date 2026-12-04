@@ -1,0 +1,96 @@
+{
+  "source_heads": {
+    "meta": "3814a4d15f082cf3f63bf9c38aff9381188cc116",
+    "native": "8c0ef62eddb8705eca225fb28f345056ab79095c"
+  },
+  "source_sha256": {
+    "meta": {
+      "packages/core-backend/src/services/PlmPersonalBomWriteBindingService.ts": "55c5296b48a0f5d06e9faccd43b78f14f34da66a0679cb72159f28fe83e72f6c",
+      "packages/core-backend/src/services/plm-personal-bom-write-http.ts": "08c5a4bdd3f7867b0c9745f5e8aeccf211a7aa4d5d94d6ea0616207a6ae57a0e",
+      "packages/core-backend/src/services/plm-personal-bom-write-wire.ts": "8261516182f59c48b51f879eec089fa2096cc1690f450a5bee180ade66bf92df",
+      "packages/core-backend/src/routes/plm-personal-bom-write-bindings.ts": "1de12ce2c9972b43287a9f0b805e8870d5d2870c028f51514d1cddda7db9dbe3",
+      "packages/core-backend/src/routes/plm-workbench.ts": "d303617ec7fe71dd1370b156ae14912d7737a2e678e1ec6a9baf39441ebb11ed",
+      "packages/core-backend/src/auth/AuthService.ts": "9b3ed4c284fdeeb4b98360ba89df9bae2e9b8975c20a93123d5e5cccb488acda",
+      "packages/core-backend/src/auth/jwt-middleware.ts": "9fe10b08bae4357804f64cb33c582f8033762d73db2eb9fbfdb1b3e1576d7f22",
+      "packages/core-backend/src/auth/verified-tenant-claim.ts": "b27b593584a73a3bc3d9cbd97a0fd9b8647485e3a5293e617f6ab1a6618367a5",
+      "packages/core-backend/src/data-adapters/PLMAdapter.ts": "4f41a240bfba358801271d4f79829526564907f68e26c047fed366068b62bbbe",
+      "apps/web/src/components/plm/PlmBomReviewPanel.vue": "cdb65f3daf9726f2853b1a3e4a2cff1b532aaae567c9745888c8b01df4b2abfa",
+      "apps/web/src/components/plm/PlmBomWriteBindingsPanel.vue": "ff1eb6afd28408feeb07a0bc746ba55446e395e8bf4cea71d909af6b1253e33e",
+      "apps/web/src/services/plm/plmBomWriteBindings.ts": "1d76637f4b065dff34df21537ef15334daf1bfb089038433d139ce87f3799657",
+      "apps/web/src/services/plm/plmBomWritePending.ts": "83112f519e7638053adddd60ab95df1faee5783244c7e92e2a8f0f34bbd8c835",
+      "apps/web/src/services/integration/workbench.ts": "cd1427f8f582baaf4936848bcd3eab1599c57c3583f44200631596701da75871"
+    },
+    "native": {
+      "src/yuantus/meta_engine/web/bom_router.py": "363922f426388c30e16f2b767bb238cf1917f30290c8efddec62a9859e4b66cf",
+      "src/yuantus/meta_engine/models/plm_bom_eco_intent_receipt.py": "21e305c4e47edf72d1e9801da3cbca71dde946e549a1e665bae5619ec5f0f2ef",
+      "src/yuantus/meta_engine/web/bom_multitable_router.py": "aa5eeb29e35e36dc81d170fcf422be16d86ef78d7ca40958be15e33ba08022a8",
+      "src/yuantus/api/dependencies/plm_bom_write.py": "6e77b85fd2490f60c38435d361ffc4c2dab34fc114d0f1bc84201de91a063f60",
+      "src/yuantus/meta_engine/models/meta_bom_writeback_audit.py": "3026581d6b1a4a80098e4c9f9f56bc45ec42d64815ead7d907d9f26c8956aed3",
+      "src/yuantus/meta_engine/services/bom_multitable_writeback_service.py": "d340fb2cb49e248415cb8b84cee51c4c030e80952a5f039b374df54802810bca",
+      "src/yuantus/security/auth/plm_approval_grant_service.py": "16ff93344eec114ded36ae7380cf9ca04b586938573c14265de3d20b69785899"
+    }
+  },
+  "harness_sha256": {
+    "verify.py": "045ab7201cb0d68c4e84d126e7276d4af24982abdbf1aba2d0c07be1cbe5de69",
+    "native_server.py": "c901dde2821d5730f1c312646a2ab16ffdd02208d57a8bd8de88289c14a8ef5f",
+    "meta_server.mts": "b57c469209933400db605a72ddcc867c5649103ca92c59f486233cd24a282387",
+    "browser_check.mts": "84fad325b2c6438a48c1ef2520965ad91f4fc769a8c715b9c62488082139d894"
+  },
+  "native_database": "postgresql",
+  "untrusted_certificate_rejected": true,
+  "meta_phases": [],
+  "failure": "Meta child failed at browser; sanitized log saved beside output",
+  "native_error_tail": "/agent/repos/yuantus-plm/src/yuantus/meta_engine/web/plm_approval_card_router.py:28: UserWarning: Field name \"schema\" in \"CommandRequest\" shadows an attribute in parent \"VerifyRequest\"\n  class CommandRequest(VerifyRequest):\ncadquery not installed. STEP/IGES conversion will rely on FreeCAD/Trimesh.\n",
+  "native_at_failure": {
+    "quantity": 1,
+    "ecos": 0,
+    "eco_receipts": 0,
+    "domain_audits": 0,
+    "domain_audit_locations": [],
+    "exact_audit_authority": true,
+    "no_tenant_authority_copies": true,
+    "traffic": [
+      {
+        "method": "GET",
+        "path": "/api/v1/integrations/capabilities",
+        "status": 200,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/bom/multitable/part/context",
+        "status": 200,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/bom/multitable/part/context",
+        "status": 200,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/auth/plm-bom-write-grants",
+        "status": 201,
+        "credential": "other",
+        "mutation": false
+      }
+    ],
+    "dropped_response_count": 0,
+    "dependency_overrides": 0,
+    "line_audits": [],
+    "grants": 1,
+    "revoked_grants": 0,
+    "exact_grant_authority": true
+  },
+  "native_cleanup_message": {
+    "native_cleanup": true
+  },
+  "native_child_exit": 0,
+  "postgres_stopped": true,
+  "owned_runtime_removed": true,
+  "source_stable": true
+}

@@ -1,0 +1,6 @@
+[DataSourceManager] Loaded 1 data sources from database
+PLM Adapter connecting to https://127.0.0.1:37775
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+TypeError: createServer is not a function
+    at verifyBrowser (/agent/repos/metasheet2/scripts/verification/plm-personal-bom-paired/browser_check.mts:13:22)
+    at async main (/agent/repos/metasheet2/scripts/verification/plm-personal-bom-paired/meta_server.mts:67:22)

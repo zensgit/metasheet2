@@ -1,0 +1,699 @@
+{
+  "source_heads": {
+    "meta": "3814a4d15f082cf3f63bf9c38aff9381188cc116",
+    "native": "8c0ef62eddb8705eca225fb28f345056ab79095c"
+  },
+  "source_sha256": {
+    "meta": {
+      "packages/core-backend/src/services/PlmPersonalBomWriteBindingService.ts": "55c5296b48a0f5d06e9faccd43b78f14f34da66a0679cb72159f28fe83e72f6c",
+      "packages/core-backend/src/services/plm-personal-bom-write-http.ts": "08c5a4bdd3f7867b0c9745f5e8aeccf211a7aa4d5d94d6ea0616207a6ae57a0e",
+      "packages/core-backend/src/services/plm-personal-bom-write-wire.ts": "8261516182f59c48b51f879eec089fa2096cc1690f450a5bee180ade66bf92df",
+      "packages/core-backend/src/routes/plm-personal-bom-write-bindings.ts": "1de12ce2c9972b43287a9f0b805e8870d5d2870c028f51514d1cddda7db9dbe3",
+      "packages/core-backend/src/routes/plm-workbench.ts": "d303617ec7fe71dd1370b156ae14912d7737a2e678e1ec6a9baf39441ebb11ed",
+      "packages/core-backend/src/auth/AuthService.ts": "9b3ed4c284fdeeb4b98360ba89df9bae2e9b8975c20a93123d5e5cccb488acda",
+      "packages/core-backend/src/auth/jwt-middleware.ts": "9fe10b08bae4357804f64cb33c582f8033762d73db2eb9fbfdb1b3e1576d7f22",
+      "packages/core-backend/src/auth/verified-tenant-claim.ts": "b27b593584a73a3bc3d9cbd97a0fd9b8647485e3a5293e617f6ab1a6618367a5",
+      "packages/core-backend/src/data-adapters/PLMAdapter.ts": "4f41a240bfba358801271d4f79829526564907f68e26c047fed366068b62bbbe"
+    },
+    "native": {
+      "src/yuantus/meta_engine/web/bom_router.py": "363922f426388c30e16f2b767bb238cf1917f30290c8efddec62a9859e4b66cf",
+      "src/yuantus/meta_engine/models/plm_bom_eco_intent_receipt.py": "21e305c4e47edf72d1e9801da3cbca71dde946e549a1e665bae5619ec5f0f2ef",
+      "src/yuantus/meta_engine/web/bom_multitable_router.py": "aa5eeb29e35e36dc81d170fcf422be16d86ef78d7ca40958be15e33ba08022a8",
+      "src/yuantus/api/dependencies/plm_bom_write.py": "6e77b85fd2490f60c38435d361ffc4c2dab34fc114d0f1bc84201de91a063f60",
+      "src/yuantus/meta_engine/models/meta_bom_writeback_audit.py": "3026581d6b1a4a80098e4c9f9f56bc45ec42d64815ead7d907d9f26c8956aed3",
+      "src/yuantus/meta_engine/services/bom_multitable_writeback_service.py": "d340fb2cb49e248415cb8b84cee51c4c030e80952a5f039b374df54802810bca",
+      "src/yuantus/security/auth/plm_approval_grant_service.py": "16ff93344eec114ded36ae7380cf9ca04b586938573c14265de3d20b69785899"
+    }
+  },
+  "harness_sha256": {
+    "verify.py": "045ab7201cb0d68c4e84d126e7276d4af24982abdbf1aba2d0c07be1cbe5de69",
+    "native_server.py": "c901dde2821d5730f1c312646a2ab16ffdd02208d57a8bd8de88289c14a8ef5f",
+    "meta_server.mts": "b57c469209933400db605a72ddcc867c5649103ca92c59f486233cd24a282387",
+    "browser_check.mts": "84fad325b2c6438a48c1ef2520965ad91f4fc769a8c715b9c62488082139d894"
+  },
+  "native_database": "postgresql",
+  "untrusted_certificate_rejected": true,
+  "meta_phases": [
+    {
+      "phase": "line-unknown",
+      "meta_pid": 6786,
+      "actual_meta_http": true,
+      "actual_native_http": true,
+      "fetch_mocked": false,
+      "personal_provider_cache": "deliberately stale origin/native tenant/org/shared header; real persisted source authority must win",
+      "read_adapter": "explicit ordinary connect with configured native read JWT; only yuw mutations permitted",
+      "auth_middleware": "actual signed JWT trusted-claims mode; current users/user_orgs checked by real service",
+      "meta_owner": "meta-owner",
+      "meta_tenant": "meta-a",
+      "native_subject": "42",
+      "native_tenant": "default",
+      "native_org": "fixture-org",
+      "lost_line_status": 503,
+      "changed_payload_refused": 409,
+      "nonowner_admin_refused": 404,
+      "intents": [
+        {
+          "kind": "line",
+          "outcome": "unknown",
+          "saw_unknown": true,
+          "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+        }
+      ],
+      "audit_rows": 4,
+      "no_secret_echo": true,
+      "child_exit": 0,
+      "native_after_exit": {
+        "quantity": 8,
+        "ecos": 0,
+        "eco_receipts": 0,
+        "domain_audits": 0,
+        "domain_audit_locations": [],
+        "exact_audit_authority": true,
+        "no_tenant_authority_copies": true,
+        "traffic": [
+          {
+            "method": "GET",
+            "path": "/api/v1/integrations/capabilities",
+            "status": 200,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/auth/plm-bom-write-grants",
+            "status": 201,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/plm-bom-write-grant/verify",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": false
+          },
+          {
+            "method": "PATCH",
+            "path": "/api/v1/bom/multitable/part/lines/line",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+          }
+        ],
+        "dropped_response_count": 1,
+        "dependency_overrides": 0,
+        "line_audits": [
+          {
+            "auth_user_id": 42,
+            "tenant_id": "default",
+            "org_id": "fixture-org",
+            "part_id": "part",
+            "bom_line_id": "line",
+            "before": {
+              "quantity": 1
+            },
+            "after": {
+              "quantity": 8
+            },
+            "status": "applied",
+            "key_sha256": "0b8202c7a6e63a5b60d4d7302a3692c9da7ef64be6281794fe653270ad051267"
+          }
+        ],
+        "grants": 1,
+        "revoked_grants": 0,
+        "exact_grant_authority": true
+      }
+    },
+    {
+      "phase": "eco-unknown",
+      "meta_pid": 6865,
+      "actual_meta_http": true,
+      "actual_native_http": true,
+      "fetch_mocked": false,
+      "personal_provider_cache": "deliberately stale origin/native tenant/org/shared header; real persisted source authority must win",
+      "read_adapter": "explicit ordinary connect with configured native read JWT; only yuw mutations permitted",
+      "auth_middleware": "actual signed JWT trusted-claims mode; current users/user_orgs checked by real service",
+      "meta_owner": "meta-owner",
+      "meta_tenant": "meta-a",
+      "native_subject": "42",
+      "native_tenant": "default",
+      "native_org": "fixture-org",
+      "line_retry_denied": 401,
+      "line_recovered": 200,
+      "lost_eco_status": 503,
+      "binding_rotation_same_person": true,
+      "intents": [
+        {
+          "kind": "eco-intent",
+          "outcome": "unknown",
+          "saw_unknown": true,
+          "key_sha256": "c3bbec1919589059a08c3e13cec5edc901c947941f368f24d275b1208d3ccaf5"
+        },
+        {
+          "kind": "line",
+          "outcome": "accepted",
+          "saw_unknown": true,
+          "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+        }
+      ],
+      "audit_rows": 10,
+      "no_secret_echo": true,
+      "child_exit": 0,
+      "native_after_exit": {
+        "quantity": 8,
+        "ecos": 1,
+        "eco_receipts": 1,
+        "domain_audits": 1,
+        "domain_audit_locations": [
+          "global"
+        ],
+        "exact_audit_authority": true,
+        "no_tenant_authority_copies": true,
+        "traffic": [
+          {
+            "method": "GET",
+            "path": "/api/v1/integrations/capabilities",
+            "status": 200,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/auth/plm-bom-write-grants",
+            "status": 201,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/plm-bom-write-grant/verify",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": false
+          },
+          {
+            "method": "PATCH",
+            "path": "/api/v1/bom/multitable/part/lines/line",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+          },
+          {
+            "method": "GET",
+            "path": "/api/v1/integrations/capabilities",
+            "status": 200,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/v1/auth/plm-bom-write-grants/48c0a8bfe0204be3ae6c6cbdae26ede5",
+            "status": 204,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "PATCH",
+            "path": "/api/v1/bom/multitable/part/lines/line",
+            "status": 401,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/auth/plm-bom-write-grants",
+            "status": 201,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/plm-bom-write-grant/verify",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": false
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/v1/plm-bom-write-grant/grant",
+            "status": 204,
+            "credential": "bom_write",
+            "mutation": false
+          },
+          {
+            "method": "PATCH",
+            "path": "/api/v1/bom/multitable/part/lines/line",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/bom/multitable/locked-part/eco-intent",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "c3bbec1919589059a08c3e13cec5edc901c947941f368f24d275b1208d3ccaf5"
+          }
+        ],
+        "dropped_response_count": 2,
+        "dependency_overrides": 0,
+        "line_audits": [
+          {
+            "auth_user_id": 42,
+            "tenant_id": "default",
+            "org_id": "fixture-org",
+            "part_id": "part",
+            "bom_line_id": "line",
+            "before": {
+              "quantity": 1
+            },
+            "after": {
+              "quantity": 8
+            },
+            "status": "applied",
+            "key_sha256": "0b8202c7a6e63a5b60d4d7302a3692c9da7ef64be6281794fe653270ad051267"
+          }
+        ],
+        "grants": 2,
+        "revoked_grants": 1,
+        "exact_grant_authority": true
+      }
+    },
+    {
+      "phase": "complete",
+      "meta_pid": 6901,
+      "actual_meta_http": true,
+      "actual_native_http": true,
+      "fetch_mocked": false,
+      "personal_provider_cache": "deliberately stale origin/native tenant/org/shared header; real persisted source authority must win",
+      "read_adapter": "explicit ordinary connect with configured native read JWT; only yuw mutations permitted",
+      "auth_middleware": "actual signed JWT trusted-claims mode; current users/user_orgs checked by real service",
+      "meta_owner": "meta-owner",
+      "meta_tenant": "meta-a",
+      "native_subject": "42",
+      "native_tenant": "default",
+      "native_org": "fixture-org",
+      "eco_retry_denied": 401,
+      "eco_recovered": 200,
+      "wrong_meta_tenant_refused": 403,
+      "after_unbind": 409,
+      "binding_rotation_same_person": true,
+      "all_binding_secrets_cleared": true,
+      "intents": [
+        {
+          "kind": "eco-intent",
+          "outcome": "accepted",
+          "saw_unknown": true,
+          "key_sha256": "c3bbec1919589059a08c3e13cec5edc901c947941f368f24d275b1208d3ccaf5"
+        },
+        {
+          "kind": "line",
+          "outcome": "accepted",
+          "saw_unknown": true,
+          "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+        }
+      ],
+      "audit_rows": 18,
+      "no_secret_echo": true,
+      "child_exit": 0,
+      "native_after_exit": {
+        "quantity": 8,
+        "ecos": 1,
+        "eco_receipts": 1,
+        "domain_audits": 1,
+        "domain_audit_locations": [
+          "global"
+        ],
+        "exact_audit_authority": true,
+        "no_tenant_authority_copies": true,
+        "traffic": [
+          {
+            "method": "GET",
+            "path": "/api/v1/integrations/capabilities",
+            "status": 200,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/auth/plm-bom-write-grants",
+            "status": 201,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/plm-bom-write-grant/verify",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": false
+          },
+          {
+            "method": "PATCH",
+            "path": "/api/v1/bom/multitable/part/lines/line",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+          },
+          {
+            "method": "GET",
+            "path": "/api/v1/integrations/capabilities",
+            "status": 200,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/v1/auth/plm-bom-write-grants/48c0a8bfe0204be3ae6c6cbdae26ede5",
+            "status": 204,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "PATCH",
+            "path": "/api/v1/bom/multitable/part/lines/line",
+            "status": 401,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/auth/plm-bom-write-grants",
+            "status": 201,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/plm-bom-write-grant/verify",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": false
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/v1/plm-bom-write-grant/grant",
+            "status": 204,
+            "credential": "bom_write",
+            "mutation": false
+          },
+          {
+            "method": "PATCH",
+            "path": "/api/v1/bom/multitable/part/lines/line",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/bom/multitable/locked-part/eco-intent",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "c3bbec1919589059a08c3e13cec5edc901c947941f368f24d275b1208d3ccaf5"
+          },
+          {
+            "method": "GET",
+            "path": "/api/v1/integrations/capabilities",
+            "status": 200,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/v1/auth/plm-bom-write-grants/f00c4874226443738ee18677becf5953",
+            "status": 204,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/bom/multitable/locked-part/eco-intent",
+            "status": 401,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "c3bbec1919589059a08c3e13cec5edc901c947941f368f24d275b1208d3ccaf5"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/auth/plm-bom-write-grants",
+            "status": 201,
+            "credential": "other",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/plm-bom-write-grant/verify",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": false
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/v1/plm-bom-write-grant/grant",
+            "status": 204,
+            "credential": "bom_write",
+            "mutation": false
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/bom/multitable/locked-part/eco-intent",
+            "status": 200,
+            "credential": "bom_write",
+            "mutation": true,
+            "key_sha256": "c3bbec1919589059a08c3e13cec5edc901c947941f368f24d275b1208d3ccaf5"
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/v1/plm-bom-write-grant/grant",
+            "status": 204,
+            "credential": "bom_write",
+            "mutation": false
+          }
+        ],
+        "dropped_response_count": 2,
+        "dependency_overrides": 0,
+        "line_audits": [
+          {
+            "auth_user_id": 42,
+            "tenant_id": "default",
+            "org_id": "fixture-org",
+            "part_id": "part",
+            "bom_line_id": "line",
+            "before": {
+              "quantity": 1
+            },
+            "after": {
+              "quantity": 8
+            },
+            "status": "applied",
+            "key_sha256": "0b8202c7a6e63a5b60d4d7302a3692c9da7ef64be6281794fe653270ad051267"
+          }
+        ],
+        "grants": 3,
+        "revoked_grants": 3,
+        "exact_grant_authority": true
+      }
+    }
+  ],
+  "same_provider_keys_across_process_restarts": true,
+  "seconds": 5.15,
+  "native": {
+    "quantity": 8,
+    "ecos": 1,
+    "eco_receipts": 1,
+    "domain_audits": 1,
+    "domain_audit_locations": [
+      "global"
+    ],
+    "exact_audit_authority": true,
+    "no_tenant_authority_copies": true,
+    "traffic": [
+      {
+        "method": "GET",
+        "path": "/api/v1/integrations/capabilities",
+        "status": 200,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/auth/plm-bom-write-grants",
+        "status": 201,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/plm-bom-write-grant/verify",
+        "status": 200,
+        "credential": "bom_write",
+        "mutation": false
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/bom/multitable/part/lines/line",
+        "status": 200,
+        "credential": "bom_write",
+        "mutation": true,
+        "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/integrations/capabilities",
+        "status": 200,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/auth/plm-bom-write-grants/48c0a8bfe0204be3ae6c6cbdae26ede5",
+        "status": 204,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/bom/multitable/part/lines/line",
+        "status": 401,
+        "credential": "bom_write",
+        "mutation": true,
+        "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/auth/plm-bom-write-grants",
+        "status": 201,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/plm-bom-write-grant/verify",
+        "status": 200,
+        "credential": "bom_write",
+        "mutation": false
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/plm-bom-write-grant/grant",
+        "status": 204,
+        "credential": "bom_write",
+        "mutation": false
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/v1/bom/multitable/part/lines/line",
+        "status": 200,
+        "credential": "bom_write",
+        "mutation": true,
+        "key_sha256": "cd75e68115299553bff38d7bf715fadebdd4531dc9e39f862959cdcd3eb8c051"
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/bom/multitable/locked-part/eco-intent",
+        "status": 200,
+        "credential": "bom_write",
+        "mutation": true,
+        "key_sha256": "c3bbec1919589059a08c3e13cec5edc901c947941f368f24d275b1208d3ccaf5"
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/integrations/capabilities",
+        "status": 200,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/auth/plm-bom-write-grants/f00c4874226443738ee18677becf5953",
+        "status": 204,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/bom/multitable/locked-part/eco-intent",
+        "status": 401,
+        "credential": "bom_write",
+        "mutation": true,
+        "key_sha256": "c3bbec1919589059a08c3e13cec5edc901c947941f368f24d275b1208d3ccaf5"
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/auth/plm-bom-write-grants",
+        "status": 201,
+        "credential": "other",
+        "mutation": false
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/plm-bom-write-grant/verify",
+        "status": 200,
+        "credential": "bom_write",
+        "mutation": false
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/plm-bom-write-grant/grant",
+        "status": 204,
+        "credential": "bom_write",
+        "mutation": false
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/bom/multitable/locked-part/eco-intent",
+        "status": 200,
+        "credential": "bom_write",
+        "mutation": true,
+        "key_sha256": "c3bbec1919589059a08c3e13cec5edc901c947941f368f24d275b1208d3ccaf5"
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/plm-bom-write-grant/grant",
+        "status": 204,
+        "credential": "bom_write",
+        "mutation": false
+      }
+    ],
+    "dropped_response_count": 2,
+    "dependency_overrides": 0,
+    "line_audits": [
+      {
+        "auth_user_id": 42,
+        "tenant_id": "default",
+        "org_id": "fixture-org",
+        "part_id": "part",
+        "bom_line_id": "line",
+        "before": {
+          "quantity": 1
+        },
+        "after": {
+          "quantity": 8
+        },
+        "status": "applied",
+        "key_sha256": "0b8202c7a6e63a5b60d4d7302a3692c9da7ef64be6281794fe653270ad051267"
+      }
+    ],
+    "grants": 3,
+    "revoked_grants": 3,
+    "exact_grant_authority": true
+  },
+  "native_mutations_use_only_personal_write_grants": true,
+  "schema_limits": "Native official tenant provisioning metadata builder, not full native Alembic acceptance. Meta personal migrations actual, ancillary tables minimal fixture. HTTP application assembled from actual routes/global JWT middleware and actual DataSourceManager; no full index lifecycle acceptance.",
+  "native_cleanup_message": {
+    "native_cleanup": true
+  },
+  "native_child_exit": 0,
+  "postgres_stopped": true,
+  "owned_runtime_removed": true,
+  "source_stable": true
+}
