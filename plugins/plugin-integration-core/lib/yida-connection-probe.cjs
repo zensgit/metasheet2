@@ -92,11 +92,15 @@ function readFail(kind, answer) {
 // DingTalk error code identifiers are kept (closed identifier shape; never the message or any other body text), and
 // a code that contains one of the private values of this call is dropped.
 const ERROR_BODY_MAX_BYTES = 16 * 1024
-const UPSTREAM_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/
+const UPSTREAM_CODES = new Set([
+  'accessKeyNotMatch', '60011', 'Forbidden', 'Forbidden.AccessDenied', 'Forbidden.AccessDenied.AccessTokenPermissionDenied',
+  'FORM_NOT_EXIST', 'InvalidAuthentication', 'InvalidParameter', 'InvalidParameter.SystemToken', 'MissingParameter',
+  'NoPermission', 'resource.not.found', 'ServiceUnavailable', 'Throttling.Api', 'Throttling.User', 'user.invalid', 'user.no.permission',
+])
 const NO_CODES = Object.freeze({ code: null, subcode: null })
 function upstreamCode(value) {
-  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value)
-  return typeof value === 'string' && UPSTREAM_CODE.test(value) ? value : null
+  const code = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value
+  return UPSTREAM_CODES.has(code) ? code : null
 }
 function firstCode(parsed, keys) {
   for (const key of keys) {
@@ -115,6 +119,7 @@ function errorCodes(text) {
   return { code: firstCode(parsed, ['code', 'errorCode', 'errcode']), subcode: firstCode(parsed, ['subcode', 'sub_code', 'subCode']) }
 }
 function rejectionCategory(httpStatus, code, subcode) {
+  if (code === 'accessKeyNotMatch' || subcode === 'accessKeyNotMatch') return 'invalid_request'
   const codes = `${code ?? ''} ${subcode ?? ''}`
   if (/invalid[._-]?authentication|invalid[._-]?access[._-]?token|token[._-]?expired/i.test(codes) || httpStatus === 401) return 'auth_failed'
   if (/forbidden|access[._-]?denied|permission[._-]?denied|no[._-]?permission/i.test(codes) || httpStatus === 403) return 'permission_denied'
@@ -128,8 +133,15 @@ function rejection(answer, privateValues) {
   const status = answer ? answer.status : undefined
   const httpStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null
   const found = errorCodes(answer ? answer.text : undefined)
-  const scrub = (code) => code !== null
-    && privateValues.some((value) => typeof value === 'string' && value.length >= 4 && code.includes(value)) ? null : code
+  const scrub = (code) => {
+    if (code === null) return null
+    const foldedCode = code.toLowerCase()
+    return privateValues.some((value) => {
+      if (typeof value !== 'string' || value.length === 0) return false
+      const foldedValue = value.toLowerCase()
+      return foldedCode === foldedValue || (foldedValue.length >= 4 && foldedCode.includes(foldedValue))
+    }) ? null : code
+  }
   const code = scrub(found.code)
   const subcode = scrub(found.subcode)
   return Object.freeze({ category: rejectionCategory(httpStatus, code, subcode), httpStatus, code, subcode })

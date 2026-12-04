@@ -255,6 +255,10 @@ describe('宜搭表单配置 — four operator steps', () => {
       ['权限不足', '宜搭表单数据读权限', 'HTTP 403', '错误码 Forbidden.AccessDenied.AccessTokenPermissionDenied']],
     [{ category: 'invalid_request', httpStatus: 400, code: 'InvalidParameter', subcode: 'user.invalid' },
       ['请求参数不对', 'systemToken', 'HTTP 400', '错误码 InvalidParameter', '子错误码 user.invalid']],
+    [{ category: 'invalid_request', httpStatus: 200, code: 'accessKeyNotMatch', subcode: null },
+      ['systemToken', '同一个宜搭应用', 'HTTP 200', 'accessKeyNotMatch']],
+    [{ category: 'invalid_request', httpStatus: 400, code: null, subcode: 'accessKeyNotMatch' },
+      ['systemToken', '同一个宜搭应用', 'HTTP 400', 'accessKeyNotMatch']],
     [{ category: 'not_found', httpStatus: 404, code: null, subcode: null }, ['找不到这张表单', 'HTTP 404']],
     [{ category: 'throttled', httpStatus: 429, code: null, subcode: null }, ['限流']],
   ] as const)('issue #7062: a refused field read names the DingTalk reason (%o)', async (rejection, expected) => {

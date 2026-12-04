@@ -420,6 +420,7 @@ describe('Yida connection test client: optional form-definition read', () => {
     const body = JSON.parse(fetchSpy.mock.calls[1][1].body as string)
     expect(Object.keys(body)).toEqual(['commandId', 'mode', 'material', 'form'])
     expect(body.form).toEqual(form)
+    expect(fetchSpy.mock.calls[1][1].headers['X-MetaSheet-Yida-Form-Read-Version']).toBe('2')
     fetchSpy.mockResolvedValueOnce(json(initialized(false, true), 201)); await expect(value.initialize(payload())).resolves.toMatchObject({ status: 'initialized' })
   })
   it.each([

@@ -147,6 +147,14 @@ const MAX_FORM_FIELDS = 256
 const REJECTION_CATEGORIES = new Set<unknown>(['permission_denied', 'auth_failed', 'invalid_request', 'not_found',
   'throttled', 'server_error', 'unexpected_response'])
 const UPSTREAM_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u
+const UPSTREAM_CODES = new Set<string>([
+  'accessKeyNotMatch', '60011', 'Forbidden', 'Forbidden.AccessDenied', 'Forbidden.AccessDenied.AccessTokenPermissionDenied',
+  'FORM_NOT_EXIST', 'InvalidAuthentication', 'InvalidParameter', 'InvalidParameter.SystemToken', 'MissingParameter',
+  'NoPermission', 'resource.not.found', 'ServiceUnavailable', 'Throttling.Api', 'Throttling.User', 'user.invalid', 'user.no.permission',
+])
+export function knownYidaFormReadCode(value: unknown): string | null {
+  return typeof value === 'string' && UPSTREAM_CODES.has(value) ? value : null
+}
 function rejectionReceipt(value: unknown): YidaFormReadRejection {
   if (!Object.isFrozen(value)) fail('UNAVAILABLE')
   const row = record(value, ['category', 'httpStatus', 'code', 'subcode'])
@@ -154,7 +162,7 @@ function rejectionReceipt(value: unknown): YidaFormReadRejection {
   if (row.httpStatus !== null && (!Number.isInteger(row.httpStatus) || (row.httpStatus as number) < 100 || (row.httpStatus as number) > 599)) fail('UNAVAILABLE')
   for (const key of ['code', 'subcode']) if (row[key] !== null && (typeof row[key] !== 'string' || !UPSTREAM_CODE.test(row[key] as string))) fail('UNAVAILABLE')
   return Object.freeze({ category: row.category as YidaFormReadRejectionCategory, httpStatus: row.httpStatus as number | null,
-    code: row.code as string | null, subcode: row.subcode as string | null })
+    code: knownYidaFormReadCode(row.code), subcode: knownYidaFormReadCode(row.subcode) })
 }
 function captureForm(value: unknown): YidaConnectionTestForm {
   const form = record(value, ['appType', 'formUuid', 'systemToken', 'userId'])

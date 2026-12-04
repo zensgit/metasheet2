@@ -197,6 +197,11 @@ const fieldIdPattern = /^[A-Za-z0-9_-]{1,128}$/u, componentPattern = /^[A-Za-z][
 const rejectionCategories: readonly string[] = ['permission_denied', 'auth_failed', 'invalid_request', 'not_found',
   'throttled', 'server_error', 'unexpected_response']
 const upstreamCodePattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u
+const upstreamCodes = new Set<unknown>([
+  'accessKeyNotMatch', '60011', 'Forbidden', 'Forbidden.AccessDenied', 'Forbidden.AccessDenied.AccessTokenPermissionDenied',
+  'FORM_NOT_EXIST', 'InvalidAuthentication', 'InvalidParameter', 'InvalidParameter.SystemToken', 'MissingParameter',
+  'NoPermission', 'resource.not.found', 'ServiceUnavailable', 'Throttling.Api', 'Throttling.User', 'user.invalid', 'user.no.permission',
+])
 function rejection(value: unknown): YidaFormReadRejection {
   const row = object(value, ['category', 'httpStatus', 'code', 'subcode'])
   if (typeof row.category !== 'string' || !rejectionCategories.includes(row.category)) invalid()
@@ -207,7 +212,8 @@ function rejection(value: unknown): YidaFormReadRejection {
     if (code !== null && (typeof code !== 'string' || !upstreamCodePattern.test(code))) invalid()
   }
   return Object.freeze({ category: row.category as YidaFormReadRejectionCategory, httpStatus: row.httpStatus as number | null,
-    code: row.code as string | null, subcode: row.subcode as string | null })
+    code: upstreamCodes.has(row.code) ? row.code as string : null,
+    subcode: upstreamCodes.has(row.subcode) ? row.subcode as string : null })
 }
 function formRead(value: unknown, pairOutcome: unknown): NonNullable<YidaConnectionTestResult['formRead']> {
   const withRejection = !!value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'rejection')
@@ -380,7 +386,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
   // One bounded request: a closed path, the expected success status and a parser for this reply only. Every reply is
   // read into a closed shape before it reaches the page; a refusal passes its own code (or invalidates the session).
   async function request<T>(method: 'GET' | 'POST', path: string, expectedStatus: number, body: unknown, signal: AbortSignal | undefined,
-    parse: (data: unknown) => T): Promise<T> {
+    parse: (data: unknown) => T, includeFormReadReason = false): Promise<T> {
     assertCurrentSession()
     if (pending) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
     pending = true
@@ -395,7 +401,8 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       try {
         response = await fetch(path, { method, credentials: 'omit', mode: 'same-origin', redirect: 'error', cache: 'no-store',
           referrerPolicy: 'no-referrer', signal: controller.signal,
-          headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+          headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+            ...(includeFormReadReason ? { 'X-MetaSheet-Yida-Form-Read-Version': '2' } : {}) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         })
       } catch { current(); throw new YidaInitializationClientError('YIDA_INITIALIZATION_UNAVAILABLE') }
@@ -487,7 +494,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       const body = connectionTestInput(value)
       const formRequested = 'form' in body && body.form !== undefined
       return await request('POST', `${endpoint}/connection-test`, 200, body, signal,
-        data => connectionTestResult(data, commandId, formRequested))
+        data => connectionTestResult(data, commandId, formRequested), formRequested)
     },
   }
 }

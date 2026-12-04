@@ -126,6 +126,8 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
   it.each([
     [403, { code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied' }, 'permission_denied', 'Forbidden.AccessDenied.AccessTokenPermissionDenied'],
     [400, { code: 'InvalidParameter' }, 'invalid_request', 'InvalidParameter'],
+    [200, { code: 'accessKeyNotMatch' }, 'invalid_request', 'accessKeyNotMatch'],
+    [400, { code: 'UnknownVendorError' }, 'invalid_request', null],
     [404, {}, 'not_found', null],
     [429, { code: 'Throttling.Api' }, 'throttled', 'Throttling.Api'],
   ])('issue #7062: HTTP %i keeps its category and code in the view, never the message', async (status, fields, category, code) => {
@@ -275,8 +277,9 @@ function port(result: unknown, formOn: boolean) {
   return { value, calls }
 }
 const initPort: YidaInitializationHttpPort = { async status() { return ready() }, async initialize() { return ready() } }
-async function dispatch(method: string, url: string, payload: unknown, connection: YidaConnectionTestHttpPort) {
-  const req = Object.assign(new EventEmitter(), { method, url, originalUrl: PREFIX + url, headers: {}, query: {}, body: payload,
+async function dispatch(method: string, url: string, payload: unknown, connection: YidaConnectionTestHttpPort,
+  headers: Record<string, string> = {}) {
+  const req = Object.assign(new EventEmitter(), { method, url, originalUrl: PREFIX + url, headers, query: {}, body: payload,
     user: { id: actor.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
   let status = 0
   const owner = { sendEnabled: () => false } as unknown as YidaOwnerHttpPort
@@ -330,8 +333,11 @@ describe('YiDa connection test — form-definition read (HTTP contract)', () => 
   it('issue #7062: a closed rejection passes through the router; a malformed one is refused', async () => {
     const rejection = { category: 'permission_denied', httpStatus: 403, code: 'Forbidden.AccessDenied', subcode: null }
     const view = { ...base(), formRead: { outcome: 'upstream_rejected', fields: [], rejection } }
-    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value))
+    const current = { 'x-metasheet-yida-form-read-version': '2' }
+    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value, current))
       .toEqual({ status: 200, result: { ok: true, data: view } })
+    expect(await dispatch('POST', '/initialization/connection-test', body(), port(view, true).value))
+      .toEqual({ status: 200, result: { ok: true, data: { ...base(), formRead: { outcome: 'upstream_rejected', fields: [] } } } })
     for (const bad of [
       { ...rejection, message: 'synthetic-upstream-message' },
       { ...rejection, category: 'other' },

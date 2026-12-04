@@ -3,7 +3,7 @@ import { Router, type ErrorRequestHandler, type Request, type RequestHandler, ty
 import { yidaOwnerRuntimeErrorCode, type createYidaOwnerRuntime, type YidaOwnerActor } from '../integration/yida-owner-runtime'
 import { yidaSendApprovalErrorCode } from '../integration/yida-send-approval-service'
 import { yidaInitializationErrorCode, type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
-import { yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
+import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
 import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
 import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../integration/yida-owner-http-observation'
@@ -370,9 +370,10 @@ function formReadRejection(value: unknown) {
   if (typeof row.category !== 'string' || !formReadRejectionCategories.includes(row.category)
     || (row.httpStatus !== null && (!Number.isInteger(row.httpStatus) || (row.httpStatus as number) < 100 || (row.httpStatus as number) > 599))) fail()
   for (const key of ['code', 'subcode']) if (row[key] !== null && (typeof row[key] !== 'string' || !UPSTREAM_CODE.test(row[key] as string))) fail()
-  return { category: row.category, httpStatus: row.httpStatus as number | null, code: row.code as string | null, subcode: row.subcode as string | null }
+  return { category: row.category, httpStatus: row.httpStatus as number | null,
+    code: knownYidaFormReadCode(row.code), subcode: knownYidaFormReadCode(row.subcode) }
 }
-function formReadView(value: unknown) {
+function formReadView(value: unknown, includeRejection: boolean) {
   const row = record(value, ['outcome', 'fields'], ['rejection'])
   if (typeof row.outcome !== 'string' || !formReadOutcomes.includes(row.outcome) || !Array.isArray(row.fields)
     || row.fields.length > 256 || (row.outcome !== 'ok' && row.fields.length !== 0)
@@ -388,9 +389,10 @@ function formReadView(value: unknown) {
     seen.add(field.fieldId)
     return { fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId }
   })
-  return { outcome: row.outcome, fields, ...(rejection === undefined ? {} : { rejection }) }
+  // Legacy pages allow only outcome and fields. Validate the full port result for both versions.
+  return { outcome: row.outcome, fields, ...(includeRejection && rejection !== undefined ? { rejection } : {}) }
 }
-function connectionTestView(value: unknown, commandId: string, formRequested = false, mode: 'candidate' | 'saved' = 'candidate') {
+function connectionTestView(value: unknown, commandId: string, formRequested: boolean, mode: 'candidate' | 'saved', includeRejection: boolean) {
   const row = record(value, ['commandId', 'mode', 'outcome', 'tokenIssued', 'tokenRetained', 'externalWriteAttempted', 'canSend'],
     formRequested ? ['formRead'] : [])
   if (id(row.commandId) !== commandId || row.mode !== mode || typeof row.outcome !== 'string'
@@ -398,7 +400,7 @@ function connectionTestView(value: unknown, commandId: string, formRequested = f
     || row.tokenRetained !== false || row.externalWriteAttempted !== false || row.canSend !== false
     || formRequested !== Object.hasOwn(row, 'formRead')) fail()
   return { commandId, mode, outcome: row.outcome, tokenIssued: row.outcome === 'ok',
-    tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRequested ? { formRead: formReadView(row.formRead) } : {}) }
+    tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRequested ? { formRead: formReadView(row.formRead, includeRejection) } : {}) }
 }
 function initialization(value: unknown, sendEnabled: boolean, connectionTestEnabled: boolean, multiTargetEnabled = false,
   formFieldsReadEnabled = false, savedConnections = false) {
@@ -753,7 +755,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     const input = connectionTestInput(req.body, formFieldsReadEnabled(), savedConnectionsEnabled())
     if (!connectionTestPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await connectionTestPort.test(owner, input, { signal })
-    return dto(() => connectionTestView(result, input.commandId, Object.hasOwn(input, 'form'), input.mode))
+    const includeRejection = req.headers['x-metasheet-yida-form-read-version'] === '2'
+    return dto(() => connectionTestView(result, input.commandId, Object.hasOwn(input, 'form'), input.mode, includeRejection))
   }))
   // Issue #7066: named application connections. While the switch is OFF every path falls through to the generic 404.
   // No network on any of them; save/replace need this owner's just-passed candidate test of the same material.

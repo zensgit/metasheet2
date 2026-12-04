@@ -123,6 +123,9 @@ test('issue #7062: DingTalk error codes classify the rejection; the message and 
     [400, { errorCode: 'NoPermission' }, rejected('permission_denied', 400, 'NoPermission')],
     [200, { success: false, errorCode: 'FORM_NOT_EXIST' }, rejected('not_found', 200, 'FORM_NOT_EXIST')],
     [503, { code: 'ServiceUnavailable' }, rejected('server_error', 503, 'ServiceUnavailable')],
+    [200, { code: 'accessKeyNotMatch' }, rejected('invalid_request', 200, 'accessKeyNotMatch')],
+    [400, { subCode: 'accessKeyNotMatch' }, rejected('invalid_request', 400, null, 'accessKeyNotMatch')],
+    [400, { code: 'UnknownVendorError', subcode: 'OTHER' }, rejected('invalid_request', 400)],
     [400, { code: 'has space', subcode: 'x'.repeat(97) }, rejected('invalid_request', 400)],
     [400, { code: { nested: 'Forbidden' }, errcode: 1.5 }, rejected('invalid_request', 400)],
   ]
