@@ -2433,6 +2433,7 @@ const MVP_PERSIST_LOGGABLE_CODES = new Set([
   'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_BOUNDED',
   'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY',
   'STOCK_PREPARATION_MVP_SYNC_PARITY_MISMATCH',
+  'STOCK_PREPARATION_MVP_PROVISIONING_API_UNAVAILABLE',
   'STOCK_PREPARATION_PROJECT_ARCHIVED',
   'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE',
   'STOCK_PREPARATION_PROJECT_TARGET_PROVISIONING_UNAVAILABLE',
@@ -2479,12 +2480,15 @@ function logMvpPersistOutcome(logger, status, code = null) {
     outcome = skipped ? 'skip' : 'fail'
   }
   const level = outcome === 'fail' ? 'warn' : 'info'
+  const message = '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist'
+  const fields = {
+    outcome,
+    status,
+    code: code === null || MVP_PERSIST_LOGGABLE_CODES.has(code) ? code : ROUTE_FAILURE_UNLISTED_CODE,
+  }
   try {
-    logger?.[level]?.('[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist', {
-      outcome,
-      status,
-      code: code === null || MVP_PERSIST_LOGGABLE_CODES.has(code) ? code : ROUTE_FAILURE_UNLISTED_CODE,
-    })
+    if (logger === console) console[level](message, fields)
+    else logger?.logWithoutRequestContext?.(level, message, fields)
   } catch {
     // The archive response stands if the diagnostic logger fails.
   }

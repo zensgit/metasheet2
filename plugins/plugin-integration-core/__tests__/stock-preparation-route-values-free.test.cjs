@@ -83,7 +83,12 @@ function mountAll({ makeError = () => new Error('unexpected service call') } = {
       config: {},
     },
     services,
-    logger: { info() {}, error() {}, warn(...args) { warnings.push(args) } },
+    logger: {
+      info() {},
+      error() {},
+      warn(...args) { warnings.push(args) },
+      logWithoutRequestContext(level, ...args) { this[level](...args) },
+    },
   })
   return { routes, warnings }
 }

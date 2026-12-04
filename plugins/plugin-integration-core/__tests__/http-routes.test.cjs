@@ -5557,9 +5557,11 @@ async function testTableActionMvpPersistRoute() {
   let sourceReadError = null
   let sourceLoadError = null
   let archiveTablesProvisioned = true
+  const findObjectSheet = (input) => archiveTablesProvisioned ? store.provisioningApi.findObjectSheet(input) : null
+  const provisioningApi = { ...store.provisioningApi, findObjectSheet }
   let loggerUnavailable = false
   const archiveLogs = []
-  const recordLog = (level) => (message, fields) => {
+  const recordLog = (level, message, fields) => {
     if (!message.includes('mvp-persist')) return
     archiveLogs.push({ level, message, fields })
     if (loggerUnavailable) throw new Error('log sink unavailable')
@@ -5604,11 +5606,12 @@ async function testTableActionMvpPersistRoute() {
   })
   const { routes, registered } = mountRoutes(services, {
     recordsApi: store.recordsApi,
-    provisioningApi: {
-      ...store.provisioningApi,
-      findObjectSheet: (input) => archiveTablesProvisioned ? store.provisioningApi.findObjectSheet(input) : null,
+    provisioningApi,
+    logger: {
+      info: (message, fields) => recordLog('info', message, fields),
+      warn: (message, fields) => recordLog('warn', message, fields),
+      logWithoutRequestContext: recordLog,
     },
-    logger: { info: recordLog('info'), warn: recordLog('warn') },
     config: { stockPreparationTableActions: [tableActionConfig()] },
   })
 
@@ -5725,6 +5728,17 @@ async function testTableActionMvpPersistRoute() {
   assert.equal(sourceCalls.length, 0, 'inactive source performs no source read')
   assert.equal(store.writes.length, 0, 'inactive source performs no internal write')
   sourceStatus = 'active'
+
+  provisioningApi.findObjectSheet = undefined
+  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+    user: ADMIN_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+    body: { parameters: { projectNo: 'P-001' } },
+  })
+  assert.equal(res.statusCode, 503)
+  assert.equal(res.body.error.code, 'STOCK_PREPARATION_MVP_PROVISIONING_API_UNAVAILABLE')
+  assertArchiveLog(res, 'fail')
+  provisioningApi.findObjectSheet = findObjectSheet
 
   archiveTablesProvisioned = false
   res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
