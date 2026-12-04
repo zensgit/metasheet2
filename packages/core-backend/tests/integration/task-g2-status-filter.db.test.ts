@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { completeTask, countPendingList, countTasks, createTask, listTasks } from '../../src/services/task-records'
+import { completeTask, countPendingList, createTask, listTasksPage } from '../../src/services/task-records'
 import { addFollower } from '../../src/services/task-structure'
 import { TASK_VIEWS, taskMatchesView, type TaskView, type TaskViewRow } from '../../src/tasks/task-access'
 import { dropTaskM4Fixtures, runSourceMutant, seedTaskActor, type SeededTaskActor } from '../helpers/task-m4-fixtures'
@@ -160,9 +160,9 @@ describe('G2-core status filter on GET /api/tasks', () => {
       const first = await app().get('/api/tasks').query({ view, status, limit: '1' }).set(auth(me))
       expect(first.body.items).toHaveLength(1)
       expect(first.body.total).toBe(want.length)
-      expect(await countTasks({ orgId, actorId: me.userId, view, status })).toBe(want.length)
-      const listed = await listTasks({ orgId, actorId: me.userId, view, status })
-      expect(listed.every((row) => row.status === status)).toBe(true)
+      const listed = await listTasksPage({ orgId, actorId: me.userId, view, status })
+      expect(listed.total).toBe(want.length)
+      expect(listed.items.every((row) => row.status === status)).toBe(true)
     },
   )
 
@@ -232,9 +232,8 @@ describe('G2-core negative controls (source mutants)', () => {
   it('g2core|nc1|deleting the status clause: the done list carries open rows and the total is wrong', () => {
     const want = expected(view, 'done')
     runSourceMutant(RECORDS_FILE, 'return TASK_STATUS_CLAUSE[value as TaskStatusFilter]', "return ''", `
-      const { listTasks, countTasks } = await import(${JSON.stringify(RECORDS_FILE)})
-      const rows = await listTasks({ orgId: ${JSON.stringify(orgId)}, actorId: ${JSON.stringify(me.userId)}, view: ${JSON.stringify(view)}, status: 'done' })
-      const total = await countTasks({ orgId: ${JSON.stringify(orgId)}, actorId: ${JSON.stringify(me.userId)}, view: ${JSON.stringify(view)}, status: 'done' })
+      const { listTasksPage } = await import(${JSON.stringify(RECORDS_FILE)})
+      const { items: rows, total } = await listTasksPage({ orgId: ${JSON.stringify(orgId)}, actorId: ${JSON.stringify(me.userId)}, view: ${JSON.stringify(view)}, status: 'done' })
       const got = rows.map((row) => row.id).sort()
       const want = ${JSON.stringify(want)}
       const listRed = JSON.stringify(got) !== JSON.stringify(want)
@@ -248,12 +247,11 @@ describe('G2-core negative controls (source mutants)', () => {
     const want = expected(view, 'open')
     runSourceMutant(
       RECORDS_FILE,
-      'return readTaskCount(plainDb, taskViewCondition(input))',
-      "return readTaskCount(plainDb, taskViewCondition({ ...input, status: 'all' }))",
+      'const total = await readTaskCount(db, cond)',
+      "const total = await readTaskCount(db, taskViewCondition({ ...input, status: 'all' }))",
       `
-      const { listTasks, countTasks } = await import(${JSON.stringify(RECORDS_FILE)})
-      const rows = await listTasks({ orgId: ${JSON.stringify(orgId)}, actorId: ${JSON.stringify(me.userId)}, view: ${JSON.stringify(view)}, status: 'open' })
-      const total = await countTasks({ orgId: ${JSON.stringify(orgId)}, actorId: ${JSON.stringify(me.userId)}, view: ${JSON.stringify(view)}, status: 'open' })
+      const { listTasksPage } = await import(${JSON.stringify(RECORDS_FILE)})
+      const { items: rows, total } = await listTasksPage({ orgId: ${JSON.stringify(orgId)}, actorId: ${JSON.stringify(me.userId)}, view: ${JSON.stringify(view)}, status: 'open' })
       const got = rows.map((row) => row.id).sort()
       const want = ${JSON.stringify(want)}
       const listOk = JSON.stringify(got) === JSON.stringify(want)
@@ -434,9 +432,9 @@ describe('search on GET /api/tasks', () => {
       expect(res.status).toBe(200)
       expect(idsOf(res.body)).toEqual(want)
       expect(res.body.total).toBe(want.length)
-      expect(await countTasks({ orgId: searchOrg, actorId: searcher.userId, view, status, q: WORD })).toBe(want.length)
-      const listed = await listTasks({ orgId: searchOrg, actorId: searcher.userId, view, status, q: WORD })
-      expect(listed.map((row) => String(row.id)).sort()).toEqual(want)
+      const listed = await listTasksPage({ orgId: searchOrg, actorId: searcher.userId, view, status, q: WORD })
+      expect(listed.total).toBe(want.length)
+      expect(listed.items.map((row) => String(row.id)).sort()).toEqual(want)
     },
   )
 
@@ -582,8 +580,8 @@ describe('search on GET /api/tasks', () => {
       "return term.replace(/[\\\\%_]/g, '\\\\$&')",
       'return term',
       `
-      const { listTasks } = await import(${JSON.stringify(RECORDS_FILE)})
-      const rows = await listTasks({ orgId: ${JSON.stringify(searchOrg)}, actorId: ${JSON.stringify(searcher.userId)}, view: 'assigned', status: 'open', q: '%' })
+      const { listTasksPage } = await import(${JSON.stringify(RECORDS_FILE)})
+      const { items: rows } = await listTasksPage({ orgId: ${JSON.stringify(searchOrg)}, actorId: ${JSON.stringify(searcher.userId)}, view: 'assigned', status: 'open', q: '%' })
       const got = rows.map((row) => row.id).sort()
       const want = ${JSON.stringify(want)}
       const red = JSON.stringify(got) !== JSON.stringify(want)
@@ -602,8 +600,8 @@ describe('search on GET /api/tasks', () => {
       "${statusClause} AND tasks.title ILIKE $${params.length} ESCAPE '\\\\'`, params }",
       '${statusClause}`, params: cond.params }',
       `
-      const { listTasks } = await import(${JSON.stringify(RECORDS_FILE)})
-      const rows = await listTasks({ orgId: ${JSON.stringify(searchOrg)}, actorId: ${JSON.stringify(searcher.userId)}, view: 'assigned', status: 'open', q: ${JSON.stringify(WORD)} })
+      const { listTasksPage } = await import(${JSON.stringify(RECORDS_FILE)})
+      const { items: rows } = await listTasksPage({ orgId: ${JSON.stringify(searchOrg)}, actorId: ${JSON.stringify(searcher.userId)}, view: 'assigned', status: 'open', q: ${JSON.stringify(WORD)} })
       const got = rows.map((row) => row.id).sort()
       const want = ${JSON.stringify(want)}
       const red = JSON.stringify(got) !== JSON.stringify(want)

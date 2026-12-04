@@ -82,7 +82,7 @@ export function withTaskReadSnapshot<T>(read: (db: Db) => Promise<T>): Promise<T
   return transaction(async (db) => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
     return read(db)
-  })
+  }, { measureQueries: true })
 }
 
 function sameInstant(left: Date | null, right: Date | null): boolean {
@@ -356,6 +356,7 @@ interface TaskViewInput {
   q?: string
 }
 
+// RULED(2026-10-07): [R04] list membership never enters the personal view arms.
 function taskViewCondition(input: TaskViewInput): TaskScopeCondition {
   if (!TASK_VIEWS.includes(input.view as TaskView)) fail(422, 'INVALID_VIEW')
   const statusClause = taskStatusClause(input.status)
@@ -386,16 +387,8 @@ async function readTaskCount(db: Db, cond: TaskScopeCondition): Promise<number> 
   return Number(result.rows[0]?.n ?? 0)
 }
 
-export async function listTasks(input: TaskViewInput & { page?: TaskPageParams }): Promise<Row[]> {
-  return readTaskRows(plainDb, taskViewCondition(input), input.page)
-}
-
-export async function countTasks(input: TaskViewInput): Promise<number> {
-  return readTaskCount(plainDb, taskViewCondition(input))
-}
-
-/** Page items and unpaged total for GET /api/tasks, including offsets past the last row. */
-export async function listTasksPage(input: TaskViewInput & { page: TaskPageParams }): Promise<{ items: Row[]; total: number }> {
+/** [own-10] Pair the page and its unpaged total under one predicate and snapshot, even for an empty page. */
+export async function listTasksPage(input: TaskViewInput & { page?: TaskPageParams }): Promise<{ items: Row[]; total: number }> {
   const cond = taskViewCondition(input)
   return withTaskReadSnapshot(async (db) => {
     const items = await readTaskRows(db, cond, input.page)

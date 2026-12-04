@@ -1,5 +1,5 @@
 import type { Pool as PgPool, QueryResult, QueryResultRow } from 'pg'
-import { poolManager } from '../integration/db/connection-pool'
+import { poolManager, type TransactionOptions } from '../integration/db/connection-pool'
 
 /**
  * Get the internal pg Pool instance
@@ -20,9 +20,10 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
  * Execute a query in a transaction
  */
 export async function transaction<T>(
-  handler: (client: { query: (sql: string, params?: unknown[]) => Promise<QueryResult> }) => Promise<T>
+  handler: (client: { query: (sql: string, params?: unknown[]) => Promise<QueryResult> }) => Promise<T>,
+  options?: TransactionOptions,
 ): Promise<T> {
-  return poolManager.get().transaction(handler)
+  return poolManager.get().transaction(handler, options)
 }
 
 /**

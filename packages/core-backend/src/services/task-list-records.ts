@@ -371,7 +371,7 @@ export async function setTaskListArchived(input: {
   })
 }
 
-interface TaskListPageInput {
+export interface TaskListPageInput {
   orgId: string
   actorId: string
   listId: string
@@ -379,7 +379,7 @@ interface TaskListPageInput {
 }
 
 /** Return one consistent page, including its total. */
-async function readListPage<T>(
+export async function readListPage<T>(
   input: TaskListPageInput,
   read: (db: Db, page: TaskPageParams) => Promise<T>,
 ): Promise<T> {
