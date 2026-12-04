@@ -51,7 +51,7 @@ node --test scripts/ops/yida-r86-hotfix.test.mjs
 构建者在包含已编译后端、插件和前端静态资源的发布树上制包。下例中的目录变量均由操作者按实际环境设置。交付目录须为尚未创建的目录。
 
 ```powershell
-node scripts/ops/yida-r86-hotfix.mjs build "$CompiledTree" "$BundleDir"
+node scripts/ops/yida-r86-hotfix-build.mjs "$CompiledTree" "$BundleDir"
 ```
 
 从发布页下载 ZIP 及同名 `.sha256` 文件。在下载目录运行以下 PowerShell 校验，再解压。
@@ -66,7 +66,7 @@ Expand-Archive -LiteralPath $Zip -DestinationPath "$BundleDir"
 Set-Location -LiteralPath "$BundleDir"
 ```
 
-在解压目录用原 PM2 运行账号和原 `PM2_HOME` 执行。Node 需要支持原生 `fetch`，命令行需要能找到 PM2。以下命令使用默认的本地健康检查端口 `8900`。如端口不同，在安装根目录参数后追加实际端口。
+在解压目录用原 PM2 运行账号和原 `PM2_HOME` 执行。安装和回滚使用 Windows PowerShell 的 `Get-NetTCPConnection` 或 Linux 的 `ss` 核对连接进程。以下命令使用默认的本地健康检查端口 `8900`。如端口不同，在安装根目录参数后追加实际端口。
 
 ```powershell
 node yida-r86-hotfix.mjs check "$InstallDir"
@@ -74,7 +74,7 @@ node yida-r86-hotfix.mjs install "$InstallDir" --dry-run
 node yida-r86-hotfix.mjs install "$InstallDir"
 ```
 
-`check` 核对现有插件、后端读表运行时、后端路由和前端入口的基线，以及静态资源的完整性。基线不匹配时应核实安装包版本。安装会备份控制文件，重启后端，通过本机健康检查后再切换前端入口。重启或入口发布失败时，安装器会尝试恢复原版本。需要手工回滚时，在同一交付目录运行以下命令。
+`check` 核对现有插件、后端读表运行时、后端路由和前端入口的基线，以及静态资源的完整性。基线不匹配时应核实安装包版本。安装和回滚在写盘前核对 PM2 后端的工作目录和入口脚本。安装重启该后端后，确认同一 PM2 实例的新进程直接响应本机健康检查，再切换前端入口。重启或入口发布失败时，安装器会尝试恢复原版本。需要手工回滚时，在同一交付目录运行以下命令。
 
 ```powershell
 node yida-r86-hotfix.mjs rollback "$InstallDir" --dry-run
@@ -90,7 +90,7 @@ node yida-r86-hotfix.mjs rollback "$InstallDir"
 3. 切换到新表。如果 `appType` 改变，确认旧的 `systemToken` 已清空，再从新宜搭应用复制其令牌。若仅更换同一应用下的 `formUuid`，可保留当次凭据。再次点击读表，记录新表自己的结果。
 4. 两张表各自以“令牌已签发、读到字段、所需字段可映射”为业务验收标准。复测止于字段映射，不需要保存启用或发送记录。若仍失败，按时间和 `correlation_id` 对应 `YIDA_CONNECTION_TEST_RESULT`，记录 `outcome`、`formReadOutcome`，以及存在时的 `upstreamHttpStatus`、`upstreamCode`、`parseFailure`。证据中只写旧表或新表的代称、结果枚举和数量。
 
-## 现场验收记录
+## 首版修复包的现场验收记录
 
 日期为 2026-12-04，时间使用 UTC+8。现场使用与 GitHub 发布文件相同的 ZIP，SHA-256 为 `031ca1ae44109de3dd069e17a03b4de2503e014582356ffa54b7b51d5434a5da`。R86 功能源提交为 `a94ff0bf8`。前端按 R86 原有根路径和 range-fill 编译配置构建，复建旧基线时 166 个文件与原包逐字节匹配。
 
