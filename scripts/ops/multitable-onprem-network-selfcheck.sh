@@ -1,0 +1,642 @@
+#!/usr/bin/env bash
+# On-prem network / security-gateway self-check (issue #6868).
+#
+# Run this from the machine the customer's people actually use (the client LAN, so the request
+# crosses the customer's gateway), and again on the server itself or over a tunnel that bypasses
+# the gateway. Compare the two result sets: a check that FAILs only on the LAN path is the
+# gateway, not the application.
+#
+# Why this exists: a customer security gateway between the LAN and the server was observed to
+# (a) reset a native DELETE, (b) reset any request whose body contains script-like or SQL-like
+# text, and (c) rewrite 4xx/5xx JSON into NUL-padded text/html. Every check below is either
+# public or side-effect free, so nothing is read or written in customer data.
+#
+# PASS RULE (deliberate, see the review on #6868): an unauthenticated request that receives the
+# server's own 401 JSON has already proved "reached the server, was not reset" and PASSES.
+# MULTITABLE_SELFCHECK_TOKEN is optional and only adds the authenticated business-path check.
+#
+# Windows PowerShell 5.1 counterpart: multitable-onprem-network-selfcheck.ps1. No Node needed.
+#
+# Usage:
+#   bash multitable-onprem-network-selfcheck.sh --base-url <url>
+#   bash multitable-onprem-network-selfcheck.sh --selftest [--base-url <loopback url>]
+#
+#   MULTITABLE_SELFCHECK_TOKEN=<token> bash ... --base-url <url>   # optional, enables check 7
+#
+# --selftest defaults the base URL to the loopback front door of an on-prem install
+# (http://127.0.0.1, the same base scripts/ops/multitable-onprem-healthcheck.sh uses) and
+# refuses any non-loopback base URL: the point is to prove the script and the server agree
+# without leaving the machine.
+#
+# Output: one line per check
+#   PASS|FAIL|SKIP|WARN <id> <name> status=<code> <reason>
+# where status=0 means "no HTTP response arrived". A FAIL is followed by a HINT line naming the
+# numbered item in the "网络/网关要求" (network / gateway requirements) section of
+# docs/deployment/multitable-windows-onprem-easy-start-20260319.md.
+#
+# Base URL, host, IP, port and token are never printed. Reasons are a fixed ASCII vocabulary.
+#
+# Exit code: 0 = no FAIL, 1 = at least one FAIL, 2 = usage error.
+# Check 0 (health) without any response does NOT stop the run: the remaining checks then tell
+# an operator whether anything at all gets through, and the output says the run is unreliable.
+#
+# Requires: bash 4+, curl.
+
+set -uo pipefail
+
+# NOT `set -e`: a failed probe is data, not a reason to abort, and curl is always inspected
+# through its exit code rather than through an errexit trap.
+# NOT `set -x`, ever: the trace would print the base URL and the Authorization header.
+
+TOKEN_ENV_NAME='MULTITABLE_SELFCHECK_TOKEN'
+DEFAULT_SELFTEST_BASE_URL='http://127.0.0.1'
+RESERVED_PATH_PREFIX='/api/__multitable_network_selfcheck__'
+REQUEST_TIMEOUT_SECS=10
+CONNECT_TIMEOUT_SECS=5
+# A genuine JSON error envelope is ~100 bytes. Anything at or above this is padding, not a body.
+MAX_ERROR_BODY_BYTES=4096
+DOC_ANCHOR='docs/deployment/multitable-windows-onprem-easy-start-20260319.md section 9a "网络/网关要求 (network / gateway requirements)"'
+
+BASE_URL=''
+SELFTEST=0
+TOKEN=''
+AUTH_CONFIG_FILE=''
+RESERVED_PATH=''
+RUN_ID=''
+TMP_DIR=''
+PASS_COUNT=0
+FAIL_COUNT=0
+WARN_COUNT=0
+SKIP_COUNT=0
+SUMMARY_PRINTED=0
+HEALTH_HAD_RESPONSE=0
+
+# Request-id census: every request this run sent, and the X-Request-ID each response carried.
+SENT_IDS=()
+RESP_IDS=()
+
+# Per-request results, set by probe().
+PROBE_STATUS=0
+PROBE_RESULT='no_response'
+PROBE_REQ_ID=''
+PROBE_RESP_ID=''
+PROBE_BODY_FILE=''
+PROBE_HEADER_FILE=''
+
+usage() {
+  cat <<'EOF'
+Usage: multitable-onprem-network-selfcheck.sh --base-url <url>
+       multitable-onprem-network-selfcheck.sh --selftest [--base-url <loopback url>]
+
+  --base-url <url>  Application front door to check: the address people type in the browser,
+                    scheme + host + optional port only (no path, query, credentials or
+                    fragment). Required unless --selftest is given.
+  --selftest        Run against the loopback front door of this machine instead
+                    (default http://127.0.0.1). Use it on the server to prove the script and
+                    the server agree, then run again from the client LAN and compare.
+  -h, --help        Show this text.
+
+Optional: MULTITABLE_SELFCHECK_TOKEN=<token> in the environment enables check 7 (one
+authenticated business-path GET). The token is never printed.
+
+Exit code: 0 = no FAIL, 1 = at least one FAIL, 2 = usage error.
+EOF
+}
+
+die_usage() {
+  # A usage error is not a run: no SUMMARY line, because nothing was checked.
+  SUMMARY_PRINTED=1
+  printf 'ERROR %s\n' "$1" >&2
+  usage >&2
+  exit 2
+}
+
+parse_args() {
+  while (($# > 0)); do
+    case "$1" in
+      --base-url)
+        (($# >= 2)) || die_usage '--base-url needs a value'
+        BASE_URL="$2"
+        shift 2
+        ;;
+      --base-url=*)
+        BASE_URL="${1#--base-url=}"
+        shift
+        ;;
+      --selftest)
+        SELFTEST=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        die_usage 'unrecognized argument'
+        ;;
+    esac
+  done
+}
+
+# Strip whitespace and trailing slashes, and drop a trailing /api so callers can paste the API
+# base they use elsewhere (http://host/api) without ending up on /api/api/health.
+normalize_base_url() {
+  local url="$1"
+  url="${url#"${url%%[![:space:]]*}"}"
+  url="${url%"${url##*[![:space:]]}"}"
+  while [[ "$url" == */ ]]; do url="${url%/}"; done
+  if [[ "$url" == */api ]]; then url="${url%/api}"; fi
+  BASE_URL="$url"
+}
+
+# Returns a short reason token when the base URL is unusable, nothing when it is fine.
+base_url_issue() {
+  local url="$1" rest hostport host
+  case "$url" in
+    http://?*|https://?*) ;;
+    *) printf 'scheme'; return 0 ;;
+  esac
+  case "$url" in
+    *[?#]*) printf 'path_not_allowed'; return 0 ;;
+  esac
+  rest="${url#*://}"
+  [[ -n "$rest" ]] || { printf 'host_missing'; return 0; }
+  # One trailing path segment is tolerated only because normalize_base_url already stripped a
+  # trailing /api; anything else means the caller pasted something that is not a front door.
+  case "$rest" in
+    */*) printf 'path_not_allowed'; return 0 ;;
+    *@*) printf 'credentials_not_allowed'; return 0 ;;
+  esac
+  hostport="${rest}"
+  host="${hostport%%:*}"
+  case "$host" in
+    ''|'[]') printf 'host_missing'; return 0 ;;
+  esac
+}
+
+is_loopback_base_url() {
+  local url="$1" rest hostport host
+  rest="${url#*://}"
+  hostport="${rest%%/*}"
+  host="${hostport%%:*}"
+  case "$host" in
+    127.0.0.1|localhost|'[::1]'|'::1') return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+random_hex() {
+  local hex
+  hex="$(od -An -tx1 -N16 /dev/urandom 2>/dev/null | tr -d ' \n')"
+  if [[ -z "$hex" ]]; then
+    hex="$(printf '%s%s' "$(date +%s)" "$$")"
+  fi
+  printf '%s' "$hex"
+}
+
+new_request_id() {
+  printf 'selfcheck-%s-%s' "$RUN_ID" "$(random_hex)"
+}
+
+# Map a curl exit code onto a fixed-ASCII reason. The raw curl message is never printed: it
+# carries the address, and text a gateway injected is not something to echo back.
+curl_exit_reason() {
+  case "$1" in
+    5) printf 'no_response_proxy_unresolved' ;;
+    6) printf 'no_response_host_unresolved' ;;
+    7) printf 'no_response_connect_refused' ;;
+    28) printf 'no_response_timeout' ;;
+    35) printf 'no_response_tls_failed' ;;
+    52) printf 'no_response_empty_reply' ;;
+    55) printf 'no_response_send_failed' ;;
+    56) printf 'no_response_receive_failed' ;;
+    *) printf 'no_response' ;;
+  esac
+}
+
+# NUL byte anywhere in the file. `tr -d '\0'` removes every 0x00 (GNU tr and the one Git Bash
+# ships both expand it), so a shorter output means at least one NUL was present.
+has_nul_byte() {
+  local total stripped
+  total="$(wc -c < "$1" 2>/dev/null | tr -d '[:space:]')"
+  stripped="$(tr -d '\0' < "$1" 2>/dev/null | wc -c | tr -d '[:space:]')"
+  [[ -n "$total" && -n "$stripped" && "$total" != "$stripped" ]]
+}
+
+# The body's first non-whitespace byte, as lowercase hex (empty when the body is all whitespace).
+first_significant_hex() {
+  od -An -tx1 -v "$1" 2>/dev/null \
+    | tr ' ' '\n' \
+    | grep -v -E '^(|09|0a|0d|20)$' \
+    | head -n 1
+}
+
+body_starts_with_nul() {
+  [[ "$(od -An -tx1 -N1 -v "$1" 2>/dev/null | tr -d ' \n')" == '00' ]]
+}
+
+# True when the body opens a JSON object/array, allowing a UTF-8 BOM and leading whitespace.
+body_is_json_shape() {
+  local hex
+  hex="$(od -An -tx1 -v "$1" 2>/dev/null | tr -d ' \n')"
+  hex="${hex#efbbbf}"
+  case "$hex" in
+    7b*|5b*) return 0 ;;
+  esac
+  return 1
+}
+
+header_value() {
+  local name_lc
+  name_lc="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+  tr -d '\r' < "$2" 2>/dev/null | awk -v name="$name_lc" '
+    BEGIN { FS = ":" }
+    {
+      key = tolower($1)
+      if (key != name) next
+      sub(/^[^:]*:[[:space:]]*/, "")
+      print
+      exit
+    }'
+}
+
+content_type_is_json() {
+  local value
+  value="$(header_value 'content-type' "$1")"
+  value="$(printf '%s' "$value" | tr 'A-Z' 'a-z')"
+  [[ "$value" == *json* ]]
+}
+
+# error.code from the server's JSON error envelope. No jq: the envelope has a fixed shape and a
+# tolerant parser here could "repair" a gateway-rewritten body into a pass.
+error_code_of() {
+  local body_file="$1" flat code
+  flat="$(tr -d '\r\n' < "$body_file" 2>/dev/null)"
+  code="$(printf '%s' "$flat" | sed -nE 's/.*"error"[[:space:]]*:[[:space:]]*\{[^{}]*"code"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_]+)".*/\1/p' | head -n 1)"
+  if [[ -z "$code" ]]; then
+    code="$(printf '%s' "$flat" | sed -nE 's/.*"code"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_]+)".*/\1/p' | head -n 1)"
+  fi
+  case "$code" in
+    ''|*[!A-Za-z0-9_]*) return 0 ;;
+  esac
+  printf '%s' "$code"
+}
+
+# One HTTP request. Sets the PROBE_* variables and never prints anything.
+#   probe <METHOD> <path> <body-or-empty> <send-authorization 0|1>
+probe() {
+  local method="$1" path="$2" body="$3" with_auth="$4"
+  local body_file header_file status rc
+  body_file="${TMP_DIR}/body.$$.$RANDOM"
+  header_file="${TMP_DIR}/header.$$.$RANDOM"
+  : > "$body_file"
+  : > "$header_file"
+
+  PROBE_REQ_ID="$(new_request_id)"
+  PROBE_RESP_ID=''
+  PROBE_BODY_FILE="$body_file"
+  PROBE_HEADER_FILE="$header_file"
+
+  local -a args=(
+    -q -sS -X "$method"
+    --max-time "$REQUEST_TIMEOUT_SECS"
+    --connect-timeout "$CONNECT_TIMEOUT_SECS"
+    -D "$header_file"
+    -o "$body_file"
+    -H "X-Request-ID: ${PROBE_REQ_ID}"
+    -H 'Accept: application/json'
+    -A 'multitable-onprem-network-selfcheck'
+  )
+  # The bearer header goes through a 0600 curl config file, never argv: a command line is
+  # readable by every local user (ps, /proc/<pid>/cmdline) for as long as the request runs.
+  if [[ "$with_auth" == '1' && -n "$AUTH_CONFIG_FILE" ]]; then
+    args+=(--config "$AUTH_CONFIG_FILE")
+  fi
+  if [[ "$method" != 'GET' ]]; then
+    args+=(-H 'Content-Type: application/json' --data-binary "$body")
+  fi
+
+  status="$(curl "${args[@]}" "${BASE_URL}${path}" -w '%{http_code}' 2>/dev/null)"
+  rc=$?
+
+  SENT_IDS+=("$PROBE_REQ_ID")
+
+  if ((rc != 0)); then
+    PROBE_STATUS=0
+    PROBE_RESULT="$(curl_exit_reason "$rc")"
+    RESP_IDS+=('')
+    return 0
+  fi
+  PROBE_STATUS="${status:-0}"
+  if [[ ! "$PROBE_STATUS" =~ ^[0-9]+$ ]] || ((PROBE_STATUS == 0)); then
+    PROBE_STATUS=0
+    PROBE_RESULT='no_response_unparseable_status'
+    RESP_IDS+=('')
+    return 0
+  fi
+  PROBE_RESULT='response'
+  PROBE_RESP_ID="$(header_value 'x-request-id' "$header_file")"
+  RESP_IDS+=("$PROBE_RESP_ID")
+  return 0
+}
+
+record() {
+  local id="$1" name="$2" verdict="$3" status="$4" reason="$5"
+  printf '%s %s %s status=%s %s\n' "$verdict" "$id" "$name" "$status" "$reason"
+  case "$verdict" in
+    PASS) PASS_COUNT=$((PASS_COUNT + 1)) ;;
+    FAIL) FAIL_COUNT=$((FAIL_COUNT + 1)) ;;
+    WARN) WARN_COUNT=$((WARN_COUNT + 1)) ;;
+    SKIP) SKIP_COUNT=$((SKIP_COUNT + 1)) ;;
+  esac
+}
+
+hint() {
+  local item="$1"
+  printf 'HINT item %s -> see %s\n' "$item" "$DOC_ANCHOR"
+}
+
+# A response that arrived but was rewritten (NUL bytes, HTML, padding) is the error-page rule
+# (item 3), whatever the check was probing; only a missing response points at the probed rule.
+hint_for() {
+  local probed_item="$1" reason="$2"
+  case "$reason" in
+    body_*|content_type_*) hint 3 ;;
+    *) hint "$probed_item" ;;
+  esac
+}
+
+body_ok_true() {
+  grep -qE '"ok"[[:space:]]*:[[:space:]]*(true|1)' "$1"
+}
+
+# Shared verdict for checks 1-4, the "did the request reach the server" probes: any HTTP
+# response whose body is JSON and carries no NUL byte proves it was neither reset nor rewritten.
+transport_verdict() {
+  local body_file="$1" status="$2" result="$3"
+  [[ "$result" == 'response' ]] || { printf 'no_response'; return 0; }
+  has_nul_byte "$body_file" && { printf 'body_contains_nul'; return 0; }
+  body_is_json_shape "$body_file" || { printf 'body_not_json'; return 0; }
+  case "$status" in
+    200|201|204|400|401|403|404|405) printf 'server_json_ok' ;;
+    *) printf 'unexpected_status_json_envelope' ;;
+  esac
+}
+
+check_0_health() {
+  probe GET /api/health '' 0
+  local verdict='FAIL' reason='no_response'
+  if [[ "$PROBE_RESULT" == 'response' ]]; then
+    HEALTH_HAD_RESPONSE=1
+    if ((PROBE_STATUS >= 200 && PROBE_STATUS < 300)); then
+      if has_nul_byte "$PROBE_BODY_FILE"; then
+        reason='body_contains_nul'
+      elif ! body_is_json_shape "$PROBE_BODY_FILE"; then
+        reason='body_not_json'
+      elif ! body_ok_true "$PROBE_BODY_FILE"; then
+        reason='body_missing_ok_true'
+      else
+        verdict='PASS'
+        reason='health_json_2xx'
+      fi
+    else
+      reason="unexpected_status_${PROBE_STATUS}"
+    fi
+  else
+    reason="$PROBE_RESULT"
+  fi
+  record 0 'health' "$verdict" "$PROBE_STATUS" "$reason"
+  if [[ "$verdict" == 'FAIL' ]]; then
+    hint 6
+  fi
+  if [[ "$HEALTH_HAD_RESPONSE" != '1' ]]; then
+    printf 'NOTE check 0 received no response at all: the lines below describe one path to one address and are unreliable on their own. Run the same command on the server itself and compare.\n'
+  fi
+}
+
+check_1_native_delete() {
+  probe DELETE /api/method-probe '' 1
+  local verdict='FAIL' reason
+  reason="$(transport_verdict "$PROBE_BODY_FILE" "$PROBE_STATUS" "$PROBE_RESULT")"
+  if [[ "$reason" == 'server_json_ok' ]]; then
+    if ((PROBE_STATUS == 200)); then
+      if grep -qE '"method"[[:space:]]*:[[:space:]]*"DELETE"' "$PROBE_BODY_FILE"; then
+        verdict='PASS'; reason='delete_reached_server'
+      else
+        reason='delete_response_missing_method'
+      fi
+    else
+      verdict='PASS'
+      reason="delete_reached_server_status_${PROBE_STATUS}_json"
+    fi
+  fi
+  record 1 'native-delete' "$verdict" "$PROBE_STATUS" "$reason"
+  if [[ "$verdict" == 'FAIL' ]]; then
+    hint_for 1 "$reason"
+  fi
+}
+
+# hint_item: 2 for the body content rules (script / SQL text), 1 for the method rule (PATCH).
+check_2_3_4_transport() {
+  local id="$1" name="$2" method="$3" path="$4" body="$5" hint_item="$6"
+  probe "$method" "$path" "$body" 1
+  local verdict='FAIL' reason
+  reason="$(transport_verdict "$PROBE_BODY_FILE" "$PROBE_STATUS" "$PROBE_RESULT")"
+  if [[ "$reason" == 'server_json_ok' ]]; then
+    verdict='PASS'
+    reason="$(printf '%s' "$method" | tr 'A-Z' 'a-z')_reached_server_status_${PROBE_STATUS}_json"
+  fi
+  record "$id" "$name" "$verdict" "$PROBE_STATUS" "$reason"
+  if [[ "$verdict" == 'FAIL' ]]; then
+    hint_for "$hint_item" "$reason"
+  fi
+}
+
+check_5_error_envelope() {
+  probe GET "$RESERVED_PATH" '' 1
+  local verdict='FAIL' reason='no_response'
+  if [[ "$PROBE_RESULT" == 'response' ]]; then
+    local size code
+    size="$(wc -c < "$PROBE_BODY_FILE" 2>/dev/null | tr -d '[:space:]')"
+    code=''
+    if ! content_type_is_json "$PROBE_HEADER_FILE"; then
+      reason='content_type_not_json'
+    elif body_starts_with_nul "$PROBE_BODY_FILE"; then
+      reason='body_starts_with_nul'
+    elif has_nul_byte "$PROBE_BODY_FILE"; then
+      reason='body_contains_nul'
+    elif [[ -n "$size" ]] && ((size >= MAX_ERROR_BODY_BYTES)); then
+      reason="body_padded_${size}_bytes"
+    elif ! body_is_json_shape "$PROBE_BODY_FILE"; then
+      reason='body_not_json'
+    else
+      code="$(error_code_of "$PROBE_BODY_FILE")"
+      case "$code" in
+        UNAUTHORIZED|NOT_FOUND)
+          verdict='PASS'
+          if { ((PROBE_STATUS == 404)) && [[ "$code" == 'NOT_FOUND' ]]; } ||
+             { ((PROBE_STATUS == 401)) && [[ "$code" == 'UNAUTHORIZED' ]]; }; then
+            reason="error_envelope_${code}_${PROBE_STATUS}"
+          else
+            reason="error_envelope_${code}_status_${PROBE_STATUS}"
+          fi
+          ;;
+        '') reason='error_code_missing' ;;
+        *) reason="error_code_${code}" ;;
+      esac
+    fi
+  else
+    reason="$PROBE_RESULT"
+  fi
+  record 5 'json-error-envelope' "$verdict" "$PROBE_STATUS" "$reason"
+  if [[ "$verdict" == 'FAIL' ]]; then
+    hint 3
+  fi
+}
+
+# Check 6 reads the X-Request-ID every response above carried. Missing is a WARN, never a FAIL:
+# a gateway may strip it and a server older than the X-Request-ID change does not send one.
+check_6_request_id() {
+  local i total=0 present=0 missing_count=0 rewritten=0 sent resp
+  local -a ids=()
+  for i in "${!SENT_IDS[@]}"; do
+    total=$((total + 1))
+    resp="${RESP_IDS[$i]:-}"
+    sent="${SENT_IDS[$i]}"
+    if [[ -z "$resp" ]]; then
+      missing_count=$((missing_count + 1))
+    else
+      present=$((present + 1))
+      if [[ "$resp" != "$sent" ]]; then rewritten=$((rewritten + 1)); fi
+      ids+=("$resp")
+    fi
+  done
+  if ((present == 0)); then
+    record 6 'request-id-passthrough' 'WARN' 0 'x_request_id_header_missing'
+    printf 'HINT item 5 -> see %s (pass X-Request-ID through, or this server predates it; this is a WARN and does not fail the run)\n' "$DOC_ANCHOR"
+    return 0
+  fi
+  if ((missing_count > 0)); then
+    record 6 'request-id-passthrough' 'WARN' 0 "x_request_id_missing_on_${missing_count}_of_${total}_responses"
+    return 0
+  fi
+  if ((rewritten > 0)); then
+    record 6 'request-id-passthrough' 'WARN' 0 'x_request_id_present_but_rewritten'
+    return 0
+  fi
+  record 6 'request-id-passthrough' 'PASS' 0 'x_request_id_echoed'
+}
+
+check_7_business_path() {
+  if [[ -z "$TOKEN" ]]; then
+    record 7 'business-path-auth-me' 'SKIP' 0 'no_token_supplied'
+    return 0
+  fi
+  probe GET /api/auth/me '' 1
+  local verdict='FAIL' reason='no_response'
+  if [[ "$PROBE_RESULT" == 'response' ]]; then
+    if ((PROBE_STATUS != 200)); then
+      reason="unexpected_status_${PROBE_STATUS}"
+    elif has_nul_byte "$PROBE_BODY_FILE"; then
+      reason='body_contains_nul'
+    elif ! body_is_json_shape "$PROBE_BODY_FILE"; then
+      reason='body_not_json'
+    else
+      verdict='PASS'; reason='authenticated_json_200'
+    fi
+  else
+    reason="$PROBE_RESULT"
+  fi
+  record 7 'business-path-auth-me' "$verdict" "$PROBE_STATUS" "$reason"
+  if [[ "$verdict" == 'FAIL' ]]; then
+    hint 6
+  fi
+}
+
+print_summary() {
+  ((SUMMARY_PRINTED == 0)) || return 0
+  SUMMARY_PRINTED=1
+  local code=0
+  ((FAIL_COUNT > 0)) && code=1
+  printf 'SUMMARY pass=%s fail=%s warn=%s skip=%s exit=%s\n' \
+    "$PASS_COUNT" "$FAIL_COUNT" "$WARN_COUNT" "$SKIP_COUNT" "$code"
+}
+
+cleanup() {
+  print_summary
+  if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+main() {
+  parse_args "$@"
+
+  if ! command -v curl >/dev/null 2>&1; then
+    die_usage 'curl is required'
+  fi
+
+  if [[ -z "$BASE_URL" && "$SELFTEST" == '1' ]]; then
+    BASE_URL="$DEFAULT_SELFTEST_BASE_URL"
+  fi
+  if [[ -z "$BASE_URL" ]]; then
+    die_usage '--base-url is required (or use --selftest)'
+  fi
+  normalize_base_url "$BASE_URL"
+  local issue
+  issue="$(base_url_issue "$BASE_URL")"
+  case "$issue" in
+    scheme|host_missing) die_usage '--base-url must be an absolute http(s) URL with a host' ;;
+    path_not_allowed) die_usage '--base-url must be scheme://host[:port] only, with no path, query or fragment' ;;
+    credentials_not_allowed) die_usage '--base-url must not carry credentials' ;;
+  esac
+  if [[ "$SELFTEST" == '1' ]] && ! is_loopback_base_url "$BASE_URL"; then
+    die_usage '--selftest only accepts a loopback base URL (127.0.0.1, localhost, ::1)'
+  fi
+
+  TOKEN="${!TOKEN_ENV_NAME:-}"
+  RUN_ID="$(random_hex)"
+  TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t selfcheck)"
+  [[ -d "$TMP_DIR" ]] || die_usage 'could not create a temporary directory'
+  chmod 700 "$TMP_DIR" 2>/dev/null || true
+  if [[ -n "$TOKEN" ]]; then
+    # A curl config value is a quoted string: refuse anything that could break out of it.
+    case "$TOKEN" in
+      *[[:space:]]*|*'"'*|*'\'*)
+        die_usage "${TOKEN_ENV_NAME} must be a bare token (no whitespace, quotes or backslashes)"
+        ;;
+    esac
+    AUTH_CONFIG_FILE="${TMP_DIR}/auth.curlrc"
+    (umask 077 && printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" > "$AUTH_CONFIG_FILE")
+  fi
+
+  local mode='live'
+  [[ "$SELFTEST" == '1' ]] && mode='selftest'
+  local auth_state='anonymous'
+  [[ -n "$TOKEN" ]] && auth_state='token'
+
+  printf 'multitable-onprem-network-selfcheck mode=%s auth=%s\n' "$mode" "$auth_state"
+
+  # One random reserved path for the whole run: it is a diagnostic namespace, never a route.
+  RESERVED_PATH="${RESERVED_PATH_PREFIX}/$(random_hex)"
+
+  check_0_health
+  check_1_native_delete
+  check_2_3_4_transport 2 'post-script-body' POST "$RESERVED_PATH" '{"value":"<script>alert(1)</script>","probe":true}' 2
+  check_2_3_4_transport 3 'post-sql-body' POST "$RESERVED_PATH" '{"value":"'"'"' OR 1=1; DROP TABLE x;--","probe":true}' 2
+  check_2_3_4_transport 4 'patch-transport' PATCH "$RESERVED_PATH" '{"value":"network-selfcheck","probe":true}' 1
+  check_5_error_envelope
+  check_7_business_path
+  check_6_request_id
+
+  print_summary
+  if ((FAIL_COUNT > 0)); then
+    exit 1
+  fi
+  exit 0
+}
+
+main "$@"

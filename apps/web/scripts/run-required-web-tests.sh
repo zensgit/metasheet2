@@ -508,12 +508,19 @@ npx vitest run tests/useAuth.spec.ts tests/useSessionOrg.spec.ts tests/Attendanc
 # retry and never on an HTTP status; override mode from the start; storage-less operation). Full-path
 # token per this block's convention; no web guard covers utils/api.ts's transport layer, so this
 # always-on lane is its only point. `tests/api.spec.ts` (already here) carries the apiFetch wiring leg.
+# On-prem gateway diagnostics (#6867): `tests/gateway-diagnostics.spec.ts` is the ONLY spec
+# pinning src/utils/gatewayDiagnostics.ts -- the "a security device intercepted this request"
+# classifier, the apiFetch wiring that throws it, and the false-positive arms (maintenance 503,
+# restart 502, timeout 504, upload 413, a server-stamped HTML 404 must NOT report interception).
+# Full-path token per this block; enrolment pinned by
+# packages/core-backend/tests/unit/network-unavailable-copy-ci-wiring.test.ts (same lane).
 npx vitest run \
   tests/AttendanceReportFieldsSection.spec.ts \
   tests/api.spec.ts \
   tests/delete-fallback.spec.ts \
   tests/attendance-rules-me-contract-sync.spec.ts \
   tests/network-unavailable-copy.spec.ts \
+  tests/gateway-diagnostics.spec.ts \
   approval-canvas-commands \
   approval-form-commands \
   approval-authoring-history \

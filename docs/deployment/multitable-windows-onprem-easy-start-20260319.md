@@ -170,6 +170,144 @@ CHECK_NGINX=1 \
 scripts/ops/multitable-onprem-healthcheck.sh
 ```
 
+## 9a) Network / gateway requirements (网络/网关要求)
+
+If a security gateway, WAF, IPS, DLP, proxy or load balancer sits between the client LAN and this
+server, it must let the application's traffic through unchanged. A gateway that does not is the
+single most common cause of "the app is broken" reports that turn out to be the network path, and
+from the browser it looks exactly like an application bug (a delete that does nothing, a save that
+never explains itself, an error page instead of a message).
+
+Ask the network owner for all six points below, then prove them with the self-check in 9b.
+
+1. **放行原生 HTTP 方法 `GET/POST/PATCH/PUT/DELETE`.** `DELETE` and `PATCH` are the ones most
+   often reset or dropped. The app has a fallback (`POST` + `X-HTTP-Method-Override: DELETE`,
+   `packages/core-backend/src/middleware/method-override.ts`) so a block on `DELETE` degrades
+   instead of failing outright, but that fallback is a compatibility shim, not a substitute:
+   allow the native methods.
+2. **`/api/*` 不做内容检测（WAF/IPS/DLP 的 XSS、SQL 注入规则），或加入白名单.** Multitable is a
+   data-entry product: legitimate cell values contain `<`, `'` and `--`. The application validates
+   and escapes on the server; a content rule that resets these requests blocks real work and
+   protects nothing.
+3. **不要改写错误页，不要给响应体加填充.** Every 4xx/5xx from the server is JSON carrying an
+   `error.code`, and the web client depends on that code to say what happened. Do not replace the
+   response with an HTML error page, and do not pad the body with NUL bytes or whitespace. A NUL
+   byte anywhere in the body makes the client treat the response as unreadable.
+4. **不要截断或限速 `/socket.io` 与大文件上传.** WebSocket upgrades, long-lived connections,
+   xlsx imports and attachments must not be buffered, truncated, or throttled below the
+   application's own limits.
+5. **透传 `X-Request-ID`.** The request header goes in, the response header comes out. It is how a
+   user's error screen is matched to a server log line; stripping it costs everyone an hour.
+6. **出现拦截时怎么查.** Run the self-check (9b) twice: once from a machine in the customer's LAN,
+   once on the server itself or through a tunnel that bypasses the gateway. A check that fails only
+   on the LAN path is the gateway. Then give the network administrator the failing item numbers,
+   the time, and the request id printed in the server log for the same moment.
+
+Do not "fix" this by disabling the whole-site WAF, disabling authentication, or introducing an
+encoding workaround in the client: ask for a rule scoped to `/api/*` that matches points 1-5.
+
+### 9b) On-prem network self-check (装机自检)
+
+The package ships two scripts, same checks, no shared runtime:
+
+| Script | Use it on | Needs |
+| --- | --- | --- |
+| `scripts/ops/multitable-onprem-network-selfcheck.ps1` | Windows Server / Windows terminal | Windows PowerShell 5.1 (built in) or PowerShell 7 |
+| `scripts/ops/multitable-onprem-network-selfcheck.sh` | Linux / WSL / Git Bash | `bash` and `curl` |
+
+Neither needs Node, a browser, or a login. Every check is public or side-effect free: it reads no
+business record and writes nothing. The only path it invents is
+`/api/__multitable_network_selfcheck__/<random>`, a reserved diagnostic namespace that answers the
+server's normal JSON 401 (no token) or 404 `NOT_FOUND` (with a token) and is never a real route.
+
+Run it on Windows PowerShell 5.1:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File `
+  .\scripts\ops\multitable-onprem-network-selfcheck.ps1 -BaseUrl http://<your-server-host>
+```
+
+Run it on Linux:
+
+```bash
+bash scripts/ops/multitable-onprem-network-selfcheck.sh --base-url http://<your-server-host>
+```
+
+`-BaseUrl` / `--base-url` is the front door people type in the browser: scheme, host and optional
+port only, with no path, query, credentials or fragment.
+
+To add the one authenticated business-path check, put a session token in the environment variable
+`MULTITABLE_SELFCHECK_TOKEN` for that one run. The token is never a command-line argument, never
+printed, and only used for a single `GET /api/auth/me`:
+
+```powershell
+$env:MULTITABLE_SELFCHECK_TOKEN = '<token>'
+powershell -NoProfile -ExecutionPolicy Bypass -File `
+  .\scripts\ops\multitable-onprem-network-selfcheck.ps1 -BaseUrl http://<your-server-host>
+Remove-Item Env:MULTITABLE_SELFCHECK_TOKEN
+```
+
+```bash
+MULTITABLE_SELFCHECK_TOKEN='<token>' \
+  bash scripts/ops/multitable-onprem-network-selfcheck.sh --base-url http://<your-server-host>
+```
+
+Without a token the checks still work. An unauthenticated request that receives the server's own
+`401 {"ok":false,"error":{"code":"UNAUTHORIZED",...}}` has already proved the request reached the
+server and was not reset, so that is a PASS, not a skip.
+
+To prove the script and the server agree before blaming the network, run it on the server against
+the loopback front door: `-SelfTest` (PowerShell) or `--selftest` (bash), which defaults the base
+URL to `http://127.0.0.1` and refuses any non-loopback address.
+
+#### Reading the result
+
+Each check prints one line, and the run ends with a pasteable summary:
+
+```text
+multitable-onprem-network-selfcheck mode=live auth=anonymous
+PASS 0 health status=200 health_json_2xx
+FAIL 1 native-delete status=0 no_response_connection_reset
+HINT item 1 -> see docs/deployment/multitable-windows-onprem-easy-start-20260319.md section 9a (network / gateway requirements)
+PASS 2 post-script-body status=401 post_reached_server_status_401_json
+PASS 3 post-sql-body status=401 post_reached_server_status_401_json
+PASS 4 patch-transport status=401 patch_reached_server_status_401_json
+PASS 5 json-error-envelope status=401 error_envelope_UNAUTHORIZED_401
+SKIP 7 business-path-auth-me status=0 no_token_supplied
+PASS 6 request-id-passthrough status=0 x_request_id_echoed
+SUMMARY pass=6 fail=1 warn=0 skip=1 exit=1
+```
+
+Check 6 is printed last because it reads the `X-Request-ID` of every response the run received.
+`HINT item N` points at item N of section 9a: item 1 for a blocked `DELETE` or `PATCH`, 2 for a
+script / SQL body that was reset, 3 for a rewritten or padded error page, 5 for `X-Request-ID`,
+6 (compare the LAN run with a run on the server) when health or the business path fails.
+
+`status=` is the HTTP status the client observed; `status=0` means no HTTP response arrived at all.
+The exit code is `0` when nothing failed, `1` when at least one check failed, and `2` for a usage
+error (bad arguments — nothing was checked).
+
+| Item | What it proves |
+| --- | --- |
+| 0 health | `GET /api/health` reaches nginx, the backend and the database and answers JSON. If this fails, nothing else is meaningful: fix it first. |
+| 1 native delete | A native `DELETE /api/method-probe` reaches the server (this endpoint is a side-effect-free echo). |
+| 2 script body | A JSON POST whose body contains `<script>alert(1)</script>` reaches the server. |
+| 3 SQL body | Same, with `' OR 1=1; DROP TABLE x;--`. |
+| 4 patch | A native `PATCH` with a harmless body reaches the server. |
+| 5 JSON error envelope | An unknown `/api` path answers JSON, with `error.code` `UNAUTHORIZED` (no token) or `NOT_FOUND` (token), no NUL bytes, no padding. |
+| 6 request id | The `X-Request-ID` response header is present. WARN if missing: a gateway may strip it, or the server predates it — a WARN never fails the run. |
+| 7 business path | Only with a token: `GET /api/auth/me` answers 200 JSON. SKIP means unverified, not passed. |
+
+- **0 fails** — the machine cannot reach the server at all: check the address, nginx, the backend
+  and the local route. The remaining lines then describe one path and are not conclusive.
+- **0 passes, 1-5 fail** — the signature of a gateway interception. Run the same command on the
+  server itself (or `-SelfTest`); if that run is all PASS, send the LAN run's failing item numbers,
+  its time, and the request id from the server log for that moment to the network administrator.
+- **Only 6 says WARN** — worth reporting, not a blocker.
+
+The output never contains the base URL, host, IP, port or token, so the `SUMMARY` line and the
+check lines can be pasted into a ticket as they are.
+
 ## 9) Open the app
 
 - Web: `http://<your-server-host>/`

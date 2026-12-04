@@ -119,6 +119,31 @@ scripts/ops/attendance-onprem-deploy-easy.sh
 
 先跑一次 `run-migrate.bat`，再继续验收或重试部署。
 
+## 5.1) 网络/网关自检（客户内网有安全网关时）
+
+如果客户端到服务器之间隔了安全网关 / WAF / 代理，先按
+`docs/deployment/multitable-windows-onprem-easy-start-20260319.md` 第 9a 节「网络/网关要求」确认
+放行规则（原生 `DELETE`/`PATCH`、`/api/*` 不做 XSS/SQL 注入内容检测、不改写错误页也不给响应体
+加 NUL 填充、`/socket.io` 与大文件上传不截断限速、透传 `X-Request-ID`）。
+
+放行后用同一份自检脚本验证，脚本随 multitable on-prem 包发布，单文件、无需 Node：
+
+```powershell
+# Windows 终端（Windows PowerShell 5.1 自带）
+powershell -NoProfile -ExecutionPolicy Bypass -File `
+  .\scripts\ops\multitable-onprem-network-selfcheck.ps1 -BaseUrl http://<你的服务器地址>
+```
+
+```bash
+# Linux / WSL / Git Bash
+bash scripts/ops/multitable-onprem-network-selfcheck.sh --base-url http://<你的服务器地址>
+```
+
+每项检查打印一行 `PASS|FAIL|SKIP|WARN <项号> <名称> status=<状态码> <原因>`，最后一行
+`SUMMARY pass=.. fail=.. warn=.. skip=.. exit=..` 可以直接粘贴；输出不含地址和令牌。
+在客户内网机器上跑一次、在服务器本机再跑一次（或加 `-SelfTest` / `--selftest` 跑回环地址）：
+只有内网路径 FAIL 的那几项就是网关拦截的项，把项号、时间和请求 id 交给网络管理员。
+
 ## 6) 打开系统
 
 - 页面：`http://<你的服务器IP>/attendance`

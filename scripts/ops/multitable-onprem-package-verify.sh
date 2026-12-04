@@ -1142,6 +1142,8 @@ required=(
   "scripts/ops/multitable-onprem-package-upgrade.sh"
   "scripts/ops/multitable-onprem-deploy-easy.sh"
   "scripts/ops/multitable-onprem-healthcheck.sh"
+  "scripts/ops/multitable-onprem-network-selfcheck.sh"
+  "scripts/ops/multitable-onprem-network-selfcheck.ps1"
   "scripts/ops/attendance-onprem-publish-web-dist.sh"
   "scripts/ops/attendance-onprem-publish-web-dist.ps1"
   "scripts/ops/web-dist-retain-assets.mjs"

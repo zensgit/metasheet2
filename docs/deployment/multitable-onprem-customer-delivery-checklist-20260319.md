@@ -161,6 +161,22 @@ Make these explicit:
 - Customer environment:
 - Notes:
 
+Network / gateway sign-off (`docs/deployment/multitable-windows-onprem-easy-start-20260319.md`
+sections 9a and 9b):
+
+- [ ] Gateway / WAF / proxy between the client LAN and this server allows native
+      `GET/POST/PATCH/PUT/DELETE` on `/api/*`.
+- [ ] `/api/*` is exempted from WAF/IPS/DLP content rules (XSS / SQL-injection), or allowlisted.
+- [ ] Error responses are not rewritten to HTML and are not padded with NUL bytes or whitespace.
+- [ ] `/socket.io` and large uploads (xlsx import, attachments) are not truncated or throttled.
+- [ ] `X-Request-ID` is passed through in both directions.
+- [ ] 网关放行 + 自检通过: `multitable-onprem-network-selfcheck.ps1` (Windows PowerShell 5.1) or
+      `.sh` (bash + curl) run from the client LAN shows `fail=0` in its `SUMMARY` line, and the
+      same run on the server itself is also `fail=0`. Attach both `SUMMARY` lines (they carry no
+      host, address or token).
+- [ ] Any remaining `WARN` (for example a stripped `X-Request-ID`) is recorded here with the
+      request id and the time, for the network administrator.
+
 Default operator evidence to collect before final sign-off:
 
 1. `/opt/metasheet/output/preflight/multitable-onprem-preflight.json`

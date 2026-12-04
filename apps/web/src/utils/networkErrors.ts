@@ -160,3 +160,74 @@ export function createNetworkUnavailableError(cause: unknown): NetworkUnavailabl
 export function isNetworkUnavailableError(value: unknown): value is NetworkUnavailableError {
   return Boolean(value) && (value as { code?: unknown }).code === NETWORK_UNAVAILABLE
 }
+
+/**
+ * GATEWAY INTERFERENCE (#6867). A security gateway on the customer's network path was observed
+ * resetting requests (native DELETE, bodies containing `<script>` / SQL fragments) and rewriting this
+ * server's JSON errors into NUL-padded HTML. Without a dedicated sentence the user sees "request
+ * failed" / "cannot reach the server" and reports an application bug. Classification lives in
+ * utils/gatewayDiagnostics.ts; this is only the copy and the error shape. The time and request id
+ * are part of the message because every catch site shows `e.message` verbatim (see the header above)
+ * and the network administrator needs both to find the request in server and gateway logs.
+ */
+export const GATEWAY_INTERFERENCE = 'GATEWAY_INTERFERENCE'
+
+export const GATEWAY_INTERFERENCE_COPY = {
+  en: 'The request may have been blocked by a network security device. Please contact your network administrator.',
+  zh: '请求可能被网络安全设备拦截，请联系网络管理员',
+} as const
+
+/** Why the request was classified as intercepted; kept on the error for telemetry and tests. */
+export type GatewayInterferenceReason = 'connection-reset' | 'nul-padded-body' | 'rewritten-error-page'
+
+export interface GatewayInterferenceError extends Error {
+  code: typeof GATEWAY_INTERFERENCE
+  /** HTTP status of the rewritten response, or 0 when the connection was reset. */
+  status: number
+  reason: GatewayInterferenceReason
+  requestId: string
+  /** ISO-8601 instant, for log correlation across time zones. */
+  occurredAt: string
+  cause?: unknown
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+/** Local wall-clock time `YYYY-MM-DD HH:mm:ss`, independent of the browser's locale formatting. */
+export function formatLocalTimestamp(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} `
+    + `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+}
+
+export function gatewayInterferenceMessage(requestId: string, at: Date, isZh: boolean): string {
+  const time = formatLocalTimestamp(at)
+  return isZh
+    ? `${GATEWAY_INTERFERENCE_COPY.zh}（时间：${time}；请求 ID：${requestId}）`
+    : `${GATEWAY_INTERFERENCE_COPY.en} (Time: ${time}; Request ID: ${requestId})`
+}
+
+export function createGatewayInterferenceError(input: {
+  status: number
+  reason: GatewayInterferenceReason
+  requestId: string
+  cause?: unknown
+  at?: Date
+  isZh?: boolean
+}): GatewayInterferenceError {
+  const at = input.at ?? new Date()
+  const error = new Error(gatewayInterferenceMessage(input.requestId, at, input.isZh ?? isZhLocale())) as GatewayInterferenceError
+  error.name = 'GatewayInterferenceError'
+  error.code = GATEWAY_INTERFERENCE
+  error.status = input.status
+  error.reason = input.reason
+  error.requestId = input.requestId
+  error.occurredAt = at.toISOString()
+  if (input.cause !== undefined) error.cause = input.cause
+  return error
+}
+
+export function isGatewayInterferenceError(value: unknown): value is GatewayInterferenceError {
+  return Boolean(value) && (value as { code?: unknown }).code === GATEWAY_INTERFERENCE
+}
