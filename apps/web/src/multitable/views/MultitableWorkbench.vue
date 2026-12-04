@@ -696,7 +696,7 @@
       :visible="linkPickerVisible"
       :field="linkPickerField"
       :current-value="linkPickerCurrentValue"
-      @close="linkPickerVisible = false"
+      @close="pickerSessions.close('link')"
       @confirm="onLinkPickerConfirm"
     />
     <MetaPersonPicker
@@ -706,7 +706,7 @@
       :sheet-id="workbench.activeSheetId.value"
       :current-value="personPickerCurrentValue"
       :current-summaries="personPickerCurrentSummaries"
-      @close="personPickerVisible = false"
+      @close="pickerSessions.close('person')"
       @confirm="onPersonPickerConfirm"
     />
     <MetaFieldManager
@@ -861,8 +861,6 @@ import { ref, shallowRef, reactive, computed, nextTick, onMounted, onBeforeUnmou
 import { RouterLink, useRouter, isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { AppRouteNames } from '../../router/types'
 import { useAuth } from '../../composables/useAuth'
-import { getAuthPrincipalKey, onAuthSessionSwitch } from '../../composables/authPrincipal'
-import { authHeaders } from '../../utils/api'
 import { useLocale } from '../../composables/useLocale'
 import { scheduleIdle } from '../../utils/scheduleIdle'
 import { randomUuid } from '../../utils/uuid'
@@ -1003,6 +1001,7 @@ import { resolveSelectionLabels } from '../utils/batch-restore-labels'
 import MetaFormView from '../components/MetaFormView.vue'
 import MetaRecordInspector from '../components/MetaRecordInspector.vue'
 import { createDispatchBinding } from '../../tasks/recordTaskDispatchIdentity'
+import { useFormPickerSession, type PickerOwner } from '../composables/useFormPickerSession'
 import { onMultitableBeforeSend } from '../api/beforeSend'
 import MetaNotificationBell from '../components/MetaNotificationBell.vue'
 import MetaLinkPicker from '../components/MetaLinkPicker.vue'
@@ -1156,36 +1155,10 @@ const { isZh } = useLocale()
 // the identity has changed back since. The signal is app-wide (every multitable client tells it), so no
 // client the page reads through is left out.
 const dispatchBinding = createDispatchBinding()
-// While picker saves are outstanding, changing the principal or request tenant creates a new owner.
-// Holding the object also distinguishes an observed switch away and back from a token refresh.
-let pickerSaveSession: { principal: string | null; tenant: string | undefined } | null = null
-let pendingPickerSaves = 0
-function readPickerSaveSession() {
-  try {
-    const principal = getAuthPrincipalKey()
-    const tenant = authHeaders()['x-tenant-id']
-    if (!pickerSaveSession || principal !== pickerSaveSession.principal || tenant !== pickerSaveSession.tenant) {
-      pickerSaveSession = { principal, tenant }
-    }
-  } catch {
-    pickerSaveSession = null
-  }
-  return pickerSaveSession
-}
-function observePickerSaveSession() {
-  if (pendingPickerSaves) readPickerSaveSession()
-}
-const stopPickerSessionWatch = onAuthSessionSwitch(observePickerSaveSession)
-if (typeof window !== 'undefined') window.addEventListener('storage', observePickerSaveSession)
-const stopDispatchSendChecks = onMultitableBeforeSend(() => {
-  dispatchBinding.check()
-  observePickerSaveSession()
-})
+const stopDispatchSendChecks = onMultitableBeforeSend(() => { dispatchBinding.check() })
 onBeforeUnmount(() => {
   stopDispatchSendChecks()
   dispatchBinding.dispose()
-  stopPickerSessionWatch()
-  if (typeof window !== 'undefined') window.removeEventListener('storage', observePickerSaveSession)
 })
 const workbench = useMultitableWorkbench({ initialBaseId: props.baseId, initialSheetId: props.sheetId, initialViewId: props.viewId })
 const capabilitySource = computed(() => workbench.capabilities.value ?? role.value)
@@ -1626,6 +1599,10 @@ const personPickerCurrentValue = ref<unknown>(null)
 // an un-searched assignee would round-trip into the grid as a raw userId. Snapshot (not a computed)
 // so a background refetch mid-dialog cannot swap the set under the open picker.
 const personPickerCurrentSummaries = ref<PersonSummary[]>([])
+const pickerSessions = useFormPickerSession((kind) => {
+  const visible = kind === 'link' ? linkPickerVisible : personPickerVisible
+  visible.value = false
+})
 const showFieldManager = ref(false)
 const showPermissionManager = ref(false)
 const showAutomationManager = ref(false)
@@ -4312,7 +4289,7 @@ async function onUnreactToComment(commentId: string, emoji: string) {
 
 // A form picker saves on the displayed copy. Its reply can arrive after navigation or a refresh.
 async function saveSelectedPickerField(
-  recordId: string, fieldId: string, value: string[], applySummaries: (result: PatchResult) => void,
+  owner: PickerOwner, recordId: string, fieldId: string, value: string[], applySummaries: (result: PatchResult) => void,
 ) {
   const record = selectedRecordResolved.value
   if (record?.id !== recordId) return
@@ -4320,11 +4297,10 @@ async function saveSelectedPickerField(
   const sheetId = workbench.activeSheetId.value
   const viewId = workbench.activeViewId.value
   const viewType = activeViewType.value
-  const session = readPickerSaveSession()
+  const session = owner === 'grid' ? pickerSessions.capture() : owner
   if (!session) return
   const stillCurrent = () => workbenchAlive && workbench.activeSheetId.value === sheetId
-    && workbench.activeViewId.value === viewId && activeViewType.value === viewType && readPickerSaveSession() === session
-  pendingPickerSaves++
+    && workbench.activeViewId.value === viewId && activeViewType.value === viewType && pickerSessions.holds(session)
   try {
     const result = await workbench.client.patchRecords({
       sheetId: sheetId || undefined,
@@ -4351,17 +4327,27 @@ async function saveSelectedPickerField(
     const current = selectedRecordResolved.value
     if (!stillCurrent() || current?.id !== recordId || current.version !== expectedVersion) return
     showError(error instanceof Error ? error.message : wb('toast.linkedRecordsUpdateFailed', isZh.value))
-  } finally {
-    pendingPickerSaves--
-    if (!pendingPickerSaves) pickerSaveSession = null
   }
 }
 
-function openLinkPicker(field: MetaField) { linkPickerField.value = field; linkPickerRecordId.value = selectedRecordId.value; linkPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null; linkPickerVisible.value = true }
-function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) { const row = grid.rows.value.find((r) => r.id === ctx.recordId); linkPickerField.value = ctx.field; linkPickerRecordId.value = ctx.recordId; linkPickerCurrentValue.value = row?.data[ctx.field.id] ?? null; linkPickerVisible.value = true }
+function openLinkPicker(field: MetaField) {
+  if (!pickerSessions.openForm('link')) return
+  linkPickerField.value = field
+  linkPickerRecordId.value = selectedRecordId.value
+  linkPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null
+  linkPickerVisible.value = true
+}
+function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) {
+  pickerSessions.openGrid('link')
+  const row = grid.rows.value.find((r) => r.id === ctx.recordId)
+  linkPickerField.value = ctx.field
+  linkPickerRecordId.value = ctx.recordId
+  linkPickerCurrentValue.value = row?.data[ctx.field.id] ?? null
+  linkPickerVisible.value = true
+}
 async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: LinkedRecordSummary[] }) {
-  linkPickerVisible.value = false
-  if (!linkPickerRecordId.value || !linkPickerField.value) return
+  const owner = pickerSessions.confirm('link')
+  if (!owner || !linkPickerRecordId.value || !linkPickerField.value) return
   const recordId = linkPickerRecordId.value
   if (!ensureCanEditRecord(recordId)) return
   const fieldId = linkPickerField.value.id
@@ -4378,6 +4364,7 @@ async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: Li
     // The composable's local row-action refusal sets its error before the call returns.
     const refusedLocally = grid.error.value
     const failure = await write
+    if (!pickerSessions.holds(owner)) return
     // Replaced before it was sent by a newer save of the same cell, whose answer is the cell's.
     if (failure === CELL_WRITE_SUPERSEDED) return
     if (failure) {
@@ -4389,7 +4376,7 @@ async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: Li
       return
     }
   } else {
-    return saveSelectedPickerField(recordId, fieldId, payload.recordIds, (result) => {
+    return saveSelectedPickerField(owner, recordId, fieldId, payload.recordIds, (result) => {
       applyLocalLinkSummaries(recordId, fieldId, result.linkSummaries?.[recordId]?.[fieldId] ?? payload.summaries)
     })
   }
@@ -4398,6 +4385,7 @@ async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: Li
 
 // --- Native person (人员) picker ---
 function openPersonPicker(field: MetaField) {
+  if (!pickerSessions.openForm('person')) return
   personPickerField.value = field
   personPickerRecordId.value = selectedRecordId.value
   personPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null
@@ -4406,6 +4394,7 @@ function openPersonPicker(field: MetaField) {
   personPickerVisible.value = true
 }
 function onGridPersonPicker(ctx: { recordId: string; field: MetaField }) {
+  pickerSessions.openGrid('person')
   const row = grid.rows.value.find((r) => r.id === ctx.recordId)
   personPickerField.value = ctx.field
   personPickerRecordId.value = ctx.recordId
@@ -4415,8 +4404,8 @@ function onGridPersonPicker(ctx: { recordId: string; field: MetaField }) {
   personPickerVisible.value = true
 }
 async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: PersonSummary[] }) {
-  personPickerVisible.value = false
-  if (!personPickerRecordId.value || !personPickerField.value) return
+  const owner = pickerSessions.confirm('person')
+  if (!owner || !personPickerRecordId.value || !personPickerField.value) return
   const recordId = personPickerRecordId.value
   if (!ensureCanEditRecord(recordId)) return
   const fieldId = personPickerField.value.id
@@ -4427,6 +4416,7 @@ async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: Pe
     const write = grid.patchCell(row.id, fieldId, payload.userIds, row.version)
     const refusedLocally = grid.error.value
     const failure = await write
+    if (!pickerSessions.holds(owner)) return
     // Replaced unsent by a newer save of the cell: that save's summaries are the cell's, not these.
     if (failure === CELL_WRITE_SUPERSEDED) return
     if (failure) {
@@ -4439,7 +4429,7 @@ async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: Pe
     }
     applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
   } else {
-    return saveSelectedPickerField(recordId, fieldId, payload.userIds, () => {
+    return saveSelectedPickerField(owner, recordId, fieldId, payload.userIds, () => {
       applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
     })
   }

@@ -3558,6 +3558,61 @@ describe('MultitableWorkbench view wiring', () => {
     }
   })
 
+  it.each([
+    ['link', 'switch'],
+    ['person', 'switch'],
+    ['link', 'observed round trip'],
+    ['person', 'token refresh'],
+  ] as const)('binds a form %s picker to its opening account through confirmation (%s)', async (kind, change) => {
+    const previous = localStorage.getItem('auth_token')
+    const token = (sub: string, serial: number) => `test.${btoa(JSON.stringify({ sub, serial }))}.test`
+    const first = token('reader-a', 1)
+    try {
+      localStorage.setItem('auth_token', first)
+      const fieldId = kind === 'link' ? 'fld_parts' : 'fld_owner'
+      const record = { id: 'rec_1', version: 9, data: { [fieldId]: [] } }
+      workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+      workbenchMock.client.loadFormContext.mockResolvedValue({
+        fields: [{ id: fieldId, name: 'Selection', type: kind }],
+        record,
+        rowActions: { canEdit: true, canDelete: true, canComment: true },
+      })
+      workbenchMock.client.patchRecords.mockResolvedValue({ updated: [{ recordId: record.id, version: 10 }] })
+      mountWorkbench({ viewId: 'view_form', recordId: record.id })
+      await flushUi(8)
+      container!.querySelector<HTMLButtonElement>(`[data-form-open-${kind}-picker]`)!.click()
+      await flushUi()
+      const selector = `[data-${kind}-picker-confirm="true"]`
+      const confirm = container!.querySelector<HTMLButtonElement>(selector)!
+      expect(confirm).toBeTruthy()
+      showSuccessSpy.mockClear()
+      showErrorSpy.mockClear()
+      localStorage.setItem('auth_token', token(change === 'token refresh' ? 'reader-a' : 'reader-b', 2))
+      if (change === 'observed round trip') {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+        await flushUi()
+        expect(container!.querySelector(selector)).toBeNull()
+        localStorage.setItem('auth_token', first)
+      }
+      confirm.click()
+      await flushUi()
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(container!.querySelector(selector)).toBeNull()
+      if (change === 'token refresh') {
+        expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+        expect(formStubSeen.record).toEqual({ id: record.id, version: 10, data: { [fieldId]: ['user_jamie'] } })
+      } else {
+        expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+        expect(formStubSeen.record).toEqual(record)
+        expect(showSuccessSpy).not.toHaveBeenCalled()
+      }
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it('blocks form submit updates when scoped rowActions disallow edits', async () => {
     workbenchMock.views.value = [
       { id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' },
