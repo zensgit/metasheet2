@@ -283,12 +283,15 @@ describe('YiDa connection test — result log line (issue #7062)', () => {
     const f = await active({ respondDefinitions: () => Response.json({ success: true, result: [
       { fieldId: 'observed_text', componentName: 'TextField', behavior: 'NORMAL' },
       { fieldId: 'observed_table', componentName: 'TableField', behavior: 'NORMAL' },
+      { fieldId: 'observed_missing', componentName: 'RadioField' },
+      { fieldId: 'observed_hidden', componentName: 'TextField', behavior: 'HIDDEN' },
     ] }) })
     await inOwnerContext(() => f.runtime.test(actor, input()))
     const found = resultLines()
     expect(found).toHaveLength(1)
     expect(found[0].level).toBe('info')
-    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok', fieldCount: 2, mappableFieldCount: 1 })
+    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok', fieldCount: 4,
+      mappableFieldCount: 1, topLevelMissingBehaviorCount: 1, topLevelNonEditableCount: 1 })
   })
   it('outside a request the correlation id is null; a non-UUID correlation id is never copied', async () => {
     const f = await active({ respondDefinitions: () => new Response('{}', { status: 500 }) })
