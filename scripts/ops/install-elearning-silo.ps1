@@ -205,17 +205,38 @@ function Update-Environment([string]$Path,[string]$Original,[hashtable]$Settings
   } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
 }
 
-function Invoke-Mcli([string[]]$Arguments,[string]$InputLine) {
+function Invoke-Mcli([string[]]$Arguments) {
   # Do not print mcli stdout/stderr (some user-admin commands echo the secret).
   $argsForMcli = @('--config-dir',(Join-Path $state 'mcli'),'--json') + $Arguments
   # Native stderr records under Windows PowerShell 5 must not terminate the readiness retry.
   $ErrorActionPreference = 'Continue'
-  if ($InputLine) {
-    $InputLine | & $mcli @argsForMcli *> $null
-  } else {
-    & $mcli @argsForMcli *> $null
-  }
+  & $mcli @argsForMcli *> $null
   return ($LASTEXITCODE -eq 0)
+}
+
+# mcli reads exactly one line and includes the key it received in its JSON
+# response. Write raw ASCII without a PowerShell pipe, BOM, or console encoding.
+function Add-ScopedSiloUser([Diagnostics.ProcessStartInfo]$StartInfo,[string]$AccessKey,[string]$Secret) {
+  $StartInfo.UseShellExecute = $false
+  $StartInfo.CreateNoWindow = $true
+  $StartInfo.RedirectStandardInput = $true
+  $StartInfo.RedirectStandardOutput = $true
+  $StartInfo.RedirectStandardError = $true
+  $child = [Diagnostics.Process]::Start($StartInfo)
+  try {
+    $output = $child.StandardOutput.ReadToEndAsync()
+    $errors = $child.StandardError.ReadToEndAsync()
+    $bytes = [Text.Encoding]::ASCII.GetBytes($Secret + "`n")
+    $stdin = $child.StandardInput.BaseStream
+    $stdin.Write($bytes,0,$bytes.Length)
+    $stdin.Close()
+    $child.WaitForExit()
+    [void]$errors.GetAwaiter().GetResult()
+    $json = $output.GetAwaiter().GetResult()
+    if ($child.ExitCode -ne 0) { return $false }
+    try { $reply = $json | ConvertFrom-Json -ErrorAction Stop } catch { return $false }
+    return ($reply.status -ceq 'success' -and $reply.accessKey -ceq $AccessKey -and $reply.secretKey -ceq $Secret)
+  } finally { $child.Dispose() }
 }
 
 # Use the installed production provider and pinned host CA, with the scoped backend
@@ -531,7 +552,11 @@ try {
     [IO.File]::WriteAllText($policyFile, ($policy | ConvertTo-Json -Depth 8), $utf8)
     if (!(Invoke-Mcli -Arguments @('mb','--ignore-existing',"elearnlocal/$bucket"))) { throw 'Unable to initialize the private video bucket.' }
     if (!(Invoke-Mcli -Arguments @('admin','policy','create','elearnlocal','metasheet-video',$policyFile))) { throw 'Unable to create the scoped media policy.' }
-    if (!(Invoke-Mcli -Arguments @('admin','user','add','elearnlocal',$keys.access) -InputLine $keys.secret)) { throw 'Unable to provision the application identity.' }
+    # Use the known state root as working directory so all CLI arguments other
+    # than the validated hex account name are constant. No secret is in argv.
+    $userCommand = [Diagnostics.ProcessStartInfo]::new($mcli,("--config-dir mcli --json admin user add elearnlocal " + $keys.access))
+    $userCommand.WorkingDirectory = $state
+    if (!(Add-ScopedSiloUser $userCommand $keys.access $keys.secret)) { throw 'Unable to provision and verify the scoped application credentials.' }
     if (!(Invoke-Mcli -Arguments @('admin','policy','attach','elearnlocal','metasheet-video','--user',$keys.access))) { throw 'Unable to grant the scoped media policy.' }
     $volume = Read-SiloVolumeIdentity $state
     Write-PrivateText (Join-Path $state 'initialized') ($volume | ConvertTo-Json) @{$localServiceSid='Read'}
