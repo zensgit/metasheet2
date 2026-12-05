@@ -198,6 +198,7 @@
         :punch-outdoor-note-draft="punchOutdoorNoteDraft"
         :workbench-status-description="activeWorkbenchStatusDescription"
         :workbench-record-status="workbenchRecordStatus"
+        :workbench-adjustment-label="todayAttendanceRecord ? recordAdjustmentLabel(todayAttendanceRecord) : ''"
         :workbench-focus-date-label="workbenchFocusDateLabel"
         :workbench-work-minutes="workbenchWorkMinutes"
         :workbench-late-early-label="activeWorkbenchLateEarlyLabel"
@@ -1346,6 +1347,10 @@
                     :title="recordReportCellTitle(record, column)"
                   >
                     {{ recordReportCellText(record, column) }}
+                    <small
+                      v-if="column.code === 'attendance_result' && !column.formulaEnabled && recordAdjustmentLabel(record)"
+                      class="attendance__field-hint attendance__record-adjustment"
+                    >{{ recordAdjustmentLabel(record) }}</small>
                   </td>
                   <td class="attendance__table-actions">
                     <button
@@ -1367,6 +1372,31 @@
                 </tr>
                 <tr v-if="expandedRecordId === record.id" class="attendance__table-row--meta">
                   <td :colspan="recordsTableColumnCount">
+                    <div v-if="recordAdjustmentLabel(record)" class="attendance__record-adjustments">
+                      <strong>{{ tr('Effective punches', '当前有效打卡') }}</strong>
+                      <div>
+                        {{ tr('Check-in', '上班') }} {{ formatDateTime(record.first_in_at, attendanceRecordTimezone(record)) }}
+                        · {{ tr('Check-out', '下班') }} {{ formatDateTime(record.last_out_at, attendanceRecordTimezone(record)) }}
+                      </div>
+                      <p v-if="latestManualEditId(record)">
+                        {{ tr('Latest administrator result edit', '最近一次管理员更正') }} · {{ latestManualEditId(record) }}
+                      </p>
+                      <template v-if="record.approvedPunchCorrections?.length">
+                        <strong>{{ tr('Approved punch requests', '已批准的补卡申请') }}</strong>
+                        <ul>
+                          <li v-for="correction in record.approvedPunchCorrections" :key="correction.requestId">
+                            {{ formatRequestType(correction.requestType) }} · {{ correction.requestId }}
+                            <span v-if="correction.requestedInAt">
+                              · {{ tr('Requested check-in', '申请上班时间') }} {{ formatDateTime(correction.requestedInAt, attendanceRecordTimezone(record)) }}
+                            </span>
+                            <span v-if="correction.requestedOutAt">
+                              · {{ tr('Requested check-out', '申请下班时间') }} {{ formatDateTime(correction.requestedOutAt, attendanceRecordTimezone(record)) }}
+                            </span>
+                          </li>
+                        </ul>
+                      </template>
+                      <strong>{{ tr('Raw punch events', '原始打卡事件') }}</strong>
+                    </div>
                     <div v-if="recordTimelineLoadingId === record.id" class="attendance__empty">
                       {{ tr('Loading raw punch timeline...', '正在加载原始打卡时间线...') }}
                     </div>
@@ -10971,6 +11001,13 @@ interface AttendanceRecord {
   early_leave_minutes: number
   status: string
   is_workday?: boolean
+  latestManualResultEditId?: string | null
+  approvedPunchCorrections?: Array<{
+    requestId: string
+    requestType: 'missed_check_in' | 'missed_check_out' | 'time_correction'
+    requestedInAt: string | null
+    requestedOutAt: string | null
+  }>
   meta?: Record<string, any>
   report_values?: Record<string, unknown>
   reportValues?: Record<string, unknown>
@@ -16804,6 +16841,8 @@ const calendarDays = computed<CalendarDay[]>(() => {
     if (calendarDayTimeContexts.value.has(key)) {
       tooltip += '\n' + attendanceDayTimezoneLabel(calendarDayTimeContexts.value.get(key) ?? null, isZh.value)
     }
+    const adjustmentLabel = record && recordAdjustmentLabel(record)
+    if (adjustmentLabel) tooltip += '\n' + adjustmentLabel
     return {
       key,
       day: date.getDate(),
@@ -17851,6 +17890,21 @@ function formatRequestType(value: string): string {
         schedule_dispatch: 'Schedule dispatch',
       }
   return map[value] ?? value
+}
+
+function latestManualEditId(record: AttendanceRecord): string | undefined {
+  const id = record.latestManualResultEditId === undefined
+    ? record.meta?.manual_result_edit?.auditId
+    : record.latestManualResultEditId
+  return typeof id === 'string' && id.trim() ? id : undefined
+}
+
+function recordAdjustmentLabel(record: AttendanceRecord): string {
+  const types = [...new Set(record.approvedPunchCorrections?.map(item => formatRequestType(item.requestType)))]
+  const labels: string[] = []
+  if (types.length) labels.push(tr(`Approved requests (${types.join(', ')})`, `已批准申请（${types.join('、')}）`))
+  if (latestManualEditId(record)) labels.push(tr('Administrator edit history', '管理员更正记录'))
+  return labels.join(' · ')
 }
 
 function formatShiftSwapCounterpartyStatus(value: string | null | undefined): string {
@@ -32323,6 +32377,23 @@ defineExpose({
   white-space: nowrap;
   padding: 6px 10px;
   font-size: 12px;
+}
+
+.attendance__record-adjustment {
+  display: block;
+}
+
+.attendance__record-adjustments {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.attendance__record-adjustments ul,
+.attendance__record-adjustments p {
+  margin: 0;
 }
 
 .attendance__table--records thead th {

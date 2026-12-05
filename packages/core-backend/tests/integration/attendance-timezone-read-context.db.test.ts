@@ -82,6 +82,110 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
   beforeEach(() => punchClock.setOnlinePunchInstantForTests(instant(0, 0.5)))
   afterAll(async () => { console.info('readonly-existing-infrastructure-statements', { authRoleStatements, authzVersionStatements, existingAuditStatements }); setBusinessTripInstantForTests(null); await live.stop() }, 60000)
 
+  describe('record correction history on the employee report and calendar', () => {
+    // Use the last Wednesday so the fixture stays inside the result edit window on a known workday.
+    const now = new Date()
+    const day = new Date(now.getTime() - ((now.getUTCDay() + 4) % 7 || 7) * 86_400_000).toISOString().slice(0, 10)
+    const at = (time: string) => `${day}T${time}:00.000Z`
+
+    async function readDay(token: string, view = 'records') {
+      const response = await live.request(`/api/attendance/${view}?orgId=${live.orgId}&from=${day}&to=${day}`, token, undefined, 'GET')
+      expect(response.status, response.body.error?.code).toBe(200)
+      expect(response.body.data.items).toHaveLength(1)
+      return response.body.data.items[0]
+    }
+
+    async function correctionEmployee() {
+      const employee = await live.user(false)
+      await live.pool.query("UPDATE users SET activation_status='activated' WHERE id=$1", [employee.userId])
+      await live.pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'attendance:write')", [employee.userId])
+      return employee
+    }
+
+    it('retains the approved times after an ineffective repeat punch and a later effective punch', async () => {
+      const employee = await correctionEmployee()
+      await live.pool.query("UPDATE users SET activation_status='activated' WHERE id=$1", [admin.userId])
+      async function punch(eventType: 'check_in' | 'check_out', time: string) {
+        punchClock.setOnlinePunchInstantForTests(at(time))
+        const response = await live.request('/api/attendance/punch', employee.token, { orgId: live.orgId, eventType, operationId: randomUUID() })
+        expect(response.status, response.body.error?.code).toBe(200)
+      }
+      await punch('check_in', '09:00')
+      await punch('check_out', '17:15')
+      const request = await live.request('/api/attendance/requests', employee.token, {
+        orgId: live.orgId, workDate: day, requestType: 'time_correction', requestedOutAt: at('16:00'),
+        reason: 'synthetic report correction', operationId: randomUUID(),
+      })
+      expect(request.status, request.body.error?.code).toBe(201)
+      const requestId = request.body.data.request.id
+      const approved = await live.request(`/api/attendance/requests/${requestId}/approve`, admin.token, { orgId: live.orgId })
+      expect(approved.status, approved.body.error?.code).toBe(200)
+      const baseline = await readDay(employee.token)
+      expect(baseline).toMatchObject({ status: 'adjusted', last_out_at: at('16:00'), work_minutes: 420, latestManualResultEditId: null })
+      expect(baseline.approvedPunchCorrections).toEqual([{
+        requestId, requestType: 'time_correction', requestedInAt: null, requestedOutAt: expect.any(String),
+      }])
+      expect(new Date(baseline.approvedPunchCorrections[0].requestedOutAt).toISOString()).toBe(at('16:00'))
+
+      await punch('check_in', '17:30')
+      expect(await readDay(employee.token)).toMatchObject({
+        first_in_at: baseline.first_in_at, last_out_at: baseline.last_out_at, work_minutes: baseline.work_minutes,
+        early_leave_minutes: baseline.early_leave_minutes, status: 'early_leave', approvedPunchCorrections: baseline.approvedPunchCorrections,
+      })
+      await punch('check_out', '17:45')
+      const changed = await readDay(employee.token, 'calendar')
+      expect(changed).toMatchObject({ last_out_at: at('17:45'), work_minutes: 525, approvedPunchCorrections: baseline.approvedPunchCorrections })
+      expect(changed.early_leave_minutes).toBeLessThan(baseline.early_leave_minutes)
+      const events = await live.pool.query(
+        'SELECT event_type FROM attendance_events WHERE org_id=$1 AND user_id=$2 AND work_date=$3',
+        [live.orgId, employee.userId, day],
+      )
+      expect(events.rows.map(row => row.event_type).sort()).toEqual(['adjustment', 'check_in', 'check_in', 'check_out', 'check_out'])
+
+      const manual = await live.request('/api/attendance/anomaly-result-edits', admin.token, {
+        orgId: live.orgId, recordId: changed.id, targetStatus: 'normal',
+        reason: 'synthetic manual review', idempotencyKey: randomUUID(),
+      })
+      expect(manual.status, manual.body.error?.code).toBe(200)
+      expect(await readDay(employee.token)).toMatchObject({
+        status: 'normal', approvedPunchCorrections: baseline.approvedPunchCorrections, latestManualResultEditId: manual.body.data.edit.id,
+        meta: { manual_result_edit: { auditId: manual.body.data.edit.id, targetStatus: 'normal' } },
+      })
+      // A superseded override or a pre-marker edit has only its immutable audit row.
+      await live.pool.query("UPDATE attendance_records SET meta=meta-'manual_result_edit' WHERE org_id=$1 AND id=$2", [live.orgId, changed.id])
+      expect((await readDay(employee.token)).latestManualResultEditId).toBe(manual.body.data.edit.id)
+    })
+
+    it('reads historical approved missed punches only for this organization, employee and workday', async () => {
+      const employee = await correctionEmployee()
+      punchClock.setOnlinePunchInstantForTests(at('09:00'))
+      const posted = await live.request('/api/attendance/punch', employee.token, { orgId: live.orgId, eventType: 'check_in', operationId: randomUUID() })
+      expect(posted.status, posted.body.error?.code).toBe(200)
+      expect((await readDay(employee.token)).approvedPunchCorrections).toEqual([])
+      const checkIn = randomUUID()
+      const checkOut = randomUUID()
+      await live.pool.query(`
+        INSERT INTO attendance_requests(id, org_id, user_id, work_date, request_type, status, requested_in_at, requested_out_at, resolved_at)
+        VALUES ($4, $1, $2, $3::date, 'missed_check_in', 'approved', $6, NULL, $6),
+               ($5, $1, $2, $3::date, 'missed_check_out', 'approved', NULL, $7, $7),
+               (gen_random_uuid(), $1, $2, $3::date, 'time_correction', 'pending', NULL, $7, NULL),
+               (gen_random_uuid(), $1, $2, $3::date, 'time_correction', 'rejected', NULL, $7, NULL),
+               (gen_random_uuid(), $1, $2, $3::date, 'leave', 'approved', NULL, NULL, $6),
+               (gen_random_uuid(), $1, $8, $3::date, 'time_correction', 'approved', NULL, $7, $7),
+               (gen_random_uuid(), $9, $2, $3::date, 'time_correction', 'approved', NULL, $7, $7),
+               (gen_random_uuid(), $1, $2, $3::date - 1, 'time_correction', 'approved', NULL, $7, $7)
+      `, [live.orgId, employee.userId, day, checkIn, checkOut, at('09:00'), at('17:00'), admin.userId, randomUUID()])
+      expect((await readDay(employee.token)).approvedPunchCorrections).toEqual([
+        { requestId: checkIn, requestType: 'missed_check_in', requestedInAt: expect.any(String), requestedOutAt: null },
+        { requestId: checkOut, requestType: 'missed_check_out', requestedInAt: null, requestedOutAt: expect.any(String) },
+      ])
+      const other = await live.user(false)
+      const forbidden = await live.request(`/api/attendance/records?orgId=${live.orgId}&userId=${employee.userId}&from=${day}&to=${day}`, other.token, undefined, 'GET')
+      expect(forbidden.status).toBe(403)
+      expect(forbidden.body.error.code).toBe('FORBIDDEN')
+    })
+  })
+
   it('missing organization default produces explicit 422 on all three reads with policy OFF; saving the default restores them', async () => {
     expect((await live.pool.query('SELECT enabled FROM attendance_timezone_policies WHERE org_id=$1', [live.orgId])).rows).toEqual([])
     await live.pool.query('DELETE FROM attendance_rules WHERE org_id=$1 AND is_default=true', [live.orgId])
