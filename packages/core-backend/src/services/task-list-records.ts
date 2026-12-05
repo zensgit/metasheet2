@@ -61,6 +61,7 @@ import {
   plainDb,
   withOrgStructure,
   withTaskReadSnapshot,
+  type TaskListPageOperation,
   type Db,
   type Row,
 } from './task-records'
@@ -380,11 +381,12 @@ export interface TaskListPageInput {
 
 /** Return one consistent page, including its total. */
 export async function readListPage<T>(
+  operation: TaskListPageOperation,
   input: TaskListPageInput,
   read: (db: Db, page: TaskPageParams) => Promise<T>,
 ): Promise<T> {
   if (!isPrintableId(input.listId)) fail(404, 'NOT_FOUND')
-  return withTaskReadSnapshot(async (db) => {
+  return withTaskReadSnapshot(operation, async (db) => {
     const list = await loadMemberList(db, input)
     assertListAction(list, input.actorId, 'view')
     return read(db, parseTaskPage(input.query))
@@ -397,7 +399,7 @@ export async function readListPage<T>(
  * the order M3 uses for a task's comments.
  */
 export async function listTaskListEvents(input: TaskListPageInput): Promise<{ items: TaskListEventJson[]; total: number }> {
-  return readListPage(input, async (db, page) => {
+  return readListPage('task-list.events', input, async (db, page) => {
     const rows = await db.query(
       `SELECT id, list_id, actor_id, event_type, payload, occurred_at,
               ${listPersonNameSql('task_list_events.actor_id')} AS actor_name
@@ -499,7 +501,7 @@ async function writeListEvents(db: Db, listId: string, events: TaskListEvent[]):
  * at the route. [own-40] `user_id` in byte order.
  */
 export async function listTaskListMembers(input: TaskListPageInput): Promise<{ items: TaskListMemberItemJson[]; total: number }> {
-  return readListPage(input, async (db, page) => {
+  return readListPage('task-list.members', input, async (db, page) => {
     const rows = await db.query(
       `SELECT user_id, role, created_at, ${listPersonNameSql('task_list_members.user_id')} AS display_name
        FROM task_list_members
@@ -715,7 +717,7 @@ async function writeTaskItemEvent(
  * task page order (`TASK_PAGE_SORT_KEY`); `total` is the unpaged count under the same condition.
  */
 export async function listTaskListItems(input: TaskListPageInput): Promise<{ items: Row[]; total: number }> {
-  return readListPage(input, async (db, page) => {
+  return readListPage('task-list.items', input, async (db, page) => {
     const cond = buildTaskInListCondition({ listIdParam: input.listId, orgParam: input.orgId })
     const n = cond.params.length + 1
     const rows = await db.query(

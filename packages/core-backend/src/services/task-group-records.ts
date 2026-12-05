@@ -183,7 +183,7 @@ async function insertGroup(
  * parsed (422); no org claim is 404 at the route. [own-51] by position, then id in byte order.
  */
 export async function listTaskListGroups(input: TaskListPageInput): Promise<{ items: TaskGroupView[]; total: number }> {
-  return readListPage(input, async (db, page) => {
+  return readListPage('task-list.groups', input, async (db, page) => {
     const container: Container = { scope: 'list', orgId: input.orgId, listId: input.listId }
     const cond = groupCondition(container)
     const n = cond.params.length + 1
@@ -435,7 +435,7 @@ async function readPlacements(db: Db, container: Container, page: TaskPageParams
  * group id in byte order, then the dense index.
  */
 export async function listTaskListGroupItems(input: TaskListPageInput): Promise<{ items: TaskGroupPlacementJson[]; total: number }> {
-  return readListPage(input, async (db, page) => {
+  return readListPage('task-list.placements', input, async (db, page) => {
     const container: Container = { scope: 'list', orgId: input.orgId, listId: input.listId }
     return readPlacements(db, container, page)
   })

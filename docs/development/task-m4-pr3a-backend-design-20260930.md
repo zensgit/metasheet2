@@ -514,7 +514,7 @@ S8 实现时定下的细则（`[own-48]`–`[own-52]`）：
 
 唯一的例外是 `PATCH /api/task-settings`：它只动调用者自己的一行，不进结构锁。普通事务，首句同样是 `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`，然后 `INSERT … ON CONFLICT (user_id, org_id) DO NOTHING` 占位缺省行、`SELECT … FOR UPDATE` 取行、`parseSettingsPatch` 合并、`UPDATE`。行锁防止同一用户两个并发 PATCH 互相覆盖对方没提的字段。校验失败时留下的缺省行与「无行」语义相同。
 
-Owner 2026-12-04 同意按 C-062 审阅修正个人任务页和具名清单页的读取。`GET /api/tasks` 在只读可重复读事务中查询本页与总数。具名清单的成员、动态、条目、分组、摆放分页用同一事务验证成员资格、读取行与总数。以上读取不取结构锁。
+Owner 2026-12-04 同意修正个人任务页和具名清单页的读取。`GET /api/tasks` 在只读可重复读事务中查询本页与总数。具名清单的成员、动态、条目、分组、摆放分页用同一事务验证成员资格、读取行与总数。以上读取不取结构锁。
 
 校验失败先于开事务的约定保持：`createTask` 的标题、模式校验，以及新加的日期形状校验，都在开事务之前；现有单测断言这类失败时事务数为 0。
 
