@@ -264,12 +264,18 @@ describe('G2-core negative controls (source mutants)', () => {
     )
   }, 180000)
 
-  it('g2core|nc3|applying status to the page items only: the HTTP total goes red', () => {
+  it('g2core|nc3|serializing the page length as the HTTP total breaks an empty page', async () => {
     const want = expected(view, 'done')
+    expect(want.length).toBeGreaterThan(0)
+    const url = '/api/tasks?view=' + view + '&status=done&offset=' + want.length
+    const baseline = await app().get(url).set(auth(me))
+    expect(baseline.status).toBe(200)
+    expect(baseline.body).toEqual({ items: [], total: want.length })
+    const call = 'listTasksPage({ orgId: org, actorId: actorId(req), view, status, q, page })'
     runSourceMutant(
-      RECORDS_FILE,
-      'const total = await readTaskCount(db, cond)',
-      "const total = await readTaskCount(db, taskViewCondition({ ...input, status: 'all' }))",
+      ROUTES_FILE,
+      'res.json(await ' + call + ')',
+      'const listed = await ' + call + '\n      res.json({ items: listed.items, total: listed.items.length })',
       `
       process.env.TASKS_ENABLED = 'true'
       const express = (await import(${JSON.stringify(EXPRESS_PATH)})).default
@@ -278,11 +284,9 @@ describe('G2-core negative controls (source mutants)', () => {
       const server = express()
       server.use(express.json())
       server.use(tasksRouter())
-      const res = await request(server).get('/api/tasks?view=${view}&status=done').set('Authorization', 'Bearer ' + ${JSON.stringify(me.bearer)})
-      const got = res.body.items.map((row) => row.id).sort()
-      const want = ${JSON.stringify(want)}
-      const listOk = JSON.stringify(got) === JSON.stringify(want)
-      const totalRed = res.body.total !== want.length
+      const res = await request(server).get(${JSON.stringify(url)}).set('Authorization', 'Bearer ' + ${JSON.stringify(me.bearer)})
+      const listOk = Array.isArray(res.body.items) && res.body.items.length === 0
+      const totalRed = res.body.total === 0
       console.log(JSON.stringify({ nc3: 'red', status: res.status, listOk, totalRed, total: res.body.total }))
       process.exit(res.status === 200 && listOk && totalRed ? 0 : 1)
     `,

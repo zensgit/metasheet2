@@ -141,9 +141,10 @@ describe('ConnectionPool transaction depth', () => {
 
 describe('task page snapshot rollback and observation', () => {
   it.each([
-    [null, 404, 'NOT_FOUND'],
-    ['read', 422, 'INVALID_LIMIT'],
-  ] as const)('rolls back a refused page (%s), releases its reader and records both queries', async (role, status, code) => {
+    [null, 404, 'NOT_FOUND', '1999', true],
+    ['read', 422, 'INVALID_LIMIT', '2000', false],
+  ] as const)('rolls back a refused page (%s), releases its reader and times only membership', async (role, status, code, threshold, slow) => {
+    vi.stubEnv('DB_SLOW_MS', threshold)
     const client = fakeClient()
     const connectionPool = createPoolWithFakeClients(client)
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
@@ -172,18 +173,19 @@ describe('task page snapshot rollback and observation', () => {
       ])
       expect(client.release).toHaveBeenCalledTimes(1)
       expect(client.release).toHaveBeenCalledWith()
-      const label = { pool: 'transaction-depth-test' }
+      const label = { pool: 'main' }
       expect(histogram.mock.calls).toEqual([
-        ['db_query_duration_ms', 0, label], ['db_query_duration_ms', 2000, label],
+        ['db_query_duration_ms', 2000, label],
       ])
-      expect(increment.mock.calls).toEqual([['db_slow_queries_total', label]])
-      expect(warn.mock.calls).toEqual([['Slow query: 2000ms - transaction query']])
+      expect(increment.mock.calls).toEqual(slow ? [['db_slow_queries_total', label]] : [])
+      expect(warn.mock.calls).toEqual(slow ? [['Slow query: 2000ms - task-list.items']] : [])
     } finally {
       get.mockRestore()
       warn.mockRestore()
       increment.mockRestore()
       histogram.mockRestore()
       clock.mockRestore()
+      vi.unstubAllEnvs()
     }
   })
 })

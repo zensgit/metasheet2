@@ -168,7 +168,8 @@ Backend real DB (`tests/integration/task-g2-status-filter.db.test.ts`, lane `tas
 - another actor's done list is that actor's rows only;
 - negative controls (`runSourceMutant`, backup, restore and byte-compare): nc1 delete the clause;
   nc2 drops status from the service count inside `listTasksPage` (rows right, total red);
-  nc3 exercises the same count omission through HTTP; nc4 drops status when passing the route inputs.
+  nc3 serializes the page length as the HTTP total, which fails on an empty page with matching tasks.
+  nc4 drops status when passing the route inputs.
   On 2026-12-04 the owner approved pairing personal rows and total in one read-only repeatable-read
   snapshot and keeping named-list membership and page reads in that same snapshot. Each child exits 0 only when the mutant makes the positive cell's assertion fail.
 

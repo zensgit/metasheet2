@@ -17,6 +17,24 @@ describe('task page snapshots across two PostgreSQL sessions', () => {
     })
   })
 
+  it.each(['groups', 'placements'] as const)('the %s page keeps its original row and count across another session commit', async (kind) => {
+    expect(await observeTaskPage(kind)).toEqual({
+      rows: 1, total: 1, currentCount: 2, containsOriginal: true, membershipInTransaction: true, unavailableAfterRemoval: false,
+    })
+  })
+
+  it('the authorized list retains its original row and total while the page SQL waits on the writer', async () => {
+    expect(await observeTaskPage('named')).toEqual({
+      rows: 1, total: 1, currentCount: 2, containsOriginal: true, membershipInTransaction: true, unavailableAfterRemoval: true,
+    })
+  })
+
+  it('the authorized list page excludes the item committed after its membership query returned', async () => {
+    expect(await observeTaskPage('named', { afterMembership: true })).toEqual({
+      rows: 1, total: 1, currentCount: 2, containsOriginal: true, membershipInTransaction: true, unavailableAfterRemoval: true,
+    })
+  })
+
   it('the 100-row personal page and total of 101 agree across a committed soft deletion', async () => {
     expect(await observeTaskPage('personal')).toEqual({
       rows: 100, total: 101, currentCount: 100, containsOriginal: true, membershipInTransaction: false, unavailableAfterRemoval: false,
@@ -40,19 +58,19 @@ describe('task page snapshots across two PostgreSQL sessions', () => {
 
   it('detects a membership read moved outside the transaction even on the same pooled connection', () => {
     const original = [
-      '  return withTaskReadSnapshot(async (db) => {',
+      '  return withTaskReadSnapshot(operation, async (db) => {',
       '    const list = await loadMemberList(db, input)',
       "    assertListAction(list, input.actorId, 'view')",
     ].join('\n')
     const outside = [
       '  const list = await loadMemberList(plainDb, input)',
       "  assertListAction(list, input.actorId, 'view')",
-      '  return withTaskReadSnapshot(async (db) => {',
+      '  return withTaskReadSnapshot(operation, async (db) => {',
     ].join('\n')
     runSourceMutant(lists, original, outside, `
       const { observeTaskPage } = await import(${JSON.stringify(probe)})
-      const named = await observeTaskPage('named')
-      if (named.membershipInTransaction || !named.containsOriginal || named.currentCount !== 2) {
+      const named = await observeTaskPage('named', { afterMembership: true })
+      if (named.rows !== 2 || named.total !== 2 || !named.containsOriginal || named.currentCount !== 2) {
         throw Error('SNAPSHOT_MEMBERSHIP_CONTROL_INCONCLUSIVE')
       }
       process.exit(0)

@@ -2,7 +2,9 @@
  * P0-A task persistence. SQL text and completion transitions come from task B.
  * This module only executes them.
  */
+import { Logger } from '../core/logger'
 import { query, transaction } from '../db/pg'
+import { coreMetrics } from '../integration/metrics/metrics'
 import { acquireTaskStructureLock, type TaskAdvisoryQuery } from '../db/task-advisory-locks'
 import {
   buildTaskByIdCondition,
@@ -77,12 +79,33 @@ export const plainDb: Db = {
   },
 }
 
+export type TaskListPageOperation = 'task-list.items' | 'task-list.members' | 'task-list.events' | 'task-list.groups' | 'task-list.placements'
+
+const taskReadLogger = new Logger('TaskReadSnapshot')
+
 /** Keep the authorization, rows and total of a task page on one database snapshot. */
-export function withTaskReadSnapshot<T>(read: (db: Db) => Promise<T>): Promise<T> {
+export function withTaskReadSnapshot<T>(
+  operation: TaskListPageOperation | 'tasks.page',
+  read: (db: Db) => Promise<T>,
+): Promise<T> {
   return transaction(async (db) => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-    return read(db)
-  }, { measureQueries: true })
+    const slowMs = parseInt(process.env.DB_SLOW_MS || '500', 10)
+    const labels = { pool: 'main' }
+    return read({
+      async query(sql, params) {
+        const start = Date.now()
+        const result = await db.query(sql, params)
+        const elapsed = Date.now() - start
+        coreMetrics.histogram('db_query_duration_ms', elapsed, labels)
+        if (elapsed > slowMs) {
+          coreMetrics.increment('db_slow_queries_total', labels)
+          taskReadLogger.warn(`Slow query: ${elapsed}ms - ${operation}`)
+        }
+        return result
+      },
+    })
+  })
 }
 
 function sameInstant(left: Date | null, right: Date | null): boolean {
@@ -390,7 +413,7 @@ async function readTaskCount(db: Db, cond: TaskScopeCondition): Promise<number> 
 /** [own-10] Pair the page and its unpaged total under one predicate and snapshot, even for an empty page. */
 export async function listTasksPage(input: TaskViewInput & { page?: TaskPageParams }): Promise<{ items: Row[]; total: number }> {
   const cond = taskViewCondition(input)
-  return withTaskReadSnapshot(async (db) => {
+  return withTaskReadSnapshot('tasks.page', async (db) => {
     const items = await readTaskRows(db, cond, input.page)
     const total = await readTaskCount(db, cond)
     return { items, total }
