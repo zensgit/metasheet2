@@ -7,6 +7,9 @@ const h = vi.hoisted(() => ({
   upload: vi.fn(),
   publish: vi.fn(),
   assign: vi.fn(),
+  listScopeCourses: vi.fn(),
+  getScope: vi.fn(),
+  setScope: vi.fn(),
   createBank: vi.fn(),
   listBanks: vi.fn(),
   listQuestions: vi.fn(),
@@ -26,6 +29,9 @@ vi.mock('../src/services/elearning', async () => {
     uploadElearningMedia: h.upload,
     publishElearningCourse: h.publish,
     assignElearningDirect: h.assign,
+    listElearningScopeCourses: h.listScopeCourses,
+    getElearningCourseScope: h.getScope,
+    setElearningCourseScope: h.setScope,
   }
 })
 
@@ -169,6 +175,11 @@ describe('ElearningAdminView', () => {
     h.upload.mockReset()
     h.publish.mockReset()
     h.assign.mockReset()
+    h.listScopeCourses.mockReset().mockResolvedValue([{ courseId: COURSE, title: '示范课' }])
+    h.getScope.mockReset().mockResolvedValue({ courseId: COURSE, revision: 0, rules: [] })
+    h.setScope.mockReset().mockResolvedValue({
+      courseId: COURSE, scopeId: SOURCE, revisionId: LOCAL, revision: 1, ruleIds: [MEMBER],
+    })
     h.createBank.mockReset()
     h.listBanks.mockReset()
     h.listQuestions.mockReset()
@@ -273,7 +284,7 @@ describe('ElearningAdminView', () => {
     vi.clearAllMocks()
   })
 
-  async function fillMinimum(root: HTMLDivElement): Promise<void> {
+  async function fillMinimum(root: HTMLDivElement, assignee: string | null = 'user-1'): Promise<void> {
     await flushUi()
     const fileInput = root.querySelector('[data-testid="elearning-admin-file"]') as HTMLInputElement
     const file = new File([new Uint8Array([1, 2, 3])], 'demo.mp4', { type: 'video/mp4' })
@@ -289,7 +300,9 @@ describe('ElearningAdminView', () => {
     correct.dispatchEvent(new Event('change', { bubbles: true }))
     fillInput(root.querySelector('[data-testid="elearning-admin-pass-score"]') as HTMLInputElement, '1')
     fillInput(root.querySelector('[data-testid="elearning-admin-max-attempts"]') as HTMLInputElement, '2')
-    fillInput(root.querySelector('[data-testid="elearning-admin-target"]') as HTMLInputElement, 'user-1')
+    if (assignee !== null) {
+      fillInput(root.querySelector('[data-testid="elearning-admin-target"]') as HTMLInputElement, assignee)
+    }
     await flushUi()
   }
 
@@ -594,6 +607,7 @@ describe('ElearningAdminView', () => {
     expect(h.upload).toHaveBeenCalledTimes(1)
     expect(h.publish).toHaveBeenCalledTimes(1)
     expect(h.assign).toHaveBeenCalledTimes(1)
+    expect(h.setScope).not.toHaveBeenCalled()
     const publishBody = h.publish.mock.calls[0]?.[0] as Record<string, unknown>
     expect(publishBody.requestId).toBe(REQUEST)
     expect(publishBody).toMatchObject({
@@ -613,6 +627,155 @@ describe('ElearningAdminView', () => {
     })
     expect(root.querySelector('[data-testid="elearning-admin-status"]')?.textContent).toContain('课程已发布并完成指派')
     expect(operationStageText(root)).toBeNull()
+  })
+
+  function enableSelfEnrollment(assignment: boolean): void {
+    h.capabilities.mockResolvedValue({
+      enabled: true,
+      capabilities: {
+        content: true, assessment: true, media: true, enrollment: true,
+        assignment, incentive: false, analytics: false,
+      },
+    })
+  }
+
+  function control<T extends HTMLElement>(root: HTMLElement, id: string): T {
+    const element = root.querySelector<T>(`[data-testid="${id}"]`)
+    expect(element, id).toBeTruthy()
+    return element!
+  }
+
+  it.each([true, false])('opens a video course for self-enrollment with direct assignment %s', async (assignment) => {
+    enableSelfEnrollment(assignment)
+    const root = mountView()
+    await flushUi()
+    if (assignment) {
+      fillInput(control<HTMLSelectElement>(root, 'elearning-admin-access-mode'), 'enrollment')
+      await flushUi()
+    }
+    expect(root.querySelector('[data-testid="elearning-admin-target"]')).toBeNull()
+    await fillMinimum(root, null)
+    control<HTMLButtonElement>(root, 'elearning-admin-publish').click()
+    await flushUi()
+
+    expect(h.publish).toHaveBeenCalledTimes(1)
+    expect(h.assign).not.toHaveBeenCalled()
+    expect(h.getScope).toHaveBeenCalledWith(COURSE)
+    expect(h.setScope).not.toHaveBeenCalled()
+    control<HTMLButtonElement>(root, 'elearning-scope-add').click()
+    await flushUi()
+    expect(control<HTMLSelectElement>(root, 'elearning-scope-rule-type-0').value).toBe('user')
+    h.searchAssignees.mockResolvedValue([{ id: MEMBER, name: '测试学员', email: null }])
+    const search = control<HTMLInputElement>(root, 'elearning-scope-user-0-search')
+    fillInput(search, '学员')
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushUi()
+    control<HTMLButtonElement>(root, 'elearning-scope-user-0-option-0').click()
+    fillInput(control<HTMLInputElement>(root, 'elearning-scope-reason'), '试点课程报名')
+    await flushUi()
+    control<HTMLButtonElement>(root, 'elearning-scope-save').click()
+    await flushUi()
+    expect(h.setScope.mock.calls).toEqual([[COURSE, {
+      expectedRevision: 0,
+      reason: '试点课程报名',
+      rules: [{ subjectType: 'user', subjectRef: MEMBER, includeChildren: false }],
+    }]])
+    expect(h.assign).not.toHaveBeenCalled()
+  })
+
+  it('can reload a failed audience read after publishing without publishing the course again', async () => {
+    enableSelfEnrollment(false)
+    h.getScope.mockRejectedValueOnce(new ElearningApiError('unavailable', 503))
+    const root = mountView()
+    await fillMinimum(root, null)
+    control<HTMLButtonElement>(root, 'elearning-admin-publish').click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="elearning-scope-save"]')).toBeNull()
+    control<HTMLButtonElement>(root, 'elearning-scope-reload').click()
+    await flushUi()
+    expect(h.getScope.mock.calls).toEqual([[COURSE], [COURSE]])
+    expect(control<HTMLButtonElement>(root, 'elearning-scope-add').disabled).toBe(false)
+    expect(h.publish).toHaveBeenCalledTimes(1)
+    expect(h.assign).not.toHaveBeenCalled()
+    expect(h.setScope).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes same-title courses and keeps the selected audience changes for retry on scope_busy', async () => {
+    useLocale().setLocale('en')
+    enableSelfEnrollment(true)
+    h.listScopeCourses.mockResolvedValue([
+      { courseId: COURSE, title: 'Intro' },
+      { courseId: VIDEO, title: 'Intro' },
+      { courseId: EXAM, title: 'Advanced' },
+    ])
+    h.getScope.mockResolvedValue({ courseId: VIDEO, revision: 0, rules: [] })
+    h.setScope.mockRejectedValueOnce(new ElearningApiError('scope_busy', 409)).mockResolvedValueOnce({
+      courseId: VIDEO, scopeId: SOURCE, revisionId: LOCAL, revision: 1, ruleIds: [MEMBER],
+    })
+    const root = mountView()
+    await flushUi()
+    control<HTMLButtonElement>(root, 'elearning-scope-find').click()
+    await flushUi()
+    const select = control<HTMLSelectElement>(root, 'elearning-scope-course')
+    expect([...select.options].slice(1).map(opt => [opt.value, opt.text])).toEqual([
+      [COURSE, `Intro (${COURSE})`], [VIDEO, `Intro (${VIDEO})`], [EXAM, 'Advanced'],
+    ])
+    fillInput(select, VIDEO)
+    await flushUi()
+    control<HTMLButtonElement>(root, 'elearning-scope-add').click()
+    await flushUi()
+    fillInput(control<HTMLSelectElement>(root, 'elearning-scope-rule-type-0'), 'all')
+    fillInput(control<HTMLInputElement>(root, 'elearning-scope-reason'), 'Open course')
+    await flushUi()
+    const save = control<HTMLButtonElement>(root, 'elearning-scope-save')
+    save.click()
+    await flushUi()
+    expect(root.textContent).toContain('This course is being updated. Try saving again shortly.')
+    expect(save.disabled).toBe(false)
+    expect(root.querySelector('[data-testid="elearning-scope-reload"]')).toBeNull()
+    const draft = { expectedRevision: 0, reason: 'Open course',
+      rules: [{ subjectType: 'all', subjectRef: null, includeChildren: false }] }
+    expect(h.setScope.mock.calls).toEqual([[VIDEO, draft]])
+    save.click()
+    await flushUi()
+    expect(h.setScope.mock.calls).toEqual([[VIDEO, draft], [VIDEO, draft]])
+    expect(root.textContent).toContain('People in this audience can now enroll.')
+  })
+
+  it('loads existing rules and requires a fresh revision after a concurrent update', async () => {
+    enableSelfEnrollment(true)
+    const storedRule = { subjectType: 'department', subjectRef: MEMBER, includeChildren: true }
+    h.getScope.mockResolvedValueOnce({ courseId: COURSE, revision: 4, rules: [storedRule] })
+    h.getScope.mockResolvedValueOnce({ courseId: COURSE, revision: 5, rules: [] })
+    h.setScope.mockRejectedValueOnce(new ElearningApiError('scope_conflict', 409))
+    const root = mountView()
+    await flushUi()
+    fillInput(control<HTMLInputElement>(root, 'elearning-scope-search'), '示范')
+    control<HTMLButtonElement>(root, 'elearning-scope-find').click()
+    await flushUi()
+    fillInput(control<HTMLSelectElement>(root, 'elearning-scope-course'), COURSE)
+    await flushUi()
+    expect(h.getScope.mock.calls).toEqual([[COURSE]])
+    expect(control<HTMLSelectElement>(root, 'elearning-scope-rule-type-0').value).toBe('department')
+    control<HTMLButtonElement>(root, 'elearning-scope-add').click()
+    await flushUi()
+    fillInput(control<HTMLSelectElement>(root, 'elearning-scope-rule-type-1'), 'all')
+    fillInput(control<HTMLInputElement>(root, 'elearning-scope-reason'), '开放报名')
+    await flushUi()
+    const save = control<HTMLButtonElement>(root, 'elearning-scope-save')
+    save.click()
+    await flushUi()
+    expect(h.setScope.mock.calls).toEqual([[COURSE, {
+      expectedRevision: 4, reason: '开放报名',
+      rules: [storedRule, { subjectType: 'all', subjectRef: null, includeChildren: false }],
+    }]])
+    expect(save.disabled).toBe(true)
+    expect(control<HTMLSelectElement>(root, 'elearning-scope-rule-type-1').value).toBe('all')
+    control<HTMLButtonElement>(root, 'elearning-scope-reload').click()
+    await flushUi()
+    expect(h.getScope.mock.calls).toEqual([[COURSE], [COURSE]])
+    expect(root.querySelector('[data-testid="elearning-scope-rule-type-0"]')).toBeNull()
+    expect(h.setScope).toHaveBeenCalledTimes(1)
   })
 
   it('shows partial success and retries assignment without republishing', async () => {

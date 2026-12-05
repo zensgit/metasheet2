@@ -27,6 +27,14 @@ import {
   type ElearningAdminAccessQueryable,
 } from '../../src/services/elearning-admin-access'
 
+import {
+  getElearningCourseScopeAuthorized,
+  listElearningScopeCourses,
+  setElearningCourseScopeAuthorized,
+} from '../../src/services/elearning-admin-operations'
+import { publishElearningContentCourse } from '../../src/services/elearning-content-course-publish'
+import { storeElearningContentRevision } from '../../src/services/elearning-content-revision-postgres'
+
 const DATABASE_URL = process.env.DATABASE_URL
 if (!DATABASE_URL) {
   throw new Error(
@@ -46,14 +54,16 @@ async function exec(target: Pool | PoolClient, sql: string, params?: unknown[]) 
 }
 
 class PoolDb implements ElearningAdminAccessDb {
+  constructor(private readonly connectionPool: Pool = pool) {}
+
   async query(sql: string, params?: unknown[]) {
-    return exec(pool, sql, params)
+    return exec(this.connectionPool, sql, params)
   }
 
   async transaction<T>(
     handler: (tx: ElearningAdminAccessQueryable) => Promise<T>,
   ): Promise<T> {
-    const client = await pool.connect()
+    const client = await this.connectionPool.connect()
     try {
       await client.query('BEGIN')
       const value = await handler({ query: (sql, params) => exec(client, sql, params) })
@@ -671,5 +681,128 @@ describe('e-learning object collaboration ACL', () => {
        WHERE org_id = $1 AND id = $2`,
       [ORG_A, id],
     ))
+  })
+})
+
+describe('teacher course visibility editor', () => {
+  async function publishCourse(orgId: string, actorId: string, title: string): Promise<string> {
+    const article = await storeElearningContentRevision(db, {
+      orgId, actorId, requestId: randomUUID(), itemType: 'article',
+      title, articleHtml: '<p>Lesson</p>', externalUrl: null,
+    })
+    const result = await publishElearningContentCourse(db, {
+      orgId, actorId, title, requestId: randomUUID(),
+      items: [{ itemType: 'article', contentRevisionId: article.contentRevisionId }],
+    })
+    return result.courseId
+  }
+
+  it('lists by title and exact course scope ACL, then removes access on revocation', async () => {
+    const title = 'Scoped teacher course'
+    const courseId = await publishCourse(ORG_A, OWNER, title)
+    const otherTenant = await publishCourse(ORG_B, ORG_B_USER, title)
+    const owner = { orgId: ORG_A, actorId: OWNER, isGlobalAdmin: false }
+    const colleague = { ...owner, actorId: COLLABORATOR }
+    const empty = { courseId, revision: 0, rules: [] }
+    const search = { query: title, limit: 20 }
+    const grant = {
+      ...owner, object: { courseId }, granteeUserId: COLLABORATOR, reason: 'teacher access change',
+    }
+    expect(await listElearningScopeCourses(db, { ...owner, ...search })).toEqual({ items: [{ courseId, title }] })
+    expect(await getElearningCourseScopeAuthorized(db, { ...owner, courseId })).toEqual(empty)
+    await expect(getElearningCourseScopeAuthorized(db, { ...owner, courseId: otherTenant }))
+      .rejects.toMatchObject({ code: 'not_found' })
+    await replaceElearningObjectAcl(db, { ...grant, actions: ['assign'] })
+    expect(await listElearningScopeCourses(db, { ...colleague, ...search })).toEqual({ items: [] })
+    await expect(getElearningCourseScopeAuthorized(db, { ...colleague, courseId }))
+      .rejects.toMatchObject({ code: 'forbidden' })
+    await replaceElearningObjectAcl(db, { ...grant, actions: ['scope'] })
+    expect(await listElearningScopeCourses(db, { ...colleague, ...search })).toEqual({ items: [{ courseId, title }] })
+    expect(await getElearningCourseScopeAuthorized(db, { ...colleague, courseId })).toEqual(empty)
+    await replaceElearningObjectAcl(db, { ...grant, actions: [] })
+    expect(await listElearningScopeCourses(db, { ...colleague, ...search })).toEqual({ items: [] })
+    await expect(getElearningCourseScopeAuthorized(db, { ...colleague, courseId }))
+      .rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  it('commits one competing initial revision and closes only from the current revision', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Concurrent visibility')
+    const admin = { courseId, orgId: ORG_A, actorId: GLOBAL_ADMIN, isGlobalAdmin: true }
+    await replaceElearningAdminScopes(db, {
+      orgId: ORG_A, actorId: GLOBAL_ADMIN, targetUserId: OWNER, reason: 'teacher department',
+      scopes: [{ departmentId: ROOT_A, includeChildren: true }],
+    })
+    const writers = [{ ...admin, actorId: OWNER, isGlobalAdmin: false }, admin]
+    const candidates = [ROOT_USER, CHILD_USER].map(subjectRef => [{
+      subjectType: 'user' as const, subjectRef, includeChildren: false as const,
+    }])
+    const writes = await Promise.allSettled(writers.map((writer, i) => setElearningCourseScopeAuthorized(
+      db, { ...writer, rules: candidates[i], reason: 'Open enrollment', expectedRevision: 0 },
+    )))
+    const winner = writes.findIndex(result => result.status === 'fulfilled')
+    expect(winner).toBeGreaterThanOrEqual(0)
+    expect(writes[1 - winner]).toMatchObject({ status: 'rejected', reason: { code: 'scope_conflict' } })
+    expect(await getElearningCourseScopeAuthorized(db, admin)).toEqual({
+      courseId, revision: 1, rules: candidates[winner],
+    })
+    await setElearningCourseScopeAuthorized(db, {
+      ...admin, reason: 'Close enrollment', expectedRevision: 1, rules: [],
+    })
+    expect(await getElearningCourseScopeAuthorized(db, admin)).toEqual({ courseId, revision: 2, rules: [] })
+  })
+
+  it('returns a retryable conflict while a course is locked for sharing and writes only after release', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Busy visibility')
+    const admin = { courseId, orgId: ORG_A, actorId: GLOBAL_ADMIN, isGlobalAdmin: true }
+    const rules = [{ subjectType: 'user' as const, subjectRef: ROOT_USER, includeChildren: false as const }]
+    const write = { ...admin, reason: 'Open enrollment', expectedRevision: 0, rules }
+    // A blocking implementation would otherwise hang while this test holds the other transaction open.
+    const writerPool = new Pool({ connectionString: DATABASE_URL, max: 1, statement_timeout: 5000 })
+    const writer = new PoolDb(writerPool)
+    const holder = await pool.connect()
+    try {
+      await holder.query('BEGIN')
+      await holder.query('SELECT id FROM elearning_courses WHERE org_id = $1 AND id = $2 FOR SHARE', [ORG_A, courseId])
+      await expect(setElearningCourseScopeAuthorized(writer, write)).rejects.toMatchObject({ code: 'scope_busy' })
+      expect(await getElearningCourseScopeAuthorized(db, admin)).toEqual({ courseId, revision: 0, rules: [] })
+    } finally {
+      await holder.query('ROLLBACK')
+      holder.release()
+      await writerPool.end()
+    }
+    await setElearningCourseScopeAuthorized(db, write)
+    expect(await getElearningCourseScopeAuthorized(db, admin)).toEqual({ courseId, revision: 1, rules })
+  })
+
+  it('withholds existing audience rules outside a teacher’s management scope', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Private audience')
+    const owner = { orgId: ORG_A, actorId: OWNER, isGlobalAdmin: false }
+    await replaceElearningAdminScopes(db, {
+      orgId: ORG_A, actorId: GLOBAL_ADMIN, targetUserId: OWNER, reason: 'single department',
+      scopes: [{ departmentId: ROOT_A, includeChildren: false }],
+    })
+    await setElearningCourseScopeAuthorized(db, {
+      ...owner, actorId: GLOBAL_ADMIN, isGlobalAdmin: true, courseId, expectedRevision: 0,
+      rules: [{ subjectType: 'user', subjectRef: OUTSIDE_USER }], reason: 'Restricted audience',
+    })
+    await expect(getElearningCourseScopeAuthorized(db, { ...owner, courseId }))
+      .rejects.toMatchObject({ code: 'target_out_of_scope' })
+    const within = [{ subjectType: 'user' as const, subjectRef: ROOT_USER }]
+    await expect(setElearningCourseScopeAuthorized(db, {
+      ...owner, courseId, expectedRevision: 1, reason: 'Update audience', rules: within,
+    })).rejects.toMatchObject({ code: 'target_out_of_scope' })
+    await expect(setElearningCourseScopeAuthorized(db, {
+      ...owner, courseId, reason: 'Legacy client update', rules: within,
+    })).rejects.toMatchObject({ code: 'target_out_of_scope' })
+    const admin = { ...owner, courseId, actorId: GLOBAL_ADMIN, isGlobalAdmin: true }
+    expect((await getElearningCourseScopeAuthorized(db, admin)).revision).toBe(1)
+    await setElearningCourseScopeAuthorized(db, {
+      ...admin, expectedRevision: 1, reason: 'Return course to teacher', rules: within,
+    })
+    await setElearningCourseScopeAuthorized(db, {
+      ...owner, courseId, expectedRevision: 2, reason: 'Close own audience', rules: [],
+    })
+    expect(await getElearningCourseScopeAuthorized(db, { ...owner, courseId }))
+      .toEqual({ courseId, revision: 3, rules: [] })
   })
 })
