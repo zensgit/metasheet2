@@ -4,6 +4,14 @@
 # The installer consumes the output offline. No target downloads or machine credentials.
 set -euo pipefail
 [[ $# == 1 && ! -e $1 && ! -L $1 ]] || { echo 'Usage: elearning-offline-media-build.sh <new-output-directory>' >&2; exit 2; }
+minio_rev=7aac2a2c5b7c882e68c1ce017d8256be2feea27f
+mc_rev=77f82e18b5401a65958f1619df6ebb994634bd88
+ffmpeg_ver=9.1
+# Every final upstream community release is affected by GHSA-9c4q-hq6p-c237.
+if [[ $minio_rev == 7aac2a2c5b7c882e68c1ce017d8256be2feea27f ]]; then
+  echo 'Distribution blocked: the selected MinIO server has no upstream community fix for GHSA-9c4q-hq6p-c237.' >&2
+  exit 1
+fi
 script_dir=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$(dirname "$1")"
 output=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -33,9 +41,6 @@ else
   export GOPROXY=${GOPROXY:-https://proxy.golang.org} GOSUMDB=sum.golang.org
 fi
 
-minio_rev=7aac2a2c5b7c882e68c1ce017d8256be2feea27f
-mc_rev=77f82e18b5401a65958f1619df6ebb994634bd88
-ffmpeg_ver=9.1
 source_archive() {
   local name=$1 url=$2 expected=$3 file="$sources/$1"
   if [[ $offline == 1 ]]; then

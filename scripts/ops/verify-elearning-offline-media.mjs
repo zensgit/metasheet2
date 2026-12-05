@@ -64,6 +64,10 @@ export async function verifyMediaPayload(root) {
       !/^[a-f0-9]{40}$/.test(provenance.components?.minio?.commit ?? '') ||
       !/^[a-f0-9]{40}$/.test(provenance.components?.mc?.commit ?? '') ||
       provenance.components?.ffprobe?.version !== '9.1') throw new Error('Invalid media provenance')
+  if (provenance.components.minio.commit === '7aac2a2c5b7c882e68c1ce017d8256be2feea27f' ||
+      provenance.components.minio.repo === 'https://github.com/minio/minio') {
+    throw new Error('Upstream community MinIO distribution blocked by GHSA-9c4q-hq6p-c237')
+  }
   for (const file of executables) await checkWindowsAmd64(path.join(root, file))
 }
 

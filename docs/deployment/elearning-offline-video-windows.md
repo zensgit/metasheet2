@@ -1,5 +1,7 @@
 # Windows 测试机离线安装云课堂视频存储
 
+> **交付状态：暂缓打包。** 此分支原定使用的官方社区版存在未修复的未授权对象写入漏洞，构建和包校验均拒绝该版本。目前没有可安装的测试 ZIP。以下是选定已修复且许可允许的组件后要验证的安装流程。[上游公告](https://github.com/advisories/GHSA-9c4q-hq6p-c237)
+
 适用于已经部署 MetaSheet、对应 Node 运行依赖、PM2、反向代理和 PostgreSQL 的 Windows x64 测试机。选择带有 `install-cloud-course-video.bat` 的应用包。包内提供 MinIO、管理客户端、视频探测工具、对应源码和校验清单。内网 DNS、已有组织和测试账号沿用现场配置。
 
 ## 首次设置

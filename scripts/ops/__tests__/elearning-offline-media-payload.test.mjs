@@ -35,6 +35,13 @@ test('packager checks Windows x64 identity, corresponding sources and every payl
   }
   await writeManifest()
   await verifyMediaPayload(root)
+  files.set('PROVENANCE.json', JSON.stringify({ ...provenance, components: {
+    ...provenance.components, minio: { commit: '7aac2a2c5b7c882e68c1ce017d8256be2feea27f' },
+  } }))
+  await writeManifest()
+  await assert.rejects(verifyMediaPayload(root), /distribution blocked/)
+  files.set('PROVENANCE.json', JSON.stringify(provenance))
+  await writeManifest()
   await writeFile(path.join(root, 'mc.exe'), 'corrupt')
   await assert.rejects(verifyMediaPayload(root), /checksum mismatch/)
   const wrongArch = Buffer.from(header)
