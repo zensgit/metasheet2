@@ -253,6 +253,41 @@ describe('MetaApprovalLaunchDialog', () => {
     expect(bodyOf(1)[1].clientRequestId).not.toBe(bodyOf(0)[1].clientRequestId)
   })
 
+  it('a sheet switch underneath the open dialog does not move the retry: sheet, rows and id stay the snapshot', async () => {
+    client.listLaunchableSheetApprovalFlows.mockResolvedValue([FLOW_A])
+    client.launchSheetApproval
+      .mockRejectedValueOnce(apiError(409, 'SHEET_APPROVAL_LAUNCH_IN_FLIGHT'))
+      .mockResolvedValueOnce(launched(true))
+    await mount()
+    confirmButton().click()
+    await flush()
+    state.sheetId = 'sheet_other'
+    state.recordIds = ['rec_9']
+    await flush()
+    confirmButton().click()
+    await flush()
+    expect(client.listLaunchableSheetApprovalFlows).toHaveBeenCalledTimes(1)
+    expect(bodyOf(1)).toEqual(bodyOf(0))
+    expect(bodyOf(1)[0]).toBe('sheet_orders')
+  })
+
+  it('closing is ignored while a request is in flight (its answer is the only proof of what happened)', async () => {
+    let resolveLaunch!: (value: SheetApprovalLaunchResult) => void
+    client.listLaunchableSheetApprovalFlows.mockResolvedValue([FLOW_A])
+    client.launchSheetApproval.mockImplementation(() => new Promise((resolve) => { resolveLaunch = resolve }))
+    await mount()
+    confirmButton().click()
+    await flush()
+    ;(document.body.querySelector('.meta-approval-launch__overlay') as HTMLElement).click()
+    ;(document.body.querySelector('.meta-approval-launch__close') as HTMLElement).click()
+    await flush()
+    expect(onClose).not.toHaveBeenCalled()
+    resolveLaunch(launched(false))
+    await flush()
+    ;(document.body.querySelector('.meta-approval-launch__close') as HTMLElement).click()
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('KEY_CONFLICT tells the user to reopen and disables confirm', async () => {
     client.listLaunchableSheetApprovalFlows.mockResolvedValue([FLOW_A])
     client.launchSheetApproval.mockRejectedValueOnce(apiError(409, 'SHEET_APPROVAL_LAUNCH_KEY_CONFLICT'))

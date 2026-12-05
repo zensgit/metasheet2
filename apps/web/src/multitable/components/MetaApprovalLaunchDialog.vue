@@ -7,13 +7,15 @@
   { templateId, rowIds, clientRequestId }; every retry in the same session reuses the SAME id, so a double
   click or a retry after a dropped answer returns the same launch (201 first, 200 replay). Once a request has
   been sent the flow choice is locked (the id is bound to it); to launch something else, close and reopen.
+  The sheet id is snapshotted with the rows (the workbench may switch sheets underneath), and closing is
+  ignored while a request is in flight.
 -->
 <template>
-  <div v-if="visible" class="meta-approval-launch__overlay" @click.self="emit('close')">
+  <div v-if="visible" class="meta-approval-launch__overlay" @click.self="requestClose">
     <div class="meta-approval-launch" role="dialog" aria-modal="true" data-testid="approval-launch-dialog">
       <div class="meta-approval-launch__header">
         <strong>{{ isZh ? '发起流程' : 'Launch flow' }}</strong>
-        <button class="meta-approval-launch__close" type="button" :aria-label="isZh ? '关闭' : 'Close'" @click="emit('close')">&times;</button>
+        <button class="meta-approval-launch__close" type="button" :aria-label="isZh ? '关闭' : 'Close'" @click="requestClose">&times;</button>
       </div>
 
       <p class="meta-approval-launch__scope" data-testid="approval-launch-scope">
@@ -43,7 +45,7 @@
       </div>
 
       <div class="meta-approval-launch__footer">
-        <button type="button" class="meta-approval-launch__btn" @click="emit('close')">{{ result ? (isZh ? '完成' : 'Done') : (isZh ? '取消' : 'Cancel') }}</button>
+        <button type="button" class="meta-approval-launch__btn" @click="requestClose">{{ result ? (isZh ? '完成' : 'Done') : (isZh ? '取消' : 'Cancel') }}</button>
         <button
           v-if="!result"
           type="button"
@@ -88,6 +90,7 @@ const loadError = ref<string | null>(null)
 const flows = ref<LaunchableSheetApprovalFlow[]>([])
 const selectedTemplateId = ref('')
 const rowIds = ref<string[]>([])
+const sheetId = ref('')
 const clientRequestId = ref('')
 const submitting = ref(false)
 const attempted = ref(false)
@@ -110,6 +113,7 @@ async function open(): Promise<void> {
   // One id per dialog session; every confirm / retry below reuses it.
   clientRequestId.value = randomUuid()
   rowIds.value = [...new Set(props.recordIds)]
+  sheetId.value = props.sheetId
   flows.value = []
   selectedTemplateId.value = ''
   loadError.value = null
@@ -119,7 +123,7 @@ async function open(): Promise<void> {
   submitting.value = false
   loading.value = true
   try {
-    const listed = await props.client.listLaunchableSheetApprovalFlows(props.sheetId)
+    const listed = await props.client.listLaunchableSheetApprovalFlows(sheetId.value)
     if (current !== session) return
     flows.value = listed
     if (listed.length === 1) selectedTemplateId.value = listed[0]!.templateId
@@ -138,7 +142,7 @@ async function confirm(): Promise<void> {
   attempted.value = true
   error.value = null
   try {
-    const launched = await props.client.launchSheetApproval(props.sheetId, {
+    const launched = await props.client.launchSheetApproval(sheetId.value, {
       templateId: selectedTemplateId.value,
       rowIds: rowIds.value,
       clientRequestId: clientRequestId.value,
@@ -152,6 +156,12 @@ async function confirm(): Promise<void> {
   } finally {
     if (current === session) submitting.value = false
   }
+}
+
+function requestClose(): void {
+  // The answer to an in-flight request is the only proof of what happened; do not drop it mid-flight.
+  if (submitting.value) return
+  emit('close')
 }
 
 watch(
