@@ -602,8 +602,12 @@ components:
                     - control_character
                     - bidi_control
                     - zero_width
+                    - blank_character
                     - empty
                     - too_long
+                    - combining_marks
+                    - no_letter_or_number
+                    - mixed_script
                     - not_version
     NotificationError:
       type: object

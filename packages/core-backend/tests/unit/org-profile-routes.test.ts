@@ -12,16 +12,22 @@
  * `authService.resolveSessionTenantId` run for real against a fake pool / transaction client.
  *
  * WHAT IS FAKED. `db/pg` (`query`, `transaction`) and `poolManager.get()` answer from an in-memory state.
- * The fakes honour the exact SQL text the routes send (an `ANY($1)` filter, `WHERE org_id = $1`,
- * `AND version = $5`), so a route that drops one of those clauses is seen here; row locks, `ON CONFLICT`
- * and CHECK constraints are only exercised by the real-database suite
- * (tests/integration/org-profiles.db.test.ts).
+ * The fakes honour a filter only when the SQL text the routes send carries it (the `ANY($1)` filter,
+ * `WHERE org_id = $1`, `AND version = $5`, `uo.is_active = true`, `u.is_active = true`,
+ * `AND provider = 'dingtalk'`, `AND status = 'active'`), so a statement that drops one of them returns
+ * the extra rows it would return and is seen here. Row locks, `ON CONFLICT` and CHECK constraints are
+ * only exercised by the real-database suite (tests/integration/org-profiles.db.test.ts); here a lock is
+ * pinned as statement text and order only.
  *
  * Synthetic identifiers only: org-alpha, org-beta, org-gamma, user-admin, user-member.
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import express, { type Express } from 'express'
 import request from 'supertest'
+import * as ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildAssemblyModel, sitesInMethod, subjectState } from '../helpers/attendance-w6-index-assembly-order'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const pg = vi.hoisted(() => ({ query: vi.fn(), transaction: vi.fn() }))
@@ -47,7 +53,8 @@ import { authService } from '../../src/auth/AuthService'
 import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { Logger } from '../../src/core/logger'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { orgProfileRouter } from '../../src/routes/org-profile'
+import { correlationErrorHandler } from '../../src/middleware/correlation'
+import { ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware, orgProfileRouter } from '../../src/routes/org-profile'
 
 // ---------------------------------------------------------------------------
 // In-memory state behind the fakes
@@ -61,6 +68,10 @@ const state = {
   memberships: [] as Membership[],
   /** Membership rows as the write transaction sees them; null = same as `memberships`. */
   txMemberships: null as Membership[] | null,
+  /** `users.is_active` by user id; a user who is absent has no account row. */
+  accounts: new Map<string, boolean | null>(),
+  /** Account rows as the write transaction sees them; null = same as `accounts`. */
+  txAccounts: null as Map<string, boolean | null> | null,
   profiles: new Map<string, StoredRow>(),
   integrations: [] as Integration[],
   admins: new Set<string>(),
@@ -88,20 +99,24 @@ const TOKENS: Record<string, { id: string; tenantId?: string }> = {
 }
 
 /**
- * The organizations of `userId`, as the membership statement `sql` selects them: the active-membership
- * filter is honoured only when the statement carries it, so a statement that drops it is seen here as the
- * extra rows it would return, not as an unknown statement.
+ * The organizations of `userId`, as the membership statement `sql` selects them. The statement joins the
+ * account row, so a user without one has none. The active-membership filter and the active-account
+ * filter are each honoured only when the statement carries it, so a statement that drops one is seen here
+ * as the extra rows it would return, not as an unknown statement.
  */
-function activeOrgIdsOf(rows: Membership[], userId: string, sql: string): string[] {
-  const activeOnly = /uo\.is_active = true/.test(sql)
-  return rows.filter((row) => row.userId === userId && (row.active || !activeOnly)).map((row) => row.orgId).sort()
+function activeOrgIdsOf(rows: Membership[], accounts: ReadonlyMap<string, boolean | null>, userId: string, sql: string): string[] {
+  if (!accounts.has(userId)) return []
+  const activeMembershipOnly = /\buo\.is_active = true\b/.test(sql)
+  const activeAccountOnly = /\bu\.is_active = true\b/.test(sql)
+  if (activeAccountOnly && accounts.get(userId) !== true) return []
+  return rows.filter((row) => row.userId === userId && (row.active || !activeMembershipOnly)).map((row) => row.orgId).sort()
 }
 
 /** The pool behind `authService` (membership reads outside a transaction). */
 const membershipPool = {
   query: vi.fn(async (sql: string, params: unknown[]) => {
     if (!/FROM user_orgs uo\s+JOIN users u/.test(sql)) throw new Error('unexpected pool statement')
-    const orgIds = activeOrgIdsOf(state.memberships, String(params[0]), sql)
+    const orgIds = activeOrgIdsOf(state.memberships, state.accounts, String(params[0]), sql)
     const requested = params.length > 1 ? String(params[1]) : undefined
     return { rows: orgIds.filter((orgId) => requested === undefined || orgId === requested).map((org_id) => ({ org_id })) }
   }),
@@ -111,9 +126,14 @@ interface TxClient { query: ReturnType<typeof vi.fn>; statements: Array<{ sql: s
 let txClients: TxClient[] = []
 
 async function txStatement(sql: string, params: unknown[]) {
+  if (/^SELECT is_active FROM users WHERE id = \$1 FOR SHARE$/.test(sql)) {
+    const accounts = state.txAccounts ?? state.accounts
+    const userId = String(params[0])
+    return { rows: accounts.has(userId) ? [{ is_active: accounts.get(userId) }] : [] }
+  }
   if (/FROM user_orgs uo/.test(sql)) {
     const rows = state.txMemberships ?? state.memberships
-    const orgIds = activeOrgIdsOf(rows, String(params[0]), sql)
+    const orgIds = activeOrgIdsOf(rows, state.txAccounts ?? state.accounts, String(params[0]), sql)
     return { rows: orgIds.filter((orgId) => orgId === String(params[1])).map((org_id) => ({ org_id })) }
   }
   if (/^SELECT org_id, name, short_name, version FROM org_profiles WHERE org_id = \$1 FOR UPDATE$/.test(sql)) {
@@ -150,9 +170,14 @@ async function poolStatement(sql: string, params: unknown[]) {
   }
   if (/FROM directory_integrations/.test(sql)) {
     if (state.failSuggestion) throw state.failSuggestion
+    // Each filter only when the statement carries it, as above.
     const byOrg = /WHERE org_id = \$1/.test(sql)
+    const dingTalkOnly = /AND provider = 'dingtalk'/.test(sql)
+    const activeOnly = /AND status = 'active'/.test(sql)
     const names = state.integrations
-      .filter((row) => (!byOrg || row.orgId === params[0]) && row.provider === 'dingtalk' && row.status === 'active')
+      .filter((row) => !byOrg || row.orgId === params[0])
+      .filter((row) => !dingTalkOnly || row.provider === 'dingtalk')
+      .filter((row) => !activeOnly || row.status === 'active')
       .map((row) => (row.corpName ?? '').trim())
       .filter((name) => name !== '')
     return { rows: [...new Set(names)].slice(0, 2).map((corp_name) => ({ corp_name })) }
@@ -183,6 +208,8 @@ beforeEach(() => {
     { userId: MEMBER, orgId: 'org-beta', active: true },
   ]
   state.txMemberships = null
+  state.accounts = new Map([[ADMIN, true], [MEMBER, true]])
+  state.txAccounts = null
   state.profiles = new Map([
     ['org-alpha', { name: 'Org Alpha Ltd', short_name: 'Alpha', version: 2 }],
     ['org-gamma', { name: 'Org Gamma Ltd', short_name: 'Gamma', version: 1 }],
@@ -325,6 +352,20 @@ describe('R1 GET /api/org-profiles/mine', () => {
     expect(pg.query.mock.calls[0][1]).toEqual([['org-beta']])
   })
 
+  it('a disabled account lists no organization, its active memberships notwithstanding, and no profile is read', async () => {
+    // The token check is stubbed here and lets the account through; production `verifyToken` refuses it
+    // first. This pins the membership function the route relies on: it joins the account and requires it active.
+    state.accounts.set(MEMBER, false)
+    const res = await call('get', '/api/org-profiles/mine', { token: 'tok-member-alpha' })
+    expect(res.status).toBe(200)
+    expect(res.body.data).toEqual({ currentOrgId: null, items: [] })
+    expect(pg.query).not.toHaveBeenCalled()
+  })
+
+  // x-org-id and x-workspace-id below: nothing on this path reads them for an ordinary session (the gate
+  // back-fills `req.user.tenantId` from x-tenant-id only, and a strict DingTalk session refuses a selector
+  // that differs from its organization at the gate). Those assertions describe the behaviour; they cannot
+  // fail for an ordinary session and are not counted as guard coverage. x-tenant-id is the one that matters.
   it('currentOrgId comes from the verified session only: x-tenant-id, x-org-id and x-workspace-id change nothing', async () => {
     const res = await call('get', '/api/org-profiles/mine', {
       token: 'tok-member-none',
@@ -445,11 +486,40 @@ describe('W1 GET /api/admin/org-profile', () => {
     expect(pg.query).not.toHaveBeenCalled()
   })
 
+  it('a disabled account is 403 and its profile is not read, its active membership notwithstanding', async () => {
+    state.accounts.set(ADMIN, false)
+    const res = await call('get', '/api/admin/org-profile', { token: 'tok-admin-alpha' })
+    expect(res.status).toBe(403)
+    expect(res.body.error.code).toBe('SESSION_ORG_NOT_MEMBER')
+    expect(pg.query).not.toHaveBeenCalled()
+  })
+
+  it('a disabled DingTalk integration and an integration of another provider are never offered, whatever their names', async () => {
+    state.integrations = [
+      { orgId: 'org-alpha', provider: 'dingtalk', status: 'active', corpName: 'Org Alpha Corp' },
+      { orgId: 'org-alpha', provider: 'dingtalk', status: 'disabled', corpName: 'Org Alpha Retired Corp' },
+      { orgId: 'org-alpha', provider: 'wecom', status: 'active', corpName: 'Org Alpha Other Provider' },
+    ]
+    expect((await call('get', '/api/admin/org-profile', { token: 'tok-admin-alpha' })).body.data.suggestedName).toBe('Org Alpha Corp')
+    // Without the active DingTalk integration there is nothing to offer.
+    state.integrations = state.integrations.slice(1)
+    expect((await call('get', '/api/admin/org-profile', { token: 'tok-admin-alpha' })).body.data.suggestedName).toBeNull()
+  })
+
+  it('a DingTalk name that the name rule refuses is not offered: blank, mixed-script, stacked marks, no letter', async () => {
+    for (const corpName of ['\u3164\u3164', 'Org \u0410lpha', `Org${'\u0336'.repeat(3)}`, '...', 'Org\u2800Alpha']) {
+      state.integrations = [{ orgId: 'org-alpha', provider: 'dingtalk', status: 'active', corpName }]
+      const res = await call('get', '/api/admin/org-profile', { token: 'tok-admin-alpha' })
+      expect(res.status, JSON.stringify(corpName)).toBe(200)
+      expect(res.body.data.suggestedName, JSON.stringify(corpName)).toBeNull()
+    }
+  })
+
   it('the suggestion is left out when the integrations disagree, the name breaks the rule, or the read fails', async () => {
     state.integrations.push({ orgId: 'org-alpha', provider: 'dingtalk', status: 'active', corpName: 'Org Alpha Other' })
     expect((await call('get', '/api/admin/org-profile', { token: 'tok-admin-alpha' })).body.data.suggestedName).toBeNull()
 
-    state.integrations = [{ orgId: 'org-alpha', provider: 'dingtalk', status: 'active', corpName: 'Org‮Alpha' }]
+    state.integrations = [{ orgId: 'org-alpha', provider: 'dingtalk', status: 'active', corpName: 'Org\u202eAlpha' }]
     expect((await call('get', '/api/admin/org-profile', { token: 'tok-admin-alpha' })).body.data.suggestedName).toBeNull()
 
     state.integrations = [
@@ -552,9 +622,10 @@ describe('W2 PUT /api/admin/org-profile: who and which organization', () => {
     expect(res.status).toBe(403)
     expect(res.body.error.code).toBe('SESSION_ORG_NOT_MEMBER')
     expect(txClients).toHaveLength(1)
-    const [first, ...rest] = txClients[0].statements
-    expect(first.sql).toMatch(/FROM user_orgs uo JOIN users u ON u\.id = uo\.user_id .* AND uo\.is_active = true AND u\.is_active = true LIMIT 1 FOR SHARE OF uo$/)
-    expect(first.params).toEqual([ADMIN, 'org-alpha'])
+    const [account, membership, ...rest] = txClients[0].statements
+    expect(account).toEqual({ sql: 'SELECT is_active FROM users WHERE id = $1 FOR SHARE', params: [ADMIN] })
+    expect(membership.sql).toMatch(/FROM user_orgs uo JOIN users u ON u\.id = uo\.user_id .* AND uo\.is_active = true AND u\.is_active = true LIMIT 1 FOR SHARE OF uo$/)
+    expect(membership.params).toEqual([ADMIN, 'org-alpha'])
     expect(rest).toEqual([])
     expect(membershipPool.query).not.toHaveBeenCalled()
     expect(audit.auditLog).not.toHaveBeenCalled()
@@ -566,7 +637,40 @@ describe('W2 PUT /api/admin/org-profile: who and which organization', () => {
     expect(res.status).toBe(403)
     expect(res.body.error.code).toBe('SESSION_ORG_NOT_MEMBER')
     expect(state.profiles.get('org-gamma')).toEqual({ name: 'Org Gamma Ltd', short_name: 'Gamma', version: 1 })
-    expect(txClients[0].statements).toHaveLength(1)
+    expect(txClients[0].statements).toHaveLength(2)
+  })
+
+  it('the account row is taken FOR SHARE first, then the membership row, then the profile row, all on the transaction client', async () => {
+    const res = await call('put', '/api/admin/org-profile', { token: 'tok-admin-alpha', body: VALID_BODY })
+    expect(res.status).toBe(200)
+    const statements = txClients[0].statements
+    expect(statements).toHaveLength(4)
+    expect(statements[0]).toEqual({ sql: 'SELECT is_active FROM users WHERE id = $1 FOR SHARE', params: [ADMIN] })
+    expect(statements[1].sql).toMatch(/^SELECT uo\.org_id FROM user_orgs uo .* FOR SHARE OF uo$/)
+    expect(statements[2].sql).toBe('SELECT org_id, name, short_name, version FROM org_profiles WHERE org_id = $1 FOR UPDATE')
+    expect(statements[3].sql).toMatch(/^UPDATE org_profiles /)
+  })
+
+  it('an account disabled by the time the transaction runs writes nothing (403), although the token passed: the account row decides', async () => {
+    state.txAccounts = new Map([[ADMIN, false], [MEMBER, true]])
+    const res = await call('put', '/api/admin/org-profile', { token: 'tok-admin-alpha', body: VALID_BODY })
+    expect(res.status).toBe(403)
+    expect(res.body.error.code).toBe('SESSION_ORG_NOT_MEMBER')
+    // Refused on the account row, before the membership row is read or the profile row is touched.
+    expect(txClients[0].statements.map((s) => s.sql)).toEqual(['SELECT is_active FROM users WHERE id = $1 FOR SHARE'])
+    expect(state.profiles.get('org-alpha')?.version).toBe(2)
+    expect(audit.auditLog).not.toHaveBeenCalled()
+  })
+
+  it('an account row that is missing, or whose active flag is not true, writes nothing (403)', async () => {
+    for (const accounts of [new Map<string, boolean | null>([[MEMBER, true]]), new Map<string, boolean | null>([[ADMIN, null]])]) {
+      state.txAccounts = accounts
+      const res = await call('put', '/api/admin/org-profile', { token: 'tok-admin-alpha', body: VALID_BODY })
+      expect(res.status).toBe(403)
+      expect(res.body.error.code).toBe('SESSION_ORG_NOT_MEMBER')
+    }
+    expect(txClients.map((client) => client.statements.length)).toEqual([1, 1])
+    expect(state.profiles.get('org-alpha')?.version).toBe(2)
   })
 })
 
@@ -575,7 +679,7 @@ describe('W2 PUT /api/admin/org-profile: versions and writes', () => {
     const res = await call('put', '/api/admin/org-profile', { token: 'tok-admin-alpha', body: { ...VALID_BODY, expectedVersion: 1 } })
     expect(res.status).toBe(409)
     expect(res.body.error.code).toBe('ORG_PROFILE_VERSION_CONFLICT')
-    expect(txClients[0].statements.map((s) => s.sql.split(' ')[0])).toEqual(['SELECT', 'SELECT'])
+    expect(txClients[0].statements.map((s) => s.sql.split(' ')[0])).toEqual(['SELECT', 'SELECT', 'SELECT'])
     expect(state.profiles.get('org-alpha')).toEqual({ name: 'Org Alpha Ltd', short_name: 'Alpha', version: 2 })
     expect(audit.auditLog).not.toHaveBeenCalled()
   })
@@ -658,9 +762,9 @@ describe('W2 PUT /api/admin/org-profile: versions and writes', () => {
   it('stores the normalized text: trimmed and NFC', async () => {
     await call('put', '/api/admin/org-profile', {
       token: 'tok-admin-alpha',
-      body: { name: '  École Alpha ', shortName: ' Å ', expectedVersion: 2 },
+      body: { name: '  E\u0301cole Alpha ', shortName: ' A\u030a ', expectedVersion: 2 },
     })
-    expect(state.profiles.get('org-alpha')).toEqual({ name: 'École Alpha', short_name: 'Å', version: 3 })
+    expect(state.profiles.get('org-alpha')).toEqual({ name: '\u00c9cole Alpha', short_name: '\u00c5', version: 3 })
   })
 
   it('a failure is the fixed 503: no internal text in the body, class and SQLSTATE only in the log', async () => {
@@ -690,9 +794,9 @@ describe('W2 PUT /api/admin/org-profile: the body', () => {
 
   it('each rejected character class in each field is a 400 naming the field and the class', async () => {
     const cases: Array<[string, string]> = [
-      ['Org\nAlpha', 'newline'], ['Org Alpha', 'newline'], ['Org\u0000Alpha', 'control_character'],
-      ['Org\u0009Alpha', 'control_character'], ['Org‮Alpha', 'bidi_control'], ['Org⁦Alpha', 'bidi_control'],
-      ['Org​Alpha', 'zero_width'], ['Org﻿Alpha', 'zero_width'], ['Org\u{E0041}Alpha', 'zero_width'],
+      ['Org\nAlpha', 'newline'], ['Org\u2028Alpha', 'newline'], ['Org\u0000Alpha', 'control_character'],
+      ['Org\u0009Alpha', 'control_character'], ['Org\u202eAlpha', 'bidi_control'], ['Org\u2066Alpha', 'bidi_control'],
+      ['Org\u200bAlpha', 'zero_width'], ['Org\ufeffAlpha', 'zero_width'], ['Org\u{E0041}Alpha', 'zero_width'],
       ['', 'empty'], ['   ', 'empty'], ['\ud800', 'invalid_unicode'],
     ]
     for (const [text, reason] of cases) {
@@ -703,6 +807,37 @@ describe('W2 PUT /api/admin/org-profile: the body', () => {
     expect(await refusal({ ...VALID_BODY, shortName: 'b'.repeat(13) })).toEqual({ status: 400, code: 'ORG_PROFILE_INVALID', details: { field: 'shortName', reason: 'too_long' } })
     expect(await refusal({ ...VALID_BODY, name: 7 })).toEqual({ status: 400, code: 'ORG_PROFILE_INVALID', details: { field: 'name', reason: 'not_string' } })
     expect(downstream()).toEqual(NONE)
+  })
+
+  it('the refusals of the name rule reach the answer: blank, stacked marks, no letter or number, mixed scripts', async () => {
+    const cases: Array<[string, string]> = [
+      ['Org\u2800Alpha', 'blank_character'], ['\u2800', 'blank_character'], ['\u3164', 'zero_width'], ['\u115f\u1160', 'zero_width'],
+      [`A${'\u0336'.repeat(3)}`, 'combining_marks'], ['\u0301Org', 'combining_marks'],
+      ['...', 'no_letter_or_number'], ['\u{1F600}', 'no_letter_or_number'],
+      ['\u0410pple', 'mixed_script'], ['\u0391lpha Co', 'mixed_script'],
+    ]
+    for (const [text, reason] of cases) {
+      expect(await refusal({ ...VALID_BODY, name: text }), `name ${reason}`).toEqual({ status: 400, code: 'ORG_PROFILE_INVALID', details: { field: 'name', reason } })
+      expect(await refusal({ ...VALID_BODY, shortName: text }), `shortName ${reason}`).toEqual({ status: 400, code: 'ORG_PROFILE_INVALID', details: { field: 'shortName', reason } })
+    }
+    expect(downstream()).toEqual(NONE)
+  })
+
+  it('names of the legitimate shapes are written: Chinese, Japanese, Korean, Latin with Han, accents, right-to-left', async () => {
+    let version = 2
+    for (const name of [
+      'ABC\u79d1\u6280\u6709\u9650\u516c\u53f8',
+      '\u682a\u5f0f\u4f1a\u793e\u30b5\u30f3\u30d7\u30eb',
+      '\ud55c\uad6d\uc0d8\ud50c \uc8fc\uc2dd\ud68c\uc0ac',
+      'E\u0301cole Alpha',
+      '\u05e9\u05dc\u05d5\u05dd Alpha',
+    ]) {
+      const res = await call('put', '/api/admin/org-profile', { token: 'tok-admin-alpha', body: { name, shortName: null, expectedVersion: version } })
+      expect(res.status, JSON.stringify(name)).toBe(200)
+      version = res.body.data.version
+      expect(state.profiles.get('org-alpha')?.name).toBe(name.normalize('NFC'))
+    }
+    expect(version).toBe(7)
   })
 
   it('the boundaries are accepted: a 60-character name and a 12-character short name', async () => {
@@ -769,5 +904,108 @@ describe('behind the global session gate (authentication runs twice, as in src/i
     expect(res.status).toBe(200)
     expect(res.body.data.orgId).toBe('org-alpha')
     expect(orgIdsWritten()).toEqual(['org-alpha', 'org-alpha'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// In front of the body parser and the global session gate. src/index.ts mounts `orgProfileNoStoreMiddleware`
+// on ORG_PROFILE_HTTP_PREFIXES before both; this app is assembled in the same order, with the same global
+// error handler, so their refusals are seen as a client sees them.
+// ---------------------------------------------------------------------------
+
+describe('no-store in front of the body parser and the global session gate (assembled as src/index.ts assembles them)', () => {
+  beforeEach(() => {
+    const app = express()
+    app.use(ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware)
+    app.use(express.json({ limit: '10mb' }))
+    app.use(jwtAuthMiddleware)
+    app.use(orgProfileRouter())
+    app.use(correlationErrorHandler({ error: () => undefined }))
+    pinned.setApp(app)
+  })
+
+  it('a body the JSON parser refuses is answered 400 with no-store, before the gate or any route runs', async () => {
+    const res = await request(pinned.url())
+      .put('/api/admin/org-profile')
+      .set('Authorization', 'Bearer tok-admin-alpha')
+      .set('Content-Type', 'application/json')
+      .send('{"name": not json')
+    expect(res.status).toBe(400)
+    expect(res.headers['cache-control']).toBe('private, no-store')
+    expect(authService.verifyToken).not.toHaveBeenCalled()
+    expect(downstream()).toEqual(NONE)
+  })
+
+  it('a request the global session gate refuses is answered 401 with no-store, on every route', async () => {
+    for (const [method, path] of [['get', '/api/org-profiles/mine'], ['get', '/api/admin/org-profile'], ['put', '/api/admin/org-profile']] as const) {
+      for (const token of [undefined, 'tok-unknown']) {
+        const res = await call(method, path, token ? { token } : {})
+        expect(res.status, `${method} ${path} ${token}`).toBe(401)
+        expect(res.headers['cache-control'], `${method} ${path} ${token}`).toBe('private, no-store')
+      }
+    }
+    expect(downstream()).toEqual(NONE)
+  })
+
+  it('the prefixes match as Express matches the routes: whole segments, any letter case, a trailing slash', async () => {
+    for (const path of ['/API/ORG-PROFILES/MINE', '/api/Admin/Org-Profile', '/api/admin/org-profile/', '/api/org-profiles/mine/']) {
+      const res = await call('get', path)
+      expect(res.status, path).toBe(401)
+      expect(res.headers['cache-control'], path).toBe('private, no-store')
+    }
+    // A path that only begins with the same letters is not one of these routes and is left alone.
+    for (const path of ['/api/admin/org-profiles', '/api/admin/org-profile-history', '/api/org-profiles-x']) {
+      const res = await call('get', path)
+      expect(res.status, path).toBe(401)
+      expect(res.headers['cache-control'], path).toBeUndefined()
+    }
+  })
+})
+
+describe('src/index.ts mounts the no-store middleware ahead of the body parser and the global session gate', () => {
+  const indexPath = join(__dirname, '../../src/index.ts')
+  const indexSource = ts.createSourceFile(indexPath, readFileSync(indexPath, 'utf8'), ts.ScriptTarget.ES2022, true)
+  const model = buildAssemblyModel(indexSource)
+  const inSetup = sitesInMethod(model, 'setupMiddleware')
+  const ordinalOf = (start: number) => inSetup.findIndex((site) => site.start === start)
+
+  it('one unconditional site in setupMiddleware, before the global JSON parser and the gate; the router stays behind the gate', () => {
+    const noStore = subjectState(model, 'orgProfileNoStoreMiddleware')
+    expect(noStore.state).toBe('UNCONDITIONAL_SITE')
+    const [site] = noStore.sites
+    expect({ verb: site.verb, method: site.enclosingMethod, args: site.argProjection }).toEqual({
+      verb: 'use', method: 'setupMiddleware', args: ['ORG_PROFILE_HTTP_PREFIXES', 'orgProfileNoStoreMiddleware'],
+    })
+    const parser = inSetup.find((s) => s.argProjection.length === 1 && s.argProjection[0] === 'express.json()')
+    const gate = subjectState(model, 'jwtAuthMiddleware')
+    const router = subjectState(model, 'orgProfileRouter')
+    expect(parser).toBeDefined()
+    expect(gate.state).toBe('UNCONDITIONAL_SITE')
+    expect(router.state).toBe('UNCONDITIONAL_SITE')
+    const order = [site.start, parser!.start, gate.sites[0].start, router.sites[0].start].map(ordinalOf)
+    expect(order.every((ordinal) => ordinal >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+  })
+
+  it('both names are imported from routes/org-profile, not stand-ins of the same name', () => {
+    const imported = indexSource.statements
+      .filter(ts.isImportDeclaration)
+      .filter((decl) => ts.isStringLiteral(decl.moduleSpecifier) && decl.moduleSpecifier.text === './routes/org-profile')
+      .flatMap((decl) => {
+        const bindings = decl.importClause?.namedBindings
+        return bindings && ts.isNamedImports(bindings) ? bindings.elements.map((el) => `${el.propertyName?.text ?? el.name.text} as ${el.name.text}`) : []
+      })
+    expect(imported).toEqual(expect.arrayContaining([
+      'ORG_PROFILE_HTTP_PREFIXES as ORG_PROFILE_HTTP_PREFIXES',
+      'orgProfileNoStoreMiddleware as orgProfileNoStoreMiddleware',
+    ]))
+  })
+
+  it('every route of the router lies under one of the prefixes, by whole segments', () => {
+    const stack = (orgProfileRouter() as unknown as { stack: Array<{ route?: { path?: unknown } }> }).stack
+    const paths = stack.map((layer) => layer.route?.path).filter((path): path is string => typeof path === 'string')
+    expect(paths.length).toBeGreaterThan(0)
+    const uncovered = paths.filter((path) => !ORG_PROFILE_HTTP_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`)))
+    expect(uncovered).toEqual([])
   })
 })

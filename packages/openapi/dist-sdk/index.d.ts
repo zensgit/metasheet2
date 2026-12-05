@@ -14886,7 +14886,7 @@ export interface paths {
         };
         /**
          * List the enterprise names of the caller's own organizations
-         * @description Any signed-in user. Takes no parameter: any query key is answered 400 ORG_PROFILE_UNKNOWN_PARAMETERS. One item per active membership of the caller (the same set as /api/auth/session-orgs), in organization id order; an organization without a profile has a null name and short name. `currentOrgId` is the organization of the verified session token, and only when the caller is still an active member of it; no header, query or body can set it. Answers carry Cache-Control private, no-store, except a 401 given by the global session gate that runs before this route.
+         * @description Any signed-in user. Takes no parameter: any query key is answered 400 ORG_PROFILE_UNKNOWN_PARAMETERS. One item per active membership of the caller (the same set as /api/auth/session-orgs), in organization id order; an organization without a profile has a null name and short name. `currentOrgId` is the organization of the verified session token, and only when the caller is still an active member of it; no header, query or body can set it. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
          */
         get: operations["listMyOrgProfiles"];
         put?: never;
@@ -14906,12 +14906,12 @@ export interface paths {
         };
         /**
          * Show the enterprise profile of the session organization
-         * @description Platform administrators only. The organization is the one of the verified session token and nothing else; a session without one is answered 409 SESSION_ORG_REQUIRED (there is no default organization), and a session organization the caller is no longer an active member of is answered 403 SESSION_ORG_NOT_MEMBER. Takes no parameter. `version` is 0 while the organization has no profile. `suggestedName` is the enterprise name stored in this same organization's active DingTalk directory integration, offered only when those integrations agree on one name and it passes the name rule; it is a suggestion and is never stored by this call. Answers carry Cache-Control private, no-store, except a 401 given by the global session gate that runs before this route.
+         * @description Platform administrators only. The organization is the one of the verified session token and nothing else; a session without one is answered 409 SESSION_ORG_REQUIRED (there is no default organization), and a session organization the caller is no longer an active member of is answered 403 SESSION_ORG_NOT_MEMBER. Takes no parameter. `version` is 0 while the organization has no profile. `suggestedName` is the enterprise name stored in this same organization's active DingTalk directory integration, offered only when those integrations agree on one name and it passes the name rule; it is a suggestion and is never stored by this call. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
          */
         get: operations["getAdminOrgProfile"];
         /**
          * Set the enterprise profile of the session organization
-         * @description Platform administrators only. The organization is the one of the verified session token and nothing else; the body may not name one. Answers are given in this order: administrator check, query (any key is 400 ORG_PROFILE_UNKNOWN_PARAMETERS), body (a key other than name, shortName and expectedVersion is 400 ORG_PROFILE_UNKNOWN_FIELDS; a missing or invalid value is 400 ORG_PROFILE_INVALID), session organization (409 SESSION_ORG_REQUIRED), and then, inside one transaction, the caller's active membership of that organization (403 SESSION_ORG_NOT_MEMBER) and the version (409 ORG_PROFILE_VERSION_CONFLICT). Texts are trimmed and NFC-normalized; line breaks, other control characters, direction controls and zero-width or other invisible characters are refused, not removed. `expectedVersion` is the version the caller last read, 0 while there is no profile. A request that changes nothing answers 200 without advancing the version. Every change advances the version by one and is recorded with the administrator and the names of the changed fields, never their values. Answers carry Cache-Control private, no-store, except a 401 given by the global session gate that runs before this route.
+         * @description Platform administrators only. The organization is the one of the verified session token and nothing else; the body may not name one. Answers are given in this order: administrator check, query (any key is 400 ORG_PROFILE_UNKNOWN_PARAMETERS), body (a key other than name, shortName and expectedVersion is 400 ORG_PROFILE_UNKNOWN_FIELDS; a missing or invalid value is 400 ORG_PROFILE_INVALID), session organization (409 SESSION_ORG_REQUIRED), and then, inside one transaction that holds the rows it reads until it commits, the caller's active account and active membership of that organization (403 SESSION_ORG_NOT_MEMBER) and the version (409 ORG_PROFILE_VERSION_CONFLICT). Texts are trimmed and NFC-normalized; line breaks, other control characters, direction controls, zero-width or other invisible characters and characters that show as blank (such as the Braille blank and the Hangul fillers) are refused, not removed. A text must also contain a letter or a number, may not begin with a combining mark or carry more than two nonspacing or enclosing marks in a row, and may not mix Latin, Greek and Cyrillic letters (any one of the three beside Han, Kana or Hangul is accepted). Letters of right-to-left scripts are accepted; a client shows a name isolated from its surroundings (for example in a bdi element or with dir="auto"). `expectedVersion` is the version the caller last read, 0 while there is no profile. A request that changes nothing answers 200 without advancing the version. Every change advances the version by one and is recorded with the administrator and the names of the changed fields, never their values; that record is written after the change is committed, and a change whose record cannot be written is still saved and answered 200. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
          */
         put: operations["putAdminOrgProfile"];
         post?: never;
@@ -19764,7 +19764,7 @@ export interface components {
                     /** @enum {string} */
                     field: "body" | "name" | "shortName" | "expectedVersion";
                     /** @enum {string} */
-                    reason: "not_object" | "required" | "not_string" | "invalid_unicode" | "newline" | "control_character" | "bidi_control" | "zero_width" | "empty" | "too_long" | "not_version";
+                    reason: "not_object" | "required" | "not_string" | "invalid_unicode" | "newline" | "control_character" | "bidi_control" | "zero_width" | "blank_character" | "empty" | "too_long" | "combining_marks" | "no_letter_or_number" | "mixed_script" | "not_version";
                 };
             };
         };
@@ -28812,7 +28812,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Not a platform administrator (FORBIDDEN), or not an active member of the session organization (SESSION_ORG_NOT_MEMBER) */
+            /** @description Not a platform administrator (FORBIDDEN), or the account or its membership of the session organization is not active (SESSION_ORG_NOT_MEMBER) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -28876,7 +28876,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Not a platform administrator (FORBIDDEN), or not an active member of the session organization (SESSION_ORG_NOT_MEMBER). Nothing was written. */
+            /** @description Not a platform administrator (FORBIDDEN), or the account or its membership of the session organization is not active (SESSION_ORG_NOT_MEMBER). Nothing was written. */
             403: {
                 headers: {
                     [name: string]: unknown;

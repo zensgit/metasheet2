@@ -10,15 +10,31 @@
  * another one. The body, the query string, the path, the `x-tenant-id` and `x-org-id` headers and
  * `req.user.tenantId` (which a header fills when the token carries no organization) are never read
  * for it. A session without an organization is answered 409; there is no fallback to `default`. The
- * caller must also be an active member of that organization when the request runs; the write checks
- * this again inside its transaction, holding the membership row until the write is committed.
+ * caller must also be an active member of that organization when the request runs. The write checks
+ * this again inside its transaction: it takes the caller's account row and then the membership row
+ * FOR SHARE and holds both until the write is committed, so an account disable or a membership
+ * deactivation that is in flight makes the write wait and then refuse, and one that comes later waits
+ * for the write.
  *
  * WHAT A REQUEST MAY BRING. No route takes a query parameter: any query key is answered 400. The
  * write takes `name`, `shortName` and `expectedVersion` and nothing else: any other body key is
  * answered 400 instead of being ignored.
  *
- * WHO. The administrator routes use the platform administrator check of the administrator routes,
- * as the first statement of the handler. A caller who fails it has caused no read and no write.
+ * WHO. The administrator routes use the platform administrator check of the administrator routes
+ * (`ensurePlatformAdmin`), as the first statement of the handler. A caller who fails it gets no
+ * profile, membership or integration read and no write from these routes, and no audit record. What
+ * runs before the check is authentication, which is not part of that promise: the route's own
+ * `authenticate` (and, in src/index.ts, the global session gate before it) verifies the token, reading
+ * the caller's account, session state and memberships, and `AuthService.verifyToken` may write a role
+ * assignment of its own (the attendance self-service back-fill for a caller who is not an
+ * administrator). The check itself reads the role of the verified user and, when that does not
+ * decide, the caller's RBAC roles.
+ * The administrator right is not checked again inside the write transaction. That is the rule of this
+ * repository for administrator writes (rbac/platform-admin.ts): only writers of permissions, roles and
+ * the access graph assert the right again under the access-graph locks
+ * (admin/platform-actor-authority.ts), and an enterprise name is none of those. A demotion that commits
+ * while a write is running does not stop that write; the account lock above does stop it for a
+ * disabled account.
  *
  * WHAT THE READ SHOWS. `/mine` lists the organizations the caller is an active member of, through
  * the function `/api/auth/session-orgs` uses, and adds their names. There is no route that reads a
@@ -26,12 +42,17 @@
  *
  * FAILURES. Whatever fails, the administrator check included, the answer is one fixed 503. The log
  * line carries the error class and the SQLSTATE and nothing else. The audit record of a write names
- * the fields that changed, never their values.
+ * the fields that changed, never their values. It is written after the transaction has committed,
+ * through `auditLog`, which logs and counts its own failure and does not raise it (audit/audit.ts): a
+ * change whose audit write fails is still answered 200 and stays saved, without its record. Every
+ * caller of `auditLog` shares this.
  *
- * CACHING. Every answer these routes produce, refusals and the 401 of their own authentication included,
- * carries `Cache-Control: private, no-store`: the first handler of each route sets it, before anything
- * else runs. A 401 given by the global session gate in front of all API routes (src/index.ts) is not
- * produced here and does not carry it; it holds no profile data.
+ * CACHING. Every answer these routes produce carries `Cache-Control: private, no-store`, and so do the
+ * refusals given in front of them: src/index.ts sets it for ORG_PROFILE_HTTP_PREFIXES before its JSON
+ * body parser and before its global session gate, so a body the parser cannot read and a session the
+ * gate refuses are answered with it too. Each route here sets it again as its first handler, for a
+ * router mounted on its own. An answer given by middleware src/index.ts runs before that mount, such
+ * as a CORS preflight (which has no body), does not carry it.
  */
 import type { Request, RequestHandler, Response } from 'express'
 import { Router } from 'express'
@@ -66,8 +87,15 @@ function failureToken(error: unknown): string {
   return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? `${name} ${code}` : name
 }
 
-/** The first handler of every route: marks the answer `private, no-store`, whatever it turns out to be. */
-const noStore: RequestHandler = (_req, res, next) => {
+/**
+ * The path prefixes of the routes below. src/index.ts mounts `orgProfileNoStoreMiddleware` on them
+ * before its body parser and its session gate. Express matches a mount path by whole segments and
+ * without regard to case, as it matches the routes themselves.
+ */
+export const ORG_PROFILE_HTTP_PREFIXES: string[] = ['/api/org-profiles', '/api/admin/org-profile']
+
+/** Marks the answer `private, no-store`, whatever it turns out to be. Also the first handler of every route. */
+export const orgProfileNoStoreMiddleware: RequestHandler = (_req, res, next) => {
   res.setHeader('Cache-Control', NO_STORE)
   next()
 }
@@ -227,11 +255,22 @@ type WriteOutcome =
   | { kind: 'saved'; created: boolean; version: number; fields: string[] }
 
 /**
- * One transaction: the membership is read again and held, the row is locked, the version is compared,
- * and only then is anything written. `expectedVersion` 0 means "there is no profile yet".
+ * One transaction: the account and the membership are read again and held, the row is locked, the
+ * version is compared, and only then is anything written. `expectedVersion` 0 means "there is no
+ * profile yet".
  */
 async function writeProfile(adminUserId: string, orgId: string, input: WriteInput): Promise<WriteOutcome> {
   return transaction(async (client): Promise<WriteOutcome> => {
+    // The account row first, then the membership row: the order of the access-graph protocol
+    // (directory/access-graph-mutex.ts: a writer locks every affected users row before it touches a
+    // membership), so such a writer cannot hold the membership row while it waits for the account row
+    // held here. This write takes no subject authorization version row, so it cannot close the
+    // version-row cycle that protocol describes. FOR SHARE makes the account disable (users FOR UPDATE,
+    // routes/admin-users.ts) wait until this write has committed; a disable already in flight makes this
+    // statement wait and then read the account as inactive. The membership function below reads
+    // `users.is_active` too, but locks only the membership row.
+    const account = await client.query('SELECT is_active FROM users WHERE id = $1 FOR SHARE', [adminUserId])
+    if ((account.rows[0] as { is_active?: unknown } | undefined)?.is_active !== true) return { kind: 'not_member' }
     const memberOf = await authService.resolveSessionTenantId(adminUserId, orgId, client)
     if (memberOf !== orgId) return { kind: 'not_member' }
 
@@ -277,7 +316,7 @@ export function orgProfileRouter(): Router {
 
   router.get(
     '/api/org-profiles/mine',
-    noStore,
+    orgProfileNoStoreMiddleware,
     authenticate,
     answering('read', async (req, res) => {
       const userId = sessionUserIdOf(req)
@@ -303,7 +342,7 @@ export function orgProfileRouter(): Router {
 
   router.get(
     '/api/admin/org-profile',
-    noStore,
+    orgProfileNoStoreMiddleware,
     authenticate,
     answering('administrator read', async (req, res) => {
       const adminUserId = await ensurePlatformAdmin(req, res)
@@ -333,7 +372,7 @@ export function orgProfileRouter(): Router {
 
   router.put(
     '/api/admin/org-profile',
-    noStore,
+    orgProfileNoStoreMiddleware,
     authenticate,
     answering('administrator write', async (req, res) => {
       const adminUserId = await ensurePlatformAdmin(req, res)
@@ -358,6 +397,8 @@ export function orgProfileRouter(): Router {
         jsonError(res, 409, 'ORG_PROFILE_VERSION_CONFLICT', 'The organization profile was changed by someone else; reload it and try again')
         return
       }
+      // After the commit. `auditLog` swallows its own failure (it logs and counts it), so a change whose
+      // audit write fails is still answered 200 below, saved and without its record.
       if (outcome.kind === 'saved') {
         await auditLog({
           actorId: adminUserId,
