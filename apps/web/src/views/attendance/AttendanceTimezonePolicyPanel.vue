@@ -5,7 +5,7 @@
       {{ status === 'loading' ? tr('Loading...', '加载中...') : tr('View / refresh', '查看／刷新') }}
     </button>
     <p v-if="status === 'idle'">{{ tr('View the organization attendance timezone configuration.', '查看组织考勤时区配置。') }}</p>
-    <p v-else-if="status === 'unavailable'" role="status">{{ tr('Configuration unavailable. Check your session and attendance administrator permission.', '配置不可用，请确认登录会话和考勤管理权限。') }}</p>
+    <p v-else-if="status === 'unavailable'" role="status" data-timezone-unavailable>{{ readErrorMessage || tr('Configuration unavailable. Check your session and attendance administrator permission.', '配置不可用，请确认登录会话和考勤管理权限。') }}</p>
     <p v-else-if="status === 'error'" role="alert" data-timezone-read-error>{{ readErrorMessage || tr('Unable to read timezone configuration.', '无法读取考勤时区配置。') }}</p>
     <dl v-else-if="status === 'ready' && policy">
       <dt>{{ tr('Multiple timezones', '多时区') }}</dt>
@@ -72,8 +72,10 @@ const proposedEnabled = ref(false)
 const impact = ref<TimezoneImpact | null>(null)
 const busy = ref(false)
 const changeMessage = ref('')
-// A fixed message for a known error code (e.g. no default rule yet); never a server-supplied text.
-const readErrorMessage = ref('')
+// The code of a failed read. Only a known code is shown, as a fixed message translated at
+// render time (so a language switch follows); server-supplied text is never shown.
+const readErrorCode = ref<unknown>(null)
+const readErrorMessage = computed(() => attendanceTimezoneErrorMessage(readErrorCode.value, props.tr) ?? '')
 const canSave = computed(() => Boolean(policy.value && impact.value && guard.isCurrent()
   && proposedEnabled.value !== policy.value.enabled
   && impact.value.currentVersion === policy.value.version
@@ -99,20 +101,16 @@ async function load(): Promise<void> {
   const current = ++generation
   impact.value = null
   policy.value = null
-  readErrorMessage.value = ''
+  readErrorCode.value = null
   status.value = 'loading'
   try {
     const response = await fetch('/api/attendance/timezone-policy')
     if (current !== generation || !guard.isCurrent()) return
-    if ([401, 403, 404].includes(response.status)) {
-      status.value = 'unavailable'
-      return
-    }
     if (!response.ok) {
-      const code = await readErrorCode(response)
+      const code = await readResponseErrorCode(response)
       if (current !== generation || !guard.isCurrent()) return
-      readErrorMessage.value = attendanceTimezoneErrorMessage(code, props.tr) ?? ''
-      status.value = 'error'
+      readErrorCode.value = code
+      status.value = [401, 403, 404].includes(response.status) ? 'unavailable' : 'error'
       return
     }
     const next = readPolicy(await response.json())
@@ -129,7 +127,7 @@ async function load(): Promise<void> {
   }
 }
 
-async function readErrorCode(response: Response): Promise<unknown> {
+async function readResponseErrorCode(response: Response): Promise<unknown> {
   try {
     const body = await response.json() as { error?: { code?: unknown } } | null
     return body?.error?.code
@@ -228,7 +226,7 @@ watch(guard.stale, () => {
   proposedEnabled.value = false
   busy.value = false
   changeMessage.value = ''
-  readErrorMessage.value = ''
+  readErrorCode.value = null
   status.value = 'unavailable'
 })
 onScopeDispose(() => { ++generation })

@@ -9554,16 +9554,18 @@ describe('Attendance admin regressions', () => {
 
     // Nothing saved: the built-in UTC is in effect, and the line says so instead of "Current: UTC".
     expect(line().dataset.source).toBe('builtin')
-    expect(line().textContent).toContain('No saved default rule was found for this organization')
+    expect(line().textContent).toContain('No saved default rule was read for this organization')
     expect(line().textContent).toContain('UTC+00:00')
+    expect(line().textContent).toContain("New punches need this organization's own default rule")
     expect(line().textContent).not.toContain('Saved:')
 
     ruleGet = 'borrowed'
     button('Reload rule').click()
     await flushUi(8)
     expect(line().dataset.source).toBe('borrowed')
-    expect(line().textContent).toContain("platform default organization's rule")
+    expect(line().textContent).toContain("prefilled from the platform default organization's rule")
     expect(line().textContent).toContain('UTC+08:00')
+    expect(line().textContent).toContain("New punches need this organization's own default rule")
 
     // A successful save makes the organization's own rule the saved one.
     button('Save rule').click()
@@ -9649,6 +9651,11 @@ describe('default rule source (pure)', () => {
     expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'default', timezone: 'UTC' }, 'default'))
       .toEqual({ source: 'stored', timezone: 'UTC' })
     expect(classifyAttendanceDefaultRule({ id: '  ', orgId: 'org-1', timezone: 'UTC' }, 'org-1')?.source).toBe('builtin')
+    // Without this page's organization a borrowed row cannot be told from a saved one.
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'default', timezone: 'UTC' }, undefined))
+      .toEqual({ source: 'unconfirmed', timezone: 'UTC' })
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'org-1', timezone: 'UTC' }, '  ')?.source).toBe('unconfirmed')
+    expect(classifyAttendanceDefaultRule({ orgId: 'org-1', timezone: 'UTC' }, undefined)?.source).toBe('builtin')
     expect(classifyAttendanceDefaultRule(null, 'org-1')).toBeNull()
     expect(classifyAttendanceDefaultRule([], 'org-1')).toBeNull()
   })
@@ -9656,10 +9663,18 @@ describe('default rule source (pure)', () => {
   it('describes the saved state, never the form value', () => {
     expect(attendanceDefaultRuleTimezoneStatus({ source: 'stored', timezone: 'Asia/Shanghai' }, false, zone, tr))
       .toBe('Saved: <Asia/Shanghai>')
-    expect(attendanceDefaultRuleTimezoneStatus({ source: 'borrowed', timezone: 'Asia/Shanghai' }, false, zone, tr))
-      .toContain("platform default organization's rule: <Asia/Shanghai>")
-    expect(attendanceDefaultRuleTimezoneStatus({ source: 'builtin', timezone: 'UTC' }, false, zone, tr))
-      .toContain('falls back to the built-in timezone: <UTC>')
+    const borrowed = attendanceDefaultRuleTimezoneStatus({ source: 'borrowed', timezone: 'Asia/Shanghai' }, false, zone, tr)
+    expect(borrowed).toContain("prefilled from the platform default organization's rule (<Asia/Shanghai>)")
+    const builtin = attendanceDefaultRuleTimezoneStatus({ source: 'builtin', timezone: 'UTC' }, false, zone, tr)
+    expect(builtin).toContain('prefilled with the built-in timezone (<UTC>)')
+    expect(builtin).toContain('the database upgrade is not finished')
+    // A borrowed or built-in rule only prefills the form; new punches need a saved rule.
+    for (const text of [borrowed, builtin]) {
+      expect(text).toContain("New punches need this organization's own default rule")
+      expect(text).not.toMatch(/currently uses|falls back/)
+    }
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'unconfirmed', timezone: 'UTC' }, false, zone, tr))
+      .toBe("Rule read: <UTC>. This page cannot confirm that it is this organization's own saved rule.")
     expect(attendanceDefaultRuleTimezoneStatus(null, true, zone, tr)).toContain('could not be read')
     expect(attendanceDefaultRuleTimezoneStatus(null, false, zone, tr)).toContain('has not been read yet')
     expect(attendanceDefaultRuleTimezoneStatus({ source: 'stored', timezone: '' }, false, zone, tr)).toBe('Saved: --')
