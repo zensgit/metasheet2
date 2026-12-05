@@ -175,25 +175,30 @@ function resolveTenantId(tenantId?: string | null): string {
   return normalized.length > 0 ? normalized : DEFAULT_TENANT_ID
 }
 
-// A strict ISO-8601 instant with an explicit zone and up to microsecond precision, which PostgreSQL
-// reads exactly as JavaScript does.
-const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})$/i
+// A UTC instant with sub-millisecond digits: the only form a JS Date would cut short.
+const SUB_MILLISECOND_UTC = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3})(\d{1,3})Z$/i
 
 /**
- * The SQL parameter for a `since`/`until` bound. A strict ISO instant string goes to PostgreSQL
- * unchanged, so a microsecond bound (`...59.999999Z`, a local day's last microsecond) keeps its
- * precision against the microsecond `started_at`; through a JS Date it would be cut to `.999` and
- * a row in the day's final sub-millisecond would fall outside the day. Any other readable value
- * (a Date, or a looser string JavaScript accepts) is normalized through Date as before.
+ * The SQL parameter for a `since`/`until` bound: the instant normalized through Date, as before,
+ * except that a UTC bound with sub-millisecond digits (`...59.999999Z`, the web client's day end)
+ * keeps them, so it still covers a row in the day's final sub-millisecond of the microsecond
+ * `started_at`. That form passes only when JavaScript reads its millisecond part back unchanged: a
+ * value JS would normalize (`2025-02-29`, hour 24) or PostgreSQL cannot read (year 0000) takes the
+ * old Date path instead of reaching SQL as typed.
  */
 export function metricsBoundParam(value: Date | string | undefined | null): string | null {
   if (!value) return null
-  if (typeof value === 'string') {
-    const text = value.trim()
-    if (ISO_INSTANT.test(text) && Number.isFinite(Date.parse(text))) return text
-  }
   const parsed = value instanceof Date ? value : new Date(value)
-  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null
+  if (!Number.isFinite(parsed.getTime())) return null
+  const normalized = parsed.toISOString()
+  if (typeof value === 'string') {
+    const match = SUB_MILLISECOND_UTC.exec(value.trim())
+    const millisecondPart = match ? `${match[1].toUpperCase()}Z` : null
+    if (match && millisecondPart === normalized && !normalized.startsWith('0000-')) {
+      return `${match[1].toUpperCase()}${match[2]}Z`
+    }
+  }
+  return normalized
 }
 
 function clampReportLimit(value: number | undefined | null): number {
