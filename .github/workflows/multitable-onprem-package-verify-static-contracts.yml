@@ -27,6 +27,14 @@ on:
       - 'scripts/ops/multitable-onprem-deploy-launcher.ps1'
       - 'scripts/ops/multitable-onprem-apply-package.ps1'
       - 'scripts/ops/multitable-onprem-package-verify-static-contracts.test.mjs'
+      - 'scripts/ops/multitable-onprem-package-build.sh'
+      - 'scripts/ops/install-cloud-course-video.bat'
+      - 'scripts/ops/*elearning-silo.ps1'
+      - 'scripts/ops/verify-elearning-offline-media.mjs'
+      - 'scripts/ops/elearning-offline-media-build.sh'
+      - 'scripts/ops/elearning-offline-media-source.py'
+      - 'scripts/ops/__tests__/elearning-media-installer.tests.ps1'
+      - 'scripts/ops/__tests__/elearning-offline-media-payload.test.mjs'
   push:
     branches: [main]
     paths:
@@ -35,6 +43,14 @@ on:
       - 'scripts/ops/multitable-onprem-deploy-launcher.ps1'
       - 'scripts/ops/multitable-onprem-apply-package.ps1'
       - 'scripts/ops/multitable-onprem-package-verify-static-contracts.test.mjs'
+      - 'scripts/ops/multitable-onprem-package-build.sh'
+      - 'scripts/ops/install-cloud-course-video.bat'
+      - 'scripts/ops/*elearning-silo.ps1'
+      - 'scripts/ops/verify-elearning-offline-media.mjs'
+      - 'scripts/ops/elearning-offline-media-build.sh'
+      - 'scripts/ops/elearning-offline-media-source.py'
+      - 'scripts/ops/__tests__/elearning-media-installer.tests.ps1'
+      - 'scripts/ops/__tests__/elearning-offline-media-payload.test.mjs'
 
 permissions:
   contents: read
@@ -51,3 +67,9 @@ jobs:
           node-version: 20
       - name: Run hermetic static-contract tests
         run: node --test scripts/ops/multitable-onprem-package-verify-static-contracts.test.mjs
+
+      - name: Check offline video manifest parsing and package integrity
+        run: node --test scripts/ops/__tests__/elearning-offline-media-payload.test.mjs
+      - name: Check offline video installer configuration handling
+        shell: pwsh
+        run: ./scripts/ops/__tests__/elearning-media-installer.tests.ps1
