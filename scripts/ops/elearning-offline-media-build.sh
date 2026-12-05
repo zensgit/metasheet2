@@ -52,8 +52,9 @@ for component in silo mcli; do
   release_asset "$project" "${stem}_checksums.txt" "$sum_hash" "$source_dir"
   awk -v hash="$zip_hash" -v file="$zip" '$1==hash && $2==file {found=1} END{exit !found}' "$source_dir/${stem}_checksums.txt"
   unzip -p "$stage/$zip" "$component.exe" > "$payload/$component.exe"
-  for notice in LICENSE NOTICE CREDITS; do unzip -p "$stage/$zip" "$notice" > "$source_dir/$component-$notice"; done
+  for notice in LICENSE NOTICE; do unzip -p "$stage/$zip" "$notice" > "$source_dir/$component-$notice"; done
   fetch "https://codeload.github.com/pgsty/$project/tar.gz/$revision" "$src_hash" "$source_dir/$component.tar.gz"
+  tar -xOzf "$source_dir/$component.tar.gz" "$project-$revision/CREDITS" > "$source_dir/$component-CREDITS"
 done
 stem=silo_${version}
 release_asset silo "${stem}_checksums.txt.sigstore.json" ccc3f215c40d1de94932130b4389fa4a77fd3c50a986aabd4f674fb51ea8cade "$source_dir"
