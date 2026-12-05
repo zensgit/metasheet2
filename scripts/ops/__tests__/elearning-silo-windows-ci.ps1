@@ -1,0 +1,212 @@
+#requires -Version 5.1
+# Run only on a disposable, GitHub-hosted Windows x64 runner. Dependencies and
+# both release archives must already be local. The OS-level disconnect is real.
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory)][string]$AppRoot,
+  [Parameter(Mandatory)][string]$PackageA,
+  [Parameter(Mandatory)][string]$PackageB,
+  [Parameter(Mandatory)][string]$FixtureRoot,
+  [string]$NginxExe,
+  [ValidateRange(1024,65535)][int]$BackendPort = 38900,
+  [string]$EvidenceFile
+)
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    [Environment]::OSVersion.Platform -ne 'Win32NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+  throw 'This preparation is restricted to a disposable GitHub-hosted Windows x64 runner.'
+}
+$AppRoot=(Resolve-Path -LiteralPath $AppRoot).Path
+$PackageA=(Resolve-Path -LiteralPath $PackageA).Path
+$PackageB=(Resolve-Path -LiteralPath $PackageB).Path
+$null=New-Item -ItemType Directory -Force -Path $FixtureRoot
+$FixtureRoot=(Resolve-Path -LiteralPath $FixtureRoot).Path
+if (!$EvidenceFile) { $EvidenceFile=Join-Path $FixtureRoot 'acceptance-windows.json' }
+$evidenceDir=Split-Path -Parent ([IO.Path]::GetFullPath($EvidenceFile))
+$null=New-Item -ItemType Directory -Force -Path $evidenceDir
+$trace=Join-Path $FixtureRoot 'operator-private.log'
+$utf8=[Text.UTF8Encoding]::new($false)
+$envFile=Join-Path $AppRoot 'docker/app.env'
+if ((Test-Path -LiteralPath $envFile) -or (Test-Path -LiteralPath (Join-Path $AppRoot 'app.env'))) {
+  throw 'Use a pristine CI application root.'
+}
+
+function Write-Phase([string]$Name) { Write-Host ("Windows acceptance: " + $Name) }
+function Run-Local([string]$Program,[string[]]$Argv,[string]$Phase) {
+  $preference=$ErrorActionPreference
+  try {
+    $ErrorActionPreference='Continue'
+    & $Program @Argv *> $trace
+    $code=$LASTEXITCODE
+  } finally { $ErrorActionPreference=$preference }
+  if ($code -ne 0) {
+    # Avoid publicly printing raw DB errors, account inputs and deployment paths.
+    $hint=@(Get-Content -LiteralPath $trace -Tail 120 | ForEach-Object {
+      [regex]::Matches($_,'(?:MODULE_NOT_FOUND|ERR_[A-Z_]+|EADDRINUSE|ECONNREFUSED|ENOENT|EACCES|EPERM|SQLSTATE [A-Z0-9]{5}|PM2_[A-Z_]+|PLUGIN_LOAD_NOT_CONFIRMED|WEB_DIST_[A-Z_]+|SILO_UAT_[A-Z_]+)') |
+        ForEach-Object { $_.Value }
+    } | Select-Object -Unique)
+    throw ("Local CI phase failed: " + $Phase + " (" + $code + ") " + ($hint -join ','))
+  }
+}
+function Wait-Ready([string]$Endpoint) {
+  for ($attempt=0;$attempt -lt 90;$attempt++) {
+    try {
+      if ((Invoke-WebRequest -UseBasicParsing -Uri $Endpoint -TimeoutSec 2).StatusCode -eq 200) { return }
+    } catch { }
+    Start-Sleep -Seconds 1
+  }
+  throw 'Prepared CI service did not pass its health check.'
+}
+function New-FixtureSecret { return ([Guid]::NewGuid().ToString('N')+[Guid]::NewGuid().ToString('N')) }
+
+Write-Phase 'preparing the compiled baseline application from its exact archive'
+$sidecar=(Get-Content -LiteralPath ($PackageA+'.sha256') -Raw).Trim()
+if ($sidecar -notmatch '^([a-fA-F0-9]{64}) [ *][^\r\n]+$' -or
+    (Get-FileHash -LiteralPath $PackageA -Algorithm SHA256).Hash -ne $Matches[1]) {
+  throw 'Baseline package checksum mismatch before preparing the application.'
+}
+# Only materialize built application directories. Checkout dependencies and the
+# installed node_modules trees must stay in place for the normal upgrade.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip=[IO.Compression.ZipFile]::OpenRead($PackageA)
+try {
+  $markers=@($zip.Entries | Where-Object { $_.FullName -match '^[^/]+/BUILD_PROVENANCE\.json$' })
+  if ($markers.Count -ne 1) { throw 'Expected one baseline release root.' }
+  $prefix=$markers[0].FullName.Split('/')[0]+'/'
+  foreach ($entry in $zip.Entries) {
+    if (!$entry.Name -or !$entry.FullName.StartsWith($prefix,'Ordinal')) { continue }
+    $relative=$entry.FullName.Substring($prefix.Length)
+    if ($relative -notmatch '^(apps/web/dist/|packages/core-backend/dist/|packages/openapi/dist-sdk/)') { continue }
+    if ($relative -match '(^|/)(?:\.\.|node_modules)(/|$)|[:\\]') { throw 'Unexpected baseline runtime path.' }
+    $dest=Join-Path $AppRoot $relative
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$dest,$true)
+  }
+} finally { $zip.Dispose() }
+Write-Phase 'preparing a disposable PostgreSQL database'
+$pg=Get-Service -Name 'postgresql-x64-*' | Sort-Object Name -Descending | Select-Object -First 1
+if (!$pg) { throw 'The runner PostgreSQL service is missing.' }
+Set-Service -Name $pg.Name -StartupType Manual
+Start-Service -Name $pg.Name
+$psql=Join-Path $env:PGBIN 'psql.exe'
+if (!(Test-Path -LiteralPath $psql)) { throw 'PostgreSQL client is missing.' }
+$env:PGPASSWORD='root'  # public GitHub runner-image fixture account
+$dbName='course_'+[Guid]::NewGuid().ToString('N').Substring(0,12)
+$dbSecret=New-FixtureSecret
+$dbCommand=Join-Path $FixtureRoot 'create-role.sql'
+try {
+  [IO.File]::WriteAllText($dbCommand,("CREATE ROLE $dbName LOGIN PASSWORD '$dbSecret';"),$utf8)
+  Run-Local $psql @('-h','127.0.0.1','-U','postgres','-d','postgres','-X','-v','ON_ERROR_STOP=1','-f',$dbCommand) 'create role'
+  Run-Local $psql @('-h','127.0.0.1','-U','postgres','-d','postgres','-X','-v','ON_ERROR_STOP=1','-c',("CREATE DATABASE $dbName OWNER $dbName")) 'create database'
+} finally {
+  if (Test-Path -LiteralPath $dbCommand) { Remove-Item -LiteralPath $dbCommand -Force }
+  Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+}
+$settings=[ordered]@{
+  NODE_ENV='production'; HOST='127.0.0.1'; PORT=[string]$BackendPort; DB_SSL='false'
+  DATABASE_URL=("postgresql://${dbName}:${dbSecret}@127.0.0.1:5432/${dbName}?sslmode=disable")
+  JWT_SECRET=(New-FixtureSecret); ENCRYPTION_KEY=(New-FixtureSecret); ENCRYPTION_SALT=(New-FixtureSecret)
+  ELEARNING_ENABLED='true'; ELEARNING_CONTENT_ENABLED='true'; ELEARNING_MEDIA_ENABLED='false'
+  SKIP_SEED='true'
+}
+foreach($dir in @('docker','output/logs')) { $null=New-Item -ItemType Directory -Force -Path (Join-Path $AppRoot $dir) }
+[IO.File]::WriteAllLines($envFile,[string[]]@($settings.GetEnumerator() | ForEach-Object { $_.Key+'='+$_.Value }),$utf8)
+foreach($entry in $settings.GetEnumerator()){ [Environment]::SetEnvironmentVariable($entry.Key,$entry.Value,'Process') }
+Set-Location -LiteralPath $AppRoot
+$env:PM2_HOME=Join-Path $FixtureRoot 'pm2'
+$null=New-Item -ItemType Directory -Path $env:PM2_HOME
+$pm2=Get-Command pm2.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
+$node=(Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+$migrate=Join-Path $AppRoot 'packages/core-backend/dist/src/db/migrate.js'
+Write-Phase 'booting the installed application and proxy'
+Run-Local $node @($migrate) 'migrate prepared app'
+# Use a real PM2 daemon, production ecosystem file and ordinary PM2 log format.
+$nginx=$null; $pmStarted=$false; $restoreTask=$null; $adapterIds=@()
+try {
+  Run-Local $pm2.Source @('start',(Join-Path $AppRoot 'ecosystem.config.cjs'),'--env','production') 'start PM2'
+  $pmStarted=$true
+  $backendOrigin="http://127.0.0.1:$BackendPort"
+  Wait-Ready ($backendOrigin+'/health')
+  if (!$NginxExe -or !(Test-Path -LiteralPath $NginxExe -PathType Leaf)) {
+    $candidates=@(Get-ChildItem 'C:\tools\nginx*\nginx.exe' -File -ErrorAction SilentlyContinue)
+    if ($candidates.Count -ne 1) { throw 'An explicit nginx.exe is required.' }
+    $NginxExe=$candidates[0].FullName
+  }
+  $nginxRoot=(Join-Path $FixtureRoot 'nginx').Replace('\','/')
+  $null=New-Item -ItemType Directory -Path ($nginxRoot+'/logs') -Force
+  $testApp=$AppRoot.Replace('\','/')
+  $nginxConf=@"
+daemon off;
+worker_processes 1;
+events { worker_connections 128; }
+http {
+  access_log off;
+  server {
+    listen 127.0.0.1:80;
+    root "$testApp/apps/web/dist";
+    types { text/html html; application/javascript js mjs; text/css css; application/json json; image/svg+xml svg; }
+    location /api {
+      if (-f "$testApp/output/maintenance.flag") { return 503; }
+      client_max_body_size 120m;
+      proxy_pass $backendOrigin;
+    }
+    location / { try_files `$uri `$uri/ /index.html; }
+  }
+}
+"@
+  [IO.File]::WriteAllText(($nginxRoot+'/nginx.conf'),$nginxConf,$utf8)
+  Run-Local $NginxExe @('-p',($nginxRoot+'/'),'-c','nginx.conf','-t') 'validate nginx'
+  $nginx=Start-Process $NginxExe -WorkingDirectory $nginxRoot -PassThru -ArgumentList ('-p "'+$nginxRoot+'/" -c nginx.conf')
+  Wait-Ready 'http://127.0.0.1/api/health'
+  Write-Phase 'seeding two synthetic accounts'
+  $seeder=Join-Path $PSScriptRoot 'elearning-silo-windows-seed.mjs'
+  Run-Local $node @($seeder,$AppRoot,$FixtureRoot,$backendOrigin) 'seed synthetic users'
+  $video=Join-Path $FixtureRoot 'video.mp4'
+  if (!(Test-Path -LiteralPath $video)) {
+    $ffmpeg=(Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
+    Run-Local $ffmpeg @('-v','error','-f','lavfi','-i','color=c=navy:s=160x90:r=10','-t','70','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',$video) 'prepare video fixture'
+  }
+  $accounts=Join-Path $FixtureRoot 'accounts.json'
+  if (!(Test-Path -LiteralPath $accounts)) { throw 'Seeder did not create the expected fixture.' }
+  # GitHub-hosted guests have no external test dependency after this point.
+  # A bounded, independent SYSTEM task restores connectivity if the step dies.
+  $adapterIds=@(Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -ExpandProperty InterfaceGuid)
+  if (!$adapterIds) { throw 'Connected baseline network was not observed.' }
+  $idList=@($adapterIds | ForEach-Object { [guid]::Parse($_).ToString('D') })
+  $restore=Join-Path $FixtureRoot 'restore-uat-network.ps1'
+  $restoreBody='$ids=@(' + (($idList | ForEach-Object { "'"+$_+"'" }) -join ',') + "); " +
+    'Get-NetAdapter | Where-Object { $ids -contains ([guid]$_.InterfaceGuid).ToString("D") } | Enable-NetAdapter -Confirm:$false'
+  [IO.File]::WriteAllText($restore,$restoreBody,$utf8)
+  $restoreTask='MetaSheet-Silo-UAT-Restore-'+[guid]::NewGuid().ToString('N')
+  $winPs=(Get-Command powershell.exe -CommandType Application | Select-Object -First 1).Source
+  $action=New-ScheduledTaskAction -Execute $winPs -Argument ('-NoProfile -ExecutionPolicy Bypass -File "'+$restore+'"')
+  $trigger=New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(45))
+  Register-ScheduledTask -TaskName $restoreTask -Action $action -Trigger $trigger -User 'SYSTEM' -RunLevel Highest | Out-Null
+  Write-Phase 'disconnecting all previously active network adapters'
+  foreach($adapter in @(Get-NetAdapter | Where-Object Status -eq 'Up')) {
+    Disable-NetAdapter -Name $adapter.Name -Confirm:$false -ErrorAction Stop
+  }
+  if (@(Get-NetAdapter | Where-Object Status -eq 'Up').Count) { throw 'Offline isolation could not be established.' }
+  $gate=Join-Path $PSScriptRoot 'elearning-offline-media.windows.tests.ps1'
+  $gateArgs=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-AppRoot',$AppRoot,'-PackageA',$PackageA,
+    '-PackageB',$PackageB,'-AccountsJson',$accounts,'-Video',$video,'-BackendPort',([string]$BackendPort),
+    '-WebOrigin','http://127.0.0.1','-EvidenceFile',$EvidenceFile)
+  Run-Local $winPs $gateArgs 'offline installation and app upgrade'
+  if (@(Get-NetAdapter | Where-Object Status -eq 'Up').Count) { throw 'Offline isolation expired during acceptance.' }
+  if (!(Test-Path -LiteralPath $EvidenceFile -PathType Leaf)) { throw 'Acceptance receipt is missing.' }
+} finally {
+  if ($restoreTask) {
+    & $restore
+    for($retry=0;$retry -lt 30;$retry++) {
+      $up=@(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object { ([guid]$_.InterfaceGuid).ToString('D') })
+      if (@($idList | Where-Object { $_ -notin $up }).Count -eq 0) {
+        Unregister-ScheduledTask -TaskName $restoreTask -Confirm:$false
+        break
+      }
+      Start-Sleep -Seconds 1
+    }
+  }
+  if ($nginx -and !$nginx.HasExited) { & $NginxExe -p ($nginxRoot+'/') -c nginx.conf -s quit *> $null }
+  if ($pmStarted) { & $pm2.Source kill *> $null }
+}
+Write-Phase 'physical adapter disconnect, first install, original course playback and upgrade evidence complete'

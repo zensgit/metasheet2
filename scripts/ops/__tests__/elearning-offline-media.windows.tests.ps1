@@ -15,7 +15,8 @@ param(
   [Parameter(Mandatory=$true)][string]$Video,
   [Parameter(Mandatory=$true)][int]$BackendPort,
   [string]$WebOrigin = 'http://127.0.0.1',
-  [string]$WitnessFile = 'apps/web/dist/index.html'
+  [string]$WitnessFile = 'apps/web/dist/index.html',
+  [string]$EvidenceFile
 )
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'A real Windows test VM is required.' }
@@ -58,15 +59,19 @@ function Read-Package([string]$Zip, [string]$Slot) {
   $archive = (Resolve-Path -LiteralPath $Zip).ProviderPath
   $line = (Get-Content -Raw -LiteralPath "$archive.sha256").Trim()
   if ($line -notmatch '^([0-9a-fA-F]{64})(?:\s+\*?[^\r\n]+)?$') { throw 'Invalid release checksum.' }
-  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $Matches[1]) { throw 'Package checksum mismatch.' }
-  $stage = Join-Path $run $Slot
-  Expand-Archive -LiteralPath $archive -DestinationPath $stage
+  $actualSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
+  if ($actualSha -ne $Matches[1]) { throw 'Package checksum mismatch.' }
+  # Stock deployment uses .NET extraction. MSZipFile preserves exact bytes of Unix-authored archives.
+  # Use short staging paths on Windows (the node distribution contains deeply nested paths).
+  $stage = Join-Path $env:SystemDrive ('ms-v' + [guid]::NewGuid().ToString('N').Substring(0,8))
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($archive,$stage)
   $manifests = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Filter 'BUILD_PROVENANCE.json')
   if ($manifests.Count -ne 1) { throw 'A single package provenance record is required.' }
   $pkgRoot = $manifests[0].Directory.FullName
   $source = (Get-Content -Raw -LiteralPath $manifests[0].FullName | ConvertFrom-Json).gitCommit
   if ($source -notmatch '^[0-9a-f]{40}$') { throw 'Package lacks a pinned source revision.' }
-  return @{ Archive=$archive; Root=$pkgRoot; Source=$source; Witness=(Get-FileHash -LiteralPath (Join-Path $pkgRoot $WitnessFile)).Hash }
+  return @{ Archive=$archive; SHA256=$actualSha; Root=$pkgRoot; Source=$source; Witness=(Get-FileHash -LiteralPath (Join-Path $pkgRoot $WitnessFile)).Hash }
 }
 function Assert-InstalledRelease($Package) {
   if ((Get-FileHash -LiteralPath (Join-Path $AppRoot $WitnessFile)).Hash -ne $Package.Witness) { throw 'Installed application witness differs from the package.' }
@@ -86,6 +91,14 @@ function Verify-Playback([string]$Phase) {
   if ($LASTEXITCODE -ne 0) { throw "Protected course playback check failed ($Phase)." }
 }
 
+function Verify-Browser([string]$Phase) {
+  $browserDriver = Join-Path $PSScriptRoot 'elearning-silo-windows-browser.mjs'
+  $browserResult = Join-Path $run ("browser-$Phase.json")
+  & node $browserDriver $AppRoot $origin.AbsoluteUri $AccountsJson $receipt $browserResult | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "Browser could not play the original course ($Phase)." }
+  return (Get-Content -LiteralPath $browserResult -Raw | ConvertFrom-Json)
+}
+
 $a = Read-Package $PackageA 'A'
 $b = Read-Package $PackageB 'B'
 if ($a.Source -eq $b.Source -or $a.Witness -eq $b.Witness) {
@@ -99,11 +112,25 @@ if (-not (Test-Path -LiteralPath (Join-Path $a.Root 'install-cloud-course-video.
 if ($LASTEXITCODE -ne 0) { throw 'Combined application and video storage installation failed.' }
 Assert-InstalledRelease $a
 Verify-Playback 'before'
+$before = Verify-Browser 'before'
 $caHash = (Get-FileHash -LiteralPath (Join-Path $stateRoot 'app-ca.pem')).Hash
 Apply-Package $b
 # Prove playback directly after ordinary upgrade, before any repair or reinstall.
 Verify-Playback 'after'
+$after = Verify-Browser 'after'
 if (Test-Path -LiteralPath (Join-Path $b.Root 'install-cloud-course-video.bat')) { Install-Media $b } else { Install-Media $a }
 Verify-Playback 'after'
 if ((Get-FileHash -LiteralPath (Join-Path $stateRoot 'app-ca.pem')).Hash -ne $caHash) { throw 'TLS trust identity changed unexpectedly.' }
+if (@(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }).Count -ne 0) { throw 'Offline gate lost network isolation.' }
+if ($EvidenceFile) {
+  $report = [ordered]@{
+    platform='Windows x64'; result='pass'; network='Disconnected adapters verified before and after'
+    releases=@{ A=@{commit=$a.Source;zipSHA256=$a.SHA256;installedDistSHA256=$a.Witness}; B=@{commit=$b.Source;zipSHA256=$b.SHA256;installedDistSHA256=$b.Witness} }
+    firstInstall='combined documented upgrade and private media installer'
+    originalLearnerEnrollment=$true; originalCourseAndMedia=$true; persistedObjectKeyAndCredentials=$true
+    privateStoreAndProtectedRangeBytesMatch=$true; videoSHA256=$after.sha256; bytes=$after.bytes
+    edgeBefore=$before; edgeAfter=$after; reinstallationVerified=$true
+  }
+  $report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $EvidenceFile -Encoding UTF8
+}
 Write-Host 'PASS: offline first install, protected playback, actual application upgrade, repeat install and persistent video bytes.'

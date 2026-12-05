@@ -1,0 +1,104 @@
+name: Cloud classroom Windows offline upgrade acceptance
+
+on:
+  push:
+    branches: [codex/elearning-silo-windows-ci-20261206]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BASELINE: 0f38d3e6b59dcbf20546caf4c0b211e68c2b5368
+  CURRENT: c9a8960a02bd490db448844f86fea2effae18f09
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build and verify the two offline kits
+        shell: bash
+        run: bash scripts/ops/elearning-offline-media-ci-pack.sh "$BASELINE" "$CURRENT" "$RUNNER_TEMP/silo-kits"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-cloud-classroom-kits
+          path: ${{ runner.temp }}/silo-kits/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+
+  windows:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-cloud-classroom-kits
+          path: 'C:\ms-pack'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare the existing Windows application and local fixture
+        shell: pwsh
+        run: |
+          git -c core.longpaths=true worktree add --detach C:\ms-app $env:CURRENT
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Push-Location C:\ms-app
+          pnpm.cmd install --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+          npm.cmd install --global pm2@7.0.4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -Type Directory -Path C:\ms-fixture | Out-Null
+          Copy-Item scripts/ops/__tests__/fixtures/silo-synthetic-training.mp4 C:\ms-fixture\video.mp4
+          if ((Get-FileHash C:\ms-fixture\video.mp4).Hash -ne '43969c0e0158ec92993a16fda154fcba539016a28a0e0b1894e981136253835b') {
+            throw 'Unexpected synthetic MP4'
+          }
+      - name: Run native first installation, teacher upload and upgraded playback offline
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: pwsh
+        run: |
+          $a = @(Get-ChildItem C:\ms-pack\baseline -Filter *.zip)
+          $b = @(Get-ChildItem C:\ms-pack\current -Filter *.zip)
+          if ($a.Count -ne 1 -or $b.Count -ne 1) { throw 'Expected two pinned kits' }
+          $nginx = Get-ChildItem C:\tools\nginx* -Filter nginx.exe -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (!$nginx) {
+            choco install nginx --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $nginx = Get-ChildItem C:\tools\nginx* -Filter nginx.exe -File -Recurse | Select-Object -First 1
+          }
+          if (!$nginx) { throw 'Windows nginx missing' }
+          & ./scripts/ops/__tests__/elearning-silo-windows-ci.ps1 -AppRoot C:\ms-app -PackageA $a[0].FullName -PackageB $b[0].FullName -FixtureRoot C:\ms-fixture -NginxExe $nginx.FullName
+      - name: Save values-free Windows evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-cloud-classroom-receipt
+          path: 'C:\ms-fixture\acceptance-windows.json'
+          if-no-files-found: warn
+          retention-days: 5
