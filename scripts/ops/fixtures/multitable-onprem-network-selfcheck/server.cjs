@@ -88,6 +88,17 @@ function sendRewrittenNotFound(req, res) {
   // that is not valid JSON (one closing brace missing) though it starts with { and ends with }.
   if (mode === 'envelopetoplevel') payload = '{"code":"NOT_FOUND"}'
   if (mode === 'envelopeinvalid') payload = '{"ok":false,"error":{"code":"NOT_FOUND","message":"API route not found"}'
+  // Broken UTF-8 inside the message (a lone lead byte, then an invalid continuation): a decoder would
+  // turn these into U+FFFD and the envelope would still "look" right.
+  if (mode === 'envelopeutf8') {
+    payload = Buffer.concat([
+      Buffer.from('{"ok":false,"error":{"code":"NOT_FOUND","message":"API route not found'),
+      Buffer.from([0xc3, 0x28, 0xff]),
+      Buffer.from('"}}'),
+    ])
+  }
+  // Valid, ASCII, the right shape and code, but not the server's bytes (different message).
+  if (mode === 'envelopemessage') payload = '{"ok":false,"error":{"code":"NOT_FOUND","message":"Not here"}}'
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),

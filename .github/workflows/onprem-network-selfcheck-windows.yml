@@ -70,7 +70,7 @@ jobs:
           $testCode = $LASTEXITCODE
           $tap
           if ($testCode -ne 0) { exit $testCode }
-          if ($tap -notcontains '# tests 57' -or $tap -notcontains '# skipped 0') {
-            throw 'the network self-check suite must run all 57 subtests on windows-latest with none skipped'
+          if ($tap -notcontains '# tests 60' -or $tap -notcontains '# skipped 0') {
+            throw 'the network self-check suite must run all 60 subtests on windows-latest with none skipped'
           }
 

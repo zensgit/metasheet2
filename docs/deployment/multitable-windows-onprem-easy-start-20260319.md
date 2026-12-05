@@ -279,6 +279,10 @@ produced: an anonymous check 5 is a WARN (`404_not_exercised_without_token`), an
   `{"ok":false,"error":{"code":"NOT_FOUND","message":"..."}}`. A body that only carries a top-level
   `"code"`, has a missing or extra key, or is not valid JSON is FAIL `body_not_error_envelope` — the
   right code somewhere in the body is not enough.
+- every byte printable ASCII (FAIL `body_not_ascii` otherwise: broken or re-encoded UTF-8 is caught
+  before anything is decoded), and the body is byte-for-byte the server's own 404,
+  `{"ok":false,"error":{"code":"NOT_FOUND","message":"API route not found"}}` (FAIL
+  `body_not_server_404` for any other message).
 
 With a token, a `401` means the token was rejected: check 5 FAILs
 (`404_not_exercised_token_rejected`) instead of warning; rerun with a valid session token.
@@ -365,8 +369,8 @@ page.
 - **Only 6 says WARN** — worth reporting, not a blocker.
 - **5 says WARN `404_not_exercised_without_token`** — expected on an anonymous run; rerun once
   with `MULTITABLE_SELFCHECK_TOKEN` to accept item 3.
-- **5 fails with `unexpected_status_<code>`, `body_not_compact_json`, `body_not_error_envelope` or
-  `answered_by_other_hop_request_id_mismatch`** — the error envelope was rewritten on the way
+- **5 fails with `unexpected_status_<code>`, `body_not_compact_json`, `body_not_error_envelope`,
+  `body_not_ascii`, `body_not_server_404` or `answered_by_other_hop_request_id_mismatch`** — the error envelope was rewritten on the way
   (status changed, body padded, re-serialized or replaced, or another hop answered): item 3.
 - **5 fails with `404_not_exercised_token_rejected`** — the token was not accepted; rerun with a
   valid session token.

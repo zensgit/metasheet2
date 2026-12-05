@@ -354,6 +354,23 @@ content_type_is_json() {
 # string: any character except a quote, a backslash or a control character, or a JSON escape.
 ENVELOPE_RE='^\{"ok":false,"error":\{"code":"([A-Z][A-Z0-9_]{0,63})","message":"([^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"\}\}$'
 
+# The exact bytes the server sends for an unmatched /api route
+# (packages/core-backend/src/middleware/request-id.ts writeApiNotFound). Check 5 PASSes only on
+# these bytes, so no decoding, re-encoding or lookalike body can stand in for them.
+SERVER_404_BODY='{"ok":false,"error":{"code":"NOT_FOUND","message":"API route not found"}}'
+
+# Every byte printable ASCII (0x20-0x7E). The server's error envelopes are ASCII; a byte outside
+# that range (broken or re-encoded UTF-8, a substituted character) was added on the way.
+body_is_printable_ascii() {
+  [[ -s "$1" ]] || return 1
+  ! LC_ALL=C grep -q '[^ -~]' "$1" 2>/dev/null
+}
+
+# Byte-for-byte equality with SERVER_404_BODY (cmp, so nothing is decoded or trimmed).
+body_is_server_404() {
+  printf '%s' "$SERVER_404_BODY" | cmp -s - "$1"
+}
+
 # Prints the envelope's error.code when the whole body is the server's error envelope; else nothing.
 envelope_code_of() {
   local LC_ALL=C body
@@ -601,6 +618,9 @@ check_5_error_envelope() {
       # Trailing / leading whitespace, a BOM, line breaks or spaces between tokens: the server's
       # own body is a single JSON.stringify line, so any of these was added on the way.
       reason='body_not_compact_json'
+    elif ! body_is_printable_ascii "$PROBE_BODY_FILE"; then
+      # Broken or re-encoded UTF-8, or any other non-ASCII byte: the server writes ASCII here.
+      reason='body_not_ascii'
     elif code="$(envelope_code_of "$PROBE_BODY_FILE")"; [[ -z "$code" ]]; then
       # Compact, but not the server's error envelope (a top-level-only code, a missing or extra
       # key, JSON that does not parse): something other than the server wrote or edited it.
@@ -621,6 +641,9 @@ check_5_error_envelope() {
         reason='404_not_exercised_token_rejected'
       elif [[ "$PROBE_STATUS" != '404' ]]; then
         reason="unexpected_status_${PROBE_STATUS}"
+      elif [[ "$code" == 'NOT_FOUND' ]] && ! body_is_server_404 "$PROBE_BODY_FILE"; then
+        # The right shape and code, but not the bytes the server sends: something rewrote it.
+        reason='body_not_server_404'
       elif [[ "$code" == 'NOT_FOUND' ]]; then
         verdict='PASS'
         reason="error_envelope_${code}_${PROBE_STATUS}"

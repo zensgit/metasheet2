@@ -294,9 +294,32 @@ function Test-ContentTypeIsJson {
 # not parse do not match. \z, not $: .NET's $ also matches before a final newline.
 $script:EnvelopePattern = '^\{"ok":false,"error":\{"code":"([A-Z][A-Z0-9_]{0,63})","message":"(?:[^"\\\x00-\x1F\x7F]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"\}\}\z'
 
+# The exact bytes the server sends for an unmatched /api route
+# (packages/core-backend/src/middleware/request-id.ts writeApiNotFound). Check 5 PASSes only on these
+# bytes, compared as bytes: decoding would replace invalid UTF-8 with U+FFFD and hide the damage.
+$script:Server404Body = [System.Text.Encoding]::ASCII.GetBytes('{"ok":false,"error":{"code":"NOT_FOUND","message":"API route not found"}}')
+
+# Every byte printable ASCII (0x20-0x7E). The server's error envelopes are ASCII; a byte outside that
+# range (broken or re-encoded UTF-8, a substituted character) was added on the way.
+function Test-BodyIsPrintableAscii {
+  param([byte[]]$Bytes)
+  if ($null -eq $Bytes -or $Bytes.Length -eq 0) { return $false }
+  foreach ($b in $Bytes) { if ($b -lt 0x20 -or $b -gt 0x7E) { return $false } }
+  return $true
+}
+
+function Test-BodyIsServer404 {
+  param([byte[]]$Bytes)
+  if ($null -eq $Bytes -or $Bytes.Length -ne $script:Server404Body.Length) { return $false }
+  for ($i = 0; $i -lt $Bytes.Length; $i++) { if ($Bytes[$i] -ne $script:Server404Body[$i]) { return $false } }
+  return $true
+}
+
 function Get-EnvelopeCode {
   param([byte[]]$Bytes)
-  $text = [System.Text.Encoding]::UTF8.GetString($Bytes)
+  # Only ever called on printable-ASCII bytes, so this decoding cannot substitute anything.
+  if (-not (Test-BodyIsPrintableAscii -Bytes $Bytes)) { return '' }
+  $text = [System.Text.Encoding]::ASCII.GetString($Bytes)
   $match = [regex]::Match($text, $script:EnvelopePattern, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
   if (-not $match.Success) { return '' }
   return $match.Groups[1].Value
@@ -579,6 +602,9 @@ function Invoke-CheckErrorEnvelope {
       # Trailing / leading whitespace, a BOM, line breaks or spaces between tokens: the server's own
       # body is a single JSON.stringify line, so any of these was added on the way.
       $reason = 'body_not_compact_json'
+    } elseif (-not (Test-BodyIsPrintableAscii -Bytes $probe.Bytes)) {
+      # Broken or re-encoded UTF-8, or any other non-ASCII byte: the server writes ASCII here.
+      $reason = 'body_not_ascii'
     } elseif ((Get-EnvelopeCode -Bytes $probe.Bytes) -eq '') {
       # Compact, but not the server's error envelope (a top-level-only code, a missing or extra key,
       # JSON that does not parse): something other than the server wrote or edited it.
@@ -600,6 +626,9 @@ function Invoke-CheckErrorEnvelope {
         $reason = '404_not_exercised_token_rejected'
       } elseif ($probe.Status -ne 404) {
         $reason = "unexpected_status_$($probe.Status)"
+      } elseif ($code -ceq 'NOT_FOUND' -and -not (Test-BodyIsServer404 -Bytes $probe.Bytes)) {
+        # The right shape and code, but not the bytes the server sends: something rewrote it.
+        $reason = 'body_not_server_404'
       } elseif ($code -ceq 'NOT_FOUND') {
         $verdict = 'PASS'
         $reason = "error_envelope_${code}_$($probe.Status)"

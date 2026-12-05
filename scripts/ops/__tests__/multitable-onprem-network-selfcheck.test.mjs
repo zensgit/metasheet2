@@ -498,6 +498,16 @@ for (const runner of runners) {
     }
   })
 
+  test(`${runner.name}: with a token, broken UTF-8 or a different message fails check 5 (exact server bytes only)`, options, async () => {
+    for (const [mode, reason] of [['envelopeutf8', 'body_not_ascii'], ['envelopemessage', 'body_not_server_404']]) {
+      await withFixture(mode, ({ baseUrl }) => {
+        const result = runSelfCheck(runner, baseUrl)
+        assertCheck5RewriteFails(result, `${runner.name} ${mode}`, { status: 404, reason })
+        assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
+      })
+    }
+  })
+
   test(`${runner.name}: a rejected token fails check 5 instead of warning, and does not ask for a token`, options, async () => {
     const rejected = 'fixture-token-the-server-rejects'
     await withFixture('healthy', ({ baseUrl }) => {

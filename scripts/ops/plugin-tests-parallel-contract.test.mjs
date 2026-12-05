@@ -252,8 +252,9 @@ function assertParallelWorkflow(doc) {
         // shell runner + the same 5 pins) move it 177 -> 192. The #7087 review fixes (strict check 5:
         // HTTP 200 / replaced X-Request-ID / padded body / rejected token; 16 per shell runner + 6 pins
         // with the sign-off doc pin) move it 192 -> 205. Whole-envelope check 5 (top-level-only code and
-        // invalid JSON fail; 17 per shell runner + 6 pins) moves it 205 -> 208.
-        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=208\n'
+        // invalid JSON fail; 17 per shell runner + 6 pins) moves it 205 -> 208. Exact server 404 bytes (broken
+        // UTF-8 and a different message fail; 18 per shell runner + 6 pins) moves it 208 -> 211.
+        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=211\n'
         assert.equal(step.run.split(reviewed).length - 1, 1, 'The scripts/ops subtest count must be the reviewed exact count, once')
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }
