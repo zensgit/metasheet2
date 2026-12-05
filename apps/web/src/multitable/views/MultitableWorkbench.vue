@@ -696,7 +696,7 @@
       :visible="linkPickerVisible"
       :field="linkPickerField"
       :current-value="linkPickerCurrentValue"
-      @close="linkPickerVisible = false"
+      @close="pickerSessions.close('link')"
       @confirm="onLinkPickerConfirm"
     />
     <MetaPersonPicker
@@ -706,7 +706,7 @@
       :sheet-id="workbench.activeSheetId.value"
       :current-value="personPickerCurrentValue"
       :current-summaries="personPickerCurrentSummaries"
-      @close="personPickerVisible = false"
+      @close="pickerSessions.close('person')"
       @confirm="onPersonPickerConfirm"
     />
     <MetaFieldManager
@@ -929,6 +929,7 @@ import type {
   MetaViewPermissionEntry,
   MetaTemplate,
   CreateTemplateFromBaseResult,
+  PatchResult,
   PersonSummary,
   RowDensity,
 } from '../types'
@@ -1000,6 +1001,7 @@ import { resolveSelectionLabels } from '../utils/batch-restore-labels'
 import MetaFormView from '../components/MetaFormView.vue'
 import MetaRecordInspector from '../components/MetaRecordInspector.vue'
 import { createDispatchBinding } from '../../tasks/recordTaskDispatchIdentity'
+import { useFormPickerSession, type PickerOwner } from '../composables/useFormPickerSession'
 import { onMultitableBeforeSend } from '../api/beforeSend'
 import MetaNotificationBell from '../components/MetaNotificationBell.vue'
 import MetaLinkPicker from '../components/MetaLinkPicker.vue'
@@ -1597,6 +1599,10 @@ const personPickerCurrentValue = ref<unknown>(null)
 // an un-searched assignee would round-trip into the grid as a raw userId. Snapshot (not a computed)
 // so a background refetch mid-dialog cannot swap the set under the open picker.
 const personPickerCurrentSummaries = ref<PersonSummary[]>([])
+const pickerSessions = useFormPickerSession((kind) => {
+  const visible = kind === 'link' ? linkPickerVisible : personPickerVisible
+  visible.value = false
+})
 const showFieldManager = ref(false)
 const showPermissionManager = ref(false)
 const showAutomationManager = ref(false)
@@ -4281,11 +4287,73 @@ async function onUnreactToComment(commentId: string, emoji: string) {
   }
 }
 
-function openLinkPicker(field: MetaField) { linkPickerField.value = field; linkPickerRecordId.value = selectedRecordId.value; linkPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null; linkPickerVisible.value = true }
-function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) { const row = grid.rows.value.find((r) => r.id === ctx.recordId); linkPickerField.value = ctx.field; linkPickerRecordId.value = ctx.recordId; linkPickerCurrentValue.value = row?.data[ctx.field.id] ?? null; linkPickerVisible.value = true }
+// A form picker saves on the displayed copy. Its reply can arrive after navigation or a refresh.
+async function saveSelectedPickerField(
+  owner: PickerOwner, recordId: string, fieldId: string, value: string[], applySummaries: (result: PatchResult) => void,
+) {
+  const record = selectedRecordResolved.value
+  if (record?.id !== recordId) return
+  const expectedVersion = record.version
+  const sheetId = workbench.activeSheetId.value
+  const viewId = workbench.activeViewId.value
+  const viewType = activeViewType.value
+  const session = owner === 'grid' ? pickerSessions.capture() : owner
+  if (!session) return
+  const acceptsReply = () => {
+    if (!workbenchAlive || workbench.activeSheetId.value !== sheetId
+      || workbench.activeViewId.value !== viewId || activeViewType.value !== viewType) return false
+    if (pickerSessions.holds(session)) return true
+    if (owner !== 'grid' && selectedRecordResolved.value?.id === recordId && (viewType === 'form' || inspectorOpen.value)) {
+      toastRef.value?.show(wb('toast.pickerSaveSessionChanged', isZh.value), 'info', 5000)
+    }
+    return false
+  }
+  try {
+    const result = await workbench.client.patchRecords({
+      sheetId: sheetId || undefined,
+      viewId: viewId || undefined,
+      changes: [{ recordId, fieldId, value, expectedVersion }],
+    })
+    if (!acceptsReply()) return
+    const current = selectedRecordResolved.value
+    if (current?.id !== recordId) {
+      // Names are cached by record. Keep the saved record's names unless a newer copy is already known.
+      const saved = drawerRecordById(recordId)
+      if (!saved || saved.version <= expectedVersion) applySummaries(result)
+      return
+    }
+    if (current.version !== expectedVersion) return
+    deepLinkedRecord.value = {
+      ...current,
+      version: result.updated?.find((item) => item.recordId === recordId)?.version ?? expectedVersion + 1,
+      data: { ...current.data, [fieldId]: value },
+    }
+    applySummaries(result)
+    showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
+  } catch (error) {
+    if (!acceptsReply()) return
+    showError(error instanceof Error ? error.message : wb('toast.linkedRecordsUpdateFailed', isZh.value))
+  }
+}
+
+function openLinkPicker(field: MetaField) {
+  if (!pickerSessions.openForm('link')) return
+  linkPickerField.value = field
+  linkPickerRecordId.value = selectedRecordId.value
+  linkPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null
+  linkPickerVisible.value = true
+}
+function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) {
+  pickerSessions.openGrid('link')
+  const row = grid.rows.value.find((r) => r.id === ctx.recordId)
+  linkPickerField.value = ctx.field
+  linkPickerRecordId.value = ctx.recordId
+  linkPickerCurrentValue.value = row?.data[ctx.field.id] ?? null
+  linkPickerVisible.value = true
+}
 async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: LinkedRecordSummary[] }) {
-  linkPickerVisible.value = false
-  if (!linkPickerRecordId.value || !linkPickerField.value) return
+  const owner = pickerSessions.confirm('link')
+  if (!owner || !linkPickerRecordId.value || !linkPickerField.value) return
   const recordId = linkPickerRecordId.value
   if (!ensureCanEditRecord(recordId)) return
   const fieldId = linkPickerField.value.id
@@ -4302,6 +4370,7 @@ async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: Li
     // The composable's local row-action refusal sets its error before the call returns.
     const refusedLocally = grid.error.value
     const failure = await write
+    if (!pickerSessions.holds(owner)) return
     // Replaced before it was sent by a newer save of the same cell, whose answer is the cell's.
     if (failure === CELL_WRITE_SUPERSEDED) return
     if (failure) {
@@ -4312,35 +4381,17 @@ async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: Li
       showError(refusedLocally)
       return
     }
-  } else if (selectedRecordResolved.value?.id === recordId) {
-    try {
-      const result = await workbench.client.patchRecords({
-        sheetId: workbench.activeSheetId.value || undefined,
-        viewId: workbench.activeViewId.value || undefined,
-        changes: [{ recordId, fieldId, value: payload.recordIds, expectedVersion: selectedRecordResolved.value.version }],
-      })
-      const nextVersion = result.updated?.find((item) => item.recordId === recordId)?.version ?? selectedRecordResolved.value.version + 1
-      deepLinkedRecord.value = {
-        ...selectedRecordResolved.value,
-        version: nextVersion,
-        data: {
-          ...selectedRecordResolved.value.data,
-          [fieldId]: payload.recordIds,
-        },
-      }
-      applyLocalLinkSummaries(recordId, fieldId, result.linkSummaries?.[recordId]?.[fieldId] ?? payload.summaries)
-    } catch (e: any) {
-      showError(e.message ?? wb('toast.linkedRecordsUpdateFailed', isZh.value))
-      return
-    }
   } else {
-    return
+    return saveSelectedPickerField(owner, recordId, fieldId, payload.recordIds, (result) => {
+      applyLocalLinkSummaries(recordId, fieldId, result.linkSummaries?.[recordId]?.[fieldId] ?? payload.summaries)
+    })
   }
   showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
 }
 
 // --- Native person (人员) picker ---
 function openPersonPicker(field: MetaField) {
+  if (!pickerSessions.openForm('person')) return
   personPickerField.value = field
   personPickerRecordId.value = selectedRecordId.value
   personPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null
@@ -4349,6 +4400,7 @@ function openPersonPicker(field: MetaField) {
   personPickerVisible.value = true
 }
 function onGridPersonPicker(ctx: { recordId: string; field: MetaField }) {
+  pickerSessions.openGrid('person')
   const row = grid.rows.value.find((r) => r.id === ctx.recordId)
   personPickerField.value = ctx.field
   personPickerRecordId.value = ctx.recordId
@@ -4358,8 +4410,8 @@ function onGridPersonPicker(ctx: { recordId: string; field: MetaField }) {
   personPickerVisible.value = true
 }
 async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: PersonSummary[] }) {
-  personPickerVisible.value = false
-  if (!personPickerRecordId.value || !personPickerField.value) return
+  const owner = pickerSessions.confirm('person')
+  if (!owner || !personPickerRecordId.value || !personPickerField.value) return
   const recordId = personPickerRecordId.value
   if (!ensureCanEditRecord(recordId)) return
   const fieldId = personPickerField.value.id
@@ -4370,6 +4422,7 @@ async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: Pe
     const write = grid.patchCell(row.id, fieldId, payload.userIds, row.version)
     const refusedLocally = grid.error.value
     const failure = await write
+    if (!pickerSessions.holds(owner)) return
     // Replaced unsent by a newer save of the cell: that save's summaries are the cell's, not these.
     if (failure === CELL_WRITE_SUPERSEDED) return
     if (failure) {
@@ -4381,26 +4434,10 @@ async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: Pe
       return
     }
     applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
-  } else if (selectedRecordResolved.value?.id === recordId) {
-    try {
-      const result = await workbench.client.patchRecords({
-        sheetId: workbench.activeSheetId.value || undefined,
-        viewId: workbench.activeViewId.value || undefined,
-        changes: [{ recordId, fieldId, value: payload.userIds, expectedVersion: selectedRecordResolved.value.version }],
-      })
-      const nextVersion = result.updated?.find((item) => item.recordId === recordId)?.version ?? selectedRecordResolved.value.version + 1
-      deepLinkedRecord.value = {
-        ...selectedRecordResolved.value,
-        version: nextVersion,
-        data: { ...selectedRecordResolved.value.data, [fieldId]: payload.userIds },
-      }
-      applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
-    } catch (e: any) {
-      showError(e.message ?? wb('toast.linkedRecordsUpdateFailed', isZh.value))
-      return
-    }
   } else {
-    return
+    return saveSelectedPickerField(owner, recordId, fieldId, payload.userIds, () => {
+      applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
+    })
   }
   showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
 }
