@@ -156,7 +156,10 @@ export async function inspectGatewayResponse(
   return createGatewayInterferenceError({
     status: response.status,
     reason,
-    requestId: serverRequestIdOf(response) ?? sentRequestId,
+    // Always the id WE sent (the one the server logged, if it saw the request). A different id on
+    // the substituted page belongs to the hop that wrote it and is reported separately, labelled.
+    requestId: sentRequestId,
+    responseRequestId: serverRequestIdOf(response),
   })
 }
 

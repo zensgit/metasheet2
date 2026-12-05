@@ -185,7 +185,13 @@ export interface GatewayInterferenceError extends Error {
   /** HTTP status of the rewritten response, or 0 when the connection was reset. */
   status: number
   reason: GatewayInterferenceReason
+  /** The id this client sent with the request: the one the server logs (if it saw the request). */
   requestId: string
+  /**
+   * A DIFFERENT id a hop put on the substituted response (a gateway / proxy's own request id).
+   * Never shown as "the request id": it is labelled as the network device's, separately.
+   */
+  responseRequestId?: string
   /** ISO-8601 instant, for log correlation across time zones. */
   occurredAt: string
   cause?: unknown
@@ -201,28 +207,45 @@ export function formatLocalTimestamp(date: Date): string {
     + `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
 }
 
-export function gatewayInterferenceMessage(requestId: string, at: Date, isZh: boolean): string {
+export function gatewayInterferenceMessage(requestId: string, at: Date, isZh: boolean, responseRequestId?: string): string {
   const time = formatLocalTimestamp(at)
-  return isZh
-    ? `${GATEWAY_INTERFERENCE_COPY.zh}（时间：${time}；请求 ID：${requestId}）`
-    : `${GATEWAY_INTERFERENCE_COPY.en} (Time: ${time}; Request ID: ${requestId})`
+  const deviceId = responseRequestId && responseRequestId !== requestId ? responseRequestId : undefined
+  if (isZh) {
+    const extra = deviceId ? `；网络设备返回的 ID：${deviceId}` : ''
+    return `${GATEWAY_INTERFERENCE_COPY.zh}（时间：${time}；请求 ID：${requestId}${extra}）`
+  }
+  const extra = deviceId ? `; ID returned by the network device: ${deviceId}` : ''
+  return `${GATEWAY_INTERFERENCE_COPY.en} (Time: ${time}; Request ID: ${requestId}${extra})`
+}
+
+/** The interception sentence re-rendered in the caller's language (a view that knows its own locale). */
+export function describeGatewayInterference(error: GatewayInterferenceError, isZh: boolean): string {
+  const at = new Date(error.occurredAt)
+  return gatewayInterferenceMessage(error.requestId, Number.isNaN(at.getTime()) ? new Date() : at, isZh, error.responseRequestId)
 }
 
 export function createGatewayInterferenceError(input: {
   status: number
   reason: GatewayInterferenceReason
   requestId: string
+  responseRequestId?: string
   cause?: unknown
   at?: Date
   isZh?: boolean
 }): GatewayInterferenceError {
   const at = input.at ?? new Date()
-  const error = new Error(gatewayInterferenceMessage(input.requestId, at, input.isZh ?? isZhLocale())) as GatewayInterferenceError
+  const responseRequestId = input.responseRequestId && input.responseRequestId !== input.requestId
+    ? input.responseRequestId
+    : undefined
+  const error = new Error(
+    gatewayInterferenceMessage(input.requestId, at, input.isZh ?? isZhLocale(), responseRequestId),
+  ) as GatewayInterferenceError
   error.name = 'GatewayInterferenceError'
   error.code = GATEWAY_INTERFERENCE
   error.status = input.status
   error.reason = input.reason
   error.requestId = input.requestId
+  if (responseRequestId) error.responseRequestId = responseRequestId
   error.occurredAt = at.toISOString()
   if (input.cause !== undefined) error.cause = input.cause
   return error

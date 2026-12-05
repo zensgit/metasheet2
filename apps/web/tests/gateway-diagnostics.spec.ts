@@ -28,6 +28,7 @@ import {
   isGatewayInterferenceError,
 } from '../src/utils/networkErrors'
 import { apiFetch, apiGet } from '../src/utils/api'
+import { MultitableApiClient } from '../src/multitable/api/client'
 import { createNetworkUnavailableError } from '../src/utils/networkErrors'
 
 function res(status: number, body: string, headers: Record<string, string> = {}): Response {
@@ -78,6 +79,10 @@ describe('gateway error copy and shape', () => {
     expect(gatewayInterferenceMessage('web-abc', at, false)).toBe(
       'The request may have been blocked by a network security device. Please contact your network administrator. (Time: 2026-12-04 09:05:07; Request ID: web-abc)',
     )
+    expect(gatewayInterferenceMessage('web-abc', at, false, 'nginx-1')).toBe(
+      'The request may have been blocked by a network security device. Please contact your network administrator. (Time: 2026-12-04 09:05:07; Request ID: web-abc; ID returned by the network device: nginx-1)',
+    )
+    expect(gatewayInterferenceMessage('web-abc', at, true, 'web-abc')).toBe(gatewayInterferenceMessage('web-abc', at, true))
     expect(GATEWAY_INTERFERENCE_COPY.zh).toBe('请求可能被网络安全设备拦截，请联系网络管理员')
   })
 
@@ -148,10 +153,22 @@ describe('inspectGatewayResponse', () => {
     expect(await response.text()).toContain('Internal Server Error')
   })
 
-  it('prefers the server id on the response when it has one', async () => {
+  it('keeps the id it sent as THE request id; a different id on the page is labelled as the device\'s', async () => {
     seeServer()
-    const error = await inspectGatewayResponse(res(500, '\u0000', { 'x-request-id': 'web-response' }), 'web-sent')
-    expect(error?.requestId).toBe('web-response')
+    window.localStorage.setItem('metasheet_locale', 'zh')
+    const error = await inspectGatewayResponse(res(500, '\u0000', { 'x-request-id': 'f5-response-id' }), 'web-sent')
+    expect(error?.requestId).toBe('web-sent')
+    expect(error?.responseRequestId).toBe('f5-response-id')
+    expect(error?.message).toContain('请求 ID：web-sent；网络设备返回的 ID：f5-response-id')
+  })
+
+  it('shows a single id when the response echoed the one we sent', async () => {
+    seeServer()
+    const error = await inspectGatewayResponse(res(500, '\u0000', { 'x-request-id': 'web-sent' }), 'web-sent')
+    expect(error?.requestId).toBe('web-sent')
+    expect(error?.responseRequestId).toBeUndefined()
+    expect(error?.message).not.toContain('f5')
+    expect(error?.message.match(/web-sent/g)).toHaveLength(1)
   })
 
   it('a proxy-stamped HTML page is still interception; the echoed one is not', async () => {
@@ -330,6 +347,19 @@ describe('apiFetch integration', () => {
     vi.stubGlobal('fetch', vi.fn(async () => res(404, '<html>nope</html>', { 'content-type': 'text/html' })))
     const response = await apiFetch('/api/method-probe', { method: 'DELETE', bypassDeleteFallback: true })
     expect(response.status).toBe(404)
+  })
+
+  it('reaches the recovery-archive modal unchanged through the multitable client (NUL-padded 500 instead of a typed 503)', async () => {
+    const responses: Array<(init: RequestInit) => Response> = [
+      echo(200, '{"ok":true}'),
+      () => res(500, `Internal Server Error${'\u0000'.repeat(384)}`, { 'content-type': 'text/html' }),
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => responses.shift()!(init)))
+    await apiGet('/api/health')
+    const client = new MultitableApiClient()
+    const failure = await client.listRecoveryArchiveJobs('sheet_1').catch((error) => error)
+    expect(isGatewayInterferenceError(failure)).toBe(true)
+    expect(failure.status).toBe(500)
   })
 
   it('does not diagnose non-/api paths', async () => {
