@@ -847,8 +847,9 @@ describe('TasksView create form — optional due date', () => {
       const created = deferred<{ kind: 'ok'; id: string }>()
       h.createTask.mockReturnValueOnce(created.promise)
       const el = await mountReady()
-      await fillTitle(el, 'Already created')
+      await fillTitle(el, '  Already created  ')
       await submit(el)
+      expect(h.createTask.mock.calls[0][0].title).toBe('Already created')
       localStorage.setItem('auth_token', 'creator-b')
       created.resolve({ kind: 'ok', id: 'old-task' })
       await flush(16)
@@ -861,7 +862,33 @@ describe('TasksView create form — optional due date', () => {
     }
   })
 
-  it('a successful create from the prior account clears the current draft and keeps its pending submit locked', async () => {
+  it('keeps the new reader’s edited title and due date when the prior create succeeds after a silent switch', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'creator-a')
+    try {
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      const created = deferred<{ kind: 'ok'; id: string }>()
+      h.createTask.mockReturnValueOnce(created.promise)
+      const el = await mountReady()
+      await fillTitle(el, 'Submitted by A')
+      await submit(el)
+      localStorage.setItem('auth_token', 'creator-b')
+      await fillTitle(el, 'Draft for B')
+      await setControl(el, 'tasks-create-due-date', '2031-03-04')
+      created.resolve({ kind: 'ok', id: 'old-task' })
+      await flush(16)
+      expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Draft for B')
+      expect((shown(el, 'tasks-create-due-date') as HTMLInputElement).value).toBe('2031-03-04')
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
+      expect(h.createTask).toHaveBeenCalledTimes(1)
+      expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('a successful create from the prior account preserves the current draft and keeps its pending submit locked', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
     try {
@@ -880,7 +907,7 @@ describe('TasksView create form — optional due date', () => {
       expect(h.createTask).toHaveBeenCalledTimes(2)
       first.resolve({ kind: 'ok', id: 'old-task' })
       await flush()
-      expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('')
+      expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('B draft')
       expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
       second.resolve({ kind: 'ok', id: 'new-task' })
       await flush()

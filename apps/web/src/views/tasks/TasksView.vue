@@ -1609,13 +1609,10 @@ async function onCreate(): Promise<void> {
     })
     // Same page-moved-on guard as `onComplete`/`onReopen` below — a late org_missing here would
     // otherwise flip `orgMissingFromAction`, which the detail-page template checks FIRST (before
-    // its own states), painting the guidance block over whatever the viewer navigated to. A late
-    // 'ok' still clears the typed title (the task really was created — leaving stale text sitting
-    // in the input invites a duplicate submit next time the viewer is back on the list) and still
-    // notifies the badge bus; it just has no current list to reload.
+    // its own states). A late success still notifies the badge bus because the task was created.
     if (!peopleIdentityHolds() || reader !== peopleIdentitySwitches) {
       if (result.kind === 'ok') {
-        clearCreateForm()
+        if (newTitle.value.trim() === title) clearCreateForm()
         notifyTasksChanged()
       }
       return
