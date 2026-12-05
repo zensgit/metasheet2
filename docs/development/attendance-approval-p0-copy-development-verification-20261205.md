@@ -9,8 +9,9 @@
 旧文案说「可能自动通过」，与代码不符。代码事实（均在 `plugins/plugin-attendance/index.cjs`）：
 
 - 建单五处都把状态写成 `pending`；`approved` 只在决定事务里写（`:39414-39417`，`isFinalApproval` 与 `newStatus`）。
-- 没有流程、启用的流程零步骤、静态步骤没有审批人时，指派走兜底：`admin` 角色，加 `attendance:approve`、`attendance:admin` 两个队列（`:24673-24678`）。零步骤流程在那里通过一次就办结（`:39414` 的 `flowSteps.length === 0`）。
+- 启用的流程零步骤、静态步骤没有审批人时，指派走兜底：`admin` 角色，加 `attendance:approve`、`attendance:admin` 两个队列（`:24673-24678`）。零步骤流程在那里通过一次就办结（`:39414` 的 `flowSteps.length === 0`）。
 - 动态步骤解析不到时返回 422 `APPROVAL_DYNAMIC_ASSIGNEE_UNRESOLVED`，不兜底。
+- 「没有流程」时走兜底只对实际成立的几类：通用五类（`missed_check_in`、`missed_check_out`、`time_correction`、`leave`、`overtime`）、不带 `approvalFlowId` 的换班（`:35314-35326`，带了而流程不存在或已停用才 422）。其余没有流程会被拒：调度（`:33536-33546`，`SCHEDULE_DISPATCH_APPROVAL_FLOW_REQUIRED`）、出差（`plugins/plugin-attendance/lib/attendance-business-trip-request-adapter.cjs:21`，`APPROVAL_FLOW_REQUIRED`）、外出（配置的流程缺失或停用 `:34792-34795`；没有指定流程时启用的外勤流程不是恰好一条也被拒，`:34803-34809`，均为 `OUTDOOR_APPROVAL_FLOW_REQUIRED`）。
 - 调度（`schedule_dispatch`）零步骤是范围原生形态：跳过逐节点指派核对，改按调度范围判（`:39382-39394`）；全权管理员直接放行（`:33500-33501`），其余人按排班范围判（`:33502-33512`）。决定人资格的入口在 `:36450-36547`，其中排班范围一支允许只有排班范围的人进入。
 
 新增纯函数模块 `apps/web/src/views/attendance/attendanceApprovalWarningCopy.ts`，返回 `[en, zh]`，供 `tr(en, zh)` 展开使用：
@@ -76,7 +77,32 @@
 - 新 spec 用 `toBe` 钉全文：通用与调度的零步骤、通用与调度的空审批人（中英各一）；并从 `approvalCenterLabels` 的中英表取 `attendanceBody` 钉全文，英文不含 `not counted`。
 - 决定登记行里的括号改为「调度类型另要排班范围覆盖，考勤管理员除外」。
 
-## 6. 没做的
+更正：第三个提交的提交信息有两处说法不准。（1）「零步骤提示现在说考勤管理员不需要排班范围」：零步骤那句在第二个提交里已有管理员一支，第三个提交只改了中文措辞；（2）「钉了六句」：实为四句中英共八条。提交不改写，以本节为准。
+
+## 6. 第四轮（门审 PASS_WITH_NITS 后）
+
+门审两条 P3 都在管理指南：指南的新文字没有正向测试（把引句改成「会直接通过」、把问答改成「会，直接批准」，spec 仍全绿）；指南只讲通用零步骤，漏了调度的例外（零步骤调度只核调度范围，`:39381-39394`、`:33500-33512`，只持 `attendance:approve` 而没有排班范围的人会被拒，所以「在兜底队列里通过一次就办结」对调度不成立）。本轮在第三轮之上另加一个提交：
+
+- 指南「审批步骤」一条：英文里引的页面警告改引英文原句（`noStepsWarningCopy('leave')[0]`）；中英各加调度的页面警告一句，并在静态步骤兜底那句之后加「调度申请除考勤管理员外，处理人还要排班范围覆盖该调度」。
+- 指南「请假示例」一条：英文里引的页面警告改引英文原句；中文不动。
+- 指南问答的答：在「在那里通过一次就办结」之后加调度例外一句（无步骤时由考勤管理员，或能审批考勤申请且排班范围覆盖该调度的人处理；有步骤时除考勤管理员外还要排班范围覆盖）。问不动。
+- 新 spec 钉住以上三条：按 `path` 与问句找条目，不按下标；步骤一条钉中英引句原文与调度例外句；请假示例钉通用一句；问答的答中英 `toBe` 钉全文。
+- 模块里调度空审批人一句的中文语序改为「……调度申请除考勤管理员外，还要求处理人的排班范围覆盖该调度。」（英文不动），spec 的 `toBe` 同改。
+- 限定语：模块头注与 §1.1 原先写「没有流程时走考勤兜底分配」，改成只对实际成立的几类。通用五类与不带 `approvalFlowId` 的换班（`:35314-35326`）在没有流程时走兜底；调度（`:33536-33546`）、出差（`plugins/plugin-attendance/lib/attendance-business-trip-request-adapter.cjs:21`）、外出（配置的流程缺失或停用 `:34792-34795`；没有指定流程时启用的外勤流程不是恰好一条，`:34803-34809`）没有流程时会被拒。这里与任务文的设想有一处不同：任务文把「未配置流程的外出」列为走兜底，但 `:34803-34809` 在没有指定流程且启用的外勤流程不是恰好一条时同样抛 `OUTDOOR_APPROVAL_FLOW_REQUIRED`，故按代码把外出整体归入「会被拒」。
+
+读数（按 `assertionResults` 逐条数）：
+
+| 项 | 读数 |
+|---|---|
+| 新 spec、两个改过的 spec、`attendance-approval-steps`、`attendanceAdminGuide`、`attendance-token-ratchet`、`templateCenterI18n`、`attendance-approval-option-hint` | 8 个文件，passed 212 / failed 0 / pending 0 / skipped 0 |
+| `attendance-web-guard-workflow`、`run-required-web-tests-shape`、`attendance-report-calendar-view`、`attendance-import-ops-summary` | 4 个文件，passed 55 / failed 0 / pending 0 / skipped 0 |
+| `vue-tsc --noEmit -p tsconfig.app.json` | 退出码 0，无输出 |
+| `scripts/ops/attendance-verify-zh-copy-contract.mjs` | PASS，退出码 0 |
+| `scripts/ops/required-web-lane-token-manifest.mjs`（不带 `--write`） | MANIFEST MATCHES（673 个 token） |
+| 突变 M6（临时拷贝里把步骤一条的中文引句改成「未配置任何步骤——该类型申请会直接通过。」） | 新 spec 红 1 条（passed 26 / failed 1）；`attendanceAdminGuide.spec.ts` 仍绿（9 passed），该 spec 不钉这些字句 |
+| 突变 M7（临时拷贝里把问答的答改成 `Yes. The request is approved at once.` / `会。申请直接批准。`） | 新 spec 红 1 条（passed 26 / failed 1）；`attendanceAdminGuide.spec.ts` 仍绿（9 passed） |
+
+## 7. 没做的
 
 - P0 (2)「当前生效」标记：等默认审批目录的流程绑定修复落 main 后另片处理，本片不碰。
 - 没有改任何后端行为，也没有把任何提示改成阻断保存。

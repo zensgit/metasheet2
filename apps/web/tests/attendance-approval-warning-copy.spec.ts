@@ -122,7 +122,7 @@ describe('attendance approval warning copy: exact wording', () => {
   it('pins the schedule dispatch empty-approver sentence (attendance admins need no scheduling scope)', () => {
     const [en, zh] = emptyApproverStepWarningCopy('schedule_dispatch')
     expect(en).toBe('This step has no approver — it does not auto-pass. This step goes to the attendance fallback queue; for schedule dispatch requests, anyone other than an attendance admin must also have a scheduling scope that covers the dispatch.')
-    expect(zh).toBe('本步骤未配置审批人——不会自动通过，这一步会进入考勤兜底审批；调度申请除考勤管理员外，处理人还要求排班范围覆盖该调度。')
+    expect(zh).toBe('本步骤未配置审批人——不会自动通过，这一步会进入考勤兜底审批；调度申请除考勤管理员外，还要求处理人的排班范围覆盖该调度。')
   })
 
   it('pins the approval-center attendance entry card body in both languages', () => {
@@ -149,5 +149,40 @@ describe('AttendanceView.vue wiring of the approval hints', () => {
   it('never says a missing step may auto-pass', () => {
     expect(source).not.toContain('可能自动通过')
     expect(source).not.toContain('may auto-pass')
+  })
+})
+
+describe('admin guide wording of the approval notes', () => {
+  const approvals = attendanceGuideTopics.find(topic => topic.id === 'approvals')!
+  const stepNote = (pathEn: string) => {
+    const hits = approvals.steps.filter(step => step.path[0] === pathEn)
+    expect(hits.length).toBe(1)
+    return hits[0].detail
+  }
+
+  it('the approval-steps note quotes the page warnings and the dispatch exception', () => {
+    const [en, zh] = stepNote('Admin → Approval flows → steps')
+    const generic = noStepsWarningCopy('leave')
+    const dispatch = noStepsWarningCopy('schedule_dispatch')
+    expect(en).toContain(`The page warns "${generic[0]}" when there are no steps.`)
+    expect(en).toContain(`For schedule dispatch the page warns "${dispatch[0]}" instead.`)
+    expect(en).toContain('For schedule dispatch, anyone other than an attendance admin also needs a scheduling scope that covers the dispatch.')
+    expect(zh).toContain(`页面警告「${generic[1]}」`)
+    expect(zh).toContain(`调度申请的页面警告是「${dispatch[1]}」。`)
+    expect(zh).toContain('调度申请除考勤管理员外，处理人还要排班范围覆盖该调度。')
+  })
+
+  it('the leave example quotes the generic page warning in both languages', () => {
+    const [en, zh] = stepNote('Example: leave goes to the direct manager')
+    const generic = noStepsWarningCopy('leave')
+    expect(en).toContain(`The page warning "${generic[0]}" does not approve the request by itself.`)
+    expect(zh).toContain(`页面警告「${generic[1]}」本身不会把申请批掉。`)
+  })
+
+  it('the FAQ answer is pinned word for word, including the schedule dispatch exception', () => {
+    const hits = approvals.faqs.filter(faq => faq.q[0] === 'Does a flow with no steps approve requests by itself?')
+    expect(hits.length).toBe(1)
+    expect(hits[0].a[0]).toBe('No. The request is stored as pending and goes to the attendance fallback queue (the admin role and the attendance:approve and attendance:admin queues); one approval there finishes it. Schedule dispatch is the exception: with no steps it is decided by attendance admins, or by people who can approve attendance requests and whose scheduling scope covers the dispatch; with steps, anyone other than an attendance admin also needs that scheduling scope. A static step with nobody named goes to the same queue. Dynamic steps that cannot be resolved are rejected instead.')
+    expect(hits[0].a[1]).toBe('不会。申请保存为待处理，进入考勤兜底审批（管理员角色，以及 attendance:approve 和 attendance:admin 的队列），在那里通过一次就办结。调度申请例外：没有步骤时由考勤管理员，或能审批考勤申请且排班范围覆盖该调度的人处理；有步骤时，除考勤管理员外，处理人还要排班范围覆盖该调度。静态步骤没有点名的人时进入同一个队列。解析不了的动态步骤会被拒绝。')
   })
 })
