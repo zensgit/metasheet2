@@ -808,6 +808,11 @@ async function computeExternalWritePlan(input = {}) {
   // writer strips them anyway, so a difference there alone would plan an update that writes nothing — every run
   // (churn, a version bump each apply). Every other target answers nothing and the diff is byte-identical.
   const diffFields = await valueDiffFields(dataSourceWrites, targetConfig)
+  // T-77 review P2: the same writable fields, as the machine write-back columns the write-source will strip. A NEW row
+  // whose every non-key field is one of them is left with nothing but its key after that strip, and the write-source
+  // does not insert it (insertRows, isMachineOnlyAfterStrip) — so the preview counts it as a skip, never as an add,
+  // and the confirmation token is minted on the counts the apply will report. Empty for every other target.
+  const machineFields = new Set(targetConfig.writableFields.filter((field) => !diffFields.includes(field)))
   const seenTargetKeyIdentities = new Set()
   for (const sourceRecord of sourceRead.records) {
     const transformed = transformRecord(sourceRecord, pipeline.fieldMappings || [])
@@ -860,12 +865,20 @@ async function computeExternalWritePlan(input = {}) {
       input.dataSourceOwnerPrincipal,
     )
     const existingRows = Array.isArray(lookup && lookup.data) ? lookup.data : []
-    const decision = classifyExisting({
+    const writeRow = writeRowFromRecord(transformed.value, targetConfig)
+    let decision = classifyExisting({
       existingRows,
       targetRecord: transformed.value,
       writableFields: diffFields,
     })
-    const writeRow = writeRowFromRecord(transformed.value, targetConfig)
+    let machineOnly = false
+    if (decision === 'add' && machineFields.size > 0) {
+      const nonKeyFields = Object.keys(writeRow).filter((field) => !targetConfig.keyFields.includes(field))
+      if (nonKeyFields.length > 0 && nonKeyFields.every((field) => machineFields.has(field))) {
+        decision = 'skip'
+        machineOnly = true
+      }
+    }
     counts[decision] += 1
     counts.planned += 1
     if (decision === 'held') rowErrorTypes.push('ambiguous_target_key')
@@ -877,6 +890,7 @@ async function computeExternalWritePlan(input = {}) {
     })
     rowFingerprints.push({
       status: decision,
+      ...(machineOnly ? { reason: 'machine_writeback_columns_only' } : {}),
       key: keyFingerprint,
       target: hashJson({
         key,

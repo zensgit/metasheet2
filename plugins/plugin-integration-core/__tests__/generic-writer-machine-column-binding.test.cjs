@@ -580,7 +580,7 @@ test('D-05 C6 end to end (dry-run -> apply) on a REGISTERED sheet: a NEW row who
   const sourceRows = [{ k: 'idem-new', d: '2026-12-31' }]
   const tokenStore = memoryTokenStore()
   const plan = await c6.dryRunExternalWrite(c6Input({ system: aliasSystem(), records: world.records, sourceRows, tokenStore }))
-  assert.equal(plan.counts.add, 1, 'the plan proposes an add (the strip happens at write time)')
+  assert.deepEqual({ add: plan.counts.add, skip: plan.counts.skip }, { add: 0, skip: 1 }, 'the preview already counts it as a skip')
   const applied = await c6.applyExternalWrite({ ...c6Input({ system: aliasSystem(), records: world.records, sourceRows, tokenStore }), dryRunToken: plan.dryRunToken, applyUser: 'owner_d2r2', runId: 'run_d2r2_c6e' })
   assert.deepEqual({ written: applied.counts.written, add: applied.counts.add, skip: applied.counts.skip, failed: applied.counts.failed }, { written: 0, add: 0, skip: 1, failed: 0 })
   assert.equal(callsNamed(world.calls, 'createRecord').length, 0, 'zero inserted')
@@ -596,6 +596,25 @@ test('D-05 C6 end to end (dry-run -> apply) on a REGISTERED sheet: a NEW row who
   assert.equal(world.store.length, 1)
   assert.equal(Object.prototype.hasOwnProperty.call(world.store[0].data, PHYS[MACHINE]), false, 'machine column stripped')
   assert.ok((applied2.provenanceEvents || []).some((event) => event && event.attrs && event.attrs.writePerformed === true))
+})
+
+test('D-06 C6 preview = apply on a MIXED batch (REGISTERED sheet): one new row with only its key besides the machine column, one with a real field — the dry-run reports add 1 / skip 1, the token is minted on those counts, and the apply reports the same add 1 / skip 1 / written 1 with one insert', async () => {
+  const world = createRecords({ rows: [] })
+  const sourceRows = [{ k: 'idem-only', d: '2026-12-31' }, { k: 'idem-real', m: 'M-REAL', d: '2026-12-31' }]
+  const tokenStore = memoryTokenStore()
+  const plan = await c6.dryRunExternalWrite(c6Input({ system: aliasSystem(), records: world.records, sourceRows, tokenStore }))
+  assert.deepEqual({ add: plan.counts.add, skip: plan.counts.skip, update: plan.counts.update, held: plan.counts.held }, { add: 1, skip: 1, update: 0, held: 0 }, 'the preview the operator confirms')
+  assert.equal(typeof plan.dryRunToken, 'string', 'a confirmation token was minted')
+  const [tokenRecord] = Array.from(tokenStore.map.values())
+  assert.ok(tokenRecord, 'the token record is stored')
+  assert.deepEqual({ add: tokenRecord.counts.add, skip: tokenRecord.counts.skip }, { add: 1, skip: 1 }, 'the token binds the corrected counts')
+  const applied = await c6.applyExternalWrite({ ...c6Input({ system: aliasSystem(), records: world.records, sourceRows, tokenStore }), dryRunToken: plan.dryRunToken, applyUser: 'owner_d2r2', runId: 'run_d2r2_c6g' })
+  assert.deepEqual({ add: applied.counts.add, skip: applied.counts.skip, written: applied.counts.written, failed: applied.counts.failed }, { add: 1, skip: 1, written: 1, failed: 0 }, 'apply reports what the preview said')
+  assert.equal(callsNamed(world.calls, 'createRecord').length, 1)
+  assert.deepEqual(world.store.map((row) => row.data[PHYS.idempotencyKey]), ['idem-real'])
+  // REGRESSION: on a NON-stock-prep target the same batch previews two adds (byte-identical planner).
+  const other = await c6.dryRunExternalWrite(c6Input({ system: aliasSystem(), records: createRecords({ rows: [] }).records, probe: probeOf(NOT_REGISTERED), sourceRows }))
+  assert.deepEqual({ add: other.counts.add, skip: other.counts.skip }, { add: 2, skip: 0 })
 })
 
 // ── F5: an unreadable version ────────────────────────────────────────────────────────────────────
