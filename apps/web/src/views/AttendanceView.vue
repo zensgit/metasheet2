@@ -902,6 +902,17 @@
                   <span>{{ tr('In', '入') }}: {{ formatDateTime(item.requested_in_at) }}</span>
                   <span>{{ tr('Out', '出') }}: {{ formatDateTime(item.requested_out_at) }}</span>
                 </div>
+                <div
+                  v-if="attendanceRequestDecisionTimes(item).length"
+                  class="attendance__request-meta"
+                  data-attendance-request-decision-times
+                >
+                  <span
+                    v-for="decision in attendanceRequestDecisionTimes(item)"
+                    :key="decision.kind"
+                    :data-attendance-request-decision="decision.kind"
+                  >{{ requestDecisionTimeLabel(decision.kind) }}: {{ formatDateTime(decision.at) }}</span>
+                </div>
                 <div class="attendance__request-actions" v-if="item.status === 'pending'">
                   <button v-if="!isFocusedAttendanceRequest(item)" class="attendance__btn" @click="cancelRequest(item.id, item.request_type)">{{ tr('Cancel', '取消') }}</button>
                   <template v-if="canReviewAttendanceRequest(item)">
@@ -10796,6 +10807,10 @@ import {
 } from './attendance/halfDayLeaveHelper'
 import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from './attendance/rulesMeContract'
 import { canReviewAttendanceRequestRow } from './attendance/attendanceRequestReviewEntitlement'
+import {
+  attendanceRequestDecisionTimes,
+  type AttendanceRequestDecisionKind,
+} from './attendance/attendanceRequestDecisionTime'
 import { shouldRevealOverviewRequestTools } from './attendance/attendanceOverviewRequestReveal'
 import { usePlugins } from '../composables/usePlugins'
 import { apiFetch as sendApiFetch } from '../utils/api'
@@ -11177,6 +11192,10 @@ interface AttendanceRequest {
   reason?: string | null
   status: string
   metadata?: Record<string, any>
+  // Raw row column (the list API spreads the row): the last terminal transition's instant. The
+  // decision time shown in the list comes from attendanceRequestDecisionTimes(), which prefers
+  // metadata.resolution.resolvedAt because cancelling overwrites this column.
+  resolved_at?: string | null
   // Navigability audit fix 2: the backend's `mapAttendanceRequestRow` spreads the raw
   // `attendance_requests` row (`{ ...row }`) before shaping the response, so `user_id` has always
   // been present on the wire — just not previously declared here. Used to decide row-level
@@ -17942,6 +17961,15 @@ function requestDecisionCommentText(item: AttendanceRequest): string {
       ?? metadata.rejection_comment
       ?? metadata.rejectComment
   )
+}
+
+function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
+  switch (kind) {
+    case 'approved': return tr('Approved at', '审批通过时间')
+    case 'rejected': return tr('Rejected at', '驳回时间')
+    case 'revoked': return tr('Revoked at', '撤销时间')
+    default: return tr('Cancelled at', '取消时间')
+  }
 }
 
 function requestDecisionCommentLabel(item: AttendanceRequest): string {
