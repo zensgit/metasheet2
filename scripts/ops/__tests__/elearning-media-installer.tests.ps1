@@ -55,8 +55,8 @@ try {
   $mcliExit = 1
   Assert-That (!(Invoke-Mcli -Arguments @('admin','info','elearnlocal'))) 'mcli failure lost.'
 
-  # Exercise a real native child's actual stdin bytes and the private response
-  # check. Changing PowerShell's normal pipe encoding must not change the bytes.
+  # Check actual bytes consumed by a native subprocess even if PowerShell's
+  # default pipeline encoding has a preamble. Never put the secret in argv.
   $childPath=Join-Path $temp 'fixture-mcli.cjs'
   [IO.File]::WriteAllText($childPath,@'
 const fs = require('node:fs')
@@ -72,9 +72,7 @@ process.exitCode = mode === 'fail' ? 1 : 0
   try {
     $OutputEncoding = [Text.Encoding]::Unicode
     foreach ($mode in @('ok','wrong','fail')) {
-      $cmd = [Diagnostics.ProcessStartInfo]::new($nodePath,('fixture-mcli.cjs '+$mode))
-      $cmd.WorkingDirectory = $temp
-      $verified = Add-ScopedSiloUser $cmd 'app123' ('a' * 64)
+      $verified = Add-ScopedSiloUser $nodePath @($childPath,$mode) 'app123' ('a' * 64)
       Assert-That ($verified -eq ($mode -ceq 'ok')) 'Native scoped credential transport or acknowledgement changed.'
     }
   } finally { $OutputEncoding = $wireEncodingWas }
