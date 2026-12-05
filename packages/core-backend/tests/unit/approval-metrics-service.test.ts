@@ -420,7 +420,13 @@ describe('ApprovalMetricsService', () => {
       // JavaScript normalizes these, and PostgreSQL would refuse them as typed: never passed through.
       expect(metricsBoundParam('2025-02-29T00:00:00.999999Z')).toBe('2025-03-01T00:00:00.999Z')
       expect(metricsBoundParam('2026-04-25T24:00:00.000000Z')).toBe('2026-04-26T00:00:00.000Z')
-      expect(metricsBoundParam('0000-12-31T23:00:00.999999Z')).toBe('0000-12-31T23:00:00.999Z')
+      // Surrounding spaces are trimmed (the HTTP routes trim already; direct callers may not).
+      expect(metricsBoundParam(' 2026-04-25T15:59:59.999999Z ')).toBe('2026-04-25T15:59:59.999999Z')
+      expect(metricsBoundParam(' 2026-04-25T15:59:59.999Z ')).toBe('2026-04-25T15:59:59.999Z')
+      // Years PostgreSQL cannot read are dropped like any unreadable bound, never sent to fail the query.
+      expect(metricsBoundParam('0000-12-31T23:00:00.999999Z')).toBeNull()
+      expect(metricsBoundParam('0000-12-31T23:00:00.999Z')).toBeNull()
+      expect(metricsBoundParam('+010000-01-01T00:00:00Z')).toBeNull()
       expect(metricsBoundParam('not-a-date')).toBeNull()
       expect(metricsBoundParam('')).toBeNull()
       expect(metricsBoundParam(undefined)).toBeNull()
