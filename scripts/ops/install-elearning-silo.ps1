@@ -214,29 +214,28 @@ function Invoke-Mcli([string[]]$Arguments) {
   return ($LASTEXITCODE -eq 0)
 }
 
-# mcli reads exactly one line and includes the key it received in its JSON
-# response. Write raw ASCII without a PowerShell pipe, BOM, or console encoding.
-function Add-ScopedSiloUser([Diagnostics.ProcessStartInfo]$StartInfo,[string]$AccessKey,[string]$Secret) {
-  $StartInfo.UseShellExecute = $false
-  $StartInfo.CreateNoWindow = $true
-  $StartInfo.RedirectStandardInput = $true
-  $StartInfo.RedirectStandardOutput = $true
-  $StartInfo.RedirectStandardError = $true
-  $child = [Diagnostics.Process]::Start($StartInfo)
+# WinPS 5's native stdin wrapper can prepend a BOM before the first byte.
+# Node discards any preamble on this JSON input and sends exact ASCII bytes to
+# mcli. Never expose the raw response: it echoes the credential it received.
+function Add-ScopedSiloUser([string]$Program,[string[]]$Arguments,[string]$AccessKey,[string]$Secret) {
+  $source = @'
+const fs = require('node:fs')
+const { spawnSync } = require('node:child_process')
+try {
+  const input = JSON.parse(fs.readFileSync(0, 'utf8').trim())
+  const child = spawnSync(input.exe, input.args, { input: Buffer.from(input.secret + '\n', 'ascii'), windowsHide: true })
+  if (child.status !== 0) process.exit(1)
+  const reply = JSON.parse(child.stdout.toString('utf8'))
+  if (reply.status !== 'success' || reply.accessKey !== input.access || reply.secretKey !== input.secret) process.exit(1)
+} catch { process.exitCode = 1 }
+'@
+  $previous = $OutputEncoding
   try {
-    $output = $child.StandardOutput.ReadToEndAsync()
-    $errors = $child.StandardError.ReadToEndAsync()
-    $bytes = [Text.Encoding]::ASCII.GetBytes($Secret + "`n")
-    $stdin = $child.StandardInput.BaseStream
-    $stdin.Write($bytes,0,$bytes.Length)
-    $stdin.Close()
-    $child.WaitForExit()
-    [void]$errors.GetAwaiter().GetResult()
-    $json = $output.GetAwaiter().GetResult()
-    if ($child.ExitCode -ne 0) { return $false }
-    try { $reply = $json | ConvertFrom-Json -ErrorAction Stop } catch { return $false }
-    return ($reply.status -ceq 'success' -and $reply.accessKey -ceq $AccessKey -and $reply.secretKey -ceq $Secret)
-  } finally { $child.Dispose() }
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    @{exe=$Program;args=$Arguments;access=$AccessKey;secret=$Secret} |
+      ConvertTo-Json -Compress | & $nodePath -e $source *> $null
+    return ($LASTEXITCODE -eq 0)
+  } finally { $OutputEncoding = $previous }
 }
 
 # Use the installed production provider and pinned host CA, with the scoped backend
@@ -552,11 +551,8 @@ try {
     [IO.File]::WriteAllText($policyFile, ($policy | ConvertTo-Json -Depth 8), $utf8)
     if (!(Invoke-Mcli -Arguments @('mb','--ignore-existing',"elearnlocal/$bucket"))) { throw 'Unable to initialize the private video bucket.' }
     if (!(Invoke-Mcli -Arguments @('admin','policy','create','elearnlocal','metasheet-video',$policyFile))) { throw 'Unable to create the scoped media policy.' }
-    # Use the known state root as working directory so all CLI arguments other
-    # than the validated hex account name are constant. No secret is in argv.
-    $userCommand = [Diagnostics.ProcessStartInfo]::new($mcli,("--config-dir mcli --json admin user add elearnlocal " + $keys.access))
-    $userCommand.WorkingDirectory = $state
-    if (!(Add-ScopedSiloUser $userCommand $keys.access $keys.secret)) { throw 'Unable to provision and verify the scoped application credentials.' }
+    $userArgs = @('--config-dir',(Join-Path $state 'mcli'),'--json','admin','user','add','elearnlocal',$keys.access)
+    if (!(Add-ScopedSiloUser $mcli $userArgs $keys.access $keys.secret)) { throw 'Unable to provision and verify the scoped application credentials.' }
     if (!(Invoke-Mcli -Arguments @('admin','policy','attach','elearnlocal','metasheet-video','--user',$keys.access))) { throw 'Unable to grant the scoped media policy.' }
     $volume = Read-SiloVolumeIdentity $state
     Write-PrivateText (Join-Path $state 'initialized') ($volume | ConvertTo-Json) @{$localServiceSid='Read'}
