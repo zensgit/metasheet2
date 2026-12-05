@@ -105,6 +105,28 @@ describe('mounted report range entries and response ownership', () => {
   })
   afterEach(() => { app?.unmount(); app = undefined; container.remove(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
+  it('shows zero, missing data and nonzero minutes distinctly in the work column', async () => {
+    const metrics = [
+      { work_minutes: 0 }, { work_minutes: '0' }, {}, { work_minutes: null },
+      { work_minutes: '' }, { work_minutes: '  ' }, { work_minutes: 'invalid' }, { work_minutes: 45 },
+    ]
+    const items = metrics.map((metric, index) => ({
+      id: `minutes-${index}`,
+      work_date: `2026-10-${String(index + 1).padStart(2, '0')}`,
+      status: 'normal',
+      ...metric,
+    }))
+    intercept = url => url.includes('/records?') ? Promise.resolve(response({ items, total: items.length })) : undefined
+    await mount()
+
+    const table = recordsBody().closest('table')!
+    const column = Array.from(table.tHead!.rows[0].cells).findIndex(cell => cell.textContent?.trim() === 'Work (min)')
+    expect(column).toBeGreaterThanOrEqual(0)
+    expect(Array.from(table.tBodies[0].rows, row => row.cells[column].textContent?.trim())).toEqual([
+      '0', '0', '--', '--', '--', '--', '--', '45',
+    ])
+  })
+
   it.each(['top', 'request', 'next', 'csv', 'xlsx', 'org'])(
     '%s rejects missing dates before HTTP, clearing data, changing page or success status', async entry => {
       await mount()

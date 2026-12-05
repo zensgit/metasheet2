@@ -167,6 +167,9 @@
           >
             {{ formatStatus(workbenchRecordStatus) }}
           </span>
+          <small v-if="workbenchAdjustmentLabel" class="attendance__field-hint" data-attendance-adjustment>
+            {{ workbenchAdjustmentLabel }}
+          </small>
           <small
             v-if="refreshingAfterPunch"
             class="attendance__field-hint"
@@ -586,6 +589,7 @@ const props = defineProps<{
   punchOutdoorNoteDraft: string
   workbenchStatusDescription: string
   workbenchRecordStatus: string | null
+  workbenchAdjustmentLabel?: string
   workbenchFocusDateLabel: string | null
   workbenchWorkMinutes: number
   workbenchLateEarlyLabel: string

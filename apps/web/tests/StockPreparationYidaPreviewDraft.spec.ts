@@ -105,10 +105,9 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(q<HTMLTextAreaElement>('rows').value).toContain('SYN-P1')
     expect(q<HTMLSelectElement>('allocation-mode').value).toBe('equal_integer')
     expect(q<HTMLTextAreaElement>('allocation-projects').value).toBe('SYN-P1\nSYN-P2')
-    // Re-validation: no test outcome, no preview, nothing to save, the acknowledgement unchecked, credentials empty.
+    // Restored fields still require a fresh connection test and preview before saving.
     expect(absent('connection-result')).toBe(true)
     expect(absent('result')).toBe(true)
-    expect(q<HTMLInputElement>('ack').checked).toBe(false)
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
     for (const key of Object.keys(secrets)) expect(q<HTMLInputElement>(key).value).toBe('')
     expect(q('draft-credentials').textContent).toContain('凭据不随草稿保存')
@@ -165,7 +164,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
     await click('run')
     await type('review', 'SYN-REVIEW')
-    const ack = q<HTMLInputElement>('ack'); ack.checked = true; ack.dispatchEvent(new Event('change')); await flush()
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
     fetchSpy.mockResolvedValueOnce(json({ ...ready(), status: 'initialized', draft: metadata }, 201))
     fetchSpy.mockResolvedValueOnce(json({ commandId: command, discarded: true }))
     await click('save-submit'); await flush()

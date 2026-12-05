@@ -20224,6 +20224,22 @@ export interface components {
             frozen: boolean;
         };
         AttendanceRecord: {
+            /** @description Approved punch requests for this employee and work date in the records and calendar views. Requested times are historical and may differ from the current effective punches. */
+            approvedPunchCorrections?: {
+                /** Format: uuid */
+                requestId: string;
+                /** @enum {string} */
+                requestType: "missed_check_in" | "missed_check_out" | "time_correction";
+                /** Format: date-time */
+                requestedInAt: string | null;
+                /** Format: date-time */
+                requestedOutAt: string | null;
+            }[];
+            /**
+             * Format: uuid
+             * @description ID of the most recent administrator result edit for this record, when available in the records and calendar views.
+             */
+            latestManualResultEditId?: string | null;
             attendanceTimeContext?: components["schemas"]["AttendanceStoredTimeContext"];
             /** @enum {string} */
             timezone_source?: "system_default" | "trip" | "employee_override" | "calculation_group" | "legacy_record";
