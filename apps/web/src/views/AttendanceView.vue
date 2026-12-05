@@ -10791,7 +10791,7 @@ import {
   applyAdminPageContentSearch,
   clearAdminPageContentSearch,
 } from './attendance/adminPageContentSearch'
-import { presentRecordInstantClock, presentRecordReportCell } from './attendance/recordReportPresentation'
+import { formatRecordWorkMinutes, presentRecordInstantClock, presentRecordReportCell } from './attendance/recordReportPresentation'
 import { createAttendanceServerClock, ATTENDANCE_CLOCK_RESAMPLE_MS } from './attendance/attendanceServerClock'
 import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './attendance/attendanceCurrentTimeContext'
 import { attendanceDayTimezoneLabel, parseAttendanceDayTimeContext, type AttendanceDayTimeContext } from './attendance/attendanceDayTimeContext'
@@ -19058,7 +19058,7 @@ function formatRecordReportCell(record: AttendanceRecord, field: AttendanceRecor
     case 'rest_days':
       return isWorkday ? '0' : '1'
     case 'work_duration':
-      return formatRecordMinutes(record.work_minutes)
+      return formatRecordWorkMinutes(record.work_minutes)
     case 'business_trip_duration':
       return formatRecordMinutes(recordMetaMinutes(record, ['business_trip_minutes', 'businessTripMinutes', 'businessTripDuration']))
     case 'outing_duration':
