@@ -17,7 +17,7 @@
 
 安装器负责本机专用服务、私有桶、云课堂应用账号、HTTPS 信任和视频配额。已有外部 S3 存储的站点继续使用原来的桶。已存在但配置不完整的服务需要先由管理员辨认，避免把已有课程指向另一个空桶。
 
-默认数据根目录为 `%ProgramData%\MetaSheet\CloudClassroomMedia`，其中的 `data` 保存视频对象，PostgreSQL 保存课程与视频对象的关联。没有已有配额时，默认每段视频上限 128 MiB，每个组织 5 GiB。已有管理员账号以外的 PM2 身份时，直接调用 `scripts\ops\install-elearning-minio.ps1` 并指定 `-AppRoot`、`-PayloadRoot` 和 `-BackendIdentity`，确保服务可以读取专用 CA 和媒体配置。若脚本返回 2，存储已配置，需要由原 PM2 服务账号加载应用环境并重启后端。打开课程完成一次上传和播放后再交给老师使用。
+默认数据根目录为 `%ProgramData%\MetaSheet\CloudClassroomMedia`，其中的 `data` 保存视频对象，PostgreSQL 保存课程与视频对象的关联。首次安装默认每段视频上限 100 MiB，每个组织 5 GiB，沿用已配置的正整数配额。调高单段上限时，还需给反向代理的 `client_max_body_size` 预留表单开销。已有管理员账号以外的 PM2 身份时，直接调用 `scripts\ops\install-elearning-minio.ps1` 并指定 `-AppRoot`、`-PayloadRoot` 和 `-BackendIdentity`，确保服务可以读取专用 CA 和媒体配置。若脚本返回 2，存储已配置，需要由原 PM2 服务账号加载应用环境并重启后端。打开课程完成一次上传和播放后再交给老师使用。
 
 ## 升级和恢复
 
