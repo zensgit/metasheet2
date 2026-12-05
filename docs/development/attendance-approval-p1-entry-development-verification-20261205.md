@@ -19,14 +19,16 @@
 ### 3. 考勤行的类型与进度（桌面表格与手机卡片）
 - `apps/web/src/views/approval/attendanceRowDisplay.ts`（新）：`isAttendanceApprovalRow`（与原 `isAttendanceApproval` 同判据，原函数改为转调）、`attendanceTypeTagText`、`stepProgressDisplay`。
 - 类型标签：考勤行在标题旁显示「考勤 · <subject.label>」（无 label 时只显示「考勤」；英文 `Attendance · …`），`data-testid="approval-attendance-type-tag"`。`subject.label` 由考勤插件写入中心表（`subject_snapshot.label`）。桌面在 `ApprovalCenterTable.vue` 标题列，手机在 `ApprovalMobileList.vue` 元信息行。
-- 步数基数：考勤写中心表时 `currentStep: 0`（`plugins/plugin-attendance/index.cjs` 的 `upsertAttendanceApprovalInstance` 载荷，约 24773 行），平台引擎的 `current_step` 来自 `ApprovalGraphExecutor.stepIndexForNode`（`index + 1`，约 1848-1850 行），即从 1 起。因此只对考勤行显示 `currentStep + 1`；平台行一字不变（含 0 仍显示 0）。`totalSteps` 为 0 的考勤行显示「兜底审批」/`Fallback queue`，不显示「第 0/0 步」。手机卡片原本没有步数展示，本片没有新增。
-- `ApprovalCenterTable.vue` 的 `stepProgressText` 移入 helper；`tests/templateCenterI18n.spec.ts` 里该文件的 ternary 钉数 2 改为 1，并为新 helper 登记 `ternary: 4`。
+- 步数基数：考勤写中心表时 `currentStep: 0`（`plugins/plugin-attendance/index.cjs` 的 `upsertAttendanceApprovalInstance` 载荷，约 24773 行），平台引擎的 `current_step` 来自 `ApprovalGraphExecutor.stepIndexForNode`（`index + 1`，约 1848-1850 行），即从 1 起。因此只对考勤行显示 `currentStep + 1`；平台行一字不变（含 0 仍显示 0）。考勤插件写中心表时总步数下限为 1（`plugins/plugin-attendance/index.cjs`），无流程的申请在列表里显示「第 1/1 步」，列表不另作区分；`totalSteps <= 0` 的考勤行造不出来，输出与平台行相同（不 +1）。手机卡片原本没有步数展示，本片没有新增。
+- `ApprovalCenterTable.vue` 的 `stepProgressText` 移入 helper；`tests/templateCenterI18n.spec.ts` 里该文件的 ternary 钉数 2 改为 1，并为新 helper 登记 `ternary: 3`，条目按路径排序放在 `approvalNewLabels.ts` 之后。
 
 ## 测试与登记
-- 新 spec `apps/web/tests/approval-center-attendance-entry.spec.ts`（20 例）：探测 200 显示 / 403、500、401、网络错不显示且不重试；会话为平台管理员但探测 403 不显示；会话非管理员但探测 200 显示；点击入口的路由 push；筛选带与不带 `workflowKey`、计数与清空、导出查询带 `workflowKey`；考勤行标签与「第 1/2 步」、无 label、平台行不变（含 0）、零步骤兜底、英文、点行仍跳考勤页。
-- 登记：`apps/web/scripts/run-required-web-tests.sh`（token `approval-center-attendance-entry`，字母序在 `approval-center` 之后，附注释）、`run-required-web-tests.tokens`（`--write` 重出，不带参数核对为 MATCHES）、`.github/workflows/approval-web-guard.yml` 三处（`push.paths` 与分类器各加 spec 与两个新源文件，定向 vitest 行加 token）。选 approval-web-guard 的理由：该工作流的 `paths` 与分类器已列 `ApprovalCenterView.vue`、`ApprovalCenterTable.vue`、`ApprovalMobileList.vue` 及全部 `approval-center-*` spec；attendance-web-guard 列的是 `views/attendance/**`。
+- 新 spec `apps/web/tests/approval-center-attendance-entry.spec.ts`（23 例）：探测 200 显示 / 403、500、401、网络错不显示且不重试；会话为平台管理员但探测 403 不显示；会话非管理员但探测 200 显示；点击入口的路由 push；筛选带与不带 `workflowKey`、计数与清空、导出查询带 `workflowKey`；探测以 `suppressUnauthorizedRedirect: true` 发出；考勤行标签与「第 1/2 步」、无 label、无流程考勤行「第 1/1 步」、平台行不变（含 0）、PLM 行（0/0 步）显示「第 0/0 步」且无考勤标签、英文、点行仍跳考勤页；手机卡片 `ApprovalMobileList` 上考勤行显示类型标签。api 层：`approvalApiErrorSurfacing.spec.ts` 的筛选集与「列表与导出共用映射」用例都带 `workflowKey`，列表与导出两条线上查询串都断言到它。
+- 登记：`apps/web/scripts/run-required-web-tests.sh`（token `approval-center-attendance-entry`，字母序在 `approval-center` 之后，附注释）、`run-required-web-tests.tokens`（`--write` 重出，不带参数核对为 MATCHES）、`.github/workflows/approval-web-guard.yml` 三处（`pull_request.paths` 与 `push.paths` 各加 spec 与两个新源文件，定向 vitest 行加 token）。选 approval-web-guard 的理由：该工作流的 `paths` 已列 `ApprovalCenterView.vue`、`ApprovalCenterTable.vue`、`ApprovalMobileList.vue` 及全部 `approval-center-*` spec；attendance-web-guard 列的是 `views/attendance/**`。
 
 ## 已知限制
+- 无流程的考勤申请：考勤插件写中心表时总步数下限为 1（`plugins/plugin-attendance/index.cjs` 的 `flowSteps.length > 0 ? flowSteps.length : 1` 及两处 upsert），这类申请在列表里显示「第 1/1 步」，列表不另作区分。
+- 类型名取自考勤插件写入的 `subject.label`（中文类型名），英文界面下标签是 `Attendance · <该名>`，不翻译。
 - 页签与待办徽标的计数不跟「考勤」筛选：计数路由只收 `sourceSystem`（`routes/approvals.ts` 的待办计数处），仍是全量。
 - 嵌入审批流编辑器不在本片；入口只是跳转到考勤管理台审批流分区。落地要求目标用户有 `attendanceAdmin` 特性，否则考勤页会把 tab 改回概览。
 - 考勤专注模式下 `/approvals` 被路由守卫拦走，入口不会出现；PLM 工作台专注下可达，显隐仍取决于探测。
