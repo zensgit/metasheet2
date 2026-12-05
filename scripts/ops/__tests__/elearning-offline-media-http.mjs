@@ -4,7 +4,7 @@
 // video through the learner's normal playback-ticket/Range endpoints without re-upload.
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 
@@ -75,12 +75,20 @@ async function setup(learner) {
 }
 
 // The Windows lane also proves that the application's persisted media row resolves
-// to these bytes in the installation's private MinIO bucket. HTTP success alone
+// to these bytes in the installation's private Silo bucket. HTTP success alone
 // would also be possible with an incorrectly configured filesystem-backed server.
 async function verifyObjectStore(receipt) {
   const backend = createRequire(join(resolve(appRoot), 'packages/core-backend/package.json'))
   const env = {}
-  const source = await readFile(join(appRoot, 'docker/app.env'), 'utf8')
+  const candidates = [join(appRoot, 'app.env'), join(appRoot, 'docker/app.env')]
+  const present = await Promise.all(candidates.map(async file => {
+    try { return (await stat(file)).isFile() } catch (error) {
+      if (error.code === 'ENOENT') return false
+      throw error
+    }
+  }))
+  assert.equal(present.filter(Boolean).length, 1, 'require one active app.env')
+  const source = await readFile(candidates[present.indexOf(true)], 'utf8')
   for (const raw of source.split(/\r?\n/)) {
     const line = raw.trim()
     const cut = line.indexOf('=')
@@ -125,7 +133,7 @@ async function verifyObjectStore(receipt) {
       assert.equal(bytes.length, end - offset + 1)
       digest.update(bytes)
     }
-    assert.equal(digest.digest('hex'), receipt.sha256, 'actual private MinIO object differs from upload')
+    assert.equal(digest.digest('hex'), receipt.sha256, 'actual private Silo object differs from upload')
     const configurationHash = createHash('sha256').update(JSON.stringify([
       env.ELEARNING_MEDIA_S3_ENDPOINT, env.ELEARNING_MEDIA_S3_REGION, env.ELEARNING_MEDIA_S3_BUCKET,
       env.ELEARNING_MEDIA_S3_ACCESS_KEY_ID, env.ELEARNING_MEDIA_S3_SECRET_ACCESS_KEY,

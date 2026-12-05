@@ -14,6 +14,7 @@ param(
   [Parameter(Mandatory=$true)][string]$AccountsJson,
   [Parameter(Mandatory=$true)][string]$Video,
   [Parameter(Mandatory=$true)][int]$BackendPort,
+  [string]$WebOrigin = 'http://127.0.0.1',
   [string]$WitnessFile = 'apps/web/dist/index.html'
 )
 $ErrorActionPreference = 'Stop'
@@ -30,10 +31,22 @@ if (@(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }).Count -ne 0) {
 $AppRoot = (Resolve-Path -LiteralPath $AppRoot).ProviderPath
 $AccountsJson = (Resolve-Path -LiteralPath $AccountsJson).ProviderPath
 $Video = (Resolve-Path -LiteralPath $Video).ProviderPath
-$envFile = Join-Path $AppRoot 'docker/app.env'
-$origin = "http://127.0.0.1:$BackendPort"
+$candidates = @( (Join-Path $AppRoot 'app.env'), (Join-Path $AppRoot 'docker/app.env') )
+$effective = @($candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+if ($effective.Count -ne 1) { throw 'Require exactly one installed app.env.' }
+$envFile = $effective[0]
+$origin = [uri]$WebOrigin
+if ($origin.Scheme -notin @('http','https') -or $origin.Host -ne '127.0.0.1' -or $origin.AbsolutePath -ne '/' -or
+    $origin.UserInfo -or $origin.Query -or $origin.Fragment -or $origin.Port -eq $BackendPort) {
+  throw 'Use the loopback reverse proxy web origin, independently of the backend port.'
+}
+$publicHealth = $origin.GetLeftPart([UriPartial]::Authority) + '/api/health'
+$backendHealth = "http://127.0.0.1:$BackendPort/health"
+foreach ($endpoint in @($publicHealth,$backendHealth)) {
+  if ((Invoke-WebRequest -UseBasicParsing -Uri $endpoint -TimeoutSec 5).StatusCode -ne 200) { throw 'Prepared public proxy and backend health checks are required.' }
+}
 $stateRoot = Join-Path $env:ProgramData 'MetaSheet/CloudClassroomMedia'
-if ((Test-Path -LiteralPath $stateRoot) -or (Get-ScheduledTask -TaskName 'MetaSheet-Elearning-MinIO' -ErrorAction SilentlyContinue)) {
+if ((Test-Path -LiteralPath $stateRoot) -or (Get-ScheduledTask -TaskName 'MetaSheet-Elearning-Silo' -ErrorAction SilentlyContinue)) {
   throw 'Use a fresh VM snapshot. Existing video state or task found.'
 }
 $run = Join-Path $env:LOCALAPPDATA ('ms-video-uat-' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -60,7 +73,7 @@ function Assert-InstalledRelease($Package) {
 }
 function Apply-Package($Package) {
   $upgrader = Join-Path $Package.Root 'scripts/ops/multitable-onprem-package-upgrade-inplace.ps1'
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $upgrader -PackageArchive $Package.Archive -RootDir $AppRoot -EnvFile $envFile
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $upgrader -PackageArchive $Package.Archive -RootDir $AppRoot -EnvFile $envFile -HealthUrl $publicHealth -BackendHealthUrl $backendHealth
   if ($LASTEXITCODE -ne 0) { throw 'Normal package upgrade failed.' }
   Assert-InstalledRelease $Package
 }
@@ -69,7 +82,7 @@ function Install-Media($Package) {
   if ($LASTEXITCODE -ne 0) { throw 'Offline media installation failed.' }
 }
 function Verify-Playback([string]$Phase) {
-  & node $driver $Phase $origin $AccountsJson $Video $receipt $AppRoot
+  & node $driver $Phase $origin.AbsoluteUri $AccountsJson $Video $receipt $AppRoot
   if ($LASTEXITCODE -ne 0) { throw "Protected course playback check failed ($Phase)." }
 }
 

@@ -29,9 +29,10 @@ on:
       - 'scripts/ops/multitable-onprem-package-verify-static-contracts.test.mjs'
       - 'scripts/ops/multitable-onprem-package-build.sh'
       - 'scripts/ops/install-cloud-course-video.bat'
-      - 'scripts/ops/*elearning-minio.ps1'
+      - 'scripts/ops/*elearning-silo.ps1'
       - 'scripts/ops/verify-elearning-offline-media.mjs'
       - 'scripts/ops/elearning-offline-media-build.sh'
+      - 'scripts/ops/elearning-offline-media-source.py'
       - 'scripts/ops/__tests__/elearning-media-installer.tests.ps1'
       - 'scripts/ops/__tests__/elearning-offline-media-payload.test.mjs'
   push:
@@ -44,9 +45,10 @@ on:
       - 'scripts/ops/multitable-onprem-package-verify-static-contracts.test.mjs'
       - 'scripts/ops/multitable-onprem-package-build.sh'
       - 'scripts/ops/install-cloud-course-video.bat'
-      - 'scripts/ops/*elearning-minio.ps1'
+      - 'scripts/ops/*elearning-silo.ps1'
       - 'scripts/ops/verify-elearning-offline-media.mjs'
       - 'scripts/ops/elearning-offline-media-build.sh'
+      - 'scripts/ops/elearning-offline-media-source.py'
       - 'scripts/ops/__tests__/elearning-media-installer.tests.ps1'
       - 'scripts/ops/__tests__/elearning-offline-media-payload.test.mjs'
 

@@ -3,11 +3,11 @@
 # Windows host provisioning is covered separately by elearning-offline-media.windows.tests.ps1.
 $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $PSScriptRoot
-$installer = Join-Path $scriptDir 'install-elearning-minio.ps1'
+$installer = Join-Path $scriptDir 'install-elearning-silo.ps1'
 $errors = $null; $tokens = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($installer,[ref]$tokens,[ref]$errors)
 if ($errors) { throw ($errors -join '; ') }
-foreach ($file in @('start-elearning-minio.ps1')) {
+foreach ($file in @('start-elearning-silo.ps1')) {
   [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $scriptDir $file),[ref]$tokens,[ref]$errors)
   if ($errors) { throw ($errors -join '; ') }
 }
@@ -24,28 +24,48 @@ $tempParent = if ([IO.Directory]::Exists('/private/tmp')) { '/private/tmp' } els
 $temp = Join-Path $tempParent ([Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($temp)
 try {
-  . (Join-Path $scriptDir 'start-elearning-minio.ps1')
+  . (Join-Path $scriptDir 'start-elearning-silo.ps1')
+  $onlineBackend = @{ Sid='S-1-5-19' }
+  Assert-That ((Resolve-BackendSid '' $onlineBackend) -ceq 'S-1-5-19') 'Live PM2 identity lost.'
+  Assert-That ((Resolve-BackendSid 'S-1-5-19' $null) -ceq 'S-1-5-19') 'Explicit PM2 identity lost.'
+  Assert-Fails { Resolve-BackendSid 'S-1-5-18' $onlineBackend } 'BackendIdentity differs'
+  Assert-Fails { Resolve-BackendSid '' $null } 'Cannot identify'
+  # Check argument forwarding into the private mcli wrapper, including stdin-only
+  # user secrets. PS splats (@name) must refer to the same array as its assignment.
+  $state = $temp
+  $mcli = 'Invoke-McliFixture'
+  function Invoke-McliFixture {
+    Assert-That (($args -join '|') -ceq ($mcliArgs -join '|')) 'mcli did not receive its exact arguments.'
+    Assert-That ((@($input) -join '') -ceq $mcliInput) 'mcli stdin changed.'
+    $global:LASTEXITCODE = $mcliExit
+  }
+  $mcliInput = ''; $mcliExit = 0
+  $mcliArgs = @('--config-dir',(Join-Path $state 'mcli'),'--json','admin','info','elearnlocal')
+  Assert-That (Invoke-Mcli -Arguments @('admin','info','elearnlocal')) 'mcli readiness probe failed.'
+  $mcliArgs = @('--config-dir',(Join-Path $state 'mcli'),'--json','admin','user','add','elearnlocal','fixture')
+  $mcliInput = 'disposable'; $mcliExit = 1
+  Assert-That (!(Invoke-Mcli -Arguments @('admin','user','add','elearnlocal','fixture') -InputLine $mcliInput)) 'mcli failure lost.'
   $volumeRoot = Join-Path $temp 'volume'
   [void][IO.Directory]::CreateDirectory((Join-Path $volumeRoot 'data/.minio.sys'))
-  Assert-Fails { Assert-MinioVolume $volumeRoot } 'Missing media initialization receipt'
+  Assert-Fails { Assert-SiloVolume $volumeRoot } 'Missing media initialization receipt'
   $pending = Join-Path $volumeRoot 'initializing'
   [IO.File]::WriteAllText($pending,'First install')
-  Assert-MinioVolume $volumeRoot
+  Assert-SiloVolume $volumeRoot
   $format = Join-Path $volumeRoot 'data/.minio.sys/format.json'
   $layout = @{id=[Guid]::NewGuid().ToString();xl=@{this=[Guid]::NewGuid().ToString()}}
   [IO.File]::WriteAllText($format,($layout | ConvertTo-Json))
   $receipt = Join-Path $volumeRoot 'initialized'
-  [IO.File]::WriteAllText($receipt,((Read-MinioVolumeIdentity $volumeRoot) | ConvertTo-Json))
-  Assert-MinioVolume $volumeRoot
+  [IO.File]::WriteAllText($receipt,((Read-SiloVolumeIdentity $volumeRoot) | ConvertTo-Json))
+  Assert-SiloVolume $volumeRoot
   # A stale first-install marker can never override the committed receipt.
   $layout.xl.this = [Guid]::NewGuid().ToString()
   [IO.File]::WriteAllText($format,($layout | ConvertTo-Json))
-  Assert-Fails { Assert-MinioVolume $volumeRoot } 'Unexpected MinIO volume identity'
+  Assert-Fails { Assert-SiloVolume $volumeRoot } 'Unexpected Silo volume identity'
   [IO.File]::Delete($format)
-  Assert-Fails { Assert-MinioVolume $volumeRoot } 'Expected MinIO data volume is missing'
+  Assert-Fails { Assert-SiloVolume $volumeRoot } 'Expected Silo data volume is missing'
   [IO.File]::Delete($pending)
   [IO.File]::Delete($receipt)
-  Assert-Fails { Assert-MinioVolume $volumeRoot } 'Missing media initialization receipt'
+  Assert-Fails { Assert-SiloVolume $volumeRoot } 'Missing media initialization receipt'
   $original = "# Keep this comment`r`nDATABASE_URL='synthetic=uri'`r`nELEARNING_ENABLED=false`r`n"
   $envFile = Join-Path $temp 'app.env'
   [IO.File]::WriteAllText($envFile,$original,$utf8)
@@ -66,7 +86,7 @@ try {
   Assert-That ($edited -ceq [IO.File]::ReadAllText($envFile)) 'Second install changed app.env.'
   Assert-Fails { Update-Environment $envFile $original @{ELEARNING_ENABLED='another'} 'fixture-sid' } 'changed during provisioning'
   Assert-That ($edited -ceq [IO.File]::ReadAllText($envFile)) 'Failed revision check overwrote settings.'
-  $manifest = foreach ($name in @('minio.exe','mc.exe','ffprobe.exe')) {
+  $manifest = foreach ($name in @('silo.exe','mcli.exe','ffprobe.exe')) {
     $path = Join-Path $temp $name
     [IO.File]::WriteAllText($path,$name,$utf8)
     (Get-FileHash $path).Hash.ToLowerInvariant() + '  ' + $name

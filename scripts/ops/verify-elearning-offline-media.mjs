@@ -4,10 +4,24 @@ import { open, readFile, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const executables = ['minio.exe', 'mc.exe', 'ffprobe.exe']
-const sources = ['source/minio.tar.gz', 'source/mc.tar.gz', 'source/go-modules.tar.gz', 'source/ffmpeg-9.1.tar.xz', 'source/build.sh',
-  'source/minio-LICENSE', 'source/mc-LICENSE', 'source/ffmpeg-LICENSE', 'source/go-LICENSE',
-  'source/go-stdlib.tar.gz', 'source/LLVM-LICENSE', 'source/mingw-runtime-licenses/COPYING']
+const executables = ['silo.exe', 'mcli.exe', 'ffprobe.exe']
+const sources = ['source/silo.tar.gz', 'source/mcli.tar.gz', 'source/ffmpeg-9.1.tar.xz', 'source/build.sh',
+  'source/silo-LICENSE', 'source/mcli-LICENSE', 'source/ffmpeg-LICENSE', 'source/SOURCES.md',
+  'source/console.tar.gz', 'source/go-modules.tar.gz', 'source/go-stdlib.tar.gz', 'source/go-LICENSE',
+  'source/elearning-offline-media-source.py', 'source/LLVM-LICENSE', 'source/mingw-runtime-licenses/COPYING']
+
+const officialExecutables = {
+  'silo.exe': 'a239399e79344ef51f79ce81c6e69ffd009d658ed2d5ca6136fc27aa63971ae2',
+  'mcli.exe': 'e89bd8300954e465755024dc5fcbdaedf2d7445ba0bf88da9e7a58e10635eed3',
+}
+
+const release = 'RELEASE.2026-11-12T00-00-00Z'
+const upstream = {
+  silo: { repo: 'https://github.com/pgsty/silo', commit: '44e848fedf8cec3d8c0da4b1aa8422390a2b7a8b',
+    archiveSha256: '4064756dcea753b21480f985bde045e111e4b68a593a5ad0e4e932625574e8e0' },
+  mcli: { repo: 'https://github.com/pgsty/mc', commit: 'a37a9f054fba828a0bbbceb4e9ff247ccf09c28d',
+    archiveSha256: 'dab3b7d61ced27a92a469bfeaf71619c9dd70ed53afb6c313b7d0553b66a4313' },
+}
 
 async function filesUnder(root, relative = '') {
   const files = []
@@ -60,15 +74,19 @@ export async function verifyMediaPayload(root) {
     if (entries.get(file) !== hash.digest('hex')) throw new Error('Media checksum mismatch')
   }
   const provenance = JSON.parse(await readFile(path.join(root, 'PROVENANCE.json'), 'utf8'))
-  if (provenance?.platform !== 'windows-amd64' || provenance.edition !== 'community-test' ||
-      !/^[a-f0-9]{40}$/.test(provenance.components?.minio?.commit ?? '') ||
-      !/^[a-f0-9]{40}$/.test(provenance.components?.mc?.commit ?? '') ||
+  if (provenance?.platform !== 'windows-amd64' || provenance.edition !== 'pgsty-silo-test' ||
       provenance.components?.ffprobe?.version !== '9.1') throw new Error('Invalid media provenance')
-  if (provenance.components.minio.commit === '7aac2a2c5b7c882e68c1ce017d8256be2feea27f' ||
-      provenance.components.minio.repo === 'https://github.com/minio/minio') {
-    throw new Error('Upstream community MinIO distribution blocked by GHSA-9c4q-hq6p-c237')
+  for (const [name, expected] of Object.entries(upstream)) {
+    const component = provenance.components[name]
+    if (component?.release !== release || component.repo !== expected.repo ||
+        component.commit !== expected.commit || component.archiveSha256 !== expected.archiveSha256) {
+      throw new Error('Unrecognized storage release')
+    }
   }
   for (const file of executables) await checkWindowsAmd64(path.join(root, file))
+  for (const [file, expected] of Object.entries(officialExecutables)) {
+    if (entries.get(file) !== expected) throw new Error('Storage binary differs from the official release')
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

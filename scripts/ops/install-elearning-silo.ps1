@@ -4,7 +4,7 @@
   Provision the bundled Windows x64 loopback video store on a prepared test machine.
   Run elevated from the media-enabled release. StateRoot must be new on first use.
   Back up the entire state root, production app.env and PostgreSQL together.
-  Use -BackendIdentity for an existing non-administrator backend service account.
+  Supply -BackendIdentity when the active PM2 backend cannot be identified.
 #>
 [CmdletBinding()]
 param(
@@ -12,7 +12,7 @@ param(
   [Parameter(Mandatory)][string]$PayloadRoot,
   [string]$StateRoot = (Join-Path $env:ProgramData 'MetaSheet\CloudClassroomMedia'),
   [ValidateRange(1024,65535)][int]$Port = 19443,
-  [ValidatePattern('^[A-Za-z0-9_-]{1,80}$')][string]$TaskName = 'MetaSheet-Elearning-MinIO',
+  [ValidatePattern('^[A-Za-z0-9_-]{1,80}$')][string]$TaskName = 'MetaSheet-Elearning-Silo',
   [string]$BackendIdentity,
   [string]$EnvFile,
   [switch]$SkipBackendRestart
@@ -99,7 +99,7 @@ function New-LoopbackTls([string]$Destination) {
     $privateKey = $leafKey.Key.Export([Security.Cryptography.CngKeyBlobFormat]::Pkcs8PrivateBlob)
     $ca = Get-Pem 'CERTIFICATE' $cert.RawData
     [IO.File]::WriteAllText((Join-Path $Destination 'app-ca.pem'), $ca, $utf8)
-    [IO.File]::WriteAllText((Join-Path $Destination 'mc\certs\CAs\media-ca.crt'), $ca, $utf8)
+    [IO.File]::WriteAllText((Join-Path $Destination 'mcli\certs\CAs\media-ca.crt'), $ca, $utf8)
     [IO.File]::WriteAllText((Join-Path $Destination 'certs\public.crt'), (Get-Pem 'CERTIFICATE' $leaf.RawData), $utf8)
     [IO.File]::WriteAllText((Join-Path $Destination 'certs\private.key'), (Get-Pem 'PRIVATE KEY' $privateKey), $utf8)
   } finally {
@@ -144,12 +144,12 @@ function Test-NestedPath([string]$Path, [string]$Parent) {
 function Get-PayloadHashes([string]$Root) {
   $result = @{}
   foreach ($line in [IO.File]::ReadAllLines((Join-Path $Root 'SHA256SUMS'))) {
-    if ($line -cmatch '^([a-f0-9]{64})  (minio\.exe|mc\.exe|ffprobe\.exe)$') {
+    if ($line -cmatch '^([a-f0-9]{64})  (silo\.exe|mcli\.exe|ffprobe\.exe)$') {
       if ($result.ContainsKey($Matches[2])) { throw 'Duplicate executable checksum.' }
       $result[$Matches[2]] = $Matches[1]
     }
   }
-  foreach ($name in @('minio.exe','mc.exe','ffprobe.exe')) {
+  foreach ($name in @('silo.exe','mcli.exe','ffprobe.exe')) {
     $file = Join-Path $Root $name
     Assert-NoReparsePath $file
     if (!$result.ContainsKey($name) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $result[$name]) {
@@ -205,15 +205,15 @@ function Update-Environment([string]$Path,[string]$Original,[hashtable]$Settings
   } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
 }
 
-function Invoke-Mc([string[]]$Arguments,[string]$InputLine) {
-  # Do not print mc stdout/stderr (some user-admin commands echo the secret).
-  $argsForMc = @('--config-dir',(Join-Path $state 'mc'),'--json') + $Arguments
+function Invoke-Mcli([string[]]$Arguments,[string]$InputLine) {
+  # Do not print mcli stdout/stderr (some user-admin commands echo the secret).
+  $argsForMcli = @('--config-dir',(Join-Path $state 'mcli'),'--json') + $Arguments
   # Native stderr records under Windows PowerShell 5 must not terminate the readiness retry.
   $ErrorActionPreference = 'Continue'
   if ($InputLine) {
-    $InputLine | & $mc @argsForMc *> $null
+    $InputLine | & $mcli @argsForMcli *> $null
   } else {
-    & $mc @argsForMc *> $null
+    & $mcli @argsForMcli *> $null
   }
   return ($LASTEXITCODE -eq 0)
 }
@@ -251,12 +251,12 @@ probe().catch(() => { process.exitCode = 1 })
   } finally { $OutputEncoding = $encodingWas }
 }
 
-function Wait-BackendHealthy([string]$Root,[int]$HttpPort) {
+function Wait-BackendHealthy([string]$Root,[int]$HttpPort,[string]$ExpectedSid) {
   for ($i=0; $i -lt 30; $i++) {
     try {
       $response = Invoke-WebRequest -UseBasicParsing -Uri ("http://127.0.0.1:$HttpPort/health") -TimeoutSec 2 -MaximumRedirection 0 -ErrorAction Stop
       if ($response.StatusCode -eq 200) {
-        $process = Get-RunningBackend $Root
+        $process = Get-RunningBackend $Root $HttpPort $ExpectedSid
         if ($process) {
           $listener = @(Get-NetTCPConnection -LocalPort $HttpPort -State Listen -ErrorAction Stop | Where-Object { $_.OwningProcess -eq $process.AppPid })
           if ($listener.Count -gt 0) { return }
@@ -268,34 +268,47 @@ function Wait-BackendHealthy([string]$Root,[int]$HttpPort) {
   throw 'The matching PM2 backend did not pass its direct health check. Storage and settings are preserved.'
 }
 
-function Get-RunningBackend([string]$Root) {
-  # 'pm2 jlist' can start a daemon. Require a live PM2 daemon owned by the
-  # current Windows user, then verify this is the expected checkout and PID.
-  $pm2Home = $env:PM2_HOME
-  if (!$pm2Home) {
-    $homeCandidates = @(@((Join-Path $env:USERPROFILE '.pm2-runtime'),(Join-Path $env:USERPROFILE '.pm2')) |
-      Where-Object { [IO.File]::Exists((Join-Path $_ 'pm2.pid')) })
-    if ($homeCandidates.Count -ne 1) { return }
-    $pm2Home = $homeCandidates[0]
+function Get-RunningBackend([string]$Root,[int]$HttpPort,[string]$ExpectedSid) {
+  # The native test installation can use either a regular PM2 daemon or a
+  # scheduled pm2-runtime. Identify the live listener's actual host before a
+  # CLI call: running pm2 jlist against an absent RPC pipe starts a stray daemon.
+  $listenerPids = @(Get-NetTCPConnection -LocalPort $HttpPort -State Listen -ErrorAction SilentlyContinue |
+    Select-Object -ExpandProperty OwningProcess -Unique)
+  if ($listenerPids.Count -ne 1) { return }
+  $listener = Get-CimInstance Win32_Process -Filter "ProcessId=$($listenerPids[0])"
+  if (!$listener -or $listener.Name -ne 'node.exe' -or !$listener.ParentProcessId) { return }
+  $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.ParentProcessId)"
+  if (!$parent -or $parent.Name -ne 'node.exe' -or
+      $parent.CommandLine -notmatch '[\\/]pm2[\\/](lib[\\/]Daemon\.js|bin[\\/]pm2-runtime)(?=["\s]|$)') { return }
+  $identity = Invoke-CimMethod -InputObject $parent -MethodName GetOwnerSid
+  if (!$identity.Sid -or ($ExpectedSid -and $identity.Sid -ne $ExpectedSid)) { return }
+  $listenerIdentity = Invoke-CimMethod -InputObject $listener -MethodName GetOwnerSid
+  if ($listenerIdentity.Sid -ne $identity.Sid) { return }
+  try { if (![IO.Directory]::GetFiles('\\.\pipe\','rpc.sock').Length) { return } } catch { return }
+  $pm2Path = Join-Path $Root 'node_modules\.bin\pm2.cmd'
+  if (![IO.File]::Exists($pm2Path)) {
+    $pm2 = Get-Command pm2.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$pm2) { return }
+    $pm2Path = $pm2.Source
   }
-  $pidFile = Join-Path $pm2Home 'pm2.pid'
-  if (![IO.File]::Exists($pidFile)) { return }
-  $daemonPid = 0
-  if (![int]::TryParse(([IO.File]::ReadAllText($pidFile)).Trim(), [ref]$daemonPid) -or $daemonPid -le 0) { return }
-  $process = Get-CimInstance Win32_Process -Filter "ProcessId=$daemonPid"
-  if (!$process -or $process.Name -ne 'node.exe' -or $process.CommandLine -notmatch '[\\/]pm2[\\/]lib[\\/]Daemon\.js') { return }
-  $identity = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid
-  if ($identity.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { return }
-  $pm2 = Get-Command pm2.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (!$pm2) { return }
-  $env:PM2_HOME = $pm2Home
-  $raw = & $pm2.Source jlist 2>$null
+  $raw = & $pm2Path jlist 2>$null
   if ($LASTEXITCODE -ne 0) { return }
   $apps = @((($raw -join '') | ConvertFrom-Json) | Where-Object { $_.name -ceq 'metasheet-backend' })
-  if (!$apps -or $apps.Count -ne 1 -or $apps[0].pm2_env.status -ne 'online' -or !$apps[0].pid) { return }
+  if (!$apps -or $apps.Count -ne 1 -or $apps[0].pm2_env.status -ne 'online' -or $apps[0].pid -ne $listener.ProcessId) { return }
   $expected = Join-Path $Root 'packages\core-backend\dist\src\index.js'
   if (![string]::Equals([string]$apps[0].pm2_env.pm_exec_path,$expected,'OrdinalIgnoreCase')) { return }
-  return @{ Command=$pm2.Source; AppPid=[int]$apps[0].pid }
+  return @{ Command=$pm2Path; AppPid=[int]$apps[0].pid; Sid=$identity.Sid }
+}
+
+function Resolve-BackendSid([string]$ConfiguredSid,$RunningBackend) {
+  if ($RunningBackend.Sid) {
+    if ($ConfiguredSid -and $RunningBackend.Sid -ne $ConfiguredSid) {
+      throw 'BackendIdentity differs from the account running the installed backend.'
+    }
+    return $RunningBackend.Sid
+  }
+  if ($ConfiguredSid) { return $ConfiguredSid }
+  throw 'Cannot identify the installed PM2 backend account. Supply -BackendIdentity in install-elearning-silo.ps1 before provisioning.'
 }
 
 if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
@@ -303,7 +316,7 @@ if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess -or $env:PROCESS
 }
 $current = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (!([Security.Principal.WindowsPrincipal]::new($current)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  throw 'The local media installer needs an elevated administrator.'
+  throw 'The Silo media installer needs an elevated administrator.'
 }
 $app = (Resolve-Path -LiteralPath $AppRoot).Path.TrimEnd('\')
 $payload = (Resolve-Path -LiteralPath $PayloadRoot).Path.TrimEnd('\')
@@ -329,12 +342,14 @@ if (![IO.File]::ReadAllText($probeService).Contains('ELEARNING_MEDIA_FFPROBE_PAT
 $original = [IO.File]::ReadAllText($envPath)
 $config = Read-Environment $original
 if ($config.NODE_ENV -cne 'production') { throw 'The prepared test backend must run with NODE_ENV=production.' }
-$backendSid = $current.User.Value
+$backendPort = if ($config.PORT) { [int]$config.PORT } else { 8900 }
+$backendSid = $null
 if ($BackendIdentity) {
   $backendSid = if ($BackendIdentity -match '^S-1-') { [Security.Principal.SecurityIdentifier]::new($BackendIdentity).Value } else {
     ([Security.Principal.NTAccount]::new($BackendIdentity)).Translate([Security.Principal.SecurityIdentifier]).Value
   }
 }
+$backendSid = Resolve-BackendSid $backendSid (Get-RunningBackend $app $backendPort)
 $endpoint = 'https://127.0.0.1:' + $Port
 $bucket = 'elearning-videos'
 $manifest = Join-Path $state 'installation.json'
@@ -354,10 +369,10 @@ if (!$isNew -and ![IO.File]::Exists($manifest)) { throw 'Existing unrecognized s
 $payloadHashes = Get-PayloadHashes $payload
 $node = Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
 $nodePath = $node.Source
-$runner = Join-Path $PSScriptRoot 'start-elearning-minio.ps1'
+$runner = Join-Path $PSScriptRoot 'start-elearning-silo.ps1'
 if (![IO.File]::Exists($runner)) { throw 'Bundled server task runner is missing.' }
 . $runner
-$runnerPath = Join-Path $state 'bin\start-elearning-minio.ps1'
+$runnerPath = Join-Path $state 'bin\start-elearning-silo.ps1'
 $runnerHash = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash
 $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $actionArgs = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + $runnerPath + '"'
@@ -376,7 +391,7 @@ $managed = @{
   ELEARNING_MEDIA_S3_CA_FILE = (Join-Path $state 'app-ca.pem')
   ELEARNING_MEDIA_FFPROBE_PATH = (Join-Path $state 'bin\ffprobe.exe')
 }
-$exclusive = [Threading.Mutex]::new($false, 'Global\MetaSheet-Elearning-Minio-Provision')
+$exclusive = [Threading.Mutex]::new($false, 'Global\MetaSheet-Elearning-Silo-Provision')
 $locked = $false
 $aliasWas = [Environment]::GetEnvironmentVariable('MC_HOST_elearnlocal','Process')
 $insecureWas = [Environment]::GetEnvironmentVariable('MC_INSECURE','Process')
@@ -395,24 +410,24 @@ try {
     $readers[$backendSid] = 'ReadAndExecute'
     # Only traverse the actual state root; permissions for child files are assigned below.
     Set-PrivateAcl $pendingRoot @{} -Directory
-    foreach ($dir in @('bin','certs','mc\certs\CAs','data')) {
+    foreach ($dir in @('bin','certs\CAs','mcli\certs\CAs','data')) {
       [void][IO.Directory]::CreateDirectory((Join-Path $pendingRoot $dir))
     }
     foreach ($name in $payloadHashes.Keys) {
       [IO.File]::Copy((Join-Path $payload $name),(Join-Path $pendingRoot ('bin\' + $name)))
     }
-    [IO.File]::Copy($runner,(Join-Path $pendingRoot 'bin\start-elearning-minio.ps1'))
-    Unblock-File -LiteralPath (Join-Path $pendingRoot 'bin\start-elearning-minio.ps1')
+    [IO.File]::Copy($runner,(Join-Path $pendingRoot 'bin\start-elearning-silo.ps1'))
+    Unblock-File -LiteralPath (Join-Path $pendingRoot 'bin\start-elearning-silo.ps1')
     New-LoopbackTls $pendingRoot
     $server = @{ user=('root' + (New-RandomHex 8)); password=(New-RandomHex 32); port=$Port }
     $appKeys = @{ access=('app' + (New-RandomHex 8)); secret=(New-RandomHex 32); signing=(New-RandomHex 32) }
     Write-PrivateText (Join-Path $pendingRoot 'server.json') ($server | ConvertTo-Json) @{$localServiceSid='Read'}
     Write-PrivateText (Join-Path $pendingRoot 'client.json') ($appKeys | ConvertTo-Json)
-    $install = @{ schema=1; appRoot=$app; stateRoot=$state; port=$Port; task=$TaskName; backendSid=$backendSid; runnerHash=$runnerHash; exeHashes=$payloadHashes }
+    $install = @{ schema=1; engine='pgsty/silo'; appRoot=$app; stateRoot=$state; port=$Port; task=$TaskName; backendSid=$backendSid; runnerHash=$runnerHash; exeHashes=$payloadHashes }
     Write-PrivateText (Join-Path $pendingRoot 'installation.json') ($install | ConvertTo-Json)
     Write-PrivateText (Join-Path $pendingRoot 'initializing') 'First install pending' @{$localServiceSid='Read'}
     # Protect sensitive children before granting root traversal.
-    Set-PrivateAcl (Join-Path $pendingRoot 'mc') @{} -Directory
+    Set-PrivateAcl (Join-Path $pendingRoot 'mcli') @{} -Directory
     Set-PrivateAcl (Join-Path $pendingRoot 'bin') $readers -Directory
     Set-PrivateAcl (Join-Path $pendingRoot 'data') @{$localServiceSid='Modify'} -Directory
     Set-PrivateAcl (Join-Path $pendingRoot 'certs') @{$localServiceSid='ReadAndExecute'} -Directory
@@ -424,7 +439,7 @@ try {
   $owners = @($adminSid,$systemSid,$current.User.Value)
   foreach ($path in @($state,$manifest,(Join-Path $state 'bin'))) { Assert-TrustedMediaPath $path $owners }
   $install = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json
-  if ($install.schema -ne 1 -or $install.appRoot -ne $app -or $install.stateRoot -ne $state -or $install.port -ne $Port -or $install.task -ne $TaskName -or $install.backendSid -ne $backendSid) {
+  if ($install.schema -ne 1 -or $install.engine -cne 'pgsty/silo' -or $install.appRoot -ne $app -or $install.stateRoot -ne $state -or $install.port -ne $Port -or $install.task -ne $TaskName -or $install.backendSid -ne $backendSid) {
     throw 'Existing media state belongs to a different backend, service identity, task, or endpoint.'
   }
   foreach ($name in $payloadHashes.Keys) {
@@ -436,7 +451,7 @@ try {
   }
   Assert-TrustedMediaPath $runnerPath $owners
   if ($install.runnerHash -ne $runnerHash -or (Get-FileHash -LiteralPath $runnerPath -Algorithm SHA256).Hash -ne $runnerHash) { throw 'Installed media task runner differs; restore or upgrade the storage runtime separately.' }
-  foreach ($required in @('client.json','server.json','certs\public.crt','certs\private.key','mc\certs\CAs\media-ca.crt','app-ca.pem','data')) {
+  foreach ($required in @('client.json','server.json','certs\public.crt','certs\private.key','mcli\certs\CAs\media-ca.crt','app-ca.pem','data')) {
     $requiredPath = Join-Path $state $required
     Assert-NoReparsePath $requiredPath
     if (!(Test-Path -LiteralPath $requiredPath)) { throw 'Persistent media state is incomplete. Restore from backup before proceeding.' }
@@ -444,7 +459,7 @@ try {
     else { Assert-TrustedMediaPath $requiredPath $owners }
   }
   $completed = [IO.File]::Exists((Join-Path $state 'initialized'))
-  Assert-MinioVolume $state
+  Assert-SiloVolume $state
   $server = [IO.File]::ReadAllText((Join-Path $state 'server.json')) | ConvertFrom-Json
   $keys = [IO.File]::ReadAllText((Join-Path $state 'client.json')) | ConvertFrom-Json
   if ($server.user -cnotmatch '^root[a-f0-9]{16}$' -or $server.password -cnotmatch '^[a-f0-9]{64}$' -or $server.port -ne $Port -or
@@ -461,23 +476,23 @@ try {
     $action = New-ScheduledTaskAction -Execute $powerShell -Argument $actionArgs -WorkingDirectory $state
     $trigger = New-ScheduledTaskTrigger -AtStartup
     $principal = New-ScheduledTaskPrincipal -UserId $localServiceSid -LogonType ServiceAccount
-    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
     Register-ScheduledTask -TaskPath '\' -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings | Out-Null
   }
   $task = Get-ScheduledTask -TaskPath '\' -TaskName $TaskName
   if ($task.State -ne 'Running') { Start-ScheduledTask -TaskPath '\' -TaskName $TaskName }
-  $mc = Join-Path $state 'bin\mc.exe'
+  $mcli = Join-Path $state 'bin\mcli.exe'
   $env:MC_INSECURE = 'false'
   $env:MC_HOST_elearnlocal = "https://$($server.user):$($server.password)@127.0.0.1:$Port"
   $ready = $false
   for ($attempt=0; $attempt -lt 120; $attempt++) {
-    if (Invoke-Mc -Arguments @('admin','info','elearnlocal')) { $ready = $true; break }
+    if (Invoke-Mcli -Arguments @('admin','info','elearnlocal')) { $ready = $true; break }
     Start-Sleep -Seconds 1
   }
   if (!$ready) { throw 'Local media service did not become ready with the stored identity and CA. Restore state or inspect the owned task.' }
   if ($completed) {
-    if (!(Invoke-Mc -Arguments @('stat',"elearnlocal/$bucket"))) { throw 'Expected video bucket is unavailable. Restore the existing bucket before continuing.' }
-    if (!(Invoke-Mc -Arguments @('admin','user','info','elearnlocal',$keys.access))) { throw 'Stored video application account is unavailable; restore it before continuing.' }
+    if (!(Invoke-Mcli -Arguments @('stat',"elearnlocal/$bucket"))) { throw 'Expected video bucket is unavailable. Restore the existing bucket before continuing.' }
+    if (!(Invoke-Mcli -Arguments @('admin','user','info','elearnlocal',$keys.access))) { throw 'Stored video application account is unavailable; restore it before continuing.' }
   } else {
     $arn = "arn:aws:s3:::${bucket}"
     $policy = @{ Version='2012-10-17'; Statement=@(
@@ -485,13 +500,13 @@ try {
       @{Effect='Allow';Action=@('s3:ListBucket');Resource=@($arn);Condition=@{StringLike=@{'s3:prefix'=@('elearning-media/*')}}},
       @{Effect='Allow';Action=@('s3:GetObject','s3:PutObject','s3:DeleteObject');Resource=@("$arn/elearning-media/*")}
     ) }
-    $policyFile = Join-Path $state 'mc\video-policy.json'
+    $policyFile = Join-Path $state 'mcli\video-policy.json'
     [IO.File]::WriteAllText($policyFile, ($policy | ConvertTo-Json -Depth 8), $utf8)
-    if (!(Invoke-Mc -Arguments @('mb','--ignore-existing',"elearnlocal/$bucket"))) { throw 'Unable to initialize the private video bucket.' }
-    if (!(Invoke-Mc -Arguments @('admin','policy','create','elearnlocal','metasheet-video',$policyFile))) { throw 'Unable to create the scoped media policy.' }
-    if (!(Invoke-Mc -Arguments @('admin','user','add','elearnlocal',$keys.access) -InputLine $keys.secret)) { throw 'Unable to provision the application identity.' }
-    if (!(Invoke-Mc -Arguments @('admin','policy','attach','elearnlocal','metasheet-video','--user',$keys.access))) { throw 'Unable to grant the scoped media policy.' }
-    $volume = Read-MinioVolumeIdentity $state
+    if (!(Invoke-Mcli -Arguments @('mb','--ignore-existing',"elearnlocal/$bucket"))) { throw 'Unable to initialize the private video bucket.' }
+    if (!(Invoke-Mcli -Arguments @('admin','policy','create','elearnlocal','metasheet-video',$policyFile))) { throw 'Unable to create the scoped media policy.' }
+    if (!(Invoke-Mcli -Arguments @('admin','user','add','elearnlocal',$keys.access) -InputLine $keys.secret)) { throw 'Unable to provision the application identity.' }
+    if (!(Invoke-Mcli -Arguments @('admin','policy','attach','elearnlocal','metasheet-video','--user',$keys.access))) { throw 'Unable to grant the scoped media policy.' }
+    $volume = Read-SiloVolumeIdentity $state
     Write-PrivateText (Join-Path $state 'initialized') ($volume | ConvertTo-Json) @{$localServiceSid='Read'}
   }
   # On a power loss between the receipt and removal, the receipt always wins.
@@ -507,7 +522,7 @@ try {
   if ($SkipBackendRestart) {
     Write-Host 'Video storage provisioned. Restart the test backend under its existing PM2 service identity to load app.env.'
   } else {
-    $pm2 = Get-RunningBackend $app
+    $pm2 = Get-RunningBackend $app $backendPort $backendSid
     if (!$pm2) {
       Write-Host 'Video storage provisioned. Cannot verify the current PM2 daemon and app identity. Under the existing backend service account, reload the active app.env and restart metasheet-backend with --update-env.'
       exit 2
@@ -516,8 +531,7 @@ try {
     $pm2Command = $pm2.Command
     & $pm2Command restart metasheet-backend --update-env *> $null
     if ($LASTEXITCODE -ne 0) { throw 'Storage is provisioned. Existing PM2 backend restart failed.' }
-    $backendPort = if ($config.PORT) { [int]$config.PORT } else { 8900 }
-    Wait-BackendHealthy $app $backendPort
+    Wait-BackendHealthy $app $backendPort $backendSid
     Write-Host 'Video storage provisioned and the existing test backend restarted. The organization administrator can now install or enable the classroom.'
   }
 } finally {

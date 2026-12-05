@@ -797,9 +797,11 @@ if [[ -n "$ELEARNING_OFFLINE_MEDIA_PAYLOAD_DIR" ]]; then
   run mkdir -p "$media_target"
   run rsync -a -- "$ELEARNING_OFFLINE_MEDIA_PAYLOAD_DIR/" "$media_target/"
   run node "$ROOT_DIR/scripts/ops/verify-elearning-offline-media.mjs" "$media_target"
-  for file in install-elearning-minio.ps1 start-elearning-minio.ps1 verify-elearning-offline-media.mjs; do
+  for file in install-elearning-silo.ps1 start-elearning-silo.ps1 verify-elearning-offline-media.mjs; do
     copy_path "scripts/ops/$file"
   done
+  copy_path "scripts/ops/__tests__/elearning-offline-media.windows.tests.ps1"
+  copy_path "scripts/ops/__tests__/elearning-offline-media-http.mjs"
   run cp "$ROOT_DIR/scripts/ops/install-cloud-course-video.bat" "$PACKAGE_ROOT/install-cloud-course-video.bat"
   run cp "$ROOT_DIR/docs/deployment/elearning-offline-video-windows.md" "$PACKAGE_ROOT/CLOUD-COURSE-VIDEO.md"
   printf '\nWindows cloud course video test kit: see CLOUD-COURSE-VIDEO.md.\n' >> "$PACKAGE_ROOT/INSTALL.txt"
@@ -814,8 +816,8 @@ assert_no_macos_metadata_entries "$ARCHIVE_ZIP_TMP_PATH" zip "zip package"
 if [[ -n "$ELEARNING_OFFLINE_MEDIA_PAYLOAD_DIR" ]]; then
   # Check the archived Windows payload as a recipient will see it.
   media_check="$TMP_OUTPUT_DIR/media-verify"
-  run unzip -q "$ARCHIVE_ZIP_TMP_PATH" "$PACKAGE_NAME/media-runtime/*" "$PACKAGE_NAME/install-cloud-course-video.bat" "$PACKAGE_NAME/scripts/ops/*elearning-minio.ps1" -d "$media_check"
-  for rel in install-cloud-course-video.bat scripts/ops/install-elearning-minio.ps1 scripts/ops/start-elearning-minio.ps1; do
+  run unzip -q "$ARCHIVE_ZIP_TMP_PATH" "$PACKAGE_NAME/media-runtime/*" "$PACKAGE_NAME/install-cloud-course-video.bat" "$PACKAGE_NAME/scripts/ops/*elearning-silo.ps1" -d "$media_check"
+  for rel in install-cloud-course-video.bat scripts/ops/install-elearning-silo.ps1 scripts/ops/start-elearning-silo.ps1; do
     [[ -s "$media_check/$PACKAGE_NAME/$rel" ]] || die "Missing archived video installer $rel"
   done
   run node "$ROOT_DIR/scripts/ops/verify-elearning-offline-media.mjs" "$media_check/$PACKAGE_NAME/media-runtime/windows-amd64"
