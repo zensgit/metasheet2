@@ -25,6 +25,8 @@ export type YidaMappingCheckFlag =
   | { readonly code: 'similar-elsewhere'; readonly fields: readonly YidaMappingCheckField[] }
   /** The chosen title holds none of the stock-prep field's usual names. */
   | { readonly code: 'name-unlike' }
+  /** The chosen title is exactly another stock-prep field's usual name (图号 → 「父组件图号」): that field's column. */
+  | { readonly code: 'other-field-name'; readonly owner: string }
   /** Other fields of the form carry the same title; only the ID tells them apart. */
   | { readonly code: 'same-title'; readonly fields: readonly YidaMappingCheckField[] }
 
@@ -46,9 +48,10 @@ function looksLike(title: string, names: readonly string[]): boolean {
   return names.some(name => title === name || title.includes(name))
 }
 
-function claimedByOther(title: string, own: string): boolean {
-  return STOCK_PREP_YIDA_SOURCE_FIELDS.some(field => field.source !== own && field.aliases.includes(title))
+function otherOwner(title: string, own: string) {
+  return STOCK_PREP_YIDA_SOURCE_FIELDS.find(field => field.source !== own && field.aliases.includes(title))
 }
+function claimedByOther(title: string, own: string): boolean { return otherOwner(title, own) !== undefined }
 
 /**
  * One check per row that has both a stock-prep field and a YiDa field ID. `fields` is the directory of the CURRENT
@@ -99,6 +102,10 @@ export function checkYidaMappings(rows: readonly YidaSetupMappingRow[], fields: 
     })
     if (similar.length > 0) flags.push({ code: 'similar-elsewhere', fields: Object.freeze(similar.map(candidate => describe(candidate, source.label))) })
     if (!exact && title !== '' && !looksLike(title, names)) flags.push({ code: 'name-unlike' })
+    // The look-alike exemption above never covers the chosen column itself: a title that is another field's usual name
+    // means this row took that field's column.
+    const owner = exact ? undefined : otherOwner(title, source.source)
+    if (owner) flags.push({ code: 'other-field-name', owner: owner.label })
     if (title !== '') {
       const sameTitle = mappable.filter(candidate => candidate.fieldId !== target && candidate.label.trim() === title)
       if (sameTitle.length > 0) flags.push({ code: 'same-title', fields: Object.freeze(sameTitle.map(candidate => describe(candidate, source.label))) })
@@ -122,6 +129,7 @@ export function yidaMappingFlagText(check: YidaMappingCheck, flag: YidaMappingCh
     case 'exact-elsewhere': return `表单里叫「${check.sourceLabel}」的是 ${fieldList(flag.fields)}，确认没有选错列。`
     case 'similar-elsewhere': return `表单里还有 ${fieldList(flag.fields)} 也像「${check.sourceLabel}」，确认选的是对的那一列。`
     case 'name-unlike': return `所选字段的标题里没有「${check.sourceLabel}」的常见叫法，请确认。`
+    case 'other-field-name': return `所选字段「${check.title}」是备料「${flag.owner}」的常见叫法，确认没有把「${flag.owner}」的列选给「${check.sourceLabel}」。`
     case 'same-title': return `表单里还有同名字段 ${fieldList(flag.fields)}，系统按组件 ID 写入，请确认 ID。`
   }
 }

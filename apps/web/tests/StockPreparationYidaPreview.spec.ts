@@ -596,13 +596,13 @@ describe('宜搭表单配置 — key-field confirmation (issue #7092 review)', (
   const lookAlikes = [...yidaFields, { fieldId: 'numberField_apply', label: '申请数量', componentName: 'NumberField', parentId: null },
     { fieldId: 'numberField_total', label: '总数量', componentName: 'NumberField', parentId: null },
     { fieldId: 'selectField_pri2', label: '紧急度', componentName: 'SelectField', parentId: null }]
-  async function readyToSave() {
+  async function readyToSave(fields = lookAlikes) {
     fetchSpy.mockResolvedValueOnce(json(ready()))
     root = document.createElement('div'); document.body.appendChild(root)
     app = createApp(StockPreparationYidaPreviewPanel); app.mount(root); await flush()
     await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01'); await type('organization', 'SYN-ORG')
     for (const [key, value] of Object.entries(secrets)) await type(key, value)
-    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'ok', fields: lookAlikes })))
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'ok', fields })))
     q<HTMLButtonElement>('connection-test').click(); await flush()
     await type('map-options-8', 'normal\nrush')
     q<HTMLButtonElement>('run').click(); await flush()
@@ -618,6 +618,19 @@ describe('宜搭表单配置 — key-field confirmation (issue #7092 review)', (
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
     await setBox('key-check-ack', true)
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+  })
+
+  it('图号 mapped to 「父组件图号」 shows 请核对 on the 图号 row and asks for the confirmation', async () => {
+    // 「父图号」 is on the form too, so 父组件图号 can take it and 图号 can (wrongly) take 「父组件图号」.
+    await readyToSave([...lookAlikes, { fieldId: 'textField_parent2', label: '父图号', componentName: 'TextField', parentId: null }])
+    await choose('map-target-6', 'textField_parent2')
+    expect(q('key-check-componentCode').textContent).toContain('已核对')
+    await choose('map-target-1', 'textField_parent')
+    expect(q('map-flag-1-other-field-name').textContent).toContain('「父组件图号」的列选给「图号」')
+    expect(q('key-check-componentCode').textContent).toContain('请核对')
+    q<HTMLButtonElement>('run').click(); await flush()
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
   })
 
   it('any mapping change withdraws the confirmation: a key field\'s 宜搭里是必填, or the 优先级 field ID', async () => {

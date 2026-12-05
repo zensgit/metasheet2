@@ -51,6 +51,17 @@ describe('checkYidaMappings (issue #7092)', () => {
     expect(checks.map(check => check.level)).toEqual(['ok', 'ok'])
   })
 
+  it('re-review P2: 图号 on 「父组件图号」 is flagged on the 图号 row, while the right pairing stays quiet', () => {
+    const fields = [field('textField_parent', '父组件图号'), field('textField_parent2', '父图号')]
+    const wrong = checkYidaMappings([row('componentCode', 'textField_parent'), row('parentCode', 'textField_parent2')], fields)
+    expect(wrong[0]).toMatchObject({ source: 'componentCode', key: true, level: 'review', title: '父组件图号' })
+    expect(codes(wrong, 'componentCode')).toEqual(['other-field-name'])
+    expect(yidaMappingFlagText(wrong[0], wrong[0].flags[0])).toBe('所选字段「父组件图号」是备料「父组件图号」的常见叫法，确认没有把「父组件图号」的列选给「图号」。')
+    const right = checkYidaMappings([row('componentCode', 'textField_code'), row('parentCode', 'textField_parent')],
+      [field('textField_code', '图号'), field('textField_parent', '父组件图号')])
+    expect(right.map(check => check.level)).toEqual(['ok', 'ok'])
+  })
+
   it('a field titled exactly like the stock-prep field elsewhere on the form is pointed out', () => {
     const checks = checkYidaMappings([row('quantity', 'numberField_total')], [field('numberField_total', '总数量', 'NumberField'), field('numberField_qty', '数量', 'NumberField')])
     expect(codes(checks, 'quantity')).toEqual(['exact-elsewhere'])
@@ -59,8 +70,8 @@ describe('checkYidaMappings (issue #7092)', () => {
   it('two swapped text fields are both flagged, each naming the row that holds the right column', () => {
     const fields = [field('textField_code', '图号'), field('textField_name', '名称')]
     const checks = checkYidaMappings([row('componentCode', 'textField_name'), row('componentName', 'textField_code')], fields)
-    expect(codes(checks, 'componentCode')).toEqual(['exact-elsewhere', 'name-unlike'])
-    expect(codes(checks, 'componentName')).toEqual(['exact-elsewhere', 'name-unlike'])
+    expect(codes(checks, 'componentCode')).toEqual(['exact-elsewhere', 'name-unlike', 'other-field-name'])
+    expect(codes(checks, 'componentName')).toEqual(['exact-elsewhere', 'name-unlike', 'other-field-name'])
     expect(yidaMappingFlagText(checks[0], checks[0].flags[0])).toBe('表单里叫「图号」的是 「图号」textField_code（已映射给「名称」），确认没有选错列。')
   })
 
