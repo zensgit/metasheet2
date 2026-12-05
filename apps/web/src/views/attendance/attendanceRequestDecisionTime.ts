@@ -19,6 +19,8 @@
  * approval time of such a legacy row is missing, and that survives only in `approval_records`.
  */
 
+import { formatApprovalInstant } from '../../approvals/instantDisplay'
+
 export type AttendanceRequestDecisionKind = 'approved' | 'rejected' | 'cancelled' | 'revoked'
 
 export interface AttendanceRequestDecisionTime {
@@ -60,4 +62,16 @@ export function attendanceRequestDecisionTimes(item: AttendanceRequestDecisionSo
     return result
   }
   return []
+}
+
+/**
+ * A decision instant as shown on the request list: in `timeZone` (or the browser zone), always with
+ * the offset it is shown in. It is read the way the In/Out lines next to it read their instants
+ * (`new Date(value)`, see `formatAttendanceDateTime`), so the two agree on the wall time even for a
+ * value without a zone; `formatApprovalInstant` alone would print such a value unconverted and
+ * unlabelled. Unparsable values give null.
+ */
+export function formatAttendanceDecisionInstant(value: string, locale: string, timeZone?: string): string | null {
+  const instant = new Date(value)
+  return Number.isNaN(instant.getTime()) ? null : formatApprovalInstant(instant, locale, timeZone)
 }

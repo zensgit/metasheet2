@@ -10809,9 +10809,9 @@ import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from './attendance/rulesMeContract'
 import { canReviewAttendanceRequestRow } from './attendance/attendanceRequestReviewEntitlement'
 import {
   attendanceRequestDecisionTimes,
+  formatAttendanceDecisionInstant,
   type AttendanceRequestDecisionKind,
 } from './attendance/attendanceRequestDecisionTime'
-import { formatApprovalInstant } from '../approvals/instantDisplay'
 import { shouldRevealOverviewRequestTools } from './attendance/attendanceOverviewRequestReveal'
 import { usePlugins } from '../composables/usePlugins'
 import { apiFetch as sendApiFetch } from '../utils/api'
@@ -17978,9 +17978,9 @@ function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
 // zone choice as formatDateTime: the attendance zone on the overview/report surfaces, else the
 // browser zone; no attendance zone there means no time, as formatDateTime does.
 function formatRequestDecisionTime(value: string): string {
-  if (!showOverview.value && !showReports.value) return formatApprovalInstant(value, locale.value) ?? '--'
+  if (!showOverview.value && !showReports.value) return formatAttendanceDecisionInstant(value, locale.value) ?? '--'
   const zone = resolvedAttendanceTimezone.value
-  return zone ? formatApprovalInstant(value, locale.value, zone) ?? '--' : '--'
+  return zone ? formatAttendanceDecisionInstant(value, locale.value, zone) ?? '--' : '--'
 }
 
 function requestDecisionCommentLabel(item: AttendanceRequest): string {

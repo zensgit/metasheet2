@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { attendanceRequestDecisionTimes } from '../src/views/attendance/attendanceRequestDecisionTime'
+import {
+  attendanceRequestDecisionTimes,
+  formatAttendanceDecisionInstant,
+} from '../src/views/attendance/attendanceRequestDecisionTime'
+import { formatAttendanceDateTime } from '../src/views/attendance/attendanceDateTimePresentation'
 
 const DECIDED = '2026-12-05T02:00:00.000Z'
 const LATER = '2026-12-07T09:30:00.000Z'
@@ -54,5 +58,19 @@ describe('attendanceRequestDecisionTimes — which decision time a request row s
     expect(attendanceRequestDecisionTimes({ status: 'approved', metadata: null })).toEqual([])
     expect(attendanceRequestDecisionTimes({ status: 'approved', resolved_at: DECIDED, metadata: { resolution: [] } as never }))
       .toEqual([{ kind: 'approved', at: DECIDED }])
+  })
+})
+
+describe('formatAttendanceDecisionInstant — a decision time reads like the In/Out lines, plus its offset', () => {
+  it('shows the same wall time as formatAttendanceDateTime for any input form, always labelled', () => {
+    // A zone-less value is read as the In/Out lines read it (new Date), not printed unconverted.
+    for (const value of ['2026-04-11T01:30:00', '2026-04-11T01:30:00Z', '2026-04-11T09:30:00+08:00']) {
+      expect(formatAttendanceDecisionInstant(value, 'zh-CN', 'Asia/Shanghai'))
+        .toBe(`${formatAttendanceDateTime(value, 'zh-CN', 'Asia/Shanghai')} (GMT+8)`)
+    }
+  })
+
+  it('an unparsable value gives null', () => {
+    expect(formatAttendanceDecisionInstant('not a date', 'zh-CN', 'Asia/Shanghai')).toBeNull()
   })
 })
