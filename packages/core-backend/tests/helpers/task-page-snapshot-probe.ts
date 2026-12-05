@@ -93,7 +93,7 @@ export async function observeTaskPage(kind: PageKind, { changeMembership = false
 
     let membershipInTransaction = false
     let barrierReached = false
-    async function commitPageChange() {
+    const commitPageChange = async () => {
       if (kind === 'groups') await addGroup('tgrp_2', 1)
       else if (kind === 'placements') await placeTask('tsk_002', 1)
       else await addItem()
