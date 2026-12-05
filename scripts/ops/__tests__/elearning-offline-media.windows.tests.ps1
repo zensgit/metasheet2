@@ -19,6 +19,14 @@ param(
   [string]$EvidenceFile
 )
 $ErrorActionPreference = 'Stop'
+# Emit only controlled phase names, numeric codes and exception types. The CI
+# wrapper uses these even if a nested package or browser command fails.
+trap {
+  Write-Host ("SILO_UAT_EXCEPTION=" + $_.Exception.GetType().Name)
+  Write-Host ("SILO_UAT_GATE_LINE=" + [int]$_.InvocationInfo.ScriptLineNumber)
+  break
+}
+Write-Host 'SILO_UAT_CHECK_OFFLINE'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'A real Windows test VM is required.' }
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Use an x64 Windows shell.' }
 $admin = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -79,27 +87,29 @@ function Assert-InstalledRelease($Package) {
 function Apply-Package($Package) {
   $upgrader = Join-Path $Package.Root 'scripts/ops/multitable-onprem-package-upgrade-inplace.ps1'
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $upgrader -PackageArchive $Package.Archive -RootDir $AppRoot -EnvFile $envFile -HealthUrl $publicHealth -BackendHealthUrl $backendHealth
-  if ($LASTEXITCODE -ne 0) { throw 'Normal package upgrade failed.' }
+  if ($LASTEXITCODE -ne 0) { Write-Host ("SILO_UAT_CHILD_EXIT=" + $LASTEXITCODE); throw 'Normal package upgrade failed.' }
   Assert-InstalledRelease $Package
 }
 function Install-Media($Package) {
   & (Join-Path $Package.Root 'install-cloud-course-video.bat') $AppRoot
-  if ($LASTEXITCODE -ne 0) { throw 'Offline media installation failed.' }
+  if ($LASTEXITCODE -ne 0) { Write-Host ("SILO_UAT_CHILD_EXIT=" + $LASTEXITCODE); throw 'Offline media installation failed.' }
 }
 function Verify-Playback([string]$Phase) {
   & node $driver $Phase $origin.AbsoluteUri $AccountsJson $Video $receipt $AppRoot
-  if ($LASTEXITCODE -ne 0) { throw "Protected course playback check failed ($Phase)." }
+  if ($LASTEXITCODE -ne 0) { Write-Host ("SILO_UAT_CHILD_EXIT=" + $LASTEXITCODE); throw "Protected course playback check failed ($Phase)." }
 }
 
 function Verify-Browser([string]$Phase) {
   $browserDriver = Join-Path $PSScriptRoot 'elearning-silo-windows-browser.mjs'
   $browserResult = Join-Path $run ("browser-$Phase.json")
   & node $browserDriver $AppRoot $origin.AbsoluteUri $AccountsJson $receipt $browserResult | Out-Host
-  if ($LASTEXITCODE -ne 0) { throw "Browser could not play the original course ($Phase)." }
+  if ($LASTEXITCODE -ne 0) { Write-Host ("SILO_UAT_CHILD_EXIT=" + $LASTEXITCODE); throw "Browser could not play the original course ($Phase)." }
   return (Get-Content -LiteralPath $browserResult -Raw | ConvertFrom-Json)
 }
 
+Write-Host 'SILO_UAT_READ_A'
 $a = Read-Package $PackageA 'A'
+Write-Host 'SILO_UAT_READ_B'
 $b = Read-Package $PackageB 'B'
 if ($a.Source -eq $b.Source -or $a.Witness -eq $b.Witness) {
   throw 'Use different app revisions and a dist witness that changes across A and B.'
@@ -108,17 +118,26 @@ if (-not (Test-Path -LiteralPath (Join-Path $a.Root 'install-cloud-course-video.
 
 # Use the documented single command for first installation, including the normal
 # upgrade, its maintenance handling, independent nginx and backend health checks.
+Write-Host 'SILO_UAT_INSTALL_A'
 & (Join-Path $a.Root 'install-cloud-course-video.bat') $AppRoot $a.Archive
-if ($LASTEXITCODE -ne 0) { throw 'Combined application and video storage installation failed.' }
+if ($LASTEXITCODE -ne 0) { Write-Host ("SILO_UAT_CHILD_EXIT=" + $LASTEXITCODE); throw 'Combined application and video storage installation failed.' }
+Write-Host 'SILO_UAT_VERIFY_A'
 Assert-InstalledRelease $a
+Write-Host 'SILO_UAT_UPLOAD_AND_PLAY'
 Verify-Playback 'before'
+Write-Host 'SILO_UAT_EDGE_A'
 $before = Verify-Browser 'before'
 $caHash = (Get-FileHash -LiteralPath (Join-Path $stateRoot 'app-ca.pem')).Hash
+Write-Host 'SILO_UAT_UPGRADE_B'
 Apply-Package $b
 # Prove playback directly after ordinary upgrade, before any repair or reinstall.
+Write-Host 'SILO_UAT_PLAY_B'
 Verify-Playback 'after'
+Write-Host 'SILO_UAT_EDGE_B'
 $after = Verify-Browser 'after'
+Write-Host 'SILO_UAT_REINSTALL'
 if (Test-Path -LiteralPath (Join-Path $b.Root 'install-cloud-course-video.bat')) { Install-Media $b } else { Install-Media $a }
+Write-Host 'SILO_UAT_PLAY_B'
 Verify-Playback 'after'
 if ((Get-FileHash -LiteralPath (Join-Path $stateRoot 'app-ca.pem')).Hash -ne $caHash) { throw 'TLS trust identity changed unexpectedly.' }
 if (@(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }).Count -ne 0) { throw 'Offline gate lost network isolation.' }

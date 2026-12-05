@@ -32,6 +32,52 @@ if ((Test-Path -LiteralPath $envFile) -or (Test-Path -LiteralPath (Join-Path $Ap
 }
 
 function Write-Phase([string]$Name) { Write-Host ("Windows acceptance: " + $Name) }
+function Write-UatDiagnosis([string]$Raw) {
+  $tail=$Raw -replace '\x1b\[[0-9;]*m',''
+  foreach ($entry in [regex]::Matches($tail,'(?m)^\s*(?:SILO_UAT_(?:CHECK_OFFLINE|READ_[AB]|INSTALL_A|VERIFY_A|UPLOAD_AND_PLAY|EDGE_[AB]|UPGRADE_B|PLAY_B|REINSTALL)|SILO_UAT_(?:CHILD_EXIT|GATE_LINE)=-?\d{1,10}|SILO_UAT_EXCEPTION=[a-zA-Z]{1,55}Exception)\s*$|(?:=== Step [1-8]/8)')) {
+    Write-Host ('QA ' + $entry.Value.Trim())
+  }
+  $ops=Split-Path $PSScriptRoot -Parent
+  # Lookup labels and literal throws in the source tree. A trace can contain
+  # credentials, URLs or paths; only matching, checked-in source is emitted.
+  foreach ($file in @((Join-Path $ops 'install-elearning-silo.ps1'),(Join-Path $ops 'multitable-onprem-package-upgrade-inplace.ps1'),(Join-Path $PSScriptRoot 'elearning-offline-media.windows.tests.ps1'))) {
+    $name=[IO.Path]::GetFileName($file)
+    foreach ($item in (Select-String -LiteralPath $file -Pattern 'throw ''([^''\r\n]{12,})''' -AllMatches)) {
+      foreach ($entry in $item.Matches) {
+        $phrase=$entry.Groups[1].Value
+        if ($tail.IndexOf($phrase.Substring(0,[Math]::Min(43,$phrase.Length)),[StringComparison]::OrdinalIgnoreCase) -ge 0) {
+          Write-Host ("QA source {0}:{1} {2}" -f $name,$item.LineNumber,$phrase)
+        }
+      }
+    }
+  }
+  $pattern='(?:install-elearning-silo|multitable-onprem-package-upgrade-inplace|elearning-offline-media\.windows\.tests)\.ps1:\d{1,5}|\b(?:UnauthorizedAccessException|IOException|MethodInvocationException|FileNotFoundException|DirectoryNotFoundException|PathTooLongException|ParameterBindingException|MissingMethodException|InvalidOperationException|CryptographicException|NativeCommandError|CommandNotFoundException)\b|\b(?:ERR_ASSERTION|ERR_MODULE_NOT_FOUND|ERR_DLOPEN_FAILED|ECONNREFUSED|ENOENT|EACCES|EPERM|ENOSPC)\b'
+  $matchesFound=@([regex]::Matches($tail,$pattern) | ForEach-Object { $_.Value } | Select-Object -Unique)
+  foreach ($entry in $matchesFound) { Write-Host ('QA error '+$entry) }
+  # Stock upgrader's public reason codes appear alongside operator values.
+  # Intersect with the literal codes that actually exist in its source.
+  $upgrader=[IO.File]::ReadAllText((Join-Path $ops 'multitable-onprem-package-upgrade-inplace.ps1'))
+  foreach ($code in @([regex]::Matches($tail,'\b(?:PM2|PLUGIN|WEB_DIST|UPGRADE|PACKAGE|MIGRATE|BACKEND|RESTORE|COPY|HEALTHCHECK|ENV_FILE|MAINTENANCE)_[A-Z0-9_]{3,60}\b') | ForEach-Object { $_.Value } | Select-Object -Unique)) {
+    if ($code -ne 'PM2_HOME' -and $upgrader.Contains($code)) { Write-Host ('QA upgrader '+$code) }
+  }
+  foreach ($entry in [regex]::Matches($tail,'(?im)^\s*(?:backend health:\s+(?:OK|FAILED)|plugin loaded:\s+(?:OK|NOT CONFIRMED)|health:\s+(?:OK|FAILED)|maintenance gate:\s+(?:WIRED|NOT_WIRED)|migration exit:\s+\d{1,3})')) { Write-Host ('QA '+$entry.Value.Trim()) }
+}
+function Write-UatState {
+  $state=Join-Path $env:ProgramData 'MetaSheet/CloudClassroomMedia'
+  foreach ($item in @('installation.json','initialized','data/.minio.sys/format.json')) {
+    Write-Host ("QA media {0}={1}" -f $item,(Test-Path -LiteralPath (Join-Path $state $item)))
+  }
+  $task=Get-ScheduledTask -TaskName 'MetaSheet-Elearning-Silo' -ErrorAction SilentlyContinue
+  if ($task) {
+    $info=Get-ScheduledTaskInfo -InputObject $task
+    Write-Host ("QA Silo task {0} result={1}" -f $task.State,[int64]$info.LastTaskResult)
+  }
+  $maint=Test-Path -LiteralPath (Join-Path $AppRoot 'output/maintenance.flag')
+  $logs=@(Get-ChildItem -LiteralPath (Join-Path $AppRoot 'output/logs') -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^metasheet-backend\.out(-\d+)?\.log$' } | Sort-Object LastWriteTimeUtc -Descending)
+  $latest=''
+  if ($logs) { $latest=(Get-Content -LiteralPath $logs[0].FullName -Tail 800 -ErrorAction SilentlyContinue) -join "`n" }
+  Write-Host ("QA maintenance={0} backendLogs={1} timestamped={2} integrationPluginLoaded={3}" -f $maint,$logs.Count,($latest -match '(?m)^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?: '),($latest -match 'Plugin loaded: plugin-integration-core\b'))
+}
 function Run-Local([string]$Program,[string[]]$Argv,[string]$Phase) {
   $preference=$ErrorActionPreference
   try {
@@ -45,6 +91,15 @@ function Run-Local([string]$Program,[string[]]$Argv,[string]$Phase) {
       [regex]::Matches($_,'(?:MODULE_NOT_FOUND|ERR_[A-Z_]+|EADDRINUSE|ECONNREFUSED|ENOENT|EACCES|EPERM|SQLSTATE [A-Z0-9]{5}|PM2_[A-Z_]+|PLUGIN_LOAD_NOT_CONFIRMED|WEB_DIST_[A-Z_]+|SILO_UAT_[A-Z_]+)') |
         ForEach-Object { $_.Value }
     } | Select-Object -Unique)
+    if ($Phase -eq 'offline installation and app upgrade') {
+      # Decode the private trace before PowerShell's exception renderer wraps
+      # long lines. Print one whitelisted marker per line during finalization.
+      try {
+        Write-UatDiagnosis ((Get-Content -LiteralPath $trace -Tail 1500) -join "`n")
+        Write-UatState
+      } catch { Write-Host ("QA diagnostic unavailable " + $_.Exception.GetType().Name) }
+      $hint=@()
+    }
     if ($Phase -eq 'validate nginx') {
       $diagnosis=(Get-Content -LiteralPath $trace -Tail 8 | Out-String)
       if ($diagnosis -match 'CreateDirectory.+failed') { $hint+='NGINX_CREATE_DIRECTORY' }
