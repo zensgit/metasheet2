@@ -1,12 +1,14 @@
 /**
  * #7094 S1a — sheet ↔ approval-flow links and the idempotent batch launch.
  *
- *   GET  /api/sheets/:sheetId/approval-flows                 → { ok, data: { flows } }
- *   PUT  /api/sheets/:sheetId/approval-flows   body { flows: [{ templateId, positionFieldMap? }] }
+ * Mounted under `/api/multitable` like every sibling multitable route (record approvals, copy sheet, button):
+ *
+ *   GET  /api/multitable/sheets/:sheetId/approval-flows                 → { ok, data: { flows } }
+ *   PUT  /api/multitable/sheets/:sheetId/approval-flows   body { flows: [{ templateId, positionFieldMap? }] }
  *        full replace, array order = display order
- *   POST /api/sheets/:sheetId/approval-launches body { templateId, rowIds[], clientRequestId }
+ *   POST /api/multitable/sheets/:sheetId/approval-launches body { templateId, rowIds[], clientRequestId }
  *        201 { launch, replayed: false } on the first request; 200 { launch, replayed: true } on a replay
- *   GET  /api/sheets/:sheetId/approval-launches/:launchId    → { ok, data: { launch } }
+ *   GET  /api/multitable/sheets/:sheetId/approval-launches/:launchId    → { ok, data: { launch } }
  *
  * GATES (each fail-closed, each refusal values-free; every handler opens with the shared sheet gate —
  * `resolveSheetCapabilities` → capability 403 → liveness 404, the pair
@@ -126,7 +128,7 @@ export function createSheetApprovalLaunchRoutes(deps: SheetApprovalLaunchRouteDe
   const router = Router()
   const approvals = deps.approvalProductService ?? new ApprovalProductService()
 
-  router.get('/api/sheets/:sheetId/approval-flows', async (req: Request, res: Response) => {
+  router.get('/sheets/:sheetId/approval-flows', async (req: Request, res: Response) => {
     const sheetId = sheetIdOf(req)
     if (!sheetId) return fail(res, 400, 'VALIDATION_ERROR', 'sheetId is required')
     try {
@@ -143,7 +145,7 @@ export function createSheetApprovalLaunchRoutes(deps: SheetApprovalLaunchRouteDe
     }
   })
 
-  router.put('/api/sheets/:sheetId/approval-flows', async (req: Request, res: Response) => {
+  router.put('/sheets/:sheetId/approval-flows', async (req: Request, res: Response) => {
     const sheetId = sheetIdOf(req)
     const parsed = flowsBodySchema.safeParse(req.body ?? {})
     if (!sheetId || !parsed.success) return fail(res, 400, 'VALIDATION_ERROR', 'flows must be a list of { templateId, positionFieldMap }')
@@ -178,7 +180,7 @@ export function createSheetApprovalLaunchRoutes(deps: SheetApprovalLaunchRouteDe
     }
   })
 
-  router.post('/api/sheets/:sheetId/approval-launches', async (req: Request, res: Response) => {
+  router.post('/sheets/:sheetId/approval-launches', async (req: Request, res: Response) => {
     const sheetId = sheetIdOf(req)
     const parsed = launchBodySchema.safeParse(req.body ?? {})
     if (!sheetId || !parsed.success) {
@@ -226,7 +228,7 @@ export function createSheetApprovalLaunchRoutes(deps: SheetApprovalLaunchRouteDe
     }
   })
 
-  router.get('/api/sheets/:sheetId/approval-launches/:launchId', async (req: Request, res: Response) => {
+  router.get('/sheets/:sheetId/approval-launches/:launchId', async (req: Request, res: Response) => {
     const sheetId = sheetIdOf(req)
     const launchId = typeof req.params.launchId === 'string' ? req.params.launchId.trim() : ''
     if (!sheetId || !launchId) return fail(res, 400, 'VALIDATION_ERROR', 'sheetId and launchId are required')

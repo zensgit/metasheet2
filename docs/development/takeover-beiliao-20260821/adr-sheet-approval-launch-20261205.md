@@ -4,7 +4,9 @@
 - 范围：只做后端 S1a。前端入口、本批填写（S2）、进度与回执（S3）不在本片。
 - 代码：`src/services/SheetApprovalLaunchService.ts`、`src/routes/sheet-approval-launch.ts`；迁移 `zzzz20261205113000`、`zzzz20261205113100`。
 
-## 1. 表形态
+## 1. API 与表形态
+
+- API 挂在 `/api/multitable` 前缀下，与同类多维表路由一致：`GET/PUT /api/multitable/sheets/:sheetId/approval-flows`（关联列表与全量替换）、`POST /api/multitable/sheets/:sheetId/approval-launches`（发起；首次 201，重放 200 + `replayed:true`）、`GET /api/multitable/sheets/:sheetId/approval-launches/:launchId`（行集合与冻结信息）。
 
 - `sheet_approval_flows`：一张表可以关联多个已发布模板，`UNIQUE(sheet_id, approval_template_id)`，用 `sort_order` 排序。`position_field_map` 存「岗位 → { 席位标签, nodeKey, sourceIndex, 必填字段 ids }」。PUT 是全量替换，按唯一键 upsert，保留下来的关联 id 不变。
 - `sheet_approval_launches`：一次发起对应一个审批实例。`UNIQUE(sheet_id, client_request_id)` 是幂等裁决；`approval_instance_id` 也 UNIQUE。冻结列有 `frozen_template_version_id`、`frozen_published_definition_id`、`frozen_position_assignments`。CHECK 约束保证实例和冻结信息要么全空（在途），要么全有，没有中间态。`flow_id` 设为 ON DELETE SET NULL：解除关联后历史批次仍然可查。

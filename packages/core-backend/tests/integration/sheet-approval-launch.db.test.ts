@@ -154,10 +154,10 @@ const POSITIONS = {
 const as = (userId: string) => {
   currentUserId = userId
 }
-const getFlows = (sheetId = SHEET) => request(app).get(`/api/sheets/${sheetId}/approval-flows`)
-const putFlows = (flows: unknown[], sheetId = SHEET) => request(app).put(`/api/sheets/${sheetId}/approval-flows`).send({ flows })
-const launch = (body: Record<string, unknown>, sheetId = SHEET) => request(app).post(`/api/sheets/${sheetId}/approval-launches`).send(body)
-const readLaunch = (launchId: string, sheetId = SHEET) => request(app).get(`/api/sheets/${sheetId}/approval-launches/${launchId}`)
+const getFlows = (sheetId = SHEET) => request(app).get(`/api/multitable/sheets/${sheetId}/approval-flows`)
+const putFlows = (flows: unknown[], sheetId = SHEET) => request(app).put(`/api/multitable/sheets/${sheetId}/approval-flows`).send({ flows })
+const launch = (body: Record<string, unknown>, sheetId = SHEET) => request(app).post(`/api/multitable/sheets/${sheetId}/approval-launches`).send(body)
+const readLaunch = (launchId: string, sheetId = SHEET) => request(app).get(`/api/multitable/sheets/${sheetId}/approval-launches/${launchId}`)
 
 async function launchCount(where = 'TRUE', params: unknown[] = []): Promise<number> {
   const result = await q(`SELECT COUNT(*)::int AS n FROM sheet_approval_launches WHERE sheet_id = $1 AND ${where}`, [SHEET, ...params])
@@ -192,7 +192,7 @@ describeIfDatabase('#7094 S1a sheet approval flows + idempotent launch (real DB)
       ;(req as { user?: unknown }).user = { id: currentUserId, roles: ['member'], perms: TOKEN_PERMS[currentUserId] ?? [] }
       next()
     })
-    app.use(createSheetApprovalLaunchRoutes())
+    app.use('/api/multitable', createSheetApprovalLaunchRoutes())
 
     for (const code of ['multitable:read', 'multitable:share', 'workflow:write', 'approvals:read', 'approvals:write']) {
       await q(`INSERT INTO permissions (code, name, description) VALUES ($1, $1, 'SAL test') ON CONFLICT (code) DO NOTHING`, [code])
@@ -575,7 +575,7 @@ describeIfDatabase('#7094 S1a sheet approval flows + idempotent launch (real DB)
       ;(req as { user?: unknown }).user = { id: INIT, roles: ['member'], perms: [] }
       next()
     })
-    failingApp.use(createSheetApprovalLaunchRoutes({
+    failingApp.use('/api/multitable', createSheetApprovalLaunchRoutes({
       approvalProductService: {
         createApproval: async (request, actor) => {
           await real.createApproval(request, actor)
@@ -586,7 +586,7 @@ describeIfDatabase('#7094 S1a sheet approval flows + idempotent launch (real DB)
     const key = `k-unverified-${TS}`
     const body = { templateId: parallelTid, rowIds: [ROW_4], clientRequestId: key }
     const before = await instanceCount(parallelTid)
-    const failed = await request(failingApp).post(`/api/sheets/${SHEET}/approval-launches`).send(body)
+    const failed = await request(failingApp).post(`/api/multitable/sheets/${SHEET}/approval-launches`).send(body)
     expect(failed.status).toBe(502)
     expect(failed.body.error.code).toBe('SHEET_APPROVAL_LAUNCH_CREATE_UNVERIFIED')
     expect(await instanceCount(parallelTid)).toBe(before + 1)
