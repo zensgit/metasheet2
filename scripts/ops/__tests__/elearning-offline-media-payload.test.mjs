@@ -9,7 +9,7 @@ import { verifyMediaPayload } from '../verify-elearning-offline-media.mjs'
 test('packager checks Windows x64 identity, corresponding sources and every payload checksum', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'media-payload-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  await mkdir(path.join(root, 'source'))
+  await mkdir(path.join(root, 'source', 'mingw-runtime-licenses'), { recursive: true })
   const header = Buffer.alloc(70)
   header.write('MZ')
   header.writeUInt32LE(64, 60)
@@ -21,7 +21,8 @@ test('packager checks Windows x64 identity, corresponding sources and every payl
   const files = new Map([
     ['minio.exe', header], ['mc.exe', header], ['ffprobe.exe', header], ['PROVENANCE.json', JSON.stringify(provenance)],
     ...['minio', 'mc', 'ffmpeg', 'go'].map(name => [`source/${name}-LICENSE`, 'fixture']),
-    ['source/minio.tar.gz', 'fixture'], ['source/mc.tar.gz', 'fixture'],
+    ['source/LLVM-LICENSE', 'fixture'], ['source/mingw-runtime-licenses/COPYING', 'fixture'],
+    ['source/go-stdlib.tar.gz', 'fixture'], ['source/minio.tar.gz', 'fixture'], ['source/mc.tar.gz', 'fixture'],
     ['source/go-modules.tar.gz', 'fixture'], ['source/ffmpeg-9.1.tar.xz', 'fixture'], ['source/build.sh', 'fixture'],
   ])
   async function writeManifest() {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the optional Windows x64 test-machine media payload. Requires bash, Go 1.27.4,
-# LLVM-MinGW (20261202 UCRT), GNU make, python3, shasum and curl on the packaging host. Modules are isolated in a fresh cache.
+# LLVM-MinGW (20261202 UCRT), GNU make, python3, shasum and curl on the packaging host. The output includes Corresponding Source.
 # The installer consumes the output offline. No target downloads or machine credentials.
 set -euo pipefail
 [[ $# == 1 && ! -e $1 && ! -L $1 ]] || { echo 'Usage: elearning-offline-media-build.sh <new-output-directory>' >&2; exit 2; }
@@ -17,7 +17,9 @@ mkdir -p "$sources" "$scratch/src" "$scratch/go-modules"
 export GOTOOLCHAIN=local GOWORK=off GOENV=off CGO_ENABLED=0
 [[ $(go env GOVERSION) == go1.27.4 ]] || { echo 'Go 1.27.4 is required' >&2; exit 1; }
 cross=x86_64-w64-mingw32-
-command -v "${cross}clang" >/dev/null
+llvm_bin=$(dirname "$(command -v "${cross}clang")")
+llvm_root=$(cd "$llvm_bin/.." && pwd)
+[[ $("${cross}clang" --version) == "clang version 23.1.7 ("*"6532c21545b74e8dbc62183785d397da73e2442e)"* ]] || { echo 'LLVM-MinGW 20261202 UCRT is required' >&2; exit 1; }
 make_cmd=${MAKE:-make}
 offline=0
 if [[ -f "$script_dir/go-modules.tar.gz" ]]; then
@@ -142,14 +144,24 @@ tar -xf "$sources/ffmpeg-9.1.tar.xz" -C "$scratch/src/ffmpeg" --strip-components
   # local-file demuxer, parsers and decoders used by the backend's MP4 probe.
   ./configure --target-os=mingw32 --arch=x86_64 --enable-cross-compile \
     --cross-prefix="$cross" --cc="${cross}clang" --disable-autodetect --disable-x86asm \
-    --disable-debug --disable-doc --disable-network --disable-everything --disable-programs \
+    --extra-ldflags=-Wl,--no-insert-timestamp --disable-debug --disable-doc --disable-network --disable-everything --disable-programs \
     --enable-ffprobe --enable-protocol=file --enable-demuxer=mov \
     --enable-parser=h264,aac --enable-decoder=h264,aac
   "$make_cmd" -j4 ffprobe.exe
   cp ffprobe.exe "$payload/ffprobe.exe"
 )
 cp "$0" "$sources/build.sh"
-cp "$(go env GOROOT)/LICENSE" "$sources/go-LICENSE"
+goroot=$(go env GOROOT)
+cp "$goroot/LICENSE" "$sources/go-LICENSE"
+# Include the Go runtime and standard library that are statically linked into both binaries.
+if [[ $offline == 1 ]]; then
+  cp "$script_dir/go-stdlib.tar.gz" "$sources/go-stdlib.tar.gz"
+else
+  tar -czf "$sources/go-stdlib.tar.gz" -C "$goroot" LICENSE PATENTS VERSION src
+fi
+cp "$llvm_root/LICENSE.TXT" "$sources/LLVM-LICENSE"
+mkdir "$sources/mingw-runtime-licenses"
+cp "$llvm_root"/x86_64-w64-mingw32/share/mingw32/COPYING* "$sources/mingw-runtime-licenses/"
 python3 - "$payload" "$minio_rev" "$mc_rev" "$ffmpeg_ver" <<'PY'
 import hashlib, json, pathlib, struct, subprocess, sys
 root = pathlib.Path(sys.argv[1])

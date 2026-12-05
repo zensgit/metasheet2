@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url'
 
 const executables = ['minio.exe', 'mc.exe', 'ffprobe.exe']
 const sources = ['source/minio.tar.gz', 'source/mc.tar.gz', 'source/go-modules.tar.gz', 'source/ffmpeg-9.1.tar.xz', 'source/build.sh',
-  'source/minio-LICENSE', 'source/mc-LICENSE', 'source/ffmpeg-LICENSE', 'source/go-LICENSE']
+  'source/minio-LICENSE', 'source/mc-LICENSE', 'source/ffmpeg-LICENSE', 'source/go-LICENSE',
+  'source/go-stdlib.tar.gz', 'source/LLVM-LICENSE', 'source/mingw-runtime-licenses/COPYING']
 
 async function filesUnder(root, relative = '') {
   const files = []
