@@ -9,6 +9,9 @@
  * 2026-11-05：新增钉钉工作通知显式验证路由（`POST /dingtalk/work-notification/verify`），当前 76 条 / platform 69 条。
  * 2026-11-20：新增集成能力状态写路由（`PATCH /api/admin/directory/integration-capabilities/:integrationId`），
  *   登记表 79 → 80 条 / platform 70 → 71 条（挂载点此前已登记，当时零条写路由）。
+ * 2026-12-05：新增企业档案根挂载（`this.app.use(orgProfileRouter())`，`PUT /api/admin/org-profile`），
+ *   登记表 81 → 82 条 / platform 72 → 73 条。它的处理器包在 `answering` 里：RBAC 判据抛错时答固定 503，
+ *   不是挂住，所以不进下面「拒绝传播、无响应」那张硬编码清单，另有一条专门用例。
  *
  * 为什么不能照搬 #5680 的「中间件首位必须是门」判据：
  *   本批 67 条写路由里只有 `canary-routes.ts` 的 4 条把门放在中间件位（`requireAdminRole()`）。
@@ -227,6 +230,7 @@ import { adminNotificationVerificationsRouter } from '../../src/routes/admin-not
 import { adminDirectoryRoutingPolicyRouter } from '../../src/routes/admin-directory-routing-policy'
 import { adminUsersRouter } from '../../src/routes/admin-users'
 import { canaryRoutes } from '../../src/routes/canary-routes'
+import { orgProfileRouter } from '../../src/routes/org-profile'
 import { permissionsRouter } from '../../src/routes/permissions'
 
 // ---------------------------------------------------------------------------
@@ -283,6 +287,7 @@ type MountKey =
   | 'admin-directory-integration-capabilities'
   | 'admin-notification-verifications'
   | 'canary'
+  | 'org-profile'
   | 'permissions'
 
 /**
@@ -366,6 +371,15 @@ const MOUNTS: Record<MountKey, MountSpec> = {
     factory: canaryRoutes,
     routeFile: 'routes/canary-routes.ts',
     build: buildCanaryRouter,
+  },
+  // 根挂载，路由自带绝对路径：写路由只有 `PUT /api/admin/org-profile`；`GET /api/org-profiles/mine`
+  // 不在 `/api/admin` 前缀下，`GET /api/admin/org-profile` 是读，二者都不在本文件范围。
+  'org-profile': {
+    mountPath: '/',
+    source: 'this.app.use(orgProfileRouter())',
+    factory: orgProfileRouter,
+    routeFile: 'routes/org-profile.ts',
+    build: () => orgProfileRouter(),
   },
   // 根挂载；只有 `/api/admin/permission-templates*` 两条属于本文件的范围（其余 `/api/permissions/**`
   // 不在 `/api/admin` 前缀下，见 W4-I §7「邻接管理面」，不在此判定）。
@@ -611,6 +625,9 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'canary', method: 'delete', path: '/rules/:topic', reg: 'routes/canary-routes.ts', gate: 'routes/canary-routes.ts requireAdminRole（中间件首位）', family: 'middleware' },
   { mount: 'canary', method: 'post', path: '/promote/:topic', reg: 'routes/canary-routes.ts', gate: 'routes/canary-routes.ts requireAdminRole（中间件首位）', family: 'middleware' },
   { mount: 'canary', method: 'post', path: '/rollback/:topic', reg: 'routes/canary-routes.ts', gate: 'routes/canary-routes.ts requireAdminRole（中间件首位）', family: 'middleware' },
+
+  // --- routes/org-profile.ts（1 条；门是处理器第一条语句，处理器包在固定 503 的 answering 里） ---
+  { mount: 'org-profile', method: 'put', path: '/api/admin/org-profile', reg: 'routes/org-profile.ts', gate: 'routes/org-profile.ts ensurePlatformAdmin', family: P },
 
   // --- routes/permissions.ts 的 /api/admin 切片（1 条；真实事务 writer 判权） ---
   // 旧模板入口在事务写入器里以当前 RBAC admin membership 判定，而非请求 claim。
@@ -886,12 +903,12 @@ describe('/api/admin 挂载点写路由守卫 — fixture 自检', () => {
     }
   })
 
-  it('登记表条数与分族口径固定：81 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
-    expect(REGISTRY).toHaveLength(81)
+  it('登记表条数与分族口径固定：82 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
+    expect(REGISTRY).toHaveLength(82)
     expect(REGISTRY.filter((e) => e.family === 'delegation')).toHaveLength(2)
     expect(REGISTRY.filter((e) => e.family === 'middleware')).toHaveLength(4)
     expect(REGISTRY.filter((e) => e.family === 'inline')).toHaveLength(1)
-    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(72)
+    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(73)
     expect(REGISTRY.filter((e) => e.family === 'operation')).toHaveLength(2)
     // 每条都必须带来源：reg = 该挂载点的注册文件；gate 可解析，且每条分支链的最后一环是本族的门函数
     for (const entry of REGISTRY) {
@@ -1095,6 +1112,23 @@ describe('(A) RBAC 判据不可用（isAdmin 抛错）时 fail-closed', () => {
     expect(pg.poolQuery.mock.calls).toEqual([])
   })
 
+  it('org-profile（ensurePlatformAdmin，处理器包在 answering 里）-> 固定 503 ORG_PROFILE_UNAVAILABLE，不回显、下游零调用', async () => {
+    rbac.isAdmin.mockRejectedValue(new Error('rbac unavailable'))
+    const entries = REGISTRY.filter((candidate) => candidate.mount === 'org-profile')
+    expect(entries.map(label)).toEqual(['PUT /api/admin/org-profile [org-profile/platform]'])
+    for (const entry of entries) {
+      const response = await send(entry, NON_ADMIN_USER, { name: 'Org Alpha', shortName: null, expectedVersion: 0 })
+      expect(response.status, label(entry)).toBe(503)
+      expect(response.body).toEqual({
+        ok: false,
+        error: { code: 'ORG_PROFILE_UNAVAILABLE', message: 'Organization profile is temporarily unavailable', details: undefined },
+      })
+      expect(JSON.stringify(response.body)).not.toContain('rbac unavailable')
+      expect(rbac.isAdmin).toHaveBeenCalledWith('u-non-admin')
+      expectDeniedEffects('platform', effectReport())
+    }
+  })
+
   it.each(
     (
       [
@@ -1159,6 +1193,7 @@ describe('(A) 控制组：同一请求、只改门的输入，结论必须翻面
     { mount: 'admin-users', path: '/api/admin/login-aliases/backfill', expectDownstream: 'login-alias-service.backfillUserLoginAliases' },
     { mount: 'permissions', path: '/api/admin/permission-templates/apply' },
     { mount: 'canary', path: '/promote/:topic', expectDownstream: 'canary-router.promote' },
+    { mount: 'org-profile', path: '/api/admin/org-profile' },
   ]
 
   function entryOf(control: Control): WriteRouteEntry {

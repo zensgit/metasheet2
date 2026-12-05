@@ -523,6 +523,88 @@ components:
                       - capabilities.login
                       - capabilities.notification
                       - unknown_field
+    OrgProfileMineItem:
+      type: object
+      required: [orgId, name, shortName]
+      properties:
+        orgId: { type: string }
+        name: { type: string, nullable: true, description: Null while the organization has no profile }
+        shortName: { type: string, nullable: true }
+    OrgProfileMine:
+      type: object
+      required: [currentOrgId, items]
+      properties:
+        currentOrgId:
+          type: string
+          nullable: true
+          description: The organization of the verified session token while the caller is an active member of it; otherwise null
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrgProfileMineItem' }
+    AdminOrgProfile:
+      type: object
+      required: [orgId, name, shortName, version, suggestedName]
+      properties:
+        orgId: { type: string, description: The session organization }
+        name: { type: string, nullable: true }
+        shortName: { type: string, nullable: true }
+        version: { type: integer, minimum: 0, description: Zero while the organization has no profile }
+        suggestedName:
+          type: string
+          nullable: true
+          description: The enterprise name of this organization's active DingTalk directory integration, when there is exactly one valid one
+    AdminOrgProfileWrite:
+      type: object
+      additionalProperties: false
+      required: [name, shortName, expectedVersion]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60, description: 1 to 60 characters (code points) after trimming and NFC }
+        shortName: { type: string, nullable: true, minLength: 1, maxLength: 12, description: 1 to 12 characters (code points) after trimming and NFC, or null }
+        expectedVersion: { type: integer, minimum: 0, maximum: 2147483647, description: The version the caller last read; zero while there is no profile }
+    AdminOrgProfileSaved:
+      type: object
+      required: [orgId, name, shortName, version]
+      properties:
+        orgId: { type: string }
+        name: { type: string }
+        shortName: { type: string, nullable: true }
+        version: { type: integer, minimum: 1 }
+    AdminOrgProfileInvalid:
+      type: object
+      required: [ok, error]
+      description: Values-free rejection of a profile request; fixed codes and tokens only.
+      properties:
+        ok: { type: boolean, enum: [false] }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [ORG_PROFILE_UNKNOWN_PARAMETERS, ORG_PROFILE_UNKNOWN_FIELDS, ORG_PROFILE_INVALID]
+            message: { type: string }
+            details:
+              type: object
+              description: Present for ORG_PROFILE_INVALID only
+              required: [field, reason]
+              properties:
+                field:
+                  type: string
+                  enum: [body, name, shortName, expectedVersion]
+                reason:
+                  type: string
+                  enum:
+                    - not_object
+                    - required
+                    - not_string
+                    - invalid_unicode
+                    - newline
+                    - control_character
+                    - bidi_control
+                    - zero_width
+                    - empty
+                    - too_long
+                    - not_version
     NotificationError:
       type: object
       required: [error]
