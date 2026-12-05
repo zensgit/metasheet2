@@ -43,6 +43,7 @@ function mountEditor(
   initial: AttendanceApprovalStep[],
   extras: {
     maxManagerChainLevels?: number | null
+    requestType?: string
   } = {},
 ) {
   const model = ref<AttendanceApprovalStep[]>(initial)
@@ -54,6 +55,7 @@ function mountEditor(
         modelValue: model.value,
         tr,
         maxManagerChainLevels: extras.maxManagerChainLevels,
+        requestType: extras.requestType,
         'onUpdate:modelValue': (v: AttendanceApprovalStep[]) => { model.value = v },
       })
     },
@@ -73,6 +75,15 @@ describe('AttendanceApprovalFlowStepsEditor', () => {
     const warning = get().querySelector('[data-testid="attendance-approval-step-warning"]')
     expect(warning).toBeTruthy()
     expect(warning?.textContent?.trim()).toBe(tr(...emptyApproverStepWarningCopy()))
+  })
+
+  it('shows the schedule dispatch empty-approver sentence when requestType is schedule_dispatch', async () => {
+    const { get } = mountEditor([{ name: 'L1', approverUserIds: [], approverRoleIds: [] }], { requestType: 'schedule_dispatch' })
+    await nextTick()
+    const warning = get().querySelector('[data-testid="attendance-approval-step-warning"]')
+    expect(warning).toBeTruthy()
+    expect(warning?.textContent?.trim()).toBe(tr(...emptyApproverStepWarningCopy('schedule_dispatch')))
+    expect(warning?.textContent?.trim()).not.toBe(tr(...emptyApproverStepWarningCopy()))
   })
 
   it('adds an approver role via the chip input and clears the empty warning', async () => {

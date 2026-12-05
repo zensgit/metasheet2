@@ -49,6 +49,31 @@ describe('attendance approval warning copy', () => {
     expectNoAutoPass(emptyApproverStepWarningCopy())
   })
 
+  it('empty-approver warning without an argument matches the generic wording for non-dispatch types', () => {
+    const generic = emptyApproverStepWarningCopy()
+    expect(emptyApproverStepWarningCopy(undefined)).toEqual(generic)
+    expect(emptyApproverStepWarningCopy('')).toEqual(generic)
+    for (const requestType of REQUEST_TYPES.filter(type => type !== 'schedule_dispatch')) {
+      expect(emptyApproverStepWarningCopy(requestType)).toEqual(generic)
+    }
+  })
+
+  it('uses a distinct empty-approver sentence for schedule dispatch that mentions the scheduling scope', () => {
+    const generic = emptyApproverStepWarningCopy()
+    const dispatch = emptyApproverStepWarningCopy('schedule_dispatch')
+    expect(dispatch[0]).not.toBe(generic[0])
+    expect(dispatch[1]).not.toBe(generic[1])
+    expect(dispatch[1]).toContain('排班范围')
+    expectNoAutoPass(dispatch)
+  })
+
+  it('the no-steps schedule dispatch sentence mentions the scheduling scope and the approve permission', () => {
+    const [en, zh] = noStepsWarningCopy('schedule_dispatch')
+    expect(zh).toContain('排班范围')
+    expect(zh).toContain('考勤审批权限')
+    expect(en).toContain('scheduling scope')
+  })
+
   it('the admin guide never says a warning may auto-pass', () => {
     const strings: string[] = []
     const walk = (value: unknown) => {

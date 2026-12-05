@@ -131,7 +131,7 @@
         </label>
 
         <p v-if="isEditableStaticStep(step) && stepHasNoApprover(step)" class="approval-steps__warn" data-testid="attendance-approval-step-warning">
-          {{ tr(...emptyApproverStepWarningCopy()) }}
+          {{ tr(...emptyApproverStepWarningCopy(requestType)) }}
         </p>
       </li>
     </ol>
@@ -176,6 +176,8 @@ const props = defineProps<{
   tr: Translate
   orgId?: string
   globalScope?: boolean
+  /** Request type of the flow being edited; only used to pick the empty-approver hint wording. */
+  requestType?: string
   /**
    * Host-authoritative chain cap from the readiness seam.
    * null/undefined = unknown — manager_at_level creation/editing is disabled;

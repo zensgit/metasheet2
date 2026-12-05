@@ -4,7 +4,9 @@
 // - With no flow, no steps, or a static step with no approver, the attendance fallback assignment is
 //   used: the admin role plus the attendance:approve and attendance:admin queues.
 // - A schedule_dispatch request with zero steps is decided against the dispatch scheduling scope
-//   (full attendance admins always pass that check).
+//   (full attendance admins always pass that check). Non-admins must first pass the decision-actor
+//   check (attendance:approve, or a scheduling scope whose actions include approve), then the
+//   dispatch scope. A non-empty dispatch flow needs both the assignment and the dispatch scope.
 
 export type WarningCopy = readonly [en: string, zh: string]
 
@@ -16,8 +18,8 @@ const NO_STEPS_GENERIC: WarningCopy = [
 ]
 
 const NO_STEPS_SCHEDULE_DISPATCH: WarningCopy = [
-  'No steps configured — schedule dispatch requests do not auto-pass. They are decided by people whose scheduling scope covers the dispatch, or by attendance admins.',
-  '未配置任何步骤——调度申请不会自动通过，由排班范围覆盖该调度的人或考勤管理员处理。',
+  'No steps configured — schedule dispatch requests do not auto-pass. They are decided by attendance admins, or by people who can approve attendance requests and whose scheduling scope covers the dispatch.',
+  '未配置任何步骤——调度申请不会自动通过，由考勤管理员，或有考勤审批权限且排班范围覆盖该调度的人处理。',
 ]
 
 const EMPTY_APPROVER_STEP: WarningCopy = [
@@ -25,10 +27,15 @@ const EMPTY_APPROVER_STEP: WarningCopy = [
   '本步骤未配置审批人——不会自动通过，这一步会进入考勤兜底审批，由管理员和有考勤审批权限的人处理。',
 ]
 
+const EMPTY_APPROVER_STEP_SCHEDULE_DISPATCH: WarningCopy = [
+  'This step has no approver — it does not auto-pass. This step goes to the attendance fallback queue; for schedule dispatch requests the person handling it must also have a scheduling scope that covers the dispatch.',
+  '本步骤未配置审批人——不会自动通过，这一步会进入考勤兜底审批；调度申请还要求处理人的排班范围覆盖该调度。',
+]
+
 export function noStepsWarningCopy(requestType: string): WarningCopy {
   return requestType === SCHEDULE_DISPATCH_TYPE ? NO_STEPS_SCHEDULE_DISPATCH : NO_STEPS_GENERIC
 }
 
-export function emptyApproverStepWarningCopy(): WarningCopy {
-  return EMPTY_APPROVER_STEP
+export function emptyApproverStepWarningCopy(requestType?: string): WarningCopy {
+  return requestType === SCHEDULE_DISPATCH_TYPE ? EMPTY_APPROVER_STEP_SCHEDULE_DISPATCH : EMPTY_APPROVER_STEP
 }

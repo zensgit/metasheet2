@@ -1229,7 +1229,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
       },
       {
         path: ['Example: leave goes to the direct manager', '示例：请假交给直属上级'],
-        detail: ['Create an enabled flow, request type leave, one step named 直属主管, source Direct manager. A requester whose snapshot has a different person as manager routes there. If that manager is missing or is the requester, submit stops with APPROVAL_DYNAMIC_ASSIGNEE_UNRESOLVED. A static step with no person named goes to the admin role and the attendance:approve queue. The page warning 「未配置任何步骤——该类型申请不会自动通过，会进入考勤兜底审批，由管理员和有考勤审批权限的人处理。」 does not approve the request by itself. The row stays pending.', '新建一条启用的流程，申请类型选请假，一步名称写直属主管，来源选直属上级。快照里的上级是另一个人时，申请交给那个人。上级缺失或就是申请人本人时，提交停在 APPROVAL_DYNAMIC_ASSIGNEE_UNRESOLVED。静态步骤没有点名时，进入管理员角色和 attendance:approve 队列。页面警告「未配置任何步骤——该类型申请不会自动通过，会进入考勤兜底审批，由管理员和有考勤审批权限的人处理。」本身不会把申请批掉。该行仍是待处理。'],
+        detail: ['Create an enabled flow, request type leave, one step named 直属主管, source Direct manager. A requester whose snapshot has a different person as manager routes there. If that manager is missing or is the requester, submit stops with APPROVAL_DYNAMIC_ASSIGNEE_UNRESOLVED. A static step with no person named goes to the admin role and the attendance:approve and attendance:admin queues. The page warning 「未配置任何步骤——该类型申请不会自动通过，会进入考勤兜底审批，由管理员和有考勤审批权限的人处理。」 does not approve the request by itself. The row stays pending.', '新建一条启用的流程，申请类型选请假，一步名称写直属主管，来源选直属上级。快照里的上级是另一个人时，申请交给那个人。上级缺失或就是申请人本人时，提交停在 APPROVAL_DYNAMIC_ASSIGNEE_UNRESOLVED。静态步骤没有点名时，进入管理员角色以及 attendance:approve 和 attendance:admin 的队列。页面警告「未配置任何步骤——该类型申请不会自动通过，会进入考勤兜底审批，由管理员和有考勤审批权限的人处理。」本身不会把申请批掉。该行仍是待处理。'],
       },
       {
         path: ['After save → what to check', '做完后怎么确认'],

@@ -8093,6 +8093,7 @@
                     :tr="tr"
                     :org-id="orgId"
                     :global-scope="attendanceAdminGlobalUserScope"
+                    :request-type="approvalFlowForm.requestType"
                     :max-manager-chain-levels="approvalMaxManagerChainLevels"
                   />
                   <p v-for="(warn, i) in approvalFlowStepWarnings" :key="i" class="attendance__hint attendance__hint--warning" data-testid="attendance-approval-flow-warning">
