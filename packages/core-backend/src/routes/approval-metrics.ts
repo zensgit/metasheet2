@@ -38,10 +38,14 @@ function resolveTenantId(req: Request): string {
 // from the DB, never from token claims", generalized here to the admin arm the lock itself names
 // as the same trust-model question).
 
-function parseDate(value: unknown): Date | undefined {
-  if (typeof value !== 'string' || value.trim().length === 0) return undefined
-  const parsed = new Date(value)
-  return Number.isFinite(parsed.getTime()) ? parsed : undefined
+// A readable `since`/`until` is forwarded as the client sent it (trimmed), not as a `Date`: a JS
+// Date keeps milliseconds only, and the web client sends a day's end as its last MICROSECOND
+// (`...59.999999Z`) because `started_at` is a microsecond `timestamptz`. The service decides how the
+// string reaches SQL. An unreadable value is still dropped (no filter), as before.
+function parseDate(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  return text.length > 0 && Number.isFinite(Date.parse(text)) ? text : undefined
 }
 
 function parseLimit(value: unknown): number {

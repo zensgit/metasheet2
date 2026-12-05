@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApprovalMetricsService, type Query, type TransactionRunner } from '../../src/services/ApprovalMetricsService'
+import { ApprovalMetricsService, metricsBoundParam, type Query, type TransactionRunner } from '../../src/services/ApprovalMetricsService'
 
 /**
  * Unit coverage for ApprovalMetricsService — uses an injected mock `Query`
@@ -377,6 +377,27 @@ describe('ApprovalMetricsService', () => {
     })
   })
 
+  describe('since/until bounds keep microsecond precision', () => {
+    const emptySummaryRow = { rows: [{ total: '0', approved: '0', rejected: '0', revoked: '0', returned: '0', running: '0', avg_duration: null, p50_duration: null, p95_duration: null, sla_breach_count: '0', sla_candidate_count: '0' }] }
+
+    it('passes a strict ISO instant string to SQL unchanged, microseconds included', async () => {
+      queryMock.mockResolvedValueOnce(emptySummaryRow).mockResolvedValueOnce({ rows: [] })
+      await service.getMetricsSummary({ tenantId: 't', since: '2026-03-31T16:00:00.000Z', until: '2026-04-25T15:59:59.999999Z' })
+      for (const call of queryMock.mock.calls) {
+        expect(call[1]).toEqual(['t', '2026-03-31T16:00:00.000Z', '2026-04-25T15:59:59.999999Z'])
+      }
+    })
+
+    it('normalizes a Date or a looser readable string through Date, and drops an unreadable one', () => {
+      expect(metricsBoundParam(new Date('2026-04-25T15:59:59.999Z'))).toBe('2026-04-25T15:59:59.999Z')
+      expect(metricsBoundParam('2026-04-25 15:59:59Z')).toBe('2026-04-25T15:59:59.000Z')
+      expect(metricsBoundParam('2026-04-25T23:59:59.999999+08:00')).toBe('2026-04-25T23:59:59.999999+08:00')
+      expect(metricsBoundParam('not-a-date')).toBeNull()
+      expect(metricsBoundParam('')).toBeNull()
+      expect(metricsBoundParam(undefined)).toBeNull()
+    })
+  })
+
   // Top-N determinism: without a tie-break, `ORDER BY COUNT(*) DESC LIMIT 100` returns ties in unspecified
   // order, so which buckets survive the cut is nondeterministic across executions. Each dimension query must
   // carry the group key as a secondary ASC sort. (SQL-string asserts on the mocked query — cheap + exact.)
@@ -489,10 +510,11 @@ describe('ApprovalMetricsService', () => {
       expect(slowestSql).toContain('duration_seconds IS NOT NULL')
       expect(slowestSql).toContain('ORDER BY duration_seconds DESC')
       expect(slowestSql).toContain('LIMIT $4')
+      // A strict ISO bound reaches SQL as sent (same instant; microsecond precision is kept).
       expect(queryMock.mock.calls[2][1]).toEqual([
         'tenant-a',
-        '2026-04-01T00:00:00.000Z',
-        '2026-04-30T00:00:00.000Z',
+        '2026-04-01T00:00:00Z',
+        '2026-04-30T00:00:00Z',
         50,
       ])
 

@@ -175,11 +175,25 @@ function resolveTenantId(tenantId?: string | null): string {
   return normalized.length > 0 ? normalized : DEFAULT_TENANT_ID
 }
 
-function normalizeDate(value: Date | string | undefined | null): Date | null {
+// A strict ISO-8601 instant with an explicit zone and up to microsecond precision, which PostgreSQL
+// reads exactly as JavaScript does.
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})$/i
+
+/**
+ * The SQL parameter for a `since`/`until` bound. A strict ISO instant string goes to PostgreSQL
+ * unchanged, so a microsecond bound (`...59.999999Z`, a local day's last microsecond) keeps its
+ * precision against the microsecond `started_at`; through a JS Date it would be cut to `.999` and
+ * a row in the day's final sub-millisecond would fall outside the day. Any other readable value
+ * (a Date, or a looser string JavaScript accepts) is normalized through Date as before.
+ */
+export function metricsBoundParam(value: Date | string | undefined | null): string | null {
   if (!value) return null
-  if (value instanceof Date) return value
-  const parsed = new Date(value)
-  return Number.isFinite(parsed.getTime()) ? parsed : null
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (ISO_INSTANT.test(text) && Number.isFinite(Date.parse(text))) return text
+  }
+  const parsed = value instanceof Date ? value : new Date(value)
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null
 }
 
 function clampReportLimit(value: number | undefined | null): number {
@@ -540,17 +554,17 @@ export class ApprovalMetricsService {
 
   async getMetricsSummary(input: MetricsSummaryQuery = {}): Promise<MetricsSummary> {
     const tenantId = resolveTenantId(input.tenantId)
-    const since = normalizeDate(input.since)
-    const until = normalizeDate(input.until)
+    const since = metricsBoundParam(input.since)
+    const until = metricsBoundParam(input.until)
 
     const conditions: string[] = ['tenant_id = $1']
     const params: unknown[] = [tenantId]
     if (since) {
-      params.push(since.toISOString())
+      params.push(since)
       conditions.push(`started_at >= $${params.length}`)
     }
     if (until) {
-      params.push(until.toISOString())
+      params.push(until)
       conditions.push(`started_at <= $${params.length}`)
     }
     const where = `WHERE ${conditions.join(' AND ')}`
@@ -665,17 +679,17 @@ export class ApprovalMetricsService {
     input: MetricsSummaryQuery = {},
   ): Promise<MetricsDimensionRow[]> {
     const tenantId = resolveTenantId(input.tenantId)
-    const since = normalizeDate(input.since)
-    const until = normalizeDate(input.until)
+    const since = metricsBoundParam(input.since)
+    const until = metricsBoundParam(input.until)
 
     const conditions: string[] = ['m.tenant_id = $1']
     const params: unknown[] = [tenantId]
     if (since) {
-      params.push(since.toISOString())
+      params.push(since)
       conditions.push(`m.started_at >= $${params.length}`)
     }
     if (until) {
-      params.push(until.toISOString())
+      params.push(until)
       conditions.push(`m.started_at <= $${params.length}`)
     }
     const where = `WHERE ${conditions.join(' AND ')}`
@@ -745,18 +759,18 @@ export class ApprovalMetricsService {
   async getMetricsReport(input: MetricsSummaryQuery = {}): Promise<MetricsReport> {
     const summary = await this.getMetricsSummary(input)
     const tenantId = resolveTenantId(input.tenantId)
-    const since = normalizeDate(input.since)
-    const until = normalizeDate(input.until)
+    const since = metricsBoundParam(input.since)
+    const until = metricsBoundParam(input.until)
     const limit = clampReportLimit(input.limit)
 
     const conditions: string[] = ['tenant_id = $1']
     const params: unknown[] = [tenantId]
     if (since) {
-      params.push(since.toISOString())
+      params.push(since)
       conditions.push(`started_at >= $${params.length}`)
     }
     if (until) {
-      params.push(until.toISOString())
+      params.push(until)
       conditions.push(`started_at <= $${params.length}`)
     }
     const where = `WHERE ${conditions.join(' AND ')}`
