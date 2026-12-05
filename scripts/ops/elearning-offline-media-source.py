@@ -88,7 +88,7 @@ def main():
 The unmodified PGSTY SILO server and mcli client come from release `{tag}`. These are independent
 processes. The adjacent source archives contain the repositories at the exact commits reported by both
 executables. Upstream build instructions and release workflows are included in those archives.
-Their LICENSE, NOTICE, and CREDITS files are reproduced from the official Windows archives.
+LICENSE and NOTICE come from the official Windows archives. CREDITS comes from each release source tree.
 
 * SILO server: https://github.com/pgsty/silo/tree/{silo_commit}
 * mcli: https://github.com/pgsty/mc/tree/{cli_commit}
