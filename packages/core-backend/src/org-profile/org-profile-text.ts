@@ -8,16 +8,46 @@
  *   3. It holds no unpaired surrogate. Such a string cannot be stored as written.
  *   4. It is trimmed (`String.prototype.trim`), then put into Unicode normalization form C.
  *   5. It holds none of the code points listed below. They are read in order and the first one found
- *      names the problem: a line break, another control character, a direction control, or an
- *      invisible (zero-width) character.
+ *      names the problem: a line break, another control character, a direction control, an invisible
+ *      (default-ignorable) character, or another character that shows as nothing.
  *   6. It is not empty, and it is at most `maxLength` characters long. A character is one code point.
+ *   7. It does not begin with a combining mark, and no more than ORG_PROFILE_MAX_STACKED_MARKS
+ *      nonspacing or enclosing marks follow each other (`combining_marks`).
+ *   8. It holds at least one letter or number (`no_letter_or_number`).
+ *   9. Its letters do not mix two of the Latin, Greek and Cyrillic scripts (`mixed_script`).
  *
  * The accepted value is the text after step 4, and that is what is stored. Applying the rule to an
  * accepted value gives the same value back.
  *
- * The rejected code points are written out as ranges instead of being asked of the runtime, so that
- * two runtimes with different Unicode data give the same answer. The web client keeps a copy of
- * these tables; the answer of the server is the one that counts.
+ * Steps 5 and 6 use code point ranges written out here instead of being asked of the runtime, so that
+ * two runtimes with different Unicode data give the same answer. Steps 7 to 9 ask the runtime's Unicode
+ * data (general category and Script_Extensions): for a code point assigned in a Unicode version newer
+ * than the one a runtime knows, two runtimes can answer differently. A web client that keeps a copy of
+ * this rule may answer first; the answer of the server is the one that counts.
+ *
+ * Step 7 counts nonspacing and enclosing marks (general categories Mn and Me), the marks that pile up on
+ * one base character; a spacing mark (Mc) takes its own room on the line and ends a run. With two,
+ * Chinese, Japanese and Korean text, Latin text with accents (composed by step 4), Vietnamese, Thai and
+ * Arabic with vowel marks are accepted. Text that needs three nonspacing marks in a row is refused:
+ * pointed Hebrew (dagesh, shin dot and a vowel point on one letter) and Tibetan stacks.
+ *
+ * Step 9 is the mixed-script restriction of Unicode Technical Standard #39 narrowed to the three
+ * scripts whose letters look most alike. A letter counts for each of the three scripts its
+ * Script_Extensions name, so a letter shared by two of them goes with either. Letters of every other
+ * script are free to appear with any of them: Han, Hiragana, Katakana and Hangul with Latin
+ * ("ABC" followed by a Chinese company name) are accepted.
+ *
+ * WHAT THE RULE DOES NOT DO. These are left to the client that shows a name:
+ *   - Right-to-left letters. A name in Hebrew or Arabic letters is laid out right to left by the
+ *     Unicode bidirectional algorithm without any direction control, and can move neutral characters
+ *     beside it. Such names are accepted. A client must show a name in an isolated direction context
+ *     (`<bdi>`, or `dir="auto"` on an element that holds the name and nothing else), so that it cannot
+ *     reorder the text around it.
+ *   - Lookalikes that step 9 does not see: a name written entirely in Cyrillic letters that look Latin,
+ *     a digit that looks like a letter, letters of other scripts that look Latin, and the compatibility
+ *     forms that NFC keeps (fullwidth and mathematical letters).
+ *   - Private-use and unassigned code points inside a name that also has a letter or number. They show
+ *     as an empty box, or as whatever a font puts there.
  *
  * This module has no dependency and reads nothing but its arguments.
  */
@@ -25,6 +55,8 @@
 export const ORG_PROFILE_NAME_MAX_LENGTH = 60
 export const ORG_PROFILE_SHORT_NAME_MAX_LENGTH = 12
 export const ORG_PROFILE_TEXT_MAX_INPUT_UNITS = 1024
+/** At most this many nonspacing or enclosing marks in a row (step 7). */
+export const ORG_PROFILE_MAX_STACKED_MARKS = 2
 
 export type OrgProfileTextProblem =
   | 'not_string'
@@ -33,8 +65,12 @@ export type OrgProfileTextProblem =
   | 'control_character'
   | 'bidi_control'
   | 'zero_width'
+  | 'blank_character'
   | 'empty'
   | 'too_long'
+  | 'combining_marks'
+  | 'no_letter_or_number'
+  | 'mixed_script'
 
 /** Inclusive code point range. */
 export type CodePointRange = readonly [first: number, last: number]
@@ -66,8 +102,10 @@ export const ORG_PROFILE_BIDI_CONTROL_RANGES: readonly CodePointRange[] = [
 /**
  * Invisible characters: the Unicode Default_Ignorable_Code_Point property (Unicode 17.0) without the
  * direction controls above. It holds the zero-width space and joiners, the word joiner, the byte
- * order mark, the soft hyphen, the invisible operators, the filler letters, the variation selectors
- * and the tag characters, and the code points Unicode reserves for further characters of this kind.
+ * order mark, the soft hyphen, the invisible operators, the filler letters (HANGUL FILLER U+3164,
+ * HANGUL CHOSEONG and JUNGSEONG FILLER U+115F and U+1160, HALFWIDTH HANGUL FILLER U+FFA0), the
+ * MONGOLIAN VOWEL SEPARATOR U+180E, the variation selectors and the tag characters, and the code points
+ * Unicode reserves for further characters of this kind.
  */
 export const ORG_PROFILE_ZERO_WIDTH_RANGES: readonly CodePointRange[] = [
   [0x00ad, 0x00ad],
@@ -88,7 +126,17 @@ export const ORG_PROFILE_ZERO_WIDTH_RANGES: readonly CodePointRange[] = [
   [0xe0000, 0xe0fff],
 ]
 
-type ForbiddenClass = Extract<OrgProfileTextProblem, 'newline' | 'control_character' | 'bidi_control' | 'zero_width'>
+/**
+ * Characters that are neither white space nor default-ignorable but show as nothing: BRAILLE PATTERN
+ * BLANK U+2800 and MUSICAL SYMBOL NULL NOTEHEAD U+1D159. White space is not listed: it is trimmed at
+ * both ends, and inside a name it shows as the gap it is.
+ */
+export const ORG_PROFILE_BLANK_RANGES: readonly CodePointRange[] = [
+  [0x2800, 0x2800],
+  [0x1d159, 0x1d159],
+]
+
+type ForbiddenClass = Extract<OrgProfileTextProblem, 'newline' | 'control_character' | 'bidi_control' | 'zero_width' | 'blank_character'>
 
 /** Read in this order: a line break that is also a control character is a line break. */
 const FORBIDDEN_CLASSES: ReadonlyArray<readonly [ForbiddenClass, readonly CodePointRange[]]> = [
@@ -96,6 +144,7 @@ const FORBIDDEN_CLASSES: ReadonlyArray<readonly [ForbiddenClass, readonly CodePo
   ['control_character', ORG_PROFILE_CONTROL_RANGES],
   ['bidi_control', ORG_PROFILE_BIDI_CONTROL_RANGES],
   ['zero_width', ORG_PROFILE_ZERO_WIDTH_RANGES],
+  ['blank_character', ORG_PROFILE_BLANK_RANGES],
 ]
 
 /** The class that rejects `codePoint`, or null when the code point is allowed. */
@@ -122,6 +171,47 @@ function hasUnpairedSurrogate(text: string): boolean {
   return false
 }
 
+const COMBINING_MARK = /\p{M}/u
+const STACKING_MARK = /[\p{Mn}\p{Me}]/u
+const LETTER = /\p{L}/u
+const LETTER_OR_NUMBER = /[\p{L}\p{N}]/u
+
+/** The scripts of step 9, one bit each. */
+const CONFUSABLE_SCRIPTS: ReadonlyArray<readonly [bit: number, script: RegExp]> = [
+  [1, /\p{Script_Extensions=Latin}/u],
+  [2, /\p{Script_Extensions=Greek}/u],
+  [4, /\p{Script_Extensions=Cyrillic}/u],
+]
+
+/** Step 7: a combining mark first, or more nonspacing / enclosing marks in a row than allowed. */
+function stacksCombiningMarks(value: string): boolean {
+  let run = 0
+  let first = true
+  for (const character of value) {
+    if (first && COMBINING_MARK.test(character)) return true
+    first = false
+    run = STACKING_MARK.test(character) ? run + 1 : 0
+    if (run > ORG_PROFILE_MAX_STACKED_MARKS) return true
+  }
+  return false
+}
+
+/** Step 9: the letters name no one script of Latin, Greek and Cyrillic that all of them belong to. */
+function mixesConfusableScripts(value: string): boolean {
+  let shared = 0b111
+  for (const character of value) {
+    if (!LETTER.test(character)) continue
+    let scripts = 0
+    for (const [bit, script] of CONFUSABLE_SCRIPTS) {
+      if (script.test(character)) scripts |= bit
+    }
+    if (scripts === 0) continue
+    shared &= scripts
+    if (shared === 0) return true
+  }
+  return false
+}
+
 export type OrgProfileTextResult =
   | { ok: true; value: string }
   | { ok: false; problem: OrgProfileTextProblem }
@@ -141,6 +231,9 @@ export function normalizeOrgProfileText(raw: unknown, maxLength: number): OrgPro
   }
   if (length === 0) return { ok: false, problem: 'empty' }
   if (length > maxLength) return { ok: false, problem: 'too_long' }
+  if (stacksCombiningMarks(value)) return { ok: false, problem: 'combining_marks' }
+  if (!LETTER_OR_NUMBER.test(value)) return { ok: false, problem: 'no_letter_or_number' }
+  if (mixesConfusableScripts(value)) return { ok: false, problem: 'mixed_script' }
   return { ok: true, value }
 }
 
