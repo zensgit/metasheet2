@@ -640,6 +640,18 @@ describe('ApprovalCenterView', () => {
     }))
   })
 
+  it('B3-03: a deep link with unreadable days sets no date filter, so the list never looks filtered while it is not', async () => {
+    pinViewerZoneUtcPlus8()
+    mockRoute.query = { createdFrom: 'bad', createdTo: 'oops' }
+    await mountView()
+
+    expect(loadPendingSpy).toHaveBeenCalledWith(expect.objectContaining({
+      createdFrom: undefined,
+      createdTo: undefined,
+    }))
+    expect(container!.querySelector('.approval-center__filter-summary')).toBeNull()
+  })
+
   it('B3-03: fetches template options for the filter dropdown on mount', async () => {
     listTemplatesSpy.mockResolvedValue({ data: [{ id: 'tpl-1', name: '采购审批' }], total: 1 })
     await mountView()

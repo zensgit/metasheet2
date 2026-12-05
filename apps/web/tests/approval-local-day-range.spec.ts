@@ -37,6 +37,30 @@ describe('localDayStartIso / localDayEndIso — filter days are the viewer\'s da
     expect(localDayEndIso('2028-02-29', UTC_MINUS_5)).toBe('2028-03-01T04:59:59.999Z')
   })
 
+  // Modelled on America/Santiago 2026: clocks jump 00:00 -> 01:00 on 09-06 (04:00Z, UTC-4 -> UTC-3)
+  // and fall back 00:00 -> 23:00 on 04-05 (03:00Z, UTC-3 -> UTC-4). The offset at the first estimate
+  // is the wrong one in both directions, so neither single estimate is always right.
+  const SANTIAGO_SEP_2026: TimezoneOffsetAt = (instant) =>
+    instant.getTime() < Date.UTC(2026, 8, 6, 4) ? 240 : 180
+  const SANTIAGO_APR_2026: TimezoneOffsetAt = (instant) =>
+    instant.getTime() < Date.UTC(2026, 3, 5, 3) ? 180 : 240
+
+  it('when clocks jump forward AT local midnight, the day starts at the jump, not an hour early', () => {
+    // 09-06 has no 00:00: its first instant is 01:00 -03 = 04:00Z.
+    expect(localDayStartIso('2026-09-06', SANTIAGO_SEP_2026)).toBe('2026-09-06T04:00:00.000Z')
+    // ...so 09-05 (UTC-4 all day) runs up to that jump.
+    expect(localDayStartIso('2026-09-05', SANTIAGO_SEP_2026)).toBe('2026-09-05T04:00:00.000Z')
+    expect(localDayEndIso('2026-09-05', SANTIAGO_SEP_2026)).toBe('2026-09-06T03:59:59.999Z')
+    expect(localDayEndIso('2026-09-06', SANTIAGO_SEP_2026)).toBe('2026-09-07T02:59:59.999Z')
+  })
+
+  it('when clocks fall back AT local midnight, the long day keeps its repeated hour', () => {
+    // 04-04 starts at 00:00 -03 and lasts 25 h: 23:00-24:00 happens twice, the second time at -04.
+    expect(localDayStartIso('2026-04-04', SANTIAGO_APR_2026)).toBe('2026-04-04T03:00:00.000Z')
+    expect(localDayEndIso('2026-04-04', SANTIAGO_APR_2026)).toBe('2026-04-05T03:59:59.999Z')
+    expect(localDayStartIso('2026-04-05', SANTIAGO_APR_2026)).toBe('2026-04-05T04:00:00.000Z')
+  })
+
   it('a DST day takes each bound from the offset in force at that local midnight', () => {
     // 2026-03-08 starts in EST and ends in EDT: a 23-hour local day.
     expect(localDayStartIso('2026-03-08', NEW_YORK_SPRING_2026)).toBe('2026-03-08T05:00:00.000Z')

@@ -1852,7 +1852,11 @@ function applyDeepLinkFilters(): void {
   const rawCreatedTo = route.query.createdTo
   const fromDate = typeof rawCreatedFrom === 'string' && rawCreatedFrom ? rawCreatedFrom.slice(0, 10) : ''
   const toDate = typeof rawCreatedTo === 'string' && rawCreatedTo ? rawCreatedTo.slice(0, 10) : ''
-  createdRange.value = fromDate && toDate ? [fromDate, toDate] : null
+  // Only real days fill the filter. An unreadable link day used to reach the server and fail with
+  // 400; now it would be dropped from the query, so it must not show up as an active filter over
+  // an unfiltered list (and an unfiltered export).
+  const validDays = localDayStartIso(fromDate) !== undefined && localDayStartIso(toDate) !== undefined
+  createdRange.value = fromDate && toDate && validDays ? [fromDate, toDate] : null
   filtersExpanded.value = Boolean(templateFilter.value || createdRange.value)
 }
 

@@ -30,15 +30,36 @@ function civilDay(day: string): [number, number, number] | null {
   return [year, month, date]
 }
 
-/** Epoch ms of local midnight starting the given civil day (month/day overflow is normalized). */
+/**
+ * Epoch ms of the first instant of the given civil day in the viewer's zone (month/day overflow is
+ * normalized). That is local midnight, or, where clocks jump forward AT midnight (e.g. Chile's
+ * September change, 00:00 -> 01:00), the instant of the jump.
+ */
 function localMidnight(year: number, month: number, date: number, offsetAt: TimezoneOffsetAt): number {
   const utcMidnight = new Date(Date.UTC(year, month - 1, date))
   utcMidnight.setUTCFullYear(year, month - 1, date)
   const base = utcMidnight.getTime()
-  // Second pass: the offset in force at local midnight can differ from the one at UTC midnight
-  // (a DST change between the two), so re-read it at the first estimate.
+  // The local wall-clock reading of an instant, as epoch ms on a UTC scale (comparable to `base`).
+  const wall = (instant: number) => instant - offsetAt(new Date(instant)) * 60_000
+  // Two estimates: the offset at UTC midnight, then the offset in force at that first estimate
+  // (a clock change between UTC midnight and local midnight moves it). Either can be the answer.
   const first = base + offsetAt(new Date(base)) * 60_000
-  return base + offsetAt(new Date(first)) * 60_000
+  const second = base + offsetAt(new Date(first)) * 60_000
+  const candidates = [first, second].sort((a, b) => a - b)
+  const onDay = candidates.filter(instant => wall(instant) >= base)
+  if (onDay.length === 0) return second
+  let hi = onDay[0]
+  if (wall(hi) === base) return hi
+  // Local midnight does not exist (clocks jump past it): the day starts at the jump. Search for it
+  // between the last estimate that is still on the previous day and the first one on this day.
+  const before = candidates.filter(instant => wall(instant) < base)
+  let lo = before.length > 0 ? before[before.length - 1] : hi - 86_400_000
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (wall(mid) >= base) hi = mid
+    else lo = mid
+  }
+  return hi
 }
 
 /** ISO instant at which `day` (YYYY-MM-DD) starts in the viewer's zone; undefined if not a real day. */
