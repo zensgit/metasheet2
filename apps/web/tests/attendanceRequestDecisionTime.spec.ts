@@ -29,9 +29,11 @@ describe('attendanceRequestDecisionTimes — which decision time a request row s
       .toEqual([{ kind: 'rejected', at: DECIDED }])
   })
 
-  it('a row cancelled before any decision shows only its cancellation time', () => {
+  it('a cancelled row without resolution metadata is withdrawn: it may have been pending or approved before #2058', () => {
     expect(attendanceRequestDecisionTimes({ status: 'cancelled', resolved_at: LATER, metadata: {} }))
-      .toEqual([{ kind: 'cancelled', at: LATER }])
+      .toEqual([{ kind: 'withdrawn', at: LATER }])
+    expect(attendanceRequestDecisionTimes({ status: 'cancelled', resolved_at: LATER, metadata: null }))
+      .toEqual([{ kind: 'withdrawn', at: LATER }])
   })
 
   it('a row revoked after approval keeps the approval time and adds the revocation time', () => {

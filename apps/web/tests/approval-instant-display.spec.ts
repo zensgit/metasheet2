@@ -35,6 +35,12 @@ describe('formatApprovalInstant — approval times always say which zone they ar
     expect(formatApprovalInstant('2026-07-15T12:00:00Z', 'zh-CN', 'America/New_York')).toBe('2026/7/15 08:00:00 (GMT-4)')
   })
 
+  it('inside a fall-back hour two instants an hour apart share a wall time and differ by the offset', () => {
+    // New York 2026-11-01: 01:00-02:00 happens twice (EDT, then EST).
+    expect(formatApprovalInstant('2026-11-01T05:30:00Z', 'zh-CN', 'America/New_York')).toBe('2026/11/1 01:30:00 (GMT-4)')
+    expect(formatApprovalInstant('2026-11-01T06:30:00Z', 'zh-CN', 'America/New_York')).toBe('2026/11/1 01:30:00 (GMT-5)')
+  })
+
   it('the same instant reads differently per zone, and the label is what tells the reader why', () => {
     const shanghai = formatApprovalInstant('2026-12-05T01:00:00.000Z', 'zh-CN', 'Asia/Shanghai')
     const utc = formatApprovalInstant('2026-12-05T01:00:00.000Z', 'zh-CN', 'UTC')

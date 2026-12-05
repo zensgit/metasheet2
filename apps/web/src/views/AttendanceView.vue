@@ -911,7 +911,7 @@
                     v-for="decision in attendanceRequestDecisionTimes(item)"
                     :key="decision.kind"
                     :data-attendance-request-decision="decision.kind"
-                  >{{ requestDecisionTimeLabel(decision.kind) }}: {{ formatDateTime(decision.at) }}</span>
+                  >{{ requestDecisionTimeLabel(decision.kind) }}: {{ formatRequestDecisionTime(decision.at) }}</span>
                 </div>
                 <div class="attendance__request-actions" v-if="item.status === 'pending'">
                   <button v-if="!isFocusedAttendanceRequest(item)" class="attendance__btn" @click="cancelRequest(item.id, item.request_type)">{{ tr('Cancel', '取消') }}</button>
@@ -10811,6 +10811,7 @@ import {
   attendanceRequestDecisionTimes,
   type AttendanceRequestDecisionKind,
 } from './attendance/attendanceRequestDecisionTime'
+import { formatApprovalInstant } from '../approvals/instantDisplay'
 import { shouldRevealOverviewRequestTools } from './attendance/attendanceOverviewRequestReveal'
 import { usePlugins } from '../composables/usePlugins'
 import { apiFetch as sendApiFetch } from '../utils/api'
@@ -17968,8 +17969,19 @@ function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
     case 'approved': return tr('Approved at', '审批通过时间')
     case 'rejected': return tr('Rejected at', '驳回时间')
     case 'revoked': return tr('Revoked at', '撤销时间')
+    case 'withdrawn': return tr('Cancelled or revoked at', '撤销/取消时间')
     default: return tr('Cancelled at', '取消时间')
   }
+}
+
+// Decision instants carry the offset they are shown in (as on the approval pages): two decisions an
+// hour apart inside a fall-back hour read the same wall time and differ only by the offset. Same
+// zone choice as formatDateTime: the attendance zone on the overview/report surfaces, else the
+// browser zone; no attendance zone there means no time, as formatDateTime does.
+function formatRequestDecisionTime(value: string): string {
+  if (!showOverview.value && !showReports.value) return formatApprovalInstant(value, locale.value) ?? '--'
+  const zone = resolvedAttendanceTimezone.value
+  return zone ? formatApprovalInstant(value, locale.value, zone) ?? '--' : '--'
 }
 
 function requestDecisionCommentLabel(item: AttendanceRequest): string {
