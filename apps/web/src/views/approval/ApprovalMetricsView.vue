@@ -295,6 +295,7 @@ import {
   type ApprovalMetricsTopInstanceRow,
   type ApprovalMetricsTopTemplateRow,
 } from '../../approvals/api'
+import { localDayEndIso, localDayStartIso } from '../../approvals/localDayRange'
 
 const router = useRouter()
 const { hasPermission } = useAuth()
@@ -375,8 +376,8 @@ async function loadSummary(): Promise<void> {
   errorMessage.value = ''
   try {
     const query: { since?: string; until?: string } = {}
-    if (dateRange.value && dateRange.value[0]) query.since = `${dateRange.value[0]}T00:00:00Z`
-    if (dateRange.value && dateRange.value[1]) query.until = `${dateRange.value[1]}T23:59:59Z`
+    if (dateRange.value && dateRange.value[0]) query.since = localDayStartIso(dateRange.value[0])
+    if (dateRange.value && dateRange.value[1]) query.until = localDayEndIso(dateRange.value[1])
     summary.value = await fetchApprovalMetricsSummary(query)
   } catch (error) {
     errorMessage.value = `加载汇总失败: ${error instanceof Error ? error.message : String(error)}`
@@ -400,8 +401,8 @@ async function loadReport(): Promise<void> {
   reportLoading.value = true
   try {
     const query: { since?: string; until?: string; limit?: number } = { limit: 10 }
-    if (dateRange.value && dateRange.value[0]) query.since = `${dateRange.value[0]}T00:00:00Z`
-    if (dateRange.value && dateRange.value[1]) query.until = `${dateRange.value[1]}T23:59:59Z`
+    if (dateRange.value && dateRange.value[0]) query.since = localDayStartIso(dateRange.value[0])
+    if (dateRange.value && dateRange.value[1]) query.until = localDayEndIso(dateRange.value[1])
     const report = await fetchApprovalMetricsReport(query)
     slowestInstances.value = report.slowestInstances
     breachedTemplates.value = report.breachedTemplates
@@ -414,8 +415,8 @@ async function loadReport(): Promise<void> {
 
 function rangeQuery(base: { limit?: number } = {}): { since?: string; until?: string; limit?: number } {
   const query: { since?: string; until?: string; limit?: number } = { ...base }
-  if (dateRange.value && dateRange.value[0]) query.since = `${dateRange.value[0]}T00:00:00Z`
-  if (dateRange.value && dateRange.value[1]) query.until = `${dateRange.value[1]}T23:59:59Z`
+  if (dateRange.value && dateRange.value[0]) query.since = localDayStartIso(dateRange.value[0])
+  if (dateRange.value && dateRange.value[1]) query.until = localDayEndIso(dateRange.value[1])
   return query
 }
 
@@ -522,15 +523,17 @@ function goTemplate(templateId: string): void {
 }
 
 // B3-03 (看板钻取): drill from a KPI tile / per-template row into the approvals list, carrying
-// forward the SAME date range (`createdFrom`/`createdTo`, the exact convention `rangeQuery()`
-// above already uses for since/until) the metric itself was computed over, plus an optional
+// forward the SAME days (`createdFrom`/`createdTo`; the list derives from them the same local-day
+// bounds the since/until above use) the metric itself was computed over, plus an optional
 // `templateId`. ApprovalCenterView.vue reads both off the route query on mount and pre-fills its
 // filter bar before the first load (see `applyDeepLinkFilters` there).
 function goApprovalsList(templateId?: string): void {
   const query: Record<string, string> = {}
   if (templateId) query.templateId = templateId
-  if (dateRange.value && dateRange.value[0]) query.createdFrom = `${dateRange.value[0]}T00:00:00Z`
-  if (dateRange.value && dateRange.value[1]) query.createdTo = `${dateRange.value[1]}T23:59:59Z`
+  // Plain days, not instants: the list re-derives the viewer's local day bounds from them
+  // (see applyDeepLinkFilters in ApprovalCenterView.vue).
+  if (dateRange.value && dateRange.value[0]) query.createdFrom = dateRange.value[0]
+  if (dateRange.value && dateRange.value[1]) query.createdTo = dateRange.value[1]
   router.push({ name: 'approval-list', query })
 }
 

@@ -174,11 +174,14 @@ describe('ApprovalMetricsView — B analytics breakdown sections', () => {
     pushSpy.mockClear()
   })
 
+  let zoneSpy: ReturnType<typeof vi.spyOn> | null = null
   afterEach(() => {
     if (app) app.unmount()
     if (container) container.remove()
     app = null
     container = null
+    zoneSpy?.mockRestore()
+    zoneSpy = null
     vi.clearAllMocks()
   })
 
@@ -236,7 +239,10 @@ describe('ApprovalMetricsView — B analytics breakdown sections', () => {
     expect(container.querySelector('form')).toBeNull()
   })
 
-  it('propagates the shared date-range to the breakdown fetchers', async () => {
+  it('propagates the shared date-range to the breakdown fetchers as local days of the viewer', async () => {
+    // Pin the browser zone to UTC+8: the picked 04-01..04-25 are local days, so they start at
+    // 03-31 16:00 UTC and end at 04-25 15:59:59.999 UTC (the old UTC-day bounds fail here).
+    zoneSpy = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-480)
     const m = await mountView()
     app = m.app; container = m.container
     teamsSpy.mockClear()
@@ -247,7 +253,7 @@ describe('ApprovalMetricsView — B analytics breakdown sections', () => {
     picker!.click()
     await flushUi()
 
-    const expected = { since: '2026-04-01T00:00:00Z', until: '2026-04-25T23:59:59Z', limit: 20 }
+    const expected = { since: '2026-03-31T16:00:00.000Z', until: '2026-04-25T15:59:59.999Z', limit: 20 }
     expect(teamsSpy).toHaveBeenCalledWith(expected)
     expect(peopleSpy).toHaveBeenCalledWith(expected)
   })
@@ -314,11 +320,13 @@ describe('ApprovalMetricsView — B analytics breakdown sections', () => {
     expect(drill, 'the SLA 超时率 tile has a drill link').toBeTruthy()
     drill!.click()
 
+    // Plain days, never instants: the list derives the viewer's local bounds from them, and a
+    // local-day instant east of UTC would carry the previous UTC date into the list's picker.
     expect(pushSpy).toHaveBeenCalledWith({
       name: 'approval-list',
       query: {
-        createdFrom: '2026-04-01T00:00:00Z',
-        createdTo: '2026-04-25T23:59:59Z',
+        createdFrom: '2026-04-01',
+        createdTo: '2026-04-25',
       },
     })
   })
