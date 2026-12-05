@@ -1612,6 +1612,20 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # Inserted at its case-insensitive position, before `accountCenterRead.spec.ts`. It matches exactly one file under
 # apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The manifest was
 # regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Attendance sections in the top bar (2026-12-05): TWO tokens added, each a new spec that no CI entry ran before.
+# `attendanceShellSections.spec.ts` is the one definition of the attendance sections that the top bar and the
+# attendance page now share: which tabs a URL may open (import included, for an administrator), which of them the bar
+# offers (never import, never more than a URL may open), and that the entry the bar marks as current is the section
+# the page shows for the same location. `shell-attendance-nav.spec.ts` mounts the real App.vue on a REAL router (the
+# section entries are query-only links to one route, which the router's own active marking cannot tell apart) and
+# checks the entries per flag set on the platform bar's menu and on the attendance-focused bar's direct links, that
+# exactly one of them is marked current on every attendance location, and that the PLM-focused bar has none. Inserted
+# at their case-insensitive positions: `attendanceShellSections.spec.ts` between `AttendanceScheduledFeatureStatus`
+# and `attendanceTimezonePolicyPanel`; `shell-attendance-nav.spec.ts` between `shared-comments-stub-client` and
+# `shell-nav-menu.spec.ts`. Each matches exactly one file under apps/web/tests, and a substring check in BOTH
+# directions over every manifest token finds none. The first is also registered in the domain guard
+# (.github/workflows/attendance-web-guard.yml); the second is not (App.vue is outside that lane's path filter, and
+# this lane runs on every pull request). The manifest was regenerated with the same command.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1749,6 +1763,7 @@ exec npx vitest run \
   attendanceRequestReviewEntitlement \
   attendanceRequestTimezoneIntegration \
   AttendanceScheduledFeatureStatus \
+  attendanceShellSections.spec.ts \
   attendanceTimezonePolicyPanel \
   attendanceTimezoneTarget \
   attendanceTodayWorkbench \
@@ -2071,6 +2086,7 @@ exec npx vitest run \
   sessionCenterView.spec.ts \
   SessionOrgSwitcher.spec.ts \
   shared-comments-stub-client \
+  shell-attendance-nav.spec.ts \
   shell-nav-menu.spec.ts \
   shell-topbar-groups.spec.ts \
   statusTag \

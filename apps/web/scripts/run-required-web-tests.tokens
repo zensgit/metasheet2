@@ -189,6 +189,7 @@ attendanceRequestDecisionTime
 attendanceRequestReviewEntitlement
 attendanceRequestTimezoneIntegration
 AttendanceScheduledFeatureStatus
+attendanceShellSections.spec.ts
 attendanceTimezonePolicyPanel
 attendanceTimezoneTarget
 attendanceTodayWorkbench
@@ -525,6 +526,7 @@ serverFormDraft
 sessionCenterView.spec.ts
 SessionOrgSwitcher.spec.ts
 shared-comments-stub-client
+shell-attendance-nav.spec.ts
 shell-nav-menu.spec.ts
 shell-topbar-groups.spec.ts
 statusTag

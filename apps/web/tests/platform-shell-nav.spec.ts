@@ -115,10 +115,17 @@ describe('platform shell navigation', () => {
       text: node.textContent?.trim(),
     }))
 
+    // 考勤 is the menu of the attendance sections on the platform bar (it used to be one link to
+    // /attendance): the trigger carries the label, and its always-present members are the links.
+    expect(container.querySelector('[data-shell-nav-menu-trigger="attendance"]')?.textContent?.trim()).toBe('考勤')
     expect(links).toEqual(expect.arrayContaining([
-      expect.objectContaining({ href: '/attendance', text: '考勤' }),
+      expect.objectContaining({ href: '/attendance?tab=overview', text: '总览' }),
+      expect.objectContaining({ href: '/attendance?tab=reports', text: '报表' }),
       expect.objectContaining({ href: '/multitable', text: '多维表' }),
     ]))
+    // `attendance` alone opens neither the admin center nor the workflow designer.
+    expect(links.some((link) => link.href === '/attendance?tab=admin')).toBe(false)
+    expect(links.some((link) => link.href === '/attendance?tab=workflow')).toBe(false)
     expect(links.some((link) => link.href === '/approvals')).toBe(false)
     expect(links.some((link) => link.href === '/grid')).toBe(false)
     expect(links.some((link) => link.href === '/spreadsheets')).toBe(false)

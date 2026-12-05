@@ -35,31 +35,34 @@
         font-weight: 600;
         color: var(--ms-color-primary, #2563eb);
       }
-      .nav-link { color: #666; }
+      .nav-links {
+        display: flex;
+        flex: 1 1 auto;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 2px 4px;
+        min-width: 0;
+      }
+      .nav-link {
+        color: #666;
+        padding: 8px 12px;
+        border-radius: 6px;
+        white-space: nowrap;
+      }
+      .nav-link--current {
+        color: var(--ms-color-primary, #2563eb);
+        background: #ecf5ff;
+      }
+      .nav-account {
+        margin-left: auto;
+        color: #666;
+        white-space: nowrap;
+      }
       .app-main { flex: 1; min-width: 0; }
       .attendance-shell {
         display: flex;
         flex-direction: column;
         gap: 14px;
-      }
-      .attendance-shell__tabs {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        padding: 0 20px;
-        padding-top: 14px;
-      }
-      .attendance-shell__tab {
-        border: none;
-        background: transparent;
-        color: #646a73;
-        border-radius: 999px;
-        padding: 6px 14px;
-      }
-      .attendance-shell__tab--active {
-        color: #1f2329;
-        background: #fff;
-        box-shadow: 0 1px 4px rgba(31, 45, 82, 0.08);
       }
       .attendance {
         display: flex;
@@ -124,11 +127,23 @@
         border-color: #2563eb;
         color: #2563eb;
       }
+      /* Narrow screens, as in the real shell: the brand and the account name share the first
+         line and the entries wrap underneath. 89px is the floor: the real bar measures 88.6px
+         for an employee account at 390px. */
       @media (max-width: 768px) {
         .app-nav {
           height: auto;
+          min-height: 89px;
           flex-wrap: wrap;
-          padding: 12px 16px;
+          padding: 8px 16px;
+          gap: 6px 12px;
+        }
+        .nav-links {
+          order: 3;
+          flex-basis: 100%;
+        }
+        .nav-link {
+          padding: 8px 10px;
         }
       }
     </style>

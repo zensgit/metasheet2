@@ -9,7 +9,31 @@
       </div>
       <div class="nav-links">
         <template v-if="attendanceFocused">
-          <router-link to="/attendance" class="nav-link">{{ navLabels.attendance }}</router-link>
+          <!-- Attendance sections (2026-12-05). The attendance page used to draw its own row of
+               section buttons under this bar (总览 / 报表 / 管理中心 / 导入 / 流程设计), always
+               there, on every section. The sections are entries of the bar itself now, each a
+               link to `/attendance?tab=<id>`.
+               On this attendance-focused bar they are DIRECT links, not a menu: the bar holds
+               nothing else, so a menu would only put a click between a person and the two to
+               four entries they came for. (The platform bar below is crowded; there they are the
+               考勤 menu.) 导入 has no entry: it is a section of the admin center, and
+               `?tab=import` still opens it.
+               A query-only link cannot use the router's own "active" marking — every one of these
+               matches the same route, so the router would mark them all, class and
+               `aria-current` alike. The current one is decided from the `tab` query instead
+               (attendanceShellSections.ts); the router's classes are pointed at a name nothing
+               styles, and `aria-current` is set here, which overrides the router's. -->
+          <router-link
+            v-for="section in attendanceSections"
+            :key="section.id"
+            :to="section.to"
+            class="nav-link"
+            :class="{ 'nav-link--current': section.current }"
+            active-class="nav-link--route-match"
+            exact-active-class="nav-link--route-match"
+            :aria-current="section.current ? 'page' : undefined"
+            :data-attendance-section="section.id"
+          >{{ section.label }}</router-link>
           <router-link
             v-if="canManageFocusedScope"
             to="/admin/role-delegation"
@@ -54,7 +78,31 @@
             >{{ navLabels.managementScope }}</router-link>
           </template>
           <template v-else>
-            <router-link v-if="hasFeature('attendance')" to="/attendance" class="nav-link">{{ navLabels.attendance }}</router-link>
+            <!-- 考勤 is a menu of the attendance sections (see the note on the attendance-focused
+                 bar above: same entries, same links, same way of marking the current one). It
+                 keeps the gate the single 考勤 link had; 总览 and 报表 are always among its
+                 members, so the trigger never opens onto an empty panel. -->
+            <ShellNavMenu
+              v-if="hasFeature('attendance')"
+              menu-id="attendance"
+              data-testid="nav-attendance"
+              :label="navLabels.attendance"
+              :active="currentAttendanceSection !== null"
+              :close-key="route.fullPath"
+            >
+              <router-link
+                v-for="section in attendanceSections"
+                :key="section.id"
+                :to="section.to"
+                class="nav-link"
+                :class="{ 'nav-link--current': section.current }"
+                active-class="nav-link--route-match"
+                exact-active-class="nav-link--route-match"
+                role="menuitem"
+                :aria-current="section.current ? 'page' : undefined"
+                :data-attendance-section="section.id"
+              >{{ section.label }}</router-link>
+            </ShellNavMenu>
             <!-- 应用 is not on the row any more (owner request, 2026-12-05): the brand goes to 我的应用
                  (/home), which is where a person's own apps are. That page does not link to the
                  catalog itself (`/apps`), and the only other way there is the back link from inside
@@ -279,6 +327,13 @@ import { useFeatureFlags } from './stores/featureFlags'
 import { clearStoredAuthState, getApiBase } from './utils/api'
 import { resolveAccountAvatarTone, resolveAccountInitial } from './utils/accountAvatar'
 import { truncateAccountIdentity } from './utils/accountIdentityDisplay'
+import {
+  attendanceSectionHref,
+  attendanceSectionLabel,
+  resolveAttendanceMenuSections,
+  resolveCurrentAttendanceSection,
+} from './views/attendance/attendanceShellSections'
+import type { AttendanceSectionFeatureCheck } from './views/attendance/attendanceShellSections'
 
 const route = useRoute()
 const { navItems: pluginNavItems, fetchPlugins } = usePlugins()
@@ -392,6 +447,20 @@ const moreMenuActive = computed(() => isCurrentRouteUnder([
   ...pluginNavItems.value.map((item) => item.path),
 ]))
 const accountMenuActive = computed(() => isCurrentRouteUnder(ACCOUNT_MENU_PATHS))
+
+// The attendance sections the bar offers, and which of them is the current one. Both come from
+// attendanceShellSections.ts, the same definition the attendance page decides its tab from, so
+// the entry the bar marks is the section the page is showing. `current` is null off the
+// attendance page; on it, `?tab=import` and the group pages count as the admin center.
+const hasAttendanceSectionFeature: AttendanceSectionFeatureCheck = (feature) => hasFeature(feature)
+const currentAttendanceSection = computed(() => resolveCurrentAttendanceSection(route, hasAttendanceSectionFeature))
+const attendanceSections = computed(() => resolveAttendanceMenuSections(hasAttendanceSectionFeature).map((id) => ({
+  id,
+  to: attendanceSectionHref(id),
+  label: attendanceSectionLabel(id, isZh.value),
+  current: id === currentAttendanceSection.value,
+})))
+
 const navLabels = computed(() => {
   if (isZh.value) {
     return {
@@ -932,7 +1001,11 @@ html, body {
   color: var(--ms-text-1);
 }
 
-.nav-link.router-link-active {
+/* `nav-link--current` is the attendance sections' own marking: they are query-only links, which
+   the router cannot tell apart, so their router classes are pointed at `nav-link--route-match`
+   (deliberately unstyled) and the current one is marked from the `tab` query instead. */
+.nav-link.router-link-active,
+.nav-link.nav-link--current {
   color: var(--ms-color-primary);
 }
 
@@ -1015,6 +1088,7 @@ html, body {
 /* The current entry: primary text and the indicator. A menu trigger is current while the route
    is one of its members'. */
 .nav-links > .nav-link.router-link-active,
+.nav-links > .nav-link.nav-link--current,
 .nav-links > .nav-approvals > .nav-link.router-link-active,
 .nav-links > .nav-tasks > .nav-link.router-link-active,
 .nav-links > .shell-nav-menu > .nav-link.shell-nav-menu__trigger--active {
@@ -1022,6 +1096,7 @@ html, body {
 }
 
 .nav-links > .nav-link.router-link-active::after,
+.nav-links > .nav-link.nav-link--current::after,
 .nav-links > .nav-approvals > .nav-link.router-link-active::after,
 .nav-links > .nav-tasks > .nav-link.router-link-active::after,
 .nav-links > .shell-nav-menu > .nav-link.shell-nav-menu__trigger--active::after {
@@ -1048,7 +1123,8 @@ html, body {
 }
 
 /* The darker primary on the tint: the plain primary measures 4.49:1 there, just under AA. */
-.shell-nav-menu__panel .nav-link.router-link-active {
+.shell-nav-menu__panel .nav-link.router-link-active,
+.shell-nav-menu__panel .nav-link.nav-link--current {
   background-color: var(--el-color-primary-light-9);
   color: var(--el-color-primary-dark-2);
   font-weight: 500;
@@ -1056,10 +1132,11 @@ html, body {
 
 /* NAV_ROW_BUDGET — browser-measured, Chromium on Windows, 2026-12-05, every gate open, at the
    refreshed type (15px / 500) and spacing (14px link padding, 24px bar padding, 20px gaps).
-   The always-visible row is, at most: 考勤 多维表 流程 审批中心+badge 待办中心 任务+badge
-   备料工作台 组织与权限▾ 更多▾. Plugin entries and the app catalog are inside 更多, so the row
-   does not grow with them. Measured widths are recorded in measurements-slice1b.json; the rule
-   below is what keeps one line at 1280px and up:
+   The always-visible row is, at most: 考勤▾ 多维表 流程 审批中心+badge 待办中心 任务+badge
+   备料工作台 组织与权限▾ 更多▾. Plugin entries and the app catalog are inside 更多, and the
+   attendance sections inside 考勤, so the row does not grow with any of them. Measured widths
+   are recorded in measurements-slice1b.json; the rule below is what keeps one line at 1280px
+   and up:
      - 1440px and up: 15px entries with 14px padding.
      - 1366px to 1439px: 14px entries with 12px padding.
      - 1280px to 1365px: 14px entries with 10px padding, and the bar's own padding and gaps 8px

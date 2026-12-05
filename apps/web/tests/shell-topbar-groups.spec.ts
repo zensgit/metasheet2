@@ -325,8 +325,10 @@ describe('top bar: what is always visible and what is grouped', () => {
     applyFullAdministrator()
     const root = await mountShell()
 
+    // 考勤 is on the row as before; it is the menu of the attendance sections now
+    // (shell-attendance-nav.spec.ts), where it used to be a single link.
     expect(alwaysVisibleRow(root)).toEqual([
-      'a:/attendance',
+      'menu:attendance',
       'a:/multitable',
       'a:/workflows',
       'span.nav-approvals',
@@ -381,7 +383,7 @@ describe('top bar: what is always visible and what is grouped', () => {
     applyFullAdministrator()
     const root = await mountShell()
 
-    for (const href of ['/attendance', '/multitable', '/workflows', '/approvals', '/todo', '/tasks', '/stock-prep']) {
+    for (const href of ['/multitable', '/workflows', '/approvals', '/todo', '/tasks', '/stock-prep']) {
       const anchor = root.querySelector(`.nav-links a[href="${href}"]`)
       expect(anchor, href).toBeTruthy()
       expect(anchor?.closest('[data-shell-nav-menu-panel]'), href).toBeNull()
@@ -464,7 +466,7 @@ describe('top bar: what is always visible and what is grouped', () => {
     shell.state.permissions.add('approvals:read')
     const root = await mountShell()
 
-    expect(alwaysVisibleRow(root)).toEqual(['a:/attendance', 'a:/multitable', 'span.nav-approvals', 'a:/todo', 'menu:more'])
+    expect(alwaysVisibleRow(root)).toEqual(['menu:attendance', 'a:/multitable', 'span.nav-approvals', 'a:/todo', 'menu:more'])
     expect(menu(root, 'organization')).toBeNull()
     expect(root.querySelector('nav')?.textContent).not.toContain('组织与权限')
     expect(memberLinks(root, 'more')).toEqual([{ href: '/apps', text: '应用' }])
@@ -611,7 +613,9 @@ describe('top bar: which trigger is highlighted', () => {
     applyFullAdministrator()
     const root = await mountShell()
 
-    for (const path of ['/attendance', '/multitable', '/workflows', '/approvals', '/todo', '/tasks', '/stock-prep', '/home', '/administrator', '/plmx', '/appsx']) {
+    // (/attendance is not in this list: 考勤 is a menu, and its own spec pins when it is marked;
+    // /apps is not either: the app catalog is a member of 更多, which the walk above covers.)
+    for (const path of ['/multitable', '/workflows', '/approvals', '/todo', '/tasks', '/stock-prep', '/home', '/administrator', '/plmx', '/appsx']) {
       await goTo(path)
       expect(activeTriggers(root), path).toEqual([])
     }

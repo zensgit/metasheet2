@@ -22,6 +22,9 @@ on:
       - '.github/workflows/attendance-locale-zh-smoke-contract.yml'
       - 'scripts/verify-attendance-locale-zh-smoke.mjs'
       - 'scripts/verify-attendance-locale-zh-smoke.test.mjs'
+      # The probe reads the attendance section labels through this helper (top-bar entries on new builds, the
+      # page's own row on earlier ones); a change to it alone must still run the probe's behavioural suite.
+      - 'scripts/ops/attendance-shell-sections.mjs'
       - 'scripts/ops/attendance-locale-zh-workflow-contract.test.mjs'
       - 'apps/web/src/views/attendance/AttendanceEmployeeWorkspace.vue'
   workflow_dispatch:
