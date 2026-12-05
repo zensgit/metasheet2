@@ -183,20 +183,20 @@ const SUB_MILLISECOND_UTC = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3})(\d{1,
  * except that a UTC bound with sub-millisecond digits (`...59.999999Z`, the web client's day end)
  * keeps them, so it still covers a row in the day's final sub-millisecond of the microsecond
  * `started_at`. That form passes only when JavaScript reads its millisecond part back unchanged: a
- * value JS would normalize (`2025-02-29`, hour 24) or PostgreSQL cannot read (year 0000) takes the
- * old Date path instead of reaching SQL as typed.
+ * value JS would normalize (`2025-02-29`, hour 24) takes the old Date path instead of reaching SQL
+ * as typed. A bound PostgreSQL cannot read at all (year 0000, or JS's expanded `+010000-` years) is
+ * treated like an unreadable one (no filter) instead of failing the query.
  */
 export function metricsBoundParam(value: Date | string | undefined | null): string | null {
   if (!value) return null
-  const parsed = value instanceof Date ? value : new Date(value)
+  const text = typeof value === 'string' ? value.trim() : value
+  const parsed = text instanceof Date ? text : new Date(text)
   if (!Number.isFinite(parsed.getTime())) return null
   const normalized = parsed.toISOString()
-  if (typeof value === 'string') {
-    const match = SUB_MILLISECOND_UTC.exec(value.trim())
-    const millisecondPart = match ? `${match[1].toUpperCase()}Z` : null
-    if (match && millisecondPart === normalized && !normalized.startsWith('0000-')) {
-      return `${match[1].toUpperCase()}${match[2]}Z`
-    }
+  if (!/^\d{4}-/.test(normalized) || normalized.startsWith('0000-')) return null
+  if (typeof text === 'string') {
+    const match = SUB_MILLISECOND_UTC.exec(text)
+    if (match && `${match[1].toUpperCase()}Z` === normalized) return `${match[1].toUpperCase()}${match[2]}Z`
   }
   return normalized
 }
