@@ -11,7 +11,20 @@
  * The zone label is computed per instant (not once per page), so a DST zone shows the offset that
  * applied at that moment. `timeZone` is optional: views pass nothing (browser zone, unchanged
  * behaviour apart from the label); unit tests pin it so the result does not depend on the host.
+ *
+ * Only a value that names its zone is an instant. A string without one (a form's
+ * `YYYY-MM-DDTHH:mm:ss` time range, a bare `YYYY-MM-DD`) is a wall-clock reading whose zone was
+ * never stored: it keeps the old rendering and gets no label, since labelling it with the viewer's
+ * zone would claim a zone the submitter may not have been in.
  */
+
+// A time of day followed by `Z`, a numeric offset, or `GMT`/`UTC` (with an optional offset).
+const EXPLICIT_ZONE = /\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:z|[+-]\d{2}(?::?\d{2})?|(?:gmt|utc)(?:[+-]\d{1,4})?)$/i
+
+function namesItsZone(value: unknown): boolean {
+  if (typeof value !== 'string') return true
+  return EXPLICIT_ZONE.test(value.trim())
+}
 
 function zoneLabel(instant: Date, locale: string | undefined, timeZone: string | undefined): string | null {
   // `shortOffset` gives a stable `GMT+8` / `GMT-5` / `GMT` shape in every locale; older engines
@@ -33,7 +46,9 @@ function zoneLabel(instant: Date, locale: string | undefined, timeZone: string |
 
 function parseInstant(value: unknown): Date | null {
   if (value === null || value === undefined || value === '') return null
-  const instant = value instanceof Date ? new Date(value.getTime()) : new Date(String(value))
+  const instant = value instanceof Date
+    ? new Date(value.getTime())
+    : typeof value === 'number' ? new Date(value) : new Date(String(value))
   return Number.isNaN(instant.getTime()) ? null : instant
 }
 
@@ -48,6 +63,9 @@ export function formatApprovalInstant(
 ): string | null {
   const instant = parseInstant(value)
   if (!instant) return null
+  // A zone-less reading: shown as the wall time it was entered as (parsed and printed in the same
+  // host zone), with no label and no conversion to a pinned zone.
+  if (!namesItsZone(value)) return instant.toLocaleString(locale)
   let text: string
   try {
     text = instant.toLocaleString(locale, timeZone ? { timeZone } : undefined)

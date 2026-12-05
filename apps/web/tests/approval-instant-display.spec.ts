@@ -14,6 +14,22 @@ describe('formatApprovalInstant — approval times always say which zone they ar
     expect(formatApprovalInstant('2026-12-05T06:03:22Z', 'zh-CN', 'Asia/Kolkata')).toBe('2026/12/5 11:33:22 (GMT+5:30)')
   })
 
+  it('labels only a value that names its zone; a zone-less wall-clock reading keeps its time and gets no label', () => {
+    // A minute-precision form range is stored as `YYYY-MM-DDTHH:mm:ss` with no zone. Labelling it with
+    // the viewer's zone would tell a New York approver a Shanghai submitter meant 09:30 New York time.
+    expect(formatApprovalInstant('2026-10-08T09:30:00', 'zh-CN', 'America/New_York')).toBe('2026/10/8 09:30:00')
+    expect(formatApprovalInstant('2026-10-08T09:30:00', 'zh-CN')).toBe('2026/10/8 09:30:00')
+    // A bare day keeps the pre-change rendering exactly.
+    expect(formatApprovalInstant('2026-10-08', 'zh-CN')).toBe(new Date('2026-10-08').toLocaleString('zh-CN'))
+    expect(formatApprovalInstant('2026-10-08', 'zh-CN')).not.toMatch(/GMT/)
+    // Every way of naming the zone still gets the label.
+    expect(formatApprovalInstant('2026-12-05 06:03:22+00', 'zh-CN', 'Asia/Shanghai')).toBe('2026/12/5 14:03:22 (GMT+8)')
+    expect(formatApprovalInstant('2026-12-05T14:03:22.250+08:00', 'zh-CN', 'Asia/Shanghai')).toBe('2026/12/5 14:03:22 (GMT+8)')
+    expect(formatApprovalInstant('Sat, 05 Dec 2026 06:03:22 GMT', 'zh-CN', 'Asia/Shanghai')).toBe('2026/12/5 14:03:22 (GMT+8)')
+    expect(formatApprovalInstant(Date.UTC(2026, 11, 5, 6, 3, 22), 'zh-CN', 'Asia/Shanghai')).toBe('2026/12/5 14:03:22 (GMT+8)')
+    expect(formatApprovalInstant(new Date(Date.UTC(2026, 11, 5, 6, 3, 22)), 'zh-CN', 'Asia/Shanghai')).toBe('2026/12/5 14:03:22 (GMT+8)')
+  })
+
   it('takes the offset that applied at that instant (DST), not one offset for the whole page', () => {
     expect(formatApprovalInstant('2026-01-15T12:00:00Z', 'zh-CN', 'America/New_York')).toBe('2026/1/15 07:00:00 (GMT-5)')
     expect(formatApprovalInstant('2026-07-15T12:00:00Z', 'zh-CN', 'America/New_York')).toBe('2026/7/15 08:00:00 (GMT-4)')

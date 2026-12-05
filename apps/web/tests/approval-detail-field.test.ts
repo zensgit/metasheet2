@@ -490,8 +490,10 @@ describe('detailField — buildDisplayFields (B1-02 humanized scalar snapshot)',
       const minuteRange: FormSchema = {
         fields: [{ id: 'fld_trip', type: 'date_range', label: '行程', props: { dateType: 'date_minute' } } as FormField],
       }
+      // A minute range is stored without a zone: both endpoints keep the entered wall time and carry
+      // no zone label (it would be the viewer's zone, not the submitter's). Host-independent literal.
       expect(buildDisplayFields(minuteRange, { fld_trip: { start: '2026-10-08T09:30:00', end: '2026-10-09T18:00:00' } })[0].value)
-        .toBe(`${hostInstant('2026-10-08T09:30:00')} ~ ${hostInstant('2026-10-09T18:00:00')}`)
+        .toBe('2026/10/8 09:30:00 ~ 2026/10/9 18:00:00')
     })
   })
 
