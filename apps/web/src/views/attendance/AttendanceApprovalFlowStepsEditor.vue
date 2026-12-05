@@ -131,7 +131,7 @@
         </label>
 
         <p v-if="isEditableStaticStep(step) && stepHasNoApprover(step)" class="approval-steps__warn" data-testid="attendance-approval-step-warning">
-          {{ tr('This step has no approver — it may auto-pass or fall back to admin.', '本步骤未配置审批人——可能自动通过或兜底到管理员。') }}
+          {{ tr(...emptyApproverStepWarningCopy(requestType)) }}
         </p>
       </li>
     </ol>
@@ -167,6 +167,7 @@ import {
   type AttendanceApprovalStep,
   type AttendanceStepKindSelection,
 } from './attendanceApprovalSteps'
+import { emptyApproverStepWarningCopy } from './attendanceApprovalWarningCopy'
 
 type Translate = (en: string, zh: string) => string
 
@@ -175,6 +176,8 @@ const props = defineProps<{
   tr: Translate
   orgId?: string
   globalScope?: boolean
+  /** Request type of the flow being edited; only used to pick the empty-approver hint wording. */
+  requestType?: string
   /**
    * Host-authoritative chain cap from the readiness seam.
    * null/undefined = unknown — manager_at_level creation/editing is disabled;

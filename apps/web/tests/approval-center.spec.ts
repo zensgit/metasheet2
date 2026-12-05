@@ -785,6 +785,8 @@ describe('ApprovalCenterView', () => {
     const entry = container!.querySelector('[data-testid="attendance-approval-queue-entry"]')
     expect(entry?.textContent).toContain('考勤审批')
     expect(entry?.textContent).toContain('待处理考勤审批')
+    expect(entry?.textContent).toContain('待我处理')
+    expect(entry?.textContent).not.toContain('不计入')
 
     const button = Array.from(container!.querySelectorAll('button')).find(candidate =>
       candidate.textContent?.includes('待处理考勤审批'),
