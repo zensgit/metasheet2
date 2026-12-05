@@ -15,8 +15,8 @@ permissions:
   actions: read
 
 env:
-  BASELINE: 4f3633ac49f3dc81dd5408604d893ac79afe2dd5
-  CURRENT: 1817afb705846fb40abe87cbd69f9593d9d3940c
+  BASELINE: 8625818283ca9f042b316b85e5fe0ee53b0678cb
+  CURRENT: 024756d9102aea070756cbf85305a070462caba3
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 jobs:
@@ -82,6 +82,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Check installer behavior in Windows PowerShell 5.1
+        shell: powershell
+        run: ./scripts/ops/__tests__/elearning-media-installer.tests.ps1
       - name: Prepare the existing Windows application and local fixture
         shell: pwsh
         run: |
