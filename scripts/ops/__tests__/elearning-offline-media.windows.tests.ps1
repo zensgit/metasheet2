@@ -1,0 +1,96 @@
+#requires -Version 5.1
+# Offline acceptance on a DISPOSABLE Windows x64 test VM, running as Administrator.
+# Supply two different verified ZIPs with adjacent .sha256 files, an already prepared
+# PM2/Node/PostgreSQL app and its normal local nginx maintenance/health gate,
+# two synthetic accounts in that app's active learning tenant,
+# and a real short MP4. Disconnect external network interfaces before running. The
+# fixture JSON is {teacher:{email,password},learner:{email,password}}. The VM retains
+# the state and rollback evidence. Revert its test snapshot after inspection.
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory=$true)][string]$AppRoot,
+  [Parameter(Mandatory=$true)][string]$PackageA,
+  [Parameter(Mandatory=$true)][string]$PackageB,
+  [Parameter(Mandatory=$true)][string]$AccountsJson,
+  [Parameter(Mandatory=$true)][string]$Video,
+  [Parameter(Mandatory=$true)][int]$BackendPort,
+  [string]$WitnessFile = 'apps/web/dist/index.html'
+)
+$ErrorActionPreference = 'Stop'
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'A real Windows test VM is required.' }
+if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Use an x64 Windows shell.' }
+$admin = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Use an elevated test shell.' }
+if ($BackendPort -lt 1 -or $BackendPort -gt 65535) { throw 'Invalid port.' }
+if ($WitnessFile -notmatch '^(apps/web/dist|packages/core-backend/dist)/[A-Za-z0-9_./-]+$' -or
+    $WitnessFile.Contains('..')) { throw 'Witness must be an installed application dist file.' }
+if (@(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }).Count -ne 0) {
+  throw 'Disconnect test VM network adapters for the offline gate. Loopback must remain available.'
+}
+$AppRoot = (Resolve-Path -LiteralPath $AppRoot).ProviderPath
+$AccountsJson = (Resolve-Path -LiteralPath $AccountsJson).ProviderPath
+$Video = (Resolve-Path -LiteralPath $Video).ProviderPath
+$envFile = Join-Path $AppRoot 'docker/app.env'
+$origin = "http://127.0.0.1:$BackendPort"
+$stateRoot = Join-Path $env:ProgramData 'MetaSheet/CloudClassroomMedia'
+if ((Test-Path -LiteralPath $stateRoot) -or (Get-ScheduledTask -TaskName 'MetaSheet-Elearning-MinIO' -ErrorAction SilentlyContinue)) {
+  throw 'Use a fresh VM snapshot. Existing video state or task found.'
+}
+$run = Join-Path $env:LOCALAPPDATA ('ms-video-uat-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+$null = New-Item -ItemType Directory -Path $run
+$receipt = Join-Path $run 'course.json'
+$driver = Join-Path $PSScriptRoot 'elearning-offline-media-http.mjs'
+
+function Read-Package([string]$Zip, [string]$Slot) {
+  $archive = (Resolve-Path -LiteralPath $Zip).ProviderPath
+  $line = (Get-Content -Raw -LiteralPath "$archive.sha256").Trim()
+  if ($line -notmatch '^([0-9a-fA-F]{64})(?:\s+\*?[^\r\n]+)?$') { throw 'Invalid release checksum.' }
+  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $Matches[1]) { throw 'Package checksum mismatch.' }
+  $stage = Join-Path $run $Slot
+  Expand-Archive -LiteralPath $archive -DestinationPath $stage
+  $manifests = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Filter 'BUILD_PROVENANCE.json')
+  if ($manifests.Count -ne 1) { throw 'A single package provenance record is required.' }
+  $pkgRoot = $manifests[0].Directory.FullName
+  $source = (Get-Content -Raw -LiteralPath $manifests[0].FullName | ConvertFrom-Json).gitCommit
+  if ($source -notmatch '^[0-9a-f]{40}$') { throw 'Package lacks a pinned source revision.' }
+  return @{ Archive=$archive; Root=$pkgRoot; Source=$source; Witness=(Get-FileHash -LiteralPath (Join-Path $pkgRoot $WitnessFile)).Hash }
+}
+function Assert-InstalledRelease($Package) {
+  if ((Get-FileHash -LiteralPath (Join-Path $AppRoot $WitnessFile)).Hash -ne $Package.Witness) { throw 'Installed application witness differs from the package.' }
+}
+function Apply-Package($Package) {
+  $upgrader = Join-Path $Package.Root 'scripts/ops/multitable-onprem-package-upgrade-inplace.ps1'
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $upgrader -PackageArchive $Package.Archive -RootDir $AppRoot -EnvFile $envFile
+  if ($LASTEXITCODE -ne 0) { throw 'Normal package upgrade failed.' }
+  Assert-InstalledRelease $Package
+}
+function Install-Media($Package) {
+  & (Join-Path $Package.Root 'install-cloud-course-video.bat') $AppRoot
+  if ($LASTEXITCODE -ne 0) { throw 'Offline media installation failed.' }
+}
+function Verify-Playback([string]$Phase) {
+  & node $driver $Phase $origin $AccountsJson $Video $receipt $AppRoot
+  if ($LASTEXITCODE -ne 0) { throw "Protected course playback check failed ($Phase)." }
+}
+
+$a = Read-Package $PackageA 'A'
+$b = Read-Package $PackageB 'B'
+if ($a.Source -eq $b.Source -or $a.Witness -eq $b.Witness) {
+  throw 'Use different app revisions and a dist witness that changes across A and B.'
+}
+if (-not (Test-Path -LiteralPath (Join-Path $a.Root 'install-cloud-course-video.bat'))) { throw 'Package A must include the offline video payload.' }
+
+# Use the documented single command for first installation, including the normal
+# upgrade, its maintenance handling, independent nginx and backend health checks.
+& (Join-Path $a.Root 'install-cloud-course-video.bat') $AppRoot $a.Archive
+if ($LASTEXITCODE -ne 0) { throw 'Combined application and video storage installation failed.' }
+Assert-InstalledRelease $a
+Verify-Playback 'before'
+$caHash = (Get-FileHash -LiteralPath (Join-Path $stateRoot 'app-ca.pem')).Hash
+Apply-Package $b
+# Prove playback directly after ordinary upgrade, before any repair or reinstall.
+Verify-Playback 'after'
+if (Test-Path -LiteralPath (Join-Path $b.Root 'install-cloud-course-video.bat')) { Install-Media $b } else { Install-Media $a }
+Verify-Playback 'after'
+if ((Get-FileHash -LiteralPath (Join-Path $stateRoot 'app-ca.pem')).Hash -ne $caHash) { throw 'TLS trust identity changed unexpectedly.' }
+Write-Host 'PASS: offline first install, protected playback, actual application upgrade, repeat install and persistent video bytes.'

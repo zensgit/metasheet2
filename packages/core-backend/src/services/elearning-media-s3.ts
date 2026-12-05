@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { Agent } from 'node:https'
+import { isAbsolute } from 'node:path'
 import {
   DeleteObjectCommand,
   GetObjectCommand,
@@ -26,6 +29,8 @@ export interface ElearningMediaS3Config {
   region: string
   endpoint?: string
   forcePathStyle: boolean
+  credentials?: { accessKeyId: string; secretAccessKey: string }
+  caFile?: string
 }
 
 export interface ElearningMediaS3CommandSender {
@@ -59,7 +64,18 @@ export function readElearningMediaS3Config(
       throw new RangeError('elearning media S3 endpoint must use HTTPS')
     }
   }
+  const accessKeyId = readNonblank(env, 'ELEARNING_MEDIA_S3_ACCESS_KEY_ID')
+  const secretAccessKey = readNonblank(env, 'ELEARNING_MEDIA_S3_SECRET_ACCESS_KEY')
+  const caFile = readNonblank(env, 'ELEARNING_MEDIA_S3_CA_FILE')
+  if (Boolean(accessKeyId) !== Boolean(secretAccessKey)) {
+    throw new RangeError('elearning media S3 credentials are incomplete')
+  }
+  if (caFile && (!endpoint || !isAbsolute(caFile))) {
+    throw new RangeError('elearning media S3 CA requires an endpoint and an absolute file path')
+  }
   return {
+    ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
+    ...(caFile ? { caFile } : {}),
     bucket,
     region,
     ...(endpoint ? { endpoint } : {}),
@@ -141,11 +157,21 @@ async function boundedS3RangeBodyToBuffer(body: unknown, maxBytes: number): Prom
   return Buffer.concat(chunks, total)
 }
 
+function mediaHttpsAgent(caFile: string): Agent {
+  try {
+    return new Agent({ ca: readFileSync(caFile), keepAlive: true, rejectUnauthorized: true })
+  } catch {
+    throw new Error('elearning media S3 CA is unreadable')
+  }
+}
+
 export class ElearningMediaS3Provider implements KeyAddressedElearningObjectStore, KeyAddressedElearningRangeObjectStore {
   constructor(
     private readonly config: ElearningMediaS3Config,
     private readonly client: ElearningMediaS3CommandSender = new S3Client({
       region: config.region,
+      ...(config.credentials ? { credentials: config.credentials } : {}),
+      ...(config.caFile ? { requestHandler: { httpsAgent: mediaHttpsAgent(config.caFile) } } : {}),
       ...(config.endpoint ? { endpoint: config.endpoint } : {}),
       forcePathStyle: config.forcePathStyle,
     } satisfies S3ClientConfig) as unknown as ElearningMediaS3CommandSender,

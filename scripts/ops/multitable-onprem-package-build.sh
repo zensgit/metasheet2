@@ -6,6 +6,7 @@ export COPYFILE_DISABLE=1
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/output/releases/multitable-onprem}"
 INSTALL_DEPS="${INSTALL_DEPS:-0}"
+ELEARNING_OFFLINE_MEDIA_PAYLOAD_DIR="${ELEARNING_OFFLINE_MEDIA_PAYLOAD_DIR:-}"
 BUILD_WEB="${BUILD_WEB:-0}"
 BUILD_BACKEND="${BUILD_BACKEND:-0}"
 # Multitable range fill (select / drag-fill / copy range / paste range) is a BUILD-TIME web switch,
@@ -785,12 +786,40 @@ Windows staging root:
 EOF
 
 run rm -f "$ARCHIVE_TGZ_TMP_PATH" "$ARCHIVE_ZIP_TMP_PATH" "$ARCHIVE_TGZ_SHA_TMP_PATH" "$ARCHIVE_ZIP_SHA_TMP_PATH" "$BOOTSTRAP_PS1_TMP_PATH" "$BOOTSTRAP_BAT_TMP_PATH" "$BOOTSTRAP_PS1_SHA_TMP_PATH" "$BOOTSTRAP_BAT_SHA_TMP_PATH" "$METADATA_JSON_TMP_PATH"
+# Only the opt-in Windows test kit carries the storage runtime and its sources.
+if [[ -n "$ELEARNING_OFFLINE_MEDIA_PAYLOAD_DIR" ]]; then
+  [[ -d "$ELEARNING_OFFLINE_MEDIA_PAYLOAD_DIR" ]] || die "Missing offline media payload"
+  media_target="$PACKAGE_ROOT/media-runtime/windows-amd64"
+  [[ -s "$PACKAGE_ROOT/packages/core-backend/dist/src/services/elearning-media-s3.js" ]] &&
+    grep -qF 'ELEARNING_MEDIA_S3_CA_FILE' "$PACKAGE_ROOT/packages/core-backend/dist/src/services/elearning-media-s3.js" &&
+    grep -qF 'ELEARNING_MEDIA_FFPROBE_PATH' "$PACKAGE_ROOT/packages/core-backend/dist/src/services/elearning-media-probe.js" ||
+    die "Rebuild the backend with offline video storage support before packaging this kit"
+  run mkdir -p "$media_target"
+  run rsync -a -- "$ELEARNING_OFFLINE_MEDIA_PAYLOAD_DIR/" "$media_target/"
+  run node "$ROOT_DIR/scripts/ops/verify-elearning-offline-media.mjs" "$media_target"
+  for file in install-elearning-minio.ps1 start-elearning-minio.ps1 verify-elearning-offline-media.mjs; do
+    copy_path "scripts/ops/$file"
+  done
+  run cp "$ROOT_DIR/scripts/ops/install-cloud-course-video.bat" "$PACKAGE_ROOT/install-cloud-course-video.bat"
+  run cp "$ROOT_DIR/docs/deployment/elearning-offline-video-windows.md" "$PACKAGE_ROOT/CLOUD-COURSE-VIDEO.md"
+  printf '\nWindows cloud course video test kit: see CLOUD-COURSE-VIDEO.md.\n' >> "$PACKAGE_ROOT/INSTALL.txt"
+fi
+
 write_windows_first_hop_bootstrap_assets
 find "$PACKAGE_ROOT" \( -name '._*' -o -name '__MACOSX' \) -prune -exec rm -rf {} +
 run env COPYFILE_DISABLE=1 tar --no-xattrs -czf "$ARCHIVE_TGZ_TMP_PATH" -C "$BUILD_ROOT" "$PACKAGE_NAME"
 run bash -lc "cd \"$BUILD_ROOT\" && COPYFILE_DISABLE=1 zip -X -qr \"$ARCHIVE_ZIP_TMP_PATH\" \"$PACKAGE_NAME\""
 assert_no_macos_metadata_entries "$ARCHIVE_TGZ_TMP_PATH" tgz "tgz package"
 assert_no_macos_metadata_entries "$ARCHIVE_ZIP_TMP_PATH" zip "zip package"
+if [[ -n "$ELEARNING_OFFLINE_MEDIA_PAYLOAD_DIR" ]]; then
+  # Check the archived Windows payload as a recipient will see it.
+  media_check="$TMP_OUTPUT_DIR/media-verify"
+  run unzip -q "$ARCHIVE_ZIP_TMP_PATH" "$PACKAGE_NAME/media-runtime/*" "$PACKAGE_NAME/install-cloud-course-video.bat" "$PACKAGE_NAME/scripts/ops/*elearning-minio.ps1" -d "$media_check"
+  for rel in install-cloud-course-video.bat scripts/ops/install-elearning-minio.ps1 scripts/ops/start-elearning-minio.ps1; do
+    [[ -s "$media_check/$PACKAGE_NAME/$rel" ]] || die "Missing archived video installer $rel"
+  done
+  run node "$ROOT_DIR/scripts/ops/verify-elearning-offline-media.mjs" "$media_check/$PACKAGE_NAME/media-runtime/windows-amd64"
+fi
 write_sha_file "$ARCHIVE_TGZ_TMP_PATH"
 write_sha_file "$ARCHIVE_ZIP_TMP_PATH"
 write_sha_file "$BOOTSTRAP_PS1_TMP_PATH"
