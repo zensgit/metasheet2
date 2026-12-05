@@ -52,8 +52,8 @@
 
 | 项 | 读数 |
 |---|---|
-| 新 spec、两个改过的 spec、`attendance-approval-steps`、`attendanceAdminGuide`、`attendance-token-ratchet`、`templateCenterI18n`、`attendance-approval-option-hint` | 8 个文件，passed 209 / failed 0 / pending 0 / skipped 0（第三轮后重跑） |
-| `attendance-web-guard-workflow`、`run-required-web-tests-shape`，加导入 `AttendanceView.vue` 的 `attendance-report-calendar-view`、`attendance-import-ops-summary` | 4 个文件，passed 55 / failed 0 / pending 0 / skipped 0（第三轮后重跑） |
+| 新 spec、两个改过的 spec、`attendance-approval-steps`、`attendanceAdminGuide`、`attendance-token-ratchet`、`templateCenterI18n`、`attendance-approval-option-hint` | 8 个文件，passed 209 / failed 0 / pending 0 / skipped 0（第三轮后重跑；已被 §6 的读数取代） |
+| `attendance-web-guard-workflow`、`run-required-web-tests-shape`，加导入 `AttendanceView.vue` 的 `attendance-report-calendar-view`、`attendance-import-ops-summary` | 4 个文件，passed 55 / failed 0 / pending 0 / skipped 0（第三轮后重跑；已被 §6 的读数取代） |
 | `vue-tsc --noEmit -p tsconfig.app.json` | 退出码 0，无输出 |
 | `scripts/ops/attendance-verify-zh-copy-contract.mjs` | PASS（只读本仓文件，不联网、不起服务） |
 | `scripts/ops/required-web-lane-token-manifest.mjs`（不带 `--write`） | MANIFEST MATCHES（673 个 token） |
@@ -102,7 +102,26 @@
 | 突变 M6（临时拷贝里把步骤一条的中文引句改成「未配置任何步骤——该类型申请会直接通过。」） | 新 spec 红 1 条（passed 26 / failed 1）；`attendanceAdminGuide.spec.ts` 仍绿（9 passed），该 spec 不钉这些字句 |
 | 突变 M7（临时拷贝里把问答的答改成 `Yes. The request is approved at once.` / `会。申请直接批准。`） | 新 spec 红 1 条（passed 26 / failed 1）；`attendanceAdminGuide.spec.ts` 仍绿（9 passed） |
 
-## 7. 没做的
+## 7. 第五轮（门审小修后）
+
+上一轮核验 PASS_WITH_NITS。本轮在第四轮之上另加一个提交，只改以下四处：
+
+- 指南问答的答：「在那里通过一次就办结」之后加换班的前置条件，EN `(a shift swap also needs the other employee to accept first)`，ZH `（换班还要对方先同意）`。依据：换班最终批准时对方未接受则抛 `SHIFT_SWAP_COUNTERPARTY_CONSENT_REQUIRED`（`plugins/plugin-attendance/index.cjs:33297-33298`）。新 spec 里钉这段答的 `toBe` 同改。
+- 审批中心英文入口卡 `attendanceBody`：页签名加英文双引号，写成 `"Waiting for me"`（值与同文件英文表 `tabPending` 一致）；中文不动；新 spec 的 `toBe` 同改。
+- `AttendanceApprovalFlowStepsEditor.spec.ts`：加一条，传 `requestType: 'leave'` 时警告文字等于通用空审批人一句，且不等于调度那一句。
+- 本文档：§3 里第三轮的读数行标为已被 §6 的读数取代，并加本节。
+
+读数（按 `assertionResults` 逐条数）：
+
+| 项 | 读数 |
+|---|---|
+| 新 spec、两个改过的 spec、`attendance-approval-steps`、`attendanceAdminGuide`、`attendance-token-ratchet`、`templateCenterI18n`、`attendance-approval-option-hint` | 8 个文件，passed 213 / failed 0 / pending 0 / skipped 0 |
+| `attendance-web-guard-workflow`、`run-required-web-tests-shape`、`attendance-report-calendar-view`、`attendance-import-ops-summary` | 4 个文件，passed 55 / failed 0 / pending 0 / skipped 0 |
+| `vue-tsc --noEmit -p tsconfig.app.json` | 退出码 0，无输出 |
+| `scripts/ops/attendance-verify-zh-copy-contract.mjs` | PASS，退出码 0 |
+| `scripts/ops/required-web-lane-token-manifest.mjs`（不带 `--write`） | MANIFEST MATCHES（673 个 token） |
+
+## 8. 没做的
 
 - P0 (2)「当前生效」标记：等默认审批目录的流程绑定修复落 main 后另片处理，本片不碰。
 - 没有改任何后端行为，也没有把任何提示改成阻断保存。

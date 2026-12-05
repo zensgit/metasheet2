@@ -127,7 +127,7 @@ describe('attendance approval warning copy: exact wording', () => {
 
   it('pins the approval-center attendance entry card body in both languages', () => {
     expect(CENTER_ZH.attendanceBody).toBe('分给你的考勤审批（补卡、请假、加班等）也会出现在「待我处理」并计入待办数，点开后到考勤模块处理。')
-    expect(CENTER_EN.attendanceBody).toBe('Attendance approvals assigned to you (missed punches, leave, overtime and more) also appear under Waiting for me and count toward your to-do total. Open one to handle it in the attendance module.')
+    expect(CENTER_EN.attendanceBody).toBe('Attendance approvals assigned to you (missed punches, leave, overtime and more) also appear under "Waiting for me" and count toward your to-do total. Open one to handle it in the attendance module.')
     expect(CENTER_EN.attendanceBody).not.toContain('not counted')
     expect(CENTER_ZH.attendanceBody).not.toContain('不计入')
   })
@@ -182,7 +182,7 @@ describe('admin guide wording of the approval notes', () => {
   it('the FAQ answer is pinned word for word, including the schedule dispatch exception', () => {
     const hits = approvals.faqs.filter(faq => faq.q[0] === 'Does a flow with no steps approve requests by itself?')
     expect(hits.length).toBe(1)
-    expect(hits[0].a[0]).toBe('No. The request is stored as pending and goes to the attendance fallback queue (the admin role and the attendance:approve and attendance:admin queues); one approval there finishes it. Schedule dispatch is the exception: with no steps it is decided by attendance admins, or by people who can approve attendance requests and whose scheduling scope covers the dispatch; with steps, anyone other than an attendance admin also needs that scheduling scope. A static step with nobody named goes to the same queue. Dynamic steps that cannot be resolved are rejected instead.')
-    expect(hits[0].a[1]).toBe('不会。申请保存为待处理，进入考勤兜底审批（管理员角色，以及 attendance:approve 和 attendance:admin 的队列），在那里通过一次就办结。调度申请例外：没有步骤时由考勤管理员，或能审批考勤申请且排班范围覆盖该调度的人处理；有步骤时，除考勤管理员外，处理人还要排班范围覆盖该调度。静态步骤没有点名的人时进入同一个队列。解析不了的动态步骤会被拒绝。')
+    expect(hits[0].a[0]).toBe('No. The request is stored as pending and goes to the attendance fallback queue (the admin role and the attendance:approve and attendance:admin queues); one approval there finishes it (a shift swap also needs the other employee to accept first). Schedule dispatch is the exception: with no steps it is decided by attendance admins, or by people who can approve attendance requests and whose scheduling scope covers the dispatch; with steps, anyone other than an attendance admin also needs that scheduling scope. A static step with nobody named goes to the same queue. Dynamic steps that cannot be resolved are rejected instead.')
+    expect(hits[0].a[1]).toBe('不会。申请保存为待处理，进入考勤兜底审批（管理员角色，以及 attendance:approve 和 attendance:admin 的队列），在那里通过一次就办结（换班还要对方先同意）。调度申请例外：没有步骤时由考勤管理员，或能审批考勤申请且排班范围覆盖该调度的人处理；有步骤时，除考勤管理员外，处理人还要排班范围覆盖该调度。静态步骤没有点名的人时进入同一个队列。解析不了的动态步骤会被拒绝。')
   })
 })

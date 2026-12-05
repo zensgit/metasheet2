@@ -105,7 +105,7 @@ export const CENTER_EN: Record<keyof typeof CENTER_ZH, string> = {
   batchReject: 'Reject selected',
   markAllRead: 'Mark all as read',
   attendanceTitle: 'Attendance approvals',
-  attendanceBody: 'Attendance approvals assigned to you (missed punches, leave, overtime and more) also appear under Waiting for me and count toward your to-do total. Open one to handle it in the attendance module.',
+  attendanceBody: 'Attendance approvals assigned to you (missed punches, leave, overtime and more) also appear under "Waiting for me" and count toward your to-do total. Open one to handle it in the attendance module.',
   attendanceOpen: 'Pending attendance approvals',
   confirm: 'Confirm',
   cancel: 'Cancel',

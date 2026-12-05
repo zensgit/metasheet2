@@ -86,6 +86,15 @@ describe('AttendanceApprovalFlowStepsEditor', () => {
     expect(warning?.textContent?.trim()).not.toBe(tr(...emptyApproverStepWarningCopy()))
   })
 
+  it('shows the generic empty-approver sentence when requestType is leave', async () => {
+    const { get } = mountEditor([{ name: 'L1', approverUserIds: [], approverRoleIds: [] }], { requestType: 'leave' })
+    await nextTick()
+    const warning = get().querySelector('[data-testid="attendance-approval-step-warning"]')
+    expect(warning).toBeTruthy()
+    expect(warning?.textContent?.trim()).toBe(tr(...emptyApproverStepWarningCopy()))
+    expect(warning?.textContent?.trim()).not.toBe(tr(...emptyApproverStepWarningCopy('schedule_dispatch')))
+  })
+
   it('adds an approver role via the chip input and clears the empty warning', async () => {
     const { model, get } = mountEditor([{ name: 'L1', approverUserIds: [], approverRoleIds: [] }])
     const roleInput = get().querySelector('.approval-steps__col:last-child input') as HTMLInputElement
