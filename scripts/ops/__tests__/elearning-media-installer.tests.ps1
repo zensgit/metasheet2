@@ -25,6 +25,19 @@ $temp = Join-Path $tempParent ([Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($temp)
 try {
   . (Join-Path $scriptDir 'start-elearning-silo.ps1')
+  $nodePath = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+  # Real PM2 environments can have both Path and PATH. Reject ambiguous or
+  # stale process identities even when an unrelated app is in the same list.
+  $expected = 'C:/app-' + [char]0xfc + '/index.js'
+  $entry = '{"name":"metasheet-backend","pid":91,"pm2_env":{"Path":"a","PATH":"b","status":"online","pm_exec_path":"' + $expected + '"}}'
+  $other = '{"name":"different","pid":92,"pm2_env":{}}'
+  Assert-That (Test-Pm2BackendListing "[$other,$entry]" $expected.ToUpperInvariant() 91) 'Live PM2 process with a case-variant environment was rejected.'
+  Assert-That (!(Test-Pm2BackendListing "[$entry,$entry]" $expected 91)) 'Ambiguous process identity passed.'
+  Assert-That (!(Test-Pm2BackendListing "[$entry]" $expected 92)) 'Wrong process id passed.'
+  Assert-That (!(Test-Pm2BackendListing "[$entry]" ($expected+'-other') 91)) 'Wrong application path passed.'
+  Assert-That (!(Test-Pm2BackendListing ("[$entry]".Replace('online','stopped')) $expected 91)) 'Stopped process passed.'
+  Assert-That (!(Test-Pm2BackendListing "[$other]" $expected 92)) 'Wrong application name passed.'
+  Assert-That (!(Test-Pm2BackendListing 'malformed' $expected 91)) 'Malformed PM2 listing passed.'
   $onlineBackend = @{ Sid='S-1-5-19' }
   Assert-That ((Resolve-BackendSid '' $onlineBackend) -ceq 'S-1-5-19') 'Live PM2 identity lost.'
   Assert-That ((Resolve-BackendSid 'S-1-5-19' $null) -ceq 'S-1-5-19') 'Explicit PM2 identity lost.'
@@ -101,7 +114,6 @@ try {
   Assert-Fails { Get-PayloadHashes $temp } 'incorrect media payload checksum'
   # Verify the actual stdin transport into Node works for non-ASCII paths and
   # that corrupt readback fails provisioning. The Windows gate uses real S3.
-  $nodePath = (Get-Command node -CommandType Application | Select-Object -First 1).Source
   $provider = Join-Path $temp 'fake-provider.cjs'
   [IO.File]::WriteAllText($provider,@'
 const assert = require('node:assert/strict')
