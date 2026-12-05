@@ -48,7 +48,7 @@ export type AdminGrantRequiredPasswordChange = Readonly<{
 }>
 
 export type AdminGrantCredentialEstablishment = Readonly<{
-  watermarkUs: string
+  watermark: Readonly<{ timestampUs: string; rowVersion: string }>
   establishmentId: string
   userId: string
   credentialVersion: string
@@ -289,12 +289,12 @@ RETURNING local_credential_version::text AS local_credential_version`,
 VALUES ($1, $2::uuid, 'self_password_change', $3)
 RETURNING id::text AS establishment_id, established_at`,
     advanceWatermark: `UPDATE ${revocations}
-   SET revoked_after = GREATEST(revoked_after + interval '1 microsecond', pg_catalog.clock_timestamp()),
+   SET revoked_after = GREATEST(revoked_after, pg_catalog.clock_timestamp()),
        updated_at = pg_catalog.clock_timestamp(),
        updated_by = $2,
        reason = $3
  WHERE user_id = $1
-RETURNING floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us`,
+RETURNING floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us, xmin::text AS row_version`,
     readCredential: `SELECT u.local_credential_version::text AS credential_version,
        u.local_password_set,
        u.must_change_password,
@@ -509,9 +509,10 @@ export async function changeRequiredPasswordWithProvenance(
       if (establishmentId === null || establishedAt === null) throw unavailable()
       const advanced = await readRows(executor, statements.advanceWatermark, [userId, userId, ADVANCE_REASON])
       const watermarkUs = advanced.length === 1 ? textOf(advanced[0].watermark_us) : null
-      if (watermarkUs === null || !INTEGER_TEXT.test(watermarkUs)) throw unavailable()
+      const rowVersion = advanced.length === 1 ? textOf(advanced[0].row_version) : null
+      if (watermarkUs === null || !INTEGER_TEXT.test(watermarkUs) || rowVersion === null || !INTEGER_TEXT.test(rowVersion)) throw unavailable()
       return Object.freeze({
-        watermarkUs,
+        watermark: { timestampUs: watermarkUs, rowVersion },
         establishmentId,
         userId,
         credentialVersion,

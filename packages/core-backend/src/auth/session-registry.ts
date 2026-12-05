@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import { query } from '../db/pg'
 import { isDatabaseSchemaError } from '../utils/database-errors'
+import type { RevocationWatermark } from './session-revocation'
 
 type UserSessionRow = {
   id: string
@@ -82,7 +83,7 @@ export async function createUserSession(
     ipAddress?: string | null
     userAgent?: string | null
     expectedAccessGeneration?: number
-    expectedRevocationUs?: string
+    expectedRevocation?: RevocationWatermark
   },
   executor?: { query: typeof query },
 ): Promise<UserSessionRecord | null> {
@@ -91,7 +92,7 @@ export async function createUserSession(
   // bump to commit and then compares the committed value. Without a generation nothing is compared, so an
   // unfenced issuance (password login, activation, dev token) reads the row without a lock, as before the fence.
   const fenced = options.expectedAccessGeneration !== undefined
-  const checkWatermark = options.expectedRevocationUs !== undefined
+  const watermark = options.expectedRevocation
   const execute: typeof query = executor === undefined ? query : executor.query.bind(executor)
 
   try {
@@ -117,9 +118,10 @@ export async function createUserSession(
        SELECT $1, $2, NOW(), $3::timestamptz, NOW(), NULL, NULL, NULL, $4, $5, NOW(), NOW()
        WHERE (EXISTS (SELECT 1 FROM subject)
           OR ($6::bigint IS NULL AND $7::boolean AND NOT EXISTS (SELECT 1 FROM users WHERE id=$2)))
-       ${checkWatermark ? `AND EXISTS (
+       ${watermark ? `AND EXISTS (
          SELECT 1 FROM user_session_revocations WHERE user_id=(SELECT id FROM subject)
            AND floor(extract(epoch FROM revoked_after) * 1000000)::text=$8
+           AND xmin::text=$9
            AND revoked_after < date_trunc('second', clock_timestamp())
          FOR SHARE
        )` : ''}
@@ -135,7 +137,7 @@ export async function createUserSession(
       [
         sessionId, userId, options.expiresAt, options.ipAddress ?? null, options.userAgent ?? null,
         options.expectedAccessGeneration ?? null, executor === undefined && process.env.NODE_ENV !== 'production',
-        ...(checkWatermark ? [options.expectedRevocationUs] : []),
+        ...(watermark ? [watermark.timestampUs, watermark.rowVersion] : []),
       ],
     )
     const row = result.rows[0]
@@ -143,7 +145,7 @@ export async function createUserSession(
   } catch (error) {
     if (executor !== undefined) throw error
     if (isDatabaseSchemaError(error)) {
-      if (fenced || checkWatermark) return null
+      if (fenced || watermark) return null
       return buildSyntheticSession(userId, sessionId, options.expiresAt)
     }
     throw error

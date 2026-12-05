@@ -1416,37 +1416,46 @@ describe('ordinary final issuer and required password provenance', () => {
     const changed = await request(app).post('/api/auth/password/change')
       .set('Authorization', `Bearer ${env.token}`).send({ password: NEW_PASSWORD })
     expect(changed.status).toBe(200)
-    const before = await env.witness.query<{ watermark_us: string }>(
-      `SELECT floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us
+    const before = await env.witness.query<{ watermark_us: string; row_version: string }>(
+      `SELECT floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us, xmin::text AS row_version
          FROM ${ident(env.schema, 'user_session_revocations')} WHERE user_id = $1`,
       [env.userId],
     )
-    const watermarkUs = before.rows[0].watermark_us
+    const watermark = { timestampUs: before.rows[0].watermark_us, rowVersion: before.rows[0].row_version }
     const later = await revokeUserSessions(env.userId, { updatedBy: env.userId, reason: 'fixture-logout' })
     expect(later).not.toBeNull()
-    expect(later?.watermarkUs).not.toBe(watermarkUs)
+    expect(later?.watermark.timestampUs).not.toBe(watermark.timestampUs)
     // Both watermarks now pass the time check. Only the superseded value must prevent registration.
     await waitUntilMintedIatClearsWatermark(env.witness, env.schema, env.userId)
     await expect(createUserSession(env.userId, {
       sessionId: randomUUID(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       expectedAccessGeneration: 0,
-      expectedRevocationUs: watermarkUs,
+      expectedRevocation: watermark,
     })).resolves.toBeNull()
     expect(await countRows(env.witness, env.schema, 'user_sessions')).toBe(2)
   }, 60_000)
 
-  it('advances the previous revocation even when the database clock has not passed it', async () => {
+  it('refuses a superseded password-change row even when another transaction preserved its exact cutoff', async () => {
     const env = await prepare({ actor: 'absent', strict: false, integration: false, scope: false, mustChange: false, session: false })
-    const before = await env.witness.query<{ watermark_us: string }>(
-      `INSERT INTO ${ident(env.schema, 'user_session_revocations')}
-         (user_id, revoked_after, updated_at, updated_by, reason)
-       VALUES ($1, clock_timestamp() + interval '1 minute', now(), $1, 'fixture-reset')
-       RETURNING floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us`,
+    const changed = await revokeUserSessions(env.userId, { updatedBy: env.userId, reason: 'password-change-required-cleared' })
+    if (!changed) throw new Error('B2_ISSUER_PASSWORD_WATERMARK_MISSING')
+    const later = await env.witness.query<{ watermark_us: string; row_version: string }>(
+      `UPDATE ${ident(env.schema, 'user_session_revocations')} SET updated_at = clock_timestamp(), reason = 'fixture-logout'
+        WHERE user_id = $1
+        RETURNING floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us, xmin::text AS row_version`,
       [env.userId],
     )
-    const next = await revokeUserSessions(env.userId, { updatedBy: env.userId, reason: 'fixture-logout' })
-    expect(next?.watermarkUs).toBe(String(BigInt(before.rows[0].watermark_us) + BigInt(1)))
+    expect(later.rows[0].watermark_us).toBe(changed.watermark.timestampUs)
+    expect(later.rows[0].row_version).not.toBe(changed.watermark.rowVersion)
+    await waitUntilMintedIatClearsWatermark(env.witness, env.schema, env.userId)
+    await expect(createUserSession(env.userId, {
+      sessionId: randomUUID(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      expectedAccessGeneration: 0,
+      expectedRevocation: changed.watermark,
+    })).resolves.toBeNull()
+    expect(await countRows(env.witness, env.schema, 'user_sessions')).toBe(0)
   }, 60_000)
 
   it('required password change refuses a partial actor installation before it writes credentials', async () => {

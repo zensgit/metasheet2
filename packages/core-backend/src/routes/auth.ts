@@ -57,7 +57,7 @@ import type { AuthorizationInputTransactionRunner } from '../rbac/authorization-
 import { escapeLikePattern, visibleUserPredicate } from '../admin/user-visibility'
 import { activatePendingUser, type RegisteredActivationSession } from '../auth/user-activate'
 import { createUserSession, getUserSession, listUserSessions, revokeUserSession, touchUserSession } from '../auth/session-registry'
-import { passwordChangeSessionIssuedAt, revokeUserSessions } from '../auth/session-revocation'
+import { passwordChangeSessionIssuedAt, revokeUserSessions, type RevocationWatermark } from '../auth/session-revocation'
 import { readAuthenticatedSessionContext } from '../auth/security-action-proof'
 import {
   AdminGrantActorInputError,
@@ -782,7 +782,7 @@ async function issueAuthSessionToken(
   req: Request,
   options: {
     expectedAccessGeneration?: number
-    passwordChangeWatermarkUs?: string
+    passwordChangeWatermark?: RevocationWatermark
     origin: ClosedExternalOrigin | null
     source?: DingTalkLoginSource
     requiresEmptyScope?: boolean
@@ -792,15 +792,15 @@ async function issueAuthSessionToken(
   const tokenUser = tenantId ? { ...user, tenantId } : user
   let token: string
   if (options.origin?.kind === 'password') {
-    const watermarkUs = options.passwordChangeWatermarkUs
-    if (!watermarkUs) throw sessionChanged()
-    const issuedAt = await passwordChangeSessionIssuedAt(user.id, watermarkUs)
+    const watermark = options.passwordChangeWatermark
+    if (!watermark) throw sessionChanged()
+    const issuedAt = await passwordChangeSessionIssuedAt(user.id, watermark)
     if (issuedAt === null) throw sessionChanged()
     const sessionId = randomUUID()
     const registered = await createUserSession(user.id, {
       sessionId,
       expectedAccessGeneration: options.expectedAccessGeneration,
-      expectedRevocationUs: watermarkUs,
+      expectedRevocation: watermark,
       expiresAt: new Date(authService.sessionExpiresAt(issuedAt) * 1000).toISOString(),
       ipAddress: getClientIP(req),
       userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
@@ -1273,7 +1273,7 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
         error: 'Password change is unavailable',
       })
     }
-    let passwordChangeWatermarkUs: string
+    let passwordChangeWatermark: RevocationWatermark
     if (actorSchema === 'absent') {
       await query(
         `UPDATE users
@@ -1289,7 +1289,7 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
         reason: 'password-change-required-cleared',
       })
       if (!revocation) throw sessionChanged()
-      passwordChangeWatermarkUs = revocation.watermarkUs
+      passwordChangeWatermark = revocation.watermark
     } else {
       if (actorSession === null || actorSession.userId !== authenticated.user.id) {
         return res.status(401).json({
@@ -1301,7 +1301,7 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
         session: actorSession,
         passwordHash,
       })
-      passwordChangeWatermarkUs = change.watermarkUs
+      passwordChangeWatermark = change.watermark
     }
 
     const refreshedUser = {
@@ -1315,7 +1315,7 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
       req,
       {
         expectedAccessGeneration: Number(authenticated.user.access_generation ?? 0),
-        passwordChangeWatermarkUs,
+        passwordChangeWatermark,
         origin: closedPasswordOrigin(),
       },
     )

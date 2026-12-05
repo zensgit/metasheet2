@@ -50,7 +50,7 @@ const sessionMocks = vi.hoisted(() => ({
 }))
 
 const passwordChangeTime = Date.parse('2026-03-13T00:10:00.000Z')
-const passwordChangeWatermarkUs = String(passwordChangeTime * 1000 + 123456)
+const passwordChangeWatermark = { timestampUs: String(passwordChangeTime * 1000 + 123456), rowVersion: '42' }
 const passwordChangeIssuedAt = Math.floor(passwordChangeTime / 1000) + 1
 
 const activationMocks = vi.hoisted(() => ({
@@ -830,7 +830,7 @@ describe('auth login routes', () => {
       updated_at: new Date('2026-03-13T00:00:00.000Z'),
     })
     bcryptMocks.hash.mockResolvedValue('hashed-password')
-    sessionMocks.revokeUserSessions.mockResolvedValue({ watermarkUs: passwordChangeWatermarkUs })
+    sessionMocks.revokeUserSessions.mockResolvedValue({ watermark: passwordChangeWatermark })
     authServiceMocks.createToken.mockReturnValue('fresh-token')
     authServiceMocks.readTokenPayload.mockReturnValue({
       sub: 'user-1',
@@ -863,7 +863,7 @@ describe('auth login routes', () => {
       updatedBy: 'user-1',
       reason: 'password-change-required-cleared',
     }))
-    expect(sessionMocks.passwordChangeSessionIssuedAt).toHaveBeenCalledWith('user-1', passwordChangeWatermarkUs)
+    expect(sessionMocks.passwordChangeSessionIssuedAt).toHaveBeenCalledWith('user-1', passwordChangeWatermark)
     expect(authServiceMocks.createToken).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'user-1',
@@ -882,7 +882,7 @@ describe('auth login routes', () => {
         ipAddress: '127.0.0.1',
         userAgent: 'Vitest',
         expectedAccessGeneration: 0,
-        expectedRevocationUs: passwordChangeWatermarkUs,
+        expectedRevocation: passwordChangeWatermark,
       }),
     )
     expect((response.body as Record<string, any>).data.passwordChangeRequired).toBe(false)
@@ -902,7 +902,7 @@ describe('auth login routes', () => {
       updated_at: new Date('2026-03-13T00:00:00.000Z'),
     })
     bcryptMocks.hash.mockResolvedValue('hashed-password')
-    sessionMocks.revokeUserSessions.mockResolvedValue({ watermarkUs: passwordChangeWatermarkUs })
+    sessionMocks.revokeUserSessions.mockResolvedValue({ watermark: passwordChangeWatermark })
     authServiceMocks.createToken.mockReturnValue('fresh-token')
     authServiceMocks.readTokenPayload.mockReturnValue({
       sub: 'user-1',
@@ -938,7 +938,7 @@ describe('auth login routes', () => {
       updated_at: new Date('2026-03-13T00:00:00.000Z'),
     })
     bcryptMocks.hash.mockResolvedValue('hashed-password')
-    sessionMocks.revokeUserSessions.mockResolvedValue({ watermarkUs: passwordChangeWatermarkUs })
+    sessionMocks.revokeUserSessions.mockResolvedValue({ watermark: passwordChangeWatermark })
     authServiceMocks.createToken.mockReturnValue('fresh-token')
     authServiceMocks.readTokenPayload.mockReturnValue({
       sub: 'user-1',
