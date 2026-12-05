@@ -15,14 +15,12 @@ permissions:
   actions: read
 
 env:
-  BASELINE: 37506fbcdc6cdd2aba33b7a2df46c6206a287f0c
-  CURRENT: c7969eb6e17b9fae525551f38c49d193a477550f
+  BASELINE: 4f3633ac49f3dc81dd5408604d893ac79afe2dd5
+  CURRENT: 1817afb705846fb40abe87cbd69f9593d9d3940c
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 jobs:
   package:
-    # On a harness-only push, the Windows job uses the exact previously verified ZIPs.
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -67,7 +65,6 @@ jobs:
 
   windows:
     needs: package
-    if: always() && (needs.package.result == 'success' || needs.package.result == 'skipped')
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
@@ -79,8 +76,6 @@ jobs:
         with:
           name: windows-cloud-classroom-kits
           path: 'C:\ms-pack'
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.package.result == 'success' && github.run_id || '47556867537' }}
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.9

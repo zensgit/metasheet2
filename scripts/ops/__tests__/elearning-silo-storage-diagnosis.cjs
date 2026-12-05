@@ -4,6 +4,7 @@ const { randomBytes, randomUUID } = require('node:crypto')
 const { readFileSync, statfsSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 const { connect } = require('node:tls')
+const https = require('node:https')
 
 const [app, state] = process.argv.slice(2)
 const bucket = 'elearning-videos'
@@ -12,7 +13,7 @@ const bytes = randomBytes(32)
 const endpoint = 'https://127.0.0.1:19443'
 const reasons = ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EACCES', 'ENOENT', 'EPERM', 'MODULE_NOT_FOUND',
   'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT',
-  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'InvalidAccessKeyId', 'SignatureDoesNotMatch',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'InvalidAccessKeyId', 'SignatureDoesNotMatch', 'RequestTimeTooSkewed', 'RequestExpired',
   'AccessDenied', 'XMinioStorageFull', 'NoSuchBucket', 'NoSuchKey', 'NotFound', 'CredentialsProviderError', 'TimeoutError', 'TypeError', 'SyntaxError']
 function reason(err) {
   const code = reasons.find(candidate => [err?.code, err?.Code, err?.name].includes(candidate))
@@ -22,12 +23,33 @@ function reason(err) {
 }
 function report(stage, result) { console.log('QA storage ' + stage + ' ' + result) }
 
+// Only the exact disposable account's inline IAM identity is read. Other storage layouts are inconclusive.
+function compareStoredSecret(keys) {
+  try {
+    const file = join(state, 'data/.minio.sys/config/iam/users', keys.access, 'identity.json/xl.meta')
+    const text = readFileSync(file).toString('utf8')
+    const fields = [...text.matchAll(/"(accessKey|secretKey)"\s*:\s*("(?:[^"\\]|\\.)*")/g)]
+    const accounts = fields.filter(match => match[1] === 'accessKey')
+    const secrets = fields.filter(match => match[1] === 'secretKey')
+    if (accounts.length !== 1 || secrets.length !== 1 || JSON.parse(accounts[0][2]) !== keys.access) return 'UNKNOWN'
+    const saved = JSON.parse(secrets[0][2])
+    const expected = keys.secret
+    if (saved === expected) return 'EXACT'
+    if (saved === '\uFEFF' + expected) return 'UTF8_BOM'
+    if (saved === expected + '\r') return 'TRAILING_CR'
+    if (saved === expected + '\r\n') return 'TRAILING_CRLF'
+    if (saved.includes('\0')) return 'CONTAINS_NUL'
+    return 'DIFFERENT'
+  } catch { return 'UNKNOWN' }
+}
+
 async function diagnose() {
   const disk = statfsSync(join(state, 'data'), { bigint: true })
   const freeBytes = disk.bavail * disk.bsize
   if (disk.blocks > 0n) console.log('QA storage space freeBytes=' + freeBytes + ' totalBytes=' + (disk.blocks * disk.bsize) + ' percent=' + (100n * disk.bavail / disk.blocks))
   const keys = JSON.parse(readFileSync(join(state, 'client.json'), 'utf8'))
   if (!/^app[a-f0-9]{16}$/.test(keys.access) || !/^[a-f0-9]{64}$/.test(keys.secret)) throw Error()
+  report('IAM_SECRET', compareStoredSecret(keys))
   const caFile = join(state, 'app-ca.pem')
   const ca = readFileSync(caFile)
   await new Promise(done => {
@@ -37,6 +59,15 @@ async function diagnose() {
     socket.once('secureConnect', () => { report('TLS', 'OK'); socket.destroy() })
     socket.once('error', err => report('TLS', reason(err)))
     socket.once('close', done)
+  })
+  await new Promise(done => {
+    const request = https.get(endpoint + '/minio/health/live', { ca, timeout: 5000 }, response => {
+      const skew = Math.abs(Date.parse(response.headers.date) - Date.now())
+      report('CLOCK', !Number.isFinite(skew) ? 'UNKNOWN' : skew <= 60_000 ? 'ALIGNED' : 'SKEW')
+      response.resume(); done()
+    })
+    request.on('timeout', () => request.destroy())
+    request.on('error', () => { report('CLOCK', 'UNKNOWN'); done() })
   })
   const config = { ELEARNING_MEDIA_S3_BUCKET: bucket, ELEARNING_MEDIA_S3_REGION: 'us-east-1',
     ELEARNING_MEDIA_S3_ENDPOINT: endpoint, ELEARNING_MEDIA_S3_FORCE_PATH_STYLE: 'true', ELEARNING_MEDIA_S3_CA_FILE: caFile,
@@ -56,6 +87,15 @@ async function diagnose() {
   }
   try { if (mcli('MCLI_PUT', ['pipe', mcliKey], bytes)) mcli('MCLI_STAT', ['stat', mcliKey]) }
   finally { mcli('MCLI_DELETE', ['rm', '--force', mcliKey]) }
+  // Same loopback data API and operation with the installer's existing administrative identity.
+  const server = JSON.parse(readFileSync(join(state, 'server.json'), 'utf8'))
+  if (/^root[a-f0-9]{16}$/.test(server.user) && /^[a-f0-9]{64}$/.test(server.password)) {
+    alias.username = server.user
+    alias.password = server.password
+    const rootKey = 'diagnosis/' + bucket + '/' + prefix + '-admin.mp4'
+    try { mcli('ADMIN_PUT', ['pipe', rootKey], bytes) }
+    finally { mcli('ADMIN_DELETE', ['rm', '--force', rootKey]) }
+  }
 
   const { createElearningMediaS3Provider } = require(join(resolve(app), 'packages/core-backend/dist/src/services/elearning-media-s3.js'))
   const store = createElearningMediaS3Provider(config)
