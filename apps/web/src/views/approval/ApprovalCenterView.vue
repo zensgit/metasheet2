@@ -716,7 +716,7 @@ import {
   type ApprovalCsvExportResult,
   type ApprovalExportQuery,
 } from '../../approvals/api'
-import { isNetworkUnavailableError, networkUnavailableMessage } from '../../utils/networkErrors'
+import { isGatewayInterferenceError, isNetworkUnavailableError, networkUnavailableMessage } from '../../utils/networkErrors'
 import { urgeButtonState } from '../../approvals/urgeButtonState'
 import { runApprovalBatchAction, type ApprovalBatchActionResult } from '../../approvals/useApprovalBatchActions'
 import {
@@ -1536,6 +1536,8 @@ type ApprovalExportOutcome =
   // and this page has no way to tell, so it says exactly that.
   | { kind: 'unknown' }
   | { kind: 'failed'; reason: 'plm' | 'unexpected' | 'forbidden' | 'network' | 'status' | 'other'; status?: number }
+  // A network security device intercepted the export (#6867): its message carries time + request id.
+  | { kind: 'failed'; reason: 'gateway'; message: string }
 const exportOutcome = ref<ApprovalExportOutcome | null>(null)
 
 // Same construct as `tabEmptyText` above (an `isZh` branch returning a table) — the only copy this
@@ -1597,6 +1599,7 @@ const exportNotice = computed<{ kind: ApprovalExportOutcome['kind']; tone: 'succ
         : outcome.reason === 'unexpected' ? copy.failedUnexpected
         : outcome.reason === 'forbidden' ? copy.failedForbidden
         : outcome.reason === 'network' ? networkUnavailableMessage(isZh.value)
+        : outcome.reason === 'gateway' ? outcome.message
         : outcome.reason === 'status' && outcome.status !== undefined ? copy.failedStatus(outcome.status)
         : copy.failedOther
       return { kind: outcome.kind, tone: 'error', text }
@@ -1617,6 +1620,7 @@ function exportOutcomeOf(result: ApprovalCsvExportResult): ApprovalExportOutcome
 
 function exportFailureOf(error: unknown): ApprovalExportOutcome {
   if (isNetworkUnavailableError(error)) return { kind: 'failed', reason: 'network' }
+  if (isGatewayInterferenceError(error)) return { kind: 'failed', reason: 'gateway', message: error.message }
   if (error instanceof ApprovalApiError) {
     if (error.code === APPROVAL_EXPORT_UNEXPECTED_RESPONSE) return { kind: 'failed', reason: 'unexpected' }
     if (error.code === 'APPROVAL_EXPORT_SOURCE_SYSTEM_UNSUPPORTED') return { kind: 'failed', reason: 'plm' }

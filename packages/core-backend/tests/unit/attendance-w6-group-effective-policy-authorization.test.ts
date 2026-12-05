@@ -656,7 +656,7 @@ describe('the real app assembly (index.ts) registers this route behind the globa
   it('A4 — app-object census: every OTHER read of this.app (assignment, computed dispatch, or escape) is exactly this frozen 6-entry list', () => {
     expect(model.escapes.map((e) => ({ kind: e.kind, enclosingMethod: e.enclosingMethod, signature: e.signature }))).toEqual([
       { kind: 'ASSIGN', enclosingMethod: 'constructor', signature: '= express()' },
-      { kind: 'ESCAPE', enclosingMethod: 'constructor', signature: 'createServer(...) arg0' },
+      { kind: 'ESCAPE', enclosingMethod: 'constructor', signature: 'withApiJsonNotFound(...) arg0' },
       { kind: 'COMPUTED_REGISTRATION', enclosingMethod: 'createCoreAPI', signature: '[methodLower](...)' },
       { kind: 'COMPUTED_REGISTRATION', enclosingMethod: 'registerPluginRoute', signature: "[methodLower as 'get' | 'post' | 'put' | 'delete' | 'patch'](...)" },
       { kind: 'ESCAPE', enclosingMethod: 'setupMiddleware', signature: 'installMetrics(...) arg0' },

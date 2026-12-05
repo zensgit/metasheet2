@@ -98,7 +98,9 @@ const EXPECTED_IN_SCOPE: readonly string[] = [
 ]
 
 /** Where index.ts hands `this.app` to something else (g): the HTTP server, metrics, and the API gateway (which mounts its own router at '/api'). */
-const APP_HANDOFFS: readonly string[] = ['createServer', 'installMetrics', 'new APIGateway']
+// `withApiJsonNotFound` (#6867) only wraps the server listener with the `/api` JSON 404 fallback; it
+// mounts no route, so it cannot widen what the /api/admin scan has to see.
+const APP_HANDOFFS: readonly string[] = ['withApiJsonNotFound', 'installMetrics', 'new APIGateway']
 
 // ── extraction: pure functions of (index.ts text, src reader), shared by the real and the synthetic checks ──
 

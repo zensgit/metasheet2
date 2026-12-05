@@ -3178,6 +3178,14 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/middleware/request-id.ts",
+      "symbol": "done",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "df1815379191519285dfd715d1ce372c1433f97235a03babe98dbe5e964a70d0",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/middleware/telemetry.ts",
       "symbol": "telemetryErrorHandler",
       "category": "warning-or-error",

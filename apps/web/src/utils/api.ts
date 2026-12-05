@@ -7,6 +7,14 @@ import { explicitSessionOrg } from '../composables/authPrincipal'
 import { clearExplicitSessionOrg } from './explicitSessionOrg'
 import { createNetworkUnavailableError } from './networkErrors'
 import { sendDelete } from './delete-fallback'
+import {
+  explainTransportFailure,
+  inspectGatewayResponse,
+  isApiRequestPath,
+  isSafeRequestId,
+  newGatewayRequestId,
+  noteGatewayResponse,
+} from './gatewayDiagnostics'
 
 // Vite environment type declaration
 declare global {
@@ -379,10 +387,37 @@ export async function apiFetch(
     headers.set('Content-Type', 'application/json')
   }
 
-  const response = await fetchWithTransportCopy(`${base}${path}`, {
-    ...requestOptions,
-    headers,
-  }, bypassDeleteFallback)
+  // Gateway diagnostics (utils/gatewayDiagnostics.ts, #6867) for `/api` routes. The DELETE transport
+  // probe (`bypassDeleteFallback`) is excluded: it must see the raw outcome to decide the fallback.
+  const diagnose = !bypassDeleteFallback && isApiRequestPath(path)
+  let requestId = ''
+  if (diagnose) {
+    const supplied = headers.get('x-request-id')
+    requestId = isSafeRequestId(supplied) ? supplied : newGatewayRequestId()
+    if (!omitHeaders.some((name) => name.toLowerCase() === 'x-request-id')) headers.set('x-request-id', requestId)
+  }
+
+  let response: Response
+  try {
+    response = await fetchWithTransportCopy(`${base}${path}`, {
+      ...requestOptions,
+      headers,
+    }, bypassDeleteFallback)
+  } catch (error) {
+    if (!diagnose) throw error
+    throw await explainTransportFailure(error, {
+      sentRequestId: requestId,
+      apiBase: base,
+      signal: requestOptions.signal,
+      fetchFn: rawFetch,
+    })
+  }
+
+  if (diagnose) {
+    noteGatewayResponse(response, requestId)
+    const interference = await inspectGatewayResponse(response, requestId)
+    if (interference) throw interference
+  }
 
   if (response.status === 401 && !suppressUnauthorizedRedirect) {
     if (reauthenticateInPlace) {
