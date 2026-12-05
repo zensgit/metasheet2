@@ -506,6 +506,28 @@ describe('attendance sections: how the current entry is styled (stylesheet contr
     expect(style).toContain('.nav-link.router-link-active,\n.nav-link.nav-link--current {')
   })
 
+  // The rule above sets the colour only; the refreshed bar draws "current" in three more rules
+  // (the row's text colour, the row's indicator bar, the tinted item inside a menu), and each of
+  // them would otherwise pass the attendance sections by: they are never router-link-active.
+  it('marks the current entry wherever an active one is marked: on the row, by its indicator, and inside a menu', async () => {
+    const style = await shellStyle()
+    // The declarations of the rule whose selector list contains `selectors`, consecutively.
+    const body = (selectors: string): string => {
+      const at = style.indexOf(selectors)
+      if (at < 0) return ''
+      const open = style.indexOf('{', at)
+      return style.slice(open + 1, style.indexOf('}', open))
+    }
+
+    // On the row (the attendance-focused bar draws the sections as direct links).
+    expect(body('.nav-links > .nav-link.router-link-active,\n.nav-links > .nav-link.nav-link--current,\n')).toMatch(/color:\s*var\(--ms-color-primary\);/)
+    expect(body('.nav-links > .nav-link.router-link-active::after,\n.nav-links > .nav-link.nav-link--current::after,\n')).toMatch(/transform:\s*scaleX\(1\);/)
+    // Inside a menu (the platform bar's 考勤 menu).
+    const inMenu = body('.shell-nav-menu__panel .nav-link.router-link-active,\n.shell-nav-menu__panel .nav-link.nav-link--current {')
+    expect(inMenu).toMatch(/background-color:\s*var\(--el-color-primary-light-9\);/)
+    expect(inMenu).toMatch(/color:\s*var\(--el-color-primary-dark-2\);/)
+  })
+
   it('leaves the class the router is pointed at without any style of its own', async () => {
     const source = await readFile(resolve(process.cwd(), 'src/App.vue'), 'utf8')
     const style = await shellStyle()
