@@ -598,7 +598,7 @@ describe('ApprovalCenterView', () => {
   // expected bounds hold on any host and the old UTC-day bounds (T00:00:00Z / T23:59:59Z) fail.
   // ---------------------------------------------------------------------------
   const UTC8_MAY_1_START = '2026-04-30T16:00:00.000Z'
-  const UTC8_JUN_30_END = '2026-06-30T15:59:59.999Z'
+  const UTC8_JUN_30_END = '2026-06-30T15:59:59.999999Z'
   let zoneSpy: ReturnType<typeof vi.spyOn> | null = null
   function pinViewerZoneUtcPlus8(): void {
     zoneSpy = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-480)

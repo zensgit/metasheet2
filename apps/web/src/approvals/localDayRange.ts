@@ -70,11 +70,16 @@ export function localDayStartIso(day: string, offsetAt: TimezoneOffsetAt = hostO
 }
 
 /**
- * ISO instant of the last millisecond of `day` in the viewer's zone (the next local midnight minus
- * 1 ms), for the inclusive `<=` upper bounds the list and metrics endpoints apply.
+ * ISO instant of the last microsecond of `day` in the viewer's zone (the next local midnight minus
+ * 1 µs, e.g. `...T15:59:59.999999Z`), for the inclusive `<=` upper bounds the list and metrics
+ * endpoints apply. `created_at` is a microsecond `timestamptz` and the list query hands this string
+ * to PostgreSQL as is, so a millisecond bound (`.999`) would miss rows created in the day's final
+ * sub-millisecond. A day boundary is always a whole millisecond, so the last microsecond before it
+ * is that millisecond's `.999` plus `999`.
  */
 export function localDayEndIso(day: string, offsetAt: TimezoneOffsetAt = hostOffsetAt): string | undefined {
   const parts = civilDay(day)
   if (!parts) return undefined
-  return new Date(localMidnight(parts[0], parts[1], parts[2] + 1, offsetAt) - 1).toISOString()
+  const lastMillisecond = new Date(localMidnight(parts[0], parts[1], parts[2] + 1, offsetAt) - 1).toISOString()
+  return lastMillisecond.replace(/Z$/, '999Z')
 }

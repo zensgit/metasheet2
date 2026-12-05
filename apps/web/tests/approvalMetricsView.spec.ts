@@ -253,7 +253,7 @@ describe('ApprovalMetricsView — B analytics breakdown sections', () => {
     picker!.click()
     await flushUi()
 
-    const expected = { since: '2026-03-31T16:00:00.000Z', until: '2026-04-25T15:59:59.999Z', limit: 20 }
+    const expected = { since: '2026-03-31T16:00:00.000Z', until: '2026-04-25T15:59:59.999999Z', limit: 20 }
     expect(teamsSpy).toHaveBeenCalledWith(expected)
     expect(peopleSpy).toHaveBeenCalledWith(expected)
   })
