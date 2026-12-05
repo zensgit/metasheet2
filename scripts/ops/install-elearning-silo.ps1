@@ -268,6 +268,31 @@ function Wait-BackendHealthy([string]$Root,[int]$HttpPort,[string]$ExpectedSid) 
   throw 'The matching PM2 backend did not pass its direct health check. Storage and settings are preserved.'
 }
 
+function Test-Pm2BackendListing([string]$Json,[string]$ExpectedPath,[int]$ExpectedPid) {
+  # PowerShell 5's ConvertFrom-Json rejects case-variant keys in an unrelated
+  # PM2 environment (e.g. PATH and Path). Inspect only process identity fields
+  # in Node, never writing the rest of jlist or its credentials to a log.
+  $source = @'
+const fs = require('node:fs')
+try {
+  const list = JSON.parse(fs.readFileSync(0, 'utf8').trim())
+  const matches = list.filter(app => app.name === 'metasheet-backend')
+  const app = matches[0]
+  if (matches.length !== 1 || app.pid !== Number(process.argv[1]) ||
+      app.pm2_env.status !== 'online' || typeof app.pm2_env.pm_exec_path !== 'string') process.exit(1)
+  process.stdout.write(Buffer.from(app.pm2_env.pm_exec_path, 'utf8').toString('base64'))
+} catch { process.exitCode = 1 }
+'@
+  $previous = $OutputEncoding
+  try {
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $encodedPath = $Json | & $nodePath -e $source $ExpectedPid 2>$null
+    if ($LASTEXITCODE -ne 0 -or !$encodedPath) { return $false }
+    $path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encodedPath))
+    return [string]::Equals($path,$ExpectedPath,'OrdinalIgnoreCase')
+  } finally { $OutputEncoding = $previous }
+}
+
 function Get-RunningBackend([string]$Root,[int]$HttpPort,[string]$ExpectedSid) {
   # The native test installation can use either a regular PM2 daemon or a
   # scheduled pm2-runtime. Identify the live listener's actual host before a
@@ -291,13 +316,15 @@ function Get-RunningBackend([string]$Root,[int]$HttpPort,[string]$ExpectedSid) {
     if (!$pm2) { return }
     $pm2Path = $pm2.Source
   }
-  $raw = & $pm2Path jlist 2>$null
-  if ($LASTEXITCODE -ne 0) { return }
-  $apps = @((($raw -join '') | ConvertFrom-Json) | Where-Object { $_.name -ceq 'metasheet-backend' })
-  if (!$apps -or $apps.Count -ne 1 -or $apps[0].pm2_env.status -ne 'online' -or $apps[0].pid -ne $listener.ProcessId) { return }
+  $previous = [Console]::OutputEncoding
+  try {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $raw = & $pm2Path jlist 2>$null
+    if ($LASTEXITCODE -ne 0) { return }
+  } finally { [Console]::OutputEncoding = $previous }
   $expected = Join-Path $Root 'packages\core-backend\dist\src\index.js'
-  if (![string]::Equals([string]$apps[0].pm2_env.pm_exec_path,$expected,'OrdinalIgnoreCase')) { return }
-  return @{ Command=$pm2Path; AppPid=[int]$apps[0].pid; Sid=$identity.Sid }
+  if (!(Test-Pm2BackendListing ($raw -join '') $expected $listener.ProcessId)) { return }
+  return @{ Command=$pm2Path; AppPid=[int]$listener.ProcessId; Sid=$identity.Sid }
 }
 
 function Resolve-BackendSid([string]$ConfiguredSid,$RunningBackend) {
@@ -349,6 +376,8 @@ if ($BackendIdentity) {
     ([Security.Principal.NTAccount]::new($BackendIdentity)).Translate([Security.Principal.SecurityIdentifier]).Value
   }
 }
+$node = Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+$nodePath = $node.Source
 $backendSid = Resolve-BackendSid $backendSid (Get-RunningBackend $app $backendPort)
 $endpoint = 'https://127.0.0.1:' + $Port
 $bucket = 'elearning-videos'
@@ -367,8 +396,6 @@ if ($isNew -and ($config.Keys | Where-Object { $_ -like 'ELEARNING_MEDIA_S3_*' -
 }
 if (!$isNew -and ![IO.File]::Exists($manifest)) { throw 'Existing unrecognized state directory. Select a new path or restore the complete installation.' }
 $payloadHashes = Get-PayloadHashes $payload
-$node = Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
-$nodePath = $node.Source
 $runner = Join-Path $PSScriptRoot 'start-elearning-silo.ps1'
 if (![IO.File]::Exists($runner)) { throw 'Bundled server task runner is missing.' }
 . $runner
