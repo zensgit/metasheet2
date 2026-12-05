@@ -1571,6 +1571,11 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # BOTH directions over every manifest token and every attendance-web-guard targeted token finds none. The same spec is
 # registered in the domain guard (.github/workflows/attendance-web-guard.yml). The manifest was regenerated with the
 # same command.
+# Attendance approval warning copy (2026-12-05): ONE token added, `attendance-approval-warning-copy` — the spec of the
+# pure copy module behind the "no steps" / "empty approver" authoring warnings (they do not auto-pass; soft hints only).
+# It matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token
+# finds no other overlap. Also listed in .github/workflows/attendance-web-guard.yml (push.paths, classifier, targeted
+# run). The manifest was regenerated with the same command.
 exec npx vitest run \
   accountCenterRead.spec.ts \
   adminAccess.spec.ts \
@@ -1671,6 +1676,7 @@ exec npx vitest run \
   asyncStateBlock \
   attendance-approval-option-hint \
   attendance-approval-option-wiring \
+  attendance-approval-warning-copy \
   attendance-daily-calendar-copy \
   attendance-record-timeline \
   attendance-report-calendar-view.spec.ts \

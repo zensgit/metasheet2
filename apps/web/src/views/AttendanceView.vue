@@ -8096,7 +8096,7 @@
                     :max-manager-chain-levels="approvalMaxManagerChainLevels"
                   />
                   <p v-for="(warn, i) in approvalFlowStepWarnings" :key="i" class="attendance__hint attendance__hint--warning" data-testid="attendance-approval-flow-warning">
-                    <template v-if="warn.code === 'no_steps'">{{ tr('No steps configured — requests of this type may auto-pass.', '未配置任何步骤——该类型申请可能自动通过。') }}</template>
+                    <template v-if="warn.code === 'no_steps'">{{ tr(...noStepsWarningCopy(approvalFlowForm.requestType)) }}</template>
                     <template v-else-if="warn.code === 'directory_not_ready'">{{ tr('Dynamic approver steps need a linked directory for this org (non-blocking).', '动态审批人步骤需要本组织已关联目录（非阻断警告）。') }}</template>
                     <template v-else>{{ tr(`Step ${(warn.stepIndex ?? 0) + 1} has no approver.`, `第 ${(warn.stepIndex ?? 0) + 1} 级未配置审批人。`) }}</template>
                   </p>
@@ -10575,6 +10575,7 @@ import {
   toPayloadSteps as toApprovalPayloadSteps,
   type AttendanceApprovalStep as AttendanceApprovalStepModel,
 } from './attendance/attendanceApprovalSteps'
+import { noStepsWarningCopy } from './attendance/attendanceApprovalWarningCopy'
 import { resolveAttendanceReadinessOrgId, useAttendanceApprovalDirectoryReadiness } from './attendance/useAttendanceApprovalDirectoryReadiness'
 import AttendanceReportFieldsSection from './attendance/AttendanceReportFieldsSection.vue'
 import AttendanceEmployeeWorkspace from './attendance/AttendanceEmployeeWorkspace.vue'

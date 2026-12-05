@@ -146,6 +146,7 @@ asyncStateBlock
 attendance-admin-regressions
 attendance-approval-option-hint
 attendance-approval-option-wiring
+attendance-approval-warning-copy
 attendance-daily-calendar-copy
 attendance-date-only-format
 attendance-experience-entrypoints

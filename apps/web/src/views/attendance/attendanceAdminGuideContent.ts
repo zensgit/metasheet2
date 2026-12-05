@@ -1217,7 +1217,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
     steps: [
       {
         path: ['Admin → Approval flows → steps', '管理 → 审批流 → 审批步骤'],
-        detail: ['Each step has a name and an approver source: a named person, the direct manager, the department head, or a manager at a chosen level. Add approver users or role ids for a static step. The page warns 「未配置任何步骤——该类型申请可能自动通过。」 when there are no steps. A static step with no approver is assigned to the admin role and to the queues for attendance:approve and attendance:admin. The requester does not approve their own request by that fallback.', '每一级有名称和审批人来源：指定审批人、直属上级、部门主管或指定层级上级。静态步骤添加审批人用户或审批角色。没有任何步骤时，页面警告「未配置任何步骤——该类型申请可能自动通过。」。静态步骤没有审批人时，会分给管理员角色，以及 attendance:approve 和 attendance:admin 的队列。该兜底不会让申请人批准自己的申请。'],
+        detail: ['Each step has a name and an approver source: a named person, the direct manager, the department head, or a manager at a chosen level. Add approver users or role ids for a static step. The page warns 「未配置任何步骤——该类型申请不会自动通过，会进入考勤兜底审批，由管理员和有考勤审批权限的人处理。」 when there are no steps. A static step with no approver is assigned to the admin role and to the queues for attendance:approve and attendance:admin. The requester does not approve their own request by that fallback.', '每一级有名称和审批人来源：指定审批人、直属上级、部门主管或指定层级上级。静态步骤添加审批人用户或审批角色。没有任何步骤时，页面警告「未配置任何步骤——该类型申请不会自动通过，会进入考勤兜底审批，由管理员和有考勤审批权限的人处理。」。静态步骤没有审批人时，会分给管理员角色，以及 attendance:approve 和 attendance:admin 的队列。该兜底不会让申请人批准自己的申请。'],
       },
       {
         path: ['Dynamic steps fail closed', '动态步骤解析失败会停住'],
@@ -1229,7 +1229,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
       },
       {
         path: ['Example: leave goes to the direct manager', '示例：请假交给直属上级'],
-        detail: ['Create an enabled flow, request type leave, one step named 直属主管, source Direct manager. A requester whose snapshot has a different person as manager routes there. If that manager is missing or is the requester, submit stops with APPROVAL_DYNAMIC_ASSIGNEE_UNRESOLVED. A static step with no person named goes to the admin role and the attendance:approve queue. The page warning 「未配置任何步骤——该类型申请可能自动通过。」 does not approve the request by itself. The row stays pending.', '新建一条启用的流程，申请类型选请假，一步名称写直属主管，来源选直属上级。快照里的上级是另一个人时，申请交给那个人。上级缺失或就是申请人本人时，提交停在 APPROVAL_DYNAMIC_ASSIGNEE_UNRESOLVED。静态步骤没有点名时，进入管理员角色和 attendance:approve 队列。页面警告「未配置任何步骤——该类型申请可能自动通过。」本身不会把申请批掉。该行仍是待处理。'],
+        detail: ['Create an enabled flow, request type leave, one step named 直属主管, source Direct manager. A requester whose snapshot has a different person as manager routes there. If that manager is missing or is the requester, submit stops with APPROVAL_DYNAMIC_ASSIGNEE_UNRESOLVED. A static step with no person named goes to the admin role and the attendance:approve queue. The page warning 「未配置任何步骤——该类型申请不会自动通过，会进入考勤兜底审批，由管理员和有考勤审批权限的人处理。」 does not approve the request by itself. The row stays pending.', '新建一条启用的流程，申请类型选请假，一步名称写直属主管，来源选直属上级。快照里的上级是另一个人时，申请交给那个人。上级缺失或就是申请人本人时，提交停在 APPROVAL_DYNAMIC_ASSIGNEE_UNRESOLVED。静态步骤没有点名时，进入管理员角色和 attendance:approve 队列。页面警告「未配置任何步骤——该类型申请不会自动通过，会进入考勤兜底审批，由管理员和有考勤审批权限的人处理。」本身不会把申请批掉。该行仍是待处理。'],
       },
       {
         path: ['After save → what to check', '做完后怎么确认'],
@@ -1241,8 +1241,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
       },
     ],
     faqs: [{
-      q: ['The warning says the request may auto-pass. Does an empty flow approve itself?', '警告说可能自动通过。空流程会自己批准吗？'],
-      a: ['The request is stored as pending. A static step with nobody named goes to the administrator approval queue. Dynamic steps that cannot be resolved are rejected instead.', '申请保存为待处理。静态步骤没有点名的人时，进入管理员审批队列。解析不了的动态步骤会被拒绝。'],
+      q: ['Does a flow with no steps approve requests by itself?', '没有步骤的流程会自己批准申请吗？'],
+      a: ['No. The request is stored as pending and goes to the attendance fallback queue (the admin role and the attendance:approve and attendance:admin queues); one approval there finishes it. A static step with nobody named goes to the same queue. Dynamic steps that cannot be resolved are rejected instead.', '不会。申请保存为待处理，进入考勤兜底审批（管理员角色，以及 attendance:approve 和 attendance:admin 的队列），在那里通过一次就办结。静态步骤没有点名的人时进入同一个队列。解析不了的动态步骤会被拒绝。'],
     }, {
       q: ['Who sees Approve on the employee overview?', '员工总览上谁能看到批准？'],
       a: ['A pending row can be approved when it belongs to someone other than the signed-in user and the viewer has the approval access for that row. My requests lists the viewer’s own rows.', '待处理的行在所属用户不是当前登录人、且查看人具备该行的审批权限时可以批准。「我的申请」列出的是查看人自己的行。'],

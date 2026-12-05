@@ -131,7 +131,7 @@
         </label>
 
         <p v-if="isEditableStaticStep(step) && stepHasNoApprover(step)" class="approval-steps__warn" data-testid="attendance-approval-step-warning">
-          {{ tr('This step has no approver — it may auto-pass or fall back to admin.', '本步骤未配置审批人——可能自动通过或兜底到管理员。') }}
+          {{ tr(...emptyApproverStepWarningCopy()) }}
         </p>
       </li>
     </ol>
@@ -167,6 +167,7 @@ import {
   type AttendanceApprovalStep,
   type AttendanceStepKindSelection,
 } from './attendanceApprovalSteps'
+import { emptyApproverStepWarningCopy } from './attendanceApprovalWarningCopy'
 
 type Translate = (en: string, zh: string) => string
 
