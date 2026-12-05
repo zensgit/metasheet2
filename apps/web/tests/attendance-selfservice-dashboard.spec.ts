@@ -246,6 +246,8 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
               requested_in_at: '2026-04-10T18:30:00+08:00',
               requested_out_at: '2026-04-10T21:30:00+08:00',
               status: 'approved',
+              // Older row shape: no metadata.resolution, so the decision time falls back to the column.
+              resolved_at: '2026-04-11T12:00:00.000Z',
               metadata: { minutes: 180 },
             },
             {
@@ -256,11 +258,15 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
               requested_out_at: null,
               reason: 'Forgot to check in at the lobby kiosk',
               status: 'rejected',
+              // Deliberately different from resolution.resolvedAt: the list must show the decision
+              // instant from metadata.resolution, not this column.
+              resolved_at: '2026-04-20T12:00:00.000Z',
               metadata: {
                 resolution: {
                   action: 'reject',
                   status: 'rejected',
                   comment: 'Please attach lobby access evidence.',
+                  resolvedAt: '2026-04-09T12:00:00.000Z',
                 },
               },
             },
@@ -1928,6 +1934,29 @@ describe('Attendance self-service dashboard', () => {
     expect(requestsCard).toContain('has already been approved')
     expect(requestsCard).toContain('was rejected')
     expect(actionsCard).toContain('Start with missing-punch handling to resolve the current anomaly reminder.')
+  })
+
+  it('shows the decision time of each decided request, preferring metadata.resolution.resolvedAt over resolved_at', async () => {
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const row = (id: string) => container!.querySelector(`[data-attendance-request-id="${id}"]`)
+    const decisions = (id: string) => Array.from(row(id)?.querySelectorAll('[data-attendance-request-decision]') ?? [])
+      .map(node => [node.getAttribute('data-attendance-request-decision'), node.textContent?.trim() ?? ''])
+
+    expect(row('request-pending')?.querySelector('[data-attendance-request-decision-times]')).toBeNull()
+
+    const approved = decisions('request-approved')
+    expect(approved.map(([kind]) => kind)).toEqual(['approved'])
+    expect(approved[0][1]).toMatch(/^Approved at: /)
+    expect(approved[0][1]).toContain('4/11/2026')
+
+    const rejected = decisions('request-rejected')
+    expect(rejected.map(([kind]) => kind)).toEqual(['rejected'])
+    expect(rejected[0][1]).toMatch(/^Rejected at: /)
+    expect(rejected[0][1]).toContain('4/9/2026')
+    expect(rejected[0][1]).not.toContain('4/20/2026')
   })
 
   it('hides approval actions from employee self-service request cards', async () => {

@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useLocale } from '../src/composables/useLocale'
 import { createApp, defineComponent, h, inject, nextTick, provide, reactive, ref, type App as VueApp } from 'vue'
 import { __resetResolvedDirectoryNamesForTests } from '../src/approvals/directoryResolve'
+import { formatApprovalInstant } from '../src/approvals/instantDisplay'
 import ApprovalDetailView from '../src/views/approval/ApprovalDetailView.vue'
 
 const pushSpy = vi.fn().mockResolvedValue(undefined)
@@ -1189,9 +1190,9 @@ describe('ApprovalDetailView — T4cd platform /history rows (snake_case + camel
     const items = timelineItems()
     expect(items).toHaveLength(3)
     expect(items.map((item) => item.getAttribute('timestamp'))).toEqual([
-      new Date(APPROVED_AT).toLocaleString('zh-CN'),
-      new Date(CC_AT).toLocaleString('zh-CN'),
-      new Date(CREATED_AT).toLocaleString('zh-CN'),
+      formatApprovalInstant(APPROVED_AT, 'zh-CN'),
+      formatApprovalInstant(CC_AT, 'zh-CN'),
+      formatApprovalInstant(CREATED_AT, 'zh-CN'),
     ])
     const actorLabels = items.map((item) => item.querySelector('.approval-detail__timeline-header strong')?.textContent?.trim())
     expect(actorLabels).toEqual(['李四', '系统', '张三'])
@@ -1210,7 +1211,7 @@ describe('ApprovalDetailView — T4cd platform /history rows (snake_case + camel
     expect(rows).toHaveLength(3)
     expect(rows.map((row) => row.querySelector('[data-el-cell="审批人"]')?.textContent?.trim())).toEqual(['李四', '系统', '张三'])
     for (const [index, at] of [APPROVED_AT, CC_AT, CREATED_AT].entries()) {
-      expect(rows[index].querySelector('.approval-detail__record-time')?.textContent?.trim()).toBe(new Date(at).toLocaleString('zh-CN'))
+      expect(rows[index].querySelector('.approval-detail__record-time')?.textContent?.trim()).toBe(formatApprovalInstant(at, 'zh-CN'))
     }
   })
 
@@ -1520,5 +1521,37 @@ describe('ApprovalDetailView — T4b form user (人员) values render names, nev
     expect(text).not.toContain('旧名字')
     expect(text).not.toContain('旧显示名')
     expect(text).not.toContain('[object Object]')
+  })
+
+  // Attendance-sourced instances have no template schema and store the requested punch times as UTC
+  // ISO strings. The 表单信息 block must show them as local, zone-labelled times (the same formatter
+  // as every other approval time), not the raw `...Z` text.
+  const ATTENDANCE_IN = '2026-12-05T01:00:00.000Z'
+  function attendanceSnapshot(): Record<string, unknown> {
+    return {
+      attendanceRequestId: 'req_att_1',
+      workDate: '2026-12-05',
+      requestType: 'missed_check_in',
+      requestedInAt: ATTENDANCE_IN,
+      requestedOutAt: null,
+    }
+  }
+
+  it('an attendance-sourced instance shows the requested punch time as a zone-labelled local time, never the raw UTC string', async () => {
+    mockActiveApproval.value = baseInstance({ workflowKey: 'attendance.request', formSchema: null, formSnapshot: attendanceSnapshot() })
+    await mountView()
+
+    expect(formValue('requestedInAt')).toBe(formatApprovalInstant(ATTENDANCE_IN, 'zh-CN'))
+    expect(formValue('requestedOutAt')).toBe('-')
+    expect(container!.textContent).not.toContain(ATTENDANCE_IN)
+  })
+
+  it('the same snapshot keys on a non-attendance instance keep their raw rendering', async () => {
+    const snapshot = attendanceSnapshot()
+    delete snapshot.attendanceRequestId
+    mockActiveApproval.value = baseInstance({ workflowKey: 'platform.generic', formSchema: null, formSnapshot: snapshot })
+    await mountView()
+
+    expect(formValue('requestedInAt')).toBe(ATTENDANCE_IN)
   })
 })
