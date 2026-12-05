@@ -95,8 +95,14 @@ function Run-Local([string]$Program,[string[]]$Argv,[string]$Phase) {
       # Decode the private trace before PowerShell's exception renderer wraps
       # long lines. Print one whitelisted marker per line during finalization.
       try {
-        Write-UatDiagnosis ((Get-Content -LiteralPath $trace -Tail 1500) -join "`n")
+        $raw=(Get-Content -LiteralPath $trace -Tail 1500) -join "`n"
+        Write-UatDiagnosis $raw
         Write-UatState
+        $state=Join-Path $env:ProgramData 'MetaSheet/CloudClassroomMedia'
+        if ($raw -match 'Scoped media identity failed' -and (Test-Path -LiteralPath (Join-Path $state 'initialized'))) {
+          $diagnosis=Join-Path $PSScriptRoot 'elearning-silo-storage-diagnosis.cjs'
+          & $node $diagnosis $AppRoot $state 2>$null | Where-Object { $_ -cmatch '^QA storage (?:[A-Z_]{2,24} [A-Za-z0-9_]{2,40}|space freeBytes=\d{1,18} totalBytes=\d{1,18} percent=\d{1,3})$' } | ForEach-Object { Write-Host $_ }
+        }
       } catch { Write-Host ("QA diagnostic unavailable " + $_.Exception.GetType().Name) }
       $hint=@()
     }
