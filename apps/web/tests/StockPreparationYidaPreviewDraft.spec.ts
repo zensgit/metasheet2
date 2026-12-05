@@ -105,11 +105,13 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(q<HTMLTextAreaElement>('rows').value).toContain('SYN-P1')
     expect(q<HTMLSelectElement>('allocation-mode').value).toBe('equal_integer')
     expect(q<HTMLTextAreaElement>('allocation-projects').value).toBe('SYN-P1\nSYN-P2')
-    // Re-validation: no test outcome, no preview, nothing to save, the acknowledgement unchecked, credentials empty.
+    // Re-validation: no test outcome, no preview, nothing to save (one-click 确认并保存启用 stays disabled, no checkbox to
+    // carry a confirmation over), credentials empty.
     expect(absent('connection-result')).toBe(true)
     expect(absent('result')).toBe(true)
-    expect(q<HTMLInputElement>('ack').checked).toBe(false)
+    expect(absent('ack')).toBe(true)
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('第 1 步的四项凭据没有填完')
     for (const key of Object.keys(secrets)) expect(q<HTMLInputElement>(key).value).toBe('')
     expect(q('draft-credentials').textContent).toContain('凭据不随草稿保存')
     expect(q('draft-recheck').textContent).toContain('不占用槽位')
@@ -165,7 +167,8 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
     await click('run')
     await type('review', 'SYN-REVIEW')
-    const ack = q<HTMLInputElement>('ack'); ack.checked = true; ack.dispatchEvent(new Event('change')); await flush()
+    // One click confirms and saves (#7085): no acknowledgement step, and that step never sent a request.
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
     fetchSpy.mockResolvedValueOnce(json({ ...ready(), status: 'initialized', draft: metadata }, 201))
     fetchSpy.mockResolvedValueOnce(json({ commandId: command, discarded: true }))
     await click('save-submit'); await flush()
