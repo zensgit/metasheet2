@@ -108,6 +108,10 @@
         <label v-if="row.control === 'select' || row.control === 'radio'">选项（一行一项，与宜搭里完全一致）<textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false"></textarea></label>
         <label><input v-model="row.yidaRequired" type="checkbox" :data-testid="`sp-yida-map-required-${index}`">宜搭里是必填</label>
         <button type="button" :data-testid="`sp-yida-map-remove-${index}`" @click="mappingRows.splice(index, 1)">移除</button>
+        <div v-if="checkFor(index)" class="sp-yida-setup__map-check" :data-level="checkFor(index)!.level" :data-testid="`sp-yida-map-check-${index}`">
+          <p v-if="checkFor(index)!.title !== null" :data-testid="`sp-yida-map-name-${index}`">对应宜搭字段：「{{ checkFor(index)!.title || '（无标题）' }}」 · {{ checkFor(index)!.componentLabel }} · {{ checkFor(index)!.target }}<span v-if="checkFor(index)!.level === 'ok'">（已核对）</span></p>
+          <ul v-if="checkFor(index)!.flags.length > 0"><li v-for="(flag, flagIndex) in checkFor(index)!.flags" :key="flagIndex" :data-testid="`sp-yida-map-flag-${index}-${flag.code}`">{{ flagText(checkFor(index)!, flag) }}</li></ul>
+        </div>
       </div>
       <button v-if="mappingRows.length < sourceFields.length" type="button" data-testid="sp-yida-map-add" @click="mappingRows.push(blankMappingRow())">添加映射行</button>
       <ul v-if="mappingIssues.length > 0" data-testid="sp-yida-map-issues"><li v-for="(issue, index) in mappingIssues" :key="index">{{ issue.row === null ? '' : `第 ${issue.row + 1} 行：` }}{{ issue.message }}</li></ul>
@@ -133,6 +137,11 @@
       <section v-if="plan" data-testid="sp-yida-result">
         <p data-testid="sp-yida-summary">共 {{ plan.evidence.rowCount }} 行；计划创建 {{ plan.evidence.plannedCreate }}；无效 {{ plan.evidence.invalid }}；本地重复键 {{ plan.evidence.duplicateKeyCount }}。远端未核验，不会写入宜搭。</p>
         <p v-if="previewBlockedReason" data-testid="sp-yida-preview-blocked">还不能保存：{{ previewBlockedReason }}</p>
+        <table v-if="previewSample.length > 0" data-testid="sp-yida-preview-sample">
+          <caption>第 {{ previewSampleRow + 1 }} 行写进宜搭的样子（按组件 ID 写入；核对每列的值是否落在你想要的字段）</caption>
+          <thead><tr><th scope="col">宜搭字段</th><th scope="col">组件 ID</th><th scope="col">写入的值</th><th scope="col">来自备料字段</th></tr></thead>
+          <tbody><tr v-for="cell in previewSample" :key="cell.target" :data-testid="`sp-yida-preview-sample-${cell.target}`"><td>{{ cell.title === null ? '（未读表）' : cell.title || '（无标题）' }}</td><td>{{ cell.target }}</td><td>{{ cell.value }}</td><td>{{ cell.sourceLabel }}</td></tr></tbody>
+        </table>
         <details>
           <summary>逐行结果</summary>
           <ol><li v-for="row in plan.rows" :key="row.index" :data-testid="`sp-yida-result-row-${row.index}`">{{ row.index + 1 }}. {{ row.status === 'planned_create' ? '计划创建' : '无效' }}<span v-if="row.issues.length">：{{ row.issues.map(rowIssueReason).join('；') }}</span></li></ol>
@@ -148,6 +157,11 @@
         <span>人工审核编号<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
         <input :value="reviewRef" data-testid="sp-yida-review" autocomplete="off" required aria-required="true" @input="setText('review', $event)">
       </label>
+      <section v-if="keyChecks.length > 0" data-testid="sp-yida-key-check">
+        <h4>主要字段核对（保存后不能修改）</h4>
+        <ul><li v-for="check in keyChecks" :key="check.source" :data-level="check.level" :data-testid="`sp-yida-key-check-${check.source}`">{{ check.sourceLabel }} → {{ check.title === null ? '' : `「${check.title || '（无标题）'}」` }}{{ check.target }}：{{ check.level === 'ok' ? '已核对' : check.level === 'review' ? '请核对（见第 2 步提示）' : '未读表，无法自动核对' }}</li></ul>
+        <label v-if="keyCheckNeedsAck"><input :checked="keyCheckAck" type="checkbox" data-testid="sp-yida-key-check-ack" @change="setKeyCheckAck">{{ keyChecks.some(check => check.level === 'review') ? '我已逐项核对标「请核对」的主要字段，ID 对应的就是要写入的那一列' : '我已对照宜搭表单逐项确认以上组件 ID' }}</label>
+      </section>
       <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
       <div class="sp-yida-setup__save-action">
         <p id="sp-yida-save-confirmation">点击即确认你已核对宜搭表单和执行人，并同意这张表单永久占用一个槽位（无法修改、删除或更换表单）。本次仅保存配置，不向宜搭发送数据。</p>
@@ -187,6 +201,7 @@ import { createYidaInitializationClient, YidaInitializationClientError, yidaCred
 import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwner'
 import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS,
   stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
+import { checkYidaMappings, yidaMappingFlagText, type YidaMappingCheck, type YidaMappingCheckFlag } from '../../../services/integration/yidaMappingCheck'
 
 type AllocationMode = 'original' | 'equal_integer' | 'equal_decimal_exact'
 const sourceFields = STOCK_PREP_YIDA_SOURCE_FIELDS
@@ -533,6 +548,19 @@ function targetChanged(row: YidaSetupMappingRow, event: Event): void {
 }
 const buildResult = computed(() => buildYidaSetupConfig({ appType: appType.value, formUuid: formUuid.value, rows: mappingRows }))
 const mappingIssues = computed(() => buildResult.value.ok ? [] : buildResult.value.issues)
+// Issue #7092: is each chosen ID the column the operator means? Checked against the directory of the CURRENT form only
+// (a change of application, form or reading credentials drops the read), and always by ID, never by title.
+const currentCatalog = computed(() => formFieldsReadOn.value && formRead.value?.outcome === 'ok' ? formRead.value.fields : null)
+const mappingChecks = computed(() => checkYidaMappings(mappingRows, currentCatalog.value))
+function checkFor(index: number): YidaMappingCheck | undefined { return mappingChecks.value.find(check => check.row === index) }
+function flagText(check: YidaMappingCheck, flag: YidaMappingCheckFlag): string { return yidaMappingFlagText(check, flag) }
+const keyChecks = computed(() => mappingChecks.value.filter(check => check.key))
+// A slot is permanent: a key field that is flagged, or that could not be checked, is confirmed by hand before saving.
+const keyCheckNeedsAck = computed(() => keyChecks.value.some(check => check.level !== 'ok'))
+const keyCheckAck = ref(false)
+watch(() => JSON.stringify(keyChecks.value.map(check => [check.source, check.target, check.level, check.flags.map(flag => flag.code)])),
+  () => { keyCheckAck.value = false })
+function setKeyCheckAck(event: Event): void { if (editAllowed()) keyCheckAck.value = (event.target as HTMLInputElement).checked }
 
 // ── 预演 ───────────────────────────────────────────────────────────────────────────────────────────
 const rowsText = ref('')
@@ -590,6 +618,19 @@ function runPreview(): void {
     previewError.value = error instanceof YidaStaticPlanError || error instanceof YidaAllocationError ? `预演数据没有通过：${error.code}` : '预演数据没有通过：请检查 rows JSON。'
   }
 }
+// Issue #7092: the first row as YiDa would receive it (the planned payload, after any allocation), each value under the
+// YiDa title of the field it lands in. Browser only; the values are the operator's own preview rows.
+const previewSampleRow = computed(() => plan.value?.rows.findIndex(row => row.status === 'planned_create' && row.payload) ?? -1)
+const previewSample = computed(() => {
+  const built = buildResult.value, row = previewSampleRow.value >= 0 ? plan.value?.rows[previewSampleRow.value] : undefined
+  if (!built.ok || !row?.payload) return []
+  const payload = row.payload
+  return built.config.fieldMap.filter(entry => Object.prototype.hasOwnProperty.call(payload, entry.target)).map(entry => {
+    const field = currentCatalog.value?.find(candidate => candidate.fieldId === entry.target)
+    return { target: entry.target, title: currentCatalog.value === null ? null : field ? field.label.trim() : '',
+      value: String(payload[entry.target]), sourceLabel: stockPrepYidaSourceField(entry.source)?.label ?? entry.source }
+  })
+})
 const previewBlockedReason = computed(() => {
   const current = plan.value
   if (!current || persistentInput.value) return ''
@@ -616,6 +657,7 @@ const saveBlockedReason = computed(() => {
   if (formReadBlocksPreview.value) return '请在第 1 步成功读取当前表单字段。'
   if (shownOutcome.value !== 'ok' && !(testedPairMismatch.value && overrideTested.value)) return '第 1 步的测试连接还没有通过。'
   if (!persistentInput.value) return '第 3 步的预演还没有通过。'
+  if (keyCheckNeedsAck.value && !keyCheckAck.value) return '请在上方「主要字段核对」逐项核对后勾选确认。'
   if (!reviewRef.value) return '请填写人工审核编号。'
   return ''
 })
@@ -963,4 +1005,10 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); clearDraftTimer(); client
 .sp-yida-setup__error { color: var(--ms-danger); }
 .sp-yida-setup__draft { display: grid; gap: var(--ms-space-2); padding: var(--ms-space-3); border: 1px solid var(--ms-color-primary); border-radius: 6px; }
 .sp-yida-setup details { display: grid; gap: var(--ms-space-2); }
+.sp-yida-setup__map-check { flex-basis: 100%; display: grid; gap: var(--ms-space-1); color: var(--ms-text-2); }
+.sp-yida-setup__map-check ul, .sp-yida-setup ul { margin: 0; padding-left: 1.25em; }
+.sp-yida-setup [data-level="review"] { color: var(--ms-color-warning); }
+.sp-yida-setup table { border-collapse: collapse; max-width: 100%; display: block; overflow-x: auto; }
+.sp-yida-setup th, .sp-yida-setup td { padding: 4px 8px; border: 1px solid var(--ms-border-light); text-align: left; overflow-wrap: anywhere; }
+.sp-yida-setup caption { text-align: left; padding-bottom: var(--ms-space-1); }
 </style>

@@ -31,6 +31,7 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   // Owner-only YiDa: exact real files, paired with workflow push paths. No unsupported mid-globs.
   'apps/web/scripts/run-required-web-tests.tokens',
   'apps/web/src/services/integration/yidaInitialization.ts',
+  'apps/web/src/services/integration/yidaMappingCheck.ts',
   'apps/web/src/services/integration/yidaOwner.ts',
   'apps/web/src/services/integration/yidaSendBudget.ts',
   'apps/web/src/services/integration/yidaSetupMapping.ts',
@@ -38,6 +39,7 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   'apps/web/tests/StockPreparationYidaOwnerSend.spec.ts',
   'apps/web/tests/StockPreparationYidaPreview.spec.ts',
   'apps/web/tests/yidaInitializationClient.spec.ts',
+  'apps/web/tests/yidaMappingCheck.spec.ts',
   'packages/core-backend/migrations/090_create_integration_yida_delivery_ledger.sql',
   'packages/core-backend/migrations/091_create_integration_yida_create_fence.sql',
   'packages/core-backend/migrations/092_create_integration_yida_credential_materials.sql',

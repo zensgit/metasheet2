@@ -223,4 +223,5 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   yidaInitializationClient \
+  yidaMappingCheck \
   --reporter=dot

@@ -157,6 +157,12 @@ describe('宜搭表单配置 — four operator steps', () => {
     await type('form-uuid', 'FORM-SYN-02')
     for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
     await click('run'); await type('review', 'SYN-REVIEW')
+    // Issue #7092: without a field directory nothing can be checked, so the key fields are confirmed by hand.
+    expect(q('map-flag-7-no-catalog').textContent).toContain('无法核对')
+    expect(q('key-check-quantity').textContent).toContain('未读表，无法自动核对')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
+    await check('key-check-ack')
     fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
     expect(sentBody(2).draft.config).toMatchObject({
       target: { appType: 'APP_SYN01', formUuid: 'FORM-SYN-02' },
@@ -406,6 +412,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     fetchSpy.mockResolvedValueOnce(json(probeView('ok'))); await click('connection-test')
     for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
     await click('run'); await type('review', 'SYN-REVIEW')
+    await check('key-check-ack')
     await type('appKey', 'SYN-KEY-2')
     expect(q('connection-mismatch')).toBeTruthy()
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
@@ -530,6 +537,44 @@ describe('宜搭表单配置 — four operator steps', () => {
     await mountWithConnections([])
     await fillStep1()
     expect(absent('connection-save')).toBe(true)
+  })
+  it('#7092 two YiDa fields titled 数量: each ID shows its own column, key fields are confirmed by hand, the preview shows titles', async () => {
+    const twins = [...yidaFields.filter(field => field.fieldId !== 'numberField_qty'),
+      { fieldId: 'numberField_qtyA', label: '数量', componentName: 'NumberField', parentId: null },
+      { fieldId: 'numberField_qtyB', label: '数量', componentName: 'NumberField', parentId: null }]
+    await mount(); await fillStep1(); await testOk(twins)
+    // Same title twice: never auto-filled, and the operator picks by ID.
+    expect(q<HTMLSelectElement>('map-target-7').value).toBe('')
+    expect(q('map-name-0').textContent).toBe('对应宜搭字段：「项目号」 · 单行文本 · textField_proj（已核对）')
+    await choose('map-target-7', 'numberField_qtyA')
+    expect(q('map-name-7').textContent).toContain('「数量」 · 数字 · numberField_qtyA')
+    expect(q('map-flag-7-same-title').textContent).toContain('numberField_qtyB')
+    await choose('map-target-7', 'numberField_qtyB')
+    expect(q('map-name-7').textContent).toContain('numberField_qtyB')
+    expect(q('map-flag-7-same-title').textContent).toContain('numberField_qtyA')
+    await type('map-options-8', 'normal\nrush')
+    await click('run')
+    // The first row as YiDa receives it, under each field's YiDa title, keyed by ID.
+    expect(q('preview-sample').textContent).toContain('写进宜搭的样子')
+    expect(q('preview-sample-numberField_qtyB').textContent).toMatch(/^数量numberField_qtyB\S+数量$/u)
+    expect(q('preview-sample-textField_proj').textContent).toContain('项目号textField_proj')
+    expect(absent('preview-sample-numberField_qtyA')).toBe(true)
+    await type('review', 'SYN-REVIEW')
+    expect(q('key-check-quantity').textContent).toContain('请核对')
+    expect(q('key-check-projectNo').textContent).toContain('已核对')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
+    await check('key-check-ack')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    // Another choice withdraws the confirmation (and the preview).
+    await choose('map-target-7', 'numberField_qtyA')
+    expect(q<HTMLInputElement>('key-check-ack').checked).toBe(false)
+    expect(absent('preview-sample')).toBe(true)
+    // Another form: the IDs and their checks belong to the previous form.
+    await type('form-uuid', 'FORM-SYN-02')
+    expect(q<HTMLInputElement>('map-target-7').value).toBe('')
+    expect(absent('map-check-7')).toBe(true)
+    expect(absent('map-name-0')).toBe(true)
   })
 })
 
