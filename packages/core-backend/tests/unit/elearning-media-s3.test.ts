@@ -76,6 +76,29 @@ describe('elearning media S3 config', () => {
     } as NodeJS.ProcessEnv)).toMatchObject({ forcePathStyle: false })
   })
 
+  it('uses an explicit media service account and CA without changing global AWS or TLS settings', () => {
+    const env = {
+      ELEARNING_MEDIA_S3_BUCKET: 'training',
+      ELEARNING_MEDIA_S3_REGION: 'us-east-1',
+      ELEARNING_MEDIA_S3_ENDPOINT: 'https://localhost:9443',
+      ELEARNING_MEDIA_S3_ACCESS_KEY_ID: 'test-app',
+      ELEARNING_MEDIA_S3_SECRET_ACCESS_KEY: 'test-secret',
+      ELEARNING_MEDIA_S3_CA_FILE: '/private-media/ca.pem',
+    }
+    expect(readElearningMediaS3Config(env)).toEqual({
+      bucket: 'training', region: 'us-east-1', endpoint: env.ELEARNING_MEDIA_S3_ENDPOINT,
+      forcePathStyle: false, credentials: { accessKeyId: 'test-app', secretAccessKey: 'test-secret' },
+      caFile: env.ELEARNING_MEDIA_S3_CA_FILE,
+    })
+    expect(() => readElearningMediaS3Config({ ...env, ELEARNING_MEDIA_S3_SECRET_ACCESS_KEY: '' }))
+      .toThrow('credentials are incomplete')
+    expect(() => readElearningMediaS3Config({ ...env, ELEARNING_MEDIA_S3_ACCESS_KEY_ID: '' }))
+      .toThrow('credentials are incomplete')
+    expect(() => readElearningMediaS3Config({ ...env, ELEARNING_MEDIA_S3_ENDPOINT: '' }))
+      .toThrow('CA requires an endpoint')
+    expect(() => createElearningMediaS3Provider(env)).toThrow('elearning media S3 CA is unreadable')
+  })
+
   it('malformed endpoint fails values-free', () => {
     const SECRET_ENDPOINT = 'not a url://AKIASECRET999/user:p@ss@evil-host/path'
     let thrown: unknown

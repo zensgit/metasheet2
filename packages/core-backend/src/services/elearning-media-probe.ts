@@ -25,9 +25,16 @@ export type ElearningMediaFfprobeRunner = (
   filePath: string,
 ) => Promise<{ stdout: string; stderr?: string }>
 
+export function elearningFfprobeExecutable(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.ELEARNING_MEDIA_FFPROBE_PATH?.trim()
+  if (!configured) return 'ffprobe'
+  if (!path.isAbsolute(configured)) throw new Error('invalid media probe path')
+  return configured
+}
+
 const defaultRunner: ElearningMediaFfprobeRunner = async (filePath) => {
   const { stdout, stderr } = await execFileAsync(
-    'ffprobe',
+    elearningFfprobeExecutable(),
     ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', filePath],
     {
       timeout: ELEARNING_MEDIA_FFPROBE_TIMEOUT_MS,

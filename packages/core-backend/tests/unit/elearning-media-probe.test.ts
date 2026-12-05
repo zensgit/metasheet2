@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
+  elearningFfprobeExecutable,
   evaluateElearningMediaProbeJson,
   probeElearningMediaBuffer,
 } from '../../src/services/elearning-media-probe'
@@ -23,6 +25,14 @@ const h264Aac = {
 }
 
 describe('elearning media probe', () => {
+  it('uses the absolute bundled executable and keeps PATH lookup for existing installations', () => {
+    const executable = resolve('offline media', 'ffprobe.exe')
+    expect(elearningFfprobeExecutable({ ELEARNING_MEDIA_FFPROBE_PATH: executable })).toBe(executable)
+    expect(elearningFfprobeExecutable({})).toBe('ffprobe')
+    expect(() => elearningFfprobeExecutable({ ELEARNING_MEDIA_FFPROBE_PATH: './probe' }))
+      .toThrow('invalid media probe path')
+  })
+
   it('accepts H.264 with AAC or silent video and a finite positive duration from ffprobe JSON only', () => {
     expect(evaluateElearningMediaProbeJson(h264Aac)).toEqual({ ok: true, durationMs: 12_500 })
     expect(evaluateElearningMediaProbeJson({
