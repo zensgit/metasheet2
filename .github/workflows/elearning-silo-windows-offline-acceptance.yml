@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   BASELINE: 0f38d3e6b59dcbf20546caf4c0b211e68c2b5368
@@ -15,6 +16,8 @@ env:
 
 jobs:
   package:
+    # The first run has published the two immutable kits; harness-only changes reuse them.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -45,6 +48,7 @@ jobs:
 
   windows:
     needs: package
+    if: always() && (needs.package.result == 'success' || needs.package.result == 'skipped')
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
@@ -56,6 +60,8 @@ jobs:
         with:
           name: windows-cloud-classroom-kits
           path: 'C:\ms-pack'
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event_name == 'workflow_dispatch' && github.run_id || '47552509192' }}
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.9
@@ -86,14 +92,21 @@ jobs:
           $a = @(Get-ChildItem C:\ms-pack\baseline -Filter *.zip)
           $b = @(Get-ChildItem C:\ms-pack\current -Filter *.zip)
           if ($a.Count -ne 1 -or $b.Count -ne 1) { throw 'Expected two pinned kits' }
-          $nginx = Get-ChildItem C:\tools\nginx* -Filter nginx.exe -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (!$nginx) {
-            choco install nginx --yes --no-progress
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $nginx = Get-ChildItem C:\tools\nginx* -Filter nginx.exe -File -Recurse | Select-Object -First 1
+          $serviceParameters = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\nginx\Parameters' -ErrorAction SilentlyContinue
+          $nginxPath = $serviceParameters.Application
+          if (!$nginxPath -or !(Test-Path -LiteralPath $nginxPath -PathType Leaf)) {
+            $roots = @('C:\tools', 'C:\nginx', "$env:ProgramData\chocolatey\lib\nginx") | Where-Object { Test-Path -LiteralPath $_ }
+            $nginxPath = (Get-ChildItem -LiteralPath $roots -Recurse -Filter nginx.exe -File -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
           }
-          if (!$nginx) { throw 'Windows nginx missing' }
-          & ./scripts/ops/__tests__/elearning-silo-windows-ci.ps1 -AppRoot C:\ms-app -PackageA $a[0].FullName -PackageB $b[0].FullName -FixtureRoot C:\ms-fixture -NginxExe $nginx.FullName
+          if (!$nginxPath) {
+            $zip = 'C:\ms-fixture\nginx.zip'
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri 'https://nginx.org/download/nginx-1.30.8.zip' -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath C:\ms-fixture\proxy
+            $nginxPath = 'C:\ms-fixture\proxy\nginx-1.30.8\nginx.exe'
+          }
+          if (!(Test-Path -LiteralPath $nginxPath -PathType Leaf)) { throw 'No native nginx binary' }
+          & ./scripts/ops/__tests__/elearning-silo-windows-ci.ps1 -AppRoot C:\ms-app -PackageA $a[0].FullName -PackageB $b[0].FullName -FixtureRoot C:\ms-fixture -NginxExe $nginxPath
       - name: Save values-free Windows evidence
         if: always()
         uses: actions/upload-artifact@v4

@@ -121,7 +121,7 @@ $migrate=Join-Path $AppRoot 'packages/core-backend/dist/src/db/migrate.js'
 Write-Phase 'booting the installed application and proxy'
 Run-Local $node @($migrate) 'migrate prepared app'
 # Use a real PM2 daemon, production ecosystem file and ordinary PM2 log format.
-$nginx=$null; $pmStarted=$false; $restoreTask=$null; $adapterIds=@()
+$nginx=$null; $pmStarted=$false; $iisWasRunning=$false; $restoreTask=$null; $adapterIds=@()
 try {
   Run-Local $pm2.Source @('start',(Join-Path $AppRoot 'ecosystem.config.cjs'),'--env','production') 'start PM2'
   $pmStarted=$true
@@ -132,6 +132,10 @@ try {
     if ($candidates.Count -ne 1) { throw 'An explicit nginx.exe is required.' }
     $NginxExe=$candidates[0].FullName
   }
+  # Microsoft's Windows runner image restarts IIS while provisioning its bundled
+  # nginx. Release port 80 for the ordinary on-prem reverse proxy in this VM.
+  $iis=Get-Service -Name W3SVC -ErrorAction SilentlyContinue
+  if ($iis -and $iis.Status -eq 'Running') { Stop-Service $iis.Name; $iisWasRunning=$true }
   $nginxRoot=(Join-Path $FixtureRoot 'nginx').Replace('\','/')
   $null=New-Item -ItemType Directory -Path ($nginxRoot+'/logs') -Force
   $testApp=$AppRoot.Replace('\','/')
@@ -207,6 +211,8 @@ http {
     }
   }
   if ($nginx -and !$nginx.HasExited) { & $NginxExe -p ($nginxRoot+'/') -c nginx.conf -s quit *> $null }
+  if ($nginx -and !$nginx.HasExited) { [void]$nginx.WaitForExit(10000) }
+  if ($iisWasRunning) { Start-Service -Name W3SVC }
   if ($pmStarted) { & $pm2.Source kill *> $null }
 }
 Write-Phase 'physical adapter disconnect, first install, original course playback and upgrade evidence complete'
