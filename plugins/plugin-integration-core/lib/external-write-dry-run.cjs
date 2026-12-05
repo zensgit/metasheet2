@@ -1181,13 +1181,29 @@ async function applyExternalWrite(input = {}) {
         throw createInjectedRowFailure()
       }
       if (row.decision === 'add') {
-        await plan.dataSourceWrites.insertRows(
+        const inserted = await plan.dataSourceWrites.insertRows(
           plan.targetConfig.dataSourceId,
           plan.targetConfig.object,
           [row.row],
           plan.policy,
           input.dataSourceOwnerPrincipal,
         )
+        // T-77 review P2: the multitable write-source inserted nothing for this row (after the machine write-back
+        // columns of a stock-prep target were stripped, only its key was left): a skip, not a write — as for update.
+        if (isPlainObject(inserted) && inserted.machineColumnsOnlySkipped === 1 &&
+            Array.isArray(inserted.data) && inserted.data.length === 0) {
+          counts.skip += 1
+          provenanceEvents.push(provenanceEvent({
+            pipeline: plan.pipeline,
+            revision: plan.revision,
+            runId,
+            targetKind: plan.targetConfig.kind,
+            row,
+            eventType: 'target_write_succeeded',
+            attrs: { decision: 'skip', writePerformed: false },
+          }))
+          continue
+        }
         counts.add += 1
       } else if (row.decision === 'update') {
         const updated = await plan.dataSourceWrites.updateRows(

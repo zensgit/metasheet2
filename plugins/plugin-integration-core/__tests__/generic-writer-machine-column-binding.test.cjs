@@ -575,6 +575,29 @@ test('D-03 C6 apply: an update the write-source skips as machine-only is counted
   assert.equal(events.includes(true), false, 'no event claims a write')
 })
 
+test('D-05 C6 end to end (dry-run -> apply) on a REGISTERED sheet: a NEW row whose only field besides its key is the machine column inserts NOTHING and is reported as one skip — zero inserted, zero written, add 0, every audit event writePerformed:false; a row with a real field still inserts', async () => {
+  const world = createRecords({ rows: [] })
+  const sourceRows = [{ k: 'idem-new', d: '2026-12-31' }]
+  const tokenStore = memoryTokenStore()
+  const plan = await c6.dryRunExternalWrite(c6Input({ system: aliasSystem(), records: world.records, sourceRows, tokenStore }))
+  assert.equal(plan.counts.add, 1, 'the plan proposes an add (the strip happens at write time)')
+  const applied = await c6.applyExternalWrite({ ...c6Input({ system: aliasSystem(), records: world.records, sourceRows, tokenStore }), dryRunToken: plan.dryRunToken, applyUser: 'owner_d2r2', runId: 'run_d2r2_c6e' })
+  assert.deepEqual({ written: applied.counts.written, add: applied.counts.add, skip: applied.counts.skip, failed: applied.counts.failed }, { written: 0, add: 0, skip: 1, failed: 0 })
+  assert.equal(callsNamed(world.calls, 'createRecord').length, 0, 'zero inserted')
+  assert.equal(world.store.length, 0, 'the sheet gained no row')
+  const attrs = (applied.provenanceEvents || []).map((event) => event && event.attrs)
+  assert.ok(attrs.length > 0, 'the row has its audit event')
+  assert.ok(attrs.every((entry) => entry && entry.writePerformed === false && entry.decision === 'skip'), JSON.stringify(attrs))
+  // Control: a real field beside the machine column inserts, stripped, and is counted as written.
+  const withField = [{ k: 'idem-new', m: 'M-NEW', d: '2026-12-31' }]
+  const plan2 = await c6.dryRunExternalWrite(c6Input({ system: aliasSystem(), records: world.records, sourceRows: withField, tokenStore }))
+  const applied2 = await c6.applyExternalWrite({ ...c6Input({ system: aliasSystem(), records: world.records, sourceRows: withField, tokenStore }), dryRunToken: plan2.dryRunToken, applyUser: 'owner_d2r2', runId: 'run_d2r2_c6f' })
+  assert.deepEqual({ written: applied2.counts.written, add: applied2.counts.add, skip: applied2.counts.skip }, { written: 1, add: 1, skip: 0 })
+  assert.equal(world.store.length, 1)
+  assert.equal(Object.prototype.hasOwnProperty.call(world.store[0].data, PHYS[MACHINE]), false, 'machine column stripped')
+  assert.ok((applied2.provenanceEvents || []).some((event) => event && event.attrs && event.attrs.writePerformed === true))
+})
+
 // ── F5: an unreadable version ────────────────────────────────────────────────────────────────────
 
 test('U-01 an UNREADABLE version on a stock-prep target is METASHEET_MULTITABLE_VERSION_UNREADABLE — NOT retryable — at the pipeline upsert and the C6 update (and the C6 row vocabulary keeps it)', async () => {

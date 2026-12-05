@@ -954,6 +954,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       const objectMachineKeys = await machineKeys.forObject(objectConfig, logicalToPhysical, writeSourceKeyFields(policy, objectConfig))
       const physicalInsertKeys = writeSourceKeyFields(policy, objectConfig).map((field) => mapLogicalFieldName(field, logicalToPhysical))
       const created = []
+      let machineColumnsOnlySkipped = 0
       for (const row of rows) {
         const logicalRow = projectRecordForWrite(row, objectConfig)
         const projected = shield.strip(logicalRow)
@@ -964,12 +965,16 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
         let data = mapped
         if (objectMachineKeys) {
           const shielded = omitMachineColumns(mapped, objectMachineKeys)
-          if (isMachineOnlyAfterStrip(shielded, physicalInsertKeys)) continue
+          if (isMachineOnlyAfterStrip(shielded, physicalInsertKeys)) {
+            // Reported (as updateRows reports it), so the C6 apply loop counts this row as a skip, never as written.
+            machineColumnsOnlySkipped += 1
+            continue
+          }
           data = shielded.data
         }
         created.push(await recordsApi.createRecord({ sheetId: objectConfig.sheetId, data }))
       }
-      return { data: created, metadata: {} }
+      return { data: created, metadata: {}, ...(machineColumnsOnlySkipped > 0 ? { machineColumnsOnlySkipped } : {}) }
     },
     async updateRows(dataSourceId, object, rows, policy, principal) {
       const recordsApi = getRecordsApi(context)
