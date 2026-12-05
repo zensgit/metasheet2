@@ -2302,3 +2302,28 @@ describe('structural guard: routes/admin-notification-verifications.ts (mounted 
     ])
   })
 })
+
+const ORG_PROFILE = 'org-profile.ts'
+
+function orgProfileOffenders(source: string) {
+  return scanResponseErrorEcho(ORG_PROFILE, source).offenders
+}
+
+describe('structural guard: routes/org-profile.ts (mounted at the root, outside the /api/admin tree)', () => {
+  it('org-profile.ts is scanned on its own and its 5xx bodies carry no caught-error text', () => {
+    expect(routerTree().files).not.toContain(ORG_PROFILE)
+    expect(orgProfileOffenders(readRoute(ORG_PROFILE))).toEqual([])
+  })
+
+  it('flags a caught-error echo injected into the org-profile 503', () => {
+    const source = readRoute(ORG_PROFILE)
+    const injected = source.replace(
+      "jsonError(res, 503, 'ORG_PROFILE_UNAVAILABLE', 'Organization profile is temporarily unavailable')",
+      "jsonError(res, 503, 'ORG_PROFILE_UNAVAILABLE', (error as Error).message)",
+    )
+    expect(injected).not.toBe(source)
+    expect(orgProfileOffenders(injected)).toEqual([
+      expect.objectContaining({ file: ORG_PROFILE, kind: 'jsonError', status: 503, reason: 'reads .message' }),
+    ])
+  })
+})
