@@ -26129,6 +26129,10 @@ async function saveRule() {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
+      // The line under the timezone field sends admins here to save a default rule; a known
+      // timezone refusal (e.g. upgrade prerequisites) says why instead of a bare "failed".
+      const timezoneRefusal = attendanceTimezoneErrorMessage(data?.error?.code, tr)
+      if (timezoneRefusal) throw new Error(timezoneRefusal)
       throw createApiError(response, data, tr('Failed to save rule', '保存规则失败'))
     }
     const rule: AttendanceRule = data.data

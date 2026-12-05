@@ -9521,6 +9521,7 @@ describe('Attendance admin regressions', () => {
     // Shapes of GET /api/attendance/rules/default: the built-in rule has no id; the platform
     // default organization's rule carries that organization's id.
     let ruleGet: 'builtin' | 'borrowed' | 'fail' = 'builtin'
+    let savePut: 'ok' | 'refuse' = 'ok'
     const ruleRequests: Array<{ method: string; url: string }> = []
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.url
@@ -9528,6 +9529,12 @@ describe('Attendance admin regressions', () => {
         const method = String(init?.method ?? 'GET').toUpperCase()
         ruleRequests.push({ method, url })
         if (method === 'PUT') {
+          if (savePut === 'refuse') {
+            return jsonResponse(409, {
+              ok: false,
+              error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_RECOVERY_SOURCE_AMBIGUOUS', message: 'synthetic-sensitive-value' },
+            })
+          }
           return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-org-1', orgId: 'org-1', timezone: 'Asia/Shanghai' } })
         }
         if (ruleGet === 'fail') return jsonResponse(500, { ok: false, error: { code: 'INTERNAL_ERROR', message: 'boom' } })
@@ -9573,6 +9580,14 @@ describe('Attendance admin regressions', () => {
     expect(ruleRequests.some(request => request.method === 'PUT')).toBe(true)
     expect(line().dataset.source).toBe('stored')
     expect(line().textContent).toMatch(/^Saved: UTC\+08:00/)
+
+    // A known timezone refusal on save says why, and keeps the saved state as it was.
+    savePut = 'refuse'
+    button('Save rule').click()
+    await flushUi(8)
+    expect(container!.textContent).toContain('Nearby attendance assignments need a verified historical context')
+    expect(container!.textContent).not.toContain('synthetic-sensitive-value')
+    expect(line().dataset.source).toBe('stored')
 
     // A failed reload never leaves a stale "Saved" claim next to the form value.
     ruleGet = 'fail'
