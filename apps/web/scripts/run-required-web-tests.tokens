@@ -249,6 +249,7 @@ IntegrationRunDetail
 IntegrationStockPrepPanel
 IntegrationWorkbenchView
 lineDerivation
+localePreference.spec.ts
 LoginView.spec.ts
 managementRouteGuardFailClosed.spec.ts
 meta-ai-bulk-labels
@@ -523,6 +524,8 @@ serverFormDraft
 sessionCenterView.spec.ts
 SessionOrgSwitcher.spec.ts
 shared-comments-stub-client
+shell-nav-menu.spec.ts
+shell-topbar-groups.spec.ts
 statusTag
 StockPreparationCodeHelp
 stockPreparationConfirmationQueue

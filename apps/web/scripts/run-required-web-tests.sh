@@ -1596,6 +1596,17 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `attendanceRequestReviewEntitlement`); each matches exactly one file under apps/web/tests, and a substring check in
 # BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Top-bar grouping and account menu (2026-12-05): THREE tokens added, each a new spec that no CI entry ran before.
+# `shell-nav-menu.spec.ts` is the dropdown component the shell's grouped entries and account menu use (open / close,
+# Escape and focus return, outside press, route change, active state, keyboard walk, viewport fit).
+# `shell-topbar-groups.spec.ts` mounts the real App.vue and re-derives the gate of every entry that moved into a menu
+# over all 256 gate combinations, plus which trigger a route highlights and the account menu's contents.
+# `localePreference.spec.ts` is the language decision (any Chinese tag, the browser's preference list, an explicit
+# choice winning) and that its three readers agree. Inserted at their case-insensitive positions: `localePreference`
+# between `lineDerivation` and `LoginView.spec.ts`; the two `shell-` tokens between `shared-comments-stub-client` and
+# `statusTag`. Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over
+# every manifest token finds none (`platform-shell-nav.spec.ts` neither contains nor is contained by either `shell-`
+# token). The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountCenterRead.spec.ts \
   adminAccess.spec.ts \
@@ -1789,6 +1800,7 @@ exec npx vitest run \
   IntegrationStockPrepPanel \
   IntegrationWorkbenchView \
   lineDerivation \
+  localePreference.spec.ts \
   LoginView.spec.ts \
   managementRouteGuardFailClosed.spec.ts \
   meta-ai-bulk-labels \
@@ -2053,6 +2065,8 @@ exec npx vitest run \
   sessionCenterView.spec.ts \
   SessionOrgSwitcher.spec.ts \
   shared-comments-stub-client \
+  shell-nav-menu.spec.ts \
+  shell-topbar-groups.spec.ts \
   statusTag \
   StockPreparationCodeHelp \
   stockPreparationConfirmationQueue \

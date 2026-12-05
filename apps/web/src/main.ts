@@ -28,6 +28,7 @@ import { buildRouteGuardContext, buildRouteGuardInput, resolveRouteGuardDecision
 import { ROUTE_PATHS } from './router/types'
 import { resolveRouteDocumentTitle } from './router/routeTitles'
 import { useFeatureFlags } from './stores/featureFlags'
+import { resolvePreferredLocale } from './utils/localePreference'
 import { normalizePostLoginRedirect, normalizePreLoginRedirect, shouldSkipPreLoginRedirectQuery } from './utils/authRedirect'
 import { apiFetch } from './utils/api'
 
@@ -82,11 +83,7 @@ router.beforeEach(async (to, _from, next) => {
   const isForcePasswordChangeRoute = to.path === ROUTE_PATHS.FORCE_PASSWORD_CHANGE
   const requiresAuth = to.meta?.requiresAuth !== false
   const flags = useFeatureFlags()
-  const localeRaw =
-    typeof window !== 'undefined'
-      ? window.localStorage.getItem('metasheet_locale') || window.navigator?.language || ''
-      : ''
-  const isZh = /^zh/i.test(localeRaw)
+  const isZh = resolvePreferredLocale() === 'zh-CN'
   document.title = resolveRouteDocumentTitle(to.meta, isZh)
 
   if (isLoginRoute) {

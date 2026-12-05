@@ -75,82 +75,153 @@
                 <TasksTodoBadge v-if="!isPublicRoute" :label="navLabels.tasksTodo" />
               </ShellChromeBoundary>
             </span>
-            <router-link
-              v-for="item in pluginNavItems"
-              :key="item.id"
-              :to="item.path"
-              class="nav-link"
-            >
-              {{ item.label }}
-            </router-link>
-            <span
-              v-if="showOrganizationNav"
-              class="nav-org"
-              data-testid="nav-org-permissions"
-              role="group"
-              :aria-label="navLabels.organizationPermissions"
-            >
-              <span class="nav-org__label">{{ navLabels.organizationPermissions }}</span>
-              <router-link v-if="canManageUsers" to="/admin/users" class="nav-link">{{ navLabels.membersAuthorization }}</router-link>
-              <router-link v-if="canManageUsers" to="/admin/roles" class="nav-link">{{ navLabels.roles }}</router-link>
-              <router-link v-if="canManageScopeEntry" to="/admin/role-delegation" class="nav-link">{{ navLabels.managementScope }}</router-link>
-              <router-link v-if="canManagePermissionSources" to="/admin/permissions" class="nav-link">{{ navLabels.permissionSources }}</router-link>
-            </span>
-            <router-link v-if="canManageUsers" to="/admin/audit" class="nav-link">{{ navLabels.adminAudit }}</router-link>
-            <router-link v-if="canManageUsers" to="/admin/automation-executions" class="nav-link">{{ navLabels.automationRuns }}</router-link>
-            <router-link v-if="canManageUsers" to="/approvals/metrics" class="nav-link">{{ navLabels.approvalMetrics }}</router-link>
-            <!-- P1b slice 3 / round-2 item 1: the admin 批量转交 page. The gate is CONJUNCTIVE —
-                 `canManageUsers` (live /api/admin/access-capabilities isPlatformAdmin; unknown,
-                 error, and identity change deny) AND the SERVER's own DB-backed
-                 approval-administrator capability, which the entry component resolves. -->
-            <ShellChromeBoundary v-if="canManageUsers && !isPublicRoute">
-              <ApprovalBatchTransferNavEntry :label="navLabels.approvalBatchTransfer" />
-            </ShellChromeBoundary>
-            <router-link v-if="canUseIntegration" to="/integrations/workbench" class="nav-link">{{ navLabels.systemIntegration }}</router-link>
             <!-- O2 / R-11: the nav link is a control like any other — it follows the route's own gate
                  (stock-prep:read), not the Data Factory's integration:write. Left on canUseIntegration
                  it would be a link that renders for a principal the guard immediately redirects: the
-                 "visible but not actionable" failure moved from the page into the navigation. -->
+                 "visible but not actionable" failure moved from the page into the navigation.
+                 Top-bar grouping (2026-12-05): this stays on the always-visible row — it is the
+                 stock-preparation users' way in, and they must not have to open a menu to find it. -->
             <router-link v-if="canUseStockPreparation" to="/stock-prep" class="nav-link">{{ navLabels.stockPreparation }}</router-link>
-            <!-- 整合切片 (2026-09-09): the 外接数据源 nav entry is gone — that page is now the
-                 连接管理 section of 数据工厂 above, and '/data-sources' redirects there. The
-                 zh/en `navLabels.dataSources` entries are kept in both label maps below, but
-                 this shell has no consumer for them any more. -->
-            <router-link v-if="isAdmin" to="/admin/plugins" class="nav-link">{{ navLabels.plugins }}</router-link>
-            <router-link v-if="canUsePlm" to="/plm" class="nav-link">{{ navLabels.plm }}</router-link>
-            <router-link v-if="canUsePlm" to="/plm/audit" class="nav-link">{{ navLabels.audit }}</router-link>
+            <!-- Top-bar grouping (2026-12-05). Everything from here to the end of `.nav-links` used
+                 to be a flat run of up to fifteen more links inside a container that scrolled
+                 sideways with its scrollbar hidden, so most of it was cut off with no hint that it
+                 existed. The entries are the same entries behind the same gates; they now live in
+                 two menus. A menu's own `v-if` is the OR of its members' gates, so a trigger never
+                 opens onto an empty panel.
+                 `nav-org-permissions` keeps naming the element that holds exactly the organization
+                 links: it is now the menu, and its only anchors are still those links. -->
+            <ShellNavMenu
+              v-if="showOrganizationNav"
+              menu-id="organization"
+              data-testid="nav-org-permissions"
+              :label="navLabels.organizationPermissions"
+              :active="organizationMenuActive"
+              :close-key="route.fullPath"
+            >
+              <template #trigger>{{ navLabels.organizationMenu }}</template>
+              <router-link v-if="canManageUsers" to="/admin/users" class="nav-link" role="menuitem">{{ navLabels.membersAuthorization }}</router-link>
+              <router-link v-if="canManageUsers" to="/admin/roles" class="nav-link" role="menuitem">{{ navLabels.roles }}</router-link>
+              <router-link v-if="canManageScopeEntry" to="/admin/role-delegation" class="nav-link" role="menuitem">{{ navLabels.managementScope }}</router-link>
+              <router-link v-if="canManagePermissionSources" to="/admin/permissions" class="nav-link" role="menuitem">{{ navLabels.permissionSources }}</router-link>
+            </ShellNavMenu>
+            <ShellNavMenu
+              v-if="showMoreNav"
+              menu-id="more"
+              data-testid="nav-more"
+              :label="navLabels.more"
+              :active="moreMenuActive"
+              :close-key="route.fullPath"
+            >
+              <!-- Plugin-contributed entries are unbounded, which is why they cannot sit on the
+                   always-visible row: this group is their overflow home. -->
+              <div v-if="showMorePluginGroup" class="shell-nav-menu__group" role="group">
+                <router-link
+                  v-for="item in pluginNavItems"
+                  :key="item.id"
+                  :to="item.path"
+                  class="nav-link"
+                  role="menuitem"
+                >
+                  {{ item.label }}
+                </router-link>
+              </div>
+              <div v-if="showMoreDataGroup" class="shell-nav-menu__group" role="group">
+                <!-- 整合切片 (2026-09-09): the 外接数据源 nav entry is gone — that page is now the
+                     连接管理 section of 数据工厂 below, and '/data-sources' redirects there. The
+                     zh/en `navLabels.dataSources` entries are kept in both label maps below, but
+                     this shell has no consumer for them any more. -->
+                <router-link v-if="canUseIntegration" to="/integrations/workbench" class="nav-link" role="menuitem">{{ navLabels.systemIntegration }}</router-link>
+                <router-link v-if="canUsePlm" to="/plm" class="nav-link" role="menuitem">{{ navLabels.plm }}</router-link>
+                <router-link v-if="canUsePlm" to="/plm/audit" class="nav-link" role="menuitem">{{ navLabels.plmAudit }}</router-link>
+              </div>
+              <div v-if="showMoreAdminGroup" class="shell-nav-menu__group" role="group">
+                <router-link v-if="canManageUsers" to="/admin/audit" class="nav-link" role="menuitem">{{ navLabels.adminAudit }}</router-link>
+                <router-link v-if="canManageUsers" to="/admin/automation-executions" class="nav-link" role="menuitem">{{ navLabels.automationRuns }}</router-link>
+                <router-link v-if="canManageUsers" to="/approvals/metrics" class="nav-link" role="menuitem">{{ navLabels.approvalMetrics }}</router-link>
+                <!-- P1b slice 3 / round-2 item 1: the admin 批量转交 page. The gate is CONJUNCTIVE —
+                     `canManageUsers` (live /api/admin/access-capabilities isPlatformAdmin; unknown,
+                     error, and identity change deny) AND the SERVER's own DB-backed
+                     approval-administrator capability, which the entry component resolves.
+                     Because the entry decides for itself whether it renders, it is never what
+                     makes this group or this menu visible: the three links above share its
+                     `canManageUsers` conjunct and always render with it. -->
+                <ShellChromeBoundary v-if="canManageUsers && !isPublicRoute">
+                  <ApprovalBatchTransferNavEntry :label="navLabels.approvalBatchTransfer" role="menuitem" />
+                </ShellChromeBoundary>
+                <router-link v-if="isAdmin" to="/admin/plugins" class="nav-link" role="menuitem">{{ navLabels.plugins }}</router-link>
+              </div>
+            </ShellNavMenu>
           </template>
         </template>
       </div>
 
       <div class="nav-actions">
-        <label class="nav-locale">
-          <span class="nav-locale__label">{{ navLabels.language }}</span>
-          <select
-            class="nav-locale__select"
-            data-testid="locale-switcher"
-            :value="locale"
-            @change="onLocaleChange"
-          >
-            <option value="en">English</option>
-            <option value="zh-CN">中文</option>
-          </select>
-        </label>
-        <template v-if="isLoggedIn">
-          <span v-if="accountEmail" class="nav-user" :title="accountEmail">{{ accountEmailDisplay }}</span>
-          <!-- P1b slice 2: the SELF-SERVICE delegation entry. `/my-delegation` is requiresAuth-only
-               (the delegator is forced to the actor server-side), but until now its only entry point
-               in the whole app was TemplateCenterView's 委托管理 button — which is gated on
-               `approval-templates:manage` and points at the ADMIN surface `/approval-delegations`.
-               An ordinary approver therefore had no way to reach their own delegation page except by
-               typing the URL. This is the account-area (user menu) counterpart; the admin button is
-               left exactly as it was. Deliberately narrowed to approvals:read holders — the same
-               gate the 审批中心 link uses — so the account area stays quiet for principals who
-               cannot see approvals at all. -->
-          <router-link v-if="canUseApprovals" to="/my-delegation" class="nav-link" data-testid="nav-my-delegation">{{ navLabels.myDelegation }}</router-link>
-          <router-link to="/settings" class="nav-link">{{ navLabels.mySessions }}</router-link>
-          <button class="nav-link nav-link--button" type="button" @click="logout">{{ navLabels.signOut }}</button>
-        </template>
+        <!-- Enterprise chip mount point (not built here): an enterprise logo / short name /
+             switcher goes HERE, as the first child of `.nav-actions`, to the left of the account
+             trigger. `.nav-actions` is a flex row with a gap, so a sibling placed here needs no
+             layout change. Nothing renders in this position today. -->
+        <!-- Account menu (2026-12-05). The top-right used to be five separate things in a row: a
+             language select, the account e-mail, 我的委托, 我的会话 and 退出登录. They are now one
+             trigger showing the person's NAME, with those entries inside. The language select is
+             no longer on the bar: the app follows the browser language until the person picks one
+             here (or on the sign-in page), and that explicit choice is what is remembered. -->
+        <ShellNavMenu
+          v-if="isLoggedIn"
+          class="nav-account"
+          menu-id="account"
+          align="end"
+          :label="navLabels.account"
+          :active="accountMenuActive"
+          :close-key="route.fullPath"
+        >
+          <template #trigger>
+            <!-- `.nav-user` is the identity text and nothing else (the caret is the menu's own):
+                 its text is the name, or the truncated e-mail when no name is known, and its
+                 `title` always carries the full, untruncated identity. With neither, the trigger
+                 falls back to a generic label that is deliberately NOT `.nav-user`. -->
+            <span v-if="accountIdentity" class="nav-user" :title="accountIdentityTitle">{{ accountIdentity }}</span>
+            <span v-else class="nav-account__label">{{ navLabels.account }}</span>
+          </template>
+          <template v-if="accountIdentity" #header>
+            <div class="nav-account__identity">
+              <span class="nav-account__name">{{ accountName || accountEmail }}</span>
+              <span v-if="accountName && accountEmail" class="nav-account__email">{{ accountEmail }}</span>
+            </div>
+          </template>
+          <div class="shell-nav-menu__group" role="group">
+            <!-- P1b slice 2: the SELF-SERVICE delegation entry. `/my-delegation` is requiresAuth-only
+                 (the delegator is forced to the actor server-side), but until now its only entry point
+                 in the whole app was TemplateCenterView's 委托管理 button — which is gated on
+                 `approval-templates:manage` and points at the ADMIN surface `/approval-delegations`.
+                 An ordinary approver therefore had no way to reach their own delegation page except by
+                 typing the URL. This is the account-area (user menu) counterpart; the admin button is
+                 left exactly as it was. Deliberately narrowed to approvals:read holders — the same
+                 gate the 审批中心 link uses — so the account area stays quiet for principals who
+                 cannot see approvals at all. -->
+            <router-link v-if="canUseApprovals" to="/my-delegation" class="nav-link" role="menuitem" data-testid="nav-my-delegation">{{ navLabels.myDelegation }}</router-link>
+            <router-link to="/settings" class="nav-link" role="menuitem">{{ navLabels.mySessions }}</router-link>
+          </div>
+          <div class="shell-nav-menu__group" role="group">
+            <button class="nav-link nav-link--button" type="button" role="menuitem" @click="logout">{{ navLabels.signOut }}</button>
+          </div>
+          <!-- The language choice. Not a menu item, so it sits in the footer, after the actions:
+               it is the least-used control here, since the app already follows the browser. The
+               select keeps its test id and class; it is simply inside the account menu now. -->
+          <template #footer>
+            <label class="nav-locale">
+              <span class="nav-locale__label">{{ navLabels.language }}</span>
+              <select
+                class="nav-locale__select"
+                data-testid="locale-switcher"
+                :value="locale"
+                @change="onLocaleChange"
+              >
+                <option value="en">English</option>
+                <option value="zh-CN">中文</option>
+              </select>
+            </label>
+          </template>
+        </ShellNavMenu>
       </div>
     </nav>
     <!-- CI trigger: lockfile update -->
@@ -161,7 +232,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from './composables/adminAccessCapabilities'
 import { useAuth } from './composables/useAuth'
@@ -172,6 +243,7 @@ import ApprovalBatchTransferNavEntry from './approvals/components/ApprovalBatchT
 import TasksTodoBadge from './tasks/TasksTodoBadge.vue'
 import { canSeeTasksEntry } from './tasks/tasksAccess'
 import ShellChromeBoundary from './components/ShellChromeBoundary.vue'
+import ShellNavMenu from './components/layout/ShellNavMenu.vue'
 import { setMultitableApiErrorLocaleResolver } from './multitable/api/client'
 import { resolveRouteDocumentTitle } from './router/routeTitles'
 import { canReachStockPrepWorkbench } from './services/integration/stockPreparation/workbenchAccess'
@@ -252,6 +324,45 @@ const isLoggedIn = computed(() => {
   return Boolean(getToken())
 })
 const canUsePlm = computed(() => hasFeature('plm'))
+
+// Top-bar grouping (2026-12-05): which groups of the 更多 menu have at least one member, and so
+// whether the menu itself renders. Each is the OR of the gates its members carry in the template,
+// written out here rather than derived, so that a trigger can never depend on a member that decides
+// for itself whether to render (the 批量转交 entry) — its group is keyed on `canManageUsers`, the
+// conjunct it shares with three links that always render with it.
+const showMorePluginGroup = computed(() => pluginNavItems.value.length > 0)
+const showMoreDataGroup = computed(() => canUseIntegration.value || canUsePlm.value)
+const showMoreAdminGroup = computed(() => canManageUsers.value || isAdmin.value)
+const showMoreNav = computed(() => showMorePluginGroup.value || showMoreDataGroup.value || showMoreAdminGroup.value)
+
+// A menu trigger is highlighted while the current route is one of its members'. `route.path` is
+// compared against the same paths the links in the template point at; `shell-topbar-groups.spec.ts`
+// walks every rendered member link and fails if one is missing here.
+const ORGANIZATION_MENU_PATHS = ['/admin/users', '/admin/roles', '/admin/role-delegation', '/admin/permissions']
+const MORE_MENU_PATHS = [
+  '/integrations/workbench',
+  '/plm',
+  '/plm/audit',
+  '/admin/audit',
+  '/admin/automation-executions',
+  '/approvals/metrics',
+  '/approvals/batch-transfer',
+  '/admin/plugins',
+]
+const ACCOUNT_MENU_PATHS = ['/my-delegation', '/settings']
+
+function isCurrentRouteUnder(paths: readonly string[]): boolean {
+  const current = typeof route.path === 'string' ? route.path : ''
+  if (!current) return false
+  return paths.some((path) => current === path || current.startsWith(`${path}/`))
+}
+
+const organizationMenuActive = computed(() => isCurrentRouteUnder(ORGANIZATION_MENU_PATHS))
+const moreMenuActive = computed(() => isCurrentRouteUnder([
+  ...MORE_MENU_PATHS,
+  ...pluginNavItems.value.map((item) => item.path),
+]))
+const accountMenuActive = computed(() => isCurrentRouteUnder(ACCOUNT_MENU_PATHS))
 const navLabels = computed(() => {
   if (isZh.value) {
     return {
@@ -265,6 +376,10 @@ const navLabels = computed(() => {
       todoCenter: '待办中心',
       apps: '应用',
       organizationPermissions: '组织与权限',
+      // The menu trigger's text. Same as the group name in zh; shorter in en, where the full
+      // name is too wide for the always-visible row (it stays the panel's accessible name).
+      organizationMenu: '组织与权限',
+      more: '更多',
       membersAuthorization: '成员与授权',
       roles: '角色',
       managementScope: '管理范围',
@@ -282,7 +397,10 @@ const navLabels = computed(() => {
       plugins: '插件',
       plm: 'PLM',
       audit: '审计',
+      // Inside the 更多 menu the PLM audit entry sits next to 管理审计, so it names its product.
+      plmAudit: 'PLM 审计',
       plmWorkbench: 'PLM 工作台',
+      account: '账户',
       myDelegation: '我的委托',
       mySessions: '我的会话',
       signOut: '退出登录',
@@ -298,6 +416,8 @@ const navLabels = computed(() => {
     todoCenter: 'Todo Center',
     apps: 'Apps',
     organizationPermissions: 'Organization and permissions',
+    organizationMenu: 'Organization',
+    more: 'More',
     membersAuthorization: 'Members and authorization',
     roles: 'Roles',
     managementScope: 'Management scope',
@@ -314,7 +434,9 @@ const navLabels = computed(() => {
     plugins: 'Plugins',
     plm: 'PLM',
     audit: 'Audit',
+    plmAudit: 'PLM Audit',
     plmWorkbench: 'PLM Workbench',
+    account: 'Account',
     myDelegation: 'My Delegation',
     mySessions: 'My Sessions',
     signOut: 'Sign out',
@@ -342,18 +464,41 @@ const documentTitle = computed(() => resolveRouteDocumentTitle(route.meta, isZh.
 
 const accountEmail = computed(() => {
   void route.fullPath
-  return getAccessSnapshot().email
+  const email = getAccessSnapshot().email
+  return typeof email === 'string' ? email : ''
 })
 
-// The header keeps this narrow (nav-user's max-width / flex-shrink); a plain end-ellipsis
-// hides the suffix that actually distinguishes long account identifiers (every
-// 'synth-w4w7-<org>-u<NN>@w4w7-soak.synthetic' staging account shares the same 20-char
-// domain, so a plain trailing-N-chars truncation keeps only the domain and collapses every
-// account to the same text). truncateAccountIdentity() drops the domain for email-shaped
-// values that need truncating and keeps the identity-bearing local-part tail instead — the
-// only browser-measured candidate that survives down to the narrowest tested viewport (see
-// PR body). The full value is still on the title attribute above.
+// Bumped once the shell's own session probe has settled (see onMounted). The name below is the
+// one thing here that is not in the token, so it can become known after the shell is already on
+// screen without any navigation happening.
+const sessionProbeSettled = ref(0)
+
+// The person's display name, when this session knows one. It travels in the access snapshot next
+// to `email`, and is read the same way (re-read on navigation). Many specs replace `useAuth` with a
+// hand-built stub whose snapshot has no `name`; that reads as "no name known" and the trigger shows
+// the e-mail, exactly as it does for a real session that has none.
+const accountName = computed(() => {
+  void route.fullPath
+  void sessionProbeSettled.value
+  const name = getAccessSnapshot().name
+  return typeof name === 'string' ? name.trim() : ''
+})
+
+// The e-mail fallback keeps its truncation: a plain end-ellipsis hides the suffix that actually
+// distinguishes long account identifiers (every 'synth-w4w7-<org>-u<NN>@w4w7-soak.synthetic'
+// staging account shares the same 20-char domain, so a plain trailing-N-chars truncation keeps
+// only the domain and collapses every account to the same text). truncateAccountIdentity() drops
+// the domain for email-shaped values that need truncating and keeps the identity-bearing
+// local-part tail instead. The full value is still on the title attribute.
 const accountEmailDisplay = computed(() => truncateAccountIdentity(accountEmail.value))
+
+// What the account trigger shows: the name, else the (truncated) e-mail, else nothing — in which
+// case the template falls back to a generic label.
+const accountIdentity = computed(() => accountName.value || accountEmailDisplay.value)
+const accountIdentityTitle = computed(() => {
+  if (accountName.value && accountEmail.value) return `${accountName.value} (${accountEmail.value})`
+  return accountName.value || accountEmail.value
+})
 
 async function logout(): Promise<void> {
   const token = getToken()
@@ -389,6 +534,7 @@ onMounted(async () => {
   await loadProductFeatures(false, {
     skipSessionProbe: isPublicRoute.value,
   }).catch(() => null)
+  sessionProbeSettled.value += 1
   if (isPublicRoute.value || attendanceFocused.value || plmWorkbenchFocused.value) {
     return
   }
@@ -429,8 +575,10 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 20px;
-  height: 50px;
+  /* min-height, not height: when the entries do not fit on one row they wrap onto a second one
+     and the bar grows with them, instead of being cut off. One row is still exactly 50px. */
+  min-height: 50px;
+  padding: 4px 20px;
   background: #fff;
   border-bottom: 1px solid #e0e0e0;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
@@ -460,105 +608,121 @@ html, body {
   text-decoration: underline;
 }
 
+/* The always-visible row. It WRAPS and never scrolls: this container used to be
+   `overflow-x: auto` with its scrollbar hidden, which cut entries off with no sign they existed,
+   and any overflow value other than visible would also clip the menu panels that hang below it.
+   Measured in a browser (see NAV_ROW_BUDGET below): with every gate open the row is a single
+   line from 1280px up in both languages; below that it takes a second line. */
 .nav-links {
   display: flex;
   flex: 1 1 auto;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
   min-width: 0;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
 }
 
 /* P1b slice 1: groups the 审批中心 link with its 待办 badge into a single `.nav-links` flex item.
-   Without it the badge is a peer entry — `.nav-links` puts its 8px gap on BOTH sides of it, so the
-   badge sits as far from its own label as from the next nav entry. */
-.nav-approvals {
+   Without it the badge is a peer entry — `.nav-links` puts its gap on BOTH sides of it, so the
+   badge sits as far from its own label as from the next nav entry. The tasks pair is the same
+   shape; without the rule its badge dropped under its label whenever the row was tight. */
+.nav-approvals,
+.nav-tasks {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
 }
 
-.nav-org {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: 2px;
-  max-width: 100%;
-  margin: 0 4px;
-  padding: 2px;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  background: #f8fafc;
-}
-
-.nav-org__label {
-  padding: 0 8px;
-  color: #64748b;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.nav-links::-webkit-scrollbar {
-  display: none;
-}
-
+/* The account area. Who gives way when the bar is tight, in order:
+     1. the name in the account trigger, down to 14ch (it ends in an ellipsis);
+     2. only then `.nav-links`, by wrapping onto a second line.
+   The mechanism is plain flex. This box never shrinks (flex-shrink: 0) and its base size is the
+   PREFERRED width of what it holds, which for the account menu is its trigger at a 14ch name
+   (`.nav-account` below), so that much is always reserved. It then takes the free space of the
+   bar ahead of `.nav-links` (flex-grow 1000 against 1), and inside it the account menu grows up
+   to its content and stops. The result: the whole name whenever there is room for it, whatever
+   the viewport and however many entries the person has.
+   Anything else placed in this box (the enterprise chip) keeps its own width: it is added to
+   the reserved size and needs no rule here. */
 .nav-actions {
   display: flex;
   align-items: center;
-  /* flex-shrink: 0 (not 1). .nav-links is the sibling built to absorb width loss — it has
-     its own overflow-x: auto and scrolls internally. If .nav-actions were allowed to
-     shrink (flex: 0 1 auto), the flex algorithm can squeeze this container narrower than
-     its content's post-floor width (nav-locale + nav-user's 14ch min-width + gaps), and
-     since .nav-actions itself has no overflow clipping, that content spills past the
-     container edge into page-level horizontal scroll (browser-measured: 14/67/84 px of
-     document.documentElement.scrollWidth overhang at 900/800/769 px with the 5-link zh
-     nav, 190 px at 769 with the ~17-link admin nav). flex: 0 0 auto keeps .nav-actions at
-     its natural content width and pushes the crunch onto .nav-links instead, which
-     already handles it via internal scroll — re-verified zero page-level scroll at
-     1440/1024/900/800/769 for both navsets after this change. */
-  flex: 0 0 auto;
+  justify-content: flex-end;
+  flex: 1000 0 auto;
   gap: 12px;
   min-width: 0;
 }
 
+/* 38px is the trigger around the name: 12px padding on each side, a 4px gap and the 10px caret.
+   `max-width: max-content` is what stops the growth at the content, so the menu is never wider
+   than its trigger. */
+.nav-actions > .nav-account {
+  flex: 1 0 auto;
+  width: calc(14ch + 38px);
+  max-width: max-content;
+  min-width: 0;
+}
+
+.nav-account > .shell-nav-menu__trigger {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* The identity text inside the account trigger: a name, or the truncated e-mail. It is as wide as
+   its content up to 240px, and narrower when the bar is tight (see `.nav-actions`), ending in an
+   ellipsis; the full value is in `title` and at the top of the menu. The 14ch it can always count
+   on is the width `truncateAccountIdentity()` output is sized for, so the e-mail fallback keeps
+   its distinguishing tail. */
 .nav-user {
-  color: #6b7280;
-  font-size: 13px;
-  max-width: clamp(120px, 18vw, 260px);
-  /* Without a floor, flex-shrink (nav-user is the only shrinkable child of nav-actions —
-     its siblings are all flex: 0 0/1 auto) can crush this to 0 px well before the
-     clamp()'s 120 px minimum is ever reached (measured: 0 px at 800/900px-narrower
-     viewports with a normal nav-link count). 14ch is browser-measured sufficient to keep
-     the truncateAccountIdentity() output ('…' + up to 12 local-part chars, 13 chars) fully
-     on screen for the self-service nav (1-link and 5-link) down to 769 px — re-measure if
-     used behind a much wider nav (e.g. the ~17-link admin nav). Pair with .nav-actions's
-     flex: 0 0 auto (below) so this floor doesn't just push overflow out to the page. */
-  min-width: 14ch;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.nav-account__identity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 12px 8px;
+}
+
+.nav-account__name {
+  color: var(--ms-text-1);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.nav-account__email {
+  color: var(--ms-text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .nav-locale {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  flex: 0 0 auto;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 12px;
   white-space: nowrap;
 }
 
 .nav-locale__label {
-  color: #6b7280;
-  font-size: 12px;
+  color: var(--ms-text-2);
+  font-size: 13px;
 }
 
 .nav-locale__select {
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
   padding: 4px 6px;
   background: #fff;
   color: #374151;
+  font: inherit;
+  font-size: 13px;
 }
 
 .nav-link {
@@ -566,23 +730,25 @@ html, body {
   align-items: center;
   flex: 0 0 auto;
   line-height: 1.2;
-  padding: 8px 16px;
+  padding: 8px 12px;
   text-decoration: none;
-  color: #666;
-  border-radius: 4px;
-  transition: all 0.2s;
+  color: var(--ms-text-2);
+  border-radius: var(--ms-radius-sm);
+  transition: background-color 0.15s, color 0.15s;
   white-space: nowrap;
 }
 
 .nav-link--button {
   background: transparent;
-  border: 1px solid transparent;
+  border: 0;
+  font: inherit;
+  line-height: 1.2;
   cursor: pointer;
 }
 
 .nav-link:hover {
-  background-color: #f0f0f0;
-  color: #333;
+  background-color: var(--el-color-info-light-9);
+  color: var(--ms-text-1);
 }
 
 .nav-link.router-link-active {
@@ -590,46 +756,54 @@ html, body {
   color: var(--ms-color-primary);
 }
 
+/* NAV_ROW_BUDGET — browser-measured, Chromium on Windows, 2026-12-05, every gate open.
+   The always-visible row is, at most: 考勤 应用 多维表 流程 审批中心+badge 待办中心 任务+badge
+   备料工作台 组织与权限▾ 更多▾. Plugin entries are inside 更多, so the row does not grow with them.
+   One line needs 152px (bar padding, brand, gaps) + the row + 144px (the account trigger with
+   the name at its 14ch floor). At 12px link padding the row is 802px in zh and 988px in en, so
+   one line needs 1098px in zh and 1284px in en: 4px more than a 1280px screen has. Hence the
+   rule below: under 1366px the links tighten to 10px padding (row 762px / 948px) and one line
+   needs 1058px in zh and 1244px in en.
+     - 1280px and up: one line in both languages. At 1280px the en row leaves the name 36px
+       beyond its floor; the zh row leaves it its whole width.
+     - narrower than that: the row wraps onto a second line. Nothing is cut off at any width.
+   Adding an entry to the always-visible row, or lengthening an en label, spends this budget:
+   measure it in a browser before doing so. */
+@media (max-width: 1365px) {
+  .nav-link {
+    padding: 8px 10px;
+  }
+}
+
 .app-main {
   flex: 1;
   overflow: auto;
 }
 
+/* Narrow screens: the brand and the account trigger share the first line, and the entries wrap
+   underneath across the full width. */
 @media (max-width: 768px) {
   .app-nav {
-    height: auto;
     flex-wrap: wrap;
-    align-items: flex-start;
-    padding: 12px 16px;
-    gap: 8px 12px;
+    padding: 8px 16px;
+    gap: 6px 12px;
   }
 
-  .nav-brand,
-  .nav-links,
-  .nav-actions {
-    width: 100%;
-  }
-
-  .nav-links,
-  .nav-actions {
-    flex-wrap: wrap;
+  .nav-brand {
+    order: 1;
   }
 
   .nav-actions {
-    gap: 8px;
+    order: 2;
   }
 
-  .nav-user {
-    width: 100%;
-    max-width: 100%;
+  .nav-links {
+    order: 3;
+    flex: 1 1 100%;
   }
 
   .nav-link {
-    padding: 8px 12px;
-  }
-
-  .nav-org {
-    flex-wrap: wrap;
+    padding: 8px 10px;
   }
 }
 

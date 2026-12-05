@@ -435,7 +435,14 @@ describe('platform shell navigation', () => {
 
     expect(navLinksRule).toMatch(/flex:\s*1 1 auto/)
     expect(navLinksRule).toMatch(/min-width:\s*0/)
-    expect(navLinksRule).toMatch(/overflow-x:\s*auto/)
+    // Top-bar grouping (2026-12-05): the row used to be `overflow-x: auto` with its scrollbar
+    // hidden, which is how most of an administrator's entries were cut off with no sign they
+    // existed. What a row that does not fit does now is WRAP, and it must declare no overflow at
+    // all: any value other than visible would bring the clipping back and would also cut off the
+    // menu panels that hang below the row.
+    expect(navLinksRule).toMatch(/flex-wrap:\s*wrap/)
+    expect(navLinksRule).not.toMatch(/overflow/)
+    expect(style).not.toMatch(/\.nav-links::-webkit-scrollbar/)
     expect(navLinkRule).toMatch(/flex:\s*0 0 auto/)
     expect(navLinkRule).toMatch(/white-space:\s*nowrap/)
     expect(navUserRule).toMatch(/text-overflow:\s*ellipsis/)
