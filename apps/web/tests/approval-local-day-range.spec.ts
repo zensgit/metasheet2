@@ -43,6 +43,16 @@ describe('localDayStartIso / localDayEndIso — filter days are the viewer\'s da
     expect(localDayEndIso('2026-03-08', NEW_YORK_SPRING_2026)).toBe('2026-03-09T03:59:59.999Z')
   })
 
+  it('a clock change between UTC midnight and local midnight is re-read at the local midnight', () => {
+    // Synthetic UTC-5 zone that moves to UTC-4 at 03:00 UTC on 2026-03-08 (22:00 local the evening
+    // before, as zones that change clocks around local midnight do). That local day starts at 04:00
+    // UTC; reading the offset only at UTC midnight would give 05:00 UTC (01:00 local).
+    const changesBeforeLocalMidnight: TimezoneOffsetAt = (instant) =>
+      instant.getTime() < Date.UTC(2026, 2, 8, 3) ? 300 : 240
+    expect(localDayStartIso('2026-03-08', changesBeforeLocalMidnight)).toBe('2026-03-08T04:00:00.000Z')
+    expect(localDayEndIso('2026-03-07', changesBeforeLocalMidnight)).toBe('2026-03-08T03:59:59.999Z')
+  })
+
   it('anything that is not a real YYYY-MM-DD day yields undefined (no filter), never a shifted day', () => {
     for (const bad of ['', '2026-02-30', '2026-13-01', '2026-5-1', '2026-05-01T00:00:00Z', 'not-a-day']) {
       expect(localDayStartIso(bad, UTC_PLUS_8)).toBeUndefined()
