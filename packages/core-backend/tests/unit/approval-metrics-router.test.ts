@@ -112,9 +112,24 @@ describe('approval metrics report route', () => {
     expect(service.getMetricsReport).toHaveBeenCalledTimes(1)
     expect(service.getMetricsReport).toHaveBeenCalledWith({
       tenantId: 'tenant-a',
-      since: new Date('2026-04-01T00:00:00Z'),
-      until: new Date('2026-04-25T23:59:59Z'),
+      since: '2026-04-01T00:00:00Z',
+      until: '2026-04-25T23:59:59Z',
       limit: 50,
+    })
+  })
+
+  it('forwards a microsecond bound unchanged (a Date would cut it to milliseconds)', async () => {
+    pinned.setApp(app)
+    await request(pinned.url())
+      .get('/api/approvals/metrics/report')
+      .query({ since: ' 2026-03-31T16:00:00.000Z ', until: '2026-04-25T15:59:59.999999Z' })
+      .expect(200)
+
+    expect(service.getMetricsReport).toHaveBeenCalledWith({
+      tenantId: 'tenant-a',
+      since: '2026-03-31T16:00:00.000Z',
+      until: '2026-04-25T15:59:59.999999Z',
+      limit: 10,
     })
   })
 
@@ -189,8 +204,8 @@ describe('approval metrics person/team routes (T2-3)', () => {
     expect(response.body.data[0]).toMatchObject({ key: 'u-1', name: 'Alice', total: 1 })
     expect(service.getMetricsByRequester).toHaveBeenCalledWith({
       tenantId: 'tenant-a',
-      since: new Date('2026-04-01T00:00:00Z'),
-      until: new Date('2026-04-25T23:59:59Z'),
+      since: '2026-04-01T00:00:00Z',
+      until: '2026-04-25T23:59:59Z',
       limit: 50,
     })
   })
