@@ -43,21 +43,41 @@ try {
   Assert-That ((Resolve-BackendSid 'S-1-5-19' $null) -ceq 'S-1-5-19') 'Explicit PM2 identity lost.'
   Assert-Fails { Resolve-BackendSid 'S-1-5-18' $onlineBackend } 'BackendIdentity differs'
   Assert-Fails { Resolve-BackendSid '' $null } 'Cannot identify'
-  # Check argument forwarding into the private mcli wrapper, including stdin-only
-  # user secrets. PS splats (@name) must refer to the same array as its assignment.
   $state = $temp
   $mcli = 'Invoke-McliFixture'
   function Invoke-McliFixture {
     Assert-That (($args -join '|') -ceq ($mcliArgs -join '|')) 'mcli did not receive its exact arguments.'
-    Assert-That ((@($input) -join '') -ceq $mcliInput) 'mcli stdin changed.'
     $global:LASTEXITCODE = $mcliExit
   }
-  $mcliInput = ''; $mcliExit = 0
+  $mcliExit = 0
   $mcliArgs = @('--config-dir',(Join-Path $state 'mcli'),'--json','admin','info','elearnlocal')
   Assert-That (Invoke-Mcli -Arguments @('admin','info','elearnlocal')) 'mcli readiness probe failed.'
-  $mcliArgs = @('--config-dir',(Join-Path $state 'mcli'),'--json','admin','user','add','elearnlocal','fixture')
-  $mcliInput = 'disposable'; $mcliExit = 1
-  Assert-That (!(Invoke-Mcli -Arguments @('admin','user','add','elearnlocal','fixture') -InputLine $mcliInput)) 'mcli failure lost.'
+  $mcliExit = 1
+  Assert-That (!(Invoke-Mcli -Arguments @('admin','info','elearnlocal'))) 'mcli failure lost.'
+
+  # Exercise a real native child's actual stdin bytes and the private response
+  # check. Changing PowerShell's normal pipe encoding must not change the bytes.
+  $childPath=Join-Path $temp 'fixture-mcli.cjs'
+  [IO.File]::WriteAllText($childPath,@'
+const fs = require('node:fs')
+const assert = require('node:assert/strict')
+const mode = process.argv[2]
+const key = 'a'.repeat(64)
+assert.deepEqual(fs.readFileSync(0), Buffer.from(key + '\n', 'ascii'))
+assert.ok(!process.argv.some(arg => arg.includes(key)))
+console.log(JSON.stringify({ status: 'success', accessKey: 'app123', secretKey: mode === 'wrong' ? 'invalid' : key }))
+process.exitCode = mode === 'fail' ? 1 : 0
+'@,$utf8)
+  $wireEncodingWas = $OutputEncoding
+  try {
+    $OutputEncoding = [Text.Encoding]::Unicode
+    foreach ($mode in @('ok','wrong','fail')) {
+      $cmd = [Diagnostics.ProcessStartInfo]::new($nodePath,('fixture-mcli.cjs '+$mode))
+      $cmd.WorkingDirectory = $temp
+      $verified = Add-ScopedSiloUser $cmd 'app123' ('a' * 64)
+      Assert-That ($verified -eq ($mode -ceq 'ok')) 'Native scoped credential transport or acknowledgement changed.'
+    }
+  } finally { $OutputEncoding = $wireEncodingWas }
   $volumeRoot = Join-Path $temp 'volume'
   [void][IO.Directory]::CreateDirectory((Join-Path $volumeRoot 'data/.minio.sys'))
   Assert-Fails { Assert-SiloVolume $volumeRoot } 'Missing media initialization receipt'
