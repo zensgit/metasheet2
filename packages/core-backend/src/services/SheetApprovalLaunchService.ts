@@ -19,8 +19,9 @@
  *      deny, the link row pinned FOR SHARE, then the CLAIM `INSERT … ON CONFLICT ON CONSTRAINT
  *      uniq_sheet_approval_launches_request DO NOTHING` plus the launch rows. COMMIT. A refusal rolls
  *      everything back (no residue).
- *   B. `createApproval` with no transaction or lock held. If it throws, the claim is DELETED so the same
- *      clientRequestId can be retried.
+ *   B. `createApproval` with no transaction or lock held. If it REFUSES (4xx, before its COMMIT) the claim is
+ *      DELETED so the same clientRequestId can be retried; any other failure may come after its COMMIT, so
+ *      the claim is kept (502 CREATE_UNVERIFIED) rather than risk a second instance.
  *   C. one UPDATE, by the claim's only owner, attaching the instance and the freeze in a single statement.
  * The idempotency ruling is the DATABASE's unique index, not a pre-read: two requests with the same
  * key both reach the INSERT, exactly one inserts, the other reads the winner (waiting a bounded time
@@ -63,6 +64,7 @@ export const SHEET_APPROVAL_ERROR_CODES = Object.freeze({
   keyConflict: 'SHEET_APPROVAL_LAUNCH_KEY_CONFLICT',
   inFlight: 'SHEET_APPROVAL_LAUNCH_IN_FLIGHT',
   attachFailed: 'SHEET_APPROVAL_LAUNCH_ATTACH_FAILED',
+  createUnverified: 'SHEET_APPROVAL_LAUNCH_CREATE_UNVERIFIED',
   launchNotFound: 'SHEET_APPROVAL_LAUNCH_NOT_FOUND',
   templateUnavailable: 'SHEET_APPROVAL_FLOW_TEMPLATE_UNAVAILABLE',
   templateNotPublished: 'SHEET_APPROVAL_FLOW_TEMPLATE_NOT_PUBLISHED',
@@ -579,6 +581,21 @@ export async function launchSheetApproval(
   try {
     created = await deps.createApproval({ templateId: input.templateId, formData: {} }, input.actor)
   } catch (error) {
+    // Release the claim ONLY on a definite refusal (a 4xx: createApproval refuses before its COMMIT). Anything
+    // else is ambiguous — createApproval keeps working after its COMMIT (projection, post-commit emits, the
+    // viewer-scoped response read that can answer 500) — so the instance may exist, and releasing the claim
+    // would let a retry with the same key mint a second one. Keep it, like a failed attach (ADR §5).
+    const status = typeof (error as { statusCode?: unknown })?.statusCode === 'number'
+      ? (error as { statusCode: number }).statusCode
+      : null
+    const definiteRefusal = status !== null && status >= 400 && status < 500
+    if (!definiteRefusal) {
+      logger.error(
+        `[sheet.approval.launch] launch ${claim.launchId} create outcome unknown; claim kept`,
+        error instanceof Error ? new Error(error.name) : undefined,
+      )
+      throw new SheetApprovalLaunchError(502, SHEET_APPROVAL_ERROR_CODES.createUnverified, 'The approval may have been created; this launch is kept and its request id cannot be reused')
+    }
     try {
       await deps.query('DELETE FROM sheet_approval_launches WHERE id = $1', [claim.launchId])
     } catch (releaseError) {

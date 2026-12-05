@@ -27,7 +27,9 @@
  *   L12 publishing a new template version leaves the launch's frozen version alone, while a new launch
  *       freezes the new one;
  *   L13 launch read: rows the viewer may not read are omitted, no read → 403, other sheet → 404;
- *   L14 unlinking keeps launch history readable (flowId null) and stops new launches.
+ *   L14 unlinking keeps launch history readable (flowId null) and stops new launches;
+ *   L16 createApproval failing AFTER its commit (no 4xx) keeps the claim: 502 CREATE_UNVERIFIED, and the same
+ *       key then answers IN_FLIGHT instead of minting a second instance.
  *
  * Runs only with DATABASE_URL — excluded from the no-DB vitest config (it cannot skip-green there). Lane:
  * .github/workflows/sheet-approval-launch-realdb.yml.
@@ -561,6 +563,39 @@ describeIfDatabase('#7094 S1a sheet approval flows + idempotent launch (real DB)
     const blocked = await launch({ templateId: otherTid, rowIds: [ROW_4], clientRequestId: `k-after-unlink-${TS}` })
     expect(blocked.status).toBe(422)
     expect(blocked.body.error.code).toBe('SHEET_APPROVAL_FLOW_NOT_LINKED')
+  })
+
+  test('L16 createApproval failing AFTER its commit keeps the claim: 502, and a retry with the same key mints no second instance', async () => {
+    // The route's own service seam: the REAL createApproval commits the instance, then the call fails the way a
+    // post-commit step can (a plain error, no 4xx status).
+    const real = new ApprovalProductService()
+    const failingApp = express()
+    failingApp.use(express.json())
+    failingApp.use((req, _res, next) => {
+      ;(req as { user?: unknown }).user = { id: INIT, roles: ['member'], perms: [] }
+      next()
+    })
+    failingApp.use(createSheetApprovalLaunchRoutes({
+      approvalProductService: {
+        createApproval: async (request, actor) => {
+          await real.createApproval(request, actor)
+          throw new Error('post-commit failure')
+        },
+      },
+    }))
+    const key = `k-unverified-${TS}`
+    const body = { templateId: parallelTid, rowIds: [ROW_4], clientRequestId: key }
+    const before = await instanceCount(parallelTid)
+    const failed = await request(failingApp).post(`/api/sheets/${SHEET}/approval-launches`).send(body)
+    expect(failed.status).toBe(502)
+    expect(failed.body.error.code).toBe('SHEET_APPROVAL_LAUNCH_CREATE_UNVERIFIED')
+    expect(await instanceCount(parallelTid)).toBe(before + 1)
+    expect(await launchCount('client_request_id = $2 AND approval_instance_id IS NULL', [key])).toBe(1)
+    as(INIT)
+    const retried = await launch(body)
+    expect(retried.status).toBe(409)
+    expect(retried.body.error.code).toBe('SHEET_APPROVAL_LAUNCH_IN_FLIGHT')
+    expect(await instanceCount(parallelTid)).toBe(before + 1)
   })
 
   test('L15 body validation: empty rows / unknown keys / non-uuid template → 400', async () => {

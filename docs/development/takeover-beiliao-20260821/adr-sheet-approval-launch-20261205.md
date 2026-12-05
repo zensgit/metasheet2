@@ -16,7 +16,7 @@
 `createApproval` 自己开连接和事务；表单含 record-link 时，它还会取与本模块相同的行级 advisory 锁和 `meta_records FOR UPDATE`。如果跨它持有事务或锁，可能互相等待且 PG 检测不到；外层 COMMIT 失败时，重试还会造出第二个实例。所以沿用自动化桥和记录送审的样板：
 
 - A. 一个短事务：先按 record-link 建单的顺序加锁（base → sheet → 发起人权限行 → 表授权 → 行 advisory + `FOR UPDATE`）。在锁内只经 DB 复读表可读、行是否存在、行级拒读；关联行加 `FOR SHARE`。然后 `INSERT … ON CONFLICT ON CONSTRAINT uniq_sheet_approval_launches_request DO NOTHING` 写入占位行和行集合，提交。任何拒绝都整体回滚，不留残留。
-- B. 不持有事务或锁，调用 `createApproval`（`formData: {}`）。失败就删除占位，同一 clientRequestId 可以重试。
+- B. 不持有事务或锁，调用 `createApproval`（`formData: {}`）。只有明确的拒绝（4xx，发生在它 COMMIT 之前）才删除占位，同一 clientRequestId 可以重试。其他失败可能发生在 COMMIT 之后（投影、提交后事件、返回前的读取都可能报 500），实例可能已经建成，所以保留占位，返回 502 `SHEET_APPROVAL_LAUNCH_CREATE_UNVERIFIED`。
 - C. 由占位的唯一持有者用一条 UPDATE 写入实例 id 和冻结信息。
 - 重放：两个同 key 请求都会走到 INSERT，只有一个插入成功。另一个读赢家的那行，最多等 5 秒等赢家完成 C，然后返回同一个 `{launchId, instanceId}`（200 + `replayed:true`）。只有发起人、模板和行集合都相同才算重放；否则返回 409 `SHEET_APPROVAL_LAUNCH_KEY_CONFLICT`，不会把别人的批次交出去。
 
@@ -34,7 +34,7 @@
 
 ## 5. 已知窗口
 
-如果 B 已提交、C 还没写入时进程崩溃，实例已经存在，但没有批次指向它，占位一直停在在途状态。同 key 重试会得到 409 IN_FLIGHT。这里故意不做 TTL 回收：回收会造出重复实例。彻底关闭这个窗口需要让 `createApproval` 接受调用方事务，本片不改该文件。
+如果 B 已提交、C 还没写入时进程崩溃，或者 B 在提交后才报错，实例已经存在，但没有批次指向它，占位一直停在在途状态。同 key 重试会得到 409 IN_FLIGHT。这里故意不做 TTL 回收：回收会造出重复实例。彻底关闭这个窗口需要让 `createApproval` 接受调用方事务，本片不改该文件。
 
 ## 6. 绕过面声明（S2 必须做到）
 
