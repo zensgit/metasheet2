@@ -12,6 +12,9 @@
 // prints the base URL, host, port or token. "The server's own" is proven by X-Request-ID: each
 // request sends a fresh id and only an exact echo counts, so a WAF's JSON block page does not pass.
 // Without a token check 5 cannot reach the JSON 404 (the JWT gate answers 401 first): WARN.
+// With a token check 5 passes only on HTTP 404 + the echoed X-Request-ID + a compact JSON body
+// with error.code NOT_FOUND (#7087 review), and every run ends with a SIGNOFF line that is PASS
+// only when the run had a token and checks 1-5 each printed PASS: fail=0 is not a sign-off.
 
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -157,6 +160,15 @@ function summaryOf(stdout) {
   return fields
 }
 
+/** The SIGNOFF line, which must be the last line of every run (after SUMMARY). */
+function signoffOf(stdout) {
+  const outputLines = stdout.split(/\r?\n/).filter((line) => line.trim() !== '')
+  const last = outputLines[outputLines.length - 1] ?? ''
+  assert.match(last, /^SIGNOFF checks1-5=(PASS auth=token|NOT_MET auth=(anonymous|token) not_pass=(none|[1-5](,[1-5])*))$/, `the run must end with a SIGNOFF line, got: ${last}`)
+  assert.ok(outputLines[outputLines.length - 2]?.startsWith('SUMMARY '), 'SIGNOFF comes right after SUMMARY')
+  return last
+}
+
 /** Values-free: no address of any kind, no host, no port, no token. */
 function assertNoSecrets(output, { baseUrl, token = TOKEN }) {
   assert.ok(!output.includes(baseUrl), 'the base URL must not be printed')
@@ -201,6 +213,7 @@ for (const runner of runners) {
       assert.equal(summary.exit, 0)
       assert.equal(summary.pass, lines.length)
       assert.ok(!result.stdout.includes('FAIL '), 'a healthy run prints no FAIL line')
+      assert.equal(signoffOf(result.stdout), 'SIGNOFF checks1-5=PASS auth=token')
       assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
     })
   })
@@ -236,6 +249,7 @@ for (const runner of runners) {
       const summary = summaryOf(result.stdout)
       assert.equal(summary.fail, 5)
       assert.equal(summary.exit, 1)
+      assert.equal(signoffOf(result.stdout), 'SIGNOFF checks1-5=NOT_MET auth=token not_pass=1,2,3,4,5')
       assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
     })
   })
@@ -264,6 +278,8 @@ for (const runner of runners) {
       assert.equal(summary.skip, 1)
       assert.equal(summary.exit, 0)
       assert.match(result.stdout, /auth=anonymous/)
+      // fail=0 and exit 0, but an anonymous run never signs off: check 5 is a WARN.
+      assert.equal(signoffOf(result.stdout), 'SIGNOFF checks1-5=NOT_MET auth=anonymous not_pass=5')
       assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
     })
   })
@@ -289,11 +305,15 @@ for (const runner of runners) {
       const summary = summaryOf(result.stdout)
       assert.equal(summary.fail, 3)
       assert.equal(summary.exit, 1)
+      assert.equal(signoffOf(result.stdout), 'SIGNOFF checks1-5=NOT_MET auth=token not_pass=1,2,3')
       assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
     })
   })
 
-  test(`${runner.name}: a WAF JSON block page without X-Request-ID is a WARN on 1-3, never a PASS`, options, async () => {
+  // The delivery checklist used to sign off on fail=0. This scenario is why it no longer does: a
+  // WAF JSON block page without X-Request-ID leaves checks 1-3 at WARN, the run still ends fail=0 /
+  // exit 0, and only the SIGNOFF line (checks 1-5 each PASS, with a token) says "not accepted".
+  test(`${runner.name}: a WAF JSON block page without X-Request-ID is a WARN on 1-3 and fail=0, but SIGNOFF is NOT_MET`, options, async () => {
     await withFixture('wafjsonnoid', ({ baseUrl }) => {
       const result = runSelfCheck(runner, baseUrl)
       const lines = checkLines(result.stdout)
@@ -304,9 +324,12 @@ for (const runner of runners) {
         assert.equal(hintAfter(result.stdout, id), '5')
       }
       assert.equal(lineFor(lines, 4).verdict, 'PASS')
+      assert.equal(lineFor(lines, 5).verdict, 'PASS')
       const summary = summaryOf(result.stdout)
       assert.equal(summary.fail, 0)
+      assert.equal(summary.exit, 0)
       assert.equal(summary.warn, 4, 'checks 1-3 plus the request-id census')
+      assert.equal(signoffOf(result.stdout), 'SIGNOFF checks1-5=NOT_MET auth=token not_pass=1,2,3', 'fail=0 is not a sign-off')
       assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
     })
   })
@@ -342,6 +365,7 @@ for (const runner of runners) {
       }
       const summary = summaryOf(result.stdout)
       assert.deepEqual(summary, { pass: 0, fail: 1, warn: 0, skip: 7, exit: 1 })
+      assert.equal(signoffOf(result.stdout), 'SIGNOFF checks1-5=NOT_MET auth=token not_pass=1,2,3,4,5')
       // The Location header is never followed or echoed.
       assert.ok(!result.stdout.includes('fixture.invalid'), 'the redirect target must not be printed')
       assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
@@ -361,6 +385,7 @@ for (const runner of runners) {
       if (baseUrl) {
         assertExitCode(result, 0, `${runner.name} [::1] selftest`)
         assert.equal(summaryOf(result.stdout).pass, 8)
+        assert.equal(signoffOf(result.stdout), 'SIGNOFF checks1-5=PASS auth=token')
         assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
       }
     }, { host: '::1' })
@@ -387,11 +412,11 @@ for (const runner of runners) {
     })
   })
 
-  test(`${runner.name}: a missing X-Request-ID is a WARN, never a FAIL`, options, async () => {
+  test(`${runner.name}: a missing X-Request-ID is a WARN on 1-4 and 6, and fails the token check 5`, options, async () => {
     await withFixture('noheader', ({ baseUrl }) => {
       const result = runSelfCheck(runner, baseUrl)
       const lines = checkLines(result.stdout)
-      assertExitCode(result, 0, `${runner.name} noheader`)
+      assertExitCode(result, 1, `${runner.name} noheader`)
       assert.equal(lineFor(lines, 6).verdict, 'WARN')
       assert.equal(lineFor(lines, 0).verdict, 'PASS')
       // JSON with no id cannot be attributed to the server: 1-4 WARN with the item 5 hint.
@@ -400,10 +425,88 @@ for (const runner of runners) {
         assert.equal(lineFor(lines, id).reason, 'reached_json_without_request_id')
         assert.equal(hintAfter(result.stdout, id), '5')
       }
+      // With a token check 5 accepts only the server's own 404: an unattributable one is a FAIL.
+      assert.equal(lineFor(lines, 5).verdict, 'FAIL')
+      assert.equal(lineFor(lines, 5).reason, 'request_id_missing')
+      assert.equal(hintAfter(result.stdout, 5), '3')
       const summary = summaryOf(result.stdout)
-      assert.equal(summary.fail, 0)
+      assert.equal(summary.fail, 1)
       assert.equal(summary.warn, 5)
-      assert.equal(summary.exit, 0)
+      assert.equal(summary.exit, 1)
+      assert.equal(signoffOf(result.stdout), 'SIGNOFF checks1-5=NOT_MET auth=token not_pass=1,2,3,4,5')
+    })
+  })
+
+  // #7087 review: with a token check 5 used to PASS on the NOT_FOUND code alone. Each rewrite below
+  // was reported as a false PASS in all three shells; each must now FAIL check 5 (item 3) while
+  // checks 0-4 stay PASS, so the FAIL is attributable to the error envelope alone.
+  function assertCheck5RewriteFails(result, label, { status, reason }) {
+    const lines = checkLines(result.stdout)
+    assertExitCode(result, 1, label)
+    for (const id of [0, 1, 2, 3, 4]) {
+      assert.equal(lineFor(lines, id).verdict, 'PASS', `${label}: check ${id} is untouched by the rewrite`)
+    }
+    const check5 = lineFor(lines, 5)
+    assert.equal(check5.verdict, 'FAIL', `${label}: check 5 must not PASS (${check5.reason})`)
+    assert.equal(check5.status, status)
+    assert.equal(check5.reason, reason)
+    assert.equal(hintAfter(result.stdout, 5), '3')
+    const summary = summaryOf(result.stdout)
+    assert.equal(summary.fail, 1)
+    assert.equal(summary.exit, 1)
+    assert.equal(signoffOf(result.stdout), 'SIGNOFF checks1-5=NOT_MET auth=token not_pass=5')
+    return lines
+  }
+
+  test(`${runner.name}: with a token, a NOT_FOUND body on HTTP 200 fails check 5`, options, async () => {
+    await withFixture('envelope200', ({ baseUrl }) => {
+      const result = runSelfCheck(runner, baseUrl)
+      assertCheck5RewriteFails(result, `${runner.name} envelope200`, { status: 200, reason: 'unexpected_status_200' })
+      assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
+    })
+  })
+
+  test(`${runner.name}: with a token, a 404 carrying a replaced X-Request-ID fails check 5 as another hop`, options, async () => {
+    await withFixture('envelopeid', ({ baseUrl }) => {
+      const result = runSelfCheck(runner, baseUrl)
+      const lines = assertCheck5RewriteFails(result, `${runner.name} envelopeid`, { status: 404, reason: 'answered_by_other_hop_request_id_mismatch' })
+      assert.match(result.stdout, /^HINT item 3 -> .*another hop answered instead of the server\)$/m)
+      assert.equal(lineFor(lines, 6).reason, 'x_request_id_present_but_rewritten')
+      assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
+    })
+  })
+
+  test(`${runner.name}: with a token, a padded or re-serialized 404 body fails check 5 (compact JSON only)`, options, async () => {
+    // 20 trailing spaces (the reported rewrite), line breaks + indentation, one space between
+    // tokens. The healthy run proves a space INSIDE a string value ("API route not found") passes.
+    for (const mode of ['envelopepad', 'envelopepretty', 'envelopespace']) {
+      await withFixture(mode, ({ baseUrl }) => {
+        const result = runSelfCheck(runner, baseUrl)
+        assertCheck5RewriteFails(result, `${runner.name} ${mode}`, { status: 404, reason: 'body_not_compact_json' })
+        assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
+      })
+    }
+  })
+
+  test(`${runner.name}: a rejected token fails check 5 instead of warning, and does not ask for a token`, options, async () => {
+    const rejected = 'fixture-token-the-server-rejects'
+    await withFixture('healthy', ({ baseUrl }) => {
+      const result = runSelfCheck(runner, baseUrl, { token: rejected })
+      const lines = checkLines(result.stdout)
+      assertExitCode(result, 1, `${runner.name} rejected token`)
+      for (const id of [1, 2, 3, 4]) {
+        assert.equal(lineFor(lines, id).verdict, 'PASS', `check ${id}: the server's own 401 still proves the transport`)
+      }
+      const check5 = lineFor(lines, 5)
+      assert.equal(check5.verdict, 'FAIL')
+      assert.equal(check5.status, 401)
+      assert.equal(check5.reason, '404_not_exercised_token_rejected')
+      assert.equal(hintAfter(result.stdout, 5), '3')
+      assert.match(result.stdout, /^HINT item 3 -> .*rerun with a valid session token\)$/m)
+      assert.ok(!/^NOTE check 5 /m.test(result.stdout), 'the "set the token" NOTE is for anonymous runs only')
+      assert.equal(lineFor(lines, 7).verdict, 'FAIL')
+      assert.equal(signoffOf(result.stdout), 'SIGNOFF checks1-5=NOT_MET auth=token not_pass=5')
+      assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl, token: rejected })
     })
   })
 
@@ -442,6 +545,36 @@ test('the delivery bundle carries both self-check scripts next to the other oper
   for (const name of ['multitable-onprem-network-selfcheck.sh', 'multitable-onprem-network-selfcheck.ps1']) {
     assert.ok(bundle.includes(name), `the delivery bundle must copy ${name} into ops/`)
   }
+})
+
+// #7087 review: the delivery checklist used to sign off on `fail=0`, which a JSON block page
+// without X-Request-ID satisfies (checks 1-3 WARN). Pin the replacement rule in both documents: a
+// token run on each path, checks 1-5 each PASS, the SIGNOFF line, and the full output as evidence.
+test('the delivery checklist and section 9b sign off on checks 1-5 each PASS with a token, not on fail=0', () => {
+  const read = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), 'utf8').replace(/\r\n/g, '\n')
+  const checklist = read('docs/deployment/multitable-onprem-customer-delivery-checklist-20260319.md')
+  const easyStart = read('docs/deployment/multitable-windows-onprem-easy-start-20260319.md')
+  const signoffLine = 'SIGNOFF checks1-5=PASS auth=token'
+
+  const signOff = checklist.slice(checklist.indexOf('Network / gateway sign-off'), checklist.indexOf('Default operator evidence'))
+  assert.ok(signOff.length > 0, 'the checklist keeps its network / gateway sign-off block')
+  assert.ok(!/shows `fail=0` in its `SUMMARY` line/.test(signOff), 'fail=0 in SUMMARY is no longer the sign-off condition')
+  assert.ok(!/Attach both `SUMMARY` lines/.test(signOff), 'the SUMMARY line alone is no longer the evidence')
+  assert.match(signOff, /customer LAN path/)
+  assert.match(signOff, /server \/ direct path/)
+  assert.equal(signOff.split(signoffLine).length - 1, 2, 'both the LAN and the server run must end in the SIGNOFF PASS line')
+  assert.match(signOff, /with\s+`MULTITABLE_SELFCHECK_TOKEN` set/)
+  assert.match(signOff, /checks 1, 2, 3, 4 and 5\s+individually/)
+  assert.match(signOff, /even when `SUMMARY` shows `fail=0`/)
+  assert.match(signOff, /\*\*full output\*\*/)
+  assert.match(signOff, /not only the `SUMMARY` line/)
+
+  const section9b = easyStart.slice(easyStart.indexOf('### 9b)'), easyStart.indexOf('## 9) Open the app'))
+  assert.ok(section9b.includes(signoffLine), 'section 9b documents the SIGNOFF PASS line')
+  assert.match(section9b, /\*\*`fail=0` is not a sign-off\*\*/)
+  assert.match(section9b, /\*\*Padding rule:\*\*/)
+  assert.match(section9b, /answered_by_other_hop_request_id_mismatch/)
+  assert.match(section9b, /body_not_compact_json/)
 })
 
 // Neither script may depend on Node: the whole point of the rewrite is that a customer Windows

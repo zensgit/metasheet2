@@ -249,8 +249,10 @@ function assertParallelWorkflow(doc) {
         // install-client subtests move it 140 -> 150. The P3 counts suite moves it 150 -> 151. The on-prem network
         // self-check suite (#6868; 7 per shell runner x bash/pwsh-7/PowerShell-5.1 + 5 file-level pins) moves it 151 -> 177;
         // its review fixes (request-id attribution, anonymous check 5 WARN, health redirect, [::1] self-test; 12 per
-        // shell runner + the same 5 pins) move it 177 -> 192.
-        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=192\n'
+        // shell runner + the same 5 pins) move it 177 -> 192. The #7087 review fixes (strict check 5:
+        // HTTP 200 / replaced X-Request-ID / padded body / rejected token; 16 per shell runner + 6 pins
+        // with the sign-off doc pin) move it 192 -> 205.
+        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=205\n'
         assert.equal(step.run.split(reviewed).length - 1, 1, 'The scripts/ops subtest count must be the reviewed exact count, once')
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }

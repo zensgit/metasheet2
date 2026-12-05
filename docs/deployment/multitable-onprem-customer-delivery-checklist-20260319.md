@@ -170,15 +170,24 @@ sections 9a and 9b):
 - [ ] Error responses are not rewritten to HTML and are not padded with NUL bytes or whitespace.
 - [ ] `/socket.io` and large uploads (xlsx import, attachments) are not truncated or throttled.
 - [ ] `X-Request-ID` is passed through in both directions.
-- [ ] 网关放行 + 自检通过: `multitable-onprem-network-selfcheck.ps1` (Windows PowerShell 5.1) or
-      `.sh` (bash + curl) run from the client LAN shows `fail=0` in its `SUMMARY` line, and the
-      same run on the server itself is also `fail=0`. Attach both `SUMMARY` lines (they carry no
-      host, address or token).
-- [ ] At least the LAN run was made with `MULTITABLE_SELFCHECK_TOKEN` set, so check 5 reached the
-      JSON `404` and shows PASS. An anonymous run leaves check 5 at WARN
-      (`404_not_exercised_without_token`) and does not accept the error-page item.
-- [ ] Any remaining `WARN` (for example a stripped `X-Request-ID`, or checks 1-4 at
-      `reached_json_without_request_id`) is recorded here with the request id and the time, for
+- [ ] 网关放行 + 自检通过 — customer LAN path: `multitable-onprem-network-selfcheck.ps1`
+      (Windows PowerShell 5.1) or `.sh` (bash + curl), run from a machine in the client LAN **with
+      `MULTITABLE_SELFCHECK_TOKEN` set**, prints `PASS` on each of checks 1, 2, 3, 4 and 5
+      individually, and its last line is exactly `SIGNOFF checks1-5=PASS auth=token`. A `WARN`,
+      `SKIP` or `FAIL` on any of checks 1-5 does not sign off, **even when `SUMMARY` shows `fail=0`
+      and the exit code is 0**: a gateway's JSON block page without `X-Request-ID` leaves checks 1-3
+      at WARN with `fail=0`, and an anonymous run leaves check 5 at WARN. `SUMMARY` must also show
+      `fail=0` (checks 0 and 7 did not fail).
+- [ ] 同上 — server / direct path: the same run, with the token, on the server itself (or through a
+      tunnel that bypasses the gateway) meets the same rule: checks 1-5 each `PASS`,
+      `SIGNOFF checks1-5=PASS auth=token`, `fail=0`.
+- [ ] Evidence: the **full output** of both runs is attached — every line from
+      `multitable-onprem-network-selfcheck mode=... auth=token` down to `SIGNOFF`, including each
+      check line and each `HINT` / `NOTE` line, not only the `SUMMARY` line. The output is
+      values-free (no host, address, port or token), so it is attached as printed; label each
+      run "LAN" or "server" and note the time.
+- [ ] Any remaining `WARN` outside checks 1-5 (for example check 6 for a stripped or replaced
+      `X-Request-ID` on another response) is recorded here with the request id and the time, for
       the network administrator.
 
 Default operator evidence to collect before final sign-off:

@@ -22,6 +22,18 @@
 # before routing, so check 5 is then a WARN (404_not_exercised_without_token). Full acceptance of
 # section 9a item 3 needs a run with the token.
 #
+# CHECK 5 PASS RULE: HTTP 404, a JSON content type, a response X-Request-ID equal to the id sent,
+# error.code NOT_FOUND, and a body that is exactly what the server's JSON.stringify sends (see
+# body_is_compact_json_object). Anything else is a FAIL, with one exception: an anonymous run that
+# gets the login gate's clean 401 UNAUTHORIZED is a WARN. With a token, a 401 is a FAIL.
+#
+# SIGNOFF: the last line of every run is one of
+#   SIGNOFF checks1-5=PASS auth=token
+#   SIGNOFF checks1-5=NOT_MET auth=<anonymous|token> not_pass=<ids|none>
+# It is PASS only when the run had a token and checks 1, 2, 3, 4 and 5 each printed PASS. fail=0
+# alone is not a sign-off: a JSON block page without X-Request-ID leaves checks 1-3 at WARN with
+# fail=0. The SIGNOFF line does not change the exit code.
+#
 # Redirects are never followed. A 3xx on check 0 stops the run (checks 1-7 SKIP) with a HINT to
 # rerun with the address the browser ends up on: following it would test a different address.
 #
@@ -40,6 +52,7 @@
 #
 # Output: one line per check
 #   PASS|FAIL|SKIP|WARN <id> <name> status=<code> <reason>
+# followed at the end by the SUMMARY line and the SIGNOFF line (above),
 # where status=0 means "no HTTP response arrived". A FAIL (and a WARN on checks 1-5) is followed
 # by a HINT line naming the numbered item in the "网络/网关要求" (network / gateway requirements)
 # section of
@@ -83,6 +96,8 @@ SUMMARY_PRINTED=0
 HEALTH_HAD_RESPONSE=0
 HEALTH_REDIRECTED=0
 CHECK5_NOT_EXERCISED=0
+# Verdict per check id (index = id), read by the SIGNOFF line.
+CHECK_VERDICTS=()
 
 # Request-id census: every request this run sent, and the X-Request-ID each response carried.
 SENT_IDS=()
@@ -112,6 +127,8 @@ Usage: multitable-onprem-network-selfcheck.sh --base-url <url>
 Optional: MULTITABLE_SELFCHECK_TOKEN=<token> in the environment enables check 7 (one
 authenticated business-path GET) and lets check 5 reach the JSON 404 (without it check 5 is a
 WARN). The token is never printed.
+
+The last line is SIGNOFF checks1-5=PASS|NOT_MET: PASS needs a token and checks 1-5 each PASS.
 
 Exit code: 0 = no FAIL, 1 = at least one FAIL, 2 = usage error.
 EOF
@@ -273,6 +290,41 @@ body_is_json_shape() {
   return 1
 }
 
+# PADDING RULE for check 5, applied identically by the PowerShell script: the body must be one
+# compact JSON object, the shape JSON.stringify produces:
+#   - first byte '{' and last byte '}' (no BOM, nothing before or after the object);
+#   - no CR, LF or TAB byte anywhere (JSON.stringify escapes those inside strings);
+#   - no space byte outside a JSON string (a space inside a string value is content).
+# NUL bytes and bodies of MAX_ERROR_BODY_BYTES or more are rejected before this runs.
+body_is_compact_json_object() {
+  local file="$1" total stripped first last
+  total="$(wc -c < "$file" 2>/dev/null | tr -d '[:space:]')"
+  stripped="$(tr -d '\r\n\t' < "$file" 2>/dev/null | wc -c | tr -d '[:space:]')"
+  [[ -n "$total" && "$total" == "$stripped" ]] || return 1
+  first="$(od -An -tx1 -N1 -v "$file" 2>/dev/null | tr -d ' \n')"
+  last="$(tail -c 1 "$file" 2>/dev/null | od -An -tx1 -v 2>/dev/null | tr -d ' \n')"
+  [[ "$first" == '7b' && "$last" == '7d' ]] || return 1
+  LC_ALL=C awk '
+    BEGIN { in_string = 0; escaped = 0; bad = 0 }
+    {
+      n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (in_string) {
+          if (escaped) escaped = 0
+          else if (c == "\\") escaped = 1
+          else if (c == "\"") in_string = 0
+        } else if (c == "\"") {
+          in_string = 1
+        } else if (c == " ") {
+          bad = 1
+          exit
+        }
+      }
+    }
+    END { exit (bad || in_string) ? 1 : 0 }' "$file" 2>/dev/null
+}
+
 header_value() {
   local name_lc
   name_lc="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
@@ -370,6 +422,7 @@ probe() {
 record() {
   local id="$1" name="$2" verdict="$3" status="$4" reason="$5"
   printf '%s %s %s status=%s %s\n' "$verdict" "$id" "$name" "$status" "$reason"
+  CHECK_VERDICTS[$id]="$verdict"
   case "$verdict" in
     PASS) PASS_COUNT=$((PASS_COUNT + 1)) ;;
     FAIL) FAIL_COUNT=$((FAIL_COUNT + 1)) ;;
@@ -541,39 +594,53 @@ check_5_error_envelope() {
       reason="body_padded_${size}_bytes"
     elif ! body_is_json_shape "$PROBE_BODY_FILE"; then
       reason='body_not_json'
+    elif ! body_is_compact_json_object "$PROBE_BODY_FILE"; then
+      # Trailing / leading whitespace, a BOM, line breaks or spaces between tokens: the server's
+      # own body is a single JSON.stringify line, so any of these was added on the way.
+      reason='body_not_compact_json'
     else
       code="$(error_code_of "$PROBE_BODY_FILE")"
-      case "$code" in
-        NOT_FOUND)
-          verdict='PASS'
-          if ((PROBE_STATUS == 404)); then
-            reason="error_envelope_${code}_${PROBE_STATUS}"
-          else
-            reason="error_envelope_${code}_status_${PROBE_STATUS}"
-          fi
-          ;;
-        UNAUTHORIZED)
-          # The global JWT gate answers 401 before routing, so without an accepted token the JSON
-          # 404 this check exists for (the response a field gateway rewrote) is never produced.
-          # The 401 arriving as clean JSON is worth something, but item 3 is not proven: WARN.
-          verdict='WARN'
-          CHECK5_NOT_EXERCISED=1
-          if [[ -z "$TOKEN" ]]; then
-            reason='404_not_exercised_without_token'
-          else
-            reason='404_not_exercised_token_rejected'
-          fi
-          ;;
-        '') reason='error_code_missing' ;;
-        *) reason="error_code_${code}" ;;
-      esac
+      if [[ -z "$TOKEN" && "$PROBE_STATUS" == '401' && "$code" == 'UNAUTHORIZED' ]]; then
+        # The global JWT gate answers 401 before routing, so without a token the JSON 404 this
+        # check exists for (the response a field gateway rewrote) is never produced. The 401
+        # arriving as clean JSON is worth something, but item 3 is not proven: WARN.
+        verdict='WARN'
+        CHECK5_NOT_EXERCISED=1
+        reason='404_not_exercised_without_token'
+      elif [[ -n "$PROBE_RESP_ID" && "$PROBE_RESP_ID" != "$PROBE_REQ_ID" ]]; then
+        reason='answered_by_other_hop_request_id_mismatch'
+      elif [[ -z "$PROBE_RESP_ID" ]]; then
+        reason='request_id_missing'
+      elif [[ "$PROBE_STATUS" == '401' && "$code" == 'UNAUTHORIZED' ]]; then
+        reason='404_not_exercised_token_rejected'
+      elif [[ "$PROBE_STATUS" != '404' ]]; then
+        reason="unexpected_status_${PROBE_STATUS}"
+      elif [[ "$code" == 'NOT_FOUND' ]]; then
+        verdict='PASS'
+        reason="error_envelope_${code}_${PROBE_STATUS}"
+      elif [[ -z "$code" ]]; then
+        reason='error_code_missing'
+      else
+        reason="error_code_${code}"
+      fi
     fi
   else
     reason="$PROBE_RESULT"
   fi
   record 5 'json-error-envelope' "$verdict" "$PROBE_STATUS" "$reason"
   if [[ "$verdict" == 'FAIL' ]]; then
-    hint 3
+    case "$reason" in
+      answered_by_other_hop_request_id_mismatch)
+        printf 'HINT item 3 -> see %s (the JSON came back with a different X-Request-ID: another hop answered instead of the server)\n' "$DOC_ANCHOR"
+        ;;
+      request_id_missing)
+        printf 'HINT item 3 -> see %s (the JSON came back without X-Request-ID, so nothing proves the server answered; see item 5 too)\n' "$DOC_ANCHOR"
+        ;;
+      404_not_exercised_token_rejected)
+        printf 'HINT item 3 -> see %s (the server rejected %s, so the JSON 404 was not reached: rerun with a valid session token)\n' "$DOC_ANCHOR" "$TOKEN_ENV_NAME"
+        ;;
+      *) hint 3 ;;
+    esac
   elif [[ "$verdict" == 'WARN' ]]; then
     printf 'HINT item 3 -> see %s (the 401 came back as clean JSON, but the JSON 404 path is only reached with an accepted token: full acceptance of item 3 needs a run with %s set)\n' "$DOC_ANCHOR" "$TOKEN_ENV_NAME"
   fi
@@ -666,6 +733,25 @@ print_summary() {
   fi
   printf 'SUMMARY pass=%s fail=%s warn=%s skip=%s exit=%s\n' \
     "$PASS_COUNT" "$FAIL_COUNT" "$WARN_COUNT" "$SKIP_COUNT" "$code"
+  print_signoff
+}
+
+# The delivery-checklist sign-off condition, machine-checkable: a run with a token in which checks
+# 1-5 each printed PASS. A WARN, SKIP, FAIL or missing line on any of them is NOT_MET, whatever the
+# SUMMARY counts say.
+print_signoff() {
+  local auth_state='anonymous' id not_pass=''
+  [[ -n "$TOKEN" ]] && auth_state='token'
+  for id in 1 2 3 4 5; do
+    if [[ "${CHECK_VERDICTS[$id]:-}" != 'PASS' ]]; then
+      not_pass="${not_pass:+${not_pass},}${id}"
+    fi
+  done
+  if [[ -z "$not_pass" && "$auth_state" == 'token' ]]; then
+    printf 'SIGNOFF checks1-5=PASS auth=token\n'
+  else
+    printf 'SIGNOFF checks1-5=NOT_MET auth=%s not_pass=%s\n' "$auth_state" "${not_pass:-none}"
+  fi
 }
 
 cleanup() {

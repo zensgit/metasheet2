@@ -265,7 +265,19 @@ Check 5 is the exception. The server's login gate answers `401` for every unknow
 before routing, so without a token the JSON `404` that a field gateway was seen rewriting is never
 produced: an anonymous check 5 is a WARN (`404_not_exercised_without_token`), and the run prints a
 `NOTE` above `SUMMARY`. **Full acceptance of 9a item 3 needs one run with
-`MULTITABLE_SELFCHECK_TOKEN` set**, where check 5 must answer JSON `404` `NOT_FOUND`.
+`MULTITABLE_SELFCHECK_TOKEN` set**, where check 5 PASSes only when all of these hold:
+
+- HTTP status `404` (a `NOT_FOUND` body on `200`, or any other status, is a FAIL);
+- the response `X-Request-ID` equals the id the script sent (a different id means another hop
+  answered: FAIL `answered_by_other_hop_request_id_mismatch`; no id: FAIL `request_id_missing`);
+- a JSON `Content-Type`, `error.code` `NOT_FOUND`, and an unpadded body. **Padding rule:** the body
+  must be one compact JSON object exactly as the server's `JSON.stringify` sends it — first byte
+  `{`, last byte `}` (no BOM, nothing before or after), no NUL, CR, LF or TAB byte anywhere, no space
+  outside a JSON string, and under 4096 bytes. Trailing spaces, line breaks, indentation or a space
+  between tokens are FAIL `body_not_compact_json`.
+
+With a token, a `401` means the token was rejected: check 5 FAILs
+(`404_not_exercised_token_rejected`) instead of warning; rerun with a valid session token.
 
 Redirects are never followed, because following one would test a different address than the one
 given. If `GET /api/health` answers a `3xx` (typically `http` redirecting to `https`), check 0
@@ -279,10 +291,10 @@ URL to `http://127.0.0.1` and refuses any non-loopback address (`127.0.0.1`, `lo
 
 #### Reading the result
 
-Each check prints one line, and the run ends with a pasteable summary:
+Each check prints one line, and the run ends with a pasteable `SUMMARY` line and a `SIGNOFF` line:
 
 ```text
-multitable-onprem-network-selfcheck mode=live auth=anonymous
+multitable-onprem-network-selfcheck mode=live auth=token
 PASS 0 health status=200 health_json_2xx
 FAIL 1 native-delete status=0 no_response_connection_reset
 HINT item 1 -> see docs/deployment/multitable-windows-onprem-easy-start-20260319.md section 9a (network / gateway requirements)
@@ -290,10 +302,23 @@ PASS 2 post-script-body status=404 post_reached_server_status_404_json
 PASS 3 post-sql-body status=404 post_reached_server_status_404_json
 PASS 4 patch-transport status=404 patch_reached_server_status_404_json
 PASS 5 json-error-envelope status=404 error_envelope_NOT_FOUND_404
-SKIP 7 business-path-auth-me status=0 no_token_supplied
-PASS 6 request-id-passthrough status=0 x_request_id_echoed
-SUMMARY pass=7 fail=1 warn=0 skip=1 exit=1
+PASS 7 business-path-auth-me status=200 authenticated_json_200
+WARN 6 request-id-passthrough status=0 x_request_id_missing_on_1_of_7_responses
+SUMMARY pass=6 fail=1 warn=1 skip=0 exit=1
+SIGNOFF checks1-5=NOT_MET auth=token not_pass=1
 ```
+
+The `SIGNOFF` line is the delivery sign-off condition in machine-checkable form. It reads
+`SIGNOFF checks1-5=PASS auth=token` only when the run had `MULTITABLE_SELFCHECK_TOKEN` set **and**
+checks 1, 2, 3, 4 and 5 each printed `PASS`; otherwise it reads
+`SIGNOFF checks1-5=NOT_MET auth=<anonymous|token> not_pass=<check ids, or none>`. It does not change
+the exit code. **`fail=0` is not a sign-off**: a gateway's JSON block page without `X-Request-ID`
+leaves checks 1-3 at WARN, and an anonymous run leaves check 5 at WARN, while `SUMMARY` still says
+`fail=0` and the exit code is 0. The delivery checklist
+(`docs/deployment/multitable-onprem-customer-delivery-checklist-20260319.md` §7) signs off only on
+a token run from the customer LAN **and** a token run on the server / direct path that each end in
+`SIGNOFF checks1-5=PASS auth=token` with `fail=0`, and keeps the full output of both runs (every
+line, not only `SUMMARY`) as evidence.
 
 Check 6 is printed last because it reads the `X-Request-ID` of every response the run received.
 `HINT item N` points at item N of section 9a: item 1 for a `DELETE` or `PATCH` that was reset or
@@ -314,7 +339,7 @@ error (bad arguments — nothing was checked).
 | 2 script body | A JSON POST whose body contains `<script>alert(1)</script>` reaches the server. |
 | 3 SQL body | Same, with `' OR 1=1; DROP TABLE x;--`. |
 | 4 patch | A native `PATCH` with a harmless body reaches the server. |
-| 5 JSON error envelope | With a token: an unknown `/api` path answers JSON `404` with `error.code` `NOT_FOUND`, no NUL bytes, no padding. Without a token only the login gate's `401` is reachable: WARN (still FAIL if that `401` is not clean JSON). |
+| 5 JSON error envelope | With a token: an unknown `/api` path answers HTTP `404`, echoes the request's own `X-Request-ID`, and carries a compact JSON body (padding rule above) with `error.code` `NOT_FOUND`; anything else FAILs. Without a token only the login gate's `401` is reachable: WARN (still FAIL if that `401` is not clean, compact JSON). |
 | 6 request id | Every response echoed the `X-Request-ID` it was sent. WARN if missing or changed: a gateway may strip or replace it, or the server predates it — a WARN never fails the run. |
 | 7 business path | Only with a token: `GET /api/auth/me` answers 200 JSON. SKIP means unverified, not passed. |
 
@@ -336,9 +361,15 @@ page.
 - **Only 6 says WARN** — worth reporting, not a blocker.
 - **5 says WARN `404_not_exercised_without_token`** — expected on an anonymous run; rerun once
   with `MULTITABLE_SELFCHECK_TOKEN` to accept item 3.
+- **5 fails with `unexpected_status_<code>`, `body_not_compact_json` or
+  `answered_by_other_hop_request_id_mismatch`** — the error envelope was rewritten on the way
+  (status changed, body padded or re-serialized, or another hop answered): item 3.
+- **5 fails with `404_not_exercised_token_rejected`** — the token was not accepted; rerun with a
+  valid session token.
 
-The output never contains the base URL, host, IP, port or token, so the `SUMMARY` line and the
-check lines can be pasted into a ticket as they are.
+The output never contains the base URL, host, IP, port or token, so the whole output (every check,
+`HINT`, `NOTE`, `SUMMARY` and `SIGNOFF` line) can be pasted into a ticket as it is — and for
+sign-off it must be, not only the `SUMMARY` line.
 
 ## 9) Open the app
 

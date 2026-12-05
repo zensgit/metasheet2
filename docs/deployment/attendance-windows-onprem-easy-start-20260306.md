@@ -139,10 +139,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File `
 bash scripts/ops/multitable-onprem-network-selfcheck.sh --base-url http://<你的服务器地址>
 ```
 
-每项检查打印一行 `PASS|FAIL|SKIP|WARN <项号> <名称> status=<状态码> <原因>`，最后一行
-`SUMMARY pass=.. fail=.. warn=.. skip=.. exit=..` 可以直接粘贴；输出不含地址和令牌。
+每项检查打印一行 `PASS|FAIL|SKIP|WARN <项号> <名称> status=<状态码> <原因>`，之后是
+`SUMMARY pass=.. fail=.. warn=.. skip=.. exit=..`，最后一行是
+`SIGNOFF checks1-5=PASS|NOT_MET auth=<anonymous|token> ...`；输出不含地址和令牌，可整段粘贴。
 在客户内网机器上跑一次、在服务器本机再跑一次（或加 `-SelfTest` / `--selftest` 跑回环地址）：
 只有内网路径 FAIL 的那几项就是网关拦截的项，把项号、时间和请求 id 交给网络管理员。
+
+交付签收不能只看 `fail=0`：两侧都要带令牌（环境变量 `MULTITABLE_SELFCHECK_TOKEN`）运行，
+第 1–5 项逐项 PASS、最后一行为 `SIGNOFF checks1-5=PASS auth=token`，并留存两次的完整逐项输出；
+细则见 `docs/deployment/multitable-onprem-customer-delivery-checklist-20260319.md` 与上面 9b 节。
 
 ## 6) 打开系统
 

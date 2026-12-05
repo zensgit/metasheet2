@@ -22,6 +22,14 @@
 //   redirect   the front door redirects everything (301 to an https address), the way an http
 //              listener in front of an https-only site does.
 //
+// Check-5 rewrites (#7087 review): a healthy server, except that the authenticated GET on the
+// reserved path (check 5's JSON 404) is altered on the way back. Checks 1-4 are untouched.
+//   envelope200     the NOT_FOUND body arrives with HTTP 200 instead of 404.
+//   envelopeid      the 404 arrives with a replaced X-Request-ID (another hop answered).
+//   envelopepad     the 404 body gets 20 trailing spaces (content-length adjusted).
+//   envelopepretty  the 404 body is re-serialized with line breaks and indentation.
+//   envelopespace   the 404 body gets one space after a colon, outside any string.
+//
 // SELFCHECK_FIXTURE_HOST picks the listen address (default 127.0.0.1; '::1' for the IPv6
 // loopback test). If it cannot listen there it prints {"error":"listen_failed"} and exits 0.
 //
@@ -60,8 +68,28 @@ function sendUnauthorized(req, res) {
   sendJson(req, res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: 'Missing Bearer token' } })
 }
 
+const NOT_FOUND_BODY = { ok: false, error: { code: 'NOT_FOUND', message: 'API route not found' } }
+
 function sendNotFound(req, res) {
-  sendJson(req, res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'API route not found' } })
+  sendJson(req, res, 404, NOT_FOUND_BODY)
+}
+
+// The check-5 rewrite modes: everything a strict check 5 must refuse, one rewrite at a time.
+function sendRewrittenNotFound(req, res) {
+  let status = 404
+  let payload = JSON.stringify(NOT_FOUND_BODY)
+  let requestId = requestIdFor(req)
+  if (mode === 'envelope200') status = 200
+  if (mode === 'envelopeid') requestId = `gw-${crypto.randomUUID()}`
+  if (mode === 'envelopepad') payload += ' '.repeat(20)
+  if (mode === 'envelopepretty') payload = JSON.stringify(NOT_FOUND_BODY, null, 2)
+  if (mode === 'envelopespace') payload = payload.replace('"ok":false', '"ok": false')
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'x-request-id': requestId,
+  })
+  res.end(payload)
 }
 
 // What the customer's gateway does to an error it does not like: an HTML page followed by NUL
@@ -183,6 +211,10 @@ const server = http.createServer((req, res) => {
       // Reaching here at all means the request was not reset by the gateway.
       if (mode === 'gateway') {
         sendGatewayHtml(req, res, authorized ? 404 : 401)
+        return
+      }
+      if (authorized && req.method === 'GET' && mode.startsWith('envelope')) {
+        sendRewrittenNotFound(req, res)
         return
       }
       if (authorized) {

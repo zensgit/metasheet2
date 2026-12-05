@@ -24,6 +24,18 @@
   401 before routing, so check 5 is then a WARN (404_not_exercised_without_token). Full acceptance
   of section 9a item 3 needs a run with the token.
 
+  CHECK 5 PASS RULE: HTTP 404, a JSON content type, a response X-Request-ID equal to the id sent,
+  error.code NOT_FOUND, and a body that is exactly what the server's JSON.stringify sends (see
+  Test-BodyIsCompactJsonObject). Anything else is a FAIL, with one exception: an anonymous run that
+  gets the login gate's clean 401 UNAUTHORIZED is a WARN. With a token, a 401 is a FAIL.
+
+  SIGNOFF: the last line of every run is one of
+    SIGNOFF checks1-5=PASS auth=token
+    SIGNOFF checks1-5=NOT_MET auth=<anonymous|token> not_pass=<ids|none>
+  It is PASS only when the run had a token and checks 1, 2, 3, 4 and 5 each printed PASS. fail=0
+  alone is not a sign-off: a JSON block page without X-Request-ID leaves checks 1-3 at WARN with
+  fail=0. The SIGNOFF line does not change the exit code.
+
   Redirects are never followed. A 3xx on check 0 stops the run (checks 1-7 SKIP) with a HINT to
   rerun with the address the browser ends up on: following it would test a different address.
 
@@ -31,6 +43,7 @@
 
   Output: one line per check
     PASS|FAIL|SKIP|WARN <id> <name> status=<code> <reason>
+  followed at the end by the SUMMARY line and the SIGNOFF line (above),
   where status=0 means "no HTTP response arrived". A FAIL (and a WARN on checks 1-5) is followed
   by a HINT line naming the numbered item in the "network / gateway requirements" section (Chinese title in the doc) of
   docs/deployment/multitable-windows-onprem-easy-start-20260319.md.
@@ -99,6 +112,8 @@ $script:Check5NotExercised = $false
 $script:SentIds = New-Object System.Collections.ArrayList
 $script:RespIds = New-Object System.Collections.ArrayList
 $script:SummaryPrinted = $false
+# Verdict per check id, read by the SIGNOFF line.
+$script:CheckVerdicts = @{}
 
 function Show-Usage {
   Write-Output @'
@@ -116,6 +131,8 @@ Usage: multitable-onprem-network-selfcheck.ps1 -BaseUrl <url>
 Optional: set the environment variable MULTITABLE_SELFCHECK_TOKEN to enable check 7 (one
 authenticated business-path GET) and let check 5 reach the JSON 404 (without it check 5 is a
 WARN). The token is never printed.
+
+The last line is SIGNOFF checks1-5=PASS|NOT_MET: PASS needs a token and checks 1-5 each PASS.
 
 Exit code: 0 = no FAIL, 1 = at least one FAIL, 2 = usage error.
 '@
@@ -209,6 +226,33 @@ function Test-BodyIsJsonShape {
 function Test-BodyStartsWithNul {
   param([byte[]]$Bytes)
   return ($Bytes.Length -gt 0 -and $Bytes[0] -eq 0)
+}
+
+# PADDING RULE for check 5, applied identically by the bash script: the body must be one compact
+# JSON object, the shape JSON.stringify produces:
+#   - first byte '{' and last byte '}' (no BOM, nothing before or after the object);
+#   - no CR, LF or TAB byte anywhere (JSON.stringify escapes those inside strings);
+#   - no space byte outside a JSON string (a space inside a string value is content).
+# NUL bytes and bodies of MaxErrorBodyBytes or more are rejected before this runs.
+function Test-BodyIsCompactJsonObject {
+  param([byte[]]$Bytes)
+  if ($Bytes.Length -lt 2) { return $false }
+  if ($Bytes[0] -ne 0x7B -or $Bytes[$Bytes.Length - 1] -ne 0x7D) { return $false }
+  $inString = $false
+  $escaped = $false
+  foreach ($b in $Bytes) {
+    if ($b -eq 0x0D -or $b -eq 0x0A -or $b -eq 0x09) { return $false }
+    if ($inString) {
+      if ($escaped) { $escaped = $false }
+      elseif ($b -eq 0x5C) { $escaped = $true }
+      elseif ($b -eq 0x22) { $inString = $false }
+    } elseif ($b -eq 0x22) {
+      $inString = $true
+    } elseif ($b -eq 0x20) {
+      return $false
+    }
+  }
+  return (-not $inString)
 }
 
 function Get-BodyText {
@@ -365,6 +409,7 @@ function Invoke-Probe {
 function Write-Record {
   param([string]$Id, [string]$Name, [string]$Verdict, [int]$Status, [string]$Reason)
   Write-Output ("{0} {1} {2} status={3} {4}" -f $Verdict, $Id, $Name, $Status, $Reason)
+  $script:CheckVerdicts[$Id] = $Verdict
   switch ($Verdict) {
     'PASS' { $script:PassCount++ }
     'FAIL' { $script:FailCount++ }
@@ -524,26 +569,30 @@ function Invoke-CheckErrorEnvelope {
       $reason = "body_padded_$($probe.Bytes.Length)_bytes"
     } elseif (-not (Test-BodyIsJsonShape -Bytes $probe.Bytes)) {
       $reason = 'body_not_json'
+    } elseif (-not (Test-BodyIsCompactJsonObject -Bytes $probe.Bytes)) {
+      # Trailing / leading whitespace, a BOM, line breaks or spaces between tokens: the server's own
+      # body is a single JSON.stringify line, so any of these was added on the way.
+      $reason = 'body_not_compact_json'
     } else {
       $code = Get-ErrorCode -Bytes $probe.Bytes
-      if ($code -ceq 'NOT_FOUND') {
-        $verdict = 'PASS'
-        if ($probe.Status -eq 404) {
-          $reason = "error_envelope_${code}_$($probe.Status)"
-        } else {
-          $reason = "error_envelope_${code}_status_$($probe.Status)"
-        }
-      } elseif ($code -ceq 'UNAUTHORIZED') {
-        # The global JWT gate answers 401 before routing, so without an accepted token the JSON 404
-        # this check exists for (the response a field gateway rewrote) is never produced. The 401
-        # arriving as clean JSON is worth something, but item 3 is not proven: WARN.
+      if ($script:Token -eq '' -and $probe.Status -eq 401 -and $code -ceq 'UNAUTHORIZED') {
+        # The global JWT gate answers 401 before routing, so without a token the JSON 404 this check
+        # exists for (the response a field gateway rewrote) is never produced. The 401 arriving as
+        # clean JSON is worth something, but item 3 is not proven: WARN.
         $verdict = 'WARN'
         $script:Check5NotExercised = $true
-        if ($script:Token -eq '') {
-          $reason = '404_not_exercised_without_token'
-        } else {
-          $reason = '404_not_exercised_token_rejected'
-        }
+        $reason = '404_not_exercised_without_token'
+      } elseif ($probe.ResponseId -ne '' -and $probe.ResponseId -cne $probe.RequestId) {
+        $reason = 'answered_by_other_hop_request_id_mismatch'
+      } elseif ($probe.ResponseId -eq '') {
+        $reason = 'request_id_missing'
+      } elseif ($probe.Status -eq 401 -and $code -ceq 'UNAUTHORIZED') {
+        $reason = '404_not_exercised_token_rejected'
+      } elseif ($probe.Status -ne 404) {
+        $reason = "unexpected_status_$($probe.Status)"
+      } elseif ($code -ceq 'NOT_FOUND') {
+        $verdict = 'PASS'
+        $reason = "error_envelope_${code}_$($probe.Status)"
       } elseif ($code -eq '') {
         $reason = 'error_code_missing'
       } else {
@@ -555,7 +604,18 @@ function Invoke-CheckErrorEnvelope {
   }
   Write-Record -Id '5' -Name 'json-error-envelope' -Verdict $verdict -Status $probe.Status -Reason $reason
   if ($verdict -eq 'FAIL') {
-    Write-Hint -Item '3'
+    switch ($reason) {
+      'answered_by_other_hop_request_id_mismatch' {
+        Write-Output ("HINT item 3 -> see {0} (the JSON came back with a different X-Request-ID: another hop answered instead of the server)" -f $script:DocAnchor)
+      }
+      'request_id_missing' {
+        Write-Output ("HINT item 3 -> see {0} (the JSON came back without X-Request-ID, so nothing proves the server answered; see item 5 too)" -f $script:DocAnchor)
+      }
+      '404_not_exercised_token_rejected' {
+        Write-Output ("HINT item 3 -> see {0} (the server rejected {1}, so the JSON 404 was not reached: rerun with a valid session token)" -f $script:DocAnchor, $script:TokenEnvName)
+      }
+      default { Write-Hint -Item '3' }
+    }
   } elseif ($verdict -eq 'WARN') {
     Write-Output ("HINT item 3 -> see {0} (the 401 came back as clean JSON, but the JSON 404 path is only reached with an accepted token: full acceptance of item 3 needs a run with {1} set)" -f $script:DocAnchor, $script:TokenEnvName)
   }
@@ -644,6 +704,26 @@ function Write-Summary {
     Write-Output ("NOTE check 5 did not exercise the JSON 404: full acceptance of section 9a item 3 needs a run with {0} set." -f $script:TokenEnvName)
   }
   Write-Output ("SUMMARY pass={0} fail={1} warn={2} skip={3} exit={4}" -f $script:PassCount, $script:FailCount, $script:WarnCount, $script:SkipCount, $code)
+  Write-Signoff
+}
+
+# The delivery-checklist sign-off condition, machine-checkable: a run with a token in which checks
+# 1-5 each printed PASS. A WARN, SKIP, FAIL or missing line on any of them is NOT_MET, whatever the
+# SUMMARY counts say.
+function Write-Signoff {
+  $authState = 'anonymous'
+  if ($script:Token -ne '') { $authState = 'token' }
+  $notPass = @()
+  foreach ($id in @('1', '2', '3', '4', '5')) {
+    if (-not $script:CheckVerdicts.ContainsKey($id) -or $script:CheckVerdicts[$id] -cne 'PASS') { $notPass += $id }
+  }
+  if ($notPass.Count -eq 0 -and $authState -eq 'token') {
+    Write-Output 'SIGNOFF checks1-5=PASS auth=token'
+  } else {
+    $list = 'none'
+    if ($notPass.Count -gt 0) { $list = $notPass -join ',' }
+    Write-Output ("SIGNOFF checks1-5=NOT_MET auth={0} not_pass={1}" -f $authState, $list)
+  }
 }
 
 if ($Help) {
