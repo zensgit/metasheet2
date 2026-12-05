@@ -23,9 +23,9 @@
       .app-nav {
         display: flex;
         align-items: center;
-        gap: 12px;
-        padding: 0 20px;
-        height: 50px;
+        gap: 0 20px;
+        padding: 0 24px;
+        height: 58px;
         background: #fff;
         border-bottom: 1px solid #e0e0e0;
         box-sizing: border-box;
@@ -128,12 +128,12 @@
         color: #2563eb;
       }
       /* Narrow screens, as in the real shell: the brand and the account name share the first
-         line and the entries wrap underneath. 89px is the floor: the real bar measures 88.6px
-         for an employee account at 390px. */
+         line and the entries wrap underneath. 145px is the floor: the real bar measures
+         145px for an employee account at 390px. */
       @media (max-width: 768px) {
         .app-nav {
           height: auto;
-          min-height: 89px;
+          min-height: 145px;
           flex-wrap: wrap;
           padding: 8px 16px;
           gap: 6px 12px;

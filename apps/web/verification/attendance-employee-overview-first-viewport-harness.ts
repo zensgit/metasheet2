@@ -7,10 +7,12 @@
 // The chrome is the application top bar and nothing else: the attendance page
 // no longer draws a row of section buttons of its own (总览 / 报表 are entries
 // of the bar's 考勤 menu). The bar is drawn at the height measured in the real
-// shell for an employee account (2026-12-05, Chromium): 50px on a desktop, and
-// 88.6px at 390px wide, where the entries wrap onto a line of their own under
-// the brand and the account name. The stylesheet floors the narrow bar at 89px
-// so this harness cannot draw less chrome than the page really has.
+// shell for an employee account (2026-12-05, Chromium, after the top-bar
+// refresh): 58px on a desktop, and 145px at 390px wide, where the entries
+// wrap onto a line of their own under the brand and the account trigger. The
+// stylesheet floors the narrow bar at 145px so this harness cannot draw
+// less chrome than the page really has. The entries are an employee's: the
+// app catalog (应用) is a member of 更多, not an entry of its own.
 import { createApp, h, ref } from 'vue'
 import '../src/styles/tokens.css'
 import AttendanceEmployeeWorkspace from '../src/views/attendance/AttendanceEmployeeWorkspace.vue'
@@ -41,11 +43,11 @@ createApp({
       h('nav', { class: 'app-nav', 'data-harness-nav': '' }, [
         h('span', { class: 'brand-text' }, 'MetaSheet'),
         h('div', { class: 'nav-links' }, [
-          h('span', { class: 'nav-link nav-link--current' }, '考勤'),
-          h('span', { class: 'nav-link' }, '应用'),
+          h('span', { class: 'nav-link nav-link--current' }, '考勤 ▾'),
           h('span', { class: 'nav-link' }, '多维表'),
           h('span', { class: 'nav-link' }, '审批中心'),
           h('span', { class: 'nav-link' }, '待办中心'),
+          h('span', { class: 'nav-link' }, '更多 ▾'),
         ]),
         h('span', { class: 'nav-account' }, '示例用户'),
       ]),
