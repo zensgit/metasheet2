@@ -6,7 +6,11 @@ import { formatApprovalInstant } from '../src/approvals/instantDisplay'
 describe('formatApprovalInstant — approval times always say which zone they are shown in', () => {
   it('keeps the locale text and appends the offset of the zone it is shown in', () => {
     expect(formatApprovalInstant('2026-12-05T06:03:22Z', 'zh-CN', 'Asia/Shanghai')).toBe('2026/12/5 14:03:22 (GMT+8)')
-    expect(formatApprovalInstant('2026-12-05T06:03:22Z', 'en-US', 'Asia/Shanghai')).toBe('12/5/2026, 2:03:22 PM (GMT+8)')
+    // en-US text is built from the pinned-zone toLocaleString itself: some ICU builds put a narrow
+    // no-break space before AM/PM, which a hard-coded literal would trip over.
+    const enText = new Date('2026-12-05T06:03:22Z').toLocaleString('en-US', { timeZone: 'Asia/Shanghai' })
+    expect(enText).toMatch(/^12\/5\/2026, 2:03:22.PM$/)
+    expect(formatApprovalInstant('2026-12-05T06:03:22Z', 'en-US', 'Asia/Shanghai')).toBe(`${enText} (GMT+8)`)
     expect(formatApprovalInstant('2026-12-05T06:03:22Z', 'zh-CN', 'Asia/Kolkata')).toBe('2026/12/5 11:33:22 (GMT+5:30)')
   })
 
