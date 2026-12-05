@@ -112,10 +112,19 @@ async function machineColumnKeysFor({ context, objectConfig, logicalToPhysical, 
  * (`keyFields`, physical): the caller skips the row, because a key-only patch is a no-op that would still bump the
  * version (and push the write-back into a retry).
  */
+// A stripped payload that carried a machine column and has nothing left but key fields (physical): writing it would be
+// a key-only patch (a no-op that bumps the version) or a key-only create (a row with nothing but its key). Every
+// write path of a stock-prep target skips such a row: the update (patchMachineColumnTarget), the pipeline create, the
+// C6 insertRows and the ERP feedback create (lib/erp-feedback.cjs keeps the same rule).
+function isMachineOnlyAfterStrip(shielded, keyFields = []) {
+  const remaining = Object.keys(shielded.data)
+  if (remaining.length === 0) return true
+  return shielded.stripped > 0 && remaining.every((field) => keyFields.includes(field))
+}
+
 async function patchMachineColumnTarget({ recordsApi, objectConfig, existing, changes, machineKeys, keyFields = [] }) {
   const shielded = omitMachineColumns(changes, machineKeys)
-  const remaining = Object.keys(shielded.data)
-  if (remaining.length === 0 || (shielded.stripped > 0 && remaining.every((field) => keyFields.includes(field)))) return null
+  if (isMachineOnlyAfterStrip(shielded, keyFields)) return null
   const expectedVersion = fenceVersionOf(existing)
   if (expectedVersion === null) throw new MultitableVersionUnreadableError(objectConfig.objectId)
   try {
@@ -534,7 +543,9 @@ async function writeOne({ recordsApi, objectConfig, request, record, index, logi
   let createStripped = 0
   if (machineKeys) {
     const shielded = omitMachineColumns(writeData, machineKeys)
-    if (shielded.stripped > 0 && Object.keys(shielded.data).length === 0) return { index, status: 'skipped', key, reason: 'machine_writeback_columns_only' }
+    // T-77 review P2: the same rule as the update path (patchMachineColumnTarget) — a row that named a machine column
+    // and has nothing left but its key would create a key-only row; skipped instead.
+    if (isMachineOnlyAfterStrip(shielded, physicalKeyFields)) return { index, status: 'skipped', key, reason: 'machine_writeback_columns_only' }
     createData = shielded.data
     createStripped = shielded.stripped
   }
@@ -941,14 +952,21 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       // run. Same predicate, same typed refusal, same key resolution as updateRows.
       ownershipGuard.assertKeyFieldsWritable(shield, objectConfig.objectId, writeSourceKeyFields(policy, objectConfig))
       const objectMachineKeys = await machineKeys.forObject(objectConfig, logicalToPhysical, writeSourceKeyFields(policy, objectConfig))
+      const physicalInsertKeys = writeSourceKeyFields(policy, objectConfig).map((field) => mapLogicalFieldName(field, logicalToPhysical))
       const created = []
       for (const row of rows) {
         const logicalRow = projectRecordForWrite(row, objectConfig)
         const projected = shield.strip(logicalRow)
         if (projected.skip) continue
         const mapped = mapRecordFieldsForWrite(projected.data, logicalToPhysical)
-        // D2 round 2 (F1): a create on a stock-prep target carries no machine column.
-        const data = objectMachineKeys ? omitMachineColumns(mapped, objectMachineKeys).data : mapped
+        // D2 round 2 (F1): a create on a stock-prep target carries no machine column; T-77 review P2: and a row left with
+        // nothing but its key after that strip is not created at all.
+        let data = mapped
+        if (objectMachineKeys) {
+          const shielded = omitMachineColumns(mapped, objectMachineKeys)
+          if (isMachineOnlyAfterStrip(shielded, physicalInsertKeys)) continue
+          data = shielded.data
+        }
         created.push(await recordsApi.createRecord({ sheetId: objectConfig.sheetId, data }))
       }
       return { data: created, metadata: {} }

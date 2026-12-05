@@ -650,12 +650,21 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
             })
             patched += 1
           } else {
+            // D2 round 2 (F1): a create on a stock-prep target carries no machine column. T-77 review P2: an update that
+            // named a machine column and has nothing left but the key after that strip creates no key-only row (the
+            // update path's rule); it is skipped and counts nothing.
+            let createChanges = physicalChanges
+            if (machineKeys) {
+              const shielded = omitMachineColumns(physicalChanges, machineKeys)
+              const remaining = Object.keys(shielded.data).filter((field) => field !== physicalKeyField)
+              if (shielded.stripped > 0 && remaining.length === 0) continue
+              createChanges = shielded.data
+            }
             await recordsApi.createRecord({
               sheetId,
               data: {
                 [physicalKeyField]: key,
-                // D2 round 2 (F1): a create on a stock-prep target carries no machine column.
-                ...(machineKeys ? omitMachineColumns(physicalChanges, machineKeys).data : physicalChanges),
+                ...createChanges,
               },
             })
             created += 1

@@ -354,4 +354,56 @@ test('E-04 ERP feedback on a stock-prep target: an update whose only field is th
   assert.equal(store[0].version, 5)
 })
 
+// ── T-77 review P2: creates that would be key-only after the strip ──────────────────────────────────────────────
+
+const createsOf = (calls) => calls.filter(([name]) => name === 'createRecord').map(([, input]) => input)
+
+test('K-01 pipeline upsert, REGISTERED sheet, NEW key: a row whose only field besides its key is the machine column creates NO key-only row (skipped, counts nothing); a key-only row WITHOUT a machine column still creates as before', async () => {
+  const { records, calls, store } = createRecords({ rows: [] })
+  const adapter = createMetaSheetMultitableTargetAdapter({ system: freeKeySystem(), context: { api: { multitable: { records, provisioning: REGISTERED_PROVISIONING } }, logger: QUIET }, governedSheetProbe: probeAnswering(REGISTERED) })
+  const result = await adapter.upsert({ object: 'main', records: [{ idempotencyKey: 'idem-new', [MACHINE]: '2026-12-01' }] })
+  assert.deepEqual({ written: result.written, skipped: result.skipped, failed: result.failed }, { written: 0, skipped: 1, failed: 0 })
+  assert.deepEqual(result.results.map((entry) => `${entry.status}:${entry.reason}`), ['skipped:machine_writeback_columns_only'])
+  assert.equal(createsOf(calls).length, 0, 'no key-only row created')
+  assert.equal(store.length, 0)
+  // Control: a real field beside the machine column still creates, stripped.
+  const withField = await adapter.upsert({ object: 'main', records: [{ idempotencyKey: 'idem-new', material: 'M-NEW', [MACHINE]: '2026-12-01' }] })
+  assert.equal(withField.written, 1)
+  assert.deepEqual(createsOf(calls).map((input) => Object.keys(input.data).sort()), [[PHYS.idempotencyKey, PHYS.material].sort()])
+  // Control: nothing stripped, so a key-only create is not reinterpreted.
+  const keyOnly = await adapter.upsert({ object: 'main', records: [{ idempotencyKey: 'idem-plain' }] })
+  assert.equal(keyOnly.written, 1)
+})
+
+test('K-02 C6 insertRows, REGISTERED sheet: a row whose only field besides its key is the machine column is not inserted; the other rows of the batch are', async () => {
+  const { records, calls, store } = createRecords({ rows: [] })
+  const source = createMetaSheetMultitableWriteSource({ system: freeKeySystem(), context: { api: { multitable: { records, provisioning: REGISTERED_PROVISIONING } }, logger: QUIET }, governedSheetProbe: probeAnswering(REGISTERED) })
+  const out = await source.insertRows('mt', 'main', [
+    { idempotencyKey: 'idem-a', [MACHINE]: '2026-12-01' },
+    { idempotencyKey: 'idem-b', material: 'M-B', [MACHINE]: '2026-12-02' },
+  ], { keyFields: ['idempotencyKey'] })
+  assert.equal(out.data.length, 1, 'only the row with a real field was inserted')
+  const creates = createsOf(calls)
+  assert.equal(creates.length, 1)
+  assert.equal(creates[0].data[PHYS.idempotencyKey], 'idem-b')
+  assert.equal(Object.prototype.hasOwnProperty.call(creates[0].data, PHYS[MACHINE]), false)
+  assert.equal(store.some((row) => row.data[PHYS.idempotencyKey] === 'idem-a'), false, 'no key-only row')
+})
+
+test('K-03 ERP feedback on a stock-prep target, NEW key: an update whose only field is the machine column creates NO key-only row (counts nothing); one with a real field still creates, stripped', async () => {
+  for (const [objectId, answer] of [[NAMESPACE_OBJECT, NOT_REGISTERED], ['staging_main', REGISTERED]]) {
+    const { context, calls, store } = feedbackContext({ objectId })
+    const writer = createMultitableFeedbackWriter({ context, governedSheetProbe: probeAnswering(answer, objectId) })
+    const result = await writer.updateRecords({ tenantId: TENANT, projectId: PROJECT_ID, objectId, keyField: 'idempotencyKey', updates: [{ key: 'idem-new', fields: { [MACHINE]: '2026-12-01' } }] })
+    assert.deepEqual(result, { ok: true, sheetId: SHEET, objectId, patched: 0, created: 0, written: 0 }, objectId)
+    assert.equal(createsOf(calls).length, 0, `${objectId}: no key-only row created`)
+    assert.equal(store.length, 1)
+    const withField = await writer.updateRecords({ tenantId: TENANT, projectId: PROJECT_ID, objectId, keyField: 'idempotencyKey', updates: [{ key: 'idem-new2', fields: { [MACHINE]: '2026-12-01', material: 'M-FB-NEW' } }] })
+    assert.equal(withField.created, 1, objectId)
+    const [create] = createsOf(calls)
+    assert.equal(Object.prototype.hasOwnProperty.call(create.data, feedbackPhysical(objectId, MACHINE)), false, objectId)
+    assert.equal(create.data[feedbackPhysical(objectId, 'material')], 'M-FB-NEW')
+  }
+})
+
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('generic-writer-machine-column-shield.test.cjs', tests)
