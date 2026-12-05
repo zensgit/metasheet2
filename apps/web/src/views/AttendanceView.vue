@@ -17969,7 +17969,6 @@ function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
     case 'approved': return tr('Approved at', '审批通过时间')
     case 'rejected': return tr('Rejected at', '驳回时间')
     case 'revoked': return tr('Revoked at', '撤销时间')
-    case 'withdrawn': return tr('Cancelled or revoked at', '撤销/取消时间')
     default: return tr('Cancelled at', '取消时间')
   }
 }

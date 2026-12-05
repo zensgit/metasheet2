@@ -1951,14 +1951,16 @@ describe('Attendance self-service dashboard', () => {
     expect(approved.map(([kind]) => kind)).toEqual(['approved'])
     expect(approved[0][1]).toMatch(/^Approved at: /)
     expect(approved[0][1]).toContain('4/11/2026')
-    // The offset it is shown in is on screen (a fall-back hour repeats wall times).
-    expect(approved[0][1]).toMatch(/\((?:GMT|UTC)[^)]*\)$/)
+    // The offset it is shown in is on screen (a fall-back hour repeats wall times), and it is the
+    // attendance zone's (Asia/Shanghai in this fixture), not the browser's.
+    expect(approved[0][1]).toMatch(/ \(GMT\+8\)$/)
 
     const rejected = decisions('request-rejected')
     expect(rejected.map(([kind]) => kind)).toEqual(['rejected'])
     expect(rejected[0][1]).toMatch(/^Rejected at: /)
     expect(rejected[0][1]).toContain('4/9/2026')
     expect(rejected[0][1]).not.toContain('4/20/2026')
+    expect(rejected[0][1]).toMatch(/ \(GMT\+8\)$/)
   })
 
   it('hides approval actions from employee self-service request cards', async () => {

@@ -12,12 +12,14 @@
  * rejections). A cancelled row shows its cancellation time, plus the earlier approval time when
  * the resolution metadata says it had been approved first.
  *
- * `metadata.resolution` exists only since 2026-05-29 (#2058). A cancelled row without it was either
- * cancelled while pending or approved before that and revoked later; the row cannot tell which, so
- * it is `withdrawn` (撤销/取消) rather than a `cancelled` claim that may be wrong.
+ * Cancelling while pending writes no `metadata.resolution`, and neither did a final approval before
+ * 2026-05-29 (#2058). So a cancelled row without it is usually a pending cancellation, but can also
+ * be an approval from before #2058 revoked later; the row cannot tell which. It shows `cancelled`:
+ * that instant is the cancellation either way (matching the row's 已取消 status); only the earlier
+ * approval time of such a legacy row is missing, and that survives only in `approval_records`.
  */
 
-export type AttendanceRequestDecisionKind = 'approved' | 'rejected' | 'cancelled' | 'revoked' | 'withdrawn'
+export type AttendanceRequestDecisionKind = 'approved' | 'rejected' | 'cancelled' | 'revoked'
 
 export interface AttendanceRequestDecisionTime {
   kind: AttendanceRequestDecisionKind
@@ -54,10 +56,7 @@ export function attendanceRequestDecisionTimes(item: AttendanceRequestDecisionSo
     const result: AttendanceRequestDecisionTime[] = []
     const approvedFirst = resolutionStatus === 'approved' && resolutionAt !== null
     if (approvedFirst) result.push({ kind: 'approved', at: resolutionAt })
-    if (rowResolvedAt) {
-      const kind = approvedFirst ? 'revoked' : resolution ? 'cancelled' : 'withdrawn'
-      result.push({ kind, at: rowResolvedAt })
-    }
+    if (rowResolvedAt) result.push({ kind: approvedFirst ? 'revoked' : 'cancelled', at: rowResolvedAt })
     return result
   }
   return []
