@@ -43,6 +43,9 @@
       <MetaNotificationBell :api-client="workbench.client" @navigate="onNotificationNavigate" />
       <button v-if="caps.canManageFields.value" class="mt-workbench__mgr-btn" @click="showFieldManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.fields" /></el-icon> {{ wb('toolbar.fields', isZh) }}</button>
       <button v-if="caps.canManageSheetAccess.value" class="mt-workbench__mgr-btn" @click="showPermissionManager = true; void loadPermissionEntries()"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.access" /></el-icon> {{ wb('toolbar.access', isZh) }}</button>
+      <!-- #7094 S1b: 表设置 → 关联流程 (same capability pair as the links route) and 发起流程 for the selected rows. -->
+      <button v-if="caps.canManageAutomation.value && caps.canManageSheetAccess.value && workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="open-approval-flows" @click="showApprovalFlowsPanel = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon> {{ isZh ? '关联流程' : 'Linked flows' }}</button>
+      <button v-if="launchSelectedRecordIds.length > 0 && workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="open-approval-launch" @click="openApprovalLaunch"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon> {{ isZh ? `发起流程（${launchSelectedRecordIds.length}）` : `Launch flow (${launchSelectedRecordIds.length})` }}</button>
       <button v-if="caps.canManageViews.value && canConfigureCurrentView" class="mt-workbench__mgr-btn" @click="showViewManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.views" /></el-icon> {{ wb('toolbar.views', isZh) }}</button>
       <button v-if="canOpenWorkflowDesigner" class="mt-workbench__mgr-btn" @click="openWorkflowDesigner()"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.workflow" /></el-icon> {{ wb('toolbar.workflow', isZh) }}</button>
       <button v-if="caps.canManageAutomation.value" class="mt-workbench__mgr-btn" @click="showAutomationManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.automations" /></el-icon> {{ wb('toolbar.automations', isZh) }}</button>
@@ -763,6 +766,16 @@
       @update-field-permission="onFieldPermissionUpdated"
       @update-view-permission="onViewPermissionUpdated"
     />
+    <MetaSheetApprovalFlowsPanel
+      v-if="showApprovalFlowsPanel && workbench.activeSheetId.value"
+      :visible="showApprovalFlowsPanel" :sheet-id="workbench.activeSheetId.value" :client="workbench.client"
+      @close="showApprovalFlowsPanel = false"
+    />
+    <MetaApprovalLaunchDialog
+      v-if="showApprovalLaunchDialog && workbench.activeSheetId.value"
+      :visible="showApprovalLaunchDialog" :sheet-id="workbench.activeSheetId.value" :record-ids="approvalLaunchRecordIds" :client="workbench.client"
+      @close="showApprovalLaunchDialog = false"
+    />
     <!-- B1-06: rule updates (toggle/delete/save all emit `updated`) must NOT dismiss the manager —
          it maintains its own list state in place; only an explicit close does. Closing on every
          update forced users to reopen the modal after each toggle/delete/save. -->
@@ -1016,6 +1029,8 @@ import ResetToPointPicker from '../components/ResetToPointPicker.vue'
 import { refreshAfterConfigRevert } from './config-revert-refresh'
 import type { MetaConfigRevision } from '../api/client'
 import MetaSheetPermissionManager from '../components/MetaSheetPermissionManager.vue'
+import MetaSheetApprovalFlowsPanel from '../components/MetaSheetApprovalFlowsPanel.vue'
+import MetaApprovalLaunchDialog from '../components/MetaApprovalLaunchDialog.vue'
 import MetaAutomationManager from '../components/MetaAutomationManager.vue'
 import MetaFormShareManager from '../components/MetaFormShareManager.vue'
 import MetaApiTokenManager from '../components/MetaApiTokenManager.vue'
@@ -1599,6 +1614,18 @@ const personPickerCurrentValue = ref<unknown>(null)
 const personPickerCurrentSummaries = ref<PersonSummary[]>([])
 const showFieldManager = ref(false)
 const showPermissionManager = ref(false)
+// #7094 S1b: 关联流程 panel + 发起流程 dialog. MetaGridTable clears its selection whenever its rows array is
+// replaced WITHOUT emitting selection-change (MetaGridTable.vue `watch(() => props.rows, …)`), so the launch
+// selection mirrors that: set from selection-change, cleared by the same (non-deep) rows watch.
+const showApprovalFlowsPanel = ref(false)
+const showApprovalLaunchDialog = ref(false)
+const approvalLaunchRecordIds = ref<string[]>([])
+const launchSelectedRecordIds = ref<string[]>([])
+watch(() => grid.rows.value, () => { launchSelectedRecordIds.value = [] })
+function openApprovalLaunch() {
+  approvalLaunchRecordIds.value = [...launchSelectedRecordIds.value]
+  showApprovalLaunchDialog.value = approvalLaunchRecordIds.value.length > 0
+}
 const showAutomationManager = ref(false)
 // UI-P2-2b (design docs/development/multitable-ui-p2-2b-vertical-tree-design-20260713.md §3.1,
 // owner decision A pending -> recommended default applied): session-local only, default expanded,
@@ -5947,6 +5974,7 @@ const exportInitialFormat = ref<'csv' | 'xlsx'>('xlsx')
 const exportSelectedRecordIds = ref<Set<string>>(new Set())
 function onGridSelectionChange(recordIds: string[]) {
   exportSelectedRecordIds.value = new Set(recordIds)
+  launchSelectedRecordIds.value = [...recordIds]
   captureSelectionLabels(recordIds) // capture batch-restore titles while the rows are still loaded (off-page resolution)
 }
 

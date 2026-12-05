@@ -930,6 +930,9 @@ export default defineConfig({
       // in the standalone .github/workflows/sheet-approval-launch-realdb.yml lane (not plugin-tests.yml,
       // which is an s6a sha256-pinned provenance input — the same precedent as the entry above).
       'tests/integration/sheet-approval-launch.db.test.ts',
+      // #7094 S1b launch-dialog picker (GET …/approval-flows/launchable): published / visible / linked filter
+      // proven against real approval templates. Same lane, same two-point wiring as the entry above.
+      'tests/integration/sheet-approval-launch-launchable.db.test.ts',
       // F9 owner CHANGES-REQUESTED (GF9-1/GF9-2): multitable_attachments blob_purged_at migration +
       // deleteAttachmentBinary index-free delete + sweepMultitableAttachmentBlobPurge compensating-sweep
       // matrix, same shape/rationale as the F5 entry immediately above (DATABASE_URL-gated describeDb,

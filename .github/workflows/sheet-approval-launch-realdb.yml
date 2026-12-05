@@ -21,6 +21,7 @@ on:
   pull_request:
     paths:
       - 'packages/core-backend/tests/integration/sheet-approval-launch.db.test.ts'
+      - 'packages/core-backend/tests/integration/sheet-approval-launch-launchable.db.test.ts'
       - 'packages/core-backend/src/services/SheetApprovalLaunchService.ts'
       - 'packages/core-backend/src/routes/sheet-approval-launch.ts'
       - 'packages/core-backend/src/db/migrations/zzzz20261205113000_create_sheet_approval_flows.ts'
@@ -31,6 +32,7 @@ on:
     branches: [main]
     paths:
       - 'packages/core-backend/tests/integration/sheet-approval-launch.db.test.ts'
+      - 'packages/core-backend/tests/integration/sheet-approval-launch-launchable.db.test.ts'
       - 'packages/core-backend/src/services/SheetApprovalLaunchService.ts'
       - 'packages/core-backend/src/routes/sheet-approval-launch.ts'
       - 'packages/core-backend/src/db/migrations/zzzz20261205113000_create_sheet_approval_flows.ts'
@@ -98,6 +100,13 @@ jobs:
           pnpm --filter @metasheet/core-backend exec vitest
           --config vitest.integration.config.ts run
           tests/integration/sheet-approval-launch.db.test.ts
+          --reporter=verbose
+
+      - name: Run sheet approval launchable real-DB acceptance (#7094 S1b, whole file)
+        run: >-
+          pnpm --filter @metasheet/core-backend exec vitest
+          --config vitest.integration.config.ts run
+          tests/integration/sheet-approval-launch-launchable.db.test.ts
           --reporter=verbose
 
       - name: Values-free evidence (this job)

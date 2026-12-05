@@ -9,6 +9,7 @@
  *   POST /api/multitable/sheets/:sheetId/approval-launches body { templateId, rowIds[], clientRequestId }
  *        201 { launch, replayed: false } on the first request; 200 { launch, replayed: true } on a replay
  *   GET  /api/multitable/sheets/:sheetId/approval-launches/:launchId    → { ok, data: { launch } }
+ *   GET  /api/multitable/sheets/:sheetId/approval-flows/launchable      → { ok, data: { flows } }  (S1b, sheet canRead)
  *
  * GATES (each fail-closed, each refusal values-free; every handler opens with the shared sheet gate —
  * `resolveSheetCapabilities` → capability 403 → liveness 404, the pair
@@ -41,6 +42,7 @@ import {
   SheetApprovalLaunchError,
   getSheetApprovalLaunch,
   launchSheetApproval,
+  listLaunchableSheetApprovalFlows,
   listSheetApprovalFlows,
   replaceSheetApprovalFlows,
   type SheetApprovalFlowInput,
@@ -248,6 +250,26 @@ export function createSheetApprovalLaunchRoutes(deps: SheetApprovalLaunchRouteDe
       return res.json({ ok: true, data: { launch } })
     } catch (error) {
       return respondError(res, error, 'sheet.approval.launch.read', 'Failed to read the launch')
+    }
+  })
+
+  // #7094 S1b — the launch dialog's picker. Same gate as POST …/approval-launches up to its approvals:write
+  // step (sheet canRead → 403, liveness → 404); the service leaves out unpublished and invisible templates.
+  // approvals:write is NOT required to list (the POST still refuses without it).
+  router.get('/sheets/:sheetId/approval-flows/launchable', async (req: Request, res: Response) => {
+    const sheetId = sheetIdOf(req)
+    if (!sheetId) return fail(res, 400, 'VALIDATION_ERROR', 'sheetId is required')
+    try {
+      const query = poolQuery()
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, query, sheetId)
+      if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
+      if (!capabilities.canRead) return sendForbidden(res)
+      if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+
+      const flows = await listLaunchableSheetApprovalFlows(query, sheetId, access.userId)
+      return res.json({ ok: true, data: { flows } })
+    } catch (error) {
+      return respondError(res, error, 'sheet.approval.flows.launchable', 'Failed to list the launchable approval flows')
     }
   })
 

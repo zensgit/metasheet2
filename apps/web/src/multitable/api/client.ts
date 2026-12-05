@@ -123,6 +123,19 @@ import {
   normalizeMultitableCommentReactions,
 } from '../../shared/comments/normalize'
 import type { CommentsApiClient } from '../../shared/comments/api-client'
+import {
+  buildSheetApprovalFlowsBody,
+  buildSheetApprovalLaunchBody,
+  normalizeLaunchableSheetApprovalFlows,
+  normalizeSheetApprovalFlowLinks,
+  normalizeSheetApprovalLaunchResult,
+  readSheetApprovalFlowErrorDetails,
+  type LaunchableSheetApprovalFlow,
+  type SheetApprovalFlowLink,
+  type SheetApprovalFlowLinkInput,
+  type SheetApprovalLaunchRequest,
+  type SheetApprovalLaunchResult,
+} from '../utils/sheet-approval-flows'
 
 // RawComment was not exported pre-move either — kept module-private, only re-exporting the
 // function family below (which WAS the public surface).
@@ -4755,6 +4768,46 @@ export class MultitableApiClient implements CommentsApiClient {
       { method: 'DELETE' },
     )
     await this.parseJson(res)
+  }
+
+  // --- #7094 S1b: sheet ↔ approval-flow links + batch launch (utils/sheet-approval-flows.ts) ---
+  async listSheetApprovalFlows(sheetId: string): Promise<SheetApprovalFlowLink[]> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/approval-flows`)
+    return normalizeSheetApprovalFlowLinks(await this.parseJson<unknown>(res))
+  }
+
+  /** Full replace (array order = display order). A refusal keeps `.status`/`.code` and gains `.details` ({ flowIndex, positionKey }). */
+  async replaceSheetApprovalFlows(sheetId: string, flows: SheetApprovalFlowLinkInput[]): Promise<SheetApprovalFlowLink[]> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/approval-flows`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildSheetApprovalFlowsBody(flows)),
+    })
+    if (!res.ok) {
+      const details = readSheetApprovalFlowErrorDetails(await res.clone().text().catch(() => ''))
+      try {
+        await this.parseJson<unknown>(res)
+      } catch (error) {
+        if (details && error && typeof error === 'object') (error as { details?: unknown }).details = details
+        throw error
+      }
+    }
+    return normalizeSheetApprovalFlowLinks(await this.parseJson<unknown>(res))
+  }
+
+  async listLaunchableSheetApprovalFlows(sheetId: string): Promise<LaunchableSheetApprovalFlow[]> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/approval-flows/launchable`)
+    return normalizeLaunchableSheetApprovalFlows(await this.parseJson<unknown>(res))
+  }
+
+  /** 201 (new) and 200 (replay of the same clientRequestId) both resolve; `replayed` tells them apart. */
+  async launchSheetApproval(sheetId: string, input: SheetApprovalLaunchRequest): Promise<SheetApprovalLaunchResult> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/approval-launches`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildSheetApprovalLaunchBody(input)),
+    })
+    return normalizeSheetApprovalLaunchResult(await this.parseJson<unknown>(res))
   }
 }
 

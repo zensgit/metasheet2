@@ -34,7 +34,12 @@
 import { randomUUID } from 'node:crypto'
 
 import { Logger } from '../core/logger'
-import { canReadApprovalTemplateForAutomation, loadReadableApprovalTemplateNames } from '../multitable/automation-approval-template-access'
+import {
+  canReadApprovalTemplateForAutomation,
+  loadApprovalTemplateReader,
+  loadReadableApprovalTemplateNames,
+} from '../multitable/automation-approval-template-access'
+import { applyTemplateVisibilityFilter } from './ApprovalProductService'
 import {
   loadDeniedRecordIds,
   loadRowLevelReadDenyEnabledStrict,
@@ -649,5 +654,92 @@ export async function getSheetApprovalLaunch(
     rowIds = rowIds.filter((recordId) => !denied.has(recordId))
   }
   return serializeLaunch(row, rowIds)
+}
+
+// ── Launchable (S1b) ─────────────────────────────────────────────────────────────────────────────
+
+/** One position as a launcher sees it: the label and how many fields it must fill — never node keys or field ids. */
+export interface LaunchablePositionSummary {
+  positionKey: string
+  seatLabel: string
+  requiredFieldCount: number
+}
+
+export interface LaunchableSheetApprovalFlow {
+  flowId: string
+  templateId: string
+  templateName: string | null
+  sortOrder: number
+  /** `approval_templates.active_version_id` — the version createApproval will freeze. */
+  publishedVersionId: string
+  publishedDefinitionId: string
+  positions: LaunchablePositionSummary[]
+}
+
+function summarizePositions(map: SheetApprovalPositionMap): LaunchablePositionSummary[] {
+  return Object.entries(map)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([positionKey, position]) => ({
+      positionKey,
+      seatLabel: typeof position?.seatLabel === 'string' ? position.seatLabel : '',
+      requiredFieldCount: Array.isArray(position?.requiredFieldIds) ? position.requiredFieldIds.length : 0,
+    }))
+}
+
+/**
+ * #7094 S1b — the links of THIS sheet a reader may pick in the launch dialog: linked, and the template
+ * CURRENTLY published under the same predicate createApproval enforces (ApprovalProductService
+ * assembleCreationContext: `status = 'published'` AND the active version's published definition
+ * `is_active`), AND visible to the viewer under the template's own `visibility_scope` (the predicate
+ * createApproval re-checks at its create boundary). An unpublished / archived / invisible template is
+ * left out, never refused. Names are decoration under the usual `approvals:read` + visibility gate.
+ *
+ * The caller has already passed the sheet `canRead` gate. The join is on TEXT (`id::text = lower(...)`):
+ * a malformed stored id must not raise 22P02 and take the list down.
+ */
+export async function listLaunchableSheetApprovalFlows(
+  query: QueryFn,
+  sheetId: string,
+  viewerUserId: string,
+): Promise<LaunchableSheetApprovalFlow[]> {
+  const reader = await loadApprovalTemplateReader(query, viewerUserId)
+  if (!reader) return []
+  const conditions: string[] = [
+    'f.sheet_id = $1',
+    "t.status = 'published'",
+    't.active_version_id IS NOT NULL',
+  ]
+  const params: unknown[] = [sheetId]
+  applyTemplateVisibilityFilter(conditions, params, 2, reader.actor)
+  const result = await query(
+    `SELECT f.id, f.approval_template_id, f.position_field_map, f.sort_order,
+            t.id::text AS template_id, t.active_version_id::text AS published_version_id,
+            pd.id::text AS published_definition_id
+       FROM sheet_approval_flows f
+       JOIN approval_templates t ON t.id::text = lower(f.approval_template_id)
+       JOIN LATERAL (
+         SELECT id FROM approval_published_definitions
+          WHERE template_version_id = t.active_version_id AND is_active = TRUE
+          ORDER BY published_at DESC
+          LIMIT 1
+       ) pd ON TRUE
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY f.sort_order ASC, f.created_at ASC`,
+    params,
+  )
+  const rows = result.rows as Array<Record<string, unknown>>
+  const names = await loadReadableApprovalTemplateNames(query, rows.map((row) => String(row.template_id ?? '')), viewerUserId)
+  return rows.map((row) => {
+    const templateId = String(row.template_id ?? '')
+    return {
+      flowId: String(row.id ?? ''),
+      templateId,
+      templateName: names.get(templateId.toLowerCase()) ?? null,
+      sortOrder: Number(row.sort_order ?? 0),
+      publishedVersionId: String(row.published_version_id ?? ''),
+      publishedDefinitionId: String(row.published_definition_id ?? ''),
+      positions: summarizePositions(asPositionMap(row.position_field_map)),
+    }
+  })
 }
 

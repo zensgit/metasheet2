@@ -1808,6 +1808,7 @@ exec npx vitest run \
   multitable-ai-shortcut-field-manager \
   multitable-alt-view-comment-chip-i18n \
   multitable-api-token-manager \
+  multitable-approval-launch-dialog \
   multitable-attachment-editor \
   multitable-attachment-list \
   multitable-automation-integration-preview \
@@ -1962,6 +1963,7 @@ exec npx vitest run \
   multitable-rollup-aggregation-fe \
   multitable-run-integration-job-editor \
   multitable-scoped-permissions \
+  multitable-sheet-approval-flows-panel \
   multitable-sheet-cursor-state \
   multitable-sheet-permission-manager \
   multitable-sheet-presence \
@@ -1980,6 +1982,7 @@ exec npx vitest run \
   multitable-webhook-target-ui \
   multitable-workbench-1672-1673 \
   multitable-workbench-ai-availability-wiring \
+  multitable-workbench-approval-launch-wiring \
   multitable-workbench-bulk-delete \
   multitable-workbench-create-view-sort-filter \
   multitable-workbench-dashboard-exit \
