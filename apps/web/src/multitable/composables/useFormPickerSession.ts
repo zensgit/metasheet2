@@ -58,7 +58,9 @@ export function useFormPickerSession(closeDialog: (kind: PickerKind) => void) {
     }
   }
 
-  // Reading on notifications also distinguishes an observed A-to-B-to-A switch from a same-user token refresh.
+  // Notifications distinguish an observed A-to-B-to-A switch from an ordinary same-user token refresh.
+  // Explicit organization sessions change on reselection, token expiry, or a refresh that no longer
+  // matches the stored session metadata. Without a user ID, any replacement token counts as a switch.
   const stopSession = onAuthSessionSwitch(observe)
   const stopSend = onMultitableBeforeSend(observe)
   if (typeof window !== 'undefined') window.addEventListener('storage', observe)

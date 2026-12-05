@@ -4304,7 +4304,7 @@ async function saveSelectedPickerField(
       || workbench.activeViewId.value !== viewId || activeViewType.value !== viewType) return false
     if (pickerSessions.holds(session)) return true
     if (owner !== 'grid' && selectedRecordResolved.value?.id === recordId && (viewType === 'form' || inspectorOpen.value)) {
-      toastRef.value?.show(wb('toast.pickerSaveSessionChanged', isZh.value), 'info')
+      toastRef.value?.show(wb('toast.pickerSaveSessionChanged', isZh.value), 'info', 5000)
     }
     return false
   }

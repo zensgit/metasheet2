@@ -230,8 +230,8 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'toast.commentResolved': { en: 'Comment resolved', zh: '评论已解决' },
   'toast.commentDeleted': { en: 'Comment deleted', zh: '评论已删除' },
   'toast.pickerSaveSessionChanged': {
-    en: 'The account or organization changed. The save result was not displayed. Refresh the current record.',
-    zh: '账号或组织已切换，刚才的修改结果未显示。请刷新当前记录。',
+    en: 'Refresh the current record to see whether your changes were saved.',
+    zh: '请刷新当前记录，确认刚才的修改是否已保存。',
   },
   'toast.linkedRecordsUpdated': { en: 'Linked records updated', zh: '关联记录已更新' },
   'toast.viewSettingsSaved': { en: 'View settings saved', zh: '视图设置已保存' },

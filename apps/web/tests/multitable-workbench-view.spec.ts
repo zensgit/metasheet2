@@ -10,7 +10,7 @@ import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
 import type { MetaField } from '../src/multitable/types'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { MultitableApiClient } from '../src/multitable/api/client'
-import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
+import { beginExplicitSessionOrgChange, EXPLICIT_SESSION_ORG_KEY, installExplicitSessionOrg } from '../src/utils/explicitSessionOrg'
 
 const showInfoSpy = vi.fn()
 const showErrorSpy = vi.fn()
@@ -3565,7 +3565,7 @@ describe('MultitableWorkbench view wiring', () => {
         expect(showSuccessSpy).not.toHaveBeenCalled()
       }
       const shouldNotify = change !== 'a token refresh for the same account' && change !== 'an incomplete session switch at confirmation'
-      expect(showInfoSpy.mock.calls).toEqual(shouldNotify ? [['The account or organization changed. The save result was not displayed. Refresh the current record.', 'info']] : [])
+      expect(showInfoSpy.mock.calls).toEqual(shouldNotify ? [['Refresh the current record to see whether your changes were saved.', 'info', 5000]] : [])
     } finally {
       keys.forEach((key, index) => {
         const value = previous[index]
@@ -3799,26 +3799,50 @@ describe('MultitableWorkbench view wiring', () => {
       expect(showInfoSpy).not.toHaveBeenCalled()
     })
 
-    it('shows a generic notice when the account changes while the off-page drawer save is pending', async () => {
-      const previous = localStorage.getItem('auth_token')
-      try {
-        localStorage.setItem('auth_token', 'first-drawer-session')
-        const save = deferSave()
-        await mountRemote()
-        await confirmPick('drawer', 'person')
-        expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
-        localStorage.setItem('auth_token', 'second-drawer-session')
-        save.reject(new Error('Previous session error'))
-        await flushUi()
-        expect(showInfoSpy.mock.calls).toEqual([['The account or organization changed. The save result was not displayed. Refresh the current record.', 'info']])
-        expect(showErrorSpy).not.toHaveBeenCalled()
-        expect(showSuccessSpy).not.toHaveBeenCalled()
-        expect(container!.querySelector('[data-record-drawer]')?.getAttribute('data-record-version')).toBe('9')
-      } finally {
-        if (previous === null) localStorage.removeItem('auth_token')
-        else localStorage.setItem('auth_token', previous)
-      }
-    })
+    it.each(['token replacement without a user ID', 'same-organization reselection', 'explicit session expiry'] as const)(
+      'shows a neutral notice for five seconds after %s during an off-page drawer save',
+      async (change) => {
+        const keys = ['auth_token', 'jwt', EXPLICIT_SESSION_ORG_KEY]
+        const previous = keys.map((key) => localStorage.getItem(key))
+        const exp = Math.floor(Date.now() / 1000) + 3600
+        const claims = { sub: 'drawer-user', tenantId: 'drawer-org', exp }
+        const explicit = change !== 'token replacement without a user ID'
+        const token = explicit ? `test.${btoa(JSON.stringify(claims))}.test` : 'first-drawer-token'
+        const now = vi.spyOn(Date, 'now')
+        function selectOrganization() {
+          const selection = beginExplicitSessionOrgChange(token)
+          expect(selection).toBeTruthy()
+          expect(installExplicitSessionOrg(token, claims.tenantId, claims, selection!)).toBe(true)
+        }
+        try {
+          useLocale().setLocale('zh-CN')
+          localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+          localStorage.setItem('auth_token', token)
+          localStorage.setItem('jwt', token)
+          if (explicit) selectOrganization()
+          const save = deferSave()
+          await mountRemote()
+          await confirmPick('drawer', 'person')
+          expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+          if (change === 'same-organization reselection') selectOrganization()
+          else if (change === 'explicit session expiry') now.mockReturnValue(exp * 1000)
+          else localStorage.setItem('auth_token', 'second-drawer-token')
+          save.reject(new Error('Previous session error'))
+          await flushUi()
+          expect(showInfoSpy.mock.calls).toEqual([['请刷新当前记录，确认刚才的修改是否已保存。', 'info', 5000]])
+          expect(showErrorSpy).not.toHaveBeenCalled()
+          expect(showSuccessSpy).not.toHaveBeenCalled()
+          expect(container!.querySelector('[data-record-drawer]')?.getAttribute('data-record-version')).toBe('9')
+        } finally {
+          now.mockRestore()
+          keys.forEach((key, i) => {
+            const value = previous[i]
+            if (value === null) localStorage.removeItem(key)
+            else localStorage.setItem(key, value)
+          })
+        }
+      },
+    )
 
     it.each(['selecting another record', 'closing the drawer', 'unmounting the workbench'] as const)(
       'silences a previous account’s off-page drawer reply after %s',
