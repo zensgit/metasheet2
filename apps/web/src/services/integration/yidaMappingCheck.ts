@@ -1,5 +1,5 @@
 import type { YidaFormFieldDefinition } from './yidaInitialization'
-import { mappableYidaFields, stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from './yidaSetupMapping'
+import { mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from './yidaSetupMapping'
 
 /**
  * Issue #7092: 防止主要字段对错列. The YiDa field ID an operator picks or types must be the column they mean (备料
@@ -46,6 +46,10 @@ function looksLike(title: string, names: readonly string[]): boolean {
   return names.some(name => title === name || title.includes(name))
 }
 
+function claimedByOther(title: string, own: string): boolean {
+  return STOCK_PREP_YIDA_SOURCE_FIELDS.some(field => field.source !== own && field.aliases.includes(title))
+}
+
 /**
  * One check per row that has both a stock-prep field and a YiDa field ID. `fields` is the directory of the CURRENT
  * form, or null when there is none; a directory of another form must never be passed.
@@ -84,13 +88,17 @@ export function checkYidaMappings(rows: readonly YidaSetupMappingRow[], fields: 
     const others = mappable.filter(candidate => candidate.fieldId !== target && fits(candidate))
     if (title === '') flags.push({ code: 'untitled' })
     const exact = names.includes(title)
-    if (!exact) {
-      const exactElsewhere = others.filter(candidate => names.includes(candidate.label.trim()))
-      if (exactElsewhere.length > 0) flags.push({ code: 'exact-elsewhere', fields: Object.freeze(exactElsewhere.map(candidate => describe(candidate, source.label))) })
-      const similar = others.filter(candidate => !names.includes(candidate.label.trim()) && looksLike(candidate.label.trim(), names))
-      if (similar.length > 0) flags.push({ code: 'similar-elsewhere', fields: Object.freeze(similar.map(candidate => describe(candidate, source.label))) })
-      if (title !== '' && !looksLike(title, names)) flags.push({ code: 'name-unlike' })
-    }
+    // Checked whether or not the chosen title is the usual name: 「数量」 next to 「申请数量」 and 「总数量」 is exactly the
+    // case where the wrong column is easy to take. Same-title fields are named by 'same-title' below.
+    const exactElsewhere = others.filter(candidate => candidate.label.trim() !== title && names.includes(candidate.label.trim()))
+    if (exactElsewhere.length > 0) flags.push({ code: 'exact-elsewhere', fields: Object.freeze(exactElsewhere.map(candidate => describe(candidate, source.label))) })
+    // A field titled exactly with another stock-prep field's usual name (「父组件图号」 for 「图号」) belongs to that field.
+    const similar = others.filter(candidate => {
+      const other = candidate.label.trim()
+      return other !== title && !names.includes(other) && looksLike(other, names) && !claimedByOther(other, source.source)
+    })
+    if (similar.length > 0) flags.push({ code: 'similar-elsewhere', fields: Object.freeze(similar.map(candidate => describe(candidate, source.label))) })
+    if (!exact && title !== '' && !looksLike(title, names)) flags.push({ code: 'name-unlike' })
     if (title !== '') {
       const sameTitle = mappable.filter(candidate => candidate.fieldId !== target && candidate.label.trim() === title)
       if (sameTitle.length > 0) flags.push({ code: 'same-title', fields: Object.freeze(sameTitle.map(candidate => describe(candidate, source.label))) })

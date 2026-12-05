@@ -32,6 +32,25 @@ describe('checkYidaMappings (issue #7092)', () => {
     expect(yidaMappingFlagText(checks[0], flag)).toBe('表单里还有 「申请数量」numberField_apply 也像「数量」，确认选的是对的那一列。')
   })
 
+  it('review P2: 数量 chosen while 「申请数量」 and 「总数量」 are also on the form still lists both, with their IDs', () => {
+    const fields = [field('numberField_qty', '数量', 'NumberField'), field('numberField_apply', '申请数量', 'NumberField'),
+      field('numberField_total', '总数量', 'NumberField')]
+    const checks = checkYidaMappings([row('quantity', 'numberField_qty')], fields)
+    expect(checks[0]).toMatchObject({ key: true, level: 'review', title: '数量' })
+    expect(codes(checks, 'quantity')).toEqual(['similar-elsewhere'])
+    expect(yidaMappingFlagText(checks[0], checks[0].flags[0]))
+      .toBe('表单里还有 「申请数量」numberField_apply、「总数量」numberField_total 也像「数量」，确认选的是对的那一列。')
+    // Another usual name of the same stock-prep field is named too.
+    const alias = checkYidaMappings([row('quantity', 'numberField_qty')], [field('numberField_qty', '数量', 'NumberField'), field('numberField_pcs', '件数', 'NumberField')])
+    expect(codes(alias, 'quantity')).toEqual(['exact-elsewhere'])
+  })
+
+  it('a field titled with another stock-prep field\'s usual name is not a look-alike (「父组件图号」 for 图号)', () => {
+    const checks = checkYidaMappings([row('componentCode', 'textField_code'), row('parentCode', 'textField_parent')],
+      [field('textField_code', '图号'), field('textField_parent', '父组件图号')])
+    expect(checks.map(check => check.level)).toEqual(['ok', 'ok'])
+  })
+
   it('a field titled exactly like the stock-prep field elsewhere on the form is pointed out', () => {
     const checks = checkYidaMappings([row('quantity', 'numberField_total')], [field('numberField_total', '总数量', 'NumberField'), field('numberField_qty', '数量', 'NumberField')])
     expect(codes(checks, 'quantity')).toEqual(['exact-elsewhere'])

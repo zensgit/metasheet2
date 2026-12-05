@@ -578,6 +578,66 @@ describe('宜搭表单配置 — four operator steps', () => {
   })
 })
 
+describe('宜搭表单配置 — key-field confirmation (issue #7092 review)', () => {
+  let app: VueApp<Element> | null = null
+  let root: HTMLDivElement | null = null
+  const fetchSpy = vi.fn()
+  beforeEach(() => { localStorage.setItem('auth_token', token); fetchSpy.mockReset(); vi.stubGlobal('fetch', fetchSpy) })
+  afterEach(() => { app?.unmount(); root?.remove(); app = null; root = null; vi.unstubAllGlobals(); vi.restoreAllMocks() })
+  function q<T extends HTMLElement = HTMLElement>(id: string): T {
+    const node = root?.querySelector<T>(`[data-testid="sp-yida-${id}"]`)
+    if (!node) throw new Error(`MISSING ${id}`)
+    return node
+  }
+  async function type(id: string, value: string) { const node = q<HTMLInputElement>(id); node.value = value; node.dispatchEvent(new Event('input')); await flush() }
+  async function choose(id: string, value: string) { const node = q<HTMLSelectElement>(id); node.value = value; node.dispatchEvent(new Event('change')); await flush() }
+  async function setBox(id: string, value: boolean) { const node = q<HTMLInputElement>(id); node.checked = value; node.dispatchEvent(new Event('change')); await flush() }
+  // 数量 is auto-matched (the only field titled exactly 数量), next to two look-alike number fields.
+  const lookAlikes = [...yidaFields, { fieldId: 'numberField_apply', label: '申请数量', componentName: 'NumberField', parentId: null },
+    { fieldId: 'numberField_total', label: '总数量', componentName: 'NumberField', parentId: null },
+    { fieldId: 'selectField_pri2', label: '紧急度', componentName: 'SelectField', parentId: null }]
+  async function readyToSave() {
+    fetchSpy.mockResolvedValueOnce(json(ready()))
+    root = document.createElement('div'); document.body.appendChild(root)
+    app = createApp(StockPreparationYidaPreviewPanel); app.mount(root); await flush()
+    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01'); await type('organization', 'SYN-ORG')
+    for (const [key, value] of Object.entries(secrets)) await type(key, value)
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'ok', fields: lookAlikes })))
+    q<HTMLButtonElement>('connection-test').click(); await flush()
+    await type('map-options-8', 'normal\nrush')
+    q<HTMLButtonElement>('run').click(); await flush()
+    await type('review', 'SYN-REVIEW')
+  }
+
+  it('数量 on its exact-titled field still names 「申请数量」 and 「总数量」, and saving waits for the confirmation', async () => {
+    await readyToSave()
+    expect(q<HTMLSelectElement>('map-target-7').value).toBe('numberField_qty')
+    const flag = q('map-flag-7-similar-elsewhere').textContent ?? ''
+    for (const part of ['「申请数量」numberField_apply', '「总数量」numberField_total']) expect(flag).toContain(part)
+    expect(q('key-check-quantity').textContent).toContain('请核对')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    await setBox('key-check-ack', true)
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+  })
+
+  it('any mapping change withdraws the confirmation: a key field\'s 宜搭里是必填, or the 优先级 field ID', async () => {
+    await readyToSave()
+    await setBox('key-check-ack', true)
+    expect(q<HTMLInputElement>('map-required-0').checked).toBe(true)
+    await setBox('map-required-0', false)
+    expect(q<HTMLInputElement>('key-check-ack').checked).toBe(false)
+    q<HTMLButtonElement>('run').click(); await flush()
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    await setBox('key-check-ack', true)
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    await choose('map-target-8', 'selectField_pri2')
+    expect(q<HTMLInputElement>('key-check-ack').checked).toBe(false)
+    q<HTMLButtonElement>('run').click(); await flush()
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
+  })
+})
+
 describe('宜搭表单配置 — mapping rules (pure)', () => {
   it('auto-matches only unambiguous labels with a compatible control', () => {
     const rows = defaultMappingRows([

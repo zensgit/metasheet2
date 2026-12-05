@@ -558,7 +558,8 @@ const keyChecks = computed(() => mappingChecks.value.filter(check => check.key))
 // A slot is permanent: a key field that is flagged, or that could not be checked, is confirmed by hand before saving.
 const keyCheckNeedsAck = computed(() => keyChecks.value.some(check => check.level !== 'ok'))
 const keyCheckAck = ref(false)
-watch(() => JSON.stringify(keyChecks.value.map(check => [check.source, check.target, check.level, check.flags.map(flag => flag.code)])),
+// Any change of the mapping (any row, any setting) or of what the checks say withdraws the confirmation.
+watch(() => JSON.stringify([mappingRows, keyChecks.value.map(check => [check.source, check.target, check.level, check.flags.map(flag => flag.code)])]),
   () => { keyCheckAck.value = false })
 function setKeyCheckAck(event: Event): void { if (editAllowed()) keyCheckAck.value = (event.target as HTMLInputElement).checked }
 
