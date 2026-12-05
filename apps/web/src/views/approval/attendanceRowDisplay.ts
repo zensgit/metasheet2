@@ -30,21 +30,20 @@ export function attendanceTypeTagText(row: UnifiedApprovalDTO, isZh: boolean): s
 /**
  * Step progress for the list's waiting column. Returns null when there is nothing to show.
  * Platform-native rows: the raw `current/total` text, exactly as before.
- * Attendance rows: current + 1 (zero-based source); a zero-step flow is a fallback queue.
+ * Attendance rows: current + 1 (zero-based source). The attendance plugin floors the total at 1
+ * when it writes the central table, so `totalSteps <= 0` cannot occur for a real attendance row;
+ * such an input is rendered like any other row (raw, no +1) rather than getting a special case.
  */
 export function stepProgressDisplay(
   row: UnifiedApprovalDTO,
   isZh: boolean,
-): { text: string; fallback: boolean } | null {
+): { text: string } | null {
   const current = row.currentStep
   const total = row.totalSteps
   if (current == null || total == null) return null
-  if (!isAttendanceApprovalRow(row)) {
-    return { text: isZh ? `第 ${current}/${total} 步` : `Step ${current}/${total}`, fallback: false }
-  }
-  if (total === 0) {
-    return { text: isZh ? '兜底审批' : 'Fallback queue', fallback: true }
+  if (!isAttendanceApprovalRow(row) || total <= 0) {
+    return { text: isZh ? `第 ${current}/${total} 步` : `Step ${current}/${total}` }
   }
   const shown = current + 1
-  return { text: isZh ? `第 ${shown}/${total} 步` : `Step ${shown}/${total}`, fallback: false }
+  return { text: isZh ? `第 ${shown}/${total} 步` : `Step ${shown}/${total}` }
 }

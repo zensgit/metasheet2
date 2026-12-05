@@ -572,6 +572,15 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
       expect(String(apiFetchSpy.mock.calls[0]![0])).toContain('/api/attendance/approval-flows')
     })
 
+    it('the probe is sent with suppressUnauthorizedRedirect: true, so a 401 cannot sign the user out', async () => {
+      probeAnswers(200)
+      await mountView()
+      expect(apiFetchSpy).toHaveBeenCalledTimes(1)
+      const options = apiFetchSpy.mock.calls[0]![1] as Record<string, unknown>
+      expect(options.suppressUnauthorizedRedirect).toBe(true)
+      expect(options.method).toBe('GET')
+    })
+
     it('200 shows the entry, with the zh label', async () => {
       probeAnswers(200)
       await mountView()
@@ -764,19 +773,34 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
       expect(rowEl('apv_native').querySelector('.approval-center__wait-progress')?.textContent?.trim()).toBe('第 0/2 步')
     })
 
-    it('an attendance row with zero steps shows the fallback line, not 第 0/0 步', async () => {
-      mockPendingApprovals.value = [attendanceRow({ currentStep: 0, totalSteps: 0 })]
+    it('an attendance row for a flow-less request (the plugin floors the total at 1) shows 第 1/1 步', async () => {
+      mockPendingApprovals.value = [attendanceRow({ currentStep: 0, totalSteps: 1 })]
       await mountView()
       const text = rowEl('apv_att').querySelector('.approval-center__wait-progress')?.textContent?.trim()
-      expect(text).toBe('兜底审批')
+      expect(text).toBe('第 1/1 步')
     })
 
-    it('English locale: Step 1/2 and Fallback queue', async () => {
+    it('a PLM row (neither attendance nor platform, 0 of 0 steps) shows 第 0/0 步 and no attendance tag', async () => {
+      mockPendingApprovals.value = [{
+        ...baseRow,
+        id: 'apv_plm',
+        requestNo: 'ECO-1',
+        title: 'ECO 评审',
+        workflowKey: 'plm-eco-review',
+        currentStep: 0,
+        totalSteps: 0,
+      }]
+      await mountView()
+      const row = rowEl('apv_plm')
+      expect(row.querySelector('.approval-center__wait-progress')?.textContent?.trim()).toBe('第 0/0 步')
+      expect(row.querySelector('[data-testid="approval-attendance-type-tag"]')).toBeNull()
+    })
+
+    it('English locale: Step 1/2 and the Attendance · tag', async () => {
       useLocale().setLocale('en')
-      mockPendingApprovals.value = [attendanceRow(), attendanceRow({ id: 'apv_att0', totalSteps: 0 })]
+      mockPendingApprovals.value = [attendanceRow()]
       await mountView()
       expect(rowEl('apv_att').querySelector('.approval-center__wait-progress')?.textContent?.trim()).toBe('Step 1/2')
-      expect(rowEl('apv_att0').querySelector('.approval-center__wait-progress')?.textContent?.trim()).toBe('Fallback queue')
       expect(rowEl('apv_att').querySelector('[data-testid="approval-attendance-type-tag"]')?.textContent?.trim()).toBe('Attendance · 请假')
     })
 
@@ -789,6 +813,39 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
         name: 'attendance',
         query: { section: 'attendance-overview-requests', requestId: 'r1' },
       })
+    })
+  })
+
+  describe('手机卡片 ApprovalMobileList', () => {
+    const mobileRow = (over: Record<string, unknown>) => ({
+      status: 'pending',
+      requester: { name: '王五' },
+      createdAt: '2026-06-08T08:00:00Z',
+      assignments: [],
+      ...over,
+    })
+
+    async function mountMobile(rows: unknown[]) {
+      const { default: ApprovalMobileList } = await import('../src/views/approval/ApprovalMobileList.vue')
+      app = createApp({ render: () => h(ApprovalMobileList as any, { approvals: rows }) })
+      app.mount(container!)
+      await flushUi()
+    }
+
+    it('an attendance card shows the 考勤 · <type> tag; a platform card does not', async () => {
+      await mountMobile([
+        mobileRow({
+          id: 'apv_att',
+          requestNo: 'ATT-1',
+          title: '考勤审批',
+          workflowKey: 'attendance.request',
+          subject: { type: 'attendance_request', label: '请假' },
+        }),
+        mobileRow({ id: 'apv_native', requestNo: 'AP-1', title: '采购申请', workflowKey: 'approval-product-template' }),
+      ])
+      const card = (id: string) => container!.querySelector<HTMLElement>(`[data-testid="approval-mobile-card"][data-approval-id="${id}"]`)!
+      expect(card('apv_att').querySelector('[data-testid="approval-attendance-type-tag"]')?.textContent?.trim()).toBe('考勤 · 请假')
+      expect(card('apv_native').querySelector('[data-testid="approval-attendance-type-tag"]')).toBeNull()
     })
   })
 })
