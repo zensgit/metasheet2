@@ -9505,6 +9505,53 @@ describe('Attendance admin regressions', () => {
     expect(importBatchesSection!.textContent).toContain('Engine: bulk')
   })
 
+  it('default rule: without an organization hint a read rule is unconfirmed, and a successful save is the saved rule', async () => {
+    // No tenantId: the page sends no ?orgId and the server picks the organization from the session.
+    const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
+    const ruleBase = {
+      name: 'Default',
+      workStartTime: '09:00',
+      workEndTime: '18:00',
+      lateGraceMinutes: 10,
+      earlyGraceMinutes: 10,
+      roundingMinutes: 5,
+      workingDays: [1, 2, 3, 4, 5],
+      isDefault: true,
+    }
+    const ruleRequests: Array<{ method: string; url: string }> = []
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.startsWith('/api/attendance/rules/default')) {
+        const method = String(init?.method ?? 'GET').toUpperCase()
+        ruleRequests.push({ method, url })
+        if (method === 'PUT') {
+          return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-org-a', orgId: 'org-a', timezone: 'Asia/Shanghai' } })
+        }
+        return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-platform', orgId: 'default', timezone: 'Asia/Shanghai' } })
+      }
+      if (!defaultImpl) return emptyAttendanceResponse()
+      return defaultImpl(input, init)
+    })
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+
+    const section = container!.querySelector('#attendance-rule-timezone')!.closest<HTMLElement>('.attendance__admin-section')!
+    const line = () => section.querySelector<HTMLElement>('[data-attendance-default-rule-source]')!
+    const firstGet = ruleRequests.find(request => request.method === 'GET')
+    expect(firstGet).toBeTruthy()
+    expect(firstGet!.url).not.toContain('orgId=')
+    expect(line().dataset.source).toBe('unconfirmed')
+    expect(line().textContent).not.toContain('Saved:')
+
+    ;[...section.querySelectorAll('button')].find(candidate => (candidate.textContent || '').trim() === 'Save rule')!.click()
+    await flushUi(8)
+    expect(ruleRequests.some(request => request.method === 'PUT')).toBe(true)
+    expect(line().dataset.source).toBe('stored')
+    expect(line().textContent).toMatch(/^Saved: UTC\+08:00/)
+  })
+
   it('default rule: the timezone line says whether a default rule is saved, borrowed, or the built-in UTC fallback', async () => {
     window.localStorage.setItem('tenantId', 'org-1')
     const defaultImpl = vi.mocked(apiFetch).getMockImplementation()

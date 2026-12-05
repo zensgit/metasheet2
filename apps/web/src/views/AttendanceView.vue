@@ -26144,7 +26144,9 @@ async function saveRule() {
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? ruleForm.earlyGraceMinutes
     ruleForm.roundingMinutes = rule.roundingMinutes ?? ruleForm.roundingMinutes
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : ruleForm.workingDays
-    ruleSavedState.value = classifyAttendanceDefaultRule(rule, payload.orgId)
+    // The PUT writes and returns this organization's own row, so it is the saved rule even when
+    // the page has no organization hint (where a GET answer would stay unconfirmed).
+    ruleSavedState.value = classifyAttendanceDefaultRule(rule, payload.orgId ?? rule.orgId)
     ruleLoadFailed.value = false
     setStatus(tr('Rule updated.', '规则已更新。'))
   } catch (error: any) {
