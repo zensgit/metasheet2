@@ -48,6 +48,7 @@ export type AdminGrantRequiredPasswordChange = Readonly<{
 }>
 
 export type AdminGrantCredentialEstablishment = Readonly<{
+  watermarkUs: string
   establishmentId: string
   userId: string
   credentialVersion: string
@@ -288,7 +289,7 @@ RETURNING local_credential_version::text AS local_credential_version`,
 VALUES ($1, $2::uuid, 'self_password_change', $3)
 RETURNING id::text AS establishment_id, established_at`,
     advanceWatermark: `UPDATE ${revocations}
-   SET revoked_after = GREATEST(revoked_after, pg_catalog.clock_timestamp()),
+   SET revoked_after = GREATEST(revoked_after + interval '1 microsecond', pg_catalog.clock_timestamp()),
        updated_at = pg_catalog.clock_timestamp(),
        updated_by = $2,
        reason = $3
@@ -510,6 +511,7 @@ export async function changeRequiredPasswordWithProvenance(
       const watermarkUs = advanced.length === 1 ? textOf(advanced[0].watermark_us) : null
       if (watermarkUs === null || !INTEGER_TEXT.test(watermarkUs)) throw unavailable()
       return Object.freeze({
+        watermarkUs,
         establishmentId,
         userId,
         credentialVersion,

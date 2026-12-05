@@ -170,6 +170,7 @@ import { checkEmptyDingTalkScope, resolveDingTalkLoginSource } from '../../src/a
 import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { readAuthenticatedSessionContext } from '../../src/auth/security-action-proof'
 import { createUserSession } from '../../src/auth/session-registry'
+import { revokeUserSessions } from '../../src/auth/session-revocation'
 import { closedDingTalkOrigin } from '../../src/auth/strict-credential-chain'
 import {
   insertConnectionLoginScope,
@@ -717,6 +718,16 @@ async function waitForScopeWriterBlock(pool: PgPool, writerPid: number, issuerPi
     await new Promise((resolve) => setTimeout(resolve, 25))
   }
   throw new Error('FINAL_ISSUER_SCOPE_WRITER_BLOCK_NOT_OBSERVED')
+}
+
+async function assertPasswordChangeSession(userId: string, previousToken: string, replacementToken: string): Promise<void> {
+  const readMe = (token: string) => request(app).get('/api/auth/me').auth(token, { type: 'bearer' })
+  const expectedUser = { id: userId, must_change_password: false }
+  const initialRead = await readMe(replacementToken).expect(200)
+  expect(initialRead.body.data.user).toMatchObject(expectedUser)
+  await readMe(previousToken).expect(401)
+  const nextRead = await readMe(replacementToken).expect(200)
+  expect(nextRead.body.data.user).toMatchObject(expectedUser)
 }
 
 async function waitUntilMintedIatClearsWatermark(pool: PgPool, schema: string, userId: string): Promise<void> {
@@ -1293,6 +1304,7 @@ describe('ordinary final issuer and required password provenance', () => {
     expect(changed.status).toBe(200)
     expect(changed.body.success).toBe(true)
     await assertPasswordChangeBoundary(env, 'commit')
+    await assertPasswordChangeSession(env.userId, env.token, changed.body.data.token)
     const issued = authService.readTokenPayload(changed.body.data.token)
     expect(issued && !('xa' in issued)).toBe(true)
     const sessions = await env.witness.query(`SELECT id FROM ${ident(env.schema, 'user_sessions')}`)
@@ -1371,6 +1383,7 @@ describe('ordinary final issuer and required password provenance', () => {
       .send({ password: NEW_PASSWORD })
     expect(changed.status).toBe(200)
     await assertPasswordChangeBoundary(env, 'none')
+    await assertPasswordChangeSession(env.userId, env.token, changed.body.data.token)
     const user = await env.witness.query(
       `SELECT must_change_password, local_password_set, password_hash
          FROM ${ident(env.schema, 'users')} WHERE id = $1`,
@@ -1395,6 +1408,45 @@ describe('ordinary final issuer and required password provenance', () => {
     const allowed = await request(app).post('/api/auth/login').send({ email: env.email, password: NEW_PASSWORD })
     expect(allowed.status).toBe(200)
     expect(typeof allowed.body.data.token).toBe('string')
+  }, 60_000)
+
+  it('refuses to register another session from a password change after a later revocation', async () => {
+    const env = await prepare({ actor: 'absent', strict: false, integration: false, scope: false, mustChange: true, session: true })
+    if (!env.token) throw new Error('B2_ISSUER_PASSWORD_SESSION_MISSING')
+    const changed = await request(app).post('/api/auth/password/change')
+      .set('Authorization', `Bearer ${env.token}`).send({ password: NEW_PASSWORD })
+    expect(changed.status).toBe(200)
+    const before = await env.witness.query<{ watermark_us: string }>(
+      `SELECT floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us
+         FROM ${ident(env.schema, 'user_session_revocations')} WHERE user_id = $1`,
+      [env.userId],
+    )
+    const watermarkUs = before.rows[0].watermark_us
+    const later = await revokeUserSessions(env.userId, { updatedBy: env.userId, reason: 'fixture-logout' })
+    expect(later).not.toBeNull()
+    expect(later?.watermarkUs).not.toBe(watermarkUs)
+    // Both watermarks now pass the time check. Only the superseded value must prevent registration.
+    await waitUntilMintedIatClearsWatermark(env.witness, env.schema, env.userId)
+    await expect(createUserSession(env.userId, {
+      sessionId: randomUUID(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      expectedAccessGeneration: 0,
+      expectedRevocationUs: watermarkUs,
+    })).resolves.toBeNull()
+    expect(await countRows(env.witness, env.schema, 'user_sessions')).toBe(2)
+  }, 60_000)
+
+  it('advances the previous revocation even when the database clock has not passed it', async () => {
+    const env = await prepare({ actor: 'absent', strict: false, integration: false, scope: false, mustChange: false, session: false })
+    const before = await env.witness.query<{ watermark_us: string }>(
+      `INSERT INTO ${ident(env.schema, 'user_session_revocations')}
+         (user_id, revoked_after, updated_at, updated_by, reason)
+       VALUES ($1, clock_timestamp() + interval '1 minute', now(), $1, 'fixture-reset')
+       RETURNING floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us`,
+      [env.userId],
+    )
+    const next = await revokeUserSessions(env.userId, { updatedBy: env.userId, reason: 'fixture-logout' })
+    expect(next?.watermarkUs).toBe(String(BigInt(before.rows[0].watermark_us) + BigInt(1)))
   }, 60_000)
 
   it('required password change refuses a partial actor installation before it writes credentials', async () => {
