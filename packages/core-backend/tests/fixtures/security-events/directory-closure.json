@@ -9211,6 +9211,14 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/services/task-records.ts",
+      "symbol": "query",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "696770699b993815b002b3c6b704731923903e9582b3d28f4472acf02ee0a524",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/services/task-scheduler.ts",
       "symbol": "start",
       "category": "warning-or-error",
