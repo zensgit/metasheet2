@@ -1111,7 +1111,8 @@ describe('O-8 / F8-1 — approval member-surface source guard (per changed file)
     { file: 'src/approvals/useApprovalListFieldSummary.ts' },
     { file: 'src/views/approval/ApprovalCardDecisionView.vue', ternary: 1 },
     { file: 'src/views/approval/ApprovalCenterDetailPane.vue', ternary: 4 },
-    { file: 'src/views/approval/ApprovalCenterTable.vue', ternary: 2 },
+    // ternary 2 -> 1 (P1): the step-progress ternary moved into attendanceRowDisplay.ts below.
+    { file: 'src/views/approval/ApprovalCenterTable.vue', ternary: 1 },
     // ifZhBlock = `tabEmptyText` (pinned separately above) and the CSV-export `exportCopy`.
     // ternary 14 -> 15 (T1): the export asks the server for its header language with
     // `isZh.value ? 'zh' : 'en'` — a language CODE sent in the request, not UI copy (no CJK on either side).
@@ -1138,6 +1139,8 @@ describe('O-8 / F8-1 — approval member-surface source guard (per changed file)
     },
     { file: 'src/views/approval/MyDelegationView.vue', ternary: 2 },
     { file: 'src/views/approval/approvalCardDecisionLabels.ts', zhTable: 1 },
+    // P1: the attendance row tag / step-progress text (4 ternaries: tag prefix, raw platform steps, fallback queue, attendance steps).
+    { file: 'src/views/approval/attendanceRowDisplay.ts', ternary: 4 },
     { file: 'src/views/approval/approvalCenterLabels.ts', zhTable: 3 },
     { file: 'src/views/approval/approvalDetailLabels.ts', zhTable: 3 },
     { file: 'src/views/approval/approvalNewLabels.ts', zhTable: 1 },

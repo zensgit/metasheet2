@@ -36,6 +36,11 @@
           data-testid="approval-row-unread-dot"
         />
         {{ row.title }}
+        <span
+          v-if="isAttendanceApprovalRow(row)"
+          class="approval-center__attendance-tag"
+          data-testid="approval-attendance-type-tag"
+        >{{ attendanceTypeTagText(row, isZh) }}</span>
         <div
           v-if="summaryLineFor(row)"
           class="approval-center__row-summary"
@@ -66,10 +71,10 @@
       <template #default="{ row }: { row: UnifiedApprovalDTO }">
         <span :class="waitClass(row.createdAt)">{{ formatRelativeWait(row.createdAt, isZh) }}</span>
         <div
-          v-if="row.currentStep != null && row.totalSteps != null"
+          v-if="stepProgressDisplay(row, isZh)"
           class="approval-center__wait-progress"
         >
-          {{ stepProgressText(row.currentStep, row.totalSteps) }}
+          {{ stepProgressDisplay(row, isZh)?.text }}
         </div>
       </template>
     </el-table-column>
@@ -95,6 +100,7 @@ import { useLocale } from '../../composables/useLocale'
 import { CENTER_TABLE_EN, CENTER_TABLE_ZH } from './approvalCenterLabels'
 import { useCancelRoundCloseReasons } from '../../approvals/useCancelRoundCloseReasons'
 import StatusTag from '../../components/status/StatusTag.vue'
+import { attendanceTypeTagText, isAttendanceApprovalRow, stepProgressDisplay } from './attendanceRowDisplay'
 
 // UF-5 (ui-foundation-design-lock-20260706.md §6): the shared table body behind ApprovalCenterView's
 // four tabs (待我处理/我发起的/抄送我的/已完成), which previously each hand-rolled the same
@@ -111,9 +117,6 @@ import StatusTag from '../../components/status/StatusTag.vue'
 // O-8 / F8-1: table chrome follows the shell locale (same singleton the parent view reads).
 const { isZh } = useLocale()
 const t = computed(() => (isZh.value ? CENTER_TABLE_ZH : CENTER_TABLE_EN))
-function stepProgressText(current: number | null | undefined, total: number | null | undefined): string {
-  return isZh.value ? `第 ${current}/${total} 步` : `Step ${current}/${total}`
-}
 
 const props = withDefaults(
   defineProps<{
@@ -251,6 +254,18 @@ defineExpose({
 
 .approval-center__wait--urgent {
   color: var(--el-color-danger);
+}
+
+.approval-center__attendance-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  white-space: nowrap;
 }
 
 .approval-center__wait-progress {
