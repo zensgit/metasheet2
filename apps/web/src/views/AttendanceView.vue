@@ -4340,7 +4340,11 @@
                     v-model="ruleForm.timezone"
                     :options="timezoneOptions"
                   />
-                  <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ ruleTimezoneLabel }}</small>
+                  <small
+                    class="attendance__field-hint"
+                    data-attendance-default-rule-source
+                    :data-source="ruleSavedState?.source ?? (ruleLoadFailed ? 'load-failed' : 'unread')"
+                  >{{ ruleTimezoneStatus }}</small>
                 </label>
                 <label class="attendance__field" for="attendance-rule-start">
                   <span>{{ tr('Work start', '上班时间') }}</span>
@@ -10598,6 +10602,11 @@ import {
   type EmployeeQuickActionIcons,
 } from './attendance/attendanceEmployeeWorkspaceCommonIcons'
 import { useAttendanceAdminConfig } from './attendance/useAttendanceAdminConfig'
+import {
+  attendanceDefaultRuleTimezoneStatus,
+  classifyAttendanceDefaultRule,
+  type AttendanceDefaultRuleState,
+} from './attendance/attendanceDefaultRuleSource'
 import { resolveAttendanceOverviewAttention } from './attendance/attendanceOverviewPriority'
 import {
   buildCalendarPolicyOverrideDiagnostics,
@@ -12812,7 +12821,15 @@ const recordsTimezoneContextHint = computed(() =>
   `${tr('Records timezone context', '记录时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 const holidaySyncAutoTimezoneLabel = computed(() => displayTimezone(settingsForm.holidaySyncAutoTimezone))
-const ruleTimezoneLabel = computed(() => displayTimezone(ruleForm.timezone))
+// What the server holds for the default rule, not the zone currently picked in the form.
+const ruleSavedState = ref<AttendanceDefaultRuleState | null>(null)
+const ruleLoadFailed = ref(false)
+const ruleTimezoneStatus = computed(() => attendanceDefaultRuleTimezoneStatus(
+  ruleSavedState.value,
+  ruleLoadFailed.value,
+  displayTimezone,
+  tr,
+))
 const attendanceGroupTimezoneLabel = computed(() => displayTimezone(attendanceGroupForm.timezone))
 const importTimezoneLabel = computed(() => displayTimezone(importForm.timezone))
 const importGroupTimezoneLabel = computed(() =>
@@ -26061,7 +26078,8 @@ async function syncHolidaysForYears(years: number[]) {
 async function loadRule() {
   ruleLoading.value = true
   try {
-    const query = buildQuery({ orgId: normalizedOrgId() })
+    const requestedOrgId = normalizedOrgId()
+    const query = buildQuery({ orgId: requestedOrgId })
     const response = await apiFetchWithTimeout(`/api/attendance/rules/default?${query.toString()}`, {}, ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS)
     const data = await response.json()
     if (!response.ok || !data.ok) {
@@ -26076,7 +26094,11 @@ async function loadRule() {
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? 10
     ruleForm.roundingMinutes = rule.roundingMinutes ?? 5
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : '1,2,3,4,5'
+    ruleSavedState.value = classifyAttendanceDefaultRule(rule, requestedOrgId)
+    ruleLoadFailed.value = false
   } catch (error: any) {
+    ruleSavedState.value = null
+    ruleLoadFailed.value = true
     setStatusFromError(error, tr('Failed to load rule', '加载规则失败'), 'admin')
   } finally {
     ruleLoading.value = false
@@ -26118,6 +26140,8 @@ async function saveRule() {
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? ruleForm.earlyGraceMinutes
     ruleForm.roundingMinutes = rule.roundingMinutes ?? ruleForm.roundingMinutes
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : ruleForm.workingDays
+    ruleSavedState.value = classifyAttendanceDefaultRule(rule, payload.orgId)
+    ruleLoadFailed.value = false
     setStatus(tr('Rule updated.', '规则已更新。'))
   } catch (error: any) {
     setStatusFromError(error, tr('Failed to save rule', '保存规则失败'), 'save-rule')
