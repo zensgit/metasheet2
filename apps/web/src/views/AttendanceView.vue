@@ -6354,8 +6354,8 @@
                 <label class="attendance__field" for="attendance-import-mode">
                   <span>{{ tr('Import mode', '导入模式') }}</span>
                   <select id="attendance-import-mode" v-model="importMode">
-                    <option value="override">{{ tr('override', '覆盖') }}</option>
                     <option value="merge">{{ tr('merge', '合并') }}</option>
+                    <option value="override">{{ tr('override', '覆盖') }}</option>
                   </select>
                   <small class="attendance__field-hint" data-import-mode-compare-hint>
                     <code>{{ tr('override', '覆盖') }}</code>: {{ tr('overwrites same user/date rows and cannot be restored via rollback.', '覆盖同用户同日期记录，且无法通过 rollback 恢复。') }}
@@ -6564,14 +6564,13 @@
                   <textarea
                     id="attendance-import-payload"
                     name="importPayload"
-                    v-model="importForm.payload"
+                    :value="importForm.payload"
+                    @input="editImportPayload(($event.target as HTMLTextAreaElement).value)"
                     rows="6"
                     placeholder='{\"source\":\"dingtalk\",\"userId\":\"...\",\"columns\":[],\"data\":{}}'
                   />
                   <small class="attendance__field-hint">
-                    {{ tr('Default import mode is', '默认导入模式为') }} <strong>{{ tr('override', '覆盖') }}</strong>
-                    {{ tr('(same user/date will be overwritten). Use', '（同用户同日期将被覆盖）。如需保留已存在字段，请在 payload 使用') }}
-                    <code>mode: \"merge\"</code>.
+                    {{ tr('This form defaults to merge. To overwrite existing rows, select override and preview the changes.', '此表单默认合并。如需覆盖已有记录，请选择「覆盖」并预览变更。') }}
                   </small>
                 </label>
               </div>
@@ -9450,6 +9449,11 @@
               class="attendance__admin-section"
               v-bind="adminSectionBinding(ATTENDANCE_ADMIN_SECTION_IDS.assignments)"
             >
+              <EnrollmentPublishedSchedule
+                v-if="enrollmentSchedule?.mode === 'view'"
+                :target="enrollmentSchedule" :org-id="normalizedOrgId()" :fetch-schedule="apiFetch" :tr="tr"
+              />
+              <template v-else>
               <div class="attendance__admin-section-header">
                 <h4>{{ tr('Assignments', '排班分配') }}</h4>
                 <div class="attendance__admin-actions">
@@ -9991,6 +9995,7 @@
                   </tbody>
                 </table>
               </div>
+              </template>
             </div>
 
             <div
@@ -10798,6 +10803,8 @@ import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from './attendance/rulesMeContract'
 import { canReviewAttendanceRequestRow } from './attendance/attendanceRequestReviewEntitlement'
 import { shouldRevealOverviewRequestTools } from './attendance/attendanceOverviewRequestReveal'
 import { usePlugins } from '../composables/usePlugins'
+import EnrollmentPublishedSchedule from './attendance/EnrollmentPublishedSchedule.vue'
+import type { EnrollmentScheduleTarget } from './attendance/enrollmentSchedule'
 import { apiFetch as sendApiFetch } from '../utils/api'
 import { permissionUserPayloadUnavailable } from './adminPermissionGrantDisplay'
 import { readAttendanceLegacyPermissionPayload } from './attendance/readAttendanceLegacyPermissionPayload'
@@ -10897,6 +10904,7 @@ interface AttendanceStatusMeta {
 
 const props = withDefaults(
   defineProps<{
+    enrollmentSchedule?: EnrollmentScheduleTarget | null
     mode?: AttendancePageMode
     initialSectionId?: string
     initialRequestId?: string
@@ -11998,6 +12006,7 @@ interface AttendanceImportJob {
 }
 
 interface AttendanceImportPreviewTask {
+  overrideFingerprint?: string
   mode: 'single' | 'chunked'
   status: 'running' | 'completed' | 'failed'
   totalRows: number
@@ -14373,7 +14382,7 @@ const payrollTemplateEditingId = ref<string | null>(null)
 const payrollCycleEditingId = ref<string | null>(null)
 const payrollCycleSummary = ref<AttendanceSummary | null>(null)
 const importProfileId = ref('')
-const importMode = ref<'override' | 'merge'>('override')
+const importMode = ref<'override' | 'merge'>('merge')
 const importMappingProfiles = ref<AttendanceImportMappingProfile[]>([])
 // D3 field-picker (import-section-ux design-lock): raw mapping columns from
 // /api/attendance/import/template (previously discarded) → grouped options.
@@ -17238,7 +17247,7 @@ watch(
 )
 
 const assignmentForm = reactive({
-  userId: '',
+  userId: props.enrollmentSchedule?.mode === 'plan' ? props.enrollmentSchedule.userId : '',
   shiftId: '',
   startDate: toDateInput(today),
   endDate: '',
@@ -19001,6 +19010,8 @@ function formatRecordReportValue(value: unknown): string {
 }
 
 function formatRecordReportFieldLabel(field: AttendanceRecordReportField): string {
+  if (field.code === 'currentAttendanceGroup') return tr('Current attendance group', '当前考勤组')
+  if (field.code === 'attendance_group' && field.name && !['考勤组', '记录考勤组'].includes(field.name)) return field.name
   const labels: Record<string, string> = {
     work_date: tr('Date', '日期'),
     employee_name: tr('Name', '姓名'),
@@ -19008,7 +19019,7 @@ function formatRecordReportFieldLabel(field: AttendanceRecordReportField): strin
     department: tr('Department', '部门'),
     position: tr('Position', '职位'),
     hire_date: tr('Hire date', '入职日期'),
-    attendance_group: tr('Attendance group', '考勤组'),
+    attendance_group: tr('Recorded attendance group', '记录考勤组'),
     punch_times: tr('Punch times', '打卡时间'),
     punch_result: tr('Punch result', '打卡结果'),
     approval_forms: tr('Approval forms', '关联的审批单'),
@@ -19086,8 +19097,11 @@ function formatRecordReportCell(record: AttendanceRecord, field: AttendanceRecor
         record.hireDate,
         recordMetaValue(record, ['hireDate', 'hire_date', '入职日期']),
       )
+    case 'currentAttendanceGroup':
+      return formatRecordReportValue(serverValue)
     case 'attendance_group':
-      return firstRecordValue(recordMetaValue(record, ['attendanceGroup', 'attendance_group', '考勤组']))
+      return serverValue !== undefined ? formatRecordReportValue(serverValue)
+        : firstRecordValue(recordMetaValue(record, ['attendanceGroup', 'attendance_group', '考勤组']))
     case 'punch_times': {
       const zone = attendanceRecordTimezone(record)
       if (!zone) return '--'
@@ -19165,7 +19179,10 @@ function recordReportColumnClass(column: { code: string }): string {
 }
 
 function recordReportCellPresentation(record: AttendanceRecord, column: AttendanceRecordReportField) {
-  return presentRecordReportCell(formatRecordReportCell(record, column), attendanceRecordTimezone(record))
+  const value = formatRecordReportCell(record, column)
+  // Group names are literal text, even when a tenant names a group like a timestamp or ID.
+  if (column.code === 'attendance_group' || column.code === 'currentAttendanceGroup') return { text: value, title: undefined }
+  return presentRecordReportCell(value, attendanceRecordTimezone(record))
 }
 
 function recordReportCellText(record: AttendanceRecord, column: AttendanceRecordReportField): string {
@@ -20131,7 +20148,7 @@ function buildImportTemplateGuide(payloadExample: Record<string, any> | null, pr
 
   return {
     source: normalizeText(payloadExample.source) || 'attendance',
-    mode: payloadExample.mode === 'merge' ? 'merge' : 'override',
+    mode: importMode.value,
     columns,
     requiredFields,
     sampleHeader,
@@ -20257,7 +20274,7 @@ function buildImportPayload(): Record<string, any> | null {
       timezone: importGroupTimezone.value || undefined,
     }
   }
-  payload.mode = importMode.value || payload.mode || 'override'
+  payload.mode = importMode.value
   if (payload.mappingProfileId === '') delete payload.mappingProfileId
   normalizeImportPayloadColumns(payload)
   return payload
@@ -20519,6 +20536,13 @@ function _formatImportElapsedMs(value: unknown): string {
   return `${minutes}m ${remainSeconds}s`
 }
 
+function editImportPayload(value: string) {
+  importForm.payload = value
+  // An operator-pasted template is explicit input, unlike the API's built-in example.
+  const mode = parseJsonConfig(value)?.mode
+  if (mode === 'merge' || mode === 'override') importMode.value = mode
+}
+
 function syncImportModeToPayload() {
   const base = parseJsonConfig(importForm.payload)
   if (!base) return
@@ -20588,8 +20612,9 @@ async function loadImportTemplate() {
       throw new Error(readErrorMessage(data, tr('Failed to load import template', '加载导入模板失败')))
     }
     const payloadExample = (data.data?.payloadExample ?? {}) as Record<string, any>
-    importMode.value = payloadExample?.mode === 'merge' ? 'merge' : 'override'
-    importForm.payload = JSON.stringify(payloadExample, null, 2)
+    // The generic API example hard-codes override; loading its fields is not
+    // consent to overwrite records. Keep the operator's current selection.
+    importForm.payload = JSON.stringify({ ...payloadExample, mode: importMode.value }, null, 2)
     importMappingProfiles.value = Array.isArray(data.data?.mappingProfiles) ? data.data.mappingProfiles : []
     importMappingColumnsRaw.value = Array.isArray(data.data?.mapping?.columns) ? data.data.mapping.columns : []
     void restoreImportTemplateFieldPrefs()
@@ -20721,7 +20746,7 @@ function applyImportProfile() {
   }
   let next = { ...base }
   if (profile.payloadExample && Object.keys(base).length === 0) {
-    next = { ...profile.payloadExample }
+    next = { ...profile.payloadExample, mode: importMode.value }
   } else {
     if (profile.source) next.source = profile.source
     if (profile.mapping) next.mapping = profile.mapping
@@ -21061,7 +21086,7 @@ function clearImportPreviewTask() {
   importPreviewTask.value = null
 }
 
-async function runChunkedImportPreview(payload: Record<string, any>, plan: ImportPreviewChunkPlan): Promise<void> {
+async function runChunkedImportPreview(payload: Record<string, any>, plan: ImportPreviewChunkPlan, overrideFingerprint?: string): Promise<void> {
   const seq = ++importPreviewTaskSeq
   importPreviewTask.value = {
     mode: 'chunked',
@@ -21159,6 +21184,7 @@ async function runChunkedImportPreview(payload: Record<string, any>, plan: Impor
   importPreviewTask.value = {
     mode: 'chunked',
     status: 'completed',
+    overrideFingerprint,
     totalRows: plan.totalRows,
     processedRows: plan.totalRows,
     totalChunks: plan.chunkCount,
@@ -21167,7 +21193,7 @@ async function runChunkedImportPreview(payload: Record<string, any>, plan: Impor
   }
 }
 
-async function runPreviewImportAsync(payload: Record<string, any>, rowCountHint: number): Promise<boolean> {
+async function runPreviewImportAsync(payload: Record<string, any>, rowCountHint: number, overrideFingerprint?: string): Promise<boolean> {
   importPreviewTask.value = {
     mode: 'single',
     status: 'running',
@@ -21255,6 +21281,7 @@ async function runPreviewImportAsync(payload: Record<string, any>, rowCountHint:
   importPreviewTask.value = {
     mode: 'single',
     status: 'completed',
+    overrideFingerprint,
     totalRows: Number.isFinite(rowCount) ? rowCount : shown,
     processedRows: Number.isFinite(rowCount) ? rowCount : shown,
     totalChunks: 1,
@@ -21283,18 +21310,21 @@ async function previewImport() {
     })
     return
   }
+  // Capture the requested form before adding transport hints/tokens or awaiting
+  // anything. A merge preview (or an edited override) cannot authorize a different draft.
+  const overrideFingerprint = payload.mode === 'override' ? JSON.stringify(payload) : undefined
   applyImportScalabilityHints(payload, { mode: 'preview' })
   importLoading.value = true
   try {
     const rowCountHint = estimateImportRowCount(payload)
     if (rowCountHint && rowCountHint >= importThresholds.previewAsyncThreshold) {
-      const handledByAsync = await runPreviewImportAsync(payload, rowCountHint)
+      const handledByAsync = await runPreviewImportAsync(payload, rowCountHint, overrideFingerprint)
       if (handledByAsync) return
     }
 
     const chunkPlan = buildChunkedImportPreviewPlan(payload)
     if (chunkPlan) {
-      await runChunkedImportPreview(payload, chunkPlan)
+      await runChunkedImportPreview(payload, chunkPlan, overrideFingerprint)
       return
     }
 
@@ -21350,6 +21380,7 @@ async function previewImport() {
     importPreviewTask.value = {
       mode: 'single',
       status: 'completed',
+      overrideFingerprint,
       totalRows: Number.isFinite(rowCount) ? rowCount : shown,
       processedRows: Number.isFinite(rowCount) ? rowCount : shown,
       totalChunks: 1,
@@ -21664,29 +21695,14 @@ async function runImport() {
 // opening this modal for merge mode. G3 (manual-adjustment ledger note) is wired into
 // requestAnnualAdjust() below.
 
-// -- freshness: a captured fingerprint of the fully-resolved payload (mirrors what
-// buildImportPayload() returns) at the moment the last preview task actually completed.
-// Comparing it against the LIVE current draft (importPayloadDraft is a computed, so this
-// re-evaluates on every relevant edit) means ANY change to file/mode/rule-set/profile/
-// user-map/group-sync/timezone/payload text invalidates freshness immediately, with no
-// need to hunt down every individual mutation site across applyImportCsvFile/
-// applyImportProfile/etc. — same reasoning as accrual's
-// `watch(() => [period, asOf], () => dry.value = null)` (~L23007-ish) but expressed as a
-// fingerprint comparison instead of a null-out, since we don't want editing an unrelated
-// field to also blank the visible preview table (only the override submit gate). --
-const importOverridePreviewFreshFingerprint = ref<string | null>(null)
-watch(
-  () => importPreviewTask.value?.status,
-  (status) => {
-    importOverridePreviewFreshFingerprint.value = status === 'completed'
-      ? JSON.stringify(importPayloadDraft.value)
-      : null
-  },
-)
-const importOverridePreviewFresh = computed(() =>
-  importOverridePreviewFreshFingerprint.value !== null
-  && importOverridePreviewFreshFingerprint.value === JSON.stringify(importPayloadDraft.value)
-)
+// Only the exact draft of a successfully completed override preview can authorize
+// an override. Do not fingerprint the live form on completion: it may have changed
+// while the request was in flight.
+const importOverridePreviewFresh = computed(() => {
+  const task = importPreviewTask.value
+  return task?.status === 'completed' && !!task.overrideFingerprint
+    && task.overrideFingerprint === JSON.stringify(importPayloadDraft.value)
+})
 const importOverrideSubmitBlocked = computed(() => isOverrideSubmitBlocked(importMode.value, importOverridePreviewFresh.value))
 
 interface ImportOverrideConfirmState {
@@ -28707,6 +28723,7 @@ function editAssignment(item: AttendanceAssignmentItem) {
 }
 
 async function loadAssignments(isCurrent = () => true) {
+  if (props.enrollmentSchedule?.mode === 'view') return // dedicated read-only receipt performs its own scoped read
   if (!isCurrent()) return
   const generation = ++assignmentLoadGeneration
   const scope = JSON.stringify([normalizedOrgId(), assignmentPublishStatusFilter.value])

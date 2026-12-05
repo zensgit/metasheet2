@@ -1196,12 +1196,12 @@ const ATTENDANCE_REPORT_FIELD_DEFINITIONS = Object.freeze([
   },
   {
     code: 'attendance_group',
-    name: '考勤组',
+    name: '记录考勤组',
     category: 'fixed',
     source: 'system',
     unit: 'text',
     dingtalkFieldName: '考勤组',
-    description: '员工当前匹配的考勤组名称。',
+    description: '记录创建或导入时保存的考勤组；空白表示记录未提供，不代表员工未分组。',
     internalKey: 'attendanceGroup.name',
   },
   {
@@ -2429,9 +2429,12 @@ function mergeAttendanceReportFieldDefinitions(configRecords, fieldIds, options 
     const config = configsByCode.get(field.code)
     const mergedCategory = getAttendanceReportFieldCategory(config?.category ?? category.id)
     const formulaConfig = normalizeAttendanceReportFormulaConfig(config ?? field, config?.unit || field.unit)
+    // Upgrade only the exact old seeded wording in memory. Tenant overrides, visibility and
+    // the original attendance_group/DingTalk import identity survive without a write on GET.
+    const historicalGroup = field.code === 'attendance_group'
     return {
       code: field.code,
-      name: config?.name || field.name,
+      name: (historicalGroup && config?.name === '考勤组' ? field.name : config?.name) || field.name,
       category: mergedCategory.id,
       categoryLabel: mergedCategory.label,
       source: config?.source || field.source || 'system',
@@ -2440,7 +2443,7 @@ function mergeAttendanceReportFieldDefinitions(configRecords, fieldIds, options 
       reportVisible: config ? config.reportVisible : field.reportVisible !== false,
       sortOrder: config?.sortOrder ?? field.sortOrder,
       dingtalkFieldName: config?.dingtalkFieldName || field.dingtalkFieldName || field.name,
-      description: config?.description || field.description || '',
+      description: (historicalGroup && config?.description === '员工当前匹配的考勤组名称。' ? field.description : config?.description) || field.description || '',
       internalKey: config?.internalKey || field.internalKey || field.code,
       ...formulaConfig,
       formulaSourceMode: normalizeAttendanceReportFormulaSourceMode(config?.formulaSourceMode || field.formulaSourceMode),
@@ -5030,6 +5033,32 @@ async function loadAttendanceRecordReportFields(context, orgId, logger, options 
   }
 }
 
+// Live membership belongs only to the authorized single-subject records/exports. Never feed it
+// into import, formula source data, payroll, sync snapshots, or historical record metadata.
+async function loadLiveAttendanceRecordReport(context, orgId, userId, logger, formulaOptions, hasRows) {
+  const report = await loadAttendanceRecordReportFields(context, orgId, logger, formulaOptions)
+  const index = report.fields.findIndex(field => field.code === 'attendance_group')
+  if (index < 0) return report // respect the configured group disclosure/visibility
+  const field = report.fields[index]
+  // A stable, read-only machine key outside the lowercase tenant-formula namespace.
+  const code = 'currentAttendanceGroup'
+  report.fields.splice(index + 1, 0, {
+    code, exportKey: code, name: '当前考勤组', category: field.category, categoryLabel: field.categoryLabel,
+    sortOrder: field.sortOrder + 0.1, unit: 'text', source: 'system', systemDefined: true,
+    description: '查询时该员工在本组织的考勤组；有多个时全部列出，不代表工作日当天的归属。',
+  })
+  // Both endpoints are already scoped to one authorized employee. Load once for the
+  // entire page/export, never once per date; an empty result is different from a DB error.
+  const groups = hasRows ? await context.api.database.query(
+    `SELECT g.name FROM attendance_group_members m
+     JOIN attendance_groups g ON g.org_id = m.org_id AND g.id = m.group_id
+     WHERE m.org_id = $1 AND m.user_id = $2
+     ORDER BY g.name COLLATE "C", g.id`, [orgId, userId],
+  ) : []
+  report.currentAttendanceGroup = groups.map(group => group.name).join('、')
+  return report
+}
+
 function normalizeAttendanceReportFieldFingerprintItems(fields) {
   return Array.isArray(fields)
     ? fields
@@ -5550,6 +5579,10 @@ async function buildAttendanceRecordReportExportItemAsync(context, row, reportFi
   const entries = []
   for (const field of reportFields || []) {
     const key = field.exportKey || field.code
+    if (field.code === 'currentAttendanceGroup') {
+      entries.push([key, options.currentAttendanceGroup ?? ''])
+      continue
+    }
     const value = field.formulaEnabled
       ? await evaluateAttendanceReportFormulaField(context, row, field, formulaSourceFields, {
           rawAliasesAllowed: options.rawAliasesAllowed,
@@ -31576,7 +31609,7 @@ module.exports = {
           }))
           const approvedMap = await loadApprovedMinutesRange(db, orgId, targetUserId, from, to)
           const formulaOptions = await getAttendanceFormulaRuntimeOptions(db)
-          const reportFields = await loadAttendanceRecordReportFields(context, orgId, logger, formulaOptions)
+          const reportFields = await loadLiveAttendanceRecordReport(context, orgId, targetUserId, logger, formulaOptions, rows.length > 0)
           const records = await Promise.all(rows.map(async (row) => {
             const workDate = normalizeDateOnly(row.work_date) ?? String(row.work_date ?? '').slice(0, 10)
             const meta = normalizeMetadata(row.meta)
@@ -31608,7 +31641,7 @@ module.exports = {
                 record,
                 reportFields.fields,
                 reportFields.formulaSourceFields,
-                formulaOptions,
+                { ...formulaOptions, currentAttendanceGroup: reportFields.currentAttendanceGroup },
               ),
             }
           }))
@@ -52871,7 +52904,7 @@ module.exports = {
           }))
           const approvedMap = await loadApprovedMinutesRange(db, orgId, targetUserId, from, to)
           const formulaOptions = await getAttendanceFormulaRuntimeOptions(db)
-          const reportFields = await loadAttendanceRecordReportFields(context, orgId, logger, formulaOptions)
+          const reportFields = await loadLiveAttendanceRecordReport(context, orgId, targetUserId, logger, formulaOptions, rows.length > 0)
           reportFields.fields = withTimezoneExportColumns(reportFields.fields)
           const exportRows = rows.map((row) => {
             const workDate = normalizeDateOnly(row.work_date) ?? String(row.work_date ?? '').slice(0, 10)
@@ -52895,7 +52928,7 @@ module.exports = {
               row,
               reportFields.fields,
               reportFields.formulaSourceFields,
-              formulaOptions,
+              { ...formulaOptions, currentAttendanceGroup: reportFields.currentAttendanceGroup },
             )),
           )
           const reportFieldConfig = buildAttendanceReportFieldConfig(reportFields)

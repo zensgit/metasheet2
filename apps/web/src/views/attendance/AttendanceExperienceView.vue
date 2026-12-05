@@ -133,6 +133,7 @@ import {
 import type { AttendanceGroupRouteStep, AttendanceGroupRouteSurface } from '../../router/attendanceGroupContextRoute'
 import AttendanceOverview from './AttendanceOverview.vue'
 import AttendanceReportsView from './AttendanceReportsView.vue'
+import { readEnrollmentSchedule } from './enrollmentSchedule'
 import AttendanceAdminCenter from './AttendanceAdminCenter.vue'
 import AttendanceGroupContextHost from './AttendanceGroupContextHost.vue'
 import AttendanceWorkflowDesigner from './AttendanceWorkflowDesigner.vue'
@@ -314,6 +315,7 @@ function hasMobileRuntimeSignals(): boolean {
   return false
 }
 
+const enrollmentSchedule = computed(() => readEnrollmentSchedule(route.query))
 const activeView = computed(() => {
   switch (activeTab.value) {
     case 'overview':
@@ -335,9 +337,10 @@ const activeView = computed(() => {
       if (!canAccessAdmin.value) return null
       return {
         component: AttendanceAdminCenter,
-        key: 'attendance-admin',
+        key: enrollmentSchedule.value ? JSON.stringify(enrollmentSchedule.value) : 'attendance-admin',
         props: {
           initialSectionId: adminInitialSectionId.value,
+          enrollmentSchedule: enrollmentSchedule.value,
           onClearSection: returnToAdminHome,
           onOpenGroupRoute: openGroupRoute,
         },
@@ -536,6 +539,9 @@ async function selectTab(tab: AttendanceTab): Promise<void> {
 async function returnToAdminHome(): Promise<void> {
   const query: LocationQueryRaw = { ...route.query, tab: 'admin' }
   delete query.section
+  if (query.employeeSchedule) {
+    for (const key of ['employeeSchedule', 'userId', 'assignmentId', 'date']) delete query[key]
+  }
   await router.replace({ query })
 }
 
