@@ -13,7 +13,6 @@
  * (422) → member rows → pure transition (the §4.6 org lookup feeds `applyAddMember`, and follows
  * `applyTransferOwner` when the transfer changes something) → write and event.
  */
-import { transaction } from '../db/pg'
 import {
   applyAddMember,
   applyArchive,
@@ -61,6 +60,8 @@ import {
   parseTaskPage,
   plainDb,
   withOrgStructure,
+  withTaskReadSnapshot,
+  type TaskListPageOperation,
   type Db,
   type Row,
 } from './task-records'
@@ -371,7 +372,7 @@ export async function setTaskListArchived(input: {
   })
 }
 
-interface TaskListPageInput {
+export interface TaskListPageInput {
   orgId: string
   actorId: string
   listId: string
@@ -379,13 +380,13 @@ interface TaskListPageInput {
 }
 
 /** Return one consistent page, including its total. */
-async function readListPage<T>(
+export async function readListPage<T>(
+  operation: TaskListPageOperation,
   input: TaskListPageInput,
   read: (db: Db, page: TaskPageParams) => Promise<T>,
 ): Promise<T> {
   if (!isPrintableId(input.listId)) fail(404, 'NOT_FOUND')
-  return transaction(async (db) => {
-    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+  return withTaskReadSnapshot(operation, async (db) => {
     const list = await loadMemberList(db, input)
     assertListAction(list, input.actorId, 'view')
     return read(db, parseTaskPage(input.query))
@@ -398,7 +399,7 @@ async function readListPage<T>(
  * the order M3 uses for a task's comments.
  */
 export async function listTaskListEvents(input: TaskListPageInput): Promise<{ items: TaskListEventJson[]; total: number }> {
-  return readListPage(input, async (db, page) => {
+  return readListPage('task-list.events', input, async (db, page) => {
     const rows = await db.query(
       `SELECT id, list_id, actor_id, event_type, payload, occurred_at,
               ${listPersonNameSql('task_list_events.actor_id')} AS actor_name
@@ -500,7 +501,7 @@ async function writeListEvents(db: Db, listId: string, events: TaskListEvent[]):
  * at the route. [own-40] `user_id` in byte order.
  */
 export async function listTaskListMembers(input: TaskListPageInput): Promise<{ items: TaskListMemberItemJson[]; total: number }> {
-  return readListPage(input, async (db, page) => {
+  return readListPage('task-list.members', input, async (db, page) => {
     const rows = await db.query(
       `SELECT user_id, role, created_at, ${listPersonNameSql('task_list_members.user_id')} AS display_name
        FROM task_list_members
@@ -715,24 +716,18 @@ async function writeTaskItemEvent(
  * first (404), then the page is parsed (422); no org claim is 404 at the route. The order is the
  * task page order (`TASK_PAGE_SORT_KEY`); `total` is the unpaged count under the same condition.
  */
-export async function listTaskListItems(input: {
-  orgId: string
-  actorId: string
-  listId: string
-  query: { limit?: unknown; offset?: unknown }
-}): Promise<{ items: Row[]; total: number }> {
-  const list = await loadMemberList(plainDb, input)
-  assertListAction(list, input.actorId, 'view')
-  const page = parseTaskPage({ limit: input.query.limit, offset: input.query.offset })
-  const cond = buildTaskInListCondition({ listIdParam: input.listId, orgParam: input.orgId })
-  const n = cond.params.length + 1
-  const rows = await plainDb.query(
-    `SELECT id, title, status, completion_mode, created_by, due_at FROM tasks WHERE ${cond.sql}
-     ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $${n} OFFSET $${n + 1}`,
-    [...cond.params, page.limit, page.offset],
-  )
-  const counted = await plainDb.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
-  return { items: rows.rows, total: Number(counted.rows[0]?.n ?? 0) }
+export async function listTaskListItems(input: TaskListPageInput): Promise<{ items: Row[]; total: number }> {
+  return readListPage('task-list.items', input, async (db, page) => {
+    const cond = buildTaskInListCondition({ listIdParam: input.listId, orgParam: input.orgId })
+    const n = cond.params.length + 1
+    const rows = await db.query(
+      `SELECT id, title, status, completion_mode, created_by, due_at FROM tasks WHERE ${cond.sql}
+       ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $${n} OFFSET $${n + 1}`,
+      [...cond.params, page.limit, page.offset],
+    )
+    const counted = await db.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
+    return { items: rows.rows, total: Number(counted.rows[0]?.n ?? 0) }
+  })
 }
 
 /**

@@ -129,6 +129,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'confirm', picked: TaskPicked): void
+  (e: 'identity-change'): void
   (e: 'close'): void
 }>()
 
@@ -207,6 +208,7 @@ function reset(): void {
 function identityChanged(): boolean {
   if (readDispatchIdentity() === identity) return false
   reset()
+  emit('identity-change')
   if (props.visible && props.mode === 'parent') emit('close')
   return true
 }
