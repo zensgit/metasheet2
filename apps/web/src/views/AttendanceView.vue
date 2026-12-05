@@ -899,8 +899,8 @@
                   <span>{{ requestDecisionCommentLabel(item) }}: {{ requestDecisionCommentText(item) }}</span>
                 </div>
                 <div class="attendance__request-meta">
-                  <span>{{ tr('In', '入') }}: {{ formatDateTime(item.requested_in_at) }}</span>
-                  <span>{{ tr('Out', '出') }}: {{ formatDateTime(item.requested_out_at) }}</span>
+                  <span data-attendance-request-in>{{ tr('In', '入') }}: {{ formatRequestInstant(item.requested_in_at) }}</span>
+                  <span data-attendance-request-out>{{ tr('Out', '出') }}: {{ formatRequestInstant(item.requested_out_at) }}</span>
                 </div>
                 <div
                   v-if="attendanceRequestDecisionTimes(item).length"
@@ -911,7 +911,7 @@
                     v-for="decision in attendanceRequestDecisionTimes(item)"
                     :key="decision.kind"
                     :data-attendance-request-decision="decision.kind"
-                  >{{ requestDecisionTimeLabel(decision.kind) }}: {{ formatRequestDecisionTime(decision.at) }}</span>
+                  >{{ requestDecisionTimeLabel(decision.kind) }}: {{ formatRequestInstant(decision.at) }}</span>
                 </div>
                 <div class="attendance__request-actions" v-if="item.status === 'pending'">
                   <button v-if="!isFocusedAttendanceRequest(item)" class="attendance__btn" @click="cancelRequest(item.id, item.request_type)">{{ tr('Cancel', '取消') }}</button>
@@ -17936,8 +17936,8 @@ function formatShiftSwapCounterpartyStatus(value: string | null | undefined): st
 
 function selfServiceRequestSubtitle(item: AttendanceRequest): string {
   const pieces = [
-    item.requested_in_at ? `${tr('In', '入')}: ${formatDateTime(item.requested_in_at)}` : '',
-    item.requested_out_at ? `${tr('Out', '出')}: ${formatDateTime(item.requested_out_at)}` : '',
+    item.requested_in_at ? `${tr('In', '入')}: ${formatRequestInstant(item.requested_in_at)}` : '',
+    item.requested_out_at ? `${tr('Out', '出')}: ${formatRequestInstant(item.requested_out_at)}` : '',
   ].filter(Boolean)
   if (pieces.length > 0) return pieces.join(' · ')
   return tr('No explicit time range', '没有显式时间段')
@@ -17973,11 +17973,13 @@ function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
   }
 }
 
-// Decision instants carry the offset they are shown in (as on the approval pages): two decisions an
-// hour apart inside a fall-back hour read the same wall time and differ only by the offset. Same
-// zone choice as formatDateTime: the attendance zone on the overview/report surfaces, else the
-// browser zone; no attendance zone there means no time, as formatDateTime does.
-function formatRequestDecisionTime(value: string): string {
+// Request instants (In/Out and decision times) carry the offset they are shown in, as on the
+// approval pages: inside a fall-back hour two instants an hour apart read the same wall time and
+// differ only by the offset. Same zone choice as formatDateTime: the attendance zone on the
+// overview/report surfaces, else the browser zone; no attendance zone there means no time, as
+// formatDateTime does.
+function formatRequestInstant(value: string | null | undefined): string {
+  if (!value) return '--'
   if (!showOverview.value && !showReports.value) return formatAttendanceDecisionInstant(value, locale.value) ?? '--'
   const zone = resolvedAttendanceTimezone.value
   return zone ? formatAttendanceDecisionInstant(value, locale.value, zone) ?? '--' : '--'
