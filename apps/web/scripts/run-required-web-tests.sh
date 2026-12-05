@@ -1607,7 +1607,13 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `statusTag`. Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over
 # every manifest token finds none (`platform-shell-nav.spec.ts` neither contains nor is contained by either `shell-`
 # token). The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Top-bar refresh (2026-12-05): ONE token added, `accountAvatar.spec.ts`, the new spec of
+# src/utils/accountAvatar.ts (the account avatar's character and its colour tone), which no CI entry ran before.
+# Inserted at its case-insensitive position, before `accountCenterRead.spec.ts`. It matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The manifest was
+# regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
+  accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
   adminAccess.spec.ts \
   adminAuthorizationConfirm.spec.ts \

@@ -20,6 +20,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import App from '../src/App.vue'
+import { resolveAccountAvatarTone } from '../src/utils/accountAvatar'
 import { truncateAccountIdentity } from '../src/utils/accountIdentityDisplay'
 
 type PluginNavItem = { id: string; label: string; path: string; order: number }
@@ -175,6 +176,8 @@ function expectedOrganizationMembers(gates: Gates): string[] {
 /** What the 更多 menu must contain for these gates. Written from the gates, not the DOM. */
 function expectedMoreMembers(gates: Gates): string[] {
   return [
+    // The app catalog has no gate (it had none on the row either), so it is always the first member.
+    '/apps',
     ...(gates.plugins ? PLUGINS.map((item) => item.path) : []),
     ...(gates.integration ? ['/integrations/workbench'] : []),
     ...(gates.plm ? ['/plm', '/plm/audit'] : []),
@@ -324,7 +327,6 @@ describe('top bar: what is always visible and what is grouped', () => {
 
     expect(alwaysVisibleRow(root)).toEqual([
       'a:/attendance',
-      'a:/apps',
       'a:/multitable',
       'a:/workflows',
       'span.nav-approvals',
@@ -343,6 +345,7 @@ describe('top bar: what is always visible and what is grouped', () => {
     ])
 
     expect(memberLinks(root, 'more')).toEqual([
+      { href: '/apps', text: '应用' },
       { href: '/p/plugin-demo-quality/board', text: '质量看板' },
       { href: '/p/plugin-demo-equipment/ledger', text: '设备台账' },
       { href: '/integrations/workbench', text: '数据工厂' },
@@ -378,7 +381,7 @@ describe('top bar: what is always visible and what is grouped', () => {
     applyFullAdministrator()
     const root = await mountShell()
 
-    for (const href of ['/attendance', '/apps', '/multitable', '/workflows', '/approvals', '/todo', '/tasks', '/stock-prep']) {
+    for (const href of ['/attendance', '/multitable', '/workflows', '/approvals', '/todo', '/tasks', '/stock-prep']) {
       const anchor = root.querySelector(`.nav-links a[href="${href}"]`)
       expect(anchor, href).toBeTruthy()
       expect(anchor?.closest('[data-shell-nav-menu-panel]'), href).toBeNull()
@@ -398,6 +401,49 @@ describe('top bar: what is always visible and what is grouped', () => {
     }
   })
 
+  // Owner request (2026-12-05): 应用 leaves the always-visible row. The brand already goes to 我的应用
+  // (/home), but that page lists a person's apps without linking to the catalog (/apps), and the
+  // only other link to it is the way back from inside an app, so the catalog keeps exactly one
+  // entry in the bar: in 更多.
+  it('puts the app catalog in 更多, first in its first group, and nowhere on the row', async () => {
+    applyFullAdministrator()
+    const root = await mountShell()
+
+    const catalog = root.querySelectorAll('nav a[href="/apps"]')
+    expect(catalog).toHaveLength(1)
+    const entry = catalog[0] as HTMLElement
+    expect(entry.closest('[data-shell-nav-menu]')).toBe(menu(root, 'more'))
+    expect(entry.parentElement?.classList.contains('nav-links')).toBe(false)
+    expect(entry.getAttribute('role')).toBe('menuitem')
+    expect(entry.getAttribute('data-testid')).toBe('nav-apps')
+    expect(entry.textContent?.trim()).toBe('应用')
+    const firstGroup = menu(root, 'more')?.querySelector('[role="menu"] > [role="group"]')
+    expect(firstGroup?.querySelector('a')).toBe(entry)
+    expect(alwaysVisibleRow(root)).not.toContain('a:/apps')
+  })
+
+  it('heads each group of 更多 with a small title, named once for assistive technology', async () => {
+    applyFullAdministrator()
+    const zh = await mountShell()
+    const groups = Array.from(menu(zh, 'more')?.querySelectorAll('[role="menu"] > [role="group"]') ?? [])
+    expect(groups.map((group) => group.getAttribute('aria-label'))).toEqual(['业务', '数据与集成', '系统管理'])
+    for (const group of groups) {
+      const title = group.firstElementChild as HTMLElement
+      expect(title.classList.contains('shell-nav-menu__group-title')).toBe(true)
+      expect(title.getAttribute('aria-hidden')).toBe('true')
+      expect(title.textContent).toBe(group.getAttribute('aria-label'))
+      // The title is not something a person can land on.
+      expect(title.matches('a, button, [role^="menuitem"]')).toBe(false)
+      expect(group.classList.contains('shell-nav-menu__group--titled')).toBe(true)
+    }
+    unmountShell()
+
+    shell.locale.value = 'en'
+    const en = await mountShell()
+    expect(Array.from(menu(en, 'more')?.querySelectorAll('[role="menu"] > [role="group"]') ?? [])
+      .map((group) => group.getAttribute('aria-label'))).toEqual(['Business', 'Data and integration', 'Administration'])
+  })
+
   it('keeps every member in the document while its menu is closed', async () => {
     applyFullAdministrator()
     const root = await mountShell()
@@ -410,16 +456,20 @@ describe('top bar: what is always visible and what is grouped', () => {
     }
   })
 
-  it('an ordinary member of staff sees no grouped menu at all', async () => {
+  // Since 应用 moved into 更多 (2026-12-05), 更多 renders for everyone on the platform bar: for an
+  // ordinary member of staff it holds the app catalog and nothing else. The organization menu is
+  // still behind its own gates.
+  it('an ordinary member of staff sees 更多 with the app catalog only, and no organization menu', async () => {
     shell.state.features.add('attendance')
     shell.state.permissions.add('approvals:read')
     const root = await mountShell()
 
-    expect(alwaysVisibleRow(root)).toEqual(['a:/attendance', 'a:/apps', 'a:/multitable', 'span.nav-approvals', 'a:/todo'])
+    expect(alwaysVisibleRow(root)).toEqual(['a:/attendance', 'a:/multitable', 'span.nav-approvals', 'a:/todo', 'menu:more'])
     expect(menu(root, 'organization')).toBeNull()
-    expect(menu(root, 'more')).toBeNull()
     expect(root.querySelector('nav')?.textContent).not.toContain('组织与权限')
-    expect(root.querySelector('nav')?.textContent).not.toContain('更多')
+    expect(memberLinks(root, 'more')).toEqual([{ href: '/apps', text: '应用' }])
+    expect(Array.from(menu(root, 'more')?.querySelectorAll('[role="menu"] > [role="group"]') ?? [])
+      .map((group) => group.getAttribute('aria-label'))).toEqual(['业务'])
   })
 
   it('renders no grouped menu in the two focused product modes, and still renders the account menu', async () => {
@@ -450,7 +500,7 @@ describe('top bar: every moved entry keeps its own gate', () => {
     return gates
   })
 
-  it(`holds over all ${2 ** dimensions.length} gate combinations: exact members, and a trigger exactly when it has one`, async () => {
+  it(`holds over all ${2 ** dimensions.length} gate combinations: exact members, the organization trigger exactly when it has one, 更多 always`, async () => {
     expect(combinations).toHaveLength(256)
     let withOrganization = 0
     let withMore = 0
@@ -466,30 +516,33 @@ describe('top bar: every moved entry keeps its own gate', () => {
 
       const more = expectedMoreMembers(gates)
       expect(memberHrefs(root, 'more'), `more members for ${label}`).toEqual(more)
-      expect(menu(root, 'more') !== null, `more trigger for ${label}`).toBe(more.length > 0)
+      // 更多 always holds the app catalog, so it always renders on the platform bar.
+      expect(menu(root, 'more') !== null, `more trigger for ${label}`).toBe(true)
 
-      // None of the grouped entries may also be loose on the row.
+      // None of the grouped entries may also be loose on the row (the app catalog included).
       const loose = Array.from(root.querySelectorAll('.nav-links > a')).map((a) => a.getAttribute('href'))
-      expect(loose, `loose row entries for ${label}`).toEqual(['/apps', '/multitable'])
+      expect(loose, `loose row entries for ${label}`).toEqual(['/multitable'])
 
       if (organization.length > 0) withOrganization += 1
-      if (more.length > 0) withMore += 1
+      if (more.length > 1) withMore += 1
       unmountShell()
     }
 
     // The loop is not vacuous in either direction. Organization is empty only when its three
-    // gates are all off (2^5 of the 256); 更多 is empty only when its five are (2^3) — the
-    // 批量转交 answer is deliberately not one of them.
+    // gates are all off (2^5 of the 256); 更多 holds more than the catalog unless its five gates
+    // are off (2^3) — the 批量转交 answer is deliberately not one of them.
     expect(withOrganization).toBe(256 - 32)
     expect(withMore).toBe(256 - 8)
   })
 
-  it('does not let the self-gating 批量转交 entry be what makes a menu appear', async () => {
+  it('does not let the self-gating 批量转交 entry be what makes a group appear', async () => {
     // The server says yes, but this principal is not a platform administrator: the entry is not
-    // even mounted, and nothing else is granted, so there is no menu.
+    // even mounted, and nothing else is granted, so 更多 holds the app catalog alone and has no
+    // administration group.
     applyGates({ ...NO_GATES, batchTransfer: true })
     const without = await mountShell()
-    expect(menu(without, 'more')).toBeNull()
+    expect(memberHrefs(without, 'more')).toEqual(['/apps'])
+    expect(menu(without, 'more')?.querySelector('[role="group"][aria-label="系统管理"]')).toBeNull()
     expect(without.querySelector('[data-testid="nav-approval-batch-transfer"]')).toBeNull()
     unmountShell()
 
@@ -499,7 +552,7 @@ describe('top bar: every moved entry keeps its own gate', () => {
       applyGates({ ...NO_GATES, users: true })
       shell.state.batchTransfer = answer
       const root = await mountShell()
-      expect(memberHrefs(root, 'more'), answer).toEqual(['/admin/audit', '/admin/automation-executions', '/approvals/metrics'])
+      expect(memberHrefs(root, 'more'), answer).toEqual(['/apps', '/admin/audit', '/admin/automation-executions', '/approvals/metrics'])
       expect(root.querySelector('[data-testid="nav-approval-batch-transfer"]'), answer).toBeNull()
       unmountShell()
     }
@@ -513,6 +566,7 @@ describe('top bar: every moved entry keeps its own gate', () => {
     expect(menu(root, 'organization')).toBeNull()
     // What does not depend on that answer is unaffected.
     expect(memberHrefs(root, 'more')).toEqual([
+      '/apps',
       '/p/plugin-demo-quality/board',
       '/p/plugin-demo-equipment/ledger',
       '/integrations/workbench',
@@ -532,9 +586,10 @@ describe('top bar: which trigger is highlighted', () => {
     for (const id of ['organization', 'more', 'account']) {
       for (const href of memberHrefs(root, id)) owners.push([id, href])
     }
-    // 4 organization + 10 more + 2 account links: a missing link here would mean the walk below
-    // silently skipped it.
-    expect(owners).toHaveLength(16)
+    // 4 organization + 11 more (the app catalog included) + 2 account links: a missing link here
+    // would mean the walk below silently skipped it.
+    expect(owners).toHaveLength(17)
+    expect(owners).toContainEqual(['more', '/apps'])
 
     for (const [id, href] of owners) {
       await goTo(href)
@@ -556,7 +611,7 @@ describe('top bar: which trigger is highlighted', () => {
     applyFullAdministrator()
     const root = await mountShell()
 
-    for (const path of ['/attendance', '/apps', '/multitable', '/workflows', '/approvals', '/todo', '/tasks', '/stock-prep', '/home', '/administrator', '/plmx']) {
+    for (const path of ['/attendance', '/multitable', '/workflows', '/approvals', '/todo', '/tasks', '/stock-prep', '/home', '/administrator', '/plmx', '/appsx']) {
       await goTo(path)
       expect(activeTriggers(root), path).toEqual([])
     }
@@ -764,6 +819,49 @@ describe('top bar: the account menu', () => {
     const actions = root.querySelector('.nav-actions') as HTMLElement
     expect(Array.from(actions.children).map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['account'])
   })
+
+  // The avatar (2026-12-05) is decoration: hidden from assistive technology, its character drawn
+  // by the stylesheet, so the trigger's text and accessible name are still exactly the identity.
+  it('puts an avatar of the name before it on the trigger, without changing the trigger text', async () => {
+    shell.state.snapshot = { email: 'admin.user@example.test', name: '示例管理员', roles: [], permissions: [], isAdmin: false }
+    const root = await mountShell()
+
+    const button = trigger(root, 'account') as HTMLButtonElement
+    const avatar = button.querySelector('.nav-avatar') as HTMLElement
+    expect(avatar).toBeTruthy()
+    expect(button.firstElementChild).toBe(avatar)
+    expect(avatar.getAttribute('aria-hidden')).toBe('true')
+    expect(avatar.getAttribute('data-initial')).toBe('示')
+    expect(avatar.textContent).toBe('')
+    // The tone follows the e-mail (stable when a name is edited): resolveAccountAvatarTone.
+    expect(avatar.classList.contains(`nav-avatar--tone-${resolveAccountAvatarTone('admin.user@example.test')}`)).toBe(true)
+    expect(button.textContent?.trim()).toBe('示例管理员')
+
+    // The panel header repeats it, larger, next to the name and the e-mail.
+    const header = menu(root, 'account')?.querySelector('.nav-account__identity') as HTMLElement
+    const large = header.querySelector('.nav-avatar.nav-avatar--large') as HTMLElement
+    expect(large.getAttribute('aria-hidden')).toBe('true')
+    expect(large.getAttribute('data-initial')).toBe('示')
+    expect(header.querySelector('.nav-account__name')?.textContent).toBe('示例管理员')
+    expect(header.querySelector('.nav-account__email')?.textContent).toBe('admin.user@example.test')
+    expect(large.compareDocumentPosition(header.querySelector('.nav-account__name') as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('draws the avatar from the e-mail when no name is known, and a neutral glyph when there is neither', async () => {
+    shell.state.snapshot = { email: 'user@example.test', roles: [], permissions: [], isAdmin: false }
+    const withEmail = await mountShell()
+    const avatar = trigger(withEmail, 'account')?.querySelector('.nav-avatar') as HTMLElement
+    expect(avatar.getAttribute('data-initial')).toBe('U')
+    expect(avatar.querySelector('svg')).toBeNull()
+    unmountShell()
+
+    shell.state.snapshot = { email: '', roles: [], permissions: [], isAdmin: false }
+    const anonymous = await mountShell()
+    const glyph = trigger(anonymous, 'account')?.querySelector('.nav-avatar') as HTMLElement
+    expect(glyph.hasAttribute('data-initial')).toBe(false)
+    expect(glyph.querySelector('svg')?.getAttribute('focusable')).toBe('false')
+    expect(trigger(anonymous, 'account')?.textContent?.trim()).toBe('账户')
+  })
 })
 
 describe('top bar: who gives way when the bar is tight (stylesheet contract)', () => {
@@ -808,7 +906,7 @@ describe('top bar: who gives way when the bar is tight (stylesheet contract)', (
     expect(actions).toMatch(/justify-content:\s*flex-end;/)
     expect(actions).not.toMatch(/overflow/)
     // What it reserves: the trigger around a 14ch name; growth stops at the content.
-    expect(account).toMatch(/width:\s*calc\(14ch \+ 38px\);/)
+    expect(account).toMatch(/width:\s*calc\(14ch \+ 70px\);/)
     expect(account).toMatch(/max-width:\s*max-content;/)
     expect(account).toMatch(/flex:\s*1 0 auto;/)
     // The trigger and the name inside it may shrink, and the name ends in an ellipsis.
@@ -829,16 +927,45 @@ describe('top bar: who gives way when the bar is tight (stylesheet contract)', (
     expect(links).toMatch(/flex-wrap:\s*wrap;/)
     expect(links).not.toMatch(/overflow/)
     // A fixed height would cut the second line off; the bar grows with a wrapped row.
-    expect(bar).toMatch(/min-height:\s*50px;/)
+    expect(bar).toMatch(/min-height:\s*58px;/)
     expect(bar).not.toMatch(/(?:^|\s)height:/)
     expect(bar).not.toMatch(/overflow/)
   })
 
-  it('tightens the link padding below 1366px, which is what fits the English row on a 1280px screen', async () => {
+  it('tightens the entries in two steps below 1440px, which is what fits the English row on a 1280px screen', async () => {
     const style = await shellStyle()
-    const tightened = style.match(/@media \(max-width: 1365px\) \{\n {2}\.nav-link \{\n([^}]+)\}/)?.[1] ?? ''
+    const media = (width: number): string => style.match(new RegExp(`@media \\(max-width: ${width}px\\) \\{\\n([\\s\\S]*?)\\n\\}\\n`))?.[1] ?? ''
+    const ruleIn = (block: string, selector: string): string => block.match(new RegExp(`(?:^|\\n) {2}${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{\\n([^}]+)\\}`))?.[1] ?? ''
 
-    expect(rule(style, '.nav-link')).toMatch(/padding:\s*8px 12px;/)
-    expect(tightened).toMatch(/padding:\s*8px 10px;/)
+    expect(rule(style, '.nav-link')).toMatch(/padding:\s*8px 14px;/)
+    expect(rule(style, '.nav-link')).toMatch(/font-size:\s*15px;/)
+    expect(ruleIn(media(1439), '.nav-link')).toMatch(/padding:\s*8px 12px;/)
+    expect(ruleIn(media(1439), '.nav-link')).toMatch(/font-size:\s*14px;/)
+    expect(ruleIn(media(1365), '.nav-link')).toMatch(/padding:\s*8px 10px;/)
+    expect(ruleIn(media(1365), '.app-nav')).toMatch(/padding:\s*0 16px;/)
+    expect(ruleIn(media(1365), '.app-nav')).toMatch(/gap:\s*0 12px;/)
+  })
+
+  it('keeps each badge 4px from its label at every width tier', async () => {
+    const style = await shellStyle()
+    const media = (width: number): string => style.match(new RegExp(`@media \\(max-width: ${width}px\\) \\{\\n([\\s\\S]*?)\\n\\}\\n`))?.[1] ?? ''
+    const ruleIn = (block: string, selector: string): string => block.match(new RegExp(`(?:^|\\n) {2}${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{\\n([^}]+)\\}`))?.[1] ?? ''
+    const padRight = (declarations: string): number => Number(declarations.match(/padding:\s*\d+px (\d+)px;/)?.[1] ?? Number.NaN)
+    const marginLeft = (declarations: string): number => Number(declarations.match(/margin-left:\s*(-?\d+)px;/)?.[1] ?? Number.NaN)
+    const badge = '.nav-links .nav-tasks > .tasks-todo-badge'
+
+    // (The approvals badge shares each of these rules: its selector is the line above.)
+    const tiers = [
+      { link: rule(style, '.nav-link'), badge: rule(style, badge) },
+      { link: ruleIn(media(1439), '.nav-link'), badge: ruleIn(media(1439), badge) },
+      { link: ruleIn(media(1365), '.nav-link'), badge: ruleIn(media(1365), badge) },
+    ]
+    expect(tiers.map((tier) => padRight(tier.link))).toEqual([14, 12, 10])
+    expect(tiers.map((tier) => padRight(tier.link) + marginLeft(tier.badge))).toEqual([4, 4, 4])
+    for (const tier of tiers.slice(1)) {
+      expect(tier.badge).toContain('margin-right:')
+    }
+    expect(style).toMatch(/\.nav-links \.nav-approvals > \.approval-todo-badge,\n {2}\.nav-links \.nav-tasks > \.tasks-todo-badge \{\n {4}margin-left: -8px;/)
+    expect(style).toMatch(/\.nav-links \.nav-approvals > \.approval-todo-badge,\n {2}\.nav-links \.nav-tasks > \.tasks-todo-badge \{\n {4}margin-left: -6px;/)
   })
 })

@@ -619,7 +619,7 @@ describe('platform shell navigation', () => {
       permissions: ['*:*', 'admin:all'],
       capabilities: { isPlatformAdmin: true, canManageScope: true, canManagePermissions: true, delegableNamespaces: [] },
     })
-    expect(container?.querySelector('a[href="/apps"]')).toBeTruthy()
+    expect(container?.querySelector('[data-shell-nav-menu="more"] a[href="/apps"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeTruthy()
@@ -645,7 +645,7 @@ describe('platform shell navigation', () => {
       newValue: 'ordinary-token',
     }))
     await flushUi()
-    expect(container?.querySelector('a[href="/apps"]')).toBeTruthy()
+    expect(container?.querySelector('[data-shell-nav-menu="more"] a[href="/apps"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/roles"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()
@@ -667,7 +667,7 @@ describe('platform shell navigation', () => {
     }
     expect(capabilities.adminAccessCapabilitiesState.loaded).toBe(true)
     expect(capabilities.adminAccessCapabilitiesState.isPlatformAdmin).toBe(false)
-    expect(container?.querySelector('a[href="/apps"]')).toBeTruthy()
+    expect(container?.querySelector('[data-shell-nav-menu="more"] a[href="/apps"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeNull()
@@ -693,7 +693,7 @@ describe('platform shell navigation', () => {
       newValue: null,
     }))
     await flushUi()
-    expect(container?.querySelector('a[href="/apps"]')).toBeTruthy()
+    expect(container?.querySelector('[data-shell-nav-menu="more"] a[href="/apps"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/roles"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()
@@ -715,7 +715,7 @@ describe('platform shell navigation', () => {
     localStorage.removeItem('jwt')
     window.dispatchEvent(new Event('focus'))
     await flushUi()
-    expect(container?.querySelector('a[href="/apps"]')).toBeTruthy()
+    expect(container?.querySelector('[data-shell-nav-menu="more"] a[href="/apps"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/roles"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()

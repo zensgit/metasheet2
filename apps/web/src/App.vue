@@ -2,7 +2,10 @@
   <div id="app">
     <nav class="app-nav" v-if="showNav">
       <div class="nav-brand">
-        <router-link :to="brandHomePath" class="brand-text brand-link" data-testid="nav-brand-link">{{ brandText }}</router-link>
+        <!-- The brand: a small mark and the wordmark, one link. The mark is decoration — hidden
+             from assistive technology, and its letter is drawn by the stylesheet, so the link's
+             text (and its accessible name) is exactly the wordmark. -->
+        <router-link :to="brandHomePath" class="brand-text brand-link" data-testid="nav-brand-link"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">{{ brandText }}</span></router-link>
       </div>
       <div class="nav-links">
         <template v-if="attendanceFocused">
@@ -52,7 +55,10 @@
           </template>
           <template v-else>
             <router-link v-if="hasFeature('attendance')" to="/attendance" class="nav-link">{{ navLabels.attendance }}</router-link>
-            <router-link to="/apps" class="nav-link">{{ navLabels.apps }}</router-link>
+            <!-- 应用 is not on the row any more (owner request, 2026-12-05): the brand goes to 我的应用
+                 (/home), which is where a person's own apps are. That page does not link to the
+                 catalog itself (`/apps`), and the only other way there is the back link from inside
+                 an app the catalog opened, so the catalog's entry lives in the 更多 menu below. -->
             <router-link to="/multitable" class="nav-link">{{ navLabels.multitable }}</router-link>
             <router-link v-if="hasFeature('workflow')" to="/workflows" class="nav-link">{{ navLabels.workflows }}</router-link>
             <span v-if="canUseApprovals" class="nav-approvals">
@@ -86,8 +92,9 @@
                  to be a flat run of up to fifteen more links inside a container that scrolled
                  sideways with its scrollbar hidden, so most of it was cut off with no hint that it
                  existed. The entries are the same entries behind the same gates; they now live in
-                 two menus. A menu's own `v-if` is the OR of its members' gates, so a trigger never
-                 opens onto an empty panel.
+                 two menus. The organization menu's own `v-if` is the OR of its members' gates, so
+                 its trigger never opens onto an empty panel; 更多 has no `v-if` since 应用 joined it
+                 (2026-12-05): the app catalog has no gate, so 更多 always has a member.
                  `nav-org-permissions` keeps naming the element that holds exactly the organization
                  links: it is now the menu, and its only anchors are still those links. -->
             <ShellNavMenu
@@ -105,16 +112,23 @@
               <router-link v-if="canManagePermissionSources" to="/admin/permissions" class="nav-link" role="menuitem">{{ navLabels.permissionSources }}</router-link>
             </ShellNavMenu>
             <ShellNavMenu
-              v-if="showMoreNav"
               menu-id="more"
               data-testid="nav-more"
               :label="navLabels.more"
               :active="moreMenuActive"
               :close-key="route.fullPath"
             >
-              <!-- Plugin-contributed entries are unbounded, which is why they cannot sit on the
-                   always-visible row: this group is their overflow home. -->
-              <div v-if="showMorePluginGroup" class="shell-nav-menu__group" role="group">
+              <!-- Each group carries a small heading instead of a bare divider. The heading is for
+                   the eye only (`aria-hidden`); the group's accessible name is its `aria-label`,
+                   so the name is announced once, not twice.
+                   业务: the app catalog, which used to be 应用 on the always-visible row and has
+                   no gate (it never had one), and the plugin-contributed entries. Those are
+                   unbounded, which is why they cannot sit on the row: this group is their
+                   overflow home. The catalog entry is always there, so this group, and with it
+                   the menu, always renders in this shell. -->
+              <div class="shell-nav-menu__group shell-nav-menu__group--titled" role="group" :aria-label="navLabels.moreBusiness">
+                <div class="shell-nav-menu__group-title" aria-hidden="true">{{ navLabels.moreBusiness }}</div>
+                <router-link to="/apps" class="nav-link" role="menuitem" data-testid="nav-apps">{{ navLabels.apps }}</router-link>
                 <router-link
                   v-for="item in pluginNavItems"
                   :key="item.id"
@@ -125,7 +139,8 @@
                   {{ item.label }}
                 </router-link>
               </div>
-              <div v-if="showMoreDataGroup" class="shell-nav-menu__group" role="group">
+              <div v-if="showMoreDataGroup" class="shell-nav-menu__group shell-nav-menu__group--titled" role="group" :aria-label="navLabels.moreData">
+                <div class="shell-nav-menu__group-title" aria-hidden="true">{{ navLabels.moreData }}</div>
                 <!-- 整合切片 (2026-09-09): the 外接数据源 nav entry is gone — that page is now the
                      连接管理 section of 数据工厂 below, and '/data-sources' redirects there. The
                      zh/en `navLabels.dataSources` entries are kept in both label maps below, but
@@ -134,7 +149,8 @@
                 <router-link v-if="canUsePlm" to="/plm" class="nav-link" role="menuitem">{{ navLabels.plm }}</router-link>
                 <router-link v-if="canUsePlm" to="/plm/audit" class="nav-link" role="menuitem">{{ navLabels.plmAudit }}</router-link>
               </div>
-              <div v-if="showMoreAdminGroup" class="shell-nav-menu__group" role="group">
+              <div v-if="showMoreAdminGroup" class="shell-nav-menu__group shell-nav-menu__group--titled" role="group" :aria-label="navLabels.moreAdmin">
+                <div class="shell-nav-menu__group-title" aria-hidden="true">{{ navLabels.moreAdmin }}</div>
                 <router-link v-if="canManageUsers" to="/admin/audit" class="nav-link" role="menuitem">{{ navLabels.adminAudit }}</router-link>
                 <router-link v-if="canManageUsers" to="/admin/automation-executions" class="nav-link" role="menuitem">{{ navLabels.automationRuns }}</router-link>
                 <router-link v-if="canManageUsers" to="/approvals/metrics" class="nav-link" role="menuitem">{{ navLabels.approvalMetrics }}</router-link>
@@ -179,13 +195,25 @@
                  its text is the name, or the truncated e-mail when no name is known, and its
                  `title` always carries the full, untruncated identity. With neither, the trigger
                  falls back to a generic label that is deliberately NOT `.nav-user`. -->
+            <!-- The avatar is decoration: one character of the identity on a colour derived from
+                 it. It is hidden from assistive technology and its character is drawn by the
+                 stylesheet (from `data-initial`), so the trigger's text is still exactly the
+                 identity. With no identity at all it shows a neutral glyph. -->
+            <span class="nav-avatar" :class="accountAvatarToneClass" :data-initial="accountInitial || undefined" aria-hidden="true">
+              <svg v-if="!accountInitial" class="nav-avatar__glyph" viewBox="0 0 16 16" width="14" height="14" focusable="false">
+                <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 1.5c-2.9 0-5.25 1.6-5.25 3.6V14h10.5v-.9c0-2-2.35-3.6-5.25-3.6Z" fill="currentColor" />
+              </svg>
+            </span>
             <span v-if="accountIdentity" class="nav-user" :title="accountIdentityTitle">{{ accountIdentity }}</span>
             <span v-else class="nav-account__label">{{ navLabels.account }}</span>
           </template>
           <template v-if="accountIdentity" #header>
             <div class="nav-account__identity">
-              <span class="nav-account__name">{{ accountName || accountEmail }}</span>
-              <span v-if="accountName && accountEmail" class="nav-account__email">{{ accountEmail }}</span>
+              <span class="nav-avatar nav-avatar--large" :class="accountAvatarToneClass" :data-initial="accountInitial || undefined" aria-hidden="true"></span>
+              <span class="nav-account__lines">
+                <span class="nav-account__name">{{ accountName || accountEmail }}</span>
+                <span v-if="accountName && accountEmail" class="nav-account__email">{{ accountEmail }}</span>
+              </span>
             </div>
           </template>
           <div class="shell-nav-menu__group" role="group">
@@ -249,6 +277,7 @@ import { resolveRouteDocumentTitle } from './router/routeTitles'
 import { canReachStockPrepWorkbench } from './services/integration/stockPreparation/workbenchAccess'
 import { useFeatureFlags } from './stores/featureFlags'
 import { clearStoredAuthState, getApiBase } from './utils/api'
+import { resolveAccountAvatarTone, resolveAccountInitial } from './utils/accountAvatar'
 import { truncateAccountIdentity } from './utils/accountIdentityDisplay'
 
 const route = useRoute()
@@ -325,21 +354,21 @@ const isLoggedIn = computed(() => {
 })
 const canUsePlm = computed(() => hasFeature('plm'))
 
-// Top-bar grouping (2026-12-05): which groups of the 更多 menu have at least one member, and so
-// whether the menu itself renders. Each is the OR of the gates its members carry in the template,
-// written out here rather than derived, so that a trigger can never depend on a member that decides
-// for itself whether to render (the 批量转交 entry) — its group is keyed on `canManageUsers`, the
-// conjunct it shares with three links that always render with it.
-const showMorePluginGroup = computed(() => pluginNavItems.value.length > 0)
+// Top-bar grouping (2026-12-05): which GATED groups of the 更多 menu have at least one member.
+// Each is the OR of the gates its members carry in the template, written out here rather than
+// derived, so that a group can never depend on a member that decides for itself whether to render
+// (the 批量转交 entry) — its group is keyed on `canManageUsers`, the conjunct it shares with three
+// links that always render with it. The menu itself needs no such rule: its first group holds the
+// app catalog entry, which has no gate, so the menu always has a member.
 const showMoreDataGroup = computed(() => canUseIntegration.value || canUsePlm.value)
 const showMoreAdminGroup = computed(() => canManageUsers.value || isAdmin.value)
-const showMoreNav = computed(() => showMorePluginGroup.value || showMoreDataGroup.value || showMoreAdminGroup.value)
 
 // A menu trigger is highlighted while the current route is one of its members'. `route.path` is
 // compared against the same paths the links in the template point at; `shell-topbar-groups.spec.ts`
 // walks every rendered member link and fails if one is missing here.
 const ORGANIZATION_MENU_PATHS = ['/admin/users', '/admin/roles', '/admin/role-delegation', '/admin/permissions']
 const MORE_MENU_PATHS = [
+  '/apps',
   '/integrations/workbench',
   '/plm',
   '/plm/audit',
@@ -380,6 +409,10 @@ const navLabels = computed(() => {
       // name is too wide for the always-visible row (it stays the panel's accessible name).
       organizationMenu: '组织与权限',
       more: '更多',
+      // The headings of the 更多 menu's groups.
+      moreBusiness: '业务',
+      moreData: '数据与集成',
+      moreAdmin: '系统管理',
       membersAuthorization: '成员与授权',
       roles: '角色',
       managementScope: '管理范围',
@@ -418,6 +451,9 @@ const navLabels = computed(() => {
     organizationPermissions: 'Organization and permissions',
     organizationMenu: 'Organization',
     more: 'More',
+    moreBusiness: 'Business',
+    moreData: 'Data and integration',
+    moreAdmin: 'Administration',
     membersAuthorization: 'Members and authorization',
     roles: 'Roles',
     managementScope: 'Management scope',
@@ -500,6 +536,14 @@ const accountIdentityTitle = computed(() => {
   return accountName.value || accountEmail.value
 })
 
+// The avatar: the first character of what the trigger shows (the name, else the e-mail), on a tone
+// derived from the e-mail when there is one — the address does not change when a person edits
+// their display name, so their colour does not either.
+const accountInitial = computed(() => resolveAccountInitial(accountName.value || accountEmail.value))
+const accountAvatarToneClass = computed(() => (
+  `nav-avatar--tone-${resolveAccountAvatarTone(accountEmail.value || accountName.value)}`
+))
+
 async function logout(): Promise<void> {
   const token = getToken()
   clearToken()
@@ -570,18 +614,23 @@ html, body {
   flex-direction: column;
 }
 
+/* The top bar (2026-12-05 refresh): one quiet white surface with a hairline under it, the brand on
+   the left, the entries in the middle and the account on the right. Every entry of the row is as
+   tall as the row it sits on, so the indicator of the current entry is drawn on the bar's bottom
+   edge; the hover tint is a pill inside the entry (see "Row entries" below). */
 .app-nav {
+  position: relative;
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
-  gap: 12px;
+  gap: 0 20px;
   /* min-height, not height: when the entries do not fit on one row they wrap onto a second one
-     and the bar grows with them, instead of being cut off. One row is still exactly 50px. */
-  min-height: 50px;
-  padding: 4px 20px;
-  background: #fff;
-  border-bottom: 1px solid #e0e0e0;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+     and the bar grows with them, instead of being cut off. One row is exactly 58px. */
+  min-height: 58px;
+  padding: 0 24px;
+  background: var(--ms-bg-card);
+  border-bottom: 1px solid var(--ms-border-light);
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.03), 0 6px 16px -12px rgba(17, 24, 39, 0.12);
 }
 
 .nav-brand {
@@ -594,31 +643,70 @@ html, body {
 .brand-text {
   font-size: 18px;
   font-weight: 600;
-  color: var(--ms-color-primary);
+  color: var(--ms-text-1);
+  letter-spacing: -0.01em;
   white-space: nowrap;
 }
 
 .brand-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: var(--ms-radius-md);
   text-decoration: none;
   cursor: pointer;
 }
 
-.brand-link:hover,
+.brand-name {
+  transition: color 0.15s;
+}
+
+.brand-link:hover .brand-name {
+  color: var(--ms-color-primary);
+}
+
 .brand-link:focus-visible {
-  text-decoration: underline;
+  outline: 2px solid var(--ms-color-primary);
+  outline-offset: 4px;
+}
+
+/* The mark: a rounded square in the primary colour with a white "M". The letter is generated
+   content of an element hidden from assistive technology, so the link's text and accessible name
+   stay exactly the wordmark. */
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, var(--el-color-primary-light-3) 0%, var(--ms-color-primary) 55%, var(--el-color-primary-dark-2) 100%);
+  box-shadow: 0 1px 2px rgba(30, 79, 188, 0.25), inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.brand-mark::before {
+  content: 'M';
+  color: var(--ms-bg-card);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
 }
 
 /* The always-visible row. It WRAPS and never scrolls: this container used to be
    `overflow-x: auto` with its scrollbar hidden, which cut entries off with no sign they existed,
    and any overflow value other than visible would also clip the menu panels that hang below it.
    Measured in a browser (see NAV_ROW_BUDGET below): with every gate open the row is a single
-   line from 1280px up in both languages; below that it takes a second line. */
+   line from 1280px up in both languages; below that it takes a second line.
+   `align-items: stretch`: each entry is as tall as its line, so on a one-line bar the indicator
+   at the entry's bottom is the bar's bottom edge. */
 .nav-links {
   display: flex;
   flex: 1 1 auto;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 4px;
+  align-items: stretch;
+  gap: 0;
   min-width: 0;
 }
 
@@ -629,7 +717,7 @@ html, body {
 .nav-approvals,
 .nav-tasks {
   display: inline-flex;
-  align-items: center;
+  align-items: stretch;
   flex: 0 0 auto;
 }
 
@@ -653,14 +741,18 @@ html, body {
   min-width: 0;
 }
 
-/* 38px is the trigger around the name: 12px padding on each side, a 4px gap and the 10px caret.
-   `max-width: max-content` is what stops the growth at the content, so the menu is never wider
-   than its trigger. */
+/* 70px is the trigger around the name: 4px padding, the 28px avatar and an 8px gap before it;
+   an 8px gap, the 12px caret and 10px padding after it. `max-width: max-content` is what stops
+   the growth at the content, so the menu is never wider than its trigger. The menu stretches to
+   the bar's height (its trigger stays centred), so its panel hangs from the bar's bottom edge
+   like the others. */
 .nav-actions > .nav-account {
   flex: 1 0 auto;
-  width: calc(14ch + 38px);
+  width: calc(14ch + 70px);
   max-width: max-content;
   min-width: 0;
+  align-self: stretch;
+  align-items: center;
 }
 
 .nav-account > .shell-nav-menu__trigger {
@@ -682,15 +774,99 @@ html, body {
   white-space: nowrap;
 }
 
+/* The account trigger: avatar, name, caret, as one pill. (Three classes deep, so it outranks the
+   menu component's own trigger rules whatever order the two stylesheets load in.) */
+.nav-actions > .nav-account > .shell-nav-menu__trigger {
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 10px 4px 4px;
+  border-radius: 20px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ms-text-1);
+}
+
+.nav-actions > .nav-account > .shell-nav-menu__trigger:hover,
+.nav-actions > .shell-nav-menu--open.nav-account > .shell-nav-menu__trigger {
+  background-color: var(--el-color-info-light-9);
+  color: var(--ms-text-1);
+}
+
+.nav-actions > .nav-account > .shell-nav-menu__panel {
+  min-width: 256px;
+}
+
+/* The avatar: the first character of the identity on one of five soft tones (accountAvatar.ts).
+   Decoration only (hidden from assistive technology); the character is generated content. Each
+   tone is a light shade of one of the site's colour families with that family's dark shade on it. */
+.nav-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  background: var(--el-color-info-light-9);
+  color: var(--el-color-info-dark-2);
+  user-select: none;
+}
+
+.nav-avatar[data-initial]::before {
+  content: attr(data-initial);
+}
+
+.nav-avatar--large {
+  width: 40px;
+  height: 40px;
+  font-size: 17px;
+}
+
+.nav-avatar--tone-0 {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary-dark-2);
+}
+
+.nav-avatar--tone-1 {
+  background: var(--el-color-success-light-9);
+  color: var(--el-color-success-dark-2);
+}
+
+.nav-avatar--tone-2 {
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning-dark-2);
+}
+
+.nav-avatar--tone-3 {
+  background: var(--el-color-danger-light-9);
+  color: var(--el-color-danger-dark-2);
+}
+
+.nav-avatar--tone-4 {
+  background: var(--el-color-info-light-9);
+  color: var(--el-color-info-dark-2);
+}
+
 .nav-account__identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 12px;
+}
+
+.nav-account__lines {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 6px 12px 8px;
+  min-width: 0;
 }
 
 .nav-account__name {
   color: var(--ms-text-1);
+  font-size: 15px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -706,7 +882,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 4px 12px;
+  padding: 6px 12px;
   white-space: nowrap;
 }
 
@@ -719,21 +895,24 @@ html, body {
   border: 1px solid var(--ms-border);
   border-radius: var(--ms-radius-sm);
   padding: 4px 6px;
-  background: #fff;
-  color: #374151;
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
   font: inherit;
   font-size: 13px;
 }
 
 .nav-link {
+  position: relative;
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
   line-height: 1.2;
-  padding: 8px 12px;
+  padding: 8px 14px;
   text-decoration: none;
+  font-size: 15px;
+  font-weight: 500;
   color: var(--ms-text-2);
-  border-radius: var(--ms-radius-sm);
+  border-radius: var(--ms-radius-md);
   transition: background-color 0.15s, color 0.15s;
   white-space: nowrap;
 }
@@ -742,6 +921,8 @@ html, body {
   background: transparent;
   border: 0;
   font: inherit;
+  font-size: 15px;
+  font-weight: 500;
   line-height: 1.2;
   cursor: pointer;
 }
@@ -752,26 +933,169 @@ html, body {
 }
 
 .nav-link.router-link-active {
-  background-color: var(--el-color-primary-light-9);
   color: var(--ms-color-primary);
 }
 
-/* NAV_ROW_BUDGET — browser-measured, Chromium on Windows, 2026-12-05, every gate open.
-   The always-visible row is, at most: 考勤 应用 多维表 流程 审批中心+badge 待办中心 任务+badge
-   备料工作台 组织与权限▾ 更多▾. Plugin entries are inside 更多, so the row does not grow with them.
-   One line needs 152px (bar padding, brand, gaps) + the row + 144px (the account trigger with
-   the name at its 14ch floor). At 12px link padding the row is 802px in zh and 988px in en, so
-   one line needs 1098px in zh and 1284px in en: 4px more than a 1280px screen has. Hence the
-   rule below: under 1366px the links tighten to 10px padding (row 762px / 948px) and one line
-   needs 1058px in zh and 1244px in en.
-     - 1280px and up: one line in both languages. At 1280px the en row leaves the name 36px
-       beyond its floor; the zh row leaves it its whole width.
-     - narrower than that: the row wraps onto a second line. Nothing is cut off at any width.
+/* Row entries: the links on the row, the links of the two badge pairs, and the menu triggers.
+   The entry itself carries no background (it is as tall as the bar); its hover tint is the
+   `::before` pill and its "current" mark the `::after` bar on its bottom edge. The focus ring is
+   drawn on the pill as well; the transparent outline is what forced-colours modes draw instead. */
+.nav-links > .nav-link,
+.nav-links > .nav-approvals > .nav-link,
+.nav-links > .nav-tasks > .nav-link,
+.nav-links > .shell-nav-menu > .nav-link {
+  /* On a one-line bar the entry is stretched to the bar's 58px; on a wrapped one each line is at
+     least this tall, so the hover pill and the indicator keep their room. */
+  min-height: 44px;
+  isolation: isolate;
+  border-radius: 0;
+  background-color: transparent;
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+}
+
+.nav-links > .nav-link::before,
+.nav-links > .nav-approvals > .nav-link::before,
+.nav-links > .nav-tasks > .nav-link::before,
+.nav-links > .shell-nav-menu > .nav-link::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: 50%;
+  left: 4px;
+  right: 4px;
+  height: 36px;
+  margin-top: -18px;
+  border-radius: var(--ms-radius-md);
+  background-color: transparent;
+  transition: background-color 0.15s, box-shadow 0.15s;
+}
+
+.nav-links > .nav-link::after,
+.nav-links > .nav-approvals > .nav-link::after,
+.nav-links > .nav-tasks > .nav-link::after,
+.nav-links > .shell-nav-menu > .nav-link::after {
+  content: '';
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  /* Over the bar's hairline, not above it: on a one-line bar the indicator IS the bottom edge. */
+  bottom: -1px;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background-color: var(--ms-color-primary);
+  transform: scaleX(0);
+  transition: transform 0.2s ease;
+}
+
+.nav-links > .nav-link:hover,
+.nav-links > .nav-approvals > .nav-link:hover,
+.nav-links > .nav-tasks > .nav-link:hover,
+.nav-links > .shell-nav-menu > .nav-link:hover,
+.nav-links > .shell-nav-menu--open > .nav-link {
+  background-color: transparent;
+  color: var(--ms-text-1);
+}
+
+.nav-links > .nav-link:hover::before,
+.nav-links > .nav-approvals > .nav-link:hover::before,
+.nav-links > .nav-tasks > .nav-link:hover::before,
+.nav-links > .shell-nav-menu > .nav-link:hover::before,
+.nav-links > .shell-nav-menu--open > .nav-link::before {
+  background-color: var(--el-color-info-light-9);
+}
+
+.nav-links > .nav-link:focus-visible::before,
+.nav-links > .nav-approvals > .nav-link:focus-visible::before,
+.nav-links > .nav-tasks > .nav-link:focus-visible::before,
+.nav-links > .shell-nav-menu > .nav-link:focus-visible::before {
+  box-shadow: 0 0 0 2px var(--ms-color-primary);
+}
+
+/* The current entry: primary text and the indicator. A menu trigger is current while the route
+   is one of its members'. */
+.nav-links > .nav-link.router-link-active,
+.nav-links > .nav-approvals > .nav-link.router-link-active,
+.nav-links > .nav-tasks > .nav-link.router-link-active,
+.nav-links > .shell-nav-menu > .nav-link.shell-nav-menu__trigger--active {
+  color: var(--ms-color-primary);
+}
+
+.nav-links > .nav-link.router-link-active::after,
+.nav-links > .nav-approvals > .nav-link.router-link-active::after,
+.nav-links > .nav-tasks > .nav-link.router-link-active::after,
+.nav-links > .shell-nav-menu > .nav-link.shell-nav-menu__trigger--active::after {
+  transform: scaleX(1);
+}
+
+/* The two badges sit against their label: the link gives up its right padding to the badge but
+   for a 4px gap, and the badge is positioned so that it paints above the link's hover pill.
+   Three classes deep, so this outranks the badges' own scoped rules (the tasks badge carries a
+   margin of its own). The margins follow the link padding of each width tier below. */
+.nav-links .nav-approvals > .approval-todo-badge,
+.nav-links .nav-tasks > .tasks-todo-badge {
+  position: relative;
+  align-self: center;
+  margin-left: -10px;
+  margin-right: 12px;
+}
+
+/* Inside a menu: plain rows, the current one tinted. */
+.shell-nav-menu__panel .nav-link {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--ms-text-1);
+}
+
+/* The darker primary on the tint: the plain primary measures 4.49:1 there, just under AA. */
+.shell-nav-menu__panel .nav-link.router-link-active {
+  background-color: var(--el-color-primary-light-9);
+  color: var(--el-color-primary-dark-2);
+  font-weight: 500;
+}
+
+/* NAV_ROW_BUDGET — browser-measured, Chromium on Windows, 2026-12-05, every gate open, at the
+   refreshed type (15px / 500) and spacing (14px link padding, 24px bar padding, 20px gaps).
+   The always-visible row is, at most: 考勤 多维表 流程 审批中心+badge 待办中心 任务+badge
+   备料工作台 组织与权限▾ 更多▾. Plugin entries and the app catalog are inside 更多, so the row
+   does not grow with them. Measured widths are recorded in measurements-slice1b.json; the rule
+   below is what keeps one line at 1280px and up:
+     - 1440px and up: 15px entries with 14px padding.
+     - 1366px to 1439px: 14px entries with 12px padding.
+     - 1280px to 1365px: 14px entries with 10px padding, and the bar's own padding and gaps 8px
+       narrower. This is the tier that holds the English row of a full administrator on one line
+       at 1280px, even with a name too long for the account trigger (it is cut at its 14ch floor).
+     - narrower than that: the row wraps onto further lines, each at least 44px tall. Nothing is
+       cut off at any width.
    Adding an entry to the always-visible row, or lengthening an en label, spends this budget:
    measure it in a browser before doing so. */
+@media (max-width: 1439px) {
+  .nav-link {
+    padding: 8px 12px;
+    font-size: 14px;
+  }
+
+  .nav-links .nav-approvals > .approval-todo-badge,
+  .nav-links .nav-tasks > .tasks-todo-badge {
+    margin-left: -8px;
+    margin-right: 10px;
+  }
+}
+
 @media (max-width: 1365px) {
+  .app-nav {
+    padding: 0 16px;
+    gap: 0 12px;
+  }
+
   .nav-link {
     padding: 8px 10px;
+  }
+
+  .nav-links .nav-approvals > .approval-todo-badge,
+  .nav-links .nav-tasks > .tasks-todo-badge {
+    margin-left: -6px;
+    margin-right: 8px;
   }
 }
 
@@ -781,16 +1105,17 @@ html, body {
 }
 
 /* Narrow screens: the brand and the account trigger share the first line, and the entries wrap
-   underneath across the full width. */
+   underneath across the full width, each line 44px tall (see the row entries above). */
 @media (max-width: 768px) {
   .app-nav {
     flex-wrap: wrap;
-    padding: 8px 16px;
-    gap: 6px 12px;
+    padding: 0 16px;
+    gap: 0 12px;
   }
 
   .nav-brand {
     order: 1;
+    min-height: 56px;
   }
 
   .nav-actions {
@@ -804,6 +1129,21 @@ html, body {
 
   .nav-link {
     padding: 8px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-link,
+  .brand-name,
+  .nav-links > .nav-link::before,
+  .nav-links > .nav-link::after,
+  .nav-links > .nav-approvals > .nav-link::before,
+  .nav-links > .nav-approvals > .nav-link::after,
+  .nav-links > .nav-tasks > .nav-link::before,
+  .nav-links > .nav-tasks > .nav-link::after,
+  .nav-links > .shell-nav-menu > .nav-link::before,
+  .nav-links > .shell-nav-menu > .nav-link::after {
+    transition: none;
   }
 }
 

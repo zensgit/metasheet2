@@ -87,8 +87,10 @@
 // `v-if` on this component that is the OR of its members' own gates.
 //
 // MEMBERS. Give each link or button in the default slot `role="menuitem"`; wrap related ones in
-// `<div class="shell-nav-menu__group" role="group">` to get a separator between groups. Content
-// that is not a menu item goes in the `header` or `footer` slot.
+// `<div class="shell-nav-menu__group" role="group">` to get a separator between groups. A group
+// may open with a small heading instead (`shell-nav-menu__group--titled` on the group, then a
+// `shell-nav-menu__group-title` element hidden from assistive technology, with the group named by
+// its `aria-label`). Content that is not a menu item goes in the `header` or `footer` slot.
 import { nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 
 const props = withDefaults(defineProps<{
@@ -306,20 +308,33 @@ defineExpose({ isOpen, open, close, toggle })
   gap: 4px;
 }
 
+/* The caret: quiet until the trigger is hovered or open, and turned over while the menu is open. */
 .shell-nav-menu__caret {
   flex: 0 0 auto;
-  opacity: 0.7;
-  transition: transform 0.15s ease;
+  width: 12px;
+  height: 12px;
+  opacity: 0.55;
+  transition: transform 0.2s ease, opacity 0.15s;
+}
+
+.nav-link.shell-nav-menu__trigger:hover .shell-nav-menu__caret,
+.shell-nav-menu--open > .shell-nav-menu__trigger .shell-nav-menu__caret {
+  opacity: 0.9;
 }
 
 .shell-nav-menu--open > .shell-nav-menu__trigger .shell-nav-menu__caret {
   transform: rotate(180deg);
 }
 
-.nav-link.shell-nav-menu__trigger--active,
-.shell-nav-menu--open > .nav-link.shell-nav-menu__trigger {
-  background-color: var(--el-color-primary-light-9);
+/* A trigger whose menu owns the current route takes the primary colour; an open one is tinted.
+   (The bar adds its own indicator to the triggers on its row.) */
+.nav-link.shell-nav-menu__trigger--active {
   color: var(--ms-color-primary);
+}
+
+.shell-nav-menu--open > .nav-link.shell-nav-menu__trigger {
+  background-color: var(--el-color-info-light-9);
+  color: var(--ms-text-1);
 }
 
 .nav-link.shell-nav-menu__trigger:focus-visible,
@@ -330,13 +345,18 @@ defineExpose({ isOpen, open, close, toggle })
 
 /* Above page content (which uses z-index up to 1000) and below Element Plus overlays (2000+).
    The z-index sits on the panel, not on the nav bar: the bar itself stays underneath a page's own
-   full-viewport modal backdrop exactly as it did before. */
+   full-viewport modal backdrop exactly as it did before.
+   The entrance is a short fade with a 4px drop, on the panel only, and none at all for people who
+   ask their system for reduced motion. It is a keyframe animation on purpose: it restarts each
+   time `v-show` displays the panel, needs no transition wrapper (so the panel stays a plain
+   element that is in the document while closed), and moves the panel vertically only, so the
+   horizontal fit below measures the panel where it really is. */
 .shell-nav-menu__panel {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 4px);
   left: 0;
   z-index: 1500;
-  min-width: 176px;
+  min-width: 200px;
   max-width: min(320px, calc(100vw - 16px));
   /* A ceiling for the usual case; the script shortens it further when the bar has wrapped and
      the panel starts lower down. */
@@ -344,9 +364,34 @@ defineExpose({ isOpen, open, close, toggle })
   overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--ms-border-light);
-  border-radius: var(--ms-radius-md);
+  border-radius: var(--ms-radius-lg);
   background: var(--ms-bg-card);
-  box-shadow: var(--ms-shadow-pop);
+  box-shadow:
+    0 16px 40px -12px rgba(17, 24, 39, 0.18),
+    0 6px 14px -6px rgba(17, 24, 39, 0.08);
+  animation: shell-nav-menu-enter 0.14s ease-out;
+}
+
+@keyframes shell-nav-menu-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell-nav-menu__panel {
+    animation: none;
+  }
+
+  .shell-nav-menu__caret {
+    transition: none;
+  }
 }
 
 .shell-nav-menu--end > .shell-nav-menu__panel {
@@ -364,8 +409,9 @@ defineExpose({ isOpen, open, close, toggle })
 .shell-nav-menu__panel .nav-link {
   display: flex;
   width: 100%;
+  min-height: 38px;
   padding: 8px 12px;
-  border-radius: var(--ms-radius-sm);
+  border-radius: var(--ms-radius-md);
   text-align: left;
 }
 
@@ -376,5 +422,23 @@ defineExpose({ isOpen, open, close, toggle })
   margin-top: 4px;
   padding-top: 6px;
   border-top: 1px solid var(--ms-border-light);
+}
+
+/* A group with a heading needs no hairline: the heading is the separation. The heading itself is
+   for the eye only (the caller hides it from assistive technology and names the group instead). */
+.shell-nav-menu__group + .shell-nav-menu__group--titled {
+  margin-top: 6px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.shell-nav-menu__group-title {
+  padding: 8px 12px 4px;
+  color: var(--ms-color-info);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  user-select: none;
 }
 </style>
