@@ -105,9 +105,11 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(q<HTMLTextAreaElement>('rows').value).toContain('SYN-P1')
     expect(q<HTMLSelectElement>('allocation-mode').value).toBe('equal_integer')
     expect(q<HTMLTextAreaElement>('allocation-projects').value).toBe('SYN-P1\nSYN-P2')
-    // Restored fields still require a fresh connection test and preview before saving.
+    // Restored fields still require a fresh connection test and preview before saving; restored IDs wait for a
+    // fresh field read before they can be checked (#7092).
     expect(absent('connection-result')).toBe(true)
     expect(absent('result')).toBe(true)
+    expect(q('map-flag-0-no-catalog').textContent).toContain('无法核对')
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
     for (const key of Object.keys(secrets)) expect(q<HTMLInputElement>(key).value).toBe('')
     expect(q('draft-credentials').textContent).toContain('凭据不随草稿保存')
@@ -164,6 +166,8 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
     await click('run')
     await type('review', 'SYN-REVIEW')
+    // Every key field matches its usual YiDa title, so no hand confirmation is asked for (#7092).
+    expect(absent('key-check-ack')).toBe(true)
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
     fetchSpy.mockResolvedValueOnce(json({ ...ready(), status: 'initialized', draft: metadata }, 201))
     fetchSpy.mockResolvedValueOnce(json({ commandId: command, discarded: true }))

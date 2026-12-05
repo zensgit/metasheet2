@@ -2138,6 +2138,7 @@ exec npx vitest run \
   workflowHubView \
   xlsx-mapping \
   yidaInitializationClient \
+  yidaMappingCheck \
   yjs-document-reopen.spec.ts \
   yjs-document-resync.spec.ts \
   --reporter=dot
