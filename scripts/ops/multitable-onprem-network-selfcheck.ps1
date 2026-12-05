@@ -287,11 +287,17 @@ function Test-ContentTypeIsJson {
   return ($contentType -match 'json')
 }
 
-function Get-ErrorCode {
+# Check 5 validates the WHOLE body against the server's error envelope, exactly as the backend
+# writes it (JSON.stringify of { ok: false, error: { code, message } }, keys in that order):
+#   {"ok":false,"error":{"code":"<UPPER_SNAKE>","message":"<JSON string>"}}
+# Same grammar as the bash script. A top-level-only "code", extra or missing keys, or JSON that does
+# not parse do not match. \z, not $: .NET's $ also matches before a final newline.
+$script:EnvelopePattern = '^\{"ok":false,"error":\{"code":"([A-Z][A-Z0-9_]{0,63})","message":"(?:[^"\\\x00-\x1F\x7F]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"\}\}\z'
+
+function Get-EnvelopeCode {
   param([byte[]]$Bytes)
-  $text = (Get-BodyText -Bytes $Bytes) -replace '\s', ''
-  $match = [regex]::Match($text, '"error":\{[^{}]*"code":"([A-Za-z0-9_]+)"')
-  if (-not $match.Success) { $match = [regex]::Match($text, '"code":"([A-Za-z0-9_]+)"') }
+  $text = [System.Text.Encoding]::UTF8.GetString($Bytes)
+  $match = [regex]::Match($text, $script:EnvelopePattern, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
   if (-not $match.Success) { return '' }
   return $match.Groups[1].Value
 }
@@ -573,8 +579,12 @@ function Invoke-CheckErrorEnvelope {
       # Trailing / leading whitespace, a BOM, line breaks or spaces between tokens: the server's own
       # body is a single JSON.stringify line, so any of these was added on the way.
       $reason = 'body_not_compact_json'
+    } elseif ((Get-EnvelopeCode -Bytes $probe.Bytes) -eq '') {
+      # Compact, but not the server's error envelope (a top-level-only code, a missing or extra key,
+      # JSON that does not parse): something other than the server wrote or edited it.
+      $reason = 'body_not_error_envelope'
     } else {
-      $code = Get-ErrorCode -Bytes $probe.Bytes
+      $code = Get-EnvelopeCode -Bytes $probe.Bytes
       if ($script:Token -eq '' -and $probe.Status -eq 401 -and $code -ceq 'UNAUTHORIZED') {
         # The global JWT gate answers 401 before routing, so without a token the JSON 404 this check
         # exists for (the response a field gateway rewrote) is never produced. The 401 arriving as

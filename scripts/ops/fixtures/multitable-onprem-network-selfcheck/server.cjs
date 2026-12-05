@@ -84,6 +84,10 @@ function sendRewrittenNotFound(req, res) {
   if (mode === 'envelopepad') payload += ' '.repeat(20)
   if (mode === 'envelopepretty') payload = JSON.stringify(NOT_FOUND_BODY, null, 2)
   if (mode === 'envelopespace') payload = payload.replace('"ok":false', '"ok": false')
+  // Compact and NOT_FOUND-bearing, but not the server's envelope: a top-level-only code, and a body
+  // that is not valid JSON (one closing brace missing) though it starts with { and ends with }.
+  if (mode === 'envelopetoplevel') payload = '{"code":"NOT_FOUND"}'
+  if (mode === 'envelopeinvalid') payload = '{"ok":false,"error":{"code":"NOT_FOUND","message":"API route not found"}'
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),

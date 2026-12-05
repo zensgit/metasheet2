@@ -346,19 +346,22 @@ content_type_is_json() {
   [[ "$value" == *json* ]]
 }
 
-# error.code from the server's JSON error envelope. No jq: the envelope has a fixed shape and a
-# tolerant parser here could "repair" a gateway-rewritten body into a pass.
-error_code_of() {
-  local body_file="$1" flat code
-  flat="$(tr -d '\r\n' < "$body_file" 2>/dev/null)"
-  code="$(printf '%s' "$flat" | sed -nE 's/.*"error"[[:space:]]*:[[:space:]]*\{[^{}]*"code"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_]+)".*/\1/p' | head -n 1)"
-  if [[ -z "$code" ]]; then
-    code="$(printf '%s' "$flat" | sed -nE 's/.*"code"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_]+)".*/\1/p' | head -n 1)"
+# Check 5 validates the WHOLE body against the server's error envelope, exactly as the backend
+# writes it (JSON.stringify of { ok: false, error: { code, message } }, keys in that order):
+#   {"ok":false,"error":{"code":"<UPPER_SNAKE>","message":"<JSON string>"}}
+# A top-level-only "code", extra or missing keys, or JSON that does not parse do not match, so a
+# rewritten body cannot pass by carrying the right code somewhere in it. The message is a JSON
+# string: any character except a quote, a backslash or a control character, or a JSON escape.
+ENVELOPE_RE='^\{"ok":false,"error":\{"code":"([A-Z][A-Z0-9_]{0,63})","message":"([^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"\}\}$'
+
+# Prints the envelope's error.code when the whole body is the server's error envelope; else nothing.
+envelope_code_of() {
+  local LC_ALL=C body
+  body="$(cat "$1" 2>/dev/null; printf x)"
+  body="${body%x}"
+  if [[ "$body" =~ $ENVELOPE_RE ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
   fi
-  case "$code" in
-    ''|*[!A-Za-z0-9_]*) return 0 ;;
-  esac
-  printf '%s' "$code"
 }
 
 # One HTTP request. Sets the PROBE_* variables and never prints anything.
@@ -598,8 +601,11 @@ check_5_error_envelope() {
       # Trailing / leading whitespace, a BOM, line breaks or spaces between tokens: the server's
       # own body is a single JSON.stringify line, so any of these was added on the way.
       reason='body_not_compact_json'
+    elif code="$(envelope_code_of "$PROBE_BODY_FILE")"; [[ -z "$code" ]]; then
+      # Compact, but not the server's error envelope (a top-level-only code, a missing or extra
+      # key, JSON that does not parse): something other than the server wrote or edited it.
+      reason='body_not_error_envelope'
     else
-      code="$(error_code_of "$PROBE_BODY_FILE")"
       if [[ -z "$TOKEN" && "$PROBE_STATUS" == '401' && "$code" == 'UNAUTHORIZED' ]]; then
         # The global JWT gate answers 401 before routing, so without a token the JSON 404 this
         # check exists for (the response a field gateway rewrote) is never produced. The 401

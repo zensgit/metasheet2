@@ -488,6 +488,16 @@ for (const runner of runners) {
     }
   })
 
+  test(`${runner.name}: with a token, a top-level-only code or invalid JSON fails check 5 (the whole envelope is checked)`, options, async () => {
+    for (const mode of ['envelopetoplevel', 'envelopeinvalid']) {
+      await withFixture(mode, ({ baseUrl }) => {
+        const result = runSelfCheck(runner, baseUrl)
+        assertCheck5RewriteFails(result, `${runner.name} ${mode}`, { status: 404, reason: 'body_not_error_envelope' })
+        assertNoSecrets(`${result.stdout}${result.stderr}`, { baseUrl })
+      })
+    }
+  })
+
   test(`${runner.name}: a rejected token fails check 5 instead of warning, and does not ask for a token`, options, async () => {
     const rejected = 'fixture-token-the-server-rejects'
     await withFixture('healthy', ({ baseUrl }) => {
