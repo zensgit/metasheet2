@@ -307,6 +307,7 @@ on:
       - 'packages/core-backend/src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone.ts'
       - 'packages/core-backend/src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections.ts'
       - 'packages/core-backend/src/db/migrations/zzzz20261204180000_create_integration_yida_setup_drafts.ts'
+      - 'packages/core-backend/src/db/migrations/zzzz20261205100000_allow_integration_yida_saved_connection_without_organization.ts'
       - 'packages/core-backend/tests/integration/stock-preparation-yida-owner-browser-realdb.test.ts'
       - 'packages/core-backend/tests/integration/stock-preparation-yida-owner-http-realdb.test.ts'
       - 'packages/core-backend/tests/integration/stock-preparation-yida-owner-send-port-realdb.test.ts'
