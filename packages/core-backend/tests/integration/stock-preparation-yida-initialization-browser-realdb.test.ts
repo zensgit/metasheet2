@@ -68,8 +68,7 @@ databaseSuite('Approved A isolated initialization browser — empty slot and act
         && control instanceof HTMLInputElement && control.type === kind
         && (kind === 'checkbox' ? !control.checked : control.value === '')) }
     }), [...materialFields.filter(label => label !== 'userId').map(label => ({ label, kind: 'password' })),
-      ...['userId', 'review', 'organization'].map(label => ({ label, kind: 'text' })),
-      { label: 'ack', kind: 'checkbox' }])
+      ...['userId', 'review', 'organization'].map(label => ({ label, kind: 'text' }))])
     for (const control of controls) {
       expect(control.count, control.label).toBeLessThanOrEqual(1)
       expect(control.absentOrEmpty, control.label).toBe(true)
@@ -155,7 +154,12 @@ databaseSuite('Approved A isolated initialization browser — empty slot and act
     for (const field of materialFields) await page.getByTestId('sp-yida-' + field).fill(fields[field])
     await page.getByTestId('sp-yida-review').fill('synthetic-http-review')
     await page.getByTestId('sp-yida-organization').fill('synthetic-http-organization')
-    await page.getByTestId('sp-yida-ack').check()
+    expect(await page.getByTestId('sp-yida-ack').count()).toBe(0)
+    const save = page.getByTestId('sp-yida-save-submit')
+    expect(await save.textContent()).toBe('确认并保存启用')
+    expect(await save.getAttribute('aria-describedby')).toBe('sp-yida-save-confirmation')
+    expect(await page.locator('#sp-yida-save-confirmation').textContent()).toContain('本次仅保存配置，不向宜搭发送数据')
+    expect(await save.isDisabled()).toBe(true)
     const response = ui!.waitApi('POST', '/initialization/connection-test')
     await page.getByTestId('sp-yida-connection-test').click()
     const result = await realBrowserData(await response, 200)
@@ -164,7 +168,9 @@ databaseSuite('Approved A isolated initialization browser — empty slot and act
     await page.getByTestId('sp-yida-form-read-result').filter({ hasText: '已读到这张表单的 9 个字段' }).waitFor()
     expect(host.connectionCalls).toEqual(['token', 'definitions'])
     expect((await host.initializationProof()).counts).toEqual(Array(9).fill(0))
-    await runLocalPreview(); await noPrivatePersistence(); await noSend()
+    await runLocalPreview()
+    expect(await save.isEnabled()).toBe(true)
+    await noPrivatePersistence(); await noSend()
   }
 
   async function checkRuleArchive() {

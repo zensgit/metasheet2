@@ -46,7 +46,12 @@ const bcryptMocks = vi.hoisted(() => ({
 
 const sessionMocks = vi.hoisted(() => ({
   revokeUserSessions: vi.fn(),
+  passwordChangeSessionIssuedAt: vi.fn(),
 }))
+
+const passwordChangeTime = Date.parse('2026-03-13T00:10:00.000Z')
+const passwordChangeWatermark = { timestampUs: String(passwordChangeTime * 1000 + 123456), rowVersion: '42' }
+const passwordChangeIssuedAt = Math.floor(passwordChangeTime / 1000) + 1
 
 const activationMocks = vi.hoisted(() => ({
   activatePendingUser: vi.fn(),
@@ -111,6 +116,7 @@ vi.mock('bcryptjs', () => bcryptMocks)
 
 vi.mock('../../src/auth/session-revocation', () => ({
   revokeUserSessions: sessionMocks.revokeUserSessions,
+  passwordChangeSessionIssuedAt: sessionMocks.passwordChangeSessionIssuedAt,
 }))
 
 vi.mock('../../src/auth/user-activate', () => ({
@@ -344,6 +350,7 @@ describe('auth login routes', () => {
     bcryptMocks.hash.mockReset()
     bcryptMocks.compare.mockReset()
     sessionMocks.revokeUserSessions.mockReset()
+    sessionMocks.passwordChangeSessionIssuedAt.mockReset().mockResolvedValue(passwordChangeIssuedAt)
     activationMocks.activatePendingUser.mockReset()
     dingtalkOauthMocks.readDingTalkLoginContext.mockImplementation(async () => ({ config: { corpId: dingtalkOauthMocks.getDingTalkRuntimeStatus().corpId } }))
     auditMocks.auditLog.mockReset()
@@ -823,7 +830,7 @@ describe('auth login routes', () => {
       updated_at: new Date('2026-03-13T00:00:00.000Z'),
     })
     bcryptMocks.hash.mockResolvedValue('hashed-password')
-    sessionMocks.revokeUserSessions.mockResolvedValue({ revokedAfter: '2026-03-13T00:10:00.000Z' })
+    sessionMocks.revokeUserSessions.mockResolvedValue({ watermark: passwordChangeWatermark })
     authServiceMocks.createToken.mockReturnValue('fresh-token')
     authServiceMocks.readTokenPayload.mockReturnValue({
       sub: 'user-1',
@@ -856,6 +863,7 @@ describe('auth login routes', () => {
       updatedBy: 'user-1',
       reason: 'password-change-required-cleared',
     }))
+    expect(sessionMocks.passwordChangeSessionIssuedAt).toHaveBeenCalledWith('user-1', passwordChangeWatermark)
     expect(authServiceMocks.createToken).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'user-1',
@@ -863,16 +871,18 @@ describe('auth login routes', () => {
       }),
       expect.objectContaining({
         sid: expect.any(String),
+        issuedAt: passwordChangeIssuedAt,
       }),
     )
     expect(sessionRegistryMocks.createUserSession).toHaveBeenCalledWith(
       'user-1',
       expect.objectContaining({
         sessionId: expect.any(String),
-        expiresAt: '2026-03-14T00:00:00.000Z',
+        expiresAt: '2026-03-14T00:10:01.000Z',
         ipAddress: '127.0.0.1',
         userAgent: 'Vitest',
         expectedAccessGeneration: 0,
+        expectedRevocation: passwordChangeWatermark,
       }),
     )
     expect((response.body as Record<string, any>).data.passwordChangeRequired).toBe(false)
@@ -892,7 +902,7 @@ describe('auth login routes', () => {
       updated_at: new Date('2026-03-13T00:00:00.000Z'),
     })
     bcryptMocks.hash.mockResolvedValue('hashed-password')
-    sessionMocks.revokeUserSessions.mockResolvedValue({ revokedAfter: '2026-03-13T00:10:00.000Z' })
+    sessionMocks.revokeUserSessions.mockResolvedValue({ watermark: passwordChangeWatermark })
     authServiceMocks.createToken.mockReturnValue('fresh-token')
     authServiceMocks.readTokenPayload.mockReturnValue({
       sub: 'user-1',
@@ -928,7 +938,7 @@ describe('auth login routes', () => {
       updated_at: new Date('2026-03-13T00:00:00.000Z'),
     })
     bcryptMocks.hash.mockResolvedValue('hashed-password')
-    sessionMocks.revokeUserSessions.mockResolvedValue({ revokedAfter: '2026-03-13T00:10:00.000Z' })
+    sessionMocks.revokeUserSessions.mockResolvedValue({ watermark: passwordChangeWatermark })
     authServiceMocks.createToken.mockReturnValue('fresh-token')
     authServiceMocks.readTokenPayload.mockReturnValue({
       sub: 'user-1',
@@ -962,6 +972,7 @@ describe('auth login routes', () => {
       'user-1',
       expect.objectContaining({ sessionId: expect.any(String), expectedAccessGeneration: 3 }),
     )
+    expect(authServiceMocks.createToken).not.toHaveBeenCalled()
   })
 
   it('rejects a forced password change that hits the weak-pattern rule with the weak_pattern reason code', async () => {

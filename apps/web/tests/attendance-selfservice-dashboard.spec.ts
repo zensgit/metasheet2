@@ -178,7 +178,10 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
               late_minutes: 18,
               early_leave_minutes: 18,
               status: 'late_early',
-              meta: {},
+              approvedPunchCorrections: [
+                { requestId: 'checkout-correction', requestType: 'missed_check_out', requestedInAt: null, requestedOutAt: '2026-04-15T17:42:00+08:00' },
+              ],
+              meta: { manual_result_edit: { auditId: 'legacy-edit' } },
               workday_context: { timezone: 'Asia/Shanghai' },
             },
             {
@@ -859,6 +862,8 @@ describe('Attendance self-service dashboard', () => {
     await flushUi()
 
     expect(container?.querySelector('[data-selfservice-card="status"]')?.textContent).toContain('Late + Early')
+    expect(container?.querySelector('[data-attendance-adjustment]')?.textContent).toContain('Approved requests (Missed check-out)')
+    expect(container?.querySelector('[data-attendance-adjustment]')?.textContent).toContain('Administrator edit history')
     expect(container?.querySelector('[data-selfservice-card="status"]')?.textContent).toContain('Both a late arrival and an early departure')
     // Employee-overview task-first design-lock (RATIFIED 2026-07-21) §4.2: ONE
     // canonical attention item replaces the old focus-list + primary-action
@@ -965,6 +970,10 @@ describe('Attendance self-service dashboard', () => {
                 status: 'normal',
                 meta: {},
                 workday_context: null,
+                approvedPunchCorrections: [{
+                  requestId: 'correction-without-zone', requestType: 'missed_check_in',
+                  requestedInAt: '2026-04-14T00:34:00.000Z', requestedOutAt: null,
+                }],
               },
             ],
             total: 2,
@@ -1010,6 +1019,9 @@ describe('Attendance self-service dashboard', () => {
     const missingTimezoneTimeline = container!.querySelector('.attendance__timeline-item')?.textContent ?? ''
     expect(missingTimezoneTimeline).toContain('--')
     expect(missingTimezoneTimeline).not.toContain('8:34:00 AM')
+    const correction = container!.querySelector('.attendance__record-adjustments')!.textContent
+    expect(correction).toMatch(/Check-in --.*Check-out --/)
+    expect(correction).toContain('Requested check-in --')
   })
 
   // ---- Employee-overview task-first design-lock (RATIFIED 2026-07-21) ----

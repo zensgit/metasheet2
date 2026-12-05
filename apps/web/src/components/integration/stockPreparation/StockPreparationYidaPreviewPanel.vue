@@ -11,6 +11,16 @@
     <button v-if="showStatusRetry" type="button" data-testid="sp-yida-status-retry" :disabled="busy" @click="refresh()">重新读取状态</button>
     <p v-if="errorCode" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-error">{{ errorCode }}</p>
     <p v-if="errorHint" data-testid="sp-yida-error-hint">{{ errorHint }}</p>
+    <!-- Issue #7066 (refresh and continue): the server keeps this admin's unfinished inputs for this form; never a credential. -->
+    <div v-if="restoredDraft" class="sp-yida-setup__draft" role="status" data-testid="sp-yida-draft-restored">
+      <p>已恢复 {{ restoredDraft.at }} 保存的未完成草稿（表单信息、字段映射、预演数据与数量分配）。可以继续填写，或丢弃草稿从头开始。</p>
+      <p data-testid="sp-yida-draft-recheck">恢复只带回填写内容：测试连接、读取字段和预演都要重新做一遍；恢复本身不占用槽位、不代表确认、不授权、不写宜搭。</p>
+      <p v-if="restoredDraft.credentialHint" data-testid="sp-yida-draft-credentials">{{ restoredDraft.credentialHint }}</p>
+      <button type="button" data-testid="sp-yida-draft-continue" @click="restoredDraft = null">继续填写</button>
+      <button type="button" data-testid="sp-yida-draft-discard" :disabled="draftBusy" @click="discardDraft">丢弃草稿</button>
+    </div>
+    <p v-if="draftStatusText" data-testid="sp-yida-draft-status" :data-state="draftState">{{ draftStatusText }}</p>
+    <button v-if="draftState === 'conflict'" type="button" data-testid="sp-yida-draft-overwrite" :disabled="draftBusy" @click="overwriteDraft">用本页内容覆盖草稿</button>
 
     <!-- ── 第 1 步：表单信息与测试连接 ── -->
     <fieldset class="sp-yida-setup__step" data-testid="sp-yida-form-info" :disabled="formLocked">
@@ -43,12 +53,27 @@
         <p v-if="connectionError" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-connection-error">{{ connectionError }}</p>
       </div>
       <div class="sp-yida-setup__grid">
-        <label>appType（宜搭应用编码）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="appType" data-testid="sp-yida-app-type" :disabled="usingConnection" autocomplete="off" required aria-required="true"></label>
-        <label>formUuid（表单 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input v-model="formUuid" data-testid="sp-yida-form-uuid" autocomplete="off" required aria-required="true"></label>
-        <label v-if="!usingConnection">organizationId（钉钉组织 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" required aria-required="true" @input="setText('organization', $event)"></label>
+        <label>
+          <span>appType（宜搭应用编码）<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+          <input v-model="appType" data-testid="sp-yida-app-type" :disabled="usingConnection" autocomplete="off" required aria-required="true" @change="rememberSystemTokenApp">
+        </label>
+        <label>
+          <span>formUuid（表单 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+          <input v-model="formUuid" data-testid="sp-yida-form-uuid" autocomplete="off" required aria-required="true">
+        </label>
+        <label v-if="!usingConnection">
+          <span>organizationId（钉钉组织 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+          <input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" required aria-required="true" @input="setText('organization', $event)">
+        </label>
         <template v-if="!usingConnection">
-          <label v-for="field in secretFields" :key="field">{{ field }}<span class="sp-yida-setup__req" aria-hidden="true">*</span><input type="password" :value="material[field]" :data-testid="`sp-yida-${field}`" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial(field, $event)" @paste="pasteMaterial(field, $event)"></label>
-          <label>userId（执行人钉钉 userId）<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="material.userId" data-testid="sp-yida-userId" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial('userId', $event)"></label>
+          <label v-for="field in secretFields" :key="field">
+            <span>{{ field }}<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+            <input type="password" :value="material[field]" :data-testid="`sp-yida-${field}`" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial(field, $event)" @paste="pasteMaterial(field, $event)">
+          </label>
+          <label>
+            <span>userId（执行人钉钉 userId）<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+            <input :value="material.userId" data-testid="sp-yida-userId" :disabled="initialized" autocomplete="off" spellcheck="false" required aria-required="true" @input="setMaterial('userId', $event)">
+          </label>
         </template>
       </div>
       <p v-if="!usingConnection" class="sp-yida-setup__note">带 * 的七项都必填。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
@@ -118,11 +143,16 @@
     <!-- ── 第 4 步：保存启用 ── -->
     <fieldset v-if="state?.status !== 'initialized'" class="sp-yida-setup__step" data-testid="sp-yida-save" :disabled="busy || invalidated || uncertain">
       <legend>4 保存启用</legend>
-      <p>保存后，凭据由服务器加密封存，这张表单占用一个永久槽位（不能改、删或换表单）；保存不发送任何数据。规则草稿会同时自动存档（下载一份 JSON）。</p>
-      <label>人工审核编号<span class="sp-yida-setup__req" aria-hidden="true">*</span><input :value="reviewRef" data-testid="sp-yida-review" autocomplete="off" @input="setText('review', $event)"></label>
+      <p>保存后，凭据由服务器加密封存，规则草稿会自动下载为 JSON 文件。</p>
+      <label>
+        <span>人工审核编号<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
+        <input :value="reviewRef" data-testid="sp-yida-review" autocomplete="off" required aria-required="true" @input="setText('review', $event)">
+      </label>
       <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
-      <label><input :checked="acknowledged" type="checkbox" data-testid="sp-yida-ack" @change="setAcknowledgement">我已人工核对表单与执行身份，确认这张表单永久占用一个槽位；此操作不发送。</label>
-      <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" :disabled="!maySave" @click="save">保存启用</button>
+      <div class="sp-yida-setup__save-action">
+        <p id="sp-yida-save-confirmation">点击即确认你已核对宜搭表单和执行人，并同意这张表单永久占用一个槽位（无法修改、删除或更换表单）。本次仅保存配置，不向宜搭发送数据。</p>
+        <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" aria-describedby="sp-yida-save-confirmation" :disabled="!maySave" @click="save">确认并保存启用</button>
+      </div>
       <p v-if="saveBlockedReason" data-testid="sp-yida-save-blocked">暂不能保存：{{ saveBlockedReason }}</p>
     </fieldset>
     <section v-else-if="state.draft" data-testid="sp-yida-initialized">
@@ -151,8 +181,9 @@ import { buildYidaProjectAllocationPreview, YidaAllocationError, type YidaProjec
 import { exportYidaRuleTemplate } from '../../../../../../plugins/plugin-integration-core/lib/yida-rule-template.mjs'
 import StockPreparationYidaOwnerSendPanel from './StockPreparationYidaOwnerSendPanel.vue'
 import { createYidaInitializationClient, YidaInitializationClientError, yidaCredentialHasInnerBlank,
-  type YidaConnectionTestOutcome, type YidaConnectionTestForm, type YidaConnectionTestResult, type YidaFormFieldDefinition, type YidaInitializationMaterial,
-  type YidaInitializationState, type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
+  type YidaConnectionTestOutcome, type YidaConnectionTestForm, type YidaConnectionTestResult, type YidaFormFieldDefinition,
+  type YidaFormReadRejection, type YidaFormReadRejectionCategory, type YidaInitializationMaterial, type YidaInitializationState,
+  type YidaSavedConnection, type YidaSetupDraftContent } from '../../../services/integration/yidaInitialization'
 import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwner'
 import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS,
   stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
@@ -163,16 +194,20 @@ const secretFields = ['appKey', 'appSecret', 'systemToken'] as const
 type SecretField = typeof secretFields[number]
 
 // ── form info and credentials (browser memory only) ────────────────────────────────────────────────
-const appType = ref(''), formUuid = ref(''), organizationId = ref(''), reviewRef = ref(''), acknowledged = ref(false)
+const appType = ref(''), formUuid = ref(''), organizationId = ref(''), reviewRef = ref('')
 const material = reactive<Record<keyof YidaInitializationMaterial, string>>({ appKey: '', appSecret: '', systemToken: '', userId: '' })
 // appKey/appSecret/systemToken go out without surrounding whitespace (a paste often brings a hidden line break; the
 // server refuses padding). The inner text is never changed: whitespace or an invisible character inside blocks sending.
 function sendable(field: SecretField): string { return material[field].trim() }
+// When the token is entered first, bind it after the operator finishes entering the application ID.
+let systemTokenApp = ''
+function rememberSystemTokenApp(): void { systemTokenApp = sendable('systemToken') ? appType.value.trim() : '' }
+watch(() => material.systemToken, rememberSystemTokenApp, { flush: 'sync' })
 const blockedFields = computed(() => secretFields.filter(field => yidaCredentialHasInnerBlank(material[field])))
 function clearPrivate(): void {
   forgetTestedPair()
   for (const field of Object.keys(material) as Array<keyof YidaInitializationMaterial>) material[field] = ''
-  organizationId.value = ''; reviewRef.value = ''; acknowledged.value = false
+  organizationId.value = ''; reviewRef.value = ''
   fieldsStale.value = false
 }
 
@@ -205,6 +240,9 @@ function invalidateSession(code?: string): void {
   clearPrivate(); state.value = null; commandId.value = null
   busy.value = false; uncertain.value = false; invalidated.value = true; probeErrorCode.value = ''
   connectionNotice.value = ''; connectionError.value = ''
+  // Issue #7066: another account, tenant or a lost permission must not see this admin's draft on screen either.
+  if (draftsOn.value || draftTouched) resetDraftInputs()
+  stopDrafts()
   errorCode.value = code ?? 'YIDA_INITIALIZATION_SESSION_CHANGED'
 }
 function sessionClient(): ReturnType<typeof createYidaInitializationClient> {
@@ -230,7 +268,6 @@ function setText(field: 'review' | 'organization', event: Event): void {
   if (field === 'review') reviewRef.value = value
   else organizationId.value = value
 }
-function setAcknowledgement(event: Event): void { if (editAllowed()) acknowledged.value = (event.target as HTMLInputElement).checked }
 function clearRetry(): void { if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null } }
 // After an unconfirmed POST or a failed read the page re-reads by itself (2 s, 5 s, 10 s); only then does it
 // offer one 「重新读取状态」 button. A read never allocates a new command and never infers absence.
@@ -256,8 +293,8 @@ async function refresh(manual = true): Promise<void> {
     // A different command means a different slot state: what was typed for the old one is dropped.
     if (commandId.value !== null && result.commandId !== commandId.value) clearPrivate()
     commandId.value = result.commandId; state.value = result; uncertain.value = false; retriesLeft.value = 0
-    if (result.status === 'initialized') clearPrivate()
-    if (result.status === 'ready' && result.savedConnectionsEnabled) void loadConnections()
+    if (result.status === 'initialized') { clearPrivate(); stopDrafts() }
+    if (result.status === 'ready' && (result.savedConnectionsEnabled || result.setupDraftsEnabled)) void loadConnectionsThenDraft()
   } catch (error) {
     if (active !== generation) return
     errorCode.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
@@ -285,6 +322,7 @@ const outcomeCopy: Readonly<Record<YidaConnectionTestOutcome, string>> = Object.
   timeout: '已连上但 12 秒内钉钉没有应答：可能是钉钉或中间网络慢；与凭据无关。',
 })
 const refusalHints: Readonly<Record<string, string>> = Object.freeze({
+  YIDA_INITIALIZATION_RESPONSE_INVALID: '页面无法解析 MetaSheet 返回的测试结果。请让实施人员按本次点击时间核对后端 YIDA_CONNECTION_TEST_RESULT 日志，确认换令牌和读取字段的结果。',
   YIDA_CONNECTION_TEST_DISABLED: '服务器的测试连接（或读取表单字段）开关现在是关的；系统已重新读取状态。未向钉钉发出请求。',
   YIDA_CONNECTION_TEST_DENIED: '服务器拒绝：当前登录不是部署指定的 owner、租户不符或已无管理员权限；本页材料已清空。未向钉钉发出请求。',
   YIDA_CONNECTION_TEST_CONFLICT: '另一次测试正在进行，或这张表单已保存启用；系统已重新读取状态。未向钉钉发出请求。',
@@ -327,15 +365,41 @@ const shownOutcome = computed(() => {
 const shownFormOutcome = computed(() => formFieldsReadOn.value && shownOutcome.value !== '' ? formRead.value?.outcome ?? '' : '')
 const currentFormReadOk = computed(() => shownOutcome.value === 'ok' && shownFormOutcome.value === 'ok')
 const formReadBlocksPreview = computed(() => state.value?.status === 'ready' && formFieldsReadOn.value && !currentFormReadOk.value)
+// Issue #7062: name the refusal class DingTalk gave, plus its HTTP status and error code (values-free), so the owner
+// knows which of appKey permission / systemToken / userId / appType / formUuid to check first.
+const formReadRejectionHints: Readonly<Record<YidaFormReadRejectionCategory, string>> = Object.freeze({
+  permission_denied: '钉钉拒绝了读取表单字段：权限不足。先查钉钉开发者后台这个应用是否已开通「宜搭表单数据读权限」（开通后要等审批生效）；若已开通，再查 userId 是否有这个宜搭应用的权限（建议用宜搭应用管理员）。',
+  auth_failed: '钉钉拒绝了读取表单字段：访问令牌无效。appKey/appSecret 刚换到了令牌，多半是钉钉侧临时问题，请稍后重试；反复出现请联系钉钉支持并附上下面的错误码。',
+  invalid_request: '钉钉拒绝了读取表单字段：请求参数不对。请逐项核对 systemToken（宜搭应用设置里复制，首尾无空格）、userId（钉钉用户 userId，不是手机号或 unionId）、appType（APP_ 开头）、formUuid（FORM- 开头）。',
+  not_found: '钉钉拒绝了读取表单字段：找不到这张表单或应用。请核对 appType 和 formUuid 是否来自同一个宜搭应用，表单是否已发布、未删除。',
+  throttled: '钉钉拒绝了读取表单字段：调用太频繁被限流。请等一分钟后再试。',
+  server_error: '钉钉拒绝了读取表单字段：钉钉服务端出错。与填写的值无关，请稍后重试。',
+  unexpected_response: '钉钉的应答不是预期的表单字段格式（可能是代理页面、表单字段过多或接口格式变化）。请把下面的错误码交给实施人员。',
+})
+function formReadRejectionCopy(rejection: YidaFormReadRejection | undefined): string {
+  if (!rejection) return '钉钉拒绝了读取表单字段：常见原因是钉钉应用没有开通「宜搭表单数据读权限」、systemToken 或 userId 不对、appType/formUuid 填错，或 userId 没有这个宜搭应用的权限；系统无法区分。'
+  const accessKeyMismatch = [rejection.code, rejection.subcode].some(code =>
+    code === 'accessKeyNotMatch' || code === 'invalidParameter.parameter.accessKeyNotMatch')
+  let hint = formReadRejectionHints[rejection.category]
+  if (rejection.category === 'invalid_request' && accessKeyMismatch) {
+    hint = '钉钉报告目标宜搭应用的访问凭证不匹配。请核对 systemToken 与当前 appType、formUuid 是否来自同一个宜搭应用，并在「部署运维」中重新复制该应用的 systemToken。'
+  } else if (rejection.category === 'unexpected_response' && rejection.httpStatus !== null && rejection.httpStatus >= 200 && rejection.httpStatus < 300) {
+    hint = '钉钉已应答，但 MetaSheet 未能从应答中解析出表单字段。请将本次诊断信息交给实施人员核对接口返回格式。'
+  }
+  const detail = [rejection.httpStatus === null ? '' : `HTTP ${rejection.httpStatus}`,
+    rejection.code === null ? '' : `错误码 ${rejection.code}`, rejection.subcode === null ? '' : `子错误码 ${rejection.subcode}`].filter(Boolean)
+  return detail.length > 0 ? `${hint}（${detail.join('，')}）` : hint
+}
 const formReadCopy = computed(() => {
   const read = formRead.value
   if (!read) return ''
   if (read.outcome === 'ok') {
     const usable = mappableYidaFields(read.fields).length
+    if (usable === 0) return '已完成表单读取，可映射字段为 0 个。请确认表单中备料所需的字段位于主表，并使用单行文本、多行文本、数值、下拉单选或单选组件。'
     return `已读到这张表单的 ${read.fields.length} 个字段（可映射 ${usable} 个），第 2 步可直接选择。这也说明 systemToken、userId、appType、formUuid 能读取这张表单；写入权限要到首次发送才验证。`
   }
   if (read.outcome === 'not_attempted') return 'appKey/appSecret 没通过，未读取表单字段。'
-  if (read.outcome === 'upstream_rejected') return '钉钉拒绝了读取表单字段：常见原因是钉钉应用没有开通「宜搭表单数据读权限」、systemToken 或 userId 不对、appType/formUuid 填错，或 userId 没有这个宜搭应用的权限；系统无法区分。'
+  if (read.outcome === 'upstream_rejected') return formReadRejectionCopy(read.rejection)
   if (read.outcome === 'unreachable') return '读取表单字段时连不上钉钉；与凭据无关，可稍后重试。'
   return '读取表单字段超时（12 秒内没有应答）；可稍后重试。'
 })
@@ -357,6 +421,7 @@ const connectionTestBlockedReason = computed(() => {
   }
   if (material.appKey.trim().length === 0 || material.appSecret.trim().length === 0) return '请先填写 appKey 和 appSecret。'
   if (blockedFields.value.some(field => field === 'appKey' || field === 'appSecret')) return 'appKey 或 appSecret 含不可发送的字符。'
+  if (formFieldsReadOn.value && appType.value.trim() && !sendable('systemToken')) return '请在当前宜搭应用的「部署运维」中复制 systemToken，填入后重新测试。'
   if (formFieldsReadOn.value && !formTargetReady.value) return '读取表单字段还需要 appType、formUuid、systemToken 和 userId（userId 不能有首尾空白）。'
   if (formFieldsReadOn.value && blockedFields.value.includes('systemToken')) return 'systemToken 含不可发送的字符。'
   return ''
@@ -374,6 +439,7 @@ async function testConnection(): Promise<void> {
   const target = candidateForm ?? savedForm
   busy.value = true; errorCode.value = ''; probeErrorCode.value = ''; forgetTestedPair()
   connectionError.value = ''; connectionNotice.value = ''
+  if (candidateForm) rememberSystemTokenApp()
   if (target) clearPreview()
   let refreshAfter = false
   try {
@@ -405,22 +471,21 @@ function setOverride(event: Event): void { if (editAllowed()) overrideTested.val
 
 // ── 字段映射 ───────────────────────────────────────────────────────────────────────────────────────
 const mappingRows = reactive<YidaSetupMappingRow[]>(defaultMappingRows([]))
-const manualTargets = computed(() => yidaFields.value.length === 0)
+const manualTargets = computed(() => !formFieldsReadOn.value || formRead.value?.outcome !== 'ok')
 watch(
   [() => appType.value.trim(), () => formUuid.value.trim(), () => sendable('systemToken'), () => material.userId,
     () => sendable('appKey'), () => sendable('appSecret')],
   ([app, form], [oldApp, oldForm]) => {
     formInputsVersion += 1
+    if (systemTokenApp && app !== systemTokenApp) material.systemToken = ''
     if (formRead.value !== null) {
       formRead.value = null
       fieldsStale.value = true
-      acknowledged.value = false
       if (formFieldsReadOn.value) clearPreview()
     }
     if ((oldApp && app !== oldApp) || (oldForm && form !== oldForm)) {
       // Component IDs and their settings belong to the previous form, including manually chosen IDs.
       for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source))
-      acknowledged.value = false
     }
   },
   { flush: 'sync' },
@@ -552,7 +617,6 @@ const saveBlockedReason = computed(() => {
   if (shownOutcome.value !== 'ok' && !(testedPairMismatch.value && overrideTested.value)) return '第 1 步的测试连接还没有通过。'
   if (!persistentInput.value) return '第 3 步的预演还没有通过。'
   if (!reviewRef.value) return '请填写人工审核编号。'
-  if (!acknowledged.value) return '请勾选确认。'
   return ''
 })
 const maySave = computed(() => !busy.value && !invalidated.value && !uncertain.value && state.value?.status === 'ready'
@@ -578,7 +642,7 @@ function archiveRuleDraft(input: YidaOwnerDraftInput): void {
 }
 async function save(): Promise<void> {
   if (!maySave.value || !persistentInput.value || !commandId.value) return
-  const active = generation
+  const active = generation, hadDrafts = draftsOn.value
   const draft = JSON.parse(JSON.stringify(persistentInput.value)) as YidaOwnerDraftInput
   archiveRuleDraft(draft)
   busy.value = true; uncertain.value = true; errorCode.value = ''; probeErrorCode.value = ''
@@ -595,6 +659,8 @@ async function save(): Promise<void> {
     const result = await pending
     if (active !== generation) return
     state.value = result; uncertain.value = false
+    // Issue #7066: a saved and enabled form keeps no draft (the server also drops it on its next read).
+    if (result.status === 'initialized') { stopDrafts(); if (hadDrafts) void discardSavedDraft() }
   } catch (error) {
     if (active === generation) {
       errorCode.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
@@ -706,6 +772,155 @@ async function saveConnection(): Promise<void> {
   } finally { if (active === generation) busy.value = false }
 }
 
+// ── setup draft: refresh and continue (issue #7066) ──────────────────────────────────────────────────
+// The server keeps this admin's unfinished inputs for this target form. What is kept is exactly YidaSetupDraftContent: no
+// appKey/appSecret/systemToken/userId, no token, no test outcome, field list, preview result or acknowledgement. Nothing
+// is put in browser storage or the URL. Restoring fills the inputs only; the test, field read and preview run again.
+type DraftState = 'off' | 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'conflict' | 'unavailable'
+const draftState = ref<DraftState>('off'), draftSavedAt = ref(''), draftBusy = ref(false)
+const restoredDraft = ref<{ at: string; credentialHint: string } | null>(null)
+const draftsOn = computed(() => state.value?.setupDraftsEnabled === true && state.value.status === 'ready')
+let draftVersion = 0, draftLoaded = false, draftTouched = false, draftTimer: ReturnType<typeof setTimeout> | null = null
+let draftWriting = false, draftAgain = false, draftLoading = false, lastSavedText = ''
+const DRAFT_DELAY = 1500
+function draftContent(): YidaSetupDraftContent {
+  return { appType: appType.value, formUuid: formUuid.value, organizationId: usingConnection.value ? '' : organizationId.value,
+    connectionId: usingConnection.value && selectedConnection.value ? selectedConnection.value.connectionId : '',
+    mappingRows: mappingRows.map(row => ({ source: row.source, target: row.target, control: row.control, optionsText: row.optionsText,
+      yidaRequired: row.yidaRequired })),
+    rowsText: rowsText.value, allocationMode: allocationMode.value, allocationProjectsText: allocationProjectsText.value, reviewRef: reviewRef.value }
+}
+// What an untouched page holds: never stored as a draft of its own.
+const blankDraftText = JSON.stringify(draftContent())
+function clearDraftTimer(): void { if (draftTimer !== null) { clearTimeout(draftTimer); draftTimer = null } }
+function stopDrafts(): void { clearDraftTimer(); draftLoaded = false; draftAgain = false; restoredDraft.value = null; draftState.value = 'off' }
+function resetDraftInputs(): void {
+  appType.value = ''; formUuid.value = ''; organizationId.value = ''; reviewRef.value = ''; selectedConnectionId.value = ''
+  mappingRows.splice(0, mappingRows.length, ...defaultMappingRows([]))
+  rowsText.value = ''; allocationMode.value = 'original'; allocationProjectsText.value = ''
+}
+const draftStatusText = computed(() => {
+  if (draftState.value === 'saved') return `草稿已保存（${draftSavedAt.value}）：刷新页面后可以接着填。凭据不随草稿保存；正式生效仍要第 4 步「保存启用」。`
+  if (draftState.value === 'pending' || draftState.value === 'saving') return '尚未同步：草稿正在保存…'
+  if (draftState.value === 'error') return '尚未同步：草稿这次没有保存成功，下次修改时会自动重试。'
+  if (draftState.value === 'conflict') return '尚未同步：另一个窗口更新过这份草稿，本页的修改没有保存。'
+  if (draftState.value === 'unavailable') return '草稿暂时读不到：本页内容这次不会自动保存，刷新会丢失；稍后重新打开本页再试。'
+  return ''
+})
+function clock(iso: string): string {
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { hour12: false })
+}
+async function loadConnectionsThenDraft(): Promise<void> {
+  if (savedConnectionsOn.value) await loadConnections()
+  if (draftsOn.value && !draftLoaded) await loadDraft()
+}
+async function loadDraft(): Promise<void> {
+  if (!draftsOn.value || invalidated.value || !client || draftLoading) return
+  const active = generation
+  draftLoading = true
+  try {
+    const found = await sessionClient().readDraft()
+    if (active !== generation || !draftsOn.value) return
+    draftVersion = found?.version ?? 0
+    if (found) {
+      // Typed before the draft arrived: keep what is on the page and let the next autosave replace the stored draft.
+      if (draftTouched) { draftLoaded = true; scheduleDraft(); return }
+      applyDraft(found.content)
+      const connection = found.content.connectionId ? connections.value.find(item => item.connectionId === found.content.connectionId) : undefined
+      const credentialHint = found.connectionDropped || (found.content.connectionId && !connection)
+        ? '草稿里的已保存连接已撤销或你已无权使用：请重新选择应用连接，或重新填写 appKey、appSecret、systemToken、userId 后测试连接。'
+        : connection ? `已选回应用连接「${connection.name}」：凭据由服务器保管，请重新测试连接并读取字段。`
+          : '凭据不随草稿保存：请重新填写 appKey、appSecret、systemToken、userId，再测试连接并读取字段。'
+      restoredDraft.value = { at: clock(found.updatedAt), credentialHint }
+      lastSavedText = JSON.stringify(draftContent())
+      draftSavedAt.value = clock(found.updatedAt); draftState.value = 'saved'
+    } else draftState.value = 'idle'
+    draftLoaded = true
+  } catch (error) {
+    if (active !== generation) return
+    // No draft service now: the page works as before, without autosave (and says so).
+    if (!(error instanceof YidaInitializationClientError && error.code === 'YIDA_INITIALIZATION_SESSION_CHANGED')) draftState.value = 'unavailable'
+  } finally { if (active === generation) draftLoading = false }
+}
+function applyDraft(content: YidaSetupDraftContent): void {
+  const connection = content.connectionId ? connections.value.find(item => item.connectionId === content.connectionId) : undefined
+  selectedConnectionId.value = connection ? connection.connectionId : ''
+  appType.value = connection ? connection.appType : content.appType
+  formUuid.value = content.formUuid
+  organizationId.value = connection ? connection.organizationId : content.organizationId
+  reviewRef.value = content.reviewRef
+  rowsText.value = content.rowsText
+  allocationMode.value = content.allocationMode
+  allocationProjectsText.value = content.allocationProjectsText
+  // Last: a change of application or form above blanks the mapping rows of the previous form.
+  const restored = content.mappingRows.map(row => ({ ...blankMappingRow(row.source), target: row.target,
+    control: row.control as YidaSetupMappingRow['control'], optionsText: row.optionsText, yidaRequired: row.yidaRequired }))
+  mappingRows.splice(0, mappingRows.length, ...restored)
+}
+function scheduleDraft(): void {
+  if (!draftsOn.value || !draftLoaded || invalidated.value || draftState.value === 'conflict') return
+  const text = JSON.stringify(draftContent())
+  if (text === lastSavedText || (draftVersion === 0 && text === blankDraftText)) { if (draftState.value === 'pending') draftState.value = draftVersion ? 'saved' : 'idle'; return }
+  draftState.value = 'pending'
+  clearDraftTimer()
+  draftTimer = setTimeout(() => { draftTimer = null; void flushDraft() }, DRAFT_DELAY)
+}
+async function flushDraft(): Promise<void> {
+  if (draftWriting) { draftAgain = true; return }
+  if (!draftsOn.value || !draftLoaded || invalidated.value) return
+  const active = generation
+  const content = draftContent(), text = JSON.stringify(content)
+  if (text === lastSavedText) { draftState.value = draftVersion ? 'saved' : 'idle'; return }
+  draftWriting = true; draftState.value = 'saving'
+  try {
+    const saved = await sessionClient().writeDraft({ expectedVersion: draftVersion, content })
+    if (active !== generation) return
+    draftVersion = saved.version; lastSavedText = text
+    draftSavedAt.value = clock(saved.updatedAt); draftState.value = 'saved'
+  } catch (error) {
+    if (active !== generation) return
+    const code = error instanceof YidaInitializationClientError ? error.code : ''
+    draftState.value = code === 'YIDA_SETUP_DRAFT_CONFLICT' ? 'conflict' : 'error'
+  } finally {
+    if (active === generation) {
+      draftWriting = false
+      if (draftAgain) { draftAgain = false; scheduleDraft() }
+    }
+  }
+}
+watch(() => JSON.stringify(draftContent()), () => { draftTouched = true; scheduleDraft() })
+async function overwriteDraft(): Promise<void> {
+  if (!draftsOn.value || draftBusy.value) return
+  const active = generation
+  draftBusy.value = true
+  try {
+    const current = await sessionClient().readDraft()
+    if (active !== generation) return
+    draftVersion = current?.version ?? 0; lastSavedText = ''; draftState.value = 'pending'
+    await flushDraft()
+  } catch { if (active === generation) draftState.value = 'error' }
+  finally { if (active === generation) draftBusy.value = false }
+}
+async function discardDraft(): Promise<void> {
+  if (draftBusy.value) return
+  const active = generation
+  draftBusy.value = true
+  try {
+    await sessionClient().discardDraft()
+    if (active !== generation) return
+    clearDraftTimer(); restoredDraft.value = null
+    forgetTestedPair(); clearPrivate(); resetDraftInputs()
+    draftVersion = 0; lastSavedText = JSON.stringify(draftContent()); draftTouched = false
+    draftState.value = 'idle'
+  } catch (error) {
+    if (active === generation) connectionError.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+  } finally { if (active === generation) draftBusy.value = false }
+}
+async function discardSavedDraft(): Promise<void> {
+  try { await sessionClient().discardDraft() } catch { /* the server drops it on its next read */ }
+}
+
 // ── step guide (display only) ───────────────────────────────────────────────────────────────────────
 const stepGuide = computed(() => {
   const initialized = state.value?.status === 'initialized'
@@ -722,7 +937,7 @@ onMounted(() => {
   retriesLeft.value = RETRY_DELAYS.length
   void refresh(false)
 })
-onBeforeUnmount(() => { generation += 1; clearRetry(); client?.dispose(); client = null; clearPrivate(); state.value = null; commandId.value = null })
+onBeforeUnmount(() => { generation += 1; clearRetry(); clearDraftTimer(); client?.dispose(); client = null; clearPrivate(); state.value = null; commandId.value = null })
 </script>
 
 <style scoped>
@@ -736,6 +951,7 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); client?.dispose(); client
 .sp-yida-setup__step legend { font-weight: 600; padding: 0 4px; }
 .sp-yida-setup__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--ms-space-3); }
 .sp-yida-setup__map-row { display: flex; flex-wrap: wrap; gap: var(--ms-space-3); align-items: end; }
+.sp-yida-setup__save-action { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ms-space-2); }
 .sp-yida-setup label { display: grid; gap: var(--ms-space-2); min-width: 0; }
 .sp-yida-setup__wide, .sp-yida-setup textarea { width: 100%; box-sizing: border-box; }
 .sp-yida-setup input, .sp-yida-setup select, .sp-yida-setup textarea, .sp-yida-setup button { font: inherit; }
@@ -745,5 +961,6 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); client?.dispose(); client
 .sp-yida-setup__req { color: var(--ms-danger); margin-left: 2px; }
 .sp-yida-setup__note { color: var(--ms-text-3); }
 .sp-yida-setup__error { color: var(--ms-danger); }
+.sp-yida-setup__draft { display: grid; gap: var(--ms-space-2); padding: var(--ms-space-3); border: 1px solid var(--ms-color-primary); border-radius: 6px; }
 .sp-yida-setup details { display: grid; gap: var(--ms-space-2); }
 </style>

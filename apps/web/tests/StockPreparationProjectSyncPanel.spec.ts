@@ -191,6 +191,38 @@ describe('StockPreparationProjectSyncPanel', () => {
     await flushUi()
   }
 
+  it.each([
+    { expanded: 4, existing: 4, add: 0, created: 0 },
+    { expanded: 10, existing: 4, add: 6, created: 2 },
+  ])('shows the source and target counts at preview and the writer’s own count at apply: %o', async ({ expanded, existing, add, created }) => {
+    const double = api({
+      dryRun: vi.fn().mockResolvedValue({ status: 'ready', canApply: true, dryRunToken: 'synthetic-token', counts: { add },
+        evidence: { expansion: { rowsExpanded: expanded }, plan: { existingRows: existing, note: PLANTED_SECRET } } }),
+      apply: vi.fn().mockResolvedValue({ status: 'succeeded', apply: { counts: { created, updated: 0, inactive: 0 } } }),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    const preview = root.querySelector('[data-step="dry-run"] [data-testid="stock-prep-project-sync-plan-counts"]')?.textContent?.replaceAll('\u00a0', ' ')
+    expect(preview).toContain(`来源 BOM 展开 ${expanded} 行，目标表本项目已有 ${existing} 行，计划新增 ${add} 行`)
+    expect(root.querySelector('[data-step="apply"] [data-testid="stock-prep-project-sync-created-count"]')?.textContent).toContain(`实际新增 ${created}\u00a0行`)
+    expect(root.textContent).not.toContain(PLANTED_SECRET)
+    expect(double.dryRun).toHaveBeenCalledTimes(1)
+    expect(double.apply).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows unavailable for older responses without row counts', async () => {
+    const double = api({ dryRun: vi.fn().mockResolvedValue({ status: 'ready', canApply: true, dryRunToken: 'synthetic-token' }),
+      apply: vi.fn().mockResolvedValue({ status: 'succeeded', apply: { counts: {} } }) })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-plan-counts"]')?.textContent)
+      .toContain('来源 BOM 展开 未取得计数，目标表本项目已有 未取得计数，计划新增 未取得计数')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-created-count"]')?.textContent).toContain('实际新增 未取得计数')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')?.getAttribute('data-verdict')).toBe('write_counts_unavailable')
+    expect(root.textContent).not.toContain('这次试算没有需要改动的行')
+    expect(root.textContent).not.toContain('已经是最新的')
+  })
+
   // ---- P-01 --------------------------------------------------------------------------------
   it('P-01: a platform admin sees the sync control', () => {
     const root = mountPanel({ api: api() })
