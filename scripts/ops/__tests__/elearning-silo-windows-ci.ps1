@@ -45,6 +45,15 @@ function Run-Local([string]$Program,[string[]]$Argv,[string]$Phase) {
       [regex]::Matches($_,'(?:MODULE_NOT_FOUND|ERR_[A-Z_]+|EADDRINUSE|ECONNREFUSED|ENOENT|EACCES|EPERM|SQLSTATE [A-Z0-9]{5}|PM2_[A-Z_]+|PLUGIN_LOAD_NOT_CONFIRMED|WEB_DIST_[A-Z_]+|SILO_UAT_[A-Z_]+)') |
         ForEach-Object { $_.Value }
     } | Select-Object -Unique)
+    if ($Phase -eq 'validate nginx') {
+      $diagnosis=(Get-Content -LiteralPath $trace -Tail 8 | Out-String)
+      if ($diagnosis -match 'CreateDirectory.+failed') { $hint+='NGINX_CREATE_DIRECTORY' }
+      if ($diagnosis -match 'CreateFile.+failed') { $hint+='NGINX_OPEN_FILE' }
+      if ($diagnosis -match 'bind\(.+failed') { $hint+='NGINX_BIND' }
+      if ($diagnosis -match '(?:invalid|unknown) (?:number of arguments|parameter|directive|condition)') { $hint+='NGINX_CONFIG_INVALID' }
+      if ($diagnosis -match '\((\d+):') { $hint+=('OS_ERROR_'+$Matches[1]) }
+      if ($diagnosis -match 'nginx\.conf:(\d+)') { $hint+=('NGINX_LINE_'+$Matches[1]) }
+    }
     throw ("Local CI phase failed: " + $Phase + " (" + $code + ") " + ($hint -join ','))
   }
 }
@@ -137,7 +146,11 @@ try {
   $iis=Get-Service -Name W3SVC -ErrorAction SilentlyContinue
   if ($iis -and $iis.Status -eq 'Running') { Stop-Service $iis.Name; $iisWasRunning=$true }
   $nginxRoot=(Join-Path $FixtureRoot 'nginx').Replace('\','/')
-  $null=New-Item -ItemType Directory -Path ($nginxRoot+'/logs') -Force
+  # The Windows build places its five HTTP temp directories below temp/.
+  # nginx creates individual directories, not the missing parent.
+  foreach ($dir in @('logs','temp')) {
+    $null=New-Item -ItemType Directory -Path ($nginxRoot+'/'+$dir) -Force
+  }
   $testApp=$AppRoot.Replace('\','/')
   $nginxConf=@"
 daemon off;
