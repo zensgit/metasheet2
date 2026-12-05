@@ -6,7 +6,8 @@
 // - A schedule_dispatch request with zero steps is decided against the dispatch scheduling scope
 //   (full attendance admins always pass that check). Non-admins must first pass the decision-actor
 //   check (attendance:approve, or a scheduling scope whose actions include approve), then the
-//   dispatch scope. A non-empty dispatch flow needs both the assignment and the dispatch scope.
+//   dispatch scope. A non-empty dispatch flow needs both the assignment and the dispatch scope,
+//   except that full attendance admins do not need a scheduling scope.
 
 export type WarningCopy = readonly [en: string, zh: string]
 
@@ -19,7 +20,7 @@ const NO_STEPS_GENERIC: WarningCopy = [
 
 const NO_STEPS_SCHEDULE_DISPATCH: WarningCopy = [
   'No steps configured — schedule dispatch requests do not auto-pass. They are decided by attendance admins, or by people who can approve attendance requests and whose scheduling scope covers the dispatch.',
-  '未配置任何步骤——调度申请不会自动通过，由考勤管理员，或有考勤审批权限且排班范围覆盖该调度的人处理。',
+  '未配置任何步骤——调度申请不会自动通过，由考勤管理员，或能审批考勤申请且排班范围覆盖该调度的人处理。',
 ]
 
 const EMPTY_APPROVER_STEP: WarningCopy = [
@@ -28,8 +29,8 @@ const EMPTY_APPROVER_STEP: WarningCopy = [
 ]
 
 const EMPTY_APPROVER_STEP_SCHEDULE_DISPATCH: WarningCopy = [
-  'This step has no approver — it does not auto-pass. This step goes to the attendance fallback queue; for schedule dispatch requests the person handling it must also have a scheduling scope that covers the dispatch.',
-  '本步骤未配置审批人——不会自动通过，这一步会进入考勤兜底审批；调度申请还要求处理人的排班范围覆盖该调度。',
+  'This step has no approver — it does not auto-pass. This step goes to the attendance fallback queue; for schedule dispatch requests, anyone other than an attendance admin must also have a scheduling scope that covers the dispatch.',
+  '本步骤未配置审批人——不会自动通过，这一步会进入考勤兜底审批；调度申请除考勤管理员外，处理人还要求排班范围覆盖该调度。',
 ]
 
 export function noStepsWarningCopy(requestType: string): WarningCopy {

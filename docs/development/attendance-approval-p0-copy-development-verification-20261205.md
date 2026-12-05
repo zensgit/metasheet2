@@ -16,7 +16,7 @@
 新增纯函数模块 `apps/web/src/views/attendance/attendanceApprovalWarningCopy.ts`，返回 `[en, zh]`，供 `tr(en, zh)` 展开使用：
 
 - `noStepsWarningCopy(requestType)`：`schedule_dispatch` 取调度一句，其余类型取通用一句。
-- `emptyApproverStepWarningCopy(requestType?)`：某一步没填审批人的一句；不传或非调度类型取通用一句，`schedule_dispatch` 取调度一句（补上排班范围要求）。
+- `emptyApproverStepWarningCopy(requestType?)`：某一步没填审批人的一句；不传或非调度类型取通用一句，`schedule_dispatch` 取调度一句（补上排班范围要求，考勤管理员除外）。
 
 接入点：
 
@@ -51,20 +51,32 @@
 
 | 项 | 读数 |
 |---|---|
-| 新 spec、两个改过的 spec、`attendance-approval-steps`、`attendanceAdminGuide`、`attendance-token-ratchet`、`templateCenterI18n`、`attendance-approval-option-hint` | 8 个文件，passed 200 / failed 0 / pending 0 / skipped 0（小修后重跑） |
-| `attendance-web-guard-workflow`、`run-required-web-tests-shape`，加导入 `AttendanceView.vue` 的 `attendance-report-calendar-view`、`attendance-import-ops-summary` | 4 个文件，passed 55 / failed 0 / pending 0 / skipped 0（小修后重跑） |
+| 新 spec、两个改过的 spec、`attendance-approval-steps`、`attendanceAdminGuide`、`attendance-token-ratchet`、`templateCenterI18n`、`attendance-approval-option-hint` | 8 个文件，passed 209 / failed 0 / pending 0 / skipped 0（第三轮后重跑） |
+| `attendance-web-guard-workflow`、`run-required-web-tests-shape`，加导入 `AttendanceView.vue` 的 `attendance-report-calendar-view`、`attendance-import-ops-summary` | 4 个文件，passed 55 / failed 0 / pending 0 / skipped 0（第三轮后重跑） |
 | `vue-tsc --noEmit -p tsconfig.app.json` | 退出码 0，无输出 |
 | `scripts/ops/attendance-verify-zh-copy-contract.mjs` | PASS（只读本仓文件，不联网、不起服务） |
 | `scripts/ops/required-web-lane-token-manifest.mjs`（不带 `--write`） | MANIFEST MATCHES（673 个 token） |
+| 第三轮两次突变（临时拷贝里做，工作树不动）：去掉 `:request-type`；`no_steps` 一支改回旧句 | 前者新 spec 红 1 条（passed 23 / failed 1）；后者红 2 条（passed 22 / failed 2） |
 
 ## 4. 小修一轮（独立核验后）
 
 - 调度零步骤一句：补上非全权管理员要先过决定人资格（持 `attendance:approve`，或排班范围的动作含 `approve`，`:36450-36547` 中 `resolveRequestDecisionActorAccess`），再过调度范围（`:33500-33512`、`:39382-39394`）。
-- 空审批人一步按类型：调度类型多一句「处理人的排班范围须覆盖该调度」（调度的非空流程要求指派与调度范围同时成立，`:39395-39411`）。
+- 空审批人一步按类型：调度类型多一句「处理人的排班范围须覆盖该调度」（调度的非空流程要求指派与调度范围同时成立，考勤管理员除外，`:39395-39411`，管理员放行在 `:33501`、`:39388`）。
 - 指南 `attendanceAdminGuideContent.ts` 示例一条里「静态步骤没有点名时」补上 `attendance:admin` 队列（与 `:24673-24678` 一致）。
-- 新 spec 的中日韩字符正则改用 `\u` 转义，覆盖假名与谚文；新增调度空审批人一句、无参照旧的用例；编辑器 spec 新增传 `requestType: 'schedule_dispatch'` 的用例。
+- 新增调度空审批人一句、无参照旧的用例；编辑器 spec 新增传 `requestType: 'schedule_dispatch'` 的用例。（本节原先还写了「中日韩字符正则改用 `\u` 转义」，该项当时并未做，见第 5 节。）
 
-## 5. 没做的
+## 5. 第三轮（门审判 FAIL 后）
+
+门审判 FAIL 的原因：上一轮写明「新 spec 的中日韩字符正则改用 `\u` 转义，覆盖假名与谚文」，但该项没有做，spec 里仍是直接写入字符的字符类（`　-〿`、`㐀-鿿` 等），没有假名与谚文的断言；上面第 4 节原来的那句话与交回都写成做了，是不实的。本轮改为：
+
+- 新 spec 的 `CJK` 改成全 `\u` 转义的字符类（U+3000–303F、3040–30FF、3400–9FFF、AC00–D7AF、F900–FAFF、FF00–FFEF），并断言 `あ`、`ア`、`한`、`中` 为真、`a` 为假。
+- 调度空审批人一句补「考勤管理员除外」：管理员不需要调度范围（`:39388` 传 `fullAdmin`、`:33501` 直接放行、`:39403-39406`）。中文：`调度申请除考勤管理员外，处理人还要求排班范围覆盖该调度`；英文：`anyone other than an attendance admin must also have a scheduling scope`。文件头注与上面 1.1 里同样的句子同步补上。
+- 调度零步骤一句的中文与英文同口径：`由考勤管理员，或能审批考勤申请且排班范围覆盖该调度的人处理`（英文不变）。
+- 新 spec 增加只读源码的接线断言：`no_steps` 一支调用 `noStepsWarningCopy(approvalFlowForm.requestType)`；`<AttendanceApprovalFlowStepsEditor` 标签带 `:request-type="approvalFlowForm.requestType"`；`AttendanceView.vue` 全文不含「可能自动通过」与 `may auto-pass`。
+- 新 spec 用 `toBe` 钉全文：通用与调度的零步骤、通用与调度的空审批人（中英各一）；并从 `approvalCenterLabels` 的中英表取 `attendanceBody` 钉全文，英文不含 `not counted`。
+- 决定登记行里的括号改为「调度类型另要排班范围覆盖，考勤管理员除外」。
+
+## 6. 没做的
 
 - P0 (2)「当前生效」标记：等默认审批目录的流程绑定修复落 main 后另片处理，本片不碰。
 - 没有改任何后端行为，也没有把任何提示改成阻断保存。
