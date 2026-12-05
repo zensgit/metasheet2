@@ -104,3 +104,27 @@ describe('localDayStartIso / localDayEndIso — filter days are the viewer\'s da
     expect(localDayEndIso('2026-12-05')).toBe(new Date(new Date(2026, 11, 6).getTime() - 1).toISOString().replace(/Z$/, '999Z'))
   })
 })
+
+describe('dev mock approval list — day bounds compare as instants', () => {
+  afterEach(() => {
+    delete (globalThis as { __APPROVAL_MOCK__?: boolean }).__APPROVAL_MOCK__
+    vi.useRealTimers()
+    vi.resetModules()
+  })
+
+  it('keeps a row created in the day\'s last millisecond (a six-digit bound sorts before it as a string)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-06-30T15:59:59.999Z'))
+    vi.resetModules()
+    ;(globalThis as { __APPROVAL_MOCK__?: boolean }).__APPROVAL_MOCK__ = true
+    const { listApprovals } = await import('../src/approvals/api')
+
+    // Mock row n is created n days before "now", so row 1 sits in the last millisecond of 06-29 at UTC+8.
+    const { data } = await listApprovals({
+      createdFrom: localDayStartIso('2026-06-29', UTC_PLUS_8),
+      createdTo: localDayEndIso('2026-06-29', UTC_PLUS_8),
+      pageSize: 50,
+    })
+    expect(data.map((item) => item.createdAt)).toEqual(['2026-06-29T15:59:59.999Z'])
+  })
+})
