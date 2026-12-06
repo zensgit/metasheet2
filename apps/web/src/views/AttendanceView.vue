@@ -2844,7 +2844,7 @@
               <h4>{{ tr('Settings', '设置') }}</h4>
               <div class="attendance__form-stack">
               <section class="attendance__form-card">
-                <AttendanceTimezonePolicyPanel :tr="tr" />
+                <AttendanceTimezonePolicyPanel :tr="tr" @saved="onAttendanceTimezonePolicySaved" />
               </section>
               <section class="attendance__form-card">
                 <h5>{{ tr('Auto absence', '自动缺勤') }}</h5>
@@ -5273,7 +5273,12 @@
                            also the flagged-off W7 group-effective-facts resolver, which explicitly
                            treats group timezone as new policy the legacy per-user path never had).
                            The prior copy claimed the opposite and would have taught an admin fixing a
-                           mistyped timezone that they were about to corrupt historical calculations. -->
+                           mistyped timezone that they were about to corrupt historical calculations.
+                           #7072: superseded. The timezone runtime now resolves one effective zone per
+                           day (attendance-timezone-policy.cjs resolveAttendanceTimezone: multi-timezone
+                           off -> system default; on -> trip > employee override > group zone, if set >
+                           system default) and replaces the shift's own zone with it
+                           (attendance-timezone-runtime.cjs). The hint below states that precedence. -->
                       <label class="attendance__field" for="attendance-group-timezone">
                         <span>{{ tr('Timezone', '时区') }}</span>
                         <AttendanceTimezoneSelect
@@ -5284,7 +5289,7 @@
                         />
                         <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ attendanceGroupTimezoneLabel }}</small>
                         <small v-if="attendanceGroupEditingId" class="attendance__field-hint" data-attendance-group-timezone-change-warning>
-                          {{ tr('This is stored as group policy. Shift and punch calculations use each shift\'s own timezone (or the default rule\'s), not this value — changing it here does not retime existing shifts.', '此项仅作为考勤组策略保存。打卡与工时计算使用各班次（或默认规则）自身的时区，不使用此值——在此修改不会重新计算已有排班的工时。') }}
+                          {{ tr('With multiple timezones off, attendance uses the system default timezone and this value is not used. With them on, members are calculated in this timezone unless an approved business trip or the employee\'s own timezone takes precedence; with no group timezone, the system default applies. The effective timezone replaces each shift\'s own timezone. Days already recorded keep the timezone they saved.', '未启用多时区时，考勤使用系统默认时区，不使用此值。启用后，本组成员按此时区计算，已批准出差或员工时区配置优先；考勤组未设时区时用系统默认时区。生效的考勤时区会替换班次自身的时区。已记录的日期保留当时保存的时区。') }}
                         </small>
                       </label>
                       <label class="attendance__field" for="attendance-group-rule-set">
@@ -10835,7 +10840,6 @@ import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './
 import {
   attendanceDayTimezoneLabel,
   attendanceShiftVsDayTimezoneLabel,
-  attendanceTimezoneSourcePhrase,
   parseAttendanceDayTimeContext,
   sameAttendanceTimezone,
   type AttendanceDayTimeContext,
@@ -17331,6 +17335,14 @@ const shiftAssignmentEffectiveCalendarRange = computed(() => {
   if (!userId || !first || !last) return null
   return { userId, from: first.date, to: last.date }
 })
+
+// A confirmed timezone-policy save can change every day's effective zone (e.g. multi-timezone on),
+// so the cached preview read is dropped and the current preview is read again.
+function onAttendanceTimezonePolicySaved(): void {
+  shiftAssignmentEffectiveCalendarCacheKey = null
+  const range = shiftAssignmentEffectiveCalendarRange.value
+  if (range) void loadEffectiveCalendarForShiftAssignment(range)
+}
 
 watch(shiftAssignmentEffectiveCalendarRange, (range) => {
   if (!range) {
@@ -26332,14 +26344,7 @@ const selfRulesWorkWindowSummary = computed(() => {
   const end = String(rule?.workEndTime || '').trim()
   const timezone = String(rule?.timezone || '').trim()
   const window = start && end ? `${start}-${end}` : tr('Default rule', '默认规则')
-  if (!timezone) return window
-  // selfRulesData is only non-null when the rule was resolved for today in the current zone, so
-  // the current time context describes this rule's day. Name its source only for that same zone.
-  const context = currentTimeContext.value
-  const source = context && sameAttendanceTimezone(timezone, context.effectiveTimezone)
-    ? attendanceTimezoneSourcePhrase(context.timezoneSource, context.mode, isZh.value)
-    : null
-  return source ? `${window} · ${timezone} · ${source}` : `${window} · ${timezone}`
+  return timezone ? `${window} · ${timezone}` : window
 })
 
 const selfRulesPunchPolicySummary = computed(() => {

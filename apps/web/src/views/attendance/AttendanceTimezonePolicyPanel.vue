@@ -48,6 +48,8 @@ import { apiFetch } from '../../utils/api'
 import { useAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
 
 const props = defineProps<{ tr: (en: string, zh: string) => string }>()
+// Fired once a policy write is confirmed, so hosts can drop reads made under the old policy.
+const emit = defineEmits<{ saved: [] }>()
 
 interface TimezonePolicy {
   enabled: boolean
@@ -187,6 +189,7 @@ async function save(): Promise<void> {
     const ack = body?.data
     if (!response.ok || body?.ok !== true || !ack || Object.keys(ack).length !== 2
       || ack.enabled !== enabled || ack.version !== expectedVersion + 1) throw new Error('UNCONFIRMED_POLICY_WRITE')
+    emit('saved')
     impact.value = null
     busy.value = false
     await load()

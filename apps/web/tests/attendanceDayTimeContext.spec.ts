@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { formatTimezoneLabel } from '../src/utils/timezones'
 import {
   attendanceDayTimezoneLabel,
   attendanceShiftVsDayTimezoneLabel,
@@ -101,5 +102,61 @@ describe("shift timezone vs the day's effective attendance timezone", () => {
     expect(attendanceTimezoneSourcePhrase('legacy_record', null, true)).toBe('来自历史记录（来源版本未知）')
     expect(attendanceTimezoneSourcePhrase('browser', 'default_only', true)).toBeNull()
     expect(attendanceTimezoneSourcePhrase(undefined, undefined, false)).toBeNull()
+  })
+})
+
+// #7072 review: links and the full ICU UTC alias set compare equal; the offset label is anchored
+// at noon UTC of the work date and never shares the shift table's cached "now" label.
+describe('shift vs day timezone: canonical zones and the work-date anchor', () => {
+  const day = (date: string, zone: string) => parseAttendanceDayTimeContext({
+    targetWorkDate: date, effectiveTimezone: zone, timezoneSource: 'calculation_group',
+    mode: 'multi_timezone', policyVersion: 1, contextFingerprint: 'e'.repeat(64), frozen: false,
+  }, date)
+
+  it('treats a link and its canonical zone as the same zone', () => {
+    expect(sameAttendanceTimezone('US/Eastern', 'America/New_York')).toBe(true)
+    expect(attendanceShiftVsDayTimezoneLabel('US/Eastern', day('2026-07-01', 'America/New_York'), false))
+      .toBe('Shift setting and attendance that day use the same timezone: UTC-04:00 · America/New_York, source: Attendance group')
+  })
+
+  it.each([
+    'Etc/UCT', 'UCT', 'Universal', 'Etc/Universal', 'Zulu', 'Etc/Zulu', 'Etc/GMT0', 'GMT0',
+    'Etc/GMT+0', 'Etc/GMT-0', 'Greenwich', 'Etc/Greenwich',
+  ])('folds the ICU UTC alias %s into UTC', (alias) => {
+    expect(sameAttendanceTimezone(alias, 'UTC')).toBe(true)
+    expect(sameAttendanceTimezone('Etc/UTC', alias)).toBe(true)
+  })
+
+  it('still folds the UTC aliases when the runtime cannot canonicalize', () => {
+    const spy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(() => { throw new RangeError('no ICU') })
+    try {
+      expect(sameAttendanceTimezone('Zulu', 'Etc/Greenwich')).toBe(true)
+      expect(sameAttendanceTimezone('GMT0', 'UTC')).toBe(true)
+      expect(sameAttendanceTimezone('Asia/Shanghai', 'Asia/Taipei')).toBe(false)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('keeps same-offset zones apart after canonicalizing', () => {
+    expect(sameAttendanceTimezone('Asia/Shanghai', 'Asia/Taipei')).toBe(false)
+    expect(sameAttendanceTimezone('Europe/London', 'UTC')).toBe(false)
+  })
+
+  it('labels a DST start day at noon UTC even after the shared label cached the pre-transition offset', () => {
+    // 2026-03-08 New York switches to EDT at 07:00Z. Seed the shared cache as the shift table's
+    // displayTimezone(new Date()) would at 05:30Z that day.
+    expect(formatTimezoneLabel('America/New_York', new Date('2026-03-08T05:30:00.000Z'), 'en'))
+      .toBe('UTC-05:00 · America/New_York')
+    expect(attendanceShiftVsDayTimezoneLabel('Asia/Taipei', day('2026-03-08', 'America/New_York'), false))
+      .toBe('Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: UTC-04:00 · America/New_York, source: Attendance group')
+  })
+
+  it('does not write its noon anchor into the shared label cache on a DST end day', () => {
+    // 2026-11-01 New York returns to EST at 06:00Z: noon UTC is EST, 05:30Z is still EDT.
+    expect(attendanceShiftVsDayTimezoneLabel('America/New_York', null, false, '2026-11-01'))
+      .toBe('Shift setting: UTC-05:00 · America/New_York; attendance that day: attendance timezone unavailable')
+    expect(formatTimezoneLabel('America/New_York', new Date('2026-11-01T05:30:00.000Z'), 'en'))
+      .toBe('UTC-04:00 · America/New_York')
   })
 })

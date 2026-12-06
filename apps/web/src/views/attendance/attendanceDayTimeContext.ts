@@ -1,4 +1,5 @@
-import { formatTimezoneLabel } from '../../utils/timezones'
+import { timezoneCityLabel } from '../../utils/timezoneCityLabels'
+import { formatUtcOffset, getTimezoneOffsetMinutes } from '../../utils/timezones'
 import { normalizeAttendanceTimeZone } from './attendanceDateTimePresentation'
 
 export interface AttendanceDayTimeContext {
@@ -73,20 +74,45 @@ export function attendanceDayTimezoneLabel(context: AttendanceDayTimeContext | n
     + (context.frozen ? (isZh ? ' · 已保存的班次' : ' · Saved shift') : '')
 }
 
-const UTC_ALIASES = new Set(['UTC', 'Etc/UTC', 'Etc/GMT', 'GMT'])
+const UTC_ALIASES = new Set([
+  'UTC', 'Etc/UTC', 'Etc/GMT', 'GMT', 'Etc/UCT', 'UCT', 'Universal', 'Etc/Universal', 'Zulu', 'Etc/Zulu',
+  'Etc/GMT0', 'GMT0', 'Etc/GMT+0', 'Etc/GMT-0', 'Greenwich', 'Etc/Greenwich',
+])
 
-/** Same IANA name after folding the UTC aliases; equal offsets under different names stay different. */
+// Links such as US/Eastern resolve to their canonical zone where the runtime canonicalizes;
+// otherwise the raw name is kept (the comparison then errs toward "different").
+function canonicalAttendanceTimezone(zone: string): string {
+  let resolved = zone
+  try {
+    resolved = new Intl.DateTimeFormat(undefined, { timeZone: zone }).resolvedOptions().timeZone || zone
+  } catch {
+    resolved = zone
+  }
+  return UTC_ALIASES.has(resolved) || UTC_ALIASES.has(zone) ? 'UTC' : resolved
+}
+
+/** Same zone after canonicalizing links and folding UTC aliases; equal offsets under different zones stay different. */
 export function sameAttendanceTimezone(a: string | null | undefined, b: string | null | undefined): boolean {
   const left = String(a ?? '').trim()
   const right = String(b ?? '').trim()
   if (!left || !right) return false
-  const fold = (zone: string) => (UTC_ALIASES.has(zone) ? 'UTC' : zone)
-  return fold(left) === fold(right)
+  return canonicalAttendanceTimezone(left) === canonicalAttendanceTimezone(right)
 }
 
+/**
+ * Offset label anchored at noon UTC of the work date. Deliberately not formatTimezoneLabel: its
+ * cache is keyed by UTC date and shared with the shift table's "now" label, so on a DST day the
+ * two anchors would overwrite each other.
+ */
 function zoneLabelAt(zone: string, workDate: string | null, isZh: boolean): string {
-  const at = workDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? new Date(workDate + 'T12:00:00.000Z') : new Date()
-  return formatTimezoneLabel(zone, Number.isFinite(at.getTime()) ? at : new Date(), isZh ? 'zh' : 'en')
+  const anchored = workDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? new Date(workDate + 'T12:00:00.000Z') : new Date()
+  const at = Number.isFinite(anchored.getTime()) ? anchored : new Date()
+  try {
+    const place = isZh ? (timezoneCityLabel(zone) || zone) : zone
+    return `${formatUtcOffset(getTimezoneOffsetMinutes(zone, at))} · ${place}`
+  } catch {
+    return zone
+  }
 }
 
 /**
