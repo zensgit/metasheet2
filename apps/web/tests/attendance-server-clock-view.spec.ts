@@ -56,6 +56,9 @@ describe('AttendanceView server clock and aligned rules', () => {
   function greeting() { return container.querySelector('[data-attendance-overview-greeting]')?.textContent ?? '' }
   function clockStatus() { return container.querySelector('.attendance-ew__clock-status')?.textContent?.trim() }
   function rulesMeCount() { return requests.filter(url => url.pathname === '/api/attendance/rules/me').length }
+  function rulesError() { return container.querySelector('[data-selfservice-rules-error]')?.textContent ?? null }
+  function rulesCard() { return container.querySelector('[data-selfservice-card="rules"]')?.textContent ?? '' }
+  function rulesRetry() { return container.querySelector<HTMLButtonElement>('[data-selfservice-rules-retry]') }
   function calendarTodayDates() {
     return [...container.querySelectorAll('.attendance__calendar-cell--today')]
       .map(cell => cell.getAttribute('title')?.split(' · ')[0])
@@ -210,6 +213,9 @@ describe('AttendanceView server clock and aligned rules', () => {
     expect(time()).toBe('Server time unavailable')
     expect(timezone()).toBe('Attendance timezone unavailable')
     expect(clockStatus()).not.toBe('Loading today’s status…')
+    // The reason stays readable while the post-failure resample is pending.
+    expect(rulesError()).toContain('The organization has no default attendance rule.')
+    expect(rulesCard()).not.toContain('Loading...')
     resample.resolve(response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }, 422))
     await flush()
     expect(container.querySelector('[data-selfservice-rules-error]')?.textContent)
@@ -228,6 +234,73 @@ describe('AttendanceView server clock and aligned rules', () => {
     expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
     expect(container.textContent).not.toContain('The organization has no default attendance rule.')
     expect(container.textContent).not.toContain('Loading attendance info…')
+  })
+  it('issue #7080: a read still pending at the 60s resample stops loading, shows the reason and Retry; a later read shows the values', async () => {
+    const hung = deferred<Response>()
+    rulesReply = () => hung.promise
+    await mount()
+    expect(timezone()).toBe('Loading attendance info…')
+    const resample = deferred<Response>()
+    rulesReply = () => resample.promise
+    await tick(60_000)
+    expect(rulesMeCount()).toBe(2)
+    expect(container.textContent).not.toContain('Loading attendance info…')
+    expect(container.textContent).not.toContain('Loading today’s status…')
+    expect(time()).toBe('Server time unavailable')
+    expect(timezone()).toBe('Attendance timezone unavailable')
+    expect(rulesError()).toContain('Server time or today’s attendance rules unavailable.')
+    expect(rulesRetry()).not.toBeNull()
+    resample.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
+    await flush()
+    expect(time()).toBe('10:01:00')
+    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(rulesError()).toBeNull()
+    expect(rulesRetry()).toBeNull()
+    hung.resolve(response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }, 422))
+    await flush()
+    expect(time()).toBe('10:01:00')
+    expect(rulesError()).toBeNull()
+  })
+  it('issue #7080: a resample shortly after a foreground Refresh keeps loading without an unavailable flash', async () => {
+    await mount()
+    await tick(50_000)
+    expect(time()).toBe('10:00:50')
+    const refreshed = deferred<Response>()
+    rulesReply = () => refreshed.promise
+    button('Refresh').click(); await flush()
+    expect(timezone()).toBe('Loading attendance info…')
+    const resample = deferred<Response>()
+    rulesReply = () => resample.promise
+    await tick(10_000)
+    expect(rulesMeCount()).toBe(3)
+    expect(timezone()).toBe('Loading attendance info…')
+    expect(time()).toBe('--:--:--')
+    expect(container.textContent).not.toMatch(/unavailable/i)
+    expect(rulesError()).toBeNull()
+    resample.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
+    await flush()
+    expect(time()).toBe('10:01:00')
+    expect(container.textContent).not.toMatch(/unavailable/i)
+  })
+  it('issue #7080: the rules-card Retry after a failed read re-reads in the foreground and shows the values', async () => {
+    rulesReply = async () => response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }, 422)
+    await mount()
+    expect(rulesError()).toContain('The organization has no default attendance rule.')
+    expect(rulesRetry()?.textContent?.trim()).toBe('Retry')
+    const retry = deferred<Response>()
+    rulesReply = () => retry.promise
+    rulesRetry()!.click(); await flush()
+    expect(rulesMeCount()).toBe(2)
+    expect(requests.filter(url => url.pathname === '/api/attendance/rules/me').at(-1)?.search).toBe('')
+    expect(timezone()).toBe('Loading attendance info…')
+    expect(rulesError()).toBeNull()
+    expect(rulesRetry()).toBeNull()
+    expect(rulesCard()).toContain('Loading...')
+    retry.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
+    await flush()
+    expect(time()).toBe('10:00:00')
+    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(rulesCard()).toContain('aligned-group')
   })
   it.each([undefined, 'invalid'])('missing/malformed server sample %s stays unavailable, ordinary punch still submits without timezone/time', async sample => {
     rulesReply = async url => response({ ok: true, data: rules(url, { resolvedAt: sample }) })

@@ -256,6 +256,7 @@
         @self-service-action="runSelfServiceAction"
         @change-balance-leave-type="handleChangeSelfBalanceLeaveType"
         @open-balance-trace="handleOpenSelfBalanceTrace"
+        @retry-self-rules="retrySelfAttendanceRules"
       >
         <template #afterCommon>
           <AttendanceEmployeeLeaveRequestCard
@@ -26296,6 +26297,10 @@ const selfRulesLoading = ref(false)
 const selfRulesError = ref<string | null>(null)
 // Issue #7080: display-only; see heroClockLoading.
 const selfRulesFailedSinceForeground = ref(false)
+let selfRulesRoundStartedAt = 0
+function selfRulesUnavailableMessage(): string {
+  return tr('Server time or today’s attendance rules unavailable. Refresh to try again; punch availability must be confirmed by the server.', '服务器时间或今日考勤规则不可用，请刷新重试；能否打卡需由服务器确认。')
+}
 const selfRulesHasData = computed(() => selfRulesData.value !== null)
 
 function summarizeSelfRulesGroups(groups: AttendanceSelfRulesGroupSummary[] | undefined, emptyLabel: string): string {
@@ -26557,9 +26562,17 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
     serverClock.invalidate()
     heroClockNow.value = null
     selfRulesFailedSinceForeground.value = false
+    selfRulesError.value = null
+  } else if (heroClockLoading.value
+    && performance.now() - selfRulesRoundStartedAt >= ATTENDANCE_CLOCK_RESAMPLE_MS / 2) {
+    // Issue #7080: this resample supersedes a read that has published nothing for at
+    // least half an interval, so that read's eventual failure would be discarded. Stop
+    // calling it loading: show the unavailable copy and a reason until a read succeeds.
+    selfRulesFailedSinceForeground.value = true
+    selfRulesError.value = selfRulesUnavailableMessage()
   }
+  selfRulesRoundStartedAt = performance.now()
   selfRulesLoading.value = true
-  selfRulesError.value = null
   let asOf = initialDate
   let timezoneFailure: string | null = null
   try {
@@ -26590,6 +26603,7 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
       if (target && snapshot?.resolvedForDate === target) {
         lastAlignedRuleZone.value = zone
         selfRulesSnapshot.value = snapshot
+        selfRulesError.value = null
         return
       }
       selfRulesSnapshot.value = null
@@ -26602,10 +26616,16 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
     updateHeroClock()
     selfRulesSnapshot.value = null
     selfRulesFailedSinceForeground.value = true
-    selfRulesError.value = timezoneFailure ?? tr('Server time or today’s attendance rules unavailable. Refresh to try again; punch availability must be confirmed by the server.', '服务器时间或今日考勤规则不可用，请刷新重试；能否打卡需由服务器确认。')
+    selfRulesError.value = timezoneFailure ?? selfRulesUnavailableMessage()
   } finally {
     if (current()) selfRulesLoading.value = false
   }
+}
+
+// Issue #7080: the rules-card retry next to the reason; a foreground read clears the
+// reason (and with it this button) before it starts.
+function retrySelfAttendanceRules(): void {
+  void loadSelfAttendanceRules()
 }
 
 // OD-W5-7 leaveTypeCode parameterization (see loadAnnualSelfBalance above) — default 'annual' is
