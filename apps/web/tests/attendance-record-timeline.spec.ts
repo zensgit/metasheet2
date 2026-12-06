@@ -79,6 +79,7 @@ function installAttendanceMock(options?: {
   recordUserId?: string
   targetOrgId?: string
   targetStatus?: number
+  targetProvenance?: Record<string, unknown> | null
 }): string[] {
   const timelineCalls: string[] = []
   const timelineStatus = options?.timelineStatus ?? 200
@@ -109,7 +110,7 @@ function installAttendanceMock(options?: {
       const timezone = options?.recordTimezone ?? 'Asia/Shanghai'
       return jsonResponse(options?.targetStatus ?? 200, { ok: true, data: {
         orgId: options?.targetOrgId ?? authMockState.sessionOrgId, userId: 'user-1', workDate,
-        timezone, contextFingerprint: 'c'.repeat(64), frozen: true, referenceId: 'context-1', provenance: null,
+        timezone, contextFingerprint: 'c'.repeat(64), frozen: true, referenceId: 'context-1', provenance: options?.targetProvenance ?? null,
         window: { startAt: workDate + 'T00:00:00.000Z', endAt: workDate + 'T23:00:00.000Z' },
         rule: { workStartTime: '09:00', workEndTime: '18:00' }, isWorkingDay: true,
       } })
@@ -540,11 +541,37 @@ describe('Attendance record timeline', () => {
     await flushUi(24)
     expect(container!.querySelector<HTMLInputElement>('#attendance-request-in')?.value).toBe('')
     expect(container!.querySelector<HTMLInputElement>('#attendance-request-out')?.value).toBe('')
-    expect(container!.textContent).toContain('Target shift timezone could not be confirmed.')
+    expect(container!.textContent).toContain('Attendance timezone could not be confirmed.')
     findButton(container!, 'Submit request').click()
     await flushUi(16)
     expect(vi.mocked(apiFetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
     expect(router.options.history.state[ATTENDANCE_RECORD_REQUEST_PREFILL_KEY]).toBeNull()
+  })
+
+  // #7072: the makeup form names the zone that governs the typed times, and where it comes from.
+  it.each([
+    {
+      provenance: { timezone: 'Asia/Shanghai', source: 'system_default', mode: 'default_only', referenceId: null, version: 0, policyVersion: 0, calculationGroupMembership: null },
+      label: 'Attendance timezone: Asia/Shanghai · 2026-03-28, source: System default (multi-timezone off)',
+    },
+    {
+      provenance: { timezone: 'Asia/Shanghai', source: 'calculation_group', mode: 'multi_timezone', referenceId: 'group-1', version: 2, policyVersion: 5, calculationGroupMembership: null },
+      label: 'Attendance timezone: Asia/Shanghai · 2026-03-28, source: Attendance group',
+    },
+    { provenance: null, label: 'Attendance timezone: Asia/Shanghai · 2026-03-28' },
+    { provenance: { source: 'browser', mode: 'default_only' }, label: 'Attendance timezone: Asia/Shanghai · 2026-03-28' },
+  ])('labels the attendance timezone and its source before times are typed %#', async ({ provenance, label }) => {
+    installAttendanceMock({ targetProvenance: provenance })
+    await mountReports()
+    findButton(container!, 'Details').click()
+    await flushUi()
+    findButton(container!, 'Use as Time correction').click()
+    await flushUi(24)
+    const panel = container!.querySelector('[data-request-timezone]')!
+    expect(panel.querySelector('[data-request-timezone-label]')?.textContent?.trim()).toBe(label)
+    expect(panel.querySelector('[data-request-timezone-hint]')?.textContent?.trim()).toBe('Enter the requested times in this timezone.')
+    expect(panel.textContent).not.toContain('Target shift timezone')
+    expect(container!.querySelector('[data-record-request-time-policy]')?.textContent).toContain('Times use the frozen attendance timezone.')
   })
 
   it('rejects a spring-forward gap before any request write', async () => {
@@ -565,7 +592,7 @@ describe('Attendance record timeline', () => {
     await flushUi()
     findButton(container!, 'Submit request').click()
     await flushUi(16)
-    expect(container!.textContent).toContain('Confirm the target shift timezone and any repeated time offset; skipped local times are unavailable.')
+    expect(container!.textContent).toContain('Confirm the attendance timezone and any repeated time offset; skipped local times are unavailable.')
     expect(container!.querySelector('[data-request-timezone]')?.textContent).toContain('This local time does not exist.')
     expect(vi.mocked(apiFetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })

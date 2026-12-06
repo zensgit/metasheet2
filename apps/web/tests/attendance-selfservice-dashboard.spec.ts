@@ -1761,6 +1761,24 @@ describe('Attendance self-service dashboard', () => {
     expect(rulesCard()).not.toContain('Mon, Tue, Wed, Thu, Fri')
   })
 
+  // #7072 review: the current instant's source may differ from today's rule (e.g. a trip that
+  // starts after the shift), so the work window shows the zone only; the hero line carries the source.
+  it('keeps the work window to the rule zone without a timezone source', async () => {
+    useLocale().setLocale('en')
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const workWindowText = () => Array.from(container?.querySelectorAll('[data-selfservice-card="rules"] .attendance__summary-item') ?? [])
+      .find(entry => ['Work window', '工作时间'].includes(entry.querySelector('span')?.textContent?.trim() ?? ''))
+      ?.querySelector('strong')?.textContent?.trim()
+    expect(workWindowText()).toBe('09:00-18:00 · Asia/Shanghai')
+    useLocale().setLocale('zh-CN')
+    await flushUi(4)
+    expect(workWindowText()).toBe('09:00-18:00 · Asia/Shanghai')
+    useLocale().setLocale('en')
+  })
+
   it('clears stale self-service rules while a reload is in flight', async () => {
     installOverviewMock()
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()
