@@ -8063,6 +8063,174 @@ describe('Attendance admin regressions', () => {
         { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
       ])
     })
+
+    // #7113 follow-up: the rotation preview caches the same effective-calendar read and has to be
+    // read again after a policy save too. It renders calendar chips, not a timezone line, so the
+    // fixture's rest-day name stands in for "what the calendar returned".
+    describe('rotation preview after a timezone-policy save', () => {
+      const restDay = (date: string, name: string) => ({
+        ...calendarDay(date, dayContext(date)),
+        base: { isWorkingDay: false, source: 'manual', name },
+        effective: { isWorkingDay: false, source: 'manual' },
+      })
+
+      // `rotationRead` answers the rotation employee's effective-calendar read; every other
+      // effective-calendar read (the shift preview has no employee here) gets the empty default.
+      function mockRotationFixture(rotationRead: (policyEnabled: boolean, call: number) => Promise<Response> | Response) {
+        window.localStorage.setItem('tenantId', 'default')
+        const state = { policyEnabled: false, rotationCalls: 0 }
+        vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+          const url = typeof input === 'string' ? input : input.url
+          const method = String(init?.method || 'GET').toUpperCase()
+          if (url.includes('/api/attendance/shifts')) {
+            return jsonResponse(200, { ok: true, data: { items: [taipeiShift] } })
+          }
+          if (url.includes('/api/attendance/rotation-rules')) {
+            return jsonResponse(200, { ok: true, data: { items: [
+              { id: 'rot-tpe', name: 'Taipei rotation', timezone: 'Asia/Taipei', shiftSequence: ['shift-tpe'], isActive: true },
+            ] } })
+          }
+          if (url === '/api/attendance/timezone-policy/preview' && method === 'POST') {
+            return jsonResponse(200, { ok: true, data: {
+              currentVersion: 0, proposedEnabled: true, evaluatedUsers: 1, affectedUsers: 1, conflictingUsers: 0,
+              conflictCounts: { startedContext: 0, tripContext: 0, invalidTargetContext: 0 },
+            } })
+          }
+          if (url === '/api/attendance/timezone-policy' && method === 'PUT') {
+            state.policyEnabled = true
+            return jsonResponse(200, { ok: true, data: { enabled: true, version: 1 } })
+          }
+          if (url === '/api/attendance/timezone-policy') {
+            return jsonResponse(200, { ok: true, data: {
+              enabled: state.policyEnabled,
+              version: state.policyEnabled ? 1 : 0,
+              systemDefault: { orgId: 'default', referenceId: 'rule-default', timezone: 'UTC', version: 1 },
+            } })
+          }
+          if (url.startsWith('/api/attendance/effective-calendar?')
+            && new URL(url, 'http://fixture.invalid').searchParams.get('userId') === 'user-r') {
+            state.rotationCalls += 1
+            return rotationRead(state.policyEnabled, state.rotationCalls)
+          }
+          return emptyAttendanceResponse()
+        })
+        return state
+      }
+
+      async function openRotationPreview(): Promise<HTMLElement> {
+        app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+        app.mount(container!)
+        await flushUi()
+        const section = container!.querySelector<HTMLElement>('#attendance-admin-rotation-assignments')!
+        expect(section).toBeTruthy()
+        selectUserPicker(section, '#attendance-rotation-user', 'user-r')
+        const ruleSelect = section.querySelector<HTMLSelectElement>('#attendance-rotation-rule')!
+        ruleSelect.value = 'rot-tpe'
+        ruleSelect.dispatchEvent(new Event('change', { bubbles: true }))
+        setInput(section, '#attendance-rotation-start', '2026-06-01')
+        setInput(section, '#attendance-rotation-end', '2026-06-02')
+        await flushUi(8)
+        expect(section.querySelectorAll('[data-attendance-rotation-assignment-preview] li')).toHaveLength(2)
+        return section
+      }
+
+      async function saveTimezonePolicyThroughPanel(): Promise<void> {
+        // The settings section stays mounted (v-show); drive the real panel inside it.
+        const panel = container!.querySelector<HTMLElement>('[data-attendance-timezone-policy]')!
+        expect(panel).toBeTruthy()
+        panel.querySelector<HTMLButtonElement>('button')!.click()
+        await flushUi(6)
+        expect(panel.querySelector('[data-timezone-enabled]')?.textContent?.trim()).toBe('Disabled')
+        const proposed = panel.querySelector<HTMLInputElement>('[data-timezone-proposed]')!
+        proposed.checked = true
+        proposed.dispatchEvent(new Event('change', { bubbles: true }))
+        await flushUi(2)
+        panel.querySelector<HTMLButtonElement>('[data-timezone-preview]')!.click()
+        await flushUi(6)
+        panel.querySelector<HTMLButtonElement>('[data-timezone-save]')!.click()
+        await flushUi(10)
+        expect(panel.querySelector('[data-timezone-enabled]')?.textContent?.trim()).toBe('Enabled')
+      }
+
+      function rotationChips(section: HTMLElement): string[] {
+        return Array.from(section.querySelectorAll<HTMLElement>(
+          '[data-attendance-rotation-assignment-preview] .attendance__rotation-assignment-calendar-chip',
+        )).map(chip => chip.textContent?.trim() ?? '')
+      }
+
+      it('reads the rotation preview again after the timezone policy is saved', async () => {
+        const state = mockRotationFixture(policyEnabled => jsonResponse(200, { ok: true, data: { items: [
+          restDay('2026-06-01', policyEnabled ? 'Rest day after the policy save' : 'Rest day before the policy save'),
+          calendarDay('2026-06-02', dayContext('2026-06-02')),
+        ] } }))
+
+        const section = await openRotationPreview()
+        expect(state.rotationCalls).toBe(1)
+        expect(rotationChips(section)).toEqual(['Rest day before the policy save'])
+
+        await saveTimezonePolicyThroughPanel()
+
+        // Same employee, rule and dates: without invalidation the cached read would stay on screen.
+        expect(rotationChips(section)).toEqual(['Rest day after the policy save'])
+        expect(state.rotationCalls).toBe(2)
+      })
+
+      it('drops a rotation read that was still in flight when the timezone policy was saved', async () => {
+        let releaseBeforeSave: (() => void) | null = null
+        const state = mockRotationFixture(async (_policyEnabled, call) => {
+          if (call === 1) {
+            await new Promise<void>((resolve) => { releaseBeforeSave = resolve })
+            return jsonResponse(200, { ok: true, data: { items: [restDay('2026-06-01', 'Rest day before the policy save')] } })
+          }
+          return jsonResponse(200, { ok: true, data: { items: [restDay('2026-06-01', 'Rest day after the policy save')] } })
+        })
+
+        const section = await openRotationPreview()
+        expect(state.rotationCalls).toBe(1)
+        expect(releaseBeforeSave).toBeTruthy()
+        expect(rotationChips(section)).toEqual([])
+
+        await saveTimezonePolicyThroughPanel()
+        expect(rotationChips(section)).toEqual(['Rest day after the policy save'])
+        expect(state.rotationCalls).toBe(2)
+
+        // The read started before the save finishes last; it must not repaint the newer answer.
+        releaseBeforeSave!()
+        await flushUi(8)
+        expect(rotationChips(section)).toEqual(['Rest day after the policy save'])
+        expect(state.rotationCalls).toBe(2)
+      })
+
+      it('drops the read a policy save started once the employee is cleared', async () => {
+        let releaseAfterSave: (() => void) | null = null
+        const state = mockRotationFixture(async (_policyEnabled, call) => {
+          if (call === 1) {
+            return jsonResponse(200, { ok: true, data: { items: [restDay('2026-06-01', 'Rest day before the policy save')] } })
+          }
+          await new Promise<void>((resolve) => { releaseAfterSave = resolve })
+          return jsonResponse(200, { ok: true, data: { items: [restDay('2026-06-01', 'Rest day after the policy save')] } })
+        })
+
+        const section = await openRotationPreview()
+        expect(rotationChips(section)).toEqual(['Rest day before the policy save'])
+
+        await saveTimezonePolicyThroughPanel()
+        expect(state.rotationCalls).toBe(2)
+        expect(releaseAfterSave).toBeTruthy()
+
+        // Clearing the employee keeps the rule and dates, so the preview rows stay, with no chips.
+        selectUserPicker(section, '#attendance-rotation-user', '')
+        await flushUi(8)
+        expect(section.querySelectorAll('[data-attendance-rotation-assignment-preview] li')).toHaveLength(2)
+        expect(rotationChips(section)).toEqual([])
+
+        // The held read answers after the employee is gone; it must not repaint the cleared preview.
+        releaseAfterSave!()
+        await flushUi(8)
+        expect(rotationChips(section)).toEqual([])
+        expect(state.rotationCalls).toBe(2)
+      })
+    })
   })
 
   it('runs a weak comprehensive-hours advisory before saving shift assignments without blocking save', async () => {

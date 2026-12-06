@@ -1,5 +1,5 @@
 import { timezoneCityLabel } from '../../utils/timezoneCityLabels'
-import { formatUtcOffset, getTimezoneOffsetMinutes } from '../../utils/timezones'
+import { formatUtcOffset, getTimezoneOffsetMinutes, getTimezoneOffsetSeconds } from '../../utils/timezones'
 import { normalizeAttendanceTimeZone } from './attendanceDateTimePresentation'
 
 export interface AttendanceDayTimeContext {
@@ -99,16 +99,77 @@ export function sameAttendanceTimezone(a: string | null | undefined, b: string |
   return canonicalAttendanceTimezone(left) === canonicalAttendanceTimezone(right)
 }
 
+const HOUR_MS = 3_600_000
+const DAY_MS = 24 * HOUR_MS
+
 /**
- * Offset label anchored at noon UTC of the work date. Deliberately not formatTimezoneLabel: its
- * cache is keyed by UTC date and shared with the shift table's "now" label, so on a DST day the
- * two anchors would overwrite each other.
+ * 00:00 of the work date written as UTC ms, or null when it is not a real calendar date.
+ * Date.parse rolls 2023-09-31 over to October 1; only a date that reads back the same counts.
+ */
+function calendarDayStartMs(workDate: string): number | null {
+  const ms = Date.parse(workDate + 'T00:00:00.000Z')
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === workDate ? ms : null
+}
+
+/**
+ * The offset change that splits the local day starting at `dayStartMs` (that date's 00:00 written
+ * as UTC ms): the last second on the old offset and the first second on the new one. Null when
+ * the whole day runs on one offset.
+ *
+ * For any offset within 15h of UTC, every instant of the local day lies inside the window from
+ * 15h before the date's UTC span to 15h after it. Equal offsets at both ends of that
+ * window are read as no change: a zone is taken to change at most once inside it (two changes
+ * that cancel out there would keep the single label). Otherwise the change is bisected to the
+ * second; T is the first
+ * second on the new offset, a the offset before it and b the offset from it. The wall clock runs
+ * up to T + a before the change and on from T + b after it, so the date has time on the old
+ * offset only if T + a is past its 00:00, and on the new one only if T + b is before its 24:00.
+ * A change on the local midnight itself therefore splits the day before it when the clock goes
+ * back (the last hour repeats) and neither day when it goes forward; a date the clock skips
+ * altogether (Pacific/Apia 2011-12-30) is not split.
+ */
+function offsetChangeInLocalDay(zone: string, dayStartMs: number): { lastBefore: Date; firstFrom: Date } | null {
+  let lo = dayStartMs - 15 * HOUR_MS
+  let hi = dayStartMs + DAY_MS + 15 * HOUR_MS
+  const before = getTimezoneOffsetSeconds(zone, new Date(lo))
+  let from = getTimezoneOffsetSeconds(zone, new Date(hi))
+  if (before === from) return null
+  while (hi - lo > 1000) {
+    const mid = lo + Math.floor((hi - lo) / 2000) * 1000
+    const offset = getTimezoneOffsetSeconds(zone, new Date(mid))
+    if (offset === before) {
+      lo = mid
+    } else {
+      hi = mid
+      from = offset
+    }
+  }
+  const oldOffsetOnDay = hi + before * 1000 > dayStartMs
+  const newOffsetOnDay = hi + from * 1000 < dayStartMs + DAY_MS
+  return oldOffsetOnDay && newOffsetOnDay ? { lastBefore: new Date(lo), firstFrom: new Date(hi) } : null
+}
+
+/**
+ * Offset label for the work date. On a day that an offset change splits in that zone (a DST
+ * change) both offsets are shown, before→after; every other day, and a work date that is not a
+ * real calendar date, keeps the single offset anchored at noon UTC of the work date. Deliberately
+ * not formatTimezoneLabel, and not cached: that cache is keyed by UTC date and shared with the
+ * shift table's "now" label, so on a DST day the two anchors would overwrite each other.
  */
 function zoneLabelAt(zone: string, workDate: string | null, isZh: boolean): string {
-  const anchored = workDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? new Date(workDate + 'T12:00:00.000Z') : new Date()
+  const dated = workDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? workDate : null
+  const anchored = dated ? new Date(dated + 'T12:00:00.000Z') : new Date()
   const at = Number.isFinite(anchored.getTime()) ? anchored : new Date()
   try {
     const place = isZh ? (timezoneCityLabel(zone) || zone) : zone
+    const dayStartMs = dated ? calendarDayStartMs(dated) : null
+    const change = dayStartMs === null ? null : offsetChangeInLocalDay(zone, dayStartMs)
+    if (change) {
+      const before = formatUtcOffset(getTimezoneOffsetMinutes(zone, change.lastBefore))
+      const from = formatUtcOffset(getTimezoneOffsetMinutes(zone, change.firstFrom))
+      // A change of a few seconds (an old local-mean-time offset) prints the same on both sides.
+      if (before !== from) return `${before}→${from} · ${place}`
+    }
     return `${formatUtcOffset(getTimezoneOffsetMinutes(zone, at))} · ${place}`
   } catch {
     return zone

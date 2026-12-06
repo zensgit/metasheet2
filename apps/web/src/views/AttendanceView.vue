@@ -12849,7 +12849,7 @@ const calendarTimezoneContextHint = computed(() =>
   `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 const requestTimezoneContextHint = computed(() =>
-  `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezone.target.value?.timezone ?? tr('Awaiting target confirmation', '等待确认目标班次')}`
+  `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezone.target.value?.timezone ?? tr('Awaiting attendance timezone confirmation', '等待确认考勤时区')}`
 )
 const summaryTimezoneContextHint = computed(() =>
   `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
@@ -17398,11 +17398,17 @@ const shiftAssignmentEffectiveCalendarRange = computed(() => {
 })
 
 // A confirmed timezone-policy save can change every day's effective zone (e.g. multi-timezone on),
-// so the cached preview read is dropped and the current preview is read again.
+// so each cached effective-calendar read is dropped and read again where it is on screen. Each
+// reload bumps its own load version, which retires a read that was still in flight at the save.
 function onAttendanceTimezonePolicySaved(): void {
   shiftAssignmentEffectiveCalendarCacheKey = null
   const range = shiftAssignmentEffectiveCalendarRange.value
   if (range) void loadEffectiveCalendarForShiftAssignment(range)
+  rotationAssignmentEffectiveCalendarCacheKey = null
+  const rotationRange = rotationAssignmentEffectiveCalendarRange.value
+  if (rotationRange) void loadEffectiveCalendarForRotationAssignment(rotationRange)
+  // The overview calendar needs nothing here: the policy panel only mounts in admin mode, and the
+  // overview tab is a separate keyed instance that reads its calendar fresh when it mounts.
 }
 
 watch(shiftAssignmentEffectiveCalendarRange, (range) => {
@@ -17537,6 +17543,8 @@ const rotationAssignmentEffectiveCalendarRange = computed(() => {
 
 watch(rotationAssignmentEffectiveCalendarRange, (range) => {
   if (!range) {
+    // Retire any in-flight read so a late response cannot repaint a cleared preview.
+    rotationAssignmentEffectiveCalendarLoadVersion += 1
     rotationAssignmentEffectiveCalendarChips.value = []
     rotationAssignmentEffectiveCalendarCacheKey = null
     return
