@@ -12439,8 +12439,11 @@ onUnmounted(() => {
 // state instead of the 「不可用」 copy. Background resamples keep their snapshot,
 // so an expired value during a background read still reads as unavailable, and
 // a failed read (selfRulesLoading released) falls back to the unavailable copy
-// plus the readable reason in the rules card.
-const heroClockLoading = computed(() => selfRulesLoading.value && !selfRulesSnapshot.value)
+// plus the readable reason in the rules card. After a failure, background
+// resamples keep that unavailable state (a persistent 422 such as #6395 must not
+// flip back to loading every minute) until a foreground read starts again.
+const heroClockLoading = computed(() =>
+  selfRulesLoading.value && !selfRulesSnapshot.value && !selfRulesFailedSinceForeground.value)
 const heroClockLoadingText = computed(() => tr('Loading attendance info…', '正在加载考勤信息…'))
 const heroClockTimezone = computed(() => {
   const zone = resolvedAttendanceTimezone.value
@@ -26291,6 +26294,8 @@ const selfRulesData = computed(() => {
 })
 const selfRulesLoading = ref(false)
 const selfRulesError = ref<string | null>(null)
+// Issue #7080: display-only; see heroClockLoading.
+const selfRulesFailedSinceForeground = ref(false)
 const selfRulesHasData = computed(() => selfRulesData.value !== null)
 
 function summarizeSelfRulesGroups(groups: AttendanceSelfRulesGroupSummary[] | undefined, emptyLabel: string): string {
@@ -26551,6 +26556,7 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
     selfRulesSnapshot.value = null
     serverClock.invalidate()
     heroClockNow.value = null
+    selfRulesFailedSinceForeground.value = false
   }
   selfRulesLoading.value = true
   selfRulesError.value = null
@@ -26595,6 +26601,7 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
     if (!(error instanceof Error) || error.message !== 'ATTENDANCE_RULES_DATE_UNAVAILABLE') serverClock.invalidate()
     updateHeroClock()
     selfRulesSnapshot.value = null
+    selfRulesFailedSinceForeground.value = true
     selfRulesError.value = timezoneFailure ?? tr('Server time or today’s attendance rules unavailable. Refresh to try again; punch availability must be confirmed by the server.', '服务器时间或今日考勤规则不可用，请刷新重试；能否打卡需由服务器确认。')
   } finally {
     if (current()) selfRulesLoading.value = false
