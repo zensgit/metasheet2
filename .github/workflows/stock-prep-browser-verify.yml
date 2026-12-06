@@ -93,6 +93,7 @@ jobs:
                 apps/web/src/services/integration/stockPreparation/*|\
                 apps/web/src/services/integration/workbench.ts|\
                 apps/web/src/services/integration/yidaInitialization.ts|\
+                apps/web/src/services/integration/yidaMappingCheck.ts|\
                 apps/web/src/services/integration/yidaOwner.ts|\
                 apps/web/src/services/integration/yidaSetupMapping.ts|\
                 apps/web/src/services/integration/yidaSendBudget.ts|\
