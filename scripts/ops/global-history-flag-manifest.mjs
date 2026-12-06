@@ -66,7 +66,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      'Stock-preparation table action persist (备料表格动作落表): default OFF; when on, the table-action route may write the planned rows into the customer stock-preparation sheet (a production write, O-level). While off the route refuses with STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED (403) and writes nothing. Registered for the flag inventory only; turning it on at a site needs separate owner approval.',
+      '备料存档 (table-action MVP persist): default OFF. Read per request by POST /api/integration/table-actions/:actionId/mvp-persist (handler tableActionMvpPersist), which re-runs the approved read-only table action and commits its expansion into the MetaSheet-internal MVP snapshot tables: the import flow’s archive step; no external system is written. While off, that route answers 403 STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED right after the admin check and before any read or write, the web import reports the step as SKIP (BATCH_ARCHIVE_DISABLED), and the project-writer fence hands the request straight to that refusal. Danger=high: when on it writes snapshot rows in the deployment database. Registration only; turning it on at a site needs separate owner approval.',
     source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTableActionMvpPersistEnabled',
   },
   {

@@ -81,8 +81,9 @@ test('approval new-outcome badge switch (test report 2026-10-08): boolean, exact
   assert.equal(isActivated(spec, 'True'), false)
 })
 
-// 备料表格动作落表 switch: a production write that predates the manifest. Registered with the comparison its only
-// reader actually performs (trim + lowercase), so flag status reports ' TRUE ' as on rather than as a footgun.
+// 备料存档 switch (table-action MVP persist): gates the one route that writes the MVP snapshot tables, and predates the
+// manifest. Registered with the comparison its only reader performs (trim + lowercase), so flag status reports
+// ' TRUE ' as on rather than as a footgun.
 test('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED manifest entry: case-insensitive true, danger high, single reader cited', () => {
   const spec = GLOBAL_HISTORY_FLAG_BY_KEY.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED
   assert.ok(spec)
@@ -97,6 +98,9 @@ test('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED manifest entry: cas
   const reader = readFileSync(path.join(root, 'plugins/plugin-integration-core/lib/http-routes.cjs'), 'utf8')
   assert.ok(reader.includes('function stockPreparationTableActionMvpPersistEnabled() {'))
   assert.ok(reader.includes("return String(process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED ?? '').trim().toLowerCase() === 'true'"))
+  // The single gated route, and the purpose text names it.
+  assert.ok(reader.includes("['POST', '/api/integration/table-actions/:actionId/mvp-persist', 'tableActionMvpPersist'],"))
+  assert.ok(spec.purpose.includes('POST /api/integration/table-actions/:actionId/mvp-persist'))
   for (const value of ['true', 'TRUE', ' true ', 'True']) assert.equal(isActivated(spec, value), true, value)
   for (const value of ['1', 'yes', 'on', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
 })
@@ -550,7 +554,9 @@ function globalHistoryFlagsInSource() {
   // registry that are read by plugin-integration-core rather than by core-backend (AGENTS.md: every
   // new env flag is registered here; the ADR §8 names this manifest explicitly). One family by name
   // shape, scanned in the plugin's lib — the two keys are the switch and the G1 role list. Every
-  // other MULTITABLE_STOCK_PREP_* the plugin reads predates this registry and stays out of scope.
+  // other MULTITABLE_STOCK_PREP_* the plugin reads predates this registry and stays out of scope, with one exception:
+  // MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED (备料存档, registered 2026-12-06 by exact name, see
+  // stockPrepMvpPersist below). The remaining pre-registry MULTITABLE_STOCK_PREP_* switches are still unregistered.
   // 人工补充行 B2 (ADR adr-stock-prep-manual-rows-20261030 §3.2 condition 5, §8 「B2 主机」 7): the HOST now reads the
   // switch too (multitable/stock-preparation-manual-rows-gate.ts), so both trees are scanned — the members-page precedent.
   const stockPrepProjectDelete = grepPluginFlagTokens('STOCK_PREPARATION_PROJECT_DELETE_[A-Z_0-9]*ENABLED')
