@@ -591,6 +591,29 @@ async function valueDiffFields(dataSourceWrites, targetConfig) {
   return targetConfig.writableFields.filter((field) => !skip.has(field))
 }
 
+// T-77 incremental review P2 (round 2): the write-source's preview runs the write's own per-object checks, and a target
+// misconfiguration it finds (a human-owned KEY field; ownership metadata it cannot verify) refuses the WHOLE plan — in
+// the dry-run no token is minted, in the apply's re-plan nothing is written — instead of a row the preview would call a
+// skip. Those guard errors carry no HTTP status, so they are re-thrown as a typed refusal under their OWN code (409 /
+// 503, values-free details: the object key and logical field names or the reason). Any other error passes unchanged.
+const PREVIEW_WRITE_REFUSAL_STATUS = Object.freeze({
+  METASHEET_MULTITABLE_OWNERSHIP_PROTECTED_KEY_FIELD: 409,
+  METASHEET_MULTITABLE_OWNERSHIP_UNVERIFIED: 503,
+})
+
+function previewWriteRefusal(error) {
+  if (!error || Number.isInteger(error.status)) return error
+  const code = typeof error.code === 'string' ? error.code : null
+  const status = code && Object.prototype.hasOwnProperty.call(PREVIEW_WRITE_REFUSAL_STATUS, code) ? PREVIEW_WRITE_REFUSAL_STATUS[code] : null
+  if (!status) return error
+  const details = isPlainObject(error.details) ? error.details : {}
+  return new ExternalWriteDryRunError(status, code, 'C6 write target refuses this plan (target configuration)', {
+    ...(typeof details.object === 'string' ? { object: details.object } : {}),
+    ...(Array.isArray(details.fields) ? { fields: details.fields.filter((field) => typeof field === 'string') } : {}),
+    ...(typeof details.reason === 'string' ? { reason: details.reason } : {}),
+  })
+}
+
 async function readSourceRows({ sourceAdapter, object, maxRows, filters }) {
   const records = []
   let cursor = null
@@ -877,7 +900,12 @@ async function computeExternalWritePlan(input = {}) {
     })
     let machineOnly = false
     if (asksWriteSkip && (decision === 'add' || decision === 'update')) {
-      const skipReason = await dataSourceWrites.previewWriteSkip(targetConfig.dataSourceId, targetConfig.object, writeRow, policy)
+      let skipReason
+      try {
+        skipReason = await dataSourceWrites.previewWriteSkip(targetConfig.dataSourceId, targetConfig.object, writeRow, policy)
+      } catch (error) {
+        throw previewWriteRefusal(error)
+      }
       if (skipReason === 'machine_writeback_columns_only') {
         decision = 'skip'
         machineOnly = true

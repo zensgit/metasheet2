@@ -19,6 +19,8 @@
 //   D-05..D-08  preview = token = apply: a row the write-source reduces to its key — after the machine strip (D-05,
 //               D-06) and after the human-owned column strip too (D-07 new row, D-08 existing row) — is a skip in
 //               all three, never an add or update.
+//   D-09        a human-owned column misconfigured as a lookup key is refused by preview and apply alike (typed 409,
+//               the guard's own code, no token), never previewed as a skip.
 //   U-01        F5: an unreadable version is its own, NOT retryable code.
 // Every test drives the PUBLIC factories only (adapter, write-source, feedback writers, the C6 planner), so each one
 // fails on its own against a lib without the fix. Values-free: every id below is synthetic.
@@ -625,7 +627,7 @@ test('D-06 C6 preview = apply on a MIXED batch (REGISTERED sheet): one new row w
 // mapped by its logical id. The write path strips 'remark' (ownership guard) and then the machine column, so a row whose
 // only fields besides its key are those two writes nothing — and the preview must say so.
 const REMARK = 'remark'
-const remarkSystem = () => systemWith('main', { fields: [{ name: 'idempotencyKey' }, { name: REMARK }, { name: MACHINE }] }, { projectId: PROJECT_ID })
+const remarkSystem = (keyFields = ['idempotencyKey']) => systemWith('main', { keyFields, fields: [{ name: 'idempotencyKey' }, { name: REMARK }, { name: MACHINE }] }, { projectId: PROJECT_ID })
 const MAIN_PHYS = Object.freeze({
   idempotencyKey: fieldIdOf(PROJECT_ID, 'main', 'idempotencyKey'),
   [REMARK]: fieldIdOf(PROJECT_ID, 'main', REMARK),
@@ -644,8 +646,8 @@ function remarkProvisioning({ protectRemark = true } = {}) {
   }
   return api
 }
-function c6RemarkInput({ records, sourceRows, tokenStore = memoryTokenStore(), provisioning = remarkProvisioning() }) {
-  const system = remarkSystem()
+function c6RemarkInput({ records, sourceRows, tokenStore = memoryTokenStore(), provisioning = remarkProvisioning(), keyFields = ['idempotencyKey'] }) {
+  const system = remarkSystem(keyFields)
   const input = c6Input({ system, records, sourceRows, tokenStore })
   input.pipeline = {
     ...input.pipeline,
@@ -655,7 +657,7 @@ function c6RemarkInput({ records, sourceRows, tokenStore = memoryTokenStore(), p
       { sourceField: 'd', targetField: MACHINE },
     ],
   }
-  input.targetSystem = { ...input.targetSystem, config: { ...input.targetSystem.config, writableFields: [REMARK, MACHINE] } }
+  input.targetSystem = { ...input.targetSystem, config: { ...input.targetSystem.config, keyFields, writableFields: [REMARK, MACHINE].filter((field) => !keyFields.includes(field)) } }
   input.dataSourceWrites = createMetaSheetMultitableWriteSource({ system, context: contextOf(records, provisioning), governedSheetProbe: probeOf() })
   return input
 }
@@ -699,6 +701,48 @@ test('D-08 C6 preview = token = apply for an EXISTING row whose only difference 
   assert.equal(world.store[0].version, 4, 'no version bump')
   assert.equal(world.store[0].data[MAIN_PHYS[REMARK]], 'hand note', 'the hand-kept value stands')
   assert.equal(world.store[0].data[MAIN_PHYS[MACHINE]], SEEDED_DATE, 'the date stands')
+})
+
+test('D-09 a HUMAN-OWNED column (remark) misconfigured as a lookup KEY on a stock-prep target is a refusal, never a skip: the dry-run is refused 409 METASHEET_MULTITABLE_OWNERSHIP_PROTECTED_KEY_FIELD (no token, no records write), and an apply whose token predates the protection is refused the same way by its re-plan, before any row', async () => {
+  const keyFields = ['idempotencyKey', REMARK]
+  const sourceRows = [{ k: 'idem-remark-key', r: 'hand note', d: '2026-12-31' }]
+  const PROTECTED_KEY = 'METASHEET_MULTITABLE_OWNERSHIP_PROTECTED_KEY_FIELD'
+  const assertRefused = (error, label) => {
+    assert.ok(error, `${label}: refused`)
+    assert.equal(error.code, PROTECTED_KEY, `${label}: the guard's own code`)
+    assert.equal(error.status, 409, `${label}: a typed 409, not a 500`)
+    assert.deepEqual(error.details.fields, [REMARK], `${label}: names the protected key field (values-free)`)
+  }
+  const world = createRecords({ rows: [] })
+  const tokenStore = memoryTokenStore()
+  let refused = null
+  try { await c6.dryRunExternalWrite(c6RemarkInput({ records: world.records, sourceRows, tokenStore, keyFields })) } catch (error) { refused = error }
+  assertRefused(refused, 'dry-run')
+  assert.equal(tokenStore.map.size, 0, 'no confirmation token')
+  assert.equal(callsNamed(world.calls, 'createRecord').length + callsNamed(world.calls, 'patchRecord').length, 0, 'no records write')
+  // The same key on a sheet whose remark is NOT (yet) protected plans normally and mints a token ...
+  const plan = await c6.dryRunExternalWrite(c6RemarkInput({ records: world.records, sourceRows, tokenStore, keyFields, provisioning: remarkProvisioning({ protectRemark: false }) }))
+  assert.equal(typeof plan.dryRunToken, 'string', 'a token for the unprotected configuration')
+  // ... and once remark becomes human-owned, the apply's re-plan refuses with the same code before any row.
+  let applyRefused = null
+  try {
+    await c6.applyExternalWrite({ ...c6RemarkInput({ records: world.records, sourceRows, tokenStore, keyFields }), dryRunToken: plan.dryRunToken, applyUser: 'owner_d2r2', runId: 'run_d2r2_c6k' })
+  } catch (error) { applyRefused = error }
+  assertRefused(applyRefused, 'apply')
+  assert.equal(callsNamed(world.calls, 'createRecord').length + callsNamed(world.calls, 'patchRecord').length, 0, 'nothing written')
+  assert.equal(world.store.length, 0)
+  // The write entries refuse with the very same code (the preview reuses their check, not a copy of it).
+  const source = createMetaSheetMultitableWriteSource({ system: remarkSystem(keyFields), context: contextOf(world.records, remarkProvisioning()), governedSheetProbe: probeOf() })
+  await source.test()
+  for (const entry of ['insertRows', 'updateRows', 'previewWriteSkip']) {
+    let caught = null
+    const args = entry === 'previewWriteSkip'
+      ? ['mt', 'main', { idempotencyKey: 'idem-remark-key', [REMARK]: 'hand note', [MACHINE]: '2026-12-31' }, { keyFields }]
+      : ['mt', 'main', [{ idempotencyKey: 'idem-remark-key', [REMARK]: 'hand note', [MACHINE]: '2026-12-31' }], { keyFields }]
+    try { await source[entry](...args) } catch (error) { caught = error }
+    assert.equal(caught && caught.code, PROTECTED_KEY, `${entry} refuses with the guard's code`)
+  }
+  assert.equal(world.store.length, 0)
 })
 
 // ── F5: an unreadable version ────────────────────────────────────────────────────────────────────

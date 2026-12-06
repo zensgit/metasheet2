@@ -903,6 +903,25 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
   // the pre-write assertion (the probe answer it consults is the one that assertion cached); a failure is never cached.
   const machineKeys = createMachineKeyResolver({ context, caches, governance })
 
+  // T-77 incremental review P2 (round 2): THE per-object preparation of a C6 write, shared by insertRows, updateRows and
+  // the dry-run preview (previewWriteSkip), so the preview runs every check the write runs, in the same order: the
+  // field map, the ownership guard's shield for the rows' candidate fields, the refusal of a human-owned (protected)
+  // KEY field (METASHEET_MULTITABLE_OWNERSHIP_PROTECTED_KEY_FIELD — a target misconfiguration, never a skip), then the
+  // machine write-back keys of a stock-prep target with their own key refusal. Throws what the write would throw.
+  async function prepareWriteSourceObject(objectConfig, rows, policy) {
+    const logicalToPhysical = await fieldMapForObject(objectConfig)
+    const keyFields = writeSourceKeyFields(policy, objectConfig)
+    const shield = await ownershipGuard.forObject(objectConfig, candidateWriteFields(rows, objectConfig))
+    // REVIEW (C6): the CREATE path needs this refusal even more than the update path does.
+    // Stripping a protected KEY here would insert a row with no key; the next refresh's
+    // lookupByKey would miss it and insert a duplicate, and the divergence compounds every
+    // run. Same predicate, same typed refusal, same key resolution on every C6 entry.
+    ownershipGuard.assertKeyFieldsWritable(shield, objectConfig.objectId, keyFields)
+    const objectMachineKeys = await machineKeys.forObject(objectConfig, logicalToPhysical, keyFields)
+    const physicalKeyFields = keyFields.map((field) => mapLogicalFieldName(field, logicalToPhysical))
+    return { logicalToPhysical, keyFields, physicalKeyFields, shield, objectMachineKeys }
+  }
+
   return {
     async test() {
       const recordsApi = context && context.api && context.api.multitable && context.api.multitable.records
@@ -965,15 +984,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
       await assertTargetSheetWritable({ recordsApi, objectConfig, caches, governance, surface: 'c6_insert_rows' })
-      const logicalToPhysical = await fieldMapForObject(objectConfig)
-      const shield = await ownershipGuard.forObject(objectConfig, candidateWriteFields(rows, objectConfig))
-      // REVIEW (C6): the CREATE path needs this refusal even more than the update path does.
-      // Stripping a protected KEY here would insert a row with no key; the next refresh's
-      // lookupByKey would miss it and insert a duplicate, and the divergence compounds every
-      // run. Same predicate, same typed refusal, same key resolution as updateRows.
-      ownershipGuard.assertKeyFieldsWritable(shield, objectConfig.objectId, writeSourceKeyFields(policy, objectConfig))
-      const objectMachineKeys = await machineKeys.forObject(objectConfig, logicalToPhysical, writeSourceKeyFields(policy, objectConfig))
-      const physicalInsertKeys = writeSourceKeyFields(policy, objectConfig).map((field) => mapLogicalFieldName(field, logicalToPhysical))
+      const { logicalToPhysical, physicalKeyFields: physicalInsertKeys, shield, objectMachineKeys } = await prepareWriteSourceObject(objectConfig, rows, policy)
       const created = []
       let machineColumnsOnlySkipped = 0
       for (const row of rows) {
@@ -996,14 +1007,9 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
       await assertTargetSheetWritable({ recordsApi, objectConfig, caches, governance, surface: 'c6_update_rows' })
-      const logicalToPhysical = await fieldMapForObject(objectConfig)
-      const keyFields = writeSourceKeyFields(policy, objectConfig)
-      const shield = await ownershipGuard.forObject(objectConfig, candidateWriteFields(rows, objectConfig))
-      ownershipGuard.assertKeyFieldsWritable(shield, objectConfig.objectId, keyFields)
-      const objectMachineKeys = await machineKeys.forObject(objectConfig, logicalToPhysical, keyFields)
+      const { logicalToPhysical, physicalKeyFields, shield, objectMachineKeys } = await prepareWriteSourceObject(objectConfig, rows, policy)
       let rowCount = 0
       let machineColumnsOnlySkipped = 0
-      const physicalKeyFields = keyFields.map((field) => mapLogicalFieldName(field, logicalToPhysical))
       for (const row of rows) {
         // Guard-skipped rows never reach the lookup: an empty patch is a no-op write, and
         // skipping before findExistingRecord keeps a stripped row from raising the
@@ -1051,22 +1057,16 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
     // writes it, else the reason it skips ('machine_writeback_columns_only'). The SAME projection insertRows and
     // updateRows apply (projectWriteSourceRow: the ownership guard's human-owned columns, then the machine write-back
     // columns, then the key-only rule), with the guard's counter-free `project`, so a preview books no run counters.
+    // Before it, the SAME per-object preparation the write runs (prepareWriteSourceObject), so a refusal the write would
+    // throw — a human-owned KEY field above all (round 2) — is thrown here too and is never previewed as a skip.
     // Answers only for a stock-prep object whose machine keys `test()` already resolved (no probe, no provisioning);
     // every other target answers null with no call at all. Optional: the planner checks for the method.
     async previewWriteSkip(dataSourceId, object, row, policy) {
       const objectConfig = getObjectConfig(objects, object)
-      const objectMachineKeys = machineKeys.resolved(objectConfig)
-      if (!objectMachineKeys) return null
-      const logicalToPhysical = await fieldMapForObject(objectConfig)
-      const keyFields = writeSourceKeyFields(policy, objectConfig)
-      const shield = await ownershipGuard.forObject(objectConfig, candidateWriteFields([row], objectConfig))
+      if (!machineKeys.resolved(objectConfig)) return null
+      const { logicalToPhysical, physicalKeyFields, shield, objectMachineKeys } = await prepareWriteSourceObject(objectConfig, [row], policy)
       const projected = projectWriteSourceRow({
-        row,
-        objectConfig,
-        guard: shield.project,
-        logicalToPhysical,
-        objectMachineKeys,
-        physicalKeyFields: keyFields.map((field) => mapLogicalFieldName(field, logicalToPhysical)),
+        row, objectConfig, guard: shield.project, logicalToPhysical, objectMachineKeys, physicalKeyFields,
       })
       return projected.skip
     },
