@@ -31573,6 +31573,14 @@ defineExpose({
   overflow-wrap: anywhere;
 }
 
+/* #7072: the five fixed-minimum columns need about 580 px, so on a narrow screen the rows (and
+   the timezone line spanning them) ran past the preview box. Wrap them into two columns there. */
+@media (max-width: 640px) {
+  .attendance__shift-assignment-preview li {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .attendance__rotation-assignment-calendar-chip,
 .attendance__assignment-calendar-chip {
   border: 1px solid var(--calendar-source-accent, #bfdbfe);
