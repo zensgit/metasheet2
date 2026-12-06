@@ -8200,6 +8200,36 @@ describe('Attendance admin regressions', () => {
         expect(rotationChips(section)).toEqual(['Rest day after the policy save'])
         expect(state.rotationCalls).toBe(2)
       })
+
+      it('drops the read a policy save started once the employee is cleared', async () => {
+        let releaseAfterSave: (() => void) | null = null
+        const state = mockRotationFixture(async (_policyEnabled, call) => {
+          if (call === 1) {
+            return jsonResponse(200, { ok: true, data: { items: [restDay('2026-06-01', 'Rest day before the policy save')] } })
+          }
+          await new Promise<void>((resolve) => { releaseAfterSave = resolve })
+          return jsonResponse(200, { ok: true, data: { items: [restDay('2026-06-01', 'Rest day after the policy save')] } })
+        })
+
+        const section = await openRotationPreview()
+        expect(rotationChips(section)).toEqual(['Rest day before the policy save'])
+
+        await saveTimezonePolicyThroughPanel()
+        expect(state.rotationCalls).toBe(2)
+        expect(releaseAfterSave).toBeTruthy()
+
+        // Clearing the employee keeps the rule and dates, so the preview rows stay, with no chips.
+        selectUserPicker(section, '#attendance-rotation-user', '')
+        await flushUi(8)
+        expect(section.querySelectorAll('[data-attendance-rotation-assignment-preview] li')).toHaveLength(2)
+        expect(rotationChips(section)).toEqual([])
+
+        // The held read answers after the employee is gone; it must not repaint the cleared preview.
+        releaseAfterSave!()
+        await flushUi(8)
+        expect(rotationChips(section)).toEqual([])
+        expect(state.rotationCalls).toBe(2)
+      })
     })
   })
 

@@ -17543,6 +17543,8 @@ const rotationAssignmentEffectiveCalendarRange = computed(() => {
 
 watch(rotationAssignmentEffectiveCalendarRange, (range) => {
   if (!range) {
+    // Retire any in-flight read so a late response cannot repaint a cleared preview.
+    rotationAssignmentEffectiveCalendarLoadVersion += 1
     rotationAssignmentEffectiveCalendarChips.value = []
     rotationAssignmentEffectiveCalendarCacheKey = null
     return

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { formatTimezoneLabel } from '../src/utils/timezones'
+import { formatTimezoneLabel, getTimezoneOffsetMinutes, getTimezoneOffsetSeconds } from '../src/utils/timezones'
 import {
   attendanceDayTimezoneLabel,
   attendanceShiftVsDayTimezoneLabel,
@@ -163,8 +163,25 @@ describe('shift vs day timezone: canonical zones and the work-date anchor', () =
   })
 })
 
-// #7113 follow-up: on the day a zone changes offset the label shows the offset at the start and at
-// the end of that local day; every other day keeps the single offset it had before.
+describe('timezone offset in seconds', () => {
+  it('keeps the seconds of an offset that sits off the minute', () => {
+    // Monrovia was -0:44:30 until 1972-01-07; the minute reading rounds that to -44.
+    expect(getTimezoneOffsetSeconds('Africa/Monrovia', new Date('1972-01-06T12:00:00.000Z'))).toBe(-2670)
+    expect(getTimezoneOffsetMinutes('Africa/Monrovia', new Date('1972-01-06T12:00:00.000Z'))).toBe(-44)
+    expect(getTimezoneOffsetSeconds('Africa/Monrovia', new Date('1972-01-07T12:00:00.000Z'))).toBe(0)
+  })
+
+  it('reads the same offset anywhere inside a second, before and after 1970', () => {
+    for (const ms of [0, 400, 500, 700, 999]) {
+      expect(getTimezoneOffsetSeconds('UTC', new Date(1_700_000_000_000 + ms))).toBe(0)
+      expect(getTimezoneOffsetSeconds('Asia/Taipei', new Date(1_700_000_000_000 + ms))).toBe(28800)
+      expect(getTimezoneOffsetSeconds('Africa/Monrovia', new Date(Date.parse('1972-01-06T12:00:00.000Z') + ms))).toBe(-2670)
+    }
+  })
+})
+
+// #7113 follow-up: on a local day that an offset change splits, the label shows the offset before
+// and after the change; every other day keeps the single offset it had before.
 describe('shift vs day timezone: both offsets on a DST transition day', () => {
   const day = (date: string, zone: string) => parseAttendanceDayTimeContext({
     targetWorkDate: date, effectiveTimezone: zone, timezoneSource: 'calculation_group',
@@ -238,17 +255,62 @@ describe('shift vs day timezone: both offsets on a DST transition day', () => {
       .toBe('班次设置：UTC+00:00 · UTC；当天考勤：无法读取当天考勤时区')
   })
 
-  it('reads a change at local midnight from each side of the date change', () => {
-    // Santiago enters DST at 24:00 on 2026-09-05 (the clock goes straight to 01:00 on the 6th) and
-    // leaves it at 24:00 on 2026-04-04 (the 23:00 hour of the 4th repeats).
-    expect(shiftLabel('2026-09-05', 'America/Santiago', false))
-      .toBe('Shift setting: UTC-04:00 · America/Santiago; attendance that day: attendance timezone unavailable')
-    expect(shiftLabel('2026-09-06', 'America/Santiago', false))
-      .toBe('Shift setting: UTC-03:00 · America/Santiago; attendance that day: attendance timezone unavailable')
-    expect(shiftLabel('2026-04-04', 'America/Santiago', false))
-      .toBe('Shift setting: UTC-03:00→UTC-04:00 · America/Santiago; attendance that day: attendance timezone unavailable')
-    expect(shiftLabel('2026-04-05', 'America/Santiago', false))
-      .toBe('Shift setting: UTC-04:00 · America/Santiago; attendance that day: attendance timezone unavailable')
+  const shiftSide = (label: string) => `Shift setting: ${label}; attendance that day: attendance timezone unavailable`
+
+  it('splits only the day that really has both offsets when the change is at local midnight', () => {
+    // Santiago enters DST at 24:00 on 2026-09-05: the clock goes straight to 01:00 on the 6th, so
+    // neither day has both offsets.
+    expect(shiftLabel('2026-09-05', 'America/Santiago', false)).toBe(shiftSide('UTC-04:00 · America/Santiago'))
+    expect(shiftLabel('2026-09-06', 'America/Santiago', false)).toBe(shiftSide('UTC-03:00 · America/Santiago'))
+    // It leaves DST at 24:00 on 2026-04-04: the 23:00 hour of the 4th repeats on the new offset,
+    // so the day before the change is the split one and the change day itself is not.
+    expect(shiftLabel('2026-04-04', 'America/Santiago', false)).toBe(shiftSide('UTC-03:00→UTC-04:00 · America/Santiago'))
+    expect(shiftLabel('2026-04-05', 'America/Santiago', false)).toBe(shiftSide('UTC-04:00 · America/Santiago'))
+  })
+
+  it('does not split the day when the clock jumps forward onto the next midnight', () => {
+    // Pyongyang went from +08:30 to +09:00 at 23:30 on 2018-05-04, straight to 00:00 on the 5th:
+    // the 4th is short but all on the old offset, the 5th all on the new one.
+    expect(shiftLabel('2018-05-04', 'Asia/Pyongyang', false)).toBe(shiftSide('UTC+08:30 · Asia/Pyongyang'))
+    expect(shiftLabel('2018-05-05', 'Asia/Pyongyang', false)).toBe(shiftSide('UTC+09:00 · Asia/Pyongyang'))
+  })
+
+  it('splits a day whose local midnight happens twice (clock goes back just after midnight)', () => {
+    // St. John's went from -02:30 to -03:30 at 00:01 on 2010-11-07, back to 23:01 on the 6th: the
+    // 7th has one minute on the old offset, and the 6th repeats its last 59 minutes on the new one.
+    expect(shiftLabel('2010-11-07', 'America/St_Johns', false)).toBe(shiftSide('UTC-02:30→UTC-03:30 · America/St_Johns'))
+    expect(shiftLabel('2010-11-06', 'America/St_Johns', false)).toBe(shiftSide('UTC-02:30→UTC-03:30 · America/St_Johns'))
+    expect(shiftLabel('2010-11-05', 'America/St_Johns', false)).toBe(shiftSide('UTC-02:30 · America/St_Johns'))
+    expect(shiftLabel('2010-11-08', 'America/St_Johns', false)).toBe(shiftSide('UTC-03:30 · America/St_Johns'))
+  })
+
+  it('does not split a day because an older offset sat off the minute', () => {
+    // Monrovia was -0:44:30 until 00:00 local on 1972-01-07, then +00:00: every instant of the 7th
+    // is +00:00. Rounding the old offset to -0:44 would put 30 seconds of it inside the 7th.
+    expect(shiftLabel('1972-01-07', 'Africa/Monrovia', false)).toBe(shiftSide('UTC+00:00 · Africa/Monrovia'))
+    expect(shiftLabel('1972-01-08', 'Africa/Monrovia', false)).toBe(shiftSide('UTC+00:00 · Africa/Monrovia'))
+  })
+
+  it('keeps the single label when the two offsets print the same', () => {
+    // N'Djamena dropped local mean time (+1:00:12) for +1:00 at the end of 1911-12-31, repeating
+    // the day's last 12 seconds: a real split, but both sides read UTC+01:00.
+    expect(shiftLabel('1911-12-31', 'Africa/Ndjamena', false)).toBe(shiftSide('UTC+01:00 · Africa/Ndjamena'))
+  })
+
+  it('keeps the single label on a civil date the zone skipped', () => {
+    // Apia jumped the date line at the end of 2011-12-29 (-10:00) straight to 2011-12-31 (+14:00).
+    expect(shiftLabel('2011-12-29', 'Pacific/Apia', false)).toBe(shiftSide('UTC-10:00 · Pacific/Apia'))
+    expect(shiftLabel('2011-12-30', 'Pacific/Apia', false)).toBe(shiftSide('UTC+14:00 · Pacific/Apia'))
+    expect(shiftLabel('2011-12-31', 'Pacific/Apia', false)).toBe(shiftSide('UTC+14:00 · Pacific/Apia'))
+  })
+
+  it('keeps the single label for a work date that is not a calendar date', () => {
+    // JS reads 2023-09-31 as October 1, which is Sydney's DST start day; the real date gets the
+    // arrow, the impossible one keeps the label it had before.
+    expect(shiftLabel('2023-10-01', 'Australia/Sydney', false)).toBe(shiftSide('UTC+10:00→UTC+11:00 · Australia/Sydney'))
+    expect(shiftLabel('2023-09-31', 'Australia/Sydney', false)).toBe(shiftSide('UTC+11:00 · Australia/Sydney'))
+    expect(attendanceShiftVsDayTimezoneLabel('Australia/Sydney', null, true, '2023-09-31'))
+      .toBe('班次设置：UTC+11:00 · 悉尼；当天考勤：无法读取当天考勤时区')
   })
 
   it('compares zones, not offsets: a transition day does not change same/different', () => {
