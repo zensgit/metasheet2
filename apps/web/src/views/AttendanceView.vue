@@ -31538,6 +31538,7 @@ defineExpose({
   gap: 6px;
   margin: 8px 0 0;
   padding-left: 18px;
+  container-type: inline-size;
 }
 
 .attendance__rotation-sequence-preview li {
@@ -31573,9 +31574,11 @@ defineExpose({
   overflow-wrap: anywhere;
 }
 
-/* #7072: the five fixed-minimum columns need about 580 px, so on a narrow screen the rows (and
-   the timezone line spanning them) ran past the preview box. Wrap them into two columns there. */
-@media (max-width: 640px) {
+/* #7072: the five fixed-minimum columns need about 516 px. When the list is narrower than that
+   (a phone, or a tablet width where the admin side rail takes the room) the rows and the timezone
+   line spanning them ran past the preview box, so wrap them into two columns. Measured on the
+   list itself, not the viewport, because the rail changes the room independently of the screen. */
+@container (max-width: 519px) {
   .attendance__shift-assignment-preview li {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
