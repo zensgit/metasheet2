@@ -137,7 +137,7 @@
 import { ref } from 'vue'
 import { useLocale } from '../composables/useLocale'
 import { randomUuid } from '../utils/uuid'
-import { assignElearningDirect, ElearningApiError } from '../services/elearning'
+import { assignElearningDirect, ElearningApiError, type ElearningScopeCourse } from '../services/elearning'
 import ElearningAssigneePicker from './ElearningAssigneePicker.vue'
 import {
   createElearningContentRequestIdTracker,
@@ -154,6 +154,7 @@ import {
 } from './elearningLabels'
 
 defineProps<{ assignmentEnabled: boolean }>()
+const emit = defineEmits<{ published: [course: ElearningScopeCourse] }>()
 
 interface ContentDraft {
   localId: string
@@ -282,6 +283,7 @@ async function publishCourse(): Promise<void> {
       requestId: requestIds.forPublish(publishDraft),
       ...publishDraft,
     })
+    emit('published', { courseId: published.courseId, title: publishDraft.title })
     const target = targetUserId.value.trim()
     if (target !== '') {
       try {
