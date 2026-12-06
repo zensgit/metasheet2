@@ -58,6 +58,18 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'plugins/plugin-integration-core/lib/stock-preparation-project-delete-routes.cjs#isProjectDeleteEnabled',
   },
   {
+    key: 'MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    caseInsensitive: true, // `.trim().toLowerCase() === 'true'` at the single reader, so ' TRUE ' also turns it on
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      '备料存档 (table-action MVP persist): default OFF. Read per request by POST /api/integration/table-actions/:actionId/mvp-persist (handler tableActionMvpPersist), which re-runs the approved read-only table action and commits its expansion into the MetaSheet-internal MVP snapshot tables: the import flow’s archive step; no external system is written. While off, that route answers 403 STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED right after the admin check and before any read or write, the web import reports the step as SKIP (BATCH_ARCHIVE_DISABLED), and the project-writer fence hands the request straight to that refusal. Danger=high: when on it writes snapshot rows in the deployment database. Registration only; turning it on at a site needs separate owner approval.',
+    source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTableActionMvpPersistEnabled',
+  },
+  {
     key: 'ACCOUNT_CENTER_READ_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -110,6 +122,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       'Default OFF; byte-exact true lets the anchor owner, after a read-only 测试连接 that also read one form of a YiDa application, save that application connection under a name (the four pasted values encrypted by the host security service into one local row), list the tenant\'s active connections (id, name, appType, organizationId and two masked hints only — never a credential), replace its material with a freshly tested set (version + 1) or revoke it (material erased). With it on, 测试连接 accepts mode saved (connection id + appType/formUuid: the server resolves and decrypts the connection, refuses another application with APP_MISMATCH and a revoked/unknown/other-tenant one with CONNECTION_REVOKED before any network), and 保存启用 accepts a connectionId instead of the four values (organization and executor come from the connection). Saving or replacing needs the host\'s own evidence that the same owner just tested exactly that material with a form read (VERIFY_REQUIRED otherwise); it also needs the host encryption material to pass the same permanent-seal checks as initialization (ENCRYPTION_NOT_READY). No send authority: sealing a target still copies the material into that target\'s generation-1 record, sending keeps INTEGRATION_YIDA_OWNER_SEND_ENABLED and its approvals, every test stays read-only. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Saving customer credentials at rest on a deployed machine, and using real credentials, are separate owner decisions (AGENTS.md owner-only steps).',
     source: 'packages/core-backend/src/index.ts#yidaSavedConnectionRuntime; packages/core-backend/src/integration/yida-saved-connection-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections.ts',
+  },
+  {
+    key: 'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF; byte-exact true lets the anchor owner\'s 宜搭表单配置 panel autosave its unfinished inputs (issue #7066, refresh and continue) into one local row per tenant, admin and target form (the slot\'s initialization command), encrypted by the host security service, and offer to continue or discard them after a refresh. The closed payload holds appType, formUuid, organizationId, the id of a saved connection, the field mapping (controls and options), the preview rows, the allocation and the review reference; it has no key for appKey, appSecret, systemToken, userId or any token, and a saved connection is restored only while it is an active connection of the tenant. Every call re-proves the 测试连接 authority (live integration admin + slot-1 anchor owner and tenant), so another account, tenant or an admin who lost the permission reads nothing. A draft grants nothing: restoring it re-runs the test, field read and preview and never occupies a slot, attests, authorizes or writes to YiDa; a saved and enabled slot keeps no draft and a draft untouched for 30 days is deleted. While OFF the draft paths are the generic 404 and the initialization reply has no setupDraftsEnabled key. No network. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Keeping customer preview rows at rest on a deployed machine is a separate owner decision (AGENTS.md owner-only steps).',
+    source: 'packages/core-backend/src/index.ts#yidaSetupDraftRuntime; packages/core-backend/src/integration/yida-setup-draft-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204180000_create_integration_yida_setup_drafts.ts',
   },
   {
     key: 'INTEGRATION_YIDA_MULTI_TARGET_ENABLED',

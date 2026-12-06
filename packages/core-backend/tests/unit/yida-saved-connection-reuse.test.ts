@@ -17,7 +17,7 @@ const { createYidaConnectionProbeBinding } = requireCjs(path.resolve(__dirname,
   createYidaConnectionProbeBinding(): YidaConnectionTestRuntimeBinding
 }
 const OAUTH = 'https://api.dingtalk.com/v1.0/oauth2/accessToken'
-const DEFINITIONS = 'https://api.dingtalk.com/v1.0/yida/forms/definitions/APP_SYNTHETIC01/FORM-SYNTHETIC-02'
+const FORM_FIELDS = 'https://api.dingtalk.com/v1.0/yida/forms/formFields'
 const actor = Object.freeze({ actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null })
 const commandId = '00000000-0000-4000-8000-000000000001'
 const connectionId = '00000000-0000-4000-8000-0000000000c1'
@@ -26,8 +26,8 @@ const resolvedMaterial = () => Object.freeze({ appKey: 'synthetic-app-key-012345
 const resolved = (overrides: Partial<YidaSavedConnectionResolved> = {}): YidaSavedConnectionResolved => Object.freeze({
   connectionId, appType: 'APP_SYNTHETIC01', organizationId: 'synthetic-org', version: 1, material: resolvedMaterial(), ...overrides })
 const tokenResponse = () => new Response(JSON.stringify({ accessToken: 'synthetic-access-token', expireIn: 7200 }), { status: 200 })
-const definitionsResponse = () => new Response(JSON.stringify({ result: [
-  { fieldId: 'textField_proj02', label: '项目号', componentName: 'TextField' },
+const definitionsResponse = () => new Response(JSON.stringify({ success: true, result: [
+  { fieldId: 'textField_proj02', label: '项目号', componentName: 'TextField', behavior: 'NORMAL' },
 ] }), { status: 200 })
 
 function aclAnswer(text: string, params: unknown[] | undefined): Row[] {
@@ -112,7 +112,8 @@ describe('connection test with a saved connection (mode saved)', () => {
         { fieldId: 'textField_proj02', label: '项目号', componentName: 'TextField', parentId: null },
       ] } })
     const read = new URL(f.fetchCalls[1].url)
-    expect([f.fetchCalls[0].url, read.origin + read.pathname]).toEqual([OAUTH, DEFINITIONS])
+    expect([f.fetchCalls[0].url, read.origin + read.pathname]).toEqual([OAUTH, FORM_FIELDS])
+    expect(read.searchParams.get('formUuid')).toBe('FORM-SYNTHETIC-02')
     expect(JSON.stringify(result)).not.toMatch(/synthetic-access-token|synthetic-system-token|synthetic-app-secret/u)
     // The exchange used the connection's pair, and the read its systemToken/userId — never a browser value.
     expect(String(f.fetchCalls[0].init?.body)).toContain('synthetic-app-key-0123456789')
@@ -124,7 +125,10 @@ describe('connection test with a saved connection (mode saved)', () => {
     const f = await active({ seededInitialization: true })
     await f.runtime.test(actor, savedInput() as never)
     const initializationInput = (formUuid: string) => ({ commandId, material: resolvedMaterial(),
-      draft: { config: { target: { appType: 'APP_SYNTHETIC01', formUuid }, fieldMap: [], fieldCatalog: [] } },
+      draft: { config: { target: { appType: 'APP_SYNTHETIC01', formUuid },
+        fieldMap: [{ target: 'textField_proj02', type: 'string' }],
+        fieldCatalog: [{ id: 'textField_proj02', control: 'text' }],
+      } },
       attestation: {} } as never)
     expect(f.runtime.hasVerifiedFormRead(actor, initializationInput('FORM-SYNTHETIC-02'))).toBe(true)
     // Another form, or another form of another application, is not covered by that read.

@@ -71,7 +71,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   }
   const sentBody = (call: number) => JSON.parse(fetchSpy.mock.calls[call][1].body as string)
 
-  it('reads the server status by itself on open, shows four steps and no internal step, and marks all seven inputs required', async () => {
+  it('reads server status on open, shows four steps, and groups each required marker with its label text', async () => {
     await mount()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
     expect(fetchSpy.mock.calls[0][0]).toBe(endpoint)
@@ -80,9 +80,14 @@ describe('宜搭表单配置 — four operator steps', () => {
     const text = root!.textContent ?? ''
     for (const gone of ['手动 GET', '选合同', '生成并存档规则草稿', '打开本地初始化']) expect(text).not.toContain(gone)
     expect(absent('preview-mode')).toBe(true)
-    for (const id of ['app-type', 'form-uuid', 'organization', 'appKey', 'appSecret', 'systemToken', 'userId']) {
-      expect(q<HTMLInputElement>(id).required).toBe(true)
-      expect(q<HTMLInputElement>(id).closest('label')?.textContent).toContain('*')
+    expect(q('form-info').querySelectorAll('input[required]')).toHaveLength(7)
+    for (const id of ['app-type', 'form-uuid', 'organization', 'appKey', 'appSecret', 'systemToken', 'userId', 'review']) {
+      const input = q<HTMLInputElement>(id)
+      const caption = input.previousElementSibling
+      expect(input.required).toBe(true)
+      expect(input.labels?.[0]).toBe(caption?.parentElement)
+      expect(caption?.textContent).toMatch(/\S.+\*$/)
+      expect(caption?.querySelector('[aria-hidden="true"]')?.textContent).toBe('*')
     }
     expect(q('status').textContent).toContain('服务器已就绪')
     expect(absent('status-retry')).toBe(true)
@@ -125,6 +130,23 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q('map-issues').textContent).toContain('优先级')
   })
 
+  it('a successful read without mappable fields cannot fall back to manual field IDs', async () => {
+    await mount(); await fillStep1(); await testOk([])
+    expect(q('form-read-result').textContent).toContain('可映射字段为 0 个')
+    expect(q('map-target-0').tagName).toBe('SELECT')
+    expect([...q<HTMLSelectElement>('map-target-0').options].map(option => option.value)).toEqual([''])
+    expect(q<HTMLButtonElement>('run').disabled).toBe(true)
+  })
+
+  it('separates an unreadable MetaSheet response from a DingTalk rejection', async () => {
+    await mount(); await fillStep1()
+    fetchSpy.mockResolvedValueOnce(json({}))
+    await click('connection-test')
+    expect(q('error-hint').textContent).toContain('YIDA_CONNECTION_TEST_RESULT')
+    expect(absent('connection-result')).toBe(true)
+    expect(absent('form-read-result')).toBe(true)
+  })
+
   it('with the form read switch off: only the pair is tested and manual mappings can still be saved', async () => {
     await mount(json(ready({ fields: false }))); await fillStep1()
     expect(q('fields-manual').textContent).toContain('手动填写')
@@ -134,7 +156,13 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q('step-1').textContent).toContain('已完成')
     await type('form-uuid', 'FORM-SYN-02')
     for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
-    await click('run'); await type('review', 'SYN-REVIEW'); await check('ack')
+    await click('run'); await type('review', 'SYN-REVIEW')
+    // Issue #7092: without a field directory nothing can be checked, so the key fields are confirmed by hand.
+    expect(q('map-flag-7-no-catalog').textContent).toContain('无法核对')
+    expect(q('key-check-quantity').textContent).toContain('未读表，无法自动核对')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
+    await check('key-check-ack')
     fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
     expect(sentBody(2).draft.config).toMatchObject({
       target: { appType: 'APP_SYN01', formUuid: 'FORM-SYN-02' },
@@ -150,6 +178,43 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q<HTMLInputElement>('map-target-0').tagName).toBe('INPUT')
   })
 
+  it('confirms and saves once only after preview and review, without starting a send', async () => {
+    await mount(json(ready({ send: true }))); await fillStep1(); await testOk()
+    const button = q<HTMLButtonElement>('save-submit')
+    expect(button.textContent).toBe('确认并保存启用')
+    expect(absent('ack')).toBe(true)
+    const description = document.getElementById(button.getAttribute('aria-describedby') ?? '')
+    expect(description).toBe(button.previousElementSibling)
+    expect(description?.textContent).toMatch(/核对宜搭表单和执行人.*永久占用一个槽位.*仅保存配置.*不向宜搭发送数据/)
+
+    await type('map-options-8', 'normal\nrush')
+    await type('review', 'SYN-REVIEW')
+    expect(q('save-blocked').textContent).toContain('预演还没有通过')
+    expect(button.disabled).toBe(true)
+    button.click()
+    await type('review', '')
+    await click('run')
+    expect(q('save-blocked').textContent).toContain('请填写人工审核编号')
+    expect(button.disabled).toBe(true)
+    button.click()
+    await type('review', 'SYN-REVIEW')
+    expect(button.disabled).toBe(false)
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+
+    let reply!: (response: Response) => void
+    fetchSpy.mockReturnValueOnce(new Promise<Response>(resolve => { reply = resolve }))
+    button.click()
+    button.click()
+    await flush()
+    expect(button.disabled).toBe(true)
+    expect(fetchSpy.mock.calls.slice(2).map(([url, init]) => [url, init.method])).toEqual([[endpoint, 'POST']])
+    reply(json(initialized({ send: true }), 201))
+    await flush()
+    expect(q('initialized').textContent).toContain('canSend=false')
+    expect(q('owner-open')).toBeTruthy()
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
+  })
+
   it('mapping → preview → 保存启用: one POST with the v2 seven-key contract, trimmed credentials and an auto-archived rule draft', async () => {
     const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:synthetic'), revokeObjectURL: vi.fn() }))
@@ -161,7 +226,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q('summary').textContent).toContain('计划创建 2')
     expect(q('step-3').textContent).toContain('已完成')
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
-    await type('review', 'SYN-REVIEW'); await check('ack')
+    await type('review', 'SYN-REVIEW')
     expect(absent('save-blocked')).toBe(true)
     fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
     const body = sentBody(2)
@@ -203,15 +268,27 @@ describe('宜搭表单配置 — four operator steps', () => {
     const newFields = yidaFields.map(field => ({ ...field, fieldId: `${field.fieldId}_new` }))
     await mount(); await fillStep1(); await testOk()
     await type('map-options-8', 'normal\nrush')
-    await click('run'); await type('review', 'SYN-REVIEW'); await check('ack')
+    await click('run'); await type('review', 'SYN-REVIEW')
     await type(input, value)
-    await click('run'); await check('ack'); await click('save-submit')
+    await click('run'); await click('save-submit')
     expect(fetchSpy.mock.calls.filter(call => call[0] === endpoint && call[1].method === 'POST')).toHaveLength(0)
     expect(q<HTMLInputElement>('map-target-0').value).toBe('')
     expect(absent('form-read-result')).toBe(true)
+    for (const key of ['appKey', 'appSecret', 'userId'] as const) expect(q<HTMLInputElement>(key).value).toBe(secrets[key])
+    const systemToken = input === 'app-type' ? 'SYN-SECOND-APP-TOKEN' : secrets.systemToken
+    if (input === 'app-type') {
+      expect(q<HTMLInputElement>('systemToken').value).toBe('')
+      expect(q<HTMLButtonElement>('connection-test').disabled).toBe(true)
+      expect(q('connection-blocked').textContent).toContain('部署运维')
+      await type('systemToken', systemToken)
+    } else {
+      expect(q<HTMLInputElement>('systemToken').value).toBe(systemToken)
+    }
+    expect(q<HTMLButtonElement>('connection-test').disabled).toBe(false)
     await testOk(newFields)
+    expect(sentBody(2).form).toEqual({ ...target, systemToken, userId: secrets.userId })
     await type('map-options-8', 'normal\nrush')
-    await click('run'); await check('ack')
+    await click('run')
     fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
     expect(sentBody(3).draft.config).toMatchObject({
       target,
@@ -225,11 +302,10 @@ describe('宜搭表单配置 — four operator steps', () => {
   ] as const)('changing %s requires a successful read and a fresh preview before saving', async (input, value) => {
     await mount(); await fillStep1(); await testOk()
     await type('map-options-8', 'normal\nrush')
-    await click('run'); await type('review', 'SYN-REVIEW'); await check('ack')
+    await click('run'); await type('review', 'SYN-REVIEW')
     expect(q('step-1').textContent).toContain('已完成')
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
     await type(input, value)
-    await check('ack')
     expect(q('step-1').textContent).toContain('当前')
     expect(absent('form-read-result')).toBe(true)
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
@@ -238,16 +314,83 @@ describe('宜搭表单配置 — four operator steps', () => {
     await click('connection-test')
     expect(sentBody(2).form[input]).toBe(value)
     expect(q('form-read-result').textContent).toContain('钉钉拒绝')
-    await click('run'); await check('ack'); await click('save-submit')
+    await click('run'); await click('save-submit')
     expect(fetchSpy.mock.calls.filter(call => call[0] === endpoint && call[1].method === 'POST')).toHaveLength(0)
     await testOk()
     expect(sentBody(3).form[input]).toBe(value)
     expect(q('step-1').textContent).toContain('已完成')
-    await check('ack')
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
     await click('run')
     fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
     expect(sentBody(4).material[input]).toBe(value)
+  })
+
+  it.each([
+    [{ category: 'permission_denied', httpStatus: 403, code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied', subcode: null },
+      ['权限不足', '宜搭表单数据读权限', 'HTTP 403', '错误码 Forbidden.AccessDenied.AccessTokenPermissionDenied']],
+    [{ category: 'invalid_request', httpStatus: 400, code: 'InvalidParameter', subcode: 'user.invalid' },
+      ['请求参数不对', 'systemToken', 'HTTP 400', '错误码 InvalidParameter', '子错误码 user.invalid']],
+    [{ category: 'invalid_request', httpStatus: 200, code: 'accessKeyNotMatch', subcode: null },
+      ['systemToken', '同一个宜搭应用', 'HTTP 200', 'accessKeyNotMatch']],
+    [{ category: 'invalid_request', httpStatus: 400, code: null, subcode: 'accessKeyNotMatch' },
+      ['systemToken', '同一个宜搭应用', 'HTTP 400', 'accessKeyNotMatch']],
+    [{ category: 'not_found', httpStatus: 404, code: null, subcode: null }, ['找不到这张表单', 'HTTP 404']],
+    [{ category: 'throttled', httpStatus: 429, code: null, subcode: null }, ['限流']],
+  ] as const)('issue #7062: a refused field read names the DingTalk reason (%o)', async (rejection, expected) => {
+    await mount(); await fillStep1()
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'upstream_rejected', fields: [], rejection })))
+    await click('connection-test')
+    const text = q('form-read-result').textContent ?? ''
+    for (const part of expected) expect(text).toContain(part)
+    expect(text).not.toContain('系统无法区分')
+  })
+
+  it('issue #7062: a refused read without a reason keeps the generic copy', async () => {
+    await mount(); await fillStep1()
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'upstream_rejected', fields: [] })))
+    await click('connection-test')
+    expect(q('form-read-result').textContent).toContain('系统无法区分')
+  })
+
+  it.each([
+    [{ category: 'invalid_request', httpStatus: 400, code: 'invalidParameter.parameter.accessKeyNotMatch', subcode: null },
+      ['当前 appType', '部署运维', 'systemToken', 'HTTP 400', '错误码 invalidParameter.parameter.accessKeyNotMatch']],
+    [{ category: 'unexpected_response', httpStatus: 200, code: null, subcode: null },
+      ['钉钉已应答', 'MetaSheet 未能从应答中解析出表单字段', 'HTTP 200']],
+  ] as const)('diagnoses a failed field read for a new application after the old application succeeded (%o)', async (rejection, expected) => {
+    await mount(); await fillStep1(); await testOk()
+    expect(q('step-1').textContent).toContain('已完成')
+    await type('app-type', 'APP_SYN02'); await type('form-uuid', 'FORM-SYN-02')
+    expect(q<HTMLButtonElement>('connection-test').disabled).toBe(true)
+    await type('systemToken', 'SYN-SECOND-APP-TOKEN')
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'upstream_rejected', fields: [], rejection })))
+    await click('connection-test')
+    const text = q('form-read-result').textContent ?? ''
+    for (const part of expected) expect(text).toContain(part)
+    expect(text).not.toContain('请逐项核对')
+    expect(q('connection-result').textContent).toContain('钉钉发了令牌')
+    expect(q('step-1').textContent).toContain('当前')
+    expect(q<HTMLButtonElement>('run').disabled).toBe(true)
+  })
+
+  it('keeps a token entered before the first app and clears it when the committed app is erased', async () => {
+    await mount(); await type('systemToken', secrets.systemToken)
+    for (const value of ['A', 'AP', 'APP_SYN01']) await type('app-type', value)
+    q('app-type').dispatchEvent(new Event('change')); await flush()
+    await type('app-type', ' APP_SYN01 ')
+    expect(q<HTMLInputElement>('systemToken').value).toBe(secrets.systemToken)
+    await type('app-type', '')
+    await type('app-type', 'APP_SYN02')
+    expect(q<HTMLInputElement>('systemToken').value).toBe('')
+  })
+
+  it('can still test the DingTalk pair alone on an application change when field reading is off', async () => {
+    await mount(json(ready({ fields: false }))); await fillStep1()
+    await type('app-type', 'APP_SYN02')
+    expect(q<HTMLInputElement>('systemToken').value).toBe('')
+    expect(q<HTMLButtonElement>('connection-test').disabled).toBe(false)
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok'))); await click('connection-test')
+    expect(sentBody(1)).toEqual({ commandId: ids.command, mode: 'candidate', material: { appKey: secrets.appKey, appSecret: secrets.appSecret } })
   })
 
   it('a late field read does not restore mappings after the target changes during the request', async () => {
@@ -268,7 +411,8 @@ describe('宜搭表单配置 — four operator steps', () => {
     await mount(json(ready({ fields: false }))); await fillStep1()
     fetchSpy.mockResolvedValueOnce(json(probeView('ok'))); await click('connection-test')
     for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
-    await click('run'); await type('review', 'SYN-REVIEW'); await check('ack')
+    await click('run'); await type('review', 'SYN-REVIEW')
+    await check('key-check-ack')
     await type('appKey', 'SYN-KEY-2')
     expect(q('connection-mismatch')).toBeTruthy()
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
@@ -280,7 +424,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     vi.useFakeTimers()
     await mount(); await fillStep1(); await testOk()
     const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
-    await click('run'); await type('review', 'SYN-REVIEW'); await check('ack')
+    await click('run'); await type('review', 'SYN-REVIEW')
     fetchSpy.mockRejectedValueOnce(new TypeError('synthetic network loss'))
     fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_UNAVAILABLE'))
     await click('save-submit'); await flush()
@@ -393,6 +537,117 @@ describe('宜搭表单配置 — four operator steps', () => {
     await mountWithConnections([])
     await fillStep1()
     expect(absent('connection-save')).toBe(true)
+  })
+  it('#7092 two YiDa fields titled 数量: each ID shows its own column, key fields are confirmed by hand, the preview shows titles', async () => {
+    const twins = [...yidaFields.filter(field => field.fieldId !== 'numberField_qty'),
+      { fieldId: 'numberField_qtyA', label: '数量', componentName: 'NumberField', parentId: null },
+      { fieldId: 'numberField_qtyB', label: '数量', componentName: 'NumberField', parentId: null }]
+    await mount(); await fillStep1(); await testOk(twins)
+    // Same title twice: never auto-filled, and the operator picks by ID.
+    expect(q<HTMLSelectElement>('map-target-7').value).toBe('')
+    expect(q('map-name-0').textContent).toBe('对应宜搭字段：「项目号」 · 单行文本 · textField_proj（已核对）')
+    await choose('map-target-7', 'numberField_qtyA')
+    expect(q('map-name-7').textContent).toContain('「数量」 · 数字 · numberField_qtyA')
+    expect(q('map-flag-7-same-title').textContent).toContain('numberField_qtyB')
+    await choose('map-target-7', 'numberField_qtyB')
+    expect(q('map-name-7').textContent).toContain('numberField_qtyB')
+    expect(q('map-flag-7-same-title').textContent).toContain('numberField_qtyA')
+    await type('map-options-8', 'normal\nrush')
+    await click('run')
+    // The first row as YiDa receives it, under each field's YiDa title, keyed by ID.
+    expect(q('preview-sample').textContent).toContain('写进宜搭的样子')
+    expect(q('preview-sample-numberField_qtyB').textContent).toMatch(/^数量numberField_qtyB\S+数量$/u)
+    expect(q('preview-sample-textField_proj').textContent).toContain('项目号textField_proj')
+    expect(absent('preview-sample-numberField_qtyA')).toBe(true)
+    await type('review', 'SYN-REVIEW')
+    expect(q('key-check-quantity').textContent).toContain('请核对')
+    expect(q('key-check-projectNo').textContent).toContain('已核对')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
+    await check('key-check-ack')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    // Another choice withdraws the confirmation (and the preview).
+    await choose('map-target-7', 'numberField_qtyA')
+    expect(q<HTMLInputElement>('key-check-ack').checked).toBe(false)
+    expect(absent('preview-sample')).toBe(true)
+    // Another form: the IDs and their checks belong to the previous form.
+    await type('form-uuid', 'FORM-SYN-02')
+    expect(q<HTMLInputElement>('map-target-7').value).toBe('')
+    expect(absent('map-check-7')).toBe(true)
+    expect(absent('map-name-0')).toBe(true)
+  })
+})
+
+describe('宜搭表单配置 — key-field confirmation (issue #7092 review)', () => {
+  let app: VueApp<Element> | null = null
+  let root: HTMLDivElement | null = null
+  const fetchSpy = vi.fn()
+  beforeEach(() => { localStorage.setItem('auth_token', token); fetchSpy.mockReset(); vi.stubGlobal('fetch', fetchSpy) })
+  afterEach(() => { app?.unmount(); root?.remove(); app = null; root = null; vi.unstubAllGlobals(); vi.restoreAllMocks() })
+  function q<T extends HTMLElement = HTMLElement>(id: string): T {
+    const node = root?.querySelector<T>(`[data-testid="sp-yida-${id}"]`)
+    if (!node) throw new Error(`MISSING ${id}`)
+    return node
+  }
+  async function type(id: string, value: string) { const node = q<HTMLInputElement>(id); node.value = value; node.dispatchEvent(new Event('input')); await flush() }
+  async function choose(id: string, value: string) { const node = q<HTMLSelectElement>(id); node.value = value; node.dispatchEvent(new Event('change')); await flush() }
+  async function setBox(id: string, value: boolean) { const node = q<HTMLInputElement>(id); node.checked = value; node.dispatchEvent(new Event('change')); await flush() }
+  // 数量 is auto-matched (the only field titled exactly 数量), next to two look-alike number fields.
+  const lookAlikes = [...yidaFields, { fieldId: 'numberField_apply', label: '申请数量', componentName: 'NumberField', parentId: null },
+    { fieldId: 'numberField_total', label: '总数量', componentName: 'NumberField', parentId: null },
+    { fieldId: 'selectField_pri2', label: '紧急度', componentName: 'SelectField', parentId: null }]
+  async function readyToSave(fields = lookAlikes) {
+    fetchSpy.mockResolvedValueOnce(json(ready()))
+    root = document.createElement('div'); document.body.appendChild(root)
+    app = createApp(StockPreparationYidaPreviewPanel); app.mount(root); await flush()
+    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01'); await type('organization', 'SYN-ORG')
+    for (const [key, value] of Object.entries(secrets)) await type(key, value)
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'ok', fields })))
+    q<HTMLButtonElement>('connection-test').click(); await flush()
+    await type('map-options-8', 'normal\nrush')
+    q<HTMLButtonElement>('run').click(); await flush()
+    await type('review', 'SYN-REVIEW')
+  }
+
+  it('数量 on its exact-titled field still names 「申请数量」 and 「总数量」, and saving waits for the confirmation', async () => {
+    await readyToSave()
+    expect(q<HTMLSelectElement>('map-target-7').value).toBe('numberField_qty')
+    const flag = q('map-flag-7-similar-elsewhere').textContent ?? ''
+    for (const part of ['「申请数量」numberField_apply', '「总数量」numberField_total']) expect(flag).toContain(part)
+    expect(q('key-check-quantity').textContent).toContain('请核对')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    await setBox('key-check-ack', true)
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+  })
+
+  it('图号 mapped to 「父组件图号」 shows 请核对 on the 图号 row and asks for the confirmation', async () => {
+    // 「父图号」 is on the form too, so 父组件图号 can take it and 图号 can (wrongly) take 「父组件图号」.
+    await readyToSave([...lookAlikes, { fieldId: 'textField_parent2', label: '父图号', componentName: 'TextField', parentId: null }])
+    await choose('map-target-6', 'textField_parent2')
+    expect(q('key-check-componentCode').textContent).toContain('已核对')
+    await choose('map-target-1', 'textField_parent')
+    expect(q('map-flag-1-other-field-name').textContent).toContain('「父组件图号」的列选给「图号」')
+    expect(q('key-check-componentCode').textContent).toContain('请核对')
+    q<HTMLButtonElement>('run').click(); await flush()
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
+  })
+
+  it('any mapping change withdraws the confirmation: a key field\'s 宜搭里是必填, or the 优先级 field ID', async () => {
+    await readyToSave()
+    await setBox('key-check-ack', true)
+    expect(q<HTMLInputElement>('map-required-0').checked).toBe(true)
+    await setBox('map-required-0', false)
+    expect(q<HTMLInputElement>('key-check-ack').checked).toBe(false)
+    q<HTMLButtonElement>('run').click(); await flush()
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    await setBox('key-check-ack', true)
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    await choose('map-target-8', 'selectField_pri2')
+    expect(q<HTMLInputElement>('key-check-ack').checked).toBe(false)
+    q<HTMLButtonElement>('run').click(); await flush()
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
   })
 })
 

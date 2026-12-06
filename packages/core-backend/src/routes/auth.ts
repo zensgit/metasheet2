@@ -57,7 +57,7 @@ import type { AuthorizationInputTransactionRunner } from '../rbac/authorization-
 import { escapeLikePattern, visibleUserPredicate } from '../admin/user-visibility'
 import { activatePendingUser, type RegisteredActivationSession } from '../auth/user-activate'
 import { createUserSession, getUserSession, listUserSessions, revokeUserSession, touchUserSession } from '../auth/session-registry'
-import { revokeUserSessions } from '../auth/session-revocation'
+import { passwordChangeSessionIssuedAt, revokeUserSessions, type RevocationWatermark } from '../auth/session-revocation'
 import { readAuthenticatedSessionContext } from '../auth/security-action-proof'
 import {
   AdminGrantActorInputError,
@@ -782,6 +782,7 @@ async function issueAuthSessionToken(
   req: Request,
   options: {
     expectedAccessGeneration?: number
+    passwordChangeWatermark?: RevocationWatermark
     origin: ClosedExternalOrigin | null
     source?: DingTalkLoginSource
     requiresEmptyScope?: boolean
@@ -791,16 +792,21 @@ async function issueAuthSessionToken(
   const tokenUser = tenantId ? { ...user, tenantId } : user
   let token: string
   if (options.origin?.kind === 'password') {
+    const watermark = options.passwordChangeWatermark
+    if (!watermark) throw sessionChanged()
+    const issuedAt = await passwordChangeSessionIssuedAt(user.id, watermark)
+    if (issuedAt === null) throw sessionChanged()
     const sessionId = randomUUID()
-    const sessionOptions = {
-      sessionId, expectedAccessGeneration: options.expectedAccessGeneration, ipAddress: getClientIP(req),
+    const registered = await createUserSession(user.id, {
+      sessionId,
+      expectedAccessGeneration: options.expectedAccessGeneration,
+      expectedRevocation: watermark,
+      expiresAt: new Date(authService.sessionExpiresAt(issuedAt) * 1000).toISOString(),
+      ipAddress: getClientIP(req),
       userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
-    }
-    token = authService.createToken(tokenUser, { sid: sessionId, externalAuth: false })
-    const payload = authService.readTokenPayload(token)
-    if (payload?.exp && !await createUserSession(user.id, {
-      ...sessionOptions, expiresAt: new Date(payload.exp * 1000).toISOString(),
-    })) throw sessionChanged()
+    })
+    if (!registered) throw sessionChanged()
+    token = authService.createToken(tokenUser, { sid: sessionId, externalAuth: false, issuedAt })
   } else {
     const source = options.source
     if (!source || (source.connectionId && options.origin && options.origin.connectionId !== source.connectionId)) refuseDingTalkSource()
@@ -1267,21 +1273,23 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
         error: 'Password change is unavailable',
       })
     }
+    let passwordChangeWatermark: RevocationWatermark
     if (actorSchema === 'absent') {
-    await query(
-      `UPDATE users
-       SET password_hash = $1,
-           must_change_password = FALSE,
-           local_password_set = TRUE,
-           updated_at = NOW()
-       WHERE id = $2`,
-      [passwordHash, authenticated.user.id],
-    )
-
-    await revokeUserSessions(authenticated.user.id, {
-      updatedBy: authenticated.user.id,
-      reason: 'password-change-required-cleared',
-    })
+      await query(
+        `UPDATE users
+         SET password_hash = $1,
+             must_change_password = FALSE,
+             local_password_set = TRUE,
+             updated_at = NOW()
+         WHERE id = $2`,
+        [passwordHash, authenticated.user.id],
+      )
+      const revocation = await revokeUserSessions(authenticated.user.id, {
+        updatedBy: authenticated.user.id,
+        reason: 'password-change-required-cleared',
+      })
+      if (!revocation) throw sessionChanged()
+      passwordChangeWatermark = revocation.watermark
     } else {
       if (actorSession === null || actorSession.userId !== authenticated.user.id) {
         return res.status(401).json({
@@ -1289,10 +1297,11 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
           error: 'Invalid token',
         })
       }
-      await changeRequiredPasswordWithProvenance({
+      const change = await changeRequiredPasswordWithProvenance({
         session: actorSession,
         passwordHash,
       })
+      passwordChangeWatermark = change.watermark
     }
 
     const refreshedUser = {
@@ -1306,6 +1315,7 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
       req,
       {
         expectedAccessGeneration: Number(authenticated.user.access_generation ?? 0),
+        passwordChangeWatermark,
         origin: closedPasswordOrigin(),
       },
     )

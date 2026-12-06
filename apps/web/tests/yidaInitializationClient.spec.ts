@@ -250,7 +250,7 @@ describe('actual service guard-removal negative probes', () => {
       pending.resolve(json(ready())); await first; value.dispose()
     }
     await check(createYidaInitializationClient, false)
-    await check(memoryService("    if (pending) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')", ''), true)
+    await check(memoryService("    if (!independent && pending) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')", ''), true)
   })
   it('removing method-bound success status accepts a POST 200 response', async () => {
     const check = async (factory: typeof createYidaInitializationClient, accepts: boolean) => {
@@ -421,6 +421,8 @@ describe('Yida connection test client: optional form-definition read', () => {
     expect(Object.keys(body)).toEqual(['commandId', 'mode', 'material', 'form'])
     expect(body.form).toEqual(form)
     fetchSpy.mockResolvedValueOnce(json(initialized(false, true), 201)); await expect(value.initialize(payload())).resolves.toMatchObject({ status: 'initialized' })
+    expect(fetchSpy.mock.calls.map(([, init]) => new Headers(init.headers).get('X-MetaSheet-Yida-Form-Read-Version')))
+      .toEqual([null, '2', null])
   })
   it.each([
     ['missing formRead', (() => { const { formRead: _f, ...rest } = view({ outcome: 'ok', fields }); return rest })()],
@@ -430,9 +432,23 @@ describe('Yida connection test client: optional form-definition read', () => {
     ['field with a value', view({ outcome: 'ok', fields: [{ ...fields[0], value: 'SYN' }] })],
     ['duplicate field ID', view({ outcome: 'ok', fields: [fields[0], fields[0]] })],
     ['bad component name', view({ outcome: 'ok', fields: [{ ...fields[0], componentName: 'x y' }] })],
+    ['rejection on a timeout', view({ outcome: 'timeout', fields: [], rejection: { category: 'server_error', httpStatus: 500, code: null, subcode: null } })],
+    ['rejection with free text', view({ outcome: 'upstream_rejected', fields: [], rejection: { category: 'invalid_request', httpStatus: 400, code: 'user SYN not found', subcode: null } })],
+    ['rejection with an unknown category', view({ outcome: 'upstream_rejected', fields: [], rejection: { category: 'other', httpStatus: 400, code: null, subcode: null } })],
+    ['rejection with a message key', view({ outcome: 'upstream_rejected', fields: [], rejection: { category: 'invalid_request', httpStatus: 400, code: null, subcode: null, message: 'SYN' } })],
   ])('refuses a probe reply with %s', async (_name, reply) => {
     const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
     fetchSpy.mockResolvedValueOnce(json(reply)); await expect(value.testConnection(request())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+  })
+  it('issue #7062: parses the closed rejection of a refused read, and a reply without it still parses', async () => {
+    const rejection = { category: 'permission_denied', httpStatus: 403, code: 'Forbidden.AccessDenied', subcode: null }
+    let value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
+    fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'upstream_rejected', fields: [], rejection })))
+    await expect(value.testConnection(request())).resolves.toMatchObject({ formRead: { outcome: 'upstream_rejected', fields: [], rejection } })
+    value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
+    fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'upstream_rejected', fields: [] })))
+    const plain = await value.testConnection(request())
+    expect(plain.formRead).toEqual({ outcome: 'upstream_rejected', fields: [] })
   })
   it('a reply with formRead to a pair-only request is refused (no field list without asking)', async () => {
     const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
@@ -448,5 +464,61 @@ describe('Yida connection test client: optional form-definition read', () => {
     const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
     await expect(value.testConnection({ ...request(), form: bad as typeof form })).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT_INVALID' })
     expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Issue #7066 (refresh and continue): the setup-draft calls. Closed shapes both ways; independent of the request lock.
+describe('Yida setup drafts — client boundaries', () => {
+  const clients: ReturnType<typeof createYidaInitializationClient>[] = []
+  afterEach(() => { for (const client of clients.splice(0)) client.dispose() })
+  const client = () => { const value = createYidaInitializationClient(); clients.push(value); return value }
+  const content = () => ({ appType: 'APP_SYN', formUuid: 'FORM-SYN', organizationId: '', connectionId: '', mappingRows: [],
+    rowsText: '', allocationMode: 'original' as const, allocationProjectsText: '', reviewRef: '' })
+  const view = (draft: unknown) => ({ commandId: ids.command, draft })
+  it('needs an observed command; reads a draft, writes with the observed command and discards', async () => {
+    const value = client()
+    await expect(value.readDraft()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+    fetchSpy.mockResolvedValueOnce(json({ ...ready(), setupDraftsEnabled: true }))
+    expect((await value.observe()).setupDraftsEnabled).toBe(true)
+    fetchSpy.mockResolvedValueOnce(json(view({ version: 2, updatedAt: '2026-12-04T09:00:00.000Z', connectionDropped: false, content: content() })))
+    expect(await value.readDraft()).toMatchObject({ version: 2, content: content() })
+    fetchSpy.mockResolvedValueOnce(json({ commandId: ids.command, version: 3, updatedAt: '2026-12-04T09:00:01.000Z' }))
+    expect(await value.writeDraft({ expectedVersion: 2, content: content() })).toEqual({ version: 3, updatedAt: '2026-12-04T09:00:01.000Z' })
+    expect(fetchSpy.mock.calls[2][0]).toBe('/api/integration/yida-owner-send/initialization/draft')
+    expect(JSON.parse(fetchSpy.mock.calls[2][1].body as string)).toEqual({ commandId: ids.command, expectedVersion: 2, content: content() })
+    fetchSpy.mockResolvedValueOnce(json({ commandId: ids.command, discarded: true }))
+    await value.discardDraft()
+    expect(JSON.parse(fetchSpy.mock.calls[3][1].body as string)).toEqual({ commandId: ids.command })
+  })
+  it('refuses to send a credential-shaped key and refuses one in a reply', async () => {
+    const value = client()
+    fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
+    await expect(value.writeDraft({ expectedVersion: 0, content: { ...content(), appSecret: 'SYN-SECRET' } as never }))
+      .rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT_INVALID' })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    fetchSpy.mockResolvedValueOnce(json(view({ version: 1, updatedAt: '2026-12-04T09:00:00.000Z', connectionDropped: false,
+      content: { ...content(), systemToken: 'SYN-TOKEN' } })))
+    await expect(value.readDraft()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+    fetchSpy.mockResolvedValueOnce(json({ commandId: ids.other, draft: null }))
+    await expect(value.readDraft()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+  })
+  it('an autosave neither waits for nor blocks an operator request in flight', async () => {
+    const value = client()
+    fetchSpy.mockResolvedValueOnce(json(ready(false, true))); await value.observe()
+    const probe = deferred<Response>(); fetchSpy.mockReturnValueOnce(probe.promise)
+    const test = value.testConnection({ commandId: ids.command, mode: 'candidate', material: { appKey: 'SYN-KEY', appSecret: 'SYN-SECRET' } })
+    fetchSpy.mockResolvedValueOnce(json({ commandId: ids.command, version: 1, updatedAt: '2026-12-04T09:00:01.000Z' }))
+    await expect(value.writeDraft({ expectedVersion: 0, content: content() })).resolves.toMatchObject({ version: 1 })
+    probe.resolve(json({ commandId: ids.command, mode: 'candidate', outcome: 'ok', tokenIssued: true, tokenRetained: false,
+      externalWriteAttempted: false, canSend: false }))
+    await expect(test).resolves.toMatchObject({ outcome: 'ok' })
+  })
+  it('a DENIED draft reply ends the session like any other owner refusal', async () => {
+    const onInvalidated = vi.fn()
+    const value = createYidaInitializationClient({ onInvalidated }); clients.push(value)
+    fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
+    fetchSpy.mockResolvedValueOnce(error('YIDA_SETUP_DRAFT_DENIED', 403))
+    await expect(value.readDraft()).rejects.toMatchObject({ code: 'YIDA_SETUP_DRAFT_DENIED' })
+    expect(onInvalidated).toHaveBeenCalledWith('YIDA_SETUP_DRAFT_DENIED')
   })
 })

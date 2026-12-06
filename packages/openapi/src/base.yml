@@ -1386,6 +1386,22 @@ components:
     AttendanceRecord:
       type: object
       properties:
+        approvedPunchCorrections:
+          type: array
+          description: Approved punch requests for this employee and work date in the records and calendar views. Requested times are historical and may differ from the current effective punches.
+          items:
+            type: object
+            required: [requestId, requestType, requestedInAt, requestedOutAt]
+            properties:
+              requestId: { type: string, format: uuid }
+              requestType: { type: string, enum: [missed_check_in, missed_check_out, time_correction] }
+              requestedInAt: { type: string, format: date-time, nullable: true }
+              requestedOutAt: { type: string, format: date-time, nullable: true }
+        latestManualResultEditId:
+          type: string
+          format: uuid
+          nullable: true
+          description: ID of the most recent administrator result edit for this record, when available in the records and calendar views.
         attendanceTimeContext: { $ref: '#/components/schemas/AttendanceStoredTimeContext' }
         timezone_source: { type: string, enum: [system_default, trip, employee_override, calculation_group, legacy_record] }
         id:

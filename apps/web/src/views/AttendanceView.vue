@@ -198,6 +198,7 @@
         :punch-outdoor-note-draft="punchOutdoorNoteDraft"
         :workbench-status-description="activeWorkbenchStatusDescription"
         :workbench-record-status="workbenchRecordStatus"
+        :workbench-adjustment-label="todayAttendanceRecord ? recordAdjustmentLabel(todayAttendanceRecord) : ''"
         :workbench-focus-date-label="workbenchFocusDateLabel"
         :workbench-work-minutes="workbenchWorkMinutes"
         :workbench-late-early-label="activeWorkbenchLateEarlyLabel"
@@ -255,6 +256,7 @@
         @self-service-action="runSelfServiceAction"
         @change-balance-leave-type="handleChangeSelfBalanceLeaveType"
         @open-balance-trace="handleOpenSelfBalanceTrace"
+        @retry-self-rules="retrySelfAttendanceRules"
       >
         <template #afterCommon>
           <AttendanceEmployeeLeaveRequestCard
@@ -818,7 +820,7 @@
               </small>
             </label>
             <p v-if="recordRequestPrefill" class="attendance__field-hint attendance__field--full" data-record-request-time-policy>
-              {{ tr('Times use the frozen target shift timezone. Unchanged times retain the original instant; edited repeated times require an offset choice.', '时间按冻结的目标班次时区显示。未修改的时间保留原始时刻；修改后的重复时间需要选择偏移。') }}
+              {{ tr('Times use the frozen attendance timezone. Unchanged times retain the original instant; edited repeated times require an offset choice.', '时间按冻结的考勤时区显示。未修改的时间保留原始时刻；修改后的重复时间需要选择偏移。') }}
             </p>
             <label v-if="isLeaveOrOvertimeRequest" class="attendance__field" for="attendance-request-minutes">
               <span>{{ tr('Duration (min)', '时长（分钟）') }}</span>
@@ -898,8 +900,19 @@
                   <span>{{ requestDecisionCommentLabel(item) }}: {{ requestDecisionCommentText(item) }}</span>
                 </div>
                 <div class="attendance__request-meta">
-                  <span>{{ tr('In', '入') }}: {{ formatDateTime(item.requested_in_at) }}</span>
-                  <span>{{ tr('Out', '出') }}: {{ formatDateTime(item.requested_out_at) }}</span>
+                  <span data-attendance-request-in>{{ tr('In', '入') }}: {{ formatRequestInstant(item.requested_in_at) }}</span>
+                  <span data-attendance-request-out>{{ tr('Out', '出') }}: {{ formatRequestInstant(item.requested_out_at) }}</span>
+                </div>
+                <div
+                  v-if="attendanceRequestDecisionTimes(item).length"
+                  class="attendance__request-meta"
+                  data-attendance-request-decision-times
+                >
+                  <span
+                    v-for="decision in attendanceRequestDecisionTimes(item)"
+                    :key="decision.kind"
+                    :data-attendance-request-decision="decision.kind"
+                  >{{ requestDecisionTimeLabel(decision.kind) }}: {{ formatRequestInstant(decision.at) }}</span>
                 </div>
                 <div class="attendance__request-actions" v-if="item.status === 'pending'">
                   <button v-if="!isFocusedAttendanceRequest(item)" class="attendance__btn" @click="cancelRequest(item.id, item.request_type)">{{ tr('Cancel', '取消') }}</button>
@@ -1346,6 +1359,10 @@
                     :title="recordReportCellTitle(record, column)"
                   >
                     {{ recordReportCellText(record, column) }}
+                    <small
+                      v-if="column.code === 'attendance_result' && !column.formulaEnabled && recordAdjustmentLabel(record)"
+                      class="attendance__field-hint attendance__record-adjustment"
+                    >{{ recordAdjustmentLabel(record) }}</small>
                   </td>
                   <td class="attendance__table-actions">
                     <button
@@ -1367,6 +1384,31 @@
                 </tr>
                 <tr v-if="expandedRecordId === record.id" class="attendance__table-row--meta">
                   <td :colspan="recordsTableColumnCount">
+                    <div v-if="recordAdjustmentLabel(record)" class="attendance__record-adjustments">
+                      <strong>{{ tr('Effective punches', '当前有效打卡') }}</strong>
+                      <div>
+                        {{ tr('Check-in', '上班') }} {{ formatDateTime(record.first_in_at, attendanceRecordTimezone(record)) }}
+                        · {{ tr('Check-out', '下班') }} {{ formatDateTime(record.last_out_at, attendanceRecordTimezone(record)) }}
+                      </div>
+                      <p v-if="latestManualEditId(record)">
+                        {{ tr('Latest administrator result edit', '最近一次管理员更正') }} · {{ latestManualEditId(record) }}
+                      </p>
+                      <template v-if="record.approvedPunchCorrections?.length">
+                        <strong>{{ tr('Approved punch requests', '已批准的补卡申请') }}</strong>
+                        <ul>
+                          <li v-for="correction in record.approvedPunchCorrections" :key="correction.requestId">
+                            {{ formatRequestType(correction.requestType) }} · {{ correction.requestId }}
+                            <span v-if="correction.requestedInAt">
+                              · {{ tr('Requested check-in', '申请上班时间') }} {{ formatDateTime(correction.requestedInAt, attendanceRecordTimezone(record)) }}
+                            </span>
+                            <span v-if="correction.requestedOutAt">
+                              · {{ tr('Requested check-out', '申请下班时间') }} {{ formatDateTime(correction.requestedOutAt, attendanceRecordTimezone(record)) }}
+                            </span>
+                          </li>
+                        </ul>
+                      </template>
+                      <strong>{{ tr('Raw punch events', '原始打卡事件') }}</strong>
+                    </div>
                     <div v-if="recordTimelineLoadingId === record.id" class="attendance__empty">
                       {{ tr('Loading raw punch timeline...', '正在加载原始打卡时间线...') }}
                     </div>
@@ -2814,7 +2856,7 @@
               <h4>{{ tr('Settings', '设置') }}</h4>
               <div class="attendance__form-stack">
               <section class="attendance__form-card">
-                <AttendanceTimezonePolicyPanel :tr="tr" />
+                <AttendanceTimezonePolicyPanel :tr="tr" @saved="onAttendanceTimezonePolicySaved" />
               </section>
               <section class="attendance__form-card">
                 <h5>{{ tr('Auto absence', '自动缺勤') }}</h5>
@@ -4310,7 +4352,11 @@
                     v-model="ruleForm.timezone"
                     :options="timezoneOptions"
                   />
-                  <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ ruleTimezoneLabel }}</small>
+                  <small
+                    class="attendance__field-hint"
+                    data-attendance-default-rule-source
+                    :data-source="ruleSavedState?.source ?? (ruleLoadFailed ? 'load-failed' : 'unread')"
+                  >{{ ruleTimezoneStatus }}</small>
                 </label>
                 <label class="attendance__field" for="attendance-rule-start">
                   <span>{{ tr('Work start', '上班时间') }}</span>
@@ -5243,7 +5289,12 @@
                            also the flagged-off W7 group-effective-facts resolver, which explicitly
                            treats group timezone as new policy the legacy per-user path never had).
                            The prior copy claimed the opposite and would have taught an admin fixing a
-                           mistyped timezone that they were about to corrupt historical calculations. -->
+                           mistyped timezone that they were about to corrupt historical calculations.
+                           #7072: superseded. The timezone runtime now resolves one effective zone per
+                           day (attendance-timezone-policy.cjs resolveAttendanceTimezone: multi-timezone
+                           off -> system default; on -> trip > employee override > group zone, if set >
+                           system default) and replaces the shift's own zone with it
+                           (attendance-timezone-runtime.cjs). The hint below states that precedence. -->
                       <label class="attendance__field" for="attendance-group-timezone">
                         <span>{{ tr('Timezone', '时区') }}</span>
                         <AttendanceTimezoneSelect
@@ -5254,7 +5305,7 @@
                         />
                         <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ attendanceGroupTimezoneLabel }}</small>
                         <small v-if="attendanceGroupEditingId" class="attendance__field-hint" data-attendance-group-timezone-change-warning>
-                          {{ tr('This is stored as group policy. Shift and punch calculations use each shift\'s own timezone (or the default rule\'s), not this value — changing it here does not retime existing shifts.', '此项仅作为考勤组策略保存。打卡与工时计算使用各班次（或默认规则）自身的时区，不使用此值——在此修改不会重新计算已有排班的工时。') }}
+                          {{ tr('With multiple timezones off, attendance uses the system default timezone and this value is not used. With them on, employees whose calculation-group membership that day is this group are calculated in this timezone unless an approved business trip or the employee\'s own timezone takes precedence; employees without such a membership, or a group with no timezone, use the system default. The effective timezone replaces each shift\'s own timezone. Days already recorded keep the timezone they saved.', '未启用多时区时，考勤使用系统默认时区，不使用此值。启用后，当天核算组成员关系归属本组的员工按此时区计算，已批准出差或员工时区配置优先；没有核算组成员关系的员工，或考勤组未设时区时，用系统默认时区。生效的考勤时区会替换班次自身的时区。已记录的日期保留当时保存的时区。') }}
                         </small>
                       </label>
                       <label class="attendance__field" for="attendance-group-rule-set">
@@ -9497,6 +9548,14 @@
                     >
                       {{ item.calendar.label || (item.calendar.isWorkingDay === false ? tr('Rest day', '休息日') : tr('Working day', '工作日')) }}
                     </span>
+                    <small
+                      v-if="shiftAssignmentTimezoneLine(item.date)"
+                      class="attendance__field-hint attendance__shift-assignment-timezone"
+                      data-shift-assignment-timezone
+                      :data-shift-assignment-timezone-state="shiftAssignmentTimezoneLine(item.date)?.state"
+                    >
+                      {{ shiftAssignmentTimezoneLine(item.date)?.label }}
+                    </small>
                   </li>
                 </ol>
                 <small
@@ -10568,6 +10627,11 @@ import {
   type EmployeeQuickActionIcons,
 } from './attendance/attendanceEmployeeWorkspaceCommonIcons'
 import { useAttendanceAdminConfig } from './attendance/useAttendanceAdminConfig'
+import {
+  attendanceDefaultRuleTimezoneStatus,
+  classifyAttendanceDefaultRule,
+  type AttendanceDefaultRuleState,
+} from './attendance/attendanceDefaultRuleSource'
 import { resolveAttendanceOverviewAttention } from './attendance/attendanceOverviewPriority'
 import {
   buildCalendarPolicyOverrideDiagnostics,
@@ -10766,6 +10830,11 @@ import {
 } from './attendance/halfDayLeaveHelper'
 import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from './attendance/rulesMeContract'
 import { canReviewAttendanceRequestRow } from './attendance/attendanceRequestReviewEntitlement'
+import {
+  attendanceRequestDecisionTimes,
+  formatAttendanceDecisionInstant,
+  type AttendanceRequestDecisionKind,
+} from './attendance/attendanceRequestDecisionTime'
 import { shouldRevealOverviewRequestTools } from './attendance/attendanceOverviewRequestReveal'
 import { usePlugins } from '../composables/usePlugins'
 import { apiFetch as sendApiFetch } from '../utils/api'
@@ -10791,10 +10860,16 @@ import {
   applyAdminPageContentSearch,
   clearAdminPageContentSearch,
 } from './attendance/adminPageContentSearch'
-import { presentRecordInstantClock, presentRecordReportCell } from './attendance/recordReportPresentation'
+import { formatRecordWorkMinutes, presentRecordInstantClock, presentRecordReportCell } from './attendance/recordReportPresentation'
 import { createAttendanceServerClock, ATTENDANCE_CLOCK_RESAMPLE_MS } from './attendance/attendanceServerClock'
 import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './attendance/attendanceCurrentTimeContext'
-import { attendanceDayTimezoneLabel, parseAttendanceDayTimeContext, type AttendanceDayTimeContext } from './attendance/attendanceDayTimeContext'
+import {
+  attendanceDayTimezoneLabel,
+  attendanceShiftVsDayTimezoneLabel,
+  parseAttendanceDayTimeContext,
+  sameAttendanceTimezone,
+  type AttendanceDayTimeContext,
+} from './attendance/attendanceDayTimeContext'
 
 type AttendancePageMode = 'overview' | 'reports' | 'admin'
 type ProvisionRole = AttendanceProvisionRole
@@ -10971,6 +11046,13 @@ interface AttendanceRecord {
   early_leave_minutes: number
   status: string
   is_workday?: boolean
+  latestManualResultEditId?: string | null
+  approvedPunchCorrections?: Array<{
+    requestId: string
+    requestType: 'missed_check_in' | 'missed_check_out' | 'time_correction'
+    requestedInAt: string | null
+    requestedOutAt: string | null
+  }>
   meta?: Record<string, any>
   report_values?: Record<string, unknown>
   reportValues?: Record<string, unknown>
@@ -11140,6 +11222,10 @@ interface AttendanceRequest {
   reason?: string | null
   status: string
   metadata?: Record<string, any>
+  // Raw row column (the list API spreads the row): the last terminal transition's instant. The
+  // decision time shown in the list comes from attendanceRequestDecisionTimes(), which prefers
+  // metadata.resolution.resolvedAt because cancelling overwrites this column.
+  resolved_at?: string | null
   // Navigability audit fix 2: the backend's `mapAttendanceRequestRow` spreads the raw
   // `attendance_requests` row (`{ ...row }`) before shaping the response, so `user_id` has always
   // been present on the wire — just not previously declared here. Used to decide row-level
@@ -12396,10 +12482,24 @@ onUnmounted(() => {
   window.removeEventListener('pageshow', onClockPageShow)
   invalidateServerClock()
 })
+// Issue #7080: a foreground rules/me read clears the snapshot and clock before
+// it starts, and the corrective asOf leg clears it between legs. While such a
+// read is in flight with nothing published yet, the overview shows a loading
+// state instead of the 「不可用」 copy. Background resamples keep their snapshot,
+// so an expired value during a background read still reads as unavailable, and
+// a failed read (selfRulesLoading released) falls back to the unavailable copy
+// plus the readable reason in the rules card. After a failure, background
+// resamples keep that unavailable state (a persistent 422 such as #6395 must not
+// flip back to loading every minute) until a foreground read starts again.
+const heroClockLoading = computed(() =>
+  selfRulesLoading.value && !selfRulesSnapshot.value && !selfRulesFailedSinceForeground.value)
+const heroClockLoadingText = computed(() => tr('Loading attendance info…', '正在加载考勤信息…'))
 const heroClockTimezone = computed(() => {
   const zone = resolvedAttendanceTimezone.value
   const context = currentTimeContext.value
-  if (!zone || !context) return tr('Attendance timezone unavailable', '考勤时区不可用')
+  if (!zone || !context) {
+    return heroClockLoading.value ? heroClockLoadingText.value : tr('Attendance timezone unavailable', '考勤时区不可用')
+  }
   const sources = {
     system_default: tr('System default', '系统默认'),
     trip: tr('Approved business trip', '已批准出差'),
@@ -12411,14 +12511,16 @@ const heroClockTimezone = computed(() => {
   return boundary ? label + ' · ' + tr(`Refresh at ${boundary}`, `生效边界：${boundary}`) : label
 })
 const heroClockTime = computed(() => {
-  return formatAttendanceClockTime(heroClockNow.value, resolvedAttendanceTimezone.value, true) ?? tr('Server time unavailable', '服务器时间不可用')
+  return formatAttendanceClockTime(heroClockNow.value, resolvedAttendanceTimezone.value, true)
+    ?? (heroClockLoading.value ? '--:--:--' : tr('Server time unavailable', '服务器时间不可用'))
 })
 const heroClockDate = computed(() => {
   const now = heroClockNow.value
   const weekdayLocale = isZh.value ? 'zh-CN' : 'en-US'
   const dateKey = formatAttendanceDateKey(now, resolvedAttendanceTimezone.value)
   const weekday = formatAttendanceWeekday(now, weekdayLocale, resolvedAttendanceTimezone.value)
-  return dateKey && weekday ? `${dateKey} · ${weekday}` : tr('Server date unavailable', '服务器日期不可用')
+  if (dateKey && weekday) return `${dateKey} · ${weekday}`
+  return heroClockLoading.value ? heroClockLoadingText.value : tr('Server date unavailable', '服务器日期不可用')
 })
 // Punch outcome clarity (frontend-only, 2026-07-05 design-lock, G2): inline
 // outdoor-punch note retry state. See
@@ -12736,7 +12838,9 @@ const overviewTimezoneLabel = computed(() => {
     ? displayTimezone(resolvedAttendanceTimezone.value)
     : showReports.value
       ? tr('Report record timezone unavailable', '报告记录时区不可用')
-      : tr('Rule timezone unavailable', '规则时区不可用')
+      : heroClockLoading.value
+        ? heroClockLoadingText.value
+        : tr('Rule timezone unavailable', '规则时区不可用')
 })
 const overviewRefreshTimezoneContextHint = computed(() =>
   `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
@@ -12775,7 +12879,15 @@ const recordsTimezoneContextHint = computed(() =>
   `${tr('Records timezone context', '记录时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 const holidaySyncAutoTimezoneLabel = computed(() => displayTimezone(settingsForm.holidaySyncAutoTimezone))
-const ruleTimezoneLabel = computed(() => displayTimezone(ruleForm.timezone))
+// What the server holds for the default rule, not the zone currently picked in the form.
+const ruleSavedState = ref<AttendanceDefaultRuleState | null>(null)
+const ruleLoadFailed = ref(false)
+const ruleTimezoneStatus = computed(() => attendanceDefaultRuleTimezoneStatus(
+  ruleSavedState.value,
+  ruleLoadFailed.value,
+  displayTimezone,
+  tr,
+))
 const attendanceGroupTimezoneLabel = computed(() => displayTimezone(attendanceGroupForm.timezone))
 const importTimezoneLabel = computed(() => displayTimezone(importForm.timezone))
 const importGroupTimezoneLabel = computed(() =>
@@ -13836,7 +13948,12 @@ let loadedHistoryScope: AttendanceHistoryScope | null = null
 let historyRecordsLoadVersion = 0
 const todayStateHint = computed(() => {
   if (attendanceSessionStale.value) return tr('Reload to load today’s status.', '请重新加载页面以获取今日状态。')
-  if (!todayWorkDateKey.value) return tr('Today’s status unavailable: rule timezone unavailable.', '今日状态不可用：规则时区不可用。')
+  if (!todayWorkDateKey.value) {
+    // Issue #7080: keep the hint non-empty while loading; it gates today's record and punch emphasis.
+    return heroClockLoading.value
+      ? tr('Loading today’s status…', '正在加载今日状态…')
+      : tr('Today’s status unavailable: rule timezone unavailable.', '今日状态不可用：规则时区不可用。')
+  }
   if (todayRecordState.value === 'error') return tr('Unable to load today’s status. Refresh to retry.', '无法加载今日状态，请刷新重试。')
   if (todayRecordState.value !== 'ready' || loadedTodayDate.value !== todayWorkDateKey.value) {
     return tr('Loading today’s status…', '正在加载今日状态…')
@@ -16729,6 +16846,9 @@ async function loadEffectiveCalendarForShiftAssignment(
   if (shiftAssignmentEffectiveCalendarCacheKey === cacheKey) return
   shiftAssignmentEffectiveCalendarCacheKey = cacheKey
   const loadVersion = ++shiftAssignmentEffectiveCalendarLoadVersion
+  // A previous employee's per-day zones must never show under the newly picked one.
+  shiftAssignmentDayTimeContexts.value = new Map()
+  shiftAssignmentDayTimeContextStatus.value = 'loading'
   try {
     const result = await fetchEffectiveCalendar({
       from,
@@ -16741,10 +16861,16 @@ async function loadEffectiveCalendarForShiftAssignment(
     shiftAssignmentEffectiveCalendarChips.value = items
       .filter(isCalendarEffectiveItemNoteworthy)
       .map(effectiveCalendarItemToChip)
+    shiftAssignmentDayTimeContexts.value = new Map(items.map(item => [
+      item.date, parseAttendanceDayTimeContext(item.attendanceTimeContext, item.date),
+    ]))
+    shiftAssignmentDayTimeContextStatus.value = 'ready'
   } catch (error) {
     if (!attendanceSessionGuard.isCurrent()) return
     if (loadVersion === shiftAssignmentEffectiveCalendarLoadVersion) {
       shiftAssignmentEffectiveCalendarChips.value = []
+      shiftAssignmentDayTimeContexts.value = new Map()
+      shiftAssignmentDayTimeContextStatus.value = 'failed'
       shiftAssignmentEffectiveCalendarCacheKey = null
     }
     if (error instanceof EffectiveCalendarFetchError) {
@@ -16804,6 +16930,8 @@ const calendarDays = computed<CalendarDay[]>(() => {
     if (calendarDayTimeContexts.value.has(key)) {
       tooltip += '\n' + attendanceDayTimezoneLabel(calendarDayTimeContexts.value.get(key) ?? null, isZh.value)
     }
+    const adjustmentLabel = record && recordAdjustmentLabel(record)
+    if (adjustmentLabel) tooltip += '\n' + adjustmentLabel
     return {
       key,
       day: date.getDate(),
@@ -17217,6 +17345,19 @@ const temporaryAssignmentForm = reactive({
 const shiftAssignmentEffectiveCalendarChips = ref<CalendarEffectiveChip[]>([])
 let shiftAssignmentEffectiveCalendarCacheKey: string | null = null
 let shiftAssignmentEffectiveCalendarLoadVersion = 0
+// #7072: the zone that governs each previewed day, exactly as the effective calendar returns it.
+const shiftAssignmentDayTimeContexts = ref<Map<string, AttendanceDayTimeContext | null>>(new Map())
+const shiftAssignmentDayTimeContextStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+
+function shiftAssignmentTimezoneLine(date: string): { label: string; state: 'same' | 'different' | 'unavailable' } | null {
+  if (!assignmentForm.userId.trim()) return null
+  const status = shiftAssignmentDayTimeContextStatus.value
+  if (status !== 'ready' && status !== 'failed') return null
+  const shiftZone = shifts.value.find(shift => shift.id === assignmentForm.shiftId.trim())?.timezone ?? null
+  const context = status === 'ready' ? (shiftAssignmentDayTimeContexts.value.get(date) ?? null) : null
+  const state = !context ? 'unavailable' : sameAttendanceTimezone(shiftZone, context.effectiveTimezone) ? 'same' : 'different'
+  return { label: attendanceShiftVsDayTimezoneLabel(shiftZone, context, isZh.value, date), state }
+}
 
 const shiftAssignmentPreviewBase = computed(() => buildAttendanceShiftAssignmentPreview({
   shiftId: assignmentForm.shiftId,
@@ -17256,8 +17397,18 @@ const shiftAssignmentEffectiveCalendarRange = computed(() => {
   return { userId, from: first.date, to: last.date }
 })
 
+// A confirmed timezone-policy save can change every day's effective zone (e.g. multi-timezone on),
+// so the cached preview read is dropped and the current preview is read again.
+function onAttendanceTimezonePolicySaved(): void {
+  shiftAssignmentEffectiveCalendarCacheKey = null
+  const range = shiftAssignmentEffectiveCalendarRange.value
+  if (range) void loadEffectiveCalendarForShiftAssignment(range)
+}
+
 watch(shiftAssignmentEffectiveCalendarRange, (range) => {
   if (!range) {
+    // Retire any in-flight read so a late response cannot repaint a cleared preview.
+    shiftAssignmentEffectiveCalendarLoadVersion += 1
     shiftAssignmentEffectiveCalendarChips.value = []
     shiftAssignmentEffectiveCalendarCacheKey = null
     return
@@ -17853,6 +18004,21 @@ function formatRequestType(value: string): string {
   return map[value] ?? value
 }
 
+function latestManualEditId(record: AttendanceRecord): string | undefined {
+  const id = record.latestManualResultEditId === undefined
+    ? record.meta?.manual_result_edit?.auditId
+    : record.latestManualResultEditId
+  return typeof id === 'string' && id.trim() ? id : undefined
+}
+
+function recordAdjustmentLabel(record: AttendanceRecord): string {
+  const types = [...new Set(record.approvedPunchCorrections?.map(item => formatRequestType(item.requestType)))]
+  const labels: string[] = []
+  if (types.length) labels.push(tr(`Approved requests (${types.join(', ')})`, `已批准申请（${types.join('、')}）`))
+  if (latestManualEditId(record)) labels.push(tr('Administrator edit history', '管理员更正记录'))
+  return labels.join(' · ')
+}
+
 function formatShiftSwapCounterpartyStatus(value: string | null | undefined): string {
   const normalized = String(value || '').trim().toLowerCase()
   if (normalized === 'accepted') return tr('Counterparty accepted', '对方已同意')
@@ -17862,8 +18028,8 @@ function formatShiftSwapCounterpartyStatus(value: string | null | undefined): st
 
 function selfServiceRequestSubtitle(item: AttendanceRequest): string {
   const pieces = [
-    item.requested_in_at ? `${tr('In', '入')}: ${formatDateTime(item.requested_in_at)}` : '',
-    item.requested_out_at ? `${tr('Out', '出')}: ${formatDateTime(item.requested_out_at)}` : '',
+    item.requested_in_at ? `${tr('In', '入')}: ${formatRequestInstant(item.requested_in_at)}` : '',
+    item.requested_out_at ? `${tr('Out', '出')}: ${formatRequestInstant(item.requested_out_at)}` : '',
   ].filter(Boolean)
   if (pieces.length > 0) return pieces.join(' · ')
   return tr('No explicit time range', '没有显式时间段')
@@ -17888,6 +18054,27 @@ function requestDecisionCommentText(item: AttendanceRequest): string {
       ?? metadata.rejection_comment
       ?? metadata.rejectComment
   )
+}
+
+function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
+  switch (kind) {
+    case 'approved': return tr('Approved at', '审批通过时间')
+    case 'rejected': return tr('Rejected at', '驳回时间')
+    case 'revoked': return tr('Revoked at', '撤销时间')
+    default: return tr('Cancelled at', '取消时间')
+  }
+}
+
+// Request instants (In/Out and decision times) carry the offset they are shown in, as on the
+// approval pages: inside a fall-back hour two instants an hour apart read the same wall time and
+// differ only by the offset. Same zone choice as formatDateTime: the attendance zone on the
+// overview/report surfaces, else the browser zone; no attendance zone there means no time, as
+// formatDateTime does.
+function formatRequestInstant(value: string | null | undefined): string {
+  if (!value) return '--'
+  if (!showOverview.value && !showReports.value) return formatAttendanceDecisionInstant(value, locale.value) ?? '--'
+  const zone = resolvedAttendanceTimezone.value
+  return zone ? formatAttendanceDecisionInstant(value, locale.value, zone) ?? '--' : '--'
 }
 
 function requestDecisionCommentLabel(item: AttendanceRequest): string {
@@ -18079,7 +18266,7 @@ async function applyRecordRequestPrefill(draft: AttendanceRecordRequestPrefill):
   const target = requestTimezone.target.value
   if (!target || target.workDate !== draft.workDate || !requestTimezone.ready.value
     || !attendanceSessionGuard.isCurrent()) {
-    setStatus(tr('Target shift timezone could not be confirmed.', '无法确认目标班次时区。'), 'error')
+    setStatus(tr('Attendance timezone could not be confirmed.', '无法确认考勤时区。'), 'error')
     return
   }
   requestForm.requestedInAt = formatRecordRequestTime(draft.requestedInAt, target.timezone)
@@ -19058,7 +19245,7 @@ function formatRecordReportCell(record: AttendanceRecord, field: AttendanceRecor
     case 'rest_days':
       return isWorkday ? '0' : '1'
     case 'work_duration':
-      return formatRecordMinutes(record.work_minutes)
+      return formatRecordWorkMinutes(record.work_minutes)
     case 'business_trip_duration':
       return formatRecordMinutes(recordMetaMinutes(record, ['business_trip_minutes', 'businessTripMinutes', 'businessTripDuration']))
     case 'outing_duration':
@@ -24023,7 +24210,7 @@ function validateRequestForm(): string | null {
   const hasOut = Boolean(requestForm.requestedOutAt)
 
   const times = recordRequestTimes()
-  if (!times) return tr('Confirm the target shift timezone and any repeated time offset; skipped local times are unavailable.', '请确认目标班次时区及重复时间的偏移；不存在的当地时间不可用。')
+  if (!times) return tr('Confirm the attendance timezone and any repeated time offset; skipped local times are unavailable.', '请确认考勤时区及重复时间的偏移；不存在的当地时间不可用。')
   if (hasIn && hasOut) {
     const inTime = new Date(times.requestedInAt).getTime()
     const outTime = new Date(times.requestedOutAt).getTime()
@@ -26007,7 +26194,8 @@ async function syncHolidaysForYears(years: number[]) {
 async function loadRule() {
   ruleLoading.value = true
   try {
-    const query = buildQuery({ orgId: normalizedOrgId() })
+    const requestedOrgId = normalizedOrgId()
+    const query = buildQuery({ orgId: requestedOrgId })
     const response = await apiFetchWithTimeout(`/api/attendance/rules/default?${query.toString()}`, {}, ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS)
     const data = await response.json()
     if (!response.ok || !data.ok) {
@@ -26022,7 +26210,11 @@ async function loadRule() {
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? 10
     ruleForm.roundingMinutes = rule.roundingMinutes ?? 5
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : '1,2,3,4,5'
+    ruleSavedState.value = classifyAttendanceDefaultRule(rule, requestedOrgId)
+    ruleLoadFailed.value = false
   } catch (error: any) {
+    ruleSavedState.value = null
+    ruleLoadFailed.value = true
     setStatusFromError(error, tr('Failed to load rule', '加载规则失败'), 'admin')
   } finally {
     ruleLoading.value = false
@@ -26053,6 +26245,10 @@ async function saveRule() {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
+      // The line under the timezone field sends admins here to save a default rule; a known
+      // timezone refusal (e.g. upgrade prerequisites) says why instead of a bare "failed".
+      const timezoneRefusal = attendanceTimezoneErrorMessage(data?.error?.code, tr)
+      if (timezoneRefusal) throw new Error(timezoneRefusal)
       throw createApiError(response, data, tr('Failed to save rule', '保存规则失败'))
     }
     const rule: AttendanceRule = data.data
@@ -26064,6 +26260,10 @@ async function saveRule() {
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? ruleForm.earlyGraceMinutes
     ruleForm.roundingMinutes = rule.roundingMinutes ?? ruleForm.roundingMinutes
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : ruleForm.workingDays
+    // The PUT writes and returns this organization's own row, so it is the saved rule even when
+    // the page has no organization hint (where a GET answer would stay unconfirmed).
+    ruleSavedState.value = classifyAttendanceDefaultRule(rule, payload.orgId ?? rule.orgId)
+    ruleLoadFailed.value = false
     setStatus(tr('Rule updated.', '规则已更新。'))
   } catch (error: any) {
     setStatusFromError(error, tr('Failed to save rule', '保存规则失败'), 'save-rule')
@@ -26217,6 +26417,12 @@ const selfRulesData = computed(() => {
 })
 const selfRulesLoading = ref(false)
 const selfRulesError = ref<string | null>(null)
+// Issue #7080: display-only; see heroClockLoading.
+const selfRulesFailedSinceForeground = ref(false)
+let selfRulesRoundStartedAt = 0
+function selfRulesUnavailableMessage(): string {
+  return tr('Server time or today’s attendance rules unavailable. Refresh to try again; punch availability must be confirmed by the server.', '服务器时间或今日考勤规则不可用，请刷新重试；能否打卡需由服务器确认。')
+}
 const selfRulesHasData = computed(() => selfRulesData.value !== null)
 
 function summarizeSelfRulesGroups(groups: AttendanceSelfRulesGroupSummary[] | undefined, emptyLabel: string): string {
@@ -26477,9 +26683,18 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
     selfRulesSnapshot.value = null
     serverClock.invalidate()
     heroClockNow.value = null
+    selfRulesFailedSinceForeground.value = false
+    selfRulesError.value = null
+  } else if (heroClockLoading.value
+    && performance.now() - selfRulesRoundStartedAt >= ATTENDANCE_CLOCK_RESAMPLE_MS / 2) {
+    // Issue #7080: this resample supersedes a read that has published nothing for at
+    // least half an interval, so that read's eventual failure would be discarded. Stop
+    // calling it loading: show the unavailable copy and a reason until a read succeeds.
+    selfRulesFailedSinceForeground.value = true
+    selfRulesError.value = selfRulesUnavailableMessage()
   }
+  selfRulesRoundStartedAt = performance.now()
   selfRulesLoading.value = true
-  selfRulesError.value = null
   let asOf = initialDate
   let timezoneFailure: string | null = null
   try {
@@ -26510,6 +26725,9 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
       if (target && snapshot?.resolvedForDate === target) {
         lastAlignedRuleZone.value = zone
         selfRulesSnapshot.value = snapshot
+        selfRulesError.value = null
+        // Issue #7080: a success ends the failed state, so a later corrective read loads again.
+        selfRulesFailedSinceForeground.value = false
         return
       }
       selfRulesSnapshot.value = null
@@ -26521,10 +26739,17 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
     if (!(error instanceof Error) || error.message !== 'ATTENDANCE_RULES_DATE_UNAVAILABLE') serverClock.invalidate()
     updateHeroClock()
     selfRulesSnapshot.value = null
-    selfRulesError.value = timezoneFailure ?? tr('Server time or today’s attendance rules unavailable. Refresh to try again; punch availability must be confirmed by the server.', '服务器时间或今日考勤规则不可用，请刷新重试；能否打卡需由服务器确认。')
+    selfRulesFailedSinceForeground.value = true
+    selfRulesError.value = timezoneFailure ?? selfRulesUnavailableMessage()
   } finally {
     if (current()) selfRulesLoading.value = false
   }
+}
+
+// Issue #7080: the rules-card retry next to the reason; a foreground read clears the
+// reason (and with it this button) before it starts.
+function retrySelfAttendanceRules(): void {
+  void loadSelfAttendanceRules()
 }
 
 // OD-W5-7 leaveTypeCode parameterization (see loadAnnualSelfBalance above) — default 'annual' is
@@ -31433,6 +31658,7 @@ defineExpose({
   gap: 6px;
   margin: 8px 0 0;
   padding-left: 18px;
+  container-type: inline-size;
 }
 
 .attendance__rotation-sequence-preview li {
@@ -31460,6 +31686,22 @@ defineExpose({
 
 .attendance__shift-assignment-preview li[data-shift-assignment-known="false"] {
   color: #92400e;
+}
+
+/* #7072: the per-day timezone line spans the whole row instead of widening the first column. */
+.attendance__shift-assignment-preview .attendance__shift-assignment-timezone {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+/* #7072: the five fixed-minimum columns need about 516 px. When the list is narrower than that
+   (a phone, or a tablet width where the admin side rail takes the room) the rows and the timezone
+   line spanning them ran past the preview box, so wrap them into two columns. Measured on the
+   list itself, not the viewport, because the rail changes the room independently of the screen. */
+@container (max-width: 519px) {
+  .attendance__shift-assignment-preview li {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .attendance__rotation-assignment-calendar-chip,
@@ -32323,6 +32565,23 @@ defineExpose({
   white-space: nowrap;
   padding: 6px 10px;
   font-size: 12px;
+}
+
+.attendance__record-adjustment {
+  display: block;
+}
+
+.attendance__record-adjustments {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.attendance__record-adjustments ul,
+.attendance__record-adjustments p {
+  margin: 0;
 }
 
 .attendance__table--records thead th {

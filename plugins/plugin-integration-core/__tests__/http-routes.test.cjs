@@ -5555,10 +5555,29 @@ async function testTableActionMvpPersistRoute() {
   let sourceStatus = 'active'
   let sourceData = tableActionPlmData()
   let sourceReadError = null
+  let sourceLoadError = null
+  let archiveTablesProvisioned = true
+  const findObjectSheet = (input) => archiveTablesProvisioned ? store.provisioningApi.findObjectSheet(input) : null
+  const provisioningApi = { ...store.provisioningApi, findObjectSheet }
+  let loggerUnavailable = false
+  const archiveLogs = []
+  const recordLog = (level, message, fields) => {
+    if (!message.includes('mvp-persist')) return
+    archiveLogs.push({ level, message, fields })
+    if (loggerUnavailable) throw new Error('log sink unavailable')
+  }
+  function assertArchiveLog(res, outcome, code = res.body.error?.code ?? null) {
+    assert.deepEqual(archiveLogs.splice(0), [{
+      level: outcome === 'fail' ? 'warn' : 'info',
+      message: '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist',
+      fields: { outcome, status: res.statusCode, code },
+    }])
+  }
   const { calls, services } = createMockServices({
     externalSystemRegistry: {
       async getExternalSystemForAdapter(input) {
         calls.push(['getExternalSystemForAdapter', input])
+        if (sourceLoadError) throw sourceLoadError
         return {
           id: input.id,
           tenantId: input.tenantId,
@@ -5587,7 +5606,12 @@ async function testTableActionMvpPersistRoute() {
   })
   const { routes, registered } = mountRoutes(services, {
     recordsApi: store.recordsApi,
-    provisioningApi: store.provisioningApi,
+    provisioningApi,
+    logger: {
+      info: (message, fields) => recordLog('info', message, fields),
+      warn: (message, fields) => recordLog('warn', message, fields),
+      logWithoutRequestContext: recordLog,
+    },
     config: { stockPreparationTableActions: [tableActionConfig()] },
   })
 
@@ -5603,6 +5627,7 @@ async function testTableActionMvpPersistRoute() {
   })
   assert.equal(res.statusCode, 403, 'MVP persist stays fail-closed while its dedicated gate is absent')
   assert.equal(res.body.error.code, 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED')
+  assertArchiveLog(res, 'skip')
   assert.equal(adapterCalls.length, 0, 'disabled gate creates no source adapter')
   assert.equal(sourceCalls.length, 0, 'disabled gate performs no source read')
   assert.equal(store.writes.length, 0, 'disabled gate performs no internal write')
@@ -5615,6 +5640,7 @@ async function testTableActionMvpPersistRoute() {
     body: { parameters: { projectNo: 'P-001' } },
   })
   assert.equal(res.statusCode, 403, 'read-only user cannot persist an internal MVP snapshot')
+  assertArchiveLog(res, 'skip')
   assert.equal(adapterCalls.length, 0, 'authorization fails before the source adapter is created')
   assert.equal(store.writes.length, 0, 'authorization failure writes nothing')
 
@@ -5625,6 +5651,7 @@ async function testTableActionMvpPersistRoute() {
   })
   assert.equal(res.statusCode, 400, 'client-supplied target steering is rejected')
   assert.equal(res.body.error.code, 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_STEERING_NOT_ALLOWED')
+  assertArchiveLog(res, 'fail')
   assert.equal(adapterCalls.length, 0, 'invalid input fails before the source adapter is created')
   assert.equal(store.writes.length, 0, 'invalid input writes nothing')
 
@@ -5637,6 +5664,7 @@ async function testTableActionMvpPersistRoute() {
   })
   assert.equal(res.statusCode, 400, 'tenant steering is rejected before tenant or source resolution')
   assert.equal(res.body.error.code, 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_STEERING_NOT_ALLOWED')
+  assertArchiveLog(res, 'fail')
   assert.equal(calls.filter((call) => call[0] === 'getExternalSystemForAdapter').length, sourceLookupsBeforeSteering, 'steering performs zero source-system I/O')
   assert.equal(adapterCalls.length, 0, 'steering creates no adapter')
   assert.equal(sourceCalls.length, 0, 'steering performs no source read')
@@ -5656,6 +5684,7 @@ async function testTableActionMvpPersistRoute() {
     })
     assert.equal(carrierRes.statusCode, 400, `${label} steering fails closed`)
     assert.equal(carrierRes.body.error.code, 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_STEERING_NOT_ALLOWED')
+    assertArchiveLog(carrierRes, 'fail')
     assert.equal(calls.filter((call) => call[0] === 'getExternalSystemForAdapter').length, sourceLookupsBeforeCarrier, `${label} performs zero source-system I/O`)
     assert.equal(sourceCalls.length, 0, `${label} performs zero source reads`)
     assert.equal(store.writes.length, 0, `${label} performs zero internal writes`)
@@ -5669,6 +5698,7 @@ async function testTableActionMvpPersistRoute() {
   })
   assert.equal(res.statusCode, 400, 'unsupported nested parameters fail before source lookup')
   assert.equal(res.body.error.code, 'TABLE_ACTION_PARAMETERS_INVALID')
+  assertArchiveLog(res, 'fail')
   assert.equal(calls.filter((call) => call[0] === 'getExternalSystemForAdapter').length, sourceLookupsBeforeNestedInput, 'unsupported nested parameters perform zero source-system I/O')
   assert.equal(sourceCalls.length, 0, 'unsupported nested parameters perform zero source reads')
   assert.equal(store.writes.length, 0, 'unsupported nested parameters perform zero internal writes')
@@ -5680,6 +5710,7 @@ async function testTableActionMvpPersistRoute() {
   })
   assert.equal(res.statusCode, 400, 'tenantless admin is rejected before source resolution')
   assert.equal(res.body.error.code, 'TENANT_REQUIRED')
+  assertArchiveLog(res, 'fail')
   assert.equal(adapterCalls.length, 0, 'tenantless admin creates no adapter')
   assert.equal(sourceCalls.length, 0, 'tenantless admin performs no source read')
   assert.equal(store.writes.length, 0, 'tenantless admin performs no internal write')
@@ -5692,10 +5723,33 @@ async function testTableActionMvpPersistRoute() {
   })
   assert.equal(res.statusCode, 409, 'inactive source is not approved for the internal persist path')
   assert.equal(res.body.error.code, 'TABLE_ACTION_SOURCE_NOT_ACTIVE')
+  assertArchiveLog(res, 'fail')
   assert.equal(adapterCalls.length, 0, 'inactive source fails before adapter creation')
   assert.equal(sourceCalls.length, 0, 'inactive source performs no source read')
   assert.equal(store.writes.length, 0, 'inactive source performs no internal write')
   sourceStatus = 'active'
+
+  provisioningApi.findObjectSheet = undefined
+  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+    user: ADMIN_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+    body: { parameters: { projectNo: 'P-001' } },
+  })
+  assert.equal(res.statusCode, 503)
+  assert.equal(res.body.error.code, 'STOCK_PREPARATION_MVP_PROVISIONING_API_UNAVAILABLE')
+  assertArchiveLog(res, 'fail')
+  provisioningApi.findObjectSheet = findObjectSheet
+
+  archiveTablesProvisioned = false
+  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+    user: ADMIN_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+    body: { parameters: { projectNo: 'P-001' } },
+  })
+  assert.equal(res.statusCode, 409)
+  assert.equal(res.body.error.code, 'PERSIST_TARGET_NOT_PROVISIONED')
+  assertArchiveLog(res, 'skip')
+  archiveTablesProvisioned = true
 
   res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
     user: ADMIN_USER,
@@ -5705,6 +5759,7 @@ async function testTableActionMvpPersistRoute() {
   assertOkResponse(res, 201)
   assert.equal(res.body.data.status, 'created')
   assert.equal(res.body.data.persisted, true)
+  assertArchiveLog(res, 'ok')
   assert.ok(store.writes.length > 0, 'the approved expansion reaches the internal MVP write sink')
   assert.ok(sourceCalls.length > 0, 'the source is re-read immediately before persistence')
   assert.ok(store.findObjectSheetCalls.length > 0, 'the route resolves internal MVP target sheets')
@@ -5718,6 +5773,7 @@ async function testTableActionMvpPersistRoute() {
 
   const writesBeforeReplay = store.writes.length
   const readsBeforeReplay = sourceCalls.length
+  loggerUnavailable = true
   res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
     user: ADMIN_USER,
     params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
@@ -5726,6 +5782,8 @@ async function testTableActionMvpPersistRoute() {
   assertOkResponse(res, 200)
   assert.equal(res.body.data.status, 'skipped_existing')
   assert.equal(res.body.data.persisted, false)
+  assertArchiveLog(res, 'ok')
+  loggerUnavailable = false
   assert.ok(sourceCalls.length > readsBeforeReplay, 'an exact replay re-reads the source')
   assert.equal(store.writes.length, writesBeforeReplay, 'an exact replay creates or patches no internal rows')
 
@@ -5738,6 +5796,7 @@ async function testTableActionMvpPersistRoute() {
   })
   assertOkResponse(res, 201)
   assert.equal(res.body.data.status, 'created', 'a changed source revision creates a new immutable batch')
+  assertArchiveLog(res, 'ok')
   const batchVersionsAfterV2 = store.writes
     .filter((write) => write.op === 'create' && Object.prototype.hasOwnProperty.call(write.data, 'snapshotVersion'))
     .map((write) => write.data.snapshotVersion)
@@ -5758,6 +5817,7 @@ async function testTableActionMvpPersistRoute() {
     }),
   ])
   assert.deepEqual(concurrent.map((entry) => entry.statusCode).sort(), [200, 201], 'concurrent identical revision creates once and exact-replays once')
+  assert.deepEqual(archiveLogs.splice(0).map(({ fields }) => fields.status).sort(), [200, 201])
   const finalBatchVersions = store.writes
     .filter((write) => write.op === 'create' && Object.prototype.hasOwnProperty.call(write.data, 'snapshotVersion'))
     .map((write) => write.data.snapshotVersion)
@@ -5780,6 +5840,7 @@ async function testTableActionMvpPersistRoute() {
   })
   assert.equal(res.statusCode, 404, 'source not-found fails closed')
   assert.equal(res.body.error.code, 'STOCK_PREPARATION_MVP_SOURCE_PROJECT_NOT_FOUND')
+  assertArchiveLog(res, 'fail')
   assert.equal(store.writes.length, writesBeforeNotFound, 'source not-found performs no internal write')
 
   const privateSourceFailure = 'PRIVATE_SOURCE_FAILURE_MUST_NOT_ESCAPE'
@@ -5790,8 +5851,29 @@ async function testTableActionMvpPersistRoute() {
     body: { parameters: { projectNo: 'P-001' } },
   })
   assert.equal(res.statusCode, 409, 'source driver failure is coarse')
+  assertArchiveLog(res, 'fail')
   assert.equal(JSON.stringify(res.body).includes(privateSourceFailure), false, 'source driver failure hides private detail')
   assert.equal(store.writes.length, writesBeforeNotFound, 'source driver failure performs no internal write')
+
+  sourceLoadError = new Error(privateSourceFailure)
+  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+    user: ADMIN_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+    body: { parameters: { projectNo: 'P-001' } },
+  })
+  assert.equal(res.statusCode, 500)
+  assert.equal(res.body.error.code, 'STOCK_PREPARATION_ROUTE_FAILED')
+  assertArchiveLog(res, 'fail')
+
+  Object.assign(sourceLoadError, { status: 409, code: 'PERSIST_PRIVATE_SOURCE_FAILURE', details: { material: 'A-001' } })
+  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+    user: ADMIN_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+    body: { parameters: { projectNo: 'P-001' } },
+  })
+  assert.equal(res.statusCode, 409)
+  assert.equal(res.body.error.code, 'PERSIST_PRIVATE_SOURCE_FAILURE')
+  assertArchiveLog(res, 'fail', 'UNLISTED')
   } finally {
     if (previousGate === undefined) delete process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED
     else process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED = previousGate
