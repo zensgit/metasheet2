@@ -5289,7 +5289,7 @@
                         />
                         <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ attendanceGroupTimezoneLabel }}</small>
                         <small v-if="attendanceGroupEditingId" class="attendance__field-hint" data-attendance-group-timezone-change-warning>
-                          {{ tr('With multiple timezones off, attendance uses the system default timezone and this value is not used. With them on, members are calculated in this timezone unless an approved business trip or the employee\'s own timezone takes precedence; with no group timezone, the system default applies. The effective timezone replaces each shift\'s own timezone. Days already recorded keep the timezone they saved.', '未启用多时区时，考勤使用系统默认时区，不使用此值。启用后，本组成员按此时区计算，已批准出差或员工时区配置优先；考勤组未设时区时用系统默认时区。生效的考勤时区会替换班次自身的时区。已记录的日期保留当时保存的时区。') }}
+                          {{ tr('With multiple timezones off, attendance uses the system default timezone and this value is not used. With them on, employees whose calculation-group membership that day is this group are calculated in this timezone unless an approved business trip or the employee\'s own timezone takes precedence; employees without such a membership, or a group with no timezone, use the system default. The effective timezone replaces each shift\'s own timezone. Days already recorded keep the timezone they saved.', '未启用多时区时，考勤使用系统默认时区，不使用此值。启用后，当天核算组成员关系归属本组的员工按此时区计算，已批准出差或员工时区配置优先；没有核算组成员关系的员工，或考勤组未设时区时，用系统默认时区。生效的考勤时区会替换班次自身的时区。已记录的日期保留当时保存的时区。') }}
                         </small>
                       </label>
                       <label class="attendance__field" for="attendance-group-rule-set">
@@ -17346,6 +17346,8 @@ function onAttendanceTimezonePolicySaved(): void {
 
 watch(shiftAssignmentEffectiveCalendarRange, (range) => {
   if (!range) {
+    // Retire any in-flight read so a late response cannot repaint a cleared preview.
+    shiftAssignmentEffectiveCalendarLoadVersion += 1
     shiftAssignmentEffectiveCalendarChips.value = []
     shiftAssignmentEffectiveCalendarCacheKey = null
     return

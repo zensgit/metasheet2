@@ -76,7 +76,7 @@ export function attendanceDayTimezoneLabel(context: AttendanceDayTimeContext | n
 
 const UTC_ALIASES = new Set([
   'UTC', 'Etc/UTC', 'Etc/GMT', 'GMT', 'Etc/UCT', 'UCT', 'Universal', 'Etc/Universal', 'Zulu', 'Etc/Zulu',
-  'Etc/GMT0', 'GMT0', 'Etc/GMT+0', 'Etc/GMT-0', 'Greenwich', 'Etc/Greenwich',
+  'Etc/GMT0', 'GMT0', 'Etc/GMT+0', 'Etc/GMT-0', 'GMT+0', 'GMT-0', 'Greenwich', 'Etc/Greenwich',
 ])
 
 // Links such as US/Eastern resolve to their canonical zone where the runtime canonicalizes;

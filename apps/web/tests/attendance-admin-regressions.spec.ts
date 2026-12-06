@@ -7958,6 +7958,37 @@ describe('Attendance admin regressions', () => {
       expect(timezoneLines(section)).toEqual(userBLines)
     })
 
+    it('drops a late response after the employee is cleared', async () => {
+      let releaseUserA: (() => void) | null = null
+      vi.mocked(apiFetch).mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input.url
+        if (url.includes('/api/attendance/shifts')) {
+          return jsonResponse(200, { ok: true, data: { items: [taipeiShift] } })
+        }
+        if (url.startsWith('/api/attendance/effective-calendar?')) {
+          await new Promise<void>((resolve) => { releaseUserA = resolve })
+          return jsonResponse(200, { ok: true, data: { items: [
+            { ...calendarDay('2026-05-04', dayContext('2026-05-04')),
+              base: { isWorkingDay: false, source: 'manual', name: 'Late holiday A' },
+              effective: { isWorkingDay: false, source: 'manual' } },
+            calendarDay('2026-05-05', dayContext('2026-05-05')),
+          ] } })
+        }
+        return emptyAttendanceResponse()
+      })
+
+      const section = await openAssignmentPreview('user-a')
+      selectUserPicker(section, '#attendance-assignment-user-id', '')
+      await flushUi(8)
+      expect(timezoneLines(section)).toEqual([])
+
+      // A's request finishes after the employee was cleared; it must not repaint the preview.
+      releaseUserA!()
+      await flushUi(8)
+      expect(section.textContent).not.toContain('Late holiday A')
+      expect(timezoneLines(section)).toEqual([])
+    })
+
     it('reads the preview again after the timezone policy is saved', async () => {
       window.localStorage.setItem('tenantId', 'default')
       let policyEnabled = false

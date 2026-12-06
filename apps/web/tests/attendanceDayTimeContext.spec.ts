@@ -132,6 +132,8 @@ describe('shift vs day timezone: canonical zones and the work-date anchor', () =
     try {
       expect(sameAttendanceTimezone('Zulu', 'Etc/Greenwich')).toBe(true)
       expect(sameAttendanceTimezone('GMT0', 'UTC')).toBe(true)
+      expect(sameAttendanceTimezone('GMT+0', 'UTC')).toBe(true)
+      expect(sameAttendanceTimezone('GMT-0', 'Etc/UTC')).toBe(true)
       expect(sameAttendanceTimezone('Asia/Shanghai', 'Asia/Taipei')).toBe(false)
     } finally {
       spy.mockRestore()
