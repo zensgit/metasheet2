@@ -17407,12 +17407,8 @@ function onAttendanceTimezonePolicySaved(): void {
   rotationAssignmentEffectiveCalendarCacheKey = null
   const rotationRange = rotationAssignmentEffectiveCalendarRange.value
   if (rotationRange) void loadEffectiveCalendarForRotationAssignment(rotationRange)
-  // Overview calendar: the same forced read Refresh uses, only where the calendar is rendered.
-  // The policy panel is mounted in admin mode, where it is not, so no request is made there; the
-  // overview tab mounts its own view and reads fresh.
-  if (showOverview.value && lastCalendarEffectiveRange.value) {
-    void loadEffectiveCalendarForOverview(lastCalendarEffectiveRange.value, { force: true })
-  }
+  // The overview calendar needs nothing here: the policy panel only mounts in admin mode, and the
+  // overview tab is a separate keyed instance that reads its calendar fresh when it mounts.
 }
 
 watch(shiftAssignmentEffectiveCalendarRange, (range) => {
