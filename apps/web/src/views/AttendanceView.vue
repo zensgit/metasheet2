@@ -256,6 +256,7 @@
         @self-service-action="runSelfServiceAction"
         @change-balance-leave-type="handleChangeSelfBalanceLeaveType"
         @open-balance-trace="handleOpenSelfBalanceTrace"
+        @retry-self-rules="retrySelfAttendanceRules"
       >
         <template #afterCommon>
           <AttendanceEmployeeLeaveRequestCard
@@ -12442,10 +12443,24 @@ onUnmounted(() => {
   window.removeEventListener('pageshow', onClockPageShow)
   invalidateServerClock()
 })
+// Issue #7080: a foreground rules/me read clears the snapshot and clock before
+// it starts, and the corrective asOf leg clears it between legs. While such a
+// read is in flight with nothing published yet, the overview shows a loading
+// state instead of the 「不可用」 copy. Background resamples keep their snapshot,
+// so an expired value during a background read still reads as unavailable, and
+// a failed read (selfRulesLoading released) falls back to the unavailable copy
+// plus the readable reason in the rules card. After a failure, background
+// resamples keep that unavailable state (a persistent 422 such as #6395 must not
+// flip back to loading every minute) until a foreground read starts again.
+const heroClockLoading = computed(() =>
+  selfRulesLoading.value && !selfRulesSnapshot.value && !selfRulesFailedSinceForeground.value)
+const heroClockLoadingText = computed(() => tr('Loading attendance info…', '正在加载考勤信息…'))
 const heroClockTimezone = computed(() => {
   const zone = resolvedAttendanceTimezone.value
   const context = currentTimeContext.value
-  if (!zone || !context) return tr('Attendance timezone unavailable', '考勤时区不可用')
+  if (!zone || !context) {
+    return heroClockLoading.value ? heroClockLoadingText.value : tr('Attendance timezone unavailable', '考勤时区不可用')
+  }
   const sources = {
     system_default: tr('System default', '系统默认'),
     trip: tr('Approved business trip', '已批准出差'),
@@ -12457,14 +12472,16 @@ const heroClockTimezone = computed(() => {
   return boundary ? label + ' · ' + tr(`Refresh at ${boundary}`, `生效边界：${boundary}`) : label
 })
 const heroClockTime = computed(() => {
-  return formatAttendanceClockTime(heroClockNow.value, resolvedAttendanceTimezone.value, true) ?? tr('Server time unavailable', '服务器时间不可用')
+  return formatAttendanceClockTime(heroClockNow.value, resolvedAttendanceTimezone.value, true)
+    ?? (heroClockLoading.value ? '--:--:--' : tr('Server time unavailable', '服务器时间不可用'))
 })
 const heroClockDate = computed(() => {
   const now = heroClockNow.value
   const weekdayLocale = isZh.value ? 'zh-CN' : 'en-US'
   const dateKey = formatAttendanceDateKey(now, resolvedAttendanceTimezone.value)
   const weekday = formatAttendanceWeekday(now, weekdayLocale, resolvedAttendanceTimezone.value)
-  return dateKey && weekday ? `${dateKey} · ${weekday}` : tr('Server date unavailable', '服务器日期不可用')
+  if (dateKey && weekday) return `${dateKey} · ${weekday}`
+  return heroClockLoading.value ? heroClockLoadingText.value : tr('Server date unavailable', '服务器日期不可用')
 })
 // Punch outcome clarity (frontend-only, 2026-07-05 design-lock, G2): inline
 // outdoor-punch note retry state. See
@@ -12782,7 +12799,9 @@ const overviewTimezoneLabel = computed(() => {
     ? displayTimezone(resolvedAttendanceTimezone.value)
     : showReports.value
       ? tr('Report record timezone unavailable', '报告记录时区不可用')
-      : tr('Rule timezone unavailable', '规则时区不可用')
+      : heroClockLoading.value
+        ? heroClockLoadingText.value
+        : tr('Rule timezone unavailable', '规则时区不可用')
 })
 const overviewRefreshTimezoneContextHint = computed(() =>
   `${tr('Overview timezone context', '总览时区上下文')}: ${overviewTimezoneLabel.value}`
@@ -13890,7 +13909,12 @@ let loadedHistoryScope: AttendanceHistoryScope | null = null
 let historyRecordsLoadVersion = 0
 const todayStateHint = computed(() => {
   if (attendanceSessionStale.value) return tr('Reload to load today’s status.', '请重新加载页面以获取今日状态。')
-  if (!todayWorkDateKey.value) return tr('Today’s status unavailable: rule timezone unavailable.', '今日状态不可用：规则时区不可用。')
+  if (!todayWorkDateKey.value) {
+    // Issue #7080: keep the hint non-empty while loading; it gates today's record and punch emphasis.
+    return heroClockLoading.value
+      ? tr('Loading today’s status…', '正在加载今日状态…')
+      : tr('Today’s status unavailable: rule timezone unavailable.', '今日状态不可用：规则时区不可用。')
+  }
   if (todayRecordState.value === 'error') return tr('Unable to load today’s status. Refresh to retry.', '无法加载今日状态，请刷新重试。')
   if (todayRecordState.value !== 'ready' || loadedTodayDate.value !== todayWorkDateKey.value) {
     return tr('Loading today’s status…', '正在加载今日状态…')
@@ -26301,6 +26325,12 @@ const selfRulesData = computed(() => {
 })
 const selfRulesLoading = ref(false)
 const selfRulesError = ref<string | null>(null)
+// Issue #7080: display-only; see heroClockLoading.
+const selfRulesFailedSinceForeground = ref(false)
+let selfRulesRoundStartedAt = 0
+function selfRulesUnavailableMessage(): string {
+  return tr('Server time or today’s attendance rules unavailable. Refresh to try again; punch availability must be confirmed by the server.', '服务器时间或今日考勤规则不可用，请刷新重试；能否打卡需由服务器确认。')
+}
 const selfRulesHasData = computed(() => selfRulesData.value !== null)
 
 function summarizeSelfRulesGroups(groups: AttendanceSelfRulesGroupSummary[] | undefined, emptyLabel: string): string {
@@ -26561,9 +26591,18 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
     selfRulesSnapshot.value = null
     serverClock.invalidate()
     heroClockNow.value = null
+    selfRulesFailedSinceForeground.value = false
+    selfRulesError.value = null
+  } else if (heroClockLoading.value
+    && performance.now() - selfRulesRoundStartedAt >= ATTENDANCE_CLOCK_RESAMPLE_MS / 2) {
+    // Issue #7080: this resample supersedes a read that has published nothing for at
+    // least half an interval, so that read's eventual failure would be discarded. Stop
+    // calling it loading: show the unavailable copy and a reason until a read succeeds.
+    selfRulesFailedSinceForeground.value = true
+    selfRulesError.value = selfRulesUnavailableMessage()
   }
+  selfRulesRoundStartedAt = performance.now()
   selfRulesLoading.value = true
-  selfRulesError.value = null
   let asOf = initialDate
   let timezoneFailure: string | null = null
   try {
@@ -26594,6 +26633,9 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
       if (target && snapshot?.resolvedForDate === target) {
         lastAlignedRuleZone.value = zone
         selfRulesSnapshot.value = snapshot
+        selfRulesError.value = null
+        // Issue #7080: a success ends the failed state, so a later corrective read loads again.
+        selfRulesFailedSinceForeground.value = false
         return
       }
       selfRulesSnapshot.value = null
@@ -26605,10 +26647,17 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
     if (!(error instanceof Error) || error.message !== 'ATTENDANCE_RULES_DATE_UNAVAILABLE') serverClock.invalidate()
     updateHeroClock()
     selfRulesSnapshot.value = null
-    selfRulesError.value = timezoneFailure ?? tr('Server time or today’s attendance rules unavailable. Refresh to try again; punch availability must be confirmed by the server.', '服务器时间或今日考勤规则不可用，请刷新重试；能否打卡需由服务器确认。')
+    selfRulesFailedSinceForeground.value = true
+    selfRulesError.value = timezoneFailure ?? selfRulesUnavailableMessage()
   } finally {
     if (current()) selfRulesLoading.value = false
   }
+}
+
+// Issue #7080: the rules-card retry next to the reason; a foreground read clears the
+// reason (and with it this button) before it starts.
+function retrySelfAttendanceRules(): void {
+  void loadSelfAttendanceRules()
 }
 
 // OD-W5-7 leaveTypeCode parameterization (see loadAnnualSelfBalance above) — default 'annual' is
