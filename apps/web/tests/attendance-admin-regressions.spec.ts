@@ -12,6 +12,10 @@ import {
   type BatchAnomalyRowResult,
   type BatchAnomalyRowSnapshot,
 } from '../src/views/attendance/batchAnomalyResolution'
+import {
+  attendanceDefaultRuleTimezoneStatus,
+  classifyAttendanceDefaultRule,
+} from '../src/views/attendance/attendanceDefaultRuleSource'
 
 type MockPlugin = { name: string; status: 'active' | 'inactive' | 'failed' }
 const pluginHarness = vi.hoisted(() => ({
@@ -9500,6 +9504,146 @@ describe('Attendance admin regressions', () => {
     expect(importBatchesSection!.textContent).toContain('Selected item detail')
     expect(importBatchesSection!.textContent).toContain('Engine: bulk')
   })
+
+  it('default rule: without an organization hint a read rule is unconfirmed, and a successful save is the saved rule', async () => {
+    // No tenantId: the page sends no ?orgId and the server picks the organization from the session.
+    const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
+    const ruleBase = {
+      name: 'Default',
+      workStartTime: '09:00',
+      workEndTime: '18:00',
+      lateGraceMinutes: 10,
+      earlyGraceMinutes: 10,
+      roundingMinutes: 5,
+      workingDays: [1, 2, 3, 4, 5],
+      isDefault: true,
+    }
+    const ruleRequests: Array<{ method: string; url: string }> = []
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.startsWith('/api/attendance/rules/default')) {
+        const method = String(init?.method ?? 'GET').toUpperCase()
+        ruleRequests.push({ method, url })
+        if (method === 'PUT') {
+          return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-org-a', orgId: 'org-a', timezone: 'Asia/Shanghai' } })
+        }
+        return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-platform', orgId: 'default', timezone: 'Asia/Shanghai' } })
+      }
+      if (!defaultImpl) return emptyAttendanceResponse()
+      return defaultImpl(input, init)
+    })
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+
+    const section = container!.querySelector('#attendance-rule-timezone')!.closest<HTMLElement>('.attendance__admin-section')!
+    const line = () => section.querySelector<HTMLElement>('[data-attendance-default-rule-source]')!
+    const firstGet = ruleRequests.find(request => request.method === 'GET')
+    expect(firstGet).toBeTruthy()
+    expect(firstGet!.url).not.toContain('orgId=')
+    expect(line().dataset.source).toBe('unconfirmed')
+    expect(line().textContent).not.toContain('Saved:')
+
+    ;[...section.querySelectorAll('button')].find(candidate => (candidate.textContent || '').trim() === 'Save rule')!.click()
+    await flushUi(8)
+    expect(ruleRequests.some(request => request.method === 'PUT')).toBe(true)
+    expect(line().dataset.source).toBe('stored')
+    expect(line().textContent).toMatch(/^Saved: UTC\+08:00/)
+  })
+
+  it('default rule: the timezone line says whether a default rule is saved, borrowed, or the built-in UTC fallback', async () => {
+    window.localStorage.setItem('tenantId', 'org-1')
+    const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
+    const ruleBase = {
+      name: 'Default',
+      workStartTime: '09:00',
+      workEndTime: '18:00',
+      lateGraceMinutes: 10,
+      earlyGraceMinutes: 10,
+      roundingMinutes: 5,
+      workingDays: [1, 2, 3, 4, 5],
+      isDefault: true,
+    }
+    // Shapes of GET /api/attendance/rules/default: the built-in rule has no id; the platform
+    // default organization's rule carries that organization's id.
+    let ruleGet: 'builtin' | 'borrowed' | 'fail' = 'builtin'
+    let savePut: 'ok' | 'refuse' = 'ok'
+    const ruleRequests: Array<{ method: string; url: string }> = []
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.startsWith('/api/attendance/rules/default')) {
+        const method = String(init?.method ?? 'GET').toUpperCase()
+        ruleRequests.push({ method, url })
+        if (method === 'PUT') {
+          if (savePut === 'refuse') {
+            return jsonResponse(409, {
+              ok: false,
+              error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_RECOVERY_SOURCE_AMBIGUOUS', message: 'synthetic-sensitive-value' },
+            })
+          }
+          return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-org-1', orgId: 'org-1', timezone: 'Asia/Shanghai' } })
+        }
+        if (ruleGet === 'fail') return jsonResponse(500, { ok: false, error: { code: 'INTERNAL_ERROR', message: 'boom' } })
+        if (ruleGet === 'borrowed') {
+          return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-platform', orgId: 'default', timezone: 'Asia/Shanghai' } })
+        }
+        return jsonResponse(200, { ok: true, data: { ...ruleBase, orgId: 'org-1', timezone: 'UTC' } })
+      }
+      if (!defaultImpl) return emptyAttendanceResponse()
+      return defaultImpl(input, init)
+    })
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+
+    const field = container!.querySelector('#attendance-rule-timezone')
+    expect(field).toBeTruthy()
+    const section = field!.closest<HTMLElement>('.attendance__admin-section')!
+    const line = () => section.querySelector<HTMLElement>('[data-attendance-default-rule-source]')!
+    const button = (label: string) => [...section.querySelectorAll('button')]
+      .find(candidate => (candidate.textContent || '').trim() === label)!
+    expect(ruleRequests.some(request => request.method === 'GET' && request.url.includes('orgId=org-1'))).toBe(true)
+
+    // Nothing saved: the built-in UTC is in effect, and the line says so instead of "Current: UTC".
+    expect(line().dataset.source).toBe('builtin')
+    expect(line().textContent).toContain('No saved default rule was read for this organization')
+    expect(line().textContent).toContain('UTC+00:00')
+    expect(line().textContent).toContain("New punches need this organization's own default rule")
+    expect(line().textContent).not.toContain('Saved:')
+
+    ruleGet = 'borrowed'
+    button('Reload rule').click()
+    await flushUi(8)
+    expect(line().dataset.source).toBe('borrowed')
+    expect(line().textContent).toContain("prefilled from the platform default organization's rule")
+    expect(line().textContent).toContain('UTC+08:00')
+    expect(line().textContent).toContain("New punches need this organization's own default rule")
+
+    // A successful save makes the organization's own rule the saved one.
+    button('Save rule').click()
+    await flushUi(8)
+    expect(ruleRequests.some(request => request.method === 'PUT')).toBe(true)
+    expect(line().dataset.source).toBe('stored')
+    expect(line().textContent).toMatch(/^Saved: UTC\+08:00/)
+
+    // A known timezone refusal on save says why, and keeps the saved state as it was.
+    savePut = 'refuse'
+    button('Save rule').click()
+    await flushUi(8)
+    expect(container!.textContent).toContain('Nearby attendance assignments need a verified historical context')
+    expect(container!.textContent).not.toContain('synthetic-sensitive-value')
+    expect(line().dataset.source).toBe('stored')
+
+    // A failed reload never leaves a stale "Saved" claim next to the form value.
+    ruleGet = 'fail'
+    button('Reload rule').click()
+    await flushUi(8)
+    expect(line().dataset.source).toBe('load-failed')
+    expect(line().textContent).toContain('could not be read')
+    expect(line().textContent).not.toContain('Saved:')
+  })
 })
 
 describe('#3530 batch anomaly resolution (pure)', () => {
@@ -9551,5 +9695,50 @@ describe('#3530 batch anomaly resolution (pure)', () => {
     expect(results.get('b')?.errorMessage).toBe('boom')
     expect(results.get('c')?.state).toBe('ok')
     expect(results.get('c')?.editId).toBe('e-c')
+  })
+})
+
+describe('default rule source (pure)', () => {
+  const tr = (en: string, _zh: string) => en
+  const zone = (timezone: string) => `<${timezone}>`
+
+  it('classifies the GET response by id and organization', () => {
+    expect(classifyAttendanceDefaultRule({ orgId: 'org-1', timezone: 'UTC' }, 'org-1'))
+      .toEqual({ source: 'builtin', timezone: 'UTC' })
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'default', timezone: 'Asia/Shanghai' }, 'org-1'))
+      .toEqual({ source: 'borrowed', timezone: 'Asia/Shanghai' })
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'org-1', timezone: 'Asia/Shanghai' }, 'org-1'))
+      .toEqual({ source: 'stored', timezone: 'Asia/Shanghai' })
+    // The platform default organization's own rule is its saved rule, not a borrowed one.
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'default', timezone: 'UTC' }, 'default'))
+      .toEqual({ source: 'stored', timezone: 'UTC' })
+    expect(classifyAttendanceDefaultRule({ id: '  ', orgId: 'org-1', timezone: 'UTC' }, 'org-1')?.source).toBe('builtin')
+    // Without this page's organization a borrowed row cannot be told from a saved one.
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'default', timezone: 'UTC' }, undefined))
+      .toEqual({ source: 'unconfirmed', timezone: 'UTC' })
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'org-1', timezone: 'UTC' }, '  ')?.source).toBe('unconfirmed')
+    expect(classifyAttendanceDefaultRule({ orgId: 'org-1', timezone: 'UTC' }, undefined)?.source).toBe('builtin')
+    expect(classifyAttendanceDefaultRule(null, 'org-1')).toBeNull()
+    expect(classifyAttendanceDefaultRule([], 'org-1')).toBeNull()
+  })
+
+  it('describes the saved state, never the form value', () => {
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'stored', timezone: 'Asia/Shanghai' }, false, zone, tr))
+      .toBe('Saved: <Asia/Shanghai>')
+    const borrowed = attendanceDefaultRuleTimezoneStatus({ source: 'borrowed', timezone: 'Asia/Shanghai' }, false, zone, tr)
+    expect(borrowed).toContain("prefilled from the platform default organization's rule (<Asia/Shanghai>)")
+    const builtin = attendanceDefaultRuleTimezoneStatus({ source: 'builtin', timezone: 'UTC' }, false, zone, tr)
+    expect(builtin).toContain('prefilled with the built-in timezone (<UTC>)')
+    expect(builtin).toContain('the database upgrade is not finished')
+    // A borrowed or built-in rule only prefills the form; new punches need a saved rule.
+    for (const text of [borrowed, builtin]) {
+      expect(text).toContain("New punches need this organization's own default rule")
+      expect(text).not.toMatch(/currently uses|falls back/)
+    }
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'unconfirmed', timezone: 'UTC' }, false, zone, tr))
+      .toBe("Rule read: <UTC>. This page cannot confirm that it is this organization's own saved rule.")
+    expect(attendanceDefaultRuleTimezoneStatus(null, true, zone, tr)).toContain('could not be read')
+    expect(attendanceDefaultRuleTimezoneStatus(null, false, zone, tr)).toContain('has not been read yet')
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'stored', timezone: '' }, false, zone, tr)).toBe('Saved: --')
   })
 })

@@ -109,6 +109,31 @@ describe('attendance timezone policy panel', () => {
     expect(f.root.querySelector('[data-timezone-default]')).toBeNull()
   })
 
+  it('names a missing organization default instead of a generic read failure', async () => {
+    send.mockResolvedValueOnce(response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'synthetic-sensitive-value' } }, 422))
+      .mockResolvedValueOnce(response({ ok: false, error: { code: 'SOMETHING_ELSE', message: 'synthetic-sensitive-value' } }, 503))
+    const f = fixture()
+    await f.load()
+    expect(text(f.root, '[data-timezone-read-error]')).toContain('本组织尚未配置默认考勤规则')
+    expect(f.root.textContent).not.toContain('synthetic-sensitive-value')
+    expect(f.root.querySelector('[data-timezone-default]')).toBeNull()
+    await f.load()
+    expect(text(f.root, '[data-timezone-read-error]')).toBe('无法读取考勤时区配置。')
+    expect(f.root.textContent).not.toContain('synthetic-sensitive-value')
+  })
+
+  it('names a missing organization membership on a 403 and keeps the generic line for other 403s', async () => {
+    send.mockResolvedValueOnce(response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_MEMBER_REQUIRED', message: 'synthetic-sensitive-value' } }, 403))
+      .mockResolvedValueOnce(response({ ok: false, error: { code: 'FORBIDDEN', message: 'synthetic-sensitive-value' } }, 403))
+    const f = fixture()
+    await f.load()
+    expect(text(f.root, '[data-timezone-unavailable]')).toContain('需要有效的组织成员关系')
+    expect(f.root.textContent).not.toContain('synthetic-sensitive-value')
+    await f.load()
+    expect(text(f.root, '[data-timezone-unavailable]')).toBe('配置不可用，请确认登录会话和考勤管理权限。')
+    expect(f.root.textContent).not.toContain('synthetic-sensitive-value')
+  })
+
   it('erases configuration and refuses new requests after session invalidation', async () => {
     send.mockResolvedValueOnce(response(policy()))
     const f = fixture()
