@@ -808,11 +808,15 @@ async function computeExternalWritePlan(input = {}) {
   // writer strips them anyway, so a difference there alone would plan an update that writes nothing — every run
   // (churn, a version bump each apply). Every other target answers nothing and the diff is byte-identical.
   const diffFields = await valueDiffFields(dataSourceWrites, targetConfig)
-  // T-77 review P2: the same writable fields, as the machine write-back columns the write-source will strip. A NEW row
-  // whose every non-key field is one of them is left with nothing but its key after that strip, and the write-source
-  // does not insert it (insertRows, isMachineOnlyAfterStrip) — so the preview counts it as a skip, never as an add,
-  // and the confirmation token is minted on the counts the apply will report. Empty for every other target.
-  const machineFields = new Set(targetConfig.writableFields.filter((field) => !diffFields.includes(field)))
+  // T-77 review P2 (incremental round): a planned add or update whose payload the write-source would reduce to its key
+  // — after stripping the human-owned (manually kept) columns AND the machine write-back columns — is not written by
+  // the apply (insertRows / updateRows report it as machineColumnsOnlySkipped). The preview asks the write-source
+  // itself (`previewWriteSkip`: the very projection the write applies, not a second copy here), so it counts such a
+  // row as a skip, never as an add or update, and the confirmation token is minted on the counts the apply reports.
+  // Asked only when some writable field is a machine column (only a stock-prep multitable target); every other
+  // target makes no call and is byte-identical.
+  const asksWriteSkip = typeof dataSourceWrites.previewWriteSkip === 'function' &&
+    targetConfig.writableFields.some((field) => !diffFields.includes(field))
   const seenTargetKeyIdentities = new Set()
   for (const sourceRecord of sourceRead.records) {
     const transformed = transformRecord(sourceRecord, pipeline.fieldMappings || [])
@@ -872,9 +876,9 @@ async function computeExternalWritePlan(input = {}) {
       writableFields: diffFields,
     })
     let machineOnly = false
-    if (decision === 'add' && machineFields.size > 0) {
-      const nonKeyFields = Object.keys(writeRow).filter((field) => !targetConfig.keyFields.includes(field))
-      if (nonKeyFields.length > 0 && nonKeyFields.every((field) => machineFields.has(field))) {
+    if (asksWriteSkip && (decision === 'add' || decision === 'update')) {
+      const skipReason = await dataSourceWrites.previewWriteSkip(targetConfig.dataSourceId, targetConfig.object, writeRow, policy)
+      if (skipReason === 'machine_writeback_columns_only') {
         decision = 'skip'
         machineOnly = true
       }

@@ -122,6 +122,27 @@ function isMachineOnlyAfterStrip(shielded, keyFields = []) {
   return shielded.stripped > 0 && remaining.every((field) => keyFields.includes(field))
 }
 
+// T-77 incremental review P2: THE write projection of one C6 write-source row, shared by insertRows, updateRows and the
+// dry-run preview (previewWriteSkip) so the preview's add/update/skip and the apply's write/skip cannot drift apart. In
+// the order the write applies it: the ownership guard strips the human-owned (manually kept) columns (`guard` is
+// `shield.strip` on a write, the counter-free `shield.project` in a preview — one projection), then, on a stock-prep
+// target, the machine write-back columns are stripped and a row left with nothing but its key is skipped
+// (isMachineOnlyAfterStrip). `changes` is the payload after the ownership strip only (what updateRows hands the fenced
+// patch, which applies the same machine strip and the same rule); `data` is the payload after both strips (what
+// insertRows creates). `skip` is null or the reason the write path reports.
+function projectWriteSourceRow({ row, objectConfig, guard, logicalToPhysical, objectMachineKeys, physicalKeyFields }) {
+  const logicalRow = projectRecordForWrite(row, objectConfig)
+  const projected = guard(logicalRow)
+  if (projected.skip) return { logicalRow, changes: null, data: null, skip: 'ownership_guard_empty_payload' }
+  const changes = mapRecordFieldsForWrite(projected.data, logicalToPhysical)
+  if (!objectMachineKeys) return { logicalRow, changes, data: changes, skip: null }
+  const shielded = omitMachineColumns(changes, objectMachineKeys)
+  if (isMachineOnlyAfterStrip(shielded, physicalKeyFields)) {
+    return { logicalRow, changes, data: null, skip: 'machine_writeback_columns_only' }
+  }
+  return { logicalRow, changes, data: shielded.data, skip: null }
+}
+
 async function patchMachineColumnTarget({ recordsApi, objectConfig, existing, changes, machineKeys, keyFields = [] }) {
   const shielded = omitMachineColumns(changes, machineKeys)
   if (isMachineOnlyAfterStrip(shielded, keyFields)) return null
@@ -956,23 +977,18 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       const created = []
       let machineColumnsOnlySkipped = 0
       for (const row of rows) {
-        const logicalRow = projectRecordForWrite(row, objectConfig)
-        const projected = shield.strip(logicalRow)
-        if (projected.skip) continue
-        const mapped = mapRecordFieldsForWrite(projected.data, logicalToPhysical)
         // D2 round 2 (F1): a create on a stock-prep target carries no machine column; T-77 review P2: and a row left with
-        // nothing but its key after that strip is not created at all.
-        let data = mapped
-        if (objectMachineKeys) {
-          const shielded = omitMachineColumns(mapped, objectMachineKeys)
-          if (isMachineOnlyAfterStrip(shielded, physicalInsertKeys)) {
-            // Reported (as updateRows reports it), so the C6 apply loop counts this row as a skip, never as written.
-            machineColumnsOnlySkipped += 1
-            continue
-          }
-          data = shielded.data
+        // nothing but its key after the ownership and machine strips is not created at all (projectWriteSourceRow).
+        const projected = projectWriteSourceRow({
+          row, objectConfig, guard: shield.strip, logicalToPhysical, objectMachineKeys, physicalKeyFields: physicalInsertKeys,
+        })
+        if (projected.skip === 'ownership_guard_empty_payload') continue
+        if (projected.skip === 'machine_writeback_columns_only') {
+          // Reported (as updateRows reports it), so the C6 apply loop counts this row as a skip, never as written.
+          machineColumnsOnlySkipped += 1
+          continue
         }
-        created.push(await recordsApi.createRecord({ sheetId: objectConfig.sheetId, data }))
+        created.push(await recordsApi.createRecord({ sheetId: objectConfig.sheetId, data: projected.data }))
       }
       return { data: created, metadata: {}, ...(machineColumnsOnlySkipped > 0 ? { machineColumnsOnlySkipped } : {}) }
     },
@@ -987,23 +1003,22 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       const objectMachineKeys = await machineKeys.forObject(objectConfig, logicalToPhysical, keyFields)
       let rowCount = 0
       let machineColumnsOnlySkipped = 0
+      const physicalKeyFields = keyFields.map((field) => mapLogicalFieldName(field, logicalToPhysical))
       for (const row of rows) {
-        const logicalRow = projectRecordForWrite(row, objectConfig)
         // Guard-skipped rows never reach the lookup: an empty patch is a no-op write, and
         // skipping before findExistingRecord keeps a stripped row from raising the
         // "update target row not found" failure for a write it was never going to perform.
-        const projected = shield.strip(logicalRow)
-        if (projected.skip) continue
+        const projected = projectWriteSourceRow({
+          row, objectConfig, guard: shield.strip, logicalToPhysical, objectMachineKeys, physicalKeyFields,
+        })
+        if (projected.skip === 'ownership_guard_empty_payload') continue
         // Lookup uses the FULL row (a protected key is safe to read by); only the patch is stripped.
-        const physicalRow = mapRecordFieldsForWrite(logicalRow, logicalToPhysical)
-        const physicalKeyFields = keyFields.map((field) => mapLogicalFieldName(field, logicalToPhysical))
+        const physicalRow = mapRecordFieldsForWrite(projected.logicalRow, logicalToPhysical)
         const existing = await findExistingRecord(recordsApi, objectConfig, physicalRow, physicalKeyFields)
         if (!existing || !existing.id) {
           throw new AdapterValidationError('metasheet:multitable update target row not found for key', { object })
         }
-        const changes = projected.stripped > 0
-          ? mapRecordFieldsForWrite(projected.data, logicalToPhysical)
-          : physicalRow
+        const changes = projected.changes
         if (objectMachineKeys) {
           // D2: a stock-prep target — machine columns stripped, the version read fences the update; a conflict
           // throws the closed retryable code, which the C6 row loop dead-letters under that code.
@@ -1031,6 +1046,29 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       if (!keys) return []
       const logicalToPhysical = await fieldMapForObject(objectConfig)
       return (Array.isArray(writableFields) ? writableFields : []).filter((field) => keys.has(field) || keys.has(mapLogicalFieldName(field, logicalToPhysical)))
+    },
+    // T-77 incremental review P2: what the write path would do with this planned row WITHOUT writing — null when it
+    // writes it, else the reason it skips ('machine_writeback_columns_only'). The SAME projection insertRows and
+    // updateRows apply (projectWriteSourceRow: the ownership guard's human-owned columns, then the machine write-back
+    // columns, then the key-only rule), with the guard's counter-free `project`, so a preview books no run counters.
+    // Answers only for a stock-prep object whose machine keys `test()` already resolved (no probe, no provisioning);
+    // every other target answers null with no call at all. Optional: the planner checks for the method.
+    async previewWriteSkip(dataSourceId, object, row, policy) {
+      const objectConfig = getObjectConfig(objects, object)
+      const objectMachineKeys = machineKeys.resolved(objectConfig)
+      if (!objectMachineKeys) return null
+      const logicalToPhysical = await fieldMapForObject(objectConfig)
+      const keyFields = writeSourceKeyFields(policy, objectConfig)
+      const shield = await ownershipGuard.forObject(objectConfig, candidateWriteFields([row], objectConfig))
+      const projected = projectWriteSourceRow({
+        row,
+        objectConfig,
+        guard: shield.project,
+        logicalToPhysical,
+        objectMachineKeys,
+        physicalKeyFields: keyFields.map((field) => mapLogicalFieldName(field, logicalToPhysical)),
+      })
+      return projected.skip
     },
     // Diagnostic only - values-free counts for the run. NOT part of the C6 raw write-source
     // seam (test/lookupByKey/insertRows/updateRows), which the planner validates by presence.

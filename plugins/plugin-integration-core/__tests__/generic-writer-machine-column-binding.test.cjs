@@ -16,6 +16,9 @@
 //   R-01..R-04  F2: ERP feedback re-reads by key and re-sends the stripped patch with the fresh version (3 attempts).
 //   D-01..D-04  F3: the C6 value diff ignores the machine columns on a stock-prep target (no churn), a machine-only
 //               update is not reported as written, and test() on any other target makes no new call (D-04).
+//   D-05..D-08  preview = token = apply: a row the write-source reduces to its key — after the machine strip (D-05,
+//               D-06) and after the human-owned column strip too (D-07 new row, D-08 existing row) — is a skip in
+//               all three, never an add or update.
 //   U-01        F5: an unreadable version is its own, NOT retryable code.
 // Every test drives the PUBLIC factories only (adapter, write-source, feedback writers, the C6 planner), so each one
 // fails on its own against a lib without the fix. Values-free: every id below is synthetic.
@@ -615,6 +618,87 @@ test('D-06 C6 preview = apply on a MIXED batch (REGISTERED sheet): one new row w
   // REGRESSION: on a NON-stock-prep target the same batch previews two adds (byte-identical planner).
   const other = await c6.dryRunExternalWrite(c6Input({ system: aliasSystem(), records: createRecords({ rows: [] }).records, probe: probeOf(NOT_REGISTERED), sourceRows }))
   assert.deepEqual({ add: other.counts.add, skip: other.counts.skip }, { add: 2, skip: 0 })
+})
+
+// T-77 incremental review P2: the human-owned (manually kept) columns. A stock-prep sheet provisioned under a projectId,
+// whose 'remark' column the ownership guard protects (stockPreparation.ownership 'human_preserved'); the machine column is
+// mapped by its logical id. The write path strips 'remark' (ownership guard) and then the machine column, so a row whose
+// only fields besides its key are those two writes nothing — and the preview must say so.
+const REMARK = 'remark'
+const remarkSystem = () => systemWith('main', { fields: [{ name: 'idempotencyKey' }, { name: REMARK }, { name: MACHINE }] }, { projectId: PROJECT_ID })
+const MAIN_PHYS = Object.freeze({
+  idempotencyKey: fieldIdOf(PROJECT_ID, 'main', 'idempotencyKey'),
+  [REMARK]: fieldIdOf(PROJECT_ID, 'main', REMARK),
+  [MACHINE]: fieldIdOf(PROJECT_ID, 'main', MACHINE),
+})
+function remarkProvisioning({ protectRemark = true } = {}) {
+  const api = hostProvisioning()
+  api.fieldReads = []
+  api.readObjectFieldsContent = async (input) => {
+    api.fieldReads.push(input.fieldIds.slice())
+    return Object.fromEntries(input.fieldIds.map((id) => [id, {
+      name: id,
+      type: 'string',
+      property: id === REMARK && protectRemark ? { stockPreparation: { ownership: 'human_preserved' } } : {},
+    }]))
+  }
+  return api
+}
+function c6RemarkInput({ records, sourceRows, tokenStore = memoryTokenStore(), provisioning = remarkProvisioning() }) {
+  const system = remarkSystem()
+  const input = c6Input({ system, records, sourceRows, tokenStore })
+  input.pipeline = {
+    ...input.pipeline,
+    fieldMappings: [
+      { sourceField: 'k', targetField: 'idempotencyKey', validation: [{ type: 'required' }] },
+      { sourceField: 'r', targetField: REMARK },
+      { sourceField: 'd', targetField: MACHINE },
+    ],
+  }
+  input.targetSystem = { ...input.targetSystem, config: { ...input.targetSystem.config, writableFields: [REMARK, MACHINE] } }
+  input.dataSourceWrites = createMetaSheetMultitableWriteSource({ system, context: contextOf(records, provisioning), governedSheetProbe: probeOf() })
+  return input
+}
+
+test('D-07 C6 preview = token = apply for a NEW row whose fields besides its key are the machine column and a HUMAN-OWNED column (remark): the dry-run and its token report add 0 / skip 1, the apply inserts nothing and reports add 0 / skip 1 / written 0; with remark NOT protected the same row previews and inserts one add', async () => {
+  const world = createRecords({ rows: [] })
+  const sourceRows = [{ k: 'idem-remark', r: 'keep by hand', d: '2026-12-31' }]
+  const tokenStore = memoryTokenStore()
+  const plan = await c6.dryRunExternalWrite(c6RemarkInput({ records: world.records, sourceRows, tokenStore }))
+  assert.deepEqual({ add: plan.counts.add, skip: plan.counts.skip, update: plan.counts.update, held: plan.counts.held }, { add: 0, skip: 1, update: 0, held: 0 }, 'the preview counts a skip, not an add')
+  const [tokenRecord] = Array.from(tokenStore.map.values())
+  assert.ok(tokenRecord, 'a confirmation token was minted')
+  assert.deepEqual({ add: tokenRecord.counts.add, skip: tokenRecord.counts.skip }, { add: 0, skip: 1 }, 'the token binds the same counts')
+  const applied = await c6.applyExternalWrite({ ...c6RemarkInput({ records: world.records, sourceRows, tokenStore }), dryRunToken: plan.dryRunToken, applyUser: 'owner_d2r2', runId: 'run_d2r2_c6h' })
+  assert.deepEqual({ add: applied.counts.add, skip: applied.counts.skip, written: applied.counts.written, failed: applied.counts.failed }, { add: 0, skip: 1, written: 0, failed: 0 }, 'the apply reports what the preview said')
+  assert.equal(callsNamed(world.calls, 'createRecord').length, 0, 'zero inserted')
+  assert.equal(world.store.length, 0)
+  // Control: the same row on a sheet whose remark is NOT protected keeps remark after the strips — one add, inserted.
+  const open = createRecords({ rows: [] })
+  const openTokens = memoryTokenStore()
+  const openProvisioning = () => remarkProvisioning({ protectRemark: false })
+  const openPlan = await c6.dryRunExternalWrite(c6RemarkInput({ records: open.records, sourceRows, tokenStore: openTokens, provisioning: openProvisioning() }))
+  assert.deepEqual({ add: openPlan.counts.add, skip: openPlan.counts.skip }, { add: 1, skip: 0 })
+  const openApplied = await c6.applyExternalWrite({ ...c6RemarkInput({ records: open.records, sourceRows, tokenStore: openTokens, provisioning: openProvisioning() }), dryRunToken: openPlan.dryRunToken, applyUser: 'owner_d2r2', runId: 'run_d2r2_c6i' })
+  assert.deepEqual({ add: openApplied.counts.add, skip: openApplied.counts.skip, written: openApplied.counts.written }, { add: 1, skip: 0, written: 1 })
+  assert.equal(open.store.length, 1)
+  assert.equal(open.store[0].data[MAIN_PHYS[REMARK]], 'keep by hand')
+  assert.equal(has(open.store[0].data, MAIN_PHYS[MACHINE]), false, 'machine column stripped')
+})
+
+test('D-08 C6 preview = token = apply for an EXISTING row whose only difference is a HUMAN-OWNED column (remark) beside the machine column: the dry-run reports update 0 / skip 1 (the write-source would patch nothing but the key), the apply sends no patch and the version does not move', async () => {
+  const seeded = { id: 'rec_remark', sheetId: SHEET, version: 4, data: { [MAIN_PHYS.idempotencyKey]: 'idem-remark', [MAIN_PHYS[REMARK]]: 'hand note', [MAIN_PHYS[MACHINE]]: SEEDED_DATE } }
+  const world = createRecords({ rows: [seeded] })
+  const sourceRows = [{ k: 'idem-remark', r: 'source note', d: '2026-12-31' }]
+  const tokenStore = memoryTokenStore()
+  const plan = await c6.dryRunExternalWrite(c6RemarkInput({ records: world.records, sourceRows, tokenStore }))
+  assert.deepEqual({ add: plan.counts.add, skip: plan.counts.skip, update: plan.counts.update }, { add: 0, skip: 1, update: 0 }, 'the preview counts a skip, not an update')
+  const applied = await c6.applyExternalWrite({ ...c6RemarkInput({ records: world.records, sourceRows, tokenStore }), dryRunToken: plan.dryRunToken, applyUser: 'owner_d2r2', runId: 'run_d2r2_c6j' })
+  assert.deepEqual({ update: applied.counts.update, skip: applied.counts.skip, written: applied.counts.written, failed: applied.counts.failed }, { update: 0, skip: 1, written: 0, failed: 0 })
+  assert.equal(callsNamed(world.calls, 'patchRecord').length, 0, 'no patch')
+  assert.equal(world.store[0].version, 4, 'no version bump')
+  assert.equal(world.store[0].data[MAIN_PHYS[REMARK]], 'hand note', 'the hand-kept value stands')
+  assert.equal(world.store[0].data[MAIN_PHYS[MACHINE]], SEEDED_DATE, 'the date stands')
 })
 
 // ── F5: an unreadable version ────────────────────────────────────────────────────────────────────
