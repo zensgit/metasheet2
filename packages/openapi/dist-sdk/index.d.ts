@@ -28894,7 +28894,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Fixed-sentence failure (ORG_PROFILE_UNAVAILABLE). Nothing was written. */
+            /** @description Fixed-sentence failure (ORG_PROFILE_UNAVAILABLE). Usually nothing was written. When the failure comes while the commit is being acknowledged, the change may have been saved: read the profile again before retrying. If it was saved, a retry that carries the old expectedVersion is answered 409 (ORG_PROFILE_VERSION_CONFLICT). */
             503: {
                 headers: {
                     [name: string]: unknown;
