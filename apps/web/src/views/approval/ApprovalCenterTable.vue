@@ -55,7 +55,8 @@
         <StatusTag v-bind="closeReasons.tagProps(row)" />
       </template>
     </el-table-column>
-    <el-table-column :label="t.colCreatedAt" width="180">
+    <!-- 230: room for the zone label the shared formatter appends, e.g. "(GMT+8)". -->
+    <el-table-column :label="t.colCreatedAt" width="230">
       <template #default="{ row }: { row: UnifiedApprovalDTO }">
         {{ formatDate(row.createdAt) }}
       </template>
@@ -91,6 +92,7 @@
 import { computed, ref, watch } from 'vue'
 import type { UnifiedApprovalDTO } from '../../types/approval'
 import { formatRelativeWait, waitSeverity } from '../../approvals/relativeWait'
+import { formatApprovalInstant } from '../../approvals/instantDisplay'
 import { useLocale } from '../../composables/useLocale'
 import { CENTER_TABLE_EN, CENTER_TABLE_ZH } from './approvalCenterLabels'
 import { useCancelRoundCloseReasons } from '../../approvals/useCancelRoundCloseReasons'
@@ -189,8 +191,9 @@ function rowClassName({ row }: { row: UnifiedApprovalDTO; rowIndex: number }): s
 
 function formatDate(dateStr: string | null | undefined): string {
   if (!dateStr) return '-'
-  // O-8 / F8-1: same date locale rule as ApprovalDetailView's formatDate.
-  return new Date(dateStr).toLocaleString(isZh.value ? 'zh-CN' : 'en-US')
+  // O-8 / F8-1: same date locale rule as ApprovalDetailView's formatDate; the shared formatter
+  // appends the zone the time is shown in (instantDisplay.ts).
+  return formatApprovalInstant(dateStr, isZh.value ? 'zh-CN' : 'en-US') ?? dateStr
 }
 
 // B1-03: 已等待 aging severity class — shared by the 已等待 column above.

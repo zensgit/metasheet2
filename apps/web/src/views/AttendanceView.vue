@@ -900,8 +900,19 @@
                   <span>{{ requestDecisionCommentLabel(item) }}: {{ requestDecisionCommentText(item) }}</span>
                 </div>
                 <div class="attendance__request-meta">
-                  <span>{{ tr('In', '入') }}: {{ formatDateTime(item.requested_in_at) }}</span>
-                  <span>{{ tr('Out', '出') }}: {{ formatDateTime(item.requested_out_at) }}</span>
+                  <span data-attendance-request-in>{{ tr('In', '入') }}: {{ formatRequestInstant(item.requested_in_at) }}</span>
+                  <span data-attendance-request-out>{{ tr('Out', '出') }}: {{ formatRequestInstant(item.requested_out_at) }}</span>
+                </div>
+                <div
+                  v-if="attendanceRequestDecisionTimes(item).length"
+                  class="attendance__request-meta"
+                  data-attendance-request-decision-times
+                >
+                  <span
+                    v-for="decision in attendanceRequestDecisionTimes(item)"
+                    :key="decision.kind"
+                    :data-attendance-request-decision="decision.kind"
+                  >{{ requestDecisionTimeLabel(decision.kind) }}: {{ formatRequestInstant(decision.at) }}</span>
                 </div>
                 <div class="attendance__request-actions" v-if="item.status === 'pending'">
                   <button v-if="!isFocusedAttendanceRequest(item)" class="attendance__btn" @click="cancelRequest(item.id, item.request_type)">{{ tr('Cancel', '取消') }}</button>
@@ -10819,6 +10830,11 @@ import {
 } from './attendance/halfDayLeaveHelper'
 import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from './attendance/rulesMeContract'
 import { canReviewAttendanceRequestRow } from './attendance/attendanceRequestReviewEntitlement'
+import {
+  attendanceRequestDecisionTimes,
+  formatAttendanceDecisionInstant,
+  type AttendanceRequestDecisionKind,
+} from './attendance/attendanceRequestDecisionTime'
 import { shouldRevealOverviewRequestTools } from './attendance/attendanceOverviewRequestReveal'
 import { usePlugins } from '../composables/usePlugins'
 import { apiFetch as sendApiFetch } from '../utils/api'
@@ -11206,6 +11222,10 @@ interface AttendanceRequest {
   reason?: string | null
   status: string
   metadata?: Record<string, any>
+  // Raw row column (the list API spreads the row): the last terminal transition's instant. The
+  // decision time shown in the list comes from attendanceRequestDecisionTimes(), which prefers
+  // metadata.resolution.resolvedAt because cancelling overwrites this column.
+  resolved_at?: string | null
   // Navigability audit fix 2: the backend's `mapAttendanceRequestRow` spreads the raw
   // `attendance_requests` row (`{ ...row }`) before shaping the response, so `user_id` has always
   // been present on the wire — just not previously declared here. Used to decide row-level
@@ -18008,8 +18028,8 @@ function formatShiftSwapCounterpartyStatus(value: string | null | undefined): st
 
 function selfServiceRequestSubtitle(item: AttendanceRequest): string {
   const pieces = [
-    item.requested_in_at ? `${tr('In', '入')}: ${formatDateTime(item.requested_in_at)}` : '',
-    item.requested_out_at ? `${tr('Out', '出')}: ${formatDateTime(item.requested_out_at)}` : '',
+    item.requested_in_at ? `${tr('In', '入')}: ${formatRequestInstant(item.requested_in_at)}` : '',
+    item.requested_out_at ? `${tr('Out', '出')}: ${formatRequestInstant(item.requested_out_at)}` : '',
   ].filter(Boolean)
   if (pieces.length > 0) return pieces.join(' · ')
   return tr('No explicit time range', '没有显式时间段')
@@ -18034,6 +18054,27 @@ function requestDecisionCommentText(item: AttendanceRequest): string {
       ?? metadata.rejection_comment
       ?? metadata.rejectComment
   )
+}
+
+function requestDecisionTimeLabel(kind: AttendanceRequestDecisionKind): string {
+  switch (kind) {
+    case 'approved': return tr('Approved at', '审批通过时间')
+    case 'rejected': return tr('Rejected at', '驳回时间')
+    case 'revoked': return tr('Revoked at', '撤销时间')
+    default: return tr('Cancelled at', '取消时间')
+  }
+}
+
+// Request instants (In/Out and decision times) carry the offset they are shown in, as on the
+// approval pages: inside a fall-back hour two instants an hour apart read the same wall time and
+// differ only by the offset. Same zone choice as formatDateTime: the attendance zone on the
+// overview/report surfaces, else the browser zone; no attendance zone there means no time, as
+// formatDateTime does.
+function formatRequestInstant(value: string | null | undefined): string {
+  if (!value) return '--'
+  if (!showOverview.value && !showReports.value) return formatAttendanceDecisionInstant(value, locale.value) ?? '--'
+  const zone = resolvedAttendanceTimezone.value
+  return zone ? formatAttendanceDecisionInstant(value, locale.value, zone) ?? '--' : '--'
 }
 
 function requestDecisionCommentLabel(item: AttendanceRequest): string {

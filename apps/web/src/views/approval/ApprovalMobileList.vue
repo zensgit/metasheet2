@@ -59,6 +59,7 @@ import { computed, watch } from 'vue'
 import type { FormSchema, UnifiedApprovalDTO } from '../../types/approval'
 import { useLocale } from '../../composables/useLocale'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
+import { formatApprovalInstant } from '../../approvals/instantDisplay'
 import { resolveRowSummaryLine } from '../../approvals/useApprovalListFieldSummary'
 import { useCancelRoundCloseReasons } from '../../approvals/useCancelRoundCloseReasons'
 import StatusTag from '../../components/status/StatusTag.vue'
@@ -129,7 +130,7 @@ const resolvedEmptyText = computed(() => props.emptyText ?? t.value.empty)
 
 function formatDate(dateStr: string): string {
   if (!dateStr) return '-'
-  return new Date(dateStr).toLocaleString(t.value.dateLocale)
+  return formatApprovalInstant(dateStr, t.value.dateLocale) ?? dateStr
 }
 
 // B2-01: same row-summary glue the desktop table uses, resolved against the `templateSchemas`

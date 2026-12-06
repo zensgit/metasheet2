@@ -295,6 +295,7 @@ import {
   type ApprovalMetricsTopInstanceRow,
   type ApprovalMetricsTopTemplateRow,
 } from '../../approvals/api'
+import { formatApprovalInstant } from '../../approvals/instantDisplay'
 
 const router = useRouter()
 const { hasPermission } = useAuth()
@@ -508,9 +509,8 @@ function formatPercent(value: number | null | undefined): string {
 
 function formatTimestamp(value: string | null): string {
   if (!value) return '-'
-  const d = new Date(value)
-  if (!Number.isFinite(d.getTime())) return value
-  return d.toLocaleString()
+  // Shared approval-time formatter (instantDisplay.ts): browser zone, labelled on screen.
+  return formatApprovalInstant(value, undefined) ?? value
 }
 
 function goInstance(instanceId: string): void {
