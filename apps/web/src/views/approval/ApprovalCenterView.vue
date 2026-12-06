@@ -716,6 +716,7 @@ import {
   type ApprovalCsvExportResult,
   type ApprovalExportQuery,
 } from '../../approvals/api'
+import { localDayEndIso, localDayStartIso } from '../../approvals/localDayRange'
 import { isNetworkUnavailableError, networkUnavailableMessage } from '../../utils/networkErrors'
 import { urgeButtonState } from '../../approvals/urgeButtonState'
 import { runApprovalBatchAction, type ApprovalBatchActionResult } from '../../approvals/useApprovalBatchActions'
@@ -1506,10 +1507,11 @@ const activeFilterCount = computed(() => [
 ].filter(Boolean).length)
 
 // B3-03: `createdRange` holds plain `YYYY-MM-DD` day boundaries from the picker (or a deep link);
-// widen to inclusive day-start/day-end ISO timestamps for the server, the same convention
-// ApprovalMetricsView's own since/until range already uses.
-const createdFromQuery = computed(() => (createdRange.value?.[0] ? `${createdRange.value[0]}T00:00:00Z` : undefined))
-const createdToQuery = computed(() => (createdRange.value?.[1] ? `${createdRange.value[1]}T23:59:59Z` : undefined))
+// widen to inclusive day-start/day-end instants for the server, the same convention
+// ApprovalMetricsView's own since/until range uses. The day is the viewer's own (browser-zone) day,
+// the zone every time in this list is shown in, not the UTC day (localDayRange.ts).
+const createdFromQuery = computed(() => (createdRange.value?.[0] ? localDayStartIso(createdRange.value[0]) : undefined))
+const createdToQuery = computed(() => (createdRange.value?.[1] ? localDayEndIso(createdRange.value[1]) : undefined))
 
 // ---------------------------------------------------------------------------
 // F3-E1: 导出 CSV
@@ -1827,10 +1829,11 @@ function openAttendanceApprovalQueue() {
 // B3-03 (看板钻取): ApprovalMetricsView's KPI tiles / per-template rows deep-link here with
 // `?templateId=...&createdFrom=...&createdTo=...`. Pre-fill the filter bar from those query
 // params BEFORE the first load, so the very first request already carries them (matches the
-// "钻取到已过滤好的列表" contract — no extra click needed). `createdFrom`/`createdTo` are full
-// ISO timestamps; the date-range picker only understands day boundaries, so only the date
-// portion is used to repopulate it — the resulting createdFrom/createdTo the picker's own
-// `@change`/query-building path derives are the SAME day-start/day-end convention either way.
+// "钻取到已过滤好的列表" contract — no extra click needed). `createdFrom`/`createdTo` are plain
+// `YYYY-MM-DD` days (links built before the local-day fix carried `YYYY-MM-DDT00:00:00Z` /
+// `T23:59:59Z`, whose first 10 characters are that same day), so only the date portion is used
+// to repopulate the picker; the query-building path then derives the viewer's local day bounds.
+// A link must never carry a local-day INSTANT: east of UTC its UTC date is the previous day.
 //
 // This is a full SYNC, not a merge: at every deep-link entry point (mount + the params-nav
 // watcher below) the route query is the source of truth — a key that is absent CLEARS its
@@ -1849,7 +1852,11 @@ function applyDeepLinkFilters(): void {
   const rawCreatedTo = route.query.createdTo
   const fromDate = typeof rawCreatedFrom === 'string' && rawCreatedFrom ? rawCreatedFrom.slice(0, 10) : ''
   const toDate = typeof rawCreatedTo === 'string' && rawCreatedTo ? rawCreatedTo.slice(0, 10) : ''
-  createdRange.value = fromDate && toDate ? [fromDate, toDate] : null
+  // Only real days fill the filter. An unreadable link day used to reach the server and fail with
+  // 400; now it would be dropped from the query, so it must not show up as an active filter over
+  // an unfiltered list (and an unfiltered export).
+  const validDays = localDayStartIso(fromDate) !== undefined && localDayStartIso(toDate) !== undefined
+  createdRange.value = fromDate && toDate && validDays ? [fromDate, toDate] : null
   filtersExpanded.value = Boolean(templateFilter.value || createdRange.value)
 }
 

@@ -12,6 +12,10 @@ import {
   type BatchAnomalyRowResult,
   type BatchAnomalyRowSnapshot,
 } from '../src/views/attendance/batchAnomalyResolution'
+import {
+  attendanceDefaultRuleTimezoneStatus,
+  classifyAttendanceDefaultRule,
+} from '../src/views/attendance/attendanceDefaultRuleSource'
 
 type MockPlugin = { name: string; status: 'active' | 'inactive' | 'failed' }
 const pluginHarness = vi.hoisted(() => ({
@@ -3375,7 +3379,7 @@ describe('Attendance admin regressions', () => {
     expect(groupsSection!.querySelector<HTMLSelectElement>('[data-attendance-group-timezone]')?.disabled).toBe(false)
     // GATE-5097 P2-3: copy corrected to not claim shift times get reinterpreted (the live
     // calculation path never reads attendance_groups.timezone — see the code comment).
-    expect(groupsSection!.querySelector('[data-attendance-group-timezone-change-warning]')?.textContent).toContain('does not retime existing shifts')
+    expect(groupsSection!.querySelector('[data-attendance-group-timezone-change-warning]')?.textContent).toContain('Days already recorded keep the timezone they saved.')
     expect(summaryGrid!.querySelector('[data-attendance-group-summary-card="scheduling-coverage"]')?.textContent).toContain('Advanced scheduling owns rotation and coverage checks')
     expect(summaryGrid!.querySelector('[data-attendance-group-summary-card="comprehensive-hours"]')?.textContent).toContain('Review and reporting live in their own admin surface')
     expect(summaryGrid!.querySelector('[data-attendance-group-summary-card="punch-method"]')?.textContent).toContain('applies to all attendance groups')
@@ -7775,6 +7779,292 @@ describe('Attendance admin regressions', () => {
     expect(buttons.join(' ')).not.toContain('Delete')
   })
 
+  // #7072: the shift-assignment preview puts the shift's own zone next to the zone the
+  // effective calendar says governs the employee's day, with its source.
+  describe('#7072 shift timezone vs effective day timezone in the assignment preview', () => {
+    const taipeiShift = {
+      id: 'shift-tpe',
+      name: 'Taipei day',
+      timezone: 'Asia/Taipei',
+      workStartTime: '09:00',
+      workEndTime: '18:00',
+      isOvernight: false,
+      lateGraceMinutes: 10,
+      earlyGraceMinutes: 10,
+      roundingMinutes: 5,
+      workingDays: [1, 2, 3, 4, 5],
+    }
+    const dayContext = (date: string, patch: Record<string, unknown> = {}) => ({
+      targetWorkDate: date,
+      effectiveTimezone: 'UTC',
+      timezoneSource: 'system_default',
+      mode: 'default_only',
+      policyVersion: 0,
+      contextFingerprint: 'd'.repeat(64),
+      frozen: false,
+      ...patch,
+    })
+    const calendarDay = (date: string, attendanceTimeContext: unknown) => ({
+      date,
+      base: { isWorkingDay: true, source: 'rule', name: null },
+      effective: { isWorkingDay: true, source: 'rule' },
+      layers: [],
+      overlays: [],
+      attendanceTimeContext,
+    })
+
+    async function openAssignmentPreview(userId: string): Promise<HTMLElement> {
+      app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+      app.mount(container!)
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-assignments"]')!.click()
+      await flushUi(2)
+      const section = container!.querySelector<HTMLElement>('#attendance-admin-assignments')!
+      expect(section).toBeTruthy()
+      const shiftSelect = section.querySelector<HTMLSelectElement>('#attendance-assignment-shift-id')!
+      shiftSelect.value = 'shift-tpe'
+      shiftSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      setInput(section, '#attendance-assignment-start-date', '2026-05-04')
+      setInput(section, '#attendance-assignment-end-date', '2026-05-05')
+      selectUserPicker(section, '#attendance-assignment-user-id', userId)
+      await flushUi(8)
+      return section
+    }
+
+    function timezoneLines(section: HTMLElement): Array<{ state: string | null; text: string }> {
+      return Array.from(section.querySelectorAll<HTMLElement>('[data-attendance-shift-assignment-preview] [data-shift-assignment-timezone]'))
+        .map(line => ({ state: line.getAttribute('data-shift-assignment-timezone-state'), text: line.textContent?.trim() ?? '' }))
+    }
+
+    it('shows the shift zone, the day zone and its source when they differ, and clears them for the next employee', async () => {
+      let releaseUserB: (() => void) | null = null
+      vi.mocked(apiFetch).mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input.url
+        if (url.includes('/api/attendance/shifts')) {
+          return jsonResponse(200, { ok: true, data: { items: [taipeiShift] } })
+        }
+        if (url.startsWith('/api/attendance/effective-calendar?')) {
+          const userId = new URL(url, 'http://fixture.invalid').searchParams.get('userId')
+          if (userId === 'user-a') {
+            return jsonResponse(200, { ok: true, data: { items: [
+              calendarDay('2026-05-04', dayContext('2026-05-04')),
+              // An unparseable context for the day reads as unavailable, never as a guess.
+              calendarDay('2026-05-05', dayContext('2026-05-04')),
+            ] } })
+          }
+          if (userId === 'user-b') {
+            await new Promise<void>((resolve) => { releaseUserB = resolve })
+            const group = { effectiveTimezone: 'Asia/Taipei', timezoneSource: 'calculation_group', mode: 'multi_timezone', policyVersion: 4 }
+            return jsonResponse(200, { ok: true, data: { items: [
+              calendarDay('2026-05-04', dayContext('2026-05-04', group)),
+              calendarDay('2026-05-05', dayContext('2026-05-05', group)),
+            ] } })
+          }
+        }
+        return emptyAttendanceResponse()
+      })
+
+      const section = await openAssignmentPreview('user-a')
+      expect(timezoneLines(section)).toEqual([
+        {
+          state: 'different',
+          text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: UTC+00:00 · UTC, source: System default (multi-timezone off)',
+        },
+        {
+          state: 'unavailable',
+          text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable',
+        },
+      ])
+
+      // While employee B's calendar loads, employee A's zones must not stay on screen.
+      selectUserPicker(section, '#attendance-assignment-user-id', 'user-b')
+      await flushUi(4)
+      expect(releaseUserB).toBeTruthy()
+      expect(timezoneLines(section)).toEqual([])
+
+      releaseUserB!()
+      await flushUi(8)
+      expect(timezoneLines(section)).toEqual([
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+      ])
+
+      // Clearing the employee leaves the preview rows but no employee zone under them.
+      selectUserPicker(section, '#attendance-assignment-user-id', '')
+      await flushUi(4)
+      expect(section.querySelectorAll('[data-attendance-shift-assignment-preview] li')).toHaveLength(2)
+      expect(timezoneLines(section)).toEqual([])
+    })
+
+    it('says the day zone is unavailable when the effective calendar cannot be read', async () => {
+      vi.mocked(apiFetch).mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input.url
+        if (url.includes('/api/attendance/shifts')) {
+          return jsonResponse(200, { ok: true, data: { items: [taipeiShift] } })
+        }
+        if (url.startsWith('/api/attendance/effective-calendar?')) {
+          return jsonResponse(503, { ok: false, error: { code: 'ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE' } })
+        }
+        return emptyAttendanceResponse()
+      })
+
+      const section = await openAssignmentPreview('user-a')
+      expect(timezoneLines(section)).toEqual([
+        { state: 'unavailable', text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
+        { state: 'unavailable', text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
+      ])
+    })
+
+    it("drops employee A's late response after employee B's calendar has loaded", async () => {
+      let releaseUserA: (() => void) | null = null
+      let userACalls = 0
+      vi.mocked(apiFetch).mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input.url
+        if (url.includes('/api/attendance/shifts')) {
+          return jsonResponse(200, { ok: true, data: { items: [taipeiShift] } })
+        }
+        if (url.startsWith('/api/attendance/effective-calendar?')) {
+          const userId = new URL(url, 'http://fixture.invalid').searchParams.get('userId')
+          if (userId === 'user-a') {
+            userACalls += 1
+            await new Promise<void>((resolve) => { releaseUserA = resolve })
+            return jsonResponse(200, { ok: true, data: { items: [
+              calendarDay('2026-05-04', dayContext('2026-05-04')),
+              calendarDay('2026-05-05', dayContext('2026-05-05')),
+            ] } })
+          }
+          if (userId === 'user-b') {
+            const group = { effectiveTimezone: 'Asia/Taipei', timezoneSource: 'calculation_group', mode: 'multi_timezone', policyVersion: 4 }
+            return jsonResponse(200, { ok: true, data: { items: [
+              calendarDay('2026-05-04', dayContext('2026-05-04', group)),
+              calendarDay('2026-05-05', dayContext('2026-05-05', group)),
+            ] } })
+          }
+        }
+        return emptyAttendanceResponse()
+      })
+
+      const section = await openAssignmentPreview('user-a')
+      expect(userACalls).toBe(1)
+      expect(timezoneLines(section)).toEqual([])
+
+      selectUserPicker(section, '#attendance-assignment-user-id', 'user-b')
+      await flushUi(8)
+      const userBLines = [
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+      ]
+      expect(timezoneLines(section)).toEqual(userBLines)
+
+      // A's request finishes last; it must not repaint B's preview with A's default-only zone.
+      releaseUserA!()
+      await flushUi(8)
+      expect(timezoneLines(section)).toEqual(userBLines)
+    })
+
+    it('drops a late response after the employee is cleared', async () => {
+      let releaseUserA: (() => void) | null = null
+      vi.mocked(apiFetch).mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input.url
+        if (url.includes('/api/attendance/shifts')) {
+          return jsonResponse(200, { ok: true, data: { items: [taipeiShift] } })
+        }
+        if (url.startsWith('/api/attendance/effective-calendar?')) {
+          await new Promise<void>((resolve) => { releaseUserA = resolve })
+          return jsonResponse(200, { ok: true, data: { items: [
+            { ...calendarDay('2026-05-04', dayContext('2026-05-04')),
+              base: { isWorkingDay: false, source: 'manual', name: 'Late holiday A' },
+              effective: { isWorkingDay: false, source: 'manual' } },
+            calendarDay('2026-05-05', dayContext('2026-05-05')),
+          ] } })
+        }
+        return emptyAttendanceResponse()
+      })
+
+      const section = await openAssignmentPreview('user-a')
+      selectUserPicker(section, '#attendance-assignment-user-id', '')
+      await flushUi(8)
+      expect(timezoneLines(section)).toEqual([])
+
+      // A's request finishes after the employee was cleared; it must not repaint the preview.
+      releaseUserA!()
+      await flushUi(8)
+      expect(section.textContent).not.toContain('Late holiday A')
+      expect(timezoneLines(section)).toEqual([])
+    })
+
+    it('reads the preview again after the timezone policy is saved', async () => {
+      window.localStorage.setItem('tenantId', 'default')
+      let policyEnabled = false
+      let userACalls = 0
+      const policyBody = () => ({ ok: true, data: {
+        enabled: policyEnabled,
+        version: policyEnabled ? 1 : 0,
+        systemDefault: { orgId: 'default', referenceId: 'rule-default', timezone: 'UTC', version: 1 },
+      } })
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.url
+        const method = String(init?.method || 'GET').toUpperCase()
+        if (url.includes('/api/attendance/shifts')) {
+          return jsonResponse(200, { ok: true, data: { items: [taipeiShift] } })
+        }
+        if (url === '/api/attendance/timezone-policy/preview' && method === 'POST') {
+          return jsonResponse(200, { ok: true, data: {
+            currentVersion: 0, proposedEnabled: true, evaluatedUsers: 1, affectedUsers: 1, conflictingUsers: 0,
+            conflictCounts: { startedContext: 0, tripContext: 0, invalidTargetContext: 0 },
+          } })
+        }
+        if (url === '/api/attendance/timezone-policy' && method === 'PUT') {
+          policyEnabled = true
+          return jsonResponse(200, { ok: true, data: { enabled: true, version: 1 } })
+        }
+        if (url === '/api/attendance/timezone-policy') {
+          return jsonResponse(200, policyBody())
+        }
+        if (url.startsWith('/api/attendance/effective-calendar?')
+          && new URL(url, 'http://fixture.invalid').searchParams.get('userId') === 'user-a') {
+          userACalls += 1
+          const patch = policyEnabled
+            ? { effectiveTimezone: 'Asia/Taipei', timezoneSource: 'calculation_group', mode: 'multi_timezone', policyVersion: 1 }
+            : {}
+          return jsonResponse(200, { ok: true, data: { items: [
+            calendarDay('2026-05-04', dayContext('2026-05-04', patch)),
+            calendarDay('2026-05-05', dayContext('2026-05-05', patch)),
+          ] } })
+        }
+        return emptyAttendanceResponse()
+      })
+
+      const section = await openAssignmentPreview('user-a')
+      expect(userACalls).toBe(1)
+      expect(timezoneLines(section).map(line => line.state)).toEqual(['different', 'different'])
+      expect(timezoneLines(section)[0]!.text).toContain('(multi-timezone off)')
+
+      // The settings section stays mounted (v-show); drive the real panel inside it.
+      const panel = container!.querySelector<HTMLElement>('[data-attendance-timezone-policy]')!
+      expect(panel).toBeTruthy()
+      panel.querySelector<HTMLButtonElement>('button')!.click()
+      await flushUi(6)
+      expect(panel.querySelector('[data-timezone-enabled]')?.textContent?.trim()).toBe('Disabled')
+      const proposed = panel.querySelector<HTMLInputElement>('[data-timezone-proposed]')!
+      proposed.checked = true
+      proposed.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi(2)
+      panel.querySelector<HTMLButtonElement>('[data-timezone-preview]')!.click()
+      await flushUi(6)
+      panel.querySelector<HTMLButtonElement>('[data-timezone-save]')!.click()
+      await flushUi(10)
+      expect(panel.querySelector('[data-timezone-enabled]')?.textContent?.trim()).toBe('Enabled')
+
+      // Same employee and dates: without invalidation the cached read would still say multi-timezone off.
+      expect(userACalls).toBe(2)
+      expect(timezoneLines(section)).toEqual([
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+      ])
+    })
+  })
+
   it('runs a weak comprehensive-hours advisory before saving shift assignments without blocking save', async () => {
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.url
@@ -9500,6 +9790,146 @@ describe('Attendance admin regressions', () => {
     expect(importBatchesSection!.textContent).toContain('Selected item detail')
     expect(importBatchesSection!.textContent).toContain('Engine: bulk')
   })
+
+  it('default rule: without an organization hint a read rule is unconfirmed, and a successful save is the saved rule', async () => {
+    // No tenantId: the page sends no ?orgId and the server picks the organization from the session.
+    const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
+    const ruleBase = {
+      name: 'Default',
+      workStartTime: '09:00',
+      workEndTime: '18:00',
+      lateGraceMinutes: 10,
+      earlyGraceMinutes: 10,
+      roundingMinutes: 5,
+      workingDays: [1, 2, 3, 4, 5],
+      isDefault: true,
+    }
+    const ruleRequests: Array<{ method: string; url: string }> = []
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.startsWith('/api/attendance/rules/default')) {
+        const method = String(init?.method ?? 'GET').toUpperCase()
+        ruleRequests.push({ method, url })
+        if (method === 'PUT') {
+          return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-org-a', orgId: 'org-a', timezone: 'Asia/Shanghai' } })
+        }
+        return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-platform', orgId: 'default', timezone: 'Asia/Shanghai' } })
+      }
+      if (!defaultImpl) return emptyAttendanceResponse()
+      return defaultImpl(input, init)
+    })
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+
+    const section = container!.querySelector('#attendance-rule-timezone')!.closest<HTMLElement>('.attendance__admin-section')!
+    const line = () => section.querySelector<HTMLElement>('[data-attendance-default-rule-source]')!
+    const firstGet = ruleRequests.find(request => request.method === 'GET')
+    expect(firstGet).toBeTruthy()
+    expect(firstGet!.url).not.toContain('orgId=')
+    expect(line().dataset.source).toBe('unconfirmed')
+    expect(line().textContent).not.toContain('Saved:')
+
+    ;[...section.querySelectorAll('button')].find(candidate => (candidate.textContent || '').trim() === 'Save rule')!.click()
+    await flushUi(8)
+    expect(ruleRequests.some(request => request.method === 'PUT')).toBe(true)
+    expect(line().dataset.source).toBe('stored')
+    expect(line().textContent).toMatch(/^Saved: UTC\+08:00/)
+  })
+
+  it('default rule: the timezone line says whether a default rule is saved, borrowed, or the built-in UTC fallback', async () => {
+    window.localStorage.setItem('tenantId', 'org-1')
+    const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
+    const ruleBase = {
+      name: 'Default',
+      workStartTime: '09:00',
+      workEndTime: '18:00',
+      lateGraceMinutes: 10,
+      earlyGraceMinutes: 10,
+      roundingMinutes: 5,
+      workingDays: [1, 2, 3, 4, 5],
+      isDefault: true,
+    }
+    // Shapes of GET /api/attendance/rules/default: the built-in rule has no id; the platform
+    // default organization's rule carries that organization's id.
+    let ruleGet: 'builtin' | 'borrowed' | 'fail' = 'builtin'
+    let savePut: 'ok' | 'refuse' = 'ok'
+    const ruleRequests: Array<{ method: string; url: string }> = []
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.startsWith('/api/attendance/rules/default')) {
+        const method = String(init?.method ?? 'GET').toUpperCase()
+        ruleRequests.push({ method, url })
+        if (method === 'PUT') {
+          if (savePut === 'refuse') {
+            return jsonResponse(409, {
+              ok: false,
+              error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_RECOVERY_SOURCE_AMBIGUOUS', message: 'synthetic-sensitive-value' },
+            })
+          }
+          return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-org-1', orgId: 'org-1', timezone: 'Asia/Shanghai' } })
+        }
+        if (ruleGet === 'fail') return jsonResponse(500, { ok: false, error: { code: 'INTERNAL_ERROR', message: 'boom' } })
+        if (ruleGet === 'borrowed') {
+          return jsonResponse(200, { ok: true, data: { ...ruleBase, id: 'rule-platform', orgId: 'default', timezone: 'Asia/Shanghai' } })
+        }
+        return jsonResponse(200, { ok: true, data: { ...ruleBase, orgId: 'org-1', timezone: 'UTC' } })
+      }
+      if (!defaultImpl) return emptyAttendanceResponse()
+      return defaultImpl(input, init)
+    })
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+
+    const field = container!.querySelector('#attendance-rule-timezone')
+    expect(field).toBeTruthy()
+    const section = field!.closest<HTMLElement>('.attendance__admin-section')!
+    const line = () => section.querySelector<HTMLElement>('[data-attendance-default-rule-source]')!
+    const button = (label: string) => [...section.querySelectorAll('button')]
+      .find(candidate => (candidate.textContent || '').trim() === label)!
+    expect(ruleRequests.some(request => request.method === 'GET' && request.url.includes('orgId=org-1'))).toBe(true)
+
+    // Nothing saved: the built-in UTC is in effect, and the line says so instead of "Current: UTC".
+    expect(line().dataset.source).toBe('builtin')
+    expect(line().textContent).toContain('No saved default rule was read for this organization')
+    expect(line().textContent).toContain('UTC+00:00')
+    expect(line().textContent).toContain("New punches need this organization's own default rule")
+    expect(line().textContent).not.toContain('Saved:')
+
+    ruleGet = 'borrowed'
+    button('Reload rule').click()
+    await flushUi(8)
+    expect(line().dataset.source).toBe('borrowed')
+    expect(line().textContent).toContain("prefilled from the platform default organization's rule")
+    expect(line().textContent).toContain('UTC+08:00')
+    expect(line().textContent).toContain("New punches need this organization's own default rule")
+
+    // A successful save makes the organization's own rule the saved one.
+    button('Save rule').click()
+    await flushUi(8)
+    expect(ruleRequests.some(request => request.method === 'PUT')).toBe(true)
+    expect(line().dataset.source).toBe('stored')
+    expect(line().textContent).toMatch(/^Saved: UTC\+08:00/)
+
+    // A known timezone refusal on save says why, and keeps the saved state as it was.
+    savePut = 'refuse'
+    button('Save rule').click()
+    await flushUi(8)
+    expect(container!.textContent).toContain('Nearby attendance assignments need a verified historical context')
+    expect(container!.textContent).not.toContain('synthetic-sensitive-value')
+    expect(line().dataset.source).toBe('stored')
+
+    // A failed reload never leaves a stale "Saved" claim next to the form value.
+    ruleGet = 'fail'
+    button('Reload rule').click()
+    await flushUi(8)
+    expect(line().dataset.source).toBe('load-failed')
+    expect(line().textContent).toContain('could not be read')
+    expect(line().textContent).not.toContain('Saved:')
+  })
 })
 
 describe('#3530 batch anomaly resolution (pure)', () => {
@@ -9551,5 +9981,50 @@ describe('#3530 batch anomaly resolution (pure)', () => {
     expect(results.get('b')?.errorMessage).toBe('boom')
     expect(results.get('c')?.state).toBe('ok')
     expect(results.get('c')?.editId).toBe('e-c')
+  })
+})
+
+describe('default rule source (pure)', () => {
+  const tr = (en: string, _zh: string) => en
+  const zone = (timezone: string) => `<${timezone}>`
+
+  it('classifies the GET response by id and organization', () => {
+    expect(classifyAttendanceDefaultRule({ orgId: 'org-1', timezone: 'UTC' }, 'org-1'))
+      .toEqual({ source: 'builtin', timezone: 'UTC' })
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'default', timezone: 'Asia/Shanghai' }, 'org-1'))
+      .toEqual({ source: 'borrowed', timezone: 'Asia/Shanghai' })
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'org-1', timezone: 'Asia/Shanghai' }, 'org-1'))
+      .toEqual({ source: 'stored', timezone: 'Asia/Shanghai' })
+    // The platform default organization's own rule is its saved rule, not a borrowed one.
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'default', timezone: 'UTC' }, 'default'))
+      .toEqual({ source: 'stored', timezone: 'UTC' })
+    expect(classifyAttendanceDefaultRule({ id: '  ', orgId: 'org-1', timezone: 'UTC' }, 'org-1')?.source).toBe('builtin')
+    // Without this page's organization a borrowed row cannot be told from a saved one.
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'default', timezone: 'UTC' }, undefined))
+      .toEqual({ source: 'unconfirmed', timezone: 'UTC' })
+    expect(classifyAttendanceDefaultRule({ id: 'r1', orgId: 'org-1', timezone: 'UTC' }, '  ')?.source).toBe('unconfirmed')
+    expect(classifyAttendanceDefaultRule({ orgId: 'org-1', timezone: 'UTC' }, undefined)?.source).toBe('builtin')
+    expect(classifyAttendanceDefaultRule(null, 'org-1')).toBeNull()
+    expect(classifyAttendanceDefaultRule([], 'org-1')).toBeNull()
+  })
+
+  it('describes the saved state, never the form value', () => {
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'stored', timezone: 'Asia/Shanghai' }, false, zone, tr))
+      .toBe('Saved: <Asia/Shanghai>')
+    const borrowed = attendanceDefaultRuleTimezoneStatus({ source: 'borrowed', timezone: 'Asia/Shanghai' }, false, zone, tr)
+    expect(borrowed).toContain("prefilled from the platform default organization's rule (<Asia/Shanghai>)")
+    const builtin = attendanceDefaultRuleTimezoneStatus({ source: 'builtin', timezone: 'UTC' }, false, zone, tr)
+    expect(builtin).toContain('prefilled with the built-in timezone (<UTC>)')
+    expect(builtin).toContain('the database upgrade is not finished')
+    // A borrowed or built-in rule only prefills the form; new punches need a saved rule.
+    for (const text of [borrowed, builtin]) {
+      expect(text).toContain("New punches need this organization's own default rule")
+      expect(text).not.toMatch(/currently uses|falls back/)
+    }
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'unconfirmed', timezone: 'UTC' }, false, zone, tr))
+      .toBe("Rule read: <UTC>. This page cannot confirm that it is this organization's own saved rule.")
+    expect(attendanceDefaultRuleTimezoneStatus(null, true, zone, tr)).toContain('could not be read')
+    expect(attendanceDefaultRuleTimezoneStatus(null, false, zone, tr)).toContain('has not been read yet')
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'stored', timezone: '' }, false, zone, tr)).toBe('Saved: --')
   })
 })

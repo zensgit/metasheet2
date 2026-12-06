@@ -18,11 +18,11 @@ const response = (body: unknown, status = 200) => new Response(JSON.stringify(bo
 let app: App | null = null
 let container: HTMLDivElement | null = null
 
-function fixture() {
+function fixture(extraProps: Record<string, unknown> = {}) {
   const guard = createAttendanceSessionGuard('org-a', () => 'principal-a')
   container = document.createElement('div')
   document.body.appendChild(container)
-  app = createApp(Panel, { tr: (_en: string, zh: string) => zh })
+  app = createApp(Panel, { tr: (_en: string, zh: string) => zh, ...extraProps })
   app.provide(attendanceSessionGuardKey, guard)
   app.mount(container)
   const root = container
@@ -46,7 +46,7 @@ describe('attendance timezone policy panel', () => {
     fixture()
     expect(send).not.toHaveBeenCalled()
     const host = readFileSync(resolve(process.cwd(), 'src/views/AttendanceView.vue'), 'utf8')
-    expect(host).toContain('<AttendanceTimezonePolicyPanel :tr="tr" />')
+    expect(host).toContain('<AttendanceTimezonePolicyPanel :tr="tr" @saved="onAttendanceTimezonePolicySaved" />')
   })
 
   it('shows the actual organization default for an absent OFF policy', async () => {
@@ -109,6 +109,31 @@ describe('attendance timezone policy panel', () => {
     expect(f.root.querySelector('[data-timezone-default]')).toBeNull()
   })
 
+  it('names a missing organization default instead of a generic read failure', async () => {
+    send.mockResolvedValueOnce(response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'synthetic-sensitive-value' } }, 422))
+      .mockResolvedValueOnce(response({ ok: false, error: { code: 'SOMETHING_ELSE', message: 'synthetic-sensitive-value' } }, 503))
+    const f = fixture()
+    await f.load()
+    expect(text(f.root, '[data-timezone-read-error]')).toContain('本组织尚未配置默认考勤规则')
+    expect(f.root.textContent).not.toContain('synthetic-sensitive-value')
+    expect(f.root.querySelector('[data-timezone-default]')).toBeNull()
+    await f.load()
+    expect(text(f.root, '[data-timezone-read-error]')).toBe('无法读取考勤时区配置。')
+    expect(f.root.textContent).not.toContain('synthetic-sensitive-value')
+  })
+
+  it('names a missing organization membership on a 403 and keeps the generic line for other 403s', async () => {
+    send.mockResolvedValueOnce(response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_MEMBER_REQUIRED', message: 'synthetic-sensitive-value' } }, 403))
+      .mockResolvedValueOnce(response({ ok: false, error: { code: 'FORBIDDEN', message: 'synthetic-sensitive-value' } }, 403))
+    const f = fixture()
+    await f.load()
+    expect(text(f.root, '[data-timezone-unavailable]')).toContain('需要有效的组织成员关系')
+    expect(f.root.textContent).not.toContain('synthetic-sensitive-value')
+    await f.load()
+    expect(text(f.root, '[data-timezone-unavailable]')).toBe('配置不可用，请确认登录会话和考勤管理权限。')
+    expect(f.root.textContent).not.toContain('synthetic-sensitive-value')
+  })
+
   it('erases configuration and refuses new requests after session invalidation', async () => {
     send.mockResolvedValueOnce(response(policy()))
     const f = fixture()
@@ -157,7 +182,8 @@ describe('attendance timezone policy preview and explicit save', () => {
       .mockResolvedValueOnce(response(impactResponse()))
       .mockResolvedValueOnce(response({ ok: true, data: { enabled: true, version: 1 } }))
       .mockResolvedValueOnce(response({ ...policy(true), data: { ...policy(true).data, version: 1 } }))
-    const f = fixture();await f.load();await propose(f.root, true)
+    const onSaved = vi.fn()
+    const f = fixture({ onSaved });await f.load();await propose(f.root, true)
     expect(f.root.querySelector<HTMLButtonElement>('[data-timezone-save]')?.disabled).toBe(true)
     await preview(f.root)
     expect(text(f.root, '[data-timezone-affected]')).toBe('2')
@@ -173,6 +199,8 @@ describe('attendance timezone policy preview and explicit save', () => {
     })
     expect(send).toHaveBeenNthCalledWith(4, '/api/attendance/timezone-policy')
     expect(f.root.querySelector('[data-timezone-impact]')).toBeNull()
+    // #7072: hosts drop reads made under the old policy once the write is confirmed.
+    expect(onSaved).toHaveBeenCalledTimes(1)
   })
   it('shows real conflict counts and refuses to send a write when conflicts remain', async () => {
     send.mockResolvedValueOnce(response(policy())).mockResolvedValueOnce(response(impactResponse(2)))
@@ -217,10 +245,12 @@ describe('attendance timezone policy preview and explicit save', () => {
   it('does not claim an uncertain write is OFF or offer another save without a refresh', async () => {
     send.mockResolvedValueOnce(response(policy())).mockResolvedValueOnce(response(impactResponse()))
       .mockResolvedValueOnce(response({ ok: true, data: { enabled: false, version: 1 } }))
-    const f = fixture();await f.load();await propose(f.root, true);await preview(f.root)
+    const onSaved = vi.fn()
+    const f = fixture({ onSaved });await f.load();await propose(f.root, true);await preview(f.root)
     f.root.querySelector<HTMLButtonElement>('[data-timezone-save]')!.click();await nextTick()
     await vi.waitFor(() => { expect(f.root.querySelector('[data-timezone-enabled]')).toBeNull() })
     expect(text(f.root, '[data-timezone-change-message]')).toContain('无法确认保存结果')
+    expect(onSaved).not.toHaveBeenCalled()
     expect(f.root.querySelector('[data-timezone-save]')).toBeNull()
     expect(send).toHaveBeenCalledTimes(3)
   })
