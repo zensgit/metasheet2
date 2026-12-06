@@ -8227,6 +8227,30 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/services/SheetApprovalLaunchService.ts",
+      "symbol": "launchSheetApproval",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "e0b4bc100317db5c973aa223b91e70a957de16cf2692b617f1343f14daf1bd6c",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/SheetApprovalLaunchService.ts",
+      "symbol": "launchSheetApproval",
+      "category": "warning-or-error",
+      "ordinal": 2,
+      "sha256": "f3f44f5e55a9fd03a9f1d9f8bcd271d38aaf9f9a9daab90571e61b04ad293112",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/SheetApprovalLaunchService.ts",
+      "symbol": "launchSheetApproval",
+      "category": "warning-or-error",
+      "ordinal": 3,
+      "sha256": "a3c58364f81cb38f2a11466839d80cba5b8abb477702f1b6996e485fc66eb7fb",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/services/SnapshotService.ts",
       "symbol": "<module>",
       "category": "audit-reference",
