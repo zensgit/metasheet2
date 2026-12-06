@@ -648,6 +648,7 @@ tests/elearning-practice-client.spec.ts
 tests/elearning-practice-learner.spec.ts
 tests/elearning-routes.spec.ts
 tests/elearning-title-admin.spec.ts
+tests/gateway-diagnostics.spec.ts
 tests/network-unavailable-copy.spec.ts
 tests/useAttendanceSessionGuard.spec.ts
 tests/useAuth.spec.ts

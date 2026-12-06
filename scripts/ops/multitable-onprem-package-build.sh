@@ -85,6 +85,10 @@ REQUIRED_PATHS=(
   "scripts/ops/multitable-onprem-package-install.sh"
   "scripts/ops/multitable-onprem-package-upgrade.sh"
   "scripts/ops/multitable-onprem-healthcheck.sh"
+  # Network/security-gateway self-check (issue #6868): an operator runs it from the client
+  # LAN. Pure PowerShell 5.1 and pure bash+curl, no Node on the customer terminal.
+  "scripts/ops/multitable-onprem-network-selfcheck.sh"
+  "scripts/ops/multitable-onprem-network-selfcheck.ps1"
   "scripts/ops/multitable-onprem-package-verify.sh"
   # The verifier's range-fill provenance check calls this probe beside itself, so it ships with it.
   "scripts/ops/multitable-onprem-web-range-fill-probe.mjs"

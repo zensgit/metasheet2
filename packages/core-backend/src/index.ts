@@ -378,6 +378,7 @@ import {
 import { authenticate as authenticateElearningApp } from './middleware/auth'
 import { methodOverrideMiddleware } from './middleware/method-override'
 import { methodProbeRouter } from './routes/method-probe'
+import { applyRequestId, resolveRequestId, withApiJsonNotFound } from './middleware/request-id'
 import {
   isElearningAssignmentSurfaceEnabled,
   isElearningAnalyticsSurfaceEnabled,
@@ -803,7 +804,9 @@ export class MetaSheetServer {
     this.injector = createContainer({ pluginDirs: options.pluginDirs })
     
     this.app = express()
-    this.httpServer = createServer(this.app)
+    // Unmatched `/api/**` routes answer the JSON error contract instead of Express's HTML 404
+    // (middleware/request-id.ts explains why this is the `done` callback and not a terminal route).
+    this.httpServer = createServer(withApiJsonNotFound(this.app))
     this.eventBus = new EventEmitter()
     this.logger = new Logger('MetaSheetServer')
     this.portLocked = typeof options.port === 'number'
@@ -1954,7 +1957,7 @@ export class MetaSheetServer {
     // "the server honoured my override" from "a hop stripped the header and a same-path POST twin
     // ran instead". Same-origin fetches could read it regardless; cross-origin ones cannot.
     this.app.use(cors({
-      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After'],
+      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID'],
     }))
 
     // API responses should always opt out of MIME sniffing, including early 4xx replies.
@@ -1964,10 +1967,15 @@ export class MetaSheetServer {
     })
 
     // 请求上下文（requestId + trace bridge）
-    this.app.use((req, _res, next) => {
-      const requestId = isYidaOwnerHttpObservationPath(req.path)
-        ? (req.correlationId ?? crypto.randomUUID())
-        : (req.headers['x-request-id'] as string) || crypto.randomUUID()
+    // The client-supplied `x-request-id` is validated before it is logged or echoed; the id is
+    // returned as `X-Request-ID` on every response so the web client can tell this server's error
+    // pages from a gateway-rewritten one (middleware/request-id.ts, #6867).
+    this.app.use((req, res, next) => {
+      if (isYidaOwnerHttpObservationPath(req.path)) {
+        setLogContext({ requestId: req.correlationId ?? crypto.randomUUID() })
+        return next()
+      }
+      const requestId = applyRequestId(req, res, resolveRequestId(req.headers['x-request-id']))
       setLogContext({ requestId })
       next()
     })
