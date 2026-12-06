@@ -819,7 +819,7 @@
               </small>
             </label>
             <p v-if="recordRequestPrefill" class="attendance__field-hint attendance__field--full" data-record-request-time-policy>
-              {{ tr('Times use the frozen target shift timezone. Unchanged times retain the original instant; edited repeated times require an offset choice.', '时间按冻结的目标班次时区显示。未修改的时间保留原始时刻；修改后的重复时间需要选择偏移。') }}
+              {{ tr('Times use the frozen attendance timezone. Unchanged times retain the original instant; edited repeated times require an offset choice.', '时间按冻结的考勤时区显示。未修改的时间保留原始时刻；修改后的重复时间需要选择偏移。') }}
             </p>
             <label v-if="isLeaveOrOvertimeRequest" class="attendance__field" for="attendance-request-minutes">
               <span>{{ tr('Duration (min)', '时长（分钟）') }}</span>
@@ -9527,6 +9527,14 @@
                     >
                       {{ item.calendar.label || (item.calendar.isWorkingDay === false ? tr('Rest day', '休息日') : tr('Working day', '工作日')) }}
                     </span>
+                    <small
+                      v-if="shiftAssignmentTimezoneLine(item.date)"
+                      class="attendance__field-hint attendance__shift-assignment-timezone"
+                      data-shift-assignment-timezone
+                      :data-shift-assignment-timezone-state="shiftAssignmentTimezoneLine(item.date)?.state"
+                    >
+                      {{ shiftAssignmentTimezoneLine(item.date)?.label }}
+                    </small>
                   </li>
                 </ol>
                 <small
@@ -10824,7 +10832,14 @@ import {
 import { formatRecordWorkMinutes, presentRecordInstantClock, presentRecordReportCell } from './attendance/recordReportPresentation'
 import { createAttendanceServerClock, ATTENDANCE_CLOCK_RESAMPLE_MS } from './attendance/attendanceServerClock'
 import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './attendance/attendanceCurrentTimeContext'
-import { attendanceDayTimezoneLabel, parseAttendanceDayTimeContext, type AttendanceDayTimeContext } from './attendance/attendanceDayTimeContext'
+import {
+  attendanceDayTimezoneLabel,
+  attendanceShiftVsDayTimezoneLabel,
+  attendanceTimezoneSourcePhrase,
+  parseAttendanceDayTimeContext,
+  sameAttendanceTimezone,
+  type AttendanceDayTimeContext,
+} from './attendance/attendanceDayTimeContext'
 
 type AttendancePageMode = 'overview' | 'reports' | 'admin'
 type ProvisionRole = AttendanceProvisionRole
@@ -16766,6 +16781,9 @@ async function loadEffectiveCalendarForShiftAssignment(
   if (shiftAssignmentEffectiveCalendarCacheKey === cacheKey) return
   shiftAssignmentEffectiveCalendarCacheKey = cacheKey
   const loadVersion = ++shiftAssignmentEffectiveCalendarLoadVersion
+  // A previous employee's per-day zones must never show under the newly picked one.
+  shiftAssignmentDayTimeContexts.value = new Map()
+  shiftAssignmentDayTimeContextStatus.value = 'loading'
   try {
     const result = await fetchEffectiveCalendar({
       from,
@@ -16778,10 +16796,16 @@ async function loadEffectiveCalendarForShiftAssignment(
     shiftAssignmentEffectiveCalendarChips.value = items
       .filter(isCalendarEffectiveItemNoteworthy)
       .map(effectiveCalendarItemToChip)
+    shiftAssignmentDayTimeContexts.value = new Map(items.map(item => [
+      item.date, parseAttendanceDayTimeContext(item.attendanceTimeContext, item.date),
+    ]))
+    shiftAssignmentDayTimeContextStatus.value = 'ready'
   } catch (error) {
     if (!attendanceSessionGuard.isCurrent()) return
     if (loadVersion === shiftAssignmentEffectiveCalendarLoadVersion) {
       shiftAssignmentEffectiveCalendarChips.value = []
+      shiftAssignmentDayTimeContexts.value = new Map()
+      shiftAssignmentDayTimeContextStatus.value = 'failed'
       shiftAssignmentEffectiveCalendarCacheKey = null
     }
     if (error instanceof EffectiveCalendarFetchError) {
@@ -17256,6 +17280,19 @@ const temporaryAssignmentForm = reactive({
 const shiftAssignmentEffectiveCalendarChips = ref<CalendarEffectiveChip[]>([])
 let shiftAssignmentEffectiveCalendarCacheKey: string | null = null
 let shiftAssignmentEffectiveCalendarLoadVersion = 0
+// #7072: the zone that governs each previewed day, exactly as the effective calendar returns it.
+const shiftAssignmentDayTimeContexts = ref<Map<string, AttendanceDayTimeContext | null>>(new Map())
+const shiftAssignmentDayTimeContextStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+
+function shiftAssignmentTimezoneLine(date: string): { label: string; state: 'same' | 'different' | 'unavailable' } | null {
+  if (!assignmentForm.userId.trim()) return null
+  const status = shiftAssignmentDayTimeContextStatus.value
+  if (status !== 'ready' && status !== 'failed') return null
+  const shiftZone = shifts.value.find(shift => shift.id === assignmentForm.shiftId.trim())?.timezone ?? null
+  const context = status === 'ready' ? (shiftAssignmentDayTimeContexts.value.get(date) ?? null) : null
+  const state = !context ? 'unavailable' : sameAttendanceTimezone(shiftZone, context.effectiveTimezone) ? 'same' : 'different'
+  return { label: attendanceShiftVsDayTimezoneLabel(shiftZone, context, isZh.value, date), state }
+}
 
 const shiftAssignmentPreviewBase = computed(() => buildAttendanceShiftAssignmentPreview({
   shiftId: assignmentForm.shiftId,
@@ -18133,7 +18170,7 @@ async function applyRecordRequestPrefill(draft: AttendanceRecordRequestPrefill):
   const target = requestTimezone.target.value
   if (!target || target.workDate !== draft.workDate || !requestTimezone.ready.value
     || !attendanceSessionGuard.isCurrent()) {
-    setStatus(tr('Target shift timezone could not be confirmed.', '无法确认目标班次时区。'), 'error')
+    setStatus(tr('Attendance timezone could not be confirmed.', '无法确认考勤时区。'), 'error')
     return
   }
   requestForm.requestedInAt = formatRecordRequestTime(draft.requestedInAt, target.timezone)
@@ -24077,7 +24114,7 @@ function validateRequestForm(): string | null {
   const hasOut = Boolean(requestForm.requestedOutAt)
 
   const times = recordRequestTimes()
-  if (!times) return tr('Confirm the target shift timezone and any repeated time offset; skipped local times are unavailable.', '请确认目标班次时区及重复时间的偏移；不存在的当地时间不可用。')
+  if (!times) return tr('Confirm the attendance timezone and any repeated time offset; skipped local times are unavailable.', '请确认考勤时区及重复时间的偏移；不存在的当地时间不可用。')
   if (hasIn && hasOut) {
     const inTime = new Date(times.requestedInAt).getTime()
     const outTime = new Date(times.requestedOutAt).getTime()
@@ -26295,7 +26332,14 @@ const selfRulesWorkWindowSummary = computed(() => {
   const end = String(rule?.workEndTime || '').trim()
   const timezone = String(rule?.timezone || '').trim()
   const window = start && end ? `${start}-${end}` : tr('Default rule', '默认规则')
-  return timezone ? `${window} · ${timezone}` : window
+  if (!timezone) return window
+  // selfRulesData is only non-null when the rule was resolved for today in the current zone, so
+  // the current time context describes this rule's day. Name its source only for that same zone.
+  const context = currentTimeContext.value
+  const source = context && sameAttendanceTimezone(timezone, context.effectiveTimezone)
+    ? attendanceTimezoneSourcePhrase(context.timezoneSource, context.mode, isZh.value)
+    : null
+  return source ? `${window} · ${timezone} · ${source}` : `${window} · ${timezone}`
 })
 
 const selfRulesPunchPolicySummary = computed(() => {
@@ -31514,6 +31558,12 @@ defineExpose({
 
 .attendance__shift-assignment-preview li[data-shift-assignment-known="false"] {
   color: #92400e;
+}
+
+/* #7072: the per-day timezone line spans the whole row instead of widening the first column. */
+.attendance__shift-assignment-preview .attendance__shift-assignment-timezone {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
 }
 
 .attendance__rotation-assignment-calendar-chip,

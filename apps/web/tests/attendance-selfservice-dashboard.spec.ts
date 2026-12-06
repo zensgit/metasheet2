@@ -1761,6 +1761,57 @@ describe('Attendance self-service dashboard', () => {
     expect(rulesCard()).not.toContain('Mon, Tue, Wed, Thu, Fri')
   })
 
+  // #7072: today's work window names where its attendance timezone comes from.
+  function rulesWorkWindowText(): string | undefined {
+    const item = Array.from(container?.querySelectorAll('[data-selfservice-card="rules"] .attendance__summary-item') ?? [])
+      .find(entry => ['Work window', '工作时间'].includes(entry.querySelector('span')?.textContent?.trim() ?? ''))
+    return item?.querySelector('strong')?.textContent?.trim()
+  }
+
+  it("adds the current time context's source to today's work window", async () => {
+    useLocale().setLocale('en')
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    expect(rulesWorkWindowText()).toBe('09:00-18:00 · Asia/Shanghai · source: System default (multi-timezone off)')
+    useLocale().setLocale('zh-CN')
+    await flushUi(4)
+    expect(rulesWorkWindowText()).toBe('09:00-18:00 · Asia/Shanghai · 来自系统默认（多时区未启用）')
+    useLocale().setLocale('en')
+  })
+
+  it("does not attach the current context's source to a work window in another zone", async () => {
+    useLocale().setLocale('en')
+    installOverviewMock()
+    const baseImpl = vi.mocked(apiFetch).getMockImplementation()
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.includes('/api/attendance/rules/me')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            userId: 'swap-user-a',
+            orgId: 'default',
+            ...rulesClockFixture(url),
+            assignment: { attendanceGroups: [{ id: 'group-a', name: 'Store A' }], scheduleGroups: [] },
+            runtimeRule: { timezone: 'Asia/Taipei', workStartTime: '09:00', workEndTime: '18:00', workingDays: [1, 2, 3, 4, 5] },
+            punchPolicy: { unscheduledMode: 'block', outdoorApprovalRequired: false, merge: {} },
+            warnings: [],
+          },
+        })
+      }
+      if (baseImpl) return baseImpl(input, init)
+      return jsonResponse(200, { ok: true, data: { items: [], total: 0 } })
+    })
+
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    expect(rulesWorkWindowText()).toBe('09:00-18:00 · Asia/Taipei')
+  })
+
   it('clears stale self-service rules while a reload is in flight', async () => {
     installOverviewMock()
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()

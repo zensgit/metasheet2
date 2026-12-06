@@ -7775,6 +7775,143 @@ describe('Attendance admin regressions', () => {
     expect(buttons.join(' ')).not.toContain('Delete')
   })
 
+  // #7072: the shift-assignment preview puts the shift's own zone next to the zone the
+  // effective calendar says governs the employee's day, with its source.
+  describe('#7072 shift timezone vs effective day timezone in the assignment preview', () => {
+    const taipeiShift = {
+      id: 'shift-tpe',
+      name: 'Taipei day',
+      timezone: 'Asia/Taipei',
+      workStartTime: '09:00',
+      workEndTime: '18:00',
+      isOvernight: false,
+      lateGraceMinutes: 10,
+      earlyGraceMinutes: 10,
+      roundingMinutes: 5,
+      workingDays: [1, 2, 3, 4, 5],
+    }
+    const dayContext = (date: string, patch: Record<string, unknown> = {}) => ({
+      targetWorkDate: date,
+      effectiveTimezone: 'UTC',
+      timezoneSource: 'system_default',
+      mode: 'default_only',
+      policyVersion: 0,
+      contextFingerprint: 'd'.repeat(64),
+      frozen: false,
+      ...patch,
+    })
+    const calendarDay = (date: string, attendanceTimeContext: unknown) => ({
+      date,
+      base: { isWorkingDay: true, source: 'rule', name: null },
+      effective: { isWorkingDay: true, source: 'rule' },
+      layers: [],
+      overlays: [],
+      attendanceTimeContext,
+    })
+
+    async function openAssignmentPreview(userId: string): Promise<HTMLElement> {
+      app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+      app.mount(container!)
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-assignments"]')!.click()
+      await flushUi(2)
+      const section = container!.querySelector<HTMLElement>('#attendance-admin-assignments')!
+      expect(section).toBeTruthy()
+      const shiftSelect = section.querySelector<HTMLSelectElement>('#attendance-assignment-shift-id')!
+      shiftSelect.value = 'shift-tpe'
+      shiftSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      setInput(section, '#attendance-assignment-start-date', '2026-05-04')
+      setInput(section, '#attendance-assignment-end-date', '2026-05-05')
+      selectUserPicker(section, '#attendance-assignment-user-id', userId)
+      await flushUi(8)
+      return section
+    }
+
+    function timezoneLines(section: HTMLElement): Array<{ state: string | null; text: string }> {
+      return Array.from(section.querySelectorAll<HTMLElement>('[data-attendance-shift-assignment-preview] [data-shift-assignment-timezone]'))
+        .map(line => ({ state: line.getAttribute('data-shift-assignment-timezone-state'), text: line.textContent?.trim() ?? '' }))
+    }
+
+    it('shows the shift zone, the day zone and its source when they differ, and clears them for the next employee', async () => {
+      let releaseUserB: (() => void) | null = null
+      vi.mocked(apiFetch).mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input.url
+        if (url.includes('/api/attendance/shifts')) {
+          return jsonResponse(200, { ok: true, data: { items: [taipeiShift] } })
+        }
+        if (url.startsWith('/api/attendance/effective-calendar?')) {
+          const userId = new URL(url, 'http://fixture.invalid').searchParams.get('userId')
+          if (userId === 'user-a') {
+            return jsonResponse(200, { ok: true, data: { items: [
+              calendarDay('2026-05-04', dayContext('2026-05-04')),
+              // An unparseable context for the day reads as unavailable, never as a guess.
+              calendarDay('2026-05-05', dayContext('2026-05-04')),
+            ] } })
+          }
+          if (userId === 'user-b') {
+            await new Promise<void>((resolve) => { releaseUserB = resolve })
+            const group = { effectiveTimezone: 'Asia/Taipei', timezoneSource: 'calculation_group', mode: 'multi_timezone', policyVersion: 4 }
+            return jsonResponse(200, { ok: true, data: { items: [
+              calendarDay('2026-05-04', dayContext('2026-05-04', group)),
+              calendarDay('2026-05-05', dayContext('2026-05-05', group)),
+            ] } })
+          }
+        }
+        return emptyAttendanceResponse()
+      })
+
+      const section = await openAssignmentPreview('user-a')
+      expect(timezoneLines(section)).toEqual([
+        {
+          state: 'different',
+          text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: UTC+00:00 · UTC, source: System default (multi-timezone off)',
+        },
+        {
+          state: 'unavailable',
+          text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable',
+        },
+      ])
+
+      // While employee B's calendar loads, employee A's zones must not stay on screen.
+      selectUserPicker(section, '#attendance-assignment-user-id', 'user-b')
+      await flushUi(4)
+      expect(releaseUserB).toBeTruthy()
+      expect(timezoneLines(section)).toEqual([])
+
+      releaseUserB!()
+      await flushUi(8)
+      expect(timezoneLines(section)).toEqual([
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+      ])
+
+      // Clearing the employee leaves the preview rows but no employee zone under them.
+      selectUserPicker(section, '#attendance-assignment-user-id', '')
+      await flushUi(4)
+      expect(section.querySelectorAll('[data-attendance-shift-assignment-preview] li')).toHaveLength(2)
+      expect(timezoneLines(section)).toEqual([])
+    })
+
+    it('says the day zone is unavailable when the effective calendar cannot be read', async () => {
+      vi.mocked(apiFetch).mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input.url
+        if (url.includes('/api/attendance/shifts')) {
+          return jsonResponse(200, { ok: true, data: { items: [taipeiShift] } })
+        }
+        if (url.startsWith('/api/attendance/effective-calendar?')) {
+          return jsonResponse(503, { ok: false, error: { code: 'ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE' } })
+        }
+        return emptyAttendanceResponse()
+      })
+
+      const section = await openAssignmentPreview('user-a')
+      expect(timezoneLines(section)).toEqual([
+        { state: 'unavailable', text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
+        { state: 'unavailable', text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
+      ])
+    })
+  })
+
   it('runs a weak comprehensive-hours advisory before saving shift assignments without blocking save', async () => {
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.url
