@@ -53,6 +53,9 @@ describe('AttendanceView server clock and aligned rules', () => {
   }
   function time() { return container.querySelector('[data-testid="attendance-hero-time"]')?.textContent }
   function timezone() { return container.querySelector('[data-attendance-hero-timezone]')?.textContent }
+  function greeting() { return container.querySelector('[data-attendance-overview-greeting]')?.textContent ?? '' }
+  function clockStatus() { return container.querySelector('.attendance-ew__clock-status')?.textContent?.trim() }
+  function rulesMeCount() { return requests.filter(url => url.pathname === '/api/attendance/rules/me').length }
   function calendarTodayDates() {
     return [...container.querySelectorAll('.attendance__calendar-cell--today')]
       .map(cell => cell.getAttribute('title')?.split(' · ')[0])
@@ -159,6 +162,60 @@ describe('AttendanceView server clock and aligned rules', () => {
     button('Refresh').click(); await flush()
     expect(container.textContent).not.toContain('The organization has no default attendance rule.')
     expect(time()).toBe('10:00:00')
+  })
+  it.each([
+    ['en', 'Loading attendance info…', 'Loading today’s status…', /unavailable/i],
+    ['zh-CN', '正在加载考勤信息…', '正在加载今日状态…', /不可用/],
+  ] as const)('issue #7080: first load in %s shows loading, never unavailable, until the clock and rule arrive', async (locale, loadingText, todayText, unavailable) => {
+    useLocale().setLocale(locale)
+    const pending = deferred<Response>()
+    rulesReply = () => pending.promise
+    await mount()
+    expect(rulesMeCount()).toBe(1)
+    expect(timezone()).toBe(loadingText)
+    expect(time()).toBe('--:--:--')
+    expect(greeting()).toContain(loadingText)
+    expect(clockStatus()).toBe(todayText)
+    expect(container.textContent).not.toMatch(unavailable)
+    pending.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
+    await flush()
+    expect(time()).toBe('10:00:00')
+    expect(timezone()).toContain('Asia/Shanghai')
+    expect(greeting()).toContain('2026-04-15')
+    expect(clockStatus()).not.toBe(todayText)
+    expect(container.textContent).not.toContain(loadingText)
+    expect(container.textContent).not.toMatch(unavailable)
+  })
+  it('issue #7080: a failed first read shows the readable reason and Refresh, not loading; Refresh re-reads and shows the values', async () => {
+    const first = deferred<Response>()
+    rulesReply = () => first.promise
+    await mount()
+    expect(timezone()).toBe('Loading attendance info…')
+    first.resolve(response({ ok: false, error: {
+      code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL',
+    } }, 422))
+    await flush()
+    expect(container.querySelector('[data-selfservice-rules-error]')?.textContent)
+      .toContain('The organization has no default attendance rule.')
+    expect(container.textContent).not.toContain('PRIVATE_SENTINEL')
+    expect(container.textContent).not.toContain('Loading attendance info…')
+    expect(container.textContent).not.toContain('Loading today’s status…')
+    expect(time()).toBe('Server time unavailable')
+    expect(timezone()).toBe('Attendance timezone unavailable')
+    const refresh = button('Refresh')
+    expect(refresh.disabled).toBe(false)
+    const retry = deferred<Response>()
+    rulesReply = () => retry.promise
+    refresh.click(); await flush()
+    expect(rulesMeCount()).toBe(2)
+    expect(timezone()).toBe('Loading attendance info…')
+    expect(container.querySelector('[data-selfservice-rules-error]')).toBeNull()
+    retry.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
+    await flush()
+    expect(time()).toBe('10:00:00')
+    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(container.textContent).not.toContain('The organization has no default attendance rule.')
+    expect(container.textContent).not.toContain('Loading attendance info…')
   })
   it.each([undefined, 'invalid'])('missing/malformed server sample %s stays unavailable, ordinary punch still submits without timezone/time', async sample => {
     rulesReply = async url => response({ ok: true, data: rules(url, { resolvedAt: sample }) })
@@ -341,7 +398,9 @@ describe('AttendanceView server clock and aligned rules', () => {
     const corrective = deferred<Response>()
     rulesReply = async url => url.searchParams.has('asOf') ? corrective.promise : response({ ok: true, data: rules(url) })
     await mount()
-    expect(timezone()).toBe('Attendance timezone unavailable')
+    // Issue #7080: between the bare leg and the corrective leg nothing is published; it reads as loading.
+    expect(timezone()).toBe('Loading attendance info…')
+    expect(time()).toBe('--:--:--')
     serverEpoch = Date.parse('2026-04-15T02:00:00Z') - mono
     rulesReply = async url => response({ ok: true, data: rules(url) })
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
@@ -393,7 +452,8 @@ describe('AttendanceView server clock and aligned rules', () => {
     rulesReply = () => old.promise
     button('Refresh').click()
     await flush()
-    expect(time()).toBe('Server time unavailable')
+    expect(time()).toBe('--:--:--')
+    expect(timezone()).toBe('Loading attendance info…')
     rulesReply = async url => response({ ok: true, data: rules(url) })
     await tick(60_000)
     expect(time()).toBe('10:01:00')
@@ -438,7 +498,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     rulesReply = () => pending.promise
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
     await flush()
-    expect(time()).toBe('Server time unavailable')
+    expect(time()).toBe('--:--:--')
     expect(requests.filter(url => url.pathname === '/api/attendance/rules/me').at(-1)?.search).toBe('')
     app?.unmount(); app = null
     const count = requests.length
