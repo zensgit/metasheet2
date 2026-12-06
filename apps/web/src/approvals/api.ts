@@ -359,6 +359,12 @@ export interface ApprovalListQuery {
   templateId?: string
   createdFrom?: string
   createdTo?: string
+  /**
+   * Narrow the feed to one workflow (server: exact match on `workflow_key`). The approval center
+   * uses it for its 考勤 filter (`attendance.request`). Reaches the CSV export through the shared
+   * param mapping, the same route reading the same query key.
+   */
+  workflowKey?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -1056,6 +1062,7 @@ function approvalListSearchParams(query: ApprovalListQuery | undefined, includeP
   if (query?.templateId) params.set('templateId', query.templateId)
   if (query?.createdFrom) params.set('createdFrom', query.createdFrom)
   if (query?.createdTo) params.set('createdTo', query.createdTo)
+  if (query?.workflowKey) params.set('workflowKey', query.workflowKey)
   return params
 }
 

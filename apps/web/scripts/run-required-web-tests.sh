@@ -1533,6 +1533,10 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # substring scan against every token on this line: it contains none of them, and the only token that
 # contains it is the bare `approval-center`, which already incidentally collects every
 # `approval-center-*` spec — listed explicitly anyway, per this file's own discipline (see the UI-7 note).
+# Attendance approval entry in the approval center (2026-12-05, P1): ONE token added, `approval-center-attendance-entry`, for
+# apps/web/tests/approval-center-attendance-entry.spec.ts, paired with the same token on approval-web-guard.yml's targeted
+# run line. It matches exactly that one spec file; the only token that contains it is the bare `approval-center`, which
+# already incidentally collects every `approval-center-*` spec — listed explicitly anyway, per this file's own discipline.
 # Test report 2026-10-08 T4a (+E1): ONE token added, `approval-date-picker-values` — the real
 # Element Plus date/datetime picker -> submitted formData spec for ApprovalNewView
 # (apps/web/tests/approval-date-picker-values.spec.ts), paired with the same token on
@@ -1611,6 +1615,7 @@ exec npx vitest run \
   approval-attachment-upload-process \
   approval-canvas-viewport \
   approval-center \
+  approval-center-attendance-entry \
   approval-center-detail-pane-controller \
   approval-center-master-detail \
   approval-center-notify-badges \
