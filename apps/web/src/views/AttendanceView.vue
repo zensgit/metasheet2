@@ -26604,6 +26604,8 @@ async function loadSelfAttendanceRules(background = false): Promise<void> {
         lastAlignedRuleZone.value = zone
         selfRulesSnapshot.value = snapshot
         selfRulesError.value = null
+        // Issue #7080: a success ends the failed state, so a later corrective read loads again.
+        selfRulesFailedSinceForeground.value = false
         return
       }
       selfRulesSnapshot.value = null
