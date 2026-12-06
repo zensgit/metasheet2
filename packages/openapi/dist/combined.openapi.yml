@@ -31750,8 +31750,10 @@ paths:
             A query parameter was sent (ORG_PROFILE_UNKNOWN_PARAMETERS), the
             body has a field this endpoint does not accept
             (ORG_PROFILE_UNKNOWN_FIELDS), or a value is missing or invalid
-            (ORG_PROFILE_INVALID, with fixed field and reason tokens). The
-            submitted text is never repeated.
+            (ORG_PROFILE_INVALID, with fixed field and reason tokens). These
+            three answers never repeat the submitted text. A body that is not
+            valid JSON is answered by the global parser in the platform error
+            shape, and its message quotes a fragment of the body.
           content:
             application/json:
               schema:

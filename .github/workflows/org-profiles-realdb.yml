@@ -10,11 +10,14 @@ name: Org profiles real-DB acceptance
 # Ephemeral first-party PostgreSQL container; synthetic identifiers only; no customer source, no
 # deployment, no flag change.
 #
-# TRIGGER PATHS: the files the suite runs or imports, directly or through the routes it mounts (the
-# route module, its authentication and administrator check, the membership functions, RBAC, audit, the
-# account locks the disable path takes, the pool and the whole migration chain it migrates), its vitest
-# configuration and setup, and the zero-skip check. A change to any of them can turn this lane red, so
-# it runs on it.
+# TRIGGER PATHS: the suite itself; the route module, its text rule and the response helper; its
+# authentication and administrator check (routes/admin-users.ts, middleware/auth.ts, auth/**), RBAC and
+# audit; the account locks the disable path takes; the pool, its configuration and the tenant context;
+# the migration runner and the whole migration chain it migrates; the vitest configuration and setup;
+# the backend package manifest and the lockfile; and the zero-skip check. The list does not follow the
+# import graph: the transitive imports of routes/admin-users.ts (and of the other listed modules) are
+# not listed, so a pull request that changes only one of them does not run this lane. Run it by hand
+# (workflow_dispatch) when such a change could matter.
 #
 # WHY A STANDALONE FILE, not a plugin-tests.yml allowlist entry: plugin-tests.yml is an s6a
 # sha256-pinned provenance input (sealed-export-package-provenance.cjs PINNED_EVIDENCE_FILES), so every
@@ -37,6 +40,7 @@ on:
     paths:
       - 'packages/core-backend/src/routes/org-profile.ts'
       - 'packages/core-backend/src/org-profile/**'
+      - 'packages/core-backend/src/util/response.ts'
       - 'packages/core-backend/src/routes/admin-users.ts'
       - 'packages/core-backend/src/middleware/auth.ts'
       - 'packages/core-backend/src/auth/**'
@@ -47,7 +51,11 @@ on:
       - 'packages/core-backend/src/multitable/authz-version-protocol.ts'
       - 'packages/core-backend/src/db/pg.ts'
       - 'packages/core-backend/src/db/db.ts'
+      - 'packages/core-backend/src/db/sharding/tenant-context.ts'
       - 'packages/core-backend/src/integration/db/connection-pool.ts'
+      - 'packages/core-backend/src/integration/db/connection-config.ts'
+      - 'packages/core-backend/src/db/migrate.ts'
+      - 'packages/core-backend/src/db/migration-provider.ts'
       - 'packages/core-backend/src/db/migrations/**'
       - 'packages/core-backend/tests/integration/org-profiles.db.test.ts'
       - 'packages/core-backend/tests/setup.integration.ts'
@@ -55,6 +63,8 @@ on:
       - 'packages/core-backend/tests/utils/pinned-server.ts'
       - 'packages/core-backend/vitest.config.ts'
       - 'packages/core-backend/vitest.integration.config.ts'
+      - 'packages/core-backend/package.json'
+      - 'pnpm-lock.yaml'
       - 'scripts/ops/vitest-zero-skip.mjs'
       - '.github/workflows/org-profiles-realdb.yml'
   push:
@@ -62,6 +72,7 @@ on:
     paths:
       - 'packages/core-backend/src/routes/org-profile.ts'
       - 'packages/core-backend/src/org-profile/**'
+      - 'packages/core-backend/src/util/response.ts'
       - 'packages/core-backend/src/routes/admin-users.ts'
       - 'packages/core-backend/src/middleware/auth.ts'
       - 'packages/core-backend/src/auth/**'
@@ -72,7 +83,11 @@ on:
       - 'packages/core-backend/src/multitable/authz-version-protocol.ts'
       - 'packages/core-backend/src/db/pg.ts'
       - 'packages/core-backend/src/db/db.ts'
+      - 'packages/core-backend/src/db/sharding/tenant-context.ts'
       - 'packages/core-backend/src/integration/db/connection-pool.ts'
+      - 'packages/core-backend/src/integration/db/connection-config.ts'
+      - 'packages/core-backend/src/db/migrate.ts'
+      - 'packages/core-backend/src/db/migration-provider.ts'
       - 'packages/core-backend/src/db/migrations/**'
       - 'packages/core-backend/tests/integration/org-profiles.db.test.ts'
       - 'packages/core-backend/tests/setup.integration.ts'
@@ -80,6 +95,8 @@ on:
       - 'packages/core-backend/tests/utils/pinned-server.ts'
       - 'packages/core-backend/vitest.config.ts'
       - 'packages/core-backend/vitest.integration.config.ts'
+      - 'packages/core-backend/package.json'
+      - 'pnpm-lock.yaml'
       - 'scripts/ops/vitest-zero-skip.mjs'
       - '.github/workflows/org-profiles-realdb.yml'
 
