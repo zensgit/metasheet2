@@ -28,14 +28,37 @@
  * Step 7 counts nonspacing and enclosing marks (general categories Mn and Me), the marks that pile up on
  * one base character; a spacing mark (Mc) takes its own room on the line and ends a run. With two,
  * Chinese, Japanese and Korean text, Latin text with accents (composed by step 4), Vietnamese, Thai and
- * Arabic with vowel marks are accepted. Text that needs three nonspacing marks in a row is refused:
- * pointed Hebrew (dagesh, shin dot and a vowel point on one letter) and Tibetan stacks.
+ * Arabic with vowel marks are accepted. Text that needs three nonspacing marks in a row is refused; the
+ * list of refused names below gives examples.
  *
  * Step 9 is the mixed-script restriction of Unicode Technical Standard #39 narrowed to the three
  * scripts whose letters look most alike. A letter counts for each of the three scripts its
  * Script_Extensions name, so a letter shared by two of them goes with either. Letters of every other
  * script are free to appear with any of them: Han, Hiragana, Katakana and Hangul with Latin
  * ("ABC" followed by a Chinese company name) are accepted.
+ *
+ * LEGITIMATE NAMES THE RULE REFUSES. Real organization names in these classes are refused, with the
+ * reason named first. The examples are written as JavaScript escapes, and each one is refused with
+ * that reason; the list gives classes, not every refused name.
+ *   - `zero_width` (step 5):
+ *     - scripts whose spelling needs ZERO WIDTH NON-JOINER U+200C or ZERO WIDTH JOINER U+200D: Persian
+ *       ('\u0628\u0647\u200C\u0646\u0627\u0645'), Sinhala ('\u0DC1\u0DCA\u200D\u0DBB\u0DD3')
+ *       and Bengali ('\u09B0\u200D\u09CD\u09AF\u09BE\u09AC');
+ *     - kanji written with an ideographic variation selector ('\u845B\u{E0100}');
+ *     - a trade mark or registered sign followed by VARIATION SELECTOR-16 U+FE0F
+ *       ('Acme\u2122\uFE0F', 'Acme\u00AE\uFE0F').
+ *   - `combining_marks` (step 7): more than ORG_PROFILE_MAX_STACKED_MARKS nonspacing marks in a row:
+ *     - Burmese ('\u1019\u103C\u102D\u102F\u1037');
+ *     - Hindi ('\u092A\u0922\u093C\u0947\u0902': NFC keeps the nukta form decomposed);
+ *     - Tibetan stacks ('\u0F56\u0F66\u0F92\u0FB2\u0F74\u0F56\u0F66');
+ *     - pointed Hebrew ('\u05E9\u05BC\u05C1\u05B8': dagesh, shin dot and a vowel point on one letter).
+ *   - `mixed_script` (step 9): Latin letters beside Greek or Cyrillic ones:
+ *     - a Cyrillic legal form before a Latin brand ('\u0410\u041E \u00ABNorth Bank\u00BB');
+ *     - a Latin brand joined to a Greek word ('Acme-\u0395\u03BB\u03BB\u03AC\u03C2');
+ *     - a Greek omega used as the ohm sign ('10\u03A9 Audio'). OHM SIGN U+2126 becomes U+03A9 under NFC
+ *       (step 4), so '10\u2126 Audio' is refused too.
+ *   - `too_long` (step 6): a name over ORG_PROFILE_NAME_MAX_LENGTH (60) code points, such as an English
+ *     legal name of 61 to 64 characters. The 60-code-point cap is a constant of the design.
  *
  * WHAT THE RULE DOES NOT DO. These are left to the client that shows a name:
  *   - Right-to-left letters. A name in Hebrew or Arabic letters is laid out right to left by the

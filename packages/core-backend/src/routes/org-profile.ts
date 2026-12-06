@@ -29,11 +29,14 @@
  * assignment of its own (the attendance self-service back-fill for a caller who is not an
  * administrator). The check itself reads the role of the verified user and, when that does not
  * decide, the caller's RBAC roles.
- * The administrator right is not checked again inside the write transaction. That is the rule of this
- * repository for administrator writes (rbac/platform-admin.ts): only writers of permissions, roles and
- * the access graph assert the right again under the access-graph locks
- * (admin/platform-actor-authority.ts), and an enterprise name is none of those. A demotion that commits
- * while a write is running does not stop that write; the account lock above does stop it for a
+ * This write does not check the administrator right again inside its transaction, because an
+ * enterprise display name grants no access. Some other writes do check it again there, under the
+ * access-graph locks (admin/platform-actor-authority.ts). Examples, not a complete list: the role
+ * catalog lock in routes/roles.ts (lockRoleCatalogAuthority), several user administration writes in
+ * routes/admin-users.ts, the platform role assign and unassign commands
+ * (admin/platform-role-assign-command.ts, admin/platform-role-unassign-command.ts) and the stock
+ * preparation project delete (services/stock-preparation-project-delete-authority.ts). A demotion that
+ * commits while a write is running does not stop this write; the account lock above does stop it for a
  * disabled account.
  *
  * WHAT THE READ SHOWS. `/mine` lists the organizations the caller is an active member of, through
