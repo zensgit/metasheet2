@@ -1019,8 +1019,16 @@ export async function listApprovals(
       items = items.filter((a) => (a.title ?? '').toLowerCase().includes(q) || (a.requestNo ?? '').toLowerCase().includes(q))
     }
     if (query?.templateId) items = items.filter((a) => a.templateId === query.templateId)
-    if (query?.createdFrom) items = items.filter((a) => a.createdAt >= query.createdFrom!)
-    if (query?.createdTo) items = items.filter((a) => a.createdAt <= query.createdTo!)
+    // Compare instants, not strings: the end bound has six fractional digits (`...59.999999Z`) and a
+    // same-millisecond `...59.999Z` sorts after it as a string ('Z' > '9').
+    if (query?.createdFrom) {
+      const from = Date.parse(query.createdFrom)
+      items = items.filter((a) => Date.parse(a.createdAt) >= from)
+    }
+    if (query?.createdTo) {
+      const to = Date.parse(query.createdTo)
+      items = items.filter((a) => Date.parse(a.createdAt) <= to)
+    }
     const page = query?.page ?? 1
     const pageSize = query?.pageSize ?? 10
     const start = (page - 1) * pageSize

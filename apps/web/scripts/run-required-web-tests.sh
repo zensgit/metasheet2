@@ -1571,6 +1571,13 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # BOTH directions over every manifest token and every attendance-web-guard targeted token finds none. The same spec is
 # registered in the domain guard (.github/workflows/attendance-web-guard.yml). The manifest was regenerated with the
 # same command.
+# Approval date filters on the viewer's day (2026-12-05): ONE token added, `approval-local-day-range` — the NEW
+# spec (apps/web/tests/approval-local-day-range.spec.ts) for the day bounds the approval center and approval
+# metrics filters now send: the picked YYYY-MM-DD day in the viewer's zone instead of the UTC day, east / west / at
+# UTC, month and year ends, a 23-hour DST day, invalid days, and the Date#getTimezoneOffset default the view specs
+# pin. Inserted at its case-insensitive alphabetical position between `approval-leave-preset-boundary-note` and
+# `approval-member-action-dialog-grammar`; it matches exactly one file under apps/web/tests, and a substring check
+# in BOTH directions over every manifest token finds none. The manifest was regenerated with
 # Approval-time display (2026-12-05): TWO tokens added, both NEW pure-helper specs. `approval-instant-display`
 # (apps/web/tests/approval-instant-display.spec.ts) pins the shared approval-time formatter: the locale text plus
 # the zone it is shown in, per-instant DST offsets, and the empty / unparsable fallbacks, with every zone pinned
@@ -1619,6 +1626,7 @@ exec npx vitest run \
   approval-handler-node-config \
   approval-instant-display \
   approval-leave-preset-boundary-note \
+  approval-local-day-range \
   approval-member-action-dialog-grammar \
   approval-member-identity-coverage-enumeration \
   approval-node-threshold-timeout-config \

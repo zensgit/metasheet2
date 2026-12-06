@@ -596,8 +596,40 @@ describe('ApprovalCenterView', () => {
   // ---------------------------------------------------------------------------
   // B3-03 (模板/时间筛选 + 看板钻取): templateId + createdFrom/createdTo — additive filter-bar
   // params, and the ApprovalMetricsView deep-link pre-fill that lands here.
+  //
+  // The picked days are the viewer's own days (localDayRange.ts), the zone this list shows its
+  // times in. These cases pin the browser zone to UTC+8 through Date#getTimezoneOffset, so the
+  // expected bounds hold on any host and the old UTC-day bounds (T00:00:00Z / T23:59:59Z) fail.
   // ---------------------------------------------------------------------------
-  it('B3-03: a 看板钻取 deep link (templateId + createdFrom/createdTo query) pre-fills the filter bar before the first load', async () => {
+  const UTC8_MAY_1_START = '2026-04-30T16:00:00.000Z'
+  const UTC8_JUN_30_END = '2026-06-30T15:59:59.999999Z'
+  let zoneSpy: ReturnType<typeof vi.spyOn> | null = null
+  function pinViewerZoneUtcPlus8(): void {
+    zoneSpy = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-480)
+  }
+  afterEach(() => {
+    zoneSpy?.mockRestore()
+    zoneSpy = null
+  })
+
+  it('B3-03: a 看板钻取 deep link (templateId + plain createdFrom/createdTo days) pre-fills the filter bar before the first load', async () => {
+    pinViewerZoneUtcPlus8()
+    mockRoute.query = {
+      templateId: 'tpl-88',
+      createdFrom: '2026-05-01',
+      createdTo: '2026-06-30',
+    }
+    await mountView()
+
+    expect(loadPendingSpy).toHaveBeenCalledWith(expect.objectContaining({
+      templateId: 'tpl-88',
+      createdFrom: UTC8_MAY_1_START,
+      createdTo: UTC8_JUN_30_END,
+    }))
+  })
+
+  it('B3-03: a link built before the local-day fix (T00:00:00Z / T23:59:59Z) still selects the same days', async () => {
+    pinViewerZoneUtcPlus8()
     mockRoute.query = {
       templateId: 'tpl-88',
       createdFrom: '2026-05-01T00:00:00Z',
@@ -607,9 +639,21 @@ describe('ApprovalCenterView', () => {
 
     expect(loadPendingSpy).toHaveBeenCalledWith(expect.objectContaining({
       templateId: 'tpl-88',
-      createdFrom: '2026-05-01T00:00:00Z',
-      createdTo: '2026-06-30T23:59:59Z',
+      createdFrom: UTC8_MAY_1_START,
+      createdTo: UTC8_JUN_30_END,
     }))
+  })
+
+  it('B3-03: a deep link with unreadable days sets no date filter, so the list never looks filtered while it is not', async () => {
+    pinViewerZoneUtcPlus8()
+    mockRoute.query = { createdFrom: 'bad', createdTo: 'oops' }
+    await mountView()
+
+    expect(loadPendingSpy).toHaveBeenCalledWith(expect.objectContaining({
+      createdFrom: undefined,
+      createdTo: undefined,
+    }))
+    expect(container!.querySelector('.approval-center__filter-summary')).toBeNull()
   })
 
   it('B3-03: fetches template options for the filter dropdown on mount', async () => {
@@ -619,6 +663,7 @@ describe('ApprovalCenterView', () => {
   })
 
   it('B3-03: driving the filter bar (template select + created range) reloads with the server params — same day-boundary convention as the deep link', async () => {
+    pinViewerZoneUtcPlus8()
     listTemplatesSpy.mockResolvedValue({ data: [{ id: 'tpl-7', name: '费用报销' }], total: 1 })
     await mountView()
     expect(loadPendingSpy).toHaveBeenCalledTimes(1)
@@ -639,17 +684,19 @@ describe('ApprovalCenterView', () => {
     picker!.click()
     await flushUi()
 
-    // Plain YYYY-MM-DD picker days widen to the inclusive day-start/day-end ISO window the
+    // Plain YYYY-MM-DD picker days widen to the inclusive local day-start/day-end instants the
     // server's `created_at >= / <=` predicate expects — identical to the deep-link convention.
+    // At UTC+8 the picked 05-01 starts at 04-30 16:00 UTC, not 05-01 00:00 UTC.
     expect(loadPendingSpy).toHaveBeenLastCalledWith(expect.objectContaining({
       templateId: 'tpl-7',
-      createdFrom: '2026-05-01T00:00:00Z',
-      createdTo: '2026-06-30T23:59:59Z',
+      createdFrom: UTC8_MAY_1_START,
+      createdTo: UTC8_JUN_30_END,
       page: 1,
     }))
   })
 
   it('B3-03: a params-only navigation (query change on the mounted instance) re-syncs the filters and explicitly reloads', async () => {
+    pinViewerZoneUtcPlus8()
     await mountView()
     expect(loadPendingSpy).toHaveBeenCalledTimes(1)
     expect(loadPendingSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -661,16 +708,16 @@ describe('ApprovalCenterView', () => {
     // The router reuses this instance for /approvals?templateId=... — only the query changes.
     mockRoute.query = {
       templateId: 'tpl-42',
-      createdFrom: '2026-05-01T00:00:00Z',
-      createdTo: '2026-06-30T23:59:59Z',
+      createdFrom: '2026-05-01',
+      createdTo: '2026-06-30',
     }
     await flushUi()
 
     expect(loadPendingSpy).toHaveBeenCalledTimes(2)
     expect(loadPendingSpy).toHaveBeenLastCalledWith(expect.objectContaining({
       templateId: 'tpl-42',
-      createdFrom: '2026-05-01T00:00:00Z',
-      createdTo: '2026-06-30T23:59:59Z',
+      createdFrom: UTC8_MAY_1_START,
+      createdTo: UTC8_JUN_30_END,
       page: 1,
     }))
   })
@@ -1327,6 +1374,8 @@ describe('ApprovalCenterView', () => {
     })
 
     it('exports with the filters the list was LAST LOADED with (tab + filters, no paging) and saves the returned Blob as-is', async () => {
+      // The export reuses the list's own local-day bounds; pin the zone so they are host-independent.
+      pinViewerZoneUtcPlus8()
       listTemplatesSpy.mockResolvedValue({ data: [{ id: 'tpl-7', name: '费用报销' }], total: 1 })
       const result = exportResult({ rowCount: 37 })
       exportApprovalsCsvSpy.mockResolvedValue(result)
@@ -1355,8 +1404,8 @@ describe('ApprovalCenterView', () => {
         status: 'approved',
         sourceSystem: 'platform',
         templateId: 'tpl-7',
-        createdFrom: '2026-05-01T00:00:00Z',
-        createdTo: '2026-06-30T23:59:59Z',
+        createdFrom: UTC8_MAY_1_START,
+        createdTo: UTC8_JUN_30_END,
       })
       expect(exportQuery).not.toHaveProperty('page')
       expect(exportQuery).not.toHaveProperty('pageSize')
