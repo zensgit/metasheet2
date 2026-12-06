@@ -23,6 +23,7 @@ export interface Database {
   // Core tables
   users: UsersTable
   user_orgs: UserOrgsTable
+  org_profiles: OrgProfilesTable
   cells: CellsTable
   formulas: FormulasTable
   spreadsheets: SpreadsheetsTable
@@ -782,6 +783,17 @@ export interface UserOrgsTable {
   org_id: string
   is_active: boolean
   created_at: CreatedAt
+}
+
+/** Enterprise profile of one organization; `org_id` shares the value range of `user_orgs.org_id`. */
+export interface OrgProfilesTable {
+  org_id: string
+  name: string
+  short_name: string | null
+  version: Generated<number>
+  created_at: CreatedAt
+  updated_at: UpdatedAt
+  updated_by: string | null
 }
 
 export interface TablesTable {

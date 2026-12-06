@@ -62,7 +62,7 @@ const ADMIN = '/api/admin'
 const ADMIN_LITERAL = /^\/api\/admin(?=\/|$)/i
 
 /** Routers whose 5xx branches an existing values-free scanner covers — each one backed by check (d). */
-const SCANNED: readonly string[] = ['admin-routes.ts', 'admin-users.ts', 'admin-role-members.ts', 'admin-notification-verifications.ts']
+const SCANNED: readonly string[] = ['admin-routes.ts', 'admin-users.ts', 'admin-role-members.ts', 'admin-notification-verifications.ts', 'org-profile.ts']
 
 /** `echo` is what the scanner must find in the file today (h): 'none' = zero offenders, 'known' = at least one (a recorded gap). */
 interface AllowlistEntry { reason: string; since: string; followUp: string; echo: 'none' | 'known' }
@@ -87,7 +87,7 @@ const ALLOWLIST: Readonly<Record<string, AllowlistEntry>> = {
 
 /** Today's in-scope mounts, `<path> -> <file under src/routes/>`, pinned so an extraction regression cannot pass (e). */
 const EXPECTED_IN_SCOPE: readonly string[] = [
-  '/api/admin -> admin-routes.ts', 'root -> admin-users.ts', 'root -> admin-role-members.ts', 'root -> permissions.ts', '/api/admin/canary -> canary-routes.ts',
+  '/api/admin -> admin-routes.ts', 'root -> admin-users.ts', 'root -> admin-role-members.ts', 'root -> org-profile.ts', 'root -> permissions.ts', '/api/admin/canary -> canary-routes.ts',
   '/api/admin/directory -> admin-directory.ts', '/api/admin/directory/local -> admin-directory-local.ts',
   '/api/admin/directory/org-transfers -> admin-directory-org-transfers.ts',
   '/api/admin/directory/department-bindings -> admin-directory-department-bindings.ts',

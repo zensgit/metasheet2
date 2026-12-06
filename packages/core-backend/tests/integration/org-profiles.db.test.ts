@@ -1,0 +1,552 @@
+import express from 'express'
+import { Kysely, PostgresDialect } from 'kysely'
+import { Pool, type PoolClient } from 'pg'
+import request from 'supertest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { lockSharedAccessSubjects } from '../../src/admin/platform-actor-authority'
+import { AuditRepository } from '../../src/audit/AuditRepository'
+import { authService, type User } from '../../src/auth/AuthService'
+import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
+import { db } from '../../src/db/db'
+import * as orgProfilesMigration from '../../src/db/migrations/zzzz20261205140000_create_org_profiles'
+import { orgProfileRouter } from '../../src/routes/org-profile'
+import { usePinnedServer } from '../utils/pinned-server'
+
+/**
+ * Enterprise profile (org_profiles) — real PostgreSQL acceptance.
+ *
+ * The unit suites (tests/unit/org-profile-routes.test.ts, tests/unit/org-profile-text.test.ts) pin the
+ * route logic against fakes. What only a real database can show is pinned here:
+ *   - the migration: idempotent `up`, `down`, and the CHECK constraints (length counted in characters,
+ *     as the application counts them). `down` and the second `up` run in a schema of their own, never on
+ *     the table the rest of the database uses;
+ *   - the membership SQL: `listActiveMembershipOrgIds` and the profile `ANY($1)` read return exactly the
+ *     caller's active organizations, never another organization's profile; a disabled account has no
+ *     active organization even where its membership rows are active;
+ *   - the name suggestion: only an active DingTalk integration of the same organization is read, never a
+ *     disabled one or another provider's, whatever names they carry;
+ *   - the session organization: a token claim the user is not an active member of is dropped by the real
+ *     `verifyToken`, and an `x-tenant-id` header never stands in for it (409, no default organization),
+ *     also behind the global session gate, where authentication runs twice;
+ *   - the write transaction: the account row and then the membership row are re-read `FOR SHARE` inside
+ *     it. A deactivation or an account disable that is in flight when the write starts makes the write
+ *     wait and then refuse (403, nothing written); an account disable that comes while the write is open
+ *     waits for it. Two writers held at the same point with the same expected version produce exactly one
+ *     success and one 409, for an update and for a create;
+ *   - the audit row carries field names, never the texts.
+ *
+ * Tokens are real (`authService.createToken`) and are verified through the database path: they carry no
+ * role or permission claims, so the development token-trust shortcut cannot apply, and it is switched off
+ * here anyway. The administrator is one by the `users.role` claim; the `user_roles` path of the
+ * administrator check is covered by the unit suites only. Synthetic identifiers only (org-alpha-*,
+ * org-beta-*, org-gamma-*, org-delta-*, user-*-*), removed after the run; audit rows are append-only and
+ * stay, and so do the per-user authorization version rows the users and user_orgs triggers write.
+ *
+ * Wiring: excluded from the no-DB default config (vitest.config.ts) and run as a whole file with
+ * EXPECT_DB=1 by .github/workflows/org-profiles-realdb.yml.
+ */
+const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
+
+const itIfExpectDb = process.env.EXPECT_DB === '1' ? it : it.skip
+itIfExpectDb('sentinel: EXPECT_DB lane must have DATABASE_URL (a DB-expected run must never skip-green)', () => {
+  expect(process.env.DATABASE_URL).toBeTruthy()
+})
+
+const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`
+const ORG_A = `org-alpha-${RUN}`
+const ORG_B = `org-beta-${RUN}`
+const ORG_G = `org-gamma-${RUN}`
+/** The organization of the account-lock cases, so that disabling their administrator touches no other case. */
+const ORG_D = `org-delta-${RUN}`
+const ORGS = [ORG_A, ORG_B, ORG_G, ORG_D]
+const ADMIN = `user-admin-${RUN}`
+const MEMBER = `user-member-${RUN}`
+const OTHER = `user-other-${RUN}`
+/** Administrator and only member of ORG_D; the account-lock cases disable and re-enable it. */
+const ACCOUNT = `user-account-${RUN}`
+/** A disabled account whose membership of ORG_A is active. */
+const DISABLED = `user-disabled-${RUN}`
+const USERS = [ADMIN, MEMBER, OTHER, ACCOUNT, DISABLED]
+/** The schema the migration's `down` and repeated `up` run in. */
+const MIGRATION_SCHEMA = `orgprof_migration_${RUN}`
+
+type SessionClient = NonNullable<Parameters<typeof authService.resolveSessionTenantId>[2]>
+type Queryable = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>
+
+const pinned = usePinnedServer()
+
+let raw: Pool
+
+function tokenFor(userId: string, role: string, tenantId?: string): string {
+  const user = {
+    id: userId,
+    email: '',
+    name: userId,
+    role,
+    permissions: [],
+    created_at: new Date(),
+    updated_at: new Date(),
+    ...(tenantId ? { tenantId } : {}),
+  } as User
+  return authService.createToken(user)
+}
+
+/** `prefix` '' reaches the router directly; '/gated' reaches it behind the global session gate. */
+function call(method: 'get' | 'put', path: string, token: string, options: { headers?: Record<string, string>; body?: unknown; prefix?: string } = {}) {
+  let pending = request(pinned.url())[method](`${options.prefix ?? ''}${path}`).set('Authorization', `Bearer ${token}`)
+  for (const [name, value] of Object.entries(options.headers ?? {})) pending = pending.set(name, value)
+  return options.body === undefined ? pending : pending.send(options.body as object)
+}
+
+async function storedProfile(orgId: string) {
+  const result = await raw.query('SELECT name, short_name, version, updated_by FROM org_profiles WHERE org_id = $1', [orgId])
+  return result.rows[0] ?? null
+}
+
+async function setMembership(userId: string, orgId: string, active: boolean) {
+  await raw.query('UPDATE user_orgs SET is_active = $3 WHERE user_id = $1 AND org_id = $2', [userId, orgId, active])
+}
+
+/** The query surface of `client`, typed as the access-graph lock helpers and the membership function take it. */
+function surfaceOf(client: PoolClient) {
+  return { query: (text: string, params?: unknown[]) => client.query(text, params) }
+}
+
+/** Waits until at least `count` backends are blocked on a lock while running a statement containing `fragment`. */
+async function waitForLockWaits(fragment: string, count = 1): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    const result = await raw.query(
+      `SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND position($1 in query) > 0`,
+      [fragment],
+    )
+    if (result.rows[0].waiting >= count) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(`fewer than ${count} backends waited on the expected lock`)
+}
+
+/**
+ * Opens a transaction on a dedicated connection. `end` rolls back whatever is still open and releases the
+ * connection; it may be called more than once, so a `finally` can always call it.
+ */
+async function sideTransaction(): Promise<{ client: PoolClient; end: () => Promise<void> }> {
+  const client = await raw.connect()
+  await client.query('BEGIN')
+  let ended = false
+  return {
+    client,
+    end: async () => {
+      if (ended) return
+      ended = true
+      try {
+        await client.query('ROLLBACK')
+      } finally {
+        client.release()
+      }
+    },
+  }
+}
+
+/** The columns and every CHECK of org_profiles as `on` sees it, probed inside a transaction that is rolled back. */
+async function expectTableShapeAndChecks(on: Pool): Promise<void> {
+  const columns = await on.query(
+    `SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'org_profiles' ORDER BY ordinal_position`,
+  )
+  expect(columns.rows.map((c) => `${c.column_name}:${c.data_type}:${c.is_nullable}:${c.column_default ?? ''}`)).toEqual([
+    'org_id:text:NO:', 'name:text:NO:', 'short_name:text:YES:', 'version:integer:NO:1',
+    'created_at:timestamp with time zone:NO:now()', 'updated_at:timestamp with time zone:NO:now()', 'updated_by:text:YES:',
+  ])
+  const client = await on.connect()
+  try {
+    await client.query('BEGIN')
+    const refused = async (q: Queryable, values: [string, string, string | null, number], constraint: string) => {
+      await client.query('SAVEPOINT probe')
+      await expect(
+        q.query('INSERT INTO org_profiles (org_id, name, short_name, version) VALUES ($1, $2, $3, $4)', values),
+      ).rejects.toMatchObject({ code: '23514', constraint })
+      await client.query('ROLLBACK TO SAVEPOINT probe')
+    }
+    const probe = `org-check-${RUN}`
+    await refused(client, ['', 'Org', null, 1], 'org_profiles_org_id_chk')
+    await refused(client, [probe, '', null, 1], 'org_profiles_name_length_chk')
+    await refused(client, [probe, 'a'.repeat(61), null, 1], 'org_profiles_name_length_chk')
+    await refused(client, [probe, '\u{20000}'.repeat(61), null, 1], 'org_profiles_name_length_chk')
+    await refused(client, [probe, 'Org', '', 1], 'org_profiles_short_name_length_chk')
+    await refused(client, [probe, 'Org', 'b'.repeat(13), 1], 'org_profiles_short_name_length_chk')
+    await refused(client, [probe, 'Org', null, 0], 'org_profiles_version_chk')
+    // Sixty astral characters are 120 UTF-16 units and sixty characters: accepted, as by the application.
+    await client.query(
+      'INSERT INTO org_profiles (org_id, name, short_name, version) VALUES ($1, $2, $3, 1)',
+      [probe, '\u{20000}'.repeat(60), '\u{1F600}'.repeat(12)],
+    )
+    await client.query('SAVEPOINT probe')
+    await expect(
+      client.query("INSERT INTO org_profiles (org_id, name) VALUES ($1, 'Org Duplicate')", [probe]),
+    ).rejects.toMatchObject({ code: '23505', constraint: 'org_profiles_pkey' })
+    await client.query('ROLLBACK TO SAVEPOINT probe')
+  } finally {
+    await client.query('ROLLBACK')
+    client.release()
+  }
+}
+
+describeIfDatabase('org_profiles on a real PostgreSQL', () => {
+  beforeAll(async () => {
+    vi.stubEnv('RBAC_TOKEN_TRUST', 'false')
+    raw = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 })
+    // The audit table is partitioned by month; the running server creates the partitions, this suite does it
+    // itself so the audit assertions below are not at the mercy of the calendar.
+    expect(await new AuditRepository().ensurePartitionsForCurrentAndNextMonth()).toBe(true)
+    const accounts = [[ADMIN, 'admin', true], [MEMBER, 'user', true], [OTHER, 'user', true], [ACCOUNT, 'admin', true], [DISABLED, 'user', false]] as const
+    for (const [id, role, active] of accounts) {
+      await raw.query(
+        `INSERT INTO users (id, email, name, password_hash, role, is_active, activation_status, must_change_password, local_password_set)
+         VALUES ($1, $2, $1, 'synthetic-not-a-hash', $3, $4, 'activated', false, true)`,
+        [id, `${id}@example.invalid`, role, active],
+      )
+    }
+    const memberships: Array<[string, string, boolean]> = [
+      [ADMIN, ORG_A, true], [ADMIN, ORG_B, true],
+      [MEMBER, ORG_A, true], [MEMBER, ORG_B, false],
+      [OTHER, ORG_G, true],
+      [ACCOUNT, ORG_D, true],
+      [DISABLED, ORG_A, true],
+    ]
+    for (const [userId, orgId, active] of memberships) {
+      await raw.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, $3)', [userId, orgId, active])
+    }
+    await raw.query("INSERT INTO org_profiles (org_id, name, short_name, updated_by) VALUES ($1, 'Org Gamma Ltd', 'Gamma', $2)", [ORG_G, OTHER])
+    // ORG_A also has a disabled DingTalk integration and another provider's integration, each with a name of
+    // its own: were either read, the names would disagree and no suggestion would be offered for ORG_A.
+    const integrations: Array<[string, string, string, string, string]> = [
+      [ORG_A, 'dingtalk', 'a', 'active', ' Org Alpha Corp '],
+      [ORG_A, 'dingtalk', 'a-retired', 'disabled', 'Org Alpha Retired Corp'],
+      [ORG_A, 'wecom', 'a-other', 'active', 'Org Alpha Other Provider'],
+      [ORG_G, 'dingtalk', 'g', 'active', 'Org Gamma Corp'],
+    ]
+    for (const [orgId, provider, key, status, corpName] of integrations) {
+      await raw.query(
+        `INSERT INTO directory_integrations (org_id, provider, name, status, corp_id, config)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+        [orgId, provider, `synthetic-${RUN}-${key}`, status, `corp-${RUN}-${key}`, JSON.stringify({ corpName })],
+      )
+    }
+    const app = express()
+    app.use(express.json())
+    // As in src/index.ts: the global session gate runs first, then the router's own authentication.
+    app.use('/gated', jwtAuthMiddleware, orgProfileRouter())
+    app.use(orgProfileRouter())
+    pinned.setApp(app)
+  })
+
+  afterAll(async () => {
+    vi.unstubAllEnvs()
+    if (!raw) return
+    await raw.query(`DROP SCHEMA IF EXISTS ${MIGRATION_SCHEMA} CASCADE`)
+    await raw.query('DELETE FROM directory_integrations WHERE org_id = ANY($1::text[])', [ORGS])
+    await raw.query('DELETE FROM org_profiles WHERE org_id = ANY($1::text[])', [ORGS])
+    await raw.query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [USERS])
+    await raw.query('DELETE FROM users WHERE id = ANY($1::text[])', [USERS])
+    await raw.end()
+  })
+
+  it('the migrated table: up is a no-op on it, and the CHECK constraints count characters, as the application does', async () => {
+    await orgProfilesMigration.up(db as unknown as Kysely<unknown>)
+    await expectTableShapeAndChecks(raw)
+  })
+
+  it('R1 lists exactly the caller\'s active organizations; another organization\'s profile and a deactivated membership never appear', async () => {
+    const member = await call('get', '/api/org-profiles/mine', tokenFor(MEMBER, 'user', ORG_A))
+    expect(member.status).toBe(200)
+    expect(member.headers['cache-control']).toBe('private, no-store')
+    expect(member.body.data).toEqual({ currentOrgId: ORG_A, items: [{ orgId: ORG_A, name: null, shortName: null }] })
+
+    const admin = await call('get', '/api/org-profiles/mine', tokenFor(ADMIN, 'admin', ORG_B))
+    expect(admin.body.data).toEqual({
+      currentOrgId: ORG_B,
+      items: [{ orgId: ORG_A, name: null, shortName: null }, { orgId: ORG_B, name: null, shortName: null }],
+    })
+    expect(JSON.stringify([member.body, admin.body])).not.toContain('Gamma')
+  })
+
+  it('a disabled account has no active organization: the membership functions the routes use leave it out, and its token is refused', async () => {
+    // Its membership row is active; only the account decides.
+    expect((await raw.query('SELECT is_active FROM user_orgs WHERE user_id = $1 AND org_id = $2', [DISABLED, ORG_A])).rows).toEqual([{ is_active: true }])
+    expect(await authService.listActiveMembershipOrgIds(DISABLED)).toEqual([])
+    expect(await authService.resolveSessionTenantId(DISABLED, ORG_A)).toBeUndefined()
+    const held = await sideTransaction()
+    try {
+      expect(await authService.resolveSessionTenantId(DISABLED, ORG_A, surfaceOf(held.client) as unknown as SessionClient)).toBeUndefined()
+    } finally {
+      await held.end()
+    }
+    for (const path of ['/api/org-profiles/mine', '/api/admin/org-profile']) {
+      expect((await call('get', path, tokenFor(DISABLED, 'user', ORG_A))).status, path).toBe(401)
+    }
+  })
+
+  it('the suggestion reads only an active DingTalk integration of the organization; a disabled one and another provider\'s are left out', async () => {
+    const seeded = await raw.query('SELECT provider, status FROM directory_integrations WHERE org_id = $1 ORDER BY provider, status', [ORG_A])
+    expect(seeded.rows).toEqual([
+      { provider: 'dingtalk', status: 'active' },
+      { provider: 'dingtalk', status: 'disabled' },
+      { provider: 'wecom', status: 'active' },
+    ])
+    const read = await call('get', '/api/admin/org-profile', tokenFor(ADMIN, 'admin', ORG_A))
+    expect(read.status).toBe(200)
+    expect(read.body.data.suggestedName).toBe('Org Alpha Corp')
+  })
+
+  it('a token claim the user is not an active member of is dropped by the real token check; x-tenant-id never stands in (409), behind the gate too', async () => {
+    for (const prefix of ['', '/gated']) {
+      const claimGamma = tokenFor(ADMIN, 'admin', ORG_G)
+      const mine = await call('get', '/api/org-profiles/mine', claimGamma, { prefix, headers: { 'x-tenant-id': ORG_G } })
+      expect(mine.status, prefix).toBe(200)
+      expect(mine.body.data.currentOrgId, prefix).toBeNull()
+      const read = await call('get', '/api/admin/org-profile', claimGamma, { prefix, headers: { 'x-tenant-id': ORG_G } })
+      expect(read.status, prefix).toBe(409)
+      expect(read.body.error.code).toBe('SESSION_ORG_REQUIRED')
+
+      const noClaim = tokenFor(ADMIN, 'admin')
+      for (const org of [ORG_A, ORG_G]) {
+        const write = await call('put', '/api/admin/org-profile', noClaim, {
+          prefix,
+          headers: { 'x-tenant-id': org },
+          body: { name: 'Org Header Ltd', shortName: null, expectedVersion: 0 },
+        })
+        expect(write.status, `${prefix} ${org}`).toBe(409)
+        expect(write.body.error.code).toBe('SESSION_ORG_REQUIRED')
+      }
+    }
+    expect(await storedProfile(ORG_A)).toBeNull()
+    expect(await storedProfile('default')).toBeNull()
+    expect(await storedProfile(ORG_G)).toMatchObject({ name: 'Org Gamma Ltd', version: 1 })
+  })
+
+  it('a member who is not a platform administrator is refused 403 and nothing is written', async () => {
+    const token = tokenFor(MEMBER, 'user', ORG_A)
+    expect((await call('get', '/api/admin/org-profile', token)).status).toBe(403)
+    const write = await call('put', '/api/admin/org-profile', token, { body: { name: 'Org Alpha Ltd', shortName: null, expectedVersion: 0 } })
+    expect(write.status).toBe(403)
+    expect(write.body.error.code).toBe('FORBIDDEN')
+    expect(await storedProfile(ORG_A)).toBeNull()
+  })
+
+  it('W1 offers the same organization\'s DingTalk enterprise name, trimmed; W2 creates, updates, refuses a stale version and leaves an unchanged profile alone', async () => {
+    const token = tokenFor(ADMIN, 'admin', ORG_A)
+    const empty = await call('get', '/api/admin/org-profile', token)
+    expect(empty.body.data).toEqual({ orgId: ORG_A, name: null, shortName: null, version: 0, suggestedName: 'Org Alpha Corp' })
+
+    const created = await call('put', '/api/admin/org-profile', token, { body: { name: ' Org Alpha Ltd ', shortName: 'Alpha', expectedVersion: 0 } })
+    expect(created.status).toBe(200)
+    expect(created.body.data).toEqual({ orgId: ORG_A, name: 'Org Alpha Ltd', shortName: 'Alpha', version: 1 })
+    expect(await storedProfile(ORG_A)).toEqual({ name: 'Org Alpha Ltd', short_name: 'Alpha', version: 1, updated_by: ADMIN })
+
+    const stale = await call('put', '/api/admin/org-profile', token, { body: { name: 'Org Alpha Two', shortName: 'Alpha', expectedVersion: 0 } })
+    expect(stale.status).toBe(409)
+    expect(stale.body.error.code).toBe('ORG_PROFILE_VERSION_CONFLICT')
+
+    const updated = await call('put', '/api/admin/org-profile', token, { body: { name: 'Org Alpha Holdings', shortName: null, expectedVersion: 1 } })
+    expect(updated.body.data).toEqual({ orgId: ORG_A, name: 'Org Alpha Holdings', shortName: null, version: 2 })
+    const unchanged = await call('put', '/api/admin/org-profile', token, { body: { name: 'Org Alpha Holdings', shortName: null, expectedVersion: 2 } })
+    expect(unchanged.body.data.version).toBe(2)
+    expect(await storedProfile(ORG_A)).toMatchObject({ name: 'Org Alpha Holdings', short_name: null, version: 2 })
+
+    const audit = await raw.query(
+      `SELECT action, action_details, row_to_json(a)::text AS whole FROM audit_logs a
+        WHERE resource_type = 'org-profile' AND resource_id = $1 ORDER BY id`,
+      [ORG_A],
+    )
+    expect(audit.rows.map((row) => [row.action, row.action_details])).toEqual([
+      ['create', { adminUserId: ADMIN, orgId: ORG_A, fields: ['name', 'shortName'], version: 1 }],
+      ['update', { adminUserId: ADMIN, orgId: ORG_A, fields: ['name', 'shortName'], version: 2 }],
+    ])
+    for (const row of audit.rows) expect(row.whole).not.toMatch(/Org Alpha|"Alpha"/)
+
+    const mine = await call('get', '/api/org-profiles/mine', token)
+    expect(mine.body.data.items).toEqual([
+      { orgId: ORG_A, name: 'Org Alpha Holdings', shortName: null },
+      { orgId: ORG_B, name: null, shortName: null },
+    ])
+  })
+
+  it('two writers held at the same point with the same expected version: exactly one succeeds, the other gets 409 (update)', async () => {
+    const before = await storedProfile(ORG_A)
+    expect(before).not.toBeNull()
+    const token = tokenFor(ADMIN, 'admin', ORG_A)
+    // A side transaction holds the profile row, so both writers are past the token check and the
+    // membership re-check and waiting on the row before either of them can read the version.
+    const side = await sideTransaction()
+    try {
+      await side.client.query('SELECT 1 FROM org_profiles WHERE org_id = $1 FOR UPDATE', [ORG_A])
+      const writers = ['Org Alpha One', 'Org Alpha Two'].map((name) =>
+        call('put', '/api/admin/org-profile', token, { body: { name, shortName: null, expectedVersion: before.version } }).then((res) => res))
+      await waitForLockWaits('org_profiles', 2)
+      await side.end()
+      const statuses = (await Promise.all(writers)).map((res) => res.status).sort()
+      expect(statuses).toEqual([200, 409])
+    } finally {
+      await side.end()
+    }
+    expect((await storedProfile(ORG_A))?.version).toBe(before.version + 1)
+  })
+
+  it('two writers held at the same point creating the same profile: exactly one succeeds, the other gets 409 (create)', async () => {
+    expect(await storedProfile(ORG_B)).toBeNull()
+    const token = tokenFor(ADMIN, 'admin', ORG_B)
+    // A side transaction holds the key with an uncommitted insert: both writers find no row, pass the
+    // version check (0) and wait on the key; the side insert is then rolled back.
+    const side = await sideTransaction()
+    try {
+      await side.client.query("INSERT INTO org_profiles (org_id, name) VALUES ($1, 'Org Beta Side')", [ORG_B])
+      const writers = ['Org Beta One', 'Org Beta Two'].map((name) =>
+        call('put', '/api/admin/org-profile', token, { body: { name, shortName: null, expectedVersion: 0 } }).then((res) => res))
+      await waitForLockWaits('INSERT INTO org_profiles', 2)
+      await side.end()
+      const statuses = (await Promise.all(writers)).map((res) => res.status).sort()
+      expect(statuses).toEqual([200, 409])
+    } finally {
+      await side.end()
+    }
+    expect(await storedProfile(ORG_B)).toMatchObject({ version: 1 })
+  })
+
+  it('the membership read inside the write holds the row: a concurrent deactivation waits for it', async () => {
+    const holder = await sideTransaction()
+    const other = await raw.connect()
+    try {
+      const onClient = { query: (text: string, params?: unknown[]) => holder.client.query(text, params) } as unknown as SessionClient
+      const held = await authService.resolveSessionTenantId(ADMIN, ORG_A, onClient)
+      expect(held).toBe(ORG_A)
+      await other.query("SET lock_timeout = '300ms'")
+      await expect(
+        other.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [ADMIN, ORG_A]),
+      ).rejects.toMatchObject({ code: '55P03' })
+    } finally {
+      await holder.end()
+      await other.query('RESET lock_timeout').catch(() => undefined)
+      other.release()
+    }
+  })
+
+  it('a deactivation in flight when the write starts makes the write wait, then refuse 403 with nothing written', async () => {
+    const token = tokenFor(ADMIN, 'admin', ORG_A)
+    const before = await storedProfile(ORG_A)
+    expect(before).not.toBeNull()
+    const deactivation = await sideTransaction()
+    try {
+      await deactivation.client.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [ADMIN, ORG_A])
+      // The token check reads the committed membership (still active) and keeps the claim; the write
+      // transaction's FOR SHARE read then waits on the uncommitted deactivation.
+      const pending = call('put', '/api/admin/org-profile', token, {
+        body: { name: 'Org Alpha Late', shortName: null, expectedVersion: before.version },
+      }).then((res) => res)
+      await waitForLockWaits('FOR SHARE OF uo')
+      await deactivation.client.query('COMMIT')
+      const res = await pending
+      expect(res.status).toBe(403)
+      expect(res.body.error.code).toBe('SESSION_ORG_NOT_MEMBER')
+      expect(await storedProfile(ORG_A)).toEqual(before)
+    } finally {
+      await deactivation.end()
+      await setMembership(ADMIN, ORG_A, true)
+    }
+  })
+
+  it('the account row read inside the write is held: an account disable that comes while the write is open waits for it', async () => {
+    expect(await storedProfile(ORG_D)).toBeNull()
+    const token = tokenFor(ACCOUNT, 'admin', ORG_D)
+    // A side transaction holds ORG_D's key with an uncommitted insert: the write takes the account and the
+    // membership rows, finds no profile, and then waits on the key.
+    const side = await sideTransaction()
+    const disable = await sideTransaction()
+    try {
+      await side.client.query("INSERT INTO org_profiles (org_id, name) VALUES ($1, 'Org Delta Side')", [ORG_D])
+      const pending = call('put', '/api/admin/org-profile', token, {
+        body: { name: 'Org Delta Ltd', shortName: null, expectedVersion: 0 },
+      }).then((res) => res)
+      await waitForLockWaits('INSERT INTO org_profiles')
+      // The disable takes its locks as PATCH /api/admin/users/:userId/status takes them (the access-graph
+      // subject locks, users FOR UPDATE among them); it cannot get the account row while the write holds it.
+      await disable.client.query("SET LOCAL lock_timeout = '300ms'")
+      await expect(lockSharedAccessSubjects(surfaceOf(disable.client), [ACCOUNT])).rejects.toMatchObject({ code: '55P03' })
+      await disable.end()
+      await side.end()
+      const res = await pending
+      expect(res.status).toBe(200)
+      expect(res.body.data).toEqual({ orgId: ORG_D, name: 'Org Delta Ltd', shortName: null, version: 1 })
+    } finally {
+      await disable.end()
+      await side.end()
+    }
+    expect(await storedProfile(ORG_D)).toMatchObject({ name: 'Org Delta Ltd', version: 1 })
+  })
+
+  it('an account disable in flight when the write starts makes the write wait on the account row, then refuse 403 with nothing written', async () => {
+    const token = tokenFor(ACCOUNT, 'admin', ORG_D)
+    const before = await storedProfile(ORG_D)
+    const disable = await sideTransaction()
+    try {
+      // As PATCH /api/admin/users/:userId/status disables an account: its locks, then the update.
+      await lockSharedAccessSubjects(surfaceOf(disable.client), [ACCOUNT])
+      await disable.client.query('UPDATE users SET is_active = false, updated_at = now() WHERE id = $1', [ACCOUNT])
+      // The token check and the administrator check read the committed account (still active) and pass;
+      // the write transaction's account read then waits on the uncommitted disable.
+      const pending = call('put', '/api/admin/org-profile', token, {
+        body: { name: 'Org Delta Late', shortName: null, expectedVersion: before?.version ?? 0 },
+      }).then((res) => res)
+      await waitForLockWaits('FROM users WHERE id = $1 FOR SHARE')
+      await disable.client.query('COMMIT')
+      const res = await pending
+      expect(res.status).toBe(403)
+      expect(res.body.error.code).toBe('SESSION_ORG_NOT_MEMBER')
+      expect(await storedProfile(ORG_D)).toEqual(before)
+    } finally {
+      await disable.end()
+      await raw.query('UPDATE users SET is_active = true, updated_at = now() WHERE id = $1', [ACCOUNT])
+    }
+  })
+
+  it('a deactivated membership: the claim is dropped (409) and the organization leaves R1', async () => {
+    await setMembership(ADMIN, ORG_B, false)
+    try {
+      const token = tokenFor(ADMIN, 'admin', ORG_B)
+      expect((await call('get', '/api/admin/org-profile', token)).status).toBe(409)
+      const mine = await call('get', '/api/org-profiles/mine', token)
+      expect(mine.body.data).toEqual({ currentOrgId: null, items: [{ orgId: ORG_A, name: expect.any(String), shortName: null }] })
+    } finally {
+      await setMembership(ADMIN, ORG_B, true)
+    }
+  })
+
+  it('in a schema of its own: up creates the table, up again is a no-op, down drops it, up recreates the same table', async () => {
+    await raw.query(`CREATE SCHEMA ${MIGRATION_SCHEMA}`)
+    const scoped = new Pool({ connectionString: process.env.DATABASE_URL, max: 2, options: `-c search_path=${MIGRATION_SCHEMA}` })
+    const scopedDb = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: scoped }) })
+    try {
+      const where = async () => (await scoped.query("SELECT to_regclass('org_profiles')::text AS t")).rows[0].t
+      expect(await where()).toBeNull()
+      await orgProfilesMigration.up(scopedDb)
+      await orgProfilesMigration.up(scopedDb)
+      expect(await where()).toBe('org_profiles')
+      await expectTableShapeAndChecks(scoped)
+      await orgProfilesMigration.down(scopedDb)
+      expect(await where()).toBeNull()
+      await orgProfilesMigration.up(scopedDb)
+      await expectTableShapeAndChecks(scoped)
+      const constraints = await scoped.query(
+        `SELECT conname FROM pg_constraint WHERE conrelid = 'org_profiles'::regclass ORDER BY conname`,
+      )
+      expect(constraints.rows.map((row) => row.conname)).toEqual([
+        'org_profiles_name_length_chk', 'org_profiles_org_id_chk', 'org_profiles_pkey',
+        'org_profiles_short_name_length_chk', 'org_profiles_version_chk',
+      ])
+    } finally {
+      await scopedDb.destroy()
+    }
+    // The table the rest of the database uses was not touched.
+    expect(await storedProfile(ORG_G)).toMatchObject({ name: 'Org Gamma Ltd', version: 1 })
+  })
+})
