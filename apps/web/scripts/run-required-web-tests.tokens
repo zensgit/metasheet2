@@ -69,6 +69,7 @@ approval-graph-summary
 approval-graph-topology-edit
 approval-handler-node-authoring
 approval-handler-node-config
+approval-instant-display
 approval-leave-preset-boundary-note
 approval-local-day-range
 approval-lock8-field-type-census
@@ -183,6 +184,7 @@ attendancePayrollHelp.spec.ts
 attendanceProvisionRoleTemplates.spec.ts
 attendanceRecordRequestPrefill
 attendanceReportCalendar.spec.ts
+attendanceRequestDecisionTime
 attendanceRequestReviewEntitlement
 attendanceRequestTimezoneIntegration
 AttendanceScheduledFeatureStatus
@@ -675,5 +677,6 @@ webhook-target-hint
 workflowHubView
 xlsx-mapping
 yidaInitializationClient
+yidaMappingCheck
 yjs-document-reopen.spec.ts
 yjs-document-resync.spec.ts

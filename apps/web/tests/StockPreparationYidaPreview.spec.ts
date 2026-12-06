@@ -157,6 +157,12 @@ describe('宜搭表单配置 — four operator steps', () => {
     await type('form-uuid', 'FORM-SYN-02')
     for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
     await click('run'); await type('review', 'SYN-REVIEW')
+    // Issue #7092: without a field directory nothing can be checked, so the key fields are confirmed by hand.
+    expect(q('map-flag-7-no-catalog').textContent).toContain('无法核对')
+    expect(q('key-check-quantity').textContent).toContain('未读表，无法自动核对')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
+    await check('key-check-ack')
     fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
     expect(sentBody(2).draft.config).toMatchObject({
       target: { appType: 'APP_SYN01', formUuid: 'FORM-SYN-02' },
@@ -406,6 +412,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     fetchSpy.mockResolvedValueOnce(json(probeView('ok'))); await click('connection-test')
     for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
     await click('run'); await type('review', 'SYN-REVIEW')
+    await check('key-check-ack')
     await type('appKey', 'SYN-KEY-2')
     expect(q('connection-mismatch')).toBeTruthy()
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
@@ -530,6 +537,117 @@ describe('宜搭表单配置 — four operator steps', () => {
     await mountWithConnections([])
     await fillStep1()
     expect(absent('connection-save')).toBe(true)
+  })
+  it('#7092 two YiDa fields titled 数量: each ID shows its own column, key fields are confirmed by hand, the preview shows titles', async () => {
+    const twins = [...yidaFields.filter(field => field.fieldId !== 'numberField_qty'),
+      { fieldId: 'numberField_qtyA', label: '数量', componentName: 'NumberField', parentId: null },
+      { fieldId: 'numberField_qtyB', label: '数量', componentName: 'NumberField', parentId: null }]
+    await mount(); await fillStep1(); await testOk(twins)
+    // Same title twice: never auto-filled, and the operator picks by ID.
+    expect(q<HTMLSelectElement>('map-target-7').value).toBe('')
+    expect(q('map-name-0').textContent).toBe('对应宜搭字段：「项目号」 · 单行文本 · textField_proj（已核对）')
+    await choose('map-target-7', 'numberField_qtyA')
+    expect(q('map-name-7').textContent).toContain('「数量」 · 数字 · numberField_qtyA')
+    expect(q('map-flag-7-same-title').textContent).toContain('numberField_qtyB')
+    await choose('map-target-7', 'numberField_qtyB')
+    expect(q('map-name-7').textContent).toContain('numberField_qtyB')
+    expect(q('map-flag-7-same-title').textContent).toContain('numberField_qtyA')
+    await type('map-options-8', 'normal\nrush')
+    await click('run')
+    // The first row as YiDa receives it, under each field's YiDa title, keyed by ID.
+    expect(q('preview-sample').textContent).toContain('写进宜搭的样子')
+    expect(q('preview-sample-numberField_qtyB').textContent).toMatch(/^数量numberField_qtyB\S+数量$/u)
+    expect(q('preview-sample-textField_proj').textContent).toContain('项目号textField_proj')
+    expect(absent('preview-sample-numberField_qtyA')).toBe(true)
+    await type('review', 'SYN-REVIEW')
+    expect(q('key-check-quantity').textContent).toContain('请核对')
+    expect(q('key-check-projectNo').textContent).toContain('已核对')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
+    await check('key-check-ack')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    // Another choice withdraws the confirmation (and the preview).
+    await choose('map-target-7', 'numberField_qtyA')
+    expect(q<HTMLInputElement>('key-check-ack').checked).toBe(false)
+    expect(absent('preview-sample')).toBe(true)
+    // Another form: the IDs and their checks belong to the previous form.
+    await type('form-uuid', 'FORM-SYN-02')
+    expect(q<HTMLInputElement>('map-target-7').value).toBe('')
+    expect(absent('map-check-7')).toBe(true)
+    expect(absent('map-name-0')).toBe(true)
+  })
+})
+
+describe('宜搭表单配置 — key-field confirmation (issue #7092 review)', () => {
+  let app: VueApp<Element> | null = null
+  let root: HTMLDivElement | null = null
+  const fetchSpy = vi.fn()
+  beforeEach(() => { localStorage.setItem('auth_token', token); fetchSpy.mockReset(); vi.stubGlobal('fetch', fetchSpy) })
+  afterEach(() => { app?.unmount(); root?.remove(); app = null; root = null; vi.unstubAllGlobals(); vi.restoreAllMocks() })
+  function q<T extends HTMLElement = HTMLElement>(id: string): T {
+    const node = root?.querySelector<T>(`[data-testid="sp-yida-${id}"]`)
+    if (!node) throw new Error(`MISSING ${id}`)
+    return node
+  }
+  async function type(id: string, value: string) { const node = q<HTMLInputElement>(id); node.value = value; node.dispatchEvent(new Event('input')); await flush() }
+  async function choose(id: string, value: string) { const node = q<HTMLSelectElement>(id); node.value = value; node.dispatchEvent(new Event('change')); await flush() }
+  async function setBox(id: string, value: boolean) { const node = q<HTMLInputElement>(id); node.checked = value; node.dispatchEvent(new Event('change')); await flush() }
+  // 数量 is auto-matched (the only field titled exactly 数量), next to two look-alike number fields.
+  const lookAlikes = [...yidaFields, { fieldId: 'numberField_apply', label: '申请数量', componentName: 'NumberField', parentId: null },
+    { fieldId: 'numberField_total', label: '总数量', componentName: 'NumberField', parentId: null },
+    { fieldId: 'selectField_pri2', label: '紧急度', componentName: 'SelectField', parentId: null }]
+  async function readyToSave(fields = lookAlikes) {
+    fetchSpy.mockResolvedValueOnce(json(ready()))
+    root = document.createElement('div'); document.body.appendChild(root)
+    app = createApp(StockPreparationYidaPreviewPanel); app.mount(root); await flush()
+    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01'); await type('organization', 'SYN-ORG')
+    for (const [key, value] of Object.entries(secrets)) await type(key, value)
+    fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'ok', fields })))
+    q<HTMLButtonElement>('connection-test').click(); await flush()
+    await type('map-options-8', 'normal\nrush')
+    q<HTMLButtonElement>('run').click(); await flush()
+    await type('review', 'SYN-REVIEW')
+  }
+
+  it('数量 on its exact-titled field still names 「申请数量」 and 「总数量」, and saving waits for the confirmation', async () => {
+    await readyToSave()
+    expect(q<HTMLSelectElement>('map-target-7').value).toBe('numberField_qty')
+    const flag = q('map-flag-7-similar-elsewhere').textContent ?? ''
+    for (const part of ['「申请数量」numberField_apply', '「总数量」numberField_total']) expect(flag).toContain(part)
+    expect(q('key-check-quantity').textContent).toContain('请核对')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    await setBox('key-check-ack', true)
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+  })
+
+  it('图号 mapped to 「父组件图号」 shows 请核对 on the 图号 row and asks for the confirmation', async () => {
+    // 「父图号」 is on the form too, so 父组件图号 can take it and 图号 can (wrongly) take 「父组件图号」.
+    await readyToSave([...lookAlikes, { fieldId: 'textField_parent2', label: '父图号', componentName: 'TextField', parentId: null }])
+    await choose('map-target-6', 'textField_parent2')
+    expect(q('key-check-componentCode').textContent).toContain('已核对')
+    await choose('map-target-1', 'textField_parent')
+    expect(q('map-flag-1-other-field-name').textContent).toContain('「父组件图号」的列选给「图号」')
+    expect(q('key-check-componentCode').textContent).toContain('请核对')
+    q<HTMLButtonElement>('run').click(); await flush()
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
+  })
+
+  it('any mapping change withdraws the confirmation: a key field\'s 宜搭里是必填, or the 优先级 field ID', async () => {
+    await readyToSave()
+    await setBox('key-check-ack', true)
+    expect(q<HTMLInputElement>('map-required-0').checked).toBe(true)
+    await setBox('map-required-0', false)
+    expect(q<HTMLInputElement>('key-check-ack').checked).toBe(false)
+    q<HTMLButtonElement>('run').click(); await flush()
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    await setBox('key-check-ack', true)
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    await choose('map-target-8', 'selectField_pri2')
+    expect(q<HTMLInputElement>('key-check-ack').checked).toBe(false)
+    q<HTMLButtonElement>('run').click(); await flush()
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    expect(q('save-blocked').textContent).toContain('主要字段核对')
   })
 })
 

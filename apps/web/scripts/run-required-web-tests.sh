@@ -1578,6 +1578,16 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # pin. Inserted at its case-insensitive alphabetical position between `approval-leave-preset-boundary-note` and
 # `approval-member-action-dialog-grammar`; it matches exactly one file under apps/web/tests, and a substring check
 # in BOTH directions over every manifest token finds none. The manifest was regenerated with
+# Approval-time display (2026-12-05): TWO tokens added, both NEW pure-helper specs. `approval-instant-display`
+# (apps/web/tests/approval-instant-display.spec.ts) pins the shared approval-time formatter: the locale text plus
+# the zone it is shown in, per-instant DST offsets, and the empty / unparsable fallbacks, with every zone pinned
+# through the helper argument so the cases hold on any host zone. `attendanceRequestDecisionTime`
+# (apps/web/tests/attendanceRequestDecisionTime.spec.ts) pins which decision time an attendance request row shows
+# (metadata.resolution.resolvedAt first, the resolved_at column only as the fallback, cancelled-after-approval
+# rows keeping both). Each is inserted at its case-insensitive alphabetical position (after
+# `approval-handler-node-config`, and between `attendanceReportCalendar.spec.ts` and
+# `attendanceRequestReviewEntitlement`); each matches exactly one file under apps/web/tests, and a substring check in
+# BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountCenterRead.spec.ts \
@@ -1614,6 +1624,7 @@ exec npx vitest run \
   approval-graph-topology-edit \
   approval-handler-node-authoring \
   approval-handler-node-config \
+  approval-instant-display \
   approval-leave-preset-boundary-note \
   approval-local-day-range \
   approval-member-action-dialog-grammar \
@@ -1710,6 +1721,7 @@ exec npx vitest run \
   attendanceProvisionRoleTemplates.spec.ts \
   attendanceRecordRequestPrefill \
   attendanceReportCalendar.spec.ts \
+  attendanceRequestDecisionTime \
   attendanceRequestReviewEntitlement \
   attendanceRequestTimezoneIntegration \
   AttendanceScheduledFeatureStatus \
@@ -2147,6 +2159,7 @@ exec npx vitest run \
   workflowHubView \
   xlsx-mapping \
   yidaInitializationClient \
+  yidaMappingCheck \
   yjs-document-reopen.spec.ts \
   yjs-document-resync.spec.ts \
   --reporter=dot

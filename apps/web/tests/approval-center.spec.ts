@@ -14,6 +14,7 @@ import {
   type Slot,
 } from 'vue'
 import { NETWORK_UNREACHABLE_COPY } from '../src/utils/networkErrors'
+import { formatApprovalInstant } from '../src/approvals/instantDisplay'
 
 const pushSpy = vi.fn().mockResolvedValue(undefined)
 
@@ -582,6 +583,9 @@ describe('ApprovalCenterView', () => {
     expect(processedPane).not.toBeNull()
     expect(processedPane?.textContent).toContain('已处理的审批')
     expect(processedPane?.textContent).toContain('李四')
+    // 发起时间 goes through the shared approval-time formatter: the zone it is shown in is on screen.
+    expect(processedPane?.textContent).toContain(formatApprovalInstant('2026-04-01T00:00:00Z', 'zh-CN')!)
+    expect(processedPane?.textContent).toMatch(/\(GMT/)
     // Default mount stays on the 待我处理 tab (unchanged default) — loadProcessed is wired into
     // the same switch-case choke point as the other three non-default tabs, none of which fire on
     // an unrelated tab's mount either.

@@ -439,8 +439,18 @@
             <small class="attendance__field-hint">{{ tr('Read-only summary of the rules currently used for you.', '当前适用于您的考勤规则只读摘要。') }}</small>
           </div>
         </div>
-        <p v-if="selfRulesLoading" class="attendance__field-hint">{{ tr('Loading...', '加载中...') }}</p>
-        <p v-else-if="selfRulesError" class="attendance__error" data-selfservice-rules-error>{{ selfRulesError }}</p>
+        <p v-if="selfRulesLoading && !selfRulesError" class="attendance__field-hint">{{ tr('Loading...', '加载中...') }}</p>
+        <div v-else-if="selfRulesError" class="attendance-ew__rules-error">
+          <p class="attendance__error" data-selfservice-rules-error>{{ selfRulesError }}</p>
+          <button
+            class="attendance__btn attendance__btn--inline"
+            type="button"
+            data-selfservice-rules-retry
+            @click="$emit('retrySelfRules')"
+          >
+            {{ tr('Retry', '重试') }}
+          </button>
+        </div>
         <div v-else-if="selfRulesHasData" class="attendance__selfrules" data-selfservice-rules>
           <div class="attendance__summary attendance__summary--workbench">
             <div class="attendance__summary-item">
@@ -663,6 +673,8 @@ defineEmits<{
   // the「查看依据」in-page entry into the self decision-trace section.
   changeBalanceLeaveType: [code: 'annual' | 'comp_time']
   openBalanceTrace: []
+  // Issue #7080: foreground re-read of the self rules / server clock after a failure.
+  retrySelfRules: []
 }>()
 
 const resolvedQuickIcons = computed(() => resolveEmployeeQuickActionIcons(props.employeeQuickActionIcons))
