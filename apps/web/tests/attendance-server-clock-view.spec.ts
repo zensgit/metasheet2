@@ -616,4 +616,74 @@ describe('AttendanceView server clock and aligned rules', () => {
     await tick(60_000)
     expect(requests.filter(url => url.pathname === '/api/attendance/rules/me')).toEqual([])
   })
+
+  // #7113 follow-up: the timezone-policy panel is mounted in admin mode and the overview calendar
+  // in overview mode, each in its own view. A save must not fetch for a calendar that is not there.
+  it('a timezone-policy save in the admin view makes no overview-calendar read', async () => {
+    let enabled = false
+    const base = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      const method = String(init?.method || 'GET').toUpperCase()
+      if (url === '/api/attendance/timezone-policy/preview' && method === 'POST') {
+        return response({ ok: true, data: {
+          currentVersion: 0, proposedEnabled: true, evaluatedUsers: 1, affectedUsers: 1, conflictingUsers: 0,
+          conflictCounts: { startedContext: 0, tripContext: 0, invalidTargetContext: 0 },
+        } })
+      }
+      if (url === '/api/attendance/timezone-policy' && method === 'PUT') {
+        enabled = true
+        return response({ ok: true, data: { enabled: true, version: 1 } })
+      }
+      if (url === '/api/attendance/timezone-policy') {
+        return response({ ok: true, data: { enabled, version: enabled ? 1 : 0,
+          systemDefault: { orgId: '', referenceId: 'rule-default', timezone: 'UTC', version: 1 } } })
+      }
+      return base(input, init)
+    })
+    await mount('admin')
+    const calendarReads = () => requests.filter(url => url.pathname === '/api/attendance/effective-calendar')
+    // The overview's own read does run in the admin view, for the signed-in user, so a forced
+    // re-read here would be a real request; the calendar it feeds is not rendered.
+    const before = calendarReads().length
+    expect(before).toBeGreaterThan(0)
+    expect(calendarReads().every(url => url.searchParams.get('userId') === 'clock-user')).toBe(true)
+    expect(container.querySelector('.attendance__calendar-grid')).toBeNull()
+
+    const panel = container.querySelector<HTMLElement>('[data-attendance-timezone-policy]')!
+    expect(panel).toBeTruthy()
+    panel.querySelector<HTMLButtonElement>('button')!.click()
+    await flush()
+    expect(panel.querySelector('[data-timezone-enabled]')?.textContent?.trim()).toBe('Disabled')
+    const proposed = panel.querySelector<HTMLInputElement>('[data-timezone-proposed]')!
+    proposed.checked = true
+    proposed.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+    panel.querySelector<HTMLButtonElement>('[data-timezone-preview]')!.click()
+    await flush()
+    panel.querySelector<HTMLButtonElement>('[data-timezone-save]')!.click()
+    await flush()
+    expect(panel.querySelector('[data-timezone-enabled]')?.textContent?.trim()).toBe('Enabled')
+
+    expect(calendarReads()).toHaveLength(before)
+  })
+
+  it('the overview view renders the calendar and has no timezone-policy panel to save from', async () => {
+    await mount()
+    expect(container.querySelector('.attendance__calendar-grid')).toBeTruthy()
+    expect(container.querySelector('[data-attendance-timezone-policy]')).toBeNull()
+  })
+
+  // #7113 renamed the request's 目标班次时区 to 考勤时区; the awaiting text follows.
+  it.each([
+    ['en', 'Request timezone context: Awaiting attendance timezone confirmation', 'Awaiting target confirmation'],
+    ['zh-CN', '申请时区上下文: 等待确认考勤时区', '等待确认目标班次'],
+  ] as const)('says the attendance timezone awaits confirmation while the request has none (%s)', async (locale, text, old) => {
+    useLocale().setLocale(locale)
+    await mount()
+    const hints = [...container.querySelectorAll('[data-attendance-request-tools] .attendance__field-hint')]
+      .map(hint => hint.textContent?.trim())
+    expect(hints).toContain(text)
+    expect(container.textContent).not.toContain(old)
+  })
 })

@@ -12849,7 +12849,7 @@ const calendarTimezoneContextHint = computed(() =>
   `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
 )
 const requestTimezoneContextHint = computed(() =>
-  `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezone.target.value?.timezone ?? tr('Awaiting target confirmation', '等待确认目标班次')}`
+  `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezone.target.value?.timezone ?? tr('Awaiting attendance timezone confirmation', '等待确认考勤时区')}`
 )
 const summaryTimezoneContextHint = computed(() =>
   `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
@@ -17398,11 +17398,21 @@ const shiftAssignmentEffectiveCalendarRange = computed(() => {
 })
 
 // A confirmed timezone-policy save can change every day's effective zone (e.g. multi-timezone on),
-// so the cached preview read is dropped and the current preview is read again.
+// so each cached effective-calendar read is dropped and read again where it is on screen. Each
+// reload bumps its own load version, which retires a read that was still in flight at the save.
 function onAttendanceTimezonePolicySaved(): void {
   shiftAssignmentEffectiveCalendarCacheKey = null
   const range = shiftAssignmentEffectiveCalendarRange.value
   if (range) void loadEffectiveCalendarForShiftAssignment(range)
+  rotationAssignmentEffectiveCalendarCacheKey = null
+  const rotationRange = rotationAssignmentEffectiveCalendarRange.value
+  if (rotationRange) void loadEffectiveCalendarForRotationAssignment(rotationRange)
+  // Overview calendar: the same forced read Refresh uses, only where the calendar is rendered.
+  // The policy panel is mounted in admin mode, where it is not, so no request is made there; the
+  // overview tab mounts its own view and reads fresh.
+  if (showOverview.value && lastCalendarEffectiveRange.value) {
+    void loadEffectiveCalendarForOverview(lastCalendarEffectiveRange.value, { force: true })
+  }
 }
 
 watch(shiftAssignmentEffectiveCalendarRange, (range) => {

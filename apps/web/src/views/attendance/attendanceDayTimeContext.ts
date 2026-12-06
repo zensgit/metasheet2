@@ -99,16 +99,58 @@ export function sameAttendanceTimezone(a: string | null | undefined, b: string |
   return canonicalAttendanceTimezone(left) === canonicalAttendanceTimezone(right)
 }
 
+const HOUR_MS = 3_600_000
+const MINUTE_MS = 60_000
+
 /**
- * Offset label anchored at noon UTC of the work date. Deliberately not formatTimezoneLabel: its
- * cache is keyed by UTC date and shared with the shift table's "now" label, so on a DST day the
- * two anchors would overwrite each other.
+ * Offsets in effect just before and from a local midnight in `zone`. `midnightMs` is that
+ * midnight's wall-clock reading written as UTC ms. The wall clock at instant t reads
+ * t + offset(t): it is still before the midnight 16h earlier and at or past it 14h later for
+ * every offset in [-12h, +14h]. Equal offsets at both ends are read as no change near this
+ * midnight; otherwise the date change is bisected to the minute, so a change at local midnight
+ * itself (a skipped or repeated hour there) still yields the offset on each side of it.
+ */
+function offsetsAroundLocalMidnight(zone: string, midnightMs: number): { before: number; from: number } {
+  let lo = midnightMs - 16 * HOUR_MS
+  let hi = midnightMs + 14 * HOUR_MS
+  let before = getTimezoneOffsetMinutes(zone, new Date(lo))
+  let from = getTimezoneOffsetMinutes(zone, new Date(hi))
+  if (before === from) return { before, from }
+  while (hi - lo > MINUTE_MS) {
+    const mid = lo + Math.floor((hi - lo) / (2 * MINUTE_MS)) * MINUTE_MS
+    const offset = getTimezoneOffsetMinutes(zone, new Date(mid))
+    if (mid + offset * MINUTE_MS < midnightMs) {
+      lo = mid
+      before = offset
+    } else {
+      hi = mid
+      from = offset
+    }
+  }
+  return { before, from }
+}
+
+/**
+ * Offset label for the work date. On a day whose local start and end offsets differ in that zone
+ * (a DST change) both are shown, start→end; every other day keeps the single offset anchored at
+ * noon UTC of the work date. Deliberately not formatTimezoneLabel, and not cached: that cache is
+ * keyed by UTC date and shared with the shift table's "now" label, so on a DST day the two
+ * anchors would overwrite each other.
  */
 function zoneLabelAt(zone: string, workDate: string | null, isZh: boolean): string {
-  const anchored = workDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? new Date(workDate + 'T12:00:00.000Z') : new Date()
+  const dated = workDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? workDate : null
+  const anchored = dated ? new Date(dated + 'T12:00:00.000Z') : new Date()
   const at = Number.isFinite(anchored.getTime()) ? anchored : new Date()
   try {
     const place = isZh ? (timezoneCityLabel(zone) || zone) : zone
+    const dayStartMs = dated ? Date.parse(dated + 'T00:00:00.000Z') : Number.NaN
+    if (Number.isFinite(dayStartMs)) {
+      const startOffset = offsetsAroundLocalMidnight(zone, dayStartMs).from
+      const endOffset = offsetsAroundLocalMidnight(zone, dayStartMs + 24 * HOUR_MS).before
+      if (startOffset !== endOffset) {
+        return `${formatUtcOffset(startOffset)}→${formatUtcOffset(endOffset)} · ${place}`
+      }
+    }
     return `${formatUtcOffset(getTimezoneOffsetMinutes(zone, at))} · ${place}`
   } catch {
     return zone
