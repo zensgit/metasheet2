@@ -96,6 +96,9 @@ const TOKENS: Record<string, { id: string; tenantId?: string }> = {
   'tok-admin-gamma': { id: ADMIN, tenantId: 'org-gamma' },
   'tok-member-alpha': { id: MEMBER, tenantId: 'org-alpha' },
   'tok-member-none': { id: MEMBER },
+  // A verified user without an id. The real verifier never returns one; the session middleware does not
+  // look at the id, so the check that answers is R1's own.
+  'tok-no-user-id': { id: '' },
 }
 
 /**
@@ -410,6 +413,14 @@ describe('R1 GET /api/org-profiles/mine', () => {
     expect(rbac.isAdmin).not.toHaveBeenCalled()
   })
 
+  it('a verified session whose user carries no id is answered 401 by the route itself, and nothing is read', async () => {
+    const res = await call('get', '/api/org-profiles/mine', { token: 'tok-no-user-id' })
+    expect(res.status).toBe(401)
+    expect(res.body).toEqual({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
+    expect(res.headers['cache-control']).toBe('private, no-store')
+    expect(downstream()).toEqual(NONE)
+  })
+
   it('a failure is the fixed 503: no internal text in the body, class and SQLSTATE only in the log', async () => {
     state.failPoolQuery = Object.assign(new Error(`relation leaked ${SECRET}`), { code: '42P01' })
     const res = await call('get', '/api/org-profiles/mine', { token: 'tok-member-alpha' })
@@ -418,6 +429,14 @@ describe('R1 GET /api/org-profiles/mine', () => {
     expect(res.headers['cache-control']).toBe('private, no-store')
     expect(JSON.stringify(res.body)).not.toContain(SECRET)
     expect(loggedErrors).toEqual(['org profile read failed: Error 42P01'])
+  })
+
+  it('the log line takes an error name only when it is a plain class name, and a code only when it is an SQLSTATE', async () => {
+    state.failPoolQuery = Object.assign(new Error('refused'), { name: `Leaked ${SECRET}\nsecond line`, code: '23505' })
+    expect((await call('get', '/api/org-profiles/mine', { token: 'tok-member-alpha' })).body).toEqual(FIXED_503)
+    state.failPoolQuery = Object.assign(new Error('refused'), { name: 'DatabaseError', code: `23505 ${SECRET}` })
+    expect((await call('get', '/api/org-profiles/mine', { token: 'tok-member-alpha' })).body).toEqual(FIXED_503)
+    expect(loggedErrors).toEqual(['org profile read failed: Error 23505', 'org profile read failed: DatabaseError'])
   })
 })
 
@@ -728,6 +747,12 @@ describe('W2 PUT /api/admin/org-profile: versions and writes', () => {
       meta: { adminUserId: ADMIN, orgId: 'org-alpha', fields: ['name', 'shortName'], version: 1 },
     }]])
     expect(JSON.stringify(audit.auditLog.mock.calls)).not.toMatch(/Org Alpha Ltd|"Alpha"/)
+
+    // Created without a short name: the audit names the one field that was set.
+    state.profiles.delete('org-alpha')
+    audit.auditLog.mockClear()
+    await call('put', '/api/admin/org-profile', { token: 'tok-admin-alpha', body: { name: 'Org Alpha Ltd', shortName: null, expectedVersion: 0 } })
+    expect(audit.auditLog.mock.calls.map(([entry]) => entry.meta.fields)).toEqual([['name']])
   })
 
   it('updates only what changed; the audit names the changed fields, never their values', async () => {
