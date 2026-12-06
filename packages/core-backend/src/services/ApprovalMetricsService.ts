@@ -175,30 +175,11 @@ function resolveTenantId(tenantId?: string | null): string {
   return normalized.length > 0 ? normalized : DEFAULT_TENANT_ID
 }
 
-// A UTC instant with sub-millisecond digits: the only form a JS Date would cut short.
-const SUB_MILLISECOND_UTC = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3})(\d{1,3})Z$/i
-
-/**
- * The SQL parameter for a `since`/`until` bound: the instant normalized through Date, as before,
- * except that a UTC bound with sub-millisecond digits (`...59.999999Z`, the web client's day end)
- * keeps them, so it still covers a row in the day's final sub-millisecond of the microsecond
- * `started_at`. That form passes only when JavaScript reads its millisecond part back unchanged: a
- * value JS would normalize (`2025-02-29`, hour 24) takes the old Date path instead of reaching SQL
- * as typed. A bound PostgreSQL cannot read at all (year 0000, or JS's expanded `+010000-` years) is
- * treated like an unreadable one (no filter) instead of failing the query.
- */
-export function metricsBoundParam(value: Date | string | undefined | null): string | null {
+function normalizeDate(value: Date | string | undefined | null): Date | null {
   if (!value) return null
-  const text = typeof value === 'string' ? value.trim() : value
-  const parsed = text instanceof Date ? text : new Date(text)
-  if (!Number.isFinite(parsed.getTime())) return null
-  const normalized = parsed.toISOString()
-  if (!/^\d{4}-/.test(normalized) || normalized.startsWith('0000-')) return null
-  if (typeof text === 'string') {
-    const match = SUB_MILLISECOND_UTC.exec(text)
-    if (match && `${match[1].toUpperCase()}Z` === normalized) return `${match[1].toUpperCase()}${match[2]}Z`
-  }
-  return normalized
+  if (value instanceof Date) return value
+  const parsed = new Date(value)
+  return Number.isFinite(parsed.getTime()) ? parsed : null
 }
 
 function clampReportLimit(value: number | undefined | null): number {
@@ -559,17 +540,17 @@ export class ApprovalMetricsService {
 
   async getMetricsSummary(input: MetricsSummaryQuery = {}): Promise<MetricsSummary> {
     const tenantId = resolveTenantId(input.tenantId)
-    const since = metricsBoundParam(input.since)
-    const until = metricsBoundParam(input.until)
+    const since = normalizeDate(input.since)
+    const until = normalizeDate(input.until)
 
     const conditions: string[] = ['tenant_id = $1']
     const params: unknown[] = [tenantId]
     if (since) {
-      params.push(since)
+      params.push(since.toISOString())
       conditions.push(`started_at >= $${params.length}`)
     }
     if (until) {
-      params.push(until)
+      params.push(until.toISOString())
       conditions.push(`started_at <= $${params.length}`)
     }
     const where = `WHERE ${conditions.join(' AND ')}`
@@ -684,17 +665,17 @@ export class ApprovalMetricsService {
     input: MetricsSummaryQuery = {},
   ): Promise<MetricsDimensionRow[]> {
     const tenantId = resolveTenantId(input.tenantId)
-    const since = metricsBoundParam(input.since)
-    const until = metricsBoundParam(input.until)
+    const since = normalizeDate(input.since)
+    const until = normalizeDate(input.until)
 
     const conditions: string[] = ['m.tenant_id = $1']
     const params: unknown[] = [tenantId]
     if (since) {
-      params.push(since)
+      params.push(since.toISOString())
       conditions.push(`m.started_at >= $${params.length}`)
     }
     if (until) {
-      params.push(until)
+      params.push(until.toISOString())
       conditions.push(`m.started_at <= $${params.length}`)
     }
     const where = `WHERE ${conditions.join(' AND ')}`
@@ -764,18 +745,18 @@ export class ApprovalMetricsService {
   async getMetricsReport(input: MetricsSummaryQuery = {}): Promise<MetricsReport> {
     const summary = await this.getMetricsSummary(input)
     const tenantId = resolveTenantId(input.tenantId)
-    const since = metricsBoundParam(input.since)
-    const until = metricsBoundParam(input.until)
+    const since = normalizeDate(input.since)
+    const until = normalizeDate(input.until)
     const limit = clampReportLimit(input.limit)
 
     const conditions: string[] = ['tenant_id = $1']
     const params: unknown[] = [tenantId]
     if (since) {
-      params.push(since)
+      params.push(since.toISOString())
       conditions.push(`started_at >= $${params.length}`)
     }
     if (until) {
-      params.push(until)
+      params.push(until.toISOString())
       conditions.push(`started_at <= $${params.length}`)
     }
     const where = `WHERE ${conditions.join(' AND ')}`

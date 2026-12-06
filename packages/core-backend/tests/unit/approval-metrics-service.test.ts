@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApprovalMetricsService, metricsBoundParam, type Query, type TransactionRunner } from '../../src/services/ApprovalMetricsService'
+import { ApprovalMetricsService, type Query, type TransactionRunner } from '../../src/services/ApprovalMetricsService'
 
 /**
  * Unit coverage for ApprovalMetricsService — uses an injected mock `Query`
@@ -374,62 +374,6 @@ describe('ApprovalMetricsService', () => {
         expect(sql).toContain('started_at <= $3')
         expect(call[1][0]).toBe('tenant-z')
       }
-    })
-  })
-
-  describe('since/until bounds keep microsecond precision', () => {
-    const emptySummaryRow = { rows: [{ total: '0', approved: '0', rejected: '0', revoked: '0', returned: '0', running: '0', avg_duration: null, p50_duration: null, p95_duration: null, sla_breach_count: '0', sla_candidate_count: '0' }] }
-
-    it('summary: a microsecond UTC bound reaches SQL with its microseconds', async () => {
-      queryMock.mockResolvedValueOnce(emptySummaryRow).mockResolvedValueOnce({ rows: [] })
-      await service.getMetricsSummary({ tenantId: 't', since: '2026-03-31T16:00:00.000Z', until: '2026-04-25T15:59:59.999999Z' })
-      for (const call of queryMock.mock.calls) {
-        expect(call[1]).toEqual(['t', '2026-03-31T16:00:00.000Z', '2026-04-25T15:59:59.999999Z'])
-      }
-    })
-
-    it('people/teams breakdowns: the same microsecond bound reaches their query', async () => {
-      for (const run of [
-        () => service.getMetricsByRequester({ tenantId: 't', since: '2026-03-31T16:00:00.000Z', until: '2026-04-25T15:59:59.999999Z' }),
-        () => service.getMetricsByDepartment({ tenantId: 't', since: '2026-03-31T16:00:00.000Z', until: '2026-04-25T15:59:59.999999Z' }),
-      ]) {
-        queryMock.mockReset()
-        queryMock.mockResolvedValueOnce({ rows: [] })
-        await run()
-        expect(queryMock.mock.calls[0][1]).toEqual(expect.arrayContaining(['2026-03-31T16:00:00.000Z', '2026-04-25T15:59:59.999999Z']))
-      }
-    })
-
-    it('report: every query it runs gets the microsecond bound', async () => {
-      queryMock.mockReset()
-      queryMock.mockResolvedValueOnce(emptySummaryRow).mockResolvedValue({ rows: [] })
-      await service.getMetricsReport({ tenantId: 't', since: '2026-03-31T16:00:00.000Z', until: '2026-04-25T15:59:59.999999Z', limit: 5 })
-      expect(queryMock.mock.calls.length).toBeGreaterThan(2)
-      for (const call of queryMock.mock.calls) {
-        expect(call[1]).toEqual(expect.arrayContaining(['2026-03-31T16:00:00.000Z', '2026-04-25T15:59:59.999999Z']))
-      }
-    })
-
-    it('anything else is normalized through Date as before; unreadable values are dropped', () => {
-      expect(metricsBoundParam('2026-04-25t15:59:59.999999z')).toBe('2026-04-25T15:59:59.999999Z')
-      expect(metricsBoundParam(new Date('2026-04-25T15:59:59.999Z'))).toBe('2026-04-25T15:59:59.999Z')
-      expect(metricsBoundParam('2026-04-01T00:00:00Z')).toBe('2026-04-01T00:00:00.000Z')
-      expect(metricsBoundParam('2026-04-25 15:59:59Z')).toBe('2026-04-25T15:59:59.000Z')
-      // Not UTC: normalized (the web client always sends UTC).
-      expect(metricsBoundParam('2026-04-25T23:59:59.999999+08:00')).toBe('2026-04-25T15:59:59.999Z')
-      // JavaScript normalizes these, and PostgreSQL would refuse them as typed: never passed through.
-      expect(metricsBoundParam('2025-02-29T00:00:00.999999Z')).toBe('2025-03-01T00:00:00.999Z')
-      expect(metricsBoundParam('2026-04-25T24:00:00.000000Z')).toBe('2026-04-26T00:00:00.000Z')
-      // Surrounding spaces are trimmed (the HTTP routes trim already; direct callers may not).
-      expect(metricsBoundParam(' 2026-04-25T15:59:59.999999Z ')).toBe('2026-04-25T15:59:59.999999Z')
-      expect(metricsBoundParam(' 2026-04-25T15:59:59.999Z ')).toBe('2026-04-25T15:59:59.999Z')
-      // Years PostgreSQL cannot read are dropped like any unreadable bound, never sent to fail the query.
-      expect(metricsBoundParam('0000-12-31T23:00:00.999999Z')).toBeNull()
-      expect(metricsBoundParam('0000-12-31T23:00:00.999Z')).toBeNull()
-      expect(metricsBoundParam('+010000-01-01T00:00:00Z')).toBeNull()
-      expect(metricsBoundParam('not-a-date')).toBeNull()
-      expect(metricsBoundParam('')).toBeNull()
-      expect(metricsBoundParam(undefined)).toBeNull()
     })
   })
 
