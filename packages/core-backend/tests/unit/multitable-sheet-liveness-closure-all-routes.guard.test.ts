@@ -1209,6 +1209,9 @@ const COVERED: Record<string, CoveredFile> = {
   // refusal before anything else is read.
   'routes/multitable-record-tasks.ts': { minHandlers: 1, minInScope: 1, exempt: {} },
   'routes/recovery-archive-restore-owner.ts': { minHandlers: 11, minInScope: 11, exempt: {} },
+  // #7094 S1a: GET/PUT /sheets/:sheetId/approval-flows, POST …/approval-launches, GET …/approval-launches/:launchId —
+  // each runs the resolver → capability 403 → sendSheetNotLive pair inline before any other read.
+  'routes/sheet-approval-launch.ts': { minHandlers: 4, minInScope: 4, exempt: {} },
   // #5829 CLOSED: all three legacy grant-table routes now run the same capability/liveness PAIR as
   // the forward routes — resolveSheetCapabilities → 403 on !canManageSheetAccess →
   // sendSheetNotLive — through the same-file helpers mayManageSheetAccess /

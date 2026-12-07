@@ -924,6 +924,12 @@ export default defineConfig({
       // tests/unit/multitable-record-approval-routes.test.ts (real router, faked collaborators) so the
       // contract is not entirely unexecuted while the lane is missing.
       'tests/integration/multitable-record-approval-realdb.test.ts',
+      // #7094 S1a sheet ↔ approval-flow links + idempotent batch launch. Needs real Postgres: the replay IS
+      // the (sheet_id, client_request_id) unique constraint ruling between two concurrent requests, and the
+      // freeze is read back from a real approval instance. Excluded here so it cannot skip-green; it EXECUTES
+      // in the standalone .github/workflows/sheet-approval-launch-realdb.yml lane (not plugin-tests.yml,
+      // which is an s6a sha256-pinned provenance input — the same precedent as the entry above).
+      'tests/integration/sheet-approval-launch.db.test.ts',
       // F9 owner CHANGES-REQUESTED (GF9-1/GF9-2): multitable_attachments blob_purged_at migration +
       // deleteAttachmentBinary index-free delete + sweepMultitableAttachmentBlobPurge compensating-sweep
       // matrix, same shape/rationale as the F5 entry immediately above (DATABASE_URL-gated describeDb,
