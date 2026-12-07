@@ -1294,4 +1294,83 @@ describeIfDatabase('W4C-2 Gate D2 — authoritative live_punch writer (real DB)'
     expect((await parentRow(seed.userId))?.current_calculation_id).not.toBeNull()
     expect((await outboxRows(seed.orgId)).length).toBe(1)
   })
+
+  // =========================================================================
+  // Approval audit rows stay out of the evidence set (leg 15).
+  // =========================================================================
+
+  /**
+   * When a missed-punch, correction, leave or overtime request is finally approved, the plugin writes
+   * one `attendance_events` row with `event_type = 'adjustment'`, `source = 'request'` and
+   * `occurred_at` = the approval time. The row has the same (user, org, work_date) as the day's real
+   * punches. The fixture below inserts it with the same columns the plugin's approval writer uses.
+   *
+   * Expected RED before the fix: `loadLivePunchEvidence` read every event type and mapped anything
+   * that was not `check_out` to `check_in`, so the persisted `evidence_snapshot` had a third entry: a
+   * check-in at the approval time whose ref is the adjustment row.
+   * Expected GREEN after the fix: the SELECT keeps only `check_in` / `check_out`, and the row mapper
+   * drops any other event type. This leg checks the two together, through the authoritative branch
+   * (the shadow branch calls the same loader). The unit file
+   * `src/attendance/__tests__/w4c2-live-punch-payload-fingerprint-domain.test.ts` checks each one on
+   * its own.
+   */
+  it('leg 15: an approval adjustment/request audit row on the same day stays out of the authoritative evidence — evidence_snapshot holds exactly the check_in and check_out events, and the audit row itself is left in place', async () => {
+    const seed = await seedAuthoritativeOrg('g15', { withShift: true })
+    const { boundary } = makeBoundary()
+    expect((await boundary.executeLivePunch(await buildPunchInput(seed))).kind).toBe('w4')
+
+    // The approval time falls between the two punches.
+    const adjustmentId = uuid()
+    await pool.query(
+      `INSERT INTO attendance_events
+         (id, user_id, org_id, work_date, occurred_at, event_type, source, timezone, location, meta)
+       VALUES ($1, $2, $3, $4::date, $5, 'adjustment', 'request', $6, '{}'::jsonb, $7::jsonb)`,
+      [
+        adjustmentId,
+        seed.userId,
+        seed.orgId,
+        WORK_DATE,
+        '2026-05-04T06:00:00.000Z',
+        TZ,
+        JSON.stringify({ requestId: uuid(), requestType: 'missed_check_out' }),
+      ],
+    )
+
+    const checkOut = await boundary.executeLivePunch(
+      await buildPunchInput(seed, { occurredAtResolved: '2026-05-04T10:00:00.000Z', eventType: 'check_out' }),
+    )
+    expect(checkOut.kind).toBe('w4')
+
+    const punches = (await pool.query(
+      `SELECT id::text AS id, event_type FROM attendance_events
+        WHERE user_id = $1 AND event_type <> 'adjustment'
+        ORDER BY occurred_at`,
+      [seed.userId],
+    )).rows
+    expect(punches.map((r) => r.event_type)).toEqual(['check_in', 'check_out'])
+
+    // The calculation written by the check-out punch, which ran after the audit row existed.
+    const latest = await pool.query(
+      `SELECT c.evidence_snapshot
+         FROM attendance_record_calculations c
+         JOIN attendance_records r ON r.id = c.attendance_record_id
+        WHERE r.user_id = $1 AND c.calculation_kind = 'calculation'
+        ORDER BY c.version DESC
+        LIMIT 1`,
+      [seed.userId],
+    )
+    const evidence = latest.rows[0].evidence_snapshot as Array<Record<string, unknown>>
+    expect(evidence.map((entry) => entry.ref)).not.toContain(adjustmentId)
+    expect(evidence).toEqual([
+      { kind: 'punch', ref: punches[0].id, direction: 'check_in', occurredAt: '2026-05-04T01:05:00.000Z', source: 'attendance_event' },
+      { kind: 'punch', ref: punches[1].id, direction: 'check_out', occurredAt: '2026-05-04T10:00:00.000Z', source: 'attendance_event' },
+    ])
+
+    // The filter is read-side only: the audit row the decision trace reads is still there.
+    const audit = await pool.query(
+      'SELECT event_type, source FROM attendance_events WHERE id = $1::uuid',
+      [adjustmentId],
+    )
+    expect(audit.rows).toEqual([{ event_type: 'adjustment', source: 'request' }])
+  })
 })
