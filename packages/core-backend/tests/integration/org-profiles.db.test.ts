@@ -17,9 +17,9 @@ import { usePinnedServer } from '../utils/pinned-server'
  *
  * The unit suites (tests/unit/org-profile-routes.test.ts, tests/unit/org-profile-text.test.ts) pin the
  * route logic against fakes. What only a real database can show is pinned here:
- *   - the migration: idempotent `up`, `down`, and the CHECK constraints (length counted in characters,
- *     as the application counts them). `down` and the second `up` run in a schema of their own, never on
- *     the table the rest of the database uses;
+ *   - the migration: `up` preserves existing rows, `down` and a fresh `up` rebuild an empty table,
+ *     and the CHECK constraints count characters as the application does. The rollback runs in a
+ *     separate schema;
  *   - the membership SQL: `listActiveMembershipOrgIds` and the profile `ANY($1)` read return exactly the
  *     caller's active organizations, never another organization's profile; a disabled account has no
  *     active organization even where its membership rows are active;
@@ -269,6 +269,38 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
       items: [{ orgId: ORG_A, name: null, shortName: null }, { orgId: ORG_B, name: null, shortName: null }],
     })
     expect(JSON.stringify([member.body, admin.body])).not.toContain('Gamma')
+  })
+
+  it('R1 behind the session gate returns an ordinary member only their active organization', async () => {
+    const own = await call('get', '/api/org-profiles/mine', tokenFor(OTHER, 'user', ORG_G), {
+      prefix: '/gated',
+      headers: { 'x-tenant-id': ORG_A },
+    })
+    expect(own.status).toBe(200)
+    expect(own.body.data).toEqual({
+      currentOrgId: ORG_G,
+      items: [{ orgId: ORG_G, name: 'Org Gamma Ltd', shortName: 'Gamma' }],
+    })
+
+    const other = await call('get', '/api/org-profiles/mine', tokenFor(MEMBER, 'user', ORG_A), {
+      prefix: '/gated',
+      headers: { 'x-tenant-id': ORG_G },
+    })
+    expect(other.status).toBe(200)
+    expect(other.body.data).toEqual({
+      currentOrgId: ORG_A,
+      items: [{ orgId: ORG_A, name: null, shortName: null }],
+    })
+  })
+
+  it('W1 behind the session gate refuses an ordinary member even for their own organization', async () => {
+    const response = await call('get', '/api/admin/org-profile', tokenFor(OTHER, 'user', ORG_G), {
+      prefix: '/gated',
+    })
+    expect(response.status).toBe(403)
+    expect(response.body.error.code).toBe('FORBIDDEN')
+    expect(response.body).not.toHaveProperty('data')
+    expect(response.headers['cache-control']).toBe('private, no-store')
   })
 
   it('a disabled account has no active organization: the membership functions the routes use leave it out, and its token is refused', async () => {
@@ -521,7 +553,7 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     }
   })
 
-  it('in a schema of its own: up creates the table, up again is a no-op, down drops it, up recreates the same table', async () => {
+  it('in a schema of its own: up preserves existing profile rows, down drops the table, and up recreates it empty', async () => {
     await raw.query(`CREATE SCHEMA ${MIGRATION_SCHEMA}`)
     const scoped = new Pool({ connectionString: process.env.DATABASE_URL, max: 2, options: `-c search_path=${MIGRATION_SCHEMA}` })
     const scopedDb = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: scoped }) })
@@ -529,12 +561,20 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
       const where = async () => (await scoped.query("SELECT to_regclass('org_profiles')::text AS t")).rows[0].t
       expect(await where()).toBeNull()
       await orgProfilesMigration.up(scopedDb)
+      await scoped.query(
+        'INSERT INTO org_profiles (org_id, name, short_name, version) VALUES ($1, $2, $3, $4)',
+        [ORG_G, 'Scoped Org Ltd', 'Scoped', 2],
+      )
       await orgProfilesMigration.up(scopedDb)
       expect(await where()).toBe('org_profiles')
+      expect((await scoped.query('SELECT org_id, name, short_name, version FROM org_profiles')).rows).toEqual([
+        { org_id: ORG_G, name: 'Scoped Org Ltd', short_name: 'Scoped', version: 2 },
+      ])
       await expectTableShapeAndChecks(scoped)
       await orgProfilesMigration.down(scopedDb)
       expect(await where()).toBeNull()
       await orgProfilesMigration.up(scopedDb)
+      expect((await scoped.query('SELECT org_id FROM org_profiles')).rows).toEqual([])
       await expectTableShapeAndChecks(scoped)
       const constraints = await scoped.query(
         `SELECT conname FROM pg_constraint WHERE conrelid = 'org_profiles'::regclass ORDER BY conname`,

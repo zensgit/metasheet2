@@ -36,6 +36,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   `.execute(db)
 }
 
+/** Roll back the application before dropping this table. Back up saved profiles before running down. */
 export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`DROP TABLE IF EXISTS org_profiles`.execute(db)
 }
