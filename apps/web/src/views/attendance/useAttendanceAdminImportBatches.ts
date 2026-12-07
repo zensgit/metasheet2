@@ -239,7 +239,9 @@ export function extractImportSnapshotWarnings(snapshot?: Record<string, any> | n
 
 function parseImportSnapshotMinutes(value: unknown): number | null {
   if (typeof value !== 'number' && typeof value !== 'string') return null
-  const minutes = Number(value)
+  const normalized = typeof value === 'string' ? value.trim() : value
+  if (normalized === '') return null
+  const minutes = Number(normalized)
   return Number.isFinite(minutes) ? minutes : null
 }
 

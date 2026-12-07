@@ -163,6 +163,13 @@ describe('useAttendanceAdminImportBatches', () => {
       leaveMinutes: null,
       overtimeMinutes: null,
     })
+
+    const classifyWorkMinutes = (value: unknown) => classifyImportBatchItem(createItem({
+      previewSnapshot: { metrics: { workMinutes: value } },
+    })).workMinutes
+    expect(classifyWorkMinutes('')).toBeNull()
+    expect(classifyWorkMinutes('   ')).toBeNull()
+    expect(classifyWorkMinutes(' 15 ')).toBe(15)
   })
 
   it('does not flag or count missing minutes as anomalies', () => {
