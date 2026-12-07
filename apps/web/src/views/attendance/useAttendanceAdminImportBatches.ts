@@ -53,11 +53,11 @@ export interface AttendanceImportItem {
 
 export interface AttendanceImportBatchItemAnalysis {
   status: string
-  workMinutes: number
-  lateMinutes: number
-  earlyLeaveMinutes: number
-  leaveMinutes: number
-  overtimeMinutes: number
+  workMinutes: number | null
+  lateMinutes: number | null
+  earlyLeaveMinutes: number | null
+  leaveMinutes: number | null
+  overtimeMinutes: number | null
   warnings: string[]
   hasRecord: boolean
   isAnomaly: boolean
@@ -237,25 +237,31 @@ export function extractImportSnapshotWarnings(snapshot?: Record<string, any> | n
   return Array.from(new Set(warnings))
 }
 
+function parseImportSnapshotMinutes(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null
+  const minutes = Number(value)
+  return Number.isFinite(minutes) ? minutes : null
+}
+
 export function classifyImportBatchItem(item: AttendanceImportItem): AttendanceImportBatchItemAnalysis {
   const snapshot = item.previewSnapshot
   const metrics = extractImportSnapshotMetrics(snapshot)
   const warnings = extractImportSnapshotWarnings(snapshot)
   const status = String(metrics.status ?? '')
-  const workMinutes = Number(metrics.workMinutes ?? 0)
-  const lateMinutes = Number(metrics.lateMinutes ?? 0)
-  const earlyLeaveMinutes = Number(metrics.earlyLeaveMinutes ?? 0)
-  const leaveMinutes = Number(metrics.leaveMinutes ?? 0)
-  const overtimeMinutes = Number(metrics.overtimeMinutes ?? 0)
+  const workMinutes = parseImportSnapshotMinutes(metrics.workMinutes)
+  const lateMinutes = parseImportSnapshotMinutes(metrics.lateMinutes)
+  const earlyLeaveMinutes = parseImportSnapshotMinutes(metrics.earlyLeaveMinutes)
+  const leaveMinutes = parseImportSnapshotMinutes(metrics.leaveMinutes)
+  const overtimeMinutes = parseImportSnapshotMinutes(metrics.overtimeMinutes)
   const hasRecord = (item.recordId ?? null) !== null
   const isAnomaly = Boolean(
     warnings.length
     || !hasRecord
     || (status && status !== 'normal')
-    || lateMinutes > 0
-    || earlyLeaveMinutes > 0
-    || leaveMinutes > 0
-    || overtimeMinutes > 0,
+    || (lateMinutes ?? 0) > 0
+    || (earlyLeaveMinutes ?? 0) > 0
+    || (leaveMinutes ?? 0) > 0
+    || (overtimeMinutes ?? 0) > 0,
   )
 
   return {
@@ -290,10 +296,10 @@ export function summarizeImportBatchItems(items: AttendanceImportItem[]): Attend
     if (analysis.isAnomaly) summary.anomalyItems += 1
     if (analysis.warnings.length > 0) summary.warningItems += 1
     if (!analysis.hasRecord) summary.missingRecordItems += 1
-    if (analysis.lateMinutes > 0) summary.lateItems += 1
-    if (analysis.earlyLeaveMinutes > 0) summary.earlyLeaveItems += 1
-    if (analysis.leaveMinutes > 0) summary.leaveItems += 1
-    if (analysis.overtimeMinutes > 0) summary.overtimeItems += 1
+    if ((analysis.lateMinutes ?? 0) > 0) summary.lateItems += 1
+    if ((analysis.earlyLeaveMinutes ?? 0) > 0) summary.earlyLeaveItems += 1
+    if ((analysis.leaveMinutes ?? 0) > 0) summary.leaveItems += 1
+    if ((analysis.overtimeMinutes ?? 0) > 0) summary.overtimeItems += 1
     if (analysis.status === 'normal' && !analysis.isAnomaly) summary.normalItems += 1
   }
 
@@ -318,10 +324,10 @@ export function summarizeImportBatchIssueBuckets(items: AttendanceImportItem[]):
 function isPolicySensitiveAnalysis(analysis: AttendanceImportBatchItemAnalysis): boolean {
   return Boolean(
     (analysis.status && analysis.status !== 'normal')
-    || analysis.lateMinutes > 0
-    || analysis.earlyLeaveMinutes > 0
-    || analysis.leaveMinutes > 0
-    || analysis.overtimeMinutes > 0
+    || (analysis.lateMinutes ?? 0) > 0
+    || (analysis.earlyLeaveMinutes ?? 0) > 0
+    || (analysis.leaveMinutes ?? 0) > 0
+    || (analysis.overtimeMinutes ?? 0) > 0
   )
 }
 
@@ -614,10 +620,10 @@ export function resolveImportBatchSeverity(analysis: AttendanceImportBatchItemAn
   if (!analysis.hasRecord) return 'critical'
   if (analysis.warnings.length > 0) return 'warning'
   if (
-    analysis.lateMinutes > 0
-    || analysis.earlyLeaveMinutes > 0
-    || analysis.leaveMinutes > 0
-    || analysis.overtimeMinutes > 0
+    (analysis.lateMinutes ?? 0) > 0
+    || (analysis.earlyLeaveMinutes ?? 0) > 0
+    || (analysis.leaveMinutes ?? 0) > 0
+    || (analysis.overtimeMinutes ?? 0) > 0
     || (analysis.status && analysis.status !== 'normal')
   ) {
     return 'review'
@@ -639,13 +645,13 @@ export function matchesImportBatchIssueFilter(
     case 'warnings':
       return analysis.warnings.length > 0
     case 'late':
-      return analysis.lateMinutes > 0
+      return (analysis.lateMinutes ?? 0) > 0
     case 'earlyLeave':
-      return analysis.earlyLeaveMinutes > 0
+      return (analysis.earlyLeaveMinutes ?? 0) > 0
     case 'leave':
-      return analysis.leaveMinutes > 0
+      return (analysis.leaveMinutes ?? 0) > 0
     case 'overtime':
-      return analysis.overtimeMinutes > 0
+      return (analysis.overtimeMinutes ?? 0) > 0
     case 'clean':
       return !analysis.isAnomaly
     default:
@@ -670,10 +676,10 @@ export function summarizeImportBatchIssueClusters(items: AttendanceImportItem[])
     if (analysis.isAnomaly) counts.anomalies += 1
     if (!analysis.hasRecord) counts.missingRecord += 1
     if (analysis.warnings.length > 0) counts.warnings += 1
-    if (analysis.lateMinutes > 0) counts.late += 1
-    if (analysis.earlyLeaveMinutes > 0) counts.earlyLeave += 1
-    if (analysis.leaveMinutes > 0) counts.leave += 1
-    if (analysis.overtimeMinutes > 0) counts.overtime += 1
+    if ((analysis.lateMinutes ?? 0) > 0) counts.late += 1
+    if ((analysis.earlyLeaveMinutes ?? 0) > 0) counts.earlyLeave += 1
+    if ((analysis.leaveMinutes ?? 0) > 0) counts.leave += 1
+    if ((analysis.overtimeMinutes ?? 0) > 0) counts.overtime += 1
     if (!analysis.isAnomaly) counts.clean += 1
   }
 

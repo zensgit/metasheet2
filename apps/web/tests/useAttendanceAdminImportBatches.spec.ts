@@ -104,6 +104,100 @@ describe('useAttendanceAdminImportBatches', () => {
     expect(classifyImportBatchItem(items[0]!).isAnomaly).toBe(false)
   })
 
+  it('keeps missing minutes null and preserves finite zero and numeric strings', () => {
+    const missing = classifyImportBatchItem(createItem({
+      previewSnapshot: {
+        metrics: {
+          status: 'normal',
+          lateMinutes: null,
+        },
+      },
+    }))
+    expect(missing).toMatchObject({
+      workMinutes: null,
+      lateMinutes: null,
+      earlyLeaveMinutes: null,
+      leaveMinutes: null,
+      overtimeMinutes: null,
+    })
+
+    const finite = classifyImportBatchItem(createItem({
+      previewSnapshot: {
+        metrics: {
+          status: 'normal',
+          workMinutes: 0,
+          lateMinutes: '12',
+          earlyLeaveMinutes: '0',
+          leaveMinutes: ' 30 ',
+          overtimeMinutes: 1.5,
+        },
+      },
+    }))
+    expect(finite).toMatchObject({
+      workMinutes: 0,
+      lateMinutes: 12,
+      earlyLeaveMinutes: 0,
+      leaveMinutes: 30,
+      overtimeMinutes: 1.5,
+    })
+  })
+
+  it('maps non-finite and non-numeric snapshot minutes to null', () => {
+    const analysis = classifyImportBatchItem(createItem({
+      previewSnapshot: {
+        metrics: {
+          status: 'normal',
+          workMinutes: Number.NaN,
+          lateMinutes: 'not-a-number',
+          earlyLeaveMinutes: Number.POSITIVE_INFINITY,
+          leaveMinutes: true,
+          overtimeMinutes: {},
+        },
+      },
+    }))
+
+    expect(analysis).toMatchObject({
+      workMinutes: null,
+      lateMinutes: null,
+      earlyLeaveMinutes: null,
+      leaveMinutes: null,
+      overtimeMinutes: null,
+    })
+  })
+
+  it('does not flag or count missing minutes as anomalies', () => {
+    const item = createItem({
+      previewSnapshot: {
+        metrics: {
+          status: 'normal',
+        },
+      },
+    })
+    const analysis = classifyImportBatchItem(item)
+
+    expect(analysis.isAnomaly).toBe(false)
+    expect(resolveImportBatchSeverity(analysis)).toBe('clean')
+    expect(matchesImportBatchIssueFilter(analysis, 'late')).toBe(false)
+    expect(matchesImportBatchIssueFilter(analysis, 'earlyLeave')).toBe(false)
+    expect(matchesImportBatchIssueFilter(analysis, 'leave')).toBe(false)
+    expect(matchesImportBatchIssueFilter(analysis, 'overtime')).toBe(false)
+    expect(summarizeImportBatchItems([item])).toEqual({
+      totalItems: 1,
+      anomalyItems: 0,
+      warningItems: 0,
+      missingRecordItems: 0,
+      lateItems: 0,
+      earlyLeaveItems: 0,
+      leaveItems: 0,
+      overtimeItems: 0,
+      normalItems: 1,
+    })
+    expect(summarizeImportBatchIssueClusters([item])).toEqual([
+      { key: 'clean', count: 1, severity: 'clean' },
+    ])
+    expect(estimateImportBatchRollbackImpact(createBatch({ rowCount: 1 }), [item]).policyReviewRows).toBe(0)
+  })
+
   it('builds issue clusters, filters, and operator hints from batch items', () => {
     const items = [
       createItem({
@@ -563,9 +657,76 @@ describe('useAttendanceAdminImportBatches', () => {
     expect(filename).toBe('attendance-import-batch-a-anomalies-2026-03-12.csv')
     expect(String(csvText).startsWith('\ufeff'), 'fallback export carries the Excel BOM').toBe(true)
     expect(csvText).toContain('batchId,itemId,workDate,userId,recordId,status,workMinutes,lateMinutes,earlyLeaveMinutes,leaveMinutes,overtimeMinutes,warnings')
-    expect(csvText).toContain('batch-a,item-2,2026-03-12,user-2,,late,480,15,0,0,0,late arrival')
+    expect(csvText).toContain('batch-a,item-2,2026-03-12,user-2,,late,480,15,,,,late arrival')
     expect(csvText).not.toContain('item-1')
     expect(batches.importStatusMessage.value).toBe('CSV exported (1/2).')
+  })
+
+  it('exports missing minutes as empty CSV cells and zero minutes as zero', async () => {
+    const downloadCsv = vi.fn()
+    const apiFetch = vi.fn(async (input: string) => {
+      const url = String(input)
+      if (url === '/api/attendance/import/batches/batch-a/export.csv?type=all') {
+        return textResponse(404, 'missing')
+      }
+      if (url === '/api/attendance/import/batches/batch-a/items?page=1&pageSize=200') {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            items: [
+              createItem({
+                id: 'item-missing',
+                batchId: 'batch-a',
+                userId: 'user-2',
+                workDate: '2026-03-12',
+                recordId: 'record-missing',
+                previewSnapshot: {
+                  metrics: {
+                    status: 'normal',
+                  },
+                },
+              }),
+              createItem({
+                id: 'item-zero',
+                batchId: 'batch-a',
+                userId: 'user-1',
+                workDate: '2026-03-11',
+                recordId: 'record-zero',
+                previewSnapshot: {
+                  metrics: {
+                    status: 'normal',
+                    workMinutes: 0,
+                    lateMinutes: 0,
+                    earlyLeaveMinutes: 0,
+                    leaveMinutes: 0,
+                    overtimeMinutes: 0,
+                  },
+                },
+              }),
+            ],
+            total: 2,
+          },
+        })
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    const batches = useAttendanceAdminImportBatches({
+      apiFetch,
+      clock: () => new Date('2026-03-12T00:00:00.000Z'),
+      downloadCsv,
+      tr,
+    })
+    batches.importBatchSelectedId.value = 'batch-a'
+
+    await batches.exportImportBatchItemsCsv(false)
+
+    expect(downloadCsv).toHaveBeenCalledTimes(1)
+    const [, csvText] = downloadCsv.mock.calls[0]!
+    const rows = String(csvText).split('\n').slice(1)
+    expect(rows).toEqual([
+      'batch-a,item-zero,2026-03-11,user-1,record-zero,normal,0,0,0,0,0,',
+      'batch-a,item-missing,2026-03-12,user-2,record-missing,normal,,,,,,',
+    ])
   })
 
   it('marks admin forbidden on 403 responses', async () => {

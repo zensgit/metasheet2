@@ -168,6 +168,59 @@ describe('AttendanceImportBatchesSection', () => {
     expect(container!.querySelectorAll('.attendance__table-row--selected')).toHaveLength(1)
   })
 
+  it('shows em dashes for missing minutes in selected item details', async () => {
+    const workflow: ImportBatchesBindings = {
+      importBatchLoading: ref(false),
+      importBatches: ref([createBatch({ id: 'batch-a', rowCount: 1 })]),
+      importBatchImpactLoading: ref(false),
+      importBatchImpactReport: ref(null),
+      importBatchSelectedId: ref('batch-a'),
+      importBatchItems: ref([
+        createItem({
+          id: 'item-a',
+          batchId: 'batch-a',
+          previewSnapshot: {
+            metrics: {
+              status: 'normal',
+              lateMinutes: 0,
+              earlyLeaveMinutes: null,
+              leaveMinutes: 'not-a-number',
+              overtimeMinutes: Number.NaN,
+            },
+          },
+        }),
+      ]),
+      importBatchSnapshot: ref(null),
+      loadFullImportBatchImpact: vi.fn(),
+      reloadImportBatches: vi.fn(),
+      loadImportBatchItems: vi.fn(),
+      rollbackImportBatch: vi.fn(),
+      exportImportBatchItemsCsv: vi.fn(),
+      toggleImportBatchSnapshot: vi.fn(),
+    }
+
+    app = createApp(AttendanceImportBatchesSection, {
+      tr,
+      workflow,
+      resolveRuleSetName,
+      formatStatus,
+      formatDateTime,
+      formatJson,
+    })
+    app.mount(container!)
+    await flushUi()
+
+    const detailHeading = Array.from(container!.querySelectorAll('h6')).find(
+      (heading) => heading.textContent?.includes('Selected item detail'),
+    )
+    const detailPanel = detailHeading?.closest('.attendance__detail-panel')
+    expect(detailPanel).toBeTruthy()
+    const values = Array.from(detailPanel!.querySelectorAll('.attendance__impact-card strong')).map(
+      (element) => element.textContent,
+    )
+    expect(values).toEqual(['—', '0', '—', '—', '—'])
+  })
+
   it('filters and inspects the loaded batch in triage mode', async () => {
     const workflow: ImportBatchesBindings = {
       importBatchLoading: ref(false),
