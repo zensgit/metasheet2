@@ -236,19 +236,33 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
   // A recorder of the test's own, over the test pool. `afterCommit` runs after a COMMIT went through
-  // and may throw, as a lost acknowledgement would.
+  // and may throw, as a lost acknowledgement would. `hooks` slow the wait for a connection (checkoutMs,
+  // before connect) or a statement's answer (afterStatementMs, by its index in the callback), and report
+  // the backend each transaction runs on (onConnect).
   const localRecorder = (
     afterCommit: () => void = () => undefined,
     poolHeadroom: () => unknown = () => ({ total: 0, idle: 0, waiting: 0, max: 10 }),
+    hooks: { checkoutMs?: number; afterStatementMs?: (index: number) => number; onConnect?: (backendPid: number) => void } = {},
   ) => {
     const db = {
       poolHeadroom,
       async transaction(callback: (trx: { query: (text: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<unknown>) {
+        if (hooks.checkoutMs) await pause(hooks.checkoutMs)
         const client = await pool!.connect()
+        hooks.onConnect?.(Number((client as unknown as { processID: number }).processID))
         let committed = false
+        let statements = 0
         try {
           await client.query('BEGIN')
-          const result = await callback({ query: async (text, params) => (await client.query(text, params as unknown[])).rows })
+          const result = await callback({
+            query: async (text, params) => {
+              const rows = (await client.query(text, params as unknown[])).rows
+              const slow = hooks.afterStatementMs ? hooks.afterStatementMs(statements) : 0
+              statements += 1
+              if (slow > 0) await pause(slow)
+              return rows
+            },
+          })
           await client.query('COMMIT')
           committed = true
           afterCommit()
@@ -677,6 +691,64 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
       const evaluation = shadow.evaluateAttendanceSessionOrgShadowRunsV1([again], await dbNowMs())
       expect(evaluation.runs[0]).toMatchObject({ ended: false, startLossMs: run.firstFlushAtMs - run.startedAtMs })
     } finally {
+      await local.stop({ flush: false })
+    }
+  })
+
+  it('I3: a first beat delayed by a slow checkout: its start gap includes the wait; a slow statement after the first does not enter it, a slow first statement does', async () => {
+    const checkoutMs = 1_200
+    const slowMs = 800
+    const startGap = async (afterStatementMs?: (index: number) => number) => {
+      const local = localRecorder(undefined, undefined, { checkoutMs, afterStatementMs })
+      try {
+        expect(await local.flush()).toEqual({ ok: true })
+        const [run] = await runRows([local.runId])
+        return run.firstFlushAtMs - run.startedAtMs
+      } finally {
+        await local.stop({ flush: false })
+      }
+    }
+    const checkoutOnly = await startGap()
+    expect(checkoutOnly).toBeGreaterThanOrEqual(checkoutMs)
+    expect(checkoutOnly).toBeLessThan(checkoutMs + 500)
+    // index 0 is the first SET, index 1 the second
+    const slowSecond = await startGap((index) => (index === 1 ? slowMs : 0))
+    expect(slowSecond).toBeGreaterThanOrEqual(checkoutMs)
+    expect(slowSecond).toBeLessThan(checkoutMs + 500) // not checkoutMs + slowMs
+    const slowFirst = await startGap((index) => (index === 0 ? slowMs : 0))
+    expect(slowFirst).toBeGreaterThanOrEqual(checkoutMs + slowMs) // the slack, on the side of a larger charge
+    expect(slowFirst).toBeLessThan(checkoutMs + slowMs + 500)
+  })
+
+  it('I3: started_at is never later than the activation, even when the heartbeat statement waits for a lock', async () => {
+    let backendPid = 0
+    const local = localRecorder(undefined, undefined, { onConnect: (pid) => { backendPid = pid } })
+    const locker = await pool!.connect()
+    try {
+      const activatedBy = await dbNowMs() // the recorder was built before this reading
+      await pause(900) // longer than the lock is held below
+      await locker.query('BEGIN')
+      await locker.query(`LOCK TABLE ${RUNS} IN SHARE MODE`)
+      const beat = local.flush() // an empty batch: the heartbeat is the first statement on the table
+      let waiting = 0
+      for (let i = 0; i < 200 && waiting === 0; i += 1) {
+        if (backendPid !== 0) {
+          waiting = Number((await pool!.query(
+            `SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND pid = $1 AND relation = '${RUNS}'::regclass`, [backendPid],
+          )).rows[0].n)
+        }
+        if (waiting === 0) await pause(5)
+      }
+      expect(waiting, 'the heartbeat waits on the lock').toBe(1)
+      await pause(600) // well inside LOCK_TIMEOUT_MS
+      await locker.query('ROLLBACK')
+      expect(await beat).toEqual({ ok: true })
+      const [run] = await runRows([local.runId])
+      expect(run.startedAtMs).toBeLessThanOrEqual(activatedBy)
+      expect(run.firstFlushAtMs - run.startedAtMs).toBeGreaterThanOrEqual(900)
+    } finally {
+      await locker.query('ROLLBACK').catch(() => undefined)
+      locker.release()
       await local.stop({ flush: false })
     }
   })

@@ -71,10 +71,17 @@ const {
 // and replayed alone at the next beat; newer increments wait for the beat after it. The marker
 // records, on the database clock:
 //   - started_at: when this recorder was built (its activation). The first durable beat writes it as
-//     now() minus the local time elapsed since then, measured before that beat's transaction began, so
-//     it is never earlier than the activation, even when earlier beats were skipped or failed;
-//   - first_flush_at: the first durable beat. Until then the run had no marker: had it been killed, no
-//     row would show it. The evaluator charges first_flush_at - started_at as loss (ADR H2(b));
+//     now(), the start of that beat's transaction, minus the local time from the activation to the
+//     moment the transaction's first statement had answered (round-3 ruling I3). That moment comes after
+//     the transaction's start, so started_at is never later than the activation, even when earlier beats
+//     were skipped or failed. The wait for a connection lies before the transaction's start, inside the
+//     gap. What makes started_at earlier than the activation is bounded by the time from the
+//     transaction's start to that answer being seen (BEGIN and the first SET, which no timeout here
+//     bounds); it only enlarges the charge. The same pairing gives drained_through below;
+//   - first_flush_at: the first durable beat's transaction start. Until that transaction commits the
+//     run has no marker: had it been killed, no row would show it. The evaluator charges the gap from
+//     started_at to first_flush_at as loss (ADR H2(b)); it ends at the transaction's start, not at the
+//     COMMIT that makes the marker visible;
 //   - last_flush_at: the last durable beat (liveness only);
 //   - drained_through: the time through which every increment of this run is durable. It is now()
 //     minus the local time since the batch's coverage point (the freeze, or the oldest increment still
@@ -162,6 +169,10 @@ const {
 //     criteria count commit and rollback alike.
 //   - Local durations come from the wall clock (the injectable `now`): a clock step during a beat moves
 //     started_at and drained_through by that step.
+//   - The clock offset that sets day keys pairs the database's now() with the midpoint of the local
+//     readings before the beat's transaction was asked for and after its first statement answered, so
+//     a slow checkout moves the offset by up to half the wait: a request within that much of a UTC
+//     midnight can be counted on the neighbouring day.
 //
 // Values-free: counters and samples hold closed words, bucketed counts, the caller's user id
 // (samples only) and a random run id. Org ids are compared in memory and never written. Failure logs
@@ -552,8 +563,10 @@ DO UPDATE SET count = attendance_session_org_shadow_counters.count + EXCLUDED.co
 const LAST_APPLIED_SEQ_SQL = `SELECT last_applied_seq FROM attendance_session_org_shadow_runs
  WHERE run_id = $1::uuid FOR UPDATE`
 
-// $2: local ms from the activation to just before this beat's transaction; $3: local ms from the
-// batch's coverage point to just after the transaction's first statement answered.
+// $2: local ms from the activation, and $3: local ms from the batch's coverage point, each to the moment
+// the transaction's first statement had answered. now() is the transaction's start, no later than that
+// moment, so now() - $2 is never later than the activation and now() - $3 never later than the coverage
+// point. $2 >= 0 keeps started_at <= first_flush_at.
 const HEARTBEAT_SQL = `INSERT INTO attendance_session_org_shadow_runs
   (run_id, started_at, first_flush_at, last_flush_at, drained_through, flush_interval_ms, flush_count, beats_missed,
    dedupe_capacity, sample_cap, samples_in_flight, samples_in_flight_keys, last_applied_seq)
@@ -819,7 +832,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
           }
           const beat = rowsOf(await trx.query(HEARTBEAT_SQL, [
             this.runId,
-            Math.max(0, localBefore - this.activatedAtLocalMs),
+            Math.max(0, markLocal - this.activatedAtLocalMs),
             Math.max(0, markLocal - batch.coverageLocalMs),
             this.flushIntervalMs,
             this.beatsMissed,

@@ -34,6 +34,10 @@ type FakeOptions = {
   lostAckWhen?: (transactionIndex: number) => boolean
   // pause a transaction at a statement until releaseGate()
   gateWhen?: (statement: Statement) => boolean
+  // the wait for a connection and BEGIN: runs before the transaction's now() is taken
+  checkout?: () => void
+  // each statement, as it runs (before it answers): a slow statement moves the clock here
+  onStatement?: (statement: Statement) => void
 }
 type RunRow = {
   run_id: string
@@ -69,6 +73,7 @@ function createFakeDb(options: FakeOptions = {}) {
     open.max = Math.max(open.max, open.now)
     try {
       if (options.failBeginWhen?.(index)) throw Object.assign(new Error('terminating connection'), { code: '57P01' })
+      options.checkout?.()
       // now(): the transaction's start, on the database clock
       const dbNow = now() + (options.dbClockOffsetMs ?? 0)
       const pendingCounters: Array<Record<string, any>> = []
@@ -78,6 +83,7 @@ function createFakeDb(options: FakeOptions = {}) {
         async query(sql: string, params: unknown[] = []) {
           const statement = { sql, params }
           record.statements.push(statement)
+          options.onStatement?.(statement)
           if (options.gateWhen?.(statement)) await new Promise<void>((resolve) => gates.push(resolve))
           if (options.failWhen?.(statement)) {
             throw Object.assign(new Error('relation does not exist'), { code: '42P01' })
@@ -875,6 +881,51 @@ describe('coverage: drained time, start gap and missed beats (H2)', () => {
     expect(fake.tally(FAMILY)).toMatchObject({ attempted: 1, trivial: 1 })
     expect([...fake.runs.values()][0]).toMatchObject({ started_ms: T0, first_flush_ms: T0 + F, drained_ms: T0 + 2 * F })
     await recorder.stop({ flush: false })
+  })
+})
+
+describe('first-beat timing: the start gap includes the wait for a connection (round-3 ruling I3)', () => {
+  // In the fake, the heartbeat writes started_at as the transaction's now() minus its $2, as the SQL
+  // does; whether PostgreSQL evaluates that SQL that way is in the real-DB suite.
+  const at = (iso: string) => Date.parse(iso)
+
+  it('I3: activation at 23:59:59Z, then a two-second checkout before the first beat: a 2 s start gap, one on each side of midnight', async () => {
+    const activation = at('2026-12-06T23:59:59.000Z')
+    let clock = activation
+    const fake = createFakeDb({ now: () => clock, checkout: () => { clock += 2_000 } })
+    const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, now: () => clock })
+    expect(await recorder.flush()).toEqual({ ok: true })
+    const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1(fake.evalRuns(), activation + 2_001)
+    expect(result.runs[0]).toMatchObject({ startLossMs: 2_000, chargedByDay: { '2026-12-06': 1_000, '2026-12-07': 1_000 } })
+    expect([...fake.runs.values()][0]).toMatchObject({ started_ms: activation, first_flush_ms: activation + 2_000 })
+    await recorder.stop({ flush: false })
+  })
+
+  it('I3: the gap counts the wait up to the first statement\'s answer and nothing after it, so started_at is never later than the activation', async () => {
+    const activation = at('2026-12-06T10:00:00.000Z')
+    const cases = [
+      { label: 'checkout only', firstMs: 0, laterMs: 0, gap: 2_000 },
+      { label: 'a slow statement after the first', firstMs: 0, laterMs: 700, gap: 2_000 },
+      // the slack: a slow first statement is counted, on the side of a larger charge
+      { label: 'a slow first statement', firstMs: 300, laterMs: 0, gap: 2_300 },
+    ]
+    for (const c of cases) {
+      let clock = activation
+      const fake = createFakeDb({
+        now: () => clock,
+        checkout: () => { clock += 2_000 },
+        onStatement: (s) => {
+          if (s.sql === shadow.SET_STATEMENT_TIMEOUT_SQL) clock += c.firstMs
+          if (s.sql === shadow.SET_LOCK_TIMEOUT_SQL) clock += c.laterMs
+        },
+      })
+      const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, now: () => clock })
+      expect(await recorder.flush()).toEqual({ ok: true })
+      const [row] = [...fake.runs.values()]
+      expect({ label: c.label, gap: row.first_flush_ms - row.started_ms }).toEqual({ label: c.label, gap: c.gap })
+      expect(row.started_ms).toBeLessThanOrEqual(activation)
+      await recorder.stop({ flush: false })
+    }
   })
 })
 
