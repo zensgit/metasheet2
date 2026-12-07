@@ -9,7 +9,8 @@ function Get-CourseHostDigest([string]$Value) {
 }
 
 function Initialize-CourseRecoveryHost([string]$Phase,[string]$BackupRoot,[string]$FixtureRoot) {
-  $machine=(Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid).MachineGuid
+  # Hosted guests can share image-derived registry IDs and local SID namespaces.
+  $machine=Get-CourseMachineId
   $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
   $principal=[Security.Principal.WindowsPrincipal]::new($identity)
   if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Recovery requires a disposable guest administrator.' }
@@ -22,9 +23,10 @@ function Initialize-CourseRecoveryHost([string]$Phase,[string]$BackupRoot,[strin
   } else {
     $source=Get-Content -Raw -LiteralPath $witness | ConvertFrom-Json
     if ($source.machine -notmatch '^[A-Fa-f0-9]{64}$' -or $source.account -notmatch '^[A-Fa-f0-9]{64}$' -or
-        $source.machine -eq $guest.machine -or $source.account -eq $guest.account) {
-      throw 'A distinct machine and distinct local backend account are required for this recovery.'
+        $source.machine -eq $guest.machine) {
+      throw 'A different hypervisor VM is required for this recovery.'
     }
+    $script:courseDifferentAccount=($source.account -ne $guest.account)
     foreach ($name in @('accounts.json','video.mp4')) {
       if (Test-Path -LiteralPath (Join-Path $FixtureRoot $name)) { throw 'Source fixture inputs found on clean destination.' }
     }
@@ -69,7 +71,7 @@ function Write-CourseHostReceipt([string]$Phase,[string]$FixtureRoot) {
     externalAdaptersDisconnected=$true; actualBackendOwnerVerified=$true
   }
   if ($Phase -eq 'target') {
-    $result.differentWindowsMachine=$true; $result.differentLocalAccount=$true
+    $result.differentWindowsMachine=$true; $result.differentLocalAccount=$script:courseDifferentAccount
     $result.sourceUploadFixtureAbsent=$true; $result.targetWasNotSeeded=$true
   }
   [IO.File]::WriteAllText((Join-Path $FixtureRoot ("acceptance-host-"+$Phase+".json")),($result | ConvertTo-Json),$utf8)

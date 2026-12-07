@@ -145,7 +145,7 @@ function Restore-CourseState([string]$AppRoot,[string]$FixtureRoot,[string]$Back
   $source=Get-Content -LiteralPath (Join-Path $src 'snapshot.json') -Raw | ConvertFrom-Json -AsHashtable
   $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   if ($source.machine -eq (Get-CourseMachineId)) { throw 'The recovery target must be a different Windows VM.' }
-  if ($source.backendSid -eq $sid) { throw 'The target must exercise rebinding to a different backend SID.' }
+  $sidChanged=$source.backendSid -ne $sid
   $state=Join-Path $env:ProgramData 'MetaSheet/CloudClassroomMedia'
   if ((Test-Path -LiteralPath $state) -or (Get-ScheduledTask -TaskName 'MetaSheet-Elearning-Silo' -ErrorAction SilentlyContinue)) {
     throw 'Recovery target already has media state or service.'
@@ -196,7 +196,8 @@ function Restore-CourseState([string]$AppRoot,[string]$FixtureRoot,[string]$Back
   [ordered]@{
     differentWindowsVm=$true; freshDatabase=$true; freshMediaRoot=$true; sameApplicationRelease=$true
     sourceAppAndSiloStopped=$true; postgresDumpRestored=$true; tablesRestored=$restoredCount
-    verifiedMediaFiles=$source.media.Count; originalVolumeIdentityPreserved=$true; windowsServiceAccountSidRebound=$true
+    verifiedMediaFiles=$source.media.Count; originalVolumeIdentityPreserved=$true
+    windowsServiceAccountSidChanged=$sidChanged; destinationNtfsPermissionsReapplied=$true
     applicationConfigRestoredWithTargetDatabase=$true
   } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $FixtureRoot 'acceptance-restore.json') -Encoding utf8NoBOM
 }
