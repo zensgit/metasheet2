@@ -1,0 +1,37 @@
+// AOI-0 round 3 (I1): nothing in this file is counted by any form or any plugin token.
+{
+  // residual (c): the request or its body aliased to another identifier first
+  const b = req.body
+  const n1 = b.orgId
+  const { orgId: n2 } = b
+  // residual (c): helper return values
+  const n3 = pick(req).orgId
+  const n4 = Object.assign({}, req.body).orgId
+  // residual (c): spreads
+  const copy = { ...req.body }
+  const n5 = copy.orgId
+  // residual (c): computed keys from variables
+  const n6 = req.body[key]
+  const { [key]: n7 } = req.query
+  // residual (c): parameter destructuring
+  function n8({ orgId }) { return orgId }
+  const n9 = ({ body: { orgId } }) => orgId
+  // outside the vocabulary or not request-shaped
+  const n10 = req.body.selectedOrganization
+  const n11 = options.orgId
+  const { orgId: n12 } = requestOptions
+  const n13 = (options || {}).orgId
+  const n14 = list['x-org']
+  // every positive form inside a comment:
+  // req.params.orgId req.query.filter.orgId req.body.scope.orgId parsed.data?.orgId (req.query || {}).orgId
+  /* const { body: { orgId }, query: { page } } = req; const { orgId } = req.query; req.get('X-Org-Id') */
+  /**
+   * const n = [.../[//]/.exec(p), req.query.orgId][1]; getOrgId(req); extractRequestedPunchOrgIdV1(req)
+   * resolveAttendanceRecordReadIdentity(req); req.headers['x-org-id']; input.attendanceOrgId
+   */
+  // and inside a string:
+  const s1 = 'req.params.orgId req.query.filter.orgId req.body.scope.orgId parsed.data?.orgId getOrgId(req)'
+  const s2 = "const { body: { orgId } } = req; req.headers['x-org-id']; req.header('X-ORG-ID')"
+  const s3 = `(req.query || {}).orgId ${0} req.get('X-Org-Id') resolveAttendanceRecordReadIdentity(req)`
+  const s4 = `[.../[//]/.exec(p), req.query.orgId][1] extractRequestedPunchOrgIdV1(req) input.attendanceOrgId`
+}

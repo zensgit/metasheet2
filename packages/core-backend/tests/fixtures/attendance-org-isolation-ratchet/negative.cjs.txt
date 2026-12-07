@@ -14,7 +14,6 @@ const header = 'x-orgid'
 const value = orgId
 const n = (req.body || {}).name
 const o = (options || {}).orgId
-const p = (requestOptions.body || {}).orgId
 const { orgId } = (options)
 const { body: { orgId } } = options
 const { orgId } =

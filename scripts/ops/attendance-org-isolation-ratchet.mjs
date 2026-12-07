@@ -1,104 +1,98 @@
 #!/usr/bin/env node
 // Attendance org isolation (AOI) ratchet and discovery guard — ADR census-and-adr v3.1 §1.2, slice AOI-0
-// (pin schema 3, AOI-0 round 2).
+// (pin schema 4, AOI-0 round 3, ruling I1).
 //
-// Every scanned file is lexed (lexText below) into a code part and a comment part per line. Token
-// cells count lines, split by where the token sits on the line:
-//   - code cells: lines whose code part carries the token. Strings, templates and regex literals are
-//     code. These cells ratchet.
-//   - comment cells: lines whose comment part carries the token. A comment is `//` up to a line
-//     terminator (LF, CR, U+2028, U+2029), or `/* ... */`, including one that opens after code on the
-//     same line and spans lines. These cells are informational: the unit test pins them exactly, but
-//     compare never reads them.
-//   A line counts once per token in each part, so it can count in both. Before matching, the
-//   optional chaining is also read normalized (`?.` -> `.`, `?.[` -> `[`, `?.(` -> `(`). The raw
-//   spelling still counts, so `data?.orgId` counts for `.data.orgId` and `body?.orgId` for both
-//   `body?.orgId` and `body.orgId`.
-//   plugin.ix / pluginComments.ix      29 tokens (23 ADR + 6 request-org helpers named in seal.stays)
-//                                      over plugins/plugin-attendance/index.cjs
-//   plugin.lib / pluginComments.lib    the same tokens over every file under plugins/plugin-attendance/lib/, recursively
-//   plugin.rest / pluginComments.rest  the same tokens over every other file under plugins/plugin-attendance/
-//   core / coreComments                15 tokens over the classified core files (the discovery set)
-//   coreExtra / coreExtraComments      `getOrgId(` over the same files (an AOI-0 addition: the ADR's mutation 1
-//                                      names core as one of the three groups, but its core token list has no `getOrgId(`)
-//   forms.<grp>, coreForms             the FORMS detectors below, over code parts only
-//   lexer|<grp>, lexer|core            lexer uncertainty points (see lexText), a code cell
-// Lexer. It tracks '...' and "..." strings (a backslash line continuation included), templates with
-// nested `${...}`, `//` and `/* */` comments, and regex literals with classes. Whether a `/` starts a
-// regex is decided by the previous significant token:
-//   - division after:
-//       - an identifier, a number, a string, a template or a regex;
-//       - a `)` that closes an ordinary paren, or a `]`;
-//       - `++`/`--`;
-//       - a `!` that follows a value (a TypeScript non-null assertion).
-//   - regex after:
-//       - a `)` that closes `if (`, `while (`, `for (`, `for await (` or `with (`;
-//       - a reserved word that starts an expression (return, typeof, instanceof, in, new, delete,
-//         void, throw, case, do, else, default, extends);
-//       - any other punctuator.
-// Three cases cannot be decided:
-//   - a `/` after a `}` that does not close a `${`;
-//   - a `/` after `of`, `await` or `yield` (plain identifiers in CommonJS);
-//   - an unterminated string or regex on a line.
-// These are uncertainty points: they are counted in the `lexer` cell, and from the first one to the
-// end of that file every comment counts as code (unsure means code). A file that ends inside a block
-// comment, string, template or `${`, or with unbalanced brackets, fails the ratchet. Every scanned
-// file is lexed as JavaScript, whatever its extension. A core file that cannot be lexed has no
-// exclusion path. A plugin file can only be excluded through `exclusions` with a waiver; that
-// includes a future markdown or binary file that does not lex.
-// Not handled by the lexer:
-//   - HTML-like comments (`<!--`, `-->`): counted as code;
-//   - a hashbang line: code;
-//   - JSX text and TypeScript-only syntax (both read as JavaScript).
-// Each of these errs toward code or toward a fail-closed throw.
-// Plugin file set: every file under plugins/plugin-attendance/, any extension. Node 20 requires an
-// unknown extension (`.inc`, `.txt`) as CommonJS, and the plugin package.json has no `type`. The walk
-// skips any `node_modules` directory (third-party code installed by pnpm, absent in CI) and refuses
-// symbolic links (fail closed). Nothing else is excluded by name: a test, fixture, manifest or text
-// file placed inside the plugin is scanned. The only way out is the pinned `exclusions` list (empty
-// at introduction), and growing it is red at compare unless waived. The unit test checks that the
-// walk equals `git ls-files` for the plugin.
-// FORMS (named line detectors over the normalized code part, case-insensitive):
-//   bracket-orgId                req.body['orgId'], req.query["orgId"], body?.[`orgId`]
-//   destructured-orgId           `{ ... orgId ... } = <request-shaped>` on one line (nested braces included:
-//                                `const { body: { orgId } } = req`), or a multi-line destructuring whose closing
-//                                `} = <request-shaped>` line follows a line naming orgId. request-shaped = an
-//                                optional `await`, optional opening parens, then an expression ending in req,
-//                                request, body, query, params, headers or data (`parsed.data`, `(req.body)`).
-//                                A line ending in `=`, `await` or `(` is joined with the next code lines (up to
-//                                8), so `const { orgId } =` followed by `req.body` counts. Counted on the `=` line.
-//   x-org-id-any-case            x-org-id in any letter case (`X-Org-Id`, 'X-ORG-ID')
-//   x-tenant-id-any-case         x-tenant-id in any letter case
-//   attendanceOrgId              the attendanceOrgId spelling (cells only; see discovery)
-//   parenthesized-request-orgId  `( ... ).orgId` where the balanced parens on the same line contain
-//                                req/request .body/.query/.params/.headers: `(req.query || {}).orgId`,
-//                                `(req.body ?? fallback()).orgId`, `(req.body).orgId`
-//   destructured-orgId and parenthesized-request-orgId ignore `;`, braces and parens inside one-line
-//   string or template literals.
-//   Not caught, accepted AOI-0 residuals (ADR §1.2, round-2 ruling e):
-//     - aliasing first (`const b = req.body; const { orgId } = b`);
-//     - destructuring in parameters;
-//     - spreads;
-//     - helper returns.
-//   Not caught, and not covered by ruling e (known gaps of these detectors, reported with round 2):
-//     - a parenthesized read whose parens span lines (`(req.query` then `|| {}).orgId` on the next line);
-//     - a line break before `=` (`const { orgId }` then `= req.body` on the next line).
-// Discovery: core source files (no tests, migrations or src/db/types.ts) that mention `attendance_`
-// and also either name one of the 13 discovery tokens in the raw or normalized whole text, or match
-// one of `tokens.discoveryForms` in code. discoveryForms is every form except attendanceOrgId, which
-// ADR §1.2 defers because it would bring a 16th file. The set must equal the pins.
-// Seal targets (ADR §1.2 / §3.4): for the six v3.1 plugin tokens, the code lines that remain when
-// AOI-10 seals; every other line whose code part carries one of those tokens (raw spelling: the list
-// names both `?.` and `.`) is a route-level read that must go (`seal.goes`). A seal line's `text` is
-// the whole trimmed source line, and its enclosing function is looked up on code parts.
+// CLAIM. The ratchet counts direct reads whose receiver is syntactically request-shaped, plus the ADR
+// token census, on a parsed syntax tree. Comments are never counted, and neither is the text inside
+// a string or template. These residuals stay out of scope (accepted under round-2 ruling e):
+//   - the request or its body aliased to another identifier first (`const b = req.body; b.orgId`, unless
+//     the alias is itself named body, query, params, headers or data);
+//   - helper return values (`pick(req).orgId`, `Object.assign({}, req.body).orgId`);
+//   - spreads (`const copy = { ...req.body }; copy.orgId`);
+//   - computed keys from variables (`req.body[key]`, `const { [key]: v } = req.body`);
+//   - parameter destructuring (`function f({ orgId }) {}`, `({ body: { orgId } }) => ...`).
+// Also outside the claim: a property name outside the org vocabulary (`req.body.selectedOrganization`),
+// a call through an alias of a helper (`const f = getOrgId; f(req)`), a `require` reached through an
+// alias (`const r = require; r('./x')`), and code loaded other than by require/import (eval, vm,
+// fs + Function). The parser reads Annex B HTML-like comments (`<!--`) as code, which errs toward
+// counting.
 //
-// The unit test (packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts) asserts
-// the pins equal the source exactly, comment tables included. The `compare` command (CI, workflow
-// attendance-org-isolation-ratchet.yml) measures HEAD against the pins at the merge base:
-//   - any code cell rising (plugin, forms, lexer, core, coreExtra, coreForms), any token or form leaving
-//     a list, any file joining the discovery set and any path joining `exclusions` is red unless the HEAD
+// PARSING. Every scanned file is parsed with the TypeScript compiler API (`typescript`, a root
+// devDependency, loaded from this script's location): `ts.createSourceFile(..., setParentNodes)`, JS
+// ScriptKind for plugin files and require/import targets of any extension, TS ScriptKind for core `.ts`
+// files. Each file's syntactic diagnostics (a one-file program, `getSyntacticDiagnostics`, which also
+// flags TypeScript-only syntax inside a JS file) must be empty. Fail closed (exit 1, a values-free
+// message naming the repository path) when:
+//   - `typescript` cannot be loaded;
+//   - a file has a parse diagnostic;
+//   - a plugin script calls `require(...)` or `import(...)` with a non-literal argument;
+//   - a relative (`./`, `../`) or absolute (`/`) require/import target does not resolve to a tracked
+//     file, or resolves to a file that cannot be parsed (`.node` included);
+//   - a tracked plugin file is neither a script (`.js`, `.cjs`, `.mjs`), JSON, nor a require/import
+//     target (require it, or add it to `exclusions` with a waiver);
+//   - a tracked JSON file in the plugin does not parse;
+//   - git cannot list the tracked files, or a scanned path is a symbolic link or a submodule.
+// Bare specifiers (`zod`, `node:crypto`, `@scope/pkg`) are packages resolved by Node from node_modules:
+// they are neither resolved nor scanned. That includes a workspace package named by a bare specifier.
+// Targets are followed from plugin scripts only, transitively; a target outside the plugin directory
+// is scanned and counted in the `rest` group. Core imports are not followed (every core source file
+// is already a discovery candidate). A JSON target or tracked JSON file must parse as JSON and counts
+// nothing.
+//
+// FILE SETS. Plugin: `git ls-files` of plugins/plugin-attendance (so a force-added file under a nested
+// node_modules is scanned), plus the transitive require/import targets. Core: `git ls-files` of
+// packages/core-backend/src (no tests, migrations or src/db/types.ts), `.ts`, `.js`, `.cjs`, `.mjs`.
+// A tracked file missing from the working tree counts as deleted. An in-memory overlay
+// (createSource(root, overlay): path -> text, or null for a deletion) adds or removes tracked files.
+//
+// COUNTS. Every cell counts occurrences (syntax nodes), not lines, so a second read appended to a line
+// that already holds one is counted. Token cells (`plugin.<grp>`, `core`, `coreExtra`) give each ADR
+// token a syntax-node meaning by its spelling:
+//   word        `DEFAULT_ORG_ID`, `getOrgId`   an identifier whose name contains the word, or a string
+//                                             literal whose whole value equals it;
+//   call        `getOrgId(`                    a call (or a function declaration) whose callee name ends
+//                                             with the word;
+//   member      `req.query.orgId`, `.tenantId`  a property access (or an element access with a literal
+//                                             key) whose chain ends with these names, looking through
+//                                             parentheses, `!`, `as`, `satisfies` and type assertions;
+//                                             a leading `.` needs some receiver; `?.` in a token needs an
+//                                             optional link there, `.` accepts either;
+//   literal     `'default'`                    a string literal whose whole value equals it;
+//   header      `x-org-id`                     a string literal whose whole value equals it, any case;
+//   nullish     `orgId ??`                     a `??` whose left operand's name ends with the word.
+// As the round-2 substring counts did, the first name of a token without a leading `.` matches any name
+// ending with it (`req` matches `xreq`) and the last name any name starting with it (`body.orgId`
+// matches `body.orgIds`); a word matches any identifier containing it (`targetOrgId` holds `getOrgId`).
+// FORMS (forms.<grp>, coreForms), each a structural detector:
+//   request-org-member   a property access, or an element access with a literal key, naming an org word
+//                        (case-insensitive) on a request-shaped receiver;
+//   request-org-binding  an org-word key at any depth of an object binding pattern whose initializer is
+//                        request-shaped (`const`/`let`/`var`, `for (... of ...)`, and `({ orgId } = req.body)`);
+//   org-header-read      `.get(...)`, `.header(...)` or `.getHeader(...)` with an org header literal (any
+//                        case) as the first argument, an element access with one as the key, or one as a
+//                        destructuring key;
+//   helper-call          a call whose callee name is in `tokens.helperCalls` (also through `.call`/`.apply`);
+//   attendanceOrgId      an identifier containing `attendanceOrgId`, or a literal equal to it, any case.
+// Org words: ORG_WORDS below. Request-shaped: after looking through parentheses, `!`, `as`, `satisfies`,
+// type assertions, `await`, `||`/`??` (either side) and `?:` (either branch), the expression is the
+// identifier `req` or `request`, or a chain (any depth, calls included) with a segment (the root
+// identifier or a member name) named body, query, params, headers or data.
+//
+// DISCOVERY: core files that mention `attendance_` (raw text) and either name a discovery token in the
+// raw or `?.`-normalized text (comments included: a discovery miss is the unsafe direction), or count
+// a discovery token or one of `tokens.discoveryForms` on the syntax tree. The set must equal the pins.
+// SEAL (ADR §1.2 / §3.4): for the six v3.1 plugin tokens, the lines that remain when AOI-10 seals. A
+// seal line is a line holding a seal token node, matched strictly (`.` needs a plain link, `?.` an
+// optional one; the leading link of a token is free). Every other seal line is a route-level read that
+// must go (`seal.goes`, counted in lines). A seal line's `text` is the whole trimmed source line; its
+// function is the innermost named function declaration or expression around the token node.
+//
+// The unit test (packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts) asserts the
+// pins equal the source exactly. The `compare` command (CI, workflow attendance-org-isolation-ratchet.yml)
+// measures HEAD against the pins at the merge base:
+//   - any cell rising (plugin, forms, core, coreExtra, coreForms), any token, form or helper leaving a
+//     list, any file joining the discovery set and any path joining `exclusions` is red unless the HEAD
 //     pin file carries a `waivers` entry {cell, from, to, lines, reason} for exactly that change;
-//   - comment cells are never compared, and a stale comment table does not fail compare (the unit test catches it);
 //   - any `seal.goes` count rising is red, with no waiver;
 //   - a `seal.stays` entry that is new against the base (same group, file, text, function and tokens,
 //     with a count no larger) is red unless `sealWaivers` holds {file, text, reason} for it, where text
@@ -107,14 +101,17 @@
 // Base pin file: absent at the merge base (and the ratchet script absent too) bootstraps, checking
 // the HEAD pins only; any git failure, a shallow clone or an unparsable base pin file fails closed.
 // A base pin file whose `schema` differs from PIN_SCHEMA fails closed too (counts are not comparable
-// across schemas), so a future schema change needs a reviewed bootstrap of its own.
+// across schemas), so a schema change needs a reviewed bootstrap of its own.
 // `pin` rewrites the measured parts of the pin file and keeps the rest:
-//   - rewritten: the code and comment cells, forms, lexer, discovery and seal.goes;
-//   - kept: schema, rules, tokens, stays, waivers and exclusions.
+//   - rewritten: plugin, forms, core, coreExtra, coreForms, discovery and seal.goes;
+//   - kept: schema, rules, tokens, stays, future, waivers, sealWaivers and exclusions;
+//   - dropped: the schema-3 tables pluginComments, coreComments, coreExtraComments and lexer.
 // Output is values-free: counts, token literals, repository paths and line numbers only.
 
 import { execFileSync } from 'node:child_process'
-import { lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -128,472 +125,622 @@ export const PLUGIN_GROUPS = ['ix', 'lib', 'rest']
 export const SEAL_TOKENS = ['body?.orgId', 'query?.orgId', 'body.orgId', 'query.orgId', '.tenantId', 'getOrgId']
 export const SEAL_WAIVER_MIN_REASON = 30
 
-export const PIN_SCHEMA = 3
+export const PIN_SCHEMA = 4
 
-// Detectors see the normalized code part of a line (`?.` already rewritten, see normalizeOptionalChaining).
-const REQUEST_SHAPED = String.raw`=\s*(?:await\s+)?(?:\(\s*)*(?:[\w$]+\s*\.\s*)*(?:req|request|body|query|params|headers|data)\b`
-const DESTRUCTURE_ONE_LINE = new RegExp(String.raw`\{[^;]*\borgid\b[^;]*\}\s*${REQUEST_SHAPED}`, 'i')
-const DESTRUCTURE_CLOSE = new RegExp(String.raw`^\s*\}\s*${REQUEST_SHAPED}`, 'i')
-const DESTRUCTURE_LOOKBACK = 40
-const CONTINUES = /(?:^|[^=!<>])=\s*$|\bawait\s*$|\(\s*$/
-const CONTINUATION_LINES = 8
+export const ORG_WORDS = ['orgId', 'organizationId', 'attendanceOrgId', 'tenantId', 'authenticatedTenantId', 'workspaceId']
+export const ORG_HEADERS = ['x-org-id', 'x-tenant-id']
+export const REQUEST_ROOTS = ['req', 'request']
+export const REQUEST_SEGMENTS = ['body', 'query', 'params', 'headers', 'data']
+export const HEADER_METHODS = ['get', 'header', 'getHeader']
+const ORG_WORDS_LC = new Set(ORG_WORDS.map((word) => word.toLowerCase()))
+const SCRIPT_EXTENSION = /\.(?:c|m)?js$/
+const OBSOLETE_PIN_KEYS = ['pluginComments', 'coreComments', 'coreExtraComments', 'lexer']
 
-// `;`, braces and parens inside a one-line string or template replaced by spaces, so a literal cannot
-// steer the structural detectors below (the rest of the literal, a quoted 'orgId' key included, stays).
-const blankStrings = (line) => line.replace(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/g, (_, quote, body) => `${quote}${body.replace(/[;{}()]/g, ' ')}${quote}`)
+// ---- typescript ----
 
-// The line, joined with the following code lines while it ends in `=`, `await` or `(`.
-function withContinuation(line, index, lines) {
-  let joined = line
-  for (let k = index + 1; k < lines.length && k <= index + CONTINUATION_LINES && CONTINUES.test(joined); k += 1) {
-    if (lines[k].trim() !== '') joined = `${joined} ${blankStrings(lines[k])}`
+const moduleRequire = createRequire(import.meta.url)
+const defaultTypeScriptLoader = () => moduleRequire('typescript')
+let cachedTypeScript = null
+
+/** The typescript module; throws (fail closed, values-free) when it cannot be loaded or is not usable. */
+export function loadTypeScript(load = defaultTypeScriptLoader) {
+  if (load === defaultTypeScriptLoader && cachedTypeScript) return cachedTypeScript
+  let ts
+  try {
+    ts = load()
+  } catch {
+    ts = null
   }
-  return joined
+  if (!ts || typeof ts.createSourceFile !== 'function' || typeof ts.createProgram !== 'function' || !ts.SyntaxKind) {
+    throw new Error('AOI ratchet: the typescript package cannot be loaded (install the root devDependencies with pnpm install --frozen-lockfile); failing closed')
+  }
+  if (load === defaultTypeScriptLoader) cachedTypeScript = ts
+  return ts
 }
 
-function destructuredOrgId(rawLine, index, lines) {
-  const joined = withContinuation(blankStrings(rawLine), index, lines)
-  if (DESTRUCTURE_ONE_LINE.test(joined)) return true
-  if (!DESTRUCTURE_CLOSE.test(joined)) return false
-  for (let j = index - 1; j >= 0 && j >= index - DESTRUCTURE_LOOKBACK; j -= 1) {
-    const before = blankStrings(lines[j])
-    if (/\borgid\b/i.test(before)) return true
-    if (before.includes('{') && !before.includes('}')) return false
-  }
-  return false
-}
+// ---- token shapes ----
 
-const REQUEST_MEMBER = /\b(?:req|request)\s*\.\s*(?:body|query|params|headers)\b/i
-
-function parenthesizedRequestOrgId(rawLine) {
-  const line = blankStrings(rawLine)
-  const reads = /\)\s*\.\s*orgid\b/gi
-  for (let match = reads.exec(line); match; match = reads.exec(line)) {
-    let depth = 0
-    for (let k = match.index; k >= 0; k -= 1) {
-      if (line[k] === ')') depth += 1
-      else if (line[k] === '(' && --depth === 0) {
-        if (REQUEST_MEMBER.test(line.slice(k + 1, match.index))) return true
-        break
+/** The syntax-node meaning of a token (see COUNTS in the header); throws on an unknown spelling. */
+export function parseToken(token) {
+  let match
+  if ((match = /^'([^'\\]*)'$/.exec(token))) return { kind: 'literal', value: match[1] }
+  if ((match = /^([\w$]+)\($/.exec(token))) return { kind: 'call', name: match[1] }
+  if ((match = /^([\w$]+) \?\?$/.exec(token))) return { kind: 'nullish', name: match[1] }
+  if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(token)) return { kind: 'header', value: token.toLowerCase() }
+  if (/^\.?[\w$]+(?:\??\.[\w$]+)*$/.test(token) && token.includes('.')) {
+    const leadingDot = token.startsWith('.')
+    const names = []
+    const optional = []
+    const body = leadingDot ? token.slice(1) : token
+    for (const [index, part] of body.split('.').entries()) {
+      if (index === 0) {
+        names.push(part.replace(/\?$/, ''))
+        continue
       }
+      optional.push(body.split('.')[index - 1].endsWith('?'))
+      names.push(part.replace(/\?$/, ''))
+    }
+    // optional[i] is the link before names[i + 1]
+    return { kind: 'member', leadingDot, names, optional }
+  }
+  if (/^[\w$]+$/.test(token)) return { kind: 'word', name: token }
+  throw new Error(`AOI ratchet: token ${JSON.stringify(token)} has no syntax-node meaning; failing closed`)
+}
+
+// ---- syntax helpers ----
+
+function skipOuter(ts, node) {
+  let current = node
+  for (;;) {
+    if (!current) return current
+    if (ts.isParenthesizedExpression(current) || ts.isNonNullExpression(current) || ts.isAsExpression(current)
+      || (ts.isSatisfiesExpression && ts.isSatisfiesExpression(current)) || ts.isTypeAssertionExpression(current)) {
+      current = current.expression
+      continue
+    }
+    return current
+  }
+}
+
+const isLiteralKey = (ts, node) => !!node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isNumericLiteral(node))
+
+// The name a member access reads: `a.b` -> b, `a['b']` -> b; null for a computed non-literal key.
+function memberName(ts, node) {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text
+  if (ts.isElementAccessExpression(node)) {
+    const key = skipOuter(ts, node.argumentExpression)
+    return isLiteralKey(ts, key) ? key.text : null
+  }
+  return null
+}
+const memberNameNode = (ts, node) => (ts.isPropertyAccessExpression(node) ? node.name : node.argumentExpression)
+
+// The chain of names ending at a member access: [{name, optional}] from the root identifier (if any).
+function chainOf(ts, node) {
+  const chain = []
+  let current = skipOuter(ts, node)
+  while (current && (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current))) {
+    chain.unshift({ name: memberName(ts, current), optional: !!current.questionDotToken })
+    current = skipOuter(ts, current.expression)
+  }
+  const root = current && ts.isIdentifier(current) ? current.text : null
+  if (root !== null) chain.unshift({ name: root, optional: false, root: true })
+  return { chain, hasReceiver: true }
+}
+
+function memberTokenMatches(token, chain, strict) {
+  const { names, optional, leadingDot } = token
+  const k = names.length
+  const m = chain.length
+  if (m < k || (leadingDot && m === k)) return false
+  for (let i = 0; i < k; i += 1) {
+    const link = chain[m - k + i]
+    if (link.name === null) return false
+    // As a substring of the dotted text: the last name may continue (`body.orgIds` holds `body.orgId`),
+    // the first name of a token without a leading `.` may start earlier (`xreq.query.orgId`).
+    if (i === k - 1) {
+      if (!link.name.startsWith(names[i])) return false
+      if (i === 0 && !leadingDot && !link.name.endsWith(names[0])) return false
+    } else if (i === 0 && !leadingDot) {
+      if (!link.name.endsWith(names[0])) return false
+    } else if (link.name !== names[i]) {
+      return false
+    }
+    if (i > 0) {
+      const wantOptional = optional[i - 1]
+      if (wantOptional && !link.optional) return false
+      if (strict && !wantOptional && link.optional) return false
     }
   }
+  return true
+}
+
+function isRequestShaped(ts, node, depth = 0) {
+  if (!node || depth > 64) return false
+  const expr = skipOuter(ts, node)
+  if (!expr) return false
+  if (ts.isAwaitExpression(expr)) return isRequestShaped(ts, expr.expression, depth + 1)
+  if (ts.isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+      return isRequestShaped(ts, expr.left, depth + 1) || isRequestShaped(ts, expr.right, depth + 1)
+    }
+    return false
+  }
+  if (ts.isConditionalExpression(expr)) return isRequestShaped(ts, expr.whenTrue, depth + 1) || isRequestShaped(ts, expr.whenFalse, depth + 1)
+  if (ts.isIdentifier(expr)) return REQUEST_ROOTS.includes(expr.text) || REQUEST_SEGMENTS.includes(expr.text)
+  if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
+    const name = memberName(ts, expr)
+    if (name !== null && REQUEST_SEGMENTS.includes(name)) return true
+    return isRequestShaped(ts, expr.expression, depth + 1)
+  }
+  if (ts.isCallExpression(expr)) return isRequestShaped(ts, expr.expression, depth + 1)
   return false
 }
 
-// name -> (line, index, lines) => boolean. Order is the pin order.
-export const FORMS = {
-  'bracket-orgId': (line) => /\[\s*(['"`])orgid\1\s*\]/i.test(line),
-  'destructured-orgId': destructuredOrgId,
-  'x-org-id-any-case': (line) => /x-org-id/i.test(line),
-  'x-tenant-id-any-case': (line) => /x-tenant-id/i.test(line),
-  attendanceOrgId: (line) => /attendanceorgid/i.test(line),
-  'parenthesized-request-orgId': parenthesizedRequestOrgId,
-}
-export const DISCOVERY_FORMS = ['bracket-orgId', 'destructured-orgId', 'x-org-id-any-case', 'x-tenant-id-any-case', 'parenthesized-request-orgId']
-
-// `a?.b` -> `a.b`, `a?.[k]` -> `a[k]`, `f?.(x)` -> `f(x)`; `?.5` (a conditional before a number) is kept.
-export function normalizeOptionalChaining(text) {
-  return text.replace(/\?\.(?=\s*[[(])/g, '').replace(/\?\.(?!\d)/g, '.')
+// A property key's text: identifier, string/numeric literal, or a computed literal key; null otherwise.
+function keyText(ts, node) {
+  if (!node) return null
+  if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) return node.text
+  if (isLiteralKey(ts, node)) return node.text
+  if (ts.isComputedPropertyName(node)) {
+    const inner = skipOuter(ts, node.expression)
+    return isLiteralKey(ts, inner) ? inner.text : null
+  }
+  return null
 }
 
-// ---- the lexer: splits every line into its code part and its comment part ----
+// ---- parsing and facts ----
 
-// Reserved words after which an expression (so a regex) starts.
-const EXPRESSION_KEYWORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'default', 'extends'])
-// Contextual words that are keywords or plain identifiers (CommonJS allows `await`, `yield`, `of` as names):
-// a `/` after them is undecidable.
-const CONTEXTUAL_KEYWORDS = new Set(['of', 'await', 'yield'])
-const CONTROL_KEYWORDS = new Set(['if', 'while', 'for', 'with'])
-const LINE_TERMINATORS = new Set(['\n', '\r', '\u2028', '\u2029'])
-const isIdentifierChar = (ch) => /[\w$#]/.test(ch) || (ch.charCodeAt(0) > 127 && !/\s/.test(ch) && ch !== '\ufeff')
+const ANALYSIS_CACHE = new Map()
+const ANALYSIS_CACHE_SIZE = 256
+
+function syntacticDiagnostics(ts, sourceFile) {
+  const host = {
+    getSourceFile: (name) => (name === sourceFile.fileName ? sourceFile : undefined),
+    getDefaultLibFileName: () => 'lib.d.ts',
+    writeFile: () => {},
+    getCurrentDirectory: () => '/',
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => '\n',
+    fileExists: (name) => name === sourceFile.fileName,
+    readFile: () => undefined,
+  }
+  const program = ts.createProgram({ rootNames: [sourceFile.fileName], options: { allowJs: true, noResolve: true, noLib: true, types: [] }, host })
+  const diagnostics = program.getSyntacticDiagnostics(sourceFile)
+  if (!Array.isArray(diagnostics)) throw new Error('the typescript diagnostics API returned no list')
+  return diagnostics
+}
 
 /**
- * Lexes JavaScript/TypeScript text. Returns {lines: [{code, comment}], uncertain}: one entry per
- * `\n`-separated line, where `code` is the line without its comments (each comment replaced by one
- * space) and `comment` the comment text (pieces joined by `\n`). Strings, templates (with `${}`
- * nesting) and regex literals are code. A `/` after a `}` that does not close a `${` is ambiguous
- * (regex or division): it is counted in `uncertain`, read as a regex, and from there to the end of
- * the text every comment counts as code. An unterminated string or regex on a line counts as uncertain
- * the same way. Throws when the text ends inside a block comment, a string, a template or `${`, or with
- * unbalanced brackets.
+ * Parses text and returns its facts for the given token spec:
+ *   tokenHits: token -> [line, ...] (one entry per node, cell matching)
+ *   sealHits:  seal token -> [{line, fn}] (strict matching)
+ *   forms:     form -> [line, ...]
+ *   specifiers: [{line, spec|null}] (require/import targets; null for a non-literal argument)
+ * Throws `<label> ...; failing closed` on a parse diagnostic.
  */
-export function lexText(text) {
-  const lines = []
-  let code = ''
-  let comment = ''
-  let uncertain = 0
-  let mode = 'code' // code | block | template | string
-  let quote = ''
-  let stringContinues = false
-  let regexAllowed = true // true | false | 'ambiguous'
-  let previousWord = null // the last significant token when it was a non-property identifier
-  let afterDot = false
-  let broken = false
-  const braces = [] // 'brace' | 'template'
-  const parens = [] // true when the paren follows if/while/for/with
-  const addComment = (piece) => {
-    if (uncertain > 0) {
-      code += piece
-      return
-    }
-    comment = comment === '' ? piece : `${comment}\n${piece}`
-    code += ' '
-  }
-  const significant = (allowsRegex, word = null) => {
-    regexAllowed = allowsRegex
-    previousWord = word
-    afterDot = false
-  }
-  let i = 0
-  const n = text.length
-  while (i < n) {
-    const ch = text[i]
-    if (ch === '\n') {
-      if (mode === 'string' && !stringContinues) {
-        uncertain += 1
-        mode = 'code'
-        significant(false)
-      }
-      stringContinues = false
-      lines.push({ code, comment })
-      code = ''
-      comment = ''
-      i += 1
-      continue
-    }
-    if (mode === 'block') {
-      const end = text.indexOf('*/', i)
-      const lineEnd = text.indexOf('\n', i)
-      const stop = lineEnd < 0 ? n : lineEnd
-      if (end >= 0 && end < stop) {
-        addComment(text.slice(i, end + 2))
-        i = end + 2
-        mode = 'code'
-      } else {
-        addComment(text.slice(i, stop))
-        i = stop
-      }
-      continue
-    }
-    if (mode === 'string') {
-      if (ch === '\\') {
-        if (text[i + 1] === '\n') {
-          code += ch
-          i += 1
-          stringContinues = true
-        } else {
-          code += text.slice(i, i + 2)
-          i += 2
-        }
-        continue
-      }
-      if (ch === '\r') {
-        uncertain += 1
-        mode = 'code'
-        significant(false)
-        code += ch
-        i += 1
-        continue
-      }
-      code += ch
-      i += 1
-      if (ch === quote) {
-        mode = 'code'
-        significant(false)
-      }
-      continue
-    }
-    if (mode === 'template') {
-      if (ch === '\\') {
-        const width = text[i + 1] === '\n' ? 1 : 2
-        code += text.slice(i, i + width)
-        i += width
-        continue
-      }
-      if (ch === '`') {
-        code += ch
-        i += 1
-        mode = 'code'
-        significant(false)
-        continue
-      }
-      if (ch === '$' && text[i + 1] === '{') {
-        code += '${'
-        i += 2
-        braces.push('template')
-        mode = 'code'
-        significant(true)
-        continue
-      }
-      code += ch
-      i += 1
-      continue
-    }
-    // mode === 'code'
-    if (/\s/.test(ch) || ch === '\ufeff') {
-      code += ch
-      i += 1
-      continue
-    }
-    if (ch === '/' && text[i + 1] === '/') {
-      let end = i + 2
-      while (end < n && !LINE_TERMINATORS.has(text[end])) end += 1
-      addComment(text.slice(i, end))
-      i = end
-      continue
-    }
-    if (ch === '/' && text[i + 1] === '*') {
-      const end = text.indexOf('*/', i + 2)
-      const lineEnd = text.indexOf('\n', i)
-      const stop = lineEnd < 0 ? n : lineEnd
-      if (end >= 0 && end < stop) {
-        addComment(text.slice(i, end + 2))
-        i = end + 2
-      } else {
-        addComment(text.slice(i, stop))
-        i = stop
-        mode = 'block'
-      }
-      continue
-    }
-    if (ch === '/') {
-      if (regexAllowed === 'ambiguous') uncertain += 1
-      if (regexAllowed) {
-        let j = i + 1
-        let inClass = false
-        let closed = false
-        while (j < n && !LINE_TERMINATORS.has(text[j])) {
-          const c = text[j]
-          if (c === '\\') {
-            j += LINE_TERMINATORS.has(text[j + 1]) ? 1 : 2
-            continue
-          }
-          if (inClass) {
-            if (c === ']') inClass = false
-          } else if (c === '[') {
-            inClass = true
-          } else if (c === '/') {
-            closed = true
-            j += 1
-            while (j < n && /[A-Za-z]/.test(text[j])) j += 1
-            break
-          }
-          j += 1
-        }
-        if (!closed && regexAllowed !== 'ambiguous') uncertain += 1
-        code += text.slice(i, j)
-        i = j
-        significant(false)
-        continue
-      }
-      code += ch
-      i += 1
-      significant(true)
-      continue
-    }
-    if (ch === '\'' || ch === '"') {
-      mode = 'string'
-      quote = ch
-      code += ch
-      i += 1
-      continue
-    }
-    if (ch === '`') {
-      mode = 'template'
-      code += ch
-      i += 1
-      continue
-    }
-    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(text[i + 1] ?? ''))) {
-      let j = i + 1
-      while (j < n && /[\w.]/.test(text[j])) j += 1
-      code += text.slice(i, j)
-      i = j
-      significant(false)
-      continue
-    }
-    if (isIdentifierChar(ch)) {
-      let j = i + 1
-      while (j < n && isIdentifierChar(text[j])) j += 1
-      const word = text.slice(i, j)
-      code += word
-      i = j
-      const property = afterDot
-      if (property) significant(false)
-      else if (word === 'await' && previousWord === 'for') significant('ambiguous', 'for') // `for await (`: still a control paren
-      else if (CONTEXTUAL_KEYWORDS.has(word)) significant('ambiguous', word)
-      else significant(EXPRESSION_KEYWORDS.has(word), word)
-      continue
-    }
-    // punctuators
-    const valueBefore = regexAllowed === false
-    code += ch
-    i += 1
-    if (ch === '!' && valueBefore && text[i] !== '=') {
-      // `value!` is a TypeScript non-null assertion (in JavaScript `!` after a value is only `!=`/`!==`):
-      // what follows is an operator, so a `/` is a division.
-      significant(false)
-      continue
-    }
-    if (ch === '.' || (ch === '?' && text[i] === '.' && !/[0-9]/.test(text[i + 1] ?? ''))) {
-      if (ch === '?') {
-        code += '.'
-        i += 1
-      }
-      regexAllowed = false
-      previousWord = null
-      afterDot = true
-      continue
-    }
-    if (ch === '(') {
-      parens.push(previousWord !== null && CONTROL_KEYWORDS.has(previousWord))
-      significant(true)
-    } else if (ch === ')') {
-      if (parens.length === 0) broken = true
-      significant(parens.pop() === true)
-    } else if (ch === '[') {
-      significant(true)
-    } else if (ch === ']') {
-      significant(false)
-    } else if (ch === '{') {
-      braces.push('brace')
-      significant(true)
-    } else if (ch === '}') {
-      if (braces.length === 0) broken = true
-      if (braces.pop() === 'template') {
-        mode = 'template'
-      } else {
-        significant('ambiguous')
-      }
-    } else if ((ch === '+' || ch === '-') && text[i] === ch) {
-      code += ch
-      i += 1
-      significant(false)
-    } else {
-      significant(true)
-    }
-  }
-  lines.push({ code, comment })
-  if (mode !== 'code' || braces.length > 0 || parens.length > 0 || broken) {
-    throw new Error('does not end in plain code (an unterminated block comment, string, template or `${`, or unbalanced brackets)')
-  }
-  return { lines, uncertain }
-}
-
-const LEX_CACHE = new Map()
-const LEX_CACHE_SIZE = 16
-
-// The lexed file, each line with its normalized code and comment parts; throws (fail closed) naming the file.
-export function lexFile(source, rel) {
-  const text = source.readText(rel)
-  const cached = LEX_CACHE.get(text)
+export function analyzeText(text, { kind = 'js', label = 'text', tokens = [], helperCalls = [] } = {}) {
+  const key = createHash('sha256').update(`${kind}\u0000${JSON.stringify(tokens)}\u0000${JSON.stringify(helperCalls)}\u0000${text}`).digest('hex')
+  const cached = ANALYSIS_CACHE.get(key)
   if (cached) return cached
-  let lexed
+  const ts = loadTypeScript()
+  const fileName = kind === 'ts' ? '/aoi-scan/file.ts' : '/aoi-scan/file.js'
+  const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, kind === 'ts' ? ts.ScriptKind.TS : ts.ScriptKind.JS)
+  let diagnostics
   try {
-    lexed = lexText(text)
+    diagnostics = syntacticDiagnostics(ts, sourceFile)
   } catch (error) {
-    throw new Error(`AOI ratchet: ${rel} ${error.message}; failing closed`)
+    throw new Error(`AOI ratchet: ${label} could not be checked for parse diagnostics (${error.message}); failing closed`)
   }
-  const result = {
-    uncertain: lexed.uncertain,
-    lines: lexed.lines.map(({ code, comment }) => ({
-      code,
-      comment,
-      codeNorm: normalizeOptionalChaining(code),
-      commentNorm: normalizeOptionalChaining(comment),
-    })),
+  if (diagnostics.length > 0) {
+    const first = diagnostics[0]
+    const line = typeof first.start === 'number' ? sourceFile.getLineAndCharacterOfPosition(first.start).line + 1 : 0
+    throw new Error(`AOI ratchet: ${label} has ${diagnostics.length} parse diagnostic(s), the first TS${first.code} at line ${line}; failing closed`)
   }
-  LEX_CACHE.set(text, result)
-  if (LEX_CACHE.size > LEX_CACHE_SIZE) LEX_CACHE.delete(LEX_CACHE.keys().next().value)
+  const result = collectFacts(ts, sourceFile, tokens, helperCalls)
+  ANALYSIS_CACHE.set(key, result)
+  if (ANALYSIS_CACHE.size > ANALYSIS_CACHE_SIZE) ANALYSIS_CACHE.delete(ANALYSIS_CACHE.keys().next().value)
   return result
 }
 
-// A source: the working tree, optionally overlaid in memory (path -> text, or null for a deletion).
-// Tests use the overlay to measure a mutated tree without touching any file.
-export function createSource(root, overlay = {}) {
-  if (root && typeof root === 'object' && typeof root.readText === 'function') return root
-  const readText = (rel) => {
-    if (Object.prototype.hasOwnProperty.call(overlay, rel)) {
-      if (overlay[rel] === null) throw new Error(`overlay deleted ${rel}`)
-      return overlay[rel].replace(/\r\n/g, '\n')
-    }
-    return readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n')
+function collectFacts(ts, sourceFile, tokenList, helperCalls) {
+  const lineOf = (node) => sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
+  const parsed = [...new Set([...tokenList, ...SEAL_TOKENS])].map((token) => ({ token, ...parseToken(token) }))
+  const byKind = (kind) => parsed.filter((entry) => entry.kind === kind)
+  const words = byKind('word')
+  const calls = byKind('call')
+  const members = byKind('member')
+  const literals = byKind('literal')
+  const headers = byKind('header')
+  const nullish = byKind('nullish')
+  const tokenHits = new Map(parsed.map((entry) => [entry.token, []]))
+  const sealHits = new Map(SEAL_TOKENS.map((token) => [token, []]))
+  const forms = Object.fromEntries(Object.keys(FORMS).map((form) => [form, []]))
+  const specifiers = []
+  const helperSet = new Set(helperCalls)
+  const functionStack = []
+  const hit = (token, line) => {
+    if (tokenList.includes(token)) tokenHits.get(token).push(line)
   }
-  const walk = (rel) => {
-    const out = []
-    for (const name of readdirSync(path.join(root, rel)).sort()) {
-      if (name === 'node_modules') continue
-      const child = `${rel}/${name}`
-      const stat = lstatSync(path.join(root, child))
-      if (stat.isSymbolicLink()) throw new Error(`AOI ratchet refuses a symbolic link inside a scan root: ${child}`)
-      if (stat.isDirectory()) out.push(...walk(child))
-      else out.push(child)
-    }
-    return out
+  const sealHit = (token, line) => {
+    if (sealHits.has(token)) sealHits.get(token).push({ line, fn: functionStack.length > 0 ? functionStack[functionStack.length - 1] : null })
   }
-  const files = (dir) => {
-    const set = new Set(walk(dir))
-    for (const [rel, text] of Object.entries(overlay)) {
-      if (!rel.startsWith(`${dir}/`) || rel.split('/').includes('node_modules')) continue
-      if (text === null) set.delete(rel)
-      else set.add(rel)
-    }
-    return [...set].sort()
+  const onLiteral = (value, line) => {
+    for (const entry of words) if (value === entry.name) { hit(entry.token, line); sealHit(entry.token, line) }
+    for (const entry of literals) if (value === entry.value) hit(entry.token, line)
+    for (const entry of headers) if (value.toLowerCase() === entry.value) hit(entry.token, line)
+    if (value.toLowerCase() === 'attendanceorgid') forms.attendanceOrgId.push(line)
   }
-  return { root, readText, files }
+  const isOrgHeader = (node) => {
+    const literal = skipOuter(ts, node)
+    return isLiteralKey(ts, literal) && ORG_HEADERS.includes(literal.text.toLowerCase())
+  }
+  const calleeName = (callee) => {
+    const target = skipOuter(ts, callee)
+    if (ts.isIdentifier(target)) return { name: target.text, node: target }
+    if (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) {
+      const name = memberName(ts, target)
+      return name === null ? null : { name, node: memberNameNode(ts, target), object: target.expression }
+    }
+    return null
+  }
+  // Destructuring keys: org words count as request-org-binding when the source is request-shaped;
+  // org header literals count as org-header-read whatever the source.
+  const walkBindingPattern = (pattern, requestShaped) => {
+    for (const element of pattern.elements) {
+      if (ts.isOmittedExpression(element)) continue
+      if (ts.isObjectBindingPattern(pattern)) {
+        const keyNode = element.propertyName ?? element.name
+        const keyValue = ts.isIdentifier(keyNode) || ts.isComputedPropertyName(keyNode) || isLiteralKey(ts, keyNode) ? keyText(ts, keyNode) : null
+        if (keyValue !== null) {
+          if (requestShaped && ORG_WORDS_LC.has(keyValue.toLowerCase())) forms['request-org-binding'].push(lineOf(keyNode))
+          if (ORG_HEADERS.includes(keyValue.toLowerCase())) forms['org-header-read'].push(lineOf(keyNode))
+        }
+      }
+      if (element.name && (ts.isObjectBindingPattern(element.name) || ts.isArrayBindingPattern(element.name))) walkBindingPattern(element.name, requestShaped)
+    }
+  }
+  const walkAssignmentPattern = (literal, requestShaped) => {
+    const target = skipOuter(ts, literal)
+    if (ts.isObjectLiteralExpression(target)) {
+      for (const property of target.properties) {
+        let keyNode = null
+        let value = null
+        if (ts.isShorthandPropertyAssignment(property)) keyNode = property.name
+        else if (ts.isPropertyAssignment(property)) {
+          keyNode = property.name
+          value = property.initializer
+        }
+        const keyValue = keyNode ? keyText(ts, keyNode) : null
+        if (keyValue !== null) {
+          if (requestShaped && ORG_WORDS_LC.has(keyValue.toLowerCase())) forms['request-org-binding'].push(lineOf(keyNode))
+          if (ORG_HEADERS.includes(keyValue.toLowerCase())) forms['org-header-read'].push(lineOf(keyNode))
+        }
+        if (value) {
+          const inner = skipOuter(ts, ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.EqualsToken ? value.left : value)
+          if (ts.isObjectLiteralExpression(inner) || ts.isArrayLiteralExpression(inner)) walkAssignmentPattern(inner, requestShaped)
+        }
+      }
+    } else if (ts.isArrayLiteralExpression(target)) {
+      for (const element of target.elements) {
+        const inner = skipOuter(ts, ts.isBinaryExpression(element) && element.operatorToken.kind === ts.SyntaxKind.EqualsToken ? element.left : element)
+        if (ts.isObjectLiteralExpression(inner) || ts.isArrayLiteralExpression(inner)) walkAssignmentPattern(inner, requestShaped)
+      }
+    }
+  }
+
+  const visit = (node) => {
+    let pushedFunction = false
+    if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) {
+      functionStack.push(node.name.text)
+      pushedFunction = true
+    }
+    if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {
+      const name = node.text
+      const line = lineOf(node)
+      for (const entry of words) if (name.includes(entry.name)) { hit(entry.token, line); sealHit(entry.token, line) }
+      if (name.toLowerCase().includes('attendanceorgid')) forms.attendanceOrgId.push(line)
+    } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      onLiteral(node.text, lineOf(node))
+    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const name = memberName(ts, node)
+      if (name !== null) {
+        const nameLine = lineOf(memberNameNode(ts, node))
+        const { chain } = chainOf(ts, node)
+        for (const entry of members) {
+          if (memberTokenMatches(entry, chain, false)) hit(entry.token, nameLine)
+          if (memberTokenMatches(entry, chain, true)) sealHit(entry.token, nameLine)
+        }
+        if (ORG_WORDS_LC.has(name.toLowerCase()) && isRequestShaped(ts, node.expression)) forms['request-org-member'].push(nameLine)
+      }
+      if (ts.isElementAccessExpression(node) && isOrgHeader(node.argumentExpression)) forms['org-header-read'].push(lineOf(node.argumentExpression))
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = skipOuter(ts, node.expression)
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) {
+        const arg = node.arguments[0] && skipOuter(ts, node.arguments[0])
+        specifiers.push({ line: lineOf(node), spec: arg && isLiteralKey(ts, arg) && !ts.isNumericLiteral(arg) ? arg.text : null })
+      }
+      const named = calleeName(node.expression)
+      if (named) {
+        const line = lineOf(named.node)
+        for (const entry of calls) if (named.name.endsWith(entry.name)) hit(entry.token, line)
+        let helper = helperSet.has(named.name) ? named.name : null
+        if (!helper && (named.name === 'call' || named.name === 'apply') && named.object) {
+          const inner = calleeName(named.object)
+          if (inner && helperSet.has(inner.name)) helper = inner.name
+        }
+        if (helper) forms['helper-call'].push(line)
+        if (named.object && HEADER_METHODS.includes(named.name) && node.arguments.length > 0 && isOrgHeader(node.arguments[0])) {
+          forms['org-header-read'].push(lineOf(node.arguments[0]))
+        }
+        const isRequire = (ts.isIdentifier(skipOuter(ts, node.expression)) && named.name === 'require')
+          || (named.name === 'require' && named.object && ts.isIdentifier(skipOuter(ts, named.object)) && skipOuter(ts, named.object).text === 'module')
+        if (isRequire) {
+          const arg = node.arguments[0] && skipOuter(ts, node.arguments[0])
+          specifiers.push({ line: lineOf(node), spec: node.arguments.length === 1 && arg && isLiteralKey(ts, arg) && !ts.isNumericLiteral(arg) ? arg.text : null })
+        }
+      }
+    }
+    if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isMethodDeclaration(node)) && node.name) {
+      const name = keyText(ts, node.name)
+      if (name !== null) for (const entry of calls) if (name.endsWith(entry.name)) hit(entry.token, lineOf(node.name))
+    }
+    if (ts.isBinaryExpression(node)) {
+      const op = node.operatorToken.kind
+      if (op === ts.SyntaxKind.QuestionQuestionToken && nullish.length > 0) {
+        const left = skipOuter(ts, node.left)
+        const name = ts.isIdentifier(left) ? left.text : (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) ? memberName(ts, left) : null
+        const nameNode = ts.isIdentifier(left) ? left : (name !== null ? memberNameNode(ts, left) : null)
+        if (name !== null) for (const entry of nullish) if (name.endsWith(entry.name)) hit(entry.token, lineOf(nameNode))
+      }
+      if (op === ts.SyntaxKind.EqualsToken) {
+        const left = skipOuter(ts, node.left)
+        if (ts.isObjectLiteralExpression(left) || ts.isArrayLiteralExpression(left)) walkAssignmentPattern(left, isRequestShaped(ts, node.right))
+      }
+    }
+    if (ts.isVariableDeclaration(node) && (ts.isObjectBindingPattern(node.name) || ts.isArrayBindingPattern(node.name))) {
+      let source = node.initializer
+      const list = node.parent
+      const statement = list && list.parent
+      if (!source && statement && (ts.isForOfStatement(statement) || ts.isForInStatement(statement)) && statement.initializer === list) {
+        source = ts.isForOfStatement(statement) ? statement.expression : null
+      }
+      walkBindingPattern(node.name, !!source && isRequestShaped(ts, source))
+    }
+    if (ts.isForOfStatement(node)) {
+      const init = skipOuter(ts, node.initializer)
+      if (init && (ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init))) walkAssignmentPattern(init, isRequestShaped(ts, node.expression))
+    }
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+      const spec = skipOuter(ts, node.moduleSpecifier)
+      specifiers.push({ line: lineOf(node), spec: ts.isStringLiteral(spec) ? spec.text : null })
+    }
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      const spec = node.moduleReference.expression
+      specifiers.push({ line: lineOf(node), spec: spec && ts.isStringLiteral(spec) ? spec.text : null })
+    }
+    ts.forEachChild(node, visit)
+    if (pushedFunction) functionStack.pop()
+  }
+  visit(sourceFile)
+  return { tokenHits, sealHits, forms, specifiers }
 }
 
-// Raw lines containing the token, comments included and no lexing (the unit test uses it to show the
-// literal tokens alone miss the form spellings); the cells use countTokenLines.
+// name -> (facts) => occurrences. Order is the pin order.
+export const FORMS = {
+  'request-org-member': (facts) => facts.forms['request-org-member'].length,
+  'request-org-binding': (facts) => facts.forms['request-org-binding'].length,
+  'org-header-read': (facts) => facts.forms['org-header-read'].length,
+  'helper-call': (facts) => facts.forms['helper-call'].length,
+  attendanceOrgId: (facts) => facts.forms.attendanceOrgId.length,
+}
+export const DISCOVERY_FORMS = ['request-org-member', 'request-org-binding', 'org-header-read', 'helper-call']
+
+/** Occurrences of one form in a JavaScript text (fixtures). `tokens` supplies helperCalls. */
+export function countForm(text, form, tokens = {}) {
+  const detector = FORMS[form]
+  if (!detector) throw new Error(`unknown form ${form}`)
+  return detector(analyzeText(text.replace(/\r\n/g, '\n'), { kind: 'js', label: 'text', helperCalls: tokens.helperCalls ?? [] }))
+}
+
+/** Occurrences of one token in a JavaScript text, by its syntax-node meaning. */
+export function countToken(text, token) {
+  return analyzeText(text.replace(/\r\n/g, '\n'), { kind: 'js', label: 'text', tokens: [token] }).tokenHits.get(token).length
+}
+
+// Raw lines containing the token, comments and strings included, no parsing (the unit test uses it to
+// show the literal tokens alone miss the form spellings).
 export function countLines(text, token) {
   let count = 0
   for (const line of text.split('\n')) if (line.includes(token)) count += 1
   return count
 }
 
-// Lines whose code part carries the token (raw, or after the `?.` normalization), and lines whose
-// comment part does; a line can count in both.
-function countTokenLines(lexed, token) {
-  let code = 0
-  let comment = 0
-  for (const line of lexed.lines) {
-    if (line.code.includes(token) || line.codeNorm.includes(token)) code += 1
-    if (line.comment.includes(token) || line.commentNorm.includes(token)) comment += 1
+// `a?.b` -> `a.b`, `a?.[k]` -> `a[k]`, `f?.(x)` -> `f(x)`; `?.5` (a conditional before a number) is kept.
+export function normalizeOptionalChaining(text) {
+  return text.replace(/\?\.(?=\s*[[(])/g, '').replace(/\?\.(?!\d)/g, '.')
+}
+
+// ---- the source: tracked files, optionally overlaid in memory ----
+
+function gitListing(root) {
+  let out
+  try {
+    out = execFileSync('git', ['ls-files', '-s', '-z'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 })
+  } catch {
+    throw new Error('AOI ratchet: git ls-files failed; failing closed')
   }
-  return { code, comment }
+  const listing = new Map()
+  for (const entry of out.split('\0')) {
+    if (entry === '') continue
+    const tab = entry.indexOf('\t')
+    const [mode] = entry.slice(0, tab).split(' ')
+    listing.set(entry.slice(tab + 1), mode)
+  }
+  return listing
 }
 
-function countFormLexed(lexed, form) {
-  const detector = FORMS[form]
-  if (!detector) throw new Error(`unknown form ${form}`)
-  const lines = lexed.lines.map((line) => line.codeNorm)
-  let count = 0
-  lines.forEach((line, index) => { if (line.trim() !== '' && detector(line, index, lines)) count += 1 })
-  return count
+// A source: the tracked files of the working tree (git ls-files), optionally overlaid in memory (path ->
+// text, or null for a deletion). Tests use the overlay to measure a mutated tree without touching any file.
+export function createSource(root, overlay = {}) {
+  if (root && typeof root === 'object' && typeof root.readText === 'function') return root
+  let listing = null
+  const tracked = () => {
+    if (listing === null) listing = gitListing(root)
+    return listing
+  }
+  const inOverlay = (rel) => Object.prototype.hasOwnProperty.call(overlay, rel)
+  const onDisk = (rel) => {
+    try {
+      const stat = lstatSync(path.join(root, rel))
+      if (stat.isSymbolicLink()) throw new Error(`AOI ratchet refuses a symbolic link inside a scan root: ${rel}`)
+      return stat.isFile()
+    } catch (error) {
+      if (String(error.message).startsWith('AOI ratchet')) throw error
+      return false
+    }
+  }
+  const checkMode = (rel) => {
+    const mode = tracked().get(rel)
+    if (mode === '120000') throw new Error(`AOI ratchet refuses a symbolic link inside a scan root: ${rel}`)
+    if (mode === '160000') throw new Error(`AOI ratchet refuses a submodule inside a scan root: ${rel}`)
+  }
+  const exists = (rel) => {
+    if (inOverlay(rel)) return overlay[rel] !== null
+    if (!tracked().has(rel)) return false
+    checkMode(rel)
+    return onDisk(rel)
+  }
+  const readText = (rel) => {
+    if (inOverlay(rel)) {
+      if (overlay[rel] === null) throw new Error(`overlay deleted ${rel}`)
+      return overlay[rel].replace(/\r\n/g, '\n')
+    }
+    return readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n')
+  }
+  const files = (dir) => {
+    const prefix = `${dir}/`
+    const set = new Set()
+    for (const rel of tracked().keys()) {
+      if (!rel.startsWith(prefix)) continue
+      checkMode(rel)
+      if (onDisk(rel)) set.add(rel)
+    }
+    for (const [rel, text] of Object.entries(overlay)) {
+      if (!rel.startsWith(prefix)) continue
+      if (text === null) set.delete(rel)
+      else set.add(rel)
+    }
+    return [...set].sort()
+  }
+  return { root, readText, files, exists }
 }
 
-export function countForm(text, form) {
-  return countFormLexed(lexFile(createSource(null, { text }), 'text'), form)
-}
+// ---- file sets ----
 
-// For each line, true when its code part is not blank (the lexer decides what is a comment).
-export function codeMask(lines) {
-  return lexText(lines.join('\n')).lines.map((line) => line.code.trim() !== '')
-}
-
-// Every file under the plugin (any extension: Node requires an unknown extension as CommonJS).
+// Every tracked file under the plugin (any extension), minus the waived exclusions.
 export function listPluginFiles(rootOrSource, exclusions = []) {
   const source = createSource(rootOrSource)
   return source.files(PLUGIN_DIR).filter((rel) => !exclusions.includes(rel))
 }
 
-export function pluginGroupFiles(rootOrSource, group, exclusions = []) {
-  const all = listPluginFiles(rootOrSource, exclusions)
-  if (group === 'ix') return all.filter((rel) => rel === PLUGIN_INDEX)
-  if (group === 'lib') return all.filter((rel) => rel.startsWith(`${PLUGIN_LIB_DIR}/`))
-  if (group === 'rest') return all.filter((rel) => rel !== PLUGIN_INDEX && !rel.startsWith(`${PLUGIN_LIB_DIR}/`))
-  throw new Error(`unknown plugin group ${group}`)
+const groupOf = (rel) => {
+  if (rel === PLUGIN_INDEX) return 'ix'
+  if (rel.startsWith(`${PLUGIN_LIB_DIR}/`)) return 'lib'
+  return 'rest'
+}
+
+const RESOLVE_SUFFIXES = ['', '.js', '.json', '.node', '.cjs', '.mjs', '/index.js', '/index.json', '/index.node', '/index.cjs', '/index.mjs']
+
+function resolveTarget(source, fromRel, spec) {
+  let base
+  if (spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..') {
+    base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), spec))
+  } else if (spec.startsWith('/') || /^[A-Za-z]:[\\/]/.test(spec) || spec.startsWith('file:')) {
+    let absolute = spec.startsWith('file:') ? fileURLToPath(spec) : spec
+    if (!source.root) return null
+    base = path.relative(source.root, absolute).split(path.sep).join('/')
+  } else {
+    return undefined // bare specifier: a package, not scanned
+  }
+  if (base.startsWith('../') || base === '..' || path.posix.isAbsolute(base)) return null
+  for (const suffix of RESOLVE_SUFFIXES) {
+    const candidate = path.posix.normalize(`${base}${suffix}`)
+    if (source.exists(candidate)) return candidate
+  }
+  return null
+}
+
+const SCAN_CACHE = new WeakMap()
+
+/**
+ * The plugin scan: every tracked plugin script plus the transitive require/import targets, each with
+ * its group ({rel -> group}). Throws (fail closed) on a non-literal or unresolvable target, a file that
+ * does not parse, a tracked file of an unknown kind or a JSON file that does not parse.
+ */
+export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
+  const source = createSource(rootOrSource)
+  const spec = { tokens: allTokens(tokens), helperCalls: tokens.helperCalls ?? [] }
+  const key = JSON.stringify([exclusions, spec])
+  let perSource = SCAN_CACHE.get(source)
+  if (!perSource) {
+    perSource = new Map()
+    SCAN_CACHE.set(source, perSource)
+  }
+  if (perSource.has(key)) return perSource.get(key)
+  const listed = listPluginFiles(source, exclusions)
+  const scripts = new Map()
+  const json = new Set()
+  const queue = listed.filter((rel) => SCRIPT_EXTENSION.test(rel))
+  for (const rel of queue) scripts.set(rel, groupOf(rel))
+  const checkJson = (rel) => {
+    if (json.has(rel)) return
+    try {
+      JSON.parse(source.readText(rel))
+    } catch {
+      throw new Error(`AOI ratchet: ${rel} is JSON inside the plugin scan and does not parse; failing closed`)
+    }
+    json.add(rel)
+  }
+  for (let index = 0; index < queue.length; index += 1) {
+    const rel = queue[index]
+    const facts = analyzeFile(source, rel, 'js', spec)
+    for (const { line, spec: target } of facts.specifiers) {
+      if (target === null) throw new Error(`AOI ratchet: ${rel}:${line} requires or imports a non-literal target; failing closed`)
+      const resolved = resolveTarget(source, rel, target)
+      if (resolved === undefined) continue
+      if (resolved === null) throw new Error(`AOI ratchet: ${rel}:${line} requires a relative or absolute target that is not a tracked file; failing closed`)
+      if (exclusions.includes(resolved)) continue
+      if (resolved.endsWith('.json')) {
+        checkJson(resolved)
+        continue
+      }
+      if (resolved.endsWith('.node')) throw new Error(`AOI ratchet: ${rel}:${line} requires a binary addon, which cannot be parsed; failing closed`)
+      if (!scripts.has(resolved)) {
+        scripts.set(resolved, resolved.startsWith(`${PLUGIN_DIR}/`) ? groupOf(resolved) : 'rest')
+        queue.push(resolved)
+      }
+    }
+  }
+  for (const rel of listed) {
+    if (scripts.has(rel) || json.has(rel)) continue
+    if (rel.endsWith('.json')) {
+      checkJson(rel)
+      continue
+    }
+    throw new Error(`AOI ratchet: ${rel} is tracked inside the plugin but is neither a script (.js, .cjs, .mjs), JSON, nor a require/import target; require it, or add it to exclusions with a waiver; failing closed`)
+  }
+  const result = new Map([...scripts.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+  perSource.set(key, result)
+  return result
+}
+
+export function pluginGroupFiles(rootOrSource, group, exclusions = [], tokens = {}) {
+  if (!PLUGIN_GROUPS.includes(group)) throw new Error(`unknown plugin group ${group}`)
+  return [...scanPlugin(rootOrSource, exclusions, tokens).entries()].filter(([, g]) => g === group).map(([rel]) => rel)
 }
 
 export function listCoreFiles(rootOrSource) {
@@ -606,79 +753,86 @@ export function listCoreFiles(rootOrSource) {
 }
 
 const coreKey = (rel) => rel.slice(CORE_SRC_DIR.length + 1)
+const coreKind = (rel) => (rel.endsWith('.ts') ? 'ts' : 'js')
 
-export function discoverCoreFiles(rootOrSource, discoveryTokens, discoveryForms = []) {
+function allTokens(tokens) {
+  return [...new Set([...(tokens.plugin ?? []), ...(tokens.core ?? []), ...(tokens.coreExtra ?? []), ...(tokens.discovery ?? [])])]
+}
+
+function analyzeFile(source, rel, kind, spec) {
+  return analyzeText(source.readText(rel), { kind, label: rel, tokens: spec.tokens, helperCalls: spec.helperCalls })
+}
+
+export function discoverCoreFiles(rootOrSource, discoveryTokens, discoveryForms = [], tokens = {}) {
   const source = createSource(rootOrSource)
+  const spec = { tokens: allTokens({ ...tokens, discovery: discoveryTokens }), helperCalls: tokens.helperCalls ?? [] }
   return listCoreFiles(source)
     .filter((rel) => {
       const text = source.readText(rel)
       if (!text.includes('attendance_')) return false
       const normalized = normalizeOptionalChaining(text)
-      return discoveryTokens.some((token) => text.includes(token) || normalized.includes(token))
-        || discoveryForms.some((form) => countFormLexed(lexFile(source, rel), form) > 0)
+      if (discoveryTokens.some((token) => text.includes(token) || normalized.includes(token))) return true
+      const facts = analyzeFile(source, rel, coreKind(rel), spec)
+      return discoveryTokens.some((token) => facts.tokenHits.get(token).length > 0)
+        || discoveryForms.some((form) => FORMS[form](facts) > 0)
     })
     .map(coreKey)
     .sort()
 }
 
-// [codeRow, commentRow] over lexed files.
-function countRows(lexedFiles, tokens, { keepZero }) {
-  const code = {}
-  const comment = {}
+function countRow(factsList, tokens, { keepZero }) {
+  const row = {}
   for (const token of tokens) {
-    let codeCount = 0
-    let commentCount = 0
-    for (const lexed of lexedFiles) {
-      const counts = countTokenLines(lexed, token)
-      codeCount += counts.code
-      commentCount += counts.comment
-    }
-    if (keepZero || codeCount > 0) code[token] = codeCount
-    if (keepZero || commentCount > 0) comment[token] = commentCount
+    const count = factsList.reduce((sum, facts) => sum + facts.tokenHits.get(token).length, 0)
+    if (keepZero || count > 0) row[token] = count
   }
-  return [code, comment]
+  return row
 }
 
-function countFormRow(lexedFiles, forms, { keepZero }) {
+function countFormRow(factsList, forms, { keepZero }) {
   const row = {}
   for (const form of forms) {
-    const count = lexedFiles.reduce((sum, lexed) => sum + countFormLexed(lexed, form), 0)
+    const detector = FORMS[form]
+    if (!detector) throw new Error(`AOI ratchet: unknown form ${form}; failing closed`)
+    const count = factsList.reduce((sum, facts) => sum + detector(facts), 0)
     if (keepZero || count > 0) row[form] = count
   }
   return row
 }
 
-// Lines whose code part carries any of the six seal tokens (raw spelling: the list names both `?.` and `.`).
-export function sealLines(rootOrSource, group, exclusions = []) {
+// The seal lines of a group: lines holding a seal token node (strict matching), with the tokens and
+// the innermost named function around them.
+export function sealLines(rootOrSource, group, exclusions = [], tokens = {}) {
   const source = createSource(rootOrSource)
+  const spec = { tokens: allTokens(tokens), helperCalls: tokens.helperCalls ?? [] }
   const out = []
-  for (const file of pluginGroupFiles(source, group, exclusions)) {
+  for (const file of pluginGroupFiles(source, group, exclusions, tokens)) {
     const raw = source.readText(file).split('\n')
-    const lexed = lexFile(source, file)
-    const codeLines = lexed.lines.map((line) => line.code)
-    lexed.lines.forEach((line, index) => {
-      const tokens = SEAL_TOKENS.filter((token) => line.code.includes(token))
-      if (tokens.length > 0) out.push({ file, line: index + 1, text: raw[index].trim(), tokens, lines: codeLines })
-    })
+    const facts = analyzeFile(source, file, 'js', spec)
+    const byLine = new Map()
+    for (const token of SEAL_TOKENS) {
+      for (const { line, fn } of facts.sealHits.get(token)) {
+        const entry = byLine.get(line) ?? { tokens: new Set(), fn }
+        entry.tokens.add(token)
+        byLine.set(line, entry)
+      }
+    }
+    for (const line of [...byLine.keys()].sort((a, b) => a - b)) {
+      const entry = byLine.get(line)
+      out.push({ file, line, text: raw[line - 1].trim(), tokens: SEAL_TOKENS.filter((token) => entry.tokens.has(token)), fn: entry.fn })
+    }
   }
   return out
 }
 
-function enclosingFunction(lines, lineNumber) {
-  for (let i = lineNumber - 1; i >= 0; i -= 1) {
-    const match = /^\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/.exec(lines[i])
-    if (match) return match[1]
-  }
-  return null
-}
-
 // Anchors each `stays` entry to the source and counts, per token and group, the lines that must go.
-export function measureSeal(rootOrSource, seal, exclusions = []) {
+// `tokens` (the pin tokens) only shapes the plugin scan cache; the seal tokens are fixed.
+export function measureSeal(rootOrSource, seal, exclusions = [], tokens = {}) {
   const source = createSource(rootOrSource)
   const problems = []
   const goes = {}
   for (const group of PLUGIN_GROUPS) {
-    const lines = sealLines(source, group, exclusions)
+    const lines = sealLines(source, group, exclusions, tokens)
     const claimed = new Set()
     for (const entry of seal.stays.filter((stay) => stay.group === group)) {
       const matches = lines.filter((line) => line.file === entry.file && line.text === entry.text)
@@ -688,12 +842,12 @@ export function measureSeal(rootOrSource, seal, exclusions = []) {
         continue
       }
       for (const match of matches) {
-        if (entry.function && enclosingFunction(match.lines, match.line) !== entry.function) {
+        if (entry.function && match.fn !== entry.function) {
           problems.push(`seal stays entry ${entry.file}:${match.line} is not inside function ${entry.function}`)
         }
-        const tokens = [...match.tokens].sort()
-        if (JSON.stringify(tokens) !== JSON.stringify([...entry.tokens].sort())) {
-          problems.push(`seal stays entry ${entry.file}:${match.line} carries tokens ${tokens.join(', ')}, pinned ${entry.tokens.join(', ')}`)
+        const found = [...match.tokens].sort()
+        if (JSON.stringify(found) !== JSON.stringify([...entry.tokens].sort())) {
+          problems.push(`seal stays entry ${entry.file}:${match.line} carries tokens ${found.join(', ')}, pinned ${entry.tokens.join(', ')}`)
         }
         claimed.add(`${match.file}:${match.line}`)
       }
@@ -709,46 +863,37 @@ export function measureSeal(rootOrSource, seal, exclusions = []) {
   return { goes, problems }
 }
 
-export const LEXER_ROWS = [...PLUGIN_GROUPS, 'core']
-
 export function measure(rootOrSource, tokens, exclusions = []) {
   const source = createSource(rootOrSource)
-  const discovery = discoverCoreFiles(source, tokens.discovery, tokens.discoveryForms ?? [])
+  const spec = { tokens: allTokens(tokens), helperCalls: tokens.helperCalls ?? [] }
+  const discovery = discoverCoreFiles(source, tokens.discovery, tokens.discoveryForms ?? [], tokens)
   const plugin = {}
-  const pluginComments = {}
   const forms = {}
-  const lexer = {}
   for (const group of PLUGIN_GROUPS) {
-    const lexedFiles = pluginGroupFiles(source, group, exclusions).map((rel) => lexFile(source, rel))
-    ;[plugin[group], pluginComments[group]] = countRows(lexedFiles, tokens.plugin, { keepZero: true })
-    forms[group] = countFormRow(lexedFiles, tokens.forms ?? [], { keepZero: true })
-    lexer[group] = lexedFiles.reduce((sum, lexed) => sum + lexed.uncertain, 0)
+    const factsList = pluginGroupFiles(source, group, exclusions, tokens).map((rel) => analyzeFile(source, rel, 'js', spec))
+    plugin[group] = countRow(factsList, tokens.plugin, { keepZero: true })
+    forms[group] = countFormRow(factsList, tokens.forms ?? [], { keepZero: true })
   }
   const core = {}
-  const coreComments = {}
   const coreExtra = {}
-  const coreExtraComments = {}
   const coreForms = {}
-  lexer.core = 0
   for (const key of discovery) {
-    const lexed = lexFile(source, `${CORE_SRC_DIR}/${key}`)
-    ;[core[key], coreComments[key]] = countRows([lexed], tokens.core, { keepZero: false })
-    ;[coreExtra[key], coreExtraComments[key]] = countRows([lexed], tokens.coreExtra, { keepZero: false })
-    coreForms[key] = countFormRow([lexed], tokens.forms ?? [], { keepZero: false })
-    lexer.core += lexed.uncertain
+    const rel = `${CORE_SRC_DIR}/${key}`
+    const facts = [analyzeFile(source, rel, coreKind(rel), spec)]
+    core[key] = countRow(facts, tokens.core, { keepZero: false })
+    coreExtra[key] = countRow(facts, tokens.coreExtra, { keepZero: false })
+    coreForms[key] = countFormRow(facts, tokens.forms ?? [], { keepZero: false })
   }
-  return { plugin, pluginComments, forms, lexer, core, coreComments, coreExtra, coreExtraComments, coreForms, discovery }
+  return { plugin, forms, core, coreExtra, coreForms, discovery }
 }
 
-// Code cells as a flat map "<table>|<row>|<token>" -> count (absent rows/tokens read as 0 when listed).
-// The comment tables (pluginComments, coreComments, coreExtraComments) are not cells: never compared.
+// Cells as a flat map "<table>|<row>|<token>" -> count (absent rows/tokens read as 0 when listed).
 function flatten(measured, tokens) {
   const cells = new Map()
   for (const group of PLUGIN_GROUPS) {
     for (const token of tokens.plugin ?? []) cells.set(`plugin.${group}|${token}`, measured.plugin?.[group]?.[token] ?? 0)
     for (const form of tokens.forms ?? []) cells.set(`forms.${group}|${form}`, measured.forms?.[group]?.[form] ?? 0)
   }
-  for (const row of LEXER_ROWS) cells.set(`lexer|${row}`, measured.lexer?.[row] ?? 0)
   for (const [table, list] of [['core', 'core'], ['coreExtra', 'coreExtra'], ['coreForms', 'forms']]) {
     for (const [file, row] of Object.entries(measured[table] ?? {})) {
       for (const token of tokens[list] ?? []) cells.set(`${table}|${file}|${token}`, row[token] ?? 0)
@@ -768,6 +913,8 @@ function findWaiver(waivers, cell, from, to) {
 
 const stayKey = (stay) => JSON.stringify([stay.group, stay.file, stay.text, stay.function ?? null, [...(stay.tokens ?? [])].sort()])
 
+export const TOKEN_TABLES = ['plugin', 'core', 'coreExtra', 'discovery', 'forms', 'discoveryForms', 'helperCalls']
+
 /**
  * Compares what HEAD measures with the pins at the merge base. Rises, removals, discovery and
  * exclusion additions need a waiver; seal distances never rise; new seal targets need a seal waiver.
@@ -776,7 +923,7 @@ const stayKey = (stay) => JSON.stringify([stay.group, stay.file, stay.text, stay
 export function compareWithBase({ basePins, headPins, measured, sealGoes, sealSource }) {
   const violations = []
   const waivers = headPins.waivers ?? []
-  for (const table of ['plugin', 'core', 'coreExtra', 'discovery', 'forms', 'discoveryForms']) {
+  for (const table of TOKEN_TABLES) {
     for (const token of basePins.tokens?.[table] ?? []) {
       if (!(headPins.tokens?.[table] ?? []).includes(token)) {
         const cell = `tokens|${table}|${token}`
@@ -830,7 +977,7 @@ export function compareWithBase({ basePins, headPins, measured, sealGoes, sealSo
       continue
     }
     const anchored = sealSource
-      && PLUGIN_GROUPS.some((group) => sealLines(sealSource, group, headPins.exclusions ?? [])
+      && PLUGIN_GROUPS.some((group) => sealLines(sealSource, group, headPins.exclusions ?? [], headPins.tokens ?? {})
         .some((line) => line.file === waiver.file && line.text === waiver.text))
     if (!anchored) violations.push(`seal waiver not anchored to a code line: ${label}`)
   }
@@ -841,37 +988,31 @@ export function readPinsFile(root) {
   return JSON.parse(readFileSync(path.join(root, PINS_PATH), 'utf8').replace(/\r\n/g, '\n'))
 }
 
-// Differences between the pin file and what the source measures (the unit test's exact check).
-// `comments: false` (what compare uses) skips the informational comment tables.
-export function diffPins(pins, measured, sealGoes, { comments = true } = {}) {
+// Differences between the pin file and what the source measures (the unit test's exact check and
+// compare's staleness check). The fourth argument of schema 3 ({comments}) is accepted and ignored.
+export function diffPins(pins, measured, sealGoes) {
   const differences = []
   const expect = (label, pinned, actual) => {
     if (JSON.stringify(pinned) !== JSON.stringify(actual)) differences.push(`${label}: pinned ${JSON.stringify(pinned)}, measured ${JSON.stringify(actual)}`)
   }
   for (const group of PLUGIN_GROUPS) {
     expect(`plugin.${group}`, pins.plugin?.[group] ?? null, measured.plugin[group])
-    if (comments) expect(`pluginComments.${group}`, pins.pluginComments?.[group] ?? null, measured.pluginComments[group])
     expect(`forms.${group}`, pins.forms?.[group] ?? null, measured.forms[group])
   }
-  expect('lexer', pins.lexer ?? null, measured.lexer)
   expect('discovery', pins.discovery, measured.discovery)
   const files = new Set([...Object.keys(pins.core ?? {}), ...Object.keys(measured.core)])
   for (const file of [...files].sort()) {
     expect(`core|${file}`, pins.core?.[file] ?? null, measured.core[file] ?? null)
     expect(`coreExtra|${file}`, pins.coreExtra?.[file] ?? null, measured.coreExtra[file] ?? null)
     expect(`coreForms|${file}`, pins.coreForms?.[file] ?? null, measured.coreForms[file] ?? null)
-    if (comments) {
-      expect(`coreComments|${file}`, pins.coreComments?.[file] ?? null, measured.coreComments[file] ?? null)
-      expect(`coreExtraComments|${file}`, pins.coreExtraComments?.[file] ?? null, measured.coreExtraComments[file] ?? null)
-    }
   }
   if (sealGoes) expect('seal.goes', pins.seal?.goes ?? null, sealGoes)
   return differences
 }
 
 const PIN_KEY_ORDER = [
-  'schema', 'source', 'rules', 'tokens', 'exclusions', 'plugin', 'pluginComments', 'forms', 'lexer',
-  'core', 'coreComments', 'coreExtra', 'coreExtraComments', 'coreForms', 'discovery', 'seal', 'waivers', 'sealWaivers',
+  'schema', 'source', 'rules', 'tokens', 'exclusions', 'plugin', 'forms',
+  'core', 'coreExtra', 'coreForms', 'discovery', 'seal', 'waivers', 'sealWaivers',
 ]
 
 // The pin file with its measured parts replaced; schema, tokens, rules, stays, waivers and exclusions kept.
@@ -879,21 +1020,18 @@ export function buildPins(rootOrSource, pins) {
   const source = createSource(rootOrSource)
   const exclusions = pins.exclusions ?? []
   const measured = measure(source, pins.tokens, exclusions)
-  const seal = measureSeal(source, pins.seal, exclusions)
+  const seal = measureSeal(source, pins.seal, exclusions, pins.tokens)
   const next = {
     ...pins,
     plugin: measured.plugin,
-    pluginComments: measured.pluginComments,
     forms: measured.forms,
-    lexer: measured.lexer,
     core: measured.core,
-    coreComments: measured.coreComments,
     coreExtra: measured.coreExtra,
-    coreExtraComments: measured.coreExtraComments,
     coreForms: measured.coreForms,
     discovery: measured.discovery,
     seal: { ...pins.seal, goes: seal.goes },
   }
+  for (const key of OBSOLETE_PIN_KEYS) delete next[key]
   const ordered = {}
   for (const key of PIN_KEY_ORDER) if (key in next) ordered[key] = next[key]
   for (const key of Object.keys(next)) if (!(key in ordered)) ordered[key] = next[key]
@@ -948,6 +1086,7 @@ export function readBasePins(treeish, git) {
 /**
  * What `compare` checks once the base is read: the HEAD pins equal the source, the seal stays are
  * anchored, and (unless the base has no pin file) the base comparison. `base` is readBasePins output.
+ * Throws (the CLI turns it into exit 1) when typescript is missing or a scanned file fails closed.
  */
 export function evaluate({ source, headPins, base }) {
   if (base.status === 'error') return { problems: [`cannot read the base pin file: ${base.reason}`], bootstrap: false }
@@ -962,15 +1101,15 @@ export function evaluate({ source, headPins, base }) {
   if (headPins.schema !== PIN_SCHEMA) problems.push(`the HEAD pin file has schema ${schemaLabel(headPins.schema)}; this ratchet reads schema ${PIN_SCHEMA}`)
   const exclusions = headPins.exclusions ?? []
   const measured = measure(source, headPins.tokens, exclusions)
-  const seal = measureSeal(source, headPins.seal, exclusions)
-  const stale = diffPins(headPins, measured, seal.goes, { comments: false })
+  const seal = measureSeal(source, headPins.seal, exclusions, headPins.tokens)
+  const stale = diffPins(headPins, measured, seal.goes)
   problems.push(...seal.problems, ...stale.map((line) => `pin file out of date: ${line}`))
   if (base.status === 'absent') return { problems, bootstrap: true }
   problems.push(...compareWithBase({ basePins: base.pins, headPins, measured, sealGoes: seal.goes, sealSource: source }))
   return { problems, bootstrap: false }
 }
 
-function main(argv) {
+function run(argv) {
   const command = argv[0]
   const root = defaultGit(process.cwd())(['rev-parse', '--show-toplevel'])
   const git = defaultGit(root)
@@ -978,18 +1117,12 @@ function main(argv) {
   const exclusions = headPins.exclusions ?? []
   if (command === 'measure') {
     const measured = measure(root, headPins.tokens, exclusions)
-    const seal = measureSeal(root, headPins.seal, exclusions)
+    const seal = measureSeal(root, headPins.seal, exclusions, headPins.tokens)
     process.stdout.write(`${JSON.stringify({ ...measured, seal: { goes: seal.goes, problems: seal.problems } }, null, 2)}\n`)
     return 0
   }
   if (command === 'pin') {
-    let text
-    try {
-      text = renderPins(root, headPins)
-    } catch (error) {
-      process.stderr.write(`AOI ratchet: ${error.message}\n`)
-      return 1
-    }
+    const text = renderPins(root, headPins)
     writeFileSync(path.join(root, PINS_PATH), text)
     process.stdout.write(`AOI ratchet: wrote ${PINS_PATH}\n`)
     return 0
@@ -1018,14 +1151,7 @@ function main(argv) {
     process.stderr.write(`AOI ratchet: cannot read the pin file at the merge base ${mergeBase.slice(0, 12)}: ${base.reason}; failing closed.\n`)
     return 1
   }
-  let outcome
-  try {
-    outcome = evaluate({ source: createSource(root), headPins, base })
-  } catch (error) {
-    process.stderr.write(`${error.message}\n`)
-    return 1
-  }
-  const { problems, bootstrap } = outcome
+  const { problems, bootstrap } = evaluate({ source: createSource(root), headPins, base })
   if (bootstrap) {
     process.stdout.write(`AOI ratchet: no pin file and no ratchet script at the merge base ${mergeBase.slice(0, 12)} (this change introduces them); checked HEAD pins only.\n`)
   }
@@ -1036,6 +1162,17 @@ function main(argv) {
   }
   process.stdout.write(`AOI ratchet: OK against merge base ${mergeBase.slice(0, 12)}.\n`)
   return 0
+}
+
+// Every failure (typescript missing, a parse diagnostic, an unresolvable target, git) exits 1.
+export function main(argv) {
+  try {
+    return run(argv)
+  } catch (error) {
+    const message = String(error?.message ?? error)
+    process.stderr.write(`${message.startsWith('AOI ratchet') ? message : `AOI ratchet: ${message}`}${/failing closed/.test(message) ? '' : '; failing closed'}\n`)
+    return 1
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

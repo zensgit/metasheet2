@@ -8,6 +8,11 @@ name: Attendance org isolation ratchet
 # It needs full history to find the merge base and fails closed when it cannot (a shallow clone or
 # any git error reading the base pin file); only a base with neither the pin file nor the script
 # bootstraps. Regenerate pins with: node scripts/ops/attendance-org-isolation-ratchet.mjs pin
+# The script parses every scanned file with the TypeScript compiler API (pin schema 4), so the job
+# installs the root importer only (`--filter metasheet-v2`: the root package.json devDependencies,
+# typescript among them, at the versions in pnpm-lock.yaml; no workspace package is installed and
+# --frozen-lockfile refuses a lockfile that does not match). --ignore-scripts: typescript needs no
+# install script. If typescript still cannot be loaded, the script fails closed (exit 1).
 
 on:
   pull_request:
@@ -19,6 +24,8 @@ on:
       - 'packages/core-backend/tests/fixtures/attendance-org-isolation-ratchet/**'
       - 'scripts/ops/attendance-org-isolation-ratchet.mjs'
       - '.github/workflows/attendance-org-isolation-ratchet.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
   merge_group:
   push:
     branches: [main]
@@ -30,6 +37,8 @@ on:
       - 'packages/core-backend/tests/fixtures/attendance-org-isolation-ratchet/**'
       - 'scripts/ops/attendance-org-isolation-ratchet.mjs'
       - '.github/workflows/attendance-org-isolation-ratchet.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
 
 permissions:
   contents: read
@@ -43,10 +52,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20.x
+
+      - name: Install the root devDependencies (typescript) from the lockfile
+        run: pnpm install --frozen-lockfile --filter metasheet-v2 --ignore-scripts
 
       - name: Compare the ratchet with the merge base
         env:
