@@ -627,8 +627,12 @@ async function run() {
     await page.goto(target, { waitUntil: 'domcontentloaded', timeout: timeoutMs })
     await page.waitForLoadState('networkidle', { timeout: timeoutMs })
 
+    // The language select lives inside the account menu, which is closed until someone opens
+    // it: the select is in the document but has no box. This probe only reads its value, so it
+    // waits for the element to be attached, not visible. (On a deployment that still has the
+    // select directly on the bar, attached is true as well.)
     const localeSelect = page.locator('nav.app-nav .nav-locale__select')
-    await localeSelect.waitFor({ timeout: timeoutMs })
+    await localeSelect.waitFor({ state: 'attached', timeout: timeoutMs })
     const localeValue = await localeSelect.inputValue()
     if (localeValue !== 'zh-CN') {
       throw new Error(`Expected locale select value zh-CN, got ${localeValue || '<empty>'}`)

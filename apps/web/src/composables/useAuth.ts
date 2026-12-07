@@ -20,6 +20,15 @@ const TENANT_HINT_KEYS = ['tenantId', 'workspaceId'] as const
 
 type AuthAccessSnapshot = {
   email: string
+  /**
+   * The signed-in person's display name, or '' when this tab does not know one.
+   *
+   * Display only: nothing may gate on it. Unlike `email` it is not a token claim (the server signs
+   * no name into the token), so it is read from the session this tab loaded from `/api/auth/me` or
+   * was primed with at sign-in. It is kept in memory only and never written to storage. It is
+   * resolved when read, so building a snapshot for a permission check costs nothing extra.
+   */
+  name: string
   roles: string[]
   permissions: string[]
   isAdmin: boolean
@@ -162,6 +171,33 @@ function extractSessionUser(payload: SessionBootstrapPayload | null): unknown {
     return (data as Record<string, unknown>).user ?? null
   }
   return payload.user ?? null
+}
+
+/**
+ * The display name of the person the CURRENT session belongs to, or ''.
+ *
+ * It answers from `sessionCache`, behind the same `isCurrentSession` check `getCurrentUser()` uses,
+ * so it can only ever name the principal whose token is in storage right now: every transition
+ * (`setToken`, `clearToken`, an explicit organization switch, a sign-in in another tab) either
+ * drops the cache through `resetSessionBootstrap` or stops matching its owner. A failed session
+ * read (`ok: false`) names nobody.
+ */
+function readSessionDisplayName(): string {
+  const cached = sessionCache
+  const owner = sessionCacheOwner
+  if (!cached?.ok || !owner) return ''
+  const user = extractSessionUser(cached.payload)
+  if (!user || typeof user !== 'object') return ''
+  const raw = (user as Record<string, unknown>).name
+  if (typeof raw !== 'string') return ''
+  const name = raw.trim()
+  if (!name) return ''
+  try {
+    if (!isCurrentSession(owner)) return ''
+  } catch {
+    return ''
+  }
+  return name
 }
 
 function extractUserId(user: unknown): string | null {
@@ -351,6 +387,11 @@ export function useAuth() {
 
     return {
       email,
+      // Read when asked for, not when the snapshot is built: `hasPermission()` builds a snapshot
+      // for every single check and must not pay for a session comparison nobody looks at.
+      get name() {
+        return readSessionDisplayName()
+      },
       roles,
       permissions,
       isAdmin,
