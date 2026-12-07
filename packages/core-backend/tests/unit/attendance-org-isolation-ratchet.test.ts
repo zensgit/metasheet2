@@ -236,7 +236,7 @@ describe('AOI ratchet I1(a): the plugin file set is git ls-files plus require/im
     expect(evaluateOverlay(overlay, excluded).problems).toEqual([])
   }, HEAVY)
 
-  it('real git: a force-added nested node_modules file is listed, an untracked file is not, and a tracked symbolic link fails closed', () => {
+  it('real git: a force-added nested node_modules file is listed, an untracked file is not, and a tracked symbolic link or submodule fails closed', () => {
     const tempRoot = mkdtempSync(path.join(tmpdir(), 'aoi-ratchet-git-'))
     const git = (...args: string[]) => execFileSync('git', args, { cwd: tempRoot, encoding: 'utf8', env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
     try {
@@ -258,6 +258,10 @@ describe('AOI ratchet I1(a): the plugin file set is git ls-files plus require/im
       const blob = git('hash-object', '-w', path.join(plugin, 'index.cjs')).trim()
       git('update-index', '--add', '--cacheinfo', `120000,${blob},plugins/plugin-attendance/lib/linked`)
       expect(() => ratchet.listPluginFiles(tempRoot)).toThrow(/symbolic link/)
+      git('update-index', '--force-remove', 'plugins/plugin-attendance/lib/linked')
+      expect(ratchet.listPluginFiles(tempRoot)).toHaveLength(3)
+      git('update-index', '--add', '--cacheinfo', `160000,${blob},plugins/plugin-attendance/lib/sub`)
+      expect(() => ratchet.listPluginFiles(tempRoot)).toThrow(/^AOI ratchet refuses a submodule inside a scan root: plugins\/plugin-attendance\/lib\/sub$/)
     } finally {
       rmSync(tempRoot, { recursive: true, force: true })
     }
@@ -295,6 +299,15 @@ describe('AOI ratchet I1(a): fail closed', () => {
       /^AOI ratchet: plugins\/plugin-attendance\/lib\/aoi-broken\.cjs has 1 parse diagnostic\(s\), the first TS\d+ at line 2; failing closed$/)
     for (const text of ['const a = 1 /* open\n', 'const t = `open\n', 'const t = `${ open\n', 'const a = 1)\n', '}\nconst b = 2\n', "const s = 'open\n"]) {
       failsClosed({ 'plugins/plugin-attendance/lib/aoi-broken.cjs': text }, /parse diagnostic/)
+    }
+  }, HEAVY)
+
+  it('Annex B HTML-like comments fail closed in plugin scripts: `<!--` in code, and a line-start `-->` (a parse diagnostic)', () => {
+    failsClosed({ 'plugins/plugin-attendance/lib/aoi-html.cjs': 'const a = 1 <!-- x\nconst b = req.query.orgId\n' }, /HTML-like comment opener \(<!--\) in code at line 1;/)
+    failsClosed({ 'plugins/plugin-attendance/lib/aoi-html.cjs': 'const a = 1\n--> /*\nconst b = req.query.orgId\n// */\n' }, /parse diagnostic/)
+    // In a string, a template, a regex, a comment, or with a space between `<` and `!--`, it is not an opener.
+    for (const text of ['const s = "<!--"\n', 'const t = `a <!-- b`\n', 'const r = /<!--/\n', '// <!-- x\n', 'if (a < !--b) {}\n']) {
+      expect(() => ratchet.analyzeText(text, { kind: 'js', label: 'aoi-html' })).not.toThrow()
     }
   }, HEAVY)
 
@@ -406,6 +419,13 @@ describe('AOI ratchet I1(f): positive controls, each through the full compare pa
 
   it('regex-literal laundering, block-comment variant [.../[/*]/.exec(p), req.query.orgId][1] // */', () => {
     expect(evaluateOverlay(appendIx('const aoiProbe = [.../[/*]/.exec(p), req.query.orgId][1] // */')).problems).toEqual(launderedRead)
+  }, HEAVY)
+
+  it('Annex B laundering: `x <!-- /*` hides the next line from the parser but not from Node, so compare fails closed', () => {
+    // Node reads `<!--` as a line comment, so line 2 runs; TypeScript reads `x < !--y` with a block
+    // comment over line 2, which would count nothing.
+    expect(() => evaluateCommitted(appendIx('x <!-- /*', 'const aoiProbe = req.query.orgId', '// */ y')))
+      .toThrow(/^AOI ratchet: plugins\/plugin-attendance\/index\.cjs has an HTML-like comment opener \(<!--\) in code at line \d+; Node reads it as a line comment and this parser does not; failing closed$/)
   }, HEAVY)
 
   it('helper-comment-to-call trade: a helper named in a comment at the base and called at HEAD', () => {

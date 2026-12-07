@@ -14,8 +14,8 @@
 // Also outside the claim: a property name outside the org vocabulary (`req.body.selectedOrganization`),
 // a call through an alias of a helper (`const f = getOrgId; f(req)`), a `require` reached through an
 // alias (`const r = require; r('./x')`), and code loaded other than by require/import (eval, vm,
-// fs + Function). The parser reads Annex B HTML-like comments (`<!--`) as code, which errs toward
-// counting.
+// fs + Function). Annex B HTML-like comments are not parsed as Node parses them; both spellings fail
+// closed instead (see PARSING).
 //
 // PARSING. Every scanned file is parsed with the TypeScript compiler API (`typescript`, a root
 // devDependency, loaded from this script's location): `ts.createSourceFile(..., setParentNodes)`, JS
@@ -24,7 +24,8 @@
 // flags TypeScript-only syntax inside a JS file) must be empty. Fail closed (exit 1, a values-free
 // message naming the repository path) when:
 //   - `typescript` cannot be loaded;
-//   - a file has a parse diagnostic;
+//   - a file has a parse diagnostic (a line-start `-->` HTML-like comment is one);
+//   - a JS-kind file has `<!--` in code (Node reads it as a line comment, TypeScript as `< !--x`);
 //   - a plugin script calls `require(...)` or `import(...)` with a non-literal argument;
 //   - a relative (`./`, `../`) or absolute (`/`) require/import target does not resolve to a tracked
 //     file, or resolves to a file that cannot be parsed (`.node` included);
@@ -339,10 +340,38 @@ export function analyzeText(text, { kind = 'js', label = 'text', tokens = [], he
     const line = typeof first.start === 'number' ? sourceFile.getLineAndCharacterOfPosition(first.start).line + 1 : 0
     throw new Error(`AOI ratchet: ${label} has ${diagnostics.length} parse diagnostic(s), the first TS${first.code} at line ${line}; failing closed`)
   }
+  if (kind !== 'ts') {
+    const htmlComment = htmlLikeCommentOpenLine(ts, sourceFile)
+    if (htmlComment !== null) {
+      throw new Error(`AOI ratchet: ${label} has an HTML-like comment opener (<!--) in code at line ${htmlComment}; Node reads it as a line comment and this parser does not; failing closed`)
+    }
+  }
   const result = collectFacts(ts, sourceFile, tokens, helperCalls)
   ANALYSIS_CACHE.set(key, result)
   if (ANALYSIS_CACHE.size > ANALYSIS_CACHE_SIZE) ANALYSIS_CACHE.delete(ANALYSIS_CACHE.keys().next().value)
   return result
+}
+
+// Annex B: in a script, Node reads `<!--` as the start of a line comment; TypeScript parses it as
+// `< !--x`, so the two disagree about what follows on that line (a `/*` there opens a block comment
+// only for TypeScript and hides the next lines from the scan). Returns the first line holding a `<`
+// operator whose source text continues `!--`, or null.
+function htmlLikeCommentOpenLine(ts, sourceFile) {
+  const text = sourceFile.text
+  let found = null
+  const visit = (node) => {
+    if (found !== null) return
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.LessThanToken) {
+      const start = node.operatorToken.getStart(sourceFile)
+      if (text.startsWith('<!--', start)) {
+        found = sourceFile.getLineAndCharacterOfPosition(start).line + 1
+        return
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
+  return found
 }
 
 function collectFacts(ts, sourceFile, tokenList, helperCalls) {
