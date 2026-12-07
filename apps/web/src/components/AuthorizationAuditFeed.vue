@@ -12,6 +12,7 @@
         <option value="user-role">用户角色</option>
         <option value="user-namespace-admission">命名空间准入</option>
         <option value="user">用户</option>
+        <option value="org-profile">企业信息</option>
         <option value="user-security-action">安全动作验证</option>
         <option value="admin_login_grant_command">管理员登录许可命令</option>
       </select>
@@ -53,6 +54,7 @@ const ORIGINAL_ACTIONS: readonly string[] = ['grant', 'revoke', 'update']
 const RESOURCE_ACTIONS: Record<string, readonly string[]> = {
   'user-security-action': ['security_action_verify'],
   admin_login_grant_command: ['admin_login_grant_enable'],
+  'org-profile': ['create', 'update'],
 }
 function actionsFor(resource: string): readonly string[] {
   return RESOURCE_ACTIONS[resource] ?? ORIGINAL_ACTIONS

@@ -198,7 +198,6 @@ const resourceTypeOptions = [
   { value: 'user-password', label: '用户密码' },
   { value: 'user-session', label: '用户会话' },
   { value: 'role', label: '角色' },
-  { value: 'org-profile', label: '企业信息' },
 ] as const
 
 const activityLoading = ref(false)
