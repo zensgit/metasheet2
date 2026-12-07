@@ -151,6 +151,7 @@
       </button>
 
       <p v-if="saved" class="org-profile__ok" data-testid="org-profile-saved" role="status">{{ t.saved }}</p>
+      <p v-if="laterEdits" class="org-profile__notice" data-testid="org-profile-later-edits" role="status">{{ t.laterEdits }}</p>
 
       <div v-if="conflict" class="org-profile__notice" data-testid="org-profile-conflict" role="alert">
         <p>{{ t.versionConflict }}</p>
@@ -233,6 +234,7 @@ type Text = {
   save: string
   saving: string
   saved: string
+  laterEdits: string
   versionConflict: string
   reload: string
   sessionChanged: string
@@ -264,6 +266,7 @@ const TEXT_ZH: Text = {
   save: '保存',
   saving: '正在保存…',
   saved: '已保存',
+  laterEdits: '上次的保存已生效；你之后的修改尚未保存',
   versionConflict: '已被他人修改。重新载入会用服务器上的内容替换你当前的修改',
   reload: '重新载入',
   sessionChanged: '登录状态或企业已变化，已重新载入',
@@ -295,6 +298,7 @@ const TEXT_EN: Text = {
   save: 'Save',
   saving: 'Saving…',
   saved: 'Saved',
+  laterEdits: 'The last save is already stored. Your later edits are not saved yet.',
   versionConflict: 'Someone else has changed this. Reloading replaces your edits with the copy on the server.',
   reload: 'Reload',
   sessionChanged: 'Your sign-in or enterprise changed, so this page was reloaded.',
@@ -314,6 +318,7 @@ const nameIssue = ref('')
 const shortNameIssue = ref('')
 const formIssue = ref('')
 const saved = ref(false)
+const laterEdits = ref(false)
 const conflict = ref(false)
 const serverNow = ref<{ full: string; short: string } | null>(null)
 const sessionChanged = ref(false)
@@ -415,6 +420,7 @@ function voidDraftForSessionChange(): void {
   voidEpoch += 1
   sessionSwitching.value = true
   boundSignature = null
+  clearDisplayedDraft()
   if (activity.value === 'idle') void load({ session: true })
 }
 
@@ -466,6 +472,7 @@ function applyLoadFailure(failure: OrgProfileFailure): void {
 
 function applySaveFailure(failure: OrgProfileFailure): void {
   saved.value = false
+  laterEdits.value = false
   if (failure.kind === 'version_conflict') {
     conflict.value = true
     retryAction.value = null
@@ -527,6 +534,7 @@ function clearDisplayedDraft(): void {
   shortName.value = ''
   suggestedName.value = null
   saved.value = false
+  laterEdits.value = false
   conflict.value = false
   serverNow.value = null
   retryAction.value = null
@@ -572,6 +580,7 @@ async function load(options?: { session?: boolean }): Promise<void> {
   serverNow.value = null
   retryAction.value = null
   saved.value = false
+  laterEdits.value = false
   copyState.value = ''
   bindDisplayed(signature, sessionReload, null)
 }
@@ -621,6 +630,7 @@ async function save(): Promise<void> {
     serverNow.value = null
     retryAction.value = null
     pendingSubmission = null
+    laterEdits.value = false
     saved.value = true
     return
   }
@@ -671,16 +681,25 @@ async function reconcile(): Promise<void> {
   retryAction.value = null
   pendingSubmission = null
   boundSignature = signature
+  serverNow.value = null
   if (same) {
-    name.value = result.profile.name ?? ''
-    shortName.value = result.profile.shortName ?? ''
-    const offered = result.profile.suggestedName?.trim() ?? ''
-    suggestedName.value = offered.length > 0 ? offered : null
-    serverNow.value = null
-    saved.value = true
+    const current = preparedOrgProfileWrite(name.value, shortName.value)
+    const draftMatchesSubmission = current.name === submitted.name && current.shortName === submitted.shortName
+    if (draftMatchesSubmission) {
+      name.value = result.profile.name ?? ''
+      shortName.value = result.profile.shortName ?? ''
+      const offered = result.profile.suggestedName?.trim() ?? ''
+      suggestedName.value = offered.length > 0 ? offered : null
+      laterEdits.value = false
+      saved.value = true
+      return
+    }
+    saved.value = false
+    laterEdits.value = true
     return
   }
   saved.value = false
+  laterEdits.value = false
   serverNow.value = {
     full: blankLabel(result.profile.name),
     short: blankLabel(result.profile.shortName),

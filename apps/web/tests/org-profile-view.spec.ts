@@ -743,6 +743,43 @@ describe('enterprise profile page', () => {
     expect(followUp).toEqual({ name: '我想保存的名称', shortName: '示例', expectedVersion: 6 })
   })
 
+  it('keeps edits made after an ambiguous save when that save is confirmed', async () => {
+    const methods: string[] = []
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      const method = methodOf(init)
+      methods.push(method)
+      if (method === 'PUT') {
+        const writes = methods.filter((item) => item === 'PUT').length
+        if (writes === 1) return Promise.resolve(jsonResponse(errorBody('ORG_PROFILE_UNAVAILABLE'), 503))
+        return Promise.resolve(jsonResponse({
+          ok: true,
+          data: { orgId: 'org-acme', name: 'Beta', shortName: '示例', version: 5 },
+        }))
+      }
+      const reads = methods.filter((item) => item === 'GET').length
+      const data = reads === 1
+        ? profile({ name: '示例精密', shortName: '示例', version: 3 })
+        : profile({ name: 'Alpha', shortName: '示例', version: 4 })
+      return Promise.resolve(jsonResponse({ ok: true, data }))
+    })
+    await mountView()
+    await typeInto(nameInput(), 'Alpha')
+    await save()
+    await typeInto(nameInput(), 'Beta')
+    await save()
+    expect(methods).toEqual(['GET', 'PUT', 'GET'])
+    expect(nameInput().value).toBe('Beta')
+    expect(shortInput().value).toBe('示例')
+    expect(container?.textContent).toContain('上次的保存已生效；你之后的修改尚未保存')
+    expect(container?.querySelector('[data-testid="org-profile-saved"]')).toBeNull()
+    expect(container?.textContent ?? '').not.toContain('已保存')
+
+    await save()
+    const followUp = JSON.parse(String((apiFetchMock.mock.calls[3]?.[1] as RequestInit).body)) as Record<string, unknown>
+    expect(followUp).toEqual({ name: 'Beta', shortName: '示例', expectedVersion: 4 })
+  })
+
   it('blocks a second retry while an ambiguous save is being checked', async () => {
     const pending = deferred<ReturnType<typeof jsonResponse>>()
     const methods: string[] = []
@@ -888,9 +925,15 @@ describe('enterprise profile page', () => {
     notifyAuthPrincipalChange()
     localStorage.setItem('auth_token', 'session-b')
     await flushUi()
+    expect(nameInput().value).toBe('')
+    expect(shortInput().value).toBe('')
+    expect(container?.querySelector('[data-testid="org-profile-preview-text"]')).toBeNull()
+    expect(container?.querySelector('[data-testid="org-profile-server-changed"]')).toBeNull()
     expect(nameInput().readOnly).toBe(true)
     expect((container?.querySelector('[data-testid="org-profile-save"]') as HTMLButtonElement).disabled).toBe(true)
     expect(container?.textContent).toContain('登录状态或企业已变化，正在重新载入')
+    expect(container?.textContent ?? '').not.toContain('原企业')
+    expect(container?.textContent ?? '').not.toContain('原称')
     pending.resolve(jsonResponse(errorBody('ORG_PROFILE_UNAVAILABLE'), 503))
     await flushUi()
     expect(container?.textContent ?? '').not.toContain('原企业')
