@@ -10,7 +10,7 @@
 
 表单、执行人、负责人身份、管理员权限、租户及单次授权仍按原流程校验。只有经过负责人批准的服务端预览行可以提交。浏览器本地预演不能作为宜搭新增回执。
 
-## 验证记录
+## 首版验证记录
 
 | 检查 | 实测结果 |
 | --- | --- |
@@ -24,10 +24,10 @@
 
 ## 安装及恢复
 
-在下载目录校验 ZIP，解压到新目录。在解压目录用原 PM2 运行账户操作。安装按已发布版本的文件哈希核对现场基线，通过健康检查后才切换前端入口。请在进入新版本前保留未保存的测试行，页面刷新会清除内存中的凭据。
+使用重打的 v2 候选包。在下载目录校验 ZIP，解压到新目录。在解压目录用原 PM2 运行账户操作。安装器按文件哈希核对现场基线，核对安装目录与后端入口后按 PM2 实例 ID 重启，收到该新进程的健康响应后才切换前端入口。请在进入新版本前保留未保存的测试行，页面刷新会清除内存中的凭据。
 
 ```powershell
-$zip = 'metasheet-r86-yida-optional-org.zip'
+$zip = 'metasheet-r86-yida-optional-org-v2.zip'
 $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) { throw '修复包 SHA-256 不匹配' }
 Expand-Archive -LiteralPath $zip -DestinationPath $BundleDir
@@ -54,10 +54,13 @@ node yida-r86-hotfix.mjs rollback "$InstallDir"
 
 对另一宜搭应用报出的 `accessKeyNotMatch`，仍应核对该应用的 `systemToken` 与 `appType` 是否匹配。
 
+## R86 候选包复打
+
+从首版组织 ID 选填修复包 (`6f651a9ae`) 取已核对哈希的 `payload` 目录。在本 PR 的源码树运行 `node scripts/ops/yida-r86-hotfix-build.mjs --optional-org "$OriginalPayload" "$BundleDir"`，再打包 `$BundleDir` 的内容并生成 ZIP 的 SHA-256 校验文件。新包沿用 R86 兼容载荷与原清单哈希，采用包含 #7075 修复的安装器。清单版本为 `2`，备份目录前缀为 `r86-yida-optional-org-`。
+
 ## 主干承接
 
-上文是已发布修复包的记录。该包由提交 `6f651a9ae` 制作，随包安装器也来自该提交。主干上同一修订另含以下内容：
+主干版本按完整应用升级流程发布，包含已保存连接和配置草稿的运行时与数据库迁移。
 
-- 安装器以清单版本 2 表示本包，按上文 7 个控制文件核对基线，备份目录前缀为 `r86-yida-optional-org-`。其他清单版本直接拒绝。在主干的发布树上制包运行 `node scripts/ops/yida-r86-hotfix-build.mjs --optional-org "$CompiledTree" "$BundleDir"`。这样制出的包使用主干安装器，PM2 实例与健康检查的核对方式见读表修复与验证文档。
 - 主干的已保存应用连接（#7066）也可以不填组织 ID。不填时不带该键，数据库存 NULL，页面显示“未提供”。迁移 `zzzz20261205100000` 取消该列的非空约束。只要还有不带组织 ID 的连接，回退迁移就会拒绝执行。更换凭据不会改变连接的组织 ID。用连接封存目标时，目标的组织 ID 与连接保存时一致。目标封存后，组织 ID 不能在缺省与有值之间切换，切换会被判为冲突。
 - 主干的配置草稿可以保存空白组织 ID，也可以不含这个键。恢复后输入框为空，保存启用时请求不带组织 ID。
