@@ -172,7 +172,13 @@ export function readPm2Instance(root, pm2 = runPm2) {
   if (!Number.isSafeInteger(env.restart_time) || env.restart_time < 0) {
     throw new Error('Unable to verify the PM2 backend restart count')
   }
-  return { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: app.status === 'online' }
+  return { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: pm2Status(app) === 'online' }
+}
+
+// `pm2 jlist` reports the process state as pm2_env.status (what `pm2 describe` shows);
+// a top-level status is only a fallback for output that has no pm2_env.status at all.
+function pm2Status(app) {
+  return typeof app.pm2_env?.status === 'string' ? app.pm2_env.status : app.status
 }
 
 function healthPeerPid(port, localPort) {

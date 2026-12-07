@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { FROZEN_COMMIT, applyPackage, verifyPackage } from './metasheet-r87-test-package.mjs'
+import { FROZEN_COMMIT, applyPackage, preparePm2Restart, verifyPackage } from './metasheet-r87-test-package.mjs'
 import { buildBundle } from './metasheet-r87-test-build.mjs'
 
 const index = 'apps/web/dist/index.html'
@@ -35,16 +35,26 @@ function fixture(t) {
   for (const rel of serverFiles) write(staging, rel, 'new-' + rel)
   buildBundle(staging, bundle)
   const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
-  const pm2 = () => JSON.stringify([{
-    name: 'metasheet-backend',
-    pm_id: 0,
-    pid: 4242,
-    status: 'online',
-    pm2_env: { pm_cwd: root, pm_exec_path: path.join(root, backendEntry), restart_time: 1 },
-  }])
+  // Shaped like real `pm2 jlist` output: the state lives in pm2_env.status, with no top-level status.
+  const instance = ({ pid = 4242, restarts = 1, top, ...rest } = {}) => {
+    const status = 'status' in rest ? rest.status : 'online'
+    return {
+      name: 'metasheet-backend',
+      pm_id: 0,
+      pid,
+      ...(top === undefined ? {} : { status: top }),
+      pm2_env: {
+        pm_cwd: root,
+        pm_exec_path: path.join(root, backendEntry),
+        restart_time: restarts,
+        ...(status === undefined ? {} : { status }),
+      },
+    }
+  }
+  const pm2 = () => JSON.stringify([instance()])
   const run = (mode, { restart = async () => {}, prepareRestart = () => restart, ...options } = {}) =>
     applyPackage({ root, bundle, mode, pm2, prepareRestart, ...options })
-  return { root, bundle, run, read, write }
+  return { root, bundle, run, read, write, instance }
 }
 
 test('check reports the install without writing, and install moves the web entry only after a healthy restart', async t => {
@@ -52,6 +62,7 @@ test('check reports the install without writing, and install moves the web entry
   const checked = await run('check')
   assert.equal(checked.checked, true)
   assert.equal(checked.pm2.id, 0)
+  assert.equal(checked.pm2.online, true)
   assert.equal(checked.currentIndex, createHash('sha256').update(html('old-11111111.js')).digest('hex'))
   assert.equal(fs.existsSync(path.join(root, 'output')), false)
   const restart = async () => {
@@ -105,8 +116,12 @@ test('refuses a PM2 backend started from another directory or entry script', asy
     name: 'metasheet-backend',
     pm_id: 0,
     pid: 4242,
-    status: 'online',
-    pm2_env: { pm_cwd: path.dirname(root), pm_exec_path: path.join(path.dirname(root), backendEntry), restart_time: 1 },
+    pm2_env: {
+      pm_cwd: path.dirname(root),
+      pm_exec_path: path.join(path.dirname(root), backendEntry),
+      restart_time: 1,
+      status: 'online',
+    },
   }])
   await assert.rejects(applyPackage({ root, bundle, mode: 'check', pm2: other }),
     /PM2 backend does not match the installation directory and entry script/)
@@ -130,4 +145,52 @@ test('a bundle built for another frozen commit is refused', async t => {
   const manifest = JSON.parse(fs.readFileSync(path.join(bundle, 'manifest.json'), 'utf8'))
   fs.writeFileSync(path.join(bundle, 'manifest.json'), JSON.stringify({ ...manifest, frozenCommit: 'deadbeef' }))
   await assert.rejects(applyPackage({ root, bundle, mode: 'check', pm2: () => '[]' }), /Invalid package manifest/)
+})
+
+test('online is read from pm2_env.status, the field pm2 jlist and pm2 describe report', async t => {
+  const { run, instance } = fixture(t)
+  const online = async jlist => {
+    const pm2 = () => JSON.stringify([jlist])
+    const checked = await run('check', { pm2 })
+    const dryRun = await run('install', { pm2, dryRun: true })
+    assert.equal(dryRun.pm2.online, checked.pm2.online)
+    return checked.pm2.online
+  }
+  assert.equal(await online(instance()), true)
+  assert.equal(await online(instance({ status: 'stopped' })), false)
+  assert.equal(await online(instance({ status: 'errored' })), false)
+  assert.equal(await online(instance({ status: 'stopped', top: 'online' })), false)
+  assert.equal(await online(instance({ status: undefined, top: 'online' })), true)
+  assert.equal(await online(instance({ status: undefined })), false)
+})
+
+test('a restart is confirmed from pm2_env.status with a new PID and a healthy /health', async t => {
+  const { root, instance } = fixture(t)
+  const restart = async ({ after, health = async () => true }) => {
+    const calls = [], checked = []
+    let restarted = false
+    const pm2 = (...args) => {
+      calls.push(args[0])
+      if (args[0] === 'restart') restarted = true
+      return JSON.stringify([restarted ? after : instance({ pid: 4242, restarts: 1 })])
+    }
+    const confirm = preparePm2Restart(root, 8900, {
+      pm2,
+      health: async (port, pid) => { checked.push(pid); return health(port, pid) },
+      wait: async () => {},
+    })
+    await confirm()
+    return { calls, checked }
+  }
+
+  const ok = await restart({ after: instance({ pid: 5151, restarts: 2 }) })
+  assert.deepEqual(ok.checked, [5151])
+  assert.equal(ok.calls.filter(call => call === 'restart').length, 1)
+
+  await assert.rejects(restart({ after: instance({ pid: 5151, restarts: 2, status: 'stopped' }) }),
+    /Could not confirm \/health/)
+  await assert.rejects(restart({ after: instance({ pid: 0, restarts: 2, status: 'errored' }) }),
+    /Could not confirm \/health/)
+  await assert.rejects(restart({ after: instance({ pid: 5151, restarts: 2 }), health: async () => false }),
+    /Could not confirm \/health/)
 })
