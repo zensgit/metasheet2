@@ -3,6 +3,8 @@ import fs from 'fs/promises'
 import path from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { AcceptanceTenantError, verifyAcceptanceTokenTenant } from './ops/attendance-acceptance-preflight.mjs'
+// One line on purpose: the test harness of this script strips imports line by line.
+import { ATTENDANCE_LEGACY_TAB_SELECTOR, detectAttendanceShellChrome, readAttendanceShellSectionLabels } from './ops/attendance-shell-sections.mjs'
 
 const webUrl = process.env.WEB_URL || 'http://localhost:8899/'
 const apiBase = resolveApiBase(process.env.API_BASE || '')
@@ -465,8 +467,14 @@ async function verifyCalendarToggleChecks(page, options = {}) {
   return toggleCheck
 }
 
-async function verifyZhShellTabs(page, options = {}) {
+// The attendance sections are entries of the application top bar on builds from 2026-12 on (members of a menu
+// that stays closed here: their text is read all the same) and buttons of the page's own row before that. The
+// labels are read from whichever this deployment has; the result keeps its shape either way.
+//
+// Exported so it can be driven against a stub `page` (scripts/verify-attendance-locale-zh-smoke.test.mjs).
+export async function verifyZhShellTabs(page, options = {}) {
   const requireChecks = options.requireShellTabChecks === true
+  const waitMs = options.timeout ?? timeoutMs
   const result = {
     checked: false,
     overviewTab: false,
@@ -476,9 +484,8 @@ async function verifyZhShellTabs(page, options = {}) {
     tabTexts: [],
   }
 
-  const tabs = page.locator('.attendance-shell__tabs')
-  const tabsCount = await tabs.count().catch(() => 0)
-  if (tabsCount === 0) {
+  const chrome = await detectAttendanceShellChrome(page).catch(() => null)
+  if (!chrome) {
     if (requireChecks) {
       throw new Error('Attendance shell tabs are required but not available in this deployment')
     }
@@ -486,10 +493,11 @@ async function verifyZhShellTabs(page, options = {}) {
     return result
   }
 
-  const tabButtons = tabs.locator('.attendance-shell__tab')
-  await tabButtons.first().waitFor({ timeout: timeoutMs })
-  const rawTexts = await tabButtons.allTextContents().catch(() => [])
-  const tabTexts = rawTexts.map((text) => String(text || '').trim()).filter(Boolean)
+  // The page's own row is drawn visibly; the top-bar entries of a closed menu are in the document but hidden.
+  if (chrome === 'legacy-tabs') {
+    await page.locator(ATTENDANCE_LEGACY_TAB_SELECTOR).first().waitFor({ timeout: waitMs })
+  }
+  const tabTexts = (await readAttendanceShellSectionLabels(page).catch(() => ({ labels: [] }))).labels
   result.tabTexts = tabTexts.slice(0, 12)
   result.checked = true
   result.overviewTab = tabTexts.some((text) => text.includes('总览'))

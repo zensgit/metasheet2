@@ -31,7 +31,9 @@
 //      itself, presence-anchored so neither leg can go skip-shaped green (W4-1 lesson, #3487).
 //   5. AttendanceExperienceView navigation seams (memory router + child stubs): the OD-W4-7②
 //      切区确认 legs — refusing the confirm keeps the tab/route, confirming proceeds, and no
-//      prompt fires without a pending prefill.
+//      prompt fires without a pending prefill. The tab seam is a navigation on the same route
+//      (the top bar's section links), guarded by onBeforeRouteUpdate; the page's own
+//      selectTab() callers ask once, never twice.
 // Wired into .github/workflows/attendance-web-guard.yml (run-list + relevant-change classifier).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
@@ -103,6 +105,9 @@ vi.mock('../src/views/attendance/AttendanceAdminCenter.vue', () => ({
 }))
 vi.mock('../src/views/attendance/AttendanceWorkflowDesigner.vue', () => ({
   default: { name: 'AttendanceWorkflowDesignerStub', template: '<div data-testid="attendance-workflow-designer">workflow</div>' },
+}))
+vi.mock('../src/views/attendance/AttendanceGroupContextHost.vue', () => ({
+  default: { name: 'AttendanceGroupContextHostStub', template: '<div data-testid="attendance-group-host">group</div>' },
 }))
 
 function jsonResponse(status: number, payload: unknown): Response {
@@ -1556,7 +1561,7 @@ describe('attendanceSetupPrefillLeaveGuard (pure module)', () => {
   })
 })
 
-describe('AttendanceExperienceView seams — OD-W4-7② 切区确认 (tab switch + route leave)', () => {
+describe('AttendanceExperienceView seams — OD-W4-7② 切区确认 (section link + own tab switch + route leave)', () => {
   let app: App<Element> | null = null
   let router: Router | null = null
   let container: HTMLDivElement | null = null
@@ -1590,14 +1595,28 @@ describe('AttendanceExperienceView seams — OD-W4-7② 切区确认 (tab switch
       })),
     })
 
+    await mountAt('/attendance?tab=admin')
+    // The admin tab (the AttendanceView host seat) is really active before any seam is probed.
+    expect(container!.querySelector('[data-testid="attendance-admin-center"]')).toBeTruthy()
+  })
+
+  // The routes the page is registered under in the app: `/attendance`, and a group page, which is
+  // a route record of its own that renders this same page (src/router/appRoutes.ts).
+  async function mountAt(first: string): Promise<void> {
     router = createRouter({
       history: createMemoryHistory(),
       routes: [
         { path: '/attendance', component: AttendanceExperienceView },
+        {
+          path: '/attendance/admin/groups/:groupId/schedule',
+          name: 'attendance-admin-group-schedule',
+          component: AttendanceExperienceView,
+        },
         { path: '/elsewhere', component: { template: '<div data-testid="elsewhere">elsewhere</div>' } },
+        { path: '/:pathMatch(.*)*', name: 'not-found', component: { template: '<div data-testid="not-found">not found</div>' } },
       ],
     })
-    await router.push('/attendance?tab=admin')
+    await router.push(first)
     await router.isReady()
 
     container = document.createElement('div')
@@ -1606,9 +1625,7 @@ describe('AttendanceExperienceView seams — OD-W4-7② 切区确认 (tab switch
     app.use(router)
     app.mount(container)
     await flushUi(8)
-    // The admin tab (the AttendanceView host seat) is really active before any seam is probed.
-    expect(container.querySelector('[data-testid="attendance-admin-center"]')).toBeTruthy()
-  })
+  }
 
   afterEach(() => {
     if (app) app.unmount()
@@ -1625,29 +1642,212 @@ describe('AttendanceExperienceView seams — OD-W4-7② 切区确认 (tab switch
     container = null
   })
 
-  function clickTab(label: string): void {
-    const tab = Array.from(container!.querySelectorAll<HTMLButtonElement>('.attendance-shell__tab')).find(
-      (b) => b.textContent?.trim() === label,
-    )
-    expect(tab, `tab ${label}`).toBeTruthy()
-    tab!.click()
+  function adminHost(): Element | null {
+    return container!.querySelector('[data-testid="attendance-admin-center"]')
   }
 
-  it('top-tab switch with a pending prefill asks first: refusing keeps the admin host mounted, confirming proceeds', async () => {
+  // For a navigation the PAGE starts (a click, an emitted event): the test does not hold its
+  // promise, so wait until the router reports that navigation finished — completed or cancelled —
+  // before reading anything. Without this, "asked once" could be read before the guard ran.
+  async function untilNavigationSettles(start: () => void): Promise<void> {
+    const settled = new Promise<void>((resolve) => {
+      const stop = router!.afterEach(() => {
+        stop()
+        resolve()
+      })
+    })
+    start()
+    await settled
+    await flushUi(4)
+  }
+
+  // The sections are entries of the top bar: each is a link to `/attendance?tab=<id>`, so
+  // following one is a navigation on this same route. That is what router.push() does here; the
+  // links themselves are pinned in shell-attendance-nav.spec.ts.
+  it('a top-bar section link with a pending prefill asks first: refusing keeps the admin host and the URL, confirming proceeds', async () => {
     attendanceSetupPrefillPending.value = true
-    clickTab('Overview')
+    await router!.push('/attendance?tab=overview')
     await flushUi(4)
     expect(confirmCalls).toBe(1)
-    // Refused ⇒ the admin host (and the in-memory prefill) survives.
-    expect(container!.querySelector('[data-testid="attendance-admin-center"]')).toBeTruthy()
+    // Refused ⇒ the navigation is cancelled: same URL, and the admin host (with the in-memory
+    // prefill) survives.
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=admin')
+    expect(adminHost()).toBeTruthy()
     expect(container!.querySelector('[data-testid="attendance-overview"]')).toBeNull()
 
     confirmResult = true
-    clickTab('Overview')
+    await router!.push('/attendance?tab=overview')
     await flushUi(4)
     expect(confirmCalls).toBe(2)
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=overview')
     expect(container!.querySelector('[data-testid="attendance-overview"]')).toBeTruthy()
-    expect(container!.querySelector('[data-testid="attendance-admin-center"]')).toBeNull()
+    expect(adminHost()).toBeNull()
+  })
+
+  it('asks for every target that would swap the host: another section, the import entry, a link without a tab', async () => {
+    attendanceSetupPrefillPending.value = true
+    const targets = [
+      '/attendance?tab=reports',
+      '/attendance?tab=workflow',
+      // admin and import are two hosts (different keys): going from one to the other remounts.
+      '/attendance?tab=import',
+      // No tab, or one that names nothing, is the overview.
+      '/attendance',
+      '/attendance?tab=nonsense',
+    ]
+    for (const target of targets) {
+      const asked = confirmCalls
+      await router!.push(target)
+      await flushUi(4)
+      expect(confirmCalls, target).toBe(asked + 1)
+      expect(router!.currentRoute.value.fullPath, target).toBe('/attendance?tab=admin')
+      expect(adminHost(), target).toBeTruthy()
+    }
+  })
+
+  it('does not ask when the navigation stays on the same tab: another admin section keeps the same host', async () => {
+    attendanceSetupPrefillPending.value = true
+    const host = adminHost()
+    await router!.push('/attendance?tab=admin&section=attendance-admin-import')
+    await flushUi(4)
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=admin&section=attendance-admin-import')
+    await router!.push('/attendance?tab=admin&section=attendance-admin-groups')
+    await flushUi(4)
+    await router!.push('/attendance?tab=admin')
+    await flushUi(4)
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=admin')
+    expect(confirmCalls).toBe(0)
+    // The very same element: the host was never remounted, so there was nothing to lose.
+    expect(adminHost()).toBe(host)
+  })
+
+  // The guard decides by the tab the target RESOLVES to, the way the page itself will, not by the
+  // text of its query: a link with no tab, or with one that names nothing, is the overview. (What
+  // the question protects lives in the admin host, so nothing is pending on the overview in
+  // practice; the flag is raised here only to make a wrong decision visible.)
+  it('does not ask when a link resolves to the tab already on screen: no tab, a tab that names nothing, one more parameter', async () => {
+    await router!.push('/attendance?tab=overview')
+    await flushUi(4)
+    const overview = container!.querySelector('[data-testid="attendance-overview"]')
+    expect(overview).toBeTruthy()
+
+    attendanceSetupPrefillPending.value = true
+    for (const target of ['/attendance', '/attendance?tab=nonsense', '/attendance?tab=overview&surface=x']) {
+      await router!.push(target)
+      await flushUi(4)
+      expect(router!.currentRoute.value.fullPath, target).toBe(target)
+      expect(confirmCalls, target).toBe(0)
+      // The very same element: the overview was never remounted.
+      expect(container!.querySelector('[data-testid="attendance-overview"]'), target).toBe(overview)
+    }
+  })
+
+  // A group page is a route record of its own that renders this same page, and the router keeps
+  // the page mounted across the two records. The guards were registered while the group record was
+  // the current one; they must still be asked on `/attendance` (the router carries the guards of a
+  // reused page over to the record it is reused for). Without that, a person who opened a group
+  // page first would lose an unsaved prefill to a top-bar link without a word.
+  it('asks all the same when the page was first opened on a group page and then reused for /attendance', async () => {
+    app!.unmount()
+    container!.remove()
+    await mountAt('/attendance/admin/groups/11111111-1111-4111-8111-111111111111/schedule')
+    expect(container!.querySelector('[data-testid="attendance-group-host"]')).toBeTruthy()
+    const shell = container!.querySelector('.attendance-shell')
+
+    await router!.push('/attendance?tab=admin')
+    await flushUi(4)
+    expect(adminHost()).toBeTruthy()
+    // Reused, not remounted: this is the page that was set up on the group record.
+    expect(container!.querySelector('.attendance-shell')).toBe(shell)
+    expect(confirmCalls).toBe(0)
+
+    attendanceSetupPrefillPending.value = true
+    await router!.push('/attendance?tab=reports')
+    await flushUi(4)
+    expect(confirmCalls).toBe(1)
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=admin')
+    expect(adminHost()).toBeTruthy()
+
+    // The route-leave seam on the record the page was reused for.
+    await router!.push('/elsewhere')
+    await flushUi(4)
+    expect(confirmCalls).toBe(2)
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=admin')
+  })
+
+  // The page's own tab switches go through selectTab(), which asks BEFORE it touches the router.
+  // The navigation it then makes passes the route-update guard too, and must not be asked about a
+  // second time. The desktop-only hint's "Back to Overview" is one of the callers the page still
+  // has; a mobile runtime is what shows it.
+  it('asks once, not twice, when the page itself switches tab: selectTab asks, the route guard stays quiet', async () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('max-width: 899px') || query.includes('pointer: coarse'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+    window.dispatchEvent(new Event('resize'))
+    await flushUi(4)
+    const backToOverview = (): HTMLButtonElement | undefined => Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.trim() === 'Back to Overview')
+    expect(backToOverview(), 'the desktop-only hint offers Back to Overview').toBeTruthy()
+
+    attendanceSetupPrefillPending.value = true
+    backToOverview()!.click()
+    await flushUi(4)
+    expect(confirmCalls).toBe(1)
+    // Refused ⇒ nothing moved.
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=admin')
+    expect(container!.querySelector('[data-testid="attendance-overview"]')).toBeNull()
+
+    confirmResult = true
+    await untilNavigationSettles(() => backToOverview()!.click())
+    // The navigation went through the route guard and completed...
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=overview')
+    expect(container!.querySelector('[data-testid="attendance-overview"]')).toBeTruthy()
+    // ...with exactly one more question for this switch, not two.
+    expect(confirmCalls).toBe(2)
+  })
+
+  // "Management home" from the dedicated import entry goes import → admin: two hosts, so the
+  // import host unmounts. It used to do that without a word; it is one more navigation on this
+  // route, so the same guard now asks. (The stubbed host is a plain element: its `clear-section`
+  // listener is the handler the real admin center's emit reaches.)
+  it('returning from the import entry to the management home asks too, once', async () => {
+    await router!.push('/attendance?tab=import')
+    await flushUi(4)
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=import')
+    expect(confirmCalls).toBe(0)
+
+    attendanceSetupPrefillPending.value = true
+    await untilNavigationSettles(() => adminHost()!.dispatchEvent(new Event('clear-section')))
+    expect(confirmCalls).toBe(1)
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=import')
+
+    confirmResult = true
+    await untilNavigationSettles(() => adminHost()!.dispatchEvent(new Event('clear-section')))
+    expect(confirmCalls).toBe(2)
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=admin')
+  })
+
+  it('returning to the management home from a section of the admin center itself does not ask', async () => {
+    await router!.push('/attendance?tab=admin&section=attendance-admin-groups')
+    await flushUi(4)
+    attendanceSetupPrefillPending.value = true
+    const host = adminHost()
+    await untilNavigationSettles(() => host!.dispatchEvent(new Event('clear-section')))
+    expect(router!.currentRoute.value.fullPath).toBe('/attendance?tab=admin')
+    expect(confirmCalls).toBe(0)
+    expect(adminHost()).toBe(host)
   })
 
   it('route leave with a pending prefill asks first: refusing keeps /attendance, confirming navigates away', async () => {
@@ -1664,10 +1864,10 @@ describe('AttendanceExperienceView seams — OD-W4-7② 切区确认 (tab switch
   })
 
   it('without a pending prefill neither seam ever prompts (no nag)', async () => {
-    clickTab('Overview')
+    await router!.push('/attendance?tab=overview')
     await flushUi(4)
     expect(container!.querySelector('[data-testid="attendance-overview"]')).toBeTruthy()
-    clickTab('Admin Center')
+    await router!.push('/attendance?tab=admin')
     await flushUi(4)
     expect(container!.querySelector('[data-testid="attendance-admin-center"]')).toBeTruthy()
     await router!.push('/elsewhere')
