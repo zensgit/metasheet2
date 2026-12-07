@@ -117,7 +117,7 @@
       "req.query?.orgId": 4,
       "req.body?.orgId": 4,
       ".data.orgId": 2,
-      "x-org-id": 5,
+      "x-org-id": 4,
       "DEFAULT_ORG_ID": 100,
       "loadDefaultRule": 18,
       "getAuthenticatedOrgId(": 7,
@@ -125,7 +125,7 @@
       "extractRequestedPunchOrgIdV1": 7,
       "authenticatedTenantId": 1,
       "getAttendanceRulesMeOrgId": 2,
-      "x-tenant-id": 1,
+      "x-tenant-id": 0,
       "'default'": 1,
       "body?.orgId": 4,
       "query?.orgId": 4,
@@ -273,8 +273,7 @@
       "orgId ??": 1
     },
     "services/AttendanceDecisionTrace.ts": {
-      "'default'": 1,
-      "global_default_rule": 2
+      "'default'": 1
     },
     "services/AttendanceSetupReadinessAggregate.ts": {
       "'default'": 3

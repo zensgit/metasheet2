@@ -52,7 +52,8 @@
 // that already holds one is counted. Token cells (`plugin.<grp>`, `core`, `coreExtra`) give each ADR
 // token a syntax-node meaning by its spelling:
 //   word        `DEFAULT_ORG_ID`, `getOrgId`   an identifier whose name contains the word, or a string
-//                                             literal whose whole value equals it;
+//                                             literal in a structural position (see STRINGS) whose
+//                                             whole value equals it;
 //   call        `getOrgId(`                    a call (or a function declaration) whose callee name ends
 //                                             with the word;
 //   member      `req.query.orgId`, `.tenantId`  a property access (or an element access with a literal
@@ -64,7 +65,8 @@
 //                                             occurrence of the token, quotes included, inside the text
 //                                             of a string literal or of a template literal (each part
 //                                             between substitutions): the SQL org default in a query;
-//   header      `x-org-id`                     a string literal whose whole value equals it, any case;
+//   header      `x-org-id`                     a string literal in a structural position (see STRINGS)
+//                                             whose whole value equals it, any case;
 //   nullish     `orgId ??`                     a `??` whose left operand's name ends with the word.
 // The quoted literal tokens are the literal vocabulary the round-2 substring counts read inside strings
 // and templates (round-3 follow-up, Fix 1). A header name inside a longer string is not counted: it is
@@ -72,6 +74,15 @@
 // As the round-2 substring counts did, the first name of a token without a leading `.` matches any name
 // ending with it (`req` matches `xreq`) and the last name any name starting with it (`body.orgId`
 // matches `body.orgIds`); a word matches any identifier containing it (`targetOrgId` holds `getOrgId`).
+// STRINGS (round-4 ruling J3). A string whose whole value names a word token, a header token or the
+// attendanceOrgId spelling counts only in a structural position, where code reads by that name: a
+// member key (object literal, class or type member), an element-access key (`req.headers['x-org-id']`,
+// also through parentheses and type wrappers), the first argument of a header getter (`.get(`,
+// `.header(`, `.getHeader(` on a receiver), or a destructuring property name; a computed key with a
+// literal counts as the member or destructuring key it is. Anywhere else (`void 'getOrgId'`, a constant,
+// an array or Set element, another call's argument, a comparison, a literal type) it counts nothing, so
+// an inert string can neither add a count nor pay for a real read. The quoted literal tokens
+// (`'default'`) are not affected: they count as a whole value and inside text anywhere.
 // FORMS (forms.<grp>, coreForms), each a structural detector:
 //   request-org-member   a property access, or an element access with a literal key, naming an org word
 //                        (case-insensitive) on a request-shaped receiver;
@@ -81,7 +92,8 @@
 //                        case) as the first argument, an element access with one as the key, or one as a
 //                        destructuring key;
 //   helper-call          a call whose callee name is in `tokens.helperCalls` (also through `.call`/`.apply`);
-//   attendanceOrgId      an identifier containing `attendanceOrgId`, or a literal equal to it, any case.
+//   attendanceOrgId      an identifier containing `attendanceOrgId`, or a literal equal to it, any case,
+//                        in a structural position (see STRINGS).
 // Org words: ORG_WORDS below. Request-shaped: after looking through parentheses, `!`, `as`, `satisfies`,
 // type assertions (`<T>x` included), `await`, `||`/`??`/`&&` (either side) and `?:` (either branch), the
 // expression is the identifier `req` or `request`, or a chain (calls included) with a segment (the root
@@ -436,11 +448,42 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
       route: nearest && typeof nearest.route === 'string' ? nearest.route : null,
     })
   }
-  const onLiteral = (value, line) => {
-    for (const entry of words) if (value === entry.name) { hit(entry.token, line); sealHit(entry.token, line) }
+  // Round-4 ruling J3: a string whose whole value names a word token, a header token or the
+  // attendanceOrgId spelling counts only where the code reads by that name (structural positions):
+  //   - a member key: the name of an object literal, class or type member (`{ 'x-org-id': v }`);
+  //   - an element-access key (`req.headers['x-org-id']`), also through parentheses and type wrappers;
+  //   - the first argument of a header getter (`.get(`, `.header(`, `.getHeader(` on a receiver);
+  //   - a destructuring property name (`const { 'x-org-id': h } = req.headers`);
+  // a computed key (`{ ['x-org-id']: v }`) counts as the member or destructuring key it is. Anywhere
+  // else (`void 'getOrgId'`, a constant, an argument, a comparison) it counts nothing, so an inert
+  // string can neither add a count nor pay for a real read. The quoted literal tokens (`'default'`)
+  // still count anywhere, as a whole value and inside text (round-3 follow-up, Fix 1).
+  const isStructuralLiteral = (literal) => {
+    const parent = literal.parent
+    if (!parent) return false
+    if ((ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent)
+      || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isPropertySignature(parent)
+      || ts.isMethodSignature(parent) || ts.isEnumMember(parent)) && parent.name === literal) return true
+    if (ts.isBindingElement(parent) && parent.propertyName === literal) return true
+    let outer = literal
+    while (outer.parent && (ts.isParenthesizedExpression(outer.parent) || ts.isAsExpression(outer.parent) || ts.isNonNullExpression(outer.parent)
+      || (ts.isSatisfiesExpression && ts.isSatisfiesExpression(outer.parent)) || ts.isTypeAssertionExpression(outer.parent))) outer = outer.parent
+    const holder = outer.parent
+    if (!holder) return false
+    if (ts.isElementAccessExpression(holder)) return holder.argumentExpression === outer
+    if (ts.isComputedPropertyName(holder)) return holder.expression === outer
+    if (ts.isCallExpression(holder) && holder.arguments[0] === outer) {
+      const named = calleeName(holder.expression)
+      return !!(named && named.object && HEADER_METHODS.includes(named.name))
+    }
+    return false
+  }
+  const onLiteral = (node, value, line) => {
+    const structural = isStructuralLiteral(node)
+    if (structural) for (const entry of words) if (value === entry.name) { hit(entry.token, line); sealHit(entry.token, line) }
     for (const entry of literals) if (value === entry.value) hit(entry.token, line)
-    for (const entry of headers) if (value.toLowerCase() === entry.value) hit(entry.token, line)
-    if (value.toLowerCase() === 'attendanceorgid') forms.attendanceOrgId.push(line)
+    if (structural) for (const entry of headers) if (value.toLowerCase() === entry.value) hit(entry.token, line)
+    if (structural && value.toLowerCase() === 'attendanceorgid') forms.attendanceOrgId.push(line)
   }
   // Fix 1: each occurrence of a quoted literal token (`'default'`, quotes included) inside the text of a
   // string or a template part, on the line it sits on. A whole-value literal holds no quotes in its
@@ -555,10 +598,10 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
       for (const entry of words) if (name.includes(entry.name)) { hit(entry.token, line); sealHit(entry.token, line) }
       if (name.toLowerCase().includes('attendanceorgid')) forms.attendanceOrgId.push(line)
     } else if (ts.isStringLiteral(node)) {
-      onLiteral(node.text, lineOf(node))
+      onLiteral(node, node.text, lineOf(node))
       stringTextPass(node, node.text)
     } else if (ts.isNoSubstitutionTemplateLiteral(node)) {
-      onLiteral(node.text, lineOf(node))
+      onLiteral(node, node.text, lineOf(node))
       templateTextPass(node, node.text)
     } else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
       templateTextPass(node, typeof node.text === 'string' ? node.text : (node.rawText ?? ''))

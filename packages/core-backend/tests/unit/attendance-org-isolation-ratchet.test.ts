@@ -603,7 +603,8 @@ describe('AOI ratchet I1(b): the forms on fixtures', () => {
 
 describe('AOI ratchet: token meanings on the syntax tree', () => {
   const cases: Array<[string, string, number]> = [
-    ['getOrgId', 'const a = getOrgId(req); const targetOrgId = 1; const s = "getOrgId"', 3], // identifiers containing it, a literal equal to it
+    // identifiers containing it, and a literal equal to it in a structural position (J3); "getOrgId" as a value counts nothing
+    ['getOrgId', 'const a = getOrgId(req); const targetOrgId = 1; const s = "getOrgId"; helpers["getOrgId"](req)', 3],
     ['getOrgId', 'const s = "call getOrgId(req)" // getOrgId', 0], // inside a longer string, inside a comment
     ['getOrgId(', 'getOrgId(req); x.getOrgId(req); getOrgId?.(req); function getOrgId(r) {}; getOrgId; const s = "getOrgId("', 4],
     ['req.query.orgId', 'a(req.query.orgId, req?.query?.orgId, req["query"]["orgId"], (req.query).orgId, xreq.query.orgIds)', 5],
@@ -612,7 +613,8 @@ describe('AOI ratchet: token meanings on the syntax tree', () => {
     ['.data.orgId', 'a(parsed.data.orgId, parsed.data?.orgId, data.orgId, parsed.mydata.orgId)', 2],
     ['.tenantId', 'a(user.tenantId, user?.tenantId, tenantId, user.tenantIdentity)', 3],
     ["'default'", 'a(\'default\', "default", `default`, "defaults", `x ${y} default`)', 3],
-    ['x-org-id', "a('x-org-id', 'X-Org-Id', 'x-org-id header', `X-ORG-ID`)", 3],
+    // in a structural position only (J3): a header getter, an element-access key, a destructuring key
+    ['x-org-id', "a(req.get('x-org-id'), h['X-Org-Id'], 'x-org-id header', 'x-org-id'); const { [`X-ORG-ID`]: v } = h", 3],
     ['orgId ??', 'a(orgId ?? 1, user.orgId ?? 2, targetorgId ?? 3, orgId || 4, targetOrgId ?? 5)', 3], // a left name ending with orgId
   ]
   for (const [token, text, count] of cases) {
@@ -620,6 +622,47 @@ describe('AOI ratchet: token meanings on the syntax tree', () => {
       expect(ratchet.countToken(`${text}\n`, token)).toBe(count)
     })
   }
+})
+
+describe('AOI ratchet J3 (round 4): a whole-value string counts for a token only in a structural position', () => {
+  const PROBE = 'plugins/plugin-attendance/lib/aoi-probe.cjs'
+  const count = (text: string, token: string) => ratchet.countToken(`${text}\n`, token)
+
+  it("Codex witness: adding only `void 'getOrgId'` to a plugin library changes no cell and no seal distance", () => {
+    expect(evaluateOverlay({ [PROBE]: "void 'getOrgId'\n" }).problems).toEqual([])
+  }, HEAVY)
+
+  it('an inert string can no longer pay for a real call: trading it for getOrgId(req) raises the word cell and seal.goes too', () => {
+    const problems = tradeProblems({ [PROBE]: "const label = 'getOrgId'\n" }, { [PROBE]: 'const label = getOrgId(req)\n' })
+    expect(problems).toEqual([
+      rise('lib', 'plugin', 'getOrgId('),
+      rise('lib', 'plugin', 'getOrgId'),
+      rise('lib', 'forms', 'helper-call'),
+      sealRise('lib', 'getOrgId'),
+    ])
+  }, HEAVY)
+
+  it('counted: a member key, an element-access key (through parentheses), a header getter argument, a destructuring property name', () => {
+    expect(count("const h = { 'x-org-id': v }; class C { 'x-org-id' = 1 }", 'x-org-id')).toBe(2)
+    expect(count("const v = req.headers['X-Org-Id']; const w = req.headers[('x-org-id')]", 'x-org-id')).toBe(2)
+    expect(count("const v = req.get('x-org-id'); const w = req.header('X-ORG-ID'); const x = res.getHeader('x-org-id')", 'x-org-id')).toBe(3)
+    expect(count("const { 'x-org-id': a } = req.headers; const { ['x-org-id']: b } = req.headers", 'x-org-id')).toBe(2)
+    expect(count("helpers['getOrgId'](req); const o = { 'getOrgId': f }", 'getOrgId')).toBe(2)
+  })
+
+  it('not counted: a value, an argument of anything but a header getter, an array element, a comparison or a case label', () => {
+    expect(count("void 'getOrgId'; const n = 'getOrgId'; f('getOrgId'); if (k === 'getOrgId') {}", 'getOrgId')).toBe(0)
+    expect(count("const n = 'x-org-id'; ['x-org-id'].includes(h); res.setHeader('x-org-id', v); get('x-org-id'); switch (h) { case 'x-org-id': break }", 'x-org-id')).toBe(0)
+  })
+
+  it("the quoted default is unchanged: counted anywhere, as a whole value and inside text", () => {
+    expect(count("void 'default'; const n = 'default'; const s = `org_id = 'default'`", "'default'")).toBe(3)
+  })
+
+  it('the attendanceOrgId spelling as a string counts only in a structural position too; as an identifier it always counts', () => {
+    expect(ratchet.countForm("const a = 'attendanceOrgId'; f('attendanceOrgId')\n", 'attendanceOrgId', pins.tokens)).toBe(0)
+    expect(ratchet.countForm("const a = row['attendanceOrgId']; const { 'attendanceOrgId': b } = row; const attendanceOrgId = 1\n", 'attendanceOrgId', pins.tokens)).toBe(3)
+  })
 })
 
 describe('AOI ratchet: trades between comments and code', () => {

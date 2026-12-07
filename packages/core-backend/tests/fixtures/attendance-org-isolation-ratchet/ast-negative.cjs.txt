@@ -34,4 +34,7 @@
   const s2 = "const { body: { orgId } } = req; req.headers['x-org-id']; req.header('X-ORG-ID')"
   const s3 = `(req.query || {}).orgId ${0} req.get('X-Org-Id') resolveAttendanceRecordReadIdentity(req)`
   const s4 = `[.../[//]/.exec(p), req.query.orgId][1] extractRequestedPunchOrgIdV1(req) input.attendanceOrgId`
+  // a whole-value string in a value position (round-4 ruling J3):
+  const s5 = 'ATTENDANCEORGID'
+  void 'attendanceOrgId'
 }
