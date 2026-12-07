@@ -78,6 +78,7 @@
     "packages/core-backend/src/routes/multitable-copy-sheet.ts",
     "packages/core-backend/src/routes/multitable-record-approvals.ts",
     "packages/core-backend/src/routes/multitable-record-tasks.ts",
+    "packages/core-backend/src/routes/org-profile.ts",
     "packages/core-backend/src/routes/permissions.ts",
     "packages/core-backend/src/routes/platform-apps.ts",
     "packages/core-backend/src/routes/plm-embed-discussion-read.ts",

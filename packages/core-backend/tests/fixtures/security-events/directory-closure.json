@@ -6139,6 +6139,22 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/routes/org-profile.ts",
+      "symbol": "<module>",
+      "category": "audit-reference",
+      "ordinal": 1,
+      "sha256": "c46c39f1cf9be62a7abbb6c03051558600daac5bd5753e67690f4c761faa2448",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/org-profile.ts",
+      "symbol": "orgProfileRouter",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "6897d76e447372ed9af9e9cda3bbc3860ba93bd377bfd07e2076c235f4f16ce2",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/routes/plm-workbench.ts",
       "symbol": "persistPlmCollaborativeAuditEvent",
       "category": "audit-sql-or-wrapper",
