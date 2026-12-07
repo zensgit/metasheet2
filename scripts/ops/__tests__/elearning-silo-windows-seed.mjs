@@ -5,7 +5,8 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 
-const [appRoot, fixtureRoot, origin] = process.argv.slice(2)
+const [appRoot, fixtureRoot, origin, learnerCount = '1'] = process.argv.slice(2)
+assert.ok(['1', '5'].includes(learnerCount))
 const url = new URL(origin)
 assert.equal(url.protocol, 'http:')
 assert.equal(url.hostname, '127.0.0.1')
@@ -17,6 +18,7 @@ const { Client } = backend('pg')
 const db = new Client({ connectionString: connection.href })
 const run = randomUUID()
 const teacher = account('teacher'), learner = account('learner')
+const learners = [learner, ...Array.from({ length: Number(learnerCount) - 1 }, (_, i) => account('learner' + (i + 2)))]
 function account(role) {
   return {
     email: role + '-' + run + '@example.invalid',
@@ -36,24 +38,27 @@ async function call(path, method, body, token) {
 
 await db.connect()
 try {
-  for (const user of [teacher, learner]) {
+  for (const user of [teacher, ...learners]) {
     const registration = await call('/api/auth/register', 'POST', user)
     user.id = registration.data.user.id
   }
   const org = 'silo-ci-' + run
-  const integration = randomUUID(), department = randomUUID(), directoryAccount = randomUUID()
+  const integration = randomUUID(), department = randomUUID()
   await db.query('BEGIN')
   try {
-    for (const [user, role] of [[teacher, 'plugin_elearning_admin'], [learner, 'plugin_elearning_viewer']]) {
+    for (const [user, role] of [[teacher, 'plugin_elearning_admin'], ...learners.map(user => [user, 'plugin_elearning_viewer'])]) {
       await db.query('INSERT INTO user_orgs(user_id,org_id,is_active) VALUES ($1,$2,true)', [user.id, org])
       await db.query('INSERT INTO user_roles(user_id,role_id) VALUES ($1,$2)', [user.id, role])
       await db.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES ($1,'elearning',true) ON CONFLICT(user_id,namespace) DO UPDATE SET enabled=true", [user.id])
     }
     await db.query("INSERT INTO directory_integrations(id,org_id,provider,name,status,corp_id) VALUES ($1,$2,'dingtalk','Fixture directory','active',$3)", [integration, org, run])
     await db.query("INSERT INTO directory_departments(id,integration_id,provider,external_department_id,name,is_active) VALUES ($1,$2,'dingtalk',$3,'Fixture department',true)", [department, integration, run])
-    await db.query("INSERT INTO directory_accounts(id,integration_id,provider,external_user_id,external_key,name,is_active) VALUES ($1,$2,'dingtalk',$3,$3,$4,true)", [directoryAccount, integration, run, learner.name])
-    await db.query('INSERT INTO directory_account_departments(directory_account_id,directory_department_id,is_primary) VALUES ($1,$2,true)', [directoryAccount, department])
-    await db.query("INSERT INTO directory_account_links(id,directory_account_id,local_user_id,link_status) VALUES ($1,$2,$3,'linked')", [randomUUID(), directoryAccount, learner.id])
+    for (const user of learners) {
+      const directoryAccount = randomUUID()
+      await db.query("INSERT INTO directory_accounts(id,integration_id,provider,external_user_id,external_key,name,is_active) VALUES ($1,$2,'dingtalk',$3,$3,$4,true)", [directoryAccount, integration, user.id, user.name])
+      await db.query('INSERT INTO directory_account_departments(directory_account_id,directory_department_id,is_primary) VALUES ($1,$2,true)', [directoryAccount, department])
+      await db.query("INSERT INTO directory_account_links(id,directory_account_id,local_user_id,link_status) VALUES ($1,$2,$3,'linked')", [randomUUID(), directoryAccount, user.id])
+    }
     await db.query("INSERT INTO elearning_admin_scopes(org_id,user_id,directory_integration_id,directory_provider,directory_department_id,include_children,granted_by) VALUES ($1,$2,$3,'dingtalk',$4,true,$2)", [org, teacher.id, integration, department])
     await db.query('COMMIT')
   } catch (error) {
@@ -67,8 +72,8 @@ try {
   const state = await call('/api/elearning-app/installation', 'GET', undefined, token)
   assert.equal(state.status, 'active')
   await mkdir(fixtureRoot, { recursive: true, mode: 0o700 })
-  await writeFile(join(fixtureRoot, 'accounts.json'), JSON.stringify({ teacher, learner }), { mode: 0o600, flag: 'wx' })
-  console.log('Created synthetic teacher, learner and enabled learning organization.')
+  await writeFile(join(fixtureRoot, 'accounts.json'), JSON.stringify({ teacher, learner, learners }), { mode: 0o600, flag: 'wx' })
+  console.log('Created synthetic accounts and enabled learning organization.')
 } finally {
   await db.end()
 }

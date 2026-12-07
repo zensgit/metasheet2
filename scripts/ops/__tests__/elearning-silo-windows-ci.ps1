@@ -9,7 +9,9 @@ param(
   [Parameter(Mandatory)][string]$FixtureRoot,
   [string]$NginxExe,
   [ValidateRange(1024,65535)][int]$BackendPort = 38900,
-  [string]$EvidenceFile
+  [string]$EvidenceFile,
+  [ValidateSet('source','target')][string]$RecoveryPhase,
+  [string]$BackupRoot
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -24,6 +26,14 @@ $FixtureRoot=(Resolve-Path -LiteralPath $FixtureRoot).Path
 if (!$EvidenceFile) { $EvidenceFile=Join-Path $FixtureRoot 'acceptance-windows.json' }
 $evidenceDir=Split-Path -Parent ([IO.Path]::GetFullPath($EvidenceFile))
 $null=New-Item -ItemType Directory -Force -Path $evidenceDir
+if ($RecoveryPhase) {
+  if (!$BackupRoot -or $PackageA -ne $PackageB) { throw 'Recovery requires one immutable kit and a local backup directory.' }
+  $BackupRoot=[IO.Path]::GetFullPath($BackupRoot)
+  if ($RecoveryPhase -eq 'source') { [void][IO.Directory]::CreateDirectory($BackupRoot) }
+  if (!(Test-Path -LiteralPath $BackupRoot -PathType Container)) { throw 'Recovery bundle directory is missing.' }
+  . (Join-Path $PSScriptRoot 'elearning-silo-dr-state.ps1')
+  . (Join-Path $PSScriptRoot 'elearning-silo-dr-host.ps1')
+}
 $trace=Join-Path $FixtureRoot 'operator-private.log'
 $utf8=[Text.UTF8Encoding]::new($false)
 $envFile=Join-Path $AppRoot 'docker/app.env'
@@ -91,6 +101,11 @@ function Run-Local([string]$Program,[string[]]$Argv,[string]$Phase) {
       [regex]::Matches($_,'(?:MODULE_NOT_FOUND|ERR_[A-Z_]+|EADDRINUSE|ECONNREFUSED|ENOENT|EACCES|EPERM|SQLSTATE [A-Z0-9]{5}|PM2_[A-Z_]+|PLUGIN_LOAD_NOT_CONFIRMED|WEB_DIST_[A-Z_]+|SILO_UAT_[A-Z_]+)') |
         ForEach-Object { $_.Value }
     } | Select-Object -Unique)
+    if ($RecoveryPhase) {
+      $raw=(Get-Content -LiteralPath $trace -Tail 300) -join "`n"
+      $hint+=@([regex]::Matches($raw,'(?m)^(?:DR_|COURSE_DR_)[A-Z_0-9]{2,65}(?=\s|$)') | ForEach-Object { $_.Value } | Select-Object -Unique)
+      if ($Phase -eq 'provision packaged private storage') { Write-UatDiagnosis $raw; Write-UatState }
+    }
     if ($Phase -eq 'offline installation and app upgrade') {
       # Decode the private trace before PowerShell's exception renderer wraps
       # long lines. Print one whitelisted marker per line during finalization.
@@ -135,6 +150,9 @@ if ($sidecar -notmatch '^([a-fA-F0-9]{64}) [ *][^\r\n]+$' -or
     (Get-FileHash -LiteralPath $PackageA -Algorithm SHA256).Hash -ne $Matches[1]) {
   throw 'Baseline package checksum mismatch before preparing the application.'
 }
+if ($RecoveryPhase -and ($sidecar -split '\s+')[0] -ne '811a23ac04a934b61b10955c17cf0d401fbeb7f66c70b97a2e7651791aa25fb7') {
+  throw 'Recovery must use the R61 acceptance kit.'
+}
 # Only materialize built application directories. Checkout dependencies and the
 # installed node_modules trees must stay in place for the normal upgrade.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -146,9 +164,11 @@ try {
   foreach ($entry in $zip.Entries) {
     if (!$entry.Name -or !$entry.FullName.StartsWith($prefix,'Ordinal')) { continue }
     $relative=$entry.FullName.Substring($prefix.Length)
-    if ($relative -notmatch '^(apps/web/dist/|packages/core-backend/dist/|packages/openapi/dist-sdk/)') { continue }
+    $runtime=$relative -match '^(apps/web/dist/|packages/core-backend/dist/|packages/openapi/dist-sdk/)'
+    $media=$RecoveryPhase -and $relative -cmatch '^(scripts/ops/(?:install|start)-elearning-silo\.ps1|media-runtime/windows-amd64/(?:SHA256SUMS|silo\.exe|mcli\.exe|ffprobe\.exe))$'
+    if (!$runtime -and !$media) { continue }
     if ($relative -match '(^|/)(?:\.\.|node_modules)(/|$)|[:\\]') { throw 'Unexpected baseline runtime path.' }
-    $dest=Join-Path $AppRoot $relative
+    $dest=if ($media) { Join-Path (Join-Path $FixtureRoot 'verified-kit') $relative } else { Join-Path $AppRoot $relative }
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
     [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$dest,$true)
   }
@@ -188,11 +208,45 @@ $null=New-Item -ItemType Directory -Path $env:PM2_HOME
 $pm2=Get-Command pm2.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
 $node=(Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 $migrate=Join-Path $AppRoot 'packages/core-backend/dist/src/db/migrate.js'
-Write-Phase 'booting the installed application and proxy'
-Run-Local $node @($migrate) 'migrate prepared app'
+
+$disconnectTestNetwork = {
+  # GitHub-hosted guests have no external test dependency after this point.
+  # A bounded, independent SYSTEM task restores connectivity if the step dies.
+  $adapterIds=@(Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -ExpandProperty InterfaceGuid)
+  if (!$adapterIds) { throw 'Connected baseline network was not observed.' }
+  $idList=@($adapterIds | ForEach-Object { [guid]::Parse($_).ToString('D') })
+  $restore=Join-Path $FixtureRoot 'restore-uat-network.ps1'
+  $restoreBody='$ids=@(' + (($idList | ForEach-Object { "'"+$_+"'" }) -join ',') + "); " +
+    'Get-NetAdapter | Where-Object { $ids -contains ([guid]$_.InterfaceGuid).ToString("D") } | Enable-NetAdapter -Confirm:$false'
+  [IO.File]::WriteAllText($restore,$restoreBody,$utf8)
+  $restoreTask='MetaSheet-Silo-UAT-Restore-'+[guid]::NewGuid().ToString('N')
+  $winPs=(Get-Command powershell.exe -CommandType Application | Select-Object -First 1).Source
+  $action=New-ScheduledTaskAction -Execute $winPs -Argument ('-NoProfile -ExecutionPolicy Bypass -File "'+$restore+'"')
+  $trigger=New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(45))
+  Register-ScheduledTask -TaskName $restoreTask -Action $action -Trigger $trigger -User 'SYSTEM' -RunLevel Highest | Out-Null
+  Write-Phase 'disconnecting all previously active network adapters'
+  foreach($adapter in @(Get-NetAdapter | Where-Object Status -eq 'Up')) {
+    Disable-NetAdapter -Name $adapter.Name -Confirm:$false -ErrorAction Stop
+  }
+  if (@(Get-NetAdapter | Where-Object Status -eq 'Up').Count) { throw 'Offline isolation could not be established.' }
+}
 # Use a real PM2 daemon, production ecosystem file and ordinary PM2 log format.
 $nginx=$null; $pmStarted=$false; $iisWasRunning=$false; $restoreTask=$null; $adapterIds=@()
 try {
+  if ($RecoveryPhase) {
+    . $disconnectTestNetwork
+    Write-Phase 'checking empty, distinct recovery host'
+    Initialize-CourseRecoveryHost -Phase $RecoveryPhase -BackupRoot $BackupRoot -FixtureRoot $FixtureRoot
+  }
+  if ($RecoveryPhase -eq 'target') {
+    Write-Phase 'restoring database, media volume and service identity'
+    Restore-CourseState -AppRoot $AppRoot -FixtureRoot $FixtureRoot -BackupRoot $BackupRoot
+    Sync-CourseTestEnvironment $envFile
+  } else {
+    if ($RecoveryPhase -eq 'source') { $env:AUTH_REGISTER_MAX_PER_IP='6' }
+    Run-Local $node @($migrate) 'migrate prepared app'
+  }
+  Write-Phase 'booting the installed application and proxy'
   Run-Local $pm2.Source @('start',(Join-Path $AppRoot 'ecosystem.config.cjs'),'--env','production') 'start PM2'
   $pmStarted=$true
   $backendOrigin="http://127.0.0.1:$BackendPort"
@@ -236,42 +290,48 @@ http {
   Run-Local $NginxExe @('-p',($nginxRoot+'/'),'-c','nginx.conf','-t') 'validate nginx'
   $nginx=Start-Process $NginxExe -WorkingDirectory $nginxRoot -PassThru -ArgumentList ('-p "'+$nginxRoot+'/" -c nginx.conf')
   Wait-Ready 'http://127.0.0.1/api/health'
-  Write-Phase 'seeding two synthetic accounts'
-  $seeder=Join-Path $PSScriptRoot 'elearning-silo-windows-seed.mjs'
-  Run-Local $node @($seeder,$AppRoot,$FixtureRoot,$backendOrigin) 'seed synthetic users'
-  $video=Join-Path $FixtureRoot 'video.mp4'
-  if (!(Test-Path -LiteralPath $video)) {
-    $ffmpeg=(Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
-    Run-Local $ffmpeg @('-v','error','-f','lavfi','-i','color=c=navy:s=160x90:r=10','-t','70','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',$video) 'prepare video fixture'
+  if ($RecoveryPhase -ne 'target') {
+    Write-Phase 'seeding synthetic accounts'
+    $seeder=Join-Path $PSScriptRoot 'elearning-silo-windows-seed.mjs'
+    $seedArgs=@($seeder,$AppRoot,$FixtureRoot,$backendOrigin)
+    if ($RecoveryPhase -eq 'source') { $seedArgs+='5' }
+    Run-Local $node $seedArgs 'seed synthetic users'
+    $video=Join-Path $FixtureRoot 'video.mp4'
+    if (!(Test-Path -LiteralPath $video)) {
+      if ($RecoveryPhase) { throw 'Source test video must have been staged from the pinned fixture.' }
+      $ffmpeg=(Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
+      Run-Local $ffmpeg @('-v','error','-f','lavfi','-i','color=c=navy:s=160x90:r=10','-t','70','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',$video) 'prepare video fixture'
+    }
+    $accounts=Join-Path $FixtureRoot 'accounts.json'
+    if (!(Test-Path -LiteralPath $accounts)) { throw 'Seeder did not create the expected fixture.' }
   }
-  $accounts=Join-Path $FixtureRoot 'accounts.json'
-  if (!(Test-Path -LiteralPath $accounts)) { throw 'Seeder did not create the expected fixture.' }
-  # GitHub-hosted guests have no external test dependency after this point.
-  # A bounded, independent SYSTEM task restores connectivity if the step dies.
-  $adapterIds=@(Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -ExpandProperty InterfaceGuid)
-  if (!$adapterIds) { throw 'Connected baseline network was not observed.' }
-  $idList=@($adapterIds | ForEach-Object { [guid]::Parse($_).ToString('D') })
-  $restore=Join-Path $FixtureRoot 'restore-uat-network.ps1'
-  $restoreBody='$ids=@(' + (($idList | ForEach-Object { "'"+$_+"'" }) -join ',') + "); " +
-    'Get-NetAdapter | Where-Object { $ids -contains ([guid]$_.InterfaceGuid).ToString("D") } | Enable-NetAdapter -Confirm:$false'
-  [IO.File]::WriteAllText($restore,$restoreBody,$utf8)
-  $restoreTask='MetaSheet-Silo-UAT-Restore-'+[guid]::NewGuid().ToString('N')
-  $winPs=(Get-Command powershell.exe -CommandType Application | Select-Object -First 1).Source
-  $action=New-ScheduledTaskAction -Execute $winPs -Argument ('-NoProfile -ExecutionPolicy Bypass -File "'+$restore+'"')
-  $trigger=New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(45))
-  Register-ScheduledTask -TaskName $restoreTask -Action $action -Trigger $trigger -User 'SYSTEM' -RunLevel Highest | Out-Null
-  Write-Phase 'disconnecting all previously active network adapters'
-  foreach($adapter in @(Get-NetAdapter | Where-Object Status -eq 'Up')) {
-    Disable-NetAdapter -Name $adapter.Name -Confirm:$false -ErrorAction Stop
+  if ($RecoveryPhase) {
+    Write-Phase 'provisioning packaged private storage while disconnected'
+    $kit=Join-Path $FixtureRoot 'verified-kit'
+    $installer=Join-Path $kit 'scripts/ops/install-elearning-silo.ps1'
+    $payload=Join-Path $kit 'media-runtime/windows-amd64'
+    Run-Local $winPs @('-NoProfile','-ExecutionPolicy','Bypass','-File',$installer,'-AppRoot',$AppRoot,'-PayloadRoot',$payload) 'provision packaged private storage'
+    Confirm-CourseServiceIdentity
+    $learners=Join-Path $PSScriptRoot 'elearning-silo-dr-learners.mjs'
+    Write-Phase ('verifying original course on '+$RecoveryPhase)
+    Run-Local $node @($learners,$RecoveryPhase,$AppRoot,$FixtureRoot,$BackupRoot,'http://127.0.0.1') 'verify recovery learners'
+    if ($RecoveryPhase -eq 'source') {
+      Write-Phase 'stopping writers and taking the consistent backup'
+      Backup-CourseState -AppRoot $AppRoot -FixtureRoot $FixtureRoot -BackupRoot $BackupRoot
+    } elseif (!(Test-Path -LiteralPath (Join-Path $FixtureRoot 'acceptance-concurrent.json') -PathType Leaf)) {
+      throw 'Concurrent browser evidence is missing.'
+    }
+  } else {
+    . $disconnectTestNetwork
+    $gate=Join-Path $PSScriptRoot 'elearning-offline-media.windows.tests.ps1'
+    $gateArgs=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-AppRoot',$AppRoot,'-PackageA',$PackageA,
+      '-PackageB',$PackageB,'-AccountsJson',$accounts,'-Video',$video,'-BackendPort',([string]$BackendPort),
+      '-WebOrigin','http://127.0.0.1','-EvidenceFile',$EvidenceFile)
+    Run-Local $winPs $gateArgs 'offline installation and app upgrade'
+    if (!(Test-Path -LiteralPath $EvidenceFile -PathType Leaf)) { throw 'Acceptance receipt is missing.' }
   }
-  if (@(Get-NetAdapter | Where-Object Status -eq 'Up').Count) { throw 'Offline isolation could not be established.' }
-  $gate=Join-Path $PSScriptRoot 'elearning-offline-media.windows.tests.ps1'
-  $gateArgs=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-AppRoot',$AppRoot,'-PackageA',$PackageA,
-    '-PackageB',$PackageB,'-AccountsJson',$accounts,'-Video',$video,'-BackendPort',([string]$BackendPort),
-    '-WebOrigin','http://127.0.0.1','-EvidenceFile',$EvidenceFile)
-  Run-Local $winPs $gateArgs 'offline installation and app upgrade'
   if (@(Get-NetAdapter | Where-Object Status -eq 'Up').Count) { throw 'Offline isolation expired during acceptance.' }
-  if (!(Test-Path -LiteralPath $EvidenceFile -PathType Leaf)) { throw 'Acceptance receipt is missing.' }
+  if ($RecoveryPhase) { Write-CourseHostReceipt $RecoveryPhase $FixtureRoot }
 } finally {
   if ($restoreTask) {
     & $restore
@@ -289,4 +349,5 @@ http {
   if ($iisWasRunning) { Start-Service -Name W3SVC }
   if ($pmStarted) { & $pm2.Source kill *> $null }
 }
-Write-Phase 'physical adapter disconnect, first install, original course playback and upgrade evidence complete'
+if ($RecoveryPhase) { Write-Phase ('completed recovery '+$RecoveryPhase+' gate') }
+else { Write-Phase 'physical adapter disconnect, first install, original course playback and upgrade evidence complete' }

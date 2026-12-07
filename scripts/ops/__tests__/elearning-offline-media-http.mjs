@@ -63,7 +63,7 @@ async function setup(learner) {
   })).json()
   await request('/api/elearning/courses/' + course.courseId + '/scope', {
     method: 'PUT', token: teacher.token, json: {
-      reason: 'Offline storage acceptance', rules: [{ subjectType: 'user', subjectRef: learner.user.id }],
+      reason: 'Offline storage acceptance', rules: (accounts.learners ?? [learner.user]).map(user => ({ subjectType: 'user', subjectRef: user.id })),
     },
   })
   const registration = await (await request('/api/elearning/me/courses/' + course.courseId + '/enrollments', {
@@ -71,7 +71,8 @@ async function setup(learner) {
   })).json()
   assert.equal(registration.status, 'enrolled')
   return { mediaId: media.id, itemId: course.videoItemId, courseId: course.courseId,
-    courseVersionId: course.courseVersionId, enrolledAt: registration.enrolledAt, sizeBytes: bytes.length, sha256 }
+    courseVersionId: course.courseVersionId, enrollmentId: registration.enrollmentId,
+    enrolledAt: registration.enrolledAt, sizeBytes: bytes.length, sha256 }
 }
 
 // The Windows lane also proves that the application's persisted media row resolves

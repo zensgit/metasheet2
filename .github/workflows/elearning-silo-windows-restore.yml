@@ -1,0 +1,158 @@
+name: Cloud classroom two-machine restore and simultaneous playback
+
+on:
+  push:
+    branches: [codex/elearning-silo-dr-20261207]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  KIT_COMMIT: 024756d9102aea070756cbf85305a070462caba3
+  KIT_SHA256: 811a23ac04a934b61b10955c17cf0d401fbeb7f66c70b97a2e7651791aa25fb7
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  recovery:
+    name: Windows ${{ matrix.phase }}
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        phase: [source, target]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Generate recipient on the destination VM
+        if: matrix.phase == 'target'
+        shell: pwsh
+        run: |
+          & openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj /CN=disposable-restore -keyout "$env:RUNNER_TEMP/recipient-private.pem" -out "$env:RUNNER_TEMP/recipient.pem" 2>$null
+          if ($LASTEXITCODE) { throw 'Could not generate the destination key' }
+      - uses: actions/upload-artifact@v4
+        if: matrix.phase == 'target'
+        with:
+          name: restore-recipient-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/recipient.pem
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-cloud-classroom-kits
+          path: 'C:\ms-pack'
+          github-token: ${{ github.token }}
+          run-id: '47559193730'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare the released application on a fresh VM
+        env:
+          PHASE: ${{ matrix.phase }}
+        shell: pwsh
+        run: |
+          $kit = @(Get-ChildItem C:\ms-pack\current -Filter *.zip)
+          if ($kit.Count -ne 1 -or (Get-FileHash $kit[0].FullName).Hash -ne $env:KIT_SHA256) { throw 'The release ZIP does not match the accepted B package' }
+          git -c core.longpaths=true worktree add --detach C:\ms-app $env:KIT_COMMIT
+          if ($LASTEXITCODE) { throw 'Missing application revision' }
+          Push-Location C:\ms-app
+          pnpm.cmd install --frozen-lockfile
+          if ($LASTEXITCODE) { throw 'Preparing installed dependencies failed' }
+          Pop-Location
+          npm.cmd install --global pm2@7.0.4
+          if ($LASTEXITCODE) { throw 'Preparing PM2 failed' }
+          New-Item -Type Directory C:\ms-fixture | Out-Null
+          if ($env:PHASE -eq 'source') {
+            Copy-Item scripts/ops/__tests__/fixtures/silo-synthetic-training.mp4 C:\ms-fixture\video.mp4
+            if ((Get-FileHash C:\ms-fixture\video.mp4).Hash -ne '43969c0e0158ec92993a16fda154fcba539016a28a0e0b1894e981136253835b') { throw 'Unexpected training fixture' }
+          }
+      - name: Wait for the other VM's transport artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OTHER_ARTIFACT: ${{ matrix.phase == 'source' && 'restore-recipient' || 'sealed-recovery' }}-${{ github.run_attempt }}
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          $ProgressPreference='SilentlyContinue'
+          for ($i=0; $i -lt 140; $i++) {
+            $found=gh api "/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts?name=$env:OTHER_ARTIFACT" --jq '.total_count'
+            if ($LASTEXITCODE -eq 0 -and $found -eq '1') { return }
+            Start-Sleep -Seconds 10
+          }
+          throw 'Peer VM transport artifact missing'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.phase == 'source' && 'restore-recipient' || 'sealed-recovery' }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/exchange
+      - name: Decrypt the authenticated backup on the destination only
+        if: matrix.phase == 'target'
+        shell: pwsh
+        run: |
+          $plain="$env:RUNNER_TEMP/restored.tar.gz"
+          & openssl cms -decrypt -binary -inform DER -in "$env:RUNNER_TEMP/exchange/backup.cms" -recip "$env:RUNNER_TEMP/recipient.pem" -inkey "$env:RUNNER_TEMP/recipient-private.pem" -out $plain
+          if ($LASTEXITCODE) { throw 'Authenticated backup decryption failed' }
+          New-Item -Type Directory C:\ms-fixture\backup | Out-Null
+          tar.exe -xzf $plain -C C:\ms-fixture\backup
+          if ($LASTEXITCODE) { throw 'Cannot extract the authenticated backup' }
+      - name: Run disconnected recovery acceptance on this VM
+        env:
+          PHASE: ${{ matrix.phase }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: pwsh
+        run: |
+          $kit=(Get-ChildItem C:\ms-pack\current -Filter *.zip).FullName
+          $nginx=(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\nginx\Parameters' -ErrorAction SilentlyContinue).Application
+          if (!$nginx -or !(Test-Path -LiteralPath $nginx -PathType Leaf)) {
+            $roots=@('C:\tools','C:\nginx',"$env:ProgramData\chocolatey\lib\nginx") | Where-Object {Test-Path $_}
+            $nginx=(Get-ChildItem -LiteralPath $roots -Recurse -Filter nginx.exe -File -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          if (!$nginx) { throw 'Expected hosted native nginx' }
+          & ./scripts/ops/__tests__/elearning-silo-windows-ci.ps1 -AppRoot C:\ms-app -PackageA $kit -PackageB $kit -FixtureRoot C:\ms-fixture -NginxExe $nginx -RecoveryPhase $env:PHASE -BackupRoot C:\ms-fixture\backup
+      - name: Encrypt the cold backup for the destination VM
+        if: matrix.phase == 'source'
+        shell: pwsh
+        run: |
+          $archive="$env:RUNNER_TEMP/cold.tar.gz"
+          tar.exe -czf $archive -C C:\ms-fixture\backup .
+          if ($LASTEXITCODE) { throw 'Cold backup archive failed' }
+          & openssl cms -encrypt -binary -aes-256-gcm -in $archive -outform DER -out "$env:RUNNER_TEMP/backup.cms" -recip "$env:RUNNER_TEMP/exchange/recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          if ($LASTEXITCODE) { throw 'Backup encryption failed' }
+      - uses: actions/upload-artifact@v4
+        if: matrix.phase == 'source'
+        with:
+          name: sealed-recovery-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backup.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.phase == 'source'
+        with:
+          name: source-evidence
+          path: 'C:\ms-fixture\acceptance-host-source.json'
+          if-no-files-found: error
+          retention-days: 5
+      - name: Verify destination evidence is complete
+        if: matrix.phase == 'target'
+        shell: pwsh
+        run: |
+          foreach ($report in @('acceptance-host-target.json','acceptance-restore.json','acceptance-concurrent.json')) {
+            if (!(Test-Path -LiteralPath (Join-Path C:\ms-fixture $report) -PathType Leaf)) { throw 'Destination receipt missing' }
+          }
+      - uses: actions/upload-artifact@v4
+        if: matrix.phase == 'target'
+        with:
+          name: restore-playback-evidence
+          path: |
+            C:\ms-fixture\acceptance-host-target.json
+            C:\ms-fixture\acceptance-restore.json
+            C:\ms-fixture\acceptance-concurrent.json
+          if-no-files-found: error
+          retention-days: 5
