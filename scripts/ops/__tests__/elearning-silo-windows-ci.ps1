@@ -234,23 +234,37 @@ $disconnectTestNetwork = {
 $nginx=$null; $pmStarted=$false; $iisWasRunning=$false; $restoreTask=$null; $adapterIds=@()
 try {
   if ($RecoveryPhase) {
-    . $disconnectTestNetwork
+    $winPs=(Get-Command powershell.exe -CommandType Application | Select-Object -First 1).Source
+    Write-Phase 'blocking external network access for classroom workloads'
+    Block-CourseWorkloadEgress
+    $kit=Join-Path $FixtureRoot 'verified-kit'
+    $installer=Join-Path $kit 'scripts/ops/install-elearning-silo.ps1'
+    $payload=Join-Path $kit 'media-runtime/windows-amd64'
+    $installOptions=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$installer,'-AppRoot',$AppRoot,'-PayloadRoot',$payload)
     Write-Phase 'checking empty, distinct recovery host'
     Initialize-CourseRecoveryHost -Phase $RecoveryPhase -BackupRoot $BackupRoot -FixtureRoot $FixtureRoot
   }
   if ($RecoveryPhase -eq 'target') {
     Write-Phase 'restoring database, media volume and service identity'
     Restore-CourseState -AppRoot $AppRoot -FixtureRoot $FixtureRoot -BackupRoot $BackupRoot
+    Write-Phase 'starting the restored Silo volume with the released installer'
+    $targetSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    Run-Local $winPs ($installOptions + @('-BackendIdentity',$targetSid,'-SkipBackendRestart')) 'provision packaged private storage'
     Sync-CourseTestEnvironment $envFile
   } else {
     if ($RecoveryPhase -eq 'source') { $env:AUTH_REGISTER_MAX_PER_IP='6' }
     Run-Local $node @($migrate) 'migrate prepared app'
   }
-  Write-Phase 'booting the installed application and proxy'
+  Write-Phase 'starting the installed backend in PM2'
   Run-Local $pm2.Source @('start',(Join-Path $AppRoot 'ecosystem.config.cjs'),'--env','production') 'start PM2'
   $pmStarted=$true
   $backendOrigin="http://127.0.0.1:$BackendPort"
-  Wait-Ready ($backendOrigin+'/health')
+  Write-Phase 'waiting for backend direct health'
+  try { Wait-Ready ($backendOrigin+'/health') } catch {
+    if ($RecoveryPhase) { try { Show-CourseStartupDiagnosis } catch { Write-Host 'QA startup diagnosis unavailable' } }
+    throw
+  }
+  Write-Phase 'starting the local reverse proxy'
   if (!$NginxExe -or !(Test-Path -LiteralPath $NginxExe -PathType Leaf)) {
     $candidates=@(Get-ChildItem 'C:\tools\nginx*\nginx.exe' -File -ErrorAction SilentlyContinue)
     if ($candidates.Count -ne 1) { throw 'An explicit nginx.exe is required.' }
@@ -306,11 +320,10 @@ http {
     if (!(Test-Path -LiteralPath $accounts)) { throw 'Seeder did not create the expected fixture.' }
   }
   if ($RecoveryPhase) {
-    Write-Phase 'provisioning packaged private storage while disconnected'
-    $kit=Join-Path $FixtureRoot 'verified-kit'
-    $installer=Join-Path $kit 'scripts/ops/install-elearning-silo.ps1'
-    $payload=Join-Path $kit 'media-runtime/windows-amd64'
-    Run-Local $winPs @('-NoProfile','-ExecutionPolicy','Bypass','-File',$installer,'-AppRoot',$AppRoot,'-PayloadRoot',$payload) 'provision packaged private storage'
+    if ($RecoveryPhase -eq 'source') {
+      Write-Phase 'provisioning private storage with the released installer'
+      Run-Local $winPs $installOptions 'provision packaged private storage'
+    }
     Confirm-CourseServiceIdentity
     $learners=Join-Path $PSScriptRoot 'elearning-silo-dr-learners.mjs'
     Write-Phase ('verifying original course on '+$RecoveryPhase)
@@ -330,9 +343,14 @@ http {
     Run-Local $winPs $gateArgs 'offline installation and app upgrade'
     if (!(Test-Path -LiteralPath $EvidenceFile -PathType Leaf)) { throw 'Acceptance receipt is missing.' }
   }
-  if (@(Get-NetAdapter | Where-Object Status -eq 'Up').Count) { throw 'Offline isolation expired during acceptance.' }
-  if ($RecoveryPhase) { Write-CourseHostReceipt $RecoveryPhase $FixtureRoot }
+  if ($RecoveryPhase) {
+    if ((Test-CourseExternalTCP $script:courseProbe) -ne 79) { throw 'Workload isolation expired during recovery.' }
+    Write-CourseHostReceipt $RecoveryPhase $FixtureRoot
+  } elseif (@(Get-NetAdapter | Where-Object Status -eq 'Up').Count) { throw 'Offline isolation expired during acceptance.' }
 } finally {
+  if ($RecoveryPhase -and $script:courseFirewallGroup) {
+    Get-NetFirewallRule -Group $script:courseFirewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  }
   if ($restoreTask) {
     & $restore
     for($retry=0;$retry -lt 30;$retry++) {

@@ -68,11 +68,70 @@ function Write-CourseHostReceipt([string]$Phase,[string]$FixtureRoot) {
   $result=[ordered]@{
     phase=$Phase; result='pass'; packageSHA256='811a23ac04a934b61b10955c17cf0d401fbeb7f66c70b97a2e7651791aa25fb7'
     previouslyEmptyDatabase=$true; previouslyAbsentMediaAndTask=$true
-    externalAdaptersDisconnected=$true; actualBackendOwnerVerified=$true
+    workloadExternalTcpBlocked=$true; managementNetworkConnected=$true; firewallPrograms=$script:courseFirewallCount
+    externalTcpControlBeforeBlock=$true; actualBackendOwnerVerified=$true
   }
   if ($Phase -eq 'target') {
     $result.differentWindowsMachine=$true; $result.differentLocalAccount=$script:courseDifferentAccount
     $result.sourceUploadFixtureAbsent=$true; $result.targetWasNotSeeded=$true
   }
   [IO.File]::WriteAllText((Join-Path $FixtureRoot ("acceptance-host-"+$Phase+".json")),($result | ConvertTo-Json),$utf8)
+}
+
+# Keep the hosted runner's own control connection available while isolating
+# the actual application, storage, browser, database and proxy processes.
+function Test-CourseExternalTCP([string]$Address) {
+  $source=@'
+const socket=require('node:net').connect({host:process.argv[1],port:443})
+socket.on('connect',()=>{socket.destroy();process.exit(0)})
+socket.setTimeout(4000,()=>{socket.destroy();process.exit(79)})
+socket.on('error',err=>process.exit(['EACCES','EPERM','ETIMEDOUT'].includes(err.code)?79:78))
+'@
+  & $node -e $source $Address *> $null
+  return $LASTEXITCODE
+}
+
+function Block-CourseWorkloadEgress {
+  $probe=[Net.Dns]::GetHostAddresses('api.github.com') | Where-Object AddressFamily -eq 'InterNetwork' | Select-Object -First 1
+  if (!$probe -or (Test-CourseExternalTCP $probe.IPAddressToString) -ne 0) { throw 'External TCP control failed before workload isolation.' }
+  $script:courseProbe=$probe.IPAddressToString
+  $state=Join-Path $env:ProgramData 'MetaSheet/CloudClassroomMedia/bin'
+  $edge=@((Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'),(Join-Path $env:ProgramFiles 'Microsoft/Edge/Application/msedge.exe')) |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+  if (!$edge -or !$NginxExe) { throw 'Native browser or proxy missing before workload isolation.' }
+  $programs=@($node,$NginxExe,$edge,$winPs,(Join-Path $env:PGBIN 'postgres.exe'))
+  $programs+=@('silo.exe','mcli.exe','ffprobe.exe') | ForEach-Object { Join-Path $state $_ }
+  $remote=@('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+  $script:courseFirewallGroup='MetaSheet-Recovery-'+[guid]::NewGuid().ToString('N')
+  foreach ($program in $programs) {
+    New-NetFirewallRule -DisplayName ('Recovery outbound '+[IO.Path]::GetFileName($program)) -Group $script:courseFirewallGroup -Direction Outbound -Action Block -Profile Any -Program $program -RemoteAddress $remote -Enabled True -ErrorAction Stop | Out-Null
+  }
+  if (@(Get-NetFirewallRule -Group $script:courseFirewallGroup -PolicyStore ActiveStore -ErrorAction Stop |
+        Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Block' }).Count -ne $programs.Count -or
+      (Test-CourseExternalTCP $script:courseProbe) -ne 79) { throw 'Workload egress isolation was not enforced.' }
+  $script:courseFirewallCount=$programs.Count
+}
+
+function Show-CourseStartupDiagnosis {
+  # Read only process state and allowlisted error labels. Application paths,
+  # connection details, account information and raw log lines stay in the VM.
+  $names=@('ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ECONNREFUSED','ETIMEDOUT','ENOTFOUND','EACCES','EADDRINUSE','ENOSPC','EPERM','28P01','42501','42P01','3D000','53300','SignatureDoesNotMatch')
+  $found=@()
+  $logs=Get-ChildItem -LiteralPath (Join-Path $AppRoot 'output/logs') -File -ErrorAction SilentlyContinue |
+    Where-Object Name -match '^metasheet-backend\.(out|err)(-\d+)?\.log$'
+  foreach($log in $logs){
+    $tail=(Get-Content -LiteralPath $log.FullName -Tail 100 -ErrorAction SilentlyContinue) -join "`n"
+    $found+=@($names | Where-Object { $tail.Contains($_) })
+  }
+  $listener=@(Get-NetTCPConnection -LocalPort $BackendPort -State Listen -ErrorAction SilentlyContinue).Count
+  $raw=& $pm2.Source jlist 2>$null
+  if ($LASTEXITCODE -eq 0) {
+    $apps=@((($raw -join '') | ConvertFrom-Json -AsHashtable) | Where-Object { $_.name -ceq 'metasheet-backend' })
+    if ($apps.Count -eq 1) {
+      $state=$apps[0].pm2_env.status
+      if ($state -notin @('launching','online','stopped','stopping','errored','one-launch-status','waiting restart')) { $state='unknown' }
+      Write-Host ('QA startup state='+$state+' restarts='+[int]$apps[0].pm2_env.restart_time+' listeners='+$listener)
+    }
+  }
+  foreach($code in @($found|Select-Object -Unique)){ Write-Host ('QA startup '+$code) }
 }

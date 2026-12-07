@@ -101,7 +101,7 @@ jobs:
           New-Item -Type Directory C:\ms-fixture\backup | Out-Null
           tar.exe -xzf $plain -C C:\ms-fixture\backup
           if ($LASTEXITCODE) { throw 'Cannot extract the authenticated backup' }
-      - name: Run disconnected recovery acceptance on this VM
+      - name: Run recovery and playback with isolated application traffic
         env:
           PHASE: ${{ matrix.phase }}
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
