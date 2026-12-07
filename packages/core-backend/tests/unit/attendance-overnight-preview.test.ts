@@ -75,6 +75,21 @@ describe('#7037 work-date attribution in the registered rule-set preview', () =>
     const res = await rules([...pair].reverse())
     expect(res.body?.data.preview).toMatchObject([{ userId: USER, workDate: DAY, status: 'normal', workMinutes: 480 }])
   })
+  it('keeps a New Year checkout on the prior local work date even when both instants share a UTC date', async () => {
+    const result = await rules([
+      event('check_out', '2027-01-01T06:00'),
+      event('check_in', '2026-12-31T22:00'),
+    ])
+    expect(result.statusCode, JSON.stringify(result.body)).toBe(200)
+    expect(result.body?.data.preview).toMatchObject([{
+      userId: USER,
+      workDate: '2026-12-31',
+      firstInAt: '2026-12-31T14:00:00.000Z',
+      lastOutAt: '2026-12-31T22:00:00.000Z',
+      status: 'normal',
+      workMinutes: 480,
+    }])
+  })
   it('keeps explicit work dates authoritative, even when they split the shift', async () => {
     const res = await rules([pair[0], { ...pair[1], workDate: '2026-12-02' }])
     expect(res.body?.data.preview).toMatchObject([{ workDate: DAY, status: 'partial' }, { workDate: '2026-12-02', status: 'partial' }])

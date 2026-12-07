@@ -843,14 +843,27 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     expect((await live.counts(fixture.subject.userId)).records).toBe(0)
   }, 60000)
   it.each([
-    { start: '2026-06-30', end: '2026-07-01', firstMonth: '2026-06', lastMonth: '2026-07' },
-    { start: '2026-06-23', end: '2026-06-24', firstMonth: '2026-06', lastMonth: '2026-06' },
-  ])('attributes approved overtime by local date in summary, records, CSV and JSON: $start', async ({ start, end, firstMonth, lastMonth }) => {
+    {
+      start: '2026-06-30', end: '2026-07-01', monthEnd: '2026-07-31', shiftTimezone: 'UTC',
+      requestedInAt: '2026-06-30T23:00:00Z', requestedOutAt: '2026-07-01T01:00:00Z', beforeMidnight: 60,
+    },
+    {
+      start: '2026-06-23', end: '2026-06-24', monthEnd: '2026-06-30', shiftTimezone: 'Asia/Shanghai',
+      requestedInAt: '2026-06-23T15:00:00Z', requestedOutAt: '2026-06-23T17:00:00Z', beforeMidnight: 60,
+    },
+    {
+      // Both instants fall in March UTC, but the holiday portion belongs to April in Shanghai.
+      start: '2026-03-31', end: '2026-04-01', monthEnd: '2026-04-30', shiftTimezone: 'Asia/Shanghai',
+      requestedInAt: '2026-03-31T15:15:00Z', requestedOutAt: '2026-03-31T17:15:00Z', beforeMidnight: 45,
+    },
+  ])('attributes approved overtime by local date in summary, records, CSV and JSON: $start', async ({
+    start, end, monthEnd, shiftTimezone, requestedInAt, requestedOutAt, beforeMidnight,
+  }) => {
     const subject = await live.user()
     const shift = randomUUID()
-    // Both instants in the same-month control fall on the SAME UTC date.
-    const shanghai = firstMonth === lastMonth
-    const shiftTimezone = shanghai ? 'Asia/Shanghai' : 'UTC'
+    const firstMonth = start.slice(0, 7)
+    const lastMonth = end.slice(0, 7)
+    const afterMidnight = 120 - beforeMidnight
     const { orgId } = live
     const fetchReport = async (route: string) => {
       const response = await live.request('/api/attendance/' + route + '&orgId=' + orgId, subject.token, undefined, 'GET')
@@ -871,8 +884,7 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     expect(rule.status, rule.raw).toBe(201)
     const created = await live.request('/api/attendance/requests', subject.token, {
       orgId, requestType: 'overtime', workDate: start, overtimeRuleId: rule.body.data.id, minutes: 120,
-      requestedInAt: start + (shanghai ? 'T15:00:00Z' : 'T23:00:00Z'),
-      requestedOutAt: shanghai ? start + 'T17:00:00Z' : end + 'T01:00:00Z',
+      requestedInAt, requestedOutAt,
     })
     expect(created.status, created.raw).toBe(201)
     const approved = await live.request('/api/attendance/requests/' + created.body.data.request.id + '/approve', admin.token, { orgId })
@@ -890,7 +902,7 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     // Record detail/export never invent a punch row. The approval itself still
     // counts in the next day's summary even if there is NO attendance row there.
     const endQuery = 'from=' + end + '&to=' + end
-    expect((await fetchReport('summary?' + endQuery)).overtime_minutes).toBe(60)
+    expect((await fetchReport('summary?' + endQuery)).overtime_minutes).toBe(afterMidnight)
     expect((await fetchReport('records?' + endQuery)).items).toEqual([])
     expect((await fetchReport('export?format=json&' + endQuery)).items).toEqual([])
     await live.pool.query(`INSERT INTO attendance_records (id,org_id,user_id,work_date,timezone,status,is_workday,work_minutes)
@@ -899,10 +911,12 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     const verify = async (from: string, to: string, dates: string[]) => {
       const q = 'from=' + from + '&to=' + to
       const summary = await fetchReport('summary?' + q)
+      const workdayMinutes = dates.includes(start) ? beforeMidnight : 0
+      const holidayMinutes = dates.includes(end) ? afterMidnight : 0
       expect(summary).toMatchObject({
-        overtime_minutes: 60 * dates.length, comp_time_grant_minutes: 60 * dates.length,
-        workday_overtime_minutes: dates.includes(start) ? 60 : 0,
-        holiday_overtime_minutes: dates.includes(end) ? 60 : 0, restday_overtime_minutes: 0,
+        overtime_minutes: workdayMinutes + holidayMinutes, comp_time_grant_minutes: workdayMinutes + holidayMinutes,
+        workday_overtime_minutes: workdayMinutes,
+        holiday_overtime_minutes: holidayMinutes, restday_overtime_minutes: 0,
       })
       const records = (await fetchReport('records?' + q)).items
       const subtype = 'overtime_rule_' + rule.body.data.id.replace(/-/g, '') + '_duration'
@@ -917,10 +931,12 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
       const csv = rows.map(line => Object.fromEntries(line.split(',').map((v, i) => [columns[i], v])))
       expect([records.length, json.length, csv.length]).toEqual(Array(3).fill(dates.length))
       for (const d of dates) {
-        const values = { [subtype]: 60, overtime_approval_duration: 60, workday_overtime_duration: d === start ? 60 : 0,
-          holiday_overtime_duration: d === end ? 60 : 0, restday_overtime_duration: 0 }
+        const minutes = d === start ? beforeMidnight : afterMidnight
+        const values = { [subtype]: minutes, overtime_approval_duration: minutes,
+          workday_overtime_duration: d === start ? minutes : 0,
+          holiday_overtime_duration: d === end ? minutes : 0, restday_overtime_duration: 0 }
         const detail = records.find((r: { work_date: string }) => r.work_date.slice(0, 10) === d)
-        expect(detail.meta.overtime_minutes).toBe(60)
+        expect(detail.meta.overtime_minutes).toBe(minutes)
         expect(detail.report_values).toMatchObject(values)
         const identity = { timezone_source: d === start ? source : 'legacy_record', timezone: d === start ? companion.rows[0].timezone : 'UTC' }
         expect(json.find((r: { work_date: string }) => r.work_date === d)).toMatchObject({ ...values, ...identity })
@@ -933,10 +949,10 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     await verify(end, end, [end])
     await verify(start, end, [start, end])
     if (firstMonth === lastMonth) {
-      await verify(firstMonth + '-01', firstMonth + '-30', [start, end])
+      await verify(firstMonth + '-01', monthEnd, [start, end])
     } else {
       await verify(firstMonth + '-01', start, [start])
-      await verify(end, lastMonth + '-31', [end])
+      await verify(end, monthEnd, [end])
       // Report policy must not silently re-price an immutable payroll-cycle
       // close. That separate contract still books the full approval on start.
       const closed = await live.request('/api/attendance/payroll-cycles', admin.token, {
@@ -946,7 +962,7 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
       const settlement = await live.pool.query(`SELECT must_pay_minutes FROM attendance_payroll_cycle_settlements
         WHERE org_id=$1 AND cycle_id=$2 AND user_id=$3 AND source='statutory_holiday'`,
       [orgId, closed.body.data.id, subject.userId])
-      expect(settlement.rows).toEqual([{ must_pay_minutes: 60 }])
+      expect(settlement.rows).toEqual([{ must_pay_minutes: afterMidnight }])
     }
 
   }, 60000)
