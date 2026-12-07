@@ -7,7 +7,7 @@
  * token here is switching the person.
  *
  * What is pinned: where the menu is and on which bars; the empty state and the footer link; that
- * nothing is fetched before the first open and at most one read per list after it; that rows are
+ * nothing is fetched before the first open and that base names and access are refreshed; that rows are
  * resolved from live data with every gate applied (a forbidden app, a deleted base, a page 更多 no
  * longer offers are not shown); that person B never sees person A's rows; and the width rule that
  * keeps the bar on one line (stylesheet contract, measured in Chromium).
@@ -21,7 +21,7 @@ import { computed, createApp, h, nextTick, ref, type App as VueApp, type Compone
 import App from '../src/App.vue'
 import { usePlatformApps, type PlatformAppSummary } from '../src/composables/usePlatformApps'
 import { multitableClient } from '../src/multitable/api/client'
-import { shellRecentStorageKey } from '../src/utils/shellRecentOpens'
+import { recordShellRecentBaseOpen, shellRecentStorageKey } from '../src/utils/shellRecentOpens'
 
 type PluginNavItem = { id: string; label: string; path: string; order: number }
 
@@ -404,7 +404,7 @@ describe('最近: rows from live data', () => {
     expect(rows(root).map((row) => row.id)[0]).toBe('base-1')
   })
 
-  it('fetches nothing until the first open, then each list once, and nothing on the next open', async () => {
+  it('fetches nothing before opening, then revalidates bases on each open', async () => {
     seedPersonA()
     applyMember()
     const root = await mountShell()
@@ -419,7 +419,8 @@ describe('最近: rows from live data', () => {
     await closeRecent()
     await openRecent(root)
     expect(catalogReads()).toBe(1)
-    expect(listBases).toHaveBeenCalledTimes(1)
+    expect(listBases).toHaveBeenCalledTimes(2)
+    expect(listBases).toHaveBeenLastCalledWith({ force: true })
   })
 
   it('shows what resolves under its live name, type and time, and hides what does not or may not be opened', async () => {
@@ -462,14 +463,40 @@ describe('最近: rows from live data', () => {
     expect(rows(root).map((row) => row.id)).not.toContain('demo-feature-off')
   })
 
-  it('uses the catalog already loaded by the launcher or 我的应用 instead of reading it again', async () => {
+  it('loads the full catalog even when a deep link already loaded one app', async () => {
     seedPersonA()
     applyMember()
-    usePlatformApps().apps.value = CATALOG
+    const detail = CATALOG.find((app) => app.id === 'demo-forbidden')!
+    shell.apiGet.mockResolvedValueOnce(detail)
+    await usePlatformApps().fetchAppById(detail.id, { syncRuntimeState: false })
+    expect(usePlatformApps().apps.value.map((app) => app.id)).toEqual([detail.id])
+
     const root = await mountShell()
     await openRecent(root)
-    expect(catalogReads()).toBe(0)
+    expect(catalogReads()).toBe(1)
     expect(rows(root).map((row) => row.name)).toContain('示例应用')
+  })
+
+  it('shows a newly opened base, then its renamed label, and hides it after deletion', async () => {
+    seedPersonA()
+    const root = await mountShell()
+    await openRecent(root)
+    expect(rows(root).find((row) => row.id === 'base-new')).toBeUndefined()
+
+    listBases.mockResolvedValue({ bases: [...BASES, { id: 'base-new', name: 'New base' }] } as never)
+    recordShellRecentBaseOpen('base-new', 'sheet-new', 'view-new')
+    await flush()
+    expect(rows(root).find((row) => row.id === 'base-new')?.name).toBe('New base')
+
+    listBases.mockResolvedValue({ bases: [...BASES, { id: 'base-new', name: 'Renamed base' }] } as never)
+    await closeRecent()
+    await openRecent(root)
+    expect(rows(root).find((row) => row.id === 'base-new')?.name).toBe('Renamed base')
+
+    listBases.mockResolvedValue({ bases: BASES } as never)
+    await closeRecent()
+    await openRecent(root)
+    expect(rows(root).find((row) => row.id === 'base-new')).toBeUndefined()
   })
 
   it('shows at most eight rows', async () => {

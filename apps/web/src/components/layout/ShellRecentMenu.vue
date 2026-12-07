@@ -6,6 +6,7 @@
     align="end"
     :label="labels.recent"
     :close-key="closeKey"
+    :items-pending="loading"
   >
     <template #trigger>
       <!-- A clock, then the word. On a narrow bar only the clock shows: the word stays in the
@@ -55,23 +56,21 @@
 // WHAT IS STORED AND WHAT IS SHOWN are kept apart (utils/shellRecentOpens.ts): the store holds
 // ids, per user; this component resolves names and access from live data when the menu opens.
 //
-// NOTHING IS FETCHED UNTIL THE MENU IS FIRST OPENED, and then at most two lists, once per person
-// per page session: the bases list (the multitable client's own cached read) and the apps catalog
-// (the shared catalog store when it is already loaded, else one read of it). Never one request
-// per row.
-//
+// Load the full app catalog when needed and revalidate the base list each time the menu opens.
+// Both are list requests, independent of the number of rows.
+
 // Router-agnostic like ShellNavMenu: the shell specs replace `vue-router` with `{ useRoute }`.
 // `useAuth` is not imported either: App.vue passes the catalog visibility check in, built from the
 // same gates the rest of the bar uses.
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import ShellNavMenu from './ShellNavMenu.vue'
+import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
 import { multitableClient } from '../../multitable/api/client'
 import { automationLastRunRelativeTime } from '../../multitable/utils/meta-automation-labels'
 import { apiGet } from '../../utils/api'
 import {
   type PlatformAppSummary,
   resolvePlatformAppPrimaryAction,
-  usePlatformApps,
 } from '../../composables/usePlatformApps'
 import {
   readShellRecentOpens,
@@ -100,19 +99,11 @@ const menuRef = ref<InstanceType<typeof ShellNavMenu> | null>(null)
 const entries = ref<ShellRecentOpen[]>([])
 const apps = ref<readonly PlatformAppSummary[] | null>(null)
 const bases = ref<readonly ShellRecentBaseSource[] | null>(null)
-/** Reads in flight. Rows are held back until they settle, so they never shift under the pointer. */
-const pending = ref(0)
-const loading = computed(() => pending.value > 0)
+// Rows are held until the current reads settle, so they do not shift under the pointer.
+const loading = ref(false)
 const now = ref(new Date())
-/**
- * The person this page was loaded for. The shared caches this menu may reuse (the catalog store,
- * the multitable client's bases list) can only hold lists read during this page session, so they
- * are reused for this person and bypassed for anyone else (a sign-in from another tab).
- */
-const pageUserId = readShellRecentUserId()
-/** Whose lists `apps` and `bases` are. A different person on the next open loads them again. */
-let sourcesUserId: string | null = null
-let sourcesRequested: { apps: boolean; bases: boolean } = { apps: false, bases: false }
+let sourcesSession: string | null = null
+let sourceRequest = 0
 
 const labels = computed(() => (props.isZh
   ? { recent: '最近', empty: '最近打开的会出现在这里', loading: '正在加载…', viewAll: '查看全部' }
@@ -142,70 +133,65 @@ const resolvedItems = computed<ShellRecentItem[]>(() => resolveShellRecentItems(
 }))
 const items = computed<ShellRecentItem[]>(() => (loading.value ? [] : resolvedItems.value))
 
-async function loadApps(reuseShared: boolean): Promise<readonly PlatformAppSummary[] | null> {
-  // The shared catalog store, when the launcher or 我的应用 already loaded it. It is filtered
-  // here like everywhere else (isAppVisible), so it can show nothing the catalog would not.
-  const shared = usePlatformApps().apps.value
-  if (reuseShared && shared.length > 0) return shared
-  // Otherwise one read of the catalog, without the per-app runtime probes the launcher makes.
+async function loadApps(): Promise<PlatformAppSummary[]> {
+  // A deep link can populate the shared store with just one app. Read the catalog endpoint
+  // directly, without triggering the launcher’s per-app runtime probes.
   const response = await apiGet<{ list?: PlatformAppSummary[] }>('/api/platform/apps', { suppressUnauthorizedRedirect: true })
   return Array.isArray(response?.list) ? response.list : []
 }
 
-async function loadBases(reuseCache: boolean): Promise<readonly ShellRecentBaseSource[] | null> {
-  const data = await multitableClient.listBases(reuseCache ? undefined : { force: true })
+async function loadBases(): Promise<ShellRecentBaseSource[]> {
+  const data = await multitableClient.listBases({ force: true })
   return Array.isArray(data?.bases) ? data.bases : []
 }
 
-async function loadSourcesFor(userId: string, list: readonly ShellRecentOpen[]): Promise<void> {
-  if (sourcesUserId !== userId) {
-    sourcesUserId = userId
-    sourcesRequested = { apps: false, bases: false }
+async function refresh(): Promise<void> {
+  const session = readAuthSessionSignature()
+  const request = ++sourceRequest
+  if (sourcesSession !== session) {
+    sourcesSession = session
     apps.value = null
-    bases.value = null
   }
-  const needsBases = list.some((entry) => entry.kind === 'base') && !sourcesRequested.bases
-  const needsApps = list.some((entry) => entry.kind !== 'base') && !sourcesRequested.apps
-  if (!needsBases && !needsApps) return
-  sourcesRequested = { apps: sourcesRequested.apps || needsApps, bases: sourcesRequested.bases || needsBases }
-  const samePerson = userId === pageUserId
-  pending.value += 1
-  try {
-    await Promise.all([
-      needsApps
-        ? loadApps(samePerson).then((value) => { if (sourcesUserId === userId) apps.value = value }).catch(() => undefined)
-        : undefined,
-      needsBases
-        ? loadBases(samePerson).then((value) => { if (sourcesUserId === userId) bases.value = value }).catch(() => undefined)
-        : undefined,
-    ])
-  } finally {
-    pending.value -= 1
-  }
-}
-
-/** Re-read the list (it may have changed in another tab, or the person may have changed). */
-function refresh(): void {
-  const userId = readShellRecentUserId()
+  bases.value = null
   now.value = new Date()
-  if (!userId) {
-    entries.value = []
-    return
-  }
-  const list = readShellRecentOpens()
+  const list = readShellRecentUserId() ? readShellRecentOpens() : []
   entries.value = list
-  void loadSourcesFor(userId, list)
+  const needsApps = apps.value === null && list.some((entry) => entry.kind !== 'base')
+  const needsBases = list.some((entry) => entry.kind === 'base')
+  loading.value = needsApps || needsBases
+  if (!loading.value) return
+
+  const [appResult, baseResult] = await Promise.all([
+    needsApps ? loadApps().catch(() => null) : null,
+    needsBases ? loadBases().catch(() => null) : null,
+  ])
+  if (request !== sourceRequest || session !== readAuthSessionSignature()) return
+  if (needsApps) apps.value = appResult
+  bases.value = baseResult
+  loading.value = false
 }
 
 const isOpen = computed(() => menuRef.value?.isOpen === true)
 
 watch(isOpen, (open) => {
-  if (open) refresh()
+  if (open) void refresh()
 })
 
-// A record made while the menu is open (or the language changing) shows at once.
+// Refresh the sources when another item is opened while the menu is visible.
 watch(() => shellRecentRevision.value, () => {
-  if (isOpen.value) refresh()
+  if (isOpen.value) void refresh()
+})
+
+function syncRecentSession(): void {
+  if (isOpen.value && sourcesSession !== readAuthSessionSignature()) void refresh()
+}
+
+const unsubscribeSession = onAuthSessionSwitch(syncRecentSession)
+window.addEventListener('storage', syncRecentSession)
+onScopeDispose(() => {
+  unsubscribeSession()
+  window.removeEventListener('storage', syncRecentSession)
+  sourceRequest += 1
 })
 </script>
 
