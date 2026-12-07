@@ -244,6 +244,7 @@ describe('MyAppsLandingView', () => {
     await flushUi()
 
     const { AppRouteNames } = await import('../src/router/types')
+    expect(mocks.listBases).toHaveBeenCalledWith({ force: true })
     expect(mocks.loadContext).toHaveBeenCalledWith({ baseId: 'base_ops' })
     expect(mocks.push).toHaveBeenCalledWith({
       name: AppRouteNames.MULTITABLE,
@@ -284,6 +285,55 @@ describe('MyAppsLandingView', () => {
 
       expect(root.querySelector('[data-testid="my-apps-landing-empty-bases"]')).not.toBeNull()
       expect(root.querySelector('[data-testid="my-apps-landing-base-card"]')).toBeNull()
+    })
+
+    it.each(['this tab', 'another tab'])('replaces the open page’s recent bases after a switch in %s', async (tab) => {
+      signIn(USER_A)
+      localStorage.setItem(recentBasesKey(USER_A), JSON.stringify([{ baseId: 'base_ops', openedAt: '2026-08-30T00:00:00.000Z' }]))
+      localStorage.setItem(recentBasesKey(USER_B), JSON.stringify([{ baseId: 'base_b', openedAt: '2026-08-30T00:00:00.000Z' }]))
+      mocks.apiGet.mockResolvedValue({ list: [] })
+      mocks.listBases.mockResolvedValue({ bases: [
+        { id: 'base_ops', name: 'Ops Base' },
+        { id: 'base_b', name: 'Second Base' },
+      ] })
+
+      const root = await mountView()
+      const cardNames = () => Array.from(root.querySelectorAll('[data-testid="my-apps-landing-base-card"]'), (card) => card.textContent)
+      expect(cardNames()).toEqual([expect.stringContaining('Ops Base')])
+
+      if (tab === 'this tab') {
+        const { useAuth } = await import('../src/composables/useAuth')
+        useAuth().setToken(fakeJwt({ userId: USER_B, exp: 4102444800 }))
+      } else {
+        signIn(USER_B)
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      }
+      await flushUi()
+      expect(cardNames()).toEqual([expect.stringContaining('Second Base')])
+      expect(mocks.listBases).toHaveBeenLastCalledWith({ force: true })
+    })
+
+    it('does not record or navigate a base open whose response arrives for a previous account', async () => {
+      signIn(USER_A)
+      const original = JSON.stringify([{ baseId: 'base_ops', openedAt: '2026-08-30T00:00:00.000Z' }])
+      localStorage.setItem(recentBasesKey(USER_A), original)
+      mocks.apiGet.mockResolvedValue({ list: [] })
+      mocks.listBases.mockResolvedValue({ bases: [{ id: 'base_ops', name: 'Ops Base' }] })
+      let release!: (context: typeof OPS_CONTEXT) => void
+      mocks.loadContext.mockReturnValue(new Promise<typeof OPS_CONTEXT>((resolve) => { release = resolve }))
+
+      const root = await mountView()
+      findButton(root, '打开', { exact: true }).click()
+      signIn(USER_B)
+      // Let the old reply win the race against the browser's cross-tab storage event.
+      release(OPS_CONTEXT)
+      await flushUi()
+      expect(localStorage.getItem(recentBasesKey(USER_B))).toBeNull()
+      expect(localStorage.getItem(recentBasesKey(USER_A))).toBe(original)
+      expect(mocks.push).not.toHaveBeenCalled()
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(root.querySelector('[data-testid="my-apps-landing-empty-bases"]')).not.toBeNull()
     })
 
     it('shows person A the bases A opened, through the same helper', async () => {
