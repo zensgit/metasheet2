@@ -3,8 +3,10 @@
 // (pin schema 4, AOI-0 round 3, ruling I1).
 //
 // CLAIM. The ratchet counts direct reads whose receiver is syntactically request-shaped, plus the ADR
-// token census, on a parsed syntax tree. Comments are never counted, and neither is the text inside
-// a string or template. These residuals stay out of scope (accepted under round-2 ruling e):
+// token census, on a parsed syntax tree. Comments are never counted. The text inside a string or a
+// template is read for the quoted literal tokens only (`'default'`: see COUNTS), so an SQL
+// `org_id = 'default'` inside a query string counts; no other token and no form is read from string or
+// template text. These residuals stay out of scope (accepted under round-2 ruling e):
 //   - the request or its body aliased to another identifier first (`const b = req.body; b.orgId`, unless
 //     the alias is itself named body, query, params, headers or data);
 //   - helper return values (`pick(req).orgId`, `Object.assign({}, req.body).orgId`);
@@ -58,9 +60,15 @@
 //                                             parentheses, `!`, `as`, `satisfies` and type assertions;
 //                                             a leading `.` needs some receiver; `?.` in a token needs an
 //                                             optional link there, `.` accepts either;
-//   literal     `'default'`                    a string literal whose whole value equals it;
+//   literal     `'default'`                    a string literal whose whole value equals it, and each
+//                                             occurrence of the token, quotes included, inside the text
+//                                             of a string literal or of a template literal (each part
+//                                             between substitutions): the SQL org default in a query;
 //   header      `x-org-id`                     a string literal whose whole value equals it, any case;
 //   nullish     `orgId ??`                     a `??` whose left operand's name ends with the word.
+// The quoted literal tokens are the literal vocabulary the round-2 substring counts read inside strings
+// and templates (round-3 follow-up, Fix 1). A header name inside a longer string is not counted: it is
+// the spelling of the org-header-read form, which is never counted inside a string (ruling I1(f)).
 // As the round-2 substring counts did, the first name of a token without a leading `.` matches any name
 // ending with it (`req` matches `xreq`) and the last name any name starting with it (`body.orgId`
 // matches `body.orgIds`); a word matches any identifier containing it (`targetOrgId` holds `getOrgId`).
@@ -85,8 +93,17 @@
 // SEAL (ADR §1.2 / §3.4): for the six v3.1 plugin tokens, the lines that remain when AOI-10 seals. A
 // seal line is a line holding a seal token node, matched strictly (`.` needs a plain link, `?.` an
 // optional one; the leading link of a token is free). Every other seal line is a route-level read that
-// must go (`seal.goes`, counted in lines). A seal line's `text` is the whole trimmed source line; its
-// function is the innermost named function declaration or expression around the token node.
+// must go (`seal.goes`, counted in lines). A seal line's `text` is the whole trimmed source line. Its
+// anchor is the nearest of these around the token node (round-3 follow-up, Fix 2):
+//   - a route registration: a call with a route path literal (a string starting with `/`) either as
+//     its first argument, the callee being an HTTP method (`router.get('/p', ...)`), or as its second
+//     argument after an HTTP method literal (`addRoute('POST', '/p', ...)`); keyed `METHOD /path`;
+//   - a named function declaration or expression (its `fn`).
+// A stays entry names the anchor of its lines: `route` (its lines are those with its text inside that
+// route registration, so moving the registration keeps it anchored and renaming its method or path
+// does not), else `function` (its lines are the lines with its text that no route entry claimed; each
+// must sit in that function, with no route registration nearer), else none (the same lines, each with
+// neither around it). Route entries claim their lines first; no line is claimed twice.
 //
 // The unit test (packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts) asserts the
 // pins equal the source exactly. The `compare` command (CI, workflow attendance-org-isolation-ratchet.yml)
@@ -95,8 +112,8 @@
 //     list, any file joining the discovery set and any path joining `exclusions` is red unless the HEAD
 //     pin file carries a `waivers` entry {cell, from, to, lines, reason} for exactly that change;
 //   - any `seal.goes` count rising is red, with no waiver;
-//   - a `seal.stays` entry that is new against the base (same group, file, text, function and tokens,
-//     with a count no larger) is red unless `sealWaivers` holds {file, text, reason} for it, where text
+//   - a `seal.stays` entry that is new against the base (same group, file, text, function, route and
+//     tokens, with a count no larger) is red unless `sealWaivers` holds {file, text, reason} for it, where text
 //     is the exact trimmed source line, it anchors to a seal line of that file, and reason has at
 //     least SEAL_WAIVER_MIN_REASON characters.
 // Base pin file: absent at the merge base (and the ratchet script absent too) bootstraps, checking
@@ -133,6 +150,8 @@ export const ORG_HEADERS = ['x-org-id', 'x-tenant-id']
 export const REQUEST_ROOTS = ['req', 'request']
 export const REQUEST_SEGMENTS = ['body', 'query', 'params', 'headers', 'data']
 export const HEADER_METHODS = ['get', 'header', 'getHeader']
+// HTTP methods of a route registration (SEAL anchors): `router.get('/p', ...)` or `addRoute('GET', '/p', ...)`.
+export const ROUTE_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all']
 const ORG_WORDS_LC = new Set(ORG_WORDS.map((word) => word.toLowerCase()))
 const SCRIPT_EXTENSION = /\.(?:c|m)?js$/
 const OBSOLETE_PIN_KEYS = ['pluginComments', 'coreComments', 'coreExtraComments', 'lexer']
@@ -390,11 +409,20 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
   const specifiers = []
   const helperSet = new Set(helperCalls)
   const functionStack = []
+  // The SEAL anchors around the node being visited, innermost last: { fn } for a named function,
+  // { route } for a route registration call (round-3 follow-up, Fix 2).
+  const anchorStack = []
   const hit = (token, line) => {
     if (tokenList.includes(token)) tokenHits.get(token).push(line)
   }
   const sealHit = (token, line) => {
-    if (sealHits.has(token)) sealHits.get(token).push({ line, fn: functionStack.length > 0 ? functionStack[functionStack.length - 1] : null })
+    if (!sealHits.has(token)) return
+    const nearest = anchorStack.length > 0 ? anchorStack[anchorStack.length - 1] : null
+    sealHits.get(token).push({
+      line,
+      fn: functionStack.length > 0 ? functionStack[functionStack.length - 1] : null,
+      route: nearest && typeof nearest.route === 'string' ? nearest.route : null,
+    })
   }
   const onLiteral = (value, line) => {
     for (const entry of words) if (value === entry.name) { hit(entry.token, line); sealHit(entry.token, line) }
@@ -402,6 +430,22 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
     for (const entry of headers) if (value.toLowerCase() === entry.value) hit(entry.token, line)
     if (value.toLowerCase() === 'attendanceorgid') forms.attendanceOrgId.push(line)
   }
+  // Fix 1: each occurrence of a quoted literal token (`'default'`, quotes included) inside the text of a
+  // string or a template part, on the line it sits on. A whole-value literal holds no quotes in its
+  // text, so it is counted once, by onLiteral.
+  const onLiteralText = (node, value) => {
+    const first = lineOf(node)
+    for (const entry of literals) {
+      let newlines = 0
+      let scanned = 0
+      for (let index = value.indexOf(entry.token); index !== -1; index = value.indexOf(entry.token, index + entry.token.length)) {
+        for (; scanned < index; scanned += 1) if (value.charCodeAt(scanned) === 10) newlines += 1
+        hit(entry.token, first + newlines)
+      }
+    }
+  }
+  const stringTextPass = (node, value) => onLiteralText(node, value)
+  const templateTextPass = (node, value) => onLiteralText(node, value)
   const isOrgHeader = (node) => {
     const literal = skipOuter(ts, node)
     return isLiteralKey(ts, literal) && ORG_HEADERS.includes(literal.text.toLowerCase())
@@ -414,6 +458,24 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
       return name === null ? null : { name, node: memberNameNode(ts, target), object: target.expression }
     }
     return null
+  }
+  // Fix 2: `METHOD /path` when a call registers a route, else null. The path is a string literal that
+  // starts with `/`: the first argument when the callee is an HTTP method (`router.get('/p', h)`), or
+  // the second after an HTTP method literal (`context.api.http.addRoute('POST', '/p', h)`).
+  const stringValue = (node) => {
+    const literal = node ? skipOuter(ts, node) : null
+    return literal && (ts.isStringLiteral(literal) || ts.isNoSubstitutionTemplateLiteral(literal)) ? literal.text : null
+  }
+  const routeKeyOf = (call) => {
+    const first = stringValue(call.arguments[0])
+    if (first === null) return null
+    if (first.startsWith('/')) {
+      const named = calleeName(call.expression)
+      return named && ROUTE_METHODS.includes(named.name.toLowerCase()) ? `${named.name.toUpperCase()} ${first}` : null
+    }
+    if (!ROUTE_METHODS.includes(first.toLowerCase())) return null
+    const routePath = stringValue(call.arguments[1])
+    return routePath !== null && routePath.startsWith('/') ? `${first.toUpperCase()} ${routePath}` : null
   }
   // Destructuring keys: org words count as request-org-binding when the source is request-shaped;
   // org header literals count as org-header-read whatever the source.
@@ -462,17 +524,32 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
 
   const visit = (node) => {
     let pushedFunction = false
+    let pushedAnchor = false
     if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) {
       functionStack.push(node.name.text)
+      anchorStack.push({ fn: node.name.text })
       pushedFunction = true
+      pushedAnchor = true
+    } else if (ts.isCallExpression(node)) {
+      const route = routeKeyOf(node)
+      if (route !== null) {
+        anchorStack.push({ route })
+        pushedAnchor = true
+      }
     }
     if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {
       const name = node.text
       const line = lineOf(node)
       for (const entry of words) if (name.includes(entry.name)) { hit(entry.token, line); sealHit(entry.token, line) }
       if (name.toLowerCase().includes('attendanceorgid')) forms.attendanceOrgId.push(line)
-    } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    } else if (ts.isStringLiteral(node)) {
       onLiteral(node.text, lineOf(node))
+      stringTextPass(node, node.text)
+    } else if (ts.isNoSubstitutionTemplateLiteral(node)) {
+      onLiteral(node.text, lineOf(node))
+      templateTextPass(node, node.text)
+    } else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      templateTextPass(node, typeof node.text === 'string' ? node.text : (node.rawText ?? ''))
     } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const name = memberName(ts, node)
       if (name !== null) {
@@ -553,6 +630,7 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
     }
     ts.forEachChild(node, visit)
     if (pushedFunction) functionStack.pop()
+    if (pushedAnchor) anchorStack.pop()
   }
   visit(sourceFile)
   return { tokenHits, sealHits, forms, specifiers }
@@ -840,15 +918,15 @@ export function sealLines(rootOrSource, group, exclusions = [], tokens = {}) {
     const facts = analyzeFile(source, file, 'js', spec)
     const byLine = new Map()
     for (const token of SEAL_TOKENS) {
-      for (const { line, fn } of facts.sealHits.get(token)) {
-        const entry = byLine.get(line) ?? { tokens: new Set(), fn }
+      for (const { line, fn, route } of facts.sealHits.get(token)) {
+        const entry = byLine.get(line) ?? { tokens: new Set(), fn, route }
         entry.tokens.add(token)
         byLine.set(line, entry)
       }
     }
     for (const line of [...byLine.keys()].sort((a, b) => a - b)) {
       const entry = byLine.get(line)
-      out.push({ file, line, text: raw[line - 1].trim(), tokens: SEAL_TOKENS.filter((token) => entry.tokens.has(token)), fn: entry.fn })
+      out.push({ file, line, text: raw[line - 1].trim(), tokens: SEAL_TOKENS.filter((token) => entry.tokens.has(token)), fn: entry.fn, route: entry.route })
     }
   }
   return out
@@ -863,27 +941,46 @@ export function measureSeal(rootOrSource, seal, exclusions = [], tokens = {}) {
   for (const group of PLUGIN_GROUPS) {
     const lines = sealLines(source, group, exclusions, tokens)
     const claimed = new Set()
-    for (const entry of seal.stays.filter((stay) => stay.group === group)) {
-      const matches = lines.filter((line) => line.file === entry.file && line.text === entry.text)
+    const lineKey = (line) => `${line.file}:${line.line}`
+    const entries = seal.stays.filter((stay) => stay.group === group)
+    // Route entries first (Fix 2): a route entry's lines are the lines with its text inside that route
+    // registration; a function entry's, or an unanchored entry's, are the lines of the file with its
+    // text that no earlier entry claimed. No line is claimed twice.
+    for (const entry of [...entries.filter((stay) => stay.route), ...entries.filter((stay) => !stay.route)]) {
+      if (entry.route && entry.function) {
+        problems.push(`seal stays entry ${entry.file} "${entry.text}" names both a route and a function`)
+        continue
+      }
+      const matches = lines.filter((line) => line.file === entry.file && line.text === entry.text && !claimed.has(lineKey(line))
+        && (!entry.route || line.route === entry.route))
       const expected = entry.count ?? 1
       if (matches.length !== expected) {
-        problems.push(`seal stays entry not anchored: ${entry.file} "${entry.text}" matches ${matches.length}, expected ${expected}`)
+        const where = entry.route ? ` inside route ${entry.route}` : ''
+        problems.push(`seal stays entry not anchored: ${entry.file} "${entry.text}"${where} matches ${matches.length}, expected ${expected}`)
         continue
       }
       for (const match of matches) {
-        if (entry.function && match.fn !== entry.function) {
+        // Each line's anchor is the nearest route registration, else its named function, else none;
+        // the entry must name exactly that anchor (a route entry only matched lines inside its route).
+        if (!entry.route && match.route) {
+          problems.push(entry.function
+            ? `seal stays entry ${entry.file}:${match.line} is anchored to route ${match.route}, pinned function ${entry.function}`
+            : `seal stays entry ${entry.file}:${match.line} names no anchor but sits inside route ${match.route}`)
+        } else if (!entry.route && entry.function && match.fn !== entry.function) {
           problems.push(`seal stays entry ${entry.file}:${match.line} is not inside function ${entry.function}`)
+        } else if (!entry.route && !entry.function && match.fn) {
+          problems.push(`seal stays entry ${entry.file}:${match.line} names no anchor but sits inside function ${match.fn}`)
         }
         const found = [...match.tokens].sort()
         if (JSON.stringify(found) !== JSON.stringify([...entry.tokens].sort())) {
           problems.push(`seal stays entry ${entry.file}:${match.line} carries tokens ${found.join(', ')}, pinned ${entry.tokens.join(', ')}`)
         }
-        claimed.add(`${match.file}:${match.line}`)
+        claimed.add(lineKey(match))
       }
     }
     goes[group] = {}
     for (const token of SEAL_TOKENS) {
-      goes[group][token] = lines.filter((line) => line.tokens.includes(token) && !claimed.has(`${line.file}:${line.line}`)).length
+      goes[group][token] = lines.filter((line) => line.tokens.includes(token) && !claimed.has(lineKey(line))).length
     }
   }
   for (const entry of seal.stays) {
@@ -940,7 +1037,7 @@ function findWaiver(waivers, cell, from, to) {
     && typeof waiver.reason === 'string' && waiver.reason.trim().length > 0)
 }
 
-const stayKey = (stay) => JSON.stringify([stay.group, stay.file, stay.text, stay.function ?? null, [...(stay.tokens ?? [])].sort()])
+const stayKey = (stay) => JSON.stringify([stay.group, stay.file, stay.text, stay.function ?? null, stay.route ?? null, [...(stay.tokens ?? [])].sort()])
 
 export const TOKEN_TABLES = ['plugin', 'core', 'coreExtra', 'discovery', 'forms', 'discoveryForms', 'helperCalls']
 

@@ -710,20 +710,44 @@ describe('AOI ratchet (a): seal.goes only goes down; new seal targets need a sou
     head.seal.stays = [...head.seal.stays, moved]
     return head
   }
+  // The same reads as stays entries that name the anchor of their lines (round-3 follow-up, Fix 2): one
+  // entry per route registration, and one without an anchor for the reads in handlers bound to a
+  // variable and registered elsewhere (no route literal and no named function around them).
+  const anchoredMoved = () => {
+    const counts = new Map<string | null, number>()
+    for (const line of ratchet.sealLines(repoRoot, 'ix', pins.exclusions, pins.tokens).filter((entry: { text: string }) => entry.text === routeRead)) {
+      counts.set(line.route, (counts.get(line.route) ?? 0) + 1)
+    }
+    return [...counts].map(([route, count]) => (route ? { ...moved, route, count } : { ...moved, count }))
+  }
+  const withAnchoredMoved = () => {
+    const head = clone(pins)
+    head.seal.stays = [...head.seal.stays, ...anchoredMoved()]
+    return head
+  }
 
   it('C10: moving route reads into seal.stays lowers seal.goes, changes no cell, and is red without a seal waiver', () => {
-    const { headPins, problems } = evaluateOverlay({}, withMoved())
+    const entries = anchoredMoved()
+    expect(entries.filter((entry) => 'route' in entry).length).toBeGreaterThan(1)
+    expect(entries.reduce((sum, entry) => sum + entry.count, 0)).toBe(pins.seal.goes.ix['query.orgId'])
+    const { headPins, problems } = evaluateOverlay({}, withAnchoredMoved())
     expect(headPins.seal.goes.ix['query.orgId']).toBe(0)
     expect(headPins.plugin).toEqual(pins.plugin)
-    expect(problems).toEqual([`seal stays entry added without a seal waiver: ix plugins/plugin-attendance/index.cjs "${routeRead}"`])
+    expect(problems).toEqual(entries.map(() => `seal stays entry added without a seal waiver: ix plugins/plugin-attendance/index.cjs "${routeRead}"`))
+  }, HEAVY)
+
+  it('C10 without anchors: one entry naming no anchor for reads inside route handlers is itself a seal problem', () => {
+    const { problems } = ratchet.buildPins(ratchet.createSource(repoRoot), withMoved())
+    expect(problems.length).toBeGreaterThan(0)
+    for (const problem of problems) expect(problem).toMatch(/^seal stays entry plugins\/plugin-attendance\/index\.cjs:\d+ names no anchor but sits inside route GET \/api\/attendance\//)
   }, HEAVY)
 
   it('a seal waiver with the exact line and a long enough reason accepts it; a short reason does not', () => {
-    const head = withMoved()
+    const head = withAnchoredMoved()
     head.sealWaivers = [{ file: moved.file, text: routeRead, reason: 'reviewed: these schema inputs are forwarded, not chosen' }]
     expect(evaluateOverlay({}, head).problems).toEqual([])
     head.sealWaivers = [{ file: moved.file, text: routeRead, reason: 'too short' }]
-    expect(evaluateOverlay({}, head).problems).toEqual([`seal waiver reason shorter than 30 characters: ix plugins/plugin-attendance/index.cjs "${routeRead}"`])
+    expect(evaluateOverlay({}, head).problems).toEqual(anchoredMoved().map(() => `seal waiver reason shorter than 30 characters: ix plugins/plugin-attendance/index.cjs "${routeRead}"`))
   }, HEAVY)
 
   it('raising the count of an existing stays entry is an addition', () => {
@@ -755,6 +779,157 @@ describe('AOI ratchet (a): seal.goes only goes down; new seal targets need a sou
     head.waivers = [{ cell: 'seal.goes.lib|body?.orgId', from: 0, to: 1, lines: ['x:1'], reason: 'tries to waive a seal rise' }]
     expect(ratchet.compareWithBase({ basePins: pins, headPins: head, measured, sealGoes: higher })).toEqual([
       'seal distance rose 0 -> 1: seal.goes.lib|body?.orgId (no waiver path)',
+    ])
+  }, HEAVY)
+})
+
+describe('AOI ratchet, round-3 follow-up Fix 1: the quoted literal tokens are counted inside string and template text', () => {
+  const cases: Array<[string, string, number]> = [
+    ['inside a string', `const q = "SELECT 1 FROM t WHERE org_id = 'default'"`, 1],
+    ['inside a template without substitutions', "const q = `SELECT 1 FROM t WHERE org_id = 'default'`", 1],
+    ['inside a template part between substitutions', "const q = `SELECT ${cols} FROM t WHERE org_id = 'default' AND x = ${x}`", 1],
+    ['in a middle and a tail part', "const q = `${a}'default'${b} 'default'`", 2],
+    ['inside a tagged template', "const q = sql`SELECT 1 WHERE org_id = 'default'`", 1],
+    ['as the whole value, once', "const d = 'default'", 1],
+    ['not inside a comment', "// org_id = 'default'\n/* org_id = 'default' */", 0],
+    ['not inside a regex literal', "const r = /'default'/", 0],
+    ['not with other quotes', 'const q = "org_id = \\"default\\""', 0],
+  ]
+  for (const [label, text, count] of cases) {
+    it(`'default' ${label}: ${count}`, () => {
+      expect(ratchet.countToken(`${text}\n`, "'default'")).toBe(count)
+    })
+  }
+
+  it('no other token is read from the text: a header name inside a longer string or template part still counts nothing', () => {
+    expect(ratchet.countToken("a('x-org-id header', `X-Org-Id: ${v}`, `${v} x-tenant-id`)\n", 'x-org-id')).toBe(0)
+    expect(ratchet.countToken("a('x-org-id header', `X-Org-Id: ${v}`, `${v} x-tenant-id`)\n", 'x-tenant-id')).toBe(0)
+  })
+
+  it('an occurrence is attributed to its own line inside a multi-line template', () => {
+    const facts = ratchet.analyzeText("const q = `SELECT 1\n  FROM t\n  WHERE org_id = 'default'`\n", { kind: 'js', tokens: ["'default'"] })
+    expect(facts.tokenHits.get("'default'")).toEqual([3])
+  })
+
+  it("the SQL org default in AttendanceDecisionTrace.ts (a query template) is counted again and pinned", () => {
+    const file = 'services/AttendanceDecisionTrace.ts'
+    const text = readFileSync(path.join(repoRoot, ratchet.CORE_SRC_DIR, file), 'utf8').replace(/\r\n/g, '\n')
+    const hits = ratchet.analyzeText(text, { kind: 'ts', label: file, tokens: ["'default'"] }).tokenHits.get("'default'")
+    expect(hits).toHaveLength(1)
+    expect(text.split('\n')[hits[0] - 1]).toContain("FROM attendance_rules WHERE org_id = 'default'")
+    expect(pins.core[file]["'default'"]).toBe(1)
+  })
+})
+
+describe('AOI ratchet, round-3 follow-up Fix 2: a stays entry in an anonymous route handler is anchored to its route', () => {
+  const ts = ratchet.loadTypeScript()
+  const RUN = '/api/attendance/auto-absence/run'
+  const ABANDON = '/api/attendance/auto-absence/scheduled-runs/:runId/abandon'
+  const TARGET = 'orgId: targetOrgId,'
+  // The statement that registers a route (`addRoute(METHOD, path, ...)`), on the syntax tree: [start, end).
+  const routeStatement = (text: string, routePath: string) => {
+    const sourceFile = ts.createSourceFile('index.cjs', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+    const found: Array<{ start: number, end: number }> = []
+    const visit = (node: any) => {
+      if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)) {
+        const arg = node.expression.arguments[1]
+        if (arg && ts.isStringLiteral(arg) && arg.text === routePath) found.push({ start: node.getStart(sourceFile), end: node.end })
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sourceFile)
+    expect(found, routePath).toHaveLength(1)
+    return found[0]
+  }
+  const sealOf = (overlay: Record<string, string>) => ratchet.measureSeal(ratchet.createSource(repoRoot, overlay), pins.seal, pins.exclusions, pins.tokens)
+  const targetLines = (overlay: Record<string, string>) => ratchet.sealLines(ratchet.createSource(repoRoot, overlay), 'ix', pins.exclusions, pins.tokens)
+    .filter((line: { text: string }) => line.text === TARGET)
+
+  it('the two orgId: targetOrgId, lines are pinned by route, one entry each', () => {
+    const entries = pins.seal.stays.filter((stay: { text: string }) => stay.text === TARGET)
+    expect(entries.map((stay: any) => [stay.route, stay.count ?? 1, stay.function])).toEqual([[`POST ${RUN}`, 1, undefined], [`POST ${ABANDON}`, 1, undefined]])
+    expect(targetLines({}).map((line: any) => [line.route, line.fn])).toEqual([[`POST ${RUN}`, null], [`POST ${ABANDON}`, null]])
+  }, HEAVY)
+
+  it('the anchor is the nearest route registration (method and path) or named function', () => {
+    const text = [
+      "context.api.http.addRoute('POST', '/api/aoi/a', withPermission('p', async (req, res) => { res.json({ orgId: getOrgId(req) }) }))",
+      "router.get('/api/aoi/b', function namedHandler(req, res) { return getOrgId(req) })",
+      "function outer() { app.post('/api/aoi/c', (req) => getOrgId(req)) }",
+      'function plain() { return [1].map(() => getOrgId(req)) }',
+      "foo('/api/aoi/d', (req) => getOrgId(req))",
+      "context.api.http.addRoute('POST', base + '/e', (req) => getOrgId(req))",
+      "router.use('/api/aoi/f', (req) => getOrgId(req))",
+      "addRoute('get', `/api/aoi/g`, (req) => getOrgId(req))",
+      "addRoute('POST', 'api/aoi/h', (req) => getOrgId(req))",
+      '',
+    ].join('\n')
+    expect(ratchet.analyzeText(text, { kind: 'js', tokens: [] }).sealHits.get('getOrgId')).toEqual([
+      { line: 1, fn: null, route: 'POST /api/aoi/a' },
+      { line: 2, fn: 'namedHandler', route: null }, // the named handler is nearer than its registration
+      { line: 3, fn: 'outer', route: 'POST /api/aoi/c' }, // the registration is nearer than outer
+      { line: 4, fn: 'plain', route: null },
+      { line: 5, fn: null, route: null }, // foo is no HTTP method
+      { line: 6, fn: null, route: null }, // the path is not a literal
+      { line: 7, fn: null, route: null }, // use is no HTTP method
+      { line: 8, fn: null, route: 'GET /api/aoi/g' },
+      { line: 9, fn: null, route: null }, // no leading slash: not a route path
+    ])
+  })
+
+  it('moving a route registration elsewhere in the file, method and path kept, stays green', () => {
+    const run = routeStatement(indexText, RUN)
+    const block = indexText.slice(run.start, run.end)
+    const without = indexText.slice(0, run.start) + indexText.slice(run.end)
+    const abandon = routeStatement(without, ABANDON)
+    const moved = `${without.slice(0, abandon.end)}\n    ${block}${without.slice(abandon.end)}`
+    const before = targetLines({})
+    const after = targetLines({ [IX]: moved })
+    expect(after.map((line: any) => line.route)).toEqual([`POST ${ABANDON}`, `POST ${RUN}`]) // the order really changed
+    expect(after.map((line: any) => line.line)).not.toEqual(before.map((line: any) => line.line))
+    const seal = sealOf({ [IX]: moved })
+    expect(seal.problems).toEqual([])
+    expect(seal.goes).toEqual(pins.seal.goes)
+    expect(evaluateOverlay({ [IX]: moved }).problems).toEqual([])
+  }, HEAVY)
+
+  it('renaming the path or changing the method is red; re-pinning the entry to the new route is red at compare', () => {
+    const notAnchored = `seal stays entry not anchored: ${IX} "${TARGET}" inside route POST ${RUN} matches 0, expected 1`
+    const renamed = indexText.replace(`'${RUN}',`, `'${RUN}-renamed',`)
+    expect(renamed).not.toBe(indexText)
+    const seal = sealOf({ [IX]: renamed })
+    expect(seal.problems).toEqual([notAnchored])
+    expect(seal.goes.ix.getOrgId).toBe(pins.seal.goes.ix.getOrgId + 1)
+    const run = routeStatement(indexText, RUN)
+    const methodChanged = indexText.slice(0, run.start) + indexText.slice(run.start, run.end).replace("'POST',", "'PUT',") + indexText.slice(run.end)
+    expect(sealOf({ [IX]: methodChanged }).problems).toEqual([notAnchored])
+    const repinned = clone(pins)
+    for (const stay of repinned.seal.stays) if (stay.route === `POST ${RUN}`) stay.route = `POST ${RUN}-renamed`
+    const source = ratchet.createSource(repoRoot, { [IX]: renamed })
+    const { pins: headPins, problems } = ratchet.buildPins(source, repinned)
+    expect(problems).toEqual([])
+    expect(ratchet.evaluate({ source, headPins, base: { status: 'present', pins } }).problems).toEqual([
+      `seal stays entry added without a seal waiver: ix ${IX} "${TARGET}"`,
+    ])
+  }, HEAVY)
+
+  it('an entry must name the anchor of its lines: no anchor, a function or both, for lines in a route handler, is a problem', () => {
+    const [runLine, abandonLine] = targetLines({}).map((line: { line: number }) => line.line)
+    const withEntry = (entry: Record<string, unknown>) => {
+      const seal = clone(pins.seal)
+      seal.stays = [...seal.stays.filter((stay: { text: string }) => stay.text !== TARGET), { group: 'ix', file: IX, text: TARGET, tokens: ['getOrgId'], why: 'a probe entry for the anchor rule', ...entry }]
+      return ratchet.measureSeal(repoRoot, seal, pins.exclusions, pins.tokens).problems
+    }
+    expect(withEntry({ count: 2 })).toEqual([
+      `seal stays entry ${IX}:${runLine} names no anchor but sits inside route POST ${RUN}`,
+      `seal stays entry ${IX}:${abandonLine} names no anchor but sits inside route POST ${ABANDON}`,
+    ])
+    expect(withEntry({ count: 2, function: 'resolveHolidayWritePayload' })).toEqual([
+      `seal stays entry ${IX}:${runLine} is anchored to route POST ${RUN}, pinned function resolveHolidayWritePayload`,
+      `seal stays entry ${IX}:${abandonLine} is anchored to route POST ${ABANDON}, pinned function resolveHolidayWritePayload`,
+    ])
+    expect(withEntry({ route: `POST ${RUN}`, function: 'resolveHolidayWritePayload' })).toEqual([
+      `seal stays entry ${IX} "${TARGET}" names both a route and a function`,
     ])
   }, HEAVY)
 })

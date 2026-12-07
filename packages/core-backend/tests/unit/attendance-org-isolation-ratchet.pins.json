@@ -273,6 +273,7 @@
       "orgId ??": 1
     },
     "services/AttendanceDecisionTrace.ts": {
+      "'default'": 1,
       "global_default_rule": 2
     },
     "services/AttendanceSetupReadinessAggregate.ts": {
@@ -442,12 +443,22 @@
       {
         "group": "ix",
         "file": "plugins/plugin-attendance/index.cjs",
+        "route": "POST /api/attendance/auto-absence/run",
         "text": "orgId: targetOrgId,",
         "tokens": [
           "getOrgId"
         ],
-        "why": "the identifier targetOrgId contains the substring getOrgId; not a call (ADR §1.2: bare getOrgId never reaches zero). Both lines sit in anonymous route handlers after resolveHolidayWritePayload ends, so the entry names no function (schema 3 anchored it by the nearest preceding function header)",
-        "count": 2
+        "why": "the identifier targetOrgId contains the substring getOrgId; not a call (ADR §1.2: bare getOrgId never reaches zero). The line sits in the route's anonymous handler, so the entry is anchored to the route registration by method and path (round-3 follow-up, Fix 2)"
+      },
+      {
+        "group": "ix",
+        "file": "plugins/plugin-attendance/index.cjs",
+        "route": "POST /api/attendance/auto-absence/scheduled-runs/:runId/abandon",
+        "text": "orgId: targetOrgId,",
+        "tokens": [
+          "getOrgId"
+        ],
+        "why": "the identifier targetOrgId contains the substring getOrgId; not a call (ADR §1.2: bare getOrgId never reaches zero). The line sits in the route's anonymous handler, so the entry is anchored to the route registration by method and path (round-3 follow-up, Fix 2)"
       },
       {
         "group": "lib",
