@@ -3173,6 +3173,7 @@ jobs:
             tests/integration/attendance-soak-diff-families.db.test.ts \
             tests/integration/attendance-punch-org-resolution.db.test.ts \
             tests/integration/attendance-org-resolution-shadow.db.test.ts \
+            tests/integration/attendance-session-org-shadow.db.test.ts \
             tests/integration/scratch-database-drain.db.test.ts \
             --reporter=dot
           # Global calendar policy validates every organization's live sources. Its

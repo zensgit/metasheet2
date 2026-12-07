@@ -1,0 +1,466 @@
+/**
+ * AOI-0 shadow v2 against real PostgreSQL (ADR census-and-adr v3.1 §3.5).
+ *
+ * One real MetaSheetServer boots with the attendance plugin in shadow mode. The cases prove what a
+ * fake database cannot:
+ *   - the decision route's in-transaction observation reaches the recorder through the slot carrier:
+ *     a decision whose request row belongs to another org than the session org is counted once when
+ *     it commits and once when it rolls back;
+ *   - a decision the core executor runs twice (a forced serialization failure) is counted once;
+ *   - the core's no-session cancel-round entry reaches the same observation point without a slot: it
+ *     is counted by operation kind and route variant, and writes no sample;
+ *   - increments and the run-marker heartbeat commit in one transaction;
+ *   - process death (criterion 3): a process killed after flushing leaves its counts and is found
+ *     ended; one killed before its first interval is found by its first beat; with a visible
+ *     successor the loss is the real gap.
+ * Time assertions compare database clock values with database clock values only (the test machine
+ * and the database may disagree by seconds).
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import * as path from 'node:path'
+import net from 'node:net'
+import http from 'node:http'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { randomUUID } from 'node:crypto'
+import { Pool } from 'pg'
+import type { MetaSheetServer } from '../../src/index'
+import { getAttendanceCancellationExecutionPort } from '../../src/core/attendance-cancellation-execution-port'
+import type { AttendanceRequestOperationExternalTransactionInputV1 } from '../../src/attendance/w4c3b-request-operation-boundary'
+import {
+  acquireAttendanceCalculationRolloutLock,
+  parseCanonicalAttendanceRolloutOrgKeyV1,
+  type AttendanceW4TransactionClientV1,
+} from '../../src/attendance/w4c0-identity'
+import { acquireBusinessTripRequestPrefixV1 } from '../../src/attendance/attendance-business-trip-locks'
+
+const dbUrl = process.env.ATTENDANCE_TEST_DATABASE_URL || process.env.DATABASE_URL
+const describeDb = dbUrl ? describe : describe.skip
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = path.join(HERE, '../../../../')
+const ATTENDANCE_PLUGIN_DIR = path.join(REPO_ROOT, 'plugins', 'plugin-attendance')
+const CHILD_SCRIPT = path.join(HERE, '..', 'fixtures', 'attendance', 'session-org-shadow-child.cjs')
+const SWITCHES = ['ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1', 'ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'ATTENDANCE_JOB_ORG_FANOUT_V1'] as const
+const COUNTERS = 'attendance_session_org_shadow_counters'
+const SAMPLES = 'attendance_session_org_shadow_samples'
+const RUNS = 'attendance_session_org_shadow_runs'
+const APPROVE = 'POST /api/attendance/requests/:id/approve'
+const NO_SLOT_CANCEL = 'point=row;operation_kind=request_cancel;route_variant=none'
+
+// Same absolute path as the plugin's own require, so this is the module instance the routes use.
+const requireCjs = createRequire(import.meta.url)
+const shadow = requireCjs(path.join(ATTENDANCE_PLUGIN_DIR, 'lib', 'attendance-session-org-shadow.cjs')) as any
+
+type HttpResponse = { status: number; body?: any; raw: string }
+function requestJson(url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<HttpResponse> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url)
+    const req = http.request(
+      { method: options.method || 'GET', hostname: target.hostname, port: target.port, path: `${target.pathname}${target.search}`, headers: options.headers },
+      (res) => {
+        let data = ''
+        res.on('data', (chunk) => { data += chunk })
+        res.on('end', () => {
+          let body: unknown
+          try { body = data ? JSON.parse(data) : undefined } catch { body = undefined }
+          resolve({ status: res.statusCode || 0, body, raw: data })
+        })
+      },
+    )
+    req.on('error', reject)
+    if (options.body) req.write(options.body)
+    req.end()
+  })
+}
+
+describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and process death (real PostgreSQL)', () => {
+  let server: MetaSheetServer | undefined
+  let pool: Pool | undefined
+  let baseUrl = ''
+  const prior: Record<string, string | undefined> = {}
+  const children: ChildProcess[] = []
+
+  const orgA = randomUUID() // the approvers' session org
+  const orgB = randomUUID() // the requests' org
+  const requester = randomUUID()
+  const approverCommit = randomUUID()
+  const approverRollback = randomUUID()
+  const approverRetry = randomUUID()
+  const approvers = [approverCommit, approverRollback, approverRetry]
+  const allUsers = [requester, ...approvers]
+  const ruleIds = [randomUUID(), randomUUID()]
+  const seededDefaultRuleIds: string[] = []
+  const childFamilies: string[] = []
+  const atomicFamily = `aoi0-atomic-${randomUUID()}`
+  const tag = randomUUID().slice(0, 8)
+  const retryObjects = { sequence: `aoi0_retry_seq_${tag}`, fn: `aoi0_retry_fn_${tag}`, trigger: `aoi0_retry_trg_${tag}` }
+
+  const mintToken = async (userId: string, tenantId: string): Promise<string> => {
+    const perms = encodeURIComponent('attendance:read,attendance:write,attendance:admin,attendance:approve')
+    const res = await requestJson(`${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(userId)}&roles=admin&perms=${perms}&tenantId=${encodeURIComponent(tenantId)}`)
+    return (res.body as { token?: string } | undefined)?.token ?? ''
+  }
+  const call = async (method: string, route: string, userId: string, tenantId: string, body?: unknown) => requestJson(`${baseUrl}${route}`, {
+    method,
+    headers: { Authorization: `Bearer ${await mintToken(userId, tenantId)}`, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+
+  // One work date per request, counting back from yesterday: the create route refuses a second
+  // pending or approved request of the same type for the same user and date.
+  let requestDaysBack = 0
+  const createRequest = async (): Promise<string> => {
+    requestDaysBack += 1
+    const workDate = new Date(Date.now() - requestDaysBack * 86_400_000).toISOString().slice(0, 10)
+    const res = await call('POST', '/api/attendance/requests', requester, orgB, {
+      orgId: orgB,
+      workDate,
+      requestType: 'missed_check_in',
+      requestedInAt: `${workDate}T09:00:00.000Z`,
+    })
+    expect(res.status, res.raw.slice(0, 300)).toBe(201)
+    const id = res.body?.data?.request?.id as string
+    expect(typeof id).toBe('string')
+    return id
+  }
+
+  const recorder = () => {
+    const active = shadow.getActiveSessionOrgShadowRecordersForTestingV1()
+    expect(active).toHaveLength(1)
+    return active[0]
+  }
+  const settle = async () => {
+    const active = recorder()
+    await active.whenIdleForTesting()
+    expect(await active.flush()).toEqual({ ok: true })
+  }
+  const totals = async (family: string): Promise<Map<string, number>> => {
+    const result = await pool!.query(
+      `SELECT outcome, SUM(count)::int AS n FROM ${COUNTERS} WHERE route_family = $1 GROUP BY outcome`,
+      [family],
+    )
+    return new Map(result.rows.map((row: { outcome: string; n: number }) => [row.outcome, Number(row.n)]))
+  }
+  const delta = (before: Map<string, number>, after: Map<string, number>) => {
+    const out: Record<string, number> = {}
+    for (const key of new Set([...before.keys(), ...after.keys()])) {
+      const change = (after.get(key) ?? 0) - (before.get(key) ?? 0)
+      if (change !== 0) out[key] = change
+    }
+    return out
+  }
+  const sampleFor = async (family: string, userId: string) => {
+    const result = await pool!.query(`SELECT * FROM ${SAMPLES} WHERE route_family = $1 AND user_id = $2`, [family, userId])
+    expect(result.rows).toHaveLength(1)
+    return result.rows[0]
+  }
+  const dbNowMs = async () => Number((await pool!.query('SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS ms')).rows[0].ms)
+  const runRows = async (runIds: string[]) => {
+    const result = await pool!.query(
+      `SELECT run_id, (extract(epoch FROM started_at) * 1000)::bigint AS started_ms,
+              (extract(epoch FROM last_flush_at) * 1000)::bigint AS last_ms, flush_interval_ms, flush_count
+         FROM ${RUNS} WHERE run_id = ANY($1::uuid[])`,
+      [runIds],
+    )
+    return runIds.map((runId) => {
+      const row = result.rows.find((candidate: { run_id: string }) => candidate.run_id === runId)
+      expect(row, runId).toBeTruthy()
+      return {
+        runId,
+        startedAtMs: Number(row.started_ms),
+        lastFlushAtMs: Number(row.last_ms),
+        flushIntervalMs: Number(row.flush_interval_ms),
+        flushCount: Number(row.flush_count),
+      }
+    })
+  }
+
+  const spawnChild = (family: string, intervalMs: number, observations: number) => new Promise<{ child: ChildProcess; runId: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [CHILD_SCRIPT, dbUrl!, family, String(intervalMs), String(observations)], { stdio: ['ignore', 'pipe', 'pipe'] })
+    children.push(child)
+    let out = ''
+    let err = ''
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`child not ready: ${err.slice(0, 300)}`)) }, 30_000)
+    child.stdout!.on('data', (chunk) => {
+      out += String(chunk)
+      const line = out.split('\n').find((candidate) => candidate.includes('"ready"'))
+      if (!line) return
+      clearTimeout(timer)
+      const parsed = JSON.parse(line)
+      if (parsed.firstBeat !== true || parsed.flushed !== true) reject(new Error(`child flush failed: ${err.slice(0, 300)}`))
+      else resolve({ child, runId: parsed.runId })
+    })
+    child.stderr!.on('data', (chunk) => { err += String(chunk) })
+    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`child exited before ready (${code}): ${err.slice(0, 300)}`)) })
+  })
+  const killChild = (child: ChildProcess) => new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve()
+    child.once('exit', () => resolve())
+    child.kill('SIGKILL')
+  })
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  beforeAll(async () => {
+    const canListen: boolean = await new Promise((resolve) => {
+      const probe = net.createServer()
+      probe.once('error', () => resolve(false))
+      probe.listen(0, '127.0.0.1', () => probe.close(() => resolve(true)))
+    })
+    if (!canListen || !dbUrl) throw new Error('suite needs loopback + DATABASE_URL')
+    for (const name of [...SWITCHES, 'RBAC_BYPASS', 'SKIP_PLUGINS', 'DATABASE_URL']) prior[name] = process.env[name]
+    for (const name of SWITCHES) delete process.env[name]
+    process.env.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1 = 'shadow'
+    process.env.DATABASE_URL = dbUrl
+    process.env.RBAC_BYPASS = 'true'
+    process.env.SKIP_PLUGINS = 'false'
+
+    const { MetaSheetServer: Server } = await import('../../src/index')
+    server = new Server({ port: 0, host: '127.0.0.1', pluginDirs: [ATTENDANCE_PLUGIN_DIR] })
+    await server.start()
+    const address = server.getAddress()
+    if (!address || typeof address === 'string') throw new Error('no TCP address')
+    baseUrl = `http://127.0.0.1:${address.port}`
+    pool = new Pool({ connectionString: dbUrl })
+
+    for (const [index, orgId] of [orgA, orgB].entries()) {
+      await pool.query(
+        `INSERT INTO attendance_rules
+         (id, org_id, name, timezone, timezone_version, work_start_time, work_end_time, working_days, is_default)
+         VALUES ($1, $2, 'session org shadow fixture', 'UTC', 1, '09:00', '18:00', '[1,2,3,4,5]'::jsonb, true)`,
+        [ruleIds[index], orgId],
+      )
+    }
+    const legacyDefault = await pool.query<{ id: string }>(
+      `INSERT INTO attendance_rules
+       (id, org_id, name, timezone, timezone_version, work_start_time, work_end_time, working_days, is_default)
+       SELECT $1, 'default', 'session org shadow legacy fixture', 'UTC', 1, '09:00', '18:00', '[1,2,3,4,5]'::jsonb, true
+       WHERE NOT EXISTS (SELECT 1 FROM attendance_rules WHERE org_id = 'default' AND is_default = true)
+       RETURNING id`,
+      [randomUUID()],
+    )
+    seededDefaultRuleIds.push(...legacyDefault.rows.map((row) => row.id))
+    for (const userId of allUsers) {
+      await pool.query(
+        `INSERT INTO users (id, email, username, name, password_hash, role, permissions, is_active, is_admin, created_at, updated_at)
+         VALUES ($1, $2, $1, 'session org shadow fixture', 'x', 'user', '[]'::jsonb, true, false, now(), now())
+         ON CONFLICT (id) DO NOTHING`,
+        [userId, `${userId}@session-org-shadow.test`],
+      )
+    }
+    const member = (userId: string, orgId: string) =>
+      pool!.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true) ON CONFLICT DO NOTHING', [userId, orgId])
+    await member(requester, orgB)
+    // The approvers belong to orgA only, and their session claims orgA. To decide a request of
+    // orgB today they must hold the platform admin role: the decision identity and access checks
+    // (resolveStableCrossUserPosture, resolveRequestDecisionActorAccess in the plugin) admit a
+    // platform admin, or an active member of the request's org. That is the cross-org decision the
+    // row observation exists to count, with the row's org outside the actor's memberships.
+    for (const approver of approvers) {
+      await member(approver, orgA)
+      await pool.query(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin') ON CONFLICT DO NOTHING`, [approver])
+    }
+  }, 180_000)
+
+  afterAll(async () => {
+    for (const child of children) await killChild(child).catch(() => undefined)
+    await pool?.query(`DROP TRIGGER IF EXISTS ${retryObjects.trigger} ON attendance_requests`).catch(() => undefined)
+    await pool?.query(`DROP FUNCTION IF EXISTS ${retryObjects.fn}()`).catch(() => undefined)
+    await pool?.query(`DROP SEQUENCE IF EXISTS ${retryObjects.sequence}`).catch(() => undefined)
+    await pool?.query(`ALTER TABLE IF EXISTS ${COUNTERS}_aoi0_away RENAME TO ${COUNTERS}`).catch(() => undefined)
+    await pool?.query(`DELETE FROM ${SAMPLES} WHERE user_id = ANY($1::text[])`, [allUsers]).catch(() => undefined)
+    await pool?.query(`DELETE FROM ${COUNTERS} WHERE route_family = ANY($1::text[])`, [[...childFamilies, atomicFamily]]).catch(() => undefined)
+    for (const table of ['attendance_record_segments', 'attendance_record_calculations', 'attendance_records', 'attendance_events', 'attendance_requests']) {
+      await pool?.query(`DELETE FROM ${table} WHERE user_id = ANY($1::text[])`, [allUsers]).catch(() => undefined)
+    }
+    await pool?.query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [allUsers]).catch(() => undefined)
+    await pool?.query('DELETE FROM user_roles WHERE user_id = ANY($1::text[])', [approvers]).catch(() => undefined)
+    await pool?.query('DELETE FROM users WHERE id = ANY($1::text[])', [allUsers]).catch(() => undefined)
+    await pool?.query('DELETE FROM attendance_rules WHERE id = ANY($1::uuid[])', [...ruleIds, ...seededDefaultRuleIds]).catch(() => undefined)
+    await pool?.end()
+    await server?.stop?.()
+    for (const [name, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }, 60_000)
+
+  it('the server runs one recorder, and its first beat (sent at activation, not after an interval) left a run marker', async () => {
+    const active = recorder()
+    const [run] = await runRows([active.runId])
+    expect(run.flushCount).toBeGreaterThanOrEqual(1)
+    expect(run.lastFlushAtMs).toBeGreaterThanOrEqual(run.startedAtMs)
+    expect(run.flushIntervalMs).toBe(shadow.FLUSH_INTERVAL_MS)
+  })
+
+  let decidedRequestId = ''
+  it('a decision on another org\'s request, committed: counted once as row=different, txn=commit, with a values-free sample', async () => {
+    decidedRequestId = await createRequest()
+    await settle()
+    const before = await totals(APPROVE)
+    const res = await call('POST', `/api/attendance/requests/${decidedRequestId}/approve`, approverCommit, orgA, { comment: 'ok' })
+    expect(res.status, res.raw.slice(0, 300)).toBe(200)
+    await settle()
+    expect(delta(before, await totals(APPROVE))).toEqual({ attempted: 1, started: 1, written: 1 })
+    const sample = await sampleFor(APPROVE, approverCommit)
+    expect(sample.categories).toMatchObject({ claim: 'present', selector: 'absent', proposed: 'pass', row: 'different', txn: 'commit' })
+    expect(sample).toMatchObject({ target_source: 'claim', membership_bucket: '1', row_org_membership: 'non_member' })
+    expect(JSON.stringify(sample)).not.toContain(orgB)
+    expect(JSON.stringify(sample)).not.toContain(orgA)
+  })
+
+  it('the same observation on a decision that rolls back (the request is no longer pending): counted once as txn=rollback', async () => {
+    expect(decidedRequestId).not.toBe('')
+    await settle()
+    const before = await totals(APPROVE)
+    const res = await call('POST', `/api/attendance/requests/${decidedRequestId}/approve`, approverRollback, orgA, { comment: 'again' })
+    expect(res.status, res.raw.slice(0, 300)).toBeGreaterThanOrEqual(400)
+    await settle()
+    expect(delta(before, await totals(APPROVE))).toEqual({ attempted: 1, started: 1, written: 1 })
+    const sample = await sampleFor(APPROVE, approverRollback)
+    expect(sample.categories).toMatchObject({ row: 'different', txn: 'rollback' })
+  })
+
+  it('a decision the core executor runs twice (forced serialization failure) is counted once', async () => {
+    const requestId = await createRequest()
+    await pool!.query(`CREATE SEQUENCE ${retryObjects.sequence}`)
+    await pool!.query(`
+      CREATE FUNCTION ${retryObjects.fn}() RETURNS TRIGGER AS $$
+      BEGIN
+        IF nextval('${retryObjects.sequence}') = 1 THEN
+          RAISE EXCEPTION 'aoi0 forced retry' USING ERRCODE = 'serialization_failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql`)
+    await pool!.query(`
+      CREATE TRIGGER ${retryObjects.trigger} BEFORE UPDATE ON attendance_requests
+      FOR EACH ROW WHEN (OLD.id = '${requestId}'::uuid) EXECUTE FUNCTION ${retryObjects.fn}()`)
+    try {
+      await settle()
+      const before = await totals(APPROVE)
+      const res = await call('POST', `/api/attendance/requests/${requestId}/approve`, approverRetry, orgA, { comment: 'ok' })
+      expect(res.status, res.raw.slice(0, 300)).toBe(200)
+      const seq = await pool!.query(`SELECT last_value::int AS n FROM ${retryObjects.sequence}`)
+      expect(seq.rows[0].n, 'the first attempt was refused and the body ran again').toBeGreaterThanOrEqual(2)
+      await settle()
+      expect(delta(before, await totals(APPROVE))).toEqual({ attempted: 1, started: 1, written: 1 })
+      expect((await sampleFor(APPROVE, approverRetry)).categories).toMatchObject({ row: 'different', txn: 'commit' })
+    } finally {
+      await pool!.query(`DROP TRIGGER IF EXISTS ${retryObjects.trigger} ON attendance_requests`)
+      await pool!.query(`DROP FUNCTION IF EXISTS ${retryObjects.fn}()`)
+      await pool!.query(`DROP SEQUENCE IF EXISTS ${retryObjects.sequence}`)
+    }
+  })
+
+  it('the core\'s no-session cancel-round entry reaches the row point without a slot: counted by kind and variant, no sample', async () => {
+    const requestId = await createRequest()
+    await settle()
+    const port = getAttendanceCancellationExecutionPort()
+    expect(port).toBeDefined()
+    const samplesBefore = Number((await pool!.query(`SELECT count(*)::int AS n FROM ${SAMPLES}`)).rows[0].n)
+    const before = await totals(shadow.ROUTE_FAMILY_NO_SLOT)
+    const noSlotBefore = Number((await pool!.query(
+      `SELECT COALESCE(SUM(count), 0)::int AS n FROM ${COUNTERS} WHERE route_family = $1 AND fingerprint = $2 AND outcome = 'reached'`,
+      [shadow.ROUTE_FAMILY_NO_SLOT, NO_SLOT_CANCEL],
+    )).rows[0].n)
+    const client = await pool!.connect()
+    try {
+      await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE')
+      const trx = client as unknown as AttendanceW4TransactionClientV1
+      await acquireAttendanceCalculationRolloutLock(trx, parseCanonicalAttendanceRolloutOrgKeyV1(orgB), 'shared')
+      await acquireBusinessTripRequestPrefixV1(trx, { orgId: orgB, requestId })
+      const input: AttendanceRequestOperationExternalTransactionInputV1 = {
+        client: client as unknown as AttendanceRequestOperationExternalTransactionInputV1['client'],
+        kind: 'request_cancel',
+        operationId: randomUUID(),
+        correlationId: `aoi0-no-session-${tag}`,
+        routeVariant: null,
+        routeInput: {
+          actorId: requester,
+          tokenSubjectUserId: requester,
+          actorName: requester,
+          orgId: orgB,
+          requestId,
+          requestBody: {},
+          ipAddress: null,
+          userAgent: null,
+        },
+      }
+      await port!.executeInExternalTransaction(input).catch(() => undefined)
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined)
+      client.release()
+    }
+    await settle()
+    const noSlotAfter = Number((await pool!.query(
+      `SELECT COALESCE(SUM(count), 0)::int AS n FROM ${COUNTERS} WHERE route_family = $1 AND fingerprint = $2 AND outcome = 'reached'`,
+      [shadow.ROUTE_FAMILY_NO_SLOT, NO_SLOT_CANCEL],
+    )).rows[0].n)
+    expect(noSlotAfter - noSlotBefore).toBe(1)
+    expect(delta(before, await totals(shadow.ROUTE_FAMILY_NO_SLOT))).toEqual({ reached: 1 })
+    expect(Number((await pool!.query(`SELECT count(*)::int AS n FROM ${SAMPLES}`)).rows[0].n)).toBe(samplesBefore)
+  })
+
+  it('increments and heartbeat commit together: a beat that cannot write the increments does not move the heartbeat either', async () => {
+    const active = recorder()
+    await settle()
+    const [before] = await runRows([active.runId])
+    await pool!.query(`ALTER TABLE ${COUNTERS} RENAME TO ${COUNTERS}_aoi0_away`)
+    try {
+      active.observeRoute({ routeFamily: atomicFamily, req: { authenticatedTenantId: orgA, body: {}, query: {}, headers: {} }, userId: 'atomic-user', legacyOrgId: orgA })
+      expect(await active.flush()).toEqual({ ok: false })
+      const [during] = await runRows([active.runId])
+      expect(during.flushCount).toBe(before.flushCount)
+      expect(during.lastFlushAtMs).toBe(before.lastFlushAtMs)
+    } finally {
+      await pool!.query(`ALTER TABLE ${COUNTERS}_aoi0_away RENAME TO ${COUNTERS}`)
+    }
+    expect(await active.flush()).toEqual({ ok: true })
+    const [after] = await runRows([active.runId])
+    expect(after.flushCount).toBe(before.flushCount + 1)
+    expect(Object.fromEntries(await totals(atomicFamily))).toEqual({ attempted: 1, trivial: 1 })
+  })
+
+  it('a process killed after a flush (never deactivated): its counts remain, its run is found ended, loss one interval', async () => {
+    const family = `aoi0-child-a-${tag}`
+    childFamilies.push(family)
+    const { child, runId } = await spawnChild(family, 300, 3)
+    await killChild(child)
+    expect(Object.fromEntries(await totals(family))).toEqual({ attempted: 3, trivial: 3 })
+    await pause(1500)
+    const runs = await runRows([runId])
+    const evaluation = shadow.evaluateAttendanceSessionOrgShadowRunsV1(runs, await dbNowMs())
+    expect(evaluation.runs[0]).toMatchObject({ runId, ended: true, lossMs: 300, basis: 'one_interval' })
+  })
+
+  it('a process killed before its first interval is still found (first beat at start) and charged one interval', async () => {
+    const family = `aoi0-child-b-${tag}`
+    childFamilies.push(family)
+    const { child, runId } = await spawnChild(family, 5000, 0)
+    await killChild(child)
+    const [run] = await runRows([runId])
+    expect(run.flushCount).toBe(1)
+    expect(run.lastFlushAtMs).toBe(run.startedAtMs)
+    // evaluated at database times: alive up to three intervals after its last beat, ended after
+    expect(shadow.evaluateAttendanceSessionOrgShadowRunsV1([run], run.lastFlushAtMs + 3 * 5000).runs[0].ended).toBe(false)
+    expect(shadow.evaluateAttendanceSessionOrgShadowRunsV1([run], run.lastFlushAtMs + 3 * 5000 + 1).runs[0])
+      .toMatchObject({ ended: true, lossMs: 5000, basis: 'one_interval' })
+  })
+
+  it('with the successor run visible, the loss is the real gap between the two runs', async () => {
+    const family = `aoi0-child-c-${tag}`
+    childFamilies.push(family)
+    const first = await spawnChild(family, 300, 2)
+    await killChild(first.child)
+    await pause(1200)
+    const second = await spawnChild(family, 300, 0)
+    const runs = await runRows([first.runId, second.runId])
+    const evaluation = shadow.evaluateAttendanceSessionOrgShadowRunsV1(runs, await dbNowMs())
+    const gap = runs[1].startedAtMs - runs[0].lastFlushAtMs
+    expect(gap).toBeGreaterThan(300)
+    expect(evaluation.runs.find((run: { runId: string }) => run.runId === first.runId)).toMatchObject({ ended: true, lossMs: gap, basis: 'successor_gap' })
+    expect(evaluation.runs.find((run: { runId: string }) => run.runId === second.runId)).toMatchObject({ ended: false })
+    await killChild(second.child)
+  })
+})

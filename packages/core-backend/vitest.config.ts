@@ -1324,6 +1324,13 @@ export default defineConfig({
       // meaningless without real PostgreSQL.
       // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
       'tests/integration/attendance-org-resolution-shadow.db.test.ts',
+      // AOI-0 shadow v2 carrier (attendance org isolation): the decision route's AsyncLocalStorage
+      // slot end to end (row org against the session org, on commit and on rollback, a forced
+      // serialization retry counted once), the core cancel-round entry reaching the cancel adapter
+      // without a session, and the run-marker heartbeat across processes killed without
+      // deactivate. Boots a real MetaSheetServer; meaningless without real PostgreSQL.
+      // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
+      'tests/integration/attendance-session-org-shadow.db.test.ts',
       // #4556 W7-1b: OD-W7-10(a)'s four-cell matrix at the recompute route.
       // Seeds prior COMPLETED calculations with specific `context_snapshot.selector`
       // values against real CHECK constraints and deferred triggers, walks the
