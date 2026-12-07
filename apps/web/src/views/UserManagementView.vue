@@ -330,14 +330,23 @@
       <fieldset v-if="namespaceAdmissionCapability === 'ready'" class="user-admin__create-grid" data-testid="create-admission-namespaces">
         <legend>插件使用（默认都不开通）</legend>
         <p v-for="note in createAdmissionOffer.notes" :key="note" class="user-admin__hint" data-testid="create-admission-unknown">{{ note }}</p>
-        <p v-if="createAdmissionOffer.namespaces.length === 0 && createAdmissionOffer.notes.length === 0" class="user-admin__hint">没有可勾选的插件使用。</p>
+        <p v-if="attendancePluginOfferBlocked" class="user-admin__hint" data-testid="attendance-plugin-offer-blocked">
+          没有可勾选的考勤插件。请到
+          <router-link to="/admin/roles">角色管理</router-link>
+          确认「考勤员工」包含考勤读取和考勤写入，然后重新加载本页。
+        </p>
+        <p v-else-if="createAdmissionOffer.namespaces.length === 0 && createAdmissionOffer.notes.length === 0" class="user-admin__hint">没有可勾选的插件使用。</p>
         <label v-for="namespace in createAdmissionOffer.namespaces" :key="namespace" class="user-admin__toggle">
           <input
             type="checkbox"
             :checked="createAdmissionNamespaces.includes(namespace)"
             @change="toggleCreateAdmission(namespace, $event)"
           />
-          <span>{{ namespace }}</span>
+          <span>
+            {{ admissionNamespaceTitle(namespace) }}
+            <small v-if="admissionNamespaceDetail(namespace)">{{ admissionNamespaceDetail(namespace) }}</small>
+            <small class="user-admin__code">{{ namespace }}</small>
+          </span>
         </label>
       </fieldset>
       <p v-else-if="namespaceAdmissionCapability === 'unavailable'" class="user-admin__hint" data-testid="namespace-admission-capability">
@@ -1132,7 +1141,8 @@
             </div>
             <div v-if="memberAdmission?.namespaceAdmissions?.length" class="user-admin__role-list">
               <article v-for="admission in memberAdmission.namespaceAdmissions || []" :key="admission.namespace" class="user-admin__role-card user-admin__role-card--namespace">
-                <strong>{{ admission.namespace }}</strong>
+                <strong>{{ admissionNamespaceTitle(admission.namespace) }}</strong>
+                <small class="user-admin__code">{{ admission.namespace }}</small>
                 <span v-if="admission.updatedAt">更新时间：{{ formatDate(admission.updatedAt) }}</span>
                 <div class="user-admin__chips">
                   <span class="user-admin__chip" :class="{ 'user-admin__chip--success': admission.hasRole, 'user-admin__chip--danger': !admission.hasRole }">
@@ -1478,7 +1488,6 @@ import {
   AUTHORIZATION_MEMBER_CHANGED_MESSAGE,
   AUTHORIZATION_NOT_CHECKED_MESSAGE,
   AUTHORIZATION_PENDING_MESSAGE,
-  AUTHORIZATION_PREVIEW_FAILED_MESSAGE,
   AUTHORIZATION_PRINCIPAL_CHANGED_MESSAGE,
   AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE,
   INDEPENDENT_BATCH_FLOW_MESSAGE,
@@ -1492,7 +1501,11 @@ import {
   authorizationLiveReadAgrees,
   memberPageCanVerifyAction,
   describeAdmissionChange,
+  describeAuthorizationPreviewFailure,
   describeVerifiedAuthorization,
+  authorizationPreviewFailureIsCatalogChange,
+  namespacesImpliedByGrant,
+  presentAdmissionNamespace,
   buildAdmissionDisableAuthorization,
   buildAdmissionEnableAuthorization,
   buildCreateUserAuthorization,
@@ -2150,6 +2163,14 @@ const createForm = ref<CreateUserForm>({
 })
 const selectedPreset = computed(() => accessPresets.value.find((preset) => preset.id === createForm.value.presetId) || null)
 const createAdmissionOffer = computed(() => offeredCreateNamespaces())
+const attendancePluginOfferBlocked = computed(() => {
+  const preset = selectedPreset.value
+  const roleId = createForm.value.roleId.trim()
+  const attendanceSelection = preset?.productMode === 'attendance'
+    || preset?.id.startsWith('attendance-') === true
+    || roleId.startsWith('attendance_')
+  return attendanceSelection && !createAdmissionOffer.value.namespaces.includes('attendance')
+})
 const presetInheritedPreview = computed(() => presetInheritedState())
 const attendanceOrgHint = computed(() => {
   if (attendanceOrgOptionsFailed.value) return '组织列表暂不可用；不指定组织时不会写入组织归属。'
@@ -4009,32 +4030,74 @@ function addUniqueNamespaces(target: string[], values: readonly string[]): void 
   }
 }
 
+function contributeReportedOrImplied(
+  source: object,
+  roleId: string,
+  permissionCodes: readonly unknown[],
+  missingNote: string,
+  namespaces: string[],
+  notes: string[],
+): boolean {
+  const implied = namespacesImpliedByGrant(roleId, permissionCodes)
+  const reported = Object.prototype.hasOwnProperty.call(source, 'admissionNamespaces')
+    ? readAdmissionNamespaceFact((source as { admissionNamespaces?: unknown }).admissionNamespaces)
+    : { known: false, namespaces: [] as string[] }
+  if (!reported.known) {
+    if (implied.length === 0) notes.push(missingNote)
+    else addUniqueNamespaces(namespaces, implied)
+    return implied.length > 0
+  }
+  if (reported.namespaces.length > 0) {
+    addUniqueNamespaces(namespaces, reported.namespaces)
+    return false
+  }
+  if (implied.length === 0) return false
+  addUniqueNamespaces(namespaces, implied)
+  return true
+}
+
 function offeredCreateNamespaces(): { namespaces: string[]; notes: string[] } {
   const namespaces: string[] = []
   const notes: string[] = []
+  let implied = false
   const preset = selectedPreset.value
   if (preset) {
-    if (!Object.prototype.hasOwnProperty.call(preset, 'admissionNamespaces')) {
-      notes.push('所选预设没有报告可开通的插件范围。未列出的范围不会自动开通。')
-    } else {
-      const fact = readAdmissionNamespaceFact(preset.admissionNamespaces)
-      if (!fact.known) notes.push('所选预设没有报告可开通的插件范围。未列出的范围不会自动开通。')
-      else addUniqueNamespaces(namespaces, fact.namespaces)
-    }
+    implied = contributeReportedOrImplied(
+      preset,
+      preset.roleId || '',
+      Array.isArray(preset.permissions) ? preset.permissions : [],
+      '所选预设没有报告可开通的插件范围。未列出的范围不会自动开通。',
+      namespaces,
+      notes,
+    ) || implied
   }
   const roleId = createForm.value.roleId.trim()
   if (roleId) {
     const role = catalogRole(roleId)
     if (!role) notes.push('所选角色没有出现在角色目录里，不能列出它会开通的插件范围。')
-    else if (!Object.prototype.hasOwnProperty.call(role, 'admissionNamespaces')) {
-      notes.push('所选角色没有报告可开通的插件范围。未列出的范围不会自动开通。')
-    } else {
-      const fact = readAdmissionNamespaceFact(role.admissionNamespaces)
-      if (!fact.known) notes.push('所选角色没有报告可开通的插件范围。未列出的范围不会自动开通。')
-      else addUniqueNamespaces(namespaces, fact.namespaces)
+    else {
+      implied = contributeReportedOrImplied(
+        role,
+        role.id,
+        Array.isArray(role.permissions) ? role.permissions : [],
+        '所选角色没有报告可开通的插件范围。未列出的范围不会自动开通。',
+        namespaces,
+        notes,
+      ) || implied
     }
   }
+  if (implied) {
+    notes.push('目录没有列出插件范围，下列选项是按权限码整理的。创建时会再核对，核对不过不会创建账号。')
+  }
   return { namespaces, notes }
+}
+
+function admissionNamespaceTitle(namespace: string): string {
+  return presentAdmissionNamespace(namespace).title
+}
+
+function admissionNamespaceDetail(namespace: string): string {
+  return presentAdmissionNamespace(namespace).detail
 }
 
 function presetInheritedState(): { known: boolean; codes: string[] } {
@@ -4912,12 +4975,12 @@ async function previewAtomic(request: AdminAuthorizationRequest): Promise<void> 
     setMemberStatus(token, LAST_PLATFORM_ADMIN_MESSAGE, 'error')
     return
   }
-  if (phase === 'validation_failed' && authorizationFaultCode) {
+  if (phase === 'validation_failed' && authorizationPreviewFailureIsCatalogChange(authorizationFaultCode)) {
     setMemberStatus(token, ROLE_VERSION_MISMATCH_MESSAGE, 'error')
     return
   }
   if (detail === 'preview_failed' || phase === 'idle' || phase === 'validation_failed') {
-    setMemberStatus(token, AUTHORIZATION_PREVIEW_FAILED_MESSAGE, 'error')
+    setMemberStatus(token, describeAuthorizationPreviewFailure(authorizationFaultCode), 'error')
   }
 }
 
