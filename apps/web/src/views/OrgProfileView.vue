@@ -5,6 +5,15 @@
       <p>{{ t.subtitle }}</p>
     </header>
 
+    <p
+      v-if="sessionChanged"
+      class="org-profile__status"
+      role="status"
+      data-testid="org-profile-session-changed"
+    >
+      {{ t.sessionChanged }}
+    </p>
+
     <p v-if="phase === 'loading'" class="org-profile__status" role="status" data-testid="org-profile-loading">
       {{ t.loading }}
     </p>
@@ -34,7 +43,13 @@
 
     <div v-else-if="phase === 'unavailable'" class="org-profile__notice" role="alert" data-testid="org-profile-unavailable">
       <p>{{ t.tryLater }}</p>
-      <button class="org-profile__button org-profile__button--secondary" type="button" data-testid="org-profile-retry" @click="retry">
+      <button
+        class="org-profile__button org-profile__button--secondary"
+        type="button"
+        data-testid="org-profile-retry"
+        :disabled="busy"
+        @click="retry"
+      >
         {{ t.retry }}
       </button>
     </div>
@@ -42,16 +57,18 @@
     <form v-else class="org-profile__form" data-testid="org-profile-form" @submit.prevent="save">
       <div class="org-profile__org">
         <span class="org-profile__label">{{ t.orgIdLabel }}</span>
-        <bdi dir="auto" class="org-profile__org-id" data-testid="org-profile-org-id">{{ orgId }}</bdi>
-        <button
-          v-if="copyAvailable"
-          class="org-profile__button org-profile__button--secondary"
-          type="button"
-          data-testid="org-profile-copy"
-          @click="copyOrgId"
-        >
-          {{ t.copy }}
-        </button>
+        <div class="org-profile__org-row" data-testid="org-profile-org-row">
+          <bdi dir="auto" class="org-profile__org-id" data-testid="org-profile-org-id">{{ orgId }}</bdi>
+          <button
+            v-if="copyAvailable"
+            class="org-profile__button org-profile__button--secondary org-profile__copy"
+            type="button"
+            data-testid="org-profile-copy"
+            @click="copyOrgId"
+          >
+            {{ t.copy }}
+          </button>
+        </div>
         <p v-if="copyNote" class="org-profile__hint" data-testid="org-profile-copy-note" role="status">{{ copyNote }}</p>
         <p class="org-profile__hint">{{ t.orgIdHint }}</p>
       </div>
@@ -66,6 +83,7 @@
         type="text"
         autocomplete="organization"
         data-testid="org-profile-name"
+        :readonly="fieldsLocked"
         :aria-invalid="nameError ? 'true' : undefined"
         :aria-describedby="nameError ? 'org-profile-name-error' : undefined"
         @input="onNameInput"
@@ -84,6 +102,7 @@
         type="text"
         autocomplete="off"
         data-testid="org-profile-short-name"
+        :readonly="fieldsLocked"
         aria-describedby="org-profile-short-hint"
         :aria-invalid="shortNameError ? 'true' : undefined"
         :aria-errormessage="shortNameError ? 'org-profile-short-error' : undefined"
@@ -96,11 +115,11 @@
 
       <div class="org-profile__preview" data-testid="org-profile-preview">
         <span class="org-profile__label">{{ t.previewLabel }}</span>
-        <span class="org-profile__corner">
+        <span class="org-profile__chip">
           <bdi
             v-if="previewText"
             dir="auto"
-            class="org-profile__corner-text"
+            class="org-profile__chip-text"
             data-testid="org-profile-preview-text"
             :title="previewTitle"
           >{{ previewText }}</bdi>
@@ -113,7 +132,7 @@
         class="org-profile__button org-profile__button--secondary"
         type="button"
         data-testid="org-profile-suggest"
-        :disabled="saving"
+        :disabled="busy"
         @click="applySuggestion"
       >
         {{ t.fillSuggestion }}
@@ -121,13 +140,17 @@
 
       <p v-if="saved" class="org-profile__ok" data-testid="org-profile-saved" role="status">{{ t.saved }}</p>
 
+      <p v-if="serverChanged" class="org-profile__notice" data-testid="org-profile-server-changed" role="status">
+        {{ t.serverChanged }}
+      </p>
+
       <div v-if="conflict" class="org-profile__notice" data-testid="org-profile-conflict" role="alert">
         <p>{{ t.versionConflict }}</p>
         <button
           class="org-profile__button org-profile__button--secondary"
           type="button"
           data-testid="org-profile-reload"
-          :disabled="saving"
+          :disabled="busy"
           @click="reload"
         >
           {{ t.reload }}
@@ -138,13 +161,19 @@
 
       <div v-if="retryAction" class="org-profile__notice" data-testid="org-profile-retryable" role="alert">
         <p>{{ t.tryLater }}</p>
-        <button class="org-profile__button org-profile__button--secondary" type="button" data-testid="org-profile-retry" :disabled="saving" @click="retry">
+        <button
+          class="org-profile__button org-profile__button--secondary"
+          type="button"
+          data-testid="org-profile-retry"
+          :disabled="busy"
+          @click="retry"
+        >
           {{ t.retry }}
         </button>
       </div>
 
-      <button class="org-profile__button" type="submit" data-testid="org-profile-save" :disabled="saving">
-        {{ saving ? t.saving : t.save }}
+      <button class="org-profile__button" type="submit" data-testid="org-profile-save" :disabled="busy">
+        {{ writing ? t.saving : t.save }}
       </button>
     </form>
   </section>
@@ -152,12 +181,13 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { TOKEN_KEYS, onAuthPrincipalChange, readAuthSessionSignature } from '../composables/authPrincipal'
 import { useLocale } from '../composables/useLocale'
 import {
-  ORG_PROFILE_NAME_MAX_CODE_POINTS,
-  ORG_PROFILE_SHORT_NAME_MAX_CODE_POINTS,
   loadOrgProfile,
   orgProfileClientIssues,
+  orgProfileIssueText,
+  preparedOrgProfileWrite,
   saveOrgProfile,
   type OrgProfileFailure,
   type OrgProfileRecord,
@@ -165,7 +195,8 @@ import {
 import { canCopyText, copyText } from '../utils/clipboard'
 
 type Phase = 'loading' | 'ready' | 'forbidden' | 'session-org-required' | 'unauthenticated' | 'unavailable'
-type RetryAction = 'load' | 'save'
+type RetryAction = 'load' | 'reconcile'
+type Activity = 'idle' | 'read' | 'write'
 type CopyState = '' | 'copied' | 'failed'
 
 type Text = {
@@ -195,13 +226,15 @@ type Text = {
   saved: string
   versionConflict: string
   reload: string
+  sessionChanged: string
+  serverChanged: string
 }
 
 const TEXT_ZH: Text = {
   title: '企业信息',
   subtitle: '维护当前企业在平台上显示的名称。',
   loading: '正在加载企业信息…',
-  forbidden: '没有权限',
+  forbidden: '你没有查看或编辑企业信息的权限，请联系平台管理员。',
   sessionOrgRequired: '当前会话没有选定企业，请先在右上角选择企业',
   unauthenticated: '登录已失效，请重新登录',
   tryLater: '企业信息暂时不可用，请稍后重试',
@@ -222,15 +255,17 @@ const TEXT_ZH: Text = {
   save: '保存',
   saving: '正在保存…',
   saved: '已保存',
-  versionConflict: '已被他人修改，请刷新',
+  versionConflict: '已被他人修改。重新载入会用服务器上的内容替换你当前的修改',
   reload: '重新载入',
+  sessionChanged: '登录状态或企业已变化，已重新载入',
+  serverChanged: '服务器上的内容已变化',
 }
 
 const TEXT_EN: Text = {
   title: 'Enterprise Profile',
   subtitle: 'Edit the name this enterprise shows on the platform.',
   loading: 'Loading the enterprise profile…',
-  forbidden: 'You do not have permission',
+  forbidden: 'You do not have permission to view or edit the enterprise profile. Contact a platform administrator.',
   sessionOrgRequired: 'This session has no enterprise selected. Choose one from the top-right corner first.',
   unauthenticated: 'Your sign-in has expired. Sign in again.',
   tryLater: 'The enterprise profile is unavailable right now. Try again later.',
@@ -251,26 +286,10 @@ const TEXT_EN: Text = {
   save: 'Save',
   saving: 'Saving…',
   saved: 'Saved',
-  versionConflict: 'Someone else has changed this. Refresh to continue.',
+  versionConflict: 'Someone else has changed this. Reloading replaces your edits with the copy on the server.',
   reload: 'Reload',
-}
-
-const REASON_COPY: Record<string, { zh: string; en: string }> = {
-  not_string: { zh: '请填写文字', en: 'Enter text' },
-  invalid_unicode: { zh: '包含无法保存的字符', en: 'Contains a character that cannot be saved' },
-  newline: { zh: '不能包含换行', en: 'Line breaks are not allowed' },
-  control_character: { zh: '不能包含控制字符', en: 'Control characters are not allowed' },
-  bidi_control: { zh: '不能包含方向控制符', en: 'Direction controls are not allowed' },
-  zero_width: { zh: '不能包含不可见字符', en: 'Invisible characters are not allowed' },
-  blank_character: { zh: '不能包含不显示的字符', en: 'Blank characters are not allowed' },
-  empty: { zh: '不能为空', en: 'This value cannot be empty' },
-  too_long: { zh: '超出允许的长度', en: 'This value is too long' },
-  combining_marks: { zh: '叠加符号过多', en: 'Too many combining marks' },
-  no_letter_or_number: { zh: '须至少包含一个字母或数字', en: 'Include at least one letter or number' },
-  mixed_script: { zh: '不能混用拉丁、希腊和西里尔字母', en: 'Do not mix Latin, Greek, and Cyrillic letters' },
-  not_version: { zh: '版本已失效，请重新载入', en: 'This version is no longer valid. Reload and try again.' },
-  required: { zh: '缺少这一项', en: 'This field is required' },
-  not_object: { zh: '请求格式不正确', en: 'The request is not valid' },
+  sessionChanged: 'Your sign-in or enterprise changed, so this page was reloaded.',
+  serverChanged: 'The profile on the server has changed.',
 }
 
 const { isZh } = useLocale()
@@ -287,12 +306,19 @@ const shortNameIssue = ref('')
 const formIssue = ref('')
 const saved = ref(false)
 const conflict = ref(false)
-const saving = ref(false)
+const serverChanged = ref(false)
+const sessionChanged = ref(false)
+const activity = ref<Activity>('idle')
 const retryAction = ref<RetryAction | null>(null)
 const copyState = ref<CopyState>('')
 
 let mounted = true
-let actionGeneration = 0
+/** Signature of the session that produced the draft now on screen. */
+let boundSignature: string | null = null
+
+const busy = computed(() => activity.value !== 'idle')
+const writing = computed(() => activity.value === 'write')
+const fieldsLocked = computed(() => activity.value === 'write')
 
 function copyIsAvailable(): boolean {
   try {
@@ -314,18 +340,7 @@ const previewText = computed(() => trimmedShort.value || trimmedName.value)
 const previewTitle = computed(() => trimmedName.value || previewText.value)
 
 function issueText(field: 'name' | 'shortName' | 'form', reason: string): string {
-  const zh = isZh.value
-  if (field === 'name' && reason === 'empty') return zh ? '请填写企业全称' : 'Enter the full enterprise name'
-  if (field === 'shortName' && reason === 'empty') return zh ? '企业简称不能为空' : 'The short name cannot be empty'
-  if ((field === 'name' || field === 'shortName') && reason === 'too_long') {
-    const max = field === 'name' ? ORG_PROFILE_NAME_MAX_CODE_POINTS : ORG_PROFILE_SHORT_NAME_MAX_CODE_POINTS
-    if (field === 'name') return zh ? `企业全称最多 ${max} 个字符` : `The full name is at most ${max} characters`
-    return zh ? `企业简称最多 ${max} 个字符` : `The short name is at most ${max} characters`
-  }
-  const known = REASON_COPY[reason]
-  if (known) return zh ? known.zh : known.en
-  if (field === 'form') return zh ? '企业信息未能保存，请检查后重试' : 'The enterprise profile could not be saved. Check it and try again.'
-  return zh ? '未能保存，请修改后重试' : 'This value was not accepted. Change it and try again.'
+  return orgProfileIssueText(field, reason, isZh.value)
 }
 
 const nameError = computed(() => (nameIssue.value ? issueText('name', nameIssue.value) : ''))
@@ -352,6 +367,38 @@ function onShortNameInput(): void {
   shortNameIssue.value = ''
   saved.value = false
 }
+
+function isAuthTokenStorageKey(key: string | null): boolean {
+  return key === null || (TOKEN_KEYS as readonly string[]).includes(key)
+}
+
+/** True only while the draft still belongs to the session that loaded it. Checked again before PUT. */
+function draftStillBound(): boolean {
+  return boundSignature !== null && readAuthSessionSignature() === boundSignature
+}
+
+function terminalKind(kind: OrgProfileFailure['kind']): boolean {
+  return kind === 'forbidden' || kind === 'session_org_required' || kind === 'unauthenticated'
+}
+
+function noteSessionMaybeChanged(): void {
+  if (!mounted || activity.value !== 'idle') return
+  if (boundSignature === null || readAuthSessionSignature() === boundSignature) return
+  void load({ session: true })
+}
+
+function onStorage(event: StorageEvent): void {
+  if (event.storageArea && event.storageArea !== localStorage) return
+  if (!isAuthTokenStorageKey(event.key)) return
+  noteSessionMaybeChanged()
+}
+
+// The principal notification runs before this tab writes the new token.
+// Read the signature on a microtask, once that write has finished.
+const stopPrincipal = onAuthPrincipalChange(() => {
+  queueMicrotask(noteSessionMaybeChanged)
+})
+if (typeof window !== 'undefined') window.addEventListener('storage', onStorage)
 
 function applyProfile(profile: OrgProfileRecord): void {
   orgId.value = profile.orgId
@@ -403,6 +450,7 @@ function applySaveFailure(failure: OrgProfileFailure): void {
     return
   }
   clearIssues()
+  retryAction.value = null
   if (failure.kind === 'session_org_required') {
     phase.value = 'session-org-required'
     return
@@ -415,32 +463,64 @@ function applySaveFailure(failure: OrgProfileFailure): void {
     phase.value = 'unauthenticated'
     return
   }
-  retryAction.value = 'save'
+  // The write may already have been stored. Retry reads it back; it does not send the body again.
+  retryAction.value = 'reconcile'
 }
 
-async function load(): Promise<void> {
-  const generation = ++actionGeneration
-  saving.value = false
-  if (phase.value !== 'ready') phase.value = 'loading'
+function finishRequest(kind: Activity): void {
+  if (activity.value === kind) activity.value = 'idle'
+}
+
+function discardIfStale(signature: string): boolean {
+  if (!mounted) return true
+  if (readAuthSessionSignature() === signature) return false
+  void load({ session: true })
+  return true
+}
+
+function bindDisplayed(signature: string, sessionReload: boolean, failure: OrgProfileFailure | null): void {
+  const displayed = failure === null || terminalKind(failure.kind)
+  if (!displayed) {
+    if (sessionReload) sessionChanged.value = false
+    return
+  }
+  boundSignature = signature
+  sessionChanged.value = sessionReload
+}
+
+async function load(options?: { session?: boolean }): Promise<void> {
+  if (!mounted || activity.value !== 'idle') return
+  const sessionReload = options?.session === true
+  const signature = readAuthSessionSignature()
+  activity.value = 'read'
+  if (sessionReload || phase.value !== 'ready') phase.value = 'loading'
   const result = await loadOrgProfile()
-  if (!mounted || generation !== actionGeneration) return
+  finishRequest('read')
+  if (discardIfStale(signature)) return
   if (!result.ok) {
     applyLoadFailure(result.failure)
+    bindDisplayed(signature, sessionReload, result.failure)
     return
   }
   applyProfile(result.profile)
   clearIssues()
   phase.value = 'ready'
   conflict.value = false
+  serverChanged.value = false
   retryAction.value = null
   saved.value = false
   copyState.value = ''
+  bindDisplayed(signature, sessionReload, null)
 }
 
 async function save(): Promise<void> {
-  if (saving.value || phase.value !== 'ready') return
+  if (!mounted || activity.value !== 'idle' || phase.value !== 'ready') return
+  if (!draftStillBound()) {
+    await load({ session: true })
+    return
+  }
   saved.value = false
-  conflict.value = false
+  serverChanged.value = false
   retryAction.value = null
   const issues = orgProfileClientIssues(name.value, shortName.value)
   clearIssues()
@@ -449,15 +529,15 @@ async function save(): Promise<void> {
     if (issue.field === 'shortName') shortNameIssue.value = issue.reason
   }
   if (issues.length > 0) return
-  const generation = ++actionGeneration
-  saving.value = true
+  const signature = readAuthSessionSignature()
+  activity.value = 'write'
   const result = await saveOrgProfile({
     name: name.value,
     shortName: shortName.value,
     expectedVersion: version.value,
   })
-  if (!mounted || generation !== actionGeneration) return
-  saving.value = false
+  finishRequest('write')
+  if (discardIfStale(signature)) return
   if (result.ok) {
     orgId.value = result.saved.orgId
     name.value = result.saved.name
@@ -465,6 +545,7 @@ async function save(): Promise<void> {
     version.value = result.saved.version
     clearIssues()
     conflict.value = false
+    serverChanged.value = false
     retryAction.value = null
     saved.value = true
     return
@@ -472,20 +553,58 @@ async function save(): Promise<void> {
   applySaveFailure(result.failure)
 }
 
+/**
+ * After an ambiguous write, read the profile and compare it with the draft
+ * that was sent. A match means the write landed. Anything else is shown so
+ * the next save uses the server version. This never sends another PUT.
+ */
+async function reconcile(): Promise<void> {
+  if (!mounted || activity.value !== 'idle' || phase.value !== 'ready') return
+  if (!draftStillBound()) {
+    await load({ session: true })
+    return
+  }
+  const signature = readAuthSessionSignature()
+  const draft = preparedOrgProfileWrite(name.value, shortName.value)
+  activity.value = 'read'
+  const result = await loadOrgProfile()
+  finishRequest('read')
+  if (discardIfStale(signature)) return
+  if (!result.ok) {
+    retryAction.value = 'reconcile'
+    return
+  }
+  const same = result.profile.name === draft.name && result.profile.shortName === draft.shortName
+  applyProfile(result.profile)
+  clearIssues()
+  conflict.value = false
+  retryAction.value = null
+  boundSignature = signature
+  if (same) {
+    serverChanged.value = false
+    saved.value = true
+    return
+  }
+  saved.value = false
+  serverChanged.value = true
+}
+
 function reload(): void {
+  if (activity.value !== 'idle') return
   void load()
 }
 
 function retry(): void {
-  if (retryAction.value === 'save') {
-    void save()
+  if (activity.value !== 'idle') return
+  if (retryAction.value === 'reconcile') {
+    void reconcile()
     return
   }
   void load()
 }
 
 function applySuggestion(): void {
-  if (!suggestion.value || saving.value) return
+  if (!suggestion.value || activity.value !== 'idle') return
   name.value = suggestion.value
   nameIssue.value = ''
   saved.value = false
@@ -505,7 +624,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   mounted = false
-  actionGeneration += 1
+  stopPrincipal()
+  if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage)
 })
 </script>
 
@@ -527,7 +647,8 @@ onBeforeUnmount(() => {
 }
 
 .org-profile__header p,
-.org-profile__hint {
+.org-profile__hint,
+.org-profile__status {
   margin: 0;
   color: var(--ms-text-2);
 }
@@ -554,22 +675,47 @@ onBeforeUnmount(() => {
   font-weight: var(--ms-font-weight-title);
 }
 
-.org-profile__org-id,
-.org-profile__corner-text {
-  color: var(--ms-text-1);
+.org-profile__org-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ms-space-3);
+  width: 100%;
 }
 
-.org-profile__corner {
-  display: block;
-  max-width: 9rem;
+.org-profile__org-id {
+  flex: 1;
   min-width: 0;
-}
-
-.org-profile__corner-text {
-  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--ms-text-1);
+}
+
+.org-profile__copy {
+  margin-left: auto;
+  flex: none;
+}
+
+.org-profile__chip {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  max-width: 9rem;
+  height: 1.75rem;
+  padding: 0 var(--ms-space-3);
+  border: 1px solid var(--ms-border);
+  border-radius: 999px;
+  background: var(--ms-bg-page);
+  color: var(--ms-text-1);
+}
+
+.org-profile__chip-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25rem;
 }
 
 .org-profile__input {

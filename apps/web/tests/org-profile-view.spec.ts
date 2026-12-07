@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { createApp, nextTick, type App } from 'vue'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { useLocale } from '../src/composables/useLocale'
 import OrgProfileView from '../src/views/OrgProfileView.vue'
 
@@ -75,6 +76,24 @@ async function flushUi(): Promise<void> {
   }
 }
 
+const SESSION_STORAGE_KEYS = ['auth_token', 'jwt', 'devToken', 'metasheet.explicitSessionOrg.v1']
+
+function clearSessionStorage(): void {
+  for (const key of SESSION_STORAGE_KEYS) localStorage.removeItem(key)
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => {}
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+function methodOf(init?: RequestInit): string {
+  return String(init?.method ?? 'GET').toUpperCase()
+}
+
 function expectNoQuery(input: unknown): void {
   const url = new URL(String(input), 'http://localhost')
   expect(isOrgProfilePath(input)).toBe(true)
@@ -93,6 +112,7 @@ describe('enterprise profile page', () => {
     clipboard.copyText.mockReset()
     clipboard.copyText.mockResolvedValue(true)
     useLocale().setLocale('zh-CN')
+    clearSessionStorage()
     container = document.createElement('div')
     document.body.appendChild(container)
   })
@@ -102,6 +122,7 @@ describe('enterprise profile page', () => {
     app = null
     container?.remove()
     container = null
+    clearSessionStorage()
   })
 
   async function mountView(): Promise<void> {
@@ -182,6 +203,7 @@ describe('enterprise profile page', () => {
     expect(preview?.getAttribute('dir')).toBe('auto')
     expect(preview?.textContent).toBe(hostile)
     expect(preview?.getAttribute('title')).toBe(hostile)
+    expect(preview?.parentElement?.className).toContain('org-profile__chip')
     expect(preview?.innerHTML.toLowerCase()).not.toContain('<script')
     expect(preview?.getAttribute('style') ?? '').not.toContain(hostile)
     expectNoQuery(apiFetchMock.mock.calls[0]?.[0])
@@ -203,7 +225,9 @@ describe('enterprise profile page', () => {
   it('copies the organization id and hides the button when copying is unavailable', async () => {
     installRead(profile())
     await mountView()
-    const button = container?.querySelector('[data-testid="org-profile-copy"]')
+    const row = container?.querySelector('[data-testid="org-profile-org-row"]')
+    const button = row?.querySelector('[data-testid="org-profile-copy"]')
+    expect(row?.querySelector('[data-testid="org-profile-org-id"]')).not.toBeNull()
     if (!(button instanceof HTMLButtonElement)) throw new Error('missing copy button')
     button.click()
     await flushUi()
@@ -237,13 +261,14 @@ describe('enterprise profile page', () => {
     installRead(profile({ version: 3 }), (init) => {
       const body = JSON.parse(String(init?.body)) as { name: string; shortName: string | null }
       writes.push(body)
+      const first = writes.length === 1
       return jsonResponse({
         ok: true,
         data: {
           orgId: 'org-acme',
-          name: body.name,
-          shortName: body.shortName,
-          version: 3 + writes.length,
+          name: '北料示例',
+          shortName: first ? null : '新',
+          version: first ? 8 : 9,
         },
       })
     })
@@ -257,11 +282,13 @@ describe('enterprise profile page', () => {
     expect(writes[0]).not.toHaveProperty('orgId')
     expect(writes[0]).not.toHaveProperty('tenantId')
     expect(container?.textContent).toContain('已保存')
-    expect(nameInput().value).toBe('新示例精密')
+    expect(nameInput().value).toBe('北料示例')
+    expect(shortInput().value).toBe('')
 
     await typeInto(shortInput(), '新称')
     await save()
-    expect(writes[1]).toEqual({ name: '新示例精密', shortName: '新称', expectedVersion: 4 })
+    expect(writes[1]).toEqual({ name: '北料示例', shortName: '新称', expectedVersion: 8 })
+    expect(shortInput().value).toBe('新')
     for (const call of apiFetchMock.mock.calls) expectNoQuery(call[0])
   })
 
@@ -281,7 +308,8 @@ describe('enterprise profile page', () => {
     await typeInto(nameInput(), '我改的名称')
     await save()
 
-    expect(container?.textContent).toContain('已被他人修改，请刷新')
+    expect(container?.textContent).toContain('已被他人修改。重新载入会用服务器上的内容替换你当前的修改')
+    expect(container?.querySelector('[data-testid="org-profile-reload"]')?.textContent).toContain('重新载入')
     expect(container?.querySelector('[data-testid="org-profile-reload"]')).not.toBeNull()
     expect(nameInput().value).toBe('我改的名称')
     expect(apiFetchMock.mock.calls.filter((call) => String((call[1] as RequestInit | undefined)?.method ?? 'GET').toUpperCase() === 'GET')).toHaveLength(1)
@@ -318,7 +346,7 @@ describe('enterprise profile page', () => {
   it.each(['FORBIDDEN', 'SESSION_ORG_NOT_MEMBER'])('hides the form on 403 %s', async (code) => {
     installRead({ status: 403, code })
     await mountView()
-    expect(container?.querySelector('[data-testid="org-profile-forbidden"]')?.textContent).toContain('没有权限')
+    expect(container?.querySelector('[data-testid="org-profile-forbidden"]')?.textContent).toContain('你没有查看或编辑企业信息的权限，请联系平台管理员。')
     expect(container?.querySelector('[data-testid="org-profile-form"]')).toBeNull()
     expect(container?.querySelector('input')).toBeNull()
   })
@@ -379,29 +407,29 @@ describe('enterprise profile page', () => {
     expect(nameInput().value).toBe('示例精密')
   })
 
-  it('keeps the typed name when a save fails on the network', async () => {
-    let failWrite = true
+  it('keeps the draft when a save fails on the network and reconciles it before another write', async () => {
+    const methods: string[] = []
     apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
       if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
-      if (String(init?.method).toUpperCase() === 'PUT') {
-        if (failWrite) return Promise.reject(new TypeError('Failed to fetch'))
-        return Promise.resolve(jsonResponse({
-          ok: true,
-          data: { orgId: 'org-acme', name: '仍在的名称', shortName: '示例', version: 4 },
-        }))
-      }
-      return Promise.resolve(jsonResponse({ ok: true, data: profile() }))
+      const method = methodOf(init)
+      methods.push(method)
+      if (method === 'PUT') return Promise.reject(new TypeError('Failed to fetch'))
+      const reads = methods.filter((item) => item === 'GET').length
+      const data = reads === 1
+        ? profile()
+        : profile({ name: '仍在的名称', shortName: '示例', version: 8 })
+      return Promise.resolve(jsonResponse({ ok: true, data }))
     })
     await mountView()
     await typeInto(nameInput(), '仍在的名称')
     await save()
     expect(nameInput().value).toBe('仍在的名称')
     expect(container?.textContent).toContain('请稍后重试')
-    failWrite = false
     const retry = container?.querySelector('[data-testid="org-profile-retry"]')
     if (!(retry instanceof HTMLButtonElement)) throw new Error('missing retry')
     retry.click()
     await flushUi()
+    expect(methods).toEqual(['GET', 'PUT', 'GET'])
     expect(container?.textContent).toContain('已保存')
     expect(nameInput().value).toBe('仍在的名称')
   })
@@ -419,5 +447,423 @@ describe('enterprise profile page', () => {
     const source = await readFile('src/views/OrgProfileView.vue', 'utf8')
     expect(source.includes('v-html')).toBe(false)
     expect(source.includes(':style')).toBe(false)
+  })
+
+  it('shows a loading state until the profile arrives', async () => {
+    const pending = deferred<ReturnType<typeof jsonResponse>>()
+    apiFetchMock.mockImplementation((input: unknown) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      return pending.promise
+    })
+    await mountView()
+    expect(container?.textContent).toContain('正在加载企业信息')
+    expect(container?.querySelector('[data-testid="org-profile-name"]')).toBeNull()
+
+    pending.resolve(jsonResponse({ ok: true, data: profile({ name: '加载完成', shortName: null }) }))
+    await flushUi()
+    expect(nameInput().value).toBe('加载完成')
+  })
+
+  it('does not apply a profile that arrives after the page is gone', async () => {
+    const pending = deferred<ReturnType<typeof jsonResponse>>()
+    apiFetchMock.mockImplementation((input: unknown) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      return pending.promise
+    })
+    await mountView()
+    expect(container?.textContent).toContain('正在加载企业信息')
+    app?.unmount()
+    app = null
+    pending.resolve(jsonResponse({ ok: true, data: profile({ name: '迟到的名称' }) }))
+    await flushUi()
+    expect(container?.textContent ?? '').not.toContain('迟到的名称')
+    expect(document.body.textContent ?? '').not.toContain('迟到的名称')
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks reload and suggestion while a save is in flight', async () => {
+    const pending = deferred<ReturnType<typeof jsonResponse>>()
+    const methods: string[] = []
+    let writes = 0
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      const method = methodOf(init)
+      methods.push(method)
+      if (method === 'PUT') {
+        writes += 1
+        if (writes === 1) return Promise.resolve(jsonResponse(errorBody('ORG_PROFILE_VERSION_CONFLICT'), 409))
+        return pending.promise
+      }
+      return Promise.resolve(jsonResponse({ ok: true, data: profile({ suggestedName: '钉钉示例企业' }) }))
+    })
+    await mountView()
+    await save()
+    await save()
+
+    const reload = container?.querySelector('[data-testid="org-profile-reload"]')
+    const suggest = container?.querySelector('[data-testid="org-profile-suggest"]')
+    const saveButton = container?.querySelector('[data-testid="org-profile-save"]')
+    if (!(reload instanceof HTMLButtonElement)) throw new Error('missing reload')
+    if (!(suggest instanceof HTMLButtonElement)) throw new Error('missing suggestion')
+    if (!(saveButton instanceof HTMLButtonElement)) throw new Error('missing save')
+    expect(reload.disabled).toBe(true)
+    expect(suggest.disabled).toBe(true)
+    expect(saveButton.disabled).toBe(true)
+    expect(nameInput().readOnly).toBe(true)
+    expect(shortInput().readOnly).toBe(true)
+
+    reload.disabled = false
+    reload.click()
+    suggest.disabled = false
+    suggest.click()
+    await save()
+    await flushUi()
+    expect(methods.filter((method) => method === 'GET')).toHaveLength(1)
+    expect(methods.filter((method) => method === 'PUT')).toHaveLength(2)
+    expect(nameInput().value).not.toBe('钉钉示例企业')
+
+    pending.resolve(jsonResponse({
+      ok: true,
+      data: { orgId: 'org-acme', name: '服务端名称', shortName: '示例', version: 4 },
+    }))
+    await flushUi()
+    expect(methods.filter((method) => method === 'GET')).toHaveLength(1)
+    expect(nameInput().value).toBe('服务端名称')
+    expect(nameInput().readOnly).toBe(false)
+  })
+
+  it('does not save a draft after the session changes', async () => {
+    let reads = 0
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      if (methodOf(init) === 'PUT') return Promise.reject(new Error('PUT must not be sent'))
+      reads += 1
+      const data = reads === 1
+        ? profile({ name: '原企业', shortName: null, version: 2 })
+        : profile({ name: '另一企业', shortName: null, version: 1 })
+      return Promise.resolve(jsonResponse({ ok: true, data }))
+    })
+    await mountView()
+    await typeInto(nameInput(), '原企业的草稿')
+    localStorage.setItem('auth_token', 'session-b')
+    await save()
+    expect(apiFetchMock.mock.calls.filter((call) => methodOf(call[1] as RequestInit | undefined) === 'PUT')).toHaveLength(0)
+    expect(reads).toBe(2)
+    expect(container?.textContent).toContain('登录状态或企业已变化，已重新载入')
+    expect(nameInput().value).toBe('另一企业')
+  })
+
+  it('discards a save response when the session changes while saving', async () => {
+    const pending = deferred<ReturnType<typeof jsonResponse>>()
+    const methods: string[] = []
+    let reads = 0
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      const method = methodOf(init)
+      methods.push(method)
+      if (method === 'PUT') return pending.promise
+      reads += 1
+      const data = reads === 1
+        ? profile({ name: '原企业', shortName: '示例', version: 3 })
+        : profile({ name: '重新载入的企业', shortName: null, version: 9 })
+      return Promise.resolve(jsonResponse({ ok: true, data }))
+    })
+    await mountView()
+    await typeInto(nameInput(), '我想保存的')
+    await save()
+    expect(nameInput().readOnly).toBe(true)
+    localStorage.setItem('auth_token', 'session-b')
+    pending.resolve(jsonResponse({
+      ok: true,
+      data: { orgId: 'org-b', name: '被污染的名称', shortName: null, version: 2 },
+    }))
+    await flushUi()
+    expect(methods.filter((method) => method === 'PUT')).toHaveLength(1)
+    expect(reads).toBe(2)
+    expect(nameInput().value).toBe('重新载入的企业')
+    expect(container?.textContent ?? '').not.toContain('被污染的名称')
+    expect(container?.textContent).toContain('登录状态或企业已变化，已重新载入')
+  })
+
+  it('reloads after this tab changes the login session', async () => {
+    let reads = 0
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      if (methodOf(init) === 'PUT') return Promise.reject(new Error('PUT must not be sent'))
+      reads += 1
+      const data = reads === 1
+        ? profile({ name: '原企业', shortName: null, version: 2 })
+        : profile({ name: '另一企业', shortName: null, version: 4 })
+      return Promise.resolve(jsonResponse({ ok: true, data }))
+    })
+    await mountView()
+    notifyAuthPrincipalChange()
+    localStorage.setItem('auth_token', 'session-b')
+    await flushUi()
+    expect(reads).toBe(2)
+    expect(nameInput().value).toBe('另一企业')
+    expect(container?.textContent).toContain('登录状态或企业已变化，已重新载入')
+  })
+
+  it('reloads when another tab writes the session token', async () => {
+    let reads = 0
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      if (methodOf(init) === 'PUT') return Promise.reject(new Error('PUT must not be sent'))
+      reads += 1
+      const data = reads === 1
+        ? profile({ name: '原企业', shortName: null, version: 2 })
+        : profile({ name: '另一企业', shortName: null, version: 5 })
+      return Promise.resolve(jsonResponse({ ok: true, data }))
+    })
+    await mountView()
+    localStorage.setItem('auth_token', 'session-b')
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: 'auth_token',
+      newValue: 'session-b',
+    }))
+    await flushUi()
+    expect(reads).toBe(2)
+    expect(nameInput().value).toBe('另一企业')
+    expect(container?.textContent).toContain('登录状态或企业已变化，已重新载入')
+  })
+
+  it('hides the form when a save is forbidden', async () => {
+    installRead(profile(), () => jsonResponse(errorBody('FORBIDDEN'), 403))
+    await mountView()
+    await save()
+    expect(container?.querySelector('[data-testid="org-profile-forbidden"]')?.textContent).toContain('你没有查看或编辑企业信息的权限，请联系平台管理员。')
+    expect(container?.querySelector('[data-testid="org-profile-form"]')).toBeNull()
+    expect(container?.querySelector('input')).toBeNull()
+  })
+
+  it('becomes read-only when a save finds no session organization', async () => {
+    installRead(profile(), () => jsonResponse(errorBody('SESSION_ORG_REQUIRED'), 409))
+    await mountView()
+    await typeInto(nameInput(), '还没送出的草稿')
+    await save()
+    expect(container?.textContent).toContain('当前会话没有选定企业，请先在右上角选择企业')
+    expect(container?.querySelector('[data-testid="org-profile-readonly"]')?.getAttribute('data-readonly')).toBe('true')
+    expect(container?.querySelector('input, textarea, [contenteditable="true"]')).toBeNull()
+    expect(container?.querySelector('[data-testid="org-profile-form"]')).toBeNull()
+  })
+
+  it('retries a profile load after a network error', async () => {
+    let calls = 0
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      calls += 1
+      if (calls === 1) return Promise.reject(new TypeError('Failed to fetch'))
+      expect(methodOf(init)).toBe('GET')
+      return Promise.resolve(jsonResponse({ ok: true, data: profile({ name: '网络恢复' }) }))
+    })
+    await mountView()
+    expect(container?.textContent).toContain('请稍后重试')
+    expect(container?.querySelector('[data-testid="org-profile-form"]')).toBeNull()
+    const retry = container?.querySelector('[data-testid="org-profile-retry"]')
+    if (!(retry instanceof HTMLButtonElement)) throw new Error('missing retry')
+    retry.click()
+    await flushUi()
+    expect(calls).toBe(2)
+    expect(nameInput().value).toBe('网络恢复')
+  })
+
+  it('reconciles an ambiguous save when the server already has the draft', async () => {
+    const methods: string[] = []
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      const method = methodOf(init)
+      methods.push(method)
+      if (method === 'PUT') {
+        const writes = methods.filter((item) => item === 'PUT').length
+        if (writes === 1) return Promise.resolve(jsonResponse(errorBody('ORG_PROFILE_UNAVAILABLE'), 503))
+        return Promise.resolve(jsonResponse({
+          ok: true,
+          data: { orgId: 'org-acme', name: '仍在的名称', shortName: '示例', version: 9 },
+        }))
+      }
+      const reads = methods.filter((item) => item === 'GET').length
+      const data = reads === 1
+        ? profile({ name: '示例精密', shortName: '示例', version: 3 })
+        : profile({ name: '仍在的名称', shortName: '示例', version: 8 })
+      return Promise.resolve(jsonResponse({ ok: true, data }))
+    })
+    await mountView()
+    await typeInto(nameInput(), '仍在的名称')
+    await save()
+    expect(container?.textContent).toContain('请稍后重试')
+    const retry = container?.querySelector('[data-testid="org-profile-retry"]')
+    if (!(retry instanceof HTMLButtonElement)) throw new Error('missing retry')
+    retry.click()
+    await flushUi()
+    expect(methods).toEqual(['GET', 'PUT', 'GET'])
+    expect(container?.textContent).toContain('已保存')
+    expect(nameInput().value).toBe('仍在的名称')
+
+    await save()
+    const followUp = JSON.parse(String((apiFetchMock.mock.calls[3]?.[1] as RequestInit).body)) as Record<string, unknown>
+    expect(followUp).toEqual({ name: '仍在的名称', shortName: '示例', expectedVersion: 8 })
+  })
+
+  it('reconciles an ambiguous save when the server profile differs', async () => {
+    const methods: string[] = []
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      const method = methodOf(init)
+      methods.push(method)
+      if (method === 'PUT') {
+        const writes = methods.filter((item) => item === 'PUT').length
+        if (writes === 1) return Promise.resolve(jsonResponse(errorBody('ORG_PROFILE_UNAVAILABLE'), 503))
+        return Promise.resolve(jsonResponse({
+          ok: true,
+          data: { orgId: 'org-acme', name: '已再次保存', shortName: '服', version: 7 },
+        }))
+      }
+      const reads = methods.filter((item) => item === 'GET').length
+      const data = reads === 1
+        ? profile({ name: '示例精密', shortName: '示例', version: 3 })
+        : profile({ name: '服务器名称', shortName: '服', version: 6 })
+      return Promise.resolve(jsonResponse({ ok: true, data }))
+    })
+    await mountView()
+    await typeInto(nameInput(), '我想保存的名称')
+    await save()
+    const retry = container?.querySelector('[data-testid="org-profile-retry"]')
+    if (!(retry instanceof HTMLButtonElement)) throw new Error('missing retry')
+    retry.click()
+    await flushUi()
+    expect(methods).toEqual(['GET', 'PUT', 'GET'])
+    expect(container?.textContent).toContain('服务器上的内容已变化')
+    expect(container?.querySelector('[data-testid="org-profile-saved"]')).toBeNull()
+    expect(nameInput().value).toBe('服务器名称')
+    expect(shortInput().value).toBe('服')
+
+    await save()
+    const followUp = JSON.parse(String((apiFetchMock.mock.calls[3]?.[1] as RequestInit).body)) as Record<string, unknown>
+    expect(followUp).toEqual({ name: '服务器名称', shortName: '服', expectedVersion: 6 })
+  })
+
+  it('blocks a second retry while an ambiguous save is being checked', async () => {
+    const pending = deferred<ReturnType<typeof jsonResponse>>()
+    const methods: string[] = []
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      const method = methodOf(init)
+      methods.push(method)
+      if (method === 'PUT') return Promise.resolve(jsonResponse(errorBody('ORG_PROFILE_UNAVAILABLE'), 503))
+      if (methods.filter((item) => item === 'GET').length > 1) return pending.promise
+      return Promise.resolve(jsonResponse({ ok: true, data: profile() }))
+    })
+    await mountView()
+    await save()
+    const retry = container?.querySelector('[data-testid="org-profile-retry"]')
+    if (!(retry instanceof HTMLButtonElement)) throw new Error('missing retry')
+    retry.click()
+    await flushUi()
+    const again = container?.querySelector('[data-testid="org-profile-retry"]')
+    if (!(again instanceof HTMLButtonElement)) throw new Error('missing retry during reconcile')
+    expect(again.disabled).toBe(true)
+    expect(container?.querySelector('[data-testid="org-profile-save"]')).toBeInstanceOf(HTMLButtonElement)
+    expect((container?.querySelector('[data-testid="org-profile-save"]') as HTMLButtonElement).disabled).toBe(true)
+    again.disabled = false
+    again.click()
+    await save()
+    await flushUi()
+    expect(methods.filter((method) => method === 'GET')).toHaveLength(2)
+    expect(methods.filter((method) => method === 'PUT')).toHaveLength(1)
+  })
+
+  it('treats a malformed profile as unavailable and does not apply it', async () => {
+    apiFetchMock.mockImplementation((input: unknown) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      return Promise.resolve(jsonResponse({
+        ok: true,
+        data: { orgId: 'org-acme', name: '越界名称', shortName: null, version: 2147483648, suggestedName: null },
+      }))
+    })
+    await mountView()
+    expect(container?.querySelector('[data-testid="org-profile-form"]')).toBeNull()
+    expect(container?.textContent).toContain('请稍后重试')
+    expect(container?.textContent).not.toContain('越界名称')
+
+    app?.unmount()
+    apiFetchMock.mockImplementation((input: unknown) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      return Promise.resolve(jsonResponse({
+        ok: true,
+        data: { orgId: 'org-acme', name: '带着名称', shortName: null, version: 0, suggestedName: null },
+      }))
+    })
+    await mountView()
+    expect(container?.querySelector('[data-testid="org-profile-form"]')).toBeNull()
+    expect(container?.textContent).not.toContain('带着名称')
+  })
+
+  it('does not apply a saved version of 0', async () => {
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      if (methodOf(init) === 'PUT') {
+        return Promise.resolve(jsonResponse({
+          ok: true,
+          data: { orgId: 'org-acme', name: '不该替换', shortName: null, version: 0 },
+        }))
+      }
+      return Promise.resolve(jsonResponse({ ok: true, data: profile({ name: '我的草稿', shortName: '示例', version: 3 }) }))
+    })
+    await mountView()
+    await save()
+    expect(nameInput().value).toBe('我的草稿')
+    expect(container?.textContent).not.toContain('不该替换')
+    expect(container?.textContent).toContain('请稍后重试')
+    expect(apiFetchMock.mock.calls.filter((call) => methodOf(call[1] as RequestInit | undefined) === 'PUT')).toHaveLength(1)
+  })
+
+  it('does not show a spoofed field reason for a 400 that is not ORG_PROFILE_INVALID', async () => {
+    installRead(profile(), () => jsonResponse(errorBody('ORG_PROFILE_UNKNOWN_FIELDS', {
+      field: 'name',
+      reason: 'mixed_script',
+    }), 400))
+    await mountView()
+    await save()
+    expect(container?.querySelector('[data-testid="org-profile-name-error"]')).toBeNull()
+    expect(container?.querySelector('[data-testid="org-profile-form-error"]')?.textContent).toContain('企业信息未能保存，请检查后重试')
+    expect(container?.textContent).not.toContain('不能混用拉丁、希腊和西里尔字母')
+  })
+
+  it('shows a generic message when the reason is constructor', async () => {
+    installRead(profile(), () => jsonResponse(errorBody('ORG_PROFILE_INVALID', {
+      field: 'name',
+      reason: 'constructor',
+    }), 400))
+    await mountView()
+    await save()
+    const error = container?.querySelector('[data-testid="org-profile-name-error"]')
+    expect(error?.textContent).toContain('未能保存，请修改后重试')
+    expect(error?.textContent).not.toContain('constructor')
+  })
+
+  it.each([
+    ['not_string', '请填写文字'],
+    ['invalid_unicode', '包含无法保存的字符'],
+    ['newline', '不能包含换行'],
+    ['control_character', '不能包含控制字符'],
+    ['bidi_control', '不能包含方向控制符'],
+    ['zero_width', '不能包含不可见字符'],
+    ['blank_character', '不能包含不显示的字符'],
+    ['empty', '请填写企业全称'],
+    ['too_long', '企业全称最多 60 个字符'],
+    ['combining_marks', '叠加符号过多'],
+    ['no_letter_or_number', '须至少包含一个字母或数字'],
+    ['mixed_script', '不能混用拉丁、希腊和西里尔字母'],
+  ] as const)('shows copy for the server reason %s', async (reason, copy) => {
+    installRead(profile(), () => jsonResponse(errorBody('ORG_PROFILE_INVALID', {
+      field: 'name',
+      reason,
+    }), 400))
+    await mountView()
+    await save()
+    const error = container?.querySelector('[data-testid="org-profile-name-error"]')
+    expect(error?.textContent).toContain(copy)
+    expect(error?.textContent).not.toContain(reason)
   })
 })
