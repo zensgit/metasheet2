@@ -205,6 +205,46 @@ describe('useAttendanceAdminImportBatches', () => {
     expect(estimateImportBatchRollbackImpact(createBatch({ rowCount: 1 }), [item]).policyReviewRows).toBe(0)
   })
 
+  it('keeps explicit zero minutes clean across analysis, filters, counts, and clusters', () => {
+    const item = createItem({
+      previewSnapshot: {
+        metrics: {
+          status: 'normal',
+          workMinutes: 0,
+          lateMinutes: 0,
+          earlyLeaveMinutes: 0,
+          leaveMinutes: 0,
+          overtimeMinutes: 0,
+        },
+      },
+    })
+    const analysis = classifyImportBatchItem(item)
+
+    expect(analysis.isAnomaly).toBe(false)
+    expect(resolveImportBatchSeverity(analysis)).toBe('clean')
+    expect(matchesImportBatchIssueFilter(analysis, 'anomalies')).toBe(false)
+    expect(matchesImportBatchIssueFilter(analysis, 'late')).toBe(false)
+    expect(matchesImportBatchIssueFilter(analysis, 'earlyLeave')).toBe(false)
+    expect(matchesImportBatchIssueFilter(analysis, 'leave')).toBe(false)
+    expect(matchesImportBatchIssueFilter(analysis, 'overtime')).toBe(false)
+    expect(matchesImportBatchIssueFilter(analysis, 'clean')).toBe(true)
+    expect(summarizeImportBatchItems([item])).toEqual({
+      totalItems: 1,
+      anomalyItems: 0,
+      warningItems: 0,
+      missingRecordItems: 0,
+      lateItems: 0,
+      earlyLeaveItems: 0,
+      leaveItems: 0,
+      overtimeItems: 0,
+      normalItems: 1,
+    })
+    expect(summarizeImportBatchIssueClusters([item])).toEqual([
+      { key: 'clean', count: 1, severity: 'clean' },
+    ])
+    expect(estimateImportBatchRollbackImpact(createBatch({ rowCount: 1 }), [item]).policyReviewRows).toBe(0)
+  })
+
   it('builds issue clusters, filters, and operator hints from batch items', () => {
     const items = [
       createItem({

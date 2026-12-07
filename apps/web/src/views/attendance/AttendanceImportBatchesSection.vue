@@ -767,7 +767,9 @@ const selectedImportBatchActionHints = computed(() => {
     hints.push(tr('Warnings were emitted during preview. Export anomalies CSV and review the warning payload before any rollback decision.', '预演阶段产生了警告。请先导出异常 CSV 并核对警告内容，再决定是否回滚。'))
   }
   if ((analysis.lateMinutes ?? 0) > 0 || (analysis.earlyLeaveMinutes ?? 0) > 0) {
-    hints.push(tr(`Check shift windows and grace settings for this row (${analysis.lateMinutes} late / ${analysis.earlyLeaveMinutes} early leave).`, `检查该行对应班次窗口和宽限设置（迟到 ${analysis.lateMinutes} / 早退 ${analysis.earlyLeaveMinutes}）。`))
+    const lateMinutesLabel = analysis.lateMinutes ?? '—'
+    const earlyLeaveMinutesLabel = analysis.earlyLeaveMinutes ?? '—'
+    hints.push(tr(`Check shift windows and grace settings for this row (${lateMinutesLabel} late / ${earlyLeaveMinutesLabel} early leave).`, `检查该行对应班次窗口和宽限设置（迟到 ${lateMinutesLabel} / 早退 ${earlyLeaveMinutesLabel}）。`))
   }
   if ((analysis.leaveMinutes ?? 0) > 0 || (analysis.overtimeMinutes ?? 0) > 0) {
     hints.push(tr('Keep leave and overtime rows aligned with downstream approval and payroll reconciliation before editing source imports.', '请先对齐请假、加班与后续审批/薪资对账，再修改源导入数据。'))

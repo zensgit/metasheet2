@@ -221,6 +221,77 @@ describe('AttendanceImportBatchesSection', () => {
     expect(values).toEqual(['—', '0', '—', '—', '—'])
   })
 
+  it('shows an em dash for missing early leave in hints and preserves zero', async () => {
+    const workflow: ImportBatchesBindings = {
+      importBatchLoading: ref(false),
+      importBatches: ref([createBatch({ id: 'batch-a', rowCount: 2 })]),
+      importBatchImpactLoading: ref(false),
+      importBatchImpactReport: ref(null),
+      importBatchSelectedId: ref('batch-a'),
+      importBatchItems: ref([
+        createItem({
+          id: 'item-missing',
+          batchId: 'batch-a',
+          previewSnapshot: {
+            metrics: {
+              status: 'late',
+              lateMinutes: 12,
+            },
+          },
+        }),
+        createItem({
+          id: 'item-zero',
+          batchId: 'batch-a',
+          userId: 'user-2',
+          previewSnapshot: {
+            metrics: {
+              status: 'late',
+              lateMinutes: 12,
+              earlyLeaveMinutes: 0,
+            },
+          },
+        }),
+      ]),
+      importBatchSnapshot: ref(null),
+      loadFullImportBatchImpact: vi.fn(),
+      reloadImportBatches: vi.fn(),
+      loadImportBatchItems: vi.fn(),
+      rollbackImportBatch: vi.fn(),
+      exportImportBatchItemsCsv: vi.fn(),
+      toggleImportBatchSnapshot: vi.fn(),
+    }
+
+    app = createApp(AttendanceImportBatchesSection, {
+      tr,
+      workflow,
+      resolveRuleSetName,
+      formatStatus,
+      formatDateTime,
+      formatJson,
+    })
+    app.mount(container!)
+    await flushUi()
+
+    const selectedDetailText = () => {
+      const heading = Array.from(container!.querySelectorAll('h6')).find(
+        (candidate) => candidate.textContent?.includes('Selected item detail'),
+      )
+      return heading?.closest('.attendance__detail-panel')?.textContent ?? ''
+    }
+    expect(selectedDetailText()).toContain('(12 late / — early leave).')
+    expect(selectedDetailText()).not.toContain('null')
+
+    const detailButtons = Array.from(container!.querySelectorAll('button')).filter(
+      (button) => button.textContent?.trim() === 'Details',
+    )
+    expect(detailButtons).toHaveLength(2)
+    detailButtons[1]!.click()
+    await flushUi()
+
+    expect(selectedDetailText()).toContain('(12 late / 0 early leave).')
+    expect(selectedDetailText()).not.toContain('null')
+  })
+
   it('filters and inspects the loaded batch in triage mode', async () => {
     const workflow: ImportBatchesBindings = {
       importBatchLoading: ref(false),
