@@ -107,10 +107,14 @@
 //
 // The unit test (packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts) asserts the
 // pins equal the source exactly. The `compare` command (CI, workflow attendance-org-isolation-ratchet.yml)
-// measures HEAD against the pins at the merge base:
+// measures HEAD against the pins at the merge base. Its core cells cover the union of the base and HEAD
+// discovery sets (round-4 ruling J1): a file the base discovered keeps its cells at HEAD even when HEAD
+// no longer discovers it.
 //   - any cell rising (plugin, forms, core, coreExtra, coreForms), any token, form or helper leaving a
-//     list, any file joining the discovery set and any path joining `exclusions` is red unless the HEAD
-//     pin file carries a `waivers` entry {cell, from, to, lines, reason} for exactly that change;
+//     list, any file joining or leaving the discovery set (a deletion leaves it too) and any path
+//     joining `exclusions` is red unless the HEAD pin file carries a `waivers` entry
+//     {cell, from, to, lines, reason} for exactly that change (`discovery|<file>`, absent -> present to
+//     join, present -> absent to leave);
 //   - any `seal.goes` count rising is red, with no waiver;
 //   - a `seal.stays` entry that is new against the base (same group, file, text, function, route and
 //     tokens, with a count no larger) is red unless `sealWaivers` holds {file, text, reason} for it, where text
@@ -1000,17 +1004,26 @@ export function measure(rootOrSource, tokens, exclusions = []) {
     plugin[group] = countRow(factsList, tokens.plugin, { keepZero: true })
     forms[group] = countFormRow(factsList, tokens.forms ?? [], { keepZero: true })
   }
+  return { plugin, forms, ...measureCoreRows(source, tokens, discovery), discovery }
+}
+
+// The core, coreExtra and coreForms rows of the given core files (discovery keys); a file that does not
+// exist in the source has no row.
+export function measureCoreRows(rootOrSource, tokens, keys) {
+  const source = createSource(rootOrSource)
+  const spec = { tokens: allTokens(tokens), helperCalls: tokens.helperCalls ?? [] }
   const core = {}
   const coreExtra = {}
   const coreForms = {}
-  for (const key of discovery) {
+  for (const key of keys) {
     const rel = `${CORE_SRC_DIR}/${key}`
+    if (!source.exists(rel)) continue
     const facts = [analyzeFile(source, rel, coreKind(rel), spec)]
     core[key] = countRow(facts, tokens.core, { keepZero: false })
     coreExtra[key] = countRow(facts, tokens.coreExtra, { keepZero: false })
     coreForms[key] = countFormRow(facts, tokens.forms ?? [], { keepZero: false })
   }
-  return { plugin, forms, core, coreExtra, coreForms, discovery }
+  return { core, coreExtra, coreForms }
 }
 
 // Cells as a flat map "<table>|<row>|<token>" -> count (absent rows/tokens read as 0 when listed).
@@ -1061,6 +1074,14 @@ export function compareWithBase({ basePins, headPins, measured, sealGoes, sealSo
     if (!(basePins.discovery ?? []).includes(file)) {
       const cell = `discovery|${file}`
       if (!findWaiver(waivers, cell, 'absent', 'present')) violations.push(`core file joined the discovery set: ${file}`)
+    }
+  }
+  // Round-4 ruling J1: a file leaving the discovery set (edited out of it, or deleted) is a problem of
+  // its own; its cells still compare (evaluate measures the union of both sets).
+  for (const file of basePins.discovery ?? []) {
+    if (!measured.discovery.includes(file)) {
+      const cell = `discovery|${file}`
+      if (!findWaiver(waivers, cell, 'present', 'absent')) violations.push(`core file left the discovery set: ${file}`)
     }
   }
   for (const rel of headPins.exclusions ?? []) {
@@ -1231,7 +1252,18 @@ export function evaluate({ source, headPins, base }) {
   const stale = diffPins(headPins, measured, seal.goes)
   problems.push(...seal.problems, ...stale.map((line) => `pin file out of date: ${line}`))
   if (base.status === 'absent') return { problems, bootstrap: true }
-  problems.push(...compareWithBase({ basePins: base.pins, headPins, measured, sealGoes: seal.goes, sealSource: source }))
+  // Round-4 ruling J1: the base and HEAD discovery sets, unioned. A file the base discovered keeps its
+  // cells at HEAD even where HEAD no longer discovers it (a one-character edit to the raw-text prefilter
+  // must not take its new reads out of the comparison).
+  const left = (base.pins.discovery ?? []).filter((key) => !measured.discovery.includes(key))
+  const leftRows = measureCoreRows(source, headPins.tokens, left)
+  const union = {
+    ...measured,
+    core: { ...measured.core, ...leftRows.core },
+    coreExtra: { ...measured.coreExtra, ...leftRows.coreExtra },
+    coreForms: { ...measured.coreForms, ...leftRows.coreForms },
+  }
+  problems.push(...compareWithBase({ basePins: base.pins, headPins, measured: union, sealGoes: seal.goes, sealSource: source }))
   return { problems, bootstrap: false }
 }
 

@@ -934,6 +934,60 @@ describe('AOI ratchet, round-3 follow-up Fix 2: a stays entry in an anonymous ro
   }, HEAVY)
 })
 
+describe('AOI ratchet J1 (round 4): compare measures the union of the base and HEAD discovery sets', () => {
+  const ATG = 'services/ApprovalTemplateGroupService.ts'
+  const atgPath = `${ratchet.CORE_SRC_DIR}/${ATG}`
+  const atgText = readFileSync(path.join(repoRoot, atgPath), 'utf8').replace(/\r\n/g, '\n')
+  // The refuter's edit (R1): its only `attendance_`, in a comment at line 922, becomes `attendance-`.
+  const atgEdited = () => {
+    const lines = atgText.split('\n')
+    expect(lines[921]).toContain('finding_attendance_denied_renders_as_all_clear')
+    expect(atgText.split('attendance_').length - 1, 'the only attendance_ of the file').toBe(1)
+    lines[921] = lines[921].replace('attendance_', 'attendance-')
+    return lines.join('\n')
+  }
+  const newReads = ['export const aoiProbeQuery = (req: any) => req.query.orgId', "export const aoiProbeHeader = (req: any) => req.get('x-org-id')"]
+  const leftReads = [
+    `cell rose 0 -> 1: core|${ATG}|x-org-id`,
+    `cell rose 0 -> 1: core|${ATG}|query.orgId`,
+    `cell rose 0 -> 1: coreForms|${ATG}|request-org-member`,
+    `cell rose 0 -> 1: coreForms|${ATG}|org-header-read`,
+  ]
+  const leftWaiver = { cell: `discovery|${ATG}`, from: 'present', to: 'absent', lines: [`${atgPath}:922`], reason: 'reviewed: the comment no longer names the table' }
+
+  it('the file is discovered today, and the one-character comment edit alone drops it from discovery', () => {
+    expect(pins.discovery).toContain(ATG)
+    expect(ratchet.discoverCoreFiles(ratchet.createSource(repoRoot, { [atgPath]: atgEdited() }), pins.tokens.discovery, pins.tokens.discoveryForms, pins.tokens)).not.toContain(ATG)
+  }, HEAVY)
+
+  it("R1 witness: the edit at :922 with new reads is red, the file's cells measured at HEAD although HEAD no longer discovers it", () => {
+    const { headPins, problems } = evaluateOverlay({ [atgPath]: `${atgEdited()}\n${newReads.join('\n')}\n` })
+    expect(headPins.discovery).not.toContain(ATG)
+    expect(problems).toEqual([`core file left the discovery set: ${ATG}`, ...leftReads])
+  }, HEAVY)
+
+  it('leaving is a problem of its own; a present -> absent waiver clears only that, never the reads', () => {
+    expect(evaluateOverlay({ [atgPath]: atgEdited() }).problems).toEqual([`core file left the discovery set: ${ATG}`])
+    const waived = { ...clone(pins), waivers: [leftWaiver] }
+    expect(evaluateOverlay({ [atgPath]: atgEdited() }, waived).problems).toEqual([])
+    expect(evaluateOverlay({ [atgPath]: `${atgEdited()}\n${newReads.join('\n')}\n` }, waived).problems).toEqual(leftReads)
+  }, HEAVY)
+
+  it('deleting a discovered file is leaving too', () => {
+    expect(evaluateOverlay({ [atgPath]: null }).problems).toEqual([`core file left the discovery set: ${ATG}`])
+  }, HEAVY)
+
+  it('compareWithBase: a base file missing from the HEAD discovery set is red unless waived; its rows, when measured, still compare', () => {
+    const basePins = { tokens: { core: ["'default'"], coreExtra: [], forms: [] }, core: { 'routes/a.ts': { "'default'": 1 } }, coreExtra: { 'routes/a.ts': {} }, coreForms: { 'routes/a.ts': {} }, discovery: ['routes/a.ts'] }
+    const head = { ...clone(basePins), core: {}, coreExtra: {}, coreForms: {}, discovery: [] as string[] }
+    expect(ratchet.compareWithBase({ basePins, headPins: head, measured: head })).toEqual(['core file left the discovery set: routes/a.ts'])
+    const waived = { ...head, waivers: [{ cell: 'discovery|routes/a.ts', from: 'present', to: 'absent', lines: ['routes/a.ts:1'], reason: 'reviewed' }] }
+    expect(ratchet.compareWithBase({ basePins, headPins: waived, measured: head })).toEqual([])
+    const union = { ...head, core: { 'routes/a.ts': { "'default'": 2 } } }
+    expect(ratchet.compareWithBase({ basePins, headPins: waived, measured: union })).toEqual(["cell rose 1 -> 2: core|routes/a.ts|'default'"])
+  })
+})
+
 describe('AOI ratchet: merge-base comparison', () => {
   const base = {
     tokens: { plugin: ['getOrgId(', 'body?.orgId'], core: ["'default'"], coreExtra: ['getOrgId('], discovery: ["'default'"], forms: ['request-org-member'], discoveryForms: ['request-org-member'], helperCalls: ['getOrgId'] },
