@@ -118,6 +118,7 @@ const BODY_PARSER_FAILURES: ReadonlyMap<string, { message: string; code: string 
   ['parameters.too.many', { message: 'Too many parameters in request body', code: 'TOO_MANY_PARAMETERS' }],
   ['stream.encoding.set', { message: 'Request body could not be read', code: 'REQUEST_BODY_UNREADABLE' }],
   ['stream.not.readable', { message: 'Request body could not be read', code: 'REQUEST_BODY_UNREADABLE' }],
+  ['querystring.parse.rangeError', { message: 'Request body is nested too deeply', code: 'REQUEST_BODY_TOO_DEEP' }],
 ])
 
 function bodyParserFailure(err: unknown): { message: string; code: string } | undefined {

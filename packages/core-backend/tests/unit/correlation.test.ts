@@ -235,10 +235,14 @@ describe('correlationErrorHandler', () => {
           .set('Content-Type', 'application/json')
           .send(body)
 
-        // Not vacuous: the parser did raise entity.parse.failed, and its own message does quote the body.
+        // Not vacuous: the parser did raise entity.parse.failed. From Node 20 on, V8's JSON.parse message
+        // quotes the body, so there the parser's own message must contain the sentinel. Older runtimes may
+        // report only the token and position; the table case below supplies a quoting message on every runtime.
         expect(raised, label).toHaveLength(1)
         expect(raised[0].type, label).toBe('entity.parse.failed')
-        expect(raised[0].message, label).toContain(SENTINEL)
+        if (Number(process.versions.node.split('.')[0]) >= 20) {
+          expect(raised[0].message, label).toContain(SENTINEL)
+        }
 
         expect(res.status, label).toBe(400)
         expect(res.text, label).not.toContain(SENTINEL)
@@ -313,6 +317,7 @@ describe('correlationErrorHandler', () => {
     ['parameters.too.many', 413, 'Too many parameters in request body', 'TOO_MANY_PARAMETERS'],
     ['stream.encoding.set', 500, 'Request body could not be read', 'REQUEST_BODY_UNREADABLE'],
     ['stream.not.readable', 500, 'Request body could not be read', 'REQUEST_BODY_UNREADABLE'],
+    ['querystring.parse.rangeError', 400, 'Request body is nested too deeply', 'REQUEST_BODY_TOO_DEEP'],
   ] as const)('answers body-parser failure %s with status %i and a fixed message', (type, status, text, code) => {
     for (const nodeEnv of ['production', 'development']) {
       const error = Object.assign(new Error(`parser quoted ${SENTINEL}`), { type, status, statusCode: status, expose: status < 500 })
