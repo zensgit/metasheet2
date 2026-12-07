@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -25,23 +26,59 @@ const DECISION_PATH = '/api/attendance/requests/:id/approve'
 const DECISION_FAMILY = `POST ${DECISION_PATH}`
 
 function createHarness(options: { answer?: (sql: string, params: unknown[]) => unknown[] | undefined } = {}) {
+  // every statement, in order; and, apart, the pool's own (db.query) and each transaction's, so a
+  // statement is told apart by the connection it ran on, never by its text (round 2, H1c)
   const statements: string[] = []
+  const poolStatements: string[] = []
+  // the pool statements issued from inside one request handler's own async context (runAsRequest):
+  // background sweeps the plugin started at activation are not in it
+  const requestScope = new AsyncLocalStorage<boolean>()
+  const requestPoolStatements: string[] = []
+  const transactions: Array<{ statements: string[]; settled: boolean; openedInRequest: boolean }> = []
+  const held: Array<() => void> = []
+  const control = { holdTransactions: false }
   const routes = new Map<string, unknown>()
+  const answer = (sql: string, params: unknown[]) => {
+    if (sql === shadowLib.HEARTBEAT_SQL) return [{ db_now_ms: Date.now() }]
+    if (sql === shadowLib.INSERT_SAMPLE_SQL) return [{ inserted: true }]
+    return options.answer?.(sql, params) ?? []
+  }
   const query = vi.fn(async (sql: string, params: unknown[] = []) => {
     statements.push(String(sql))
-    if (String(sql) === shadowLib.HEARTBEAT_SQL) return [{ db_now_ms: Date.now() }]
-    return options.answer?.(String(sql), params) ?? []
+    poolStatements.push(String(sql))
+    if (requestScope.getStore() === true) requestPoolStatements.push(String(sql))
+    return answer(String(sql), params)
   })
   // poolHeadroom: the core accessor the recorder reads before opening a shadow transaction
   const db: Record<string, unknown> = { query, poolHeadroom: () => ({ total: 1, idle: 1, waiting: 0, max: 20 }) }
-  db.transaction = vi.fn(async (callback: (trx: unknown) => unknown) => callback(db))
+  // Each transaction is its own connection. With holdTransactions on, a transaction waits before its
+  // first statement until released: a caller that awaits one cannot finish while it is held.
+  db.transaction = vi.fn(async (callback: (trx: unknown) => unknown) => {
+    const record = { statements: [] as string[], settled: false, openedInRequest: requestScope.getStore() === true }
+    transactions.push(record)
+    if (control.holdTransactions) await new Promise<void>((resolve) => held.push(resolve))
+    try {
+      return await callback({
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          statements.push(String(sql))
+          record.statements.push(String(sql))
+          return answer(String(sql), params)
+        }),
+      })
+    } finally {
+      record.settled = true
+    }
+  })
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
   const rawBoundary = {
     execute: vi.fn(async () => ({ kind: 'legacy', response: { ok: true } })),
     executeInExternalTransaction: vi.fn(async () => ({ kind: 'legacy', response: { ok: true } })),
   }
   const registerCancelRoundExecutionBoundary = vi.fn()
-  const captured: { adapters: Record<string, { prepareIdentity: (...args: unknown[]) => Promise<unknown> }> | null } = { adapters: null }
+  const captured: {
+    adapters: Record<string, { prepareIdentity: (...args: unknown[]) => Promise<unknown> }> | null
+    config: Record<string, unknown> | null
+  } = { adapters: null, config: null }
   const context = {
     api: {
       database: db,
@@ -57,6 +94,7 @@ function createHarness(options: { answer?: (sql: string, params: unknown[]) => u
         resolveOrgSegmentCalculationPosture: async () => ({ effectiveState: 'legacy', referenceSegments: false }),
         createRequestOperationBoundary: (boundaryOptions: { adapters?: Record<string, { prepareIdentity: (...args: unknown[]) => Promise<unknown> }> }) => {
           captured.adapters = boundaryOptions?.adapters ?? null
+          captured.config = boundaryOptions as Record<string, unknown>
           return rawBoundary
         },
         registerCancelRoundExecutionBoundary,
@@ -64,7 +102,14 @@ function createHarness(options: { answer?: (sql: string, params: unknown[]) => u
     },
     logger,
   }
-  return { context, statements, routes, logger, db, rawBoundary, registerCancelRoundExecutionBoundary, captured }
+  const releaseTransactions = () => {
+    while (held.length > 0) held.shift()!()
+  }
+  const runAsRequest = <T>(fn: () => Promise<T>) => requestScope.run(true, fn)
+  return {
+    context, statements, poolStatements, requestPoolStatements, transactions, control, releaseTransactions, runAsRequest, routes,
+    logger, db, rawBoundary, registerCancelRoundExecutionBoundary, captured,
+  }
 }
 
 function statusLines(logger: { info: ReturnType<typeof vi.fn> }) {
@@ -96,7 +141,8 @@ describe('AOI-0 activation with every switch off', () => {
     expect(harness.statements.filter((sql) => SHADOW_TABLE_PATTERN.test(sql))).toEqual([])
     expect(harness.registerCancelRoundExecutionBoundary).toHaveBeenCalledTimes(1)
     expect(harness.registerCancelRoundExecutionBoundary.mock.calls[0][0]).toBe(harness.rawBoundary)
-    // the request adapters reach the core as written: no prepareIdentity wrapper in mode off
+    // the request adapters reach the core as written: no prepareIdentity wrapper and no attempt hook in mode off
+    expect(Object.keys(harness.captured.config ?? {})).toEqual(['adapters'])
     expect(Object.keys(harness.captured.adapters ?? {}).sort()).toEqual(['request_cancel', 'request_create', 'request_decision', 'request_pending_edit'])
     for (const adapter of Object.values(harness.captured.adapters ?? {})) {
       expect(adapter.prepareIdentity.name).toBe('prepareIdentity')
@@ -247,6 +293,24 @@ describe('AOI-0 shadow mode lifecycle', () => {
     for (const adapter of Object.values(adapters)) {
       expect(adapter.prepareIdentity.name).toBe('prepareIdentityAfterSessionOrgShadowAttemptReset')
     }
+    // and the core's attempt hook (H4), which the runner calls before every attempt's BEGIN
+    expect(Object.keys(harness.captured.config ?? {}).sort()).toEqual(['adapters', 'onTransactionAttemptStart'])
+    const onTransactionAttemptStart = harness.captured.config!.onTransactionAttemptStart as () => void
+    expect(typeof onTransactionAttemptStart).toBe('function')
+    await shadowLib.runAttendanceSessionOrgShadowSlotV1(
+      recorder,
+      { routeFamily: DECISION_FAMILY, req: { authenticatedTenantId: 'org-a', body: {}, query: {}, headers: {} }, userId: 'approver-2', expects: shadowLib.EXPECTS_ROW },
+      async () => {
+        onTransactionAttemptStart() // attempt 1
+        shadowLib.observeAttendanceSessionOrgShadowRowV1(recorder, 'org-a')
+        onTransactionAttemptStart() // attempt 2, which then fails at BEGIN
+        throw Object.assign(new Error('attempt two failed at BEGIN'), { code: '57P01' })
+      },
+    ).catch(() => undefined)
+    const hooked = recorder.snapshotForTesting().deltas.filter((delta: { routeFamily: string; outcome: string; categories: Record<string, string> }) =>
+      delta.routeFamily === DECISION_FAMILY && delta.outcome !== 'attempted' && delta.categories.txn === 'rollback')
+    expect(hooked.map((delta: { outcome: string; categories: Record<string, string> }) => [delta.outcome, delta.categories.row])).toEqual([['started', 'unreached']])
+    await recorder.whenIdleForTesting()
     const refusingTrx = { query: async () => { throw Object.assign(new Error('attempt two stops here'), { code: '40001' }) } }
     await shadowLib.runAttendanceSessionOrgShadowSlotV1(
       recorder,
@@ -259,7 +323,8 @@ describe('AOI-0 shadow mode lifecycle', () => {
         return { kind: 'replay' }
       },
     )
-    const started = recorder.snapshotForTesting().deltas.filter((delta: { routeFamily: string; outcome: string }) => delta.routeFamily === DECISION_FAMILY && delta.outcome === 'started')
+    const started = recorder.snapshotForTesting().deltas.filter((delta: { routeFamily: string; outcome: string; categories: Record<string, string> }) =>
+      delta.routeFamily === DECISION_FAMILY && delta.outcome === 'started' && delta.categories.txn === 'commit')
     expect(started.map((delta: { categories: Record<string, string> }) => delta.categories.row)).toEqual(['unreached'])
   })
 
@@ -273,7 +338,7 @@ describe('AOI-0 shadow mode lifecycle', () => {
         status(code: number) { this.statusCode = code; return this },
         json(payload: unknown) { this.body = payload; return this },
       }
-      await handler({
+      await harness.runAsRequest(() => handler({
         params: { id: '11111111-2222-4333-8444-555555555555' },
         body: { comment: 'ok' },
         query: {},
@@ -282,15 +347,15 @@ describe('AOI-0 shadow mode lifecycle', () => {
         authenticatedTenantId: 'org-a',
         get: () => undefined,
         ip: '127.0.0.1',
-      }, res)
+      }, res))
       return { status: res.statusCode, body: res.body }
     }
 
     const off = createHarness({ answer })
     await attendancePlugin.activate(off.context)
-    const offBefore = off.statements.length
     const offAnswer = await call(off)
-    const offRequestPath = off.statements.slice(offBefore)
+    const offRequestPath = [...off.requestPoolStatements]
+    expect(off.transactions.filter((transaction) => transaction.openedInRequest)).toEqual([]) // mode off opens no transaction here
     await attendancePlugin.deactivate()
     expect(offRequestPath).toEqual([expect.stringMatching(/request_type='business_trip'/)])
 
@@ -299,18 +364,42 @@ describe('AOI-0 shadow mode lifecycle', () => {
     await attendancePlugin.activate(harness.context)
     const [recorder] = shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()
     expect(await recorder.flush()).toEqual({ ok: true })
-    const before = harness.statements.length
-    const shadowAnswer = await call(harness)
+    // Every transaction opened from here on waits before its first statement: the request must
+    // answer while they wait, so it awaited none of them (round 2, H1c: ownership by connection,
+    // not by statement text).
+    harness.control.holdTransactions = true
+    let answered = false
+    const pending = call(harness).then((value) => {
+      answered = true
+      return value
+    })
+    let opened: typeof harness.transactions = []
+    try {
+      for (let i = 0; i < 20 && !answered; i += 1) await new Promise((resolve) => setImmediate(resolve))
+      expect(answered, 'the request path awaited a recorder transaction').toBe(true)
+      opened = harness.transactions.filter((transaction) => transaction.openedInRequest)
+      expect(opened.length).toBeGreaterThan(0)
+      expect(opened.every((transaction) => !transaction.settled && transaction.statements.length === 0)).toBe(true)
+      // on the request's own pool connection: the same business statements as mode off, nothing else,
+      // whatever their text
+      expect(harness.requestPoolStatements).toEqual(offRequestPath)
+    } finally {
+      harness.control.holdTransactions = false
+      harness.releaseTransactions()
+    }
+    const shadowAnswer = await pending
     expect(shadowAnswer).toEqual(offAnswer)
     expect(shadowAnswer.status).toBe(404)
-    // the request path issues the same business statements as mode off and nothing else (the sample
-    // write is out of band and touches only shadow tables)
-    expect(harness.statements.slice(before).filter((sql) => !SHADOW_TABLE_PATTERN.test(sql) && sql !== shadowLib.MEMBERSHIP_SQL && !/^SET LOCAL/.test(sql)))
-      .toEqual(offRequestPath)
+    await recorder.whenIdleForTesting()
+    // the sample's membership read ran in the recorder's own transaction, released after the answer
+    expect(opened.some((transaction) => transaction.statements.includes(shadowLib.MEMBERSHIP_SQL))).toBe(true)
+    expect(harness.requestPoolStatements).toEqual(offRequestPath)
     const decision = recorder.snapshotForTesting().deltas.filter((delta: { routeFamily: string }) => delta.routeFamily === DECISION_FAMILY)
     expect(decision.filter((delta: { outcome: string }) => delta.outcome === 'attempted').map((delta: { count: number }) => delta.count)).toEqual([1])
-    const classified = decision.filter((delta: { outcome: string }) => delta.outcome !== 'attempted')
+    const classified = decision.filter((delta: { outcome: string }) => ['trivial', 'deduped', 'dropped', 'started'].includes(delta.outcome))
     expect(classified).toHaveLength(1)
     expect(classified[0].categories).toMatchObject({ claim: 'present', row: 'unreached', txn: 'refused_pre_txn' })
+    // and its sample, written once the held transaction was released
+    expect(decision.filter((delta: { outcome: string }) => delta.outcome === 'written').map((delta: { count: number }) => delta.count)).toEqual([1])
   })
 })

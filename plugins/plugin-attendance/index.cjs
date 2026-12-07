@@ -95,7 +95,7 @@ const {
   observeAttendanceSessionOrgShadowRouteV1,
   observeAttendanceSessionOrgShadowRowV1,
   observeAttendanceSessionOrgShadowDerivationV1,
-  wrapAttendanceRequestAdaptersForSessionOrgShadowV1,
+  attendanceRequestBoundaryConfigForSessionOrgShadowV1,
   wrapAttendanceRequestBoundaryForSessionOrgShadowV1,
 } = require('./lib/attendance-session-org-shadow.cjs')
 const {
@@ -36919,21 +36919,23 @@ module.exports = {
 
     // AOI-0 shadow v2 (§3.5): in shadow mode the boundary's two entries run inside an operation
     // frame (kind x route variant), so an observation point reached without a slot — a route not
-    // wrapped yet, or the core's cancel-round redemption below — is counted by both; and every
-    // adapter's prepareIdentity, which the core calls first in each transaction attempt, first clears
-    // the request's slot, so a retried request is classified on its final attempt only. With mode off
-    // both wrappers return their argument itself, unchanged.
+    // wrapped yet, or the core's cancel-round redemption below — is counted by both; and the
+    // request's slot is cleared at the start of every transaction attempt, by the core's attempt hook
+    // (before the attempt's BEGIN, so also for an attempt that fails before its body) and by every
+    // adapter's prepareIdentity (first in the body), so a retried request is classified on its final
+    // attempt only. With mode off the config is exactly `{ adapters }` with the adapters object
+    // itself, and the boundary wrapper returns its argument, unchanged.
     w4RequestOperationBoundary = wrapAttendanceRequestBoundaryForSessionOrgShadowV1(
       attendanceW4SegmentCalculationPort
       && typeof attendanceW4SegmentCalculationPort.createRequestOperationBoundary === 'function'
-        ? attendanceW4SegmentCalculationPort.createRequestOperationBoundary({
-            adapters: wrapAttendanceRequestAdaptersForSessionOrgShadowV1({
+        ? attendanceW4SegmentCalculationPort.createRequestOperationBoundary(
+            attendanceRequestBoundaryConfigForSessionOrgShadowV1({
               request_create: requestCreateAdapter,
               request_pending_edit: requestPendingEditAdapter,
               request_decision: requestDecisionAdapter,
               request_cancel: requestCancelAdapter,
             }, attendanceSessionOrgShadowRecorder),
-          })
+          )
         : null,
       attendanceSessionOrgShadowRecorder,
     )

@@ -1,10 +1,11 @@
 import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-// Attendance org isolation, slice AOI-0: shadow v2 (ADR census-and-adr v3.1 §3.5), without a database.
-// The fake below models what the recorder relies on: each `transaction` either commits every statement
-// it ran or none of them, and committed statements change three in-memory tables. Real PostgreSQL
-// evidence for the same properties is in tests/integration/attendance-session-org-shadow.db.test.ts.
+// Attendance org isolation, slice AOI-0: shadow v2 (ADR census-and-adr v3.1 §3.5; round-2 review H2-H9),
+// without a database. The fake below models what the recorder relies on: each `transaction` either
+// commits every statement it ran or none of them, committed statements change three in-memory tables,
+// and now() is the transaction's start on the database clock. Real PostgreSQL evidence for the same
+// properties is in tests/integration/attendance-session-org-shadow.db.test.ts.
 
 const require = createRequire(import.meta.url)
 const shadow = require('../../../../plugins/plugin-attendance/lib/attendance-session-org-shadow.cjs') as any
@@ -14,12 +15,17 @@ const OTHER = 'org-other-b'
 const THIRD = 'org-third-c'
 const FAMILY = 'POST /api/attendance/punch'
 const DECISION = 'POST /api/attendance/requests/:id/approve'
+const CREATE = 'POST /api/attendance/schedule-dispatch-requests'
 const AMPLE = { total: 1, idle: 1, waiting: 0, max: 20 }
+const NO_HEADROOM = { total: 20, idle: 0, waiting: 3, max: 20 }
+const F = 60_000
 
 type Statement = { sql: string; params: unknown[] }
 type FakeOptions = {
   memberships?: Record<string, string[]>
   failWhen?: (statement: Statement) => boolean
+  // fail before the callback runs, as a BEGIN that never answered
+  failBeginWhen?: (transactionIndex: number) => boolean
   holdSamples?: boolean
   dbClockOffsetMs?: number
   now?: () => number
@@ -29,115 +35,175 @@ type FakeOptions = {
   // pause a transaction at a statement until releaseGate()
   gateWhen?: (statement: Statement) => boolean
 }
+type RunRow = {
+  run_id: string
+  started_ms: number
+  first_flush_ms: number
+  last_flush_ms: number
+  drained_ms: number
+  flush_interval_ms: number
+  flush_count: number
+  beats_missed: number
+  samples_in_flight: number
+  samples_in_flight_keys: Array<{ day: string; route_family: string; count: number }>
+  last_applied_seq: number
+}
+
+const liveFakes = new Set<{ releaseGate: () => void; releaseSamples: () => void }>()
 
 function createFakeDb(options: FakeOptions = {}) {
   const counters = new Map<string, { day: string; route_family: string; fingerprint: string; outcome: string; count: number; categories: unknown }>()
-  const runs = new Map<string, { run_id: string; flush_count: number; samples_in_flight: number; last_flush_ms: number; started_ms: number; last_applied_seq: number }>()
+  const runs = new Map<string, RunRow>()
   const samples = new Map<string, Record<string, unknown>>()
   const transactions: Array<{ statements: Statement[]; committed: boolean }> = []
   const held: Array<() => void> = []
   const gates: Array<() => void> = []
   const now = options.now ?? Date.now
+  const open = { now: 0, max: 0 }
 
   async function transaction(callback: (trx: { query: (sql: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<unknown>) {
     const index = transactions.length
     const record = { statements: [] as Statement[], committed: false }
     transactions.push(record)
-    const pendingCounters: Array<Record<string, any>> = []
-    const pendingRuns: Array<unknown[]> = []
-    const pendingSamples: Array<unknown[]> = []
-    const trx = {
-      async query(sql: string, params: unknown[] = []) {
-        const statement = { sql, params }
-        record.statements.push(statement)
-        if (options.gateWhen?.(statement)) await new Promise<void>((resolve) => gates.push(resolve))
-        if (options.failWhen?.(statement)) {
-          const error = Object.assign(new Error('relation does not exist'), { code: '42P01' })
-          throw error
-        }
-        if (sql === shadow.UPSERT_COUNTERS_SQL) {
-          pendingCounters.push(...JSON.parse(String(params[0])))
+    open.now += 1
+    open.max = Math.max(open.max, open.now)
+    try {
+      if (options.failBeginWhen?.(index)) throw Object.assign(new Error('terminating connection'), { code: '57P01' })
+      // now(): the transaction's start, on the database clock
+      const dbNow = now() + (options.dbClockOffsetMs ?? 0)
+      const pendingCounters: Array<Record<string, any>> = []
+      const pendingRuns: Array<unknown[]> = []
+      const pendingSamples = new Map<string, unknown[]>()
+      const trx = {
+        async query(sql: string, params: unknown[] = []) {
+          const statement = { sql, params }
+          record.statements.push(statement)
+          if (options.gateWhen?.(statement)) await new Promise<void>((resolve) => gates.push(resolve))
+          if (options.failWhen?.(statement)) {
+            throw Object.assign(new Error('relation does not exist'), { code: '42P01' })
+          }
+          if (sql === shadow.UPSERT_COUNTERS_SQL) {
+            pendingCounters.push(...JSON.parse(String(params[0])))
+            return []
+          }
+          if (sql === shadow.LAST_APPLIED_SEQ_SQL) {
+            const run = runs.get(String(params[0]))
+            return run ? [{ last_applied_seq: String(run.last_applied_seq) }] : []
+          }
+          if (sql === shadow.HEARTBEAT_SQL) {
+            pendingRuns.push(params)
+            return [{ db_now_ms: dbNow }]
+          }
+          if (sql === shadow.MEMBERSHIP_SQL) {
+            return (options.memberships?.[String(params[0])] ?? []).map((org_id) => ({ org_id }))
+          }
+          if (sql === shadow.INSERT_SAMPLE_SQL) {
+            if (options.holdSamples) await new Promise<void>((resolve) => held.push(resolve))
+            // the unique index: day, route family, user, fingerprint, row_org_membership, subject_membership
+            const key = [params[0], params[1], params[2], params[3], params[8], params[9]].join('|')
+            if (samples.has(key) || pendingSamples.has(key)) return [] // ON CONFLICT DO NOTHING: RETURNING gives no row
+            pendingSamples.set(key, params)
+            return [{ inserted: true }]
+          }
           return []
-        }
-        if (sql === shadow.LAST_APPLIED_SEQ_SQL) {
-          const run = runs.get(String(params[0]))
-          return run ? [{ last_applied_seq: String(run.last_applied_seq) }] : []
-        }
-        if (sql === shadow.HEARTBEAT_SQL) {
-          pendingRuns.push(params)
-          return [{ db_now_ms: now() + (options.dbClockOffsetMs ?? 0) }]
-        }
-        if (sql === shadow.MEMBERSHIP_SQL) {
-          return (options.memberships?.[String(params[0])] ?? []).map((org_id) => ({ org_id }))
-        }
-        if (sql === shadow.INSERT_SAMPLE_SQL) {
-          if (options.holdSamples) await new Promise<void>((resolve) => held.push(resolve))
-          pendingSamples.push(params)
-          return []
-        }
-        return []
-      },
-    }
-    const result = await callback(trx)
-    // commit
-    for (const row of pendingCounters) {
-      const key = [row.day, row.route_family, row.fingerprint, row.outcome].join('|')
-      const existing = counters.get(key)
-      if (existing) existing.count += Number(row.count)
-      else counters.set(key, { ...row, count: Number(row.count) } as any)
-    }
-    for (const params of pendingRuns) {
-      const runId = String(params[0])
-      const existing = runs.get(runId)
-      if (existing) {
-        existing.flush_count += 1
-        existing.samples_in_flight = Number(params[4])
-        existing.last_flush_ms = now()
-        existing.last_applied_seq = Math.max(existing.last_applied_seq, Number(params[5]))
-      } else {
-        runs.set(runId, {
-          run_id: runId, flush_count: 1, samples_in_flight: Number(params[4]), last_flush_ms: now(), started_ms: now(),
-          last_applied_seq: Number(params[5]),
-        })
+        },
       }
-    }
-    for (const params of pendingSamples) {
-      // the unique index: day, route family, user, fingerprint, row_org_membership, subject_membership
-      const key = [params[0], params[1], params[2], params[3], params[8], params[9]].join('|')
-      if (!samples.has(key)) {
+      const result = await callback(trx)
+      // commit
+      for (const row of pendingCounters) {
+        const key = [row.day, row.route_family, row.fingerprint, row.outcome].join('|')
+        const existing = counters.get(key)
+        if (existing) existing.count += Number(row.count)
+        else counters.set(key, { ...row, count: Number(row.count) } as any)
+      }
+      for (const params of pendingRuns) {
+        const [runId, startedAgoMs, drainedAgoMs, intervalMs, beatsMissed, , , inFlight, inFlightKeys, seq] = params
+        const existing = runs.get(String(runId))
+        const drained = dbNow - Number(drainedAgoMs)
+        if (existing) {
+          existing.flush_count += 1
+          existing.last_flush_ms = dbNow
+          existing.drained_ms = Math.max(existing.drained_ms, drained)
+          existing.beats_missed = Math.max(existing.beats_missed, Number(beatsMissed))
+          existing.samples_in_flight = Number(inFlight)
+          existing.samples_in_flight_keys = JSON.parse(String(inFlightKeys))
+          existing.last_applied_seq = Math.max(existing.last_applied_seq, Number(seq))
+        } else {
+          runs.set(String(runId), {
+            run_id: String(runId),
+            started_ms: dbNow - Number(startedAgoMs),
+            first_flush_ms: dbNow,
+            last_flush_ms: dbNow,
+            drained_ms: drained,
+            flush_interval_ms: Number(intervalMs),
+            flush_count: 1,
+            beats_missed: Number(beatsMissed),
+            samples_in_flight: Number(inFlight),
+            samples_in_flight_keys: JSON.parse(String(inFlightKeys)),
+            last_applied_seq: Number(seq),
+          })
+        }
+      }
+      for (const [key, params] of pendingSamples) {
         samples.set(key, {
           day: params[0], route_family: params[1], user_id: params[2], fingerprint: params[3],
           categories: JSON.parse(String(params[4])), membership_bucket: params[5], non_shared_membership_bucket: params[6],
           target_source: params[7], row_org_membership: params[8], subject_membership: params[9], run_id: params[10],
         })
       }
+      record.committed = true
+      if (options.lostAckWhen?.(index)) throw Object.assign(new Error('connection terminated'), { code: '08006' })
+      return result
+    } finally {
+      open.now -= 1
     }
-    record.committed = true
-    if (options.lostAckWhen?.(index)) throw Object.assign(new Error('connection terminated'), { code: '08006' })
-    return result
   }
 
   function rowsFor(day: string | null, family: string) {
     return [...counters.values()].filter((row) => row.route_family === family && (day === null || row.day === day))
   }
 
-  return {
+  const fake = {
     db: { transaction: vi.fn(transaction), poolHeadroom: vi.fn(options.headroom ?? (() => AMPLE)) },
     counters,
     runs,
     samples,
     transactions,
+    open,
     releaseSamples() {
       while (held.length > 0) held.shift()!()
     },
     releaseGate() {
       while (gates.length > 0) gates.shift()!()
     },
+    gateCount: () => gates.length,
+    heldCount: () => held.length,
     rowsFor,
+    /** The counters of one family (one day, or all), with the in-flight count the runs' last beats report. */
     tally(family: string, day: string | null = null) {
-      return shadow.tallyAttendanceSessionOrgShadowCountersV1(rowsFor(day, family))
+      let inFlight = 0
+      for (const run of runs.values()) {
+        for (const key of run.samples_in_flight_keys) {
+          if (key.route_family === family && (day === null || key.day === day)) inFlight += Number(key.count)
+        }
+      }
+      return shadow.tallyAttendanceSessionOrgShadowCountersV1(rowsFor(day, family), inFlight)
+    },
+    /** The run rows as the evaluator reads them. */
+    evalRuns() {
+      return [...runs.values()].map((run) => ({
+        runId: run.run_id,
+        startedAtMs: run.started_ms,
+        firstFlushAtMs: run.first_flush_ms,
+        lastFlushAtMs: run.last_flush_ms,
+        drainedThroughMs: run.drained_ms,
+        beatsMissed: run.beats_missed,
+        flushIntervalMs: run.flush_interval_ms,
+      }))
     },
   }
+  liveFakes.add(fake)
+  return fake
 }
 
 function request({ claim, body, query, headers }: { claim?: string; body?: unknown; query?: unknown; headers?: unknown } = {}) {
@@ -152,13 +218,43 @@ async function calibratedRecorder(fake: ReturnType<typeof createFakeDb>, options
   return recorder
 }
 
+/** No claim: non-trivial, sampled. One key per user. */
+const nonTrivial = (recorder: any, userId: string, routeFamily = FAMILY) =>
+  recorder.observeRoute({ routeFamily, req: request(), userId, legacyOrgId: 'default' })
+/** Claim equal to today's org: trivial. */
+const trivial = (recorder: any, userId: string, routeFamily = FAMILY) =>
+  recorder.observeRoute({ routeFamily, req: request({ claim: ORG }), userId, legacyOrgId: ORG })
+
 const flushMicrotasks = async () => {
   for (let i = 0; i < 10; i += 1) await Promise.resolve()
 }
 
-afterEach(() => {
+/** Microtasks only (fake timers may be on), until the condition holds. */
+async function until(condition: () => boolean, label: string) {
+  for (let i = 0; i < 5000; i += 1) {
+    if (condition()) return
+    await Promise.resolve()
+  }
+  throw new Error(`never reached: ${label}`)
+}
+
+const inUse = () => shadow.getSessionOrgShadowConnectionsInUseForTestingV1()
+
+afterEach(async () => {
   vi.useRealTimers()
+  // a test that held a sample or a beat lets it go, so that no shadow connection outlives it
+  for (let i = 0; i < 50; i += 1) {
+    for (const fake of liveFakes) {
+      fake.releaseGate()
+      fake.releaseSamples()
+    }
+    const current = inUse()
+    if (current.samples === 0 && current.flushes === 0) break
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  liveFakes.clear()
   for (const recorder of shadow.getActiveSessionOrgShadowRecordersForTestingV1()) recorder.stop({ flush: false })
+  expect(inUse()).toEqual({ samples: 0, flushes: 0 })
 })
 
 describe('classification (pure)', () => {
@@ -221,40 +317,46 @@ describe('classification (pure)', () => {
 })
 
 describe('recorder: counters, dedupe, cap and the identities', () => {
-  it('identities hold: attempted = trivial + deduped + dropped + started; started = written + failed + abandoned once idle', async () => {
+  it('identities hold exactly: attempted = trivial + deduped + dropped + started; started = written + duplicate + failed + abandoned + in flight', async () => {
     const fake = createFakeDb({ memberships: { u1: [ORG], u2: [ORG, OTHER] } })
-    const recorder = await calibratedRecorder(fake, { sampleCap: 8 })
-    for (let i = 0; i < 5; i += 1) {
-      recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u1', legacyOrgId: ORG })
-    }
-    for (let i = 0; i < 3; i += 1) {
-      recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId: 'u2', legacyOrgId: 'default' })
-    }
+    const recorder = await calibratedRecorder(fake)
+    for (let i = 0; i < 5; i += 1) trivial(recorder, 'u1')
+    for (let i = 0; i < 3; i += 1) nonTrivial(recorder, 'u2') // one key: started once, then deduped twice
+    await recorder.whenIdleForTesting()
     recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG, body: { orgId: OTHER } }), userId: 'u1', legacyOrgId: OTHER })
     await recorder.whenIdleForTesting()
     await recorder.flush()
     const tally = fake.tally(FAMILY)
-    expect(tally).toMatchObject({ attempted: 9, trivial: 5, deduped: 2, dropped: 0, started: 2, written: 2, failed: 0, abandoned: 0 })
+    expect(tally).toMatchObject({ attempted: 9, trivial: 5, deduped: 2, dropped: 0, started: 2, written: 2, duplicate: 0, failed: 0, abandoned: 0, inFlight: 0 })
     expect(tally.classifiedEqualsAttempted).toBe(true)
+    expect(tally.startedEqualsSettledPlusInFlight).toBe(true)
     expect(tally.unsettled).toBe(0)
     expect(tally.dropBound).toBe(0)
     expect(fake.samples.size).toBe(2)
   })
 
+  it('the sample cap is one, and SHADOW_CONNECTION_CAP is two (one sample, one beat)', () => {
+    expect(shadow.SHADOW_CONNECTION_CAP).toBe(2)
+    expect(shadow.FLUSH_CONNECTIONS).toBe(1)
+    expect(shadow.SAMPLE_CONCURRENCY_CAP).toBe(1)
+    // a larger cap asked for is clamped
+    const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: createFakeDb().db, sampleCap: 8 })
+    expect(recorder.sampleCap).toBe(1)
+  })
+
   it('with the cap full, a repeat of a started sample is deduped (no slot needed), a new key is dropped and not remembered', async () => {
     const fake = createFakeDb({ holdSamples: true, memberships: { u1: [ORG], u2: [ORG], u3: [ORG] } })
-    const recorder = await calibratedRecorder(fake, { sampleCap: 1 })
-    const nonTrivial = (userId: string) => recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId, legacyOrgId: 'default' })
-    nonTrivial('u1') // started, holds the only slot
-    await flushMicrotasks()
+    const recorder = await calibratedRecorder(fake)
+    nonTrivial(recorder, 'u1') // started, holds the only slot
+    await until(() => fake.heldCount() === 1, 'sample held')
     expect(recorder.snapshotForTesting().inFlight).toBe(1)
-    nonTrivial('u1') // same key: deduped, even though the cap is full
-    nonTrivial('u2') // new key, cap full: dropped
-    nonTrivial('u2') // still not remembered: dropped again
+    nonTrivial(recorder, 'u1') // same key: deduped, even though the cap is full
+    nonTrivial(recorder, 'u2') // new key, cap full: dropped
+    nonTrivial(recorder, 'u2') // still not remembered: dropped again
     fake.releaseSamples()
     await recorder.whenIdleForTesting()
-    nonTrivial('u2') // a later request that day tries again: started
-    await flushMicrotasks()
+    nonTrivial(recorder, 'u2') // a later request that day tries again: started
+    await until(() => fake.heldCount() === 1, 'second sample held')
     fake.releaseSamples()
     await recorder.whenIdleForTesting()
     await recorder.flush()
@@ -266,9 +368,10 @@ describe('recorder: counters, dedupe, cap and the identities', () => {
     const fake = createFakeDb({ memberships: {} })
     const recorder = await calibratedRecorder(fake, { dedupeCapacity: 2 })
     for (const userId of ['u1', 'u2', 'u3', 'u3']) {
-      recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId, legacyOrgId: 'default' })
+      nonTrivial(recorder, userId)
+      await recorder.whenIdleForTesting()
     }
-    recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u4', legacyOrgId: ORG })
+    trivial(recorder, 'u4')
     await recorder.whenIdleForTesting()
     expect(recorder.snapshotForTesting().dedupeSize).toBe(2)
     await recorder.flush()
@@ -280,28 +383,44 @@ describe('recorder: counters, dedupe, cap and the identities', () => {
     const fake = createFakeDb({ failWhen: (s) => s.sql === shadow.INSERT_SAMPLE_SQL })
     const logger = { warn: vi.fn() }
     const recorder = await calibratedRecorder(fake, { logger })
-    recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId: 'u1', legacyOrgId: 'default' })
+    nonTrivial(recorder, 'u1')
     await recorder.whenIdleForTesting()
-    recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId: 'u1', legacyOrgId: 'default' })
+    nonTrivial(recorder, 'u1')
     await recorder.whenIdleForTesting()
     await recorder.flush()
-    expect(fake.tally(FAMILY)).toMatchObject({ attempted: 2, started: 1, failed: 1, deduped: 1 })
+    expect(fake.tally(FAMILY)).toMatchObject({ attempted: 2, started: 1, failed: 1, deduped: 1, written: 0 })
     // values-free warning: a fixed message and a SQLSTATE, nothing else
     expect(logger.warn).toHaveBeenCalledWith('Attendance session-org shadow sample write failed', { code: '42P01' })
   })
 
-  it('a sample that does not settle in time is counted once, as abandoned', async () => {
-    const fake = createFakeDb({ holdSamples: true })
-    const recorder = await calibratedRecorder(fake, { sampleWatchMs: 1000 })
-    vi.useFakeTimers()
-    recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId: 'u1', legacyOrgId: 'default' })
+  it('H8/H7(d): an overdue sample keeps its slot and stays in flight until its connection is released; only then is it counted, as abandoned', async () => {
+    const fake = createFakeDb({ holdSamples: true, memberships: { u1: [ORG], u2: [ORG] } })
+    const logger = { warn: vi.fn() }
+    const recorder = await calibratedRecorder(fake, { sampleWatchMs: 1000, logger })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    nonTrivial(recorder, 'u1')
+    await until(() => fake.heldCount() === 1, 'sample held')
     await vi.advanceTimersByTimeAsync(1001)
-    fake.releaseSamples() // the late write still lands, but the ending was already counted
+    expect(logger.warn).toHaveBeenCalledWith('Attendance session-org shadow sample not settled in time; counted as abandoned when it ends', { code: 'UNKNOWN' })
+    // past its watch time the sample still holds its connection, so it still holds its slot
+    expect(recorder.snapshotForTesting()).toMatchObject({ inFlight: 1 })
+    expect(inUse().samples).toBe(1)
+    nonTrivial(recorder, 'u2') // dropped: the slot is still taken
+    // a beat now commits one consistent picture: started 1, nothing settled, one in flight
+    expect(await recorder.flush()).toEqual({ ok: true })
+    const during = fake.tally(FAMILY)
+    expect(during).toMatchObject({ started: 1, written: 0, abandoned: 0, dropped: 1, inFlight: 1 })
+    expect(during.startedEqualsSettledPlusInFlight).toBe(true)
+    expect([...fake.runs.values()][0].samples_in_flight).toBe(1)
+    fake.releaseSamples() // the late write lands, but it was overdue: abandoned, not written
     await vi.advanceTimersByTimeAsync(1)
-    vi.useRealTimers()
     await recorder.whenIdleForTesting()
-    await recorder.flush()
-    expect(fake.tally(FAMILY)).toMatchObject({ started: 1, abandoned: 1, written: 0 })
+    expect(inUse().samples).toBe(0)
+    expect(await recorder.flush()).toEqual({ ok: true })
+    const after = fake.tally(FAMILY)
+    expect(after).toMatchObject({ started: 1, written: 0, duplicate: 0, failed: 0, abandoned: 1, inFlight: 0 })
+    expect(after.startedEqualsSettledPlusInFlight).toBe(true)
+    expect(after.dropBound).toBe(2)
   })
 
   it('never throws into the request: a selector whose getter throws is a warning, not an exception', async () => {
@@ -318,16 +437,18 @@ describe('recorder: counters, dedupe, cap and the identities', () => {
     for (const order of [[THIRD, OTHER], [OTHER, THIRD]]) {
       const fake = createFakeDb({ memberships: { 'approver-1': [ORG, THIRD] } })
       const recorder = await calibratedRecorder(fake)
-      const decide = (rowOrg: string) => shadow.runAttendanceSessionOrgShadowSlotV1(
-        recorder,
-        { routeFamily: DECISION, req: request({ claim: ORG }), userId: 'approver-1', expects: shadow.EXPECTS_ROW },
-        async () => { shadow.observeAttendanceSessionOrgShadowRowV1(recorder, rowOrg) },
-      )
+      const decide = async (rowOrg: string) => {
+        await shadow.runAttendanceSessionOrgShadowSlotV1(
+          recorder,
+          { routeFamily: DECISION, req: request({ claim: ORG }), userId: 'approver-1', expects: shadow.EXPECTS_ROW },
+          async () => { shadow.observeAttendanceSessionOrgShadowRowV1(recorder, rowOrg) },
+        )
+        await recorder.whenIdleForTesting()
+      }
       for (const rowOrg of order) await decide(rowOrg)
       await decide(order[0]) // the same row org again: deduped
-      await recorder.whenIdleForTesting()
       await recorder.flush()
-      expect(fake.tally(DECISION), order.join(',')).toMatchObject({ attempted: 3, started: 2, deduped: 1, written: 2 })
+      expect(fake.tally(DECISION), order.join(',')).toMatchObject({ attempted: 3, started: 2, deduped: 1, written: 2, duplicate: 0 })
       const rows = [...fake.samples.values()]
       expect(rows.map((row) => row.row_org_membership).sort(), order.join(',')).toEqual(['member', 'non_member'])
       // one fingerprint, two rows: the table is unique on the membership words, and nothing else is stored
@@ -341,7 +462,7 @@ describe('recorder: counters, dedupe, cap and the identities', () => {
     }
   })
 
-  it('a third row org with the same membership word starts a sample that adds no row (the table keeps one per word)', async () => {
+  it('F5: a third row org with the same membership word starts a sample the unique index absorbs: counted as duplicate, not written', async () => {
     const fake = createFakeDb({ memberships: { 'approver-1': [ORG] } })
     const recorder = await calibratedRecorder(fake)
     for (const rowOrg of [OTHER, THIRD]) {
@@ -350,11 +471,41 @@ describe('recorder: counters, dedupe, cap and the identities', () => {
         { routeFamily: DECISION, req: request({ claim: ORG }), userId: 'approver-1', expects: shadow.EXPECTS_ROW },
         async () => { shadow.observeAttendanceSessionOrgShadowRowV1(recorder, rowOrg) },
       )
+      await recorder.whenIdleForTesting()
     }
-    await recorder.whenIdleForTesting()
     await recorder.flush()
-    expect(fake.tally(DECISION)).toMatchObject({ attempted: 2, started: 2, written: 2 })
+    const tally = fake.tally(DECISION)
+    expect(tally).toMatchObject({ attempted: 2, started: 2, written: 1, duplicate: 1, failed: 0, abandoned: 0 })
+    expect(tally.startedEqualsSettledPlusInFlight).toBe(true)
     expect([...fake.samples.values()].map((row) => row.row_org_membership)).toEqual(['non_member'])
+    // the insert asks for its row back, so an absorbed conflict is told apart from an inserted row
+    expect(shadow.INSERT_SAMPLE_SQL).toMatch(/ON CONFLICT \(day, route_family, user_id, fingerprint, row_org_membership, subject_membership\) DO NOTHING\s+RETURNING true AS inserted$/)
+  })
+
+  it('H9: the subject relation includes the claim: a subject in A and C, one actor under claims A and B, in either order, records member and non_member', async () => {
+    for (const order of [[ORG, OTHER], [OTHER, ORG]]) {
+      const fake = createFakeDb({ memberships: { 'creator-1': [ORG, OTHER], 'subject-9': [ORG, THIRD] } })
+      const recorder = await calibratedRecorder(fake)
+      for (const claim of order) {
+        await shadow.runAttendanceSessionOrgShadowSlotV1(
+          recorder,
+          { routeFamily: CREATE, req: request({ claim }), userId: 'creator-1', expects: shadow.EXPECTS_DERIVATION },
+          async () => {
+            // the subject's own org is THIRD: different from either claim
+            shadow.observeAttendanceSessionOrgShadowDerivationV1(recorder, { orgId: THIRD, subjectUserId: 'subject-9' })
+          },
+        )
+        await recorder.whenIdleForTesting()
+      }
+      await recorder.flush()
+      expect(fake.tally(CREATE), order.join(',')).toMatchObject({ attempted: 2, started: 2, deduped: 0, written: 2 })
+      const rows = [...fake.samples.values()]
+      // both requests have one fingerprint; only the subject's membership in the claim differs
+      expect(new Set(rows.map((row) => row.fingerprint)).size).toBe(1)
+      expect(rows.map((row) => row.subject_membership).sort(), order.join(',')).toEqual(['member', 'non_member'])
+      expect(JSON.stringify(rows)).not.toContain(OTHER)
+      expect(JSON.stringify(rows)).not.toContain(THIRD)
+    }
   })
 })
 
@@ -366,7 +517,7 @@ describe('recorder: flush path and run marker heartbeat', () => {
     recorder.start()
     await vi.advanceTimersByTimeAsync(0)
     expect(fake.runs.size).toBe(1)
-    expect([...fake.runs.values()][0]).toMatchObject({ run_id: recorder.runId, flush_count: 1 })
+    expect([...fake.runs.values()][0]).toMatchObject({ run_id: recorder.runId, flush_count: 1, beats_missed: 0 })
     await vi.advanceTimersByTimeAsync(60_000)
     expect([...fake.runs.values()][0].flush_count).toBe(2)
     // an idle beat still updates the heartbeat (no increments: no sequence read, no upsert)
@@ -384,17 +535,17 @@ describe('recorder: flush path and run marker heartbeat', () => {
     const fake = createFakeDb({ failWhen: (s) => failCounters && s.sql === shadow.UPSERT_COUNTERS_SQL })
     const logger = { warn: vi.fn() }
     const recorder = await calibratedRecorder(fake, { logger }) // run marker exists, flush_count 1
-    recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u1', legacyOrgId: ORG })
+    trivial(recorder, 'u1')
     failCounters = true
     expect(await recorder.flush()).toEqual({ ok: false })
     expect([...fake.runs.values()][0].flush_count).toBe(1) // the heartbeat did not advance
     expect(fake.counters.size).toBe(0)
-    expect(recorder.snapshotForTesting().inDoubtSeq).toBe(1) // the batch is kept with its sequence
+    expect(recorder.snapshotForTesting()).toMatchObject({ inDoubtSeq: 1, beatsMissed: 1 }) // the batch is kept with its sequence
     expect(logger.warn).toHaveBeenCalledTimes(1)
     expect(logger.warn).toHaveBeenCalledWith('Attendance session-org shadow flush failed; increments kept for the next beat', { code: '42P01' })
     failCounters = false
     expect(await recorder.flush()).toEqual({ ok: true })
-    expect([...fake.runs.values()][0].flush_count).toBe(2)
+    expect([...fake.runs.values()][0]).toMatchObject({ flush_count: 2, beats_missed: 1 })
     expect(fake.tally(FAMILY)).toMatchObject({ attempted: 1, trivial: 1 })
     // the statements of one successful beat, in order, inside one transaction
     expect(fake.transactions.at(-1)!.statements.map((s) => s.sql)).toEqual([
@@ -410,13 +561,13 @@ describe('recorder: flush path and run marker heartbeat', () => {
     let loseAck = false
     const fake = createFakeDb({ lostAckWhen: () => loseAck })
     const recorder = await calibratedRecorder(fake)
-    recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u1', legacyOrgId: ORG })
+    trivial(recorder, 'u1')
     loseAck = true
     expect(await recorder.flush()).toEqual({ ok: false }) // committed, but the caller saw an error
     loseAck = false
     expect(fake.tally(FAMILY)).toMatchObject({ attempted: 1, trivial: 1 })
     // new increments wait: the kept batch is retried alone
-    recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u2', legacyOrgId: ORG })
+    trivial(recorder, 'u2')
     expect(await recorder.flush()).toEqual({ ok: true })
     expect(fake.tally(FAMILY)).toMatchObject({ attempted: 1, trivial: 1 })
     const retry = fake.transactions.at(-1)!.statements.map((s) => s.sql)
@@ -428,16 +579,16 @@ describe('recorder: flush path and run marker heartbeat', () => {
     expect([...fake.runs.values()][0].last_applied_seq).toBe(2)
   })
 
-  it('the heartbeat carries the in-flight count frozen with its batch, not one read while the flush waited', async () => {
+  it('the heartbeat carries the in-flight counts frozen with its batch, per day and family, not ones read while the flush waited', async () => {
     let gate = false
     const fake = createFakeDb({ holdSamples: true, memberships: { u1: [ORG] }, gateWhen: (s) => gate && s.sql === shadow.LAST_APPLIED_SEQ_SQL })
     const recorder = await calibratedRecorder(fake)
-    recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId: 'u1', legacyOrgId: 'default' })
-    await flushMicrotasks()
+    nonTrivial(recorder, 'u1')
+    await until(() => fake.heldCount() === 1, 'sample held')
     expect(recorder.snapshotForTesting().inFlight).toBe(1)
     gate = true
     const flushing = recorder.flush() // freezes { attempted, started } with in-flight 1, then waits
-    await flushMicrotasks()
+    await until(() => fake.gateCount() === 1, 'beat gated')
     gate = false
     fake.releaseSamples()
     await recorder.whenIdleForTesting() // the sample settles while the flush waits
@@ -445,19 +596,21 @@ describe('recorder: flush path and run marker heartbeat', () => {
     fake.releaseGate()
     expect(await flushing).toEqual({ ok: true })
     // the committed batch says started 1, settled 0, and its heartbeat says 1 in flight: consistent
-    expect(fake.tally(FAMILY)).toMatchObject({ started: 1, written: 0 })
-    expect([...fake.runs.values()][0].samples_in_flight).toBe(1)
+    const day = recorder.dayKeyNow()
+    expect(fake.tally(FAMILY)).toMatchObject({ started: 1, written: 0, inFlight: 1 })
+    expect(fake.tally(FAMILY).startedEqualsSettledPlusInFlight).toBe(true)
+    expect([...fake.runs.values()][0]).toMatchObject({ samples_in_flight: 1, samples_in_flight_keys: [{ day, route_family: FAMILY, count: 1 }] })
     expect(await recorder.flush()).toEqual({ ok: true })
-    expect(fake.tally(FAMILY)).toMatchObject({ started: 1, written: 1 })
-    expect([...fake.runs.values()][0].samples_in_flight).toBe(0)
+    expect(fake.tally(FAMILY)).toMatchObject({ started: 1, written: 1, inFlight: 0 })
+    expect([...fake.runs.values()][0]).toMatchObject({ samples_in_flight: 0, samples_in_flight_keys: [] })
   })
 
   it('counter rows go out in key order, and the upsert keeps that order (no lock-order deadlock between processes)', async () => {
     const fake = createFakeDb()
     const recorder = await calibratedRecorder(fake)
     for (const family of ['POST /z', 'POST /m', 'POST /a']) {
-      recorder.observeRoute({ routeFamily: family, req: request(), userId: 'u1', legacyOrgId: 'default' })
-      recorder.observeRoute({ routeFamily: family, req: request({ claim: ORG }), userId: 'u1', legacyOrgId: ORG })
+      nonTrivial(recorder, 'u1', family)
+      trivial(recorder, 'u1', family)
     }
     await recorder.whenIdleForTesting()
     await recorder.flush()
@@ -476,13 +629,15 @@ describe('recorder: flush path and run marker heartbeat', () => {
     expect(shadow.UPSERT_COUNTERS_SQL).toMatch(/ORDER BY d\.day COLLATE "C", d\.route_family COLLATE "C", d\.fingerprint COLLATE "C", d\.outcome COLLATE "C"\s+ON CONFLICT/)
   })
 
-  it('a flush that throws before its first statement neither rejects nor wedges later flushes', async () => {
+  it('a flush that throws before its first statement neither rejects nor wedges later flushes, and frees its connection slot', async () => {
     const throwingDb = { transaction: vi.fn(() => { throw Object.assign(new Error('pool closed'), { code: '57P01' }) }), poolHeadroom: () => AMPLE }
     const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: throwingDb, logger: { warn: vi.fn() } })
-    recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u1', legacyOrgId: ORG })
+    trivial(recorder, 'u1')
     await expect(recorder.flush()).resolves.toEqual({ ok: false })
     await expect(recorder.flush()).resolves.toEqual({ ok: false })
     expect(throwingDb.transaction).toHaveBeenCalledTimes(2)
+    expect(inUse().flushes).toBe(0)
+    expect(recorder.snapshotForTesting().beatsMissed).toBe(2)
   })
 
   it('day keys: increments carry the UTC day they happened on, and the day follows the database clock', async () => {
@@ -490,9 +645,9 @@ describe('recorder: flush path and run marker heartbeat', () => {
     const fake = createFakeDb({ now: () => localNow })
     const recorder = await calibratedRecorder(fake, { now: () => localNow })
     localNow = Date.parse('2026-12-06T23:59:59.900Z')
-    recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u1', legacyOrgId: ORG })
+    trivial(recorder, 'u1')
     localNow = Date.parse('2026-12-07T00:00:00.100Z')
-    recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u1', legacyOrgId: ORG })
+    trivial(recorder, 'u1')
     await recorder.flush() // one late flush, two days
     expect(fake.tally(FAMILY, '2026-12-06')).toMatchObject({ attempted: 1, trivial: 1 })
     expect(fake.tally(FAMILY, '2026-12-07')).toMatchObject({ attempted: 1, trivial: 1 })
@@ -510,12 +665,14 @@ describe('recorder: flush path and run marker heartbeat', () => {
     let localNow = Date.parse('2026-12-06T23:59:59.900Z')
     const fake = createFakeDb({ now: () => localNow, dbClockOffsetMs: 600, memberships: { u2: [ORG] } })
     const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, now: () => localNow })
-    recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u1', legacyOrgId: ORG })
-    recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId: 'u2', legacyOrgId: 'default' })
+    trivial(recorder, 'u1')
+    nonTrivial(recorder, 'u2')
     shadow.observeAttendanceSessionOrgShadowRowV1(recorder, OTHER) // a point with no slot waits too
     expect(recorder.snapshotForTesting()).toMatchObject({ calibrated: false, pending: 3, deltas: [], inFlight: 0 })
     expect(await recorder.flush()).toEqual({ ok: true }) // the first answer: offset +600 ms
     expect(recorder.snapshotForTesting()).toMatchObject({ calibrated: true, pending: 0 })
+    // the first beat's coverage ends where the oldest waiting request began: it was not durable yet
+    expect([...fake.runs.values()][0].drained_ms).toBe(Date.parse('2026-12-06T23:59:59.900Z') + 600)
     await recorder.whenIdleForTesting()
     localNow += 1000
     expect(await recorder.flush()).toEqual({ ok: true })
@@ -523,25 +680,26 @@ describe('recorder: flush path and run marker heartbeat', () => {
     expect(fake.tally(FAMILY, '2026-12-07')).toMatchObject({ attempted: 2, trivial: 1, started: 1, written: 1 })
     expect(fake.rowsFor('2026-12-07', shadow.ROUTE_FAMILY_NO_SLOT).map((row) => row.count)).toEqual([1])
     expect([...fake.samples.values()].map((row) => row.day)).toEqual(['2026-12-07'])
+    expect([...fake.runs.values()][0].drained_ms).toBe(localNow + 600)
   })
 
-  it('past the pending capacity, requests are counted without a sample; a range across the calibrated midnight marks both days', async () => {
+  it('past the pending capacity, requests are counted without a sample; a bucket across the calibrated midnight marks both days', async () => {
     let localNow = Date.parse('2026-12-06T23:59:59.000Z')
     const fake = createFakeDb({ now: () => localNow, dbClockOffsetMs: 500 })
     const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, now: () => localNow, pendingCapacity: 1 })
-    recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId: 'u0', legacyOrgId: 'default' }) // pending
+    nonTrivial(recorder, 'u0') // pending
     for (const [at, userId] of [[0, 'u1'], [200, 'u2'], [800, 'u3']] as Array<[number, string]>) {
       localNow = Date.parse('2026-12-06T23:59:59.000Z') + at
-      recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId, legacyOrgId: 'default' }) // overflow, non-trivial
+      nonTrivial(recorder, userId) // overflow, non-trivial
     }
-    recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u4', legacyOrgId: ORG }) // overflow, trivial
+    trivial(recorder, 'u4') // overflow, trivial
     expect(recorder.snapshotForTesting()).toMatchObject({ pending: 1, overflow: 4 })
     expect(await recorder.flush()).toEqual({ ok: true })
     await recorder.whenIdleForTesting()
     expect(await recorder.flush()).toEqual({ ok: true })
     const early = fake.tally(FAMILY, '2026-12-06')
     const late = fake.tally(FAMILY, '2026-12-07')
-    // 23:59:59.000 + 500 ms stays on the 6th; 23:59:59.800 + 500 ms is on the 7th: the overflow range
+    // 23:59:59.000 + 500 ms stays on the 6th; 23:59:59.800 + 500 ms is on the 7th: the overflow bucket
     // straddles the calibrated midnight, so each day carries a dropped count
     expect(early.dropped).toBeGreaterThanOrEqual(1)
     expect(late.dropped).toBeGreaterThanOrEqual(1)
@@ -551,12 +709,33 @@ describe('recorder: flush path and run marker heartbeat', () => {
     expect(early.started + late.started).toBe(1)
   })
 
+  it('H5: overflow keeps one bucket per local UTC day, so drops on three dates before calibration land on their own dates exactly', async () => {
+    let localNow = Date.parse('2026-12-04T12:00:00.000Z')
+    const fake = createFakeDb({ now: () => localNow, dbClockOffsetMs: 500 })
+    const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, now: () => localNow, pendingCapacity: 0 })
+    const plan: Array<[string, number]> = [['2026-12-04T12:00:00.000Z', 2], ['2026-12-05T12:00:00.000Z', 1], ['2026-12-06T12:00:00.000Z', 3]]
+    for (const [at, count] of plan) {
+      localNow = Date.parse(at)
+      for (let i = 0; i < count; i += 1) nonTrivial(recorder, `u${i}`)
+    }
+    expect(recorder.snapshotForTesting()).toMatchObject({ pending: 0, overflow: 6, overflowBuckets: 3 })
+    localNow = Date.parse('2026-12-06T12:00:01.000Z')
+    expect(await recorder.flush()).toEqual({ ok: true }) // calibrates, then settles the buckets
+    // the drops waited in memory: the first beat's coverage ends at the oldest of them
+    expect([...fake.runs.values()][0].drained_ms).toBe(Date.parse('2026-12-04T12:00:00.000Z') + 500)
+    expect(await recorder.flush()).toEqual({ ok: true })
+    expect([...fake.runs.values()][0].drained_ms).toBe(Date.parse('2026-12-06T12:00:01.000Z') + 500)
+    expect(fake.tally(FAMILY, '2026-12-04')).toMatchObject({ attempted: 2, dropped: 2 })
+    expect(fake.tally(FAMILY, '2026-12-05')).toMatchObject({ attempted: 1, dropped: 1 })
+    expect(fake.tally(FAMILY, '2026-12-06')).toMatchObject({ attempted: 3, dropped: 3 })
+  })
+
   it('stop() makes one final flush after any flush in progress, clears the timer and leaves the active set', async () => {
     vi.useFakeTimers()
     const fake = createFakeDb()
     const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, flushIntervalMs: 60_000 })
     recorder.start()
-    recorder.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u1', legacyOrgId: ORG })
+    trivial(recorder, 'u1')
     expect(shadow.getActiveSessionOrgShadowRecordersForTestingV1()).toContain(recorder)
     await recorder.stop({ flush: true })
     expect(shadow.getActiveSessionOrgShadowRecordersForTestingV1()).not.toContain(recorder)
@@ -567,15 +746,138 @@ describe('recorder: flush path and run marker heartbeat', () => {
     expect([...fake.runs.values()][0].flush_count).toBe(beats)
     // a recorder that never started has no run marker to beat and discards its memory
     const unstarted = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db })
-    unstarted.observeRoute({ routeFamily: FAMILY, req: request({ claim: ORG }), userId: 'u1', legacyOrgId: ORG })
+    trivial(unstarted, 'u1')
     const before = fake.transactions.length
     await unstarted.stop({ flush: true })
     expect(fake.transactions.length).toBe(before)
   })
 })
 
+describe('coverage: drained time, start gap and missed beats (H2)', () => {
+  const T0 = Date.parse('2026-12-06T10:00:00.000Z')
+
+  it('H2(a,d) retry, then crash: a replay keeps its batch\'s coverage point, so newer increments still in memory stay uncovered', async () => {
+    let clock = T0
+    let failBeat = false
+    const fake = createFakeDb({ now: () => clock, failWhen: (s) => failBeat && s.sql === shadow.HEARTBEAT_SQL })
+    const recorder = await calibratedRecorder(fake, { now: () => clock }) // activation and first beat at T0
+    clock = T0 + 1_000
+    trivial(recorder, 'u1') // A
+    clock = T0 + F
+    failBeat = true
+    expect(await recorder.flush()).toEqual({ ok: false }) // A frozen at T0+60 s, then the beat failed: kept
+    failBeat = false
+    expect(recorder.snapshotForTesting()).toMatchObject({ inDoubtSeq: 1, beatsMissed: 1 })
+    clock = T0 + 2 * F
+    trivial(recorder, 'u2') // B, after the kept batch was frozen
+    expect(await recorder.flush()).toEqual({ ok: true }) // the kept batch, replayed alone
+    const run = [...fake.runs.values()][0]
+    expect(run).toMatchObject({ last_flush_ms: T0 + 2 * F, drained_ms: T0 + F, beats_missed: 1, last_applied_seq: 1 })
+    expect(fake.tally(FAMILY)).toMatchObject({ attempted: 1, trivial: 1 }) // A is durable, B is not
+    // the process dies here, so B never lands. No successor: the span from drained_through is uncertain
+    const lone = shadow.evaluateAttendanceSessionOrgShadowRunsV1(fake.evalRuns(), T0 + 10 * F)
+    expect(lone.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06'] })
+    expect(lone.lossByDay).toEqual({})
+    expect(lone.ineligibleDays).toEqual(['2026-12-06'])
+    // with a successor, the loss runs from drained_through, so it covers B
+    const next = { runId: 'next', startedAtMs: T0 + 5 * F, firstFlushAtMs: T0 + 5 * F, lastFlushAtMs: T0 + 9 * F, drainedThroughMs: T0 + 9 * F, beatsMissed: 0, flushIntervalMs: F }
+    const followed = shadow.evaluateAttendanceSessionOrgShadowRunsV1([...fake.evalRuns(), next], T0 + 10 * F)
+    expect(followed.runs.find((r: any) => r.runId === run.run_id)).toMatchObject({ basis: 'successor_gap', lossMs: 4 * F, lossDay: '2026-12-06' })
+  })
+
+  it('H2(c,d) N skipped beats, then a durable beat, then a kill with no successor: the run is uncertain and its days ineligible, no interval charged', async () => {
+    let clock = T0
+    let headroom: unknown = AMPLE
+    const fake = createFakeDb({ now: () => clock, headroom: () => headroom })
+    const recorder = await calibratedRecorder(fake, { now: () => clock })
+    trivial(recorder, 'u1')
+    headroom = NO_HEADROOM
+    for (let i = 1; i <= 3; i += 1) {
+      clock = T0 + i * F
+      expect(await recorder.flush()).toEqual({ ok: false, skipped: 'pool' })
+    }
+    expect(recorder.snapshotForTesting().beatsMissed).toBe(3)
+    headroom = AMPLE
+    clock = T0 + 4 * F
+    expect(await recorder.flush()).toEqual({ ok: true })
+    expect([...fake.runs.values()][0]).toMatchObject({ beats_missed: 3, last_flush_ms: T0 + 4 * F, drained_ms: T0 + 4 * F })
+    // killed here, no successor
+    const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1(fake.evalRuns(), T0 + 10 * F)
+    expect(result.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06'] })
+    expect(result.lossByDay).toEqual({})
+  })
+
+  it('H2(c): a timer beat that finds the previous beat still running is a missed beat, written by the next durable beat', async () => {
+    let holdBeat = false
+    const fake = createFakeDb({ gateWhen: (s) => holdBeat && s.sql === shadow.HEARTBEAT_SQL })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, flushIntervalMs: F })
+    recorder.start()
+    await vi.advanceTimersByTimeAsync(0) // the first beat lands
+    expect(fake.runs.size).toBe(1)
+    holdBeat = true
+    await vi.advanceTimersByTimeAsync(F) // the second beat starts and waits at its heartbeat
+    await until(() => fake.gateCount() === 1, 'the second beat waits')
+    expect(recorder.snapshotForTesting().beatsMissed).toBe(0)
+    await vi.advanceTimersByTimeAsync(F) // the third finds it still running
+    expect(recorder.snapshotForTesting().beatsMissed).toBe(1)
+    holdBeat = false
+    fake.releaseGate()
+    await until(() => inUse().flushes === 0, 'the held beat ends')
+    // the held beat sent its parameters before the third beat came; the fourth writes the miss
+    expect([...fake.runs.values()][0]).toMatchObject({ flush_count: 2, beats_missed: 0 })
+    await vi.advanceTimersByTimeAsync(F)
+    expect([...fake.runs.values()][0]).toMatchObject({ flush_count: 3, beats_missed: 1 })
+    await recorder.stop({ flush: false })
+  })
+
+  it('known limit: beats skipped after the last durable beat leave no trace, so a kill then is charged as one interval', async () => {
+    let clock = T0
+    let headroom: unknown = AMPLE
+    const fake = createFakeDb({ now: () => clock, headroom: () => headroom })
+    const recorder = await calibratedRecorder(fake, { now: () => clock })
+    headroom = NO_HEADROOM
+    for (let i = 1; i <= 3; i += 1) {
+      clock = T0 + i * F
+      expect(await recorder.flush()).toEqual({ ok: false, skipped: 'pool' })
+    }
+    // the recorder knew, the database does not
+    expect(recorder.snapshotForTesting().beatsMissed).toBe(3)
+    expect([...fake.runs.values()][0].beats_missed).toBe(0)
+    const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1(fake.evalRuns(), T0 + 10 * F)
+    expect(result.runs[0]).toMatchObject({ ended: true, basis: 'one_interval', lossMs: F })
+  })
+
+  it('H2(b,d) first beat skipped, then a later admission: started_at is the activation, and the start gap is charged', async () => {
+    let clock = T0
+    let headroom: unknown = NO_HEADROOM
+    const fake = createFakeDb({ now: () => clock, headroom: () => headroom })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, now: () => clock, flushIntervalMs: F })
+    recorder.start() // the first beat: no headroom, skipped
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fake.runs.size).toBe(0)
+    expect(recorder.snapshotForTesting()).toMatchObject({ beatsMissed: 1, calibrated: false })
+    clock = T0 + 5_000
+    trivial(recorder, 'u1') // waits for its day
+    headroom = AMPLE
+    clock = T0 + F
+    await vi.advanceTimersByTimeAsync(F) // the second beat is admitted
+    const run = [...fake.runs.values()][0]
+    expect(run).toMatchObject({ started_ms: T0, first_flush_ms: T0 + F, last_flush_ms: T0 + F, drained_ms: T0 + 5_000, beats_missed: 1 })
+    const alive = shadow.evaluateAttendanceSessionOrgShadowRunsV1(fake.evalRuns(), T0 + F + 1)
+    expect(alive.runs[0]).toMatchObject({ ended: false, startLossMs: F, startLossDay: '2026-12-06' })
+    expect(alive.lossByDay).toEqual({ '2026-12-06': F })
+    clock = T0 + 2 * F
+    await vi.advanceTimersByTimeAsync(F)
+    expect(fake.tally(FAMILY)).toMatchObject({ attempted: 1, trivial: 1 })
+    expect([...fake.runs.values()][0]).toMatchObject({ started_ms: T0, first_flush_ms: T0 + F, drained_ms: T0 + 2 * F })
+    await recorder.stop({ flush: false })
+  })
+})
+
 describe('pool safety: shadow work never waits for a connection behind business work', () => {
-  it('headroom: no waiter, and POOL_RESERVE_CONNECTIONS spare after taking one; anything unreadable is no', () => {
+  it('headroom: no waiter, and POOL_RESERVE_CONNECTIONS spare after taking one; anything missing or unreadable is no', () => {
     const has = shadow.hasAttendanceSessionOrgShadowPoolHeadroomV1
     expect(shadow.POOL_RESERVE_CONNECTIONS).toBe(2)
     expect(has({ total: 1, idle: 1, waiting: 0, max: 20 })).toBe(true)
@@ -588,6 +890,13 @@ describe('pool safety: shadow work never waits for a connection behind business 
     expect(has(null)).toBe(false)
     expect(has(undefined)).toBe(false)
     expect(has({ total: '1', idle: 1, waiting: 0, max: 20 })).toBe(false)
+    // H7(a): a missing or null counter is never read as 0
+    expect(has({ total: 1, idle: 1, max: 20 })).toBe(false)
+    expect(has({ total: 1, idle: 1, waiting: null, max: 20 })).toBe(false)
+    expect(has({ idle: 5, waiting: 0, max: 20 })).toBe(false)
+    expect(has({ total: null, idle: 5, waiting: 0, max: 20 })).toBe(false)
+    expect(has({ total: 1, waiting: 0, max: 20 })).toBe(false)
+    expect(has({ total: 1, idle: Number.NaN, waiting: 0, max: 20 })).toBe(false)
   })
 
   it('without headroom a sample is dropped (not remembered) and a beat is skipped with its increments kept; no transaction opens', async () => {
@@ -595,18 +904,18 @@ describe('pool safety: shadow work never waits for a connection behind business 
     const fake = createFakeDb({ headroom: () => headroom, memberships: { u1: [ORG] } })
     const recorder = await calibratedRecorder(fake)
     const opened = fake.db.transaction.mock.calls.length
-    headroom = { total: 20, idle: 0, waiting: 3, max: 20 }
-    recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId: 'u1', legacyOrgId: 'default' })
+    headroom = NO_HEADROOM
+    nonTrivial(recorder, 'u1')
     expect(await recorder.flush()).toEqual({ ok: false, skipped: 'pool' })
     expect(fake.db.transaction.mock.calls.length).toBe(opened)
     expect(recorder.snapshotForTesting().deltas.map((d: any) => d.outcome).sort()).toEqual(['attempted', 'dropped'])
-    expect(recorder.snapshotForTesting().inDoubtSeq).toBeNull()
+    expect(recorder.snapshotForTesting()).toMatchObject({ inDoubtSeq: null, beatsMissed: 1 })
     headroom = AMPLE
-    recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId: 'u1', legacyOrgId: 'default' }) // not remembered: started now
+    nonTrivial(recorder, 'u1') // not remembered: started now
     await recorder.whenIdleForTesting()
     expect(await recorder.flush()).toEqual({ ok: true })
     expect(fake.tally(FAMILY)).toMatchObject({ attempted: 2, dropped: 1, started: 1, written: 1 })
-    expect([...fake.runs.values()][0].last_applied_seq).toBe(1)
+    expect([...fake.runs.values()][0]).toMatchObject({ last_applied_seq: 1, beats_missed: 1 })
   })
 
   it('without the core accessor nothing is opened at all (fail closed)', async () => {
@@ -617,7 +926,44 @@ describe('pool safety: shadow work never waits for a connection behind business 
     expect(fake.db.transaction).not.toHaveBeenCalled()
   })
 
-  // A pool of four: connect() hands out a connection while fewer than four are out, otherwise queues.
+  it('H7(b): at most two shadow connections at once in the process, samples and beats combined, whatever the headroom; the beat keeps its own', async () => {
+    let gateOnce = false
+    const fake = createFakeDb({
+      holdSamples: true,
+      memberships: { u1: [ORG], u2: [ORG] },
+      gateWhen: (s) => {
+        if (gateOnce && s.sql === shadow.HEARTBEAT_SQL) {
+          gateOnce = false
+          return true
+        }
+        return false
+      },
+    })
+    const first = await calibratedRecorder(fake)
+    const second = await calibratedRecorder(fake) // e.g. a reactivation overlapping the old recorder
+    nonTrivial(first, 'u1')
+    await until(() => fake.heldCount() === 1, 'sample held')
+    expect(inUse()).toEqual({ samples: 1, flushes: 0 })
+    nonTrivial(second, 'u2') // second has no sample of its own, but the process has one: dropped
+    expect(second.snapshotForTesting().deltas.map((d: any) => d.outcome).sort()).toEqual(['attempted', 'dropped'])
+    // a sample in flight does not stop the beat: the beat has its own connection
+    gateOnce = true
+    const beat = first.flush()
+    await until(() => fake.gateCount() === 1, 'beat gated')
+    expect(inUse()).toEqual({ samples: 1, flushes: 1 })
+    // a second beat would be a third connection: skipped, counted as missed
+    expect(await second.flush()).toEqual({ ok: false, skipped: 'cap' })
+    expect(second.snapshotForTesting().beatsMissed).toBe(1)
+    fake.releaseGate()
+    expect(await beat).toEqual({ ok: true })
+    fake.releaseSamples()
+    await first.whenIdleForTesting()
+    expect(inUse()).toEqual({ samples: 0, flushes: 0 })
+    expect(await second.flush()).toEqual({ ok: true })
+    expect(fake.open.max).toBe(2)
+  })
+
+  // A pool of `max`: connect() hands out a connection while fewer than `max` are out, otherwise queues.
   // Shadow statements on a locked table wait until the transaction's lock_timeout, if it set one.
   function lockedTablePool(max: number) {
     let busy = 0
@@ -665,14 +1011,21 @@ describe('pool safety: shadow work never waits for a connection behind business 
   }
 
   it('with a shadow table locked, business checkouts are not delayed: shadow takes at most what leaves the reserve free', async () => {
+    // a pool of three with one business transaction running leaves no headroom: nothing is opened
+    const small = lockedTablePool(3)
+    const blocked = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: small.db, sampleWatchMs: 60_000 })
+    blocked.calibrated = true // calibration is not under test here; the offset stays zero
+    await small.connect('business-0')
+    nonTrivial(blocked, 'u1')
+    await flushMicrotasks()
+    expect(small.events).not.toContain('got:shadow')
+
     const pool = lockedTablePool(4)
-    const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: pool.db, sampleCap: 8, sampleWatchMs: 60_000 })
-    recorder.calibrated = true // calibration is not under test here; the offset stays zero
+    const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: pool.db, sampleWatchMs: 60_000 })
+    recorder.calibrated = true
     vi.useFakeTimers()
     await pool.connect('business-0') // one business transaction already running
-    for (const userId of ['u1', 'u2', 'u3', 'u4', 'u5']) {
-      recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId, legacyOrgId: 'default' })
-    }
+    for (const userId of ['u1', 'u2', 'u3', 'u4', 'u5']) nonTrivial(recorder, userId)
     await flushMicrotasks()
     expect(pool.events.filter((event) => event === 'got:shadow')).toHaveLength(1) // 4 - 1 business - 1 shadow = 2 = reserve
     expect(recorder.snapshotForTesting().deltas.filter((d: any) => d.outcome === 'dropped').map((d: any) => d.count)).toEqual([4])
@@ -703,17 +1056,25 @@ describe('pool safety: shadow work never waits for a connection behind business 
       void pool.connect('business-2')
       void pool.connect('business-3')
     })
-    recorder.observeRoute({ routeFamily: FAMILY, req: request(), userId: 'u1', legacyOrgId: 'default' })
+    nonTrivial(recorder, 'u1')
     await flushMicrotasks()
     // the shadow transaction got its connection in the same step as its check, never queued
     expect(pool.events.slice(0, 2)).toEqual(['got:business-0', 'got:shadow'])
     expect(pool.events).not.toContain('queued:shadow')
     await vi.advanceTimersByTimeAsync(shadow.LOCK_TIMEOUT_MS)
   })
+
+  it('H7(c): the documented hold bound counts statements, not the transaction', () => {
+    expect(shadow.STATEMENT_TIMEOUT_MS).toBe(4000)
+    expect(shadow.LOCK_TIMEOUT_MS).toBe(1000)
+    const source = require('node:fs').readFileSync(require.resolve('../../../../plugins/plugin-attendance/lib/attendance-session-org-shadow.cjs'), 'utf8') as string
+    expect(source).toContain('4 x STATEMENT_TIMEOUT_MS =\n// 16 s of bounded statement time')
+    expect(source).not.toContain('for at most LOCK_TIMEOUT_MS')
+  })
 })
 
 describe('mode off: every entry point is inert without a recorder', () => {
-  it('slot runner and request scope are exactly fn(); observers do nothing; boundary and adapters are returned as is', () => {
+  it('slot runner and request scope are exactly fn(); observers do nothing; boundary, adapters and config are returned as is', () => {
     // a plain function, not vi.fn: a spy re-wraps a returned promise, and identity is the point here
     const sentinel = Promise.resolve('execute-result')
     let calls = 0
@@ -733,6 +1094,10 @@ describe('mode off: every entry point is inert without a recorder', () => {
     expect(shadow.wrapAttendanceRequestBoundaryForSessionOrgShadowV1(null, {})).toBeNull()
     const adapters = { request_decision: { prepareIdentity: vi.fn(), prepare: vi.fn() } }
     expect(shadow.wrapAttendanceRequestAdaptersForSessionOrgShadowV1(adapters, null)).toBe(adapters)
+    // the core's boundary config: exactly { adapters }, the adapters object itself, no attempt hook
+    const config = shadow.attendanceRequestBoundaryConfigForSessionOrgShadowV1(adapters, null)
+    expect(Object.keys(config)).toEqual(['adapters'])
+    expect(config.adapters).toBe(adapters)
     expect(shadow.getActiveSessionOrgShadowRecordersForTestingV1()).toEqual([])
   })
 })
@@ -773,6 +1138,7 @@ describe('in-transaction observation: the slot carrier', () => {
     currentRecorder = await calibratedRecorder(fake)
     const wrapped = shadow.wrapAttendanceRequestBoundaryForSessionOrgShadowV1(fakeBoundary([OTHER]).boundary, currentRecorder)
     await decide(currentRecorder, wrapped, ORG)
+    await currentRecorder.whenIdleForTesting()
     const refusing = shadow.wrapAttendanceRequestBoundaryForSessionOrgShadowV1(fakeBoundary([OTHER], { failLast: true }).boundary, currentRecorder)
     await expect(decide(currentRecorder, refusing, ORG)).rejects.toMatchObject({ status: 403 })
     await currentRecorder.whenIdleForTesting()
@@ -782,7 +1148,8 @@ describe('in-transaction observation: the slot carrier', () => {
       { claim: 'present', selector: 'absent', legacy: 'na', proposed: 'not_found', row: 'different', derivation: 'na', txn: 'commit' },
       { claim: 'present', selector: 'absent', legacy: 'na', proposed: 'not_found', row: 'different', derivation: 'na', txn: 'rollback' },
     ])
-    expect(fake.tally(DECISION)).toMatchObject({ attempted: 2, started: 2, written: 2 })
+    // two fingerprints (txn differs): two rows, though the membership word is the same
+    expect(fake.tally(DECISION)).toMatchObject({ attempted: 2, started: 2, written: 2, duplicate: 0 })
     const sample = [...fake.samples.values()][0]
     expect(sample).toMatchObject({ target_source: 'claim', row_org_membership: 'non_member', membership_bucket: '1' })
     expect(JSON.stringify([...fake.samples.values()])).not.toContain(OTHER)
@@ -827,6 +1194,33 @@ describe('in-transaction observation: the slot carrier', () => {
     await currentRecorder.flush()
     expect(fake.tally(DECISION)).toMatchObject({ attempted: 1, trivial: 0, started: 1 })
     expect(fake.rowsFor(null, DECISION).find((row) => row.outcome === 'started')!.categories).toMatchObject({ row: 'unreached', txn: 'commit' })
+  })
+
+  it('H4: the boundary config\'s attempt hook clears the slot before an attempt that fails before its body, so the result is never an earlier attempt\'s', async () => {
+    const fake = createFakeDb()
+    currentRecorder = await calibratedRecorder(fake)
+    const config = shadow.attendanceRequestBoundaryConfigForSessionOrgShadowV1({
+      request_decision: { prepareIdentity: async () => 'identity', prepare: async () => 'prepared', execute: async () => 'executed' },
+    }, currentRecorder)
+    expect(Object.keys(config).sort()).toEqual(['adapters', 'onTransactionAttemptStart'])
+    expect(config.adapters.request_decision.prepareIdentity.name).toBe('prepareIdentityAfterSessionOrgShadowAttemptReset')
+    // the core runner's order: the hook at the start of every attempt. Attempt 1 reaches the body
+    // (prepareIdentity, then the row fetch sees an equal row) and loses at COMMIT; attempt 2 fails at
+    // BEGIN, before its body: prepareIdentity never runs again
+    const boundary = {
+      async execute() {
+        config.onTransactionAttemptStart()
+        await config.adapters.request_decision.prepareIdentity()
+        shadow.observeAttendanceSessionOrgShadowRowV1(currentRecorder, ORG)
+        config.onTransactionAttemptStart()
+        throw Object.assign(new Error('terminating connection'), { code: '57P01' })
+      },
+    }
+    await expect(decide(currentRecorder, boundary, ORG)).rejects.toMatchObject({ code: '57P01' })
+    await currentRecorder.whenIdleForTesting()
+    await currentRecorder.flush()
+    expect(fake.tally(DECISION)).toMatchObject({ attempted: 1, trivial: 0, started: 1 })
+    expect(fake.rowsFor(null, DECISION).find((row) => row.outcome === 'started')!.categories).toMatchObject({ row: 'unreached', txn: 'rollback' })
   })
 
   it('the slot is cleared before the inner prepareIdentity runs, so a derivation it observes is kept', async () => {
@@ -886,10 +1280,9 @@ describe('in-transaction observation: the slot carrier', () => {
   it('the derivation point records the derived org or the refusal reason, last write wins', async () => {
     const fake = createFakeDb({ memberships: { 'creator-1': [ORG], 'subject-9': [OTHER] } })
     currentRecorder = await calibratedRecorder(fake)
-    const createFamily = 'POST /api/attendance/schedule-dispatch-requests'
     await shadow.runAttendanceSessionOrgShadowSlotV1(
       currentRecorder,
-      { routeFamily: createFamily, req: request({ claim: ORG }), userId: 'creator-1', expects: shadow.EXPECTS_DERIVATION },
+      { routeFamily: CREATE, req: request({ claim: ORG }), userId: 'creator-1', expects: shadow.EXPECTS_DERIVATION },
       async () => {
         // the pre-check derives ORG, the stamping call is refused for a subject outside the session org
         shadow.observeAttendanceSessionOrgShadowDerivationV1(currentRecorder, { orgId: ORG, subjectUserId: 'subject-9' })
@@ -987,9 +1380,11 @@ describe('sample rows (values-free)', () => {
 })
 
 describe('run loss evaluation (criterion 3)', () => {
-  const F = 60_000
   const T0 = Date.parse('2026-12-06T10:00:00.000Z')
-  const run = (runId: string, startedAtMs: number, lastFlushAtMs: number) => ({ runId, startedAtMs, lastFlushAtMs, flushIntervalMs: F })
+  // a run whose first beat landed at its start and whose every increment was drained at its last beat
+  const run = (runId: string, startedAtMs: number, lastFlushAtMs: number, extra: Record<string, number> = {}) => ({
+    runId, startedAtMs, firstFlushAtMs: startedAtMs, lastFlushAtMs, drainedThroughMs: lastFlushAtMs, beatsMissed: 0, flushIntervalMs: F, ...extra,
+  })
 
   it('a run beating within three intervals is alive; one silent for longer has ended', () => {
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([run('a', T0, T0 + 10 * F)], T0 + 13 * F)
@@ -1003,12 +1398,17 @@ describe('run loss evaluation (criterion 3)', () => {
     expect(result.runs[0]).toMatchObject({ ended: true, lossMs: F, basis: 'one_interval' })
   })
 
-  it('with a successor visible and nothing else beating, the loss is the real gap', () => {
+  it('the loss is counted from drained_through, not from the last beat: what the last beat left undrained is added', () => {
+    const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([run('a', T0, T0 + 10 * F, { drainedThroughMs: T0 + 8 * F })], T0 + 20 * F)
+    expect(result.runs[0]).toMatchObject({ ended: true, basis: 'one_interval', lossMs: 3 * F })
+  })
+
+  it('with a successor visible and nothing else beating, the loss is the real gap from drained_through', () => {
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
-      run('a', T0, T0 + 5 * F),
+      run('a', T0, T0 + 5 * F, { drainedThroughMs: T0 + 4 * F }),
       run('b', T0 + 5 * F + 7 * F, T0 + 30 * F),
     ], T0 + 31 * F)
-    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, lossMs: 7 * F, basis: 'successor_gap' })
+    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, lossMs: 8 * F, basis: 'successor_gap' })
     expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: false })
   })
 
@@ -1044,6 +1444,40 @@ describe('run loss evaluation (criterion 3)', () => {
     expect(tied.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, lossMs: F, basis: 'one_interval' })
   })
 
+  it('H3: two runs that started and last beat at T, a third started at T+1 ms: neither can claim it; each is charged its full interval', () => {
+    const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
+      run('a', T0, T0),
+      run('b', T0, T0),
+      run('c', T0 + 1, T0 + 30 * F),
+    ], T0 + 31 * F)
+    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, basis: 'one_interval', lossMs: F })
+    expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: true, basis: 'one_interval', lossMs: F })
+    expect(result.lossByDay).toEqual({ '2026-12-06': 2 * F })
+  })
+
+  it('H3: a run that missed beats and has no unique successor is uncertain: every day its span touches is ineligible, nothing charged', () => {
+    const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
+      run('a', T0, T0 + 5 * F, { beatsMissed: 2 }),
+      run('b', T0, T0 + 5 * F),
+      run('c', Date.parse('2026-12-08T09:00:00.000Z'), Date.parse('2026-12-08T09:30:00.000Z')),
+    ], Date.parse('2026-12-08T09:31:00.000Z'))
+    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({
+      ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06', '2026-12-07', '2026-12-08'],
+    })
+    expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: true, basis: 'one_interval', lossMs: F })
+    expect(result.ineligibleDays).toEqual(['2026-12-06', '2026-12-07', '2026-12-08'])
+    expect(result.lossByDay).toEqual({ '2026-12-06': F })
+  })
+
+  it('H2(b): the start gap, first beat minus start, is charged on the start\'s day, alive or ended', () => {
+    const late = run('late', T0, T0 + 10 * F, { firstFlushAtMs: T0 + 3 * F })
+    const alive = shadow.evaluateAttendanceSessionOrgShadowRunsV1([late], T0 + 11 * F)
+    expect(alive.runs[0]).toMatchObject({ ended: false, startLossMs: 3 * F, startLossDay: '2026-12-06' })
+    expect(alive.lossByDay).toEqual({ '2026-12-06': 3 * F })
+    const ended = shadow.evaluateAttendanceSessionOrgShadowRunsV1([late], T0 + 20 * F)
+    expect(ended.lossByDay).toEqual({ '2026-12-06': 4 * F })
+  })
+
   it('a gap across midnight is charged to the earlier day', () => {
     const lastBeat = Date.parse('2026-12-06T23:58:00.000Z')
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
@@ -1051,5 +1485,19 @@ describe('run loss evaluation (criterion 3)', () => {
       run('b', Date.parse('2026-12-07T00:05:00.000Z'), Date.parse('2026-12-07T06:00:00.000Z')),
     ], Date.parse('2026-12-07T06:00:30.000Z'))
     expect(result.lossByDay).toEqual({ '2026-12-06': 7 * F })
+  })
+
+  it('the in-flight counts of the runs\' last beats, per day and family, close the third identity', () => {
+    const rows = [
+      { samples_in_flight_keys: [{ day: '2026-12-06', route_family: FAMILY, count: 2 }, { day: '2026-12-06', route_family: DECISION, count: 1 }] },
+      { samples_in_flight_keys: JSON.stringify([{ day: '2026-12-06', route_family: FAMILY, count: 1 }]) },
+      { samples_in_flight_keys: null },
+    ]
+    expect(shadow.inFlightOfAttendanceSessionOrgShadowRunsV1(rows, '2026-12-06', FAMILY)).toBe(3)
+    expect(shadow.inFlightOfAttendanceSessionOrgShadowRunsV1(rows, '2026-12-07', FAMILY)).toBe(0)
+    const tally = shadow.tallyAttendanceSessionOrgShadowCountersV1([
+      { outcome: 'started', count: 5 }, { outcome: 'written', count: 1 }, { outcome: 'duplicate', count: 1 },
+    ], 3)
+    expect(tally).toMatchObject({ settled: 2, inFlight: 3, startedEqualsSettledPlusInFlight: true, unsettled: 3 })
   })
 })

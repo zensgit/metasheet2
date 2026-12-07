@@ -12,7 +12,14 @@
  *   - the core's no-session cancel-round entry reaches the same observation point without a slot: it
  *     is counted by operation kind and route variant, and writes no sample;
  *   - increments and the run-marker heartbeat commit in one transaction;
- *   - a batch whose COMMIT succeeded but whose acknowledgement was lost is not applied twice;
+ *   - a batch whose COMMIT succeeded but whose acknowledgement was lost is not applied twice, and its
+ *     replay does not move drained_through past what the batch covered (round 2, H2a);
+ *   - a recorder whose first beat is skipped keeps its activation as started_at; the gap to its first
+ *     durable beat is the start loss, and the skip is recorded in beats_missed (round 2, H2b, H2c);
+ *   - the heartbeat upsert itself: started_at and first_flush_at are written once, and drained_through,
+ *     beats_missed and last_applied_seq never move back (round 2, H2);
+ *   - a sample the samples table's unique index absorbs is counted as duplicate, not written (F5
+ *     ruling b): ON CONFLICT DO NOTHING ... RETURNING gives no row;
  *   - a locked shadow table holds a shadow connection for the lock timeout, not the statement timeout;
  *   - process death (criterion 3): a process killed after flushing leaves its counts and is found
  *     ended; one killed before its first interval is found by its first beat; with a visible
@@ -170,7 +177,10 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
   const runRows = async (runIds: string[]) => {
     const result = await pool!.query(
       `SELECT run_id, (extract(epoch FROM started_at) * 1000)::bigint AS started_ms,
-              (extract(epoch FROM last_flush_at) * 1000)::bigint AS last_ms, flush_interval_ms, flush_count
+              (extract(epoch FROM first_flush_at) * 1000)::bigint AS first_ms,
+              (extract(epoch FROM last_flush_at) * 1000)::bigint AS last_ms,
+              (extract(epoch FROM drained_through) * 1000)::bigint AS drained_ms,
+              flush_interval_ms, flush_count, beats_missed, samples_in_flight, samples_in_flight_keys
          FROM ${RUNS} WHERE run_id = ANY($1::uuid[])`,
       [runIds],
     )
@@ -180,14 +190,19 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
       return {
         runId,
         startedAtMs: Number(row.started_ms),
+        firstFlushAtMs: Number(row.first_ms),
         lastFlushAtMs: Number(row.last_ms),
+        drainedThroughMs: Number(row.drained_ms),
         flushIntervalMs: Number(row.flush_interval_ms),
         flushCount: Number(row.flush_count),
+        beatsMissed: Number(row.beats_missed),
+        samplesInFlight: Number(row.samples_in_flight),
+        samplesInFlightKeys: row.samples_in_flight_keys as unknown[],
       }
     })
   }
 
-  const spawnChild = (family: string, intervalMs: number, observations: number) => new Promise<{ child: ChildProcess; runId: string }>((resolve, reject) => {
+  const spawnChild = (family: string, intervalMs: number, observations: number) => new Promise<{ child: ChildProcess; runId: string; beatsMissed: number }>((resolve, reject) => {
     // The URL reaches the child through the inherited environment (DATABASE_URL is set in
     // beforeAll), never on its command line, where a process listing would show it.
     const child = spawn(process.execPath, [CHILD_SCRIPT, family, String(intervalMs), String(observations)], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -207,7 +222,7 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
       clearTimeout(timer)
       const parsed = JSON.parse(line)
       if (parsed.firstBeat !== true || parsed.flushed !== true) reject(new Error(`child flush failed: ${err.slice(0, 300)}`))
-      else resolve({ child, runId: parsed.runId })
+      else resolve({ child, runId: parsed.runId, beatsMissed: Number(parsed.beatsMissed) })
     })
     child.stderr!.on('data', (chunk) => { err += String(chunk) })
     child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`child exited before ready (${code}): ${err.slice(0, 300)}`)) })
@@ -221,9 +236,12 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
 
   // A recorder of the test's own, over the test pool. `afterCommit` runs after a COMMIT went through
   // and may throw, as a lost acknowledgement would.
-  const localRecorder = (afterCommit: () => void = () => undefined) => {
+  const localRecorder = (
+    afterCommit: () => void = () => undefined,
+    poolHeadroom: () => unknown = () => ({ total: 0, idle: 0, waiting: 0, max: 10 }),
+  ) => {
     const db = {
-      poolHeadroom: () => ({ total: 0, idle: 0, waiting: 0, max: 10 }),
+      poolHeadroom,
       async transaction(callback: (trx: { query: (text: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<unknown>) {
         const client = await pool!.connect()
         let committed = false
@@ -341,7 +359,10 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     const active = recorder()
     const [run] = await runRows([active.runId])
     expect(run.flushCount).toBeGreaterThanOrEqual(1)
-    expect(run.lastFlushAtMs).toBeGreaterThanOrEqual(run.startedAtMs)
+    expect(run.firstFlushAtMs).toBeGreaterThanOrEqual(run.startedAtMs)
+    expect(run.lastFlushAtMs).toBeGreaterThanOrEqual(run.firstFlushAtMs)
+    expect(run.drainedThroughMs).toBeGreaterThanOrEqual(run.startedAtMs)
+    expect(run.drainedThroughMs).toBeLessThanOrEqual(run.lastFlushAtMs)
     expect(run.flushIntervalMs).toBe(shadow.FLUSH_INTERVAL_MS)
   })
 
@@ -522,14 +543,138 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
       loseAck = true
       expect(await local.flush()).toEqual({ ok: false }) // committed; the caller saw an error
       expect(Object.fromEntries(await totals(family))).toEqual({ attempted: 1, trivial: 1 })
+      const [committed] = await runRows([local.runId])
+      // nothing was held back from that batch: it drained everything up to its own transaction start
+      expect(committed.drainedThroughMs).toBe(committed.lastFlushAtMs)
+      await pause(400)
       expect(await local.flush()).toEqual({ ok: true }) // the kept batch again: skipped by its sequence
       expect(Object.fromEntries(await totals(family))).toEqual({ attempted: 1, trivial: 1 })
       const run = await pool!.query(`SELECT last_applied_seq::int AS seq, flush_count FROM ${RUNS} WHERE run_id = $1`, [local.runId])
       expect(run.rows[0].seq).toBe(1)
+      // H2a: the replay carries the batch's own coverage point, so drained_through stays where the
+      // batch left it (give or take the local-to-database clock jitter), not at the replay's time
+      const [replayed] = await runRows([local.runId])
+      expect(replayed.lastFlushAtMs - committed.lastFlushAtMs).toBeGreaterThanOrEqual(400)
+      expect(replayed.drainedThroughMs - committed.drainedThroughMs).toBeGreaterThanOrEqual(0)
+      expect(replayed.drainedThroughMs - committed.drainedThroughMs).toBeLessThan(100)
+      expect(replayed.beatsMissed).toBe(1) // the lost acknowledgement counted as a missed beat
       local.observeRoute({ routeFamily: family, req: { authenticatedTenantId: orgA, body: {}, query: {}, headers: {} }, userId: 'lost-ack-user', legacyOrgId: orgA })
       expect(await local.flush()).toEqual({ ok: true })
       expect(Object.fromEntries(await totals(family))).toEqual({ attempted: 2, trivial: 2 })
       expect((await pool!.query(`SELECT last_applied_seq::int AS seq FROM ${RUNS} WHERE run_id = $1`, [local.runId])).rows[0].seq).toBe(2)
+      // a fresh batch drains up to its own beat again
+      const [fresh] = await runRows([local.runId])
+      expect(fresh.drainedThroughMs).toBe(fresh.lastFlushAtMs)
+    } finally {
+      await local.stop({ flush: false })
+    }
+  })
+
+  it('the heartbeat upsert keeps started_at and first_flush_at, and never moves drained_through, beats_missed or last_applied_seq back', async () => {
+    const runId = randomUUID()
+    localRunIds.push(runId)
+    // $1 run, $2 ms since the activation, $3 ms since the batch's coverage point, $4 interval,
+    // $5 beats missed, $6 dedupe capacity, $7 sample cap, $8 in flight, $9 in-flight keys, $10 sequence
+    const beat = async (startedAgoMs: number, drainedAgoMs: number, beatsMissed: number, seq: number) => {
+      const client = await pool!.connect()
+      try {
+        await client.query('BEGIN')
+        await client.query(shadow.HEARTBEAT_SQL, [runId, startedAgoMs, drainedAgoMs, 60_000, beatsMissed, 20_000, 1, 0, '[]', seq])
+        await client.query('COMMIT')
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined)
+        throw error
+      } finally {
+        client.release()
+      }
+    }
+    const lastSeq = async () => Number((await pool!.query(`SELECT last_applied_seq::int AS seq FROM ${RUNS} WHERE run_id = $1`, [runId])).rows[0].seq)
+    await beat(500, 0, 2, 3)
+    const [first] = await runRows([runId])
+    expect(first.firstFlushAtMs - first.startedAtMs).toBe(500)
+    expect(first.firstFlushAtMs).toBe(first.lastFlushAtMs)
+    expect(first.drainedThroughMs).toBe(first.lastFlushAtMs)
+    expect(await lastSeq()).toBe(3)
+    await pause(50)
+    // a later beat that claims an older activation, covers less, missed fewer beats and carries an
+    // older sequence (a replay): only last_flush_at and flush_count move
+    await beat(999_999, 10_000, 1, 2)
+    const [second] = await runRows([runId])
+    expect(second).toMatchObject({
+      startedAtMs: first.startedAtMs,
+      firstFlushAtMs: first.firstFlushAtMs,
+      drainedThroughMs: first.drainedThroughMs,
+      beatsMissed: 2,
+      flushCount: 2,
+    })
+    expect(second.lastFlushAtMs).toBeGreaterThan(first.lastFlushAtMs)
+    expect(await lastSeq()).toBe(3)
+    // a beat that covers up to itself moves drained_through forward, with more missed beats and a newer sequence
+    await beat(0, 0, 4, 5)
+    const [third] = await runRows([runId])
+    expect(third.drainedThroughMs).toBe(third.lastFlushAtMs)
+    expect(third).toMatchObject({ startedAtMs: first.startedAtMs, firstFlushAtMs: first.firstFlushAtMs, beatsMissed: 4, flushCount: 3 })
+    expect(await lastSeq()).toBe(5)
+    // the activation cannot be written later than the first beat
+    await expect(pool!.query(
+      `INSERT INTO ${RUNS} (run_id, started_at, first_flush_at, last_flush_at, drained_through, flush_interval_ms, flush_count,
+         dedupe_capacity, sample_cap, samples_in_flight, last_applied_seq)
+       VALUES ($1::uuid, now() + interval '1 second', now(), now(), now(), 60000, 1, 20000, 1, 0, 0)`,
+      [randomUUID()],
+    )).rejects.toMatchObject({ code: '23514' })
+  })
+
+  it('a sample the unique index absorbs is counted as duplicate, not written', async () => {
+    const family = `aoi0-duplicate-${tag}`
+    childFamilies.push(family)
+    const approver = randomUUID() // no memberships: every row org below is a non_member row
+    const local = localRecorder()
+    const decide = (rowOrgId: string) => shadow.runAttendanceSessionOrgShadowSlotV1(
+      local,
+      { routeFamily: family, req: { authenticatedTenantId: orgA, body: {}, query: {}, headers: {} }, userId: approver, expects: shadow.EXPECTS_ROW },
+      async () => shadow.observeAttendanceSessionOrgShadowRowV1(local, rowOrgId),
+    )
+    try {
+      expect(await local.flush()).toEqual({ ok: true })
+      // two row orgs: two relations, so two samples start; both carry the same membership word, so
+      // the second one's row is the first one's under the unique index
+      await decide(randomUUID())
+      await local.whenIdleForTesting()
+      await decide(randomUUID())
+      await local.whenIdleForTesting()
+      expect(await local.flush()).toEqual({ ok: true })
+      expect(Object.fromEntries(await totals(family))).toEqual({ attempted: 2, started: 2, written: 1, duplicate: 1 })
+      const rows = await samplesFor(family, approver)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ row_org_membership: 'non_member', run_id: local.runId })
+    } finally {
+      await local.stop({ flush: false })
+    }
+  })
+
+  it('a first beat skipped for pool occupancy: started_at stays the activation, the gap to the first durable beat is the start loss', async () => {
+    let admit = false
+    const local = localRecorder(undefined, () => (admit ? { total: 0, idle: 0, waiting: 0, max: 10 } : { total: 10, idle: 0, waiting: 1, max: 10 }))
+    try {
+      expect(await local.flush()).toEqual({ ok: false, skipped: 'pool' })
+      expect((await pool!.query(`SELECT 1 FROM ${RUNS} WHERE run_id = $1`, [local.runId])).rows).toHaveLength(0)
+      await pause(400)
+      admit = true
+      expect(await local.flush()).toEqual({ ok: true })
+      const [run] = await runRows([local.runId])
+      // first_flush_at and last_flush_at are that beat's now(); started_at is now() minus the local
+      // time since the activation, at least the 400 ms waited
+      expect(run.firstFlushAtMs).toBe(run.lastFlushAtMs)
+      expect(run.firstFlushAtMs - run.startedAtMs).toBeGreaterThanOrEqual(399)
+      expect(run.firstFlushAtMs - run.startedAtMs).toBeLessThan(5000)
+      expect(run.beatsMissed).toBe(1)
+      expect(run.flushCount).toBe(1)
+      // a second beat keeps started_at and first_flush_at, and the count of missed beats
+      expect(await local.flush()).toEqual({ ok: true })
+      const [again] = await runRows([local.runId])
+      expect(again).toMatchObject({ startedAtMs: run.startedAtMs, firstFlushAtMs: run.firstFlushAtMs, beatsMissed: 1, flushCount: 2 })
+      const evaluation = shadow.evaluateAttendanceSessionOrgShadowRunsV1([again], await dbNowMs())
+      expect(evaluation.runs[0]).toMatchObject({ ended: false, startLossMs: run.firstFlushAtMs - run.startedAtMs })
     } finally {
       await local.stop({ flush: false })
     }
@@ -562,11 +707,15 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
   it('a process killed after a flush (never deactivated): its counts remain, its run is found ended, loss one interval', async () => {
     const family = `aoi0-child-a-${tag}`
     childFamilies.push(family)
-    const { child, runId } = await spawnChild(family, 300, 3)
+    const { child, runId, beatsMissed } = await spawnChild(family, 300, 3)
     await killChild(child)
+    expect(beatsMissed, 'the child missed no beat before it was killed').toBe(0)
     expect(Object.fromEntries(await totals(family))).toEqual({ attempted: 3, trivial: 3 })
     await pause(1500)
     const runs = await runRows([runId])
+    expect(runs[0].beatsMissed).toBe(0)
+    // nothing was held back at its last beat: drained up to that beat
+    expect(runs[0].drainedThroughMs).toBe(runs[0].lastFlushAtMs)
     const evaluation = shadow.evaluateAttendanceSessionOrgShadowRunsV1(runs, await dbNowMs())
     expect(evaluation.runs[0]).toMatchObject({ runId, ended: true, lossMs: 300, basis: 'one_interval' })
   })
@@ -578,7 +727,13 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     await killChild(child)
     const [run] = await runRows([runId])
     expect(run.flushCount).toBe(1)
-    expect(run.lastFlushAtMs).toBe(run.startedAtMs)
+    // one beat: its now() is both first_flush_at and last_flush_at; started_at is the activation, at
+    // most the few milliseconds between building the recorder and starting it earlier
+    expect(run.firstFlushAtMs).toBe(run.lastFlushAtMs)
+    expect(run.lastFlushAtMs - run.startedAtMs).toBeGreaterThanOrEqual(0)
+    expect(run.lastFlushAtMs - run.startedAtMs).toBeLessThan(1000)
+    expect(run.drainedThroughMs).toBe(run.lastFlushAtMs)
+    expect(run.beatsMissed).toBe(0)
     // evaluated at database times: alive up to three intervals after its last beat, ended after
     expect(shadow.evaluateAttendanceSessionOrgShadowRunsV1([run], run.lastFlushAtMs + 3 * 5000).runs[0].ended).toBe(false)
     expect(shadow.evaluateAttendanceSessionOrgShadowRunsV1([run], run.lastFlushAtMs + 3 * 5000 + 1).runs[0])
@@ -594,7 +749,8 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     const second = await spawnChild(family, 300, 0)
     const runs = await runRows([first.runId, second.runId])
     const evaluation = shadow.evaluateAttendanceSessionOrgShadowRunsV1(runs, await dbNowMs())
-    const gap = runs[1].startedAtMs - runs[0].lastFlushAtMs
+    expect(runs[0].drainedThroughMs).toBe(runs[0].lastFlushAtMs)
+    const gap = runs[1].startedAtMs - runs[0].drainedThroughMs
     expect(gap).toBeGreaterThan(300)
     expect(evaluation.runs.find((run: { runId: string }) => run.runId === first.runId)).toMatchObject({ ended: true, lossMs: gap, basis: 'successor_gap' })
     expect(evaluation.runs.find((run: { runId: string }) => run.runId === second.runId)).toMatchObject({ ended: false })

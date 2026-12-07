@@ -22,7 +22,9 @@
  *       read from attendance_records), so the request is trivial. The route's own getOrgId(req)
  *       would stop at the blank body and answer 'default'; handing that to the shadow makes this
  *       case non-trivial (the mutation it pins);
- *   (LB) the punch response does not wait for the sample write;
+ *   (LB) the punch response does not wait for the sample write; a beat while the sample is held
+ *       reports it in flight (samples_in_flight, samples_in_flight_keys), and started equals settled
+ *       plus in flight, exactly, before and after it settles (round 2, H8);
  *   (ST) a stuck sample statement is cancelled by PostgreSQL at the statement timeout and counted
  *       as failed;
  *   tables absent: activation still succeeds, in mode off and in shadow mode, and punch still answers;
@@ -374,18 +376,46 @@ describeDb('POST /api/attendance/punch — session-org shadow v2 (real PostgreSQ
     expect(await sampleRowsFor(userP2)).toHaveLength(0)
   })
 
-  it('(LB) the punch response does not wait for the sample write', async () => {
+  it('(LB) the punch response does not wait for the sample write; a beat meanwhile reports it in flight', async () => {
+    await settle()
+    const before = await punchTotals()
+    const recorder = activeRecorder()
+    const runRow = async () => (await pool!.query(
+      `SELECT samples_in_flight::int AS n, samples_in_flight_keys AS keys, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS today
+         FROM ${RUNS} WHERE run_id = $1`,
+      [recorder.runId],
+    )).rows[0]
     await installSampleDelay(userLB, 2)
     try {
       const res = await punch(userLB)
       expect(res.status).toBe(200)
-      expect(activeRecorder().snapshotForTesting().inFlight).toBeGreaterThanOrEqual(1)
+      expect(recorder.snapshotForTesting().inFlight).toBe(1)
       expect(await sampleRowsFor(userLB)).toHaveLength(0)
-      await activeRecorder().whenIdleForTesting()
+      // a beat while the sample is held: started is durable, the sample is reported in flight
+      expect(await recorder.flush()).toEqual({ ok: true })
+      const during = await runRow()
+      expect(during.n).toBe(1)
+      expect(during.keys).toEqual([{ day: during.today, route_family: PUNCH, count: 1 }])
+      const heldTotals = await punchTotals()
+      expect(delta(before, heldTotals)).toEqual({ attempted: 1, started: 1 })
+      const heldTally = shadow.tallyAttendanceSessionOrgShadowCountersV1(
+        Object.entries(delta(before, heldTotals)).map(([outcome, count]) => ({ outcome, count })),
+        shadow.inFlightOfAttendanceSessionOrgShadowRunsV1([{ samples_in_flight_keys: during.keys }], during.today, PUNCH),
+      )
+      expect(heldTally).toMatchObject({ started: 1, settled: 0, inFlight: 1, startedEqualsSettledPlusInFlight: true })
+      await recorder.whenIdleForTesting()
       expect(await sampleRowsFor(userLB)).toHaveLength(1)
     } finally {
       await removeSampleDelay()
     }
+    expect(await settle()).toEqual({ ok: true })
+    const after = await runRow()
+    expect(after.n).toBe(0)
+    expect(after.keys).toEqual([])
+    const settledDelta = delta(before, await punchTotals())
+    expect(settledDelta).toEqual({ attempted: 1, started: 1, written: 1 })
+    expect(shadow.tallyAttendanceSessionOrgShadowCountersV1(Object.entries(settledDelta).map(([outcome, count]) => ({ outcome, count })), 0))
+      .toMatchObject({ started: 1, settled: 1, inFlight: 0, startedEqualsSettledPlusInFlight: true })
   })
 
   it('(ST) a sample statement stuck past the statement timeout is cancelled by PostgreSQL and counted as failed', async () => {

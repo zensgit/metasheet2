@@ -40,8 +40,8 @@ import { resolveAttendanceLocalWallTimeV1, validateAttendanceIanaTimezoneV1 } fr
 // final flush by design, bounded at 5 s.
 //
 // Fake core boundary: one run is one transaction attempt. When the plugin's config carries
-// onTransactionAttemptStart (shadow mode, once the core has that hook), the fake calls it first in
-// every run, before the transaction opens, as the core runner does at each attempt start.
+// onTransactionAttemptStart (shadow mode only), the fake calls it first in every run, before the
+// transaction opens, as the core runner does at each attempt start.
 //
 // Entries whose sql reads "<...>" are not SQL: they mark a fake core step or port call (which
 // adapter step ran, the org derivation, the timezone lock), so the fixture also shows how far each
@@ -678,6 +678,8 @@ describe('AOI-0 off-equivalence', () => {
     }
     expect(shadowRun.results).toEqual(off.results)
     expect(shadowRun.routeCount).toBe(off.routeCount)
-    expect(shadowRun.boundaryConfigKeys).toContain('adapters')
+    // shadow mode adds exactly the core's attempt hook (round 2, H4); mode off hands over { adapters } only
+    expect(off.boundaryConfigKeys).toEqual(['adapters'])
+    expect(shadowRun.boundaryConfigKeys).toEqual(['adapters', 'onTransactionAttemptStart'])
   })
 })

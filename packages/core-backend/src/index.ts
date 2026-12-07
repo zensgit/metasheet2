@@ -978,16 +978,20 @@ export class MetaSheetServer {
         // connection and spare ones remain).
         poolHeadroom: (): import('./types/plugin').DatabasePoolHeadroom => {
           const pool = poolManager.get().getInternalPool() as unknown as {
-            totalCount?: number
-            idleCount?: number
-            waitingCount?: number
+            totalCount?: unknown
+            idleCount?: unknown
+            waitingCount?: unknown
             options?: { max?: unknown }
           }
+          // A field that is missing or not a finite number is null, never 0: the recorder then
+          // admits nothing (AOI-0 round 2, H7).
+          const reading = (value: unknown): number | null =>
+            (typeof value === 'number' && Number.isFinite(value) ? value : null)
           return {
-            total: pool.totalCount ?? 0,
-            idle: pool.idleCount ?? 0,
-            waiting: pool.waitingCount ?? 0,
-            max: typeof pool.options?.max === 'number' ? pool.options.max : null,
+            total: reading(pool.totalCount),
+            idle: reading(pool.idleCount),
+            waiting: reading(pool.waitingCount),
+            max: reading(pool.options?.max),
           }
         },
         model: (_name: string): import('./types/plugin').DatabaseModel => ({
@@ -3285,9 +3289,12 @@ export class MetaSheetServer {
                   }),
                 createRequestOperationBoundary: (config: {
                   adapters: import('./attendance/w4c3b-request-operation-boundary').AttendanceRequestOperationAdaptersV1
+                  onTransactionAttemptStart?: () => void
                 }) =>
                   createAttendanceRequestOperationBoundaryV1({
                     adapters: config.adapters,
+                    // AOI-0 shadow v2: present only in shadow mode; the boundary refuses a non-function.
+                    onTransactionAttemptStart: config.onTransactionAttemptStart,
                     acquireConnection: async () => {
                       const client = await poolManager.get().getInternalPool().connect()
                       return { client, release: (error?: Error) => client.release(error) }

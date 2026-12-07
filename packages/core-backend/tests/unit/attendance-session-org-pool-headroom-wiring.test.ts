@@ -12,9 +12,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import pg from 'pg'
 import ts from 'typescript'
+import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 
 const INDEX = path.resolve(__dirname, '../../src/index.ts')
+const requireCjs = createRequire(import.meta.url)
+const shadow = requireCjs('../../../../plugins/plugin-attendance/lib/attendance-session-org-shadow.cjs') as {
+  hasAttendanceSessionOrgShadowPoolHeadroomV1: (stats: unknown) => boolean
+}
 
 function walk(node: ts.Node, visit: (node: ts.Node) => void): void {
   visit(node)
@@ -97,11 +102,20 @@ describe('AOI-0 F4: the core poolHeadroom() accessor', () => {
     expect(calls).toEqual([[]])
   })
 
-  it('reads missing counters as 0 and a max that is not a number as null (the recorder then opens nothing)', () => {
+  it('reads a missing or non-numeric counter as null, never 0, and the recorder then opens nothing (round 2, H7a)', () => {
     const { make } = loadAccessor()
-    expect(make()(fakePoolManager({}).poolManager)()).toEqual({ total: 0, idle: 0, waiting: 0, max: null })
-    expect(make()(fakePoolManager({ totalCount: 1, idleCount: 1, waitingCount: 0, options: { max: '9' } }).poolManager)())
-      .toEqual({ total: 1, idle: 1, waiting: 0, max: null })
+    const read = (pool: unknown) => make()(fakePoolManager(pool).poolManager)()
+    expect(read({})).toEqual({ total: null, idle: null, waiting: null, max: null })
+    expect(read({ totalCount: 1, idleCount: 1, waitingCount: 0, options: { max: '9' } })).toEqual({ total: 1, idle: 1, waiting: 0, max: null })
+    // one counter missing while max is valid: that one is null, the others as read
+    const waitingMissing = read({ totalCount: 1, idleCount: 1, options: { max: 20 } }) as Record<string, unknown>
+    expect(waitingMissing).toEqual({ total: 1, idle: 1, waiting: null, max: 20 })
+    expect(read({ totalCount: Number.NaN, idleCount: 1, waitingCount: 0, options: { max: 20 } })).toEqual({ total: null, idle: 1, waiting: 0, max: 20 })
+    expect(read({ totalCount: '1', idleCount: 1, waitingCount: 0, options: { max: 20 } })).toEqual({ total: null, idle: 1, waiting: 0, max: 20 })
+    // the same snapshot with the missing counter read as 0 would have been admitted
+    expect(shadow.hasAttendanceSessionOrgShadowPoolHeadroomV1({ ...waitingMissing, waiting: 0 })).toBe(true)
+    expect(shadow.hasAttendanceSessionOrgShadowPoolHeadroomV1(waitingMissing)).toBe(false)
+    expect(shadow.hasAttendanceSessionOrgShadowPoolHeadroomV1(read({}))).toBe(false)
   })
 
   it('on a real pg Pool sees the checked-out connection, the queued request and the idle one', async () => {

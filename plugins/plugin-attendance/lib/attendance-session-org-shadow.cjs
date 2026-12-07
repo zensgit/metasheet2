@@ -7,7 +7,7 @@ const {
   readAttendanceSessionOrgSelectorsV1,
 } = require('./attendance-session-org.cjs')
 
-// Attendance org isolation, slice AOI-0: shadow v2 (ADR census-and-adr v3.1, §3.5).
+// Attendance org isolation, slice AOI-0: shadow v2 (ADR census-and-adr v3.1, §3.5; round-2 review H2-H9).
 //
 // What it answers: for every request on a wired route family, would session-org enforcement have
 // answered the same way, and if not, why. It never changes a response and never adds a statement to
@@ -26,19 +26,34 @@ const {
 //     counts as `deduped`; a miss with the cap full, or with the pool short of spare connections,
 //     counts as `dropped` and is not remembered, so a later request that day tries again; a miss under
 //     the cap counts as `started` and writes one sample in its own small transaction, off the request
-//     path, ending as `written`, `failed` or `abandoned`. A full dedupe set records new keys as
-//     `dropped` and stops remembering them; counters keep counting. A started key stays remembered
-//     whatever its ending: a failed sample is not retried the same day, since that day already fails
-//     the drop bound and a retry would add load exactly when the database is failing.
+//     path. A full dedupe set records new keys as `dropped` and stops remembering them; counters keep
+//     counting. A started key stays remembered whatever its ending: a failed sample is not retried the
+//     same day, since that day already fails the drop bound and a retry would add load exactly when
+//     the database is failing.
+//   - A started sample ends as exactly one of: `written` (its transaction committed and inserted its
+//     row), `duplicate` (it committed, but the table already held a row with the same day, route
+//     family, user, fingerprint and membership words, so ON CONFLICT DO NOTHING inserted nothing),
+//     `failed` (its transaction threw) or `abandoned` (it had not settled SAMPLE_WATCH_MS after it
+//     started, whatever it did afterwards). The ending is counted only when the sample's transaction
+//     has released its connection, in the same synchronous step that takes it out of the in-flight
+//     counts, so a sample is either in flight or settled, never both. `written` is the number of rows
+//     inserted within the watch time; `duplicate` the ones the unique index absorbed (ADR F5 ruling:
+//     samples explain categories, they are not a per-relation census).
 //   - The relation is a keyed hash, kept in memory only, of the row org the request touched (when it
-//     differs from the claim) and of the Lock-11 subject (when the derivation differs or was refused).
-//     Two decisions by one approver on rows of two different orgs therefore get two samples, and the
-//     sample says, for each, whether the approver is a member of that row org. The key is random per
-//     recorder and never leaves the process, so the hash cannot be turned back into an org id; it is
-//     never written. The samples table is unique on the closed membership words instead.
-// Identities, per day x route family: attempted = trivial + deduped + dropped + started, and
-// started >= written + failed + abandoned; the difference is work still in flight, which each run
-// reports in its heartbeat.
+//     differs from the claim) and of the Lock-11 subject together with the claim (when the derivation
+//     differs or was refused; the subject's membership word is computed against the claim, so one
+//     subject under two claims is two relations). Two decisions by one approver on rows of two
+//     different orgs therefore get two samples, and the sample says, for each, whether the approver is
+//     a member of that row org. The key is random per recorder and never leaves the process, so the
+//     hash cannot be turned back into an org id; it is never written. The samples table is unique on
+//     the closed membership words instead.
+// Identities, per day x route family, exact in every batch a heartbeat commits:
+//     attempted = trivial + deduped + dropped + started
+//     started   = written + duplicate + failed + abandoned + in flight
+// where "in flight" is the sum, over the runs, of the per day x route family counts each run's last
+// heartbeat carries (samples_in_flight_keys), frozen in the same synchronous step as that heartbeat's
+// counter batch. An ended run's in-flight samples stay unsettled for good; the identity still holds,
+// through its last heartbeat.
 //
 // Pre-execute exits (decision route): an authenticated request that passes the org decision point
 // but never reaches execute() (the business-trip scope refusal, an unavailable boundary, a throw
@@ -46,61 +61,107 @@ const {
 // requests (401) and invalid payloads (400) exit before that point and are not recorded (ADR departure
 // 9).
 //
-// Counters are flushed by a separate path: every FLUSH_INTERVAL_MS one transaction upserts the
-// increments (count = count + delta, each carrying the day it happened on, in key order) and updates
-// this run's heartbeat. Increments and heartbeat commit together. Each non-empty batch carries a
-// per-run sequence number, and the run row keeps the last sequence applied: the increments are applied
-// only when the sequence advances, inside the heartbeat transaction. A batch whose transaction failed
-// is kept, with its sequence and its own in-flight snapshot, and retried alone at the next beat, so a
-// COMMIT that succeeded but whose acknowledgement was lost is not applied twice. The in-flight count
-// in a heartbeat is the one taken when its batch was frozen, so a sample settling during the flush
-// cannot make the heartbeat and the counters describe different instants. The first beat is sent
-// when start() is called at the end of activation (not awaited, never thrown), so a process killed
-// inside its first interval still leaves a run marker. Nothing closes a run: a run whose last beat is
-// more than three intervals old is over, and evaluateAttendanceSessionOrgShadowRunsV1 charges its
-// loss.
+// Counters and the run marker. Every FLUSH_INTERVAL_MS one transaction (a beat) upserts the increments
+// (count = count + delta, each carrying the day it happened on, in key order) and updates this run's
+// marker. Increments and marker commit together. The batch is frozen inside that transaction,
+// synchronously once its first statement has answered, together with the in-flight counts. Each
+// non-empty batch carries a per-run sequence number, and the run row keeps the last sequence applied:
+// the increments are applied only when the sequence advances, so a COMMIT that succeeded but whose
+// acknowledgement was lost is not applied twice. A batch whose transaction failed is kept, unchanged,
+// and replayed alone at the next beat; newer increments wait for the beat after it. The marker
+// records, on the database clock:
+//   - started_at: when this recorder was built (its activation). The first durable beat writes it as
+//     now() minus the local time elapsed since then, measured before that beat's transaction began, so
+//     it is never earlier than the activation, even when earlier beats were skipped or failed;
+//   - first_flush_at: the first durable beat. Until then the run had no marker: had it been killed, no
+//     row would show it. The evaluator charges first_flush_at - started_at as loss (ADR H2(b));
+//   - last_flush_at: the last durable beat (liveness only);
+//   - drained_through: the time through which every increment of this run is durable. It is now()
+//     minus the local time since the batch's coverage point (the freeze, or the oldest increment still
+//     held back from the batches: requests waiting for their day, and overflow), measured once the
+//     transaction's first statement has answered, so it is never later than the truth. A replayed batch
+//     keeps its own coverage point: a retry never moves coverage past increments still in memory;
+//   - beats_missed: how many beats so far were skipped (no pool headroom), failed, or found the
+//     previous beat still running. It is written by the next durable beat; a run with a non-zero count
+//     has uncertain coverage (see the evaluator).
+// The first beat is sent when start() is called at the end of activation (not awaited, never thrown),
+// so a process killed inside its first interval still leaves a run marker. Nothing closes a run: a run
+// whose last beat is more than three intervals old is over, and evaluateAttendanceSessionOrgShadowRunsV1
+// charges its loss from drained_through.
 //
 // Pool safety: the recorder shares the plugin's connection pool with business work, so it never waits
 // for a connection behind it. Before opening a sample or a flush transaction it reads the pool's
 // occupancy (the core's database.poolHeadroom(), no SQL) in the same synchronous step as the
-// transaction call; with a waiter queued, or fewer than POOL_RESERVE_CONNECTIONS spare connections
-// left after its own, it does not open one: a sample is counted as dropped, a beat is skipped and its
-// increments wait for the next one. Without the accessor nothing is opened at all (fail closed). Every
-// shadow transaction sets a statement timeout and a lock timeout, so a locked shadow table holds a
-// connection for at most LOCK_TIMEOUT_MS. What remains: the check is a snapshot, so a burst of more
-// than POOL_RESERVE_CONNECTIONS business checkouts arriving right after it can find one connection
-// taken by shadow work, for at most one lock timeout or one statement timeout.
+// transaction call; with a waiter queued, any occupancy field unreadable, or fewer than
+// POOL_RESERVE_CONNECTIONS spare connections left after its own, it does not open one: a sample is
+// counted as dropped, a beat is skipped (and counted in beats_missed) and its increments wait for the
+// next one. Without the accessor nothing is opened at all (fail closed). Independently of headroom,
+// shadow work in the whole process (every recorder together, e.g. an old one still flushing during a
+// reactivation) holds at most SHADOW_CONNECTION_CAP connections: SAMPLE_CONCURRENCY_CAP for samples
+// and one kept for the beat, so samples can never starve the heartbeat. A sample past its watch time
+// keeps its slot until its transaction has released the connection.
+// What bounds the hold: every shadow transaction first sets a statement timeout (STATEMENT_TIMEOUT_MS)
+// and a lock timeout (LOCK_TIMEOUT_MS). They bound each statement after the first SET, one at a time,
+// not the transaction. After BEGIN and the first SET, a sample transaction runs at most four
+// statements (the second SET, the actor's and the subject's membership reads, the insert), and so
+// does a beat (the second SET, the sequence read FOR UPDATE, the counters upsert, the marker upsert);
+// then COMMIT. Worst case, a shadow transaction holds its connection for 4 x STATEMENT_TIMEOUT_MS =
+// 16 s of bounded statement time, plus what no timeout here bounds: BEGIN, the first SET, COMMIT, the
+// network round trips, and a dead socket, which keeps the connection until the operating system gives
+// the TCP connection up. With both shadow connections held, the business pool is short of two
+// connections for that long. What remains of the burst race: the headroom check is a snapshot, so
+// more than POOL_RESERVE_CONNECTIONS business checkouts arriving right after it can find up to
+// SHADOW_CONNECTION_CAP connections taken by shadow work, each for at most that bound.
 //
 // Day keys are UTC dates of the database clock. To keep SQL off the request path, the recorder keeps
 // the offset between the database clock and its own, refreshed by every heartbeat. Until the first
 // heartbeat answers the offset is unknown: requests and points reached before then are classified at
 // once, but their day (and with it dedupe and sampling) is settled only when that heartbeat answers,
 // with the measured offset. Past PENDING_CAPACITY such requests are counted without a sample
-// (dropped, or trivial), per key with their local time range. A range across the calibrated midnight
-// puts one count on the later day and the rest on the earlier one: how the count splits is
-// approximate, but that each day has at least one is exact (the earliest is on the earlier day, the
-// latest on the later). A non-trivial one is `dropped`, so both days fail the drop bound (criterion
-// 2) for that family and neither can count as clean; a trivial one moves only between two adjacent
-// days, with its `attempted` twin, so the identities still hold on each.
+// (dropped, or trivial), per key and per local UTC day, with each bucket's local time range. At
+// calibration a bucket maps to one database day, exactly, or, when a database midnight falls inside
+// its range (only requests within the clock offset of a local midnight), to two adjacent days: one
+// count goes on the later day and the rest on the earlier one. Which requests sit on which side is
+// then approximate, but each of the two days gets at least one (the earliest is on the earlier day,
+// the latest on the later), so a non-trivial bucket fails the drop bound (criterion 2) on every day
+// it touches, and a trivial one moves only between two adjacent days, with its `attempted` twin, so the
+// identities still hold on each. There are at most as many buckets per key as local days the
+// uncalibrated window spans.
 //
 // In-transaction observation points (the decision and cancel adapters' row fetches, and the Lock-11
 // derivation function) only write into an AsyncLocalStorage slot that the route handler opened
 // around its execute() call. The slot holds values, not counts: a retried transaction passes the
-// point again and the last write wins. Each transaction attempt starts by clearing the slot (shadow
-// mode wraps every adapter's prepareIdentity, which the core calls first in every attempt), so an
-// attempt that ends early, for example a replay returned before the adapter, is recorded as
-// unreached, never with a value an earlier rolled-back attempt saw. A point reached with no slot (a
-// route not wrapped yet, or a caller without an HTTP session, such as the core's cancel-round
-// redemption) writes no sample; it adds one to the `no_slot` family, keyed by point x operation kind x
-// route variant. In shadow mode the request boundary is wrapped so that every call carries that
-// operation frame.
+// point again and the last write wins. Every transaction attempt starts by clearing the slot. In
+// shadow mode the request boundary is built with the core's attempt hook (onTransactionAttemptStart),
+// which the core runner calls before each attempt's first statement, so also for an attempt that fails
+// at BEGIN or set_config and never reaches an adapter; and every adapter's prepareIdentity, which the
+// core calls first in the body, clears it too. An attempt that ends early (a replay returned before
+// the adapter, a failure before the body) is therefore recorded as unreached, never with a value an
+// earlier rolled-back attempt saw. A point reached with no slot (a route not wrapped yet, or a caller
+// without an HTTP session, such as the core's cancel-round redemption) writes no sample; it adds one to
+// the `no_slot` family, keyed by point x operation kind x route variant. In shadow mode the request
+// boundary is wrapped so that every call carries that operation frame.
+//
+// Known limits (round-2 review, recorded, not fixed):
+//   - Beats skipped or failed after a run's last durable beat leave no durable trace. A run killed in
+//     such a streak, with no uniquely identified successor, is charged as if it died within one
+//     interval of its last beat.
+//   - A COMMIT whose outcome is uncertain is rethrown by the core runner (marked), so the request is
+//     recorded as txn=rollback although it may have committed. Only the txn word is affected; the
+//     criteria count commit and rollback alike.
+//   - Local durations come from the wall clock (the injectable `now`): a clock step during a beat moves
+//     started_at and drained_through by that step.
 //
 // Values-free: counters and samples hold closed words, bucketed counts, the caller's user id
 // (samples only) and a random run id. Org ids are compared in memory and never written. Failure logs
 // carry a SQLSTATE or the word UNKNOWN, nothing else.
 
 const FLUSH_INTERVAL_MS = 60_000
-const SAMPLE_CONCURRENCY_CAP = 8
+// At most two connections in shadow work at once, whatever the pool's headroom: one for samples and
+// one kept for the beat, so a slow sample can never stop the heartbeat.
+const SHADOW_CONNECTION_CAP = 2
+const FLUSH_CONNECTIONS = 1
+const SAMPLE_CONCURRENCY_CAP = SHADOW_CONNECTION_CAP - FLUSH_CONNECTIONS
 const DEDUPE_CAPACITY = 20_000
 const PENDING_CAPACITY = 1000
 const STATEMENT_TIMEOUT_MS = 4000
@@ -109,6 +170,7 @@ const POOL_RESERVE_CONNECTIONS = 2
 const SAMPLE_WATCH_MS = 5000
 const ENDED_AFTER_INTERVALS = 3
 const WARN_THROTTLE_WINDOW_MS = 15 * 60 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
 
 const COUNTERS_TABLE = 'attendance_session_org_shadow_counters'
 const SAMPLES_TABLE = 'attendance_session_org_shadow_samples'
@@ -123,7 +185,7 @@ const TXN_WORDS = Object.freeze(['commit', 'rollback', TXN_REFUSED_PRE_TXN])
 const LEGACY_SHARED_ORG = 'default'
 
 const OUTCOMES = Object.freeze([
-  'attempted', 'trivial', 'deduped', 'dropped', 'started', 'written', 'failed', 'abandoned', 'reached',
+  'attempted', 'trivial', 'deduped', 'dropped', 'started', 'written', 'duplicate', 'failed', 'abandoned', 'reached',
 ])
 const CATEGORY_ORDER = Object.freeze(['claim', 'selector', 'legacy', 'proposed', 'row', 'derivation', 'txn'])
 
@@ -134,6 +196,10 @@ const EXPECTS_NOTHING = Object.freeze({ row: false, derivation: false })
 
 const sessionOrgShadowStorage = new AsyncLocalStorage()
 const activeRecorders = new Set()
+// Shadow connections in use in this process, across recorders (a reactivation can overlap an old
+// recorder's final flush with the new one's first beat): at most SAMPLE_CONCURRENCY_CAP samples and
+// FLUSH_CONNECTIONS beats, so at most SHADOW_CONNECTION_CAP connections.
+const shadowConnectionsInUse = { samples: 0, flushes: 0 }
 
 function utcDayKey(ms) {
   return new Date(ms).toISOString().slice(0, 10)
@@ -237,71 +303,159 @@ function fingerprintOf(categories) {
 }
 
 /**
- * Pure tally of one route family's counter rows for one day (criterion 1 of "clean").
+ * Pure tally of one route family's counter rows for one day (criterion 1 of "clean"). `inFlight` is
+ * what the runs' last heartbeats report in flight for that day and family
+ * (inFlightOfAttendanceSessionOrgShadowRunsV1); with it the third identity is checked exactly.
  *
  * @param {Array<{ outcome: string, count: number | string }>} rows
+ * @param {number} [inFlight]
  */
-function tallyAttendanceSessionOrgShadowCountersV1(rows) {
+function tallyAttendanceSessionOrgShadowCountersV1(rows, inFlight = 0) {
   const totals = Object.fromEntries(OUTCOMES.map((outcome) => [outcome, 0]))
   for (const row of rows) {
     if (Object.prototype.hasOwnProperty.call(totals, row.outcome)) totals[row.outcome] += Number(row.count)
   }
   const nonTrivial = totals.deduped + totals.dropped + totals.started
-  const settled = totals.written + totals.failed + totals.abandoned
+  const settled = totals.written + totals.duplicate + totals.failed + totals.abandoned
   return {
     ...totals,
     nonTrivial,
     settled,
+    inFlight,
     classifiedEqualsAttempted: totals.attempted === totals.trivial + nonTrivial,
     unsettled: totals.started - settled,
+    startedEqualsSettledPlusInFlight: totals.started === settled + inFlight,
     dropBound: totals.dropped + totals.failed + totals.abandoned,
   }
 }
 
 /**
- * Pure loss evaluation over run markers (ADR §3.5, criterion 3).
+ * Pure: the samples the runs' last heartbeats report in flight for one UTC day and route family.
  *
- * A run is over when its last heartbeat is more than ENDED_AFTER_INTERVALS flush intervals older
- * than the evaluation time. An ended run loses at most what it had not flushed. When a successor
- * run can be told apart in the data, the loss is the real gap (successor start minus the last
- * heartbeat); otherwise it is one flush interval. A successor is told apart only when it is the one
- * run that started strictly after the last heartbeat and before any other (a tie on the start time,
- * or a start in the same millisecond as the heartbeat, cannot be ordered), and no other run was
- * beating across the gap: with several processes beating at once, a restart cannot be attributed,
- * and one interval is charged. The loss belongs to the UTC day of the last heartbeat, so a gap
- * across midnight is charged to the earlier day.
+ * @param {Array<{ samples_in_flight_keys?: unknown }>} runRows
+ * @param {string} day
+ * @param {string} routeFamily
+ */
+function inFlightOfAttendanceSessionOrgShadowRunsV1(runRows, day, routeFamily) {
+  let total = 0
+  for (const run of runRows) {
+    let keys = run ? run.samples_in_flight_keys : null
+    if (typeof keys === 'string') {
+      try {
+        keys = JSON.parse(keys)
+      } catch {
+        keys = null
+      }
+    }
+    if (!Array.isArray(keys)) continue
+    for (const entry of keys) {
+      if (entry && entry.day === day && entry.route_family === routeFamily) total += Number(entry.count) || 0
+    }
+  }
+  return total
+}
+
+/**
+ * Pure loss evaluation over run markers (ADR §3.5, criterion 3; round-2 review H2, H3).
  *
- * @param {Array<{ runId: string, startedAtMs: number, lastFlushAtMs: number, flushIntervalMs: number }>} runs
+ * A run is over when its last durable beat is more than ENDED_AFTER_INTERVALS flush intervals older
+ * than the evaluation time. What an ended run lost is what it held in memory after drained_through:
+ *   - successor_gap: when a later run can be told apart as this run's restart, the loss is the real
+ *     gap, the successor's start minus drained_through. Told apart means unique in both directions:
+ *     the successor is the one run that started strictly after this run's last beat and before any
+ *     other (a tie on the start cannot be ordered); this run is the one ended run whose last beat is
+ *     the latest before the successor's start (two ended runs tied there would claim the same
+ *     successor); and no other run was beating across the gap (with several processes beating at once,
+ *     a new run may be an added process, not a restart);
+ *   - one_interval: no such successor, and no beat ever missed (beats_missed = 0). The run is taken to
+ *     have died before its next beat, so the loss is what was undrained at its last beat plus one
+ *     interval: (last_flush_at - drained_through) + flush_interval_ms;
+ *   - uncertain: no such successor, and some beat missed. The death cannot be bounded and no loss figure
+ *     is charged. Every UTC day touched by the span from drained_through to the earliest start of any
+ *     run that started after this run's last beat (or, when none did, to the evaluation time) is
+ *     ineligible as clean-day evidence instead.
+ * A charged loss belongs to the UTC day of drained_through, so a gap across midnight is charged to the
+ * earlier day. Not visible here: beats missed after a run's last durable beat (see the module header).
+ *
+ * Every run, ended or not, is also charged its start gap, first_flush_at - started_at (the time it ran
+ * without a marker), on the UTC day of started_at.
+ *
+ * @param {Array<{ runId: string, startedAtMs: number, firstFlushAtMs: number, lastFlushAtMs: number,
+ *   drainedThroughMs: number, beatsMissed: number, flushIntervalMs: number }>} runs
  * @param {number} evaluatedAtMs
  */
 function evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAtMs) {
   const sorted = [...runs].sort((a, b) => a.startedAtMs - b.startedAtMs || String(a.runId).localeCompare(String(b.runId)))
+  const isEnded = (run) => evaluatedAtMs - run.lastFlushAtMs > ENDED_AFTER_INTERVALS * run.flushIntervalMs
   const evaluations = sorted.map((run) => {
-    const ended = evaluatedAtMs - run.lastFlushAtMs > ENDED_AFTER_INTERVALS * run.flushIntervalMs
-    if (!ended) return { runId: run.runId, ended: false, lossMs: 0, lossDay: null, basis: 'alive' }
-    const successor = identifySuccessorRun(run, sorted)
-    const lossMs = successor ? successor.startedAtMs - run.lastFlushAtMs : run.flushIntervalMs
-    return {
+    // Without a readable first beat, the whole span up to the last beat counts as unmarked.
+    const firstFlush = Number.isFinite(run.firstFlushAtMs) ? run.firstFlushAtMs : run.lastFlushAtMs
+    const start = {
       runId: run.runId,
-      ended: true,
-      lossMs,
-      lossDay: utcDayKey(run.lastFlushAtMs),
-      basis: successor ? 'successor_gap' : 'one_interval',
+      startLossMs: Math.max(0, firstFlush - run.startedAtMs),
+      startLossDay: utcDayKey(run.startedAtMs),
+    }
+    if (!isEnded(run)) return { ...start, ended: false, lossMs: 0, lossDay: null, basis: 'alive', ineligibleDays: [] }
+    // Coverage never runs past the last durable beat; a marker without a drained time covers nothing.
+    const drained = Math.min(Number.isFinite(run.drainedThroughMs) ? run.drainedThroughMs : run.startedAtMs, run.lastFlushAtMs)
+    const successor = identifySuccessorRun(run, sorted, isEnded)
+    if (successor) {
+      return {
+        ...start, ended: true, lossMs: successor.startedAtMs - drained, lossDay: utcDayKey(drained),
+        basis: 'successor_gap', ineligibleDays: [],
+      }
+    }
+    if (Number(run.beatsMissed) > 0) {
+      const laterStarts = sorted.filter((other) => other !== run && other.startedAtMs > run.lastFlushAtMs)
+        .map((other) => other.startedAtMs)
+      const end = laterStarts.length > 0 ? Math.min(evaluatedAtMs, ...laterStarts) : evaluatedAtMs
+      return {
+        ...start, ended: true, lossMs: 0, lossDay: null, basis: 'uncertain',
+        ineligibleDays: utcDaysTouched(drained, Math.max(drained, end)),
+      }
+    }
+    return {
+      ...start, ended: true, lossMs: (run.lastFlushAtMs - drained) + run.flushIntervalMs, lossDay: utcDayKey(drained),
+      basis: 'one_interval', ineligibleDays: [],
     }
   })
   const lossByDay = {}
-  for (const evaluation of evaluations) {
-    if (!evaluation.ended) continue
-    lossByDay[evaluation.lossDay] = (lossByDay[evaluation.lossDay] || 0) + evaluation.lossMs
+  const ineligible = new Set()
+  const charge = (day, ms) => {
+    lossByDay[day] = (lossByDay[day] || 0) + ms
   }
-  return { runs: evaluations, lossByDay }
+  for (const evaluation of evaluations) {
+    if (evaluation.startLossMs > 0) charge(evaluation.startLossDay, evaluation.startLossMs)
+    if (!evaluation.ended) continue
+    if (evaluation.lossDay !== null) charge(evaluation.lossDay, evaluation.lossMs)
+    for (const day of evaluation.ineligibleDays) ineligible.add(day)
+  }
+  return { runs: evaluations, lossByDay, ineligibleDays: [...ineligible].sort() }
 }
 
-function identifySuccessorRun(run, sortedRuns) {
+function utcDaysTouched(fromMs, toMs) {
+  const days = []
+  const last = utcDayKey(toMs)
+  for (let cursor = Date.parse(`${utcDayKey(fromMs)}T00:00:00.000Z`); ; cursor += DAY_MS) {
+    const day = utcDayKey(cursor)
+    days.push(day)
+    if (day >= last) return days
+  }
+}
+
+function identifySuccessorRun(run, sortedRuns, isEnded) {
+  // This run's side: the one run that started strictly after its last beat, before any other.
   const later = sortedRuns.filter((other) => other !== run && other.startedAtMs > run.lastFlushAtMs)
   if (later.length === 0) return null
   const successor = later[0]
   if (later.length > 1 && later[1].startedAtMs === successor.startedAtMs) return null
+  // The successor's side: this run is the one ended run whose last beat is the latest before it started.
+  const predecessors = sortedRuns.filter((other) => other !== successor && isEnded(other)
+    && other.lastFlushAtMs < successor.startedAtMs)
+  const latest = Math.max(...predecessors.map((other) => other.lastFlushAtMs))
+  const atLatest = predecessors.filter((other) => other.lastFlushAtMs === latest)
+  if (atLatest.length !== 1 || atLatest[0] !== run) return null
+  // Nobody else beating across the gap.
   const anotherBeating = sortedRuns.some((other) => other !== run && other !== successor
     && other.startedAtMs < successor.startedAtMs
     && other.lastFlushAtMs > run.lastFlushAtMs)
@@ -320,13 +474,19 @@ DO UPDATE SET count = attendance_session_org_shadow_counters.count + EXCLUDED.co
 const LAST_APPLIED_SEQ_SQL = `SELECT last_applied_seq FROM attendance_session_org_shadow_runs
  WHERE run_id = $1::uuid FOR UPDATE`
 
+// $2: local ms from the activation to just before this beat's transaction; $3: local ms from the
+// batch's coverage point to just after the transaction's first statement answered.
 const HEARTBEAT_SQL = `INSERT INTO attendance_session_org_shadow_runs
-  (run_id, started_at, last_flush_at, flush_interval_ms, flush_count, dedupe_capacity, sample_cap, samples_in_flight,
-   last_applied_seq)
-VALUES ($1::uuid, now(), now(), $2, 1, $3, $4, $5, $6)
+  (run_id, started_at, first_flush_at, last_flush_at, drained_through, flush_interval_ms, flush_count, beats_missed,
+   dedupe_capacity, sample_cap, samples_in_flight, samples_in_flight_keys, last_applied_seq)
+VALUES ($1::uuid, now() - $2::float8 * interval '1 millisecond', now(), now(), now() - $3::float8 * interval '1 millisecond',
+  $4, 1, $5, $6, $7, $8, $9::jsonb, $10)
 ON CONFLICT (run_id)
 DO UPDATE SET last_flush_at = now(), flush_count = attendance_session_org_shadow_runs.flush_count + 1,
+  drained_through = GREATEST(attendance_session_org_shadow_runs.drained_through, EXCLUDED.drained_through),
+  beats_missed = GREATEST(attendance_session_org_shadow_runs.beats_missed, EXCLUDED.beats_missed),
   samples_in_flight = EXCLUDED.samples_in_flight,
+  samples_in_flight_keys = EXCLUDED.samples_in_flight_keys,
   last_applied_seq = GREATEST(attendance_session_org_shadow_runs.last_applied_seq, EXCLUDED.last_applied_seq)
 RETURNING (extract(epoch from now()) * 1000)::float8 AS db_now_ms`
 
@@ -336,7 +496,8 @@ const INSERT_SAMPLE_SQL = `INSERT INTO attendance_session_org_shadow_samples
   (day, route_family, user_id, fingerprint, categories, membership_bucket, non_shared_membership_bucket,
    target_source, row_org_membership, subject_membership, run_id)
 VALUES ($1::date, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::uuid)
-ON CONFLICT (day, route_family, user_id, fingerprint, row_org_membership, subject_membership) DO NOTHING`
+ON CONFLICT (day, route_family, user_id, fingerprint, row_org_membership, subject_membership) DO NOTHING
+RETURNING true AS inserted`
 
 const SET_STATEMENT_TIMEOUT_SQL = `SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT_MS}ms'`
 const SET_LOCK_TIMEOUT_SQL = `SET LOCAL lock_timeout = '${LOCK_TIMEOUT_MS}ms'`
@@ -361,12 +522,21 @@ function compareCounterRows(a, b) {
   return 0
 }
 
+function compareInFlightKeys(a, b) {
+  for (const key of ['day', 'route_family']) {
+    if (a[key] < b[key]) return -1
+    if (a[key] > b[key]) return 1
+  }
+  return 0
+}
+
 /**
  * Pool occupancy check, pure. True when a background transaction may take a connection now: nobody
  * is waiting for one, and after it takes one at least POOL_RESERVE_CONNECTIONS stay free for business
- * work (idle ones plus those the pool may still open). Anything unreadable is false.
+ * work (idle ones plus those the pool may still open). Anything unreadable (a missing field, null, a
+ * non-number) is false.
  *
- * @param {{ total?: number, idle?: number, waiting?: number, max?: number | null } | null | undefined} stats
+ * @param {{ total?: number | null, idle?: number | null, waiting?: number | null, max?: number | null } | null | undefined} stats
  */
 function hasAttendanceSessionOrgShadowPoolHeadroomV1(stats) {
   if (!stats || typeof stats !== 'object') return false
@@ -407,7 +577,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
    * @param {{
    *   db: {
    *     transaction: (cb: (trx: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<unknown>) => Promise<unknown>,
-   *     poolHeadroom?: () => { total: number, idle: number, waiting: number, max: number | null },
+   *     poolHeadroom?: () => { total: number | null, idle: number | null, waiting: number | null, max: number | null },
    *   },
    *   logger?: { warn?: Function },
    *   flushIntervalMs?: number,
@@ -423,12 +593,15 @@ class AttendanceSessionOrgShadowRecorderV1 {
     this.logger = options.logger || null
     this.flushIntervalMs = options.flushIntervalMs ?? FLUSH_INTERVAL_MS
     this.dedupeCapacity = options.dedupeCapacity ?? DEDUPE_CAPACITY
-    this.sampleCap = options.sampleCap ?? SAMPLE_CONCURRENCY_CAP
+    // Never above SAMPLE_CONCURRENCY_CAP: the beat keeps its own connection (SHADOW_CONNECTION_CAP).
+    this.sampleCap = Math.max(0, Math.min(options.sampleCap ?? SAMPLE_CONCURRENCY_CAP, SAMPLE_CONCURRENCY_CAP))
     this.sampleWatchMs = options.sampleWatchMs ?? SAMPLE_WATCH_MS
     this.pendingCapacity = options.pendingCapacity ?? PENDING_CAPACITY
     this.now = typeof options.now === 'function' ? options.now : Date.now
     this.runId = randomUUID()
     this.relationKey = randomBytes(32)
+    // The activation: the earliest instant this recorder can observe anything (local clock).
+    this.activatedAtLocalMs = this.now()
     this.clockOffsetMs = 0
     this.calibrated = false
     this.pending = []
@@ -436,9 +609,11 @@ class AttendanceSessionOrgShadowRecorderV1 {
     this.deltas = new Map()
     this.inDoubt = null
     this.lastSeq = 0
+    this.beatsMissed = 0
     this.dedupe = new Set()
     this.dedupeDay = null
     this.inFlight = 0
+    this.inFlightByKey = new Map()
     this.idleWaiters = []
     this.timer = null
     this.started = false
@@ -474,9 +649,18 @@ class AttendanceSessionOrgShadowRecorderV1 {
     if (this.started || this.stopped) return
     this.started = true
     activeRecorders.add(this)
-    void this.flush()
-    this.timer = setInterval(() => { void this.flush() }, this.flushIntervalMs)
+    void this.beat()
+    this.timer = setInterval(() => { void this.beat() }, this.flushIntervalMs)
     if (this.timer && typeof this.timer.unref === 'function') this.timer.unref()
+  }
+
+  /** One scheduled beat. A beat that finds the previous one still running is counted as missed. */
+  beat() {
+    if (this.flushing) {
+      this.beatsMissed += 1
+      return this.flushing
+    }
+    return this.flush()
   }
 
   /**
@@ -525,32 +709,30 @@ class AttendanceSessionOrgShadowRecorderV1 {
 
   async flushOnce() {
     try {
+      if (shadowConnectionsInUse.flushes >= FLUSH_CONNECTIONS) {
+        this.beatsMissed += 1
+        this.warn('flush_cap', 'Attendance session-org shadow beat skipped: another shadow beat holds the flush connection')
+        return { ok: false, skipped: 'cap' }
+      }
       if (!this.hasPoolHeadroom()) {
+        this.beatsMissed += 1
         this.warn('flush_pool', 'Attendance session-org shadow beat skipped: no spare pool connection; increments kept for the next beat')
         return { ok: false, skipped: 'pool' }
       }
-      // Frozen synchronously, together: the rows, their sequence and the in-flight count. A kept
-      // batch is retried alone, unchanged; new increments wait for the beat after it.
+      // A kept batch is replayed alone and unchanged: its rows, sequence, in-flight counts and
+      // coverage point. New increments wait for the beat after it.
       let batch = this.inDoubt
-      if (!batch) {
-        const rows = [...this.deltas.values()].map((delta) => ({
-          day: delta.day,
-          route_family: delta.routeFamily,
-          fingerprint: delta.fingerprint,
-          outcome: delta.outcome,
-          categories: delta.categories,
-          count: delta.count,
-        })).sort(compareCounterRows)
-        batch = { seq: rows.length > 0 ? this.lastSeq + 1 : 0, rows, inFlight: this.inFlight }
-        if (rows.length > 0) this.lastSeq = batch.seq
-        this.deltas = new Map()
-      }
-      let localBefore = 0
+      const localBefore = this.now()
+      let markLocal = localBefore
       let dbNowMs = null
+      shadowConnectionsInUse.flushes += 1
       try {
-        localBefore = this.now()
         await this.db.transaction(async (trx) => {
           await trx.query(SET_STATEMENT_TIMEOUT_SQL)
+          // The transaction has begun and answered its first statement: the database's now() (the
+          // transaction start) is no later than this instant.
+          markLocal = this.now()
+          if (!batch) batch = this.freezeBatch(markLocal)
           await trx.query(SET_LOCK_TIMEOUT_SQL)
           if (batch.rows.length > 0) {
             const applied = rowsOf(await trx.query(LAST_APPLIED_SEQ_SQL, [this.runId]))
@@ -558,18 +740,30 @@ class AttendanceSessionOrgShadowRecorderV1 {
             if (batch.seq > lastApplied) await trx.query(UPSERT_COUNTERS_SQL, [JSON.stringify(batch.rows)])
           }
           const beat = rowsOf(await trx.query(HEARTBEAT_SQL, [
-            this.runId, this.flushIntervalMs, this.dedupeCapacity, this.sampleCap, batch.inFlight, batch.seq,
+            this.runId,
+            Math.max(0, localBefore - this.activatedAtLocalMs),
+            Math.max(0, markLocal - batch.coverageLocalMs),
+            this.flushIntervalMs,
+            this.beatsMissed,
+            this.dedupeCapacity,
+            this.sampleCap,
+            batch.inFlight,
+            JSON.stringify(batch.inFlightKeys),
+            batch.seq,
           ]))
           dbNowMs = beat.length > 0 ? Number(beat[0].db_now_ms) : null
         })
       } catch (error) {
-        if (batch.rows.length > 0) this.inDoubt = batch
+        if (batch && batch.rows.length > 0) this.inDoubt = batch
+        this.beatsMissed += 1
         this.warn('flush', 'Attendance session-org shadow flush failed; increments kept for the next beat', error)
         return { ok: false }
+      } finally {
+        shadowConnectionsInUse.flushes = Math.max(0, shadowConnectionsInUse.flushes - 1)
       }
       this.inDoubt = null
       if (Number.isFinite(dbNowMs)) {
-        this.clockOffsetMs = dbNowMs - Math.round((localBefore + this.now()) / 2)
+        this.clockOffsetMs = dbNowMs - Math.round((localBefore + markLocal) / 2)
         if (!this.calibrated) {
           this.calibrated = true
           this.settlePending()
@@ -578,9 +772,41 @@ class AttendanceSessionOrgShadowRecorderV1 {
       this.flushCount += 1
       return { ok: true }
     } catch (error) {
+      this.beatsMissed += 1
       this.warn('flush', 'Attendance session-org shadow flush failed; increments kept for the next beat', error)
       return { ok: false }
     }
+  }
+
+  /**
+   * The batch one beat sends, frozen in ONE synchronous step: every increment settled so far, in key
+   * order, with the in-flight counts of this instant and its coverage point (this instant, or the
+   * oldest increment still held back from the batches).
+   */
+  freezeBatch(markLocal) {
+    const rows = [...this.deltas.values()].map((delta) => ({
+      day: delta.day,
+      route_family: delta.routeFamily,
+      fingerprint: delta.fingerprint,
+      outcome: delta.outcome,
+      categories: delta.categories,
+      count: delta.count,
+    })).sort(compareCounterRows)
+    const seq = rows.length > 0 ? this.lastSeq + 1 : 0
+    if (rows.length > 0) this.lastSeq = seq
+    this.deltas = new Map()
+    const inFlightKeys = [...this.inFlightByKey.values()]
+      .map((entry) => ({ day: entry.day, route_family: entry.routeFamily, count: entry.count }))
+      .sort(compareInFlightKeys)
+    return { seq, rows, inFlight: this.inFlight, inFlightKeys, coverageLocalMs: Math.min(markLocal, this.oldestHeldLocalMs()) }
+  }
+
+  /** The local time of the oldest increment held back from the batches (waiting for its day). */
+  oldestHeldLocalMs() {
+    let oldest = Infinity
+    for (const item of this.pending) if (item.localMs < oldest) oldest = item.localMs
+    for (const bucket of this.overflow.values()) if (bucket.minLocalMs < oldest) oldest = bucket.minLocalMs
+    return oldest
   }
 
   addDelta(day, routeFamily, fingerprint, outcome, categories, count = 1) {
@@ -596,12 +822,14 @@ class AttendanceSessionOrgShadowRecorderV1 {
       this.pending.push(item)
       return
     }
-    // Over capacity: count without a sample, per key, with the local time range.
+    // Over capacity: count without a sample, per key and per local UTC day, with each bucket's local
+    // time range.
     const counted = item.kind === 'record'
       ? { routeFamily: item.observation.routeFamily, fingerprint: item.observation.fingerprint,
         outcome: item.observation.trivial ? 'trivial' : 'dropped', categories: item.observation.categories, withAttempted: true }
       : { routeFamily: item.routeFamily, fingerprint: item.fingerprint, outcome: item.outcome, categories: item.categories, withAttempted: false }
-    const key = `${counted.routeFamily}\u0000${counted.fingerprint}\u0000${counted.outcome}\u0000${counted.withAttempted}`
+    const localDay = utcDayKey(item.localMs)
+    const key = `${counted.routeFamily}\u0000${counted.fingerprint}\u0000${counted.outcome}\u0000${counted.withAttempted}\u0000${localDay}`
     const existing = this.overflow.get(key)
     if (existing) {
       existing.count += 1
@@ -628,6 +856,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
       }
     }
     for (const entry of overflow.values()) {
+      // A bucket spans less than one local day, so it touches at most two database days.
       const low = this.dayKeyAt(entry.minLocalMs)
       const high = this.dayKeyAt(entry.maxLocalMs)
       const shares = low === high ? [[low, entry.count]] : [[low, entry.count - 1], [high, 1]]
@@ -729,7 +958,10 @@ class AttendanceSessionOrgShadowRecorderV1 {
     }
   }
 
-  /** The start of one transaction attempt (adapter prepareIdentity): forget earlier attempts' values. */
+  /**
+   * The start of one transaction attempt (the core's attempt hook, before the attempt's first
+   * statement; and adapter prepareIdentity, first in the body): forget earlier attempts' values.
+   */
   beginAttempt() {
     try {
       const store = sessionOrgShadowStorage.getStore()
@@ -803,7 +1035,8 @@ class AttendanceSessionOrgShadowRecorderV1 {
     if (typeof rowOrgId === 'string' && rowOrgId !== claimOrgId) parts.push(`row\u0000${rowOrgId}`)
     if (claimOrgId && derivation && (derivation.rejected || derivation.orgId !== claimOrgId)
       && typeof derivation.subjectUserId === 'string') {
-      parts.push(`subject\u0000${derivation.subjectUserId}`)
+      // The subject's membership word is computed against the claim, so the claim is part of it.
+      parts.push(`subject\u0000${derivation.subjectUserId}\u0000claim\u0000${claimOrgId}`)
     }
     if (parts.length === 0) return ''
     return createHmac('sha256', this.relationKey).update(parts.join('\u0001')).digest('base64url').slice(0, 22)
@@ -827,7 +1060,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
     }
     // The pool check and the sample's transaction call run in this same synchronous step.
     if (userId === null || this.stopped || this.dedupe.size >= this.dedupeCapacity || this.inFlight >= this.sampleCap
-      || !this.hasPoolHeadroom()) {
+      || shadowConnectionsInUse.samples >= SAMPLE_CONCURRENCY_CAP || !this.hasPoolHeadroom()) {
       this.addDelta(day, routeFamily, fingerprint, 'dropped', categories)
       return
     }
@@ -846,21 +1079,31 @@ class AttendanceSessionOrgShadowRecorderV1 {
   }
 
   startSample(job) {
+    const key = `${job.day}\u0000${job.routeFamily}`
+    shadowConnectionsInUse.samples += 1
     this.inFlight += 1
-    let settled = false
-    const finish = (outcome) => {
-      if (settled) return
-      settled = true
-      this.addDelta(job.day, job.routeFamily, job.fingerprint, outcome, job.categories)
-    }
+    const entry = this.inFlightByKey.get(key)
+    if (entry) entry.count += 1
+    else this.inFlightByKey.set(key, { day: job.day, routeFamily: job.routeFamily, count: 1 })
+    let overdue = false
     const watch = setTimeout(() => {
-      finish('abandoned')
-      this.warn('sample_abandoned', 'Attendance session-org shadow sample not settled in time; counted as abandoned')
+      overdue = true
+      this.warn('sample_abandoned', 'Attendance session-org shadow sample not settled in time; counted as abandoned when it ends')
     }, this.sampleWatchMs)
     if (watch && typeof watch.unref === 'function') watch.unref()
-    const release = () => {
+    // ONE synchronous step: the ending, the in-flight count and the per-key in-flight count move
+    // together, so a batch frozen at any instant sees started = settled + in flight exactly. It runs
+    // once the sample's transaction has settled, i.e. after the connection went back to the pool.
+    const settle = (ending) => {
       clearTimeout(watch)
+      this.addDelta(job.day, job.routeFamily, job.fingerprint, overdue ? 'abandoned' : ending, job.categories)
+      shadowConnectionsInUse.samples = Math.max(0, shadowConnectionsInUse.samples - 1)
       this.inFlight = Math.max(0, this.inFlight - 1)
+      const left = this.inFlightByKey.get(key)
+      if (left) {
+        left.count -= 1
+        if (left.count <= 0) this.inFlightByKey.delete(key)
+      }
       if (this.inFlight === 0) {
         const waiters = this.idleWaiters
         this.idleWaiters = []
@@ -868,15 +1111,17 @@ class AttendanceSessionOrgShadowRecorderV1 {
       }
     }
     this.writeSample(job).then(
-      () => finish('written'),
+      (inserted) => settle(inserted ? 'written' : 'duplicate'),
       (error) => {
-        finish('failed')
         this.warn('sample', 'Attendance session-org shadow sample write failed', error)
+        settle('failed')
       },
-    ).then(release, release)
+    )
   }
 
+  /** Resolves true when the row was inserted, false when the unique index already held one. */
   async writeSample(job) {
+    let inserted = false
     await this.db.transaction(async (trx) => {
       await trx.query(SET_STATEMENT_TIMEOUT_SQL)
       await trx.query(SET_LOCK_TIMEOUT_SQL)
@@ -888,7 +1133,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
         ? orgIdsOf(await trx.query(MEMBERSHIP_SQL, [subjectId]))
         : actorOrgs
       const sample = buildSampleRow(job, actorOrgs, subjectOrgs)
-      await trx.query(INSERT_SAMPLE_SQL, [
+      const returned = rowsOf(await trx.query(INSERT_SAMPLE_SQL, [
         job.day,
         job.routeFamily,
         job.userId,
@@ -900,8 +1145,10 @@ class AttendanceSessionOrgShadowRecorderV1 {
         sample.rowOrgMembership,
         sample.subjectMembership,
         this.runId,
-      ])
+      ]))
+      inserted = returned.length > 0
     })
+    return inserted
   }
 
   whenIdleForTesting() {
@@ -913,14 +1160,17 @@ class AttendanceSessionOrgShadowRecorderV1 {
     return {
       runId: this.runId,
       inFlight: this.inFlight,
+      inFlightKeys: [...this.inFlightByKey.values()].map((entry) => ({ ...entry })),
       dedupeSize: this.dedupe.size,
       flushCount: this.flushCount,
+      beatsMissed: this.beatsMissed,
       warnCount: this.warnCount,
       started: this.started,
       stopped: this.stopped,
       calibrated: this.calibrated,
       pending: this.pending.length,
       overflow: [...this.overflow.values()].reduce((sum, entry) => sum + entry.count, 0),
+      overflowBuckets: this.overflow.size,
       inDoubtSeq: this.inDoubt ? this.inDoubt.seq : null,
       timerActive: this.timer !== null,
       deltas: [...this.deltas.values()].map((delta) => ({ ...delta, categories: { ...delta.categories } })),
@@ -981,9 +1231,9 @@ function observeAttendanceSessionOrgShadowDerivationV1(recorder, { orgId = null,
 
 /**
  * Shadow mode only: the request adapters handed to the core boundary, each with prepareIdentity
- * wrapped so that it first clears the request's slot. The core calls prepareIdentity first in every
- * transaction attempt, before its replay preflight, so the slot then holds only what the final
- * attempt observed. With no recorder it returns the adapters object itself, unchanged.
+ * wrapped so that it first clears the request's slot. The core calls prepareIdentity first in the
+ * body of every transaction attempt, before its replay preflight. With no recorder it returns the
+ * adapters object itself, unchanged.
  */
 function wrapAttendanceRequestAdaptersForSessionOrgShadowV1(adapters, recorder) {
   if (!adapters || !recorder) return adapters
@@ -1003,6 +1253,23 @@ function wrapAttendanceRequestAdaptersForSessionOrgShadowV1(adapters, recorder) 
     })
   }
   return Object.freeze(wrapped)
+}
+
+/**
+ * The config index.cjs hands to the core's createRequestOperationBoundary. With no recorder (mode
+ * off) it is exactly `{ adapters }`, the object the core received before AOI-0. In shadow mode: the
+ * adapters with prepareIdentity wrapped, and the core's attempt hook, which clears the request's
+ * slot at the start of every transaction attempt, before the attempt's first statement, so an
+ * attempt that fails at BEGIN or set_config cannot leave an earlier attempt's value in the slot.
+ */
+function attendanceRequestBoundaryConfigForSessionOrgShadowV1(adapters, recorder) {
+  if (!recorder) return { adapters }
+  return {
+    adapters: wrapAttendanceRequestAdaptersForSessionOrgShadowV1(adapters, recorder),
+    onTransactionAttemptStart: function clearSessionOrgShadowSlotAtAttemptStart() {
+      recorder.beginAttempt()
+    },
+  }
 }
 
 /**
@@ -1033,8 +1300,15 @@ function getActiveSessionOrgShadowRecordersForTestingV1() {
   return [...activeRecorders]
 }
 
+/** Test-only: the shadow connections in use in this process (samples, beats). */
+function getSessionOrgShadowConnectionsInUseForTestingV1() {
+  return { ...shadowConnectionsInUse }
+}
+
 module.exports = {
   FLUSH_INTERVAL_MS,
+  SHADOW_CONNECTION_CAP,
+  FLUSH_CONNECTIONS,
   SAMPLE_CONCURRENCY_CAP,
   DEDUPE_CAPACITY,
   PENDING_CAPACITY,
@@ -1066,6 +1340,7 @@ module.exports = {
   utcDayKey,
   classifyAttendanceSessionOrgRequestV1,
   tallyAttendanceSessionOrgShadowCountersV1,
+  inFlightOfAttendanceSessionOrgShadowRunsV1,
   evaluateAttendanceSessionOrgShadowRunsV1,
   hasAttendanceSessionOrgShadowPoolHeadroomV1,
   buildSampleRow,
@@ -1077,6 +1352,8 @@ module.exports = {
   observeAttendanceSessionOrgShadowRowV1,
   observeAttendanceSessionOrgShadowDerivationV1,
   wrapAttendanceRequestAdaptersForSessionOrgShadowV1,
+  attendanceRequestBoundaryConfigForSessionOrgShadowV1,
   wrapAttendanceRequestBoundaryForSessionOrgShadowV1,
   getActiveSessionOrgShadowRecordersForTestingV1,
+  getSessionOrgShadowConnectionsInUseForTestingV1,
 }
