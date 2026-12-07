@@ -4,9 +4,9 @@
 //
 // CLAIM. The ratchet counts direct reads whose receiver is syntactically request-shaped, plus the ADR
 // token census, on a parsed syntax tree. Comments are never counted. The text inside a string or a
-// template is read for the quoted literal tokens only (`'default'`: see COUNTS), so an SQL
-// `org_id = 'default'` inside a query string counts; no other token and no form is read from string or
-// template text. These residuals stay out of scope (accepted under round-2 ruling e):
+// template is read for the quoted literal tokens only (`'default'`, `'global_default_rule'`: see COUNTS),
+// so an SQL `org_id = 'default'` inside a query string counts; no other token and no form is read from
+// string or template text. These residuals stay out of scope (accepted under round-2 ruling e):
 //   - the request or its body aliased to another identifier first (`const b = req.body; b.orgId`, unless
 //     the alias is itself named body, query, params, headers or data);
 //   - helper return values (`pick(req).orgId`, `Object.assign({}, req.body).orgId`);
@@ -16,8 +16,11 @@
 // Also outside the claim: a property name outside the org vocabulary (`req.body.selectedOrganization`),
 // a call through an alias of a helper (`const f = getOrgId; f(req)`), a `require` reached through an
 // alias (`const r = require; r('./x')`), and code loaded other than by require/import (eval, vm,
-// fs + Function). Annex B HTML-like comments are not parsed as Node parses them; both spellings fail
-// closed instead (see PARSING).
+// fs + Function). Also outside it: an org-header presence check spelled other than the three of FORMS
+// (`Reflect.has(req.headers, 'x-org-id')`, `.hasOwnProperty.apply(...)`, a `hasOwn` other than
+// `Object.hasOwn`) or on a receiver that is not request-shaped, and a presence check of an org word
+// (`'orgId' in req.body`). Annex B HTML-like comments are not parsed as Node parses them; both spellings
+// fail closed instead (see PARSING).
 //
 // PARSING. Every scanned file is parsed with the TypeScript compiler API (`typescript`, a root
 // devDependency, loaded from this script's location): `ts.createSourceFile(..., setParentNodes)`, JS
@@ -33,12 +36,16 @@
 //     `node:` (a `file:` URL is accepted in an import only), or as a `#` package import (RESOLUTION);
 //   - a relative or absolute require/import target does not resolve, by Node's rules (RESOLUTION), to a
 //     tracked file inside the repository, or resolves to a file that cannot be parsed (`.node` included);
-//   - a target that is not a `.js`, `.cjs` or `.mjs` file does not compile under Node's grammar for how it
-//     is loaded (round-4 ruling J4), checked without running it: a require target as Node's CommonJS
+//   - a scanned file does not compile under Node's grammar for each way it is loaded (round-4 ruling J4,
+//     widened at the round-4 close: TypeScript's syntactic pass accepts text Node rejects, such as
+//     `const draft;` or a redeclared top-level binding), checked without running it and after the file's
+//     parse diagnostics: a tracked plugin `.js` or `.cjs` file and a require target as Node's CommonJS
 //     loader compiles it (`vm.compileFunction` with the module wrapper's parameters; `vm.Script` over
 //     `Module.wrap` text would reject a hashbang line that Node accepts and accept a `});` escaping the
-//     wrapper that Node rejects), an import target as an ES module (`node --input-type=module --check`,
-//     the text on stdin);
+//     wrapper that Node rejects), a `.mjs` file and an import target as an ES module
+//     (`node --input-type=module --check`, the text on stdin). A `.mjs` file is never compiled as
+//     CommonJS; an imported `.cjs` file is checked as an ES module too, stricter than Node, which loads it
+//     as CommonJS. The message names the path, the grammar and the line, never Node's own text;
 //   - a tracked plugin file is neither a script (`.js`, `.cjs`, `.mjs`), JSON, nor a require/import
 //     target (require it, or add it to `exclusions` with a waiver);
 //   - a tracked JSON file in the plugin does not parse;
@@ -82,16 +89,20 @@
 //                                             parentheses, `!`, `as`, `satisfies` and type assertions;
 //                                             a leading `.` needs some receiver; `?.` in a token needs an
 //                                             optional link there, `.` accepts either;
-//   literal     `'default'`                    a string literal whose whole value equals it, and each
-//                                             occurrence of the token, quotes included, inside the text
+//   literal     `'default'`,                   a string literal whose whole value equals it, and each
+//               `'global_default_rule'`        occurrence of the token, quotes included, inside the text
 //                                             of a string literal or of a template literal (each part
 //                                             between substitutions): the SQL org default in a query;
-//   header      `x-org-id`                     a string literal in a structural position (see STRINGS)
-//                                             whose whole value equals it, any case;
+//   header      `x-org-id`                     a string literal whose whole value equals it, any case, in
+//                                             a structural position (see STRINGS) or as the header of a
+//                                             presence check on a request-shaped receiver (see FORMS,
+//                                             org-header-read);
 //   nullish     `orgId ??`                     a `??` whose left operand's name ends with the word.
 // The quoted literal tokens are the literal vocabulary the round-2 substring counts read inside strings
-// and templates (round-3 follow-up, Fix 1). A header name inside a longer string is not counted: it is
-// the spelling of the org-header-read form, which is never counted inside a string (ruling I1(f)).
+// and templates (round-3 follow-up, Fix 1); `'global_default_rule'` joined them at the round-4 close
+// (ruling J3, follow-up), since its uses are string values (a literal type, a trace value) that J3 no
+// longer reads for a word. A header name inside a longer string is not counted: it is the spelling of the
+// org-header-read form, which is never counted inside a string (ruling I1(f)).
 // As the round-2 substring counts did, the first name of a token without a leading `.` matches any name
 // ending with it (`req` matches `xreq`) and the last name any name starting with it (`body.orgId`
 // matches `body.orgIds`); a word matches any identifier containing it (`targetOrgId` holds `getOrgId`).
@@ -102,16 +113,22 @@
 // `.header(`, `.getHeader(` on a receiver), or a destructuring property name; a computed key with a
 // literal counts as the member or destructuring key it is. Anywhere else (`void 'getOrgId'`, a constant,
 // an array or Set element, another call's argument, a comparison, a literal type) it counts nothing, so
-// an inert string can neither add a count nor pay for a real read. The quoted literal tokens
-// (`'default'`) are not affected: they count as a whole value and inside text anywhere.
+// an inert string can neither add a count nor pay for a real read; a header's presence check on a
+// request-shaped receiver is the one other place a header counts (see FORMS, org-header-read). The quoted
+// literal tokens (`'default'`, `'global_default_rule'`) are not affected: they count as a whole value and
+// inside text anywhere.
 // FORMS (forms.<grp>, coreForms), each a structural detector:
 //   request-org-member   a property access, or an element access with a literal key, naming an org word
 //                        (case-insensitive) on a request-shaped receiver;
 //   request-org-binding  an org-word key at any depth of an object binding pattern whose initializer is
 //                        request-shaped (`const`/`let`/`var`, `for (... of ...)`, and `({ orgId } = req.body)`);
 //   org-header-read      `.get(...)`, `.header(...)` or `.getHeader(...)` with an org header literal (any
-//                        case) as the first argument, an element access with one as the key, or one as a
-//                        destructuring key;
+//                        case) as the first argument, an element access with one as the key, one as a
+//                        destructuring key, or one as the key of a presence check on a request-shaped
+//                        receiver (round-4 ruling J3, follow-up): `'x-org-id' in req.headers`,
+//                        `Object.hasOwn(req.headers, 'x-org-id')`, `req.headers.hasOwnProperty('x-org-id')`
+//                        (also `<any>.hasOwnProperty.call(req.headers, 'x-org-id')`); a presence check counts
+//                        once here and once in its header token cell;
 //   helper-call          a call whose callee name is in `tokens.helperCalls` (also through `.call`/`.apply`);
 //   attendanceOrgId      an identifier containing `attendanceOrgId`, or a literal equal to it, any case,
 //                        in a structural position (see STRINGS).
@@ -489,9 +506,7 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
       || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isPropertySignature(parent)
       || ts.isMethodSignature(parent) || ts.isEnumMember(parent)) && parent.name === literal) return true
     if (ts.isBindingElement(parent) && parent.propertyName === literal) return true
-    let outer = literal
-    while (outer.parent && (ts.isParenthesizedExpression(outer.parent) || ts.isAsExpression(outer.parent) || ts.isNonNullExpression(outer.parent)
-      || (ts.isSatisfiesExpression && ts.isSatisfiesExpression(outer.parent)) || ts.isTypeAssertionExpression(outer.parent))) outer = outer.parent
+    const outer = outermostWrapper(literal)
     const holder = outer.parent
     if (!holder) return false
     if (ts.isElementAccessExpression(holder)) return holder.argumentExpression === outer
@@ -502,12 +517,51 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
     }
     return false
   }
+  // The literal, or the outermost parentheses, `as`, `!`, `satisfies` or type assertion around it.
+  const outermostWrapper = (literal) => {
+    let outer = literal
+    while (outer.parent && (ts.isParenthesizedExpression(outer.parent) || ts.isAsExpression(outer.parent) || ts.isNonNullExpression(outer.parent)
+      || (ts.isSatisfiesExpression && ts.isSatisfiesExpression(outer.parent)) || ts.isTypeAssertionExpression(outer.parent))) outer = outer.parent
+    return outer
+  }
+  // Round-4 ruling J3, follow-up: a presence check on a request-shaped receiver reads by that name. Its
+  // positions, the literal (through the wrappers above) being the key checked:
+  //   '<key>' in <request-shaped>
+  //   Object.hasOwn(<request-shaped>, '<key>')
+  //   <request-shaped>.hasOwnProperty('<key>'), and <any>.hasOwnProperty.call(<request-shaped>, '<key>')
+  // It counts for an org header only (the header token cell and org-header-read, once each); an org word
+  // or the attendanceOrgId spelling in these positions counts nothing.
+  const isRequestPresenceCheck = (literal) => {
+    const outer = outermostWrapper(literal)
+    const holder = outer.parent
+    if (!holder) return false
+    if (ts.isBinaryExpression(holder)) {
+      return holder.operatorToken.kind === ts.SyntaxKind.InKeyword && holder.left === outer && isRequestShaped(ts, holder.right)
+    }
+    if (!ts.isCallExpression(holder)) return false
+    const named = calleeName(holder.expression)
+    if (!named || !named.object) return false
+    if (named.name === 'hasOwnProperty') return holder.arguments[0] === outer && isRequestShaped(ts, named.object)
+    if (holder.arguments[1] !== outer) return false
+    if (named.name === 'hasOwn') {
+      const owner = skipOuter(ts, named.object)
+      return ts.isIdentifier(owner) && owner.text === 'Object' && isRequestShaped(ts, holder.arguments[0])
+    }
+    if (named.name === 'call') {
+      const method = calleeName(named.object)
+      return !!method && method.name === 'hasOwnProperty' && isRequestShaped(ts, holder.arguments[0])
+    }
+    return false
+  }
   const onLiteral = (node, value, line) => {
     const structural = isStructuralLiteral(node)
+    const lower = value.toLowerCase()
+    const presence = (ORG_HEADERS.includes(lower) || headers.some((entry) => entry.value === lower)) && isRequestPresenceCheck(node)
     if (structural) for (const entry of words) if (value === entry.name) { hit(entry.token, line); sealHit(entry.token, line) }
     for (const entry of literals) if (value === entry.value) hit(entry.token, line)
-    if (structural) for (const entry of headers) if (value.toLowerCase() === entry.value) hit(entry.token, line)
-    if (structural && value.toLowerCase() === 'attendanceorgid') forms.attendanceOrgId.push(line)
+    if (structural || presence) for (const entry of headers) if (lower === entry.value) hit(entry.token, line)
+    if (presence && ORG_HEADERS.includes(lower)) forms['org-header-read'].push(line)
+    if (structural && lower === 'attendanceorgid') forms.attendanceOrgId.push(line)
   }
   // Fix 1: each occurrence of a quoted literal token (`'default'`, quotes included) inside the text of a
   // string or a template part, on the line it sits on. A whole-value literal holds no quotes in its
@@ -1021,23 +1075,23 @@ function resolveTarget(source, fromRel, spec, kind) {
 const SYNTAX_CHECKED = new Set()
 
 /**
- * Round-4 ruling J4: a require/import target that is not a `.js`, `.cjs` or `.mjs` file must compile under
- * Node's grammar for how it is loaded, without running it. A require target compiles as Node's CommonJS
- * loader compiles it: vm.compileFunction with the module wrapper's parameters, which is what the loader
- * calls (vm.Script over Module.wrap text differs from Node both ways: it rejects a hashbang line that Node
- * accepts and accepts a `});` escaping the wrapper that Node rejects). An import target parses as an ES
- * module under `node --input-type=module --check`, the text on stdin. Fails closed naming the path, the
- * kind and the line only.
+ * Round-4 ruling J4 (widened at the round-4 close): a scanned file must compile under Node's grammar for
+ * how it is loaded, without running it. As CommonJS ('commonjs'), it compiles as Node's CommonJS loader
+ * compiles it: vm.compileFunction with the module wrapper's parameters, which is what the loader calls
+ * (vm.Script over Module.wrap text differs from Node both ways: it rejects a hashbang line that Node
+ * accepts and accepts a `});` escaping the wrapper that Node rejects). As an ES module ('module'), it parses
+ * under `node --input-type=module --check`, the text on stdin. Fails closed naming the path, the grammar and
+ * the line only (Node's own message can echo source text).
  */
-function checkNodeSyntax(rel, text, kind) {
-  const key = `${kind}\u0000${createHash('sha256').update(text).digest('hex')}`
+function checkNodeSyntax(rel, text, grammar) {
+  const key = `${grammar}\u0000${createHash('sha256').update(text).digest('hex')}`
   if (SYNTAX_CHECKED.has(key)) return
-  if (kind === 'require') {
+  if (grammar === 'commonjs') {
     try {
       vm.compileFunction(text, COMMONJS_WRAPPER_PARAMETERS, { filename: rel })
     } catch (error) {
       const line = /:(\d+)\s*$/.exec(String(error?.stack ?? '').split('\n')[0])?.[1] ?? '?'
-      throw new Error(`AOI ratchet: ${rel} is a require target that does not compile as a CommonJS module under Node (line ${line}); failing closed`)
+      throw new Error(`AOI ratchet: ${rel} does not compile as a CommonJS module under Node (line ${line}); failing closed`)
     }
   } else {
     const result = spawnSync(process.execPath, ['--input-type=module', '--check', '-'], {
@@ -1048,10 +1102,10 @@ function checkNodeSyntax(rel, text, kind) {
       maxBuffer: 1 << 24,
       windowsHide: true,
     })
-    if (result.error || result.status === null) throw new Error(`AOI ratchet: ${rel} is an import target that node --check could not check; failing closed`)
+    if (result.error || result.status === null) throw new Error(`AOI ratchet: ${rel} could not be checked as an ES module by node --check; failing closed`)
     if (result.status !== 0) {
       const line = /^\[stdin\]:(\d+)/m.exec(result.stderr ?? '')?.[1] ?? '?'
-      throw new Error(`AOI ratchet: ${rel} is an import target that does not parse as an ES module under Node (node --check, line ${line}); failing closed`)
+      throw new Error(`AOI ratchet: ${rel} does not parse as an ES module under Node (node --check, line ${line}); failing closed`)
     }
   }
   SYNTAX_CHECKED.add(key)
@@ -1062,7 +1116,8 @@ const SCAN_CACHE = new WeakMap()
 /**
  * The plugin scan: every tracked plugin script plus the transitive require/import targets, each with
  * its group ({rel -> group}). Throws (fail closed) on a non-literal or unresolvable target, a file that
- * does not parse, a tracked file of an unknown kind or a JSON file that does not parse.
+ * does not parse, a tracked file of an unknown kind, a JSON file that does not parse, or a scanned file
+ * that does not compile under Node's grammar for how it is loaded (J4, widened).
  */
 export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
   const source = createSource(rootOrSource)
@@ -1079,6 +1134,17 @@ export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
   const json = new Set()
   const queue = listed.filter((rel) => SCRIPT_EXTENSION.test(rel))
   for (const rel of queue) scripts.set(rel, groupOf(rel))
+  // Round-4 ruling J4, widened at the round-4 close: the grammars each scanned file is loaded by (rel ->
+  // Set). CommonJS for a tracked plugin `.js` or `.cjs` file and for a require target; an ES module for a
+  // `.mjs` file and for an import target (`kind` 'import'), so a `.mjs` file is never compiled as
+  // CommonJS. Checked once every file has parsed, so a parse diagnostic is reported first.
+  const grammars = new Map()
+  const loadedAs = (rel, kind) => {
+    const grammar = rel.endsWith('.mjs') || kind === 'import' ? 'module' : 'commonjs'
+    if (!grammars.has(rel)) grammars.set(rel, new Set())
+    grammars.get(rel).add(grammar)
+  }
+  for (const rel of queue) loadedAs(rel, 'listed')
   const checkJson = (rel) => {
     if (json.has(rel)) return
     try {
@@ -1106,7 +1172,7 @@ export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
         continue
       }
       if (resolved.endsWith('.node')) throw new Error(`AOI ratchet: ${rel}:${line} requires a binary addon, which cannot be parsed; failing closed`)
-      if (!SCRIPT_EXTENSION.test(resolved)) checkNodeSyntax(resolved, source.readText(resolved), kind)
+      loadedAs(resolved, kind)
       if (!scripts.has(resolved)) {
         scripts.set(resolved, resolved.startsWith(`${PLUGIN_DIR}/`) ? groupOf(resolved) : 'rest')
         queue.push(resolved)
@@ -1120,6 +1186,10 @@ export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
       continue
     }
     throw new Error(`AOI ratchet: ${rel} is tracked inside the plugin but is neither a script (.js, .cjs, .mjs), JSON, nor a require/import target; require it, or add it to exclusions with a waiver; failing closed`)
+  }
+  for (const rel of [...grammars.keys()].sort()) {
+    const text = source.readText(rel)
+    for (const grammar of ['commonjs', 'module']) if (grammars.get(rel).has(grammar)) checkNodeSyntax(rel, text, grammar)
   }
   const result = new Map([...scripts.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
   perSource.set(key, result)

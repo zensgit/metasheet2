@@ -51,7 +51,7 @@
       "resolveAttendanceOnboardingOrgId",
       "DEFAULT_ATTENDANCE_ORG_ID",
       "resolveCalendarSlaOrgId",
-      "global_default_rule",
+      "'global_default_rule'",
       "orgId ??",
       "body.orgId",
       "query.orgId",
@@ -273,7 +273,8 @@
       "orgId ??": 1
     },
     "services/AttendanceDecisionTrace.ts": {
-      "'default'": 1
+      "'default'": 1,
+      "'global_default_rule'": 2
     },
     "services/AttendanceSetupReadinessAggregate.ts": {
       "'default'": 3

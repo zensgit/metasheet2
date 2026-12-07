@@ -32,7 +32,9 @@ const ADR_PLUGIN_TOKENS = [
 ]
 const ADR_CORE_TOKENS = [
   'x-org-id', 'authenticatedTenantId', 'x-tenant-id', "'default'",
-  'resolveAttendanceOnboardingOrgId', 'DEFAULT_ATTENDANCE_ORG_ID', 'resolveCalendarSlaOrgId', 'global_default_rule',
+  // The trace kind `global_default_rule` is spelled as a quoted literal token, counted as `'default'` is
+  // (round-4 ruling J3, follow-up): its uses are string values, which J3 no longer reads for a word.
+  'resolveAttendanceOnboardingOrgId', 'DEFAULT_ATTENDANCE_ORG_ID', 'resolveCalendarSlaOrgId', "'global_default_rule'",
   'orgId ??', 'body.orgId', 'query.orgId', 'workspaceId',
   'body?.orgId', 'query?.orgId', '.data.orgId',
 ]
@@ -503,8 +505,8 @@ describe('AOI ratchet J4 (round 4): a target that is not a .js, .cjs or .mjs fil
   const ESM = 'plugins/plugin-attendance/lib/aoi-esm.mjs'
   const requireInc = (text: string) => ({ [INC]: text, [IX]: `${indexText}\nconst aoiProbePick = require('./lib/aoi-probe.inc')\n` })
   const importInc = (text: string) => ({ [INC]: text, [ESM]: "import pick from './aoi-probe.inc'\nexport default pick\n" })
-  const notCommonJs = /^AOI ratchet: plugins\/plugin-attendance\/lib\/aoi-probe\.inc is a require target that does not compile as a CommonJS module under Node \(line 1\); failing closed$/
-  const notModule = (line: number) => new RegExp(`^AOI ratchet: plugins/plugin-attendance/lib/aoi-probe\\.inc is an import target that does not parse as an ES module under Node \\(node --check, line ${line}\\); failing closed$`)
+  const notCommonJs = /^AOI ratchet: plugins\/plugin-attendance\/lib\/aoi-probe\.inc does not compile as a CommonJS module under Node \(line 1\); failing closed$/
+  const notModule = (line: number) => new RegExp(`^AOI ratchet: plugins/plugin-attendance/lib/aoi-probe\\.inc does not parse as an ES module under Node \\(node --check, line ${line}\\); failing closed$`)
 
   it('Codex witness: a required .inc holding `const draft;` parses for TypeScript, not for Node, and fails closed', () => {
     expect(() => ratchet.analyzeText('const draft;\n', { kind: 'js', label: 'aoi-draft' })).not.toThrow()
@@ -527,6 +529,65 @@ describe('AOI ratchet J4 (round 4): a target that is not a .js, .cjs or .mjs fil
     const text = 'var aoiProbe = 1\ndelete aoiProbe\nmodule.exports = (req) => req.params.orgId\n'
     expect(evaluateOverlay(requireInc(text)).problems).toEqual([rise('lib', 'forms', 'request-org-member')])
     expect(() => evaluateCommitted({ ...requireInc(text), ...importInc(text) })).toThrow(notModule(2))
+  }, HEAVY)
+})
+
+describe("AOI ratchet J4 widened (round-4 close): every scanned file compiles under Node's grammar for how it is loaded", () => {
+  const PROBE = 'plugins/plugin-attendance/lib/aoi-probe-w.cjs'
+  const ESM = 'plugins/plugin-attendance/lib/aoi-esm.mjs'
+  const escaped = (rel: string) => rel.replace(/[.]/g, '\\.')
+  const notCommonJs = (rel: string, line: number) => new RegExp(`^AOI ratchet: ${escaped(rel)} does not compile as a CommonJS module under Node \\(line ${line}\\); failing closed$`)
+  const notModule = (rel: string, line: number) => new RegExp(`^AOI ratchet: ${escaped(rel)} does not parse as an ES module under Node \\(node --check, line ${line}\\); failing closed$`)
+  // What compare throws for the overlay (the committed pins as HEAD and base), or 'no throw'.
+  const thrown = (overlay: Record<string, string | null>) => {
+    try {
+      evaluateCommitted(overlay)
+    } catch (error) {
+      return String((error as Error).message)
+    }
+    return 'no throw'
+  }
+
+  it('witness: a .cjs plugin file holding `const draft;` (TypeScript parses it, Node does not) fails closed, naming path, grammar and line only', () => {
+    expect(() => ratchet.analyzeText('const draft;\n', { kind: 'js', label: 'aoi-draft' })).not.toThrow()
+    const message = thrown({ [PROBE]: 'const draft;\nmodule.exports = (req) => req.params.orgId\n' })
+    expect(message).toMatch(notCommonJs(PROBE, 1))
+    expect(message).not.toMatch(/draft|initializer/i)
+  }, HEAVY)
+
+  it('a .js plugin file compiles as CommonJS; a .mjs plugin file is checked as an ES module, never as CommonJS', () => {
+    const JS = 'plugins/plugin-attendance/lib/aoi-probe-w.js'
+    expect(thrown({ [JS]: 'module.exports = 1\nconst draft;\n' })).toMatch(notCommonJs(JS, 2))
+    expect(thrown({ [ESM]: 'export default 1\nconst draft;\n' })).toMatch(notModule(ESM, 2))
+    expect(evaluateOverlay({ [ESM]: 'export const pick = (req) => req.params.orgId\n' }).problems).toEqual([rise('lib', 'forms', 'request-org-member')])
+  }, HEAVY)
+
+  it("the real index.cjs is compiled too: a redeclared top-level binding (an early error TypeScript's syntactic pass accepts) fails closed", () => {
+    const text = `${indexText}\nconst crypto = 1\n`
+    const line = text.split('\n').lastIndexOf('const crypto = 1') + 1
+    expect(() => ratchet.analyzeText(text, { kind: 'js', label: IX })).not.toThrow()
+    const message = thrown({ [IX]: text })
+    expect(message).toMatch(notCommonJs(IX, line))
+    expect(message).not.toMatch(/crypto|declared/i)
+  }, HEAVY)
+
+  it('a require target outside the plugin directory is compiled too: every file the scan parses is checked', () => {
+    const OUT = 'tools/aoi-probe/draft-w.cjs'
+    expect(thrown({ [OUT]: 'const draft;\nmodule.exports = 1\n', [IX]: `${indexText}\nconst aoiOut = require('../../tools/aoi-probe/draft-w.cjs')\n` })).toMatch(notCommonJs(OUT, 1))
+  }, HEAVY)
+
+  it('an import target is checked as an ES module even as a .cjs file (stricter than Node, which loads it as CommonJS); required, the same file passes', () => {
+    const OUT = 'tools/aoi-probe/sloppy-w.cjs'
+    const text = 'var aoiProbe = 1\ndelete aoiProbe\nmodule.exports = 1\n'
+    expect(evaluateOverlay({ [OUT]: text, [IX]: `${indexText}\nconst aoiSloppy = require('../../tools/aoi-probe/sloppy-w.cjs')\n` }).problems).toEqual([])
+    expect(thrown({ [OUT]: text, [ESM]: "import x from '../../../tools/aoi-probe/sloppy-w.cjs'\nexport default x\n" })).toMatch(notModule(OUT, 2))
+  }, HEAVY)
+
+  it('TypeScript diagnostics are reported first; a hashbang .cjs plugin file passes, and nothing is run', () => {
+    expect(thrown({ [PROBE]: 'const draft;\nconst b = ;\n' })).toMatch(/^AOI ratchet: plugins\/plugin-attendance\/lib\/aoi-probe-w\.cjs has 1 parse diagnostic\(s\), the first TS\d+ at line 2; failing closed$/)
+    const marker = 'aoiJ4wProbeRan'
+    expect(evaluateOverlay({ [PROBE]: `#!/usr/bin/env node\nglobalThis.${marker} = 1\nmodule.exports = (req) => req.params.orgId\n` }).problems).toEqual([rise('lib', 'forms', 'request-org-member')])
+    expect((globalThis as Record<string, unknown>)[marker]).toBeUndefined()
   }, HEAVY)
 })
 
@@ -849,6 +910,83 @@ describe('AOI ratchet J3 (round 4): a whole-value string counts for a token only
     expect(ratchet.countForm("const a = 'attendanceOrgId'; f('attendanceOrgId')\n", 'attendanceOrgId', pins.tokens)).toBe(0)
     expect(ratchet.countForm("const a = row['attendanceOrgId']; const { 'attendanceOrgId': b } = row; const attendanceOrgId = 1\n", 'attendanceOrgId', pins.tokens)).toBe(3)
   })
+})
+
+describe('AOI ratchet J3 follow-up (round-4 close): the quoted global default, and org-header presence checks on a request', () => {
+  const PROBE = 'plugins/plugin-attendance/lib/aoi-probe.cjs'
+  const count = (text: string, token: string) => ratchet.countToken(`${text}\n`, token)
+  const headerReads = (text: string) => ratchet.countForm(`${text}\n`, 'org-header-read', pins.tokens)
+
+  it("`'global_default_rule'` is a quoted literal token, counted as `'default'` is: a literal type, a value, inside SQL and template text; not an identifier or an unquoted mention", () => {
+    expect(ratchet.parseToken("'global_default_rule'")).toEqual({ kind: 'literal', value: 'global_default_rule' })
+    const typed = ratchet.analyzeText("type K = 'org_default_rule' | 'global_default_rule'\nconst k: K = 'global_default_rule'\n", { kind: 'ts', tokens: ["'global_default_rule'"] })
+    expect(typed.tokenHits.get("'global_default_rule'")).toEqual([1, 2])
+    expect(count("const q = \"SELECT 1 WHERE ref_kind = 'global_default_rule'\"; const t = `${a} 'global_default_rule'`", "'global_default_rule'")).toBe(2)
+    expect(count("const global_default_rule = 1; const s = 'kind global_default_rule' // 'global_default_rule'", "'global_default_rule'")).toBe(0)
+  })
+
+  it('AttendanceDecisionTrace.ts: the literal type and the value are counted again, pinned 2 under the quoted spelling', () => {
+    const file = 'services/AttendanceDecisionTrace.ts'
+    const text = readFileSync(path.join(repoRoot, ratchet.CORE_SRC_DIR, file), 'utf8').replace(/\r\n/g, '\n')
+    const hits = ratchet.analyzeText(text, { kind: 'ts', label: file, tokens: ["'global_default_rule'"] }).tokenHits.get("'global_default_rule'")
+    expect(hits.map((line: number) => text.split('\n')[line - 1].trim())).toEqual([
+      "refKind: 'shift_assignment' | 'org_default_rule' | 'global_default_rule'",
+      "refKind: 'global_default_rule',",
+    ])
+    expect(pins.tokens.core).toContain("'global_default_rule'")
+    expect(pins.tokens.core).not.toContain('global_default_rule')
+    expect(pins.core[file]).toEqual({ "'default'": 1, "'global_default_rule'": 2 })
+  })
+
+  it('a presence check of an org header on a request-shaped receiver counts in the header cell and in org-header-read, once each, any case', () => {
+    const text = [
+      "const a = 'x-org-id' in req.headers",
+      "const b = Object.hasOwn(req.headers, 'X-Org-Id')",
+      "const c = req.headers.hasOwnProperty('x-org-id')",
+      "const d = Object.prototype.hasOwnProperty.call(headers, 'X-ORG-ID')",
+      "const e = ('x-org-id') in (req.headers || {})",
+    ].join('; ')
+    expect(count(text, 'x-org-id')).toBe(5)
+    expect(headerReads(text)).toBe(5)
+  })
+
+  it('not counted: a receiver that is not request-shaped, Reflect.has or a hasOwn other than Object.hasOwn (residuals), or a presence check of an org word or attendanceOrgId', () => {
+    const text = [
+      "const a = 'x-org-id' in allowList",
+      "const b = Object.hasOwn(config, 'x-org-id')",
+      "const c = config.hasOwnProperty('x-org-id')",
+      "const d = Object.prototype.hasOwnProperty.call(config, 'x-org-id')",
+      "const e = Reflect.has(req.headers, 'x-org-id')",
+      "const f = util.hasOwn(req.headers, 'x-org-id')",
+    ].join('; ')
+    expect(count(text, 'x-org-id')).toBe(0)
+    expect(headerReads(text)).toBe(0)
+    expect(count("const a = 'getOrgId' in req; const b = Object.hasOwn(req.body, 'getOrgId')", 'getOrgId')).toBe(0)
+    expect(ratchet.countForm("const a = 'orgId' in req.body; const b = Object.hasOwn(req.query, 'orgId')\n", 'request-org-member', pins.tokens)).toBe(0)
+    expect(ratchet.countForm("const a = 'attendanceOrgId' in req.body\n", 'attendanceOrgId', pins.tokens)).toBe(0)
+  })
+
+  const presenceControls: Array<[string, string, string]> = [
+    ['in', "module.exports = (req) => 'x-org-id' in req.headers\n", 'x-org-id'],
+    ['Object.hasOwn', "module.exports = (req) => Object.hasOwn(req.headers, 'X-Tenant-Id')\n", 'x-tenant-id'],
+    ['.hasOwnProperty', "module.exports = (req) => req.headers.hasOwnProperty('X-ORG-ID')\n", 'x-org-id'],
+    ['.hasOwnProperty.call', "module.exports = (req) => Object.prototype.hasOwnProperty.call(req.headers, 'x-org-id')\n", 'x-org-id'],
+  ]
+  for (const [spelling, text, header] of presenceControls) {
+    it(`positive control (${spelling}): a header presence check in a plugin library raises the header cell and org-header-read`, () => {
+      expect(evaluateOverlay({ [PROBE]: text }).problems).toEqual([rise('lib', 'plugin', header), rise('lib', 'forms', 'org-header-read')])
+    }, HEAVY)
+  }
+
+  it('positive control (core): a mixed-case header presence check joins discovery through the tree (the raw-text prefilter is case-sensitive)', () => {
+    const text = "// reads attendance_records\nexport const has = (req: any) => 'X-Org-Id' in req.headers\n"
+    expect(text.includes('x-org-id')).toBe(false)
+    expect(evaluateOverlay({ 'packages/core-backend/src/routes/aoi-probe.ts': text }).problems).toEqual([
+      'core file joined the discovery set: routes/aoi-probe.ts',
+      'cell rose 0 -> 1: core|routes/aoi-probe.ts|x-org-id',
+      'cell rose 0 -> 1: coreForms|routes/aoi-probe.ts|org-header-read',
+    ])
+  }, HEAVY)
 })
 
 describe('AOI ratchet: trades between comments and code', () => {
