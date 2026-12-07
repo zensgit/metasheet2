@@ -125,11 +125,20 @@ async function openCourse(browser, expect, account, course, errors) {
   return { page, video, ticket: ticket.token }
 }
 
+async function beginObservation({ video }) {
+  await video.evaluate(v => {
+    window.drVideoInterruptions = 0
+    for (const event of ['pause', 'waiting', 'stalled', 'seeking', 'ended', 'error']) {
+      v.addEventListener(event, () => { window.drVideoInterruptions++ })
+    }
+  })
+}
 async function snapshot({ video }) {
   return video.evaluate(v => {
     const quality = v.getVideoPlaybackQuality()
     return { time: v.currentTime, frames: quality.totalVideoFrames - quality.droppedVideoFrames,
-      active: !v.paused && !v.ended && !v.error, width: v.videoWidth, height: v.videoHeight, duration: v.duration }
+      active: !v.paused && !v.ended && !v.error && v.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA,
+      interruptions: window.drVideoInterruptions, width: v.videoWidth, height: v.videoHeight, duration: v.duration }
   })
 }
 
@@ -179,21 +188,43 @@ async function verifyRestored() {
       await stream.video.evaluate(v => v.play())
       await expect.poll(async () => (await snapshot(stream)).frames, { timeout: 20000 }).toBeGreaterThan(0)
     }))
+    await Promise.all(streams.map(beginObservation))
     const before = await Promise.all(streams.map(snapshot))
+    assert.ok(before.every(v => v.active && v.width > 0 && v.height > 0))
     const started = performance.now()
     setStage('CONCURRENT_VIDEO_RANGES')
-    const [bytes] = await Promise.all([
-      Promise.all(streams.map(stream => fetchAllRanges(stream, course))),
-      delay(3000),
+    const [bytes, overlap] = await Promise.all([
+      Promise.all(streams.map(async stream => {
+        const result = await fetchAllRanges(stream, course)
+        return { ...result, rangesCompleteMs: Math.ceil(performance.now() - started) }
+      })),
+      (async () => {
+        // Only count intervals in which every real video advanced. Stop at the first
+        // pause/buffering/seek, including a normal random learner confirmation.
+        // Each timestamp precedes its ending snapshot and follows ALL start snapshots.
+        let duration = 0
+        let last = before
+        while (duration < 3000) {
+          await delay(150)
+          const end = performance.now()
+          const tick = await Promise.all(streams.map(snapshot))
+          if (!tick.every((v, i) => v.active && v.interruptions === before[i].interruptions)) break
+          if (tick.every((v, i) => v.frames > last[i].frames && v.time > last[i].time)) {
+            duration = Math.floor(end - started)
+            last = tick
+          }
+          if (end - started > 8000) break
+        }
+        return { duration, last }
+      })(),
     ])
-    const overlapMs = Math.floor(performance.now() - started)
-    const after = await Promise.all(streams.map(snapshot))
-    const evidence = after.map((v, i) => {
-      assert.ok(before[i].active && v.active)
-      assert.ok(v.frames > before[i].frames && v.time - before[i].time >= 1)
+    const overlapMs = overlap.duration
+    if (overlapMs < 500) throw Error('DR_SHORT_OVERLAP')
+    const evidence = overlap.last.map((v, i) => {
+      assert.ok(v.frames > before[i].frames && v.time > before[i].time)
       assert.ok(v.width > 0 && v.height > 0 && v.duration > 0)
       assert.equal(bytes[i].sha256, course.sha256)
-      assert.ok(bytes[i].responses >= 2)
+      assert.ok(bytes[i].responses >= 2 && bytes[i].rangesCompleteMs <= overlapMs)
       return { learner: i + 1, displayedFrames: v.frames - before[i].frames,
         playedSeconds: Number((v.time - before[i].time).toFixed(3)), ...bytes[i] }
     })
@@ -201,7 +232,7 @@ async function verifyRestored() {
     await save(join(fixtureRoot, 'acceptance-concurrent.json'), {
       result: 'pass', learners: learnerCount, overlapMs, originalEnrollments: learnerCount,
       sameCourseVersionItemAndMedia: true, samePrivateObjectAndCredentials: true,
-      allRangeResponses206: true, mediaHttpErrors: errors.length, videoSha256: course.sha256, streams: evidence,
+      allRangeResponses206: true, allRangesWithinOverlap: true, mediaHttpErrors: errors.length, videoSha256: course.sha256, streams: evidence,
     })
     setStage('CONCURRENT_PASS')
   } finally { await browser.close() }
@@ -216,7 +247,7 @@ try {
   else throw Error('Invalid phase')
 } catch (error) {
   console.error('DR_FAILED_' + stage)
-  if (/^DR_HTTP_[1-5]\d\d$/.test(error.message)) console.error(error.message)
+  if (/^DR_HTTP_[1-5]\d\d$|^DR_SHORT_OVERLAP$/.test(error.message)) console.error(error.message)
   // Native errors and browser call logs can contain test emails and signed URLs.
   process.exitCode = 1
 }
