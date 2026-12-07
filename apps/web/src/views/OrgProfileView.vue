@@ -6,7 +6,15 @@
     </header>
 
     <p
-      v-if="sessionChanged"
+      v-if="sessionSwitching"
+      class="org-profile__status"
+      role="status"
+      data-testid="org-profile-session-changed"
+    >
+      {{ t.sessionSwitching }}
+    </p>
+    <p
+      v-else-if="sessionChanged"
       class="org-profile__status"
       role="status"
       data-testid="org-profile-session-changed"
@@ -47,14 +55,18 @@
         class="org-profile__button org-profile__button--secondary"
         type="button"
         data-testid="org-profile-retry"
-        :disabled="busy"
+        :disabled="actionsDisabled"
         @click="retry"
       >
         {{ t.retry }}
       </button>
     </div>
 
-    <form v-else class="org-profile__form" data-testid="org-profile-form" @submit.prevent="save">
+    <div v-else class="org-profile__ready">
+      <p v-if="serverNowText" class="org-profile__notice" data-testid="org-profile-server-changed" role="status">
+        <bdi dir="auto">{{ serverNowText }}</bdi>
+      </p>
+    <form class="org-profile__form" data-testid="org-profile-form" @submit.prevent="save">
       <div class="org-profile__org">
         <span class="org-profile__label">{{ t.orgIdLabel }}</span>
         <div class="org-profile__org-row" data-testid="org-profile-org-row">
@@ -132,7 +144,7 @@
         class="org-profile__button org-profile__button--secondary"
         type="button"
         data-testid="org-profile-suggest"
-        :disabled="busy"
+        :disabled="actionsDisabled"
         @click="applySuggestion"
       >
         {{ t.fillSuggestion }}
@@ -140,17 +152,13 @@
 
       <p v-if="saved" class="org-profile__ok" data-testid="org-profile-saved" role="status">{{ t.saved }}</p>
 
-      <p v-if="serverChanged" class="org-profile__notice" data-testid="org-profile-server-changed" role="status">
-        {{ t.serverChanged }}
-      </p>
-
       <div v-if="conflict" class="org-profile__notice" data-testid="org-profile-conflict" role="alert">
         <p>{{ t.versionConflict }}</p>
         <button
           class="org-profile__button org-profile__button--secondary"
           type="button"
           data-testid="org-profile-reload"
-          :disabled="busy"
+          :disabled="actionsDisabled"
           @click="reload"
         >
           {{ t.reload }}
@@ -165,17 +173,18 @@
           class="org-profile__button org-profile__button--secondary"
           type="button"
           data-testid="org-profile-retry"
-          :disabled="busy"
+          :disabled="actionsDisabled"
           @click="retry"
         >
           {{ t.retry }}
         </button>
       </div>
 
-      <button class="org-profile__button" type="submit" data-testid="org-profile-save" :disabled="busy">
+      <button class="org-profile__button" type="submit" data-testid="org-profile-save" :disabled="actionsDisabled">
         {{ writing ? t.saving : t.save }}
       </button>
     </form>
+    </div>
   </section>
 </template>
 
@@ -227,7 +236,7 @@ type Text = {
   versionConflict: string
   reload: string
   sessionChanged: string
-  serverChanged: string
+  sessionSwitching: string
 }
 
 const TEXT_ZH: Text = {
@@ -258,7 +267,7 @@ const TEXT_ZH: Text = {
   versionConflict: '已被他人修改。重新载入会用服务器上的内容替换你当前的修改',
   reload: '重新载入',
   sessionChanged: '登录状态或企业已变化，已重新载入',
-  serverChanged: '服务器上的内容已变化',
+  sessionSwitching: '登录状态或企业已变化，正在重新载入',
 }
 
 const TEXT_EN: Text = {
@@ -289,7 +298,7 @@ const TEXT_EN: Text = {
   versionConflict: 'Someone else has changed this. Reloading replaces your edits with the copy on the server.',
   reload: 'Reload',
   sessionChanged: 'Your sign-in or enterprise changed, so this page was reloaded.',
-  serverChanged: 'The profile on the server has changed.',
+  sessionSwitching: 'Your sign-in or enterprise changed. Reloading.',
 }
 
 const { isZh } = useLocale()
@@ -306,8 +315,10 @@ const shortNameIssue = ref('')
 const formIssue = ref('')
 const saved = ref(false)
 const conflict = ref(false)
-const serverChanged = ref(false)
+const serverNow = ref<{ full: string; short: string } | null>(null)
 const sessionChanged = ref(false)
+const sessionSwitching = ref(false)
+const reconciling = ref(false)
 const activity = ref<Activity>('idle')
 const retryAction = ref<RetryAction | null>(null)
 const copyState = ref<CopyState>('')
@@ -315,10 +326,22 @@ const copyState = ref<CopyState>('')
 let mounted = true
 /** Signature of the session that produced the draft now on screen. */
 let boundSignature: string | null = null
+/** Bumped when a session change voids every request already in flight. */
+let voidEpoch = 0
+/** Normalized name and short name of the write whose result is still unknown. */
+let pendingSubmission: { name: string; shortName: string | null } | null = null
 
 const busy = computed(() => activity.value !== 'idle')
 const writing = computed(() => activity.value === 'write')
-const fieldsLocked = computed(() => activity.value === 'write')
+const actionsDisabled = computed(() => busy.value || sessionSwitching.value)
+const fieldsLocked = computed(() => writing.value || reconciling.value || sessionSwitching.value)
+const serverNowText = computed(() => {
+  const current = serverNow.value
+  if (!current) return ''
+  return isZh.value
+    ? `服务器上的当前内容：全称 ${current.full}，简称 ${current.short}`
+    : `Current profile on the server: full name ${current.full}, short name ${current.short}`
+})
 
 function copyIsAvailable(): boolean {
   try {
@@ -382,9 +405,17 @@ function terminalKind(kind: OrgProfileFailure['kind']): boolean {
 }
 
 function noteSessionMaybeChanged(): void {
-  if (!mounted || activity.value !== 'idle') return
+  if (!mounted) return
   if (boundSignature === null || readAuthSessionSignature() === boundSignature) return
-  void load({ session: true })
+  voidDraftForSessionChange()
+}
+
+/** Drop the draft now, even while a request is still running. Its result is not applied. */
+function voidDraftForSessionChange(): void {
+  voidEpoch += 1
+  sessionSwitching.value = true
+  boundSignature = null
+  if (activity.value === 'idle') void load({ session: true })
 }
 
 function onStorage(event: StorageEvent): void {
@@ -471,11 +502,13 @@ function finishRequest(kind: Activity): void {
   if (activity.value === kind) activity.value = 'idle'
 }
 
-function discardIfStale(signature: string): boolean {
-  if (!mounted) return true
-  if (readAuthSessionSignature() === signature) return false
+function requestWasVoided(epoch: number, signature: string): boolean {
+  return !mounted || epoch !== voidEpoch || readAuthSessionSignature() !== signature
+}
+
+function settleVoidedRequest(): void {
+  if (!mounted || activity.value !== 'idle') return
   void load({ session: true })
-  return true
 }
 
 function bindDisplayed(signature: string, sessionReload: boolean, failure: OrgProfileFailure | null): void {
@@ -488,15 +521,45 @@ function bindDisplayed(signature: string, sessionReload: boolean, failure: OrgPr
   sessionChanged.value = sessionReload
 }
 
+function clearDisplayedDraft(): void {
+  orgId.value = ''
+  name.value = ''
+  shortName.value = ''
+  suggestedName.value = null
+  saved.value = false
+  conflict.value = false
+  serverNow.value = null
+  retryAction.value = null
+  copyState.value = ''
+  clearIssues()
+}
+
+function blankLabel(value: string | null): string {
+  return value && value.length > 0 ? value : (isZh.value ? '无' : 'none')
+}
+
 async function load(options?: { session?: boolean }): Promise<void> {
   if (!mounted || activity.value !== 'idle') return
-  const sessionReload = options?.session === true
   const signature = readAuthSessionSignature()
+  const sessionReload = options?.session === true || (boundSignature !== null && signature !== boundSignature)
+  const epoch = voidEpoch
   activity.value = 'read'
-  if (sessionReload || phase.value !== 'ready') phase.value = 'loading'
+  if (sessionReload) {
+    boundSignature = null
+    pendingSubmission = null
+    clearDisplayedDraft()
+    phase.value = 'loading'
+    sessionSwitching.value = true
+  } else if (phase.value !== 'ready') {
+    phase.value = 'loading'
+  }
   const result = await loadOrgProfile()
   finishRequest('read')
-  if (discardIfStale(signature)) return
+  if (requestWasVoided(epoch, signature)) {
+    settleVoidedRequest()
+    return
+  }
+  sessionSwitching.value = false
   if (!result.ok) {
     applyLoadFailure(result.failure)
     bindDisplayed(signature, sessionReload, result.failure)
@@ -506,7 +569,7 @@ async function load(options?: { session?: boolean }): Promise<void> {
   clearIssues()
   phase.value = 'ready'
   conflict.value = false
-  serverChanged.value = false
+  serverNow.value = null
   retryAction.value = null
   saved.value = false
   copyState.value = ''
@@ -514,13 +577,18 @@ async function load(options?: { session?: boolean }): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  if (!mounted || activity.value !== 'idle' || phase.value !== 'ready') return
+  if (!mounted || activity.value !== 'idle' || phase.value !== 'ready' || sessionSwitching.value) return
+  if (retryAction.value === 'reconcile') {
+    await reconcile()
+    return
+  }
   if (!draftStillBound()) {
     await load({ session: true })
     return
   }
+  // 从这里到 apiFetch 读取 token 之间不得引入 await。
   saved.value = false
-  serverChanged.value = false
+  serverNow.value = null
   retryAction.value = null
   const issues = orgProfileClientIssues(name.value, shortName.value)
   clearIssues()
@@ -530,6 +598,8 @@ async function save(): Promise<void> {
   }
   if (issues.length > 0) return
   const signature = readAuthSessionSignature()
+  const epoch = voidEpoch
+  pendingSubmission = preparedOrgProfileWrite(name.value, shortName.value)
   activity.value = 'write'
   const result = await saveOrgProfile({
     name: name.value,
@@ -537,7 +607,10 @@ async function save(): Promise<void> {
     expectedVersion: version.value,
   })
   finishRequest('write')
-  if (discardIfStale(signature)) return
+  if (requestWasVoided(epoch, signature)) {
+    settleVoidedRequest()
+    return
+  }
   if (result.ok) {
     orgId.value = result.saved.orgId
     name.value = result.saved.name
@@ -545,53 +618,79 @@ async function save(): Promise<void> {
     version.value = result.saved.version
     clearIssues()
     conflict.value = false
-    serverChanged.value = false
+    serverNow.value = null
     retryAction.value = null
+    pendingSubmission = null
     saved.value = true
     return
   }
+  if (result.failure.kind !== 'unavailable' && result.failure.kind !== 'network') pendingSubmission = null
   applySaveFailure(result.failure)
 }
 
 /**
- * After an ambiguous write, read the profile and compare it with the draft
- * that was sent. A match means the write landed. Anything else is shown so
- * the next save uses the server version. This never sends another PUT.
+ * After an ambiguous write, read the profile and compare it with the values
+ * that were submitted. A match fills the form from the server. A difference
+ * keeps the admin's draft and shows the server copy above the form.
+ * This never sends another PUT.
  */
 async function reconcile(): Promise<void> {
-  if (!mounted || activity.value !== 'idle' || phase.value !== 'ready') return
+  if (!mounted || activity.value !== 'idle' || phase.value !== 'ready' || sessionSwitching.value) return
   if (!draftStillBound()) {
     await load({ session: true })
     return
   }
+  const submitted = pendingSubmission ?? preparedOrgProfileWrite(name.value, shortName.value)
   const signature = readAuthSessionSignature()
-  const draft = preparedOrgProfileWrite(name.value, shortName.value)
+  const epoch = voidEpoch
+  reconciling.value = true
   activity.value = 'read'
   const result = await loadOrgProfile()
+  reconciling.value = false
   finishRequest('read')
-  if (discardIfStale(signature)) return
+  if (requestWasVoided(epoch, signature)) {
+    settleVoidedRequest()
+    return
+  }
   if (!result.ok) {
+    if (terminalKind(result.failure.kind)) {
+      pendingSubmission = null
+      retryAction.value = null
+      applyLoadFailure(result.failure)
+      bindDisplayed(signature, false, result.failure)
+      return
+    }
     retryAction.value = 'reconcile'
     return
   }
-  const same = result.profile.name === draft.name && result.profile.shortName === draft.shortName
-  applyProfile(result.profile)
+  const same = result.profile.name === submitted.name && result.profile.shortName === submitted.shortName
+  orgId.value = result.profile.orgId
+  version.value = result.profile.version
   clearIssues()
   conflict.value = false
   retryAction.value = null
+  pendingSubmission = null
   boundSignature = signature
   if (same) {
-    serverChanged.value = false
+    name.value = result.profile.name ?? ''
+    shortName.value = result.profile.shortName ?? ''
+    const offered = result.profile.suggestedName?.trim() ?? ''
+    suggestedName.value = offered.length > 0 ? offered : null
+    serverNow.value = null
     saved.value = true
     return
   }
   saved.value = false
-  serverChanged.value = true
+  serverNow.value = {
+    full: blankLabel(result.profile.name),
+    short: blankLabel(result.profile.shortName),
+  }
 }
 
 function reload(): void {
-  if (activity.value !== 'idle') return
-  void load()
+  if (activity.value !== 'idle' || sessionSwitching.value) return
+  const session = boundSignature !== null && readAuthSessionSignature() !== boundSignature
+  void load({ session })
 }
 
 function retry(): void {
@@ -661,6 +760,14 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: flex-start;
   gap: var(--ms-space-2);
+}
+
+.org-profile__ready {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--ms-space-4);
+  width: 100%;
 }
 
 .org-profile__form,

@@ -705,7 +705,7 @@ describe('enterprise profile page', () => {
     expect(followUp).toEqual({ name: '仍在的名称', shortName: '示例', expectedVersion: 8 })
   })
 
-  it('reconciles an ambiguous save when the server profile differs', async () => {
+  it('keeps the draft when an ambiguous save finds a different server profile', async () => {
     const methods: string[] = []
     apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
       if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
@@ -733,14 +733,14 @@ describe('enterprise profile page', () => {
     retry.click()
     await flushUi()
     expect(methods).toEqual(['GET', 'PUT', 'GET'])
-    expect(container?.textContent).toContain('服务器上的内容已变化')
+    expect(container?.textContent).toContain('服务器上的当前内容：全称 服务器名称，简称 服')
     expect(container?.querySelector('[data-testid="org-profile-saved"]')).toBeNull()
-    expect(nameInput().value).toBe('服务器名称')
-    expect(shortInput().value).toBe('服')
+    expect(nameInput().value).toBe('我想保存的名称')
+    expect(shortInput().value).toBe('示例')
 
     await save()
     const followUp = JSON.parse(String((apiFetchMock.mock.calls[3]?.[1] as RequestInit).body)) as Record<string, unknown>
-    expect(followUp).toEqual({ name: '服务器名称', shortName: '服', expectedVersion: 6 })
+    expect(followUp).toEqual({ name: '我想保存的名称', shortName: '示例', expectedVersion: 6 })
   })
 
   it('blocks a second retry while an ambiguous save is being checked', async () => {
@@ -865,5 +865,139 @@ describe('enterprise profile page', () => {
     const error = container?.querySelector('[data-testid="org-profile-name-error"]')
     expect(error?.textContent).toContain(copy)
     expect(error?.textContent).not.toContain(reason)
+  })
+
+  it('drops the visible draft when the session changes during a load', async () => {
+    const pending = deferred<ReturnType<typeof jsonResponse>>()
+    let reads = 0
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      if (methodOf(init) === 'PUT') return Promise.resolve(jsonResponse(errorBody('ORG_PROFILE_VERSION_CONFLICT'), 409))
+      reads += 1
+      if (reads === 1) return Promise.resolve(jsonResponse({ ok: true, data: profile({ name: '原企业', shortName: '原称', version: 3 }) }))
+      if (reads === 2) return pending.promise
+      return Promise.resolve(jsonResponse({ ok: true, data: profile({ name: '新企业', shortName: null, version: 1 }) }))
+    })
+    await mountView()
+    await save()
+    const reload = container?.querySelector('[data-testid="org-profile-reload"]')
+    if (!(reload instanceof HTMLButtonElement)) throw new Error('missing reload')
+    reload.click()
+    await flushUi()
+    expect(nameInput().value).toBe('原企业')
+    notifyAuthPrincipalChange()
+    localStorage.setItem('auth_token', 'session-b')
+    await flushUi()
+    expect(nameInput().readOnly).toBe(true)
+    expect((container?.querySelector('[data-testid="org-profile-save"]') as HTMLButtonElement).disabled).toBe(true)
+    expect(container?.textContent).toContain('登录状态或企业已变化，正在重新载入')
+    pending.resolve(jsonResponse(errorBody('ORG_PROFILE_UNAVAILABLE'), 503))
+    await flushUi()
+    expect(container?.textContent ?? '').not.toContain('原企业')
+    expect(container?.textContent ?? '').not.toContain('原称')
+    expect(nameInput().value).toBe('新企业')
+    expect(container?.textContent).toContain('登录状态或企业已变化，已重新载入')
+    expect(reads).toBe(3)
+  })
+
+  it('clears the form when a reload starts under a different session and fails', async () => {
+    const pending = deferred<ReturnType<typeof jsonResponse>>()
+    let reads = 0
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      if (methodOf(init) === 'PUT') return Promise.resolve(jsonResponse(errorBody('ORG_PROFILE_VERSION_CONFLICT'), 409))
+      reads += 1
+      if (reads === 1) return Promise.resolve(jsonResponse({ ok: true, data: profile({ name: '原企业', shortName: null, version: 3 }) }))
+      return pending.promise
+    })
+    await mountView()
+    await save()
+    localStorage.setItem('auth_token', 'session-b')
+    const reload = container?.querySelector('[data-testid="org-profile-reload"]')
+    if (!(reload instanceof HTMLButtonElement)) throw new Error('missing reload')
+    reload.click()
+    await flushUi()
+    expect(container?.querySelector('[data-testid="org-profile-name"]')).toBeNull()
+    expect(container?.textContent ?? '').not.toContain('原企业')
+    pending.resolve(jsonResponse(errorBody('ORG_PROFILE_UNAVAILABLE'), 503))
+    await flushUi()
+    expect(container?.querySelector('[data-testid="org-profile-form"]')).toBeNull()
+    expect(container?.textContent ?? '').not.toContain('原企业')
+    expect(container?.textContent).toContain('请稍后重试')
+    expect(reads).toBe(2)
+  })
+
+  it('locks the inputs while an ambiguous save is being reconciled', async () => {
+    const pending = deferred<ReturnType<typeof jsonResponse>>()
+    let reads = 0
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      if (methodOf(init) === 'PUT') return Promise.resolve(jsonResponse(errorBody('ORG_PROFILE_UNAVAILABLE'), 503))
+      reads += 1
+      if (reads === 1) return Promise.resolve(jsonResponse({ ok: true, data: profile({ name: '示例精密', shortName: '示例', version: 3 }) }))
+      return pending.promise
+    })
+    await mountView()
+    await typeInto(nameInput(), '我想保存的名称')
+    await save()
+    const retry = container?.querySelector('[data-testid="org-profile-retry"]')
+    if (!(retry instanceof HTMLButtonElement)) throw new Error('missing retry')
+    retry.click()
+    await flushUi()
+    expect(nameInput().readOnly).toBe(true)
+    expect(shortInput().readOnly).toBe(true)
+    pending.resolve(jsonResponse({
+      ok: true,
+      data: profile({ name: '我想保存的名称', shortName: '示例', version: 8 }),
+    }))
+    await flushUi()
+    expect(nameInput().readOnly).toBe(false)
+    expect(container?.textContent).toContain('已保存')
+  })
+
+  it('reconciles instead of sending another write while a save result is unknown', async () => {
+    const methods: string[] = []
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      const method = methodOf(init)
+      methods.push(method)
+      if (method === 'PUT') return Promise.resolve(jsonResponse(errorBody('ORG_PROFILE_UNAVAILABLE'), 503))
+      const reads = methods.filter((item) => item === 'GET').length
+      const data = reads === 1
+        ? profile({ name: '示例精密', shortName: '示例', version: 3 })
+        : profile({ name: '仍在的名称', shortName: '示例', version: 8 })
+      return Promise.resolve(jsonResponse({ ok: true, data }))
+    })
+    await mountView()
+    await typeInto(nameInput(), '仍在的名称')
+    await save()
+    await save()
+    expect(methods).toEqual(['GET', 'PUT', 'GET'])
+    expect(container?.textContent).toContain('已保存')
+    expect(nameInput().value).toBe('仍在的名称')
+  })
+
+  it.each([
+    [403, 'SESSION_ORG_NOT_MEMBER', 'org-profile-forbidden', '你没有查看或编辑企业信息的权限，请联系平台管理员。'],
+    [401, 'UNAUTHENTICATED', 'org-profile-unauthenticated', '登录已失效，请重新登录'],
+    [409, 'SESSION_ORG_REQUIRED', 'org-profile-session-org', '当前会话没有选定企业，请先在右上角选择企业'],
+  ] as const)('leaves the form when reconciling meets %s %s', async (status, code, testId, copy) => {
+    let reads = 0
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
+      if (methodOf(init) === 'PUT') return Promise.resolve(jsonResponse(errorBody('ORG_PROFILE_UNAVAILABLE'), 503))
+      reads += 1
+      if (reads === 1) return Promise.resolve(jsonResponse({ ok: true, data: profile() }))
+      return Promise.resolve(jsonResponse(errorBody(code), status))
+    })
+    await mountView()
+    await save()
+    const retry = container?.querySelector('[data-testid="org-profile-retry"]')
+    if (!(retry instanceof HTMLButtonElement)) throw new Error('missing retry')
+    retry.click()
+    await flushUi()
+    expect(container?.querySelector('[data-testid="org-profile-form"]')).toBeNull()
+    expect(container?.querySelector('input')).toBeNull()
+    expect(container?.querySelector(`[data-testid="${testId}"]`)?.textContent).toContain(copy)
   })
 })
