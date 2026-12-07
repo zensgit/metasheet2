@@ -26,6 +26,7 @@
 
     <template v-else>
       <button
+        :id="triggerId"
         ref="triggerRef"
         type="button"
         class="shell-org-chip__trigger"
@@ -47,6 +48,8 @@
         ref="menuRef"
         class="shell-org-chip__menu"
         role="menu"
+        tabindex="-1"
+        :aria-labelledby="triggerId"
         data-testid="org-chip-menu"
         @keydown="onMenuKeydown"
       >
@@ -59,7 +62,7 @@
             role="menuitem"
             data-menu-item
             :data-org-id="item.orgId"
-            :disabled="switching || item.orgId === selectedOrgId"
+            :aria-disabled="switching || item.orgId === selectedOrgId ? 'true' : undefined"
             :aria-current="item.orgId === selectedOrgId ? 'true' : undefined"
             @click="chooseOrg(item)"
           >
@@ -75,7 +78,7 @@
           role="menuitem"
           data-menu-item
           data-testid="org-chip-settings"
-          :disabled="switching"
+          :aria-disabled="switching ? 'true' : undefined"
           @click="openSettings"
         >
           企业信息设置
@@ -84,6 +87,9 @@
       </div>
     </template>
 
+  </div>
+
+  <Teleport to="body">
     <div
       v-if="pendingSwitch"
       class="shell-org-chip__dialog-overlay"
@@ -91,18 +97,22 @@
       @click.self="cancelSwitch"
     >
       <div
+        ref="dialogRef"
         class="shell-org-chip__dialog"
         role="dialog"
         aria-modal="true"
         :aria-labelledby="dialogTitleId"
+        :aria-describedby="dialogDescriptionId"
         data-testid="org-chip-confirm"
+        @keydown="onDialogKeydown"
       >
         <h2 :id="dialogTitleId" class="shell-org-chip__dialog-title">切换企业</h2>
-        <p class="shell-org-chip__dialog-copy">
+        <p :id="dialogDescriptionId" class="shell-org-chip__dialog-copy">
           切换到『<bdi>{{ pendingSwitchName }}</bdi>』？页面将重新载入，未保存的内容会丢失。
         </p>
         <div class="shell-org-chip__dialog-actions">
           <button
+            ref="cancelButtonRef"
             type="button"
             class="shell-org-chip__dialog-button"
             data-testid="org-chip-cancel"
@@ -111,10 +121,10 @@
             取消
           </button>
           <button
-            ref="confirmButtonRef"
             type="button"
             class="shell-org-chip__dialog-button shell-org-chip__dialog-button--primary"
             data-testid="org-chip-confirm-switch"
+            :disabled="!canConfirmPending"
             @click="confirmSwitch"
           >
             切换
@@ -122,11 +132,11 @@
         </div>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { orgChipDisplayName, orgChipFullName, resolveShellOrgChipState } from './shellOrgChipState'
 import type { OrgChipItem } from './shellOrgChipState'
 
@@ -143,12 +153,15 @@ const emit = defineEmits<{
   'open-settings': []
 }>()
 
+const triggerId = `shell-org-chip-trigger-${useId()}`
 const menuId = `shell-org-chip-menu-${useId()}`
 const dialogTitleId = `shell-org-chip-dialog-${useId()}`
+const dialogDescriptionId = `shell-org-chip-description-${useId()}`
 const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
-const confirmButtonRef = ref<HTMLButtonElement | null>(null)
+const dialogRef = ref<HTMLElement | null>(null)
+const cancelButtonRef = ref<HTMLButtonElement | null>(null)
 const menuOpen = ref(false)
 const pendingSwitch = ref<OrgChipItem | null>(null)
 
@@ -161,22 +174,31 @@ const selectedOrgId = computed(() => state.value.currentOrg?.orgId ?? null)
 const currentLabel = computed(() => state.value.currentOrg ? orgChipDisplayName(state.value.currentOrg) : '')
 const currentTitle = computed(() => state.value.currentOrg ? orgChipFullName(state.value.currentOrg) : '')
 const pendingSwitchName = computed(() => pendingSwitch.value ? orgChipFullName(pendingSwitch.value) : '')
+const canConfirmPending = computed(() => pendingSwitch.value !== null && latestSwitchTarget(pendingSwitch.value) !== null)
 
-function enabledMenuItems(): HTMLButtonElement[] {
-  return Array.from(menuRef.value?.querySelectorAll<HTMLButtonElement>('button[data-menu-item]:not(:disabled)') ?? [])
+function menuItems(): HTMLButtonElement[] {
+  return Array.from(menuRef.value?.querySelectorAll<HTMLButtonElement>('button[data-menu-item]') ?? [])
+}
+
+function availableMenuItems(): HTMLButtonElement[] {
+  return menuItems().filter((button) => button.getAttribute('aria-disabled') !== 'true')
 }
 
 function focusMenuItem(index: number): void {
-  const buttons = enabledMenuItems()
+  const buttons = menuItems()
   if (buttons.length === 0) return
   const normalizedIndex = (index + buttons.length) % buttons.length
   buttons[normalizedIndex]?.focus()
 }
 
-function openMenu(focusFirst = false, focusLast = false): void {
+function openMenu(focusLast = false): void {
   menuOpen.value = true
-  if (!focusFirst && !focusLast) return
-  void nextTick(() => focusMenuItem(focusLast ? enabledMenuItems().length - 1 : 0))
+  void nextTick(() => {
+    const available = availableMenuItems()
+    const target = focusLast ? available[available.length - 1] : available[0]
+    if (target) target.focus()
+    else menuRef.value?.focus()
+  })
 }
 
 function closeMenu(restoreFocus = false): void {
@@ -190,16 +212,16 @@ function toggleMenu(): void {
 }
 
 function onTriggerKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Enter') {
+  if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault()
     if (menuOpen.value) closeMenu(true)
-    else openMenu(true)
+    else openMenu()
   } else if (event.key === 'ArrowDown') {
     event.preventDefault()
-    openMenu(true)
+    openMenu()
   } else if (event.key === 'ArrowUp') {
     event.preventDefault()
-    openMenu(false, true)
+    openMenu(true)
   } else if (event.key === 'Escape' && menuOpen.value) {
     event.preventDefault()
     closeMenu(true)
@@ -207,7 +229,11 @@ function onTriggerKeydown(event: KeyboardEvent): void {
 }
 
 function onMenuKeydown(event: KeyboardEvent): void {
-  const buttons = enabledMenuItems()
+  if (event.key === 'Tab') {
+    closeMenu()
+    return
+  }
+  const buttons = menuItems()
   const activeIndex = buttons.indexOf(document.activeElement as HTMLButtonElement)
   if (event.key === 'ArrowDown') {
     event.preventDefault()
@@ -221,17 +247,24 @@ function onMenuKeydown(event: KeyboardEvent): void {
   } else if (event.key === 'End') {
     event.preventDefault()
     focusMenuItem(buttons.length - 1)
-  } else if (event.key === 'Enter' && event.target instanceof HTMLButtonElement) {
+  } else if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement) {
     event.preventDefault()
     event.target.click()
   }
+}
+
+function latestSwitchTarget(target: OrgChipItem): OrgChipItem | null {
+  if (!isVisible.value || props.switching) return null
+  const latestTarget = props.items.find((item) => item.orgId === target.orgId)
+  if (!latestTarget || latestTarget.orgId === props.currentOrgId) return null
+  return latestTarget
 }
 
 function chooseOrg(item: OrgChipItem): void {
   if (props.switching || item.orgId === selectedOrgId.value) return
   pendingSwitch.value = item
   closeMenu()
-  void nextTick(() => confirmButtonRef.value?.focus())
+  void nextTick(() => cancelButtonRef.value?.focus())
 }
 
 function cancelSwitch(): void {
@@ -243,7 +276,8 @@ function confirmSwitch(): void {
   const target = pendingSwitch.value
   if (!target) return
   pendingSwitch.value = null
-  emit('request-switch', target.orgId)
+  const latestTarget = latestSwitchTarget(target)
+  if (latestTarget) emit('request-switch', latestTarget.orgId)
   void nextTick(() => triggerRef.value?.focus())
 }
 
@@ -253,13 +287,31 @@ function openSettings(): void {
   emit('open-settings')
 }
 
+function onDialogKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Tab') return
+  const buttons = Array.from(dialogRef.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
+  const first = buttons[0]
+  const last = buttons[buttons.length - 1]
+  if (!first || !last) return
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  } else if (!dialogRef.value?.contains(document.activeElement)) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
 function onDocumentPointerdown(event: PointerEvent): void {
-  if (!menuOpen.value || !(event.target instanceof Node)) return
+  if (!isVisible.value || !menuOpen.value || !(event.target instanceof Node)) return
   if (!rootRef.value?.contains(event.target)) closeMenu()
 }
 
 function onDocumentKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return
+  if (event.key !== 'Escape' || !isVisible.value) return
   if (pendingSwitch.value) {
     event.preventDefault()
     cancelSwitch()
@@ -268,6 +320,11 @@ function onDocumentKeydown(event: KeyboardEvent): void {
     closeMenu(true)
   }
 }
+
+watch([() => state.value.kind, isVisible, () => props.isPlatformAdmin], () => {
+  menuOpen.value = false
+  if (pendingSwitch.value) cancelSwitch()
+}, { flush: 'sync' })
 
 onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerdown)
@@ -318,6 +375,7 @@ onBeforeUnmount(() => {
 }
 
 .shell-org-chip__trigger:focus-visible,
+.shell-org-chip__menu:focus-visible,
 .shell-org-chip__menu-item:focus-visible,
 .shell-org-chip__dialog-button:focus-visible {
   outline: 2px solid #409eff;
@@ -366,11 +424,11 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.shell-org-chip__menu-item:hover:not(:disabled) {
+.shell-org-chip__menu-item:hover:not([aria-disabled='true']) {
   background: #f0f0f0;
 }
 
-.shell-org-chip__menu-item:disabled {
+.shell-org-chip__menu-item[aria-disabled='true'] {
   color: #9ca3af;
   cursor: default;
 }

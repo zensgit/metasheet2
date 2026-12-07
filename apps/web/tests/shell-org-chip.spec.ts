@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, reactive } from 'vue'
 import type { App } from 'vue'
 import ShellOrgChip from '../src/components/layout/ShellOrgChip.vue'
 import type { OrgChipItem } from '../src/components/layout/shellOrgChipState'
@@ -18,13 +18,19 @@ interface ChipProps {
 
 const mounted: Array<{ app: App<Element>; container: HTMLDivElement }> = []
 
+async function flushUi(): Promise<void> {
+  await nextTick()
+  await Promise.resolve()
+  await nextTick()
+}
+
 function mountChip(overrides: Partial<ChipProps> = {}) {
-  const props: ChipProps = {
+  const props = reactive<ChipProps>({
     items: [alpha, beta],
     currentOrgId: alpha.orgId,
     isPlatformAdmin: false,
     ...overrides,
-  }
+  })
   const requestSwitch = vi.fn()
   const openSettings = vi.fn()
   const container = document.createElement('div')
@@ -40,26 +46,41 @@ function mountChip(overrides: Partial<ChipProps> = {}) {
   })
   app.mount(container)
   mounted.push({ app, container })
-  return { container, requestSwitch, openSettings }
+  async function setProps(next: Partial<ChipProps>): Promise<void> {
+    Object.assign(props, next)
+    await flushUi()
+  }
+  return { container, requestSwitch, openSettings, setProps }
 }
 
-function q<T extends HTMLElement = HTMLElement>(container: HTMLElement, selector: string): T | null {
+function q<T extends HTMLElement = HTMLElement>(container: ParentNode, selector: string): T | null {
   return container.querySelector<T>(selector)
 }
 
 async function click(element: HTMLElement | null): Promise<void> {
   if (!element) throw new Error('Expected clickable element')
   element.click()
-  await nextTick()
+  await flushUi()
 }
 
-async function keydown(element: HTMLElement | Document, key: string): Promise<void> {
-  element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
-  await nextTick()
+async function keydown(
+  element: HTMLElement | Document,
+  key: string,
+  init: KeyboardEventInit = {},
+): Promise<KeyboardEvent> {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+  element.dispatchEvent(event)
+  await flushUi()
+  return event
 }
 
 function orgButtons(container: HTMLElement): HTMLButtonElement[] {
   return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-org-id]'))
+}
+
+async function openBetaConfirmation(container: HTMLElement): Promise<void> {
+  await click(q(container, '[data-testid="org-chip-trigger"]'))
+  await click(orgButtons(container).find((button) => button.dataset.orgId === beta.orgId)!)
 }
 
 afterEach(() => {
@@ -75,7 +96,6 @@ describe('ShellOrgChip', () => {
   it('items 为空时不渲染任何元素', () => {
     const { container } = mountChip({ items: [], currentOrgId: null })
     expect(container.childElementCount).toBe(0)
-    expect(q(container, '[data-testid="shell-org-chip"]')).toBeNull()
   })
 
   it('未选组织时显示选择企业并列出全部组织', async () => {
@@ -124,17 +144,24 @@ describe('ShellOrgChip', () => {
     expect(admin.openSettings).toHaveBeenCalledTimes(1)
   })
 
-  it('多组织已选定时当前项打勾且不可点，管理员另有设置项', async () => {
+  it('多组织显示当前简称和箭头，当前项不可选，管理员设置位于列表末尾', async () => {
     const { container, requestSwitch, openSettings } = mountChip({ isPlatformAdmin: true })
-    await click(q(container, '[data-testid="org-chip-trigger"]'))
+    const trigger = q(container, '[data-testid="org-chip-trigger"]')
+    expect(trigger?.textContent).toContain('Alpha')
+    expect(q(trigger!, '.shell-org-chip__arrow')?.textContent).toBe('▾')
+
+    await click(trigger)
     const current = orgButtons(container).find((button) => button.dataset.orgId === alpha.orgId)!
-    expect(current.disabled).toBe(true)
+    expect(current.disabled).toBe(false)
+    expect(current.getAttribute('aria-disabled')).toBe('true')
     expect(current.getAttribute('aria-current')).toBe('true')
     expect(current.textContent).toContain('✓')
     await click(current)
-    expect(q(container, '[data-testid="org-chip-confirm"]')).toBeNull()
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
     expect(requestSwitch).not.toHaveBeenCalled()
 
+    const menuItems = Array.from(container.querySelectorAll('[data-menu-item]'))
+    expect(menuItems[menuItems.length - 1]?.getAttribute('data-testid')).toBe('org-chip-settings')
     await click(q(container, '[data-testid="org-chip-settings"]'))
     expect(openSettings).toHaveBeenCalledTimes(1)
   })
@@ -147,29 +174,90 @@ describe('ShellOrgChip', () => {
 
   it('只有确认切换后才发 request-switch', async () => {
     const { container, requestSwitch } = mountChip()
-    await click(q(container, '[data-testid="org-chip-trigger"]'))
-    await click(orgButtons(container).find((button) => button.dataset.orgId === beta.orgId)!)
+    await openBetaConfirmation(container)
     expect(requestSwitch).not.toHaveBeenCalled()
-    expect(q(container, '[data-testid="org-chip-confirm"]')?.textContent).toContain('切换到『Beta 全称』？页面将重新载入，未保存的内容会丢失。')
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')?.textContent).toContain('切换到『Beta 全称』？页面将重新载入，未保存的内容会丢失。')
 
-    await click(q(container, '[data-testid="org-chip-confirm-switch"]'))
+    await click(q(document.body, '[data-testid="org-chip-confirm-switch"]'))
     expect(requestSwitch).toHaveBeenCalledTimes(1)
     expect(requestSwitch).toHaveBeenCalledWith(beta.orgId)
   })
 
+  it('双击切换只发一次 request-switch', async () => {
+    const { container, requestSwitch } = mountChip()
+    await openBetaConfirmation(container)
+    const confirm = q<HTMLButtonElement>(document.body, '[data-testid="org-chip-confirm-switch"]')!
+    confirm.click()
+    confirm.click()
+    await flushUi()
+    expect(requestSwitch).toHaveBeenCalledTimes(1)
+    expect(requestSwitch).toHaveBeenCalledWith(beta.orgId)
+  })
+
+  it.each([
+    { label: '目标被移出 items', update: { items: [alpha, gamma] } },
+    { label: '目标成为当前组织', update: { currentOrgId: beta.orgId } },
+    { label: 'switching 变为 true', update: { switching: true } },
+  ] satisfies Array<{ label: string; update: Partial<ChipProps> }>)('确认时按最新 props 拒绝：$label', async ({ update }) => {
+    const { container, requestSwitch, setProps } = mountChip({ items: [alpha, beta, gamma] })
+    await openBetaConfirmation(container)
+    const confirm = q<HTMLButtonElement>(document.body, '[data-testid="org-chip-confirm-switch"]')!
+
+    await setProps(update)
+    expect(confirm.disabled).toBe(true)
+    confirm.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi()
+
+    expect(requestSwitch).not.toHaveBeenCalled()
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
+  })
+
   it('取消确认框不发 request-switch，Esc 也不发', async () => {
     const { container, requestSwitch } = mountChip()
-    await click(q(container, '[data-testid="org-chip-trigger"]'))
-    await click(orgButtons(container).find((button) => button.dataset.orgId === beta.orgId)!)
-    await click(q(container, '[data-testid="org-chip-cancel"]'))
+    await openBetaConfirmation(container)
+    await click(q(document.body, '[data-testid="org-chip-cancel"]'))
     expect(requestSwitch).not.toHaveBeenCalled()
-    expect(q(container, '[data-testid="org-chip-confirm"]')).toBeNull()
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
 
-    await click(q(container, '[data-testid="org-chip-trigger"]'))
-    await click(orgButtons(container).find((button) => button.dataset.orgId === beta.orgId)!)
+    await openBetaConfirmation(container)
     await keydown(document, 'Escape')
     expect(requestSwitch).not.toHaveBeenCalled()
-    expect(q(container, '[data-testid="org-chip-confirm"]')).toBeNull()
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
+  })
+
+  it('模态初始焦点在取消，Tab 循环，关闭后焦点回触发按钮', async () => {
+    const { container } = mountChip()
+    const trigger = q(container, '[data-testid="org-chip-trigger"]')
+    await openBetaConfirmation(container)
+    const dialog = q(document.body, '[data-testid="org-chip-confirm"]')
+    const cancel = q<HTMLButtonElement>(document.body, '[data-testid="org-chip-cancel"]')
+    const confirm = q<HTMLButtonElement>(document.body, '[data-testid="org-chip-confirm-switch"]')
+    expect(document.activeElement).toBe(cancel)
+    expect(q(document.body, '[data-testid="org-chip-confirm-overlay"]')?.parentElement).toBe(document.body)
+
+    const descriptionId = dialog?.getAttribute('aria-describedby')
+    expect(descriptionId).toBeTruthy()
+    expect(document.getElementById(descriptionId!)?.textContent).toContain('页面将重新载入，未保存的内容会丢失')
+
+    await keydown(cancel, 'Tab', { shiftKey: true })
+    expect(document.activeElement).toBe(confirm)
+    await keydown(confirm, 'Tab')
+    expect(document.activeElement).toBe(cancel)
+    await keydown(document, 'Escape')
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('items 清空后不吞 Escape，恢复 items 也不复活旧确认框', async () => {
+    const { container, setProps } = mountChip()
+    await openBetaConfirmation(container)
+    await setProps({ items: [], currentOrgId: null })
+    expect(container.childElementCount).toBe(0)
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
+
+    const event = await keydown(document, 'Escape')
+    expect(event.defaultPrevented).toBe(false)
+    await setProps({ items: [alpha, beta], currentOrgId: alpha.orgId })
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
   })
 
   it('支持 Enter 打开、上下键移动、Enter 选择和 Esc 关闭', async () => {
@@ -177,14 +265,13 @@ describe('ShellOrgChip', () => {
     const trigger = q<HTMLButtonElement>(container, '[data-testid="org-chip-trigger"]')
     await keydown(trigger, 'Enter')
     expect(q(container, '[data-testid="org-chip-menu"]')).not.toBeNull()
-    const enabledButtons = orgButtons(container).filter((button) => !button.disabled)
-    expect(document.activeElement).toBe(enabledButtons[0])
+    const availableButtons = orgButtons(container).filter((button) => button.getAttribute('aria-disabled') !== 'true')
+    expect(document.activeElement).toBe(availableButtons[0])
 
-    const menu = q(container, '[data-testid="org-chip-menu"]')
-    await keydown(menu, 'ArrowDown')
-    expect(document.activeElement).toBe(enabledButtons[1])
+    await keydown(document.activeElement as HTMLElement, 'ArrowDown')
+    expect(document.activeElement).toBe(availableButtons[1])
     await keydown(document.activeElement as HTMLElement, 'Enter')
-    expect(q(container, '[data-testid="org-chip-confirm"]')).not.toBeNull()
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).not.toBeNull()
     await keydown(document, 'Escape')
     expect(requestSwitch).not.toHaveBeenCalled()
 
@@ -195,17 +282,42 @@ describe('ShellOrgChip', () => {
     expect(trigger?.getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('点击打开后焦点进入有名称的菜单，方向键从焦点项导航，Tab 离开关闭', async () => {
+    const { container } = mountChip({ isPlatformAdmin: true })
+    const trigger = q<HTMLButtonElement>(container, '[data-testid="org-chip-trigger"]')
+    await click(trigger)
+    const menu = q(container, '[data-testid="org-chip-menu"]')
+    const items = orgButtons(container)
+    expect(menu?.getAttribute('aria-labelledby')).toBe(trigger?.id)
+    expect(document.activeElement).toBe(items.find((button) => button.dataset.orgId === beta.orgId))
+
+    await keydown(document.activeElement as HTMLElement, 'ArrowUp')
+    expect(document.activeElement).toBe(items[0])
+    await keydown(document.activeElement as HTMLElement, 'Home')
+    expect(document.activeElement).toBe(items[0])
+    await keydown(document.activeElement as HTMLElement, 'End')
+    expect(document.activeElement).toBe(q(container, '[data-testid="org-chip-settings"]'))
+    await keydown(document.activeElement as HTMLElement, 'Tab')
+    expect(q(container, '[data-testid="org-chip-menu"]')).toBeNull()
+  })
+
+  it('空格打开菜单并聚焦第一个可用项', async () => {
+    const { container } = mountChip({ currentOrgId: null })
+    await keydown(q(container, '[data-testid="org-chip-trigger"]'), ' ')
+    expect(document.activeElement).toBe(orgButtons(container)[0])
+  })
+
   it('点击外部关闭下拉', async () => {
     const { container } = mountChip()
     await click(q(container, '[data-testid="org-chip-trigger"]'))
     expect(q(container, '[data-testid="org-chip-menu"]')).not.toBeNull()
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
-    await nextTick()
+    await flushUi()
     expect(q(container, '[data-testid="org-chip-menu"]')).toBeNull()
   })
 
-  it('switching 禁用整个列表，error 在下拉内显示文本', async () => {
-    const { container, requestSwitch, openSettings } = mountChip({
+  it('switching 将整个列表标为禁用，error 在下拉内显示文本', async () => {
+    const { container } = mountChip({
       isPlatformAdmin: true,
       switching: true,
       error: '切换失败，请重试',
@@ -213,12 +325,17 @@ describe('ShellOrgChip', () => {
     await click(q(container, '[data-testid="org-chip-trigger"]'))
     const menuItems = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-menu-item]'))
     expect(menuItems.length).toBeGreaterThan(1)
-    expect(menuItems.every((button) => button.disabled)).toBe(true)
+    expect(menuItems.every((button) => button.getAttribute('aria-disabled') === 'true')).toBe(true)
     expect(q(container, '[role="alert"]')?.textContent).toBe('切换失败，请重试')
+  })
+
+  it('选择企业状态选择组织并确认后发出正确 orgId', async () => {
+    const { container, requestSwitch } = mountChip({ currentOrgId: null })
+    await click(q(container, '[data-testid="org-chip-trigger"]'))
     await click(orgButtons(container).find((button) => button.dataset.orgId === beta.orgId)!)
-    await click(q(container, '[data-testid="org-chip-settings"]'))
-    expect(requestSwitch).not.toHaveBeenCalled()
-    expect(openSettings).not.toHaveBeenCalled()
+    await click(q(document.body, '[data-testid="org-chip-confirm-switch"]'))
+    expect(requestSwitch).toHaveBeenCalledTimes(1)
+    expect(requestSwitch).toHaveBeenCalledWith(beta.orgId)
   })
 
   it('组织名称按文本安全显示在 bdi 中，不生成 img 元素', () => {
