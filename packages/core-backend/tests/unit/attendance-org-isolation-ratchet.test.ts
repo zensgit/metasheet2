@@ -464,6 +464,39 @@ describe('AOI ratchet I1(f): positive controls, each through the full compare pa
   }, HEAVY)
 })
 
+describe('AOI ratchet J2, J7 (round 4): request-shaped at any depth, and through && and angle-bracket assertions', () => {
+  it('J2: req, 65 `.x` links, then .organizationId is a request read (no depth cutoff); so is a chain of 1000 links', () => {
+    for (const links of [65, 1000]) {
+      expect(evaluateOverlay(appendIx(`const aoiProbe = req${'.x'.repeat(links)}.organizationId`)).problems, `${links} links`).toEqual([rise('ix', 'forms', 'request-org-member')])
+    }
+  }, HEAVY)
+
+  it('J2: a receiver nested 100 levels deep in ||, ??, && and ?: is still request-shaped', () => {
+    let receiver = 'req.query'
+    for (let level = 0; level < 100; level += 1) {
+      receiver = [`(a${level} || ${receiver})`, `(b${level} ?? ${receiver})`, `(c${level} && ${receiver})`, `(d${level} ? e${level} : ${receiver})`][level % 4]
+    }
+    expect(evaluateOverlay(appendIx(`const aoiProbe = ${receiver}.orgId`)).problems).toEqual([rise('ix', 'forms', 'request-org-member')])
+  }, HEAVY)
+
+  it('J7: (req.query && req.query.filter || {}).orgId', () => {
+    expect(evaluateOverlay(appendIx('const aoiProbe = (req.query && req.query.filter || {}).orgId')).problems).toEqual([rise('ix', 'forms', 'request-org-member')])
+  }, HEAVY)
+
+  it('J7: const { orgId } = req.body && req.body.scope', () => {
+    expect(evaluateOverlay(appendIx('const { orgId } = req.body && req.body.scope')).problems).toEqual([rise('ix', 'forms', 'request-org-binding')])
+  }, HEAVY)
+
+  it('J7: (<any>req.query).orgId in a core TypeScript file (an angle-bracket type assertion; in a plugin script it is a parse diagnostic)', () => {
+    const { problems } = evaluateOverlay({ 'packages/core-backend/src/routes/aoi-probe.ts': '// reads attendance_records\nexport const a = (req: any) => (<any>req.query).orgId\n' })
+    expect(problems).toEqual([
+      'core file joined the discovery set: routes/aoi-probe.ts',
+      'cell rose 0 -> 1: core|routes/aoi-probe.ts|query.orgId',
+      'cell rose 0 -> 1: coreForms|routes/aoi-probe.ts|request-org-member',
+    ])
+  }, HEAVY)
+})
+
 describe('AOI ratchet I1(c): negative controls (the residuals, comments and strings count nothing)', () => {
   it('the negative fixture counts no form and no plugin token', () => {
     const text = fixture('ast-negative.cjs.txt')

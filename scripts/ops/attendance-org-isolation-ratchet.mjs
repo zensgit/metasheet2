@@ -83,9 +83,10 @@
 //   helper-call          a call whose callee name is in `tokens.helperCalls` (also through `.call`/`.apply`);
 //   attendanceOrgId      an identifier containing `attendanceOrgId`, or a literal equal to it, any case.
 // Org words: ORG_WORDS below. Request-shaped: after looking through parentheses, `!`, `as`, `satisfies`,
-// type assertions, `await`, `||`/`??` (either side) and `?:` (either branch), the expression is the
-// identifier `req` or `request`, or a chain (any depth, calls included) with a segment (the root
-// identifier or a member name) named body, query, params, headers or data.
+// type assertions (`<T>x` included), `await`, `||`/`??`/`&&` (either side) and `?:` (either branch), the
+// expression is the identifier `req` or `request`, or a chain (calls included) with a segment (the root
+// identifier or a member name) named body, query, params, headers or data. The traversal has no depth
+// cutoff (round-4 rulings J2 and J7): a receiver of any depth is followed to its end.
 //
 // DISCOVERY: core files that mention `attendance_` (raw text) and either name a discovery token in the
 // raw or `?.`-normalized text (comments included: a discovery miss is the unsafe direction), or count
@@ -279,26 +280,33 @@ function memberTokenMatches(token, chain, strict) {
   return true
 }
 
-function isRequestShaped(ts, node, depth = 0) {
-  if (!node || depth > 64) return false
-  const expr = skipOuter(ts, node)
-  if (!expr) return false
-  if (ts.isAwaitExpression(expr)) return isRequestShaped(ts, expr.expression, depth + 1)
-  if (ts.isBinaryExpression(expr)) {
-    const op = expr.operatorToken.kind
-    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
-      return isRequestShaped(ts, expr.left, depth + 1) || isRequestShaped(ts, expr.right, depth + 1)
+// Round-4 rulings J2 and J7: an explicit work list, so a receiver of any depth is traversed to its end
+// (no recursion and no cutoff; each node of the expression tree is visited at most once), looking through
+// `||`, `??` and `&&` (either side) and `?:` (either branch).
+function isRequestShaped(ts, node) {
+  const pending = [node]
+  while (pending.length > 0) {
+    const expr = skipOuter(ts, pending.pop())
+    if (!expr) continue
+    if (ts.isAwaitExpression(expr)) {
+      pending.push(expr.expression)
+    } else if (ts.isBinaryExpression(expr)) {
+      const op = expr.operatorToken.kind
+      if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.AmpersandAmpersandToken) {
+        pending.push(expr.right, expr.left)
+      }
+    } else if (ts.isConditionalExpression(expr)) {
+      pending.push(expr.whenFalse, expr.whenTrue)
+    } else if (ts.isIdentifier(expr)) {
+      if (REQUEST_ROOTS.includes(expr.text) || REQUEST_SEGMENTS.includes(expr.text)) return true
+    } else if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
+      const name = memberName(ts, expr)
+      if (name !== null && REQUEST_SEGMENTS.includes(name)) return true
+      pending.push(expr.expression)
+    } else if (ts.isCallExpression(expr)) {
+      pending.push(expr.expression)
     }
-    return false
   }
-  if (ts.isConditionalExpression(expr)) return isRequestShaped(ts, expr.whenTrue, depth + 1) || isRequestShaped(ts, expr.whenFalse, depth + 1)
-  if (ts.isIdentifier(expr)) return REQUEST_ROOTS.includes(expr.text) || REQUEST_SEGMENTS.includes(expr.text)
-  if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
-    const name = memberName(ts, expr)
-    if (name !== null && REQUEST_SEGMENTS.includes(name)) return true
-    return isRequestShaped(ts, expr.expression, depth + 1)
-  }
-  if (ts.isCallExpression(expr)) return isRequestShaped(ts, expr.expression, depth + 1)
   return false
 }
 
