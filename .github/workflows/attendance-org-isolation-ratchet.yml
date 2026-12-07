@@ -1,0 +1,49 @@
+name: Attendance org isolation ratchet
+
+# AOI-0 (ADR census-and-adr v3.1 §1.2): the attendance org-isolation ratchet only goes down. The unit
+# test (packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts) pins every cell to
+# the source; this job measures HEAD against the pin file at the merge base, so raising a pin in the
+# same change is red too unless the pin file carries a reviewed waiver for exactly that change.
+# It needs full history to find the merge base and fails closed when it cannot.
+
+on:
+  pull_request:
+    paths:
+      - 'plugins/plugin-attendance/**'
+      - 'packages/core-backend/src/**'
+      - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.pins.json'
+      - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts'
+      - 'scripts/ops/attendance-org-isolation-ratchet.mjs'
+      - '.github/workflows/attendance-org-isolation-ratchet.yml'
+  merge_group:
+  push:
+    branches: [main]
+    paths:
+      - 'plugins/plugin-attendance/**'
+      - 'packages/core-backend/src/**'
+      - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.pins.json'
+      - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts'
+      - 'scripts/ops/attendance-org-isolation-ratchet.mjs'
+      - '.github/workflows/attendance-org-isolation-ratchet.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ratchet:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      - name: Compare the ratchet with the merge base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: node scripts/ops/attendance-org-isolation-ratchet.mjs compare --base "$BASE_SHA"
