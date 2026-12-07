@@ -31543,7 +31543,25 @@ module.exports = {
           const rows = await db.query(
             `SELECT ar.*, u.name AS user_name, u.username AS username,
                     u.employee_no AS employee_no, u.department AS department,
-                    u.position AS position, u.hire_date AS hire_date
+                    u.position AS position, u.hire_date AS hire_date,
+                    COALESCE((
+                      SELECT jsonb_agg(jsonb_build_object(
+                        'requestId', req.id,
+                        'requestType', req.request_type,
+                        'requestedInAt', req.requested_in_at,
+                        'requestedOutAt', req.requested_out_at
+                      ) ORDER BY req.resolved_at NULLS LAST, req.created_at, req.id)
+                      FROM attendance_requests req
+                      WHERE req.org_id = ar.org_id AND req.user_id = ar.user_id
+                        AND req.work_date = ar.work_date AND req.status = 'approved'
+                        AND req.request_type IN ('missed_check_in', 'missed_check_out', 'time_correction')
+                    ), '[]'::jsonb) AS "approvedPunchCorrections",
+                    (SELECT edit.id
+                     FROM attendance_record_result_edits edit
+                     WHERE edit.org_id = ar.org_id AND edit.record_id = ar.id
+                       AND edit.user_id = ar.user_id AND edit.work_date = ar.work_date
+                     ORDER BY edit.created_at DESC, edit.id DESC
+                     LIMIT 1) AS "latestManualResultEditId"
              FROM attendance_current_records ar
              LEFT JOIN users u ON u.id = ar.user_id
              WHERE ar.user_id = $1 AND ar.org_id = $2 AND ar.work_date BETWEEN $3 AND $4

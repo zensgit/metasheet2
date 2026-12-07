@@ -181,6 +181,12 @@ describeIfDatabase('approval attachment round-trip + flag guard (real DB, booted
     return Buffer.from(`%PDF-1.4 approval-attachment-roundtrip-guard ${marker}`)
   }
 
+  /** The server's `/api` routing miss (middleware/request-id.ts), pinned by its exact body. */
+  async function expectRoutingMiss(res: Response): Promise<void> {
+    expect(res.headers.get('content-type')).toContain('application/json')
+    expect(await res.json()).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'API route not found' } })
+  }
+
   async function uploadPdf(
     token: string,
     templateIdArg: string | undefined,
@@ -408,21 +414,21 @@ describeIfDatabase('approval attachment round-trip + flag guard (real DB, booted
       const { token } = (await tokenRes.json()) as { token: string }
 
       // Upload — authenticated, approvals:write-capable principal, route unmounted. MEASURED (not
-      // assumed) then pinned POSITIVELY: `text/html` is Express's own routing-miss body — a router
-      // that mounted and refused would answer JSON (every refusal in approval-attachments.ts is
-      // `res.status(...).json(...)`), so this is a real discriminator between "unmounted" and
-      // "mounted and refusing", not a not-this-error exclusion that would also pass on some other
-      // unmounted-but-different-shape failure.
+      // assumed) then pinned POSITIVELY: the routing-miss body is the server's `/api` JSON 404
+      // fallback (middleware/request-id.ts `writeApiNotFound`, #6867 — it replaced Express's HTML
+      // routing-miss page), whose exact message `API route not found` no handler in
+      // approval-attachments.ts writes. That keeps this a real discriminator between "unmounted"
+      // and "mounted and refusing", not a not-this-error exclusion.
       const upOff = await uploadPdf(token, templateId, 'files', pdfBuffer('off-upload'), offBaseUrl)
       expect(upOff.status).toBe(404) // MEASURED: unmounted route, Express routing-miss (not 401/403/503)
-      expect(upOff.headers.get('content-type')).toContain('text/html')
+      await expectRoutingMiss(upOff)
 
       // Download — same real, pre-existing (live) attachment id, flag OFF.
       const dlOff = await fetch(`${offBaseUrl}/api/approval/attachments/${liveAttId}/download`, {
         headers: { Authorization: `Bearer ${token}` },
       })
       expect(dlOff.status).toBe(404)
-      expect(dlOff.headers.get('content-type')).toContain('text/html')
+      await expectRoutingMiss(dlOff)
 
       // Delete — same id, flag OFF.
       const delOff = await fetch(`${offBaseUrl}/api/approval/attachments/${liveAttId}`, {
@@ -430,7 +436,7 @@ describeIfDatabase('approval attachment round-trip + flag guard (real DB, booted
         headers: { Authorization: `Bearer ${token}` },
       })
       expect(delOff.status).toBe(404)
-      expect(delOff.headers.get('content-type')).toContain('text/html')
+      await expectRoutingMiss(delOff)
 
       // Positive control: the SAME id, back on the flag-ON server, is still a normal live row (the
       // OFF boot above touched no data — it just never mounted the surface).

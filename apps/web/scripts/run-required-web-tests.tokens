@@ -4,6 +4,7 @@
 # scope (round 2, 2026-09-22): the union of the positional filter tokens of every gating
 # `vitest run` logical line in apps/web/scripts/run-required-web-tests.sh — not only its final `exec` line.
 # See docs/development/required-web-lane-token-manifest-guard-design-20260922.md §1.
+accountAvatar.spec.ts
 accountCenterRead.spec.ts
 accountIdentityDisplay
 adminAccess.spec.ts
@@ -69,7 +70,9 @@ approval-graph-summary
 approval-graph-topology-edit
 approval-handler-node-authoring
 approval-handler-node-config
+approval-instant-display
 approval-leave-preset-boundary-note
+approval-local-day-range
 approval-lock8-field-type-census
 approval-member-action-dialog-grammar
 approval-member-bar-operation-policy
@@ -182,9 +185,11 @@ attendancePayrollHelp.spec.ts
 attendanceProvisionRoleTemplates.spec.ts
 attendanceRecordRequestPrefill
 attendanceReportCalendar.spec.ts
+attendanceRequestDecisionTime
 attendanceRequestReviewEntitlement
 attendanceRequestTimezoneIntegration
 AttendanceScheduledFeatureStatus
+attendanceShellSections.spec.ts
 attendanceTimezonePolicyPanel
 attendanceTimezoneTarget
 attendanceTodayWorkbench
@@ -246,6 +251,7 @@ IntegrationRunDetail
 IntegrationStockPrepPanel
 IntegrationWorkbenchView
 lineDerivation
+localePreference.spec.ts
 LoginView.spec.ts
 managementRouteGuardFailClosed.spec.ts
 meta-ai-bulk-labels
@@ -520,6 +526,9 @@ serverFormDraft
 sessionCenterView.spec.ts
 SessionOrgSwitcher.spec.ts
 shared-comments-stub-client
+shell-attendance-nav.spec.ts
+shell-nav-menu.spec.ts
+shell-topbar-groups.spec.ts
 statusTag
 StockPreparationCodeHelp
 stockPreparationConfirmationQueue
@@ -645,6 +654,7 @@ tests/elearning-practice-client.spec.ts
 tests/elearning-practice-learner.spec.ts
 tests/elearning-routes.spec.ts
 tests/elearning-title-admin.spec.ts
+tests/gateway-diagnostics.spec.ts
 tests/network-unavailable-copy.spec.ts
 tests/useAttendanceSessionGuard.spec.ts
 tests/useAuth.spec.ts
@@ -674,5 +684,6 @@ webhook-target-hint
 workflowHubView
 xlsx-mapping
 yidaInitializationClient
+yidaMappingCheck
 yjs-document-reopen.spec.ts
 yjs-document-resync.spec.ts

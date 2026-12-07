@@ -122,6 +122,10 @@ export default defineConfig({
       // WHOLE FILE into .github/workflows/approval-realdb-revoke-terminal-guard.yml, which arms
       // EXPECT_DB=1.
       'tests/integration/approval-revoke-terminal-guard.db.test.ts',
+      // Enterprise profile (org_profiles): migration, membership SQL, the FOR SHARE re-check inside the
+      // write and concurrent writers. Excluded from the no-DB default job so `describeIfDatabase` cannot
+      // skip-green it; wired as a WHOLE FILE into .github/workflows/org-profiles-realdb.yml (EXPECT_DB=1).
+      'tests/integration/org-profiles.db.test.ts',
       // `canDecideCurrentNode` — the viewer-scoped decision affordance on the detail DTO, asserted
       // together with what the decision endpoint actually does for the same viewer. Requires real
       // PostgreSQL: the ROLE arm resolves through AuthService -> `user_roles` (the case is a

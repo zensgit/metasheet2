@@ -1,0 +1,191 @@
+name: Org profiles real-DB acceptance
+
+# EVIDENCE LANE for the enterprise profile slice (tests/integration/org-profiles.db.test.ts): the
+# org_profiles migration (idempotent up, down, CHECK constraints counted in characters), the membership
+# SQL behind GET /api/org-profiles/mine (a disabled account has no active organization), the name
+# suggestion (only an active DingTalk integration is read), the session-organization rule of
+# /api/admin/org-profile (a token claim without an active membership is dropped, x-tenant-id never
+# stands in), the FOR SHARE account and membership re-check inside the write transaction against a
+# concurrent deactivation or account disable, and concurrent writers with one expected version.
+# Ephemeral first-party PostgreSQL container; synthetic identifiers only; no customer source, no
+# deployment, no flag change.
+#
+# TRIGGER PATHS: the suite itself; the route module, its text rule and the response helper; its
+# authentication and administrator check (routes/admin-users.ts, middleware/auth.ts, auth/**), RBAC and
+# audit; the account locks the disable path takes; the pool, its configuration and the tenant context;
+# the migration runner and the whole migration chain it migrates; the vitest configuration and setup;
+# the backend package manifest and the lockfile; and the zero-skip check. The list does not follow the
+# import graph: the transitive imports of routes/admin-users.ts (and of the other listed modules) are
+# not listed, so a pull request that changes only one of them does not run this lane. Run it by hand
+# (workflow_dispatch) when such a change could matter.
+#
+# WHY A STANDALONE FILE, not a plugin-tests.yml allowlist entry: plugin-tests.yml is an s6a
+# sha256-pinned provenance input (sealed-export-package-provenance.cjs PINNED_EVIDENCE_FILES), so every
+# edit forces an s6a re-pin. This file is cloned from approval-realdb-revoke-terminal-guard.yml.
+# plugin-tests.yml is left byte-identical.
+#
+# TWO-POINT WIRING (the other half): the suite is excluded from the no-DB default vitest config
+# (packages/core-backend/vitest.config.ts) in the SAME commit that adds this file, so the required
+# `test (18.x/20.x)` job does not collect-and-skip-green it. This workflow is where the suite executes,
+# with EXPECT_DB=1 arming the suite's top-level anti-skip-green sentinel: a run in this lane with a
+# missing DATABASE_URL goes RED instead of reporting the whole file as skipped.
+
+on:
+  workflow_dispatch:
+  # NO `merge_group:` — matching the sibling real-DB lanes: a merge_group event does not honour the
+  # `paths` filter the way pull_request does.
+  pull_request:
+    # No `branches:` filter (mirrors the sibling lanes): a new workflow cannot be workflow_dispatch-ed
+    # until it has run once via a trigger it responds to. The `paths` filter keeps it off unrelated PRs.
+    paths:
+      - 'packages/core-backend/src/routes/org-profile.ts'
+      - 'packages/core-backend/src/org-profile/**'
+      - 'packages/core-backend/src/util/response.ts'
+      - 'packages/core-backend/src/routes/admin-users.ts'
+      - 'packages/core-backend/src/middleware/auth.ts'
+      - 'packages/core-backend/src/auth/**'
+      - 'packages/core-backend/src/rbac/**'
+      - 'packages/core-backend/src/audit/**'
+      - 'packages/core-backend/src/admin/platform-actor-authority.ts'
+      - 'packages/core-backend/src/directory/access-graph-mutex.ts'
+      - 'packages/core-backend/src/multitable/authz-version-protocol.ts'
+      - 'packages/core-backend/src/db/pg.ts'
+      - 'packages/core-backend/src/db/db.ts'
+      - 'packages/core-backend/src/db/sharding/tenant-context.ts'
+      - 'packages/core-backend/src/integration/db/connection-pool.ts'
+      - 'packages/core-backend/src/integration/db/connection-config.ts'
+      - 'packages/core-backend/src/db/migrate.ts'
+      - 'packages/core-backend/src/db/migration-provider.ts'
+      - 'packages/core-backend/src/db/migrations/**'
+      - 'packages/core-backend/tests/integration/org-profiles.db.test.ts'
+      - 'packages/core-backend/tests/setup.integration.ts'
+      - 'packages/core-backend/tests/globalTeardown.ts'
+      - 'packages/core-backend/tests/utils/pinned-server.ts'
+      - 'packages/core-backend/vitest.config.ts'
+      - 'packages/core-backend/vitest.integration.config.ts'
+      - 'packages/core-backend/package.json'
+      - 'pnpm-lock.yaml'
+      - 'scripts/ops/vitest-zero-skip.mjs'
+      - '.github/workflows/org-profiles-realdb.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/core-backend/src/routes/org-profile.ts'
+      - 'packages/core-backend/src/org-profile/**'
+      - 'packages/core-backend/src/util/response.ts'
+      - 'packages/core-backend/src/routes/admin-users.ts'
+      - 'packages/core-backend/src/middleware/auth.ts'
+      - 'packages/core-backend/src/auth/**'
+      - 'packages/core-backend/src/rbac/**'
+      - 'packages/core-backend/src/audit/**'
+      - 'packages/core-backend/src/admin/platform-actor-authority.ts'
+      - 'packages/core-backend/src/directory/access-graph-mutex.ts'
+      - 'packages/core-backend/src/multitable/authz-version-protocol.ts'
+      - 'packages/core-backend/src/db/pg.ts'
+      - 'packages/core-backend/src/db/db.ts'
+      - 'packages/core-backend/src/db/sharding/tenant-context.ts'
+      - 'packages/core-backend/src/integration/db/connection-pool.ts'
+      - 'packages/core-backend/src/integration/db/connection-config.ts'
+      - 'packages/core-backend/src/db/migrate.ts'
+      - 'packages/core-backend/src/db/migration-provider.ts'
+      - 'packages/core-backend/src/db/migrations/**'
+      - 'packages/core-backend/tests/integration/org-profiles.db.test.ts'
+      - 'packages/core-backend/tests/setup.integration.ts'
+      - 'packages/core-backend/tests/globalTeardown.ts'
+      - 'packages/core-backend/tests/utils/pinned-server.ts'
+      - 'packages/core-backend/vitest.config.ts'
+      - 'packages/core-backend/vitest.integration.config.ts'
+      - 'packages/core-backend/package.json'
+      - 'pnpm-lock.yaml'
+      - 'scripts/ops/vitest-zero-skip.mjs'
+      - '.github/workflows/org-profiles-realdb.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  org-profiles-realdb:
+    name: org-profiles-realdb
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: metasheet_org_profiles_realdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d metasheet_org_profiles_realdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/metasheet_org_profiles_realdb
+      # Arms the suite's top-level sentinel: in THIS lane a missing DATABASE_URL is a red run, never a
+      # silent skipped-green.
+      EXPECT_DB: '1'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run DB migrations
+        env:
+          # Same per-PR-gate exclusion list as plugin-tests.yml's "Run DB migrations" step
+          # (see packages/core-backend/MIGRATION_EXCLUDE_TRACKING.md).
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate
+
+      - name: Run org profiles real-DB acceptance (whole file, zero skips)
+        # WHOLE FILE, --reporter=verbose: a name filter matching zero tests would exit green and hide
+        # regressions; verbose prints every collected test so an empty collection shows in the log.
+        # The JSON report then goes through the repository's zero-skip check (as admin-users-realdb-review.yml
+        # does): the step fails unless the one file ran and every one of its cases passed. A skipped, todo or
+        # pending case, which the vitest exit code alone lets through, is red here.
+        run: |
+          mkdir -p artifacts/org-profiles-realdb
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/org-profiles.db.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/org-profiles-realdb/vitest.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/org-profiles-realdb/vitest.json 1
+
+      - name: Upload the real-DB test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: org-profiles-realdb
+          path: artifacts/org-profiles-realdb/vitest.json
+          if-no-files-found: warn
+
+      - name: Values-free evidence (this job)
+        run: |
+          {
+            echo "evidenceKind=CONTROLLED_SYNTHETIC_FUNCTIONAL"
+            echo "suites=org-profiles.db.test.ts"
+            echo "scope=org_profiles migration + CHECKs, R1 membership SQL, session-org rule (claim drop, no x-tenant-id fallback), FOR SHARE account and membership re-check in the write, suggestion filters, concurrent writers"
+            echo "sentinelArmed=EXPECT_DB=1"
+            echo "customerSourceAccess=NOT_INVOLVED"
+            echo "flagChanged=false"
+            echo "externalWrite=false"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

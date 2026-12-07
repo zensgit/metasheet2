@@ -81,6 +81,30 @@ test('approval new-outcome badge switch (test report 2026-10-08): boolean, exact
   assert.equal(isActivated(spec, 'True'), false)
 })
 
+// 备料存档 switch (table-action MVP persist): gates the one route that writes the MVP snapshot tables, and predates the
+// manifest. Registered with the comparison its only reader performs (trim + lowercase), so flag status reports
+// ' TRUE ' as on rather than as a footgun.
+test('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED manifest entry: case-insensitive true, danger high, single reader cited', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, true)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTableActionMvpPersistEnabled')
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const reader = readFileSync(path.join(root, 'plugins/plugin-integration-core/lib/http-routes.cjs'), 'utf8')
+  assert.ok(reader.includes('function stockPreparationTableActionMvpPersistEnabled() {'))
+  assert.ok(reader.includes("return String(process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED ?? '').trim().toLowerCase() === 'true'"))
+  // The single gated route, and the purpose text names it.
+  assert.ok(reader.includes("['POST', '/api/integration/table-actions/:actionId/mvp-persist', 'tableActionMvpPersist'],"))
+  assert.ok(spec.purpose.includes('POST /api/integration/table-actions/:actionId/mvp-persist'))
+  for (const value of ['true', 'TRUE', ' true ', 'True']) assert.equal(isActivated(spec, value), true, value)
+  for (const value of ['1', 'yes', 'on', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
+})
+
 // YiDa owner-run 测试连接 (ADR adr-yida-connection-test-20261028, R-64): its own default-OFF switch,
 // danger high like the send switch, exact literal only, independent of the send switch, every cited file real.
 test('INTEGRATION_YIDA_CONNECTION_TEST_ENABLED manifest entry: exact true, danger high, independent, sources exist', () => {
@@ -99,6 +123,54 @@ test('INTEGRATION_YIDA_CONNECTION_TEST_ENABLED manifest entry: exact true, dange
   }
   const host = readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8')
   assert.ok(host.includes('readEnablement: () => process.env.INTEGRATION_YIDA_CONNECTION_TEST_ENABLED,'))
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
+})
+
+// YiDa saved connections (issue #7066): its own default-OFF switch, danger high, exact literal only, independent of
+// the send switch, every cited file real, the migration on disk exactly once.
+test('INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED manifest entry: exact true, danger high, independent, sources exist', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.ok(spec.purpose.includes('Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED'))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  const host = readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8')
+  assert.ok(host.includes('readEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,'))
+  assert.equal(readdirSync(path.join(root, 'packages/core-backend/src/db/migrations'))
+    .filter((name) => name.startsWith('zzzz20261204100000_create_integration_yida_saved_connections')).length, 1)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
+})
+
+// YiDa setup drafts (issue #7066, refresh and continue): its own default-OFF switch, danger high, exact literal only,
+// independent of the send switch, every cited file real, the migration on disk exactly once.
+test('INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED manifest entry: exact true, danger high, independent, sources exist', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.ok(spec.purpose.includes('Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED'))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  const host = readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8')
+  assert.ok(host.includes('readEnablement: () => process.env.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED,'))
+  assert.equal(readdirSync(path.join(root, 'packages/core-backend/src/db/migrations'))
+    .filter((name) => name.startsWith('zzzz20261204180000_create_integration_yida_setup_drafts')).length, 1)
   assert.equal(isActivated(spec, 'true'), true)
   for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
 })
@@ -482,7 +554,9 @@ function globalHistoryFlagsInSource() {
   // registry that are read by plugin-integration-core rather than by core-backend (AGENTS.md: every
   // new env flag is registered here; the ADR §8 names this manifest explicitly). One family by name
   // shape, scanned in the plugin's lib — the two keys are the switch and the G1 role list. Every
-  // other MULTITABLE_STOCK_PREP_* the plugin reads predates this registry and stays out of scope.
+  // other MULTITABLE_STOCK_PREP_* the plugin reads predates this registry and stays out of scope, with one exception:
+  // MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED (备料存档, registered 2026-12-06 by exact name, see
+  // stockPrepMvpPersist below). The remaining pre-registry MULTITABLE_STOCK_PREP_* switches are still unregistered.
   // 人工补充行 B2 (ADR adr-stock-prep-manual-rows-20261030 §3.2 condition 5, §8 「B2 主机」 7): the HOST now reads the
   // switch too (multitable/stock-preparation-manual-rows-gate.ts), so both trees are scanned — the members-page precedent.
   const stockPrepProjectDelete = grepPluginFlagTokens('STOCK_PREPARATION_PROJECT_DELETE_[A-Z_0-9]*ENABLED')
@@ -514,6 +588,10 @@ function globalHistoryFlagsInSource() {
   // PLUGIN LIB, this one exact name (grep -o answers only the literal): the error codes that share its suffix
   // (…PROJECT_TARGET_TENANT_CLAIM_REQUIRED, the bare TENANT_CLAIM_REQUIRED) are not flags and never match it.
   const stockPrepTenantClaim = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED')
+  // 备料表格动作落表 (a production-write switch that predates this registry, registered 2026-12-06): PLUGIN LIB, this one
+  // exact name, read by http-routes.cjs only. The refusal code STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED has
+  // a different prefix and suffix, so grep -o never answers it.
+  const stockPrepMvpPersist = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED')
   // Derive the reviewed owner-send switches from actual core reads, including phantom detection; the one
   // non-boolean YiDa knob (the D20 unbound test-target list) is named exactly, as the e-learning and task
   // families do, so a list flag that source stops reading is still reported as a phantom.
@@ -539,7 +617,7 @@ function globalHistoryFlagsInSource() {
   // there: the plugin's older env flags go through its lenient parseBoolean and are NOT registered here.
   const attendanceCancelRound = grepFlagTokens('ATTENDANCE_CANCEL_ROUND_[A-Z_0-9]+', { file: ATTENDANCE_PLUGIN_SOURCE })
     .filter((t) => t.endsWith('_ENABLED'))
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {

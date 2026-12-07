@@ -378,6 +378,7 @@ import {
 import { authenticate as authenticateElearningApp } from './middleware/auth'
 import { methodOverrideMiddleware } from './middleware/method-override'
 import { methodProbeRouter } from './routes/method-probe'
+import { applyRequestId, resolveRequestId, withApiJsonNotFound } from './middleware/request-id'
 import {
   isElearningAssignmentSurfaceEnabled,
   isElearningAnalyticsSurfaceEnabled,
@@ -422,6 +423,7 @@ import { viewsRouter } from './routes/views'
 import { initAdminRoutes } from './routes/admin-routes'
 import { adminUsersRouter } from './routes/admin-users'
 import { adminRoleMembersRouter } from './routes/admin-role-members'
+import { ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware, orgProfileRouter } from './routes/org-profile'
 import { adminDirectoryRouter } from './routes/admin-directory'
 import { adminDirectoryLocalRouter } from './routes/admin-directory-local'
 import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory-department-bindings'
@@ -495,6 +497,8 @@ import { createYidaOwnerRuntime, type YidaOwnerRuntimeDependencies } from './int
 import type { TransactionalQueryable } from './multitable/pg-transaction-guard'
 import { createYidaInitializationRuntime } from './integration/yida-initialization-runtime'
 import { createYidaConnectionTestRuntime } from './integration/yida-connection-test-runtime'
+import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from './integration/yida-saved-connection-runtime'
+import { createYidaSetupDraftRuntime } from './integration/yida-setup-draft-runtime'
 import { createYidaReconciliationRuntime } from './integration/yida-reconciliation-runtime'
 import { createYidaSheetSourceHostDependencies } from './integration/yida-sheet-source-host'
 import { createYidaSourceBindingReauthorizer } from './integration/yida-source-reauthorization-host'
@@ -704,6 +708,9 @@ export class MetaSheetServer {
     reauthorizeSourceBinding: createYidaSourceBindingReauthorizer(),
     warn: yidaOwnerRuntimeWarn,
   })
+  // Issue #7066: reads one tenant's active saved connection inside the caller's already authorized transaction.
+  // The decrypted material goes to the connection-test and initialization runtimes only, never to a reply.
+  private yidaSavedConnectionResolver = createYidaSavedConnectionResolver(this.pluginRuntimeSecurityService)
   // Local initialization is an independent authority, not the send switch or
   // an existing target owner check. The immutable server anchor and live ACL
   // are enforced by this host runtime before any private plugin writer.
@@ -712,6 +719,9 @@ export class MetaSheetServer {
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
     hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
+    // Issue #7066: the connectionId form of initialize/register; its own default-OFF switch (exact 'true').
+    readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    resolveSavedConnection: this.yidaSavedConnectionResolver,
   })
   // Owner-run token-only 测试连接 before initialization: its own default-OFF switch, never the send
   // switch. Anchor owner + live integration admin are re-proved per call; nothing is persisted.
@@ -721,6 +731,25 @@ export class MetaSheetServer {
     readEnablement: () => process.env.INTEGRATION_YIDA_CONNECTION_TEST_ENABLED,
     // ADR addendum 2026-11-23: the one form-definition read inside the same test click; its own default-OFF switch.
     readFormFieldsEnablement: () => process.env.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED,
+    // Issue #7066: mode 'saved' (test one more form of an application with a saved connection); its own switch.
+    readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    resolveSavedConnection: this.yidaSavedConnectionResolver,
+  })
+  // Issue #7066: named application connections. Local table only, no network, no send authority; the material is
+  // encrypted with the host security service and every reply carries the id and masked hints only. Own default-OFF
+  // switch (exact 'true'). Saving or replacing needs this owner's just-passed candidate test with a form read.
+  private yidaSavedConnectionRuntime = createYidaSavedConnectionRuntime({
+    database: { transaction: yidaOwnerTransaction },
+    security: this.pluginRuntimeSecurityService,
+    readEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    hasVerifiedConnection: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedConnection(actor, input),
+  })
+  // Issue #7066 (refresh and continue): the setup panel's unfinished, credential-free inputs per admin and target form,
+  // encrypted by the host security service. No network, no send authority, never a slot. Own default-OFF switch (exact 'true').
+  private yidaSetupDraftRuntime = createYidaSetupDraftRuntime({
+    database: { transaction: yidaOwnerTransaction },
+    security: this.pluginRuntimeSecurityService,
+    readEnablement: () => process.env.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED,
   })
   // R-71 ⑦.5 cut-over reconciliation: read-only paginated search + local insert-only evidence. Its own
   // default-OFF switch (exact 'true'), never the send switch; anchor owner + live admin re-proved per call.
@@ -776,7 +805,9 @@ export class MetaSheetServer {
     this.injector = createContainer({ pluginDirs: options.pluginDirs })
     
     this.app = express()
-    this.httpServer = createServer(this.app)
+    // Unmatched `/api/**` routes answer the JSON error contract instead of Express's HTML 404
+    // (middleware/request-id.ts explains why this is the `done` callback and not a terminal route).
+    this.httpServer = createServer(withApiJsonNotFound(this.app))
     this.eventBus = new EventEmitter()
     this.logger = new Logger('MetaSheetServer')
     this.portLocked = typeof options.port === 'number'
@@ -1927,7 +1958,7 @@ export class MetaSheetServer {
     // "the server honoured my override" from "a hop stripped the header and a same-path POST twin
     // ran instead". Same-origin fetches could read it regardless; cross-origin ones cannot.
     this.app.use(cors({
-      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After'],
+      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID'],
     }))
 
     // API responses should always opt out of MIME sniffing, including early 4xx replies.
@@ -1937,10 +1968,15 @@ export class MetaSheetServer {
     })
 
     // 请求上下文（requestId + trace bridge）
-    this.app.use((req, _res, next) => {
-      const requestId = isYidaOwnerHttpObservationPath(req.path)
-        ? (req.correlationId ?? crypto.randomUUID())
-        : (req.headers['x-request-id'] as string) || crypto.randomUUID()
+    // The client-supplied `x-request-id` is validated before it is logged or echoed; the id is
+    // returned as `X-Request-ID` on every response so the web client can tell this server's error
+    // pages from a gateway-rewritten one (middleware/request-id.ts, #6867).
+    this.app.use((req, res, next) => {
+      if (isYidaOwnerHttpObservationPath(req.path)) {
+        setLogContext({ requestId: req.correlationId ?? crypto.randomUUID() })
+        return next()
+      }
+      const requestId = applyRequestId(req, res, resolveRequestId(req.headers['x-request-id']))
       setLogContext({ requestId })
       next()
     })
@@ -2017,6 +2053,8 @@ export class MetaSheetServer {
     // Private owner responses, including parser/JWT refusals, must not be cached.
     this.app.use(YIDA_OWNER_HTTP_PREFIX, yidaOwnerNoStoreMiddleware, yidaOwnerJsonOnlyMiddleware,
       express.json({ limit: '2mb', strict: true }))
+    // Enterprise profile responses too (routes/org-profile.ts).
+    this.app.use(ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware)
     this.app.use(express.json({ limit: '10mb' }))
     this.app.use(express.urlencoded({ extended: true }))
 
@@ -2263,7 +2301,10 @@ export class MetaSheetServer {
     // in the startup sequence than route mounting happens.
     this.app.use('/api/multitable', createAutomationRoutes(() => this.automationService))
     this.app.use(YIDA_OWNER_HTTP_PREFIX, createIntegrationYidaOwnerRouter(this.yidaOwnerRuntime, this.yidaInitializationRuntime,
-      this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(), this.yidaReconciliationRuntime))
+      this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(), this.yidaReconciliationRuntime,
+      // Issue #7066: the saved-connection port (without it the /connections paths and the connectionId bodies stay off even
+      // with the switch ON) and the setup-draft port.
+      this.yidaSavedConnectionRuntime, this.yidaSetupDraftRuntime))
     this.app.use(YIDA_OWNER_HTTP_PREFIX, yidaOwnerParseErrorHandler)
     // AI routes — internal/not-in-OpenAPI, per-route guards; platform JWT
     // comes from the global /api/** middleware above:
@@ -2347,6 +2388,8 @@ export class MetaSheetServer {
     }))
     this.app.use(adminUsersRouter())
     this.app.use(adminRoleMembersRouter())
+    // Enterprise profile: the caller's own organizations (read) and the session organization (administrator edit).
+    this.app.use(orgProfileRouter())
     // Transfer MVP T1 — mounted BEFORE the broader /api/admin/directory router so the more
     // specific path wins outright; same `ensurePlatformAdmin` RBAC gate.
     this.app.use('/api/admin/directory/org-transfers', adminDirectoryOrgTransfersRouter())

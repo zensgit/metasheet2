@@ -1,8 +1,13 @@
 <template>
   <section class="request-timezone" aria-live="polite" data-request-timezone>
-    <p v-if="loading">{{ tr('Loading target shift timezone…', '正在读取目标班次时区…') }}</p>
-    <p v-else-if="failed">{{ attendanceTimezoneErrorMessage(errorCode, tr) ?? tr('Target timezone could not be confirmed. Refresh before submitting.', '无法确认目标班次时区，请刷新后再提交。') }}</p>
-    <p v-else-if="target">{{ tr('Target shift timezone', '目标班次时区') }}: {{ target.timezone }} · {{ target.workDate }}</p>
+    <p v-if="loading">{{ tr('Loading attendance timezone…', '正在读取考勤时区…') }}</p>
+    <p v-else-if="failed">{{ attendanceTimezoneErrorMessage(errorCode, tr) ?? tr('Attendance timezone could not be confirmed. Refresh before submitting.', '无法确认考勤时区，请刷新后再提交。') }}</p>
+    <template v-else-if="target">
+      <p data-request-timezone-label>
+        {{ tr('Attendance timezone', '考勤时区') }}: {{ target.timezone }} · {{ target.workDate }}<template v-if="sourcePhrase">{{ tr(`, ${sourcePhrase.en}`, `，${sourcePhrase.zh}`) }}</template>
+      </p>
+      <p class="request-timezone__hint" data-request-timezone-hint>{{ tr('Enter the requested times in this timezone.', '申请时间按此时区填写。') }}</p>
+    </template>
     <p v-else>{{ tr('Select a valid work date to confirm its timezone.', '请选择有效工作日期以确认考勤时区。') }}</p>
     <button type="button" :disabled="loading" @click="$emit('refresh')">{{ tr('Refresh timezone', '刷新时区') }}</button>
     <template v-for="endpoint in endpoints" :key="endpoint.key">
@@ -21,11 +26,13 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
+import { attendanceTimezoneSourcePhrase } from './attendanceDayTimeContext'
 import { attendanceTimezoneErrorMessage } from './attendanceTimezoneError'
 import type { AttendanceTimezoneTarget } from './attendanceTimezoneTarget'
 import type { AttendanceWallTimeResult } from './attendanceWallTime'
 
-defineProps<{
+const props = defineProps<{
   tr: (en: string, zh: string) => string
   target: AttendanceTimezoneTarget | null
   loading: boolean
@@ -42,6 +49,14 @@ const endpoints = [
   { key: 'inAt' as const, en: 'Start / requested in', zh: '开始／申请上班时间' },
   { key: 'outAt' as const, en: 'End / requested out', zh: '结束／申请下班时间' },
 ]
+// provenance is optional on the wire; only a known source is named.
+const sourcePhrase = computed(() => {
+  const provenance = props.target?.provenance
+  if (!provenance) return null
+  const en = attendanceTimezoneSourcePhrase(provenance.source, provenance.mode, false)
+  const zh = attendanceTimezoneSourcePhrase(provenance.source, provenance.mode, true)
+  return en && zh ? { en, zh } : null
+})
 function select(key: 'inAt' | 'outAt', event: Event): void {
   emit('select', key, (event.target as HTMLSelectElement).value)
 }

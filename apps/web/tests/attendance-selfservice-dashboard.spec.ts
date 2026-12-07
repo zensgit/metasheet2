@@ -178,7 +178,10 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
               late_minutes: 18,
               early_leave_minutes: 18,
               status: 'late_early',
-              meta: {},
+              approvedPunchCorrections: [
+                { requestId: 'checkout-correction', requestType: 'missed_check_out', requestedInAt: null, requestedOutAt: '2026-04-15T17:42:00+08:00' },
+              ],
+              meta: { manual_result_edit: { auditId: 'legacy-edit' } },
               workday_context: { timezone: 'Asia/Shanghai' },
             },
             {
@@ -243,6 +246,8 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
               requested_in_at: '2026-04-10T18:30:00+08:00',
               requested_out_at: '2026-04-10T21:30:00+08:00',
               status: 'approved',
+              // Older row shape: no metadata.resolution, so the decision time falls back to the column.
+              resolved_at: '2026-04-11T12:00:00.000Z',
               metadata: { minutes: 180 },
             },
             {
@@ -253,11 +258,15 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
               requested_out_at: null,
               reason: 'Forgot to check in at the lobby kiosk',
               status: 'rejected',
+              // Deliberately different from resolution.resolvedAt: the list must show the decision
+              // instant from metadata.resolution, not this column.
+              resolved_at: '2026-04-20T12:00:00.000Z',
               metadata: {
                 resolution: {
                   action: 'reject',
                   status: 'rejected',
                   comment: 'Please attach lobby access evidence.',
+                  resolvedAt: '2026-04-09T12:00:00.000Z',
                 },
               },
             },
@@ -859,6 +868,8 @@ describe('Attendance self-service dashboard', () => {
     await flushUi()
 
     expect(container?.querySelector('[data-selfservice-card="status"]')?.textContent).toContain('Late + Early')
+    expect(container?.querySelector('[data-attendance-adjustment]')?.textContent).toContain('Approved requests (Missed check-out)')
+    expect(container?.querySelector('[data-attendance-adjustment]')?.textContent).toContain('Administrator edit history')
     expect(container?.querySelector('[data-selfservice-card="status"]')?.textContent).toContain('Both a late arrival and an early departure')
     // Employee-overview task-first design-lock (RATIFIED 2026-07-21) §4.2: ONE
     // canonical attention item replaces the old focus-list + primary-action
@@ -965,6 +976,10 @@ describe('Attendance self-service dashboard', () => {
                 status: 'normal',
                 meta: {},
                 workday_context: null,
+                approvedPunchCorrections: [{
+                  requestId: 'correction-without-zone', requestType: 'missed_check_in',
+                  requestedInAt: '2026-04-14T00:34:00.000Z', requestedOutAt: null,
+                }],
               },
             ],
             total: 2,
@@ -1010,6 +1025,9 @@ describe('Attendance self-service dashboard', () => {
     const missingTimezoneTimeline = container!.querySelector('.attendance__timeline-item')?.textContent ?? ''
     expect(missingTimezoneTimeline).toContain('--')
     expect(missingTimezoneTimeline).not.toContain('8:34:00 AM')
+    const correction = container!.querySelector('.attendance__record-adjustments')!.textContent
+    expect(correction).toMatch(/Check-in --.*Check-out --/)
+    expect(correction).toContain('Requested check-in --')
   })
 
   // ---- Employee-overview task-first design-lock (RATIFIED 2026-07-21) ----
@@ -1749,6 +1767,24 @@ describe('Attendance self-service dashboard', () => {
     expect(rulesCard()).not.toContain('Mon, Tue, Wed, Thu, Fri')
   })
 
+  // #7072 review: the current instant's source may differ from today's rule (e.g. a trip that
+  // starts after the shift), so the work window shows the zone only; the hero line carries the source.
+  it('keeps the work window to the rule zone without a timezone source', async () => {
+    useLocale().setLocale('en')
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const workWindowText = () => Array.from(container?.querySelectorAll('[data-selfservice-card="rules"] .attendance__summary-item') ?? [])
+      .find(entry => ['Work window', '工作时间'].includes(entry.querySelector('span')?.textContent?.trim() ?? ''))
+      ?.querySelector('strong')?.textContent?.trim()
+    expect(workWindowText()).toBe('09:00-18:00 · Asia/Shanghai')
+    useLocale().setLocale('zh-CN')
+    await flushUi(4)
+    expect(workWindowText()).toBe('09:00-18:00 · Asia/Shanghai')
+    useLocale().setLocale('en')
+  })
+
   it('clears stale self-service rules while a reload is in flight', async () => {
     installOverviewMock()
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()
@@ -1916,6 +1952,44 @@ describe('Attendance self-service dashboard', () => {
     expect(requestsCard).toContain('has already been approved')
     expect(requestsCard).toContain('was rejected')
     expect(actionsCard).toContain('Start with missing-punch handling to resolve the current anomaly reminder.')
+  })
+
+  it('shows the decision time of each decided request, preferring metadata.resolution.resolvedAt over resolved_at', async () => {
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const row = (id: string) => container!.querySelector(`[data-attendance-request-id="${id}"]`)
+    const decisions = (id: string) => Array.from(row(id)?.querySelectorAll('[data-attendance-request-decision]') ?? [])
+      .map(node => [node.getAttribute('data-attendance-request-decision'), node.textContent?.trim() ?? ''])
+
+    expect(row('request-pending')?.querySelector('[data-attendance-request-decision-times]')).toBeNull()
+
+    const approved = decisions('request-approved')
+    expect(approved.map(([kind]) => kind)).toEqual(['approved'])
+    expect(approved[0][1]).toMatch(/^Approved at: /)
+    expect(approved[0][1]).toContain('4/11/2026')
+    // The offset it is shown in is on screen (a fall-back hour repeats wall times), and it is the
+    // attendance zone's (Asia/Shanghai in this fixture), not the browser's.
+    expect(approved[0][1]).toMatch(/ \(GMT\+8\)$/)
+
+    const rejected = decisions('request-rejected')
+    expect(rejected.map(([kind]) => kind)).toEqual(['rejected'])
+    expect(rejected[0][1]).toMatch(/^Rejected at: /)
+    expect(rejected[0][1]).toContain('4/9/2026')
+    expect(rejected[0][1]).not.toContain('4/20/2026')
+    expect(rejected[0][1]).toMatch(/ \(GMT\+8\)$/)
+
+    // The In/Out lines next to them carry the same attendance-zone offset, on the request list and
+    // on the self-service card subtitle.
+    const inOut = (id: string) => ['in', 'out'].map(side =>
+      row(id)?.querySelector(`[data-attendance-request-${side}]`)?.textContent?.trim() ?? '')
+    expect(inOut('request-approved')).toEqual([
+      expect.stringMatching(/^In: 4\/10\/2026, 6:30:00 PM \(GMT\+8\)$/),
+      expect.stringMatching(/^Out: 4\/10\/2026, 9:30:00 PM \(GMT\+8\)$/),
+    ])
+    const requestsCard = container!.querySelector('[data-selfservice-card="requests"]')?.textContent ?? ''
+    expect(requestsCard).toMatch(/In: 4\/10\/2026, 6:30:00 PM \(GMT\+8\) · Out: 4\/10\/2026, 9:30:00 PM \(GMT\+8\)/)
   })
 
   it('hides approval actions from employee self-service request cards', async () => {

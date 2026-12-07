@@ -55,7 +55,7 @@ export interface YidaOwnerPreview extends YidaOwnerSelection {
     identityKind: 'owner-attested-single-target'
     evidenceVersion: 1
     reviewRef: string
-    organizationId: string
+    organizationId?: string
     appType: string
     formUuid: string
   }>
@@ -216,7 +216,7 @@ function draft(value: unknown): YidaOwnerDraft {
 }
 function preview(value: unknown, selected: YidaOwnerSelection): YidaOwnerPreview {
   const row = object(value, ['operationId', 'rowKey', 'planDigest', 'rowPayloadDigest', 'target', 'payload', 'policy', 'canSend', 'externalWriteAttempted'])
-  const target = object(row.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'organizationId', 'appType', 'formUuid'])
+  const target = object(row.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'appType', 'formUuid'], ['organizationId'])
   const policy = object(row.policy, ['intent', 'maxAttempts', 'maxTtlMs', 'requiresExplicitConfirmation', 'unknownMustNotRetry'])
   if (uuid(row.operationId) !== selected.operationId || uuid(row.rowKey) !== selected.rowKey
     || target.identityKind !== 'owner-attested-single-target' || target.evidenceVersion !== 1
@@ -235,7 +235,8 @@ function preview(value: unknown, selected: YidaOwnerSelection): YidaOwnerPreview
   if (new TextEncoder().encode(JSON.stringify(payload)).length > YIDA_SEND_REQUEST_MAX_BYTES) invalid()
   return Object.freeze({ ...selected, planDigest: digest(row.planDigest), rowPayloadDigest: digest(row.rowPayloadDigest),
     target: Object.freeze({ targetRef: uuid(target.targetRef), identityKind: 'owner-attested-single-target', evidenceVersion: 1,
-      reviewRef: canonical(target.reviewRef), organizationId: canonical(target.organizationId), appType: canonical(target.appType), formUuid: canonical(target.formUuid) }),
+      reviewRef: canonical(target.reviewRef), ...(Object.prototype.hasOwnProperty.call(target, 'organizationId') ? { organizationId: canonical(target.organizationId) } : {}),
+      appType: canonical(target.appType), formUuid: canonical(target.formUuid) }),
     payload: Object.freeze(payload), policy: Object.freeze({ intent: 'create', maxAttempts: 1, maxTtlMs: 900000, requiresExplicitConfirmation: true, unknownMustNotRetry: true }),
     canSend: false, externalWriteAttempted: false })
 }

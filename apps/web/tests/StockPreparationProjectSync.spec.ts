@@ -75,7 +75,7 @@ function plan(overrides: Record<string, unknown> = {}): Record<string, unknown> 
     canApply: true,
     dryRunToken: 'tok_abc',
     counts: { add: 3, update: 2, skip: 7, inactive: 1, manual_confirm: 0 },
-    // Planted: the real route returns a large `evidence` object; nothing from it may be carried.
+    // Only the two reported row counts may leave the dry-run evidence.
     evidence: { plan: { note: PLANTED_DRAWING }, source: PLANTED_SECRET },
     projectName: PLANTED_NAME,
     ...overrides,
@@ -123,6 +123,29 @@ function assertValuesFree(report: StockPreparationProjectSyncReport): void {
 }
 
 describe('項目接入 — the four-step import run', () => {
+  it.each([undefined, null, '4', -1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])('does not report an invalid or missing pull count as zero (%s)', async (value) => {
+    const api = makeApi({
+      dryRun: vi.fn().mockResolvedValue(plan({ counts: { add: value }, evidence: {
+        expansion: { rowsExpanded: value }, plan: { existingRows: value, note: PLANTED_DRAWING },
+      } })),
+      apply: vi.fn().mockResolvedValue(applied({ apply: { counts: { created: value, updated: 1 } } })),
+    })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    const preview = stepOf(report, 'dry-run').detail
+    for (const key of ['add', 'existingRows', 'rowsExpanded']) expect(preview).not.toHaveProperty(key)
+    expect(stepOf(report, 'apply').detail).not.toHaveProperty('created')
+    expect(JSON.stringify(report.steps)).not.toContain(PLANTED_DRAWING)
+  })
+
+  it('does not report the unread target or an empty planner placeholder when the source project is missing', () => {
+    const step = classifyPlanStep(1, { status: 'not_found', counts: { add: 0 }, evidence: {
+      expansion: { rowsExpanded: 0, status: 'not_found' }, plan: { existingRows: 0 },
+    } })
+    expect(step.detail.rowsExpanded).toBe(0)
+    expect(step.detail).not.toHaveProperty('existingRows')
+    expect(step.detail).not.toHaveProperty('add')
+  })
+
   it('the happy path plans, skips the confirm step, writes, and archives', async () => {
     const api = makeApi()
     const report = await runStockPreparationProjectSync(api, PROJECT_NO)
