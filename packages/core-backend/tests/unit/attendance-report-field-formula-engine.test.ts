@@ -287,6 +287,51 @@ describe('attendance report field formula engine wrapper', () => {
     expect(context.api.formula.calculateFormula).toHaveBeenCalledTimes(1)
   })
 
+  // #7079: the work_duration report value now stays null when work minutes are missing, but
+  // formula arithmetic must keep treating a missing operand as 0.
+  it('keeps formula arithmetic on missing work minutes as 0 while the work_duration value stays null', async () => {
+    const merged = helpers.mergeAttendanceReportFieldDefinitions([
+      {
+        id: 'rec-work-plus-one',
+        data: {
+          fld_code: 'work_plus_one',
+          fld_name: '工时加一',
+          fld_category: '出勤统计字段',
+          fld_source: 'custom',
+          fld_unit: 'minutes',
+          fld_enabled: true,
+          fld_visible: true,
+          fld_sort: 4600,
+          fld_dingtalk: '工时加一',
+          fld_description: 'Synthetic formula over work_duration.',
+          fld_internal: 'formula.workPlusOne',
+          fld_formula_enabled: true,
+          fld_formula_expression: '={work_duration}+1',
+          fld_formula_scope: 'record',
+          fld_formula_output_type: 'duration_minutes',
+        },
+      },
+    ], fieldIds)
+    const reportFields = helpers.resolveAttendanceRecordReportFields(merged)
+    const formulaSourceFields = helpers.resolveAttendanceFormulaSourceFields(merged)
+    const calculateFormula = vi.fn(async (expression: string) => Number(expression.slice(1).split('+')[0]) + 1)
+    const context = { api: { formula: { calculateFormula } } }
+    const base = { status: 'normal', is_workday: true, meta: {} }
+
+    const cases: Array<[Record<string, unknown>, string, number | null, number]> = [
+      [{ work_date: '2026-05-11', work_minutes: 0 }, '=0+1', 0, 1],
+      [{ work_date: '2026-05-12', work_minutes: null }, '=0+1', null, 1],
+      [{ work_date: '2026-05-13' }, '=0+1', null, 1],
+      [{ work_date: '2026-05-14', work_minutes: 45 }, '=45+1', 45, 46],
+    ]
+    for (const [input, expression, workDuration, formulaValue] of cases) {
+      calculateFormula.mockClear()
+      const item = await helpers.buildAttendanceRecordReportExportItemAsync(context, { ...base, ...input }, reportFields, formulaSourceFields)
+      expect(calculateFormula).toHaveBeenCalledWith(expression)
+      expect(item).toMatchObject({ work_duration: workDuration, work_plus_one: formulaValue })
+    }
+  })
+
   it('evaluates summary-scope formulas without exposing them as record report fields', async () => {
     const merged = helpers.mergeAttendanceReportFieldDefinitions([
       {

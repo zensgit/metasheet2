@@ -6228,6 +6228,49 @@ describe('attendance UUID route validation', () => {
       })
       expect(calls).toEqual([])
     })
+
+    // #7079 backend half: the batch CSV keeps a real 0, leaves a missing work-minutes value as a
+    // blank cell (skipped items carry no metrics) and keeps non-zero values unchanged.
+    it('batch export CSV keeps zero work minutes distinct from missing ones', async () => {
+      const { db, routes } = await createHarness('true')
+      const item = (id: string, workDate: string, recordId: string | null, snapshot: Record<string, unknown>) => ({
+        id, batch_id: batchId, org_id: 'default', user_id: 'worker-1', work_date: workDate, record_id: recordId, preview_snapshot: snapshot,
+      })
+      const items = [
+        item('item-zero', '2026-06-01', 'rec-1', { metrics: { status: 'normal', workMinutes: 0 } }),
+        item('item-null', '2026-06-02', 'rec-2', { metrics: { status: 'normal', workMinutes: null } }),
+        item('item-skipped', '2026-06-03', null, { warnings: ['synthetic skip'] }),
+        item('item-empty', '2026-06-04', 'rec-4', { metrics: { status: 'normal', workMinutes: '' } }),
+        item('item-blank', '2026-06-06', 'rec-6', { metrics: { status: 'normal', workMinutes: '  ' } }),
+        item('item-45', '2026-06-05', 'rec-5', { metrics: { status: 'normal', workMinutes: 45 } }),
+      ]
+      db.query.mockImplementation(async (sql: string) => {
+        if (String(sql).includes('FROM attendance_import_batches')) return [{ id: batchId }]
+        if (String(sql).includes('FROM attendance_import_items')) return items
+        return []
+      })
+
+      const res = await invokeRoute(routes, 'GET /api/attendance/import/batches/:id/export.csv', {
+        params: { id: batchId },
+        user: { id: 'admin-1', orgId: 'default' },
+      })
+
+      expect(res.statusCode).toBe(200)
+      const lines = String(res.body).replace(/^﻿/, '').split('\n')
+      expect(lines[0]).toBe('batchId,itemId,workDate,userId,recordId,status,workMinutes,lateMinutes,earlyLeaveMinutes,leaveMinutes,overtimeMinutes,warnings')
+      const workMinutesByItem = Object.fromEntries(lines.slice(1).map((line) => {
+        const cells = line.split(',')
+        return [cells[1], cells[6]]
+      }))
+      expect(workMinutesByItem).toEqual({
+        'item-zero': '0',
+        'item-null': '',
+        'item-skipped': '',
+        'item-empty': '',
+        'item-blank': '',
+        'item-45': '45',
+      })
+    })
   })
 })
 
