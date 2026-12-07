@@ -203,6 +203,204 @@ describe('correlationErrorHandler', () => {
     expect(logger.error).toHaveBeenCalled()
   })
 
+  const SENTINEL = 'D3ECHO6B0E'
+
+  /** A body parser, then a hook that records the error the parser raised and passes it on unchanged, then the handler. */
+  function parserApp(parser: express.RequestHandler, nodeEnv: string) {
+    const logger = { error: vi.fn() }
+    const raised: Array<Error & { type?: unknown }> = []
+    const app = express()
+    app.use(correlationIdMiddleware)
+    app.use(parser)
+    app.post('/boom', (_req, res) => { res.status(204).end() })
+    app.use((err: Error & { type?: unknown }, _req: express.Request, _res: express.Response, next: express.NextFunction) => {
+      raised.push(err)
+      next(err)
+    })
+    app.use(correlationErrorHandler(logger, nodeEnv))
+    return { app, logger, raised }
+  }
+
+  it('does not echo malformed JSON in the error response', async () => {
+    // A bad value inside an object, and a body that does not start with an object or array (strict mode):
+    // the parser's message quotes the body text in both cases.
+    for (const body of [`{ "v": x${SENTINEL} }`, `x${SENTINEL}`]) {
+      for (const nodeEnv of ['production', 'development']) {
+        const label = `${nodeEnv}: ${body}`
+        const { app, logger, raised } = parserApp(express.json(), nodeEnv)
+        pinned.setApp(app)
+        const res = await request(pinned.url())
+          .post('/boom')
+          .set('X-Correlation-ID', 'json-parse-trace')
+          .set('Content-Type', 'application/json')
+          .send(body)
+
+        // Not vacuous: the parser did raise entity.parse.failed, and its own message does quote the body.
+        expect(raised, label).toHaveLength(1)
+        expect(raised[0].type, label).toBe('entity.parse.failed')
+        expect(raised[0].message, label).toContain(SENTINEL)
+
+        expect(res.status, label).toBe(400)
+        expect(res.text, label).not.toContain(SENTINEL)
+        expect(res.body, label).toEqual({
+          success: false,
+          error: 'Request body is not valid JSON',
+          message: 'Request body is not valid JSON',
+          code: 'INVALID_JSON_BODY',
+          correlationId: 'json-parse-trace',
+        })
+        expect(logger.error, label).toHaveBeenCalledTimes(1)
+      }
+    }
+  })
+
+  it('answers an oversized body with 413 and a fixed message', async () => {
+    const { app, raised } = parserApp(express.json({ limit: '64b' }), 'production')
+    pinned.setApp(app)
+    const res = await request(pinned.url())
+      .post('/boom')
+      .set('X-Correlation-ID', 'too-large-trace')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ v: SENTINEL.repeat(16) }))
+
+    expect(raised).toHaveLength(1)
+    expect(raised[0].type).toBe('entity.too.large')
+    expect(res.status).toBe(413)
+    expect(res.text).not.toContain(SENTINEL)
+    expect(res.body).toEqual({
+      success: false,
+      error: 'Request body is too large',
+      message: 'Request body is too large',
+      code: 'REQUEST_BODY_TOO_LARGE',
+      correlationId: 'too-large-trace',
+    })
+  })
+
+  it('does not echo the request charset when the parser refuses it', async () => {
+    const { app, raised } = parserApp(express.json(), 'production')
+    pinned.setApp(app)
+    const res = await request(pinned.url())
+      .post('/boom')
+      .set('X-Correlation-ID', 'charset-trace')
+      .set('Content-Type', `application/json; charset=x-${SENTINEL.toLowerCase()}`)
+      .send('{}')
+
+    // Not vacuous: the parser's own message quotes the charset from the request header.
+    expect(raised).toHaveLength(1)
+    expect(raised[0].type).toBe('charset.unsupported')
+    expect(raised[0].message.toUpperCase()).toContain(SENTINEL)
+
+    expect(res.status).toBe(415)
+    expect(res.text.toUpperCase()).not.toContain(SENTINEL)
+    expect(res.body).toEqual({
+      success: false,
+      error: 'Unsupported request charset',
+      message: 'Unsupported request charset',
+      code: 'UNSUPPORTED_CHARSET',
+      correlationId: 'charset-trace',
+    })
+  })
+
+  // Written out here rather than imported, so dropping any entry from the handler's list turns its row red.
+  it.each([
+    ['entity.parse.failed', 400, 'Request body is not valid JSON', 'INVALID_JSON_BODY'],
+    ['entity.too.large', 413, 'Request body is too large', 'REQUEST_BODY_TOO_LARGE'],
+    ['entity.verify.failed', 403, 'Request body failed verification', 'REQUEST_BODY_VERIFY_FAILED'],
+    ['request.aborted', 400, 'Request was aborted', 'REQUEST_ABORTED'],
+    ['request.size.invalid', 400, 'Request body size does not match Content-Length', 'REQUEST_SIZE_INVALID'],
+    ['encoding.unsupported', 415, 'Unsupported request content encoding', 'UNSUPPORTED_CONTENT_ENCODING'],
+    ['charset.unsupported', 415, 'Unsupported request charset', 'UNSUPPORTED_CHARSET'],
+    ['parameters.too.many', 413, 'Too many parameters in request body', 'TOO_MANY_PARAMETERS'],
+    ['stream.encoding.set', 500, 'Request body could not be read', 'REQUEST_BODY_UNREADABLE'],
+    ['stream.not.readable', 500, 'Request body could not be read', 'REQUEST_BODY_UNREADABLE'],
+  ] as const)('answers body-parser failure %s with status %i and a fixed message', (type, status, text, code) => {
+    for (const nodeEnv of ['production', 'development']) {
+      const error = Object.assign(new Error(`parser quoted ${SENTINEL}`), { type, status, statusCode: status, expose: status < 500 })
+      const sent: { status?: number; body?: unknown } = {}
+      const res = {
+        headersSent: false,
+        status(value: number) { sent.status = value; return this },
+        json(body: unknown) { sent.body = body; return this },
+      }
+      const next = vi.fn()
+
+      correlationErrorHandler({ error: vi.fn() }, nodeEnv)(
+        error,
+        { method: 'POST', path: '/boom', correlationId: 'table-trace' } as any,
+        res as any,
+        next,
+      )
+
+      expect(next, nodeEnv).not.toHaveBeenCalled()
+      expect(sent.status, nodeEnv).toBe(status)
+      expect(JSON.stringify(sent.body), nodeEnv).not.toContain(SENTINEL)
+      // 5xx keeps the existing shaping: a generic `error`, and no `message` in production.
+      expect(sent.body, nodeEnv).toEqual(status >= 500
+        ? { success: false, error: 'Internal Server Error', message: nodeEnv === 'production' ? undefined : text, code, correlationId: 'table-trace' }
+        : { success: false, error: text, message: text, code, correlationId: 'table-trace' })
+    }
+  })
+
+  it('still answers other 4xx errors with their own message and no code', async () => {
+    const app = express()
+    app.use(correlationIdMiddleware)
+    app.get('/missing', () => {
+      throw Object.assign(new Error('Widget 42 not found'), { status: 404 })
+    })
+    app.get('/typed/:type', (req) => {
+      throw Object.assign(new Error(`Field ${req.params.type} is invalid`), { status: 400, type: req.params.type })
+    })
+    app.use(correlationErrorHandler({ error: vi.fn() }, 'production'))
+    pinned.setApp(app)
+
+    const missing = await request(pinned.url()).get('/missing').set('X-Correlation-ID', 'not-found-trace')
+    expect(missing.status).toBe(404)
+    expect(missing.body).toEqual({
+      success: false,
+      error: 'Widget 42 not found',
+      message: 'Widget 42 not found',
+      correlationId: 'not-found-trace',
+    })
+
+    // A type outside the closed list, including near misses and names every object inherits, is not a parser failure.
+    for (const type of ['entity.parse', 'Entity.Parse.Failed', 'toString', '__proto__']) {
+      const res = await request(pinned.url()).get(`/typed/${type}`).set('X-Correlation-ID', 'typed-trace')
+      expect(res.status, type).toBe(400)
+      expect(res.body, type).toEqual({
+        success: false,
+        error: `Field ${type} is invalid`,
+        message: `Field ${type} is invalid`,
+        correlationId: 'typed-trace',
+      })
+    }
+  })
+
+  it('keeps the 500 answer: no error text in production, the message outside production', async () => {
+    for (const nodeEnv of ['production', 'development']) {
+      const app = express()
+      app.use(correlationIdMiddleware)
+      app.get('/boom', () => {
+        throw new Error('db exploded at row 7')
+      })
+      app.use(correlationErrorHandler({ error: vi.fn() }, nodeEnv))
+      pinned.setApp(app)
+
+      const res = await request(pinned.url()).get('/boom').set('X-Correlation-ID', 'server-trace')
+      expect(res.status, nodeEnv).toBe(500)
+      if (nodeEnv === 'production') {
+        expect(res.text, nodeEnv).not.toContain('db exploded')
+        expect(res.body, nodeEnv).toEqual({ success: false, error: 'Internal Server Error', correlationId: 'server-trace' })
+      } else {
+        expect(res.body, nodeEnv).toEqual({
+          success: false,
+          error: 'Internal Server Error',
+          message: 'db exploded at row 7',
+          correlationId: 'server-trace',
+        })
+      }
+    }
+  })
+
   it('delegates to next when headers were already sent', () => {
     const logger = { error: vi.fn() }
     const handler = correlationErrorHandler(logger)
