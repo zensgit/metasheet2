@@ -9,19 +9,22 @@ import { getYidaSealMaterialIssues } from './yida-initialization-runtime'
 // YiDa saved connections (issue #7066). After a read-only 测试连接 that read the form fields, the anchor owner may
 // save the four credential values as a named connection of ONE YiDa application; the next form of that application
 // is then tested and saved with the connection id only. The material is encrypted here, on the server, and never
-// leaves it: every reply carries the id, the name, appType, organizationId and two masked hints.
+// leaves it: every reply carries the id, the name, appType, organizationId (only when saved with one) and two masked hints.
 //
 // Not a send authority and no network: this runtime only reads and writes its own table. Sealing a target still
 // copies the material into that target's own generation-1 record; sending keeps its own switch and approvals.
 // Default OFF: INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED (exact 'true'), read before any DB work.
 export type YidaSavedConnectionActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
 export type YidaSavedConnectionMaterial = Readonly<{ appKey: string; appSecret: string; systemToken: string; userId: string }>
+// R-107 (2026-12-04 revision): the DingTalk organization is optional. A connection saved without one has no
+// organizationId key (stored as SQL NULL, never '' or a default organization) and keeps it that way: 更换 never
+// touches the organization, so a sealed target fed from it keeps exactly the evidence it was sealed with.
 export type YidaSavedConnectionSummary = Readonly<{
-  connectionId: string; name: string; appType: string; organizationId: string
+  connectionId: string; name: string; appType: string; organizationId?: string
   appKeyHint: string; executorHint: string; version: number
 }>
 export type YidaSavedConnectionResolved = Readonly<{
-  connectionId: string; appType: string; organizationId: string; version: number; material: YidaSavedConnectionMaterial
+  connectionId: string; appType: string; organizationId?: string; version: number; material: YidaSavedConnectionMaterial
 }>
 export type YidaSavedConnectionSecurity = { encrypt(value: string): Promise<string>; decrypt(value: string): Promise<string> }
 export type YidaSavedConnectionRuntimeDependencies = {
@@ -111,9 +114,10 @@ export function maskYidaSavedConnectionHint(value: string): string {
 function summary(row: Row, tenantId: string): YidaSavedConnectionSummary {
   try {
     if (row.tenant_id !== tenantId || row.status !== 'active') fail('UNAVAILABLE')
+    // Only SQL NULL means "saved without an organization"; '' or a missing column is a broken row.
     return Object.freeze({ connectionId: uuid(row.connection_id), name: name(row.name), appType: appType(row.app_type),
-      organizationId: id(row.organization_id), appKeyHint: id(row.app_key_hint), executorHint: id(row.executor_hint),
-      version: version(row.version) })
+      ...(row.organization_id === null ? {} : { organizationId: id(row.organization_id) }),
+      appKeyHint: id(row.app_key_hint), executorHint: id(row.executor_hint), version: version(row.version) })
   } catch { fail('UNAVAILABLE') }
 }
 type Envelope = { purpose: string; schemaVersion: number; connectionId: string; tenantId: string; appType: string; version: number; material: YidaSavedConnectionMaterial }
@@ -155,8 +159,8 @@ export function createYidaSavedConnectionResolver(security: YidaSavedConnectionS
       if (row.status !== 'active') return null
       const shown = summary(row, tenantId)
       const material = await unseal(security, row)
-      return Object.freeze({ connectionId: shown.connectionId, appType: shown.appType, organizationId: shown.organizationId,
-        version: shown.version, material })
+      return Object.freeze({ connectionId: shown.connectionId, appType: shown.appType,
+        ...(shown.organizationId === undefined ? {} : { organizationId: shown.organizationId }), version: shown.version, material })
     } catch (error) { closeError(error) }
   }
 }
@@ -227,8 +231,11 @@ export function createYidaSavedConnectionRuntime(dependencies: YidaSavedConnecti
     },
     async save(actorInput: unknown, supplied: unknown): Promise<YidaSavedConnectionSummary> {
       const actor = captureActor(actorInput)
-      const input = record(supplied, ['name', 'appType', 'organizationId', 'material'])
-      const shown = name(input.name), app = appType(input.appType), organizationId = id(input.organizationId)
+      // organizationId is optional: absent = saved without one (NULL). A present value stays an id, so null, '',
+      // padding or an over-long value is refused before any DB work.
+      const input = record(supplied, ['name', 'appType', 'organizationId', 'material'], ['name', 'appType', 'material'])
+      const shown = name(input.name), app = appType(input.appType)
+      const organizationId = Object.hasOwn(input, 'organizationId') ? id(input.organizationId) : null
       const material = captureYidaSavedConnectionMaterial(input.material)
       requireEnabled()
       return run(async trx => {

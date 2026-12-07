@@ -2,7 +2,7 @@
 
 适用于已安装 #7062 热修的 R86 备料工作台。2026-12-04 现场只读复测，旧备料表成功读取 26 个字段，19 个可映射。新表用原参数取得钉钉令牌，宜搭仍以 HTTP 400 拒绝读取。新应用专属令牌尚未取得，使用正确凭据时的结果待验证。
 
-[GitHub 修复包、校验文件和本文下载](https://github.com/zensgit/metasheet2/releases/tag/r86-yida-form-compat-20261204) · [源代码 PR #7075](https://github.com/zensgit/metasheet2/pull/7075)
+[GitHub 修复包 v2、校验文件和本文下载](https://github.com/zensgit/metasheet2/releases/tag/r86-yida-form-compat-20261204-v2) · [源代码 PR #7075](https://github.com/zensgit/metasheet2/pull/7075) · [组织 ID 选填后续包](yida-r86-optional-org-verification.md)
 
 ## 修复前的结果
 
@@ -54,7 +54,7 @@ node --test scripts/ops/yida-r86-hotfix.test.mjs
 node scripts/ops/yida-r86-hotfix-build.mjs "$CompiledTree" "$BundleDir"
 ```
 
-从发布页下载 ZIP 及同名 `.sha256` 文件。在下载目录运行以下 PowerShell 校验，再解压。
+从发布页下载 ZIP 及同名 `.sha256` 文件。当前发布为 v2，ZIP SHA-256 为 `a7fcf03eb6bc4706fea799264c395d2831951c7c7e4751e36c0e65cacccadecd`。首版已由 v2 替代，下文首版验收记录中的哈希保留原值。在下载目录运行以下 PowerShell 校验，再解压。
 
 ```powershell
 $Zip = 'metasheet-r86-yida-form-compat.zip'

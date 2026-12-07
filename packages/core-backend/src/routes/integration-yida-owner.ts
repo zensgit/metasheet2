@@ -35,7 +35,7 @@ export type YidaConnectionTestHttpPort = Readonly<{
   savedConnectionsEnabled?(): boolean
 }>
 /** Issue #7066: named application connections (INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED exact 'true' only).
- * Replies carry the id, the name, appType, organizationId and masked hints; never credential material. */
+ * Replies carry the id, the name, appType, organizationId (only when saved with one) and masked hints; never credential material. */
 export type YidaSavedConnectionHttpPort = Readonly<{
   list(actor: YidaOwnerActor): Promise<unknown>
   save(actor: YidaOwnerActor, input: unknown): Promise<unknown>
@@ -206,13 +206,14 @@ function draft(value: unknown) {
 }
 function preview(value: unknown) {
   const row = record(value, ['operationId', 'rowKey', 'planDigest', 'rowPayloadDigest', 'target', 'payload', 'policy', 'canSend', 'externalWriteAttempted'])
-  const target = record(row.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'organizationId', 'appType', 'formUuid'])
+  const target = record(row.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'appType', 'formUuid'], ['organizationId'])
   const policy = record(row.policy, ['intent', 'maxAttempts', 'maxTtlMs', 'requiresExplicitConfirmation', 'unknownMustNotRetry'])
   if (target.identityKind !== 'owner-attested-single-target' || target.evidenceVersion !== 1
     || policy.intent !== 'create' || policy.maxAttempts !== 1 || policy.maxTtlMs !== 900000
     || policy.requiresExplicitConfirmation !== true || policy.unknownMustNotRetry !== true
     || row.canSend !== false || row.externalWriteAttempted !== false) fail()
-  for (const key of ['reviewRef', 'organizationId', 'appType', 'formUuid']) literalId(target[key])
+  for (const key of ['reviewRef', 'appType', 'formUuid']) literalId(target[key])
+  if (Object.hasOwn(target, 'organizationId')) literalId(target.organizationId)
   const payload = row.payload
   if (!payload || typeof payload !== 'object' || types.isProxy(payload) || Array.isArray(payload)) fail()
   const descriptors = Object.getOwnPropertyDescriptors(payload), entries = Reflect.ownKeys(descriptors)
@@ -285,9 +286,12 @@ function initializationInput(value: unknown) {
   for (const key of Object.keys(material)) credential(material[key], key === 'userId' ? 128 : 4096)
   if (Buffer.byteLength(JSON.stringify(material), 'utf8') > 16 * 1024) fail()
   const candidate = initializationDraft(parsed.draft)
-  const attestation = record(parsed.attestation, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'])
+  // R-107 (2026-12-04 revision): organizationId is optional. Absent = omitted (no default organization); a present
+  // value is still a literal id, so null, '', padding or an over-long value is refused here, before any port.
+  const attestation = record(parsed.attestation, ['kind', 'reviewRef', 'executionIdentity'], ['organizationId'])
   if (attestation.kind !== 'owner-reviewed-target') fail()
-  for (const key of ['reviewRef', 'organizationId', 'executionIdentity']) literalId(attestation[key])
+  for (const key of ['reviewRef', 'executionIdentity']) literalId(attestation[key])
+  if (Object.hasOwn(attestation, 'organizationId')) literalId(attestation.organizationId)
   if (attestation.executionIdentity !== material.userId) fail()
   return { commandId: id(parsed.commandId), material, draft: candidate, attestation }
 }
@@ -359,9 +363,11 @@ function connectionMaterial(value: unknown): Data {
   return material
 }
 function savedConnectionSummary(value: unknown) {
-  const row = record(value, ['connectionId', 'name', 'appType', 'organizationId', 'appKeyHint', 'executorHint', 'version'])
+  // A connection saved without an organization has no organizationId key (never null or ''): the panel shows 未提供.
+  const row = record(value, ['connectionId', 'name', 'appType', 'appKeyHint', 'executorHint', 'version'], ['organizationId'])
   return { connectionId: id(row.connectionId), name: connectionName(row.name), appType: yidaPathId(row.appType),
-    organizationId: literalId(row.organizationId), appKeyHint: connectionHint(row.appKeyHint, 32),
+    ...(Object.hasOwn(row, 'organizationId') ? { organizationId: literalId(row.organizationId) } : {}),
+    appKeyHint: connectionHint(row.appKeyHint, 32),
     executorHint: connectionHint(row.executorHint, 32), version: integer(row.version, 1, 2147483647) }
 }
 function savedConnectionList(value: unknown) {
@@ -801,9 +807,11 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     return dto(() => savedConnectionList(result))
   })))
   router.post('/connections', whenSavedConnections(route(201, async (req, owner) => {
-    const body = record(req.body, ['name', 'appType', 'organizationId', 'material'])
+    // R-107 revision: a connection may be saved without an organization (key absent); a present value stays a literal id.
+    const body = record(req.body, ['name', 'appType', 'material'], ['organizationId'])
     const result = await savedConnectionPort!.save(owner, { name: connectionName(body.name), appType: yidaPathId(body.appType),
-      organizationId: literalId(body.organizationId), material: connectionMaterial(body.material) })
+      ...(Object.hasOwn(body, 'organizationId') ? { organizationId: literalId(body.organizationId) } : {}),
+      material: connectionMaterial(body.material) })
     return dto(() => savedConnectionSummary(result))
   })))
   router.post('/connections/:connectionId/replace', whenSavedConnections(route(200, async (req, owner) => {
