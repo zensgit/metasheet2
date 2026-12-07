@@ -275,6 +275,44 @@ describe('ShellOrgChip', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  it('点组织项后同一轮卸载组件不会留下任何 inert', async () => {
+    const visible = reactive({ value: true })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({
+      setup() {
+        return () => visible.value ? h(ShellOrgChip, {
+          items: [alpha, beta],
+          currentOrgId: alpha.orgId,
+          isPlatformAdmin: false,
+        }) : null
+      },
+    })
+    app.mount(container)
+    mounted.push({ app, container })
+
+    await click(q(container, '[data-testid="org-chip-trigger"]'))
+    const target = orgButtons(container).find((button) => button.dataset.orgId === beta.orgId)!
+    target.click()
+    visible.value = false
+    await flushUi()
+
+    expect(Array.from(document.body.children).every((element) => !element.hasAttribute('inert'))).toBe(true)
+  })
+
+  it('确认框打开后新增的 body 元素也 inert，关闭后恢复', async () => {
+    const { container } = mountChip()
+    await openBetaConfirmation(container)
+    const lateButton = document.createElement('button')
+    document.body.appendChild(lateButton)
+    await flushUi()
+    expect(lateButton.hasAttribute('inert')).toBe(true)
+
+    await click(q(document.body, '[data-testid="org-chip-cancel"]'))
+    expect(lateButton.hasAttribute('inert')).toBe(false)
+    lateButton.remove()
+  })
+
   it('items 清空后不吞 Escape，恢复 items 也不复活旧确认框', async () => {
     const { container, setProps } = mountChip()
     await openBetaConfirmation(container)

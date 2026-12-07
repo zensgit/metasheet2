@@ -167,6 +167,8 @@ const cancelButtonRef = ref<HTMLButtonElement | null>(null)
 const menuOpen = ref(false)
 const pendingSwitch = ref<OrgChipItem | null>(null)
 const backgroundInertState = new Map<HTMLElement, boolean>()
+let backgroundObserver: MutationObserver | null = null
+let isUnmounted = false
 
 const state = computed(() => resolveShellOrgChipState(props.items, props.currentOrgId))
 const isVisible = computed(() => {
@@ -263,17 +265,33 @@ function latestSwitchTarget(target: OrgChipItem): OrgChipItem | null {
   return latestTarget
 }
 
+function setElementInert(element: HTMLElement): void {
+  if (!backgroundInertState.has(element)) {
+    backgroundInertState.set(element, element.hasAttribute('inert'))
+  }
+  element.setAttribute('inert', '')
+}
+
 function setBackgroundInert(): void {
   for (const element of Array.from(document.body.children)) {
     if (!(element instanceof HTMLElement) || element === overlayRef.value) continue
-    if (!backgroundInertState.has(element)) {
-      backgroundInertState.set(element, element.hasAttribute('inert'))
-    }
-    element.setAttribute('inert', '')
+    setElementInert(element)
   }
+  if (backgroundObserver) return
+  backgroundObserver = new MutationObserver((mutations) => {
+    if (isUnmounted || !pendingSwitch.value || !overlayRef.value) return
+    for (const mutation of mutations) {
+      for (const node of Array.from(mutation.addedNodes)) {
+        if (node instanceof HTMLElement && node !== overlayRef.value) setElementInert(node)
+      }
+    }
+  })
+  backgroundObserver.observe(document.body, { childList: true })
 }
 
 function restoreBackgroundInert(): void {
+  backgroundObserver?.disconnect()
+  backgroundObserver = null
   for (const [element, wasInert] of backgroundInertState) {
     if (!wasInert) element.removeAttribute('inert')
   }
@@ -285,7 +303,7 @@ function chooseOrg(item: OrgChipItem): void {
   pendingSwitch.value = item
   closeMenu()
   void nextTick(() => {
-    if (!pendingSwitch.value) return
+    if (isUnmounted || !pendingSwitch.value || !overlayRef.value) return
     setBackgroundInert()
     cancelButtonRef.value?.focus()
   })
@@ -378,6 +396,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   restoreBackgroundInert()
   document.removeEventListener('pointerdown', onDocumentPointerdown)
   document.removeEventListener('keydown', onDocumentKeydown)
