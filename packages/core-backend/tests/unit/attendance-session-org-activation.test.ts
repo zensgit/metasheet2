@@ -1,0 +1,226 @@
+import { createRequire } from 'node:module'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// AOI-0 activation (ADR census-and-adr v3.1 §3.3, §3.4, §3.5): the activation guard, the status
+// line, the mode-off contract (no shadow SQL, no shadow timer, the request boundary handed to the
+// core unchanged) and the shadow-mode recorder lifecycle — against the real plugin entry point with
+// a recording fake database. Real PostgreSQL evidence: tests/integration/attendance-org-resolution-shadow.db.test.ts
+// and tests/integration/attendance-session-org-shadow.db.test.ts.
+
+const require = createRequire(import.meta.url)
+const attendancePlugin = require('../../../../plugins/plugin-attendance/index.cjs')
+const shadowLib = require('../../../../plugins/plugin-attendance/lib/attendance-session-org-shadow.cjs')
+const sessionOrgLib = require('../../../../plugins/plugin-attendance/lib/attendance-session-org.cjs')
+
+const SWITCHES = [
+  'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1',
+  'ATTENDANCE_SESSION_ORG_ENFORCE_V1',
+  'ATTENDANCE_JOB_ORG_FANOUT_V1',
+] as const
+const saved: Record<string, string | undefined> = {}
+for (const name of SWITCHES) saved[name] = process.env[name]
+
+const SHADOW_TABLE_PATTERN = /attendance_session_org_shadow_|attendance_org_resolution_shadow/
+
+function createHarness() {
+  const statements: string[] = []
+  const routes = new Map<string, unknown>()
+  const query = vi.fn(async (sql: string) => {
+    statements.push(String(sql))
+    if (String(sql) === shadowLib.HEARTBEAT_SQL) return [{ db_now_ms: Date.now() }]
+    return []
+  })
+  const db: Record<string, unknown> = { query }
+  db.transaction = vi.fn(async (callback: (trx: unknown) => unknown) => callback(db))
+  const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+  const rawBoundary = {
+    execute: vi.fn(async () => ({ kind: 'legacy', response: { ok: true } })),
+    executeInExternalTransaction: vi.fn(async () => ({ kind: 'legacy', response: { ok: true } })),
+  }
+  const registerCancelRoundExecutionBoundary = vi.fn()
+  const context = {
+    api: {
+      database: db,
+      events: { emit: vi.fn() },
+      http: {
+        addRoute(method: string, path: string, handler: unknown) {
+          routes.set(`${method.toUpperCase()} ${path}`, handler)
+        },
+      },
+    },
+    services: {
+      attendanceW4SegmentCalculation: {
+        resolveOrgSegmentCalculationPosture: async () => ({ effectiveState: 'legacy', referenceSegments: false }),
+        createRequestOperationBoundary: () => rawBoundary,
+        registerCancelRoundExecutionBoundary,
+      },
+    },
+    logger,
+  }
+  return { context, statements, routes, logger, db, rawBoundary, registerCancelRoundExecutionBoundary }
+}
+
+function statusLines(logger: { info: ReturnType<typeof vi.fn> }) {
+  return logger.info.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith('Attendance session-org status:'))
+}
+
+beforeEach(() => {
+  for (const name of SWITCHES) delete process.env[name]
+})
+
+afterEach(async () => {
+  await attendancePlugin.deactivate()
+  for (const name of SWITCHES) {
+    if (saved[name] === undefined) delete process.env[name]
+    else process.env[name] = saved[name]
+  }
+  vi.restoreAllMocks()
+})
+
+describe('AOI-0 activation with every switch off', () => {
+  it('activates, logs the closed status line once, issues no shadow SQL, starts no recorder and hands the core the boundary unchanged', async () => {
+    const harness = createHarness()
+    await attendancePlugin.activate(harness.context)
+    expect(harness.routes.size).toBeGreaterThan(0)
+    expect(statusLines(harness.logger)).toEqual([
+      'Attendance session-org status: shadow=off enforce=off build-complete=no job-fanout=off',
+    ])
+    expect(shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()).toEqual([])
+    expect(harness.statements.filter((sql) => SHADOW_TABLE_PATTERN.test(sql))).toEqual([])
+    expect(harness.registerCancelRoundExecutionBoundary).toHaveBeenCalledTimes(1)
+    expect(harness.registerCancelRoundExecutionBoundary.mock.calls[0][0]).toBe(harness.rawBoundary)
+    await attendancePlugin.deactivate()
+    expect(harness.statements.filter((sql) => SHADOW_TABLE_PATTERN.test(sql))).toEqual([])
+  })
+
+  it('shadow mode adds exactly one interval (the recorder timer, at the flush interval) over mode off', async () => {
+    const intervalDelays = (spy: ReturnType<typeof vi.spyOn>) => spy.mock.calls.map((call) => Number(call[1]))
+    let spy = vi.spyOn(globalThis, 'setInterval')
+    await attendancePlugin.activate(createHarness().context)
+    const off = intervalDelays(spy)
+    await attendancePlugin.deactivate()
+    spy.mockRestore()
+
+    process.env.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1 = 'shadow'
+    spy = vi.spyOn(globalThis, 'setInterval')
+    await attendancePlugin.activate(createHarness().context)
+    const shadowMode = intervalDelays(spy)
+    spy.mockRestore()
+
+    const extra = [...shadowMode]
+    for (const delay of off) extra.splice(extra.indexOf(delay), 1)
+    expect(extra).toEqual([shadowLib.FLUSH_INTERVAL_MS])
+  })
+})
+
+describe('AOI-0 activation guard (enforcement switch on, build not sealed)', () => {
+  it.each([
+    ['shadow off', undefined],
+    ['shadow on', 'shadow'],
+  ])('refuses the whole plugin before any route, SQL or recorder (%s)', async (_label, shadowValue) => {
+    if (shadowValue) process.env.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1 = shadowValue
+    process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = 'true'
+    const harness = createHarness()
+    await expect(attendancePlugin.activate(harness.context)).rejects.toThrow(sessionOrgLib.ENFORCEMENT_NOT_SEALED_MESSAGE)
+    expect(harness.routes.size).toBe(0)
+    expect(harness.statements).toEqual([])
+    expect(harness.registerCancelRoundExecutionBoundary).not.toHaveBeenCalled()
+    expect(shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()).toEqual([])
+    expect(statusLines(harness.logger)).toEqual([])
+  })
+
+  it('the refusal message carries no environment value', async () => {
+    process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = 'true'
+    let message = ''
+    try {
+      await attendancePlugin.activate(createHarness().context)
+    } catch (error) {
+      message = (error as Error).message
+    }
+    expect(message).toContain('ATTENDANCE_SESSION_ORG_ENFORCE_V1')
+    expect(message).not.toMatch(/ATTENDANCE_SESSION_ORG_ENFORCE_V1\s*=/)
+  })
+
+  it.each(['TRUE', ' true', 'true ', '1', 'yes'])('a near-miss value (%j) is off: activation succeeds and reports enforce=off', async (value) => {
+    process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = value
+    process.env.ATTENDANCE_JOB_ORG_FANOUT_V1 = value
+    const harness = createHarness()
+    await attendancePlugin.activate(harness.context)
+    expect(statusLines(harness.logger)).toEqual([
+      'Attendance session-org status: shadow=off enforce=off build-complete=no job-fanout=off',
+    ])
+  })
+
+  it('the only way past the guard is replacing the module export (tests only): then enforcement reports on', async () => {
+    process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = 'true'
+    expect(sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE).toBe(false)
+    sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+    try {
+      const harness = createHarness()
+      await attendancePlugin.activate(harness.context)
+      expect(statusLines(harness.logger)).toEqual([
+        'Attendance session-org status: shadow=off enforce=on build-complete=yes job-fanout=off',
+      ])
+    } finally {
+      sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = false
+    }
+  })
+
+  it('a reactivation that the guard refuses stops the previous activation\'s recorder first (stop-before-start)', async () => {
+    process.env.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1 = 'shadow'
+    await attendancePlugin.activate(createHarness().context)
+    expect(shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()).toHaveLength(1)
+    process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = 'true'
+    await expect(attendancePlugin.activate(createHarness().context)).rejects.toThrow(sessionOrgLib.ENFORCEMENT_NOT_SEALED_MESSAGE)
+    expect(shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()).toEqual([])
+  })
+})
+
+describe('AOI-0 shadow mode lifecycle', () => {
+  it('with the shadow tables absent, activation still succeeds and the failed first beat logs one values-free warning', async () => {
+    process.env.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1 = 'shadow'
+    const harness = createHarness()
+    const missing = Object.assign(new Error('relation does not exist'), { code: '42P01' })
+    harness.db.transaction = vi.fn(async (callback: (trx: unknown) => unknown) => callback({
+      query: async (sql: string) => {
+        harness.statements.push(String(sql))
+        if (SHADOW_TABLE_PATTERN.test(String(sql))) throw missing
+        return []
+      },
+    }))
+    await expect(attendancePlugin.activate(harness.context)).resolves.toBeUndefined()
+    const recorder = shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()[0]
+    expect(recorder).toBeTruthy()
+    await vi.waitFor(() => expect(harness.logger.warn.mock.calls.filter((call) => String(call[0]).includes('shadow flush failed'))).toHaveLength(1))
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      'Attendance session-org shadow flush failed; increments kept for the next beat',
+      { code: '42P01' },
+    )
+    // a second failed beat inside the throttle window does not log again
+    await recorder.flush()
+    expect(harness.logger.warn.mock.calls.filter((call) => String(call[0]).includes('shadow flush failed'))).toHaveLength(1)
+  })
+
+  it('starts one recorder after activation succeeds, beats once at start, wraps the boundary for the core, and deactivate stops it', async () => {
+    process.env.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1 = 'shadow'
+    process.env.ATTENDANCE_JOB_ORG_FANOUT_V1 = 'true'
+    const harness = createHarness()
+    await attendancePlugin.activate(harness.context)
+    expect(statusLines(harness.logger)).toEqual([
+      'Attendance session-org status: shadow=shadow enforce=off build-complete=no job-fanout=on',
+    ])
+    const recorders = shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()
+    expect(recorders).toHaveLength(1)
+    await recorders[0].whenIdleForTesting()
+    await vi.waitFor(() => expect(harness.statements).toContain(shadowLib.HEARTBEAT_SQL))
+    // the old shadow table is no longer written; nothing else touches a shadow table at activation
+    expect(harness.statements.filter((sql) => /attendance_org_resolution_shadow/.test(sql))).toEqual([])
+    const registered = harness.registerCancelRoundExecutionBoundary.mock.calls[0][0]
+    expect(registered).not.toBe(harness.rawBoundary)
+    expect(Object.isFrozen(registered)).toBe(true)
+    await registered.executeInExternalTransaction({ kind: 'request_cancel', routeVariant: null })
+    expect(harness.rawBoundary.executeInExternalTransaction).toHaveBeenCalledTimes(1)
+    await attendancePlugin.deactivate()
+    expect(shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()).toEqual([])
+  })
+})

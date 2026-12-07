@@ -617,7 +617,13 @@ function globalHistoryFlagsInSource() {
   // there: the plugin's older env flags go through its lenient parseBoolean and are NOT registered here.
   const attendanceCancelRound = grepFlagTokens('ATTENDANCE_CANCEL_ROUND_[A-Z_0-9]+', { file: ATTENDANCE_PLUGIN_SOURCE })
     .filter((t) => t.endsWith('_ENABLED'))
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
+  // Attendance org isolation (ADR §3.4, AOI-0): the `_V1` switch family, scanned as READS
+  // (`process.env.ATTENDANCE_…_V1`) in the plugin entry and every non-test plugin lib file, so a name that
+  // only survives in a comment or a message is not mistaken for a reader, and a new reader file joins the
+  // population by itself. Today the family is exactly the shadow switch, the enforce switch and the job
+  // fan-out switch; the plugin's older env flags (no `_V1` suffix) stay out of scope.
+  const attendanceSessionOrg = grepAttendancePluginEnvReads('ATTENDANCE_[A-Z_0-9]+_V1')
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {
@@ -769,6 +775,86 @@ test('leave cancel-round launch flag: registered against the plugin reader, exac
     assert.equal(isMisconfiguredTruthy(spec, value), true, `${JSON.stringify(value)} is reported as a misconfigured truthy value`)
   }
   for (const value of [undefined, '', 'false']) assert.equal(isActivated(spec, value), false)
+})
+
+// Attendance org isolation (ADR census-and-adr v3.1 §3.4, AOI-0). Reads of the plugin's `_V1` switches in the
+// entry file and every non-test lib file: `process.env.NAME` only, so a name in a comment or a message is not a
+// reader. Node's own file APIs, not grep, so the scan reads the same bytes on every platform.
+const ATTENDANCE_PLUGIN_LIB_DIR = 'plugins/plugin-attendance/lib'
+const ATTENDANCE_SESSION_ORG_LIB = `${ATTENDANCE_PLUGIN_LIB_DIR}/attendance-session-org.cjs`
+
+function attendancePluginSourceFiles() {
+  const libFiles = readdirSync(path.join(REPO_ROOT, ATTENDANCE_PLUGIN_LIB_DIR))
+    .filter((name) => name.endsWith('.cjs') && !name.includes('.test.'))
+    .sort()
+    .map((name) => `${ATTENDANCE_PLUGIN_LIB_DIR}/${name}`)
+  return [ATTENDANCE_PLUGIN_SOURCE, ...libFiles]
+}
+
+function grepAttendancePluginEnvReads(namePattern) {
+  const pattern = new RegExp(`process\\.env\\.(${namePattern})(?![A-Z_0-9])`, 'g')
+  const names = new Set()
+  for (const file of attendancePluginSourceFiles()) {
+    const text = readFileSync(path.join(REPO_ROOT, file), 'utf8')
+    for (const match of text.matchAll(pattern)) names.add(match[1])
+  }
+  return [...names].sort()
+}
+
+function readAttendanceLibFunctionBody(file, name) {
+  const source = readFileSync(path.join(REPO_ROOT, file), 'utf8').replace(/\r\n/g, '\n')
+  const match = new RegExp(`\\nfunction ${name}\\(\\) \\{\\n([\\s\\S]*?)\\n\\}\\n`).exec(source)
+  return match ? match[1].trim() : null
+}
+
+test('attendance org isolation: the _V1 read scan finds exactly the three registered switches', () => {
+  assert.deepEqual(grepAttendancePluginEnvReads('ATTENDANCE_[A-Z_0-9]+_V1'), [
+    'ATTENDANCE_JOB_ORG_FANOUT_V1',
+    'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1',
+    'ATTENDANCE_SESSION_ORG_ENFORCE_V1',
+  ])
+})
+
+test('attendance org isolation: enforce and job fan-out switches are exact literal true at their readers', () => {
+  for (const [key, reader] of [
+    ['ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'readAttendanceSessionOrgEnforceFlagV1'],
+    ['ATTENDANCE_JOB_ORG_FANOUT_V1', 'readAttendanceJobOrgFanoutFlagV1'],
+  ]) {
+    const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+    assert.ok(spec, `${key} must be registered in the manifest`)
+    assert.equal(spec.type, 'boolean')
+    assert.equal(spec.activationValue, 'true')
+    assert.equal(spec.caseInsensitive, undefined, 'the reader neither trims nor folds case')
+    assert.equal(spec.danger, 'high')
+    assert.deepEqual(spec.dependsOn, [], 'neither switch depends on the other (ADR §2.6, §3.4)')
+    assert.deepEqual(spec.conflictsWith, [])
+    assert.equal(spec.source, `${ATTENDANCE_SESSION_ORG_LIB}#${reader}`)
+    // The reader's own comparison, read from source: a reader that trims, folds case or goes through the
+    // plugin's lenient parseBoolean fails here.
+    assert.equal(readAttendanceLibFunctionBody(ATTENDANCE_SESSION_ORG_LIB, reader), `return process.env.${key} === 'true'`)
+    assert.equal(isActivated(spec, 'true'), true)
+    for (const value of ['TRUE', 'True', ' true', 'true ', '1', 'yes']) {
+      assert.equal(isActivated(spec, value), false, `${JSON.stringify(value)} must not activate`)
+    }
+    for (const value of [undefined, '', 'false']) assert.equal(isActivated(spec, value), false)
+  }
+})
+
+test('attendance org isolation: the shadow switch is an enum read once through its trimming parser', () => {
+  const key = 'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec, `${key} must be registered in the manifest`)
+  assert.equal(spec.type, 'enum')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(isActivated(spec, 'shadow'), false, 'an enum never participates in activation rules')
+  const plugin = readFileSync(path.join(REPO_ROOT, ATTENDANCE_PLUGIN_SOURCE), 'utf8').replace(/\r\n/g, '\n')
+  const reads = plugin.match(/process\.env\.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1(?![A-Z_0-9])/g) ?? []
+  assert.equal(reads.length, 1, 'one read, at activation')
+  assert.match(
+    plugin,
+    /parseAttendanceOrgResolutionShadowModeV1\(\n\s+process\.env\.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1,\n\s+\)/,
+  )
 })
 
 // Delegation rollouts. `_ENABLED` keeps the refusal code
