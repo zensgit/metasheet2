@@ -620,6 +620,10 @@ describe("AOI ratchet J5 (round 4): targets resolve by Node's own rules", () => 
       'p/d15/package.json': '{ "main": "." }\n', 'p/d15/index.js': '\n',
       'p/d16/package.json': '[]\n', 'p/d16/index.js': '\n',
       'p/d17/package.json': '{ "main": "sub" }\n', 'p/d17/sub/package.json': '{ "main": "deep.js" }\n', 'p/d17/sub/deep.js': '\n', 'p/d17/sub/index.js': '\n',
+      // A main spelled with a backslash (Node on Windows resolves lib/entry.cjs; elsewhere it falls back to
+      // index.js) and an absolute main (beside an entry.cjs of that name): both refused by both resolvers.
+      'p/d18/package.json': '{ "main": "lib\\\\entry.cjs" }\n', 'p/d18/lib/entry.cjs': '\n', 'p/d18/index.js': '\n',
+      'p/d19/package.json': '{ "main": "/entry.cjs" }\n', 'p/d19/entry.cjs': '\n',
     })
     try {
       const source = ratchet.createSource(root)
@@ -634,6 +638,7 @@ describe("AOI ratchet J5 (round 4): targets resolve by Node's own rules", () => 
         ['p/index.cjs', './d9', null], ['p/index.cjs', './d10', 'p/d10/entry.json'], ['p/index.cjs', './d11', 'p/outside.js'],
         ['p/index.cjs', './d12', 'p/d12.js'], ['p/index.cjs', './d13', null], ['p/index.cjs', './d14', 'p/d14/entry.cjs'],
         ['p/index.cjs', './d15', 'p/d15/index.js'], ['p/index.cjs', './d16', 'p/d16/index.js'], ['p/index.cjs', './d17', 'p/d17/sub/index.js'],
+        ['p/index.cjs', './d18', null], ['p/index.cjs', './d19', null],
         ['p/index.cjs', './x/', null], ['p/index.cjs', './nope', null], ['p/index.cjs', '../p/y', 'p/y.js'],
         ['p/sub/a.js', '.', null], ['p/sub/a.js', './', null], ['p/sub/a.js', '..', 'p/index.cjs'], ['p/sub/a.js', '../d1', 'p/d1/entry.inc'],
       ]
