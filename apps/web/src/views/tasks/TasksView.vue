@@ -1586,8 +1586,12 @@ async function onCreate(): Promise<void> {
     createErrorVisible.value = true
     return
   }
+  const dueDate = newDueDate.value
+  const dueTime = newDueTime.value
+  const completionMode = newCompletionMode.value
+  const creatorAssigned = newCreatorAssigned.value
   // The zone is read only when a date is set: no date, no zone key and no zone read.
-  const due = buildCreateDue(newDueDate.value, newDueTime.value, newDueDate.value === '' ? '' : usableViewerTimeZone())
+  const due = buildCreateDue(dueDate, dueTime, dueDate === '' ? '' : usableViewerTimeZone())
   if (!due.ok) {
     createDueError.value = due.code
     return
@@ -1596,14 +1600,14 @@ async function onCreate(): Promise<void> {
   const page = listPageToken
   const reader = peopleIdentitySwitches
   const otherAssignees = [...newAssignees.value.keys()]
-  const viewLists = viewListsNewTask(currentView.value, newCreatorAssigned.value, otherAssignees.length > 0)
-  const assignees = newCreatorAssigned.value
+  const viewLists = viewListsNewTask(currentView.value, creatorAssigned, otherAssignees.length > 0)
+  const assignees = creatorAssigned
     ? otherAssignees.length === 0 ? undefined : [currentUserId.value!, ...otherAssignees]
     : otherAssignees
   try {
     const result = await createTask({
       title,
-      completionMode: newCompletionMode.value,
+      completionMode,
       ...(assignees === undefined ? {} : { assignees }),
       ...due.keys,
     })
@@ -1612,7 +1616,17 @@ async function onCreate(): Promise<void> {
     // its own states). A late success still notifies the badge bus because the task was created.
     if (!peopleIdentityHolds() || reader !== peopleIdentitySwitches) {
       if (result.kind === 'ok') {
-        if (newTitle.value.trim() === title) clearCreateForm()
+        // A previous account can clear only the unchanged, unsubmitted draft it left behind.
+        if (!disposed && !creating.value
+          && newTitle.value.trim() === title
+          && newDueDate.value === dueDate
+          && newDueTime.value === dueTime
+          && newCompletionMode.value === completionMode
+          && newCreatorAssigned.value === creatorAssigned
+          && newAssignees.value.size === otherAssignees.length
+          && otherAssignees.every((id) => newAssignees.value.has(id))) {
+          clearCreateForm()
+        }
         notifyTasksChanged()
       }
       return
