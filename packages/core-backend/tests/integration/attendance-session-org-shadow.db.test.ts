@@ -174,6 +174,7 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     return rows[0]
   }
   const dbNowMs = async () => Number((await pool!.query('SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS ms')).rows[0].ms)
+  const utcDayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10)
   const runRows = async (runIds: string[]) => {
     const result = await pool!.query(
       `SELECT run_id, (extract(epoch FROM started_at) * 1000)::bigint AS started_ms,
@@ -716,10 +717,16 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     expect(runs[0].beatsMissed).toBe(0)
     // nothing was held back at its last beat: drained up to that beat
     expect(runs[0].drainedThroughMs).toBe(runs[0].lastFlushAtMs)
-    const evaluation = shadow.evaluateAttendanceSessionOrgShadowRunsV1(runs, await dbNowMs())
-    const lastBeatDay = new Date(runs[0].lastFlushAtMs).toISOString().slice(0, 10)
-    expect(evaluation.runs[0]).toMatchObject({ runId, ended: true, lossMs: 0, lossDay: null, basis: 'uncertain', ineligibleDays: [lastBeatDay] })
-    expect(evaluation.ineligibleDays).toEqual([lastBeatDay])
+    const evaluatedAt = await dbNowMs()
+    const evaluation = shadow.evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAt)
+    // no later run: the uncertain span runs from drained_through to the evaluation time (I2(a)); a span
+    // of seconds touches one day, or two across a UTC midnight
+    const spanDays = [...new Set([utcDayOf(runs[0].drainedThroughMs), utcDayOf(evaluatedAt - 1)])]
+    expect(evaluation.runs[0]).toMatchObject({
+      runId, ended: true, lossMs: 0, basis: 'uncertain', uncertainFromMs: runs[0].drainedThroughMs, uncertainToMs: evaluatedAt, ineligibleDays: spanDays,
+    })
+    expect(evaluation.runs[0].chargedMs).toBe(evaluation.runs[0].startLossMs) // only its start gap
+    expect(evaluation.ineligibleDays).toEqual(spanDays)
   })
 
   it('a process killed before its first interval is still found (first beat at start); ended with no successor, it is uncertain: its day ineligible', async () => {
@@ -738,8 +745,9 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     expect(run.beatsMissed).toBe(0)
     // evaluated at database times: alive up to three intervals after its last beat, ended after
     expect(shadow.evaluateAttendanceSessionOrgShadowRunsV1([run], run.lastFlushAtMs + 3 * 5000).runs[0].ended).toBe(false)
-    expect(shadow.evaluateAttendanceSessionOrgShadowRunsV1([run], run.lastFlushAtMs + 3 * 5000 + 1).runs[0])
-      .toMatchObject({ ended: true, lossMs: 0, basis: 'uncertain', ineligibleDays: [new Date(run.lastFlushAtMs).toISOString().slice(0, 10)] })
+    const endedAt = run.lastFlushAtMs + 3 * 5000 + 1
+    expect(shadow.evaluateAttendanceSessionOrgShadowRunsV1([run], endedAt).runs[0])
+      .toMatchObject({ ended: true, lossMs: 0, basis: 'uncertain', ineligibleDays: [...new Set([utcDayOf(run.drainedThroughMs), utcDayOf(endedAt - 1)])] })
   })
 
   it('with the successor run visible, the loss is the real gap between the two runs', async () => {

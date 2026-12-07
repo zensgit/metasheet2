@@ -82,13 +82,15 @@ const {
 //     transaction's first statement has answered, so it is never later than the truth. A replayed batch
 //     keeps its own coverage point: a retry never moves coverage past increments still in memory;
 //   - beats_missed: how many beats so far were skipped (no pool headroom), failed, or found the
-//     previous beat still running. It is written by the next durable beat; for an ended run with no
-//     identified successor, a non-zero count widens the span the evaluator marks ineligible.
+//     previous beat still running. It is written by the next durable beat. The evaluator does not read
+//     it: beats missed after the last durable beat leave no trace, so every ended run without an
+//     identified successor is treated alike (round-3 ruling I2(a)).
 // The first beat is sent when start() is called at the end of activation (not awaited, never thrown),
 // so a process killed inside its first interval still leaves a run marker. Nothing closes a run: a run
 // whose last beat is more than three intervals old is over. evaluateAttendanceSessionOrgShadowRunsV1
-// charges its loss from drained_through to its identified successor's start; with no identified
-// successor it charges nothing and marks the run's days ineligible instead.
+// charges its loss from drained_through to its identified successor's start, split over the UTC days
+// the gap overlaps; with no identified successor it charges nothing and marks every day of the run's
+// uncertain span ineligible instead. It gives every day of its window an explicit verdict.
 //
 // Pool safety: the recorder shares the plugin's connection pool with business work, so it never waits
 // for a connection behind it. Before opening a sample or a flush transaction it reads the pool's
@@ -143,14 +145,18 @@ const {
 // the `no_slot` family, keyed by point x operation kind x route variant. In shadow mode the request
 // boundary is wrapped so that every call carries that operation frame.
 //
-// Ended runs with no identified successor (round-2 ruling on the end-of-run gap): beats skipped or
-// failed after a run's last durable beat leave no durable trace, so such a run is never charged a
-// bounded loss. It is uncertain: the UTC days from its drained_through to the end of its last durable
-// beat's day are ineligible as clean-day evidence, and no interval is charged (see the evaluator).
+// Ended runs with no identified successor (round-3 ruling I2(a)): beats skipped or failed after a
+// run's last durable beat leave no durable trace, so such a run is never charged a bounded loss. It is
+// uncertain: every UTC day from its drained_through to the next start of any run after its last durable
+// beat (or, when none, to the evaluation time) is ineligible as clean-day evidence, and no interval is
+// charged. Clean-day evidence is positive (I2(d)): the evaluator gives every day of its window a
+// verdict, and a day is eligible only when its whole 24 hours are covered by durable run intervals and
+// charged gaps and no uncertain span touches it, so a day no run reached never reads as clean.
 //
-// Known limits (round-2 review, recorded, not fixed):
-//   - A streak of skipped or failed beats that outlasts the UTC day of the run's last durable beat, in
-//     a run that recorded no missed beat before it, leaves the later days unmarked.
+// Known limits (recorded, not fixed):
+//   - A reload whose new run was activated at or before the old run's final beat (the old recorder's
+//     last flush landing after the new one was built) leaves the old run without an identified
+//     successor: it is uncertain until some run starts after that beat, or up to the evaluation time.
 //   - A COMMIT whose outcome is uncertain is rethrown by the core runner (marked), so the request is
 //     recorded as txn=rollback although it may have committed. Only the txn word is affected; the
 //     criteria count commit and rollback alike.
@@ -361,91 +367,157 @@ function inFlightOfAttendanceSessionOrgShadowRunsV1(runRows, day, routeFamily) {
 }
 
 /**
- * Pure loss evaluation over run markers (ADR §3.5, criterion 3; round-2 review H2, H3, and the
- * round-2 ruling on the end-of-run gap).
+ * Pure loss and coverage evaluation over run markers (ADR §3.5, criterion 3; round-2 review H2, H3;
+ * round-3 ruling I2).
  *
- * A run is over when its last durable beat is more than ENDED_AFTER_INTERVALS flush intervals older
- * than the evaluation time. What an ended run lost is what it held in memory after drained_through:
- *   - successor_gap: when a later run can be told apart as this run's restart, the loss is the real
- *     gap, the successor's start minus drained_through. Told apart means unique in both directions:
- *     the successor is the one run that started strictly after this run's last beat and before any
- *     other (a tie on the start cannot be ordered); this run is the one ended run whose last beat is
- *     the latest before the successor's start (two ended runs tied there would claim the same
- *     successor); and no other run was beating across the gap (with several processes beating at once,
- *     a new run may be an added process, not a restart). The successor filter and the predecessor
- *     bound are deliberately redundant: each alone refuses a run that started in the very millisecond
- *     of this run's last beat.
- *   - uncertain: no such successor. Beats skipped or failed after the last durable beat leave no trace,
- *     so the death cannot be bounded and no loss figure is charged. Every UTC day from the day of
- *     drained_through to the end of the day of the last durable beat is ineligible as clean-day
- *     evidence instead. A run that recorded a missed beat (beats_missed > 0) keeps the span running on
- *     to the earliest start of any run that started after its last beat (or, when none did, to the
- *     evaluation time).
- * A charged loss belongs to the UTC day of drained_through, so a gap across midnight is charged to the
- * earlier day.
+ * Times are milliseconds on the database clock, and every interval is half-open, [from, to). A run is
+ * over when its last durable beat is more than ENDED_AFTER_INTERVALS flush intervals older than the
+ * evaluation time. Each run contributes:
+ *   - its durable interval, [first_flush_at, drained_through), with drained_through capped at its last
+ *     durable beat: every increment it observed in that interval is durable;
+ *   - its start gap, [started_at, first_flush_at): the time it ran without a marker (ADR H2(b)),
+ *     charged whether the run is alive or ended;
+ *   - once ended, what it held in memory after drained_through, by one of two bases:
+ *       successor_gap: a later run can be told apart as this run's restart, and the gap
+ *         [drained_through, successor's started_at) is charged. Told apart means unique in both
+ *         directions: the successor is the one run that started strictly after this run's last beat
+ *         and before any other (a tie on the start cannot be ordered); this run is the one ended run
+ *         whose last beat is the latest before the successor's start (two ended runs tied there would
+ *         claim the same successor); and no other run was beating across the gap (with several
+ *         processes beating at once, a new run may be an added process, not a restart). The successor
+ *         filter and the predecessor bound are deliberately redundant: each alone refuses a run that
+ *         started in the very millisecond of this run's last beat.
+ *       uncertain: no such successor. Beats skipped or failed after the last durable beat leave no
+ *         trace, so the death cannot be bounded and nothing is charged. The run's uncertain span runs
+ *         from drained_through to the earliest start of any run that started after its last durable
+ *         beat or, when none did, to the evaluation time, whatever beats_missed says (I2(a)).
+ * A run is charged the union of its start gap and its successor gap, so no time is charged twice to one
+ * run (I2(c)). The charge is split over the UTC days it overlaps, by the time on each (I2(b));
+ * lossByDay adds the runs' splits up.
  *
- * Every run, ended or not, is also charged its start gap, first_flush_at - started_at (the time it ran
- * without a marker), on the UTC day of started_at.
+ * `days` holds an explicit verdict for every UTC day of the window, from the day of
+ * options.windowStartMs (else of the earliest run start, else of the evaluation time; never later than
+ * the evaluation day) through the evaluation day: { day, covered, lossMs, ineligible, eligible } (I2(d)).
+ *   - covered: the day's 24 hours lie wholly inside the union, over every run, of durable intervals and
+ *     charged gaps, cut at the evaluation time. An alive run covers up to its drained_through only, so
+ *     the evaluation day is never covered, and a day no run reached is not covered;
+ *   - lossMs: the day's share of the runs' charges;
+ *   - ineligible: an uncertain span overlaps the day;
+ *   - eligible: covered and not ineligible. It says the day is accounted for, not that it was clean: a
+ *     day that was wholly charged (mode off between two runs, say) is eligible with 86,400,000 ms lost.
+ *     The loss budget and the day's counters (criteria 1 and 2) are the caller's to check. A day missing
+ *     from `days` is outside the window and never eligible.
+ * With several processes, coverage is the union of their runs, so a day counts as covered when some run
+ * covered each instant of it; a process that never landed a marker is not seen.
  *
  * @param {Array<{ runId: string, startedAtMs: number, firstFlushAtMs: number, lastFlushAtMs: number,
  *   drainedThroughMs: number, beatsMissed: number, flushIntervalMs: number }>} runs
  * @param {number} evaluatedAtMs
+ * @param {{ windowStartMs?: number }} [options]
  */
-function evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAtMs) {
+function evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAtMs, options = {}) {
+  if (!Number.isFinite(evaluatedAtMs)) throw new TypeError('evaluation time is not a number')
+  for (const run of runs) {
+    if (!Number.isFinite(run.startedAtMs) || !Number.isFinite(run.lastFlushAtMs)) {
+      throw new TypeError('run marker without a readable start or last beat')
+    }
+  }
   const sorted = [...runs].sort((a, b) => a.startedAtMs - b.startedAtMs || String(a.runId).localeCompare(String(b.runId)))
   const isEnded = (run) => evaluatedAtMs - run.lastFlushAtMs > ENDED_AFTER_INTERVALS * run.flushIntervalMs
-  const evaluations = sorted.map((run) => {
-    // Without a readable first beat, the whole span up to the last beat counts as unmarked.
-    const firstFlush = Number.isFinite(run.firstFlushAtMs) ? run.firstFlushAtMs : run.lastFlushAtMs
-    const start = {
-      runId: run.runId,
-      startLossMs: Math.max(0, firstFlush - run.startedAtMs),
-      startLossDay: utcDayKey(run.startedAtMs),
-    }
-    if (!isEnded(run)) return { ...start, ended: false, lossMs: 0, lossDay: null, basis: 'alive', ineligibleDays: [] }
-    // Coverage never runs past the last durable beat; a marker without a drained time covers nothing.
-    const drained = Math.min(Number.isFinite(run.drainedThroughMs) ? run.drainedThroughMs : run.startedAtMs, run.lastFlushAtMs)
-    const successor = identifySuccessorRun(run, sorted, isEnded)
-    if (successor) {
-      return {
-        ...start, ended: true, lossMs: successor.startedAtMs - drained, lossDay: utcDayKey(drained),
-        basis: 'successor_gap', ineligibleDays: [],
-      }
-    }
-    // No identified successor: uncertain whatever beats_missed says. The span ends with the UTC day of
-    // the last durable beat; after a recorded missed beat it runs on to the next start (or now).
-    let end = run.lastFlushAtMs
-    if (Number(run.beatsMissed) > 0) {
-      const laterStarts = sorted.filter((other) => other !== run && other.startedAtMs > run.lastFlushAtMs)
-        .map((other) => other.startedAtMs)
-      end = Math.max(end, laterStarts.length > 0 ? Math.min(evaluatedAtMs, ...laterStarts) : evaluatedAtMs)
-    }
-    return {
-      ...start, ended: true, lossMs: 0, lossDay: null, basis: 'uncertain',
-      ineligibleDays: utcDaysTouched(drained, Math.max(drained, end)),
-    }
-  })
+  const covering = []
   const lossByDay = {}
   const ineligible = new Set()
-  const charge = (day, ms) => {
-    lossByDay[day] = (lossByDay[day] || 0) + ms
+  const evaluations = sorted.map((run) => {
+    // Without a readable first beat, the whole span up to the last beat counts as unmarked.
+    const firstFlush = Math.max(run.startedAtMs, Number.isFinite(run.firstFlushAtMs) ? run.firstFlushAtMs : run.lastFlushAtMs)
+    // Coverage never runs past the last durable beat; a marker without a drained time covers nothing.
+    const drained = Math.max(run.startedAtMs,
+      Math.min(Number.isFinite(run.drainedThroughMs) ? run.drainedThroughMs : run.startedAtMs, run.lastFlushAtMs))
+    const startGap = [run.startedAtMs, firstFlush]
+    const ended = isEnded(run)
+    let basis = 'alive'
+    let successorGap = null
+    let uncertain = null
+    if (ended) {
+      const successor = identifySuccessorRun(run, sorted, isEnded)
+      if (successor) {
+        basis = 'successor_gap'
+        successorGap = [drained, successor.startedAtMs]
+      } else {
+        basis = 'uncertain'
+        const laterStarts = sorted.filter((other) => other !== run && other.startedAtMs > run.lastFlushAtMs)
+          .map((other) => other.startedAtMs)
+        const end = laterStarts.length > 0 ? Math.min(evaluatedAtMs, ...laterStarts) : evaluatedAtMs
+        uncertain = [drained, Math.max(drained, end)]
+      }
+    }
+    const charged = unionOfIntervals(successorGap ? [startGap, successorGap] : [startGap])
+    const chargedByDay = splitIntervalsByUtcDay(charged)
+    for (const [day, ms] of Object.entries(chargedByDay)) lossByDay[day] = (lossByDay[day] || 0) + ms
+    covering.push([firstFlush, drained], ...charged)
+    const ineligibleDays = uncertain ? utcDaysOverlapped(uncertain[0], uncertain[1]) : []
+    for (const day of ineligibleDays) ineligible.add(day)
+    return {
+      runId: run.runId,
+      ended,
+      basis,
+      startLossMs: firstFlush - run.startedAtMs,
+      lossMs: successorGap ? successorGap[1] - successorGap[0] : 0,
+      chargedMs: charged.reduce((total, [from, to]) => total + (to - from), 0),
+      chargedByDay,
+      uncertainFromMs: uncertain ? uncertain[0] : null,
+      uncertainToMs: uncertain ? uncertain[1] : null,
+      ineligibleDays,
+    }
+  })
+  const covered = unionOfIntervals(covering.map(([from, to]) => [from, Math.min(to, evaluatedAtMs)]))
+  const requestedStart = Number.isFinite(options && options.windowStartMs) ? options.windowStartMs
+    : (sorted.length > 0 ? sorted[0].startedAtMs : evaluatedAtMs)
+  const days = []
+  for (let dayStart = utcDayStartMs(Math.min(requestedStart, evaluatedAtMs)); dayStart <= evaluatedAtMs; dayStart += DAY_MS) {
+    const day = utcDayKey(dayStart)
+    const isCovered = covered.some(([from, to]) => from <= dayStart && to >= dayStart + DAY_MS)
+    const isIneligible = ineligible.has(day)
+    days.push({ day, covered: isCovered, lossMs: lossByDay[day] || 0, ineligible: isIneligible, eligible: isCovered && !isIneligible })
   }
-  for (const evaluation of evaluations) {
-    if (evaluation.startLossMs > 0) charge(evaluation.startLossDay, evaluation.startLossMs)
-    if (!evaluation.ended) continue
-    if (evaluation.lossDay !== null) charge(evaluation.lossDay, evaluation.lossMs)
-    for (const day of evaluation.ineligibleDays) ineligible.add(day)
-  }
-  return { runs: evaluations, lossByDay, ineligibleDays: [...ineligible].sort() }
+  return { runs: evaluations, lossByDay, ineligibleDays: [...ineligible].sort(), days }
 }
 
-function utcDaysTouched(fromMs, toMs) {
+function utcDayStartMs(ms) {
+  return Math.floor(ms / DAY_MS) * DAY_MS
+}
+
+/** The non-empty half-open intervals, sorted and merged where they overlap or touch. */
+function unionOfIntervals(intervals) {
+  const merged = []
+  for (const [from, to] of intervals.filter(([from, to]) => to > from).sort((a, b) => a[0] - b[0])) {
+    const last = merged[merged.length - 1]
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to)
+    else merged.push([from, to])
+  }
+  return merged
+}
+
+/** Milliseconds of the (disjoint) intervals on each UTC day they overlap. */
+function splitIntervalsByUtcDay(intervals) {
+  const byDay = {}
+  for (const [from, to] of intervals) {
+    for (let cursor = from; cursor < to;) {
+      const end = Math.min(to, utcDayStartMs(cursor) + DAY_MS)
+      const day = utcDayKey(cursor)
+      byDay[day] = (byDay[day] || 0) + (end - cursor)
+      cursor = end
+    }
+  }
+  return byDay
+}
+
+/** The UTC days the half-open span overlaps; an empty span, the day of its instant. */
+function utcDaysOverlapped(fromMs, toMs) {
   const days = []
-  const last = utcDayKey(toMs)
-  for (let cursor = Date.parse(`${utcDayKey(fromMs)}T00:00:00.000Z`); ; cursor += DAY_MS) {
-    const day = utcDayKey(cursor)
-    days.push(day)
-    if (day >= last) return days
+  for (let dayStart = utcDayStartMs(fromMs); ; dayStart += DAY_MS) {
+    days.push(utcDayKey(dayStart))
+    if (dayStart + DAY_MS >= toMs) return days
   }
 }
 

@@ -782,7 +782,7 @@ describe('coverage: drained time, start gap and missed beats (H2)', () => {
     // with a successor, the loss runs from drained_through, so it covers B
     const next = { runId: 'next', startedAtMs: T0 + 5 * F, firstFlushAtMs: T0 + 5 * F, lastFlushAtMs: T0 + 9 * F, drainedThroughMs: T0 + 9 * F, beatsMissed: 0, flushIntervalMs: F }
     const followed = shadow.evaluateAttendanceSessionOrgShadowRunsV1([...fake.evalRuns(), next], T0 + 10 * F)
-    expect(followed.runs.find((r: any) => r.runId === run.run_id)).toMatchObject({ basis: 'successor_gap', lossMs: 4 * F, lossDay: '2026-12-06' })
+    expect(followed.runs.find((r: any) => r.runId === run.run_id)).toMatchObject({ basis: 'successor_gap', lossMs: 4 * F, chargedByDay: { '2026-12-06': 4 * F } })
   })
 
   it('H2(c,d) N skipped beats, then a durable beat, then a kill with no successor: the run is uncertain and its days ineligible, no interval charged', async () => {
@@ -845,7 +845,7 @@ describe('coverage: drained time, start gap and missed beats (H2)', () => {
     expect(recorder.snapshotForTesting().beatsMissed).toBe(3)
     expect([...fake.runs.values()][0].beats_missed).toBe(0)
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1(fake.evalRuns(), T0 + 10 * F)
-    expect(result.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, lossDay: null, ineligibleDays: ['2026-12-06'] })
+    expect(result.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, chargedMs: 0, ineligibleDays: ['2026-12-06'] })
     expect(result.lossByDay).toEqual({})
     expect(result.ineligibleDays).toEqual(['2026-12-06'])
   })
@@ -868,7 +868,7 @@ describe('coverage: drained time, start gap and missed beats (H2)', () => {
     const run = [...fake.runs.values()][0]
     expect(run).toMatchObject({ started_ms: T0, first_flush_ms: T0 + F, last_flush_ms: T0 + F, drained_ms: T0 + 5_000, beats_missed: 1 })
     const alive = shadow.evaluateAttendanceSessionOrgShadowRunsV1(fake.evalRuns(), T0 + F + 1)
-    expect(alive.runs[0]).toMatchObject({ ended: false, startLossMs: F, startLossDay: '2026-12-06' })
+    expect(alive.runs[0]).toMatchObject({ ended: false, startLossMs: F, chargedMs: F, chargedByDay: { '2026-12-06': F } })
     expect(alive.lossByDay).toEqual({ '2026-12-06': F })
     clock = T0 + 2 * F
     await vi.advanceTimersByTimeAsync(F)
@@ -1393,7 +1393,7 @@ describe('run loss evaluation (criterion 3)', () => {
     expect(result.runs[0]).toMatchObject({ ended: false, lossMs: 0, ineligibleDays: [] })
     expect(result.ineligibleDays).toEqual([])
     const ended = shadow.evaluateAttendanceSessionOrgShadowRunsV1([run('a', T0, T0 + 10 * F)], T0 + 13 * F + 1)
-    expect(ended.runs[0]).toMatchObject({ ended: true, lossMs: 0, basis: 'uncertain', lossDay: null, ineligibleDays: ['2026-12-06'] })
+    expect(ended.runs[0]).toMatchObject({ ended: true, lossMs: 0, chargedMs: 0, basis: 'uncertain', ineligibleDays: ['2026-12-06'] })
   })
 
   it('killed before its first interval: the first beat left a marker, so the run is found; with no successor it is uncertain and its day ineligible', () => {
@@ -1401,19 +1401,19 @@ describe('run loss evaluation (criterion 3)', () => {
     expect(result.runs[0]).toMatchObject({ ended: true, lossMs: 0, basis: 'uncertain', ineligibleDays: ['2026-12-06'] })
   })
 
-  it('round-2 ruling: an ended run with no successor is uncertain: nothing charged, and every UTC day from drained_through to the end of its last beat\'s day is ineligible, however late the evaluation', () => {
+  it('round-3 ruling I2(a): an ended run with no successor is uncertain: nothing charged, and every UTC day from drained_through to the evaluation time is ineligible', () => {
     const sameDay = shadow.evaluateAttendanceSessionOrgShadowRunsV1([run('a', T0, T0 + 10 * F, { drainedThroughMs: T0 + 8 * F })], T0 + 20 * F)
-    expect(sameDay.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, lossDay: null, ineligibleDays: ['2026-12-06'] })
+    expect(sameDay.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, chargedMs: 0, ineligibleDays: ['2026-12-06'] })
     expect(sameDay.lossByDay).toEqual({})
     expect(sameDay.ineligibleDays).toEqual(['2026-12-06'])
-    // drained before midnight, last beat after it, evaluated two days later: the two days of the span, no more
+    // drained before midnight, last beat after it, evaluated two days later: every day up to the evaluation
     const acrossMidnight = run('b', Date.parse('2026-12-06T20:00:00.000Z'), Date.parse('2026-12-07T00:01:00.000Z'), {
       drainedThroughMs: Date.parse('2026-12-06T23:59:30.000Z'),
     })
     const late = shadow.evaluateAttendanceSessionOrgShadowRunsV1([acrossMidnight], Date.parse('2026-12-09T12:00:00.000Z'))
-    expect(late.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06', '2026-12-07'] })
+    expect(late.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09'] })
     expect(late.lossByDay).toEqual({})
-    expect(late.ineligibleDays).toEqual(['2026-12-06', '2026-12-07'])
+    expect(late.ineligibleDays).toEqual(['2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09'])
   })
 
   it('round-2 ruling: the same run with a unique successor is charged the gap from drained_through to the successor\'s start, and no day is ineligible', () => {
@@ -1422,7 +1422,7 @@ describe('run loss evaluation (criterion 3)', () => {
       run('b', T0 + 15 * F, T0 + 30 * F),
     ], T0 + 31 * F)
     expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({
-      ended: true, basis: 'successor_gap', lossMs: 7 * F, lossDay: '2026-12-06', ineligibleDays: [],
+      ended: true, basis: 'successor_gap', lossMs: 7 * F, chargedByDay: { '2026-12-06': 7 * F }, ineligibleDays: [],
     })
     expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: false })
     expect(result.lossByDay).toEqual({ '2026-12-06': 7 * F })
@@ -1483,24 +1483,26 @@ describe('run loss evaluation (criterion 3)', () => {
     expect(result.ineligibleDays).toEqual(['2026-12-06'])
   })
 
-  it('H3: with no unique successor, a run that missed beats is uncertain up to the next run\'s start; one that missed none, to the end of its last beat\'s day', () => {
+  it('H3 with I2(a): with no unique successor, a run is uncertain up to the next run\'s start, whether it recorded missed beats or not', () => {
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
       run('a', T0, T0 + 5 * F, { beatsMissed: 2 }),
       run('b', T0, T0 + 5 * F),
       run('c', Date.parse('2026-12-08T09:00:00.000Z'), Date.parse('2026-12-08T09:30:00.000Z')),
     ], Date.parse('2026-12-08T09:31:00.000Z'))
-    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({
-      ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06', '2026-12-07', '2026-12-08'],
-    })
-    expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06'] })
+    for (const runId of ['a', 'b']) {
+      expect(result.runs.find((r: any) => r.runId === runId)).toMatchObject({
+        ended: true, basis: 'uncertain', lossMs: 0, uncertainToMs: Date.parse('2026-12-08T09:00:00.000Z'),
+        ineligibleDays: ['2026-12-06', '2026-12-07', '2026-12-08'],
+      })
+    }
     expect(result.ineligibleDays).toEqual(['2026-12-06', '2026-12-07', '2026-12-08'])
     expect(result.lossByDay).toEqual({})
   })
 
-  it('H2(b): the start gap, first beat minus start, is charged on the start\'s day, alive or ended', () => {
+  it('H2(b): the start gap, first beat minus start, is charged, alive or ended', () => {
     const late = run('late', T0, T0 + 10 * F, { firstFlushAtMs: T0 + 3 * F })
     const alive = shadow.evaluateAttendanceSessionOrgShadowRunsV1([late], T0 + 11 * F)
-    expect(alive.runs[0]).toMatchObject({ ended: false, startLossMs: 3 * F, startLossDay: '2026-12-06' })
+    expect(alive.runs[0]).toMatchObject({ ended: false, startLossMs: 3 * F, chargedByDay: { '2026-12-06': 3 * F } })
     expect(alive.lossByDay).toEqual({ '2026-12-06': 3 * F })
     // ended with no successor: the start gap is still charged; the end is uncertain, no interval added
     const ended = shadow.evaluateAttendanceSessionOrgShadowRunsV1([late], T0 + 20 * F)
@@ -1508,13 +1510,257 @@ describe('run loss evaluation (criterion 3)', () => {
     expect(ended.lossByDay).toEqual({ '2026-12-06': 3 * F })
   })
 
-  it('a gap across midnight is charged to the earlier day', () => {
+  it('I2(b): a gap across midnight is charged to each day by the time on its side; so is a start gap', () => {
     const lastBeat = Date.parse('2026-12-06T23:58:00.000Z')
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
       run('a', lastBeat - 60 * F, lastBeat),
       run('b', Date.parse('2026-12-07T00:05:00.000Z'), Date.parse('2026-12-07T06:00:00.000Z')),
     ], Date.parse('2026-12-07T06:00:30.000Z'))
-    expect(result.lossByDay).toEqual({ '2026-12-06': 7 * F })
+    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({ lossMs: 7 * F, chargedByDay: { '2026-12-06': 2 * F, '2026-12-07': 5 * F } })
+    expect(result.lossByDay).toEqual({ '2026-12-06': 2 * F, '2026-12-07': 5 * F })
+    const startAcross = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
+      run('c', Date.parse('2026-12-06T23:59:59.000Z'), Date.parse('2026-12-07T00:10:00.000Z'), { firstFlushAtMs: Date.parse('2026-12-07T00:00:01.000Z') }),
+    ], Date.parse('2026-12-07T00:10:30.000Z'))
+    expect(startAcross.runs[0]).toMatchObject({ startLossMs: 2_000, chargedByDay: { '2026-12-06': 1_000, '2026-12-07': 1_000 } })
+  })
+
+  describe('round-3 ruling I2: the uncertain span, the split by day, one charge per run, and a verdict for every day', () => {
+    const at = (iso: string) => Date.parse(iso)
+    const H = 3_600_000
+    const DAY = 24 * H
+    const evaluate = shadow.evaluateAttendanceSessionOrgShadowRunsV1
+    const verdict = (day: string, covered: boolean, lossMs: number, ineligible: boolean) =>
+      ({ day, covered, lossMs, ineligible, eligible: covered && !ineligible })
+    const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
+    /** The day totals add up to the per-run charges (every charge inside the window here). */
+    const expectChargesAddUp = (result: any) => {
+      expect(sum(result.days.map((d: any) => d.lossMs))).toBe(sum(result.runs.map((r: any) => r.chargedMs)))
+      expect(sum(Object.values(result.lossByDay) as number[])).toBe(sum(result.runs.map((r: any) => r.chargedMs)))
+    }
+
+    it('I2(d) no runs at all: every day of the window has a verdict, not covered and not eligible; with no window, the evaluation day still has one', () => {
+      const windowed = evaluate([], at('2026-12-07T12:00:00.000Z'), { windowStartMs: at('2026-12-05T00:00:00.000Z') })
+      expect(windowed).toMatchObject({ runs: [], lossByDay: {}, ineligibleDays: [] })
+      expect(windowed.days).toEqual([
+        verdict('2026-12-05', false, 0, false),
+        verdict('2026-12-06', false, 0, false),
+        verdict('2026-12-07', false, 0, false),
+      ])
+      // a window start inside a day takes that whole day
+      expect(evaluate([], at('2026-12-07T12:00:00.000Z'), { windowStartMs: at('2026-12-06T13:00:00.000Z') }).days.map((d: any) => d.day))
+        .toEqual(['2026-12-06', '2026-12-07'])
+      expect(evaluate([], at('2026-12-07T12:00:00.000Z')).days).toEqual([verdict('2026-12-07', false, 0, false)])
+    })
+
+    it('I2(a) last beat Dec 5 23:59, no successor, evaluated Dec 7: the uncertain span runs to the evaluation time, so Dec 6 and Dec 7 are ineligible too', () => {
+      const result = evaluate([run('a', at('2026-12-04T12:00:00.000Z'), at('2026-12-05T23:59:00.000Z'))], at('2026-12-07T12:00:00.000Z'), {
+        windowStartMs: at('2026-12-05T00:00:00.000Z'),
+      })
+      expect(result.ineligibleDays).toEqual(['2026-12-05', '2026-12-06', '2026-12-07'])
+      expect(result.lossByDay).toEqual({})
+      expect(result.runs[0]).toMatchObject({
+        ended: true, basis: 'uncertain', lossMs: 0, chargedMs: 0, chargedByDay: {},
+        uncertainFromMs: at('2026-12-05T23:59:00.000Z'), uncertainToMs: at('2026-12-07T12:00:00.000Z'),
+        ineligibleDays: ['2026-12-05', '2026-12-06', '2026-12-07'],
+      })
+      expect(result.days).toEqual([
+        verdict('2026-12-05', false, 0, true),
+        verdict('2026-12-06', false, 0, true),
+        verdict('2026-12-07', false, 0, true),
+      ])
+    })
+
+    it('I2(b) the same run with a unique successor on Dec 7 00:01: the gap is charged to each day it overlaps, Dec 6 in full, and no day is ineligible', () => {
+      const result = evaluate([
+        run('a', at('2026-12-04T12:00:00.000Z'), at('2026-12-05T23:59:00.000Z')),
+        run('b', at('2026-12-07T00:01:00.000Z'), at('2026-12-07T11:59:30.000Z')),
+      ], at('2026-12-07T12:00:00.000Z'), { windowStartMs: at('2026-12-05T00:00:00.000Z') })
+      expect(result.lossByDay).toEqual({ '2026-12-05': F, '2026-12-06': DAY, '2026-12-07': F })
+      expect(result.ineligibleDays).toEqual([])
+      expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({
+        basis: 'successor_gap', lossMs: DAY + 2 * F, chargedMs: DAY + 2 * F,
+        chargedByDay: { '2026-12-05': F, '2026-12-06': DAY, '2026-12-07': F }, ineligibleDays: [],
+      })
+      expect(result.days).toEqual([
+        verdict('2026-12-05', true, F, false),
+        // accounted for, and lost whole: eligible says covered, the loss budget is the caller's
+        verdict('2026-12-06', true, DAY, false),
+        // the evaluation day: the alive run covers up to its drained time only
+        verdict('2026-12-07', false, F, false),
+      ])
+      expectChargesAddUp(result)
+    })
+
+    it('I2(b,d) mode off for a whole day between two runs: the off day has a verdict, with the whole day charged, never an absence', () => {
+      const result = evaluate([
+        run('before', at('2026-12-05T00:00:00.000Z'), at('2026-12-05T18:00:00.000Z')), // its final beat, then mode off
+        run('after', at('2026-12-07T08:00:00.000Z'), at('2026-12-08T00:30:00.000Z')),
+      ], at('2026-12-08T00:31:00.000Z'))
+      expect(result.lossByDay).toEqual({ '2026-12-05': 6 * H, '2026-12-06': DAY, '2026-12-07': 8 * H })
+      expect(result.runs.find((r: any) => r.runId === 'before')).toMatchObject({
+        basis: 'successor_gap', chargedByDay: { '2026-12-05': 6 * H, '2026-12-06': DAY, '2026-12-07': 8 * H },
+      })
+      expect(result.days).toEqual([
+        verdict('2026-12-05', true, 6 * H, false),
+        verdict('2026-12-06', true, DAY, false),
+        verdict('2026-12-07', true, 8 * H, false),
+        verdict('2026-12-08', false, 0, false),
+      ])
+      expectChargesAddUp(result)
+    })
+
+    it('I2(c) a run\'s start gap and its successor gap overlap: the run is charged their union, 420,000 ms for a 420,000 ms span, not 659,000', async () => {
+      const T = at('2026-12-06T12:00:00.000Z')
+      let clock = T
+      let headroom: unknown = NO_HEADROOM
+      const fake = createFakeDb({ now: () => clock, headroom: () => headroom })
+      const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, now: () => clock })
+      expect(await recorder.flush()).toEqual({ ok: false, skipped: 'pool' }) // the first beat, at the activation
+      clock = T + 1_000
+      trivial(recorder, 'u1') // waits for its day
+      headroom = AMPLE
+      clock = T + 4 * F
+      expect(await recorder.flush()).toEqual({ ok: true }) // the first and last durable beat
+      const [row] = [...fake.runs.values()]
+      expect(row).toMatchObject({ started_ms: T, first_flush_ms: T + 4 * F, last_flush_ms: T + 4 * F, drained_ms: T + 1_000 })
+      // killed here; its restart starts at 12:07
+      const next = { runId: 'next', startedAtMs: T + 7 * F, firstFlushAtMs: T + 7 * F, lastFlushAtMs: T + 30 * F, drainedThroughMs: T + 30 * F, beatsMissed: 0, flushIntervalMs: F }
+      const result = evaluate([...fake.evalRuns(), next], T + 31 * F)
+      expect(result.lossByDay).toEqual({ '2026-12-06': 7 * F })
+      expect(result.runs.find((r: any) => r.runId === row.run_id)).toMatchObject({
+        basis: 'successor_gap', startLossMs: 4 * F, lossMs: 7 * F - 1_000, chargedMs: 7 * F, chargedByDay: { '2026-12-06': 7 * F },
+      })
+      await recorder.stop({ flush: false })
+    })
+
+    it('I2(d) coverage must be whole: a run starting 1 ms after midnight leaves that day uncovered; the next day, covered, is eligible; the evaluation day never is', () => {
+      const evaluatedAt = at('2026-12-08T00:06:00.000Z')
+      const late = evaluate([run('a', at('2026-12-06T00:00:00.001Z'), at('2026-12-08T00:05:00.000Z'))], evaluatedAt)
+      expect(late.days).toEqual([
+        verdict('2026-12-06', false, 0, false),
+        verdict('2026-12-07', true, 0, false),
+        verdict('2026-12-08', false, 0, false),
+      ])
+      const whole = evaluate([run('a', at('2026-12-06T00:00:00.000Z'), at('2026-12-08T00:05:00.000Z'))], evaluatedAt)
+      expect(whole.days.map((d: any) => d.eligible)).toEqual([true, true, false])
+      // an alive run covers up to its drained time: drained 1 ms short of midnight leaves the day before open
+      const lagging = evaluate([run('a', at('2026-12-06T00:00:00.000Z'), at('2026-12-08T00:05:00.000Z'), {
+        drainedThroughMs: at('2026-12-07T23:59:59.999Z'),
+      })], evaluatedAt)
+      expect(lagging.days.map((d: any) => d.covered)).toEqual([true, false, false])
+      // a whole window of covered days after the evaluation time is never covered
+      const early = evaluate([run('a', at('2026-12-06T00:00:00.000Z'), at('2026-12-08T00:05:00.000Z'))], at('2026-12-07T12:00:00.000Z'))
+      expect(early.days.map((d: any) => d.covered)).toEqual([true, false])
+    })
+
+    it('I2(d) a day covered by one run that another run\'s uncertain span touches is not eligible', () => {
+      const result = evaluate([
+        run('steady', at('2026-12-05T00:00:00.000Z'), at('2026-12-08T00:05:00.000Z')),
+        run('lost', at('2026-12-07T06:00:00.000Z'), at('2026-12-07T07:00:00.000Z')), // died while steady beat on
+      ], at('2026-12-08T00:06:00.000Z'), { windowStartMs: at('2026-12-06T00:00:00.000Z') })
+      expect(result.runs.find((r: any) => r.runId === 'lost')).toMatchObject({ basis: 'uncertain', ineligibleDays: ['2026-12-07', '2026-12-08'] })
+      expect(result.days).toEqual([
+        verdict('2026-12-06', true, 0, false),
+        verdict('2026-12-07', true, 0, true),
+        verdict('2026-12-08', false, 0, true),
+      ])
+    })
+
+    it('a marker without a readable start or last beat, or an unreadable evaluation time, is refused, never read as coverage', () => {
+      expect(() => evaluate([run('bad', Number.NaN, T0)], T0 + F)).toThrow('run marker without a readable start or last beat')
+      expect(() => evaluate([run('bad', T0, Number.NaN)], T0 + F)).toThrow('run marker without a readable start or last beat')
+      expect(() => evaluate([], Number.NaN)).toThrow('evaluation time is not a number')
+    })
+
+    it('I2 with I3: the predecessor\'s gap and the successor\'s start gap add up to drained_through -> the successor\'s first beat, wherever its start sits in between', () => {
+      const predecessor = run('a', T0, T0 + 10 * F)
+      const firstBeat = T0 + 15 * F
+      for (const startedAtMs of [T0 + 10 * F + 1, T0 + 12 * F, firstBeat]) {
+        const result = evaluate([predecessor, run('b', startedAtMs, T0 + 30 * F, { firstFlushAtMs: firstBeat })], T0 + 31 * F)
+        expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({ basis: 'successor_gap', lossMs: startedAtMs - (T0 + 10 * F) })
+        expect(result.lossByDay).toEqual({ '2026-12-06': 5 * F })
+      }
+    })
+
+    it('reload overlap (recorded, not fixed): a run started at or before its predecessor\'s last beat is not its successor; the predecessor is uncertain up to the next later start, or the evaluation time', () => {
+      const evaluatedAt = at('2026-12-08T12:00:00.000Z')
+      const old = run('old', T0, T0 + 10 * F) // its final beat
+      const reloaded = run('new', T0 + 10 * F - 5, at('2026-12-08T11:59:00.000Z')) // activated 5 ms before it
+      const result = evaluate([old, reloaded], evaluatedAt)
+      expect(result.runs.find((r: any) => r.runId === 'old')).toMatchObject({
+        basis: 'uncertain', uncertainToMs: evaluatedAt, ineligibleDays: ['2026-12-06', '2026-12-07', '2026-12-08'],
+      })
+      expect(result.days.map((d: any) => [d.day, d.covered, d.eligible])).toEqual([
+        ['2026-12-06', false, false],
+        ['2026-12-07', true, false], // covered by the new run, ineligible all the same
+        ['2026-12-08', false, false],
+      ])
+      // a later start bounds it
+      const bounded = evaluate([old, reloaded, run('later', at('2026-12-07T09:00:00.000Z'), at('2026-12-08T11:59:00.000Z'))], evaluatedAt)
+      expect(bounded.runs.find((r: any) => r.runId === 'old')).toMatchObject({ uncertainToMs: at('2026-12-07T09:00:00.000Z') })
+    })
+  })
+
+  describe('round-3 ruling I2, refuter S5: a six-hour failed-beat streak across midnight, then a restart', () => {
+    const at = (iso: string) => Date.parse(iso)
+    const H = 3_600_000
+    const evaluatedAt = at('2026-12-08T00:06:00.000Z')
+
+    async function streakThenRestart(withThirdProcess: boolean) {
+      let clock = at('2026-12-06T18:00:00.000Z')
+      let failing: string | null = null
+      const fake = createFakeDb({ now: () => clock, failWhen: (s) => s.sql === shadow.HEARTBEAT_SQL && s.params[0] === failing })
+      const third = withThirdProcess ? await calibratedRecorder(fake, { now: () => clock }) : null
+      clock = at('2026-12-06T20:00:00.000Z')
+      const lost = await calibratedRecorder(fake, { now: () => clock })
+      clock = at('2026-12-06T21:00:00.000Z')
+      expect(await lost.flush()).toEqual({ ok: true }) // its last durable beat
+      if (third) expect(await third.flush()).toEqual({ ok: true })
+      failing = lost.runId
+      for (let hour = 22; hour <= 26; hour += 1) { // 22:00 to 02:00: every beat of the lost run fails
+        clock = at('2026-12-06T00:00:00.000Z') + hour * H
+        expect(await lost.flush()).toEqual({ ok: false })
+        if (third) expect(await third.flush()).toEqual({ ok: true })
+      }
+      expect(lost.snapshotForTesting().beatsMissed).toBe(5)
+      // 03:00: the process is restarted
+      clock = at('2026-12-07T03:00:00.000Z')
+      await lost.stop({ flush: false })
+      const restarted = await calibratedRecorder(fake, { now: () => clock })
+      clock = at('2026-12-08T00:05:00.000Z')
+      expect(await restarted.flush()).toEqual({ ok: true })
+      if (third) expect(await third.flush()).toEqual({ ok: true })
+      const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1(fake.evalRuns(), evaluatedAt, { windowStartMs: at('2026-12-06T00:00:00.000Z') })
+      await restarted.stop({ flush: false })
+      if (third) await third.stop({ flush: false })
+      return { result, lostRunId: lost.runId }
+    }
+
+    it('restart identified as the successor: the six hours are charged, three on each side of midnight', async () => {
+      const { result, lostRunId } = await streakThenRestart(false)
+      expect(result.lossByDay).toEqual({ '2026-12-06': 3 * H, '2026-12-07': 3 * H })
+      const lost = result.runs.find((r: any) => r.runId === lostRunId)
+      expect(lost).toMatchObject({ basis: 'successor_gap', lossMs: 6 * H, chargedByDay: { '2026-12-06': 3 * H, '2026-12-07': 3 * H } })
+      expect(result.days.map((d: any) => [d.day, d.covered, d.lossMs, d.ineligible, d.eligible])).toEqual([
+        ['2026-12-06', false, 3 * H, false, false], // nothing ran before 18:00
+        ['2026-12-07', true, 3 * H, false, true],
+        ['2026-12-08', false, 0, false, false],
+      ])
+    })
+
+    it('restart not identifiable (a third process beat across the streak): uncertain to the restart, so Dec 7 is ineligible although the third process covered it', async () => {
+      const { result, lostRunId } = await streakThenRestart(true)
+      expect(result.ineligibleDays).toEqual(['2026-12-06', '2026-12-07'])
+      expect(result.runs.find((r: any) => r.runId === lostRunId)).toMatchObject({
+        basis: 'uncertain', chargedMs: 0, uncertainToMs: at('2026-12-07T03:00:00.000Z'), ineligibleDays: ['2026-12-06', '2026-12-07'],
+      })
+      expect(result.lossByDay).toEqual({})
+      expect(result.days.map((d: any) => [d.day, d.covered, d.ineligible, d.eligible])).toEqual([
+        ['2026-12-06', false, true, false],
+        ['2026-12-07', true, true, false],
+        ['2026-12-08', false, false, false],
+      ])
+    })
   })
 
   it('the in-flight counts of the runs\' last beats, per day and family, close the third identity', () => {
