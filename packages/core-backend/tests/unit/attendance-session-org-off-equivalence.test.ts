@@ -4,6 +4,7 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveAttendanceLocalWallTimeV1, validateAttendanceIanaTimezoneV1 } from '../../src/attendance/w4c1-strict-time'
+import { parseCanonicalAttendanceRolloutOrgKeyV1 } from '../../src/attendance/w4c0-identity'
 
 // AOI-0 off-equivalence (ADR census-and-adr v3.1 §3.3, §3.5). Drives the real plugin entry point —
 // activation, punch, approve, reject, create, cancel, deactivation — against ONE recording fake
@@ -14,8 +15,8 @@ import { resolveAttendanceLocalWallTimeV1, validateAttendanceIanaTimezoneV1 } fr
 //
 // 1. Mode off (every AOI switch unset): the full statement sequence (SQL whitespace-normalized,
 //    params masked, each statement tagged bare or with its transaction ordinal), the normalized
-//    responses and the config keys the plugin hands to createRequestOperationBoundary equal the
-//    committed fixture, which was generated from the pre-AOI-0 base f3e57be4b. That part needs
+//    responses and the config keys the plugin hands to createRequestOperationBoundary and to
+//    createLiveScheduledBoundary equal the committed fixture, which was generated from the pre-AOI-0 base f3e57be4b. That part needs
 //    nothing the base does not have, so it can run against the base unchanged.
 // 2. Shadow mode: the business statements equal mode off, phase by phase, and so do the responses;
 //    the recorder calibrated, at least one sample transaction and at least one non-empty counter
@@ -50,12 +51,25 @@ import { resolveAttendanceLocalWallTimeV1, validateAttendanceIanaTimezoneV1 } fr
 // update (409); create reaches the org derivation in prepareIdentity and stops in its timezone
 // preparation (503, 422 for the refused selector); the default-less punches stop in their own
 // transaction at the timezone default (422). The reach scenarios ("reach: ..."), checked on the run
-// itself as well as by the fixture: a punch in an org with a default rule whose timezone transaction
-// commits (the route then answers 503 at the live write boundary, createLiveScheduledBoundary, which
-// this fake port does not provide), and an approve and a reject (200) of a request whose flow state
-// matches, which run adapter execute, executeRequestDecisionInTransaction, to its commit. The fake
-// port's timezone functions are the core's own pure ones (w4c1-strict-time); its posture answers are
-// legacy.
+// itself as well as by the fixture: a punch in an org with a default rule, whose timezone transaction
+// commits and whose live write then commits (200, below), and an approve and a reject (200) of a
+// request whose flow state matches, which run adapter execute, executeRequestDecisionInTransaction,
+// to its commit. The fake port's timezone functions are the core's own pure ones (w4c1-strict-time);
+// its posture answers are legacy.
+//
+// Fake live write boundary (createLiveScheduledBoundary, round 3, I4). It mirrors the one branch the
+// reach punch takes in the core (src/attendance/w4c2-live-scheduled-boundary.ts, executeLivePunch:
+// an org key outside the canonical W4 domain, a null operation id): in ONE business transaction, with
+// ONE plugin-shaped client handed to every callback, prepareLiveTimezoneContext ('exclusive'),
+// assertLiveTimezoneTarget, applyLivePunchLegacy (the plugin's own event insert and attendance-record
+// upsert), bindLiveTimezoneContext (the plugin's own companion insert), then the commit. Like the core
+// w4c2 runner it passes no attempt observer, so it never calls onTransactionAttemptStart. Any other
+// branch or method throws. The three other port methods the plugin requires before it builds the
+// boundary (applyMergePolicyPure, computeOuterSourceDefinitionFingerprintV1,
+// issueAttendanceFrozenContextV1) are present so the boundary exists; the scenarios do not reach them
+// (merge policy off, no segment-calculation switch, no resolved shift), and each one marks and throws
+// if reached. The punch's reach is checked on the run itself: 200, and the event insert, the record
+// upsert and the companion insert inside one business transaction that commits.
 //
 // Canned answers recognize exactly two recorder statements: the heartbeat (AS db_now_ms, answered
 // with the faked Date.now(), so the recorder calibrates on its first beat) and the sample insert
@@ -121,6 +135,10 @@ const REACH_PUNCH_ORG = 'org-punch'
 const REACH_PUNCH_USER = 'puncher-1'
 const REACH_RULE_ID = '33333333-4444-4555-8666-777777777777'
 const REACH_TIMEZONE = 'Asia/Shanghai'
+// Fixed ids for the reach punch's written rows. Never an echo of a random param: the companion's
+// original_freeze_fingerprint hashes the record id, and a hash escapes the UUID mask.
+const REACH_EVENT_ID = '44444444-5555-4666-8777-888888888888'
+const REACH_RECORD_ID = '55555555-6666-4777-8888-999999999999'
 
 const isParams = (params: unknown[], index: number, value: unknown) => Array.isArray(params) && params[index] === value
 
@@ -167,6 +185,28 @@ function answer(sql: string, params: unknown[]): Array<Record<string, unknown>> 
       work_start_time: '09:00', work_end_time: '18:00', late_grace_minutes: 10, early_grace_minutes: 10,
       rounding_minutes: 0, working_days: [1, 2, 3, 4, 5], is_default: true, timezone_version: 1,
     }]
+  }
+  // Reach punch, live write: the event insert and the record upsert return their row; the companion
+  // bind reads back the one record the upsert wrote (same timezone as the frame).
+  if (/^INSERT INTO attendance_events \(id, user_id, org_id, work_date, occurred_at, event_type, source, timezone, location, meta\) VALUES /.test(sql)
+    && / RETURNING \*$/.test(sql) && isParams(params, 1, REACH_PUNCH_USER)) {
+    return [{
+      id: REACH_EVENT_ID, user_id: params[1], org_id: params[2], work_date: params[3], occurred_at: params[4],
+      event_type: params[5], source: params[6], timezone: params[7], location: {}, meta: {},
+    }]
+  }
+  if (/^INSERT INTO attendance_records \(user_id, org_id, work_date, timezone, first_in_at, last_out_at, /.test(sql)
+    && / RETURNING \*$/.test(sql) && isParams(params, 0, REACH_PUNCH_USER)) {
+    return [{
+      id: REACH_RECORD_ID, user_id: params[0], org_id: params[1], work_date: params[2], timezone: params[3],
+      first_in_at: params[4], last_out_at: params[5], work_minutes: params[6], late_minutes: params[7],
+      early_leave_minutes: params[8], status: params[9], is_workday: params[10], meta: params[11],
+      source_batch_id: params[12] ?? null, current_calculation_id: null,
+    }]
+  }
+  if (/^SELECT id,timezone,meta,current_calculation_id FROM attendance_records WHERE org_id=\$1 AND user_id=\$2 AND work_date=\$3$/.test(sql)
+    && isParams(params, 1, REACH_PUNCH_USER)) {
+    return [{ id: REACH_RECORD_ID, timezone: REACH_TIMEZONE, meta: {}, current_calculation_id: null }]
   }
   // Reach decision: the guarded approval update matches.
   if (/^UPDATE approval_instances SET status = \$1, version = \$2, current_step = \$3/.test(sql) && isParams(params, 4, 'approval-reach')) {
@@ -347,6 +387,70 @@ function createFakeCoreBoundary(recording: Recording, adapters: Record<string, a
   return { execute: run, executeInExternalTransaction: run }
 }
 
+// The core live write boundary (w4c2-live-scheduled-boundary.ts), reduced to the one branch the reach
+// punch takes: executeLivePunch → withConnection → runAttendanceResultOperationTransactionV1 →
+// executeLivePunchWithTimezoneContextV1 → executeLivePunchInTransaction with an org key outside the
+// canonical W4 domain and a null operation id → prepareAttendanceLiveTimezoneContextV1(org null:
+// 'exclusive') → applyLivePunchLegacy(buildLegacyPunchArgs) → bindLiveTimezoneContext({ calculationId:
+// null }). One transaction, one plugin-shaped client for every callback (the plugin's timezone runtime
+// keys its frame on that object). No attempt observer, as in the core's w4c2 runner.
+// `any`: the legacy adapters are untyped CommonJS functions from the plugin.
+function createFakeLiveScheduledBoundary(recording: Recording, adapters: Record<string, any>) {
+  const unsupported = (method: string) => async () => {
+    recording.mark(null, `<live ${method}: unsupported by the fake>`)
+    throw new Error(`fake live boundary: ${method} is not supported`)
+  }
+  const executeLivePunch = (input: any) => {
+    let canonical = true
+    try { parseCanonicalAttendanceRolloutOrgKeyV1(input.orgId) } catch { canonical = false }
+    if (canonical || input.operationId !== null) {
+      recording.mark(null, '<live executeLivePunch: branch unsupported by the fake>')
+      return Promise.reject(new Error('fake live boundary: only the non-canonical org, null operation id branch'))
+    }
+    return recording.db.transaction(async (client: any) => {
+      const txn = recording.txnOf(client)
+      const pluginTrx = {
+        __w4CanonicalTrx: true,
+        query: (sql: string, params?: unknown[]) => client.query(sql, params ?? []),
+      }
+      recording.alias(pluginTrx, client)
+      recording.mark(txn, '<live executeLivePunch>')
+      if (typeof adapters.prepareLiveTimezoneContext === 'function') {
+        if (typeof adapters.assertLiveTimezoneTarget !== 'function' || typeof adapters.bindLiveTimezoneContext !== 'function') {
+          throw new Error('fake live boundary: ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE')
+        }
+        await adapters.prepareLiveTimezoneContext(pluginTrx, input, 'exclusive')
+        await adapters.assertLiveTimezoneTarget(pluginTrx, input)
+      }
+      const response = await adapters.applyLivePunchLegacy(pluginTrx, {
+        userId: input.userId,
+        orgId: input.orgId,
+        workDate: input.workDate,
+        occurredAt: input.occurredAtResolved,
+        eventType: input.eventType,
+        source: input.source,
+        location: input.location,
+        meta: input.meta,
+        timezone: input.timezone,
+        requestTimezone: input.requestTimezone,
+        isWorkday: input.isWorkday,
+      })
+      if (typeof adapters.bindLiveTimezoneContext === 'function') {
+        await adapters.bindLiveTimezoneContext(pluginTrx, input, { calculationId: null })
+      }
+      return { kind: 'legacy' as const, response }
+    })
+  }
+  return {
+    resolvesScheduledTimezone: typeof adapters.resolveScheduledMembers === 'function',
+    executeLivePunch,
+    executeScheduledRun: unsupported('executeScheduledRun'),
+    recoverScheduledRun: unsupported('recoverScheduledRun'),
+    probeOnlinePunchReplay: unsupported('probeOnlinePunchReplay'),
+    executeOnlinePunch: unsupported('executeOnlinePunch'),
+  }
+}
+
 // `any`: the shadow lib is untyped CommonJS, and it does not exist at the base (mode off never loads it).
 function loadFreshPlugin(recording: Recording, shadow: { created: unknown[] } | null) {
   for (const key of Object.keys(require.cache)) {
@@ -378,6 +482,7 @@ async function runScenario(options: {
   let createdBoundary: unknown = null
   let registeredBoundary: unknown = null
   let boundaryConfigKeys: string[] | null = null
+  let liveBoundaryConfigKeys: string[] | null = null
   const logger = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined }
   const failOnViolation = () => {
     const violations = recording.gate.violations()
@@ -423,6 +528,24 @@ async function runScenario(options: {
               return createdBoundary
             },
             registerCancelRoundExecutionBoundary: (boundary: unknown) => { registeredBoundary = boundary },
+            // The live write boundary (see the header). The plugin builds it only when these three
+            // are present as well; the scenarios do not reach them.
+            createLiveScheduledBoundary: (config: Record<string, any>) => {
+              liveBoundaryConfigKeys = Object.keys(config).sort()
+              return createFakeLiveScheduledBoundary(recording, config.legacyAdapters)
+            },
+            applyMergePolicyPure: () => {
+              recording.mark(null, '<port applyMergePolicyPure: not expected>')
+              throw new Error('fake port: applyMergePolicyPure is not expected in these scenarios')
+            },
+            computeOuterSourceDefinitionFingerprintV1: () => {
+              recording.mark(null, '<port computeOuterSourceDefinitionFingerprintV1: not expected>')
+              throw new Error('fake port: computeOuterSourceDefinitionFingerprintV1 is not expected in these scenarios')
+            },
+            issueAttendanceFrozenContextV1: async () => {
+              recording.mark(null, '<port issueAttendanceFrozenContextV1: not expected>')
+              throw new Error('fake port: issueAttendanceFrozenContextV1 is not expected in these scenarios')
+            },
           },
         },
         logger,
@@ -520,6 +643,7 @@ async function runScenario(options: {
       routeCount: routes.size,
       boundaryRegisteredUnchanged: registeredBoundary === createdBoundary,
       boundaryConfigKeys,
+      liveBoundaryConfigKeys,
       results,
     }
   } finally {
@@ -565,6 +689,39 @@ function commitsFrom(entries: Entry[], phase: string, from: string) {
   return rows.slice(start).some((entry) => entry.txn === rows[start].txn && entry.sql === '<commit>')
 }
 
+// The punch's live write, read off the run: for each of the three writes, the transaction its first
+// statement in the phase ran in; whether they share one business (not recorder-owned) transaction
+// opened by the live boundary; and whether that transaction commits after the last of them.
+const PUNCH_WRITES = {
+  event: /^INSERT INTO attendance_events \(/,
+  record: /^INSERT INTO attendance_records \(/,
+  companion: /^INSERT INTO attendance_timezone_context_companions\b/,
+} as const
+function punchLiveWrite(entries: Entry[], recorderTxns: Set<number>, phase: string) {
+  const rows = entries.filter((entry) => entry.phase === phase)
+  const index = (pattern: RegExp) => rows.findIndex((entry) => pattern.test(entry.sql))
+  const at = { event: index(PUNCH_WRITES.event), record: index(PUNCH_WRITES.record), companion: index(PUNCH_WRITES.companion) }
+  const txns = [at.event, at.record, at.companion].map((i) => (i < 0 ? null : rows[i].txn))
+  const txn = txns[0]
+  const oneTxn = txn !== null && txns.every((t) => t === txn)
+  const last = Math.max(at.event, at.record, at.companion)
+  const own = oneTxn ? rows.filter((entry) => entry.txn === txn).map((entry) => entry.sql) : []
+  return {
+    written: { event: at.event >= 0, record: at.record >= 0, companion: at.companion >= 0 },
+    oneBusinessTransaction: oneTxn && !recorderTxns.has(txn as number),
+    openedByLiveBoundary: own[0] === '<begin>' && own[1] === '<live executeLivePunch>',
+    committedAfterWrites: oneTxn && rows.slice(last + 1).some((entry) => entry.txn === txn && entry.sql === '<commit>'),
+    rolledBack: own.includes('<rollback>'),
+  }
+}
+const PUNCH_LIVE_WRITE_REACHED = {
+  written: { event: true, record: true, companion: true },
+  oneBusinessTransaction: true,
+  openedByLiveBoundary: true,
+  committedAfterWrites: true,
+  rolledBack: false,
+}
+
 function byPhase<T extends { phase: string }>(rows: T[]) {
   const grouped: Record<string, T[]> = {}
   for (const row of rows) (grouped[row.phase] ??= []).push(row)
@@ -592,10 +749,15 @@ describe('AOI-0 off-equivalence', () => {
     expect(run.recording.openTransactions()).toBe(0)
     expect(run.recording.recorderTxns.size).toBe(0)
     // Reach, checked on the run itself so that a regenerated fixture cannot quietly fall back to
-    // early exits: the punch's timezone transaction commits; approve and reject run adapter execute
-    // (executeRequestDecisionInTransaction) in a transaction that commits, and answer 200.
+    // early exits: the punch's timezone transaction commits, then its live write (event insert,
+    // record upsert, companion insert) commits in one business transaction and the punch answers
+    // 200; approve and reject run adapter execute (executeRequestDecisionInTransaction) in a
+    // transaction that commits, and answer 200.
     const status = new Map(run.results.map((result) => [result.label, result.status]))
-    expect(commitsFrom(run.entries, 'reach: punch, default rule present', '<begin>'), 'reach punch transaction commits').toBe(true)
+    const reachPunch = 'reach: punch, default rule present'
+    expect(commitsFrom(run.entries, reachPunch, '<begin>'), 'reach punch timezone transaction commits').toBe(true)
+    expect(punchLiveWrite(run.entries, run.recording.recorderTxns, reachPunch), 'reach punch live write').toEqual(PUNCH_LIVE_WRITE_REACHED)
+    expect(status.get(reachPunch), `${reachPunch}: status`).toBe(200)
     for (const phase of ['reach: approve', 'reach: reject']) {
       expect(commitsFrom(run.entries, phase, '<adapter request_decision.execute>'), `${phase}: execute ran and committed`).toBe(true)
       expect(status.get(phase), `${phase}: status`).toBe(200)
@@ -604,6 +766,7 @@ describe('AOI-0 off-equivalence', () => {
       routeCount: run.routeCount,
       boundaryRegisteredUnchanged: run.boundaryRegisteredUnchanged,
       boundaryConfigKeys: run.boundaryConfigKeys,
+      liveBoundaryConfigKeys: run.liveBoundaryConfigKeys,
       statements: project(run.entries, () => true),
       results: run.results,
     }
