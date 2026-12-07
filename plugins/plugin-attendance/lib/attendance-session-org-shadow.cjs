@@ -162,6 +162,10 @@ const {
 // charged. Clean-day evidence is positive (I2(d)): the evaluator gives every day of its window a
 // verdict, and a day is eligible only when its whole 24 hours are covered by durable run intervals and
 // charged gaps and no uncertain span touches it, so a day no run reached never reads as clean.
+// Live runs (round-4 ruling J6): a run still beating may hold, in memory only, increments it observed
+// after its drained_through, and it can die before a beat drains them. So a day is eligible only when
+// every run alive at the evaluation time has drained through the end of that day; until then the day
+// is provisional, not eligible, and a later evaluation judges it again.
 //
 // Known limits (recorded, not fixed):
 //   - A reload whose new run was activated at or before the old run's final beat (the old recorder's
@@ -426,16 +430,23 @@ function inFlightOfAttendanceSessionOrgShadowRunsV1(runRows, day, routeFamily) {
  *
  * `days` holds an explicit verdict for every UTC day of the window, from the day of
  * options.windowStartMs (else of the earliest run start, else of the evaluation time; never later than
- * the evaluation day) through the evaluation day: { day, covered, lossMs, ineligible, eligible } (I2(d)).
+ * the evaluation day) through the evaluation day:
+ * { day, covered, lossMs, ineligible, provisional, eligible } (I2(d), round-4 ruling J6).
  *   - covered: the day's 24 hours lie wholly inside the union, over every run, of durable intervals and
  *     charged gaps, cut at the evaluation time. An alive run covers up to its drained_through only, so
  *     the evaluation day is never covered, and a day no run reached is not covered;
  *   - lossMs: the day's share of the runs' charges;
  *   - ineligible: an uncertain span overlaps the day;
- *   - eligible: covered and not ineligible. It says the day is accounted for, not that it was clean: a
- *     day that was wholly charged (mode off between two runs, say) is eligible with 86,400,000 ms lost.
- *     The loss budget and the day's counters (criteria 1 and 2) are the caller's to check. A day missing
- *     from `days` is outside the window and never eligible.
+ *   - provisional: some run still alive at the evaluation time has a drained_through earlier than the
+ *     day's end (J6). Such a run may hold increments of that day in memory only, and may die before a
+ *     beat drains them, so the day is not eligible yet; a later evaluation judges it again (once the run
+ *     drains past the day's end, or once it has ended and its tail is charged or uncertain). Each run
+ *     lists the days it holds this way in provisionalDays, from the day of its drained_through through
+ *     the evaluation day; an ended run holds none;
+ *   - eligible: covered, not ineligible and not provisional. It says the day is accounted for, not that
+ *     it was clean: a day that was wholly charged (mode off between two runs, say) is eligible with
+ *     86,400,000 ms lost. The loss budget and the day's counters (criteria 1 and 2) are the caller's to
+ *     check. A day missing from `days` is outside the window and never eligible.
  * With several processes, coverage is the union of their runs, so a day counts as covered when some run
  * covered each instant of it; a process that never landed a marker is not seen.
  *
@@ -456,6 +467,9 @@ function evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAtMs, options =
   const covering = []
   const lossByDay = {}
   const ineligible = new Set()
+  const provisional = new Set()
+  // The drained-through time of every run still alive at the evaluation time (round-4 ruling J6).
+  const aliveDrainedMs = []
   const evaluations = sorted.map((run) => {
     // Without a readable first beat, the whole span up to the last beat counts as unmarked.
     const firstFlush = Math.max(run.startedAtMs, Number.isFinite(run.firstFlushAtMs) ? run.firstFlushAtMs : run.lastFlushAtMs)
@@ -486,6 +500,11 @@ function evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAtMs, options =
     covering.push([firstFlush, drained], ...charged)
     const ineligibleDays = uncertain ? utcDaysOverlapped(uncertain[0], uncertain[1]) : []
     for (const day of ineligibleDays) ineligible.add(day)
+    // An alive run may still hold, in memory only, increments from after its drained_through; it can
+    // die before a beat drains them. Every day it has not drained through to the end stays provisional.
+    const provisionalDays = ended ? [] : utcDaysFromThrough(drained, Math.max(drained, evaluatedAtMs))
+    if (!ended) aliveDrainedMs.push(drained)
+    for (const day of provisionalDays) provisional.add(day)
     return {
       runId: run.runId,
       ended,
@@ -497,6 +516,7 @@ function evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAtMs, options =
       uncertainFromMs: uncertain ? uncertain[0] : null,
       uncertainToMs: uncertain ? uncertain[1] : null,
       ineligibleDays,
+      provisionalDays,
     }
   })
   const covered = unionOfIntervals(covering.map(([from, to]) => [from, Math.min(to, evaluatedAtMs)]))
@@ -507,13 +527,28 @@ function evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAtMs, options =
     const day = utcDayKey(dayStart)
     const isCovered = covered.some(([from, to]) => from <= dayStart && to >= dayStart + DAY_MS)
     const isIneligible = ineligible.has(day)
-    days.push({ day, covered: isCovered, lossMs: lossByDay[day] || 0, ineligible: isIneligible, eligible: isCovered && !isIneligible })
+    const isProvisional = aliveDrainedMs.some((drainedMs) => drainedMs < dayStart + DAY_MS)
+    days.push({
+      day,
+      covered: isCovered,
+      lossMs: lossByDay[day] || 0,
+      ineligible: isIneligible,
+      provisional: isProvisional,
+      eligible: isCovered && !isIneligible && !isProvisional,
+    })
   }
-  return { runs: evaluations, lossByDay, ineligibleDays: [...ineligible].sort(), days }
+  return { runs: evaluations, lossByDay, ineligibleDays: [...ineligible].sort(), provisionalDays: [...provisional].sort(), days }
 }
 
 function utcDayStartMs(ms) {
   return Math.floor(ms / DAY_MS) * DAY_MS
+}
+
+/** The UTC days from the day of fromMs through the day of throughMs, both included. */
+function utcDaysFromThrough(fromMs, throughMs) {
+  const days = []
+  for (let dayStart = utcDayStartMs(fromMs); dayStart <= throughMs; dayStart += DAY_MS) days.push(utcDayKey(dayStart))
+  return days
 }
 
 /** The non-empty half-open intervals, sorted and merged where they overlap or touch. */

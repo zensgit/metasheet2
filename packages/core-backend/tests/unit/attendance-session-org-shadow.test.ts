@@ -1712,8 +1712,9 @@ describe('run loss evaluation (criterion 3)', () => {
     const H = 3_600_000
     const DAY = 24 * H
     const evaluate = shadow.evaluateAttendanceSessionOrgShadowRunsV1
-    const verdict = (day: string, covered: boolean, lossMs: number, ineligible: boolean) =>
-      ({ day, covered, lossMs, ineligible, eligible: covered && !ineligible })
+    // provisional: a run still alive has not drained through the day's end (round-4 ruling J6)
+    const verdict = (day: string, covered: boolean, lossMs: number, ineligible: boolean, provisional = false) =>
+      ({ day, covered, lossMs, ineligible, provisional, eligible: covered && !ineligible && !provisional })
     const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
     /** The day totals add up to the per-run charges (every charge inside the window here). */
     const expectChargesAddUp = (result: any) => {
@@ -1768,8 +1769,8 @@ describe('run loss evaluation (criterion 3)', () => {
         verdict('2026-12-05', true, F, false),
         // accounted for, and lost whole: eligible says covered, the loss budget is the caller's
         verdict('2026-12-06', true, DAY, false),
-        // the evaluation day: the alive run covers up to its drained time only
-        verdict('2026-12-07', false, F, false),
+        // the evaluation day: the alive run covers up to its drained time only, and holds the day (J6)
+        verdict('2026-12-07', false, F, false, true),
       ])
       expectChargesAddUp(result)
     })
@@ -1787,7 +1788,7 @@ describe('run loss evaluation (criterion 3)', () => {
         verdict('2026-12-05', true, 6 * H, false),
         verdict('2026-12-06', true, DAY, false),
         verdict('2026-12-07', true, 8 * H, false),
-        verdict('2026-12-08', false, 0, false),
+        verdict('2026-12-08', false, 0, false, true),
       ])
       expectChargesAddUp(result)
     })
@@ -1822,7 +1823,7 @@ describe('run loss evaluation (criterion 3)', () => {
       expect(late.days).toEqual([
         verdict('2026-12-06', false, 0, false),
         verdict('2026-12-07', true, 0, false),
-        verdict('2026-12-08', false, 0, false),
+        verdict('2026-12-08', false, 0, false, true),
       ])
       const whole = evaluate([run('a', at('2026-12-06T00:00:00.000Z'), at('2026-12-08T00:05:00.000Z'))], evaluatedAt)
       expect(whole.days.map((d: any) => d.eligible)).toEqual([true, true, false])
@@ -1845,7 +1846,7 @@ describe('run loss evaluation (criterion 3)', () => {
       expect(result.days).toEqual([
         verdict('2026-12-06', true, 0, false),
         verdict('2026-12-07', true, 0, true),
-        verdict('2026-12-08', false, 0, true),
+        verdict('2026-12-08', false, 0, true, true),
       ])
     })
 
@@ -1943,6 +1944,54 @@ describe('run loss evaluation (criterion 3)', () => {
         ['2026-12-07', true, true, false],
         ['2026-12-08', false, false, false],
       ])
+    })
+  })
+
+  describe('round-4 ruling J6: a day is eligible only when every run still alive has drained through its end', () => {
+    const at = (iso: string) => Date.parse(iso)
+    const evaluate = shadow.evaluateAttendanceSessionOrgShadowRunsV1
+    const window = { windowStartMs: at('2026-12-06T00:00:00.000Z') }
+    // One worker covers Dec 6 and beats on (each beat drains it); another drained at 23:59, counted a
+    // request at 23:59:30 that only its memory held, and crashed (Codex C-E #1, refuter E3).
+    const steady = (lastBeat: string) => run('steady', at('2026-12-05T12:00:00.000Z'), at(lastBeat))
+    const crashed = run('crashed', at('2026-12-06T08:00:00.000Z'), at('2026-12-06T23:59:00.000Z'))
+    const day = (d: string, covered: boolean, ineligible: boolean, provisional: boolean) =>
+      ({ day: d, covered, lossMs: 0, ineligible, provisional, eligible: covered && !ineligible && !provisional })
+
+    it('Dec 6 23:59:30: evaluated at Dec 7 00:00:30 the crashed run still reads alive, so Dec 6 is provisional, not eligible', () => {
+      const result = evaluate([steady('2026-12-07T00:00:00.000Z'), crashed], at('2026-12-07T00:00:30.000Z'), window)
+      expect(result.runs.find((r: any) => r.runId === 'crashed')).toMatchObject({ ended: false, basis: 'alive', provisionalDays: ['2026-12-06', '2026-12-07'] })
+      // drained exactly at the end of Dec 6 holds back only the day after it
+      expect(result.runs.find((r: any) => r.runId === 'steady')).toMatchObject({ ended: false, provisionalDays: ['2026-12-07'] })
+      expect(result.ineligibleDays).toEqual([])
+      expect(result.provisionalDays).toEqual(['2026-12-06', '2026-12-07'])
+      expect(result.days).toEqual([day('2026-12-06', true, false, true), day('2026-12-07', false, false, true)])
+    })
+
+    it('re-judged later: once the crashed run has ended with no successor, its undrained tail is uncertain and Dec 6 is ineligible for good', () => {
+      const result = evaluate([steady('2026-12-07T00:05:00.000Z'), crashed], at('2026-12-07T00:05:30.000Z'), window)
+      expect(result.runs.find((r: any) => r.runId === 'crashed')).toMatchObject({ ended: true, basis: 'uncertain', provisionalDays: [] })
+      expect(result.days).toEqual([day('2026-12-06', true, true, false), day('2026-12-07', false, true, true)])
+    })
+
+    it('re-judged later: had it drained through midnight and beaten on, Dec 6 turns eligible', () => {
+      const drainedOn = run('crashed', at('2026-12-06T08:00:00.000Z'), at('2026-12-07T00:01:00.000Z'))
+      const result = evaluate([steady('2026-12-07T00:01:00.000Z'), drainedOn], at('2026-12-07T00:01:30.000Z'), window)
+      expect(result.days).toEqual([day('2026-12-06', true, false, false), day('2026-12-07', false, false, true)])
+    })
+
+    it('drained 1 ms short of midnight holds the day; a live run that started after the day ended does not; with every run ended, nothing is provisional', () => {
+      const short = evaluate([steady('2026-12-07T00:00:00.000Z'), run('crashed', at('2026-12-06T08:00:00.000Z'), at('2026-12-07T00:00:00.000Z'), {
+        drainedThroughMs: at('2026-12-06T23:59:59.999Z'),
+      })], at('2026-12-07T00:00:30.000Z'), window)
+      expect(short.days.map((d: any) => [d.day, d.provisional, d.eligible])).toEqual([['2026-12-06', true, false], ['2026-12-07', true, false]])
+      const lateStarter = evaluate([steady('2026-12-07T00:00:00.000Z'), run('late', at('2026-12-07T00:00:10.000Z'), at('2026-12-07T00:00:10.000Z'))],
+        at('2026-12-07T00:00:30.000Z'), window)
+      expect(lateStarter.days.map((d: any) => [d.day, d.provisional, d.eligible])).toEqual([['2026-12-06', false, true], ['2026-12-07', true, false]])
+      const allEnded = evaluate([run('a', at('2026-12-06T00:00:00.000Z'), at('2026-12-06T12:00:00.000Z')),
+        run('b', at('2026-12-06T12:30:00.000Z'), at('2026-12-07T06:00:00.000Z'))], at('2026-12-07T12:00:00.000Z'), window)
+      expect(allEnded.provisionalDays).toEqual([])
+      expect(allEnded.days.map((d: any) => d.provisional)).toEqual([false, false])
     })
   })
 
