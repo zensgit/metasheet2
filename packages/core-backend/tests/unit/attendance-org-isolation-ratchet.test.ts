@@ -506,7 +506,7 @@ describe('AOI ratchet J4 (round 4): a target that is not a .js, .cjs or .mjs fil
   const requireInc = (text: string) => ({ [INC]: text, [IX]: `${indexText}\nconst aoiProbePick = require('./lib/aoi-probe.inc')\n` })
   const importInc = (text: string) => ({ [INC]: text, [ESM]: "import pick from './aoi-probe.inc'\nexport default pick\n" })
   const notCommonJs = /^AOI ratchet: plugins\/plugin-attendance\/lib\/aoi-probe\.inc does not compile as a CommonJS module under Node \(line 1\); failing closed$/
-  const notModule = (line: number) => new RegExp(`^AOI ratchet: plugins/plugin-attendance/lib/aoi-probe\\.inc does not parse as an ES module under Node \\(node --check, line ${line}\\); failing closed$`)
+  const unknownExtension = /^AOI ratchet: plugins\/plugin-attendance\/lib\/aoi-esm\.mjs:1 imports plugins\/plugin-attendance\/lib\/aoi-probe\.inc, which is not a \.js, \.cjs, \.mjs or JSON file \(Node's ES module loader refuses an unknown extension: ERR_UNKNOWN_FILE_EXTENSION\); failing closed$/
 
   it('Codex witness: a required .inc holding `const draft;` parses for TypeScript, not for Node, and fails closed', () => {
     expect(() => ratchet.analyzeText('const draft;\n', { kind: 'js', label: 'aoi-draft' })).not.toThrow()
@@ -520,19 +520,20 @@ describe('AOI ratchet J4 (round 4): a target that is not a .js, .cjs or .mjs fil
     expect(() => evaluateCommitted(requireInc('export default (req) => req.params.orgId\n'))).toThrow(notCommonJs)
   }, HEAVY)
 
-  it('an import target is checked as an ES module (node --check): `export default` passes, `const draft;` fails closed', () => {
-    expect(evaluateOverlay(importInc('export default (req) => req.params.orgId\n')).problems).toEqual([rise('lib', 'forms', 'request-org-member')])
-    expect(() => evaluateCommitted(importInc('const draft;\nexport default 1\n'))).toThrow(notModule(1))
+  it("an imported .inc fails closed whatever its text: Node's ES module loader refuses an unknown extension (format ruling, round-4 close)", () => {
+    for (const text of ['export default (req) => req.params.orgId\n', 'const draft;\nexport default 1\n']) {
+      expect(() => evaluateCommitted(importInc(text))).toThrow(unknownExtension)
+    }
   }, HEAVY)
 
-  it('a target reached both ways is checked both ways (valid sloppy script, invalid strict module)', () => {
+  it('a required .inc is CommonJS (valid sloppy script passes); imported as well, it fails closed, and no second format is checked', () => {
     const text = 'var aoiProbe = 1\ndelete aoiProbe\nmodule.exports = (req) => req.params.orgId\n'
     expect(evaluateOverlay(requireInc(text)).problems).toEqual([rise('lib', 'forms', 'request-org-member')])
-    expect(() => evaluateCommitted({ ...requireInc(text), ...importInc(text) })).toThrow(notModule(2))
+    expect(() => evaluateCommitted({ ...requireInc(text), ...importInc(text) })).toThrow(unknownExtension)
   }, HEAVY)
 })
 
-describe("AOI ratchet J4 widened (round-4 close): every scanned file compiles under Node's grammar for how it is loaded", () => {
+describe('AOI ratchet J4 widened (round-4 close): every scanned file is compiled as Node compiles it', () => {
   const PROBE = 'plugins/plugin-attendance/lib/aoi-probe-w.cjs'
   const ESM = 'plugins/plugin-attendance/lib/aoi-esm.mjs'
   const escaped = (rel: string) => rel.replace(/[.]/g, '\\.')
@@ -576,18 +577,90 @@ describe("AOI ratchet J4 widened (round-4 close): every scanned file compiles un
     expect(thrown({ [OUT]: 'const draft;\nmodule.exports = 1\n', [IX]: `${indexText}\nconst aoiOut = require('../../tools/aoi-probe/draft-w.cjs')\n` })).toMatch(notCommonJs(OUT, 1))
   }, HEAVY)
 
-  it('an import target is checked as an ES module even as a .cjs file (stricter than Node, which loads it as CommonJS); required, the same file passes', () => {
-    const OUT = 'tools/aoi-probe/sloppy-w.cjs'
-    const text = 'var aoiProbe = 1\ndelete aoiProbe\nmodule.exports = 1\n'
-    expect(evaluateOverlay({ [OUT]: text, [IX]: `${indexText}\nconst aoiSloppy = require('../../tools/aoi-probe/sloppy-w.cjs')\n` }).problems).toEqual([])
-    expect(thrown({ [OUT]: text, [ESM]: "import x from '../../../tools/aoi-probe/sloppy-w.cjs'\nexport default x\n" })).toMatch(notModule(OUT, 2))
-  }, HEAVY)
-
   it('TypeScript diagnostics are reported first; a hashbang .cjs plugin file passes, and nothing is run', () => {
     expect(thrown({ [PROBE]: 'const draft;\nconst b = ;\n' })).toMatch(/^AOI ratchet: plugins\/plugin-attendance\/lib\/aoi-probe-w\.cjs has 1 parse diagnostic\(s\), the first TS\d+ at line 2; failing closed$/)
     const marker = 'aoiJ4wProbeRan'
     expect(evaluateOverlay({ [PROBE]: `#!/usr/bin/env node\nglobalThis.${marker} = 1\nmodule.exports = (req) => req.params.orgId\n` }).problems).toEqual([rise('lib', 'forms', 'request-org-member')])
     expect((globalThis as Record<string, unknown>)[marker]).toBeUndefined()
+  }, HEAVY)
+})
+
+describe('AOI ratchet J4 format (round-4 close): each scanned file is checked in the one format Node uses for it, whatever loads it', () => {
+  const ESM = 'plugins/plugin-attendance/lib/aoi-esm.mjs'
+  const SCOPE = 'plugins/plugin-attendance/lib/aoi-esm-scope'
+  const moduleScope = { [`${SCOPE}/package.json`]: '{ "type": "module" }\n' }
+  const requireFmt = { [IX]: `${indexText}\nconst aoiFmt = require('../../tools/aoi-fmt/x.js')\n` }
+  // CommonJS compiles a top-level return (the module wrapper is a function body); an ES module does not.
+  const topLevelReturn = 'const a = 1\nreturn\n'
+  const escaped = (rel: string) => rel.replace(/[.]/g, '\\.')
+  const notCommonJs = (rel: string, line: number) => new RegExp(`^AOI ratchet: ${escaped(rel)} does not compile as a CommonJS module under Node \\(line ${line}\\); failing closed$`)
+  const notModule = (rel: string, line: number) => new RegExp(`^AOI ratchet: ${escaped(rel)} does not parse as an ES module under Node \\(node --check, line ${line}\\); failing closed$`)
+  const thrown = (overlay: Record<string, string | null>) => {
+    try {
+      evaluateCommitted(overlay)
+    } catch (error) {
+      return String((error as Error).message)
+    }
+    return 'no throw'
+  }
+
+  it('Codex counterexample 1: an imported .cjs is CommonJS, as Node loads it, so `export default 1` fails closed (the specifier percent-encoded)', () => {
+    expect(thrown({ 'plugins/plugin-attendance/lib/probe.mjs': "import '../../../tools/%70robe.cjs'\n", 'tools/probe.cjs': 'export default 1\n' })).toMatch(notCommonJs('tools/probe.cjs', 1))
+  }, HEAVY)
+
+  it('Codex counterexample 2: a tracked .js file under a package.json with "type": "module" is an ES module, so a top-level return fails closed', () => {
+    const JS = `${SCOPE}/probe.js`
+    expect(() => ratchet.analyzeText(topLevelReturn, { kind: 'js', label: JS })).not.toThrow()
+    expect(thrown({ ...moduleScope, [JS]: topLevelReturn })).toMatch(notModule(JS, 2))
+  }, HEAVY)
+
+  it('an imported .cjs is checked as CommonJS only: a sloppy-mode .cjs passes, required or imported', () => {
+    const OUT = 'tools/aoi-probe/sloppy-w.cjs'
+    const text = 'var aoiProbe = 1\ndelete aoiProbe\nmodule.exports = 1\n'
+    expect(evaluateOverlay({ [OUT]: text, [IX]: `${indexText}\nconst aoiSloppy = require('../../tools/aoi-probe/sloppy-w.cjs')\n` }).problems).toEqual([])
+    expect(evaluateOverlay({ [OUT]: text, [ESM]: "import x from '../../../tools/aoi-probe/sloppy-w.cjs'\nexport default x\n" }).problems).toEqual([])
+  }, HEAVY)
+
+  it('.js follows the nearest package.json: the plugin sets no type (CommonJS), the repository root sets "module", and a nearer one without a type is CommonJS again', () => {
+    expect(evaluateOverlay({ 'plugins/plugin-attendance/lib/aoi-probe-f.js': topLevelReturn }).problems).toEqual([])
+    expect(thrown({ ...requireFmt, 'tools/aoi-fmt/x.js': topLevelReturn })).toMatch(notModule('tools/aoi-fmt/x.js', 2))
+    expect(evaluateOverlay({ ...requireFmt, 'tools/aoi-fmt/package.json': '{ "name": "aoi-fmt" }\n', 'tools/aoi-fmt/x.js': topLevelReturn }).problems).toEqual([])
+  }, HEAVY)
+
+  it('.cjs and .mjs ignore the package type, and a package scope ends at a node_modules directory', () => {
+    expect(evaluateOverlay({ ...moduleScope, [`${SCOPE}/x.cjs`]: topLevelReturn }).problems).toEqual([])
+    expect(evaluateOverlay({ ...moduleScope, [`${SCOPE}/node_modules/dep/index.js`]: topLevelReturn }).problems).toEqual([])
+    expect(thrown({ 'plugins/plugin-attendance/lib/aoi-probe-f.mjs': topLevelReturn })).toMatch(notModule('plugins/plugin-attendance/lib/aoi-probe-f.mjs', 2))
+  }, HEAVY)
+
+  it('the format table (moduleFormat): .cjs CommonJS, .mjs module, .js by its package scope, any other extension CommonJS', () => {
+    const source = ratchet.createSource(repoRoot, {
+      ...moduleScope,
+      'tools/aoi-fmt/package.json': '{ "type": "commonjs" }\n',
+      'tools/aoi-bad/package.json': '{ not json\n',
+      'tools/aoi-null/package.json': 'null\n',
+      'tools/aoi-arr/package.json': '[]\n',
+      'tools/aoi-str/package.json': '"module"\n',
+    })
+    const table: Array<[string, string]> = [
+      [IX, 'commonjs'], [`${SCOPE}/a.cjs`, 'commonjs'], [`${SCOPE}/a.js`, 'module'], [`${SCOPE}/a.mjs`, 'module'], [`${SCOPE}/a.inc`, 'commonjs'],
+      [`${SCOPE}/node_modules/dep/a.js`, 'commonjs'], ['plugins/plugin-attendance/lib/a.js', 'commonjs'], ['tools/aoi-x/a.js', 'module'],
+      ['tools/aoi-fmt/a.js', 'commonjs'], ['tools/aoi-fmt/a.mjs', 'module'], ['tools/aoi-bad/a.cjs', 'commonjs'], ['tools/aoi-null/a.cjs', 'commonjs'],
+      ['tools/aoi-arr/a.js', 'commonjs'], ['tools/aoi-str/a.js', 'commonjs'],
+    ]
+    for (const [rel, format] of table) expect(ratchet.moduleFormat(source, rel), rel).toBe(format)
+    expect(() => ratchet.moduleFormat(source, 'tools/aoi-bad/a.js')).toThrow(/^AOI ratchet: tools\/aoi-bad\/package\.json sets the module format of tools\/aoi-bad\/a\.js and does not parse; failing closed$/)
+    expect(() => ratchet.moduleFormat(source, 'tools/aoi-null/a.js')).toThrow(/^AOI ratchet: tools\/aoi-null\/package\.json sets the module format of tools\/aoi-null\/a\.js and holds JSON null, on which Node's loaders throw a TypeError; failing closed$/)
+  })
+
+  it('a package.json that sets the format of a scanned .js file and does not parse fails closed', () => {
+    expect(thrown({ ...requireFmt, 'tools/aoi-fmt/package.json': '{ not json\n', 'tools/aoi-fmt/x.js': 'module.exports = 1\n' }))
+      .toMatch(/^AOI ratchet: tools\/aoi-fmt\/package\.json sets the module format of tools\/aoi-fmt\/x\.js and does not parse; failing closed$/)
+  }, HEAVY)
+
+  it('an extensionless import target fails closed too (stricter than Node 20, which loads it by its package scope)', () => {
+    expect(thrown({ 'tools/aoi-probe/noext': 'module.exports = 1\n', [ESM]: "import x from '../../../tools/aoi-probe/noext'\nexport default x\n" }))
+      .toMatch(/^AOI ratchet: plugins\/plugin-attendance\/lib\/aoi-esm\.mjs:1 imports tools\/aoi-probe\/noext, which is not a \.js, \.cjs, \.mjs or JSON file \(Node's ES module loader refuses an unknown extension: ERR_UNKNOWN_FILE_EXTENSION\); failing closed$/)
   }, HEAVY)
 })
 

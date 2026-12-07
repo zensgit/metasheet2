@@ -36,16 +36,26 @@
 //     `node:` (a `file:` URL is accepted in an import only), or as a `#` package import (RESOLUTION);
 //   - a relative or absolute require/import target does not resolve, by Node's rules (RESOLUTION), to a
 //     tracked file inside the repository, or resolves to a file that cannot be parsed (`.node` included);
-//   - a scanned file does not compile under Node's grammar for each way it is loaded (round-4 ruling J4,
-//     widened at the round-4 close: TypeScript's syntactic pass accepts text Node rejects, such as
-//     `const draft;` or a redeclared top-level binding), checked without running it and after the file's
-//     parse diagnostics: a tracked plugin `.js` or `.cjs` file and a require target as Node's CommonJS
-//     loader compiles it (`vm.compileFunction` with the module wrapper's parameters; `vm.Script` over
-//     `Module.wrap` text would reject a hashbang line that Node accepts and accept a `});` escaping the
-//     wrapper that Node rejects), a `.mjs` file and an import target as an ES module
-//     (`node --input-type=module --check`, the text on stdin). A `.mjs` file is never compiled as
-//     CommonJS; an imported `.cjs` file is checked as an ES module too, stricter than Node, which loads it
-//     as CommonJS. The message names the path, the grammar and the line, never Node's own text;
+//   - a scanned file does not compile in the module format Node uses for it, whatever loads it (round-4
+//     ruling J4, widened, with the format ruling of the round-4 close; TypeScript's syntactic pass accepts
+//     text Node rejects, such as `const draft;`, a redeclared top-level binding, or a top-level `return` in
+//     an ES module), checked without running it and after every file's parse diagnostics. The format
+//     (moduleFormat): `.cjs` CommonJS, `.mjs` an ES module, `.js` by the type of its package scope (the
+//     nearest package.json up from its directory, even one without a type, stopping at a `node_modules`
+//     directory and at the repository root: "module" an ES module, anything else CommonJS), any other
+//     extension CommonJS (a require target). CommonJS compiles as Node's CommonJS loader compiles it
+//     (`vm.compileFunction` with the module wrapper's parameters; `vm.Script` over `Module.wrap` text
+//     would reject a hashbang line that Node accepts and accept a `});` escaping the wrapper that Node
+//     rejects), an ES module parses under `node --input-type=module --check` (the text on stdin). Node 20
+//     loads a `.js` file of a scope without "type": "module", or a required file of another extension, as
+//     an ES module when its CommonJS compile fails on module syntax (syntax detection); such a file fails
+//     closed here (stricter than Node). The walk sees tracked package.json files, as the rest of the scan
+//     does. The message names the path, the format and the line, never Node's own text;
+//   - an import target is not a `.js`, `.cjs`, `.mjs` or JSON file: Node's ES module loader refuses an
+//     unknown extension (ERR_UNKNOWN_FILE_EXTENSION); an extensionless import target fails closed too,
+//     stricter than Node 20, which loads it by its package scope;
+//   - the package.json that sets the format of a scanned `.js` file does not parse or holds JSON null
+//     (Node fails to load the file either way);
 //   - a tracked plugin file is neither a script (`.js`, `.cjs`, `.mjs`), JSON, nor a require/import
 //     target (require it, or add it to `exclusions` with a waiver);
 //   - a tracked JSON file in the plugin does not parse;
@@ -1072,21 +1082,64 @@ function resolveTarget(source, fromRel, spec, kind) {
   return source.overlaid === false && source.root ? resolveWithNode(source, fromRel, spec) : resolveByEmulation(source, fromRel, spec)
 }
 
+/**
+ * The module format Node uses for a scanned file, whatever loads it (the format ruling of the round-4
+ * close): `.cjs` CommonJS, `.mjs` an ES module, `.js` by the type of its package scope (packageScopeType),
+ * any other extension or none CommonJS (a require target: an import of one fails closed in scanPlugin).
+ * Node 20 loads a `.js` file of a scope without "type": "module", or a required file of another
+ * extension, as an ES module when its CommonJS compile fails on module syntax (syntax detection); such a
+ * file fails closed here instead (stricter than Node).
+ */
+export function moduleFormat(source, rel) {
+  if (rel.endsWith('.cjs')) return 'commonjs'
+  if (rel.endsWith('.mjs')) return 'module'
+  if (rel.endsWith('.js')) return packageScopeType(source, rel)
+  return 'commonjs'
+}
+
+/**
+ * The type of a file's package scope as Node finds it (getPackageScopeConfig for an import,
+ * readPackageScope for a require): the nearest tracked package.json up from the file's directory, even one
+ * without a type, stopping at a node_modules directory and at the repository root. 'module' when its
+ * `type` is "module", else 'commonjs' (any other JSON value too: an array, a string). The nearest one
+ * fails closed when it does not parse or holds JSON null, as Node fails to load the file then (an import
+ * throws ERR_INVALID_PACKAGE_CONFIG or a TypeError, a require a SyntaxError or a TypeError).
+ */
+export function packageScopeType(source, rel) {
+  let dir = path.posix.dirname(rel)
+  for (;;) {
+    if (dir === 'node_modules' || dir.endsWith('/node_modules')) return 'commonjs'
+    const manifest = dir === '.' ? 'package.json' : `${dir}/package.json`
+    if (source.exists(manifest)) {
+      let parsed
+      try {
+        parsed = JSON.parse(source.readText(manifest))
+      } catch {
+        throw new Error(`AOI ratchet: ${manifest} sets the module format of ${rel} and does not parse; failing closed`)
+      }
+      if (parsed === null) throw new Error(`AOI ratchet: ${manifest} sets the module format of ${rel} and holds JSON null, on which Node's loaders throw a TypeError; failing closed`)
+      return parsed.type === 'module' ? 'module' : 'commonjs'
+    }
+    if (dir === '.') return 'commonjs'
+    dir = path.posix.dirname(dir)
+  }
+}
+
 const SYNTAX_CHECKED = new Set()
 
 /**
- * Round-4 ruling J4 (widened at the round-4 close): a scanned file must compile under Node's grammar for
- * how it is loaded, without running it. As CommonJS ('commonjs'), it compiles as Node's CommonJS loader
+ * Round-4 ruling J4 (widened at the round-4 close): a scanned file must compile in its module format
+ * (moduleFormat), without running it. As CommonJS ('commonjs'), it compiles as Node's CommonJS loader
  * compiles it: vm.compileFunction with the module wrapper's parameters, which is what the loader calls
  * (vm.Script over Module.wrap text differs from Node both ways: it rejects a hashbang line that Node
  * accepts and accepts a `});` escaping the wrapper that Node rejects). As an ES module ('module'), it parses
- * under `node --input-type=module --check`, the text on stdin. Fails closed naming the path, the grammar and
+ * under `node --input-type=module --check`, the text on stdin. Fails closed naming the path, the format and
  * the line only (Node's own message can echo source text).
  */
-function checkNodeSyntax(rel, text, grammar) {
-  const key = `${grammar}\u0000${createHash('sha256').update(text).digest('hex')}`
+function checkNodeSyntax(rel, text, format) {
+  const key = `${format}\u0000${createHash('sha256').update(text).digest('hex')}`
   if (SYNTAX_CHECKED.has(key)) return
-  if (grammar === 'commonjs') {
+  if (format === 'commonjs') {
     try {
       vm.compileFunction(text, COMMONJS_WRAPPER_PARAMETERS, { filename: rel })
     } catch (error) {
@@ -1116,8 +1169,9 @@ const SCAN_CACHE = new WeakMap()
 /**
  * The plugin scan: every tracked plugin script plus the transitive require/import targets, each with
  * its group ({rel -> group}). Throws (fail closed) on a non-literal or unresolvable target, a file that
- * does not parse, a tracked file of an unknown kind, a JSON file that does not parse, or a scanned file
- * that does not compile under Node's grammar for how it is loaded (J4, widened).
+ * does not parse, a tracked file of an unknown kind, a JSON file that does not parse, an import of a file
+ * that is not `.js`, `.cjs`, `.mjs` or JSON, or a scanned file that does not compile in the module format
+ * Node uses for it (J4, widened; moduleFormat).
  */
 export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
   const source = createSource(rootOrSource)
@@ -1134,17 +1188,6 @@ export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
   const json = new Set()
   const queue = listed.filter((rel) => SCRIPT_EXTENSION.test(rel))
   for (const rel of queue) scripts.set(rel, groupOf(rel))
-  // Round-4 ruling J4, widened at the round-4 close: the grammars each scanned file is loaded by (rel ->
-  // Set). CommonJS for a tracked plugin `.js` or `.cjs` file and for a require target; an ES module for a
-  // `.mjs` file and for an import target (`kind` 'import'), so a `.mjs` file is never compiled as
-  // CommonJS. Checked once every file has parsed, so a parse diagnostic is reported first.
-  const grammars = new Map()
-  const loadedAs = (rel, kind) => {
-    const grammar = rel.endsWith('.mjs') || kind === 'import' ? 'module' : 'commonjs'
-    if (!grammars.has(rel)) grammars.set(rel, new Set())
-    grammars.get(rel).add(grammar)
-  }
-  for (const rel of queue) loadedAs(rel, 'listed')
   const checkJson = (rel) => {
     if (json.has(rel)) return
     try {
@@ -1172,7 +1215,11 @@ export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
         continue
       }
       if (resolved.endsWith('.node')) throw new Error(`AOI ratchet: ${rel}:${line} requires a binary addon, which cannot be parsed; failing closed`)
-      loadedAs(resolved, kind)
+      // Node's ES module loader refuses an unknown extension (ERR_UNKNOWN_FILE_EXTENSION); an extensionless
+      // import, which Node 20 loads by its package scope, fails closed too.
+      if (kind === 'import' && !SCRIPT_EXTENSION.test(resolved)) {
+        throw new Error(`AOI ratchet: ${rel}:${line} imports ${resolved}, which is not a .js, .cjs, .mjs or JSON file (Node's ES module loader refuses an unknown extension: ERR_UNKNOWN_FILE_EXTENSION); failing closed`)
+      }
       if (!scripts.has(resolved)) {
         scripts.set(resolved, resolved.startsWith(`${PLUGIN_DIR}/`) ? groupOf(resolved) : 'rest')
         queue.push(resolved)
@@ -1187,10 +1234,10 @@ export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
     }
     throw new Error(`AOI ratchet: ${rel} is tracked inside the plugin but is neither a script (.js, .cjs, .mjs), JSON, nor a require/import target; require it, or add it to exclusions with a waiver; failing closed`)
   }
-  for (const rel of [...grammars.keys()].sort()) {
-    const text = source.readText(rel)
-    for (const grammar of ['commonjs', 'module']) if (grammars.get(rel).has(grammar)) checkNodeSyntax(rel, text, grammar)
-  }
+  // Round-4 ruling J4, widened, and the format ruling of the round-4 close: every scanned file compiles in
+  // the one format Node uses for it (moduleFormat), however the scan reached it; checked once every file
+  // has parsed, so a parse diagnostic is reported first.
+  for (const rel of [...scripts.keys()].sort()) checkNodeSyntax(rel, source.readText(rel), moduleFormat(source, rel))
   const result = new Map([...scripts.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
   perSource.set(key, result)
   return result
