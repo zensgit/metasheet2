@@ -6,9 +6,9 @@
  * 1. One list per person. The list is stored under a key that carries the current user's stable
  *    id (the token's subject claim), never the e-mail and never the token. With no known user
  *    nothing is read and nothing is written, so two people sharing one browser never see each
- *    other's list, and a signed-out tab records nothing. (The older multitable list,
- *    `metasheet:multitable:recent-base-opens:v1` in multitable/utils/base-local-state.ts, is one
- *    key for the whole browser. It is left exactly as it is; this module does not read it.)
+ *    other's list, and a signed-out tab records nothing. (The multitable's own recent-bases list,
+ *    multitable/utils/base-local-state.ts, is per person too and takes its id from
+ *    `readShellRecentUserId` below. Its old browser-wide key is deleted there, never read here.)
  *
  * 2. Ids only. An entry is `{ kind, id, openedAt }`, plus the sheet and view of a base (the
  *    route needs them to open it). No name, no label, no path is stored. Names and access are

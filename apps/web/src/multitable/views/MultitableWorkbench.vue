@@ -5072,7 +5072,8 @@ function rememberWorkbenchBaseOpen(baseId: string) {
   // sheet link does not always name its base, and a base picked inside the workbench does not
   // change the route. Reached when an open's context loaded and when a switch succeeded (a context
   // applied after mount is recorded in applyExternalContext). Per user
-  // and ids only (utils/shellRecentOpens.ts). (The global list above is unchanged.)
+  // and ids only (utils/shellRecentOpens.ts). (The base picker's list above is per user as well:
+  // multitable/utils/base-local-state.ts.)
   recordWorkbenchShellRecentBase()
 }
 
