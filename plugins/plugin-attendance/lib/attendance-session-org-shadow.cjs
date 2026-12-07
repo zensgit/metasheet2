@@ -1,7 +1,7 @@
 'use strict'
 
 const { AsyncLocalStorage } = require('node:async_hooks')
-const { randomUUID } = require('node:crypto')
+const { createHmac, randomBytes, randomUUID } = require('node:crypto')
 const {
   readAttendanceSessionOrgClaimV1,
   readAttendanceSessionOrgSelectorsV1,
@@ -19,41 +19,81 @@ const {
 //
 // Shadow mode, per request (memory only, no SQL on the request path):
 //   - count the request as `attempted`, then classify it into closed enums (claim, selector, today's
-//     org against the claim, the answer the session leg would give, the in-transaction row and
-//     derivation observations, commit or rollback);
+//     org against the claim, the answer enforcement would give, the in-transaction row and derivation
+//     observations, and how the transaction ended: commit, rollback, or never started);
 //   - a trivial request adds one to `trivial` and ends there. A non-trivial one is deduplicated
-//     BEFORE the concurrency cap on user x route family x day x fingerprint: a hit counts as
-//     `deduped`; a miss with the cap full counts as `dropped` and is not remembered, so a later
-//     request that day tries again; a miss under the cap counts as `started` and writes one sample
-//     in its own small transaction, off the request path, ending as `written`, `failed` or
-//     `abandoned`. A full dedupe set records new keys as `dropped` and stops remembering them;
-//     counters keep counting. A started key stays remembered whatever its ending: a failed sample
-//     is not retried the same day, since that day already fails the drop bound and a retry would
-//     add load exactly when the database is failing.
+//     BEFORE the concurrency cap on user x route family x day x fingerprint x relation (below): a hit
+//     counts as `deduped`; a miss with the cap full, or with the pool short of spare connections,
+//     counts as `dropped` and is not remembered, so a later request that day tries again; a miss under
+//     the cap counts as `started` and writes one sample in its own small transaction, off the request
+//     path, ending as `written`, `failed` or `abandoned`. A full dedupe set records new keys as
+//     `dropped` and stops remembering them; counters keep counting. A started key stays remembered
+//     whatever its ending: a failed sample is not retried the same day, since that day already fails
+//     the drop bound and a retry would add load exactly when the database is failing.
+//   - The relation is a keyed hash, kept in memory only, of the row org the request touched (when it
+//     differs from the claim) and of the Lock-11 subject (when the derivation differs or was refused).
+//     Two decisions by one approver on rows of two different orgs therefore get two samples, and the
+//     sample says, for each, whether the approver is a member of that row org. The key is random per
+//     recorder and never leaves the process, so the hash cannot be turned back into an org id; it is
+//     never written. The samples table is unique on the closed membership words instead.
 // Identities, per day x route family: attempted = trivial + deduped + dropped + started, and
 // started >= written + failed + abandoned; the difference is work still in flight, which each run
 // reports in its heartbeat.
 //
-// Counters are flushed by a separate path that never competes for a sample slot: every
-// FLUSH_INTERVAL_MS one transaction upserts the increments (count = count + delta, each carrying
-// the day it happened on) and updates this run's heartbeat. Increments and heartbeat commit
-// together; a failed flush keeps the increments in memory for the next beat. The first beat is sent
+// Pre-execute exits (decision route): an authenticated request that passes the org decision point
+// but never reaches execute() (the business-trip scope refusal, an unavailable boundary, a throw
+// before execute) is recorded once, at the handler boundary, with txn=refused_pre_txn. Unauthenticated
+// requests (401) and invalid payloads (400) exit before that point and are not recorded (ADR departure
+// 9).
+//
+// Counters are flushed by a separate path: every FLUSH_INTERVAL_MS one transaction upserts the
+// increments (count = count + delta, each carrying the day it happened on, in key order) and updates
+// this run's heartbeat. Increments and heartbeat commit together. Each non-empty batch carries a
+// per-run sequence number, and the run row keeps the last sequence applied: the increments are applied
+// only when the sequence advances, inside the heartbeat transaction. A batch whose transaction failed
+// is kept, with its sequence and its own in-flight snapshot, and retried alone at the next beat, so a
+// COMMIT that succeeded but whose acknowledgement was lost is not applied twice. The in-flight count
+// in a heartbeat is the one taken when its batch was frozen, so a sample settling during the flush
+// cannot make the heartbeat and the counters describe different instants. The first beat is sent
 // when start() is called at the end of activation (not awaited, never thrown), so a process killed
 // inside its first interval still leaves a run marker. Nothing closes a run: a run whose last beat is
 // more than three intervals old is over, and evaluateAttendanceSessionOrgShadowRunsV1 charges its
 // loss.
 //
+// Pool safety: the recorder shares the plugin's connection pool with business work, so it never waits
+// for a connection behind it. Before opening a sample or a flush transaction it reads the pool's
+// occupancy (the core's database.poolHeadroom(), no SQL) in the same synchronous step as the
+// transaction call; with a waiter queued, or fewer than POOL_RESERVE_CONNECTIONS spare connections
+// left after its own, it does not open one: a sample is counted as dropped, a beat is skipped and its
+// increments wait for the next one. Without the accessor nothing is opened at all (fail closed). Every
+// shadow transaction sets a statement timeout and a lock timeout, so a locked shadow table holds a
+// connection for at most LOCK_TIMEOUT_MS. What remains: the check is a snapshot, so a burst of more
+// than POOL_RESERVE_CONNECTIONS business checkouts arriving right after it can find one connection
+// taken by shadow work, for at most one lock timeout or one statement timeout.
+//
 // Day keys are UTC dates of the database clock. To keep SQL off the request path, the recorder keeps
-// the offset between the database clock and its own, refreshed by every heartbeat; before the first
-// heartbeat answers, the offset is zero.
+// the offset between the database clock and its own, refreshed by every heartbeat. Until the first
+// heartbeat answers the offset is unknown: requests and points reached before then are classified at
+// once, but their day (and with it dedupe and sampling) is settled only when that heartbeat answers,
+// with the measured offset. Past PENDING_CAPACITY such requests are counted without a sample
+// (dropped, or trivial), per key with their local time range. A range across the calibrated midnight
+// puts one count on the later day and the rest on the earlier one: how the count splits is
+// approximate, but that each day has at least one is exact (the earliest is on the earlier day, the
+// latest on the later). A non-trivial one is `dropped`, so both days fail the drop bound (criterion
+// 2) for that family and neither can count as clean; a trivial one moves only between two adjacent
+// days, with its `attempted` twin, so the identities still hold on each.
 //
 // In-transaction observation points (the decision and cancel adapters' row fetches, and the Lock-11
 // derivation function) only write into an AsyncLocalStorage slot that the route handler opened
 // around its execute() call. The slot holds values, not counts: a retried transaction passes the
-// point again and the last write wins. A point reached with no slot (a route not wrapped yet, or a
-// caller without an HTTP session, such as the core's cancel-round redemption) writes no sample; it
-// adds one to the `no_slot` family, keyed by point x operation kind x route variant. In shadow mode
-// the request boundary is wrapped so that every call carries that operation frame.
+// point again and the last write wins. Each transaction attempt starts by clearing the slot (shadow
+// mode wraps every adapter's prepareIdentity, which the core calls first in every attempt), so an
+// attempt that ends early, for example a replay returned before the adapter, is recorded as
+// unreached, never with a value an earlier rolled-back attempt saw. A point reached with no slot (a
+// route not wrapped yet, or a caller without an HTTP session, such as the core's cancel-round
+// redemption) writes no sample; it adds one to the `no_slot` family, keyed by point x operation kind x
+// route variant. In shadow mode the request boundary is wrapped so that every call carries that
+// operation frame.
 //
 // Values-free: counters and samples hold closed words, bucketed counts, the caller's user id
 // (samples only) and a random run id. Org ids are compared in memory and never written. Failure logs
@@ -62,7 +102,10 @@ const {
 const FLUSH_INTERVAL_MS = 60_000
 const SAMPLE_CONCURRENCY_CAP = 8
 const DEDUPE_CAPACITY = 20_000
+const PENDING_CAPACITY = 1000
 const STATEMENT_TIMEOUT_MS = 4000
+const LOCK_TIMEOUT_MS = 1000
+const POOL_RESERVE_CONNECTIONS = 2
 const SAMPLE_WATCH_MS = 5000
 const ENDED_AFTER_INTERVALS = 3
 const WARN_THROTTLE_WINDOW_MS = 15 * 60 * 1000
@@ -73,6 +116,8 @@ const RUNS_TABLE = 'attendance_session_org_shadow_runs'
 
 const ROUTE_FAMILY_NO_SLOT = 'no_slot'
 const FINGERPRINT_ALL = '*'
+const TXN_REFUSED_PRE_TXN = 'refused_pre_txn'
+const TXN_WORDS = Object.freeze(['commit', 'rollback', TXN_REFUSED_PRE_TXN])
 
 // The only org id this module names: the legacy shared org, to bucket "memberships other than it".
 const LEGACY_SHARED_ORG = 'default'
@@ -115,13 +160,21 @@ function membershipBucket(count) {
 /**
  * Pure classification. Inputs are in-memory values only; the result is a set of closed words.
  *
+ * `proposed` is the answer session-org enforcement would give (ADR §3.5 拟定状态码), decided after the
+ * in-transaction observations, in the session leg's own order: no claim -> session_org_required
+ * (403); a selector that differs from the claim -> not_found (404); a request row of another org ->
+ * not_found (404, ADR §2.2); a derived org other than the claim, or a refused derivation ->
+ * subject_check: enforcement passes the claim to Lock-11, which answers 422
+ * APPROVAL_ORG_SELECTOR_NOT_PERMITTED unless the subject is an active member of the session org (ADR
+ * §2.3); only the sample's subject_membership says which. Otherwise pass.
+ *
  * @param {{
  *   claimOrgId: string | null,
  *   selectors: { present: boolean, values: string[] },
  *   legacy?: { orgId: string | null, rejected: boolean } | null,
  *   expects?: { row: boolean, derivation: boolean } | null,
  *   slot?: { row?: { orgId: string | null } | null, derivation?: { orgId?: string | null, rejected?: string | null } | null } | null,
- *   txn?: 'commit' | 'rollback' | null,
+ *   txn?: 'commit' | 'rollback' | 'refused_pre_txn' | null,
  * }} input
  */
 function classifyAttendanceSessionOrgRequestV1(input) {
@@ -143,10 +196,6 @@ function classifyAttendanceSessionOrgRequestV1(input) {
     else legacy = input.legacy.orgId === claim ? 'equal' : 'different'
   }
 
-  let proposed = 'pass'
-  if (claim === null) proposed = 'session_org_required'
-  else if (selector === 'mismatch') proposed = 'not_found'
-
   let row = 'na'
   if (expects.row) {
     const observed = slot && slot.row ? slot.row : null
@@ -164,7 +213,12 @@ function classifyAttendanceSessionOrgRequestV1(input) {
     else derivation = observed.orgId === claim ? 'equal' : 'different'
   }
 
-  const txn = input.txn === 'commit' || input.txn === 'rollback' ? input.txn : 'na'
+  let proposed = 'pass'
+  if (claim === null) proposed = 'session_org_required'
+  else if (selector === 'mismatch' || row === 'different') proposed = 'not_found'
+  else if (derivation === 'different' || derivation.startsWith('rejected_')) proposed = 'subject_check'
+
+  const txn = TXN_WORDS.includes(input.txn) ? input.txn : 'na'
 
   const categories = { claim: claim === null ? 'absent' : 'present', selector, legacy, proposed, row, derivation, txn }
   // ADR §3.5: trivial = claim present, selector absent or equal, today's org equal to the claim,
@@ -210,10 +264,12 @@ function tallyAttendanceSessionOrgShadowCountersV1(rows) {
  * A run is over when its last heartbeat is more than ENDED_AFTER_INTERVALS flush intervals older
  * than the evaluation time. An ended run loses at most what it had not flushed. When a successor
  * run can be told apart in the data, the loss is the real gap (successor start minus the last
- * heartbeat); otherwise it is one flush interval. A successor is told apart only when no other run
- * was beating across the gap: with several processes beating at once, a restart cannot be
- * attributed, and one interval is charged. The loss belongs to the UTC day of the last heartbeat, so
- * a gap across midnight is charged to the earlier day.
+ * heartbeat); otherwise it is one flush interval. A successor is told apart only when it is the one
+ * run that started strictly after the last heartbeat and before any other (a tie on the start time,
+ * or a start in the same millisecond as the heartbeat, cannot be ordered), and no other run was
+ * beating across the gap: with several processes beating at once, a restart cannot be attributed,
+ * and one interval is charged. The loss belongs to the UTC day of the last heartbeat, so a gap
+ * across midnight is charged to the earlier day.
  *
  * @param {Array<{ runId: string, startedAtMs: number, lastFlushAtMs: number, flushIntervalMs: number }>} runs
  * @param {number} evaluatedAtMs
@@ -224,7 +280,7 @@ function evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAtMs) {
     const ended = evaluatedAtMs - run.lastFlushAtMs > ENDED_AFTER_INTERVALS * run.flushIntervalMs
     if (!ended) return { runId: run.runId, ended: false, lossMs: 0, lossDay: null, basis: 'alive' }
     const successor = identifySuccessorRun(run, sorted)
-    const lossMs = successor ? Math.max(0, successor.startedAtMs - run.lastFlushAtMs) : run.flushIntervalMs
+    const lossMs = successor ? successor.startedAtMs - run.lastFlushAtMs : run.flushIntervalMs
     return {
       runId: run.runId,
       ended: true,
@@ -242,8 +298,10 @@ function evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAtMs) {
 }
 
 function identifySuccessorRun(run, sortedRuns) {
-  const successor = sortedRuns.find((other) => other !== run && other.startedAtMs >= run.lastFlushAtMs)
-  if (!successor) return null
+  const later = sortedRuns.filter((other) => other !== run && other.startedAtMs > run.lastFlushAtMs)
+  if (later.length === 0) return null
+  const successor = later[0]
+  if (later.length > 1 && later[1].startedAtMs === successor.startedAtMs) return null
   const anotherBeating = sortedRuns.some((other) => other !== run && other !== successor
     && other.startedAtMs < successor.startedAtMs
     && other.lastFlushAtMs > run.lastFlushAtMs)
@@ -255,15 +313,21 @@ const UPSERT_COUNTERS_SQL = `INSERT INTO attendance_session_org_shadow_counters
 SELECT d.day::date, d.route_family, d.fingerprint, d.outcome, d.categories, d.count, now()
   FROM jsonb_to_recordset($1::jsonb)
     AS d(day text, route_family text, fingerprint text, outcome text, categories jsonb, count bigint)
+ ORDER BY d.day COLLATE "C", d.route_family COLLATE "C", d.fingerprint COLLATE "C", d.outcome COLLATE "C"
 ON CONFLICT (day, route_family, fingerprint, outcome)
 DO UPDATE SET count = attendance_session_org_shadow_counters.count + EXCLUDED.count, updated_at = now()`
 
+const LAST_APPLIED_SEQ_SQL = `SELECT last_applied_seq FROM attendance_session_org_shadow_runs
+ WHERE run_id = $1::uuid FOR UPDATE`
+
 const HEARTBEAT_SQL = `INSERT INTO attendance_session_org_shadow_runs
-  (run_id, started_at, last_flush_at, flush_interval_ms, flush_count, dedupe_capacity, sample_cap, samples_in_flight)
-VALUES ($1::uuid, now(), now(), $2, 1, $3, $4, $5)
+  (run_id, started_at, last_flush_at, flush_interval_ms, flush_count, dedupe_capacity, sample_cap, samples_in_flight,
+   last_applied_seq)
+VALUES ($1::uuid, now(), now(), $2, 1, $3, $4, $5, $6)
 ON CONFLICT (run_id)
 DO UPDATE SET last_flush_at = now(), flush_count = attendance_session_org_shadow_runs.flush_count + 1,
-  samples_in_flight = EXCLUDED.samples_in_flight
+  samples_in_flight = EXCLUDED.samples_in_flight,
+  last_applied_seq = GREATEST(attendance_session_org_shadow_runs.last_applied_seq, EXCLUDED.last_applied_seq)
 RETURNING (extract(epoch from now()) * 1000)::float8 AS db_now_ms`
 
 const MEMBERSHIP_SQL = 'SELECT org_id FROM user_orgs WHERE user_id = $1 AND is_active = true'
@@ -272,7 +336,10 @@ const INSERT_SAMPLE_SQL = `INSERT INTO attendance_session_org_shadow_samples
   (day, route_family, user_id, fingerprint, categories, membership_bucket, non_shared_membership_bucket,
    target_source, row_org_membership, subject_membership, run_id)
 VALUES ($1::date, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::uuid)
-ON CONFLICT (day, route_family, user_id, fingerprint) DO NOTHING`
+ON CONFLICT (day, route_family, user_id, fingerprint, row_org_membership, subject_membership) DO NOTHING`
+
+const SET_STATEMENT_TIMEOUT_SQL = `SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT_MS}ms'`
+const SET_LOCK_TIMEOUT_SQL = `SET LOCAL lock_timeout = '${LOCK_TIMEOUT_MS}ms'`
 
 function rowsOf(result) {
   if (Array.isArray(result)) return result
@@ -284,6 +351,30 @@ function orgIdsOf(result) {
   return rowsOf(result)
     .map((row) => (row ? row.org_id : null))
     .filter((orgId) => typeof orgId === 'string' && orgId.length > 0)
+}
+
+function compareCounterRows(a, b) {
+  for (const key of ['day', 'route_family', 'fingerprint', 'outcome']) {
+    if (a[key] < b[key]) return -1
+    if (a[key] > b[key]) return 1
+  }
+  return 0
+}
+
+/**
+ * Pool occupancy check, pure. True when a background transaction may take a connection now: nobody
+ * is waiting for one, and after it takes one at least POOL_RESERVE_CONNECTIONS stay free for business
+ * work (idle ones plus those the pool may still open). Anything unreadable is false.
+ *
+ * @param {{ total?: number, idle?: number, waiting?: number, max?: number | null } | null | undefined} stats
+ */
+function hasAttendanceSessionOrgShadowPoolHeadroomV1(stats) {
+  if (!stats || typeof stats !== 'object') return false
+  const { total, idle, waiting, max } = stats
+  if (![total, idle, waiting, max].every((value) => typeof value === 'number' && Number.isFinite(value))) return false
+  if (waiting > 0) return false
+  const spare = idle + Math.max(0, max - total)
+  return spare - 1 >= POOL_RESERVE_CONNECTIONS
 }
 
 /**
@@ -314,12 +405,16 @@ function buildSampleRow(job, actorOrgs, subjectOrgs) {
 class AttendanceSessionOrgShadowRecorderV1 {
   /**
    * @param {{
-   *   db: { transaction: (cb: (trx: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<unknown>) => Promise<unknown> },
+   *   db: {
+   *     transaction: (cb: (trx: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<unknown>) => Promise<unknown>,
+   *     poolHeadroom?: () => { total: number, idle: number, waiting: number, max: number | null },
+   *   },
    *   logger?: { warn?: Function },
    *   flushIntervalMs?: number,
    *   dedupeCapacity?: number,
    *   sampleCap?: number,
    *   sampleWatchMs?: number,
+   *   pendingCapacity?: number,
    *   now?: () => number,
    * }} options
    */
@@ -330,10 +425,17 @@ class AttendanceSessionOrgShadowRecorderV1 {
     this.dedupeCapacity = options.dedupeCapacity ?? DEDUPE_CAPACITY
     this.sampleCap = options.sampleCap ?? SAMPLE_CONCURRENCY_CAP
     this.sampleWatchMs = options.sampleWatchMs ?? SAMPLE_WATCH_MS
+    this.pendingCapacity = options.pendingCapacity ?? PENDING_CAPACITY
     this.now = typeof options.now === 'function' ? options.now : Date.now
     this.runId = randomUUID()
+    this.relationKey = randomBytes(32)
     this.clockOffsetMs = 0
+    this.calibrated = false
+    this.pending = []
+    this.overflow = new Map()
     this.deltas = new Map()
+    this.inDoubt = null
+    this.lastSeq = 0
     this.dedupe = new Set()
     this.dedupeDay = null
     this.inFlight = 0
@@ -348,8 +450,23 @@ class AttendanceSessionOrgShadowRecorderV1 {
     this.warnCount = 0
   }
 
+  dayKeyAt(localMs) {
+    return utcDayKey(localMs + this.clockOffsetMs)
+  }
+
   dayKeyNow() {
-    return utcDayKey(this.now() + this.clockOffsetMs)
+    return this.dayKeyAt(this.now())
+  }
+
+  /** Reads the pool occupancy through the core accessor. No SQL; anything unreadable is "no". */
+  hasPoolHeadroom() {
+    let stats = null
+    try {
+      stats = this.db && typeof this.db.poolHeadroom === 'function' ? this.db.poolHeadroom() : null
+    } catch {
+      stats = null
+    }
+    return hasAttendanceSessionOrgShadowPoolHeadroomV1(stats)
   }
 
   /** Sends the first beat now (not awaited, never thrown) and starts the flush timer. */
@@ -389,7 +506,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
   flush({ final = false } = {}) {
     if (this.flushing) return this.flushing
     if (this.stopped && !final) return Promise.resolve({ ok: false, skipped: true })
-    const work = this.runFlush()
+    const work = this.runFlush(final)
     this.flushing = work
     const clear = () => {
       if (this.flushing === work) this.flushing = null
@@ -398,35 +515,69 @@ class AttendanceSessionOrgShadowRecorderV1 {
     return work
   }
 
-  async runFlush() {
-    const pending = this.deltas
-    this.deltas = new Map()
+  async runFlush(final) {
+    const first = await this.flushOnce()
+    // A final flush that settled the pending requests (first answer) or resolved a kept batch still
+    // holds increments: one more pass sends them.
+    if (final && first.ok && this.deltas.size > 0) return this.flushOnce()
+    return first
+  }
+
+  async flushOnce() {
     try {
-      const rows = [...pending.values()].map((delta) => ({
-        day: delta.day,
-        route_family: delta.routeFamily,
-        fingerprint: delta.fingerprint,
-        outcome: delta.outcome,
-        categories: delta.categories,
-        count: delta.count,
-      }))
-      const localBefore = this.now()
+      if (!this.hasPoolHeadroom()) {
+        this.warn('flush_pool', 'Attendance session-org shadow beat skipped: no spare pool connection; increments kept for the next beat')
+        return { ok: false, skipped: 'pool' }
+      }
+      // Frozen synchronously, together: the rows, their sequence and the in-flight count. A kept
+      // batch is retried alone, unchanged; new increments wait for the beat after it.
+      let batch = this.inDoubt
+      if (!batch) {
+        const rows = [...this.deltas.values()].map((delta) => ({
+          day: delta.day,
+          route_family: delta.routeFamily,
+          fingerprint: delta.fingerprint,
+          outcome: delta.outcome,
+          categories: delta.categories,
+          count: delta.count,
+        })).sort(compareCounterRows)
+        batch = { seq: rows.length > 0 ? this.lastSeq + 1 : 0, rows, inFlight: this.inFlight }
+        if (rows.length > 0) this.lastSeq = batch.seq
+        this.deltas = new Map()
+      }
+      let localBefore = 0
       let dbNowMs = null
-      await this.db.transaction(async (trx) => {
-        await trx.query(`SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT_MS}ms'`)
-        if (rows.length > 0) await trx.query(UPSERT_COUNTERS_SQL, [JSON.stringify(rows)])
-        const beat = rowsOf(await trx.query(HEARTBEAT_SQL, [
-          this.runId, this.flushIntervalMs, this.dedupeCapacity, this.sampleCap, this.inFlight,
-        ]))
-        dbNowMs = beat.length > 0 ? Number(beat[0].db_now_ms) : null
-      })
-      if (Number.isFinite(dbNowMs)) this.clockOffsetMs = dbNowMs - Math.round((localBefore + this.now()) / 2)
+      try {
+        localBefore = this.now()
+        await this.db.transaction(async (trx) => {
+          await trx.query(SET_STATEMENT_TIMEOUT_SQL)
+          await trx.query(SET_LOCK_TIMEOUT_SQL)
+          if (batch.rows.length > 0) {
+            const applied = rowsOf(await trx.query(LAST_APPLIED_SEQ_SQL, [this.runId]))
+            const lastApplied = applied.length > 0 ? Number(applied[0].last_applied_seq) : 0
+            if (batch.seq > lastApplied) await trx.query(UPSERT_COUNTERS_SQL, [JSON.stringify(batch.rows)])
+          }
+          const beat = rowsOf(await trx.query(HEARTBEAT_SQL, [
+            this.runId, this.flushIntervalMs, this.dedupeCapacity, this.sampleCap, batch.inFlight, batch.seq,
+          ]))
+          dbNowMs = beat.length > 0 ? Number(beat[0].db_now_ms) : null
+        })
+      } catch (error) {
+        if (batch.rows.length > 0) this.inDoubt = batch
+        this.warn('flush', 'Attendance session-org shadow flush failed; increments kept for the next beat', error)
+        return { ok: false }
+      }
+      this.inDoubt = null
+      if (Number.isFinite(dbNowMs)) {
+        this.clockOffsetMs = dbNowMs - Math.round((localBefore + this.now()) / 2)
+        if (!this.calibrated) {
+          this.calibrated = true
+          this.settlePending()
+        }
+      }
       this.flushCount += 1
       return { ok: true }
     } catch (error) {
-      for (const delta of pending.values()) {
-        this.addDelta(delta.day, delta.routeFamily, delta.fingerprint, delta.outcome, delta.categories, delta.count)
-      }
       this.warn('flush', 'Attendance session-org shadow flush failed; increments kept for the next beat', error)
       return { ok: false }
     }
@@ -437,6 +588,55 @@ class AttendanceSessionOrgShadowRecorderV1 {
     const existing = this.deltas.get(key)
     if (existing) existing.count += count
     else this.deltas.set(key, { day, routeFamily, fingerprint, outcome, categories, count })
+  }
+
+  /** Before the first heartbeat answers: keep the item with its local time; the day comes later. */
+  defer(item) {
+    if (this.pending.length < this.pendingCapacity) {
+      this.pending.push(item)
+      return
+    }
+    // Over capacity: count without a sample, per key, with the local time range.
+    const counted = item.kind === 'record'
+      ? { routeFamily: item.observation.routeFamily, fingerprint: item.observation.fingerprint,
+        outcome: item.observation.trivial ? 'trivial' : 'dropped', categories: item.observation.categories, withAttempted: true }
+      : { routeFamily: item.routeFamily, fingerprint: item.fingerprint, outcome: item.outcome, categories: item.categories, withAttempted: false }
+    const key = `${counted.routeFamily}\u0000${counted.fingerprint}\u0000${counted.outcome}\u0000${counted.withAttempted}`
+    const existing = this.overflow.get(key)
+    if (existing) {
+      existing.count += 1
+      existing.minLocalMs = Math.min(existing.minLocalMs, item.localMs)
+      existing.maxLocalMs = Math.max(existing.maxLocalMs, item.localMs)
+    } else {
+      this.overflow.set(key, { ...counted, count: 1, minLocalMs: item.localMs, maxLocalMs: item.localMs })
+    }
+  }
+
+  /** The first heartbeat answered: settle what waited, in arrival order, on its calibrated day. */
+  settlePending() {
+    const pending = this.pending
+    const overflow = this.overflow
+    this.pending = []
+    this.overflow = new Map()
+    for (const item of pending) {
+      try {
+        const day = this.dayKeyAt(item.localMs)
+        if (item.kind === 'record') this.settleRecord(item.observation, day)
+        else this.addDelta(day, item.routeFamily, item.fingerprint, item.outcome, item.categories)
+      } catch (error) {
+        this.warn('observe', 'Attendance session-org shadow observation failed', error)
+      }
+    }
+    for (const entry of overflow.values()) {
+      const low = this.dayKeyAt(entry.minLocalMs)
+      const high = this.dayKeyAt(entry.maxLocalMs)
+      const shares = low === high ? [[low, entry.count]] : [[low, entry.count - 1], [high, 1]]
+      for (const [day, count] of shares) {
+        if (count <= 0) continue
+        if (entry.withAttempted) this.addDelta(day, entry.routeFamily, FINGERPRINT_ALL, 'attempted', {}, count)
+        this.addDelta(day, entry.routeFamily, entry.fingerprint, entry.outcome, entry.categories, count)
+      }
+    }
   }
 
   warn(channel, message, error) {
@@ -469,13 +669,47 @@ class AttendanceSessionOrgShadowRecorderV1 {
     }
   }
 
+  /**
+   * Runs a route handler inside a request scope. If the handler armed the scope (it passed the org
+   * decision point with an authenticated caller) and never opened a slot, the request is recorded
+   * once, here, as refused before its transaction.
+   */
+  async runRequestScope(fn) {
+    const scope = { armed: null, entered: false }
+    const outer = sessionOrgShadowStorage.getStore()
+    try {
+      return await sessionOrgShadowStorage.run({ slot: null, frame: outer ? outer.frame : null, request: scope }, fn)
+    } finally {
+      if (scope.armed && !scope.entered) {
+        try {
+          this.record({ ...scope.armed, legacy: null, slot: null, txn: TXN_REFUSED_PRE_TXN })
+        } catch (error) {
+          this.warn('observe', 'Attendance session-org shadow observation failed', error)
+        }
+      }
+    }
+  }
+
+  /** The handler passed its org decision point with an authenticated caller. Memory only. */
+  arm({ routeFamily, req, userId, expects }) {
+    try {
+      const store = sessionOrgShadowStorage.getStore()
+      if (store && store.request && !store.request.armed) {
+        store.request.armed = { routeFamily, req, userId, expects: expects || EXPECTS_NOTHING }
+      }
+    } catch (error) {
+      this.warn('observe', 'Attendance session-org shadow observation failed', error)
+    }
+  }
+
   /** Runs `fn` (the route's execute call) inside a fresh slot and records the request when it ends. */
   async runSlotted(context, fn) {
     const slot = { row: null, derivation: null }
     const outer = sessionOrgShadowStorage.getStore()
+    if (outer && outer.request) outer.request.entered = true
     let txn = 'rollback'
     try {
-      const value = await sessionOrgShadowStorage.run({ slot, frame: outer ? outer.frame : null }, fn)
+      const value = await sessionOrgShadowStorage.run({ slot, frame: outer ? outer.frame : null, request: null }, fn)
       txn = 'commit'
       return value
     } finally {
@@ -495,6 +729,19 @@ class AttendanceSessionOrgShadowRecorderV1 {
     }
   }
 
+  /** The start of one transaction attempt (adapter prepareIdentity): forget earlier attempts' values. */
+  beginAttempt() {
+    try {
+      const store = sessionOrgShadowStorage.getStore()
+      if (store && store.slot) {
+        store.slot.row = null
+        store.slot.derivation = null
+      }
+    } catch (error) {
+      this.warn('observe', 'Attendance session-org shadow observation failed', error)
+    }
+  }
+
   /** In-transaction observation point: memory only, never throws into the business transaction. */
   observePoint(point, value) {
     try {
@@ -506,27 +753,64 @@ class AttendanceSessionOrgShadowRecorderV1 {
       const frame = store && store.frame ? store.frame : null
       const operationKind = frame ? frame.operationKind : 'unframed'
       const routeVariant = frame ? frame.routeVariant : 'unframed'
-      this.addDelta(
-        this.dayKeyNow(),
-        ROUTE_FAMILY_NO_SLOT,
-        `point=${point};operation_kind=${operationKind};route_variant=${routeVariant}`,
-        'reached',
-        { point, operation_kind: operationKind, route_variant: routeVariant },
-      )
+      const item = {
+        kind: 'increment',
+        localMs: this.now(),
+        routeFamily: ROUTE_FAMILY_NO_SLOT,
+        fingerprint: `point=${point};operation_kind=${operationKind};route_variant=${routeVariant}`,
+        outcome: 'reached',
+        categories: { point, operation_kind: operationKind, route_variant: routeVariant },
+      }
+      if (!this.calibrated) {
+        this.defer(item)
+        return
+      }
+      this.addDelta(this.dayKeyAt(item.localMs), item.routeFamily, item.fingerprint, item.outcome, item.categories)
     } catch (error) {
       this.warn('observe', 'Attendance session-org shadow observation failed', error)
     }
   }
 
   record({ routeFamily, req, userId, legacy, expects, slot, txn }) {
-    // Classify first, then count: nothing below can throw, so `attempted` and the outcome it splits
-    // into are always added together.
+    // Classify first, at once (the request object is not kept); then count. Nothing below can throw,
+    // so `attempted` and the outcome it splits into are always added together.
     const claimOrgId = readAttendanceSessionOrgClaimV1(req)
     const selectors = readAttendanceSessionOrgSelectorsV1(req)
     const { categories, trivial, fingerprint } = classifyAttendanceSessionOrgRequestV1({
       claimOrgId, selectors, legacy, expects, slot, txn,
     })
-    const day = this.dayKeyNow()
+    const observation = {
+      routeFamily,
+      categories,
+      trivial,
+      fingerprint,
+      userId: typeof userId === 'string' && userId.length > 0 ? userId : null,
+      claimOrgId,
+      rowOrgId: slot && slot.row ? slot.row.orgId : null,
+      derivation: slot && slot.derivation ? { ...slot.derivation } : null,
+    }
+    const localMs = this.now()
+    if (!this.calibrated) {
+      this.defer({ kind: 'record', localMs, observation })
+      return
+    }
+    this.settleRecord(observation, this.dayKeyAt(localMs))
+  }
+
+  /** The keyed, in-memory-only hash of the orgs and subject a sample's membership words depend on. */
+  relationOf({ claimOrgId, rowOrgId, derivation }) {
+    const parts = []
+    if (typeof rowOrgId === 'string' && rowOrgId !== claimOrgId) parts.push(`row\u0000${rowOrgId}`)
+    if (claimOrgId && derivation && (derivation.rejected || derivation.orgId !== claimOrgId)
+      && typeof derivation.subjectUserId === 'string') {
+      parts.push(`subject\u0000${derivation.subjectUserId}`)
+    }
+    if (parts.length === 0) return ''
+    return createHmac('sha256', this.relationKey).update(parts.join('\u0001')).digest('base64url').slice(0, 22)
+  }
+
+  settleRecord(observation, day) {
+    const { routeFamily, categories, trivial, fingerprint, userId } = observation
     this.addDelta(day, routeFamily, FINGERPRINT_ALL, 'attempted', {})
     if (trivial) {
       this.addDelta(day, routeFamily, fingerprint, 'trivial', categories)
@@ -536,13 +820,14 @@ class AttendanceSessionOrgShadowRecorderV1 {
       this.dedupe.clear()
       this.dedupeDay = day
     }
-    const user = typeof userId === 'string' && userId.length > 0 ? userId : null
-    const dedupeKey = `${user}\u0000${routeFamily}\u0000${day}\u0000${fingerprint}`
+    const dedupeKey = `${userId}\u0000${routeFamily}\u0000${day}\u0000${fingerprint}\u0000${this.relationOf(observation)}`
     if (this.dedupe.has(dedupeKey)) {
       this.addDelta(day, routeFamily, fingerprint, 'deduped', categories)
       return
     }
-    if (user === null || this.stopped || this.dedupe.size >= this.dedupeCapacity || this.inFlight >= this.sampleCap) {
+    // The pool check and the sample's transaction call run in this same synchronous step.
+    if (userId === null || this.stopped || this.dedupe.size >= this.dedupeCapacity || this.inFlight >= this.sampleCap
+      || !this.hasPoolHeadroom()) {
       this.addDelta(day, routeFamily, fingerprint, 'dropped', categories)
       return
     }
@@ -553,10 +838,10 @@ class AttendanceSessionOrgShadowRecorderV1 {
       routeFamily,
       fingerprint,
       categories,
-      userId: user,
-      claimOrgId,
-      rowOrgId: slot && slot.row ? slot.row.orgId : null,
-      derivation: slot && slot.derivation ? slot.derivation : null,
+      userId,
+      claimOrgId: observation.claimOrgId,
+      rowOrgId: observation.rowOrgId,
+      derivation: observation.derivation,
     })
   }
 
@@ -593,7 +878,8 @@ class AttendanceSessionOrgShadowRecorderV1 {
 
   async writeSample(job) {
     await this.db.transaction(async (trx) => {
-      await trx.query(`SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT_MS}ms'`)
+      await trx.query(SET_STATEMENT_TIMEOUT_SQL)
+      await trx.query(SET_LOCK_TIMEOUT_SQL)
       const actorOrgs = orgIdsOf(await trx.query(MEMBERSHIP_SQL, [job.userId]))
       const subjectId = job.derivation && typeof job.derivation.subjectUserId === 'string'
         ? job.derivation.subjectUserId
@@ -632,6 +918,10 @@ class AttendanceSessionOrgShadowRecorderV1 {
       warnCount: this.warnCount,
       started: this.started,
       stopped: this.stopped,
+      calibrated: this.calibrated,
+      pending: this.pending.length,
+      overflow: [...this.overflow.values()].reduce((sum, entry) => sum + entry.count, 0),
+      inDoubtSeq: this.inDoubt ? this.inDoubt.seq : null,
       timerActive: this.timer !== null,
       deltas: [...this.deltas.values()].map((delta) => ({ ...delta, categories: { ...delta.categories } })),
     }
@@ -647,6 +937,21 @@ function createAttendanceSessionOrgShadowRecorderV1(options) {
 function runAttendanceSessionOrgShadowSlotV1(recorder, context, fn) {
   if (!recorder) return fn()
   return recorder.runSlotted(context, fn)
+}
+
+/**
+ * Route registration wrap around a whole handler, for pre-execute exits. With no recorder (mode off)
+ * it is exactly `fn()`.
+ */
+function runAttendanceSessionOrgShadowRequestScopeV1(recorder, fn) {
+  if (!recorder) return fn()
+  return recorder.runRequestScope(fn)
+}
+
+/** The handler's org decision point, passed by an authenticated caller. With no recorder it does nothing. */
+function armAttendanceSessionOrgShadowRequestV1(recorder, context) {
+  if (!recorder) return
+  recorder.arm(context)
 }
 
 /** A route without an in-transaction point (punch). With no recorder it does nothing. */
@@ -675,6 +980,32 @@ function observeAttendanceSessionOrgShadowDerivationV1(recorder, { orgId = null,
 }
 
 /**
+ * Shadow mode only: the request adapters handed to the core boundary, each with prepareIdentity
+ * wrapped so that it first clears the request's slot. The core calls prepareIdentity first in every
+ * transaction attempt, before its replay preflight, so the slot then holds only what the final
+ * attempt observed. With no recorder it returns the adapters object itself, unchanged.
+ */
+function wrapAttendanceRequestAdaptersForSessionOrgShadowV1(adapters, recorder) {
+  if (!adapters || !recorder) return adapters
+  const wrapped = {}
+  for (const [kind, adapter] of Object.entries(adapters)) {
+    if (!adapter || typeof adapter.prepareIdentity !== 'function') {
+      wrapped[kind] = adapter
+      continue
+    }
+    const prepareIdentity = adapter.prepareIdentity
+    wrapped[kind] = Object.freeze({
+      ...adapter,
+      prepareIdentity: function prepareIdentityAfterSessionOrgShadowAttemptReset(...args) {
+        recorder.beginAttempt()
+        return prepareIdentity.apply(adapter, args)
+      },
+    })
+  }
+  return Object.freeze(wrapped)
+}
+
+/**
  * Shadow mode only: a boundary whose execute() and executeInExternalTransaction() run inside an
  * operation frame (kind x route variant), so a point reached without a slot can be counted by both.
  * The frame keeps any slot the caller opened. With no recorder it returns the boundary itself.
@@ -687,7 +1018,7 @@ function wrapAttendanceRequestBoundaryForSessionOrgShadowV1(boundary, recorder) 
       operationKind: closedLabel(input && input.kind),
       routeVariant: closedLabel(input && input.routeVariant),
     }
-    return sessionOrgShadowStorage.run({ slot: outer ? outer.slot : null, frame }, () => method.call(boundary, input))
+    return sessionOrgShadowStorage.run({ slot: outer ? outer.slot : null, frame, request: null }, () => method.call(boundary, input))
   }
   const wrapped = { ...boundary }
   if (typeof boundary.execute === 'function') wrapped.execute = framed(boundary.execute)
@@ -706,7 +1037,10 @@ module.exports = {
   FLUSH_INTERVAL_MS,
   SAMPLE_CONCURRENCY_CAP,
   DEDUPE_CAPACITY,
+  PENDING_CAPACITY,
   STATEMENT_TIMEOUT_MS,
+  LOCK_TIMEOUT_MS,
+  POOL_RESERVE_CONNECTIONS,
   SAMPLE_WATCH_MS,
   ENDED_AFTER_INTERVALS,
   WARN_THROTTLE_WINDOW_MS,
@@ -715,6 +1049,7 @@ module.exports = {
   RUNS_TABLE,
   ROUTE_FAMILY_NO_SLOT,
   FINGERPRINT_ALL,
+  TXN_REFUSED_PRE_TXN,
   OUTCOMES,
   CATEGORY_ORDER,
   EXPECTS_ROW,
@@ -722,19 +1057,26 @@ module.exports = {
   EXPECTS_ROW_AND_DERIVATION,
   EXPECTS_NOTHING,
   UPSERT_COUNTERS_SQL,
+  LAST_APPLIED_SEQ_SQL,
   HEARTBEAT_SQL,
   MEMBERSHIP_SQL,
   INSERT_SAMPLE_SQL,
+  SET_STATEMENT_TIMEOUT_SQL,
+  SET_LOCK_TIMEOUT_SQL,
   utcDayKey,
   classifyAttendanceSessionOrgRequestV1,
   tallyAttendanceSessionOrgShadowCountersV1,
   evaluateAttendanceSessionOrgShadowRunsV1,
+  hasAttendanceSessionOrgShadowPoolHeadroomV1,
   buildSampleRow,
   createAttendanceSessionOrgShadowRecorderV1,
   runAttendanceSessionOrgShadowSlotV1,
+  runAttendanceSessionOrgShadowRequestScopeV1,
+  armAttendanceSessionOrgShadowRequestV1,
   observeAttendanceSessionOrgShadowRouteV1,
   observeAttendanceSessionOrgShadowRowV1,
   observeAttendanceSessionOrgShadowDerivationV1,
+  wrapAttendanceRequestAdaptersForSessionOrgShadowV1,
   wrapAttendanceRequestBoundaryForSessionOrgShadowV1,
   getActiveSessionOrgShadowRecordersForTestingV1,
 }

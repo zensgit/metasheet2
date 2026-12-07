@@ -1216,11 +1216,28 @@ export interface DatabaseModel {
 }
 
 /**
+ * Occupancy of the pool behind `query` and `transaction`, read without SQL. `max` is null when the
+ * driver does not expose it.
+ */
+export interface DatabasePoolHeadroom {
+  total: number
+  idle: number
+  waiting: number
+  max: number | null
+}
+
+/**
  * 数据库API
  */
 export interface DatabaseAPI {
   query(sql: string, params?: unknown[]): Promise<DatabaseQueryResult>
   transaction<T>(callback: (trx: DatabaseTransaction) => Promise<T>): Promise<T>
+  /**
+   * Read-only pool occupancy for best-effort background work that must not take a connection
+   * business work is waiting for (attendance org isolation shadow v2). Optional: hosts without a
+   * pool may omit it, and callers must then treat headroom as unknown.
+   */
+  poolHeadroom?(): DatabasePoolHeadroom
   model(name: string): DatabaseModel
 }
 

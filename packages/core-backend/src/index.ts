@@ -973,6 +973,23 @@ export class MetaSheetServer {
             return callback(trx)
           })
         },
+        // Read-only occupancy of the same main pool, no SQL (attendance org isolation AOI-0: the
+        // shadow recorder opens a background transaction only when no request is waiting for a
+        // connection and spare ones remain).
+        poolHeadroom: (): import('./types/plugin').DatabasePoolHeadroom => {
+          const pool = poolManager.get().getInternalPool() as unknown as {
+            totalCount?: number
+            idleCount?: number
+            waitingCount?: number
+            options?: { max?: unknown }
+          }
+          return {
+            total: pool.totalCount ?? 0,
+            idle: pool.idleCount ?? 0,
+            waiting: pool.waitingCount ?? 0,
+            max: typeof pool.options?.max === 'number' ? pool.options.max : null,
+          }
+        },
         model: (_name: string): import('./types/plugin').DatabaseModel => ({
           find: async () => [],
           findOne: async () => null,

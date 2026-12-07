@@ -1,0 +1,1165 @@
+{
+ "routeCount": 220,
+ "boundaryRegisteredUnchanged": true,
+ "statements": [
+  {
+   "phase": "activate",
+   "scope": "bare",
+   "sql": "SELECT value FROM system_configs WHERE key = $1",
+   "params": [
+    "attendance.settings"
+   ]
+  },
+  {
+   "phase": "punch: no selector, no claim",
+   "scope": "bare",
+   "sql": "SELECT occurred_at, event_type FROM attendance_events WHERE user_id = $1 AND org_id = $2 ORDER BY occurred_at DESC LIMIT 1",
+   "params": [
+    "requester-1",
+    "default"
+   ]
+  },
+  {
+   "phase": "punch: no selector, no claim",
+   "scope": "txn#1",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "punch: no selector, no claim",
+   "scope": "txn#1",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "default",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "punch: no selector, no claim",
+   "scope": "txn#1",
+   "sql": "SELECT c.* FROM attendance_timezone_context_companions c JOIN attendance_records r ON r.id=c.record_id AND r.org_id=c.org_id WHERE c.org_id=$1 AND c.user_id=$2 AND r.visibility_state='active' AND c.frame_snapshot->'identity'->>'source'='legacy_repair' AND r.last_out_at IS NULL AND c.attribution_start_at <= $3 AND $3 <= CASE WHEN $4='check_in' THEN c.absolute_end_at ELSE c.attribution_end_at END",
+   "params": [
+    "default",
+    "requester-1",
+    "<iso>",
+    "check_in"
+   ]
+  },
+  {
+   "phase": "punch: no selector, no claim",
+   "scope": "txn#1",
+   "sql": "SELECT enabled, version FROM attendance_timezone_policies WHERE org_id = $1",
+   "params": [
+    "default"
+   ]
+  },
+  {
+   "phase": "punch: no selector, no claim",
+   "scope": "txn#1",
+   "sql": "SELECT id, timezone, timezone_version FROM attendance_rules WHERE org_id = $1 AND is_default = true",
+   "params": [
+    "default"
+   ]
+  },
+  {
+   "phase": "punch: no selector, no claim",
+   "scope": "txn#1",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "punch: no selector, claim",
+   "scope": "bare",
+   "sql": "SELECT occurred_at, event_type FROM attendance_events WHERE user_id = $1 AND org_id = $2 ORDER BY occurred_at DESC LIMIT 1",
+   "params": [
+    "requester-1",
+    "default"
+   ]
+  },
+  {
+   "phase": "punch: no selector, claim",
+   "scope": "txn#2",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "punch: no selector, claim",
+   "scope": "txn#2",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "default",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "punch: no selector, claim",
+   "scope": "txn#2",
+   "sql": "SELECT c.* FROM attendance_timezone_context_companions c JOIN attendance_records r ON r.id=c.record_id AND r.org_id=c.org_id WHERE c.org_id=$1 AND c.user_id=$2 AND r.visibility_state='active' AND c.frame_snapshot->'identity'->>'source'='legacy_repair' AND r.last_out_at IS NULL AND c.attribution_start_at <= $3 AND $3 <= CASE WHEN $4='check_in' THEN c.absolute_end_at ELSE c.attribution_end_at END",
+   "params": [
+    "default",
+    "requester-1",
+    "<iso>",
+    "check_in"
+   ]
+  },
+  {
+   "phase": "punch: no selector, claim",
+   "scope": "txn#2",
+   "sql": "SELECT enabled, version FROM attendance_timezone_policies WHERE org_id = $1",
+   "params": [
+    "default"
+   ]
+  },
+  {
+   "phase": "punch: no selector, claim",
+   "scope": "txn#2",
+   "sql": "SELECT id, timezone, timezone_version FROM attendance_rules WHERE org_id = $1 AND is_default = true",
+   "params": [
+    "default"
+   ]
+  },
+  {
+   "phase": "punch: no selector, claim",
+   "scope": "txn#2",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "punch: member selector",
+   "scope": "bare",
+   "sql": "SELECT org_id FROM user_orgs WHERE user_id = $1 AND is_active = true",
+   "params": [
+    "requester-1"
+   ]
+  },
+  {
+   "phase": "punch: member selector",
+   "scope": "bare",
+   "sql": "SELECT occurred_at, event_type FROM attendance_events WHERE user_id = $1 AND org_id = $2 ORDER BY occurred_at DESC LIMIT 1",
+   "params": [
+    "requester-1",
+    "org-member"
+   ]
+  },
+  {
+   "phase": "punch: member selector",
+   "scope": "txn#3",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "punch: member selector",
+   "scope": "txn#3",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "org-member",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "punch: member selector",
+   "scope": "txn#3",
+   "sql": "SELECT c.* FROM attendance_timezone_context_companions c JOIN attendance_records r ON r.id=c.record_id AND r.org_id=c.org_id WHERE c.org_id=$1 AND c.user_id=$2 AND r.visibility_state='active' AND c.frame_snapshot->'identity'->>'source'='legacy_repair' AND r.last_out_at IS NULL AND c.attribution_start_at <= $3 AND $3 <= CASE WHEN $4='check_in' THEN c.absolute_end_at ELSE c.attribution_end_at END",
+   "params": [
+    "org-member",
+    "requester-1",
+    "<iso>",
+    "check_in"
+   ]
+  },
+  {
+   "phase": "punch: member selector",
+   "scope": "txn#3",
+   "sql": "SELECT enabled, version FROM attendance_timezone_policies WHERE org_id = $1",
+   "params": [
+    "org-member"
+   ]
+  },
+  {
+   "phase": "punch: member selector",
+   "scope": "txn#3",
+   "sql": "SELECT id, timezone, timezone_version FROM attendance_rules WHERE org_id = $1 AND is_default = true",
+   "params": [
+    "org-member"
+   ]
+  },
+  {
+   "phase": "punch: member selector",
+   "scope": "txn#3",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "punch: non-member selector",
+   "scope": "bare",
+   "sql": "SELECT org_id FROM user_orgs WHERE user_id = $1 AND is_active = true",
+   "params": [
+    "requester-1"
+   ]
+  },
+  {
+   "phase": "punch: blank selector + header",
+   "scope": "bare",
+   "sql": "SELECT org_id FROM user_orgs WHERE user_id = $1 AND is_active = true",
+   "params": [
+    "requester-1"
+   ]
+  },
+  {
+   "phase": "punch: blank selector + header",
+   "scope": "bare",
+   "sql": "SELECT occurred_at, event_type FROM attendance_events WHERE user_id = $1 AND org_id = $2 ORDER BY occurred_at DESC LIMIT 1",
+   "params": [
+    "requester-1",
+    "org-member"
+   ]
+  },
+  {
+   "phase": "punch: blank selector + header",
+   "scope": "txn#4",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "punch: blank selector + header",
+   "scope": "txn#4",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "org-member",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "punch: blank selector + header",
+   "scope": "txn#4",
+   "sql": "SELECT c.* FROM attendance_timezone_context_companions c JOIN attendance_records r ON r.id=c.record_id AND r.org_id=c.org_id WHERE c.org_id=$1 AND c.user_id=$2 AND r.visibility_state='active' AND c.frame_snapshot->'identity'->>'source'='legacy_repair' AND r.last_out_at IS NULL AND c.attribution_start_at <= $3 AND $3 <= CASE WHEN $4='check_in' THEN c.absolute_end_at ELSE c.attribution_end_at END",
+   "params": [
+    "org-member",
+    "requester-1",
+    "<iso>",
+    "check_in"
+   ]
+  },
+  {
+   "phase": "punch: blank selector + header",
+   "scope": "txn#4",
+   "sql": "SELECT enabled, version FROM attendance_timezone_policies WHERE org_id = $1",
+   "params": [
+    "org-member"
+   ]
+  },
+  {
+   "phase": "punch: blank selector + header",
+   "scope": "txn#4",
+   "sql": "SELECT id, timezone, timezone_version FROM attendance_rules WHERE org_id = $1 AND is_default = true",
+   "params": [
+    "org-member"
+   ]
+  },
+  {
+   "phase": "punch: blank selector + header",
+   "scope": "txn#4",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "bare",
+   "sql": "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "<adapter request_decision.prepareIdentity>"
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "SELECT id, org_id, user_id, approval_instance_id, request_type FROM attendance_requests WHERE id = $1::uuid LIMIT 1",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "SELECT EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin' ) AS platform_admin FROM users u WHERE u.id = $1 AND u.is_active = TRUE AND COALESCE(u.activation_status, 'activated') = 'activated'",
+   "params": [
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "<adapter request_decision.prepareFreshTimezoneContext>"
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "SELECT user_id,work_date::text,request_type,metadata,requested_in_at,requested_out_at FROM attendance_requests WHERE id=$1 AND org_id=$2",
+   "params": [
+    "<uuid>",
+    "org-b"
+   ]
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "org-b",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "SELECT c.* FROM attendance_timezone_context_companions c JOIN attendance_records r ON r.id=c.record_id AND r.org_id=c.org_id WHERE c.org_id=$1 AND c.user_id=$2 AND c.work_date=$3 AND r.visibility_state='active'",
+   "params": [
+    "org-b",
+    "requester-1",
+    "2026-12-01"
+   ]
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "<adapter request_decision.prepare>"
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "SELECT * FROM attendance_requests WHERE id = $1::uuid",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "SELECT * FROM approval_instances WHERE id = $1",
+   "params": [
+    "approval-1"
+   ]
+  },
+  {
+   "phase": "approve: claim differs from row org",
+   "scope": "txn#5",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "bare",
+   "sql": "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "<adapter request_decision.prepareIdentity>"
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "SELECT id, org_id, user_id, approval_instance_id, request_type FROM attendance_requests WHERE id = $1::uuid LIMIT 1",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "SELECT EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin' ) AS platform_admin FROM users u WHERE u.id = $1 AND u.is_active = TRUE AND COALESCE(u.activation_status, 'activated') = 'activated'",
+   "params": [
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "<adapter request_decision.prepareFreshTimezoneContext>"
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "SELECT user_id,work_date::text,request_type,metadata,requested_in_at,requested_out_at FROM attendance_requests WHERE id=$1 AND org_id=$2",
+   "params": [
+    "<uuid>",
+    "org-b"
+   ]
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "org-b",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "SELECT c.* FROM attendance_timezone_context_companions c JOIN attendance_records r ON r.id=c.record_id AND r.org_id=c.org_id WHERE c.org_id=$1 AND c.user_id=$2 AND c.work_date=$3 AND r.visibility_state='active'",
+   "params": [
+    "org-b",
+    "requester-1",
+    "2026-12-01"
+   ]
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "<adapter request_decision.prepare>"
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "SELECT * FROM attendance_requests WHERE id = $1::uuid",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "SELECT * FROM approval_instances WHERE id = $1",
+   "params": [
+    "approval-1"
+   ]
+  },
+  {
+   "phase": "approve: no claim",
+   "scope": "txn#6",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "bare",
+   "sql": "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "<adapter request_decision.prepareIdentity>"
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "SELECT id, org_id, user_id, approval_instance_id, request_type FROM attendance_requests WHERE id = $1::uuid LIMIT 1",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "SELECT EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin' ) AS platform_admin FROM users u WHERE u.id = $1 AND u.is_active = TRUE AND COALESCE(u.activation_status, 'activated') = 'activated'",
+   "params": [
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "<adapter request_decision.prepareFreshTimezoneContext>"
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "SELECT user_id,work_date::text,request_type,metadata,requested_in_at,requested_out_at FROM attendance_requests WHERE id=$1 AND org_id=$2",
+   "params": [
+    "<uuid>",
+    "org-b"
+   ]
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "org-b",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "SELECT c.* FROM attendance_timezone_context_companions c JOIN attendance_records r ON r.id=c.record_id AND r.org_id=c.org_id WHERE c.org_id=$1 AND c.user_id=$2 AND c.work_date=$3 AND r.visibility_state='active'",
+   "params": [
+    "org-b",
+    "requester-1",
+    "2026-12-01"
+   ]
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "<adapter request_decision.prepare>"
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "SELECT * FROM attendance_requests WHERE id = $1::uuid",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "SELECT * FROM approval_instances WHERE id = $1",
+   "params": [
+    "approval-1"
+   ]
+  },
+  {
+   "phase": "reject: claim differs from row org",
+   "scope": "txn#7",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "create: no selector, claim",
+   "scope": "txn#8",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "create: no selector, claim",
+   "scope": "txn#8",
+   "sql": "<adapter request_create.prepareIdentity>"
+  },
+  {
+   "phase": "create: no selector, claim",
+   "scope": "bare",
+   "sql": "<derive>",
+   "params": [
+    "requester-1",
+    null
+   ]
+  },
+  {
+   "phase": "create: no selector, claim",
+   "scope": "txn#8",
+   "sql": "<adapter request_create.prepareFreshTimezoneContext>"
+  },
+  {
+   "phase": "create: no selector, claim",
+   "scope": "bare",
+   "sql": "<derive>",
+   "params": [
+    "requester-1",
+    null
+   ]
+  },
+  {
+   "phase": "create: no selector, claim",
+   "scope": "txn#8",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "org-member",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "create: no selector, claim",
+   "scope": "txn#8",
+   "sql": "SELECT name, role FROM users WHERE id = $1",
+   "params": [
+    "requester-1"
+   ]
+  },
+  {
+   "phase": "create: no selector, claim",
+   "scope": "txn#8",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "create: member selector",
+   "scope": "txn#9",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "create: member selector",
+   "scope": "txn#9",
+   "sql": "<adapter request_create.prepareIdentity>"
+  },
+  {
+   "phase": "create: member selector",
+   "scope": "bare",
+   "sql": "<derive>",
+   "params": [
+    "requester-1",
+    "org-member"
+   ]
+  },
+  {
+   "phase": "create: member selector",
+   "scope": "txn#9",
+   "sql": "<adapter request_create.prepareFreshTimezoneContext>"
+  },
+  {
+   "phase": "create: member selector",
+   "scope": "bare",
+   "sql": "<derive>",
+   "params": [
+    "requester-1",
+    "org-member"
+   ]
+  },
+  {
+   "phase": "create: member selector",
+   "scope": "txn#9",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "org-member",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "create: member selector",
+   "scope": "txn#9",
+   "sql": "SELECT name, role FROM users WHERE id = $1",
+   "params": [
+    "requester-1"
+   ]
+  },
+  {
+   "phase": "create: member selector",
+   "scope": "txn#9",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "create: refused selector",
+   "scope": "txn#10",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "create: refused selector",
+   "scope": "txn#10",
+   "sql": "<adapter request_create.prepareIdentity>"
+  },
+  {
+   "phase": "create: refused selector",
+   "scope": "bare",
+   "sql": "<derive>",
+   "params": [
+    "requester-1",
+    "org-other"
+   ]
+  },
+  {
+   "phase": "create: refused selector",
+   "scope": "txn#10",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "bare",
+   "sql": "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "<adapter request_cancel.prepareIdentity>"
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "SELECT id, org_id, user_id, approval_instance_id, request_type FROM attendance_requests WHERE id = $1::uuid LIMIT 1",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "<adapter request_cancel.prepareFreshTimezoneContext>"
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "SELECT user_id,work_date::text,request_type,metadata,requested_in_at,requested_out_at FROM attendance_requests WHERE id=$1 AND org_id=$2",
+   "params": [
+    "<uuid>",
+    "org-b"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "org-b",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "SELECT c.* FROM attendance_timezone_context_companions c JOIN attendance_records r ON r.id=c.record_id AND r.org_id=c.org_id WHERE c.org_id=$1 AND c.user_id=$2 AND c.work_date=$3 AND r.visibility_state='active'",
+   "params": [
+    "org-b",
+    "requester-1",
+    "2026-12-01"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "<adapter request_cancel.prepare>"
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "SELECT * FROM attendance_requests WHERE id = $1::uuid",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "SELECT version, payload_fingerprint FROM attendance_request_calculation_snapshots WHERE org_id = $1 AND request_id = $2::uuid ORDER BY version DESC LIMIT 1",
+   "params": [
+    "org-b",
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "SELECT * FROM approval_instances WHERE id = $1",
+   "params": [
+    "approval-1"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "SELECT id, org_id, user_id, approval_instance_id, request_type FROM attendance_requests WHERE id = $1::uuid LIMIT 1",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "<adapter request_cancel.execute>"
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "SELECT * FROM approval_instances WHERE id = $1 FOR UPDATE",
+   "params": [
+    "approval-1"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "SELECT * FROM attendance_requests WHERE id = $1::uuid FOR UPDATE",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "SELECT version, payload_fingerprint FROM attendance_request_calculation_snapshots WHERE org_id = $1 AND request_id = $2::uuid ORDER BY version DESC LIMIT 1 FOR UPDATE",
+   "params": [
+    "org-b",
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "UPDATE approval_instances SET status = $1, version = $2, updated_at = now() WHERE id = $3 AND version = $4 AND status = $5 RETURNING id",
+   "params": [
+    "cancelled",
+    2,
+    "approval-1",
+    1,
+    "pending"
+   ]
+  },
+  {
+   "phase": "cancel: own request",
+   "scope": "txn#11",
+   "sql": "<rollback>"
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "bare",
+   "sql": "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "<begin>"
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "<adapter request_cancel.prepareIdentity>"
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT id, org_id, user_id, approval_instance_id, request_type FROM attendance_requests WHERE id = $1::uuid LIMIT 1",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin' ) AS platform_admin FROM users u WHERE u.id = $1 AND u.is_active = TRUE AND COALESCE(u.activation_status, 'activated') = 'activated'",
+   "params": [
+    "approver-1"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "<adapter request_cancel.prepareFreshTimezoneContext>"
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT user_id,work_date::text,request_type,metadata,requested_in_at,requested_out_at FROM attendance_requests WHERE id=$1 AND org_id=$2",
+   "params": [
+    "<uuid>",
+    "org-b"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "<port acquireTimezoneRuntimeLocks>",
+   "params": {
+    "orgId": "org-b",
+    "userId": "requester-1",
+    "mode": "shared"
+   }
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT c.* FROM attendance_timezone_context_companions c JOIN attendance_records r ON r.id=c.record_id AND r.org_id=c.org_id WHERE c.org_id=$1 AND c.user_id=$2 AND c.work_date=$3 AND r.visibility_state='active'",
+   "params": [
+    "org-b",
+    "requester-1",
+    "2026-12-01"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "<adapter request_cancel.prepare>"
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT * FROM attendance_requests WHERE id = $1::uuid",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT version, payload_fingerprint FROM attendance_request_calculation_snapshots WHERE org_id = $1 AND request_id = $2::uuid ORDER BY version DESC LIMIT 1",
+   "params": [
+    "org-b",
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT * FROM approval_instances WHERE id = $1",
+   "params": [
+    "approval-1"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT id, org_id, user_id, approval_instance_id, request_type FROM attendance_requests WHERE id = $1::uuid LIMIT 1",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "<adapter request_cancel.execute>"
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT * FROM approval_instances WHERE id = $1 FOR UPDATE",
+   "params": [
+    "approval-1"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT * FROM attendance_requests WHERE id = $1::uuid FOR UPDATE",
+   "params": [
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "SELECT version, payload_fingerprint FROM attendance_request_calculation_snapshots WHERE org_id = $1 AND request_id = $2::uuid ORDER BY version DESC LIMIT 1 FOR UPDATE",
+   "params": [
+    "org-b",
+    "<uuid>"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "UPDATE approval_instances SET status = $1, version = $2, updated_at = now() WHERE id = $3 AND version = $4 AND status = $5 RETURNING id",
+   "params": [
+    "cancelled",
+    2,
+    "approval-1",
+    1,
+    "pending"
+   ]
+  },
+  {
+   "phase": "cancel: other user",
+   "scope": "txn#12",
+   "sql": "<rollback>"
+  }
+ ],
+ "results": [
+  {
+   "label": "punch: no selector, no claim",
+   "status": 422,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED",
+     "message": "ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "punch: no selector, claim",
+   "status": 422,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED",
+     "message": "ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "punch: member selector",
+   "status": 422,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED",
+     "message": "ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "punch: non-member selector",
+   "status": 403,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "ATTENDANCE_PUNCH_ORG_NOT_PERMITTED"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "punch: blank selector + header",
+   "status": 422,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED",
+     "message": "ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "approve: claim differs from row org",
+   "status": 409,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "APPROVAL_FLOW_STATE_CONFLICT",
+     "message": "Locked approval step does not match the frozen request flow state"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "approve: no claim",
+   "status": 409,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "APPROVAL_FLOW_STATE_CONFLICT",
+     "message": "Locked approval step does not match the frozen request flow state"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "reject: claim differs from row org",
+   "status": 409,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "APPROVAL_FLOW_STATE_CONFLICT",
+     "message": "Locked approval step does not match the frozen request flow state"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "reject: missing comment",
+   "status": 400,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "VALIDATION_ERROR",
+     "message": "Rejection comment is required",
+     "details": [
+      {
+       "field": "comment",
+       "message": "Required when rejecting an attendance request"
+      }
+     ]
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "approve: no principal",
+   "status": 401,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "UNAUTHORIZED",
+     "message": "User ID not found"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "create: no selector, claim",
+   "status": 503,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "ATTENDANCE_TIMEZONE_SCOPE_SOURCE_UNAVAILABLE",
+     "message": "ATTENDANCE_TIMEZONE_SCOPE_SOURCE_UNAVAILABLE"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "create: member selector",
+   "status": 503,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "ATTENDANCE_TIMEZONE_SCOPE_SOURCE_UNAVAILABLE",
+     "message": "ATTENDANCE_TIMEZONE_SCOPE_SOURCE_UNAVAILABLE"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "create: refused selector",
+   "status": 422,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "APPROVAL_ORG_SELECTOR_NOT_PERMITTED",
+     "message": "The named organization is not permitted for this request"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "cancel: own request",
+   "status": 409,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "REQUEST_STATE_CONFLICT",
+     "message": "Approval changed during cancellation"
+    }
+   },
+   "thrown": null
+  },
+  {
+   "label": "cancel: other user",
+   "status": 409,
+   "body": {
+    "ok": false,
+    "error": {
+     "code": "REQUEST_STATE_CONFLICT",
+     "message": "Approval changed during cancellation"
+    }
+   },
+   "thrown": null
+  }
+ ]
+}

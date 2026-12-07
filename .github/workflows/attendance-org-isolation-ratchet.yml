@@ -4,7 +4,10 @@ name: Attendance org isolation ratchet
 # test (packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts) pins every cell to
 # the source; this job measures HEAD against the pin file at the merge base, so raising a pin in the
 # same change is red too unless the pin file carries a reviewed waiver for exactly that change.
-# It needs full history to find the merge base and fails closed when it cannot.
+# seal.goes never rises, and a new seal.stays entry needs a source-anchored seal waiver.
+# It needs full history to find the merge base and fails closed when it cannot (a shallow clone or
+# any git error reading the base pin file); only a base with neither the pin file nor the script
+# bootstraps. Regenerate pins with: node scripts/ops/attendance-org-isolation-ratchet.mjs pin
 
 on:
   pull_request:
@@ -13,6 +16,7 @@ on:
       - 'packages/core-backend/src/**'
       - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.pins.json'
       - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts'
+      - 'packages/core-backend/tests/fixtures/attendance-org-isolation-ratchet/**'
       - 'scripts/ops/attendance-org-isolation-ratchet.mjs'
       - '.github/workflows/attendance-org-isolation-ratchet.yml'
   merge_group:
@@ -23,6 +27,7 @@ on:
       - 'packages/core-backend/src/**'
       - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.pins.json'
       - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts'
+      - 'packages/core-backend/tests/fixtures/attendance-org-isolation-ratchet/**'
       - 'scripts/ops/attendance-org-isolation-ratchet.mjs'
       - '.github/workflows/attendance-org-isolation-ratchet.yml'
 

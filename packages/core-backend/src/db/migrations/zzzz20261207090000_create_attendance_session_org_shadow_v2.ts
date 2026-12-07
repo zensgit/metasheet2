@@ -9,10 +9,14 @@ import { sql } from 'kysely'
  * - counters: the evidence for "clean". One row per UTC day x route family x closed-category
  *   fingerprint x outcome; `count` only ever grows by the flushed increment.
  * - samples: written only for non-trivial requests, at most one per day x route family x user x
- *   fingerprint (the unique index backs the writer's ON CONFLICT DO NOTHING). Bucketed membership
- *   counts and closed words only: no org id is stored anywhere in these tables.
+ *   fingerprint x membership relation (row_org_membership, subject_membership: closed words; the
+ *   unique index backs the writer's ON CONFLICT DO NOTHING, on exactly these columns). Bucketed
+ *   membership counts and closed words only: no org id is stored anywhere in these tables.
  * - runs: one heartbeat marker per activation in shadow mode. Nothing closes a run; a run whose last
- *   beat is more than three flush intervals old has ended.
+ *   beat is more than three flush intervals old has ended. `last_applied_seq` is the sequence of the
+ *   last counter batch this run applied: a batch is applied only when its sequence is higher, in the
+ *   heartbeat transaction, so a batch replayed after a lost COMMIT acknowledgement is not counted
+ *   twice.
  *
  * The plugin activates whether or not these tables exist: in mode off it never touches them, and in
  * shadow mode a failed write is one throttled, values-free log line. The old
@@ -67,7 +71,8 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   `.execute(db)
   await sql`
     CREATE UNIQUE INDEX IF NOT EXISTS attendance_session_org_shadow_samples_identity_uq
-      ON attendance_session_org_shadow_samples (day, route_family, user_id, fingerprint)
+      ON attendance_session_org_shadow_samples
+        (day, route_family, user_id, fingerprint, row_org_membership, subject_membership)
   `.execute(db)
   await sql`
     CREATE INDEX IF NOT EXISTS attendance_session_org_shadow_samples_created_at_idx
@@ -84,7 +89,9 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       dedupe_capacity integer NOT NULL,
       sample_cap integer NOT NULL,
       samples_in_flight integer NOT NULL DEFAULT 0,
-      CONSTRAINT attendance_session_org_shadow_runs_interval_check CHECK (flush_interval_ms > 0)
+      last_applied_seq bigint NOT NULL DEFAULT 0,
+      CONSTRAINT attendance_session_org_shadow_runs_interval_check CHECK (flush_interval_ms > 0),
+      CONSTRAINT attendance_session_org_shadow_runs_seq_check CHECK (last_applied_seq >= 0)
     )
   `.execute(db)
 }

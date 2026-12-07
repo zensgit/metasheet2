@@ -7,9 +7,13 @@
  *     a decision whose request row belongs to another org than the session org is counted once when
  *     it commits and once when it rolls back;
  *   - a decision the core executor runs twice (a forced serialization failure) is counted once;
+ *   - one approver deciding rows of two other orgs on one day gets two samples, one per membership
+ *     word, in either order (the in-memory relation key and the table's uniqueness agree);
  *   - the core's no-session cancel-round entry reaches the same observation point without a slot: it
  *     is counted by operation kind and route variant, and writes no sample;
  *   - increments and the run-marker heartbeat commit in one transaction;
+ *   - a batch whose COMMIT succeeded but whose acknowledgement was lost is not applied twice;
+ *   - a locked shadow table holds a shadow connection for the lock timeout, not the statement timeout;
  *   - process death (criterion 3): a process killed after flushing leaves its counts and is found
  *     ended; one killed before its first interval is found by its first beat; with a visible
  *     successor the loss is the real gap.
@@ -83,15 +87,20 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
 
   const orgA = randomUUID() // the approvers' session org
   const orgB = randomUUID() // the requests' org
+  const orgC = randomUUID() // a third org: the relation approvers are members of it, not of orgB
   const requester = randomUUID()
+  const requesterC = randomUUID()
   const approverCommit = randomUUID()
   const approverRollback = randomUUID()
   const approverRetry = randomUUID()
-  const approvers = [approverCommit, approverRollback, approverRetry]
-  const allUsers = [requester, ...approvers]
-  const ruleIds = [randomUUID(), randomUUID()]
+  const approverRelationBC = randomUUID()
+  const approverRelationCB = randomUUID()
+  const approvers = [approverCommit, approverRollback, approverRetry, approverRelationBC, approverRelationCB]
+  const allUsers = [requester, requesterC, ...approvers]
+  const ruleIds = [randomUUID(), randomUUID(), randomUUID()]
   const seededDefaultRuleIds: string[] = []
   const childFamilies: string[] = []
+  const localRunIds: string[] = []
   const atomicFamily = `aoi0-atomic-${randomUUID()}`
   const tag = randomUUID().slice(0, 8)
   const retryObjects = { sequence: `aoi0_retry_seq_${tag}`, fn: `aoi0_retry_fn_${tag}`, trigger: `aoi0_retry_trg_${tag}` }
@@ -110,11 +119,11 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
   // One work date per request, counting back from yesterday: the create route refuses a second
   // pending or approved request of the same type for the same user and date.
   let requestDaysBack = 0
-  const createRequest = async (): Promise<string> => {
+  const createRequest = async (userId: string = requester, orgId: string = orgB): Promise<string> => {
     requestDaysBack += 1
     const workDate = new Date(Date.now() - requestDaysBack * 86_400_000).toISOString().slice(0, 10)
-    const res = await call('POST', '/api/attendance/requests', requester, orgB, {
-      orgId: orgB,
+    const res = await call('POST', '/api/attendance/requests', userId, orgId, {
+      orgId,
       workDate,
       requestType: 'missed_check_in',
       requestedInAt: `${workDate}T09:00:00.000Z`,
@@ -150,10 +159,12 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     }
     return out
   }
+  const samplesFor = async (family: string, userId: string) =>
+    (await pool!.query(`SELECT * FROM ${SAMPLES} WHERE route_family = $1 AND user_id = $2`, [family, userId])).rows
   const sampleFor = async (family: string, userId: string) => {
-    const result = await pool!.query(`SELECT * FROM ${SAMPLES} WHERE route_family = $1 AND user_id = $2`, [family, userId])
-    expect(result.rows).toHaveLength(1)
-    return result.rows[0]
+    const rows = await samplesFor(family, userId)
+    expect(rows).toHaveLength(1)
+    return rows[0]
   }
   const dbNowMs = async () => Number((await pool!.query('SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS ms')).rows[0].ms)
   const runRows = async (runIds: string[]) => {
@@ -177,8 +188,15 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
   }
 
   const spawnChild = (family: string, intervalMs: number, observations: number) => new Promise<{ child: ChildProcess; runId: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, [CHILD_SCRIPT, dbUrl!, family, String(intervalMs), String(observations)], { stdio: ['ignore', 'pipe', 'pipe'] })
+    // The URL reaches the child through the inherited environment (DATABASE_URL is set in
+    // beforeAll), never on its command line, where a process listing would show it.
+    const child = spawn(process.execPath, [CHILD_SCRIPT, family, String(intervalMs), String(observations)], { stdio: ['ignore', 'pipe', 'pipe'] })
     children.push(child)
+    if (child.spawnargs.some((arg) => arg.includes(dbUrl!))) {
+      child.kill('SIGKILL')
+      reject(new Error('the database URL is on the child command line'))
+      return
+    }
     let out = ''
     let err = ''
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`child not ready: ${err.slice(0, 300)}`)) }, 30_000)
@@ -200,6 +218,34 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     child.kill('SIGKILL')
   })
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  // A recorder of the test's own, over the test pool. `afterCommit` runs after a COMMIT went through
+  // and may throw, as a lost acknowledgement would.
+  const localRecorder = (afterCommit: () => void = () => undefined) => {
+    const db = {
+      poolHeadroom: () => ({ total: 0, idle: 0, waiting: 0, max: 10 }),
+      async transaction(callback: (trx: { query: (text: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<unknown>) {
+        const client = await pool!.connect()
+        let committed = false
+        try {
+          await client.query('BEGIN')
+          const result = await callback({ query: async (text, params) => (await client.query(text, params as unknown[])).rows })
+          await client.query('COMMIT')
+          committed = true
+          afterCommit()
+          return result
+        } catch (error) {
+          if (!committed) await client.query('ROLLBACK').catch(() => undefined)
+          throw error
+        } finally {
+          client.release()
+        }
+      },
+    }
+    const local = shadow.createAttendanceSessionOrgShadowRecorderV1({ db, logger: { warn: () => undefined } })
+    localRunIds.push(local.runId)
+    return local
+  }
 
   beforeAll(async () => {
     const canListen: boolean = await new Promise((resolve) => {
@@ -223,7 +269,7 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     baseUrl = `http://127.0.0.1:${address.port}`
     pool = new Pool({ connectionString: dbUrl })
 
-    for (const [index, orgId] of [orgA, orgB].entries()) {
+    for (const [index, orgId] of [orgA, orgB, orgC].entries()) {
       await pool.query(
         `INSERT INTO attendance_rules
          (id, org_id, name, timezone, timezone_version, work_start_time, work_end_time, working_days, is_default)
@@ -251,6 +297,7 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     const member = (userId: string, orgId: string) =>
       pool!.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true) ON CONFLICT DO NOTHING', [userId, orgId])
     await member(requester, orgB)
+    await member(requesterC, orgC)
     // The approvers belong to orgA only, and their session claims orgA. To decide a request of
     // orgB today they must hold the platform admin role: the decision identity and access checks
     // (resolveStableCrossUserPosture, resolveRequestDecisionActorAccess in the plugin) admit a
@@ -260,6 +307,9 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
       await member(approver, orgA)
       await pool.query(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin') ON CONFLICT DO NOTHING`, [approver])
     }
+    // The two relation approvers also belong to orgC: a row of orgC is then a member row for them
+    // and a row of orgB a non_member row, so the two decisions differ only in that word.
+    for (const approver of [approverRelationBC, approverRelationCB]) await member(approver, orgC)
   }, 180_000)
 
   afterAll(async () => {
@@ -270,6 +320,8 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     await pool?.query(`ALTER TABLE IF EXISTS ${COUNTERS}_aoi0_away RENAME TO ${COUNTERS}`).catch(() => undefined)
     await pool?.query(`DELETE FROM ${SAMPLES} WHERE user_id = ANY($1::text[])`, [allUsers]).catch(() => undefined)
     await pool?.query(`DELETE FROM ${COUNTERS} WHERE route_family = ANY($1::text[])`, [[...childFamilies, atomicFamily]]).catch(() => undefined)
+    await pool?.query(`DELETE FROM ${SAMPLES} WHERE run_id = ANY($1::uuid[])`, [localRunIds]).catch(() => undefined)
+    await pool?.query(`DELETE FROM ${RUNS} WHERE run_id = ANY($1::uuid[])`, [localRunIds]).catch(() => undefined)
     for (const table of ['attendance_record_segments', 'attendance_record_calculations', 'attendance_records', 'attendance_events', 'attendance_requests']) {
       await pool?.query(`DELETE FROM ${table} WHERE user_id = ANY($1::text[])`, [allUsers]).catch(() => undefined)
     }
@@ -303,7 +355,8 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     await settle()
     expect(delta(before, await totals(APPROVE))).toEqual({ attempted: 1, started: 1, written: 1 })
     const sample = await sampleFor(APPROVE, approverCommit)
-    expect(sample.categories).toMatchObject({ claim: 'present', selector: 'absent', proposed: 'pass', row: 'different', txn: 'commit' })
+    // enforcement would answer 404 for a row of another org (ADR §2.2), whatever the selector
+    expect(sample.categories).toMatchObject({ claim: 'present', selector: 'absent', proposed: 'not_found', row: 'different', txn: 'commit' })
     expect(sample).toMatchObject({ target_source: 'claim', membership_bucket: '1', row_org_membership: 'non_member' })
     expect(JSON.stringify(sample)).not.toContain(orgB)
     expect(JSON.stringify(sample)).not.toContain(orgA)
@@ -318,7 +371,7 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     await settle()
     expect(delta(before, await totals(APPROVE))).toEqual({ attempted: 1, started: 1, written: 1 })
     const sample = await sampleFor(APPROVE, approverRollback)
-    expect(sample.categories).toMatchObject({ row: 'different', txn: 'rollback' })
+    expect(sample.categories).toMatchObject({ proposed: 'not_found', row: 'different', txn: 'rollback' })
   })
 
   it('a decision the core executor runs twice (forced serialization failure) is counted once', async () => {
@@ -345,11 +398,43 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
       expect(seq.rows[0].n, 'the first attempt was refused and the body ran again').toBeGreaterThanOrEqual(2)
       await settle()
       expect(delta(before, await totals(APPROVE))).toEqual({ attempted: 1, started: 1, written: 1 })
-      expect((await sampleFor(APPROVE, approverRetry)).categories).toMatchObject({ row: 'different', txn: 'commit' })
+      expect((await sampleFor(APPROVE, approverRetry)).categories).toMatchObject({ proposed: 'not_found', row: 'different', txn: 'commit' })
     } finally {
       await pool!.query(`DROP TRIGGER IF EXISTS ${retryObjects.trigger} ON attendance_requests`)
       await pool!.query(`DROP FUNCTION IF EXISTS ${retryObjects.fn}()`)
       await pool!.query(`DROP SEQUENCE IF EXISTS ${retryObjects.sequence}`)
+    }
+  })
+
+  it('one approver deciding rows of two other orgs on one day gets two samples, one per membership word, in either order', async () => {
+    const index = await pool!.query(
+      `SELECT indexdef FROM pg_indexes WHERE tablename = $1 AND indexdef LIKE 'CREATE UNIQUE INDEX%'`,
+      [SAMPLES],
+    )
+    expect(index.rows.map((row: { indexdef: string }) => row.indexdef.replace(/^.*\((.*)\)$/, '$1'))).toEqual([
+      'day, route_family, user_id, fingerprint, row_org_membership, subject_membership',
+    ])
+    for (const [approver, orgs] of [[approverRelationBC, [orgB, orgC]], [approverRelationCB, [orgC, orgB]]] as Array<[string, string[]]>) {
+      const ids: string[] = []
+      for (const orgId of orgs) ids.push(await createRequest(orgId === orgB ? requester : requesterC, orgId))
+      await settle()
+      const before = await totals(APPROVE)
+      for (const id of ids) {
+        const res = await call('POST', `/api/attendance/requests/${id}/approve`, approver, orgA, { comment: 'ok' })
+        expect(res.status, res.raw.slice(0, 300)).toBe(200)
+      }
+      // the first row org again, on a request that is no longer pending: same fingerprint but
+      // txn=rollback, so take a fresh pending request of that org for an exact repeat
+      const repeat = await createRequest(orgs[0] === orgB ? requester : requesterC, orgs[0])
+      const repeated = await call('POST', `/api/attendance/requests/${repeat}/approve`, approver, orgA, { comment: 'ok' })
+      expect(repeated.status, repeated.raw.slice(0, 300)).toBe(200)
+      await settle()
+      expect(delta(before, await totals(APPROVE)), orgs.join(',')).toEqual({ attempted: 3, started: 2, written: 2, deduped: 1 })
+      const rows = await samplesFor(APPROVE, approver)
+      // approver in orgA and orgC: the orgB row is non_member, the orgC row member
+      expect(rows.map((row: { row_org_membership: string }) => row.row_org_membership).sort()).toEqual(['member', 'non_member'])
+      expect(new Set(rows.map((row: { fingerprint: string }) => row.fingerprint)).size).toBe(1)
+      for (const orgId of [orgA, orgB, orgC]) expect(JSON.stringify(rows)).not.toContain(orgId)
     }
   })
 
@@ -420,6 +505,58 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     const [after] = await runRows([active.runId])
     expect(after.flushCount).toBe(before.flushCount + 1)
     expect(Object.fromEntries(await totals(atomicFamily))).toEqual({ attempted: 1, trivial: 1 })
+  })
+
+  it('a batch whose COMMIT went through but whose acknowledgement was lost is not applied twice', async () => {
+    const family = `aoi0-lost-ack-${tag}`
+    childFamilies.push(family)
+    let loseAck = false
+    const local = localRecorder(() => {
+      if (!loseAck) return
+      loseAck = false
+      throw Object.assign(new Error('connection terminated'), { code: '08006' })
+    })
+    try {
+      expect(await local.flush()).toEqual({ ok: true }) // run row, calibrated day
+      local.observeRoute({ routeFamily: family, req: { authenticatedTenantId: orgA, body: {}, query: {}, headers: {} }, userId: 'lost-ack-user', legacyOrgId: orgA })
+      loseAck = true
+      expect(await local.flush()).toEqual({ ok: false }) // committed; the caller saw an error
+      expect(Object.fromEntries(await totals(family))).toEqual({ attempted: 1, trivial: 1 })
+      expect(await local.flush()).toEqual({ ok: true }) // the kept batch again: skipped by its sequence
+      expect(Object.fromEntries(await totals(family))).toEqual({ attempted: 1, trivial: 1 })
+      const run = await pool!.query(`SELECT last_applied_seq::int AS seq, flush_count FROM ${RUNS} WHERE run_id = $1`, [local.runId])
+      expect(run.rows[0].seq).toBe(1)
+      local.observeRoute({ routeFamily: family, req: { authenticatedTenantId: orgA, body: {}, query: {}, headers: {} }, userId: 'lost-ack-user', legacyOrgId: orgA })
+      expect(await local.flush()).toEqual({ ok: true })
+      expect(Object.fromEntries(await totals(family))).toEqual({ attempted: 2, trivial: 2 })
+      expect((await pool!.query(`SELECT last_applied_seq::int AS seq FROM ${RUNS} WHERE run_id = $1`, [local.runId])).rows[0].seq).toBe(2)
+    } finally {
+      await local.stop({ flush: false })
+    }
+  })
+
+  it('a locked shadow table holds a shadow connection for the lock timeout, not the statement timeout', async () => {
+    const family = `aoi0-locked-${tag}`
+    childFamilies.push(family)
+    const local = localRecorder()
+    const locker = await pool!.connect()
+    try {
+      expect(await local.flush()).toEqual({ ok: true })
+      await locker.query('BEGIN')
+      await locker.query(`LOCK TABLE ${SAMPLES} IN ACCESS EXCLUSIVE MODE`)
+      const startedAt = Date.now()
+      local.observeRoute({ routeFamily: family, req: { authenticatedTenantId: orgA, body: { orgId: orgB }, query: {}, headers: {} }, userId: 'locked-user', legacyOrgId: orgB })
+      await local.whenIdleForTesting()
+      const elapsed = Date.now() - startedAt
+      expect(elapsed).toBeGreaterThanOrEqual(shadow.LOCK_TIMEOUT_MS - 100)
+      expect(elapsed).toBeLessThan(shadow.LOCK_TIMEOUT_MS + 1500) // the statement timeout is 4 s
+    } finally {
+      await locker.query('ROLLBACK').catch(() => undefined)
+      locker.release()
+    }
+    expect(await local.flush()).toEqual({ ok: true })
+    expect(Object.fromEntries(await totals(family))).toEqual({ attempted: 1, started: 1, failed: 1 })
+    await local.stop({ flush: false })
   })
 
   it('a process killed after a flush (never deactivated): its counts remain, its run is found ended, loss one interval', async () => {

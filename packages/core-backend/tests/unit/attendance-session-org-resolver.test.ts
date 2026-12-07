@@ -29,6 +29,7 @@ const sessionOrg = require('../../../../plugins/plugin-attendance/lib/attendance
   readAttendanceSessionOrgClaimV1: (req: unknown) => string | null
   createAttendanceSessionOrgResolverV1: (options: {
     enforce: boolean
+    buildComplete: boolean
     legacyKinds: Record<string, (req: unknown, res: unknown) => unknown>
   }) => (req: unknown, res: unknown, kind: string) => unknown
 }
@@ -92,9 +93,12 @@ const SELECTORS: SelectorCase[] = [
   },
 ]
 
+// The session leg is unreachable while the build-complete constant is false; these cases build the
+// resolver as the sealed build (AOI-10) will, by passing buildComplete: true.
 function sessionResolver() {
   return sessionOrg.createAttendanceSessionOrgResolverV1({
     enforce: true,
+    buildComplete: true,
     legacyKinds: { probe: () => { throw new Error('the legacy leg must not run when enforcement is on') } },
   })
 }
@@ -195,6 +199,7 @@ describe('AOI-0 legacy leg (enforcement off)', () => {
     const asyncResult = Promise.resolve('async-today')
     const resolve = sessionOrg.createAttendanceSessionOrgResolverV1({
       enforce: false,
+      buildComplete: false,
       legacyKinds: {
         sync: (req, response) => { calls.push([req, response]); return legacyResult },
         async: () => asyncResult,
@@ -216,19 +221,43 @@ describe('AOI-0 legacy leg (enforcement off)', () => {
 
   it('an unregistered kind is a programming error on both legs', () => {
     for (const enforce of [false, true]) {
-      const resolve = sessionOrg.createAttendanceSessionOrgResolverV1({ enforce, legacyKinds: { known: () => 'x' } })
+      const resolve = sessionOrg.createAttendanceSessionOrgResolverV1({ enforce, buildComplete: true, legacyKinds: { known: () => 'x' } })
       expect(() => resolve({ user: { id: 'u' }, authenticatedTenantId: ORG }, createResponse(), 'unknown')).toThrow(
         'Attendance session-org kind is not registered',
       )
     }
   })
 
-  it('refuses a non-boolean enforce and a kind without a function', () => {
-    expect(() => sessionOrg.createAttendanceSessionOrgResolverV1({ enforce: 'true' as unknown as boolean, legacyKinds: {} })).toThrow(TypeError)
+  it('refuses a non-boolean enforce or buildComplete and a kind without a function', () => {
+    expect(() => sessionOrg.createAttendanceSessionOrgResolverV1({ enforce: 'true' as unknown as boolean, buildComplete: false, legacyKinds: {} })).toThrow(TypeError)
+    expect(() => sessionOrg.createAttendanceSessionOrgResolverV1({ enforce: false, buildComplete: 'yes' as unknown as boolean, legacyKinds: {} })).toThrow(TypeError)
+    expect(() => sessionOrg.createAttendanceSessionOrgResolverV1({ enforce: false } as unknown as { enforce: boolean; buildComplete: boolean; legacyKinds: {} })).toThrow(TypeError)
     expect(() => sessionOrg.createAttendanceSessionOrgResolverV1({
       enforce: false,
+      buildComplete: false,
       legacyKinds: { broken: 'getOrgId' as unknown as () => unknown },
     })).toThrow(TypeError)
+  })
+
+  it('the factory applies the activation guard itself: enforcement on with the build not sealed is refused, values-free', () => {
+    process.env.AOI0_FACTORY_PROBE = 'org-must-not-leak'
+    try {
+      let thrown: unknown = null
+      try {
+        sessionOrg.createAttendanceSessionOrgResolverV1({ enforce: true, buildComplete: false, legacyKinds: { probe: () => 'x' } })
+      } catch (error) {
+        thrown = error
+      }
+      expect(thrown).toBeInstanceOf(Error)
+      expect((thrown as Error).message).toBe(sessionOrg.ENFORCEMENT_NOT_SEALED_MESSAGE)
+      expect((thrown as Error).message).not.toContain('org-must-not-leak')
+      expect((thrown as Error).message).not.toContain(ORG)
+      // the sealed build and the legacy leg are both buildable
+      expect(typeof sessionOrg.createAttendanceSessionOrgResolverV1({ enforce: true, buildComplete: true, legacyKinds: {} })).toBe('function')
+      expect(typeof sessionOrg.createAttendanceSessionOrgResolverV1({ enforce: false, buildComplete: false, legacyKinds: {} })).toBe('function')
+    } finally {
+      delete process.env.AOI0_FACTORY_PROBE
+    }
   })
 })
 

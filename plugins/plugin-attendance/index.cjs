@@ -90,9 +90,12 @@ const {
   EXPECTS_ROW: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW,
   createAttendanceSessionOrgShadowRecorderV1,
   runAttendanceSessionOrgShadowSlotV1,
+  runAttendanceSessionOrgShadowRequestScopeV1,
+  armAttendanceSessionOrgShadowRequestV1,
   observeAttendanceSessionOrgShadowRouteV1,
   observeAttendanceSessionOrgShadowRowV1,
   observeAttendanceSessionOrgShadowDerivationV1,
+  wrapAttendanceRequestAdaptersForSessionOrgShadowV1,
   wrapAttendanceRequestBoundaryForSessionOrgShadowV1,
 } = require('./lib/attendance-session-org-shadow.cjs')
 const {
@@ -36916,18 +36919,20 @@ module.exports = {
 
     // AOI-0 shadow v2 (§3.5): in shadow mode the boundary's two entries run inside an operation
     // frame (kind x route variant), so an observation point reached without a slot — a route not
-    // wrapped yet, or the core's cancel-round redemption below — is counted by both. With mode off
-    // the wrapper returns the boundary object itself, unchanged.
+    // wrapped yet, or the core's cancel-round redemption below — is counted by both; and every
+    // adapter's prepareIdentity, which the core calls first in each transaction attempt, first clears
+    // the request's slot, so a retried request is classified on its final attempt only. With mode off
+    // both wrappers return their argument itself, unchanged.
     w4RequestOperationBoundary = wrapAttendanceRequestBoundaryForSessionOrgShadowV1(
       attendanceW4SegmentCalculationPort
       && typeof attendanceW4SegmentCalculationPort.createRequestOperationBoundary === 'function'
         ? attendanceW4SegmentCalculationPort.createRequestOperationBoundary({
-            adapters: {
+            adapters: wrapAttendanceRequestAdaptersForSessionOrgShadowV1({
               request_create: requestCreateAdapter,
               request_pending_edit: requestPendingEditAdapter,
               request_decision: requestDecisionAdapter,
               request_cancel: requestCancelAdapter,
-            },
+            }, attendanceSessionOrgShadowRecorder),
           })
         : null,
       attendanceSessionOrgShadowRecorder,
@@ -40233,6 +40238,16 @@ module.exports = {
         )
         return
       }
+      // AOI-0 shadow v2 (§3.5): past the org decision point with an authenticated caller and a valid
+      // payload. If this request now ends without reaching execute() (scope refusal, boundary
+      // unavailable, a throw), the registration's request scope records it once as refused before its
+      // transaction. Memory only; with mode off the recorder is null and this returns at once.
+      armAttendanceSessionOrgShadowRequestV1(attendanceSessionOrgShadowRecorder, {
+        routeFamily: `POST /api/attendance/requests/:id/${action}`,
+        req,
+        userId: requesterId,
+        expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW,
+      })
       if (!w4RequestOperationBoundary) {
         res.status(503).json({
           ok: false,
@@ -40386,16 +40401,24 @@ module.exports = {
       }
     }
 
+    // AOI-0 shadow v2 (§3.5): the request scope that records a pre-execute exit once (see the arm call
+    // in resolveRequest). With mode off it is exactly the handler call.
     context.api.http.addRoute(
       'POST',
       '/api/attendance/requests/:id/approve',
-      async (req, res) => resolveRequest(req, res, 'approve')
+      async (req, res) => runAttendanceSessionOrgShadowRequestScopeV1(
+        attendanceSessionOrgShadowRecorder,
+        () => resolveRequest(req, res, 'approve'),
+      )
     )
 
     context.api.http.addRoute(
       'POST',
       '/api/attendance/requests/:id/reject',
-      async (req, res) => resolveRequest(req, res, 'reject')
+      async (req, res) => runAttendanceSessionOrgShadowRequestScopeV1(
+        attendanceSessionOrgShadowRecorder,
+        () => resolveRequest(req, res, 'reject'),
+      )
     )
 
     context.api.http.addRoute(

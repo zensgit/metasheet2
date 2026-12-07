@@ -14,6 +14,14 @@
  *   shadow mode: one recorder; the membership matrix for callers with no claim (0, 1, 2 memberships,
  *       a deactivated membership, only 'default') and one with a claim, asserting target_source and
  *       the membership buckets of each sample; the old table stays empty;
+ *   (SEL) a claim with a selector naming an org the caller does not belong to: today's resolution
+ *       refuses (legacy=rejected), enforcement would answer 404 (proposed=not_found);
+ *   (EQ) a claim equal to the org today's resolution picks: trivial, counted, no sample;
+ *   (P2-1) blank body.orgId plus an x-org-id header equal to the claim: today's resolution reads
+ *       past the blank body to the header and writes the record under that org (the ground truth,
+ *       read from attendance_records), so the request is trivial. The route's own getOrgId(req)
+ *       would stop at the blank body and answer 'default'; handing that to the shadow makes this
+ *       case non-trivial (the mutation it pins);
  *   (LB) the punch response does not wait for the sample write;
  *   (ST) a stuck sample statement is cancelled by PostgreSQL at the statement timeout and counted
  *       as failed;
@@ -96,8 +104,11 @@ describeDb('POST /api/attendance/punch — session-org shadow v2 (real PostgreSQ
   const userAbsent = randomUUID()
   const userAbsentOff = randomUUID() // mode off while the new tables are absent
   const userF = randomUUID() // never punched before the 404 case
+  const userSelector = randomUUID() // (SEL) member of orgX, claim orgX, selector orgY
+  const userEqual = randomUUID() // (EQ) member of orgX, claim orgX, selector orgX
+  const userP2 = randomUUID() // (P2-1) sole membership orgY, claim orgY, body.orgId '' + x-org-id orgY
 
-  const allUserIds = [adminUser, userOff, userNone, userOne, userTwo, userDeactivated, userDefaultOnly, userClaim, userLB, userST, userAbsent, userAbsentOff, userF]
+  const allUserIds = [adminUser, userOff, userNone, userOne, userTwo, userDeactivated, userDefaultOnly, userClaim, userLB, userST, userAbsent, userAbsentOff, userF, userSelector, userEqual, userP2]
   const defaultRuleIds = [randomUUID(), randomUUID()]
   const seededLegacyDefaultRuleIds: string[] = []
   const delay = { fn: `aoi0_sample_delay_fn_${tag}`, trigger: `aoi0_sample_delay_trg_${tag}` }
@@ -110,11 +121,17 @@ describeDb('POST /api/attendance/punch — session-org shadow v2 (real PostgreSQ
     return (res.body as { token?: string } | undefined)?.token ?? ''
   }
 
-  const punch = async (userId: string, tenantId?: string) =>
+  const punch = async (userId: string, tenantId?: string, opts: { orgId?: string; xOrgIdHeader?: string } = {}) =>
     requestJson(`${baseUrl}/api/attendance/punch`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${await mintToken(userId, tenantId)}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ eventType: 'check_in', operationId: randomUUID() }),
+      headers: {
+        Authorization: `Bearer ${await mintToken(userId, tenantId)}`,
+        'Content-Type': 'application/json',
+        // only when asked: an absent header must not become the string 'undefined'
+        ...(opts.xOrgIdHeader !== undefined ? { 'x-org-id': opts.xOrgIdHeader } : {}),
+      },
+      // `!== undefined`, so (P2-1) can send a literal empty string
+      body: JSON.stringify({ eventType: 'check_in', operationId: randomUUID(), ...(opts.orgId !== undefined ? { orgId: opts.orgId } : {}) }),
     })
 
   const reactivateAttendancePlugin = async (): Promise<HttpResponse> => {
@@ -237,6 +254,9 @@ describeDb('POST /api/attendance/punch — session-org shadow v2 (real PostgreSQ
     await membership(userDefaultOnly, 'default')
     await membership(userClaim, orgX)
     for (const userId of [userLB, userST, userAbsent, userAbsentOff, userF]) await membership(userId, 'default')
+    await membership(userSelector, orgX)
+    await membership(userEqual, orgX)
+    await membership(userP2, orgY)
   }, 180_000)
 
   afterAll(async () => {
@@ -313,6 +333,45 @@ describeDb('POST /api/attendance/punch — session-org shadow v2 (real PostgreSQ
     }
     expect(delta(before, await punchTotals())).toEqual({ attempted: 6, started: 6, written: 6 })
     expect(await oldRowsFor(cases.map(([, userId]) => userId))).toBe(0)
+  })
+
+  it('(SEL) a claim with a selector naming a non-member org: legacy=rejected, proposed=not_found, answered as today', async () => {
+    await settle()
+    const before = await punchTotals()
+    const res = await punch(userSelector, orgX, { orgId: orgY })
+    expect({ status: res.status, code: res.body?.error?.code }, res.raw.slice(0, 200)).toEqual({ status: 403, code: 'ATTENDANCE_PUNCH_ORG_NOT_PERMITTED' })
+    expect(await settle()).toEqual({ ok: true })
+    expect(delta(before, await punchTotals())).toEqual({ attempted: 1, started: 1, written: 1 })
+    const rows = await sampleRowsFor(userSelector)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].categories).toEqual({
+      claim: 'present', selector: 'mismatch', legacy: 'rejected', proposed: 'not_found', row: 'na', derivation: 'na', txn: 'na',
+    })
+    expect(JSON.stringify(rows[0])).not.toContain(orgX)
+    expect(JSON.stringify(rows[0])).not.toContain(orgY)
+  })
+
+  it('(EQ) a claim equal to the org today\'s resolution picks is trivial: counted, no sample', async () => {
+    await settle()
+    const before = await punchTotals()
+    const res = await punch(userEqual, orgX, { orgId: orgX })
+    expect(res.status, res.raw.slice(0, 200)).toBe(200)
+    expect(await settle()).toEqual({ ok: true })
+    expect(delta(before, await punchTotals())).toEqual({ attempted: 1, trivial: 1 })
+    expect(await sampleRowsFor(userEqual)).toHaveLength(0)
+    expect((await pool!.query('SELECT org_id FROM attendance_records WHERE user_id = $1', [userEqual])).rows.map((row) => row.org_id)).toEqual([orgX])
+  })
+
+  it('(P2-1) blank body.orgId plus x-org-id equal to the claim: written under that org (ground truth) and trivial', async () => {
+    await settle()
+    const before = await punchTotals()
+    const res = await punch(userP2, orgY, { orgId: '', xOrgIdHeader: orgY })
+    expect(res.status, res.raw.slice(0, 200)).toBe(200)
+    expect(await settle()).toEqual({ ok: true })
+    // ground truth, independent of the shadow tables: the org the punch was actually written under
+    expect((await pool!.query('SELECT org_id FROM attendance_records WHERE user_id = $1', [userP2])).rows.map((row) => row.org_id)).toEqual([orgY])
+    expect(delta(before, await punchTotals())).toEqual({ attempted: 1, trivial: 1 })
+    expect(await sampleRowsFor(userP2)).toHaveLength(0)
   })
 
   it('(LB) the punch response does not wait for the sample write', async () => {

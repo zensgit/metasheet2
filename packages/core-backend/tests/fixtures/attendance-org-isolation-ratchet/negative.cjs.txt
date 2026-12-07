@@ -1,0 +1,14 @@
+const ids = req.body.orgIds
+const { orgId } = options
+const { orgId: stamped } = await upsertApproval(trx, payload)
+return { orgId: targetOrgId }
+const name = 'x-org'
+const item = list['org']
+function f({ orgId } = {}) {}
+const { orgId } = requestOptions
+const { orgId } = dataSource
+const {
+  userId,
+} = req.body
+const header = 'x-orgid'
+const value = orgId

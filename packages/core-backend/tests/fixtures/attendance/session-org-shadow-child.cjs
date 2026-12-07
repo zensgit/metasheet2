@@ -3,7 +3,9 @@
 // criterion 3). Runs one shadow v2 recorder against the test database, sends its first beat, records
 // `observations` trivial requests, flushes them, prints one ready line, then waits to be killed. It
 // never stops the recorder: the parent kills it the way a crashed or SIGKILLed process ends.
-// argv: <database url> <route family> <flush interval ms> <observations>
+// argv: <route family> <flush interval ms> <observations>
+// The database URL comes from the inherited environment (ATTENDANCE_TEST_DATABASE_URL, else
+// DATABASE_URL, the parent's own order), never from argv, so it cannot show in a process listing.
 
 const path = require('node:path')
 
@@ -11,10 +13,20 @@ const coreBackendRoot = path.join(__dirname, '..', '..', '..')
 const { Pool } = require(require.resolve('pg', { paths: [coreBackendRoot] }))
 const shadow = require(path.join(coreBackendRoot, '..', '..', 'plugins', 'plugin-attendance', 'lib', 'attendance-session-org-shadow.cjs'))
 
-const [, , databaseUrl, routeFamily, intervalText, observationsText] = process.argv
-const pool = new Pool({ connectionString: databaseUrl, max: 2 })
+const [, , routeFamily, intervalText, observationsText] = process.argv
+const databaseUrl = process.env.ATTENDANCE_TEST_DATABASE_URL || process.env.DATABASE_URL
+if (!databaseUrl) {
+  process.stderr.write('child failed: no database URL in the environment\n')
+  process.exit(2)
+}
+// Room for the recorder's pool reserve (shadow work opens a transaction only while spare
+// connections remain after its own) next to the polling query below.
+const pool = new Pool({ connectionString: databaseUrl, max: 6 })
 
 const db = {
+  poolHeadroom() {
+    return { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount, max: pool.options.max }
+  },
   async transaction(callback) {
     const client = await pool.connect()
     try {
@@ -55,6 +67,13 @@ async function main() {
   const observations = Number(observationsText)
   let flushed = firstBeat
   if (observations > 0) {
+    // The marker row is visible once the first beat committed; the recorder takes the day offset
+    // from that beat's answer a moment later. Observe only after that, so the requests are counted
+    // on their calibrated day at once instead of waiting for it.
+    const calibratedBy = Date.now() + 5000
+    while (!recorder.snapshotForTesting().calibrated && Date.now() < calibratedBy) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
     for (let i = 0; i < observations; i += 1) {
       recorder.observeRoute({
         routeFamily,

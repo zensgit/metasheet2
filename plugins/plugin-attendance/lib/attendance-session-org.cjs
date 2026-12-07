@@ -158,18 +158,31 @@ function resolveAttendanceSessionOrgSessionLegV1(req, res) {
 }
 
 /**
- * Builds the resolver for one activation. `enforce` is read once, at activation; `legacyKinds` maps
+ * Builds the resolver for one activation. `enforce` is read once, at activation; `buildComplete` is
+ * the build-complete constant, read through the module export by the caller; `legacyKinds` maps
  * each route kind to today's value function for that kind, `(req, res) => result`. The legacy leg
  * returns that function's result untouched (sync or async), so a migrated route answers and queries
  * exactly as before while enforcement is off. A kind that is not registered is a programming error
  * on either leg.
  *
- * @param {{ enforce: boolean, legacyKinds: Record<string, (req: object, res: object) => unknown> }} options
+ * The factory applies the activation guard itself: enforcement on while the build is not sealed
+ * throws the same values-free message as the activation, so a resolver with a reachable session leg
+ * cannot be built ahead of the sealing slice, whoever calls it.
+ *
+ * @param {{
+ *   enforce: boolean,
+ *   buildComplete: boolean,
+ *   legacyKinds: Record<string, (req: object, res: object) => unknown>,
+ * }} options
  */
-function createAttendanceSessionOrgResolverV1({ enforce, legacyKinds }) {
+function createAttendanceSessionOrgResolverV1({ enforce, buildComplete, legacyKinds }) {
   if (typeof enforce !== 'boolean') {
     throw new TypeError('createAttendanceSessionOrgResolverV1 needs enforce as a boolean')
   }
+  if (typeof buildComplete !== 'boolean') {
+    throw new TypeError('createAttendanceSessionOrgResolverV1 needs buildComplete as a boolean')
+  }
+  assertAttendanceSessionOrgEnforcementActivatableV1(enforce, buildComplete)
   const registry = new Map()
   for (const [kind, legacy] of Object.entries(legacyKinds || {})) {
     if (typeof legacy !== 'function') {

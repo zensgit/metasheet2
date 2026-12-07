@@ -1,11 +1,13 @@
 {
-  "schema": 1,
+  "schema": 2,
   "source": "ADR census-and-adr v3.1 §1.2 and §3.4 (attendance org isolation), pinned by slice AOI-0",
   "rules": [
-    "Each cell is the number of lines containing the token. The unit test asserts every cell equals the source exactly, so a change in any count must change this file in the same pull request.",
-    "Cells only go down. The compare command (workflow attendance-org-isolation-ratchet.yml) measures HEAD against this file at the merge base; a rise, a token leaving a list or a file joining the discovery set is red unless `waivers` holds {cell, from, to, lines, reason} for exactly that change. Waivers are reviewed.",
+    "Each cell is the number of lines containing the token (comment lines included, ADR §1.2). The unit test asserts every cell equals the source exactly, so a change in any count must change this file in the same pull request: run `node scripts/ops/attendance-org-isolation-ratchet.mjs pin` and review the diff.",
+    "Plugin groups: ix = index.cjs; lib = every *.cjs under lib/, recursively; rest = every other *.cjs under the plugin (today engine/). node_modules is skipped; nothing else leaves the scan except the paths in `exclusions`, and adding one is a waivable compare violation (cell `exclusions|<path>`, from `absent`, to `present`).",
+    "Cells only go down. The compare command (workflow attendance-org-isolation-ratchet.yml) measures HEAD against this file at the merge base; a rise, a token or form leaving a list or a file joining the discovery set is red unless `waivers` holds {cell, from, to, lines, reason} for exactly that change. Waivers are reviewed.",
     "coreExtra is an AOI-0 addition: the ADR mutation \"add a getOrgId(req) line in any of the three groups\" names core, but the ADR core token list has no getOrgId(.",
-    "Seal (AOI-10): the non-comment lines carrying a seal token must then be exactly seal.stays plus seal.future, so every count in seal.goes must be 0. Comment lines are outside the seal check."
+    "forms and coreForms (AOI-0 F3): named line detectors for spellings the literal tokens miss (bracket access, destructuring from a request-shaped value, header names in any case, attendanceOrgId); they count code lines only, so trading a comment mention for a real read moves them. discoveryForms joins the discovery predicate; attendanceOrgId is a cell only (ADR §1.2 defers it from discovery).",
+    "Seal (AOI-10): the code lines carrying a seal token must then be exactly seal.stays plus seal.future, so every count in seal.goes must be 0. Only genuine comments (a // line, a /* block opened at the start of a line) leave the seal. seal.goes never rises against the merge base (no waiver). A seal.stays entry that is new against the merge base needs a `sealWaivers` entry {file, text, reason}: text is the exact trimmed code line, reason at least 30 characters."
   ],
   "tokens": {
     "plugin": [
@@ -67,8 +69,22 @@
       "body?.orgId",
       "query?.orgId",
       ".data.orgId"
+    ],
+    "forms": [
+      "bracket-orgId",
+      "destructured-orgId",
+      "x-org-id-any-case",
+      "x-tenant-id-any-case",
+      "attendanceOrgId"
+    ],
+    "discoveryForms": [
+      "bracket-orgId",
+      "destructured-orgId",
+      "x-org-id-any-case",
+      "x-tenant-id-any-case"
     ]
   },
+  "exclusions": [],
   "plugin": {
     "ix": {
       "getOrgId(": 87,
@@ -119,6 +135,54 @@
       "query.orgId": 1,
       ".tenantId": 3,
       "getOrgId": 11
+    },
+    "rest": {
+      "getOrgId(": 0,
+      "resolveAttendanceGroupRouteActorContext": 0,
+      "resolvePunchOrgIdV1": 0,
+      "req.query.orgId": 0,
+      "req.query?.orgId": 0,
+      "req.body?.orgId": 0,
+      ".data.orgId": 0,
+      "x-org-id": 0,
+      "DEFAULT_ORG_ID": 0,
+      "loadDefaultRule": 0,
+      "getAuthenticatedOrgId(": 0,
+      "resolveAuthenticatedAttendanceOrg(": 0,
+      "extractRequestedPunchOrgIdV1": 0,
+      "authenticatedTenantId": 0,
+      "getAttendanceRulesMeOrgId": 0,
+      "x-tenant-id": 0,
+      "'default'": 0,
+      "body?.orgId": 0,
+      "query?.orgId": 0,
+      "body.orgId": 0,
+      "query.orgId": 0,
+      ".tenantId": 0,
+      "getOrgId": 0
+    }
+  },
+  "forms": {
+    "ix": {
+      "bracket-orgId": 0,
+      "destructured-orgId": 0,
+      "x-org-id-any-case": 5,
+      "x-tenant-id-any-case": 1,
+      "attendanceOrgId": 0
+    },
+    "lib": {
+      "bracket-orgId": 0,
+      "destructured-orgId": 0,
+      "x-org-id-any-case": 4,
+      "x-tenant-id-any-case": 1,
+      "attendanceOrgId": 0
+    },
+    "rest": {
+      "bracket-orgId": 0,
+      "destructured-orgId": 0,
+      "x-org-id-any-case": 0,
+      "x-tenant-id-any-case": 0,
+      "attendanceOrgId": 0
     }
   },
   "core": {
@@ -199,6 +263,32 @@
     "routes/admin-users.ts": {},
     "routes/attendance-admin.ts": {
       "getOrgId(": 1
+    },
+    "services/ApprovalProductService.ts": {},
+    "services/ApprovalTemplateGroupService.ts": {},
+    "services/AttendanceCalculationGroupMembership.ts": {},
+    "services/AttendanceDecisionTrace.ts": {},
+    "services/AttendanceSetupReadinessAggregate.ts": {},
+    "types/approval-product.ts": {},
+    "types/plugin.ts": {}
+  },
+  "coreForms": {
+    "attendance/attendance-multitable-cleaning-authority.ts": {},
+    "attendance/w4c0-identity.ts": {
+      "attendanceOrgId": 12
+    },
+    "attendance/w4c2-live-scheduled-boundary.ts": {
+      "attendanceOrgId": 7
+    },
+    "attendance/w7-resolver/w7-composite-lock-order.ts": {},
+    "auth/AuthService.ts": {},
+    "routes/admin-directory-routing-policy.ts": {},
+    "routes/admin-users.ts": {
+      "x-org-id-any-case": 1,
+      "attendanceOrgId": 17
+    },
+    "routes/attendance-admin.ts": {
+      "x-org-id-any-case": 1
     },
     "services/ApprovalProductService.ts": {},
     "services/ApprovalTemplateGroupService.ts": {},
@@ -396,8 +486,17 @@
         "query.orgId": 0,
         ".tenantId": 0,
         "getOrgId": 1
+      },
+      "rest": {
+        "body?.orgId": 0,
+        "query?.orgId": 0,
+        "body.orgId": 0,
+        "query.orgId": 0,
+        ".tenantId": 0,
+        "getOrgId": 0
       }
     }
   },
-  "waivers": []
+  "waivers": [],
+  "sealWaivers": []
 }

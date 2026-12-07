@@ -1,0 +1,16 @@
+// getOrgId(req) in a line comment
+/* getOrgId(req) in a one-line block */
+/**
+ * getOrgId(req) inside a block
+ */
+/* note */ const a = getOrgId(req)
+const b = getOrgId(req) // trailing
+const c = 2
+  * getOrgId(req)
+/* open
+still comment getOrgId(req)
+*/ const d = getOrgId(req)
+x /* not opening a block
+ * getOrgId(req)
+/* a */ // b getOrgId(req)
+
