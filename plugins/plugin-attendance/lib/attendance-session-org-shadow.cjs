@@ -82,12 +82,13 @@ const {
 //     transaction's first statement has answered, so it is never later than the truth. A replayed batch
 //     keeps its own coverage point: a retry never moves coverage past increments still in memory;
 //   - beats_missed: how many beats so far were skipped (no pool headroom), failed, or found the
-//     previous beat still running. It is written by the next durable beat; a run with a non-zero count
-//     has uncertain coverage (see the evaluator).
+//     previous beat still running. It is written by the next durable beat; for an ended run with no
+//     identified successor, a non-zero count widens the span the evaluator marks ineligible.
 // The first beat is sent when start() is called at the end of activation (not awaited, never thrown),
 // so a process killed inside its first interval still leaves a run marker. Nothing closes a run: a run
-// whose last beat is more than three intervals old is over, and evaluateAttendanceSessionOrgShadowRunsV1
-// charges its loss from drained_through.
+// whose last beat is more than three intervals old is over. evaluateAttendanceSessionOrgShadowRunsV1
+// charges its loss from drained_through to its identified successor's start; with no identified
+// successor it charges nothing and marks the run's days ineligible instead.
 //
 // Pool safety: the recorder shares the plugin's connection pool with business work, so it never waits
 // for a connection behind it. Before opening a sample or a flush transaction it reads the pool's
@@ -142,10 +143,14 @@ const {
 // the `no_slot` family, keyed by point x operation kind x route variant. In shadow mode the request
 // boundary is wrapped so that every call carries that operation frame.
 //
+// Ended runs with no identified successor (round-2 ruling on the end-of-run gap): beats skipped or
+// failed after a run's last durable beat leave no durable trace, so such a run is never charged a
+// bounded loss. It is uncertain: the UTC days from its drained_through to the end of its last durable
+// beat's day are ineligible as clean-day evidence, and no interval is charged (see the evaluator).
+//
 // Known limits (round-2 review, recorded, not fixed):
-//   - Beats skipped or failed after a run's last durable beat leave no durable trace. A run killed in
-//     such a streak, with no uniquely identified successor, is charged as if it died within one
-//     interval of its last beat.
+//   - A streak of skipped or failed beats that outlasts the UTC day of the run's last durable beat, in
+//     a run that recorded no missed beat before it, leaves the later days unmarked.
 //   - A COMMIT whose outcome is uncertain is rethrown by the core runner (marked), so the request is
 //     recorded as txn=rollback although it may have committed. Only the txn word is affected; the
 //     criteria count commit and rollback alike.
@@ -356,7 +361,8 @@ function inFlightOfAttendanceSessionOrgShadowRunsV1(runRows, day, routeFamily) {
 }
 
 /**
- * Pure loss evaluation over run markers (ADR §3.5, criterion 3; round-2 review H2, H3).
+ * Pure loss evaluation over run markers (ADR §3.5, criterion 3; round-2 review H2, H3, and the
+ * round-2 ruling on the end-of-run gap).
  *
  * A run is over when its last durable beat is more than ENDED_AFTER_INTERVALS flush intervals older
  * than the evaluation time. What an ended run lost is what it held in memory after drained_through:
@@ -366,16 +372,17 @@ function inFlightOfAttendanceSessionOrgShadowRunsV1(runRows, day, routeFamily) {
  *     other (a tie on the start cannot be ordered); this run is the one ended run whose last beat is
  *     the latest before the successor's start (two ended runs tied there would claim the same
  *     successor); and no other run was beating across the gap (with several processes beating at once,
- *     a new run may be an added process, not a restart);
- *   - one_interval: no such successor, and no beat ever missed (beats_missed = 0). The run is taken to
- *     have died before its next beat, so the loss is what was undrained at its last beat plus one
- *     interval: (last_flush_at - drained_through) + flush_interval_ms;
- *   - uncertain: no such successor, and some beat missed. The death cannot be bounded and no loss figure
- *     is charged. Every UTC day touched by the span from drained_through to the earliest start of any
- *     run that started after this run's last beat (or, when none did, to the evaluation time) is
- *     ineligible as clean-day evidence instead.
+ *     a new run may be an added process, not a restart). The successor filter and the predecessor
+ *     bound are deliberately redundant: each alone refuses a run that started in the very millisecond
+ *     of this run's last beat.
+ *   - uncertain: no such successor. Beats skipped or failed after the last durable beat leave no trace,
+ *     so the death cannot be bounded and no loss figure is charged. Every UTC day from the day of
+ *     drained_through to the end of the day of the last durable beat is ineligible as clean-day
+ *     evidence instead. A run that recorded a missed beat (beats_missed > 0) keeps the span running on
+ *     to the earliest start of any run that started after its last beat (or, when none did, to the
+ *     evaluation time).
  * A charged loss belongs to the UTC day of drained_through, so a gap across midnight is charged to the
- * earlier day. Not visible here: beats missed after a run's last durable beat (see the module header).
+ * earlier day.
  *
  * Every run, ended or not, is also charged its start gap, first_flush_at - started_at (the time it ran
  * without a marker), on the UTC day of started_at.
@@ -405,18 +412,17 @@ function evaluateAttendanceSessionOrgShadowRunsV1(runs, evaluatedAtMs) {
         basis: 'successor_gap', ineligibleDays: [],
       }
     }
+    // No identified successor: uncertain whatever beats_missed says. The span ends with the UTC day of
+    // the last durable beat; after a recorded missed beat it runs on to the next start (or now).
+    let end = run.lastFlushAtMs
     if (Number(run.beatsMissed) > 0) {
       const laterStarts = sorted.filter((other) => other !== run && other.startedAtMs > run.lastFlushAtMs)
         .map((other) => other.startedAtMs)
-      const end = laterStarts.length > 0 ? Math.min(evaluatedAtMs, ...laterStarts) : evaluatedAtMs
-      return {
-        ...start, ended: true, lossMs: 0, lossDay: null, basis: 'uncertain',
-        ineligibleDays: utcDaysTouched(drained, Math.max(drained, end)),
-      }
+      end = Math.max(end, laterStarts.length > 0 ? Math.min(evaluatedAtMs, ...laterStarts) : evaluatedAtMs)
     }
     return {
-      ...start, ended: true, lossMs: (run.lastFlushAtMs - drained) + run.flushIntervalMs, lossDay: utcDayKey(drained),
-      basis: 'one_interval', ineligibleDays: [],
+      ...start, ended: true, lossMs: 0, lossDay: null, basis: 'uncertain',
+      ineligibleDays: utcDaysTouched(drained, Math.max(drained, end)),
     }
   })
   const lossByDay = {}

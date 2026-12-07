@@ -704,7 +704,7 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     await local.stop({ flush: false })
   })
 
-  it('a process killed after a flush (never deactivated): its counts remain, its run is found ended, loss one interval', async () => {
+  it('a process killed after a flush (never deactivated): its counts remain, its run is found ended; no successor, so uncertain: its day ineligible, nothing charged', async () => {
     const family = `aoi0-child-a-${tag}`
     childFamilies.push(family)
     const { child, runId, beatsMissed } = await spawnChild(family, 300, 3)
@@ -717,10 +717,12 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     // nothing was held back at its last beat: drained up to that beat
     expect(runs[0].drainedThroughMs).toBe(runs[0].lastFlushAtMs)
     const evaluation = shadow.evaluateAttendanceSessionOrgShadowRunsV1(runs, await dbNowMs())
-    expect(evaluation.runs[0]).toMatchObject({ runId, ended: true, lossMs: 300, basis: 'one_interval' })
+    const lastBeatDay = new Date(runs[0].lastFlushAtMs).toISOString().slice(0, 10)
+    expect(evaluation.runs[0]).toMatchObject({ runId, ended: true, lossMs: 0, lossDay: null, basis: 'uncertain', ineligibleDays: [lastBeatDay] })
+    expect(evaluation.ineligibleDays).toEqual([lastBeatDay])
   })
 
-  it('a process killed before its first interval is still found (first beat at start) and charged one interval', async () => {
+  it('a process killed before its first interval is still found (first beat at start); ended with no successor, it is uncertain: its day ineligible', async () => {
     const family = `aoi0-child-b-${tag}`
     childFamilies.push(family)
     const { child, runId } = await spawnChild(family, 5000, 0)
@@ -737,7 +739,7 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     // evaluated at database times: alive up to three intervals after its last beat, ended after
     expect(shadow.evaluateAttendanceSessionOrgShadowRunsV1([run], run.lastFlushAtMs + 3 * 5000).runs[0].ended).toBe(false)
     expect(shadow.evaluateAttendanceSessionOrgShadowRunsV1([run], run.lastFlushAtMs + 3 * 5000 + 1).runs[0])
-      .toMatchObject({ ended: true, lossMs: 5000, basis: 'one_interval' })
+      .toMatchObject({ ended: true, lossMs: 0, basis: 'uncertain', ineligibleDays: [new Date(run.lastFlushAtMs).toISOString().slice(0, 10)] })
   })
 
   it('with the successor run visible, the loss is the real gap between the two runs', async () => {

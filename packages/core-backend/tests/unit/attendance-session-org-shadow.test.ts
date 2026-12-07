@@ -831,7 +831,7 @@ describe('coverage: drained time, start gap and missed beats (H2)', () => {
     await recorder.stop({ flush: false })
   })
 
-  it('known limit: beats skipped after the last durable beat leave no trace, so a kill then is charged as one interval', async () => {
+  it('beats skipped after the last durable beat leave no trace, so a kill then, with no successor, is uncertain: its day ineligible, nothing charged', async () => {
     let clock = T0
     let headroom: unknown = AMPLE
     const fake = createFakeDb({ now: () => clock, headroom: () => headroom })
@@ -845,7 +845,9 @@ describe('coverage: drained time, start gap and missed beats (H2)', () => {
     expect(recorder.snapshotForTesting().beatsMissed).toBe(3)
     expect([...fake.runs.values()][0].beats_missed).toBe(0)
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1(fake.evalRuns(), T0 + 10 * F)
-    expect(result.runs[0]).toMatchObject({ ended: true, basis: 'one_interval', lossMs: F })
+    expect(result.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, lossDay: null, ineligibleDays: ['2026-12-06'] })
+    expect(result.lossByDay).toEqual({})
+    expect(result.ineligibleDays).toEqual(['2026-12-06'])
   })
 
   it('H2(b,d) first beat skipped, then a later admission: started_at is the activation, and the start gap is charged', async () => {
@@ -1388,19 +1390,43 @@ describe('run loss evaluation (criterion 3)', () => {
 
   it('a run beating within three intervals is alive; one silent for longer has ended', () => {
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([run('a', T0, T0 + 10 * F)], T0 + 13 * F)
-    expect(result.runs[0]).toMatchObject({ ended: false, lossMs: 0 })
+    expect(result.runs[0]).toMatchObject({ ended: false, lossMs: 0, ineligibleDays: [] })
+    expect(result.ineligibleDays).toEqual([])
     const ended = shadow.evaluateAttendanceSessionOrgShadowRunsV1([run('a', T0, T0 + 10 * F)], T0 + 13 * F + 1)
-    expect(ended.runs[0]).toMatchObject({ ended: true, lossMs: F, basis: 'one_interval', lossDay: '2026-12-06' })
+    expect(ended.runs[0]).toMatchObject({ ended: true, lossMs: 0, basis: 'uncertain', lossDay: null, ineligibleDays: ['2026-12-06'] })
   })
 
-  it('killed before its first interval: the first beat left a marker, so the run is found and charged one interval', () => {
+  it('killed before its first interval: the first beat left a marker, so the run is found; with no successor it is uncertain and its day ineligible', () => {
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([run('short', T0, T0)], T0 + 4 * F)
-    expect(result.runs[0]).toMatchObject({ ended: true, lossMs: F, basis: 'one_interval' })
+    expect(result.runs[0]).toMatchObject({ ended: true, lossMs: 0, basis: 'uncertain', ineligibleDays: ['2026-12-06'] })
   })
 
-  it('the loss is counted from drained_through, not from the last beat: what the last beat left undrained is added', () => {
-    const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([run('a', T0, T0 + 10 * F, { drainedThroughMs: T0 + 8 * F })], T0 + 20 * F)
-    expect(result.runs[0]).toMatchObject({ ended: true, basis: 'one_interval', lossMs: 3 * F })
+  it('round-2 ruling: an ended run with no successor is uncertain: nothing charged, and every UTC day from drained_through to the end of its last beat\'s day is ineligible, however late the evaluation', () => {
+    const sameDay = shadow.evaluateAttendanceSessionOrgShadowRunsV1([run('a', T0, T0 + 10 * F, { drainedThroughMs: T0 + 8 * F })], T0 + 20 * F)
+    expect(sameDay.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, lossDay: null, ineligibleDays: ['2026-12-06'] })
+    expect(sameDay.lossByDay).toEqual({})
+    expect(sameDay.ineligibleDays).toEqual(['2026-12-06'])
+    // drained before midnight, last beat after it, evaluated two days later: the two days of the span, no more
+    const acrossMidnight = run('b', Date.parse('2026-12-06T20:00:00.000Z'), Date.parse('2026-12-07T00:01:00.000Z'), {
+      drainedThroughMs: Date.parse('2026-12-06T23:59:30.000Z'),
+    })
+    const late = shadow.evaluateAttendanceSessionOrgShadowRunsV1([acrossMidnight], Date.parse('2026-12-09T12:00:00.000Z'))
+    expect(late.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06', '2026-12-07'] })
+    expect(late.lossByDay).toEqual({})
+    expect(late.ineligibleDays).toEqual(['2026-12-06', '2026-12-07'])
+  })
+
+  it('round-2 ruling: the same run with a unique successor is charged the gap from drained_through to the successor\'s start, and no day is ineligible', () => {
+    const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
+      run('a', T0, T0 + 10 * F, { drainedThroughMs: T0 + 8 * F }),
+      run('b', T0 + 15 * F, T0 + 30 * F),
+    ], T0 + 31 * F)
+    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({
+      ended: true, basis: 'successor_gap', lossMs: 7 * F, lossDay: '2026-12-06', ineligibleDays: [],
+    })
+    expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: false })
+    expect(result.lossByDay).toEqual({ '2026-12-06': 7 * F })
+    expect(result.ineligibleDays).toEqual([])
   })
 
   it('with a successor visible and nothing else beating, the loss is the real gap from drained_through', () => {
@@ -1412,50 +1438,52 @@ describe('run loss evaluation (criterion 3)', () => {
     expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: false })
   })
 
-  it('with another process beating across the gap, the restart cannot be attributed: one interval', () => {
+  it('with another process beating across the gap, the restart cannot be attributed: uncertain, the day ineligible', () => {
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
       run('a', T0, T0 + 5 * F),
       run('other-process', T0 + F, T0 + 30 * F),
       run('b', T0 + 9 * F, T0 + 30 * F),
     ], T0 + 31 * F)
-    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, lossMs: F, basis: 'one_interval' })
+    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, lossMs: 0, basis: 'uncertain', ineligibleDays: ['2026-12-06'] })
   })
 
-  it('two short-lived runs beating only in the same millisecond are not each other\'s successor: one interval each', () => {
+  it('two short-lived runs beating only in the same millisecond are not each other\'s successor: each uncertain, the day ineligible', () => {
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([run('a', T0, T0), run('b', T0, T0)], T0 + 4 * F)
     expect(result.runs).toEqual([
-      expect.objectContaining({ runId: 'a', ended: true, lossMs: F, basis: 'one_interval' }),
-      expect.objectContaining({ runId: 'b', ended: true, lossMs: F, basis: 'one_interval' }),
+      expect.objectContaining({ runId: 'a', ended: true, lossMs: 0, basis: 'uncertain', ineligibleDays: ['2026-12-06'] }),
+      expect.objectContaining({ runId: 'b', ended: true, lossMs: 0, basis: 'uncertain', ineligibleDays: ['2026-12-06'] }),
     ])
-    expect(result.lossByDay).toEqual({ '2026-12-06': 2 * F })
+    expect(result.lossByDay).toEqual({})
+    expect(result.ineligibleDays).toEqual(['2026-12-06'])
   })
 
-  it('a start in the same millisecond as the last beat, or two candidates tied on their start, cannot be ordered: one interval', () => {
+  it('a start in the same millisecond as the last beat, or two candidates tied on their start, cannot be ordered: uncertain', () => {
     const sameMs = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
       run('a', T0, T0 + 5 * F),
       run('b', T0 + 5 * F, T0 + 5 * F),
     ], T0 + 30 * F)
-    expect(sameMs.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, lossMs: F, basis: 'one_interval' })
+    expect(sameMs.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, lossMs: 0, basis: 'uncertain', ineligibleDays: ['2026-12-06'] })
     const tied = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
       run('a', T0, T0 + 5 * F),
       run('b', T0 + 6 * F, T0 + 30 * F),
       run('c', T0 + 6 * F, T0 + 30 * F),
     ], T0 + 31 * F)
-    expect(tied.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, lossMs: F, basis: 'one_interval' })
+    expect(tied.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, lossMs: 0, basis: 'uncertain', ineligibleDays: ['2026-12-06'] })
   })
 
-  it('H3: two runs that started and last beat at T, a third started at T+1 ms: neither can claim it; each is charged its full interval', () => {
+  it('H3: two runs that started and last beat at T, a third started at T+1 ms: neither can claim it; each is uncertain, the day ineligible, nothing charged', () => {
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
       run('a', T0, T0),
       run('b', T0, T0),
       run('c', T0 + 1, T0 + 30 * F),
     ], T0 + 31 * F)
-    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, basis: 'one_interval', lossMs: F })
-    expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: true, basis: 'one_interval', lossMs: F })
-    expect(result.lossByDay).toEqual({ '2026-12-06': 2 * F })
+    expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06'] })
+    expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06'] })
+    expect(result.lossByDay).toEqual({})
+    expect(result.ineligibleDays).toEqual(['2026-12-06'])
   })
 
-  it('H3: a run that missed beats and has no unique successor is uncertain: every day its span touches is ineligible, nothing charged', () => {
+  it('H3: with no unique successor, a run that missed beats is uncertain up to the next run\'s start; one that missed none, to the end of its last beat\'s day', () => {
     const result = shadow.evaluateAttendanceSessionOrgShadowRunsV1([
       run('a', T0, T0 + 5 * F, { beatsMissed: 2 }),
       run('b', T0, T0 + 5 * F),
@@ -1464,9 +1492,9 @@ describe('run loss evaluation (criterion 3)', () => {
     expect(result.runs.find((r: any) => r.runId === 'a')).toMatchObject({
       ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06', '2026-12-07', '2026-12-08'],
     })
-    expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: true, basis: 'one_interval', lossMs: F })
+    expect(result.runs.find((r: any) => r.runId === 'b')).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, ineligibleDays: ['2026-12-06'] })
     expect(result.ineligibleDays).toEqual(['2026-12-06', '2026-12-07', '2026-12-08'])
-    expect(result.lossByDay).toEqual({ '2026-12-06': F })
+    expect(result.lossByDay).toEqual({})
   })
 
   it('H2(b): the start gap, first beat minus start, is charged on the start\'s day, alive or ended', () => {
@@ -1474,8 +1502,10 @@ describe('run loss evaluation (criterion 3)', () => {
     const alive = shadow.evaluateAttendanceSessionOrgShadowRunsV1([late], T0 + 11 * F)
     expect(alive.runs[0]).toMatchObject({ ended: false, startLossMs: 3 * F, startLossDay: '2026-12-06' })
     expect(alive.lossByDay).toEqual({ '2026-12-06': 3 * F })
+    // ended with no successor: the start gap is still charged; the end is uncertain, no interval added
     const ended = shadow.evaluateAttendanceSessionOrgShadowRunsV1([late], T0 + 20 * F)
-    expect(ended.lossByDay).toEqual({ '2026-12-06': 4 * F })
+    expect(ended.runs[0]).toMatchObject({ ended: true, basis: 'uncertain', lossMs: 0, startLossMs: 3 * F, ineligibleDays: ['2026-12-06'] })
+    expect(ended.lossByDay).toEqual({ '2026-12-06': 3 * F })
   })
 
   it('a gap across midnight is charged to the earlier day', () => {
