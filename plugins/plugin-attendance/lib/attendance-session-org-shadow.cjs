@@ -106,10 +106,13 @@ const {
 // POOL_RESERVE_CONNECTIONS spare connections left after its own, it does not open one: a sample is
 // counted as dropped, a beat is skipped (and counted in beats_missed) and its increments wait for the
 // next one. Without the accessor nothing is opened at all (fail closed). Independently of headroom,
-// shadow work in the whole process (every recorder together, e.g. an old one still flushing during a
-// reactivation) holds at most SHADOW_CONNECTION_CAP connections: SAMPLE_CONCURRENCY_CAP for samples
-// and one kept for the beat, so samples can never starve the heartbeat. A sample past its watch time
-// keeps its slot until its transaction has released the connection.
+// shadow work in the whole process (every recorder of every loaded copy of this module together, e.g.
+// an old one still flushing during a reactivation or a plugin reload) holds at most
+// SHADOW_CONNECTION_CAP connections: SAMPLE_CONCURRENCY_CAP for samples and one kept for the beat, so
+// samples can never starve the heartbeat. A sample past its watch time keeps its slot until its
+// transaction has released the connection. On a reload, the new recorder's first beat can find the old
+// one's final flush holding the beat's connection: it is skipped (counted in beats_missed), and the new
+// run has no marker until its next beat; its start gap is charged up to then.
 // What bounds the hold: every shadow transaction first sets a statement timeout (STATEMENT_TIMEOUT_MS)
 // and a lock timeout (LOCK_TIMEOUT_MS). They bound each statement after the first SET, one at a time,
 // not the transaction. After BEGIN and the first SET, a sample transaction runs at most four
@@ -218,10 +221,25 @@ const EXPECTS_NOTHING = Object.freeze({ row: false, derivation: false })
 
 const sessionOrgShadowStorage = new AsyncLocalStorage()
 const activeRecorders = new Set()
-// Shadow connections in use in this process, across recorders (a reactivation can overlap an old
-// recorder's final flush with the new one's first beat): at most SAMPLE_CONCURRENCY_CAP samples and
-// FLUSH_CONNECTIONS beats, so at most SHADOW_CONNECTION_CAP connections.
-const shadowConnectionsInUse = { samples: 0, flushes: 0 }
+// Shadow connections in use in this process, across recorders and across every loaded copy of this
+// module (round-3 ruling I5): a reactivation can overlap an old recorder's final flush with the new
+// one's first beat, and a plugin reload evicts the module and loads a fresh copy while the old copy's
+// recorder may still hold a sample or be flushing, so a tally kept in the module would restart at
+// zero. The tally lives on globalThis under a registered symbol: at most SAMPLE_CONCURRENCY_CAP samples
+// and FLUSH_CONNECTIONS beats, so at most SHADOW_CONNECTION_CAP connections, whichever copy holds
+// them. It is made on the first permit check (mode off, which builds no recorder, never makes one).
+// A permit is given back only once its transaction has settled, after its connection went back to the
+// pool. A value of any other shape under the key counts as full: nothing is opened.
+const SHADOW_PERMITS_KEY = Symbol.for('metasheet.attendance.sessionOrgShadow.permits')
+
+function shadowConnectionPermits() {
+  if (globalThis[SHADOW_PERMITS_KEY] === undefined) globalThis[SHADOW_PERMITS_KEY] = { samples: 0, flushes: 0 }
+  const permits = globalThis[SHADOW_PERMITS_KEY]
+  const readable = permits !== null && typeof permits === 'object'
+    && Number.isSafeInteger(permits.samples) && permits.samples >= 0
+    && Number.isSafeInteger(permits.flushes) && permits.flushes >= 0
+  return readable ? permits : null
+}
 
 function utcDayKey(ms) {
   return new Date(ms).toISOString().slice(0, 10)
@@ -800,7 +818,8 @@ class AttendanceSessionOrgShadowRecorderV1 {
 
   async flushOnce() {
     try {
-      if (shadowConnectionsInUse.flushes >= FLUSH_CONNECTIONS) {
+      const permits = shadowConnectionPermits()
+      if (!permits || permits.flushes >= FLUSH_CONNECTIONS) {
         this.beatsMissed += 1
         this.warn('flush_cap', 'Attendance session-org shadow beat skipped: another shadow beat holds the flush connection')
         return { ok: false, skipped: 'cap' }
@@ -816,7 +835,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
       const localBefore = this.now()
       let markLocal = localBefore
       let dbNowMs = null
-      shadowConnectionsInUse.flushes += 1
+      permits.flushes += 1
       try {
         await this.db.transaction(async (trx) => {
           await trx.query(SET_STATEMENT_TIMEOUT_SQL)
@@ -850,7 +869,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
         this.warn('flush', 'Attendance session-org shadow flush failed; increments kept for the next beat', error)
         return { ok: false }
       } finally {
-        shadowConnectionsInUse.flushes = Math.max(0, shadowConnectionsInUse.flushes - 1)
+        permits.flushes = Math.max(0, permits.flushes - 1)
       }
       this.inDoubt = null
       if (Number.isFinite(dbNowMs)) {
@@ -1150,8 +1169,9 @@ class AttendanceSessionOrgShadowRecorderV1 {
       return
     }
     // The pool check and the sample's transaction call run in this same synchronous step.
+    const permits = shadowConnectionPermits()
     if (userId === null || this.stopped || this.dedupe.size >= this.dedupeCapacity || this.inFlight >= this.sampleCap
-      || shadowConnectionsInUse.samples >= SAMPLE_CONCURRENCY_CAP || !this.hasPoolHeadroom()) {
+      || !permits || permits.samples >= SAMPLE_CONCURRENCY_CAP || !this.hasPoolHeadroom()) {
       this.addDelta(day, routeFamily, fingerprint, 'dropped', categories)
       return
     }
@@ -1166,12 +1186,12 @@ class AttendanceSessionOrgShadowRecorderV1 {
       claimOrgId: observation.claimOrgId,
       rowOrgId: observation.rowOrgId,
       derivation: observation.derivation,
-    })
+    }, permits)
   }
 
-  startSample(job) {
+  startSample(job, permits) {
     const key = `${job.day}\u0000${job.routeFamily}`
-    shadowConnectionsInUse.samples += 1
+    permits.samples += 1
     this.inFlight += 1
     const entry = this.inFlightByKey.get(key)
     if (entry) entry.count += 1
@@ -1188,7 +1208,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
     const settle = (ending) => {
       clearTimeout(watch)
       this.addDelta(job.day, job.routeFamily, job.fingerprint, overdue ? 'abandoned' : ending, job.categories)
-      shadowConnectionsInUse.samples = Math.max(0, shadowConnectionsInUse.samples - 1)
+      permits.samples = Math.max(0, permits.samples - 1)
       this.inFlight = Math.max(0, this.inFlight - 1)
       const left = this.inFlightByKey.get(key)
       if (left) {
@@ -1391,15 +1411,18 @@ function getActiveSessionOrgShadowRecordersForTestingV1() {
   return [...activeRecorders]
 }
 
-/** Test-only: the shadow connections in use in this process (samples, beats). */
+/** Test-only: the shadow connections in use in this process (samples, beats). Reading makes no tally. */
 function getSessionOrgShadowConnectionsInUseForTestingV1() {
-  return { ...shadowConnectionsInUse }
+  const permits = globalThis[SHADOW_PERMITS_KEY]
+  if (permits === undefined) return { samples: 0, flushes: 0 }
+  return { samples: permits && permits.samples, flushes: permits && permits.flushes }
 }
 
 module.exports = {
   FLUSH_INTERVAL_MS,
   SHADOW_CONNECTION_CAP,
   FLUSH_CONNECTIONS,
+  SHADOW_PERMITS_KEY,
   SAMPLE_CONCURRENCY_CAP,
   DEDUPE_CAPACITY,
   PENDING_CAPACITY,

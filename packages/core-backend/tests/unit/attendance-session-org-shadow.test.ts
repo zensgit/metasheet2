@@ -38,6 +38,9 @@ type FakeOptions = {
   checkout?: () => void
   // each statement, as it runs (before it answers): a slow statement moves the clock here
   onStatement?: (statement: Statement) => void
+  // pause a transaction after its last statement, before its COMMIT and the connection's return,
+  // until releaseGate()
+  gateCommitWhen?: (transactionIndex: number) => boolean
 }
 type RunRow = {
   run_id: string
@@ -115,6 +118,7 @@ function createFakeDb(options: FakeOptions = {}) {
         },
       }
       const result = await callback(trx)
+      if (options.gateCommitWhen?.(index)) await new Promise<void>((resolve) => gates.push(resolve))
       // commit
       for (const row of pendingCounters) {
         const key = [row.day, row.route_family, row.fingerprint, row.outcome].join('|')
@@ -1152,6 +1156,134 @@ describe('mode off: every entry point is inert without a recorder', () => {
     expect(Object.keys(config)).toEqual(['adapters'])
     expect(config.adapters).toBe(adapters)
     expect(shadow.getActiveSessionOrgShadowRecordersForTestingV1()).toEqual([])
+  })
+})
+
+describe('round-3 ruling I5: the shadow connection permits are process-wide, shared by every loaded copy of the module', () => {
+  const PERMITS = Symbol.for('metasheet.attendance.sessionOrgShadow.permits')
+  const SHADOW_PATH = require.resolve('../../../../plugins/plugin-attendance/lib/attendance-session-org-shadow.cjs')
+  /** A second copy of the module, loaded with the require cache cleared, as a plugin reload loads it. */
+  const loadFreshCopy = () => {
+    const cached = require.cache[SHADOW_PATH]
+    delete require.cache[SHADOW_PATH]
+    try {
+      return require(SHADOW_PATH)
+    } finally {
+      if (cached) require.cache[SHADOW_PATH] = cached
+    }
+  }
+
+  it('I5: with the old copy holding a sample and a beat, a reloaded copy\'s first beat and its sample find no permit: at most two shadow connections across both copies', async () => {
+    const reloaded = loadFreshCopy()
+    expect(reloaded).not.toBe(shadow)
+    expect(reloaded.createAttendanceSessionOrgShadowRecorderV1).not.toBe(shadow.createAttendanceSessionOrgShadowRecorderV1)
+    let gateBeat = false
+    const fake = createFakeDb({
+      holdSamples: true,
+      memberships: { u1: [ORG], u2: [ORG] },
+      gateWhen: (s) => {
+        if (gateBeat && s.sql === shadow.HEARTBEAT_SQL) {
+          gateBeat = false
+          return true
+        }
+        return false
+      },
+    })
+    const old = await calibratedRecorder(fake)
+    nonTrivial(old, 'u1')
+    await until(() => fake.heldCount() === 1, 'the old copy\'s sample is held')
+    gateBeat = true
+    const oldBeat = old.flush() // e.g. its final flush, which the loader does not await
+    await until(() => fake.gateCount() === 1, 'the old copy\'s beat is held')
+    expect(fake.open.now).toBe(2)
+    // the module is evicted and loaded again; the new copy's recorder sends its first beat
+    const fresh = reloaded.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db })
+    try {
+      const firstBeat = await fresh.flush()
+      expect(fake.open.max).toBe(2)
+      expect(firstBeat).toEqual({ ok: false, skipped: 'cap' }) // no marker until its next beat
+      expect(fresh.snapshotForTesting().beatsMissed).toBe(1)
+      fresh.calibrated = true // calibration is not under test here; the offset stays zero
+      nonTrivial(fresh, 'u2')
+      expect(fake.open.max).toBe(2)
+      expect(fresh.snapshotForTesting().deltas.map((d: any) => d.outcome).sort()).toEqual(['attempted', 'dropped'])
+      expect(reloaded.getSessionOrgShadowConnectionsInUseForTestingV1()).toEqual({ samples: 1, flushes: 1 })
+      // the old copy lets go, connection by connection; the new copy's next beat is admitted
+      fake.releaseGate()
+      expect(await oldBeat).toEqual({ ok: true })
+      fake.releaseSamples()
+      await old.whenIdleForTesting()
+      expect(reloaded.getSessionOrgShadowConnectionsInUseForTestingV1()).toEqual({ samples: 0, flushes: 0 })
+      expect(await fresh.flush()).toEqual({ ok: true })
+      expect(fake.open.max).toBe(2)
+    } finally {
+      await fresh.stop({ flush: false })
+    }
+    expect(inUse()).toEqual({ samples: 0, flushes: 0 })
+  })
+
+  it('I5: a permit goes back only when its transaction has given its connection back: a beat and a sample held at COMMIT keep theirs', async () => {
+    let holdCommit = false
+    const fake = createFakeDb({ memberships: { u1: [ORG] }, gateCommitWhen: () => holdCommit })
+    const recorder = await calibratedRecorder(fake)
+    const other = await calibratedRecorder(fake)
+    holdCommit = true
+    const beat = recorder.flush()
+    await until(() => fake.gateCount() === 1, 'the beat waits at its COMMIT')
+    expect(inUse()).toEqual({ samples: 0, flushes: 1 })
+    expect(await other.flush()).toEqual({ ok: false, skipped: 'cap' })
+    nonTrivial(recorder, 'u1') // its sample runs every statement and waits at its COMMIT too
+    await until(() => fake.gateCount() === 2, 'the sample waits at its COMMIT')
+    expect(inUse()).toEqual({ samples: 1, flushes: 1 })
+    holdCommit = false
+    fake.releaseGate()
+    expect(await beat).toEqual({ ok: true })
+    await recorder.whenIdleForTesting()
+    expect(inUse()).toEqual({ samples: 0, flushes: 0 })
+    expect(fake.open.max).toBe(2)
+  })
+
+  it('I5: mode off leaves the process untouched: loading the module and calling its entry points without a recorder sets no permits key', () => {
+    expect(inUse()).toEqual({ samples: 0, flushes: 0 })
+    const saved = (globalThis as any)[PERMITS]
+    delete (globalThis as any)[PERMITS]
+    try {
+      const fresh = loadFreshCopy()
+      const fn = () => 'result'
+      expect(fresh.runAttendanceSessionOrgShadowSlotV1(null, { routeFamily: DECISION }, fn)).toBe('result')
+      expect(fresh.runAttendanceSessionOrgShadowRequestScopeV1(null, fn)).toBe('result')
+      fresh.armAttendanceSessionOrgShadowRequestV1(null, { routeFamily: DECISION })
+      fresh.observeAttendanceSessionOrgShadowRouteV1(null, { routeFamily: FAMILY })
+      fresh.observeAttendanceSessionOrgShadowRowV1(null, ORG)
+      fresh.observeAttendanceSessionOrgShadowDerivationV1(null, { orgId: ORG })
+      expect(Object.getOwnPropertySymbols(globalThis)).not.toContain(PERMITS)
+      // reading the tally does not make one either
+      expect(fresh.getSessionOrgShadowConnectionsInUseForTestingV1()).toEqual({ samples: 0, flushes: 0 })
+      expect(Object.getOwnPropertySymbols(globalThis)).not.toContain(PERMITS)
+    } finally {
+      if (saved === undefined) delete (globalThis as any)[PERMITS]
+      else (globalThis as any)[PERMITS] = saved
+    }
+  })
+
+  it('I5: a permits value of any other shape counts as full: no beat and no sample opens a transaction', async () => {
+    const saved = (globalThis as any)[PERMITS]
+    for (const odd of [{ samples: 'none', flushes: 0 }, { samples: 0 }, null, 7, { samples: -1, flushes: 0 }]) {
+      (globalThis as any)[PERMITS] = odd
+      try {
+        const fake = createFakeDb({ memberships: { u1: [ORG] } })
+        const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db })
+        expect(await recorder.flush()).toEqual({ ok: false, skipped: 'cap' })
+        recorder.calibrated = true
+        nonTrivial(recorder, 'u1')
+        expect(recorder.snapshotForTesting().deltas.map((d: any) => d.outcome).sort()).toEqual(['attempted', 'dropped'])
+        expect(fake.transactions).toHaveLength(0)
+        await recorder.stop({ flush: false })
+      } finally {
+        if (saved === undefined) delete (globalThis as any)[PERMITS]
+        else (globalThis as any)[PERMITS] = saved
+      }
+    }
   })
 })
 
