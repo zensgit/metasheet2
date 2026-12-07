@@ -17,7 +17,9 @@ const mocks = vi.hoisted(() => ({
   renameBase: vi.fn(),
 }))
 
-const FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
+// The browser-wide favorites list this view used to read and write. It is no longer read or written.
+const LEGACY_FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
+const favoriteBasesKey = (userId: string): string => `metasheet:multitable:favorite-base-ids:v2:user:${encodeURIComponent(userId)}`
 // The browser-wide list this view used to read and write. It is no longer read or written.
 const LEGACY_RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
 const recentBasesKey = (userId: string): string => `metasheet:multitable:recent-base-opens:v2:user:${encodeURIComponent(userId)}`
@@ -28,6 +30,14 @@ const USER_B = 'user-b-002'
 // The person is whoever's session token is in real browser storage, as in the app.
 function signIn(userId: string): void {
   localStorage.setItem('auth_token', fakeJwt({ userId, email: `${userId}@example.test`, exp: 4102444800 }))
+}
+function favoriteBaseKeys(): string[] {
+  const keys: string[] = []
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index)
+    if (key && key.startsWith('metasheet:multitable:favorite-base-ids')) keys.push(key)
+  }
+  return keys.sort()
 }
 function recentBaseKeys(): string[] {
   const keys: string[] = []
@@ -117,7 +127,7 @@ describe('MultitableHomeView', () => {
     if (container) container.remove()
     app = null
     container = null
-    localStorage.removeItem(FAVORITE_BASES_KEY)
+    for (const key of favoriteBaseKeys()) localStorage.removeItem(key)
     for (const key of recentBaseKeys()) localStorage.removeItem(key)
     localStorage.removeItem('auth_token')
     localStorage.removeItem('jwt')
@@ -294,6 +304,7 @@ describe('MultitableHomeView', () => {
   })
 
   it('promotes favorite bases and persists the favorite marker', async () => {
+    signIn(USER_A)
     mocks.listBases.mockResolvedValue({
       bases: [
         { id: 'base_ops', name: 'Ops Base', color: '#0f766e' },
@@ -311,7 +322,8 @@ describe('MultitableHomeView', () => {
     await flushUi()
 
     expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
-    expect(JSON.parse(localStorage.getItem(FAVORITE_BASES_KEY) ?? '[]')).toEqual(['base_sales'])
+    expect(JSON.parse(localStorage.getItem(favoriteBasesKey(USER_A)) ?? '[]')).toEqual(['base_sales'])
+    expect(favoriteBaseKeys()).toEqual([favoriteBasesKey(USER_A)])
     expect(root.querySelector('.multitable-home__card .multitable-home__badges')).toBeNull()
     expect(findCardButton(root, 'Sales Pipeline', '打开').closest('h3')).not.toBeNull()
     findButton(root, '我的收藏 (1)').click()
@@ -324,7 +336,7 @@ describe('MultitableHomeView', () => {
     findButton(root, '全部', { exact: true }).click()
     await flushUi()
     expect(readBaseCardNames(root).length).toBeGreaterThan(1)
-    expect(JSON.parse(localStorage.getItem(FAVORITE_BASES_KEY) ?? '[]')).toEqual([])
+    expect(JSON.parse(localStorage.getItem(favoriteBasesKey(USER_A)) ?? '[]')).toEqual([])
   })
 
   it('promotes recently opened bases without pinning them above favorites', async () => {
@@ -343,8 +355,8 @@ describe('MultitableHomeView', () => {
       views: [{ id: 'view_sales', sheetId: 'sheet_sales', name: 'Grid', type: 'grid' }],
       capabilities: {},
     })
-    localStorage.setItem(FAVORITE_BASES_KEY, JSON.stringify(['base_hr']))
     signIn(USER_A)
+    localStorage.setItem(favoriteBasesKey(USER_A), JSON.stringify(['base_hr']))
 
     const root = mountView()
     await flushUi()
@@ -494,6 +506,78 @@ describe('MultitableHomeView', () => {
       expect(recentBaseKeys()).toEqual([])
       expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
       expect(root.querySelector('.multitable-home__badges')).toBeNull()
+    })
+  })
+
+  describe('收藏 is one list per person', () => {
+    const BASES = {
+      bases: [
+        { id: 'base_ops', name: 'Ops Base', color: '#0f766e' },
+        { id: 'base_sales', name: 'Sales Pipeline', color: '#f97316' },
+      ],
+    }
+
+    it('does not mark or promote person A\'s favorites for person B on the same browser', async () => {
+      mocks.listBases.mockResolvedValue(BASES)
+      mocks.listTemplates.mockResolvedValue({ templates: [] })
+
+      // Person A favorites Sales Pipeline here.
+      signIn(USER_A)
+      let root = mountView()
+      await flushUi()
+      findCardButton(root, 'Sales Pipeline', '收藏').click()
+      await flushUi()
+      expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
+      expect(root.textContent).toContain('已收藏')
+      app!.unmount()
+      container!.remove()
+
+      // Person B signs in on the same browser.
+      signIn(USER_B)
+      root = mountView()
+      await flushUi()
+
+      expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
+      expect(root.textContent).not.toContain('已收藏')
+      app!.unmount()
+      container!.remove()
+
+      // And A, back again, still has theirs.
+      signIn(USER_A)
+      root = mountView()
+      await flushUi()
+      expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
+      expect(root.textContent).toContain('已收藏')
+      expect(favoriteBaseKeys()).toEqual([favoriteBasesKey(USER_A)])
+    })
+
+    it('stores nothing, and marks nothing, when no person is known', async () => {
+      mocks.listBases.mockResolvedValue(BASES)
+      mocks.listTemplates.mockResolvedValue({ templates: [] })
+
+      const root = mountView()
+      await flushUi()
+      findCardButton(root, 'Sales Pipeline', '收藏').click()
+      await flushUi()
+
+      expect(favoriteBaseKeys()).toEqual([])
+      expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
+      expect(root.textContent).not.toContain('已收藏')
+    })
+
+    it('deletes the old browser-wide favorites and does not import them', async () => {
+      localStorage.setItem(LEGACY_FAVORITE_BASES_KEY, JSON.stringify(['base_sales']))
+      signIn(USER_A)
+      mocks.listBases.mockResolvedValue(BASES)
+      mocks.listTemplates.mockResolvedValue({ templates: [] })
+
+      const root = mountView()
+      await flushUi()
+
+      expect(localStorage.getItem(LEGACY_FAVORITE_BASES_KEY)).toBeNull()
+      expect(favoriteBaseKeys()).toEqual([])
+      expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
+      expect(root.textContent).not.toContain('已收藏')
     })
   })
 
