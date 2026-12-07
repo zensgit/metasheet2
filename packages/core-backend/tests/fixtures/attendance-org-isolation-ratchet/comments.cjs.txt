@@ -10,7 +10,7 @@ const c = 2
 /* open
 still comment getOrgId(req)
 */ const d = getOrgId(req)
-x /* not opening a block
+x /* a block opened after code
  * getOrgId(req)
 /* a */ // b getOrgId(req)
 

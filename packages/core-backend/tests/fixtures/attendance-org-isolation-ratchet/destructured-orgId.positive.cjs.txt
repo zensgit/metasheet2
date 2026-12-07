@@ -6,3 +6,20 @@ const {
   userId,
   orgId,
 } = req.body
+const { body: { orgId } } = req
+const { orgId } = (req.body)
+const { orgId } =
+  req.body
+const {
+  query: {
+    orgId: picked,
+  },
+} =
+  request
+const { orgId = ';' } = req.body
+const { orgId } = await
+  req.body
+const { orgId } = (
+  req.body
+)
+const { 'orgId': picked } = req.body

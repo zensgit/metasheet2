@@ -1,13 +1,15 @@
 {
-  "schema": 2,
+  "schema": 3,
   "source": "ADR census-and-adr v3.1 §1.2 and §3.4 (attendance org isolation), pinned by slice AOI-0",
   "rules": [
-    "Each cell is the number of lines containing the token (comment lines included, ADR §1.2). The unit test asserts every cell equals the source exactly, so a change in any count must change this file in the same pull request: run `node scripts/ops/attendance-org-isolation-ratchet.mjs pin` and review the diff.",
-    "Plugin groups: ix = index.cjs; lib = every *.cjs under lib/, recursively; rest = every other *.cjs under the plugin (today engine/). node_modules is skipped; nothing else leaves the scan except the paths in `exclusions`, and adding one is a waivable compare violation (cell `exclusions|<path>`, from `absent`, to `present`).",
-    "Cells only go down. The compare command (workflow attendance-org-isolation-ratchet.yml) measures HEAD against this file at the merge base; a rise, a token or form leaving a list or a file joining the discovery set is red unless `waivers` holds {cell, from, to, lines, reason} for exactly that change. Waivers are reviewed.",
-    "coreExtra is an AOI-0 addition: the ADR mutation \"add a getOrgId(req) line in any of the three groups\" names core, but the ADR core token list has no getOrgId(.",
-    "forms and coreForms (AOI-0 F3): named line detectors for spellings the literal tokens miss (bracket access, destructuring from a request-shaped value, header names in any case, attendanceOrgId); they count code lines only, so trading a comment mention for a real read moves them. discoveryForms joins the discovery predicate; attendanceOrgId is a cell only (ADR §1.2 defers it from discovery).",
-    "Seal (AOI-10): the code lines carrying a seal token must then be exactly seal.stays plus seal.future, so every count in seal.goes must be 0. Only genuine comments (a // line, a /* block opened at the start of a line) leave the seal. seal.goes never rises against the merge base (no waiver). A seal.stays entry that is new against the merge base needs a `sealWaivers` entry {file, text, reason}: text is the exact trimmed code line, reason at least 30 characters."
+    "Each token cell counts lines, split by where the token sits on the line: `plugin`, `core` and `coreExtra` count the lines whose code part carries the token (strings, templates and regex literals are code), and `pluginComments`, `coreComments` and `coreExtraComments` count the lines whose comment part (`//` or `/* */`, also after code) carries it; a line can count in both. Before matching, `?.` is read as `.` too (`data?.orgId` also counts as `.data.orgId`). The unit test asserts every cell, comment tables included, equals the source exactly, so a change in any count must change this file in the same pull request: run `node scripts/ops/attendance-org-isolation-ratchet.mjs pin` and review the diff.",
+    "Plugin groups: ix = index.cjs; lib = every file under lib/, recursively; rest = every other file under the plugin (today engine/ and the three JSON manifests). Every file is scanned whatever its extension, because Node requires an unknown extension as CommonJS. node_modules is skipped; nothing else leaves the scan except the paths in `exclusions`, and adding one is a waivable compare violation (cell `exclusions|<path>`, from `absent`, to `present`).",
+    "Code cells only go down. The compare command (workflow attendance-org-isolation-ratchet.yml) measures HEAD against this file at the merge base; a code cell rising, a token or form leaving a list or a file joining the discovery set is red unless `waivers` holds {cell, from, to, lines, reason} for exactly that change. Waivers are reviewed. Comment tables are informational: compare never fails on them.",
+    "lexer (AOI-0 round 2): per plugin group and for the core discovery files, the number of places where the lexer could not tell a regex from a division (a `/` after a `}` that does not close a `${`) or met an unterminated string or regex. After the first such place in a file every comment in that file counts as code. It is a code cell: rising is red unless waived. A file that ends inside a comment, string or template, or with unbalanced brackets, fails the ratchet.",
+    "coreExtra is an AOI-0 addition: the ADR mutation \"add a getOrgId(req) line in any of the three groups\" names core, but the ADR core token list has no getOrgId(. The six plugin tokens after the 23 ADR tokens (AOI-0 round 2) are the request-org helpers named as functions in seal.stays.",
+    "forms and coreForms (AOI-0 F3, round 2): named line detectors over the code part, after the `?.` normalization, for spellings the literal tokens miss (bracket access, destructuring from a request-shaped value including nesting, a parenthesized right-hand side and a line break after `=`, header names in any case, attendanceOrgId, and `(req.query || {}).orgId`-style parenthesized request reads). discoveryForms joins the discovery predicate; attendanceOrgId is a cell only (ADR §1.2 defers it from discovery).",
+    "Seal (AOI-10): the code lines carrying a seal token must then be exactly seal.stays plus seal.future, so every count in seal.goes must be 0. A seal line is a line whose code part carries a seal token (raw spelling); its `text` is the whole trimmed source line. seal.goes never rises against the merge base (no waiver). A seal.stays entry that is new against the merge base needs a `sealWaivers` entry {file, text, reason}: text is the exact trimmed source line of a seal line, reason at least 30 characters.",
+    "schema: compare refuses (fails closed) when the pin file at the merge base has a different schema, because counts are not comparable across schemas."
   ],
   "tokens": {
     "plugin": [
@@ -33,7 +35,13 @@
       "body.orgId",
       "query.orgId",
       ".tenantId",
-      "getOrgId"
+      "getOrgId",
+      "attendanceImportOrgSelectorValues",
+      "resolveAttendanceFixedScheduleRouteActorContext",
+      "resolveHolidayWritePayload",
+      "readAttendanceSessionOrgSelectorsV1",
+      "resolveAttendanceFixedScheduleSelfRouteIdentity",
+      "resolveAttendanceRecordReadIdentity"
     ],
     "core": [
       "x-org-id",
@@ -75,66 +83,80 @@
       "destructured-orgId",
       "x-org-id-any-case",
       "x-tenant-id-any-case",
-      "attendanceOrgId"
+      "attendanceOrgId",
+      "parenthesized-request-orgId"
     ],
     "discoveryForms": [
       "bracket-orgId",
       "destructured-orgId",
       "x-org-id-any-case",
-      "x-tenant-id-any-case"
+      "x-tenant-id-any-case",
+      "parenthesized-request-orgId"
     ]
   },
   "exclusions": [],
   "plugin": {
     "ix": {
-      "getOrgId(": 87,
+      "getOrgId(": 86,
       "resolveAttendanceGroupRouteActorContext": 49,
       "resolvePunchOrgIdV1": 2,
-      "req.query.orgId": 18,
+      "req.query.orgId": 22,
       "req.query?.orgId": 4,
       "req.body?.orgId": 4,
       ".data.orgId": 2,
-      "x-org-id": 9,
-      "DEFAULT_ORG_ID": 101,
-      "loadDefaultRule": 19,
+      "x-org-id": 5,
+      "DEFAULT_ORG_ID": 100,
+      "loadDefaultRule": 18,
       "getAuthenticatedOrgId(": 7,
       "resolveAuthenticatedAttendanceOrg(": 6,
-      "extractRequestedPunchOrgIdV1": 8,
-      "authenticatedTenantId": 4,
+      "extractRequestedPunchOrgIdV1": 7,
+      "authenticatedTenantId": 1,
       "getAttendanceRulesMeOrgId": 2,
       "x-tenant-id": 1,
-      "'default'": 5,
+      "'default'": 1,
       "body?.orgId": 4,
       "query?.orgId": 4,
-      "body.orgId": 1,
-      "query.orgId": 19,
+      "body.orgId": 4,
+      "query.orgId": 22,
       ".tenantId": 1,
-      "getOrgId": 93
+      "getOrgId": 89,
+      "attendanceImportOrgSelectorValues": 2,
+      "resolveAttendanceFixedScheduleRouteActorContext": 8,
+      "resolveHolidayWritePayload": 3,
+      "readAttendanceSessionOrgSelectorsV1": 0,
+      "resolveAttendanceFixedScheduleSelfRouteIdentity": 2,
+      "resolveAttendanceRecordReadIdentity": 3
     },
     "lib": {
-      "getOrgId(": 6,
+      "getOrgId(": 1,
       "resolveAttendanceGroupRouteActorContext": 0,
-      "resolvePunchOrgIdV1": 4,
-      "req.query.orgId": 0,
+      "resolvePunchOrgIdV1": 2,
+      "req.query.orgId": 3,
       "req.query?.orgId": 1,
       "req.body?.orgId": 1,
       ".data.orgId": 0,
-      "x-org-id": 7,
+      "x-org-id": 4,
       "DEFAULT_ORG_ID": 5,
       "loadDefaultRule": 2,
       "getAuthenticatedOrgId(": 0,
       "resolveAuthenticatedAttendanceOrg(": 0,
-      "extractRequestedPunchOrgIdV1": 6,
-      "authenticatedTenantId": 7,
+      "extractRequestedPunchOrgIdV1": 5,
+      "authenticatedTenantId": 3,
       "getAttendanceRulesMeOrgId": 0,
-      "x-tenant-id": 2,
-      "'default'": 7,
+      "x-tenant-id": 1,
+      "'default'": 3,
       "body?.orgId": 4,
       "query?.orgId": 4,
-      "body.orgId": 2,
-      "query.orgId": 1,
-      ".tenantId": 3,
-      "getOrgId": 11
+      "body.orgId": 4,
+      "query.orgId": 4,
+      ".tenantId": 0,
+      "getOrgId": 1,
+      "attendanceImportOrgSelectorValues": 0,
+      "resolveAttendanceFixedScheduleRouteActorContext": 0,
+      "resolveHolidayWritePayload": 0,
+      "readAttendanceSessionOrgSelectorsV1": 5,
+      "resolveAttendanceFixedScheduleSelfRouteIdentity": 2,
+      "resolveAttendanceRecordReadIdentity": 2
     },
     "rest": {
       "getOrgId(": 0,
@@ -159,7 +181,108 @@
       "body.orgId": 0,
       "query.orgId": 0,
       ".tenantId": 0,
-      "getOrgId": 0
+      "getOrgId": 0,
+      "attendanceImportOrgSelectorValues": 0,
+      "resolveAttendanceFixedScheduleRouteActorContext": 0,
+      "resolveHolidayWritePayload": 0,
+      "readAttendanceSessionOrgSelectorsV1": 0,
+      "resolveAttendanceFixedScheduleSelfRouteIdentity": 0,
+      "resolveAttendanceRecordReadIdentity": 0
+    }
+  },
+  "pluginComments": {
+    "ix": {
+      "getOrgId(": 1,
+      "resolveAttendanceGroupRouteActorContext": 0,
+      "resolvePunchOrgIdV1": 0,
+      "req.query.orgId": 0,
+      "req.query?.orgId": 0,
+      "req.body?.orgId": 0,
+      ".data.orgId": 0,
+      "x-org-id": 4,
+      "DEFAULT_ORG_ID": 1,
+      "loadDefaultRule": 1,
+      "getAuthenticatedOrgId(": 0,
+      "resolveAuthenticatedAttendanceOrg(": 0,
+      "extractRequestedPunchOrgIdV1": 1,
+      "authenticatedTenantId": 3,
+      "getAttendanceRulesMeOrgId": 0,
+      "x-tenant-id": 0,
+      "'default'": 4,
+      "body?.orgId": 0,
+      "query?.orgId": 0,
+      "body.orgId": 1,
+      "query.orgId": 1,
+      ".tenantId": 0,
+      "getOrgId": 4,
+      "attendanceImportOrgSelectorValues": 0,
+      "resolveAttendanceFixedScheduleRouteActorContext": 0,
+      "resolveHolidayWritePayload": 0,
+      "readAttendanceSessionOrgSelectorsV1": 0,
+      "resolveAttendanceFixedScheduleSelfRouteIdentity": 1,
+      "resolveAttendanceRecordReadIdentity": 0
+    },
+    "lib": {
+      "getOrgId(": 5,
+      "resolveAttendanceGroupRouteActorContext": 0,
+      "resolvePunchOrgIdV1": 2,
+      "req.query.orgId": 0,
+      "req.query?.orgId": 0,
+      "req.body?.orgId": 0,
+      ".data.orgId": 0,
+      "x-org-id": 3,
+      "DEFAULT_ORG_ID": 0,
+      "loadDefaultRule": 0,
+      "getAuthenticatedOrgId(": 0,
+      "resolveAuthenticatedAttendanceOrg(": 0,
+      "extractRequestedPunchOrgIdV1": 1,
+      "authenticatedTenantId": 4,
+      "getAttendanceRulesMeOrgId": 0,
+      "x-tenant-id": 1,
+      "'default'": 4,
+      "body?.orgId": 0,
+      "query?.orgId": 0,
+      "body.orgId": 2,
+      "query.orgId": 1,
+      ".tenantId": 3,
+      "getOrgId": 10,
+      "attendanceImportOrgSelectorValues": 0,
+      "resolveAttendanceFixedScheduleRouteActorContext": 1,
+      "resolveHolidayWritePayload": 0,
+      "readAttendanceSessionOrgSelectorsV1": 0,
+      "resolveAttendanceFixedScheduleSelfRouteIdentity": 0,
+      "resolveAttendanceRecordReadIdentity": 0
+    },
+    "rest": {
+      "getOrgId(": 0,
+      "resolveAttendanceGroupRouteActorContext": 0,
+      "resolvePunchOrgIdV1": 0,
+      "req.query.orgId": 0,
+      "req.query?.orgId": 0,
+      "req.body?.orgId": 0,
+      ".data.orgId": 0,
+      "x-org-id": 0,
+      "DEFAULT_ORG_ID": 0,
+      "loadDefaultRule": 0,
+      "getAuthenticatedOrgId(": 0,
+      "resolveAuthenticatedAttendanceOrg(": 0,
+      "extractRequestedPunchOrgIdV1": 0,
+      "authenticatedTenantId": 0,
+      "getAttendanceRulesMeOrgId": 0,
+      "x-tenant-id": 0,
+      "'default'": 0,
+      "body?.orgId": 0,
+      "query?.orgId": 0,
+      "body.orgId": 0,
+      "query.orgId": 0,
+      ".tenantId": 0,
+      "getOrgId": 0,
+      "attendanceImportOrgSelectorValues": 0,
+      "resolveAttendanceFixedScheduleRouteActorContext": 0,
+      "resolveHolidayWritePayload": 0,
+      "readAttendanceSessionOrgSelectorsV1": 0,
+      "resolveAttendanceFixedScheduleSelfRouteIdentity": 0,
+      "resolveAttendanceRecordReadIdentity": 0
     }
   },
   "forms": {
@@ -168,29 +291,91 @@
       "destructured-orgId": 0,
       "x-org-id-any-case": 5,
       "x-tenant-id-any-case": 1,
-      "attendanceOrgId": 0
+      "attendanceOrgId": 0,
+      "parenthesized-request-orgId": 0
     },
     "lib": {
       "bracket-orgId": 0,
       "destructured-orgId": 0,
       "x-org-id-any-case": 4,
       "x-tenant-id-any-case": 1,
-      "attendanceOrgId": 0
+      "attendanceOrgId": 0,
+      "parenthesized-request-orgId": 0
     },
     "rest": {
       "bracket-orgId": 0,
       "destructured-orgId": 0,
       "x-org-id-any-case": 0,
       "x-tenant-id-any-case": 0,
-      "attendanceOrgId": 0
+      "attendanceOrgId": 0,
+      "parenthesized-request-orgId": 0
     }
+  },
+  "lexer": {
+    "ix": 0,
+    "lib": 0,
+    "rest": 0,
+    "core": 0
   },
   "core": {
     "attendance/attendance-multitable-cleaning-authority.ts": {
       "authenticatedTenantId": 1
     },
     "attendance/w4c0-identity.ts": {
+      "'default'": 2
+    },
+    "attendance/w4c2-live-scheduled-boundary.ts": {},
+    "attendance/w7-resolver/w7-composite-lock-order.ts": {},
+    "auth/AuthService.ts": {},
+    "routes/admin-directory-routing-policy.ts": {
+      "'default'": 1
+    },
+    "routes/admin-users.ts": {
+      "x-org-id": 1,
+      "authenticatedTenantId": 1,
+      "'default'": 1,
+      "resolveAttendanceOnboardingOrgId": 2,
+      "DEFAULT_ATTENDANCE_ORG_ID": 2,
+      "orgId ??": 1,
+      "body.orgId": 2,
+      "query.orgId": 1,
+      "workspaceId": 1,
+      "body?.orgId": 1,
+      "query?.orgId": 1
+    },
+    "routes/attendance-admin.ts": {
+      "x-org-id": 1,
+      "authenticatedTenantId": 1,
+      "orgId ??": 1,
+      "body.orgId": 2,
+      "query.orgId": 9,
+      "workspaceId": 1
+    },
+    "services/ApprovalProductService.ts": {
+      "'default'": 4,
+      "resolveCalendarSlaOrgId": 8,
+      "orgId ??": 1
+    },
+    "services/ApprovalTemplateGroupService.ts": {},
+    "services/AttendanceCalculationGroupMembership.ts": {
+      "orgId ??": 1
+    },
+    "services/AttendanceDecisionTrace.ts": {
+      "'default'": 1,
+      "global_default_rule": 2
+    },
+    "services/AttendanceSetupReadinessAggregate.ts": {
       "'default'": 3
+    },
+    "types/approval-product.ts": {},
+    "types/plugin.ts": {
+      "workspaceId": 6
+    }
+  },
+  "coreComments": {
+    "attendance/attendance-multitable-cleaning-authority.ts": {},
+    "attendance/w4c0-identity.ts": {
+      "'default'": 1
     },
     "attendance/w4c2-live-scheduled-boundary.ts": {
       "'default'": 1
@@ -201,59 +386,53 @@
     "auth/AuthService.ts": {
       "'default'": 1
     },
-    "routes/admin-directory-routing-policy.ts": {
-      "'default'": 1
-    },
+    "routes/admin-directory-routing-policy.ts": {},
     "routes/admin-users.ts": {
-      "x-org-id": 1,
-      "authenticatedTenantId": 1,
       "x-tenant-id": 1,
-      "'default'": 2,
-      "resolveAttendanceOnboardingOrgId": 3,
-      "DEFAULT_ATTENDANCE_ORG_ID": 2,
-      "orgId ??": 1,
-      "body.orgId": 1,
-      "workspaceId": 1,
-      "body?.orgId": 1,
-      "query?.orgId": 1
+      "'default'": 1,
+      "resolveAttendanceOnboardingOrgId": 1
     },
     "routes/attendance-admin.ts": {
-      "x-org-id": 2,
-      "authenticatedTenantId": 1,
-      "orgId ??": 1,
-      "body.orgId": 2,
-      "query.orgId": 9,
-      "workspaceId": 1
+      "x-org-id": 1
     },
     "services/ApprovalProductService.ts": {
       "x-tenant-id": 1,
-      "'default'": 5,
-      "resolveCalendarSlaOrgId": 8,
-      "orgId ??": 1
+      "'default'": 1
     },
     "services/ApprovalTemplateGroupService.ts": {
       "authenticatedTenantId": 4
     },
-    "services/AttendanceCalculationGroupMembership.ts": {
-      "orgId ??": 1
-    },
+    "services/AttendanceCalculationGroupMembership.ts": {},
     "services/AttendanceDecisionTrace.ts": {
-      "'default'": 1,
-      "global_default_rule": 3
+      "global_default_rule": 1
     },
-    "services/AttendanceSetupReadinessAggregate.ts": {
-      "'default'": 3
-    },
+    "services/AttendanceSetupReadinessAggregate.ts": {},
     "types/approval-product.ts": {
       "'default'": 1
     },
     "types/plugin.ts": {
       "x-tenant-id": 1,
-      "'default'": 2,
-      "workspaceId": 6
+      "'default'": 2
     }
   },
   "coreExtra": {
+    "attendance/attendance-multitable-cleaning-authority.ts": {},
+    "attendance/w4c0-identity.ts": {},
+    "attendance/w4c2-live-scheduled-boundary.ts": {},
+    "attendance/w7-resolver/w7-composite-lock-order.ts": {},
+    "auth/AuthService.ts": {},
+    "routes/admin-directory-routing-policy.ts": {},
+    "routes/admin-users.ts": {},
+    "routes/attendance-admin.ts": {},
+    "services/ApprovalProductService.ts": {},
+    "services/ApprovalTemplateGroupService.ts": {},
+    "services/AttendanceCalculationGroupMembership.ts": {},
+    "services/AttendanceDecisionTrace.ts": {},
+    "services/AttendanceSetupReadinessAggregate.ts": {},
+    "types/approval-product.ts": {},
+    "types/plugin.ts": {}
+  },
+  "coreExtraComments": {
     "attendance/attendance-multitable-cleaning-authority.ts": {},
     "attendance/w4c0-identity.ts": {},
     "attendance/w4c2-live-scheduled-boundary.ts": {},
