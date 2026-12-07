@@ -212,6 +212,19 @@ describe('ShellOrgChip', () => {
     expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
   })
 
+  it('items 与 currentOrgId 同批更新时保留仍有效的 B 确认框', async () => {
+    const { container, requestSwitch, setProps } = mountChip()
+    await openBetaConfirmation(container)
+    await setProps({ items: [beta, gamma], currentOrgId: gamma.orgId })
+
+    const dialog = q(document.body, '[data-testid="org-chip-confirm"]')
+    expect(dialog).not.toBeNull()
+    expect(q<HTMLButtonElement>(document.body, '[data-testid="org-chip-confirm-switch"]')?.disabled).toBe(false)
+    await click(q(document.body, '[data-testid="org-chip-confirm-switch"]'))
+    expect(requestSwitch).toHaveBeenCalledTimes(1)
+    expect(requestSwitch).toHaveBeenCalledWith(beta.orgId)
+  })
+
   it('取消确认框不发 request-switch，Esc 也不发', async () => {
     const { container, requestSwitch } = mountChip()
     await openBetaConfirmation(container)
@@ -225,15 +238,29 @@ describe('ShellOrgChip', () => {
     expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
   })
 
-  it('模态初始焦点在取消，Tab 循环，关闭后焦点回触发按钮', async () => {
+  it('点击遮罩关闭确认框且不发 request-switch', async () => {
+    const { container, requestSwitch } = mountChip()
+    await openBetaConfirmation(container)
+    await click(q(document.body, '[data-testid="org-chip-confirm-overlay"]'))
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
+    expect(container.hasAttribute('inert')).toBe(false)
+    expect(requestSwitch).not.toHaveBeenCalled()
+  })
+
+  it('模态 inert 背景，初始焦点在取消，Tab 循环，关闭后恢复背景与焦点', async () => {
     const { container } = mountChip()
+    const backgroundButton = document.createElement('button')
+    container.appendChild(backgroundButton)
     const trigger = q(container, '[data-testid="org-chip-trigger"]')
     await openBetaConfirmation(container)
     const dialog = q(document.body, '[data-testid="org-chip-confirm"]')
+    const overlay = q(document.body, '[data-testid="org-chip-confirm-overlay"]')
     const cancel = q<HTMLButtonElement>(document.body, '[data-testid="org-chip-cancel"]')
     const confirm = q<HTMLButtonElement>(document.body, '[data-testid="org-chip-confirm-switch"]')
     expect(document.activeElement).toBe(cancel)
-    expect(q(document.body, '[data-testid="org-chip-confirm-overlay"]')?.parentElement).toBe(document.body)
+    expect(overlay?.parentElement).toBe(document.body)
+    expect(container.hasAttribute('inert')).toBe(true)
+    expect(overlay?.hasAttribute('inert')).toBe(false)
 
     const descriptionId = dialog?.getAttribute('aria-describedby')
     expect(descriptionId).toBeTruthy()
@@ -244,6 +271,7 @@ describe('ShellOrgChip', () => {
     await keydown(confirm, 'Tab')
     expect(document.activeElement).toBe(cancel)
     await keydown(document, 'Escape')
+    expect(container.hasAttribute('inert')).toBe(false)
     expect(document.activeElement).toBe(trigger)
   })
 
@@ -293,12 +321,36 @@ describe('ShellOrgChip', () => {
 
     await keydown(document.activeElement as HTMLElement, 'ArrowUp')
     expect(document.activeElement).toBe(items[0])
+    await keydown(document.activeElement as HTMLElement, 'ArrowDown')
+    expect(document.activeElement).toBe(items[1])
     await keydown(document.activeElement as HTMLElement, 'Home')
     expect(document.activeElement).toBe(items[0])
     await keydown(document.activeElement as HTMLElement, 'End')
     expect(document.activeElement).toBe(q(container, '[data-testid="org-chip-settings"]'))
     await keydown(document.activeElement as HTMLElement, 'Tab')
     expect(q(container, '[data-testid="org-chip-menu"]')).toBeNull()
+  })
+
+  it('菜单聚焦项消失后清理该项并聚焦剩余第一个可用项', async () => {
+    const { container, setProps } = mountChip()
+    await click(q(container, '[data-testid="org-chip-trigger"]'))
+    expect(document.activeElement).toBe(orgButtons(container).find((button) => button.dataset.orgId === beta.orgId))
+
+    await setProps({ items: [alpha, gamma] })
+    expect(q(container, '[data-testid="org-chip-menu"]')).not.toBeNull()
+    expect(orgButtons(container).map((button) => button.dataset.orgId)).toEqual([alpha.orgId, gamma.orgId])
+    expect(document.activeElement).toBe(orgButtons(container).find((button) => button.dataset.orgId === gamma.orgId))
+  })
+
+  it('菜单没有可用项时关闭并把焦点还给触发按钮', async () => {
+    const { container, setProps } = mountChip()
+    const trigger = q(container, '[data-testid="org-chip-trigger"]')
+    await click(trigger)
+    expect(q(container, '[data-testid="org-chip-menu"]')).not.toBeNull()
+
+    await setProps({ switching: true })
+    expect(q(container, '[data-testid="org-chip-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
   })
 
   it('空格打开菜单并聚焦第一个可用项', async () => {
@@ -327,6 +379,21 @@ describe('ShellOrgChip', () => {
     expect(menuItems.length).toBeGreaterThan(1)
     expect(menuItems.every((button) => button.getAttribute('aria-disabled') === 'true')).toBe(true)
     expect(q(container, '[role="alert"]')?.textContent).toBe('切换失败，请重试')
+  })
+
+  it('switching 时点击组织项不弹确认框', async () => {
+    const { container, requestSwitch } = mountChip({ switching: true })
+    await click(q(container, '[data-testid="org-chip-trigger"]'))
+    await click(orgButtons(container).find((button) => button.dataset.orgId === beta.orgId)!)
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
+    expect(requestSwitch).not.toHaveBeenCalled()
+  })
+
+  it('switching 时点击企业信息设置不发 open-settings', async () => {
+    const { container, openSettings } = mountChip({ switching: true, isPlatformAdmin: true })
+    await click(q(container, '[data-testid="org-chip-trigger"]'))
+    await click(q(container, '[data-testid="org-chip-settings"]'))
+    expect(openSettings).not.toHaveBeenCalled()
   })
 
   it('选择企业状态选择组织并确认后发出正确 orgId', async () => {

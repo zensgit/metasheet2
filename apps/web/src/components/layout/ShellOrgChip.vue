@@ -92,6 +92,7 @@
   <Teleport to="body">
     <div
       v-if="pendingSwitch"
+      ref="overlayRef"
       class="shell-org-chip__dialog-overlay"
       data-testid="org-chip-confirm-overlay"
       @click.self="cancelSwitch"
@@ -160,10 +161,12 @@ const dialogDescriptionId = `shell-org-chip-description-${useId()}`
 const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
+const overlayRef = ref<HTMLElement | null>(null)
 const dialogRef = ref<HTMLElement | null>(null)
 const cancelButtonRef = ref<HTMLButtonElement | null>(null)
 const menuOpen = ref(false)
 const pendingSwitch = ref<OrgChipItem | null>(null)
+const backgroundInertState = new Map<HTMLElement, boolean>()
 
 const state = computed(() => resolveShellOrgChipState(props.items, props.currentOrgId))
 const isVisible = computed(() => {
@@ -260,15 +263,37 @@ function latestSwitchTarget(target: OrgChipItem): OrgChipItem | null {
   return latestTarget
 }
 
+function setBackgroundInert(): void {
+  for (const element of Array.from(document.body.children)) {
+    if (!(element instanceof HTMLElement) || element === overlayRef.value) continue
+    if (!backgroundInertState.has(element)) {
+      backgroundInertState.set(element, element.hasAttribute('inert'))
+    }
+    element.setAttribute('inert', '')
+  }
+}
+
+function restoreBackgroundInert(): void {
+  for (const [element, wasInert] of backgroundInertState) {
+    if (!wasInert) element.removeAttribute('inert')
+  }
+  backgroundInertState.clear()
+}
+
 function chooseOrg(item: OrgChipItem): void {
   if (props.switching || item.orgId === selectedOrgId.value) return
   pendingSwitch.value = item
   closeMenu()
-  void nextTick(() => cancelButtonRef.value?.focus())
+  void nextTick(() => {
+    if (!pendingSwitch.value) return
+    setBackgroundInert()
+    cancelButtonRef.value?.focus()
+  })
 }
 
 function cancelSwitch(): void {
   pendingSwitch.value = null
+  restoreBackgroundInert()
   void nextTick(() => triggerRef.value?.focus())
 }
 
@@ -276,6 +301,7 @@ function confirmSwitch(): void {
   const target = pendingSwitch.value
   if (!target) return
   pendingSwitch.value = null
+  restoreBackgroundInert()
   const latestTarget = latestSwitchTarget(target)
   if (latestTarget) emit('request-switch', latestTarget.orgId)
   void nextTick(() => triggerRef.value?.focus())
@@ -321,10 +347,30 @@ function onDocumentKeydown(event: KeyboardEvent): void {
   }
 }
 
-watch([() => state.value.kind, isVisible, () => props.isPlatformAdmin], () => {
-  menuOpen.value = false
-  if (pendingSwitch.value) cancelSwitch()
-}, { flush: 'sync' })
+watch(
+  [state, isVisible, () => props.isPlatformAdmin, () => props.switching],
+  ([currentState, visible, isPlatformAdmin], [previousState, wasVisible, wasPlatformAdmin]) => {
+    const activeElement = document.activeElement
+    const hadMenuFocus = menuOpen.value && activeElement instanceof Node && Boolean(menuRef.value?.contains(activeElement))
+    const controlsChanged = currentState.kind !== previousState.kind
+      || visible !== wasVisible
+      || isPlatformAdmin !== wasPlatformAdmin
+    if (controlsChanged) {
+      menuOpen.value = false
+      if (pendingSwitch.value) cancelSwitch()
+    }
+    void nextTick(() => {
+      if (!hadMenuFocus || !menuOpen.value) return
+      const activeAfterUpdate = document.activeElement
+      if (activeAfterUpdate instanceof HTMLButtonElement
+        && menuRef.value?.contains(activeAfterUpdate)
+        && activeAfterUpdate.getAttribute('aria-disabled') !== 'true') return
+      const firstAvailable = availableMenuItems()[0]
+      if (firstAvailable) firstAvailable.focus()
+      else closeMenu(true)
+    })
+  },
+)
 
 onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerdown)
@@ -332,6 +378,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  restoreBackgroundInert()
   document.removeEventListener('pointerdown', onDocumentPointerdown)
   document.removeEventListener('keydown', onDocumentKeydown)
 })
