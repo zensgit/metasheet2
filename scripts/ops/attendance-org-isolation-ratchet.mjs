@@ -29,8 +29,16 @@
 //   - a file has a parse diagnostic (a line-start `-->` HTML-like comment is one);
 //   - a JS-kind file has `<!--` in code (Node reads it as a line comment, TypeScript as `< !--x`);
 //   - a plugin script calls `require(...)` or `import(...)` with a non-literal argument;
-//   - a relative (`./`, `../`) or absolute (`/`) require/import target does not resolve to a tracked
-//     file, or resolves to a file that cannot be parsed (`.node` included);
+//   - a require/import target is spelled with a backslash, a drive letter, a URL scheme other than
+//     `node:` (a `file:` URL is accepted in an import only), or as a `#` package import (RESOLUTION);
+//   - a relative or absolute require/import target does not resolve, by Node's rules (RESOLUTION), to a
+//     tracked file inside the repository, or resolves to a file that cannot be parsed (`.node` included);
+//   - a target that is not a `.js`, `.cjs` or `.mjs` file does not compile under Node's grammar for how it
+//     is loaded (round-4 ruling J4), checked without running it: a require target as Node's CommonJS
+//     loader compiles it (`vm.compileFunction` with the module wrapper's parameters; `vm.Script` over
+//     `Module.wrap` text would reject a hashbang line that Node accepts and accept a `});` escaping the
+//     wrapper that Node rejects), an import target as an ES module (`node --input-type=module --check`,
+//     the text on stdin);
 //   - a tracked plugin file is neither a script (`.js`, `.cjs`, `.mjs`), JSON, nor a require/import
 //     target (require it, or add it to `exclusions` with a waiver);
 //   - a tracked JSON file in the plugin does not parse;
@@ -41,6 +49,19 @@
 // is scanned and counted in the `rest` group. Core imports are not followed (every core source file
 // is already a discovery candidate). A JSON target or tracked JSON file must parse as JSON and counts
 // nothing.
+// RESOLUTION (round-4 ruling J5). A require target resolves as Node resolves it. With no overlay (the
+// CLI, CI), that is `createRequire(<from file>).resolve(spec)` itself: Node's extensions (.js, .json,
+// .node, in that order), then a directory's package.json `main` (the file, with an extension, or its
+// index) or, without a string main, its index; nothing is executed. With an in-memory overlay (the unit
+// tests), which createRequire cannot see, a port of that algorithm runs over the tracked files and the
+// overlay; a unit test holds it equal to createRequire on every real target and on edge cases. One
+// narrowing of Node's rules, in both: Node's index fallback for a `main` that does not resolve (DEP0128)
+// fails closed, as does a main spelled with a backslash, a drive letter or as an absolute path, since
+// the plugin runs on Windows, where such a main (or one spelled in another case) can resolve while the
+// scan resolves on a case-sensitive file system. Resolving through createRequire fails closed while the
+// process has require extensions beyond Node's own. An import target resolves as Node's ES module
+// resolver does: a URL against the importing file's URL naming the exact file (no extension search, no
+// directory index, no main; a query or a fragment names the same file).
 //
 // FILE SETS. Plugin: `git ls-files` of plugins/plugin-attendance (so a force-added file under a nested
 // node_modules is scanned), plus the transitive require/import targets. Core: `git ls-files` of
@@ -143,12 +164,13 @@
 //   - dropped: the schema-3 tables pluginComments, coreComments, coreExtraComments and lexer.
 // Output is values-free: counts, token literals, repository paths and line numbers only.
 
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import Module, { createRequire } from 'node:module'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import vm from 'node:vm'
 
 export const PINS_PATH = 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.pins.json'
 export const SCRIPT_PATH = 'scripts/ops/attendance-org-isolation-ratchet.mjs'
@@ -362,7 +384,9 @@ function syntacticDiagnostics(ts, sourceFile) {
  *   tokenHits: token -> [line, ...] (one entry per node, cell matching)
  *   sealHits:  seal token -> [{line, fn}] (strict matching)
  *   forms:     form -> [line, ...]
- *   specifiers: [{line, spec|null}] (require/import targets; null for a non-literal argument)
+ *   specifiers: [{line, spec|null, kind}] (require/import targets; null for a non-literal argument;
+ *               kind 'require' for require(), module.require() and `import x = require()`, 'import' for
+ *               import(), and import or export declarations)
  * Throws `<label> ...; failing closed` on a parse diagnostic.
  */
 export function analyzeText(text, { kind = 'js', label = 'text', tokens = [], helperCalls = [] } = {}) {
@@ -622,7 +646,7 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
       const callee = skipOuter(ts, node.expression)
       if (callee.kind === ts.SyntaxKind.ImportKeyword) {
         const arg = node.arguments[0] && skipOuter(ts, node.arguments[0])
-        specifiers.push({ line: lineOf(node), spec: arg && isLiteralKey(ts, arg) && !ts.isNumericLiteral(arg) ? arg.text : null })
+        specifiers.push({ line: lineOf(node), spec: arg && isLiteralKey(ts, arg) && !ts.isNumericLiteral(arg) ? arg.text : null, kind: 'import' })
       }
       const named = calleeName(node.expression)
       if (named) {
@@ -641,7 +665,7 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
           || (named.name === 'require' && named.object && ts.isIdentifier(skipOuter(ts, named.object)) && skipOuter(ts, named.object).text === 'module')
         if (isRequire) {
           const arg = node.arguments[0] && skipOuter(ts, node.arguments[0])
-          specifiers.push({ line: lineOf(node), spec: node.arguments.length === 1 && arg && isLiteralKey(ts, arg) && !ts.isNumericLiteral(arg) ? arg.text : null })
+          specifiers.push({ line: lineOf(node), spec: node.arguments.length === 1 && arg && isLiteralKey(ts, arg) && !ts.isNumericLiteral(arg) ? arg.text : null, kind: 'require' })
         }
       }
     }
@@ -677,11 +701,11 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
     }
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
       const spec = skipOuter(ts, node.moduleSpecifier)
-      specifiers.push({ line: lineOf(node), spec: ts.isStringLiteral(spec) ? spec.text : null })
+      specifiers.push({ line: lineOf(node), spec: ts.isStringLiteral(spec) ? spec.text : null, kind: 'import' })
     }
     if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       const spec = node.moduleReference.expression
-      specifiers.push({ line: lineOf(node), spec: spec && ts.isStringLiteral(spec) ? spec.text : null })
+      specifiers.push({ line: lineOf(node), spec: spec && ts.isStringLiteral(spec) ? spec.text : null, kind: 'require' })
     }
     ts.forEachChild(node, visit)
     if (pushedFunction) functionStack.pop()
@@ -798,7 +822,19 @@ export function createSource(root, overlay = {}) {
     }
     return [...set].sort()
   }
-  return { root, readText, files, exists }
+  // A directory: some existing file lies under it ('' is the repository root).
+  const isDirectory = (dir) => {
+    const prefix = dir === '' ? '' : `${dir}/`
+    for (const [rel, text] of Object.entries(overlay)) if (text !== null && rel.startsWith(prefix)) return true
+    for (const rel of tracked().keys()) {
+      if (!rel.startsWith(prefix) || inOverlay(rel)) continue
+      checkMode(rel)
+      if (onDisk(rel)) return true
+    }
+    return false
+  }
+  // overlaid: the source holds in-memory changes, which only the CommonJS emulation can resolve (J5).
+  return { root, readText, files, exists, isDirectory, overlaid: Object.keys(overlay).length > 0 }
 }
 
 // ---- file sets ----
@@ -815,25 +851,210 @@ const groupOf = (rel) => {
   return 'rest'
 }
 
-const RESOLVE_SUFFIXES = ['', '.js', '.json', '.node', '.cjs', '.mjs', '/index.js', '/index.json', '/index.node', '/index.cjs', '/index.mjs']
+// ---- require/import targets (round-4 rulings J4 and J5) ----
 
-function resolveTarget(source, fromRel, spec) {
+// Node's own require extensions, in its order (Module._extensions of a plain Node process).
+export const NODE_REQUIRE_EXTENSIONS = ['.js', '.json', '.node']
+// The parameters of Node's CommonJS module wrapper.
+const COMMONJS_WRAPPER_PARAMETERS = ['exports', 'require', 'module', '__filename', '__dirname']
+
+const isRelativeSpec = (spec) => spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../')
+// Node's trailing-slash rule (Module._findPath): a request ending in `/`, or whose last segment is `.` or
+// `..`, resolves as a directory only.
+const endsAsDirectory = (spec) => spec.endsWith('/') || spec === '.' || spec === '..' || spec.endsWith('/.') || spec.endsWith('/..')
+// A repository path of a file: not the root, not above it, not absolute.
+const isInsideRoot = (rel) => rel !== '' && rel !== '.' && rel !== '..' && !rel.startsWith('../') && !path.posix.isAbsolute(rel) && !/^[A-Za-z]:/.test(rel)
+// A package.json `main` the scan does not follow on every platform: a backslash, a drive letter, absolute.
+const isPlatformMain = (main) => main.includes('\\') || /^[A-Za-z]:/.test(main) || main.startsWith('/')
+
+/**
+ * How the scan treats a require/import target spelling (round-4 ruling J5):
+ *   'bare'    a package name or a `node:` builtin, which Node resolves from node_modules: not scanned;
+ *   'path'    a relative (`./`, `../`, `.`, `..`) or absolute (`/`) path, or a `file:` URL in an import:
+ *             resolved by Node's rules and scanned;
+ *   'refused' fails closed: a backslash or a drive letter (a path for Node on Windows, a package name
+ *             elsewhere), another URL scheme (`data:` is inline code; in a require `file:` is no path for
+ *             Node), or a `#` package import (mapped by a package.json `imports` field the scan does not
+ *             read).
+ */
+export function targetForm(spec, kind) {
+  if (spec.includes('\\') || spec.startsWith('#')) return 'refused'
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(spec)
+  if (scheme) {
+    const name = scheme[1].toLowerCase()
+    if (name === 'node') return 'bare'
+    if (name === 'file' && kind === 'import') return 'path'
+    return 'refused'
+  }
+  if (isRelativeSpec(spec) || spec.startsWith('/')) return 'path'
+  return 'bare'
+}
+
+// Whether the package.json of directory `base` (an absolute path) names a `main` that the resolution of
+// filename did not use: Node's index fallback for a main that does not resolve (DEP0128). Also true for a
+// main spelled with a backslash, a drive letter or as an absolute path.
+function directoryMainRefused(base, filename, directoryOnly) {
+  if (!directoryOnly && (filename === base || NODE_REQUIRE_EXTENSIONS.some((ext) => filename === `${base}${ext}`))) return false
+  let main
+  try {
+    const parsed = JSON.parse(readFileSync(path.join(base, 'package.json'), 'utf8'))
+    main = parsed && typeof parsed === 'object' ? parsed.main : undefined
+  } catch {
+    return false // no package.json there (Node read none, or it would have thrown already)
+  }
+  if (typeof main !== 'string' || main === '') return false
+  if (isPlatformMain(main)) return true
+  const target = path.resolve(base, main)
+  const candidates = [target, ...NODE_REQUIRE_EXTENSIONS.map((ext) => `${target}${ext}`), ...NODE_REQUIRE_EXTENSIONS.map((ext) => path.join(target, `index${ext}`))]
+  return !candidates.includes(filename)
+}
+
+/**
+ * A require target resolved by Node itself (round-4 ruling J5): createRequire(<from file>).resolve(spec)
+ * reads the file system as the plugin's runtime does (Node's extensions, a directory's package.json
+ * `main`, its index) and executes nothing. Returns the repository path, or null (the caller fails closed)
+ * when Node cannot resolve the target, when the result is not a tracked file inside the repository, or
+ * when Node took the index fallback of a `main` that does not resolve (DEP0128): the plugin's runtime is
+ * Windows, where a main spelled in another case or with backslashes resolves, while the scan may run on
+ * a case-sensitive file system. Throws while this process has require extensions other than Node's own.
+ */
+export function resolveWithNode(source, fromRel, spec) {
+  if (Object.keys(Module._extensions).join('\u0000') !== NODE_REQUIRE_EXTENSIONS.join('\u0000')) {
+    throw new Error("AOI ratchet: this process has require extensions beyond Node's defaults (.js, .json, .node), so createRequire would not resolve as the plugin runtime does; failing closed")
+  }
+  const realRoot = realpathSync(source.root)
+  const fromPath = path.join(realRoot, fromRel)
+  let filename
+  try {
+    filename = createRequire(fromPath).resolve(spec)
+  } catch {
+    return null
+  }
+  if (directoryMainRefused(path.resolve(path.dirname(fromPath), spec), filename, endsAsDirectory(spec))) return null
+  const rel = path.relative(realRoot, filename).split(path.sep).join('/')
+  return isInsideRoot(rel) && source.exists(rel) ? rel : null
+}
+
+/**
+ * Node's CommonJS resolution of a relative or absolute request (Module._findPath and tryPackage of Node
+ * 20), ported over a source's tracked files and in-memory overlay, which createRequire cannot see: the
+ * path itself, then with each of NODE_REQUIRE_EXTENSIONS; then, for a directory, its package.json `main`
+ * (the file, with an extension, or its index) or, without a string main, its index. As resolveWithNode,
+ * it fails closed (null) on Node's index fallback for a main that does not resolve, and on a main spelled
+ * with a backslash, a drive letter or as an absolute path. It serves only sources with an overlay (the
+ * unit tests); a unit test holds it equal to resolveWithNode on every real target and on edge cases.
+ */
+export function resolveByEmulation(source, fromRel, spec) {
   let base
-  if (spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..') {
-    base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), spec))
-  } else if (spec.startsWith('/') || /^[A-Za-z]:[\\/]/.test(spec) || spec.startsWith('file:')) {
-    let absolute = spec.startsWith('file:') ? fileURLToPath(spec) : spec
+  if (spec.startsWith('/')) {
     if (!source.root) return null
-    base = path.relative(source.root, absolute).split(path.sep).join('/')
+    base = path.relative(source.root, path.resolve(source.root, spec)).split(path.sep).join('/')
   } else {
-    return undefined // bare specifier: a package, not scanned
+    base = path.posix.join(path.posix.dirname(fromRel), spec)
   }
-  if (base.startsWith('../') || base === '..' || path.posix.isAbsolute(base)) return null
-  for (const suffix of RESOLVE_SUFFIXES) {
-    const candidate = path.posix.normalize(`${base}${suffix}`)
-    if (source.exists(candidate)) return candidate
+  base = path.posix.normalize(base).replace(/\/+$/, '')
+  if (base === '.') base = ''
+  if (base !== '' && !isInsideRoot(base)) return null
+  const at = (dir, name) => (dir === '' ? name : `${dir}/${name}`)
+  const isFile = (rel) => isInsideRoot(rel) && source.exists(rel)
+  const withExtension = (rel) => NODE_REQUIRE_EXTENSIONS.map((ext) => `${rel}${ext}`).find(isFile) ?? null
+  if (!endsAsDirectory(spec) && base !== '') {
+    if (isFile(base)) return base
+    const found = withExtension(base)
+    if (found) return found
   }
-  return null
+  if (!source.isDirectory(base)) return null
+  const manifest = at(base, 'package.json')
+  let main
+  if (isFile(manifest)) {
+    try {
+      const parsed = JSON.parse(source.readText(manifest))
+      main = parsed && typeof parsed === 'object' ? parsed.main : undefined
+    } catch {
+      return null // Node throws on a package.json that does not parse
+    }
+  }
+  if (typeof main !== 'string' || main === '') return withExtension(at(base, 'index'))
+  if (isPlatformMain(main)) return null
+  let target = path.posix.normalize(path.posix.join(base === '' ? '.' : base, main)).replace(/\/+$/, '')
+  if (target === '.') target = ''
+  if (target !== '' && !isInsideRoot(target)) return null
+  if (target !== '') {
+    if (isFile(target)) return target
+    const found = withExtension(target)
+    if (found) return found
+  }
+  return withExtension(at(target, 'index')) // no index fallback of the directory (DEP0128): fails closed
+}
+
+/**
+ * An import target as Node's ES module resolver reads a relative, absolute or `file:` specifier: a URL
+ * resolved against the importing file's URL, naming the exact file (no extension search, no directory
+ * index, no package.json main; a query or a fragment does not change the file; percent-encoding is
+ * decoded, and an encoded `/` or `\` is invalid). Returns the repository path of a tracked file, or null.
+ */
+export function resolveImport(source, fromRel, spec) {
+  if (!source.root) return null
+  let url
+  try {
+    url = new URL(spec, pathToFileURL(path.join(source.root, fromRel)))
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'file:' || /%2f|%5c/i.test(url.pathname)) return null
+  let filePath
+  try {
+    filePath = fileURLToPath(url)
+  } catch {
+    return null
+  }
+  const rel = path.relative(source.root, filePath).split(path.sep).join('/')
+  return isInsideRoot(rel) && source.exists(rel) ? rel : null
+}
+
+// A 'path' target (see targetForm) of the given kind: a repository path, or null (fail closed).
+function resolveTarget(source, fromRel, spec, kind) {
+  if (kind === 'import') return resolveImport(source, fromRel, spec)
+  return source.overlaid === false && source.root ? resolveWithNode(source, fromRel, spec) : resolveByEmulation(source, fromRel, spec)
+}
+
+const SYNTAX_CHECKED = new Set()
+
+/**
+ * Round-4 ruling J4: a require/import target that is not a `.js`, `.cjs` or `.mjs` file must compile under
+ * Node's grammar for how it is loaded, without running it. A require target compiles as Node's CommonJS
+ * loader compiles it: vm.compileFunction with the module wrapper's parameters, which is what the loader
+ * calls (vm.Script over Module.wrap text differs from Node both ways: it rejects a hashbang line that Node
+ * accepts and accepts a `});` escaping the wrapper that Node rejects). An import target parses as an ES
+ * module under `node --input-type=module --check`, the text on stdin. Fails closed naming the path, the
+ * kind and the line only.
+ */
+function checkNodeSyntax(rel, text, kind) {
+  const key = `${kind}\u0000${createHash('sha256').update(text).digest('hex')}`
+  if (SYNTAX_CHECKED.has(key)) return
+  if (kind === 'require') {
+    try {
+      vm.compileFunction(text, COMMONJS_WRAPPER_PARAMETERS, { filename: rel })
+    } catch (error) {
+      const line = /:(\d+)\s*$/.exec(String(error?.stack ?? '').split('\n')[0])?.[1] ?? '?'
+      throw new Error(`AOI ratchet: ${rel} is a require target that does not compile as a CommonJS module under Node (line ${line}); failing closed`)
+    }
+  } else {
+    const result = spawnSync(process.execPath, ['--input-type=module', '--check', '-'], {
+      input: text,
+      encoding: 'utf8',
+      env: { ...process.env, NODE_OPTIONS: '' },
+      timeout: 60_000,
+      maxBuffer: 1 << 24,
+      windowsHide: true,
+    })
+    if (result.error || result.status === null) throw new Error(`AOI ratchet: ${rel} is an import target that node --check could not check; failing closed`)
+    if (result.status !== 0) {
+      const line = /^\[stdin\]:(\d+)/m.exec(result.stderr ?? '')?.[1] ?? '?'
+      throw new Error(`AOI ratchet: ${rel} is an import target that does not parse as an ES module under Node (node --check, line ${line}); failing closed`)
+    }
+  }
+  SYNTAX_CHECKED.add(key)
 }
 
 const SCAN_CACHE = new WeakMap()
@@ -870,10 +1091,14 @@ export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
   for (let index = 0; index < queue.length; index += 1) {
     const rel = queue[index]
     const facts = analyzeFile(source, rel, 'js', spec)
-    for (const { line, spec: target } of facts.specifiers) {
+    for (const { line, spec: target, kind } of facts.specifiers) {
       if (target === null) throw new Error(`AOI ratchet: ${rel}:${line} requires or imports a non-literal target; failing closed`)
-      const resolved = resolveTarget(source, rel, target)
-      if (resolved === undefined) continue
+      const form = targetForm(target, kind)
+      if (form === 'bare') continue
+      if (form === 'refused') {
+        throw new Error(`AOI ratchet: ${rel}:${line} requires or imports a target the scan does not resolve (a backslash, a drive letter, a URL scheme other than node: or a file: URL in a require, or a # package import); failing closed`)
+      }
+      const resolved = resolveTarget(source, rel, target, kind)
       if (resolved === null) throw new Error(`AOI ratchet: ${rel}:${line} requires a relative or absolute target that is not a tracked file; failing closed`)
       if (exclusions.includes(resolved)) continue
       if (resolved.endsWith('.json')) {
@@ -881,6 +1106,7 @@ export function scanPlugin(rootOrSource, exclusions = [], tokens = {}) {
         continue
       }
       if (resolved.endsWith('.node')) throw new Error(`AOI ratchet: ${rel}:${line} requires a binary addon, which cannot be parsed; failing closed`)
+      if (!SCRIPT_EXTENSION.test(resolved)) checkNodeSyntax(resolved, source.readText(resolved), kind)
       if (!scripts.has(resolved)) {
         scripts.set(resolved, resolved.startsWith(`${PLUGIN_DIR}/`) ? groupOf(resolved) : 'rest')
         queue.push(resolved)

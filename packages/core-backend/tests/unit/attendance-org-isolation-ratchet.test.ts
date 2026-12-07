@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import Module from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -495,6 +496,186 @@ describe('AOI ratchet J2, J7 (round 4): request-shaped at any depth, and through
       'cell rose 0 -> 1: coreForms|routes/aoi-probe.ts|request-org-member',
     ])
   }, HEAVY)
+})
+
+describe('AOI ratchet J4 (round 4): a target that is not a .js, .cjs or .mjs file must compile as Node loads it', () => {
+  const INC = 'plugins/plugin-attendance/lib/aoi-probe.inc'
+  const ESM = 'plugins/plugin-attendance/lib/aoi-esm.mjs'
+  const requireInc = (text: string) => ({ [INC]: text, [IX]: `${indexText}\nconst aoiProbePick = require('./lib/aoi-probe.inc')\n` })
+  const importInc = (text: string) => ({ [INC]: text, [ESM]: "import pick from './aoi-probe.inc'\nexport default pick\n" })
+  const notCommonJs = /^AOI ratchet: plugins\/plugin-attendance\/lib\/aoi-probe\.inc is a require target that does not compile as a CommonJS module under Node \(line 1\); failing closed$/
+  const notModule = (line: number) => new RegExp(`^AOI ratchet: plugins/plugin-attendance/lib/aoi-probe\\.inc is an import target that does not parse as an ES module under Node \\(node --check, line ${line}\\); failing closed$`)
+
+  it('Codex witness: a required .inc holding `const draft;` parses for TypeScript, not for Node, and fails closed', () => {
+    expect(() => ratchet.analyzeText('const draft;\n', { kind: 'js', label: 'aoi-draft' })).not.toThrow()
+    expect(() => evaluateCommitted(requireInc('const draft;\nmodule.exports = (req) => req.params.orgId\n'))).toThrow(notCommonJs)
+  }, HEAVY)
+
+  it('the CommonJS check compiles what Node compiles, without running it: a hashbang line passes, ESM syntax does not', () => {
+    const marker = 'aoiJ4ProbeRan'
+    expect(evaluateOverlay(requireInc(`#!/usr/bin/env node\nglobalThis.${marker} = 1\nmodule.exports = (req) => req.params.orgId\n`)).problems).toEqual([rise('lib', 'forms', 'request-org-member')])
+    expect((globalThis as Record<string, unknown>)[marker]).toBeUndefined()
+    expect(() => evaluateCommitted(requireInc('export default (req) => req.params.orgId\n'))).toThrow(notCommonJs)
+  }, HEAVY)
+
+  it('an import target is checked as an ES module (node --check): `export default` passes, `const draft;` fails closed', () => {
+    expect(evaluateOverlay(importInc('export default (req) => req.params.orgId\n')).problems).toEqual([rise('lib', 'forms', 'request-org-member')])
+    expect(() => evaluateCommitted(importInc('const draft;\nexport default 1\n'))).toThrow(notModule(1))
+  }, HEAVY)
+
+  it('a target reached both ways is checked both ways (valid sloppy script, invalid strict module)', () => {
+    const text = 'var aoiProbe = 1\ndelete aoiProbe\nmodule.exports = (req) => req.params.orgId\n'
+    expect(evaluateOverlay(requireInc(text)).problems).toEqual([rise('lib', 'forms', 'request-org-member')])
+    expect(() => evaluateCommitted({ ...requireInc(text), ...importInc(text) })).toThrow(notModule(2))
+  }, HEAVY)
+})
+
+describe("AOI ratchet J5 (round 4): targets resolve by Node's own rules", () => {
+  const ESM = 'plugins/plugin-attendance/lib/aoi-esm.mjs'
+  const failsClosed = (overlay: Record<string, string | null>, pattern: RegExp) => expect(() => evaluateCommitted(overlay)).toThrow(pattern)
+  const notTracked = /index\.cjs:\d+ requires a relative or absolute target that is not a tracked file; failing closed/
+  const requireDir = { [IX]: `${indexText}\nconst aoiDir = require('../../tools/aoi-probe-dir')\n` }
+  const probeDir = (main: string, files: Record<string, string>) => ({
+    ...requireDir,
+    'tools/aoi-probe-dir/package.json': `${JSON.stringify({ main })}\n`,
+    'tools/aoi-probe-dir/index.js': 'module.exports = 1\n',
+    ...Object.fromEntries(Object.entries(files).map(([name, text]) => [`tools/aoi-probe-dir/${name}`, text])),
+  })
+  const putFiles = (root: string, files: Record<string, string>) => {
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(root, rel)), { recursive: true })
+      writeFileSync(path.join(root, rel), text)
+    }
+  }
+  const tempRepo = (files: Record<string, string>) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'aoi-ratchet-resolve-'))
+    putFiles(root, files)
+    execFileSync('git', ['init', '-q'], { cwd: root, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+    execFileSync('git', ['add', '.'], { cwd: root, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+    return root
+  }
+
+  it("Codex witness: a directory require whose package.json main names an unparsable file fails closed (its index.js is not chosen)", () => {
+    failsClosed(probeDir('entry.cjs', { 'entry.cjs': 'const broken = ;\n' }), /^AOI ratchet: tools\/aoi-probe-dir\/entry\.cjs has 1 parse diagnostic\(s\), the first TS\d+ at line 1; failing closed$/)
+    // and when it parses, the main is what is scanned and counted
+    expect(evaluateOverlay(probeDir('entry.cjs', { 'entry.cjs': 'module.exports = (req) => req.params.orgId\n' })).problems).toEqual([rise('rest', 'forms', 'request-org-member')])
+  }, HEAVY)
+
+  it("Node's index fallback for a main that does not resolve (DEP0128) fails closed: on Windows the same main can resolve", () => {
+    failsClosed(probeDir('Entry.cjs', {}), notTracked)
+    failsClosed({ ...probeDir('lib/entry.cjs', {}), 'tools/aoi-probe-dir/lib/entry.cjs': 'module.exports = 1\n', 'tools/aoi-probe-dir/package.json': '{ "main": "lib\\\\entry.cjs" }\n' }, notTracked)
+  }, HEAVY)
+
+  it('real files (createRequire, the CLI path): the directory witness fails closed, and so does a file Node would load that git does not track', () => {
+    const root = tempRepo({
+      'plugins/plugin-attendance/index.cjs': "module.exports = require('../../tools/aoi-dir')\n",
+      'tools/aoi-dir/package.json': '{ "main": "entry.cjs" }\n',
+      'tools/aoi-dir/index.js': 'module.exports = 1\n',
+      'tools/aoi-dir/entry.cjs': 'const broken = ;\n',
+      'plugins/plugin-attendance/lib/v.js': 'module.exports = 1\n',
+    })
+    try {
+      expect(() => ratchet.scanPlugin(root)).toThrow(/^AOI ratchet: tools\/aoi-dir\/entry\.cjs has 1 parse diagnostic\(s\), the first TS\d+ at line 1; failing closed$/)
+      // Node's first candidate for './lib/v' is the extensionless file, present but untracked: outside the scanned set.
+      putFiles(root, { 'plugins/plugin-attendance/index.cjs': "module.exports = require('./lib/v')\n", 'plugins/plugin-attendance/lib/v': 'module.exports = 2\n' })
+      expect(() => ratchet.scanPlugin(root)).toThrow(/index\.cjs:1 requires a relative or absolute target that is not a tracked file; failing closed/)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('fidelity: the CommonJS emulation that serves in-memory overlays equals createRequire on every real require target', () => {
+    const source = ratchet.createSource(repoRoot)
+    let compared = 0
+    for (const rel of ratchet.scanPlugin(source, pins.exclusions ?? [], pins.tokens).keys()) {
+      for (const { spec, kind } of ratchet.analyzeText(source.readText(rel), { kind: 'js', label: rel }).specifiers) {
+        if (kind !== 'require' || spec === null || ratchet.targetForm(spec, kind) !== 'path') continue
+        const byNode = ratchet.resolveWithNode(source, rel, spec)
+        expect(byNode, `${rel} ${spec}`).not.toBeNull()
+        expect(ratchet.resolveByEmulation(source, rel, spec), `${rel} ${spec}`).toBe(byNode)
+        compared += 1
+      }
+    }
+    expect(compared).toBeGreaterThan(0)
+  }, HEAVY)
+
+  it('fidelity on edge cases in a temporary git repository: Node and the emulation give the same file, or both fail closed', () => {
+    const root = tempRepo({
+      'p/index.cjs': '\n', 'p/package.json': '{ "main": "index.cjs" }\n', 'p/sub/a.js': '\n',
+      'p/x': '\n', 'p/x.js': '\n', 'p/y.js': '\n', 'p/y.json': '{}\n', 'p/z.cjs': '\n', 'p/w.json': '{}\n',
+      'p/d1/package.json': '{ "main": "entry.inc" }\n', 'p/d1/entry.inc': '\n', 'p/d1/index.js': '\n',
+      'p/d2/package.json': '{ "main": "missing.cjs" }\n', 'p/d2/index.js': '\n',
+      'p/d3/package.json': '{ "main": "sub" }\n', 'p/d3/sub/index.js': '\n',
+      'p/d4/package.json': '{ "main": "lib/main" }\n', 'p/d4/lib/main.js': '\n',
+      'p/d5/index.json': '{}\n',
+      'p/d6/package.json': '{ "name": "d6" }\n', 'p/d6/index.js': '\n',
+      'p/d7/package.json': '{ "main": "" }\n', 'p/d7/index.js': '\n',
+      'p/d8/package.json': '{ "main": 42 }\n', 'p/d8/index.js': '\n',
+      'p/d9/package.json': '{ not json\n', 'p/d9/index.js': '\n',
+      'p/d10/package.json': '{ "main": "./entry" }\n', 'p/d10/entry.json': '{}\n',
+      'p/d11/package.json': '{ "main": "../outside.js" }\n', 'p/outside.js': '\n',
+      'p/d12.js': '\n', 'p/d12/index.js': '\n',
+      'p/d13/index.cjs': '\n',
+      'p/d14/package.json': '{ "main": "entry.cjs/" }\n', 'p/d14/entry.cjs': '\n', 'p/d14/index.js': '\n',
+      'p/d15/package.json': '{ "main": "." }\n', 'p/d15/index.js': '\n',
+      'p/d16/package.json': '[]\n', 'p/d16/index.js': '\n',
+      'p/d17/package.json': '{ "main": "sub" }\n', 'p/d17/sub/package.json': '{ "main": "deep.js" }\n', 'p/d17/sub/deep.js': '\n', 'p/d17/sub/index.js': '\n',
+    })
+    try {
+      const source = ratchet.createSource(root)
+      const cases: Array<[string, string, string | null]> = [
+        ['p/index.cjs', './x', 'p/x'], ['p/index.cjs', './y', 'p/y.js'], ['p/index.cjs', './z', null],
+        ['p/index.cjs', './w.json', 'p/w.json'], ['p/index.cjs', './w', 'p/w.json'],
+        ['p/index.cjs', './d1', 'p/d1/entry.inc'], ['p/index.cjs', './d1/', 'p/d1/entry.inc'], ['p/index.cjs', './d1/.', 'p/d1/entry.inc'],
+        ['p/index.cjs', './d2', null], // Node falls back to p/d2/index.js (DEP0128); the narrowing fails closed
+        ['p/index.cjs', './d3', 'p/d3/sub/index.js'], ['p/index.cjs', './d3/sub/..', 'p/d3/sub/index.js'],
+        ['p/index.cjs', './d4', 'p/d4/lib/main.js'], ['p/index.cjs', './d5', 'p/d5/index.json'],
+        ['p/index.cjs', './d6', 'p/d6/index.js'], ['p/index.cjs', './d7', 'p/d7/index.js'], ['p/index.cjs', './d8', 'p/d8/index.js'],
+        ['p/index.cjs', './d9', null], ['p/index.cjs', './d10', 'p/d10/entry.json'], ['p/index.cjs', './d11', 'p/outside.js'],
+        ['p/index.cjs', './d12', 'p/d12.js'], ['p/index.cjs', './d13', null], ['p/index.cjs', './d14', 'p/d14/entry.cjs'],
+        ['p/index.cjs', './d15', 'p/d15/index.js'], ['p/index.cjs', './d16', 'p/d16/index.js'], ['p/index.cjs', './d17', 'p/d17/sub/index.js'],
+        ['p/index.cjs', './x/', null], ['p/index.cjs', './nope', null], ['p/index.cjs', '../p/y', 'p/y.js'],
+        ['p/sub/a.js', '.', null], ['p/sub/a.js', './', null], ['p/sub/a.js', '..', 'p/index.cjs'], ['p/sub/a.js', '../d1', 'p/d1/entry.inc'],
+      ]
+      for (const [from, spec, expected] of cases) {
+        expect(ratchet.resolveWithNode(source, from, spec), `node: ${from} ${spec}`).toBe(expected)
+        expect(ratchet.resolveByEmulation(source, from, spec), `emulation: ${from} ${spec}`).toBe(expected)
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('a target spelled with a backslash, a drive letter, a URL scheme other than node: (or file: in a require), or a # package import fails closed', () => {
+    const refused = /:\d+ requires or imports a target the scan does not resolve \(a backslash, a drive letter, a URL scheme other than node: or a file: URL in a require, or a # package import\); failing closed$/
+    for (const spec of ['.\\\\lib\\\\aoi-x.cjs', 'C:/aoi/x.cjs', 'file:///aoi/x.cjs', 'data:text/javascript,1', '#aoi-probe']) {
+      failsClosed(appendIx(`const aoiTarget = require('${spec}')`), refused)
+    }
+    failsClosed({ [ESM]: "import x from 'data:text/javascript,export default 1'\nexport default x\n" }, refused)
+  }, HEAVY)
+
+  it("an import target resolves as Node's ES module resolver does: a URL naming the exact file", () => {
+    const target = { 'tools/aoi-probe/esm-target.mjs': 'export default (req) => req.params.orgId\n' }
+    // percent-encoding and a query are URL syntax: the specifier names tools/aoi-probe/esm-target.mjs
+    expect(evaluateOverlay({ ...target, [ESM]: "import x from '../../../tools/aoi-probe/esm%2Dtarget.mjs?v=1'\nexport default x\n" }).problems).toEqual([rise('rest', 'forms', 'request-org-member')])
+    // no extension search and no directory index for an import (a require would find both)
+    const importNotTracked = /aoi-esm\.mjs:1 requires a relative or absolute target that is not a tracked file; failing closed/
+    failsClosed({ ...target, [ESM]: "import x from '../../../tools/aoi-probe/esm-target'\nexport default x\n" }, importNotTracked)
+    failsClosed({ 'tools/aoi-probe/index.js': 'module.exports = 1\n', [ESM]: "import x from '../../../tools/aoi-probe'\nexport default x\n" }, importNotTracked)
+  }, HEAVY)
+
+  it('resolving through Node fails closed while this process has require extensions beyond the defaults', () => {
+    const extensions = (Module as unknown as { _extensions: Record<string, unknown> })._extensions
+    const source = ratchet.createSource(repoRoot)
+    const first = ratchet.analyzeText(source.readText(IX), { kind: 'js', label: IX }).specifiers.find(({ spec }: { spec: string | null }) => spec?.startsWith('./'))
+    expect(ratchet.resolveWithNode(source, IX, first.spec)).not.toBeNull()
+    extensions['.aoi'] = extensions['.js']
+    try {
+      expect(() => ratchet.resolveWithNode(source, IX, first.spec)).toThrow(/^AOI ratchet: this process has require extensions beyond Node's defaults/)
+    } finally {
+      delete extensions['.aoi']
+    }
+  })
 })
 
 describe('AOI ratchet I1(c): negative controls (the residuals, comments and strings count nothing)', () => {
