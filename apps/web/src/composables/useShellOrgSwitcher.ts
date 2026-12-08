@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type InjectionKey, type Ref } from 'vue'
 import type { OrgChipItem } from '../components/layout/shellOrgChipState'
 import { apiFetch } from '../utils/api'
+import { orgLogoDataUrl } from '../utils/orgLogo'
 import { EXPLICIT_SESSION_ORG_KEY } from '../utils/explicitSessionOrg'
 import { explicitSessionOrg, onAuthPrincipalChange, readAuthSessionSignature, readStoredToken, TOKEN_KEYS } from './authPrincipal'
 import { useLocale } from './useLocale'
@@ -31,7 +32,8 @@ function parseProfiles(body: unknown): OrgProfiles | null {
     if (typeof orgId !== 'string' || !orgId || orgId !== orgId.trim() || ids.has(orgId)
       || !(name === null || typeof name === 'string') || !(shortName === null || typeof shortName === 'string')) return null
     ids.add(orgId)
-    items.push({ orgId, name, shortName })
+    const logo = orgLogoDataUrl(item.logo)
+    items.push(logo ? { orgId, name, shortName, logo } : { orgId, name, shortName })
   }
   const { currentOrgId } = data
   if (!(currentOrgId === null || (typeof currentOrgId === 'string' && ids.has(currentOrgId)))) return null

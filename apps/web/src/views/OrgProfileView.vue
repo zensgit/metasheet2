@@ -181,17 +181,37 @@
         </button>
       </div>
 
-      <button class="org-profile__button" type="submit" data-testid="org-profile-save" :disabled="actionsDisabled">
+      <button class="org-profile__button" type="submit" data-testid="org-profile-save" :disabled="actionsDisabled || logoNeedsReload">
         {{ writing ? t.saving : t.save }}
       </button>
     </form>
+    <OrgLogoEditor
+      :key="orgId"
+      :src="selectedLogo ?? storedLogo"
+      :pending="selectedLogo !== null"
+      :has-saved="storedLogo !== null"
+      :profile-exists="version > 0"
+      :disabled="actionsDisabled || conflict || !!retryAction || logoNeedsReload"
+      :is-zh="isZh"
+      :message="logoMessage"
+      :error="logoError"
+      @select="selectLogo"
+      @save="saveSelectedLogo"
+      @remove="writeLogo(null)"
+    />
+    <button v-if="logoNeedsReload" class="org-profile__button org-profile__button--secondary" type="button" data-testid="org-logo-reload" :disabled="actionsDisabled" @click="reload">
+      {{ t.reload }}
+    </button>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
-import { TOKEN_KEYS, onAuthPrincipalChange, readAuthSessionSignature } from '../composables/authPrincipal'
+import { TOKEN_KEYS, onAuthPrincipalChange, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
+import OrgLogoEditor from '../components/OrgLogoEditor.vue'
+import { prepareOrgLogo } from '../utils/orgLogo'
+import { EXPLICIT_SESSION_ORG_KEY } from '../utils/explicitSessionOrg'
 import { useLocale } from '../composables/useLocale'
 import {
   loadOrgProfile,
@@ -199,6 +219,7 @@ import {
   orgProfileIssueText,
   preparedOrgProfileWrite,
   saveOrgProfile,
+  writeOrgLogo,
   type OrgProfileFailure,
   type OrgProfileRecord,
 } from '../composables/orgProfileAdmin'
@@ -244,7 +265,7 @@ type Text = {
 
 const TEXT_ZH: Text = {
   title: '企业信息',
-  subtitle: '维护当前企业在平台上显示的名称。',
+  subtitle: '设置当前企业在平台上显示的名称和 Logo。',
   loading: '正在加载企业信息…',
   forbidden: '你没有查看或编辑企业信息的权限，请联系平台管理员。',
   sessionOrgRequired: '当前会话没有选定企业，请先在右上角选择企业',
@@ -276,7 +297,7 @@ const TEXT_ZH: Text = {
 
 const TEXT_EN: Text = {
   title: 'Enterprise Profile',
-  subtitle: 'Edit the name this enterprise shows on the platform.',
+  subtitle: 'Edit the name and logo shown for this enterprise.',
   loading: 'Loading the enterprise profile…',
   forbidden: 'You do not have permission to view or edit the enterprise profile. Contact a platform administrator.',
   sessionOrgRequired: 'This session has no enterprise selected. Choose one from the top-right corner first.',
@@ -315,6 +336,23 @@ const orgId = ref('')
 const name = ref('')
 const shortName = ref('')
 const version = ref(0)
+const storedLogo = ref<string | null>(null)
+const selectedLogo = ref<string | null>(null)
+const logoNeedsReload = ref(false)
+const logoStatus = ref<'' | 'preparing' | 'saved' | 'removed' | 'invalid' | 'size' | 'unknown'>('')
+let selectionId = 0
+const logoMessage = computed(() => {
+  if (logoStatus.value === 'preparing') return isZh.value ? '正在准备预览…' : 'Preparing preview…'
+  if (logoStatus.value === 'saved') return isZh.value ? 'Logo 已保存' : 'Logo saved'
+  if (logoStatus.value === 'removed') return isZh.value ? 'Logo 已移除' : 'Logo removed'
+  return ''
+})
+const logoError = computed(() => {
+  if (logoStatus.value === 'invalid') return isZh.value ? '请选择有效的 PNG 或 JPEG 图片，短边至少 16 像素。' : 'Choose a valid PNG or JPEG at least 16 pixels on each side.'
+  if (logoStatus.value === 'size') return isZh.value ? '图片过大，请选择较小的文件。' : 'The image is too large. Choose a smaller file.'
+  if (logoStatus.value === 'unknown') return isZh.value ? '未能确认修改结果。重新载入会用服务器内容替换当前编辑。' : 'Could not confirm the change. Reload to replace your edits with the server copy.'
+  return ''
+})
 const suggestedName = ref<string | null>(null)
 const nameIssue = ref('')
 const shortNameIssue = ref('')
@@ -332,7 +370,8 @@ const copyState = ref<CopyState>('')
 
 let mounted = true
 /** Signature of the session that produced the draft now on screen. */
-let boundSignature: string | null = null
+type DraftSession = { signature: string; authorization: string | null }
+let boundSession: DraftSession | null = null
 /** Bumped when a session change voids every request already in flight. */
 let voidEpoch = 0
 /** Normalized name and short name of the write whose result is still unknown. */
@@ -404,7 +443,7 @@ function isAuthTokenStorageKey(key: string | null): boolean {
 
 /** True only while the draft still belongs to the session that loaded it. Checked again before PUT. */
 function draftStillBound(): boolean {
-  return boundSignature !== null && readAuthSessionSignature() === boundSignature
+  return boundSession !== null && readAuthSessionSignature() === boundSession.signature
 }
 
 function terminalKind(kind: OrgProfileFailure['kind']): boolean {
@@ -413,7 +452,7 @@ function terminalKind(kind: OrgProfileFailure['kind']): boolean {
 
 function noteSessionMaybeChanged(): void {
   if (!mounted) return
-  if (boundSignature === null || readAuthSessionSignature() === boundSignature) return
+  if (boundSession === null || readAuthSessionSignature() === boundSession.signature) return
   voidDraftForSessionChange()
 }
 
@@ -421,14 +460,14 @@ function noteSessionMaybeChanged(): void {
 function voidDraftForSessionChange(): void {
   voidEpoch += 1
   sessionSwitching.value = true
-  boundSignature = null
+  boundSession = null
   clearDisplayedDraft()
   if (activity.value === 'idle') void load({ session: true })
 }
 
 function onStorage(event: StorageEvent): void {
   if (event.storageArea && event.storageArea !== localStorage) return
-  if (!isAuthTokenStorageKey(event.key)) return
+  if (event.key !== EXPLICIT_SESSION_ORG_KEY && !isAuthTokenStorageKey(event.key)) return
   noteSessionMaybeChanged()
 }
 
@@ -440,6 +479,7 @@ const stopPrincipal = onAuthPrincipalChange(() => {
 if (typeof window !== 'undefined') window.addEventListener('storage', onStorage)
 
 function applyProfile(profile: OrgProfileRecord): void {
+  resetLogo(profile.logo)
   orgId.value = profile.orgId
   name.value = profile.name ?? ''
   shortName.value = profile.shortName ?? ''
@@ -515,22 +555,32 @@ function requestWasVoided(epoch: number, signature: string): boolean {
   return !mounted || epoch !== voidEpoch || readAuthSessionSignature() !== signature
 }
 
+// Pin both the draft's epoch and the actual Authorization header, including at the fetch boundary.
+function checkRequestSession(session: DraftSession, epoch: number): (headers: Headers) => void {
+  return headers => {
+    if (requestWasVoided(epoch, session.signature) || headers.get('authorization') !== session.authorization) {
+      throw new Error('Organization session changed')
+    }
+  }
+}
+
 function settleVoidedRequest(): void {
   if (!mounted || activity.value !== 'idle') return
   void load({ session: true })
 }
 
-function bindDisplayed(signature: string, sessionReload: boolean, failure: OrgProfileFailure | null): void {
+function bindDisplayed(session: DraftSession, sessionReload: boolean, failure: OrgProfileFailure | null): void {
   const displayed = failure === null || terminalKind(failure.kind)
   if (!displayed) {
     if (sessionReload) sessionChanged.value = false
     return
   }
-  boundSignature = signature
+  boundSession = session
   sessionChanged.value = sessionReload
 }
 
 function clearDisplayedDraft(): void {
+  resetLogo(null)
   orgId.value = ''
   name.value = ''
   shortName.value = ''
@@ -551,11 +601,14 @@ function blankLabel(value: string | null): string {
 async function load(options?: { session?: boolean }): Promise<void> {
   if (!mounted || activity.value !== 'idle') return
   const signature = readAuthSessionSignature()
-  const sessionReload = options?.session === true || (boundSignature !== null && signature !== boundSignature)
+  const token = readStoredToken()?.trim()
+  const session = { signature, authorization: token ? 'Bearer ' + token : null }
+  const sessionReload = options?.session === true || (boundSession !== null && signature !== boundSession.signature)
+  const refreshLogoAfterRead = logoNeedsReload.value
   const epoch = voidEpoch
   activity.value = 'read'
   if (sessionReload) {
-    boundSignature = null
+    boundSession = null
     pendingSubmission = null
     clearDisplayedDraft()
     phase.value = 'loading'
@@ -563,7 +616,7 @@ async function load(options?: { session?: boolean }): Promise<void> {
   } else if (phase.value !== 'ready') {
     phase.value = 'loading'
   }
-  const result = await loadOrgProfile()
+  const result = await loadOrgProfile(checkRequestSession(session, epoch))
   finishRequest('read')
   if (requestWasVoided(epoch, signature)) {
     settleVoidedRequest()
@@ -572,7 +625,7 @@ async function load(options?: { session?: boolean }): Promise<void> {
   sessionSwitching.value = false
   if (!result.ok) {
     applyLoadFailure(result.failure)
-    bindDisplayed(signature, sessionReload, result.failure)
+    bindDisplayed(session, sessionReload, result.failure)
     return
   }
   applyProfile(result.profile)
@@ -584,16 +637,19 @@ async function load(options?: { session?: boolean }): Promise<void> {
   saved.value = false
   laterEdits.value = false
   copyState.value = ''
-  bindDisplayed(signature, sessionReload, null)
+  bindDisplayed(session, sessionReload, null)
+  if (refreshLogoAfterRead) refreshShellProfiles?.()
 }
 
 async function save(): Promise<void> {
+  if (logoNeedsReload.value) return
   if (!mounted || activity.value !== 'idle' || phase.value !== 'ready' || sessionSwitching.value) return
   if (retryAction.value === 'reconcile') {
     await reconcile()
     return
   }
-  if (!draftStillBound()) {
+  const session = boundSession
+  if (!session || !draftStillBound()) {
     await load({ session: true })
     return
   }
@@ -608,7 +664,7 @@ async function save(): Promise<void> {
     if (issue.field === 'shortName') shortNameIssue.value = issue.reason
   }
   if (issues.length > 0) return
-  const signature = readAuthSessionSignature()
+  const signature = session.signature
   const epoch = voidEpoch
   pendingSubmission = preparedOrgProfileWrite(name.value, shortName.value)
   activity.value = 'write'
@@ -616,7 +672,7 @@ async function save(): Promise<void> {
     name: name.value,
     shortName: shortName.value,
     expectedVersion: version.value,
-  })
+  }, checkRequestSession(session, epoch))
   finishRequest('write')
   if (requestWasVoided(epoch, signature)) {
     settleVoidedRequest()
@@ -649,16 +705,17 @@ async function save(): Promise<void> {
  */
 async function reconcile(): Promise<void> {
   if (!mounted || activity.value !== 'idle' || phase.value !== 'ready' || sessionSwitching.value) return
-  if (!draftStillBound()) {
+  const session = boundSession
+  if (!session || !draftStillBound()) {
     await load({ session: true })
     return
   }
   const submitted = pendingSubmission ?? preparedOrgProfileWrite(name.value, shortName.value)
-  const signature = readAuthSessionSignature()
+  const signature = session.signature
   const epoch = voidEpoch
   reconciling.value = true
   activity.value = 'read'
-  const result = await loadOrgProfile()
+  const result = await loadOrgProfile(checkRequestSession(session, epoch))
   reconciling.value = false
   finishRequest('read')
   if (requestWasVoided(epoch, signature)) {
@@ -670,20 +727,20 @@ async function reconcile(): Promise<void> {
       pendingSubmission = null
       retryAction.value = null
       applyLoadFailure(result.failure)
-      bindDisplayed(signature, false, result.failure)
+      bindDisplayed(session, false, result.failure)
       return
     }
     retryAction.value = 'reconcile'
     return
   }
   const same = result.profile.name === submitted.name && result.profile.shortName === submitted.shortName
+  storedLogo.value = result.profile.logo
   orgId.value = result.profile.orgId
   version.value = result.profile.version
   clearIssues()
   conflict.value = false
   retryAction.value = null
   pendingSubmission = null
-  boundSignature = signature
   serverNow.value = null
   if (same) {
     refreshShellProfiles?.()
@@ -712,8 +769,94 @@ async function reconcile(): Promise<void> {
 
 function reload(): void {
   if (activity.value !== 'idle' || sessionSwitching.value) return
-  const session = boundSignature !== null && readAuthSessionSignature() !== boundSignature
+  const session = boundSession !== null && readAuthSessionSignature() !== boundSession.signature
   void load({ session })
+}
+
+function resetLogo(value: string | null): void {
+  selectionId++
+  storedLogo.value = value
+  selectedLogo.value = null
+  logoNeedsReload.value = false
+  logoStatus.value = ''
+}
+
+async function selectLogo(file: File): Promise<void> {
+  const session = boundSession
+  if (!session || !draftStillBound()) {
+    noteSessionMaybeChanged()
+    return
+  }
+  if (version.value < 1 || actionsDisabled.value || conflict.value || retryAction.value || logoNeedsReload.value) return
+  const id = ++selectionId
+  const epoch = voidEpoch
+  const signature = session.signature
+  const valid = () => id === selectionId && !requestWasVoided(epoch, signature)
+  selectedLogo.value = null
+  logoStatus.value = 'preparing'
+  try {
+    const prepared = await prepareOrgLogo(file)
+    if (!valid()) return
+    selectedLogo.value = prepared
+    logoStatus.value = ''
+  } catch (error) {
+    if (valid()) logoStatus.value = error instanceof Error && error.message === 'image_too_large' ? 'size' : 'invalid'
+  }
+}
+
+function saveSelectedLogo(): void {
+  if (selectedLogo.value !== null) void writeLogo(selectedLogo.value)
+}
+
+async function writeLogo(value: string | null): Promise<void> {
+  if (!mounted || phase.value !== 'ready' || actionsDisabled.value || conflict.value || retryAction.value || logoNeedsReload.value) return
+  const session = boundSession
+  if (!session || !draftStillBound()) {
+    await load({ session: true })
+    return
+  }
+  if (version.value === 0 || (value === null && storedLogo.value === null)) return
+  const epoch = voidEpoch
+  const signature = session.signature
+  if (!session.authorization || signature === 'invalid') {
+    await load({ session: true })
+    return
+  }
+  const target = orgId.value
+  // Cancel any file preparation that was pending when Remove was pressed.
+  selectionId++
+  logoStatus.value = ''
+  activity.value = 'write'
+  const result = await writeOrgLogo(value, version.value, checkRequestSession(session, epoch))
+  finishRequest('write')
+  if (requestWasVoided(epoch, signature)) {
+    settleVoidedRequest()
+    return
+  }
+  if (result.ok && result.orgId === target) {
+    resetLogo(result.logo)
+    version.value = result.version
+    logoStatus.value = value === null ? 'removed' : 'saved'
+    refreshShellProfiles?.()
+    return
+  }
+  if (!result.ok) {
+    if (result.failure.kind === 'version_conflict') {
+      conflict.value = true
+      return
+    }
+    if (terminalKind(result.failure.kind)) {
+      applyLoadFailure(result.failure)
+      return
+    }
+    if (result.failure.kind === 'invalid') {
+      logoStatus.value = 'invalid'
+      return
+    }
+  }
+  // A lost reply can follow a committed write. The next action must read rather than resend it.
+  logoStatus.value = 'unknown'
+  logoNeedsReload.value = true
 }
 
 function retry(): void {

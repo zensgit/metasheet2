@@ -2,6 +2,8 @@ export interface OrgChipItem {
   orgId: string
   name: string | null
   shortName: string | null
+  /** Prevalidated PNG or JPEG data URL. Omitted, null, or any other value stays blank. */
+  logo?: string | null
 }
 
 export type ShellOrgChipState =

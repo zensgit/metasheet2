@@ -11,6 +11,14 @@
       :title="currentTitle"
       data-testid="org-chip-label"
     >
+      <img
+        v-if="currentLogo"
+        class="shell-org-chip__logo"
+        data-testid="org-chip-logo"
+        :src="currentLogo"
+        alt=""
+        draggable="false"
+      >
       <bdi>{{ currentLabel }}</bdi>
     </span>
 
@@ -21,6 +29,14 @@
       data-testid="org-chip-settings-direct"
       @click="emit('open-settings')"
     >
+      <img
+        v-if="currentLogo"
+        class="shell-org-chip__logo"
+        data-testid="org-chip-logo"
+        :src="currentLogo"
+        alt=""
+        draggable="false"
+      >
       {{ copy.setEnterpriseProfile }}
     </button>
 
@@ -38,6 +54,14 @@
         @click="toggleMenu"
         @keydown="onTriggerKeydown"
       >
+        <img
+          v-if="currentLogo"
+          class="shell-org-chip__logo"
+          data-testid="org-chip-logo"
+          :src="currentLogo"
+          alt=""
+          draggable="false"
+        >
         <bdi class="shell-org-chip__trigger-label">{{ state.kind === 'select' ? copy.selectEnterprise : currentLabel }}</bdi>
         <span class="shell-org-chip__arrow" aria-hidden="true">▾</span>
       </button>
@@ -74,6 +98,13 @@
               @click="chooseOrg(item)"
             >
               <span class="shell-org-chip__check" aria-hidden="true">{{ item.orgId === selectedOrgId ? '✓' : '' }}</span>
+              <img
+                v-if="displayOrgLogo(item.logo)"
+                class="shell-org-chip__logo"
+                :src="displayOrgLogo(item.logo) || undefined"
+                alt=""
+                draggable="false"
+              >
               <bdi>{{ orgChipFullName(item) }}</bdi>
             </button>
           </template>
@@ -145,6 +176,7 @@
 </template>
 
 <script setup lang="ts">
+import { displayOrgLogo } from '../../utils/orgLogo'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { orgChipDisplayName, orgChipFullName, resolveShellOrgChipState } from './shellOrgChipState'
 import type { OrgChipItem } from './shellOrgChipState'
@@ -184,6 +216,7 @@ const EN_COPY: ShellOrgChipCopy = {
   cancel: 'Cancel',
   switchAction: 'Switch',
 }
+
 
 const props = defineProps<{
   items: OrgChipItem[]
@@ -227,6 +260,7 @@ const isVisible = computed(() => {
 const selectedOrgId = computed(() => state.value.currentOrg?.orgId ?? null)
 const currentLabel = computed(() => state.value.currentOrg ? orgChipDisplayName(state.value.currentOrg) : '')
 const currentTitle = computed(() => state.value.currentOrg ? orgChipFullName(state.value.currentOrg) : '')
+const currentLogo = computed(() => displayOrgLogo(state.value.currentOrg?.logo))
 const pendingSwitchName = computed(() => pendingSwitch.value ? orgChipFullName(pendingSwitch.value) : '')
 const canConfirmPending = computed(() => pendingSwitch.value !== null && latestSwitchTarget(pendingSwitch.value) !== null)
 
@@ -496,11 +530,27 @@ onBeforeUnmount(() => {
 }
 
 .shell-org-chip__text {
-  display: block;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   max-width: clamp(120px, 18vw, 240px);
+  min-width: 0;
+}
+
+.shell-org-chip__text bdi {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.shell-org-chip__logo {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  pointer-events: none;
 }
 
 .shell-org-chip__trigger {

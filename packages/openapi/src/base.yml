@@ -523,13 +523,19 @@ components:
                       - capabilities.login
                       - capabilities.notification
                       - unknown_field
+    OrgProfileLogo:
+      type: string
+      nullable: true
+      description: PNG or JPEG data URL assembled by the server from the stored image, or null
+      pattern: '^data:image/(png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$'
     OrgProfileMineItem:
       type: object
-      required: [orgId, name, shortName]
+      required: [orgId, name, shortName, logo]
       properties:
         orgId: { type: string }
         name: { type: string, nullable: true, description: Null while the organization has no profile }
         shortName: { type: string, nullable: true }
+        logo: { $ref: '#/components/schemas/OrgProfileLogo' }
     OrgProfileMine:
       type: object
       required: [currentOrgId, items]
@@ -543,12 +549,13 @@ components:
           items: { $ref: '#/components/schemas/OrgProfileMineItem' }
     AdminOrgProfile:
       type: object
-      required: [orgId, name, shortName, version, suggestedName]
+      required: [orgId, name, shortName, version, suggestedName, logo]
       properties:
         orgId: { type: string, description: The session organization }
         name: { type: string, nullable: true }
         shortName: { type: string, nullable: true }
         version: { type: integer, minimum: 0, description: Zero while the organization has no profile }
+        logo: { $ref: '#/components/schemas/OrgProfileLogo' }
         suggestedName:
           type: string
           nullable: true
@@ -569,6 +576,31 @@ components:
         name: { type: string }
         shortName: { type: string, nullable: true }
         version: { type: integer, minimum: 1 }
+    AdminOrgProfileLogoPut:
+      type: object
+      additionalProperties: false
+      required: [base64, expectedVersion]
+      properties:
+        base64: { type: string, format: byte, maxLength: 87384, description: Canonical base64 of a PNG or JPEG image of 16 to 512 pixels per dimension and at most 65536 bytes }
+        expectedVersion: { type: integer, minimum: 0, maximum: 2147483647 }
+    AdminOrgProfileLogoDelete:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion]
+      properties:
+        expectedVersion: { type: integer, minimum: 0, maximum: 2147483647 }
+    AdminOrgProfileLogoSaved:
+      type: object
+      required: [ok, data]
+      properties:
+        ok: { type: boolean, enum: [true] }
+        data:
+          type: object
+          required: [orgId, logo, version]
+          properties:
+            orgId: { type: string }
+            logo: { $ref: '#/components/schemas/OrgProfileLogo' }
+            version: { type: integer, minimum: 1 }
     AdminOrgProfileInvalid:
       type: object
       required: [ok, error]
@@ -590,7 +622,7 @@ components:
               properties:
                 field:
                   type: string
-                  enum: [body, name, shortName, expectedVersion]
+                  enum: [body, name, shortName, expectedVersion, base64]
                 reason:
                   type: string
                   enum:
@@ -609,6 +641,10 @@ components:
                     - no_letter_or_number
                     - mixed_script
                     - not_version
+                    - invalid_base64
+                    - invalid_image
+                    - invalid_dimensions
+                    - too_large
     NotificationError:
       type: object
       required: [error]

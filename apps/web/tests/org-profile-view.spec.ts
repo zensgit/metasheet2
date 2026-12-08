@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { createApp, nextTick, type App } from 'vue'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import * as authPrincipal from '../src/composables/authPrincipal'
 import { useLocale } from '../src/composables/useLocale'
 import { shellOrgProfilesRefreshKey } from '../src/composables/useShellOrgSwitcher'
 import OrgProfileView from '../src/views/OrgProfileView.vue'
+import * as orgLogo from '../src/utils/orgLogo'
 
 const clipboard = vi.hoisted(() => ({
   canCopyText: vi.fn(() => true),
@@ -119,6 +121,7 @@ describe('enterprise profile page', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     app?.unmount()
     app = null
     container?.remove()
@@ -132,6 +135,116 @@ describe('enterprise profile page', () => {
     app.mount(container!)
     await flushUi()
   }
+
+  const sampleLogo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAEklEQVR4nGNsYEAFTGj8ESYAAJmQAKAMtRNaAAAAAElFTkSuQmCC'
+
+  async function pickLogo(): Promise<void> {
+    const input = container!.querySelector<HTMLInputElement>('input[type=file]')!
+    const file = new File([Uint8Array.from(atob(sampleLogo.split(',')[1]), ch => ch.charCodeAt(0))], 'sample.png', { type: 'image/png' })
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+  }
+
+  it('drops a file whose preview finishes after another tab switches organizations at the same profile version', async () => {
+    const prepared = deferred<string>()
+    vi.spyOn(orgLogo, 'prepareOrgLogo').mockReturnValue(prepared.promise)
+    localStorage.setItem('auth_token', 'synthetic-a')
+    installRead(profile({ orgId: 'fixture-a' }))
+    await mountView()
+    await pickLogo()
+    localStorage.setItem('auth_token', 'synthetic-b')
+    installRead(profile({ orgId: 'fixture-b' }))
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flushUi()
+    prepared.resolve(sampleLogo)
+    await flushUi()
+    expect(container?.querySelector('[data-testid="org-profile-org-id"]')?.textContent).toBe('fixture-b')
+    const saveLogo = container?.querySelector<HTMLButtonElement>('[data-testid="org-logo-save"]')
+    expect(saveLogo == null || saveLogo.disabled).toBe(true)
+    expect(container?.querySelector('img')).toBeNull()
+    expect(apiFetchMock.mock.calls.every(([, init]) => methodOf(init) === 'GET')).toBe(true)
+  })
+
+  it('saves a prepared logo separately from unsaved text, updates the shared version and refreshes the shell', async () => {
+    vi.spyOn(orgLogo, 'prepareOrgLogo').mockResolvedValue(sampleLogo)
+    localStorage.setItem('auth_token', 'fixture-session')
+    const refresh = vi.fn()
+    apiFetchMock.mockImplementation((path, init) => {
+      if (path === ORG_PROFILE_PATH && methodOf(init) === 'GET') {
+        return Promise.resolve(jsonResponse({ ok: true, data: profile() }))
+      }
+      if (path === ORG_PROFILE_PATH + '/logo') {
+        expect(methodOf(init)).toBe('PUT')
+        expect(JSON.parse(init.body)).toEqual({ base64: sampleLogo.split(',')[1], expectedVersion: 3 })
+        expect(() => init.assertSession(new Headers({ authorization: 'Bearer fixture-session' }))).not.toThrow()
+        expect(() => init.assertSession(new Headers({ authorization: 'Bearer other-session' }))).toThrow()
+        return Promise.resolve(jsonResponse({ ok: true, data: { orgId: 'org-acme', version: 4, logo: sampleLogo } }))
+      }
+      expect(path).toBe(ORG_PROFILE_PATH)
+      expect(JSON.parse(init.body)).toEqual({ name: 'Pending name', shortName: '示例', expectedVersion: 4 })
+      return Promise.resolve(jsonResponse({ ok: true, data: profile({ name: 'Pending name', version: 5 }) }))
+    })
+    await mountView(refresh)
+    await typeInto(nameInput(), 'Pending name')
+    await pickLogo()
+    container!.querySelector<HTMLButtonElement>('[data-testid="org-logo-save"]')!.click()
+    await flushUi()
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(nameInput().value).toBe('Pending name')
+    await save()
+    expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['PUT', 'DELETE'])('pins %s to the original read even when storage changes between the click check and request headers', async (method) => {
+    vi.spyOn(orgLogo, 'prepareOrgLogo').mockResolvedValue(sampleLogo)
+    localStorage.setItem('auth_token', 'fixture-a')
+    const originalSignature = authPrincipal.readAuthSessionSignature()
+    let transmitted = 0
+    apiFetchMock.mockImplementation((path, init) => {
+      const token = localStorage.getItem('auth_token')
+      init.assertSession(new Headers({ authorization: 'Bearer ' + token }))
+      if (path === ORG_PROFILE_PATH) {
+        return Promise.resolve(jsonResponse({ ok: true, data: { ...profile({ orgId: token! }), logo: sampleLogo } }))
+      }
+      transmitted++
+      return Promise.resolve(jsonResponse({ ok: true, data: { orgId: token, version: 4, logo: method === 'DELETE' ? null : sampleLogo } }))
+    })
+    await mountView()
+    if (method === 'PUT') await pickLogo()
+    vi.spyOn(authPrincipal, 'readAuthSessionSignature').mockImplementationOnce(() => {
+      localStorage.setItem('auth_token', 'fixture-b')
+      return originalSignature
+    })
+    container!.querySelector<HTMLButtonElement>(method === 'PUT' ? '[data-testid="org-logo-save"]' : '[data-testid="org-logo-remove"]')!.click()
+    await flushUi()
+    expect(transmitted).toBe(0)
+    expect(container?.querySelector('[data-testid="org-profile-org-id"]')?.textContent).toBe('fixture-b')
+  })
+
+  it('refreshes the shell from a confirming read after a logo removal loses its reply', async () => {
+    localStorage.setItem('auth_token', 'fixture-session')
+    let removed = false
+    const refresh = vi.fn()
+    apiFetchMock.mockImplementation((path, init) => {
+      if (path === ORG_PROFILE_PATH) {
+        return Promise.resolve(jsonResponse({ ok: true, data: { ...profile({ version: removed ? 4 : 3 }), logo: removed ? null : sampleLogo } }))
+      }
+      expect(methodOf(init)).toBe('DELETE')
+      expect(removed).toBe(false)
+      removed = true
+      throw new TypeError('Connection closed')
+    })
+    await mountView(refresh)
+    container!.querySelector<HTMLButtonElement>('[data-testid="org-logo-remove"]')!.click()
+    await flushUi()
+    expect(refresh).not.toHaveBeenCalled()
+    expect(container?.textContent).toContain('未能确认修改结果')
+    container!.querySelector<HTMLButtonElement>('[data-testid="org-logo-reload"]')!.click()
+    await flushUi()
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(container?.querySelector('img')).toBeNull()
+  })
 
   function nameInput(): HTMLInputElement {
     const input = container?.querySelector('[data-testid="org-profile-name"]')

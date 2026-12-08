@@ -12,6 +12,7 @@
  * server answer is still the one that is stored.
  */
 import { apiFetch } from '../utils/api'
+import { orgLogoDataUrl } from '../utils/orgLogo'
 
 export const ORG_PROFILE_ADMIN_PATH = '/api/admin/org-profile'
 
@@ -24,6 +25,7 @@ const ORG_PROFILE_MAX_VERSION = 2147483647
 
 export type OrgProfileRecord = {
   orgId: string
+  logo: string | null
   name: string | null
   shortName: string | null
   version: number
@@ -211,6 +213,7 @@ function profileOf(payload: unknown): OrgProfileRecord | null {
   }
   return {
     orgId: row.orgId,
+    logo: orgLogoDataUrl(row.logo),
     name: row.name as string | null,
     shortName: row.shortName as string | null,
     version: row.version,
@@ -234,10 +237,10 @@ function savedOf(payload: unknown): OrgProfileSaved | null {
   }
 }
 
-export async function loadOrgProfile(): Promise<LoadOrgProfileResult> {
+export async function loadOrgProfile(assertSession?: (headers: Headers) => void): Promise<LoadOrgProfileResult> {
   let response: Response
   try {
-    response = await apiFetch(ORG_PROFILE_ADMIN_PATH, { suppressUnauthorizedRedirect: true })
+    response = await apiFetch(ORG_PROFILE_ADMIN_PATH, { suppressUnauthorizedRedirect: true, assertSession })
   } catch {
     return { ok: false, failure: { kind: 'network' } }
   }
@@ -248,7 +251,42 @@ export async function loadOrgProfile(): Promise<LoadOrgProfileResult> {
   return { ok: true, profile }
 }
 
-export async function saveOrgProfile(input: OrgProfileWriteInput): Promise<SaveOrgProfileResult> {
+type LogoResult =
+  | { ok: true; orgId: string; version: number; logo: string | null }
+  | { ok: false; failure: OrgProfileFailure }
+
+/** The authenticated session determines the target on both upload and removal. */
+export async function writeOrgLogo(
+  logo: string | null,
+  expectedVersion: number,
+  assertSession: (headers: Headers) => void,
+): Promise<LogoResult> {
+  if (logo !== null && orgLogoDataUrl(logo) === null) {
+    return { ok: false, failure: { kind: 'invalid', field: 'logo', reason: 'invalid_image' } }
+  }
+  const payload = logo === null ? { expectedVersion } : { expectedVersion, base64: logo.slice(logo.indexOf(',') + 1) }
+  let response: Response
+  try {
+    response = await apiFetch(ORG_PROFILE_ADMIN_PATH + '/logo', {
+      method: logo === null ? 'DELETE' : 'PUT',
+      body: JSON.stringify(payload),
+      suppressUnauthorizedRedirect: true,
+      assertSession,
+    })
+  } catch {
+    return { ok: false, failure: { kind: 'network' } }
+  }
+  const body = await readJson(response)
+  if (!response.ok) return { ok: false, failure: failureOf(response.status, body) }
+  const data = dataOf(body) as Record<string, unknown> | null
+  if (!data || !isNonEmptyString(data.orgId) || !isVersion(data.version, 1)
+    || (logo === null ? data.logo !== null : orgLogoDataUrl(data.logo) === null)) {
+    return { ok: false, failure: { kind: 'unavailable' } }
+  }
+  return { ok: true, orgId: data.orgId, version: data.version, logo: data.logo as string | null }
+}
+
+export async function saveOrgProfile(input: OrgProfileWriteInput, assertSession?: (headers: Headers) => void): Promise<SaveOrgProfileResult> {
   const issues = orgProfileClientIssues(input.name, input.shortName)
   if (issues.length > 0) {
     const issue = issues[0]
@@ -264,6 +302,7 @@ export async function saveOrgProfile(input: OrgProfileWriteInput): Promise<SaveO
   try {
     response = await apiFetch(ORG_PROFILE_ADMIN_PATH, {
       method: 'PUT',
+      assertSession,
       body: JSON.stringify(payload),
       suppressUnauthorizedRedirect: true,
     })

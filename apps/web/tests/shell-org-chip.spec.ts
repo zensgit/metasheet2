@@ -541,4 +541,137 @@ describe('ShellOrgChip', () => {
     expect(requestSwitch).toHaveBeenCalledTimes(1)
     expect(requestSwitch).toHaveBeenCalledWith(beta.orgId)
   })
+
+  const pngLogo = 'data:image/png;base64,AAAA'
+  const jpegLogo = 'data:image/jpeg;base64,BBBB'
+  const jpgLogo = ' data:image/jpeg;base64,CCCC '
+
+  function expectNoLogoRequest(container: ParentNode): void {
+    const images = Array.from(container.querySelectorAll('img'))
+    expect(images.every((image) => image.getAttribute('src')?.startsWith('data:image/'))).toBe(true)
+    expect(images.every((image) => image.getAttribute('alt') === '')).toBe(true)
+  }
+
+  it('当前企业的数据 URL 标志显示在现有名称旁边，装饰性 alt 为空', () => {
+    const { container } = mountChip({
+      items: [{ ...alpha, logo: pngLogo }],
+      currentOrgId: alpha.orgId,
+    })
+    const label = q(container, '[data-testid="org-chip-label"]')
+    const logo = q<HTMLImageElement>(label!, '[data-testid="org-chip-logo"]')
+    expect(label?.textContent).toBe('Alpha')
+    expect(label?.querySelector('bdi')?.textContent).toBe('Alpha')
+    expect(logo?.getAttribute('src')).toBe(pngLogo)
+    expect(logo?.getAttribute('alt')).toBe('')
+    expect(logo?.getAttribute('draggable')).toBe('false')
+    expectNoLogoRequest(container)
+  })
+
+  it('缺失、空白或非图片数据 URL 的标志不生成 img，也不改名称文本', () => {
+    const blanks = [undefined, null, '', '   ', 'not-a-data-url', 'data:image/svg+xml,svg', 'data:text/plain,hi']
+    for (const logo of blanks) {
+      const { container } = mountChip({
+        items: [{ ...alpha, logo }],
+        currentOrgId: alpha.orgId,
+      })
+      expect(q(container, '[data-testid="org-chip-label"]')?.textContent).toBe('Alpha')
+      expect(container.querySelector('img')).toBeNull()
+    }
+  })
+
+  it('多组织在触发器显示当前标志，菜单行只显示各自的数据 URL 标志', async () => {
+    const gammaPlain: OrgChipItem = { ...gamma, logo: 'not-a-data-url' }
+    const { container, requestSwitch, setProps } = mountChip({
+      items: [{ ...alpha, logo: pngLogo }, { ...beta, logo: jpegLogo }, gammaPlain],
+      currentOrgId: alpha.orgId,
+      isPlatformAdmin: true,
+    })
+    const trigger = q(container, '[data-testid="org-chip-trigger"]')
+    expect(q<HTMLImageElement>(trigger!, '[data-testid="org-chip-logo"]')?.getAttribute('src')).toBe(pngLogo)
+    expect(trigger?.querySelector('bdi')?.textContent).toBe('Alpha')
+
+    await click(trigger)
+    const rows = orgButtons(container)
+    expect(rows.map((button) => button.querySelector('img')?.getAttribute('src') ?? null)).toEqual([
+      pngLogo,
+      jpegLogo,
+      null,
+    ])
+    expect(rows.every((button) => (button.querySelector('img')?.getAttribute('alt') ?? '') === '')).toBe(true)
+    expect(q(container, '[data-testid="org-chip-settings"]')?.querySelector('img')).toBeNull()
+    const current = rows.find((button) => button.dataset.orgId === alpha.orgId)!
+    expect(current.getAttribute('aria-current')).toBe('true')
+    expect(current.getAttribute('aria-disabled')).toBe('true')
+    current.querySelector('img')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi()
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
+    expect(requestSwitch).not.toHaveBeenCalled()
+
+    await setProps({ currentOrgId: beta.orgId })
+    expect(q<HTMLImageElement>(container, '[data-testid="org-chip-logo"]')?.getAttribute('src')).toBe(jpegLogo)
+    expectNoLogoRequest(container)
+  })
+
+  it('未选企业时触发器没有当前标志，菜单行仍显示已有数据 URL', async () => {
+    const { container } = mountChip({
+      items: [{ ...alpha, logo: ` ${jpgLogo.trim()} ` }, { ...beta, logo: null }],
+      currentOrgId: null,
+    })
+    expect(q(container, '[data-testid="org-chip-logo"]')).toBeNull()
+    await click(q(container, '[data-testid="org-chip-trigger"]'))
+    const rows = orgButtons(container)
+    expect(rows[0]?.querySelector('img')?.getAttribute('src')).toBe(jpgLogo.trim())
+    expect(rows[1]?.querySelector('img')).toBeNull()
+    expect(rows.map((button) => button.textContent?.trim())).toEqual(['Alpha 全称', 'Beta 全称'])
+  })
+
+  it('带标志时键盘仍在菜单按钮间移动，标志本身不能成为焦点', async () => {
+    const { container, requestSwitch } = mountChip({
+      items: [{ ...alpha, logo: pngLogo }, { ...beta, logo: jpegLogo }, gamma],
+      isPlatformAdmin: true,
+    })
+    const trigger = q<HTMLButtonElement>(container, '[data-testid="org-chip-trigger"]')
+    await click(trigger)
+    const items = orgButtons(container)
+    expect(document.activeElement).toBe(items.find((button) => button.dataset.orgId === beta.orgId))
+    expect(document.activeElement?.querySelector('img')?.getAttribute('src')).toBe(jpegLogo)
+
+    await keydown(document.activeElement as HTMLElement, 'ArrowUp')
+    expect(document.activeElement).toBe(items[0])
+    await keydown(document.activeElement as HTMLElement, 'Home')
+    expect(document.activeElement).toBe(items[0])
+    await keydown(document.activeElement as HTMLElement, 'End')
+    const settings = q<HTMLButtonElement>(container, '[data-testid="org-chip-settings"]')
+    expect(document.activeElement).toBe(settings)
+    expect(settings?.querySelector('img')).toBeNull()
+    await keydown(document.activeElement as HTMLElement, 'Enter')
+    expect(requestSwitch).not.toHaveBeenCalled()
+    expect(q(container, '[data-testid="org-chip-menu"]')).toBeNull()
+  })
+
+  it('名称里的标记仍按文本显示，非法标志值不会变成 img', () => {
+    const malicious = '<img src=x onerror=alert(1)>'
+    const { container } = mountChip({
+      items: [{ orgId: 'unsafe-id', name: malicious, shortName: null, logo: malicious }],
+      currentOrgId: 'unsafe-id',
+    })
+    expect(q(container, '[data-testid="org-chip-label"] bdi')?.textContent).toBe(malicious)
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('[onerror]')).toBeNull()
+  })
+
+  it('展示标志时不发起请求', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected request'))
+    try {
+      const { container } = mountChip({
+        items: [{ ...alpha, logo: pngLogo }, { ...beta, logo: 'not-a-data-url' }],
+        currentOrgId: alpha.orgId,
+      })
+      expect(q(container, '[data-testid="org-chip-logo"]')?.getAttribute('src')).toBe(pngLogo)
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(container.innerHTML).not.toContain('not-a-data-url')
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
 })
