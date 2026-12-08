@@ -1358,7 +1358,7 @@
               </tr>
             </thead>
             <tbody>
-              <template v-for="record in filteredRecords" :key="record.id">
+              <template v-for="record in filteredRecords" :key="record.id ?? record.work_date">
                 <tr>
                   <td
                     v-for="column in visibleRecordReportColumns"
@@ -1374,6 +1374,7 @@
                   </td>
                   <td class="attendance__table-actions">
                     <button
+                      v-if="record.id"
                       class="attendance__btn"
                       type="button"
                       :aria-expanded="expandedRecordId === record.id ? 'true' : 'false'"
@@ -1388,9 +1389,10 @@
                             : tr('Details', '详情')
                       }}
                     </button>
+                    <span v-else-if="record.overtime_only">{{ tr('Approved overtime only', '仅批准加班') }}</span>
                   </td>
                 </tr>
-                <tr v-if="expandedRecordId === record.id" class="attendance__table-row--meta">
+                <tr v-if="record.id && expandedRecordId === record.id" class="attendance__table-row--meta">
                   <td :colspan="recordsTableColumnCount">
                     <div v-if="recordAdjustmentLabel(record)" class="attendance__record-adjustments">
                       <strong>{{ tr('Effective punches', '当前有效打卡') }}</strong>
@@ -11040,7 +11042,8 @@ interface AttendanceSummary {
 }
 
 interface AttendanceRecord {
-  id: string
+  id: string | null
+  overtime_only?: boolean
   work_date: string
   user_id?: string
   user_name?: string | null
@@ -11057,7 +11060,7 @@ interface AttendanceRecord {
   late_minutes: number
   early_leave_minutes: number
   status: string
-  is_workday?: boolean
+  is_workday?: boolean | null
   latestManualResultEditId?: string | null
   approvedPunchCorrections?: Array<{
     requestId: string
@@ -16722,7 +16725,7 @@ watch([showLunarLabel, showHolidayBadge], ([showLunar, showHoliday]) => {
 const recordMap = computed(() => {
   const map = new Map<string, AttendanceRecord>()
   records.value.forEach((record) => {
-    map.set(record.work_date, record)
+    if (!record.overtime_only) map.set(record.work_date, record)
   })
   return map
 })
@@ -18196,8 +18199,8 @@ function resetRecordTimelineState(): void {
   recordTimelineSupported.value = null
 }
 
-function recordTimelineItems(recordId: string): AttendancePunchEvent[] {
-  return recordTimelineById.value[recordId] ?? []
+function recordTimelineItems(recordId: string | null): AttendancePunchEvent[] {
+  return recordId ? recordTimelineById.value[recordId] ?? [] : []
 }
 
 function recordTimelineInlineMessage(recordId: string): string {
@@ -19203,7 +19206,7 @@ function formatRecordReportCell(record: AttendanceRecord, field: AttendanceRecor
   if (typeof field !== 'string' && field.formulaEnabled) {
     return formatRecordReportValue(serverValue)
   }
-  const isWorkday = record.is_workday !== false
+  const isWorkday = !record.overtime_only && record.is_workday !== false
   const status = String(record.status || '')
   const leaveMinutes = recordMetaMinutes(record, ['leave_minutes', 'leaveMinutes'])
   const overtimeMinutes = recordMetaMinutes(record, ['overtime_minutes', 'overtimeMinutes'])
@@ -19260,7 +19263,7 @@ function formatRecordReportCell(record: AttendanceRecord, field: AttendanceRecor
     case 'attendance_days':
       return isWorkday && !['absent', 'off'].includes(status) ? '1' : '0'
     case 'rest_days':
-      return isWorkday ? '0' : '1'
+      return isWorkday || record.overtime_only ? '0' : '1'
     case 'work_duration':
       return formatRecordWorkMinutes(record.work_minutes)
     case 'business_trip_duration':
@@ -23350,7 +23353,7 @@ async function loadSummary(batch?: ReportsBatch): Promise<boolean> {
 
 async function loadRecordTimeline(record: AttendanceRecord): Promise<void> {
   const scope = loadedHistoryScope
-  if (!scope) return
+  if (!scope || !record.id) return
   const version = historyRecordsLoadVersion
   const isCurrentScope = () => scope === loadedHistoryScope && version === historyRecordsLoadVersion
   recordTimelineLoadingId.value = record.id
@@ -23487,6 +23490,7 @@ async function loadTodayAttendanceRecord(reuseHistory = true): Promise<boolean> 
 }
 
 async function toggleRecordTimeline(record: AttendanceRecord): Promise<void> {
+  if (!record.id) return
   if (expandedRecordId.value === record.id) {
     expandedRecordId.value = ''
     return

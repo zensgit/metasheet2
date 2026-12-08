@@ -20339,12 +20339,15 @@ export interface components {
             attendanceTimeContext?: components["schemas"]["AttendanceStoredTimeContext"];
             /** @enum {string} */
             timezone_source?: "system_default" | "trip" | "employee_override" | "calculation_group" | "legacy_record";
-            id?: string;
+            /** @description Report row for approved overtime carried into a date without an attendance record. */
+            overtime_only?: boolean;
+            /** @description Null for an overtime-only report row. */
+            id?: string | null;
             user_id?: string;
             org_id?: string;
             /** Format: date */
             work_date?: string;
-            timezone?: string;
+            timezone?: string | null;
             /** Format: date-time */
             first_in_at?: string | null;
             /** Format: date-time */
@@ -20353,7 +20356,7 @@ export interface components {
             late_minutes?: number;
             early_leave_minutes?: number;
             status?: string;
-            is_workday?: boolean;
+            is_workday?: boolean | null;
             meta?: Record<string, never>;
             /** Format: date-time */
             created_at?: string;

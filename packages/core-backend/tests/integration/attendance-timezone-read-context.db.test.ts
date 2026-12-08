@@ -899,16 +899,13 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     expect(source).toEqual(expect.any(String))
     expect(source).not.toBe('legacy_record')
 
-    // Record detail/export never invent a punch row. The approval itself still
-    // counts in the next day's summary even if there is NO attendance row there.
-    const endQuery = 'from=' + end + '&to=' + end
-    expect((await fetchReport('summary?' + endQuery)).overtime_minutes).toBe(afterMidnight)
-    expect((await fetchReport('records?' + endQuery)).items).toEqual([])
-    expect((await fetchReport('export?format=json&' + endQuery)).items).toEqual([])
-    await live.pool.query(`INSERT INTO attendance_records (id,org_id,user_id,work_date,timezone,status,is_workday,work_minutes)
-      VALUES ($1,$2,$3,$4,'UTC','off',false,0)`, [randomUUID(), orgId, subject.userId, end])
+    const recordsOnEnd = async () => (await live.pool.query(
+      'SELECT id FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3',
+      [orgId, subject.userId, end],
+    )).rows
+    expect(await recordsOnEnd()).toEqual([])
 
-    const verify = async (from: string, to: string, dates: string[]) => {
+    const verify = async (from: string, to: string, dates: string[], endRecordId?: string) => {
       const q = 'from=' + from + '&to=' + to
       const summary = await fetchReport('summary?' + q)
       const workdayMinutes = dates.includes(start) ? beforeMidnight : 0
@@ -918,9 +915,11 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         workday_overtime_minutes: workdayMinutes,
         holiday_overtime_minutes: holidayMinutes, restday_overtime_minutes: 0,
       })
-      const records = (await fetchReport('records?' + q)).items
+      const { items: records, total } = await fetchReport('records?' + q)
+      expect(total).toBe(dates.length)
       const subtype = 'overtime_rule_' + rule.body.data.id.replace(/-/g, '') + '_duration'
-      const json = (await fetchReport('export?format=json&' + q)).items
+      const { items: json, total: exportTotal } = await fetchReport('export?format=json&' + q)
+      expect(exportTotal).toBe(dates.length)
       const response = await fetch(live.getBaseUrl() + '/api/attendance/export?format=csv&header=code&' + q + '&orgId=' + orgId, {
         headers: { Authorization: 'Bearer ' + subject.token },
       })
@@ -938,10 +937,22 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         const detail = records.find((r: { work_date: string }) => r.work_date.slice(0, 10) === d)
         expect(detail.meta.overtime_minutes).toBe(minutes)
         expect(detail.report_values).toMatchObject(values)
-        const identity = { timezone_source: d === start ? source : 'legacy_record', timezone: d === start ? companion.rows[0].timezone : 'UTC' }
+        const reportOnly = d === end && !endRecordId
+        if (reportOnly) {
+          expect(detail).toMatchObject({ id: null, overtime_only: true, first_in_at: null, last_out_at: null })
+          expect(detail.attendanceTimeContext).toBeUndefined()
+          expect(detail.report_values).toMatchObject({ attendance_days: 0, rest_days: 0, missing_clock_in_count: 0, missing_clock_out_count: 0 })
+        } else {
+          expect(detail.id).toBe(d === start ? companion.rows[0].id : endRecordId)
+        }
+        const identity = {
+          timezone_source: d === start ? source : reportOnly ? null : 'legacy_record',
+          timezone: d === start ? companion.rows[0].timezone : reportOnly ? null : 'UTC',
+        }
         expect(json.find((r: { work_date: string }) => r.work_date === d)).toMatchObject({ ...values, ...identity })
         expect(csv.find(r => r.work_date === d)).toMatchObject({
-          ...Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)])), ...identity,
+          ...Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)])),
+          timezone_source: identity.timezone_source ?? '', timezone: identity.timezone ?? '',
         })
       }
     }
@@ -965,6 +976,20 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
       expect(settlement.rows).toEqual([{ must_pay_minutes: afterMidnight }])
     }
 
+    const range = 'from=' + start + '&to=' + end
+    const firstPage = await fetchReport('records?' + range + '&pageSize=1&page=1')
+    const secondPage = await fetchReport('records?' + range + '&pageSize=1&page=2')
+    expect(firstPage).toMatchObject({ total: 2, items: [{ work_date: end, overtime_only: true }] })
+    expect(secondPage).toMatchObject({ total: 2, items: [{ work_date: start, id: companion.rows[0].id }] })
+    expect(await fetchReport('export?format=json&' + range + '&limit=1')).toMatchObject({
+      total: 1, items: [{ work_date: end, overtime_approval_duration: afterMidnight }],
+    })
+    expect(await recordsOnEnd()).toEqual([])
+
+    const endRecordId = randomUUID()
+    await live.pool.query(`INSERT INTO attendance_records (id,org_id,user_id,work_date,timezone,status,is_workday,work_minutes)
+      VALUES ($1,$2,$3,$4,'UTC','off',false,0)`, [endRecordId, orgId, subject.userId, end])
+    await verify(end, end, [end], endRecordId)
   }, 60000)
 
 })
