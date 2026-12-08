@@ -42,6 +42,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import { ElearningApiError } from '../services/elearning'
 import {
@@ -50,6 +51,7 @@ import {
   type ElearningDepartmentStatsDailyMetrics,
 } from '../services/elearningAnalytics'
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const departmentId = ref('')
 const statsDate = ref(previousUtcDate())
@@ -97,11 +99,15 @@ async function load(): Promise<void> {
   error.value = ''
   result.value = null
   try {
-    result.value = await getElearningDepartmentStatsDaily(
+    const stats = await getElearningDepartmentStatsDaily(
       departmentId.value.trim(),
       statsDate.value,
+      draftSession.fetch,
     )
+    if (!draftSession.isCurrent()) return
+    result.value = stats
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = errorText(value)
   } finally {
     loading.value = false

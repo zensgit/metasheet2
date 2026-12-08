@@ -79,7 +79,7 @@ describe('e-learning analytics admin section', () => {
     input(root, 'elearning-analytics-date', DATE)
     await submit(root)
 
-    expect(getDailyMock).toHaveBeenCalledWith(DEPARTMENT, DATE)
+    expect(getDailyMock).toHaveBeenCalledWith(DEPARTMENT, DATE, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-analytics-metrics"]')?.textContent)
       .toContain('80.0%')
     expect(root.textContent).toContain('35')
