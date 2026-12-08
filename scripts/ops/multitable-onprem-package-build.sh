@@ -71,10 +71,6 @@ REQUIRED_PATHS=(
   "scripts/ops/attendance-onprem-package-upgrade.sh"
   "scripts/ops/attendance-onprem-healthcheck.sh"
   "scripts/ops/attendance-onprem-start-pm2.ps1"
-  # Projects pm2 jlist before ConvertFrom-Json. Case-colliding env keys make
-  # Windows PowerShell 5.1 reject the raw payload; without this helper the
-  # start script treats that as a missing app and relaunches.
-  "scripts/ops/attendance-onprem-pm2-jlist-project.mjs"
   "scripts/ops/attendance-wsl-portproxy-refresh.ps1"
   "scripts/ops/attendance-wsl-portproxy-task.ps1"
   "scripts/ops/multitable-onprem-bootstrap-admin.ps1"
