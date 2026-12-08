@@ -337,6 +337,77 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     }
   })
 
+  it('scopes approval inbox to the current actor, organization and active trip member', async () => {
+    const first = await seedOrg('shadow')
+    const second = await seedOrg('shadow')
+    const actor = await seedOrgActor(first.orgId, 'attendance:approve')
+    const other = await seedOrgActor(first.orgId, 'attendance:approve')
+    await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'attendance_approver'), ($2, 'attendance_approver')", [actor.userId, other.userId])
+    await pool.query("INSERT INTO user_namespace_admissions (user_id, namespace, enabled) VALUES ($1, 'attendance', true), ($2, 'attendance', true)", [actor.userId, other.userId])
+    const ownId = await createRequest(first, '2049-07-01')
+    const otherId = await createRequest(first, '2049-07-02')
+    const remoteId = await createRequest(second, '2049-07-03')
+    const mineId = await createRequest({ ...actor, orgId: first.orgId }, '2049-07-05')
+    const flow = await requestJson(`${baseUrl}/api/attendance/approval-flows`, {
+      method: 'POST', headers: { Authorization: `Bearer ${first.token}` },
+      body: { orgId: first.orgId, name: 'Synthetic trip inbox', requestType: 'business_trip', steps: [{ approverUserIds: [actor.userId] }] },
+    })
+    expect(flow.status, flow.raw).toBe(201)
+    const start = new Date(Date.now() + 7 * 86400000)
+    start.setUTCHours(0, 0, 0, 0)
+    const trip = await requestJson(`${baseUrl}/api/attendance/business-trip-requests`, {
+      method: 'POST', headers: { Authorization: `Bearer ${first.token}` },
+      body: { operationId: randomUUID(), destinationTimezone: 'Asia/Tokyo', startAt: start.toISOString(), endAt: new Date(start.getTime() + 86400000).toISOString(), approvalFlowId: flow.body?.data.id },
+    })
+    expect(trip.status, trip.raw).toBe(201)
+    const tripId = trip.body?.data.request.id as string
+    const ownApproval = await loadApprovalCursor(ownId)
+    const otherApproval = await loadApprovalCursor(otherId)
+    const remoteApproval = await loadApprovalCursor(remoteId)
+    const mineApproval = await loadApprovalCursor(mineId)
+    await pool.query('DELETE FROM approval_assignments WHERE instance_id = ANY($1::text[])', [
+      [ownApproval.approvalId, otherApproval.approvalId, remoteApproval.approvalId, mineApproval.approvalId],
+    ])
+    await assignApprovalUser(ownApproval, actor.userId)
+    await assignApprovalUser(otherApproval, other.userId)
+    await assignApprovalUser(remoteApproval, actor.userId)
+    const getInbox = (tab: string) => requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=${tab}`, {
+      headers: { Authorization: `Bearer ${actor.token}` },
+    })
+    const pending = await getInbox('pending')
+    expect(pending.status, pending.raw).toBe(200)
+    expect(pending.body?.data.total).toBe(2)
+    expect(pending.body?.data.items.map((row: { id: string }) => row.id).sort()).toEqual([ownId, tripId].sort())
+    const otherInbox = await requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending`, {
+      headers: { Authorization: `Bearer ${other.token}` },
+    })
+    expect(otherInbox.status, otherInbox.raw).toBe(200)
+    expect(otherInbox.body?.data.total).toBe(1)
+    expect(otherInbox.body?.data.items.map((row: { id: string }) => row.id)).toEqual([otherId])
+
+    await pool.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [actor.userId, first.orgId])
+    const inactive = await getInbox('pending')
+    expect(inactive.status, inactive.raw).toBe(200)
+    expect(inactive.body?.data.total).toBe(1)
+    expect(inactive.body?.data.items.map((row: { id: string }) => row.id)).toEqual([ownId])
+    await pool.query('UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2', [actor.userId, first.orgId])
+    await pool.query("INSERT INTO approval_records (instance_id, action, actor_id, to_status) VALUES ($1, 'approve', $2, 'approved'), ($3, 'approve', $4, 'approved'), ($5, 'reject', $2, 'rejected')", [ownApproval.approvalId, actor.userId, otherApproval.approvalId, other.userId, remoteApproval.approvalId])
+    const processed = await getInbox('processed')
+    expect(processed.status, processed.raw).toBe(200)
+    expect(processed.body?.data.total).toBe(1)
+    expect(processed.body?.data.items.map((row: { id: string }) => row.id)).toEqual([ownId])
+    const mine = await getInbox('mine')
+    expect(mine.status, mine.raw).toBe(200)
+    expect(mine.body?.data.total).toBe(1)
+    expect(mine.body?.data.items.map((row: { id: string }) => row.id)).toEqual([mineId])
+    const invalid = await getInbox('bogus')
+    expect(invalid.status).toBe(400)
+    expect(invalid.body).toEqual({ ok: false, error: { code: 'INVALID_APPROVAL_INBOX_TAB' } })
+    await pool.query("UPDATE user_namespace_admissions SET enabled = false WHERE user_id = $1 AND namespace = 'attendance'", [actor.userId])
+    const denied = await getInbox('pending')
+    expect(denied.status).toBe(403)
+  })
+
   it('replays shadow create and edit without duplicate source, snapshot, operation, or outbox rows', async () => {
     const fixture = await seedOrg('shadow')
     const createOperationId = randomUUID()

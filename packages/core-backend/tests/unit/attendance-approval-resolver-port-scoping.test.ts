@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MetaSheetServer } from '../../src/index'
+import * as rbac from '../../src/rbac/service'
 import type { PluginContext } from '../../src/types/plugin'
 
 // S7-2 precursor (owner P3 on #4415, RATIFIED S7 lock OD-S7-5=d): the approval-assignee resolver port
@@ -19,6 +20,30 @@ function contextFor(name: string): PluginContext {
     path: `/nonexistent/${name}`,
   })
 }
+
+describe('attendance approval inbox access', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('exposes the permission check only to the attendance plugin', () => {
+    expect(typeof contextFor('plugin-attendance').services?.getAttendanceApprovalInboxAccess).toBe('function')
+    expect(contextFor('plugin-integration-core').services?.getAttendanceApprovalInboxAccess).toBeUndefined()
+  })
+
+  it('checks the current effective permission for each tab, including the delegated admin grant', async () => {
+    const grant = new Set(['attendance:read'])
+    vi.spyOn(rbac, 'isAdmin').mockResolvedValue(false)
+    vi.spyOn(rbac, 'userHasPermission').mockImplementation(async (_id, code) => grant.has(code))
+    const access = contextFor('plugin-attendance').services!.getAttendanceApprovalInboxAccess!
+    expect(await access('employee', 'mine')).toEqual({ fullAdmin: false })
+    expect(await access('employee', 'pending')).toBeNull()
+    grant.add('attendance:approve')
+    expect(await access('employee', 'pending')).toEqual({ fullAdmin: false })
+    grant.add('attendance:admin')
+    expect(await access('employee', 'processed')).toEqual({ fullAdmin: true })
+    grant.clear()
+    expect(await access('employee', 'processed')).toBeNull()
+  })
+})
 
 describe('S7-2 precursor — approvalAssigneeResolver port is scoped to plugin-attendance', () => {
   it('plugin-attendance receives the port (positive control, host-resolved max present, direct_manager implemented)', () => {

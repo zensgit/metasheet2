@@ -19,6 +19,7 @@
         <p v-if="item.metadata?.reason && !item.reason">{{ item.metadata.reason }}</p>
         <p v-if="item.metadata?.minutes">{{ tr('Minutes', '分钟') }} · {{ item.metadata.minutes }}</p>
         <p v-if="item.requested_in_at || item.requested_out_at">{{ item.requested_in_at }} – {{ item.requested_out_at }}</p>
+        <AttendanceApprovalRequestDetails :request="item" />
         <form v-if="item.status === 'pending' && canReview" @submit.prevent>
           <label>{{ tr('Decision comment', '办理意见') }} <textarea v-model="comment" maxlength="2000" /></label>
           <button type="button" :disabled="busy" @click="decide('approve')">{{ tr('Approve', '批准') }}</button>
@@ -45,6 +46,7 @@
 </template>
 
 <script setup lang="ts">
+import { createAttendanceOperationSender } from '../attendance/attendanceOperation'
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { listApprovals } from '../../approvals/api'
@@ -58,6 +60,8 @@ import { canReviewAttendanceRequestRow } from '../attendance/attendanceRequestRe
 import AttendanceCancelRoundApproverPanel from '../attendance/AttendanceCancelRoundApproverPanel.vue'
 import AttendanceCancelRoundPanel from '../attendance/AttendanceCancelRoundPanel.vue'
 import { ATTENDANCE_TYPE_EN, ATTENDANCE_TYPE_ZH } from './approvalCenterLabels'
+import AttendanceApprovalRequestDetails from './AttendanceApprovalRequestDetails.vue'
+import { withdrawalResource, parseWithdrawalSnapshot, type RequestSnapshot } from './attendanceRequestWithdrawal'
 
 type Tab = 'pending' | 'mine' | 'processed'
 interface RequestDetail {
@@ -78,12 +82,16 @@ const tr = (en: string, zh: string) => isZh.value ? zh : en
 const guard = provideAttendanceSessionGuard(auth.buildAuthHeaders()['x-tenant-id'] || '')
 const send = guard.wrapFetch(apiFetch)
 const canDecide = computed(() => canDecideCancelRoundWith(auth.getAccessSnapshot()))
-const tabs = computed(() => [
+const hasReviewTabs = computed(() => canDecide.value || auth.hasPermission('approvals:read'))
+const tabs = computed(() => ([
   { key: 'pending', label: tr('Pending', '待我处理') },
   { key: 'mine', label: tr('My requests', '我发起的') },
   { key: 'processed', label: tr('Processed', '我已处理') },
-] as const)
-const activeTab = computed<Tab>(() => route.query.tab === 'mine' || route.query.tab === 'processed' ? route.query.tab : 'pending')
+] as const).filter(tab => tab.key === 'mine' || hasReviewTabs.value))
+const activeTab = computed<Tab>(() => {
+  if (!hasReviewTabs.value || route.query.tab === 'mine') return 'mine'
+  return route.query.tab === 'processed' ? 'processed' : 'pending'
+})
 const requestId = computed(() => typeof route.query.requestId === 'string' ? route.query.requestId : '')
 function orgQuery() {
   return guard.orgId ? '?orgId=' + encodeURIComponent(guard.orgId) : ''
@@ -104,6 +112,8 @@ const page = ref(1)
 const total = ref(0)
 const rows = ref<{ id: string, title: string }[]>([])
 const item = ref<RequestDetail | null>(null)
+const approvalCursor = ref<{ version: number, node: string } | null>(null)
+const requestSnapshot = ref<RequestSnapshot | null>(null)
 const decisionNote = computed(() => item.value?.metadata?.resolution?.comment?.trim())
 const actor = ref<string | null>(null)
 const canReview = computed(() => !!item.value && !!actor.value && (
@@ -120,6 +130,8 @@ let generation = 0
 async function load() {
   const seq = ++generation
   const id = requestId.value
+  approvalCursor.value = null
+  requestSnapshot.value = null
   item.value = null
   rows.value = []
   error.value = ''
@@ -131,11 +143,15 @@ async function load() {
       if (!response.ok || !body.ok || body.data?.request?.id !== id) throw new Error()
       const userId = await auth.getCurrentUserId()
       if (seq === generation && guard.isCurrent()) {
+        approvalCursor.value = body.data.approvalCursor ?? null
+        requestSnapshot.value = parseWithdrawalSnapshot(body.data.requestSnapshot)
         item.value = body.data.request
         actor.value = userId
       }
-    } else if (activeTab.value === 'mine' && !auth.hasPermission('approvals:read')) {
-      const response = await send('/api/attendance/requests?page=' + page.value + '&pageSize=' + size + (guard.orgId ? '&orgId=' + encodeURIComponent(guard.orgId) : ''))
+    } else if (canDecide.value || !auth.hasPermission('approvals:read')
+      || (activeTab.value === 'mine' && auth.hasPermission('attendance:read'))) {
+      const path = '/api/attendance/approval-inbox?tab=' + activeTab.value + '&'
+      const response = await send(path + 'page=' + page.value + '&pageSize=' + size + (guard.orgId ? '&orgId=' + encodeURIComponent(guard.orgId) : ''))
       const body = await response.json()
       if (!response.ok || !body.ok || !Array.isArray(body.data?.items)) throw new Error()
       if (seq === generation && guard.isCurrent()) {
@@ -159,6 +175,7 @@ async function load() {
     if (seq === generation) loading.value = false
   }
 }
+const submitDecision = createAttendanceOperationSender()
 async function decide(action: 'approve' | 'reject' | 'cancel') {
   const id = item.value?.id
   if (!id || busy.value) return
@@ -167,16 +184,26 @@ async function decide(action: 'approve' | 'reject' | 'cancel') {
   } else if (!canReview.value || (action === 'reject' && !comment.value.trim())) return
   const type = item.value?.request_type
   let resource = 'requests'
-  if (action === 'cancel' && type === 'shift_swap') resource = 'shift-swap-requests'
-  if (action === 'cancel' && type === 'schedule_dispatch') resource = 'schedule-dispatch-requests'
+  let withdrawalPayload: Record<string, unknown> = {}
+  if (action === 'cancel') {
+    if (!type || !requestSnapshot.value) {
+      error.value = tr('Unable to confirm the request snapshot. Reload the request.', '无法确认单据快照，请重新加载原单。')
+      return
+    }
+    resource = withdrawalResource(type)
+    withdrawalPayload = { expectedSnapshotVersion: requestSnapshot.value.version, expectedSnapshotFingerprint: requestSnapshot.value.fingerprint }
+  }
   busy.value = true
   error.value = ''
   notice.value = ''
   const submitted = generation
   try {
-    const response = await send('/api/attendance/' + resource + '/' + encodeURIComponent(id) + '/' + action + orgQuery(), {
-      method: 'POST', body: JSON.stringify(action !== 'cancel' && comment.value.trim() ? { comment: comment.value.trim() } : {}),
-    })
+    const payload = action !== 'cancel' && comment.value.trim() ? { comment: comment.value.trim() } : {}
+    const cursor = approvalCursor.value
+    const preconditions = action === 'cancel' ? withdrawalPayload
+      : cursor ? { expectedApprovalVersion: cursor.version, expectedApprovalNode: cursor.node } : null
+    const path = '/api/attendance/' + resource + '/' + encodeURIComponent(id) + '/' + action + orgQuery()
+    const response = await submitDecision(send, path, payload, preconditions)
     const body = await response.json()
     if (!response.ok || !body.ok) {
       if (submitted === generation) {

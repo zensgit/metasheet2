@@ -10481,6 +10481,8 @@ import { copyText } from '../utils/clipboard'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getAuthPrincipalKey } from '../composables/authPrincipal'
+import { createAttendanceOperationSender } from './attendance/attendanceOperation'
+import { createAttendanceSchedulingOperations } from './attendance/attendanceSchedulingOperations'
 import { randomUuid } from '../utils/uuid'
 import {
   ATTENDANCE_RECORD_REQUEST_PREFILL_KEY,
@@ -12968,6 +12970,7 @@ const attendanceSessionGuard = provideAttendanceSessionGuard(
 )
 const attendanceSessionStale = attendanceSessionGuard.stale
 const apiFetch = attendanceSessionGuard.wrapFetch(sendApiFetch)
+const schedulingOperations = createAttendanceSchedulingOperations(apiFetch)
 function reloadAttendanceSession() { window.location.reload() }
 const attendanceAdminGlobalUserScope = computed(() => (
   typeof auth.getAccessSnapshot === 'function' && auth.getAccessSnapshot().isAdmin
@@ -24212,6 +24215,7 @@ function recordRequestTimes(): { requestedInAt: string; requestedOutAt: string; 
   return requestTimezone.times()
 }
 
+const submitAttendanceOperation = createAttendanceOperationSender()
 async function submitRequest() {
   if (requestSubmitting.value) return
   requestSubmitting.value = true
@@ -24229,10 +24233,7 @@ async function submitRequest() {
         reason: requestForm.reason || undefined,
         orgId: orgValue,
       }
-      const response = await apiFetch('/api/attendance/shift-swap-requests', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      })
+      const response = await schedulingOperations.createSwap(payload)
       const data = await response.json().catch(() => null)
       if (!response.ok || !data?.ok) {
         throw createApiError(response, data, tr('Shift-swap request failed', '换班申请失败'))
@@ -24259,10 +24260,7 @@ async function submitRequest() {
       attachmentUrl: requestForm.attachmentUrl || undefined,
       orgId: orgValue,
     }
-    const response = await apiFetch('/api/attendance/requests', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
+    const response = await submitAttendanceOperation(apiFetch, '/api/attendance/requests', payload)
     const data = await response.json()
     if (!response.ok || !data.ok) {
       throw createApiError(response, data, tr('Request failed', '申请失败'))
@@ -24297,10 +24295,7 @@ function canCancelShiftSwap(item: AttendanceShiftSwapRequest): boolean {
 
 async function respondShiftSwap(id: string, action: 'accept' | 'reject') {
   try {
-    const response = await apiFetch(`/api/attendance/shift-swap-requests/${encodeURIComponent(id)}/${action}`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    })
+    const response = await schedulingOperations.respondSwap(id, action)
     const data = await response.json().catch(() => null)
     if (!response.ok || !data?.ok) {
       throw createApiError(response, data, tr('Shift-swap update failed', '换班处理失败'))
@@ -27837,10 +27832,7 @@ async function createScheduleDispatchRequest() {
   try {
     const query = buildQuery({ orgId: normalizedOrgId() })
     const suffix = query.toString()
-    const response = await apiFetch(`/api/attendance/schedule-dispatch-requests${suffix ? `?${suffix}` : ''}`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    })
+    const response = await schedulingOperations.createDispatch(suffix, payload)
     if (response.status === 403) {
       adminForbidden.value = true
       throw createForbiddenError()

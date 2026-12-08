@@ -1921,6 +1921,8 @@ export interface paths {
          *     The server resolves and freezes the target shift context; a client fingerprint is an optional
          *     optimistic concurrency check, never an authority to select a timezone.
          *     Existing sealed idempotent requests replay before fresh-input validation.
+         *     The organization write posture determines whether an operation identifier is required or rejected;
+         *     a null-ID request follows the legacy path only where that posture allows it.
          */
         post: {
             parameters: {
@@ -1932,6 +1934,16 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /**
+                         * Format: uuid
+                         * @description Stable identifier for retries of one create operation.
+                         */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
                         /**
                          * Format: date
                          * @description Work date in YYYY-MM-DD format.
@@ -2035,6 +2047,11 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /** @description Present when the write produced a calculation snapshot. */
+                                requestSnapshot?: {
+                                    version: number;
+                                    fingerprint: string;
+                                };
                                 request?: components["schemas"]["AttendanceRequest"];
                             };
                         };
@@ -2060,6 +2077,77 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/approval-inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List attendance requests assigned to, processed by, or submitted by the current user */
+        get: {
+            parameters: {
+                query: {
+                    tab: "pending" | "processed" | "mine";
+                    page?: number;
+                    pageSize?: number;
+                    /** @description Must match the authenticated organization. */
+                    orgId?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description One page of attendance requests in the authenticated organization */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            data: {
+                                total: number;
+                                items: {
+                                    /** Format: uuid */
+                                    id: string;
+                                    request_type: string;
+                                    /** Format: date */
+                                    work_date: string;
+                                }[];
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid inbox tab or pagination */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                /** @description Attendance inbox or effective permissions temporarily unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2094,6 +2182,14 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                requestSnapshot?: {
+                                    version: number;
+                                    fingerprint: string;
+                                };
+                                approvalCursor?: {
+                                    version: number;
+                                    node: string;
+                                };
                                 request?: components["schemas"]["AttendanceRequest"];
                             };
                         };
@@ -2104,7 +2200,10 @@ export interface paths {
                 404: components["responses"]["NotFound"];
             };
         };
-        /** Update a pending attendance request */
+        /**
+         * Update a pending attendance request
+         * @description With operationId, the current request snapshot version and fingerprint are required. Reuse the same identifier and body for a retry.
+         */
         put: {
             parameters: {
                 query?: never;
@@ -2117,6 +2216,17 @@ export interface paths {
             requestBody?: {
                 content: {
                     "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedSnapshotVersion?: number;
+                        expected_snapshot_version?: number;
+                        expectedSnapshotFingerprint?: string;
+                        expected_snapshot_fingerprint?: string;
                         /** Format: date */
                         workDate?: string;
                         /** Format: date */
@@ -2159,6 +2269,11 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /** @description Present when the write produced a calculation snapshot. */
+                                requestSnapshot?: {
+                                    version: number;
+                                    fingerprint: string;
+                                };
                                 request?: components["schemas"]["AttendanceRequest"];
                             };
                         };
@@ -2197,7 +2312,25 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedSnapshotVersion?: number;
+                        expected_snapshot_version?: number;
+                        expectedSnapshotFingerprint?: string;
+                        expected_snapshot_fingerprint?: string;
+                        comment?: string;
+                        metadata?: Record<string, never>;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -2236,7 +2369,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve attendance request */
+        /**
+         * Approve attendance request
+         * @description When operationId is supplied, expectedApprovalVersion and expectedApprovalNode are required for ordinary approval decisions. Retry with the same identifier and body.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2246,11 +2382,21 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody: {
+            requestBody?: {
                 content: {
                     "application/json": {
-                        /** @description Required rejection note shown back to the requester. */
-                        comment: string;
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedApprovalVersion?: number;
+                        expected_approval_version?: number;
+                        expectedApprovalNode?: string;
+                        expected_approval_node?: string;
+                        comment?: string;
                         metadata?: Record<string, never>;
                     };
                 };
@@ -2293,7 +2439,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reject attendance request */
+        /**
+         * Reject attendance request
+         * @description When operationId is supplied, expectedApprovalVersion and expectedApprovalNode are required for ordinary approval decisions. Retry with the same identifier and body.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2303,10 +2452,21 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: {
+            requestBody: {
                 content: {
                     "application/json": {
-                        comment?: string;
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedApprovalVersion?: number;
+                        expected_approval_version?: number;
+                        expectedApprovalNode?: string;
+                        expected_approval_node?: string;
+                        comment: string;
                         metadata?: Record<string, never>;
                     };
                 };
@@ -2350,7 +2510,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel attendance request */
+        /**
+         * Cancel attendance request
+         * @description Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2363,6 +2526,17 @@ export interface paths {
             requestBody?: {
                 content: {
                     "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedSnapshotVersion?: number;
+                        expected_snapshot_version?: number;
+                        expectedSnapshotFingerprint?: string;
+                        expected_snapshot_fingerprint?: string;
                         comment?: string;
                         metadata?: Record<string, never>;
                     };
@@ -2388,6 +2562,14 @@ export interface paths {
                 };
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+                /** @description Write posture or operation envelope rejected */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;
@@ -2442,7 +2624,7 @@ export interface paths {
         put?: never;
         /**
          * Create a shift-swap request
-         * @description Creates the shift-swap approval envelope and counterparty-consent record. Final schedule mutation is handled by a later approval-finalization slice.
+         * @description Creates the shift-swap approval envelope and counterparty-consent record. Final schedule mutation is handled by a later approval-finalization slice. The organization write posture determines whether an operation identifier is required or rejected; a null-ID request follows the legacy path only where allowed.
          */
         post: {
             parameters: {
@@ -2454,19 +2636,29 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /**
+                         * Format: uuid
+                         * @description Stable identifier for retries of one create operation.
+                         */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
                         /** @description Published single-day manual assignment owned by the requester. */
-                        requesterAssignmentId: string;
+                        requesterAssignmentId?: string;
                         /** @description Compatibility snake_case alias for requesterAssignmentId. */
                         requester_assignment_id?: string;
                         /** @description Published single-day manual assignment owned by the counterparty. */
-                        counterpartyAssignmentId: string;
+                        counterpartyAssignmentId?: string;
                         /** @description Compatibility snake_case alias for counterpartyAssignmentId. */
                         counterparty_assignment_id?: string;
                         reason?: string;
                         approvalFlowId?: string;
                         /** @description Compatibility snake_case alias for approvalFlowId. */
                         approval_flow_id?: string;
-                    };
+                    } & ((unknown | unknown) & (unknown | unknown));
                 };
             };
             responses: {
@@ -2479,6 +2671,11 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /** @description Present when the write produced a calculation snapshot. */
+                                requestSnapshot?: {
+                                    version: number;
+                                    fingerprint: string;
+                                };
                                 request?: components["schemas"]["AttendanceRequest"];
                                 shiftSwap?: components["schemas"]["AttendanceShiftSwapRequest"];
                             };
@@ -2568,7 +2765,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Accept counterparty consent for a shift-swap request */
+        /**
+         * Accept counterparty consent for a shift-swap request
+         * @description Consent uses a server-defined identity; supplied approval cursor fields are accepted but do not guard the consent action. Reuse the operation identifier and body for a retry.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2578,7 +2778,25 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedApprovalVersion?: number;
+                        expected_approval_version?: number;
+                        expectedApprovalNode?: string;
+                        expected_approval_node?: string;
+                        comment?: string;
+                        metadata?: Record<string, never>;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -2616,7 +2834,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reject counterparty consent for a shift-swap request */
+        /**
+         * Reject counterparty consent for a shift-swap request
+         * @description Consent uses a server-defined identity; supplied approval cursor fields are accepted but do not guard the consent action. Reuse the operation identifier and body for a retry.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2626,7 +2847,25 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedApprovalVersion?: number;
+                        expected_approval_version?: number;
+                        expectedApprovalNode?: string;
+                        expected_approval_node?: string;
+                        comment?: string;
+                        metadata?: Record<string, never>;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -2664,7 +2903,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel a pending shift-swap request */
+        /**
+         * Cancel a pending shift-swap request
+         * @description Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2674,7 +2916,25 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedSnapshotVersion?: number;
+                        expected_snapshot_version?: number;
+                        expectedSnapshotFingerprint?: string;
+                        expected_snapshot_fingerprint?: string;
+                        comment?: string;
+                        metadata?: Record<string, never>;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -2694,6 +2954,14 @@ export interface paths {
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
                 404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                /** @description Write posture or operation envelope rejected */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;
@@ -2756,7 +3024,7 @@ export interface paths {
         put?: never;
         /**
          * Create a schedule-dispatch request
-         * @description Creates the schedule_dispatch approval envelope and dispatch detail. It does not write schedule assignments or membership rows until final approval.
+         * @description Creates the schedule_dispatch approval envelope and dispatch detail. It does not write schedule assignments or membership rows until final approval. The organization write posture determines whether an operation identifier is required or rejected; a null-ID request follows the legacy path only where allowed.
          */
         post: {
             parameters: {
@@ -2768,6 +3036,16 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /**
+                         * Format: uuid
+                         * @description Stable identifier for retries of one create operation.
+                         */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
                         /** @description Dispatched employee user id. */
                         userId?: string;
                         /** @description Compatibility snake_case alias for userId. */
@@ -2818,6 +3096,11 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /** @description Present when the write produced a calculation snapshot. */
+                                requestSnapshot?: {
+                                    version: number;
+                                    fingerprint: string;
+                                };
                                 request?: components["schemas"]["AttendanceRequest"];
                                 scheduleDispatch?: components["schemas"]["AttendanceScheduleDispatchRequest"];
                             };
@@ -2909,7 +3192,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel a pending schedule-dispatch request
-         * @description Cancels the approval envelope and marks the dispatch detail cancelled. Published assignment reversal is out of scope for D2.
+         * @description Cancels the approval envelope and marks the dispatch detail cancelled. Published assignment reversal is out of scope for D2. Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.
          */
         post: {
             parameters: {
@@ -2920,7 +3203,25 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        operationId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Alias for operationId; both aliases must match when supplied.
+                         */
+                        operation_id?: string;
+                        expectedSnapshotVersion?: number;
+                        expected_snapshot_version?: number;
+                        expectedSnapshotFingerprint?: string;
+                        expected_snapshot_fingerprint?: string;
+                        comment?: string;
+                        metadata?: Record<string, never>;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -2940,6 +3241,14 @@ export interface paths {
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
                 404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                /** @description Write posture or operation envelope rejected */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;

@@ -1647,6 +1647,8 @@ exec npx vitest run \
   approval-canvas-viewport \
   approval-center \
   approval-center-attendance-entry \
+  attendanceApprovalRequestDetails \
+  attendanceSchedulingOperations \
   approval-center-detail-pane-controller \
   approval-center-master-detail \
   approval-center-notify-badges \

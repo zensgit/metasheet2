@@ -614,3 +614,34 @@ describe('ApprovalCenterView — platform-row affordances follow approvals:act (
 
 // Preload after all eager mock dependencies initialize; keep mount imports unchanged.
 await import('../src/views/approval/ApprovalCenterView.vue')
+
+describe('attendance original request withdrawal boundary', () => {
+  it('selects the matching withdrawal route', async () => {
+    const { withdrawalResource } = await import('../src/views/approval/attendanceRequestWithdrawal')
+    expect(['leave', 'shift_swap', 'schedule_dispatch'].map(withdrawalResource)).toEqual([
+      'requests', 'shift-swap-requests', 'schedule-dispatch-requests',
+    ])
+  })
+
+  it('reuses the negotiated envelope after an uncertain response', async () => {
+    const { createAttendanceOperationSender } = await import('../src/views/attendance/attendanceOperation')
+    const submit = createAttendanceOperationSender()
+    const send = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: { code: 'W4C0_OPERATION_ID_REQUIRED' } }, { status: 422 }))
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+    const path = '/api/attendance/requests/request/cancel'
+    const snapshot = { expectedSnapshotVersion: 2, expectedSnapshotFingerprint: 'a'.repeat(64) }
+    await expect(submit(send, path, {}, snapshot)).rejects.toThrow('connection lost')
+    await submit(send, path, {}, snapshot)
+    const bodies = send.mock.calls.map(([, init]) => JSON.parse(init.body))
+    expect(bodies).toEqual([{}, { ...snapshot, operationId: expect.any(String) }, bodies[1]])
+  })
+
+  it('represents an absent snapshot as the boundary zero token and rejects malformed tokens', async () => {
+    const { parseWithdrawalSnapshot } = await import('../src/views/approval/attendanceRequestWithdrawal')
+    expect(parseWithdrawalSnapshot(undefined)).toEqual({ version: 0, fingerprint: '0'.repeat(64) })
+    expect(parseWithdrawalSnapshot({ version: 2, fingerprint: 'bad' })).toBeNull()
+    expect(parseWithdrawalSnapshot({ version: 0, fingerprint: '0'.repeat(64) })).toBeNull()
+  })
+})

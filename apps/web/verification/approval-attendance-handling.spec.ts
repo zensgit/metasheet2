@@ -17,9 +17,9 @@ for (const outcome of ['approve', 'reject', 'forbidden', 'conflict', 'withdraw-s
       const path = url.pathname
       if (path === '/api/auth/me') return route.fulfill({ json: { ok: true, data: { user } } })
       if (path === '/api/plugins') return route.fulfill({ json: [{ name: 'plugin-attendance', status: 'active' }] })
-      if (path === '/api/approvals') {
-        const rows = url.searchParams.get('workflowKey') === 'attendance.request' ? [{ id: 'a1', workflowKey: 'attendance.request', title: '补卡申请', formSnapshot: { attendanceRequestId: id } }] : []
-        return route.fulfill({ json: { data: rows, total: rows.length } })
+      if (path === '/api/attendance/approval-inbox') {
+        const items = [{ id, request_type: 'time_correction', work_date: '2026-12-07' }]
+        return route.fulfill({ json: { ok: true, data: { items, total: items.length } } })
       }
       if (path === '/api/attendance/requests/' + id) return route.fulfill({ json: { ok: true, data: { request: {
         id, user_id: outcome === 'withdraw-swap' ? 'reviewer' : 'employee', request_type: outcome === 'withdraw-swap' ? 'shift_swap' : 'time_correction', status: state, metadata: state === 'rejected' ? { resolution: { comment: '请核对日期' } } : {}, reason: '更正上班时间', work_date: '2026-12-07',
@@ -34,7 +34,7 @@ for (const outcome of ['approve', 'reject', 'forbidden', 'conflict', 'withdraw-s
     })
     if (outcome === 'approve') {
       await page.goto('/approvals/attendance')
-      await page.getByRole('link', { name: '补卡申请' }).click()
+      await page.getByRole('link', { name: '时间更正 · 2026-12-07' }).click()
     } else {
       await page.goto('/attendance?section=attendance-overview-requests&requestId=' + id)
     }

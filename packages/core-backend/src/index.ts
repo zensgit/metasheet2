@@ -241,6 +241,7 @@ import {
   registerCancelRoundCancelledEventDelivery,
 } from './core/attendance-cancellation-execution-port'
 import { buildApprovalCancelRoundEntryPort } from './approvals/approval-cancel-round-entry-port'
+import { isAdmin as isRbacAdmin, userHasPermission } from './rbac/service'
 import {
   deriveApprovalInstanceOrgIdWithSelector,
   ApprovalOrgUnresolvedError,
@@ -3002,6 +3003,14 @@ export class MetaSheetServer {
         // description; every other plugin gets undefined and the consumer's fail-closed path.
         approvalAssigneeResolver:
           manifest.name === 'plugin-attendance' ? this.buildApprovalAssigneeResolverPort() : undefined,
+        getAttendanceApprovalInboxAccess: manifest.name === 'plugin-attendance'
+          ? async (userId: string, tab: 'mine' | 'pending' | 'processed') => {
+              if (await isRbacAdmin(userId)) return { fullAdmin: true }
+              if (tab !== 'mine' && await userHasPermission(userId, 'attendance:admin')) return { fullAdmin: true }
+              const permission = tab === 'mine' ? 'attendance:read' : 'attendance:approve'
+              return await userHasPermission(userId, permission) ? { fullAdmin: false } : null
+            }
+          : undefined,
         // Approval change-request lock v5.9, product entry v2 phase A + A2 (P-1 Q1′ = (i)): the
         // cancel-round entry port. Least-privilege like approvalAssigneeResolver — ONLY
         // plugin-attendance receives it; every other plugin gets undefined, and without it the

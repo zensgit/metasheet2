@@ -1569,6 +1569,7 @@ export interface PluginServices {
    * `approvals/approval-cancel-round-entry-port.ts`.
    */
   approvalCancelRoundEntry?: import('../approvals/approval-cancel-round-entry-port').ApprovalCancelRoundEntryPort
+  getAttendanceApprovalInboxAccess?(userId: string, tab: 'mine' | 'pending' | 'processed'): Promise<{ fullAdmin: boolean } | null>
   /**
    * 备料按部门列写权限 — host→plugin, narrow, least-privilege WRITE-SCOPE port over the platform's
    * real per-column permission table (`field_permissions`), the ONE table the grid's write gate

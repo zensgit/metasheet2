@@ -52,6 +52,7 @@ function jsonResponse(status: number, payload: unknown): Response {
     ok: status >= 200 && status < 300,
     status,
     json: async () => payload,
+    clone: () => jsonResponse(status, payload),
     text: async () => JSON.stringify(payload),
     blob: async () => new Blob([JSON.stringify(payload)], { type: 'application/json' }),
   } as unknown as Response
@@ -207,6 +208,7 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
       return jsonResponse(200, {
         ok: true,
         data: {
+          approvalCursor: { version: 4, node: 'attendance_request_step_0' },
           request: {
             id: 'request-focused',
             work_date: '2026-04-16',
@@ -2328,6 +2330,13 @@ describe('Attendance self-service dashboard', () => {
   })
 
   it('keeps focused attendance rejection comment required before calling the API', async () => {
+    const original = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (url, options) => {
+      if (String(url).includes('/request-focused/reject') && !JSON.parse(String(options?.body)).operationId) {
+        return jsonResponse(422, { error: { code: 'W4C0_OPERATION_ID_REQUIRED' } })
+      }
+      return original(url, options)
+    })
     mountCenter('request-focused')
     await flushUi(16)
     expect(findButton(container!, 'Reject').disabled).toBe(true)
@@ -2337,11 +2346,14 @@ describe('Attendance self-service dashboard', () => {
     await flushUi()
     findButton(container!, 'Reject').click()
     await flushUi(16)
-    const rejectCall = vi.mocked(apiFetch).mock.calls.find(call =>
+    const rejectCall = vi.mocked(apiFetch).mock.calls.filter(call =>
       String(call[0]).includes('/api/attendance/requests/request-focused/reject'),
-    )
+    ).at(-1)
     expect(rejectCall).toBeTruthy()
-    expect(JSON.parse(String(rejectCall?.[1]?.body ?? '{}'))).toEqual({ comment: 'Need evidence' })
+    expect(JSON.parse(String(rejectCall?.[1]?.body ?? '{}'))).toEqual({
+      comment: 'Need evidence', operationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      expectedApprovalVersion: 4, expectedApprovalNode: 'attendance_request_step_0',
+    })
   })
 
   it('prefills the request form from quick actions without leaving overview', async () => {
@@ -2531,7 +2543,7 @@ describe('Attendance self-service dashboard', () => {
     reason!.dispatchEvent(new Event('input', { bubbles: true }))
 
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     expect(createBodies).toEqual([
       {
@@ -2731,7 +2743,7 @@ describe('Attendance self-service dashboard', () => {
     const listGetsBefore = requestListGetCount()
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('Makeup-punch quota for this cycle has been used.')
@@ -2755,7 +2767,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-01T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('This work date is outside the allowed makeup-punch window.')
@@ -2775,7 +2787,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-05-01T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('Future work dates cannot be submitted for makeup punch.')
@@ -2793,7 +2805,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('The selected date/type is not eligible under the current makeup-punch policy.')
@@ -2815,7 +2827,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-13T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('A reason is required by the makeup-punch policy.')
@@ -2843,7 +2855,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-13T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const afterReject = container!.textContent ?? ''
     expect(afterReject).toContain('An attachment is required by the makeup-punch policy.')
@@ -2856,7 +2868,7 @@ describe('Attendance self-service dashboard', () => {
     // Fill the attachment URL and retry → succeeds and carries attachmentUrl.
     setFormValue(container!, '#attendance-request-attachment', 'https://example.com/proof.png')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     expect(createBodies).toHaveLength(2)
     expect(createBodies[1].attachmentUrl).toBe('https://example.com/proof.png')
@@ -3014,7 +3026,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(3)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     container!.querySelector<HTMLButtonElement>('[data-selfservice-action="missing-punch"]')!.click()
     await flushUi(3)
 
@@ -3031,7 +3043,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     expect(container!.textContent).toContain('Makeup-punch quota for this cycle has been used.')
     expect(container!.textContent).toContain('Code: MAKEUP_PUNCH_QUOTA_EXCEEDED')
 
@@ -3054,7 +3066,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(3)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     expect(container!.textContent).toContain('Makeup-punch quota for this cycle has been used.')
     expect(container!.textContent).toContain('Code: MAKEUP_PUNCH_QUOTA_EXCEEDED')
 
@@ -3075,7 +3087,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     expect(container!.textContent).toContain('Code: MAKEUP_PUNCH_QUOTA_EXCEEDED')
 
     setFormValue(container!, '#attendance-request-type', 'time_correction')
