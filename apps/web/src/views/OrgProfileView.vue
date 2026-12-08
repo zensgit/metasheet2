@@ -614,6 +614,7 @@ async function load(options?: { session?: boolean }): Promise<void> {
   activity.value = 'read'
   if (sessionReload) {
     boundSession = null
+    sessionChanged.value = false
     pendingSubmission = null
     clearDisplayedDraft()
     phase.value = 'loading'

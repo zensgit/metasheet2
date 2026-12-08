@@ -246,6 +246,10 @@ describe('enterprise profile page', () => {
     expect(container?.querySelector('[data-testid="org-profile-org-id"]')?.textContent).toBe('B')
     expect(nameInput().value).toBe('Company B')
     expect(apiFetchMock.mock.calls.map(([,init]) => methodOf(init))).toEqual(['GET', 'GET'])
+    localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing', epoch: 'second' }))
+    notifyMarker()
+    await flushUi()
+    expect(container?.textContent).not.toContain('已重新载入')
   })
 
   it('refreshes the shell from a confirming read after a logo removal loses its reply', async () => {
