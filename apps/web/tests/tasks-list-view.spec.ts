@@ -358,6 +358,54 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
     }
   })
 
+  it('schedules a far-future unfinished timed row with timeout 2147483647', async () => {
+    vi.useFakeTimers()
+    const timeout = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'))
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [
+        taskItem({
+          id: 'far',
+          title: 'Far',
+          due_date: '2099-01-01',
+          due_time: '00:00:00',
+          due_at: '2099-01-01T00:00:00.000Z',
+          time_zone: 'UTC',
+        }),
+      ] })
+      await mountReady()
+      expect(timeout).toHaveBeenCalledWith(expect.any(Function), 2_147_483_647)
+    } finally {
+      timeout.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('marks an all-day row overdue at the Asia/Kathmandu viewer midnight', async () => {
+    vi.useFakeTimers()
+    try {
+      // 1 ms before 00:00 in Asia/Kathmandu (UTC+05:45). That midnight is 18:15Z, so a one-hour tick does not fire.
+      vi.setSystemTime(new Date('2026-12-02T18:14:59.999Z'))
+      h.resolveViewerTimeZone.mockReturnValue('Asia/Kathmandu')
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [
+        taskItem({
+          id: 'all-day',
+          title: 'All day',
+          due_date: '2026-12-02',
+          due_time: null,
+          due_at: null,
+          time_zone: 'UTC',
+        }),
+      ] })
+      const el = await mountReady()
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(shown(el, 'tasks-list-item-overdue')?.textContent).toBe('已逾期')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('renders no due element for a row with due_at: null', async () => {
     h.listTasks.mockResolvedValue({ kind: 'ok', items: [taskItem({ id: 't1', due_at: null })] })
     const el = await mountReady()
