@@ -928,6 +928,34 @@ describe('TasksView create form — optional due date', () => {
     }
   })
 
+  it('refreshes the personal rows when the submitting reader returns before creation finishes', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'creator-a')
+    try {
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      const created = deferred<{ kind: 'ok'; id: string }>()
+      h.createTask.mockReturnValueOnce(created.promise)
+      const el = await mountReady()
+      await fillTitle(el, 'Submitted row')
+      await submit(el)
+      for (const reader of ['creator-b', 'creator-a']) {
+        localStorage.setItem('auth_token', reader)
+        window.dispatchEvent(new Event('storage'))
+        await flush(16)
+      }
+      expect(h.listTasks).toHaveBeenCalledTimes(3)
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [taskItem({ id: 'created-row', title: 'Submitted row' })] })
+      created.resolve({ kind: 'ok', id: 'created-row' })
+      await flush(16)
+      expect(shown(el, 'tasks-list-item-link')?.textContent).toBe('Submitted row')
+      expect(h.listTasks).toHaveBeenCalledTimes(4)
+      expect(h.createTask).toHaveBeenCalledTimes(1)
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it('clears the form after a successful old create so submitting it again under the new account sends nothing', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')

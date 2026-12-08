@@ -543,7 +543,7 @@
              branch, so it sits behind the same gate as the page; a lists read that reports no org
              switches this page to the guidance block above. -->
         <div class="tasks-view__columns">
-          <TaskListsSidebar class="tasks-view__sidebar" @org-missing="onListsOrgMissing" />
+          <TaskListsSidebar class="tasks-view__sidebar" :capture-reader="captureListsReader" @org-missing="onListsOrgMissing" />
           <div class="tasks-view__main">
             <nav class="tasks-view__switcher" :aria-label="t.viewSwitcherLabel">
               <button
@@ -885,7 +885,7 @@ import {
   type TaskView,
   type WriteFailure,
 } from '../../tasks/tasksApi'
-import { readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
+import { isSameDispatchIdentity, readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
@@ -1124,6 +1124,12 @@ function peopleIdentityHolds(): boolean {
   currentUserFetchStarted = false
   void loadPageForReader()
   return false
+}
+
+function captureListsReader(): (() => boolean) | null {
+  if (!peopleIdentityHolds()) return null
+  const switches = peopleIdentitySwitches
+  return () => peopleIdentityHolds() && switches === peopleIdentitySwitches
 }
 
 // Row-level abilities from the detail body (contract §3.2). `false` hides the controls the server
@@ -1572,7 +1578,6 @@ function clearCreateForm(): void {
   newTitle.value = ''
   newDueDate.value = ''
   newDueTime.value = ''
-  resetCreatePeople()
 }
 
 async function onCreate(): Promise<void> {
@@ -1599,6 +1604,7 @@ async function onCreate(): Promise<void> {
   }
   creating.value = true
   const submission = ++createSubmission
+  const submittingIdentity = peopleIdentity
   const page = listPageToken
   const reader = peopleIdentitySwitches
   const otherAssignees = [...newAssignees.value.keys()]
@@ -1632,8 +1638,14 @@ async function onCreate(): Promise<void> {
         && newCompletionMode.value === completionMode
         && peopleMatch) {
         clearCreateForm()
+        // Switching readers already reset the people fields. Preserve the current picker.
+        if (sameReader) resetCreatePeople()
       }
       notifyTasksChanged()
+      if (!disposed && !sameReader && !taskId.value && contextState.value?.state === 'ready'
+        && isSameDispatchIdentity(submittingIdentity, peopleIdentity)) {
+        await reloadListQuietly()
+      }
     }
     if (!samePage) return
     if (result.kind === 'ok') {
