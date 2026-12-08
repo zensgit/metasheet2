@@ -175,10 +175,12 @@ export function readPm2Instance(root, pm2 = runPm2) {
   return { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: pm2Status(app) === 'online' }
 }
 
-// `pm2 jlist` reports the process state as pm2_env.status (what `pm2 describe` shows);
-// a top-level status is only a fallback for output that has no pm2_env.status at all.
+// `pm2 jlist` reports the process state as pm2_env.status (what `pm2 describe` shows).
+// Once pm2_env carries a status key it is authoritative: null, numbers or objects there
+// read as not online. A top-level status is consulted only when that key is absent.
 function pm2Status(app) {
-  return typeof app.pm2_env?.status === 'string' ? app.pm2_env.status : app.status
+  const env = app.pm2_env
+  return Object.hasOwn(env, 'status') ? env.status : app.status
 }
 
 function healthPeerPid(port, localPort) {

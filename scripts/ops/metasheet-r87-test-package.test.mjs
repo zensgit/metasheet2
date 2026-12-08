@@ -162,6 +162,10 @@ test('online is read from pm2_env.status, the field pm2 jlist and pm2 describe r
   assert.equal(await online(instance({ status: 'stopped', top: 'online' })), false)
   assert.equal(await online(instance({ status: undefined, top: 'online' })), true)
   assert.equal(await online(instance({ status: undefined })), false)
+  // A present but malformed pm2_env.status never falls back to the top-level value.
+  for (const status of [null, 0, false, '', 'ONLINE', {}, ['online']]) {
+    assert.equal(await online(instance({ status, top: 'online' })), false, JSON.stringify(status))
+  }
 })
 
 test('a restart is confirmed from pm2_env.status with a new PID and a healthy /health', async t => {
@@ -192,5 +196,7 @@ test('a restart is confirmed from pm2_env.status with a new PID and a healthy /h
   await assert.rejects(restart({ after: instance({ pid: 0, restarts: 2, status: 'errored' }) }),
     /Could not confirm \/health/)
   await assert.rejects(restart({ after: instance({ pid: 5151, restarts: 2 }), health: async () => false }),
+    /Could not confirm \/health/)
+  await assert.rejects(restart({ after: instance({ pid: 5151, restarts: 2, status: null, top: 'online' }) }),
     /Could not confirm \/health/)
 })
