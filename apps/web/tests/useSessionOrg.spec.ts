@@ -121,8 +121,8 @@ describe('shell session organization switcher', () => {
   }
 
   let scope: ReturnType<typeof effectScope>
-  function mount(enabled = ref(true)) {
-    return scope.run(() => useShellOrgSwitcher(enabled))!
+  function mount(enabled = ref(true), routePath?: () => string) {
+    return scope.run(() => useShellOrgSwitcher(enabled, routePath))!
   }
 
   beforeEach(() => {
@@ -201,12 +201,16 @@ describe('shell session organization switcher', () => {
     expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
   })
 
-  it('clears names on principal resets and rejects an older list even when the same token returns', async () => {
+  it.each([
+    { outcome: 'success', olderResult: list() },
+    { outcome: 'temporary failure', olderResult: { ...response(null, false), status: 503 } },
+  ])('clears names on principal resets and ignores an older list $outcome', async ({ olderResult }) => {
     const late = deferred<ReturnType<typeof list>>()
     const another = { ...first, orgId: 'org-other', name: 'Enterprise Other' }
+    const routePath = ref('/apps')
     mocks.apiFetch.mockResolvedValueOnce(list()).mockReturnValueOnce(late.promise)
       .mockResolvedValueOnce(list([another], another.orgId))
-    const state = mount()
+    const state = mount(ref(true), () => routePath.value)
     await flushPromises()
     const original = useAuth().getToken()!
     useAuth().setToken(original)
@@ -214,10 +218,13 @@ describe('shell session organization switcher', () => {
     await flushPromises()
     useAuth().setToken(jwt('member-b', another.orgId))
     await flushPromises()
-    late.resolve(list())
+    late.resolve(olderResult)
     await flushPromises()
     expect(state.items.value).toEqual([another])
     expect(state.currentOrgId.value).toBe(another.orgId)
+    routePath.value = '/attendance'
+    await flushPromises()
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(3)
     useAuth().clearToken()
     expect(state.items.value).toEqual([])
     expect(state.available.value).toBe(false)

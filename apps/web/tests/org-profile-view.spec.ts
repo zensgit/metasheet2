@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { createApp, nextTick, type App } from 'vue'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { useLocale } from '../src/composables/useLocale'
+import { shellOrgProfilesRefreshKey } from '../src/composables/useShellOrgSwitcher'
 import OrgProfileView from '../src/views/OrgProfileView.vue'
 
 const clipboard = vi.hoisted(() => ({
@@ -125,8 +126,9 @@ describe('enterprise profile page', () => {
     clearSessionStorage()
   })
 
-  async function mountView(): Promise<void> {
+  async function mountView(refreshShellProfiles?: () => void): Promise<void> {
     app = createApp(OrgProfileView)
+    if (refreshShellProfiles) app.provide(shellOrgProfilesRefreshKey, refreshShellProfiles)
     app.mount(container!)
     await flushUi()
   }
@@ -408,6 +410,7 @@ describe('enterprise profile page', () => {
   })
 
   it('keeps the draft when a save fails on the network and reconciles it before another write', async () => {
+    const refreshShellProfiles = vi.fn()
     const methods: string[] = []
     apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
       if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
@@ -420,9 +423,10 @@ describe('enterprise profile page', () => {
         : profile({ name: '仍在的名称', shortName: '示例', version: 8 })
       return Promise.resolve(jsonResponse({ ok: true, data }))
     })
-    await mountView()
+    await mountView(refreshShellProfiles)
     await typeInto(nameInput(), '仍在的名称')
     await save()
+    expect(refreshShellProfiles).not.toHaveBeenCalled()
     expect(nameInput().value).toBe('仍在的名称')
     expect(container?.textContent).toContain('请稍后重试')
     const retry = container?.querySelector('[data-testid="org-profile-retry"]')
@@ -430,6 +434,7 @@ describe('enterprise profile page', () => {
     retry.click()
     await flushUi()
     expect(methods).toEqual(['GET', 'PUT', 'GET'])
+    expect(refreshShellProfiles).toHaveBeenCalledTimes(1)
     expect(container?.textContent).toContain('已保存')
     expect(nameInput().value).toBe('仍在的名称')
   })
@@ -554,6 +559,7 @@ describe('enterprise profile page', () => {
   })
 
   it('discards a save response when the session changes while saving', async () => {
+    const refreshShellProfiles = vi.fn()
     const pending = deferred<ReturnType<typeof jsonResponse>>()
     const methods: string[] = []
     let reads = 0
@@ -568,7 +574,7 @@ describe('enterprise profile page', () => {
         : profile({ name: '重新载入的企业', shortName: null, version: 9 })
       return Promise.resolve(jsonResponse({ ok: true, data }))
     })
-    await mountView()
+    await mountView(refreshShellProfiles)
     await typeInto(nameInput(), '我想保存的')
     await save()
     expect(nameInput().readOnly).toBe(true)
@@ -579,6 +585,7 @@ describe('enterprise profile page', () => {
     }))
     await flushUi()
     expect(methods.filter((method) => method === 'PUT')).toHaveLength(1)
+    expect(refreshShellProfiles).not.toHaveBeenCalled()
     expect(reads).toBe(2)
     expect(nameInput().value).toBe('重新载入的企业')
     expect(container?.textContent ?? '').not.toContain('被污染的名称')

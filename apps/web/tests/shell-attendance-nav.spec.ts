@@ -21,6 +21,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import App from '../src/App.vue'
 import { shellOrgSwitcherAvailableKey, shellOrgSwitcherPage } from '../src/composables/useShellOrgSwitcher'
 import * as api from '../src/utils/api'
+import OrgProfileView from '../src/views/OrgProfileView.vue'
 
 const shell = await vi.hoisted(async () => {
   const vue = await import('vue')
@@ -294,6 +295,64 @@ describe('the enterprise switcher in the application shell', () => {
     expect(root.querySelector('[data-testid="org-chip-trigger"]')?.textContent).toContain('First')
     await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('切换企业失败'))
     expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('shows the saved profile names in the same shell', async () => {
+    localStorage.setItem('auth_token', 'synthetic-shell-member')
+    shell.capabilities.isPlatformAdmin = true
+    let profile = { ...membership.items[0], version: 3, suggestedName: null }
+    const fetch = vi.spyOn(api, 'apiFetch').mockImplementation(async (path, init) => {
+      if (path === '/api/org-profiles/mine') {
+        const { orgId, name, shortName } = profile
+        return new Response(JSON.stringify({
+          ok: true, data: { ...membership, items: [{ orgId, name, shortName }, membership.items[1]] },
+        }))
+      }
+      if (path !== '/api/admin/org-profile') return new Response(null, { status: 403 })
+      if (init?.method === 'PUT') {
+        const { name, shortName } = JSON.parse(String(init.body))
+        profile = { ...profile, name, shortName, version: 4 }
+      }
+      return new Response(JSON.stringify({ ok: true, data: profile }))
+    })
+    const root = await mountShell('/admin/org-profile', OrgProfileView)
+    const trigger = () => root.querySelector('[data-testid="org-chip-trigger"]')
+    await vi.waitFor(() => expect(trigger()?.getAttribute('title')).toBe('First enterprise'))
+    const form = root.querySelector<HTMLFormElement>('[data-testid="org-profile-form"]')!
+    for (const [field, value] of [['name', 'Updated enterprise'], ['short-name', 'Updated']]) {
+      const input = form.querySelector<HTMLInputElement>(`[data-testid="org-profile-${field}"]`)!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="org-profile-saved"]')).not.toBeNull())
+    await vi.waitFor(() => expect(trigger()?.getAttribute('title')).toBe('Updated enterprise'))
+    expect(trigger()?.querySelector('bdi')?.textContent).toBe('Updated')
+    expect(fetch.mock.calls.filter(([path]) => path === '/api/org-profiles/mine')).toHaveLength(2)
+  })
+
+  it('retries an unavailable membership list on the next private path and reuses a successful list', async () => {
+    let reads = 0
+    const fetch = mockMemberships()
+    fetch.mockImplementation(async (path) => {
+      if (path !== '/api/org-profiles/mine') return new Response(null, { status: 403 })
+      reads += 1
+      return reads === 1
+        ? new Response(null, { status: 503 })
+        : new Response(JSON.stringify({ ok: true, data: membership }))
+    })
+    const root = await mountShell('/apps', availabilityProbe)
+    expect(reads).toBe(1)
+    expect(root.querySelector('[data-testid="shell-org-chip"]')).toBeNull()
+    await goTo('/apps?view=table')
+    expect(reads).toBe(1)
+
+    await goTo('/attendance')
+    await vi.waitFor(() => expect(root.querySelector('[data-switch-available]')?.textContent).toBe('true'))
+    expect(reads).toBe(2)
+    await goTo('/tasks')
+    expect(reads).toBe(2)
   })
 
   it('skips reads on public and hidden navigation and withdraws availability when the bar disappears', async () => {

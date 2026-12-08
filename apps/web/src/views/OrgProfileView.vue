@@ -190,7 +190,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { TOKEN_KEYS, onAuthPrincipalChange, readAuthSessionSignature } from '../composables/authPrincipal'
 import { useLocale } from '../composables/useLocale'
 import {
@@ -202,6 +202,7 @@ import {
   type OrgProfileFailure,
   type OrgProfileRecord,
 } from '../composables/orgProfileAdmin'
+import { shellOrgProfilesRefreshKey } from '../composables/useShellOrgSwitcher'
 import { canCopyText, copyText } from '../utils/clipboard'
 
 type Phase = 'loading' | 'ready' | 'forbidden' | 'session-org-required' | 'unauthenticated' | 'unavailable'
@@ -306,6 +307,7 @@ const TEXT_EN: Text = {
 }
 
 const { isZh } = useLocale()
+const refreshShellProfiles = inject(shellOrgProfilesRefreshKey, null)
 const t = computed(() => (isZh.value ? TEXT_ZH : TEXT_EN))
 
 const phase = ref<Phase>('loading')
@@ -632,6 +634,7 @@ async function save(): Promise<void> {
     pendingSubmission = null
     laterEdits.value = false
     saved.value = true
+    refreshShellProfiles?.()
     return
   }
   if (result.failure.kind !== 'unavailable' && result.failure.kind !== 'network') pendingSubmission = null
@@ -683,6 +686,7 @@ async function reconcile(): Promise<void> {
   boundSignature = signature
   serverNow.value = null
   if (same) {
+    refreshShellProfiles?.()
     const current = preparedOrgProfileWrite(name.value, shortName.value)
     const draftMatchesSubmission = current.name === submitted.name && current.shortName === submitted.shortName
     if (draftMatchesSubmission) {

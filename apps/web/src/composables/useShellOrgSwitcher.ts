@@ -7,6 +7,7 @@ import { useLocale } from './useLocale'
 import { useSessionOrg } from './useSessionOrg'
 
 export const shellOrgSwitcherAvailableKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol('shellOrgSwitcherAvailable')
+export const shellOrgProfilesRefreshKey: InjectionKey<() => void> = Symbol('shellOrgProfilesRefresh')
 
 export const shellOrgSwitcherPage = {
   reload: (): void => window.location.reload(),
@@ -37,7 +38,7 @@ function parseProfiles(body: unknown): OrgProfiles | null {
   return { currentOrgId, items }
 }
 
-export function useShellOrgSwitcher(enabled: Readonly<Ref<boolean>>) {
+export function useShellOrgSwitcher(enabled: Readonly<Ref<boolean>>, routePath?: () => string) {
   const { switchSessionOrg } = useSessionOrg()
   const { isZh } = useLocale()
   const profiles = shallowRef<OrgProfiles | null>(null)
@@ -53,11 +54,13 @@ export function useShellOrgSwitcher(enabled: Readonly<Ref<boolean>>) {
   let generation = 0
   let session = readAuthSessionSignature()
   let deferredRead = false
+  let retryOnNavigation = false
   let disposed = false
 
   async function loadProfiles(): Promise<void> {
     if (disposed) return
     const request = ++generation
+    retryOnNavigation = false
     profiles.value = null
     failed.value = false
     // setToken and clearToken announce the reset before updating storage in the same turn.
@@ -68,6 +71,8 @@ export function useShellOrgSwitcher(enabled: Readonly<Ref<boolean>>) {
     deferredRead = false
     const token = readStoredToken()
     if (!enabled.value || !token || requestSession === 'invalid') return
+    let nextProfiles: OrgProfiles | null = null
+    let canRetry = true
     try {
       // The switch may already have installed the selected session. Let it reload the page first.
       if (pendingOrgId.value !== null && explicitSessionOrg(token) === pendingOrgId.value) {
@@ -75,12 +80,18 @@ export function useShellOrgSwitcher(enabled: Readonly<Ref<boolean>>) {
         return
       }
       const response = await apiFetch('/api/org-profiles/mine', { suppressUnauthorizedRedirect: true })
-      if (!response.ok) return
-      const body: unknown = await response.json()
-      if (request === generation && requestSession === readAuthSessionSignature()) profiles.value = parseProfiles(body)
+      if (response.ok) nextProfiles = parseProfiles(await response.json())
+      else canRetry = response.status === 408 || response.status === 429 || response.status >= 500
     } catch {
       // An unavailable shell list leaves the page's own organization selector available.
     }
+    if (request !== generation || requestSession !== readAuthSessionSignature()) return
+    retryOnNavigation = nextProfiles === null && canRetry
+    profiles.value = nextProfiles
+  }
+
+  function refreshProfiles(): void {
+    if (enabled.value) void loadProfiles()
   }
 
   function syncStoredSession(): void {
@@ -97,6 +108,11 @@ export function useShellOrgSwitcher(enabled: Readonly<Ref<boolean>>) {
   const unsubscribe = onAuthPrincipalChange(loadProfiles)
   window.addEventListener('storage', onStorage)
   watch(enabled, loadProfiles, { immediate: true, flush: 'sync' })
+  if (routePath) {
+    watch(routePath, () => {
+      if (retryOnNavigation) refreshProfiles()
+    })
+  }
   onScopeDispose(() => {
     disposed = true
     generation++
@@ -131,5 +147,5 @@ export function useShellOrgSwitcher(enabled: Readonly<Ref<boolean>>) {
     else if (deferredRead || session !== currentSession) void loadProfiles()
   }
 
-  return { items, currentOrgId, available, switching, error, requestSwitch }
+  return { items, currentOrgId, available, switching, error, requestSwitch, refreshProfiles }
 }
