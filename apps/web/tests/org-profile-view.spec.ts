@@ -7,6 +7,7 @@ import { useLocale } from '../src/composables/useLocale'
 import { shellOrgProfilesRefreshKey } from '../src/composables/useShellOrgSwitcher'
 import OrgProfileView from '../src/views/OrgProfileView.vue'
 import * as orgLogo from '../src/utils/orgLogo'
+import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
 
 const clipboard = vi.hoisted(() => ({
   canCopyText: vi.fn(() => true),
@@ -220,6 +221,31 @@ describe('enterprise profile page', () => {
     await flushUi()
     expect(transmitted).toBe(0)
     expect(container?.querySelector('[data-testid="org-profile-org-id"]')?.textContent).toBe('fixture-b')
+  })
+
+  it('loads B automatically when the other tab publishes its ready marker after clearing the A draft', async () => {
+    const exp = Math.floor(Date.now() / 1000) + 1800
+    const token = (org: string) => 'fixture.' + btoa(JSON.stringify({ sub: 'member', tenantId: org, exp })) + '.fixture'
+    localStorage.setItem('auth_token', token('A'))
+    installRead(profile({ orgId: 'A' }))
+    await mountView()
+    await typeInto(nameInput(), 'unsaved A')
+    const notifyMarker = () => window.dispatchEvent(new StorageEvent('storage', { key: EXPLICIT_SESSION_ORG_KEY }))
+    localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing', epoch: 'transition' }))
+    notifyMarker()
+    await flushUi()
+    expect(container?.querySelector('[data-testid="org-profile-form"]')).toBeNull()
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+    const next = token('B')
+    localStorage.setItem('auth_token', next)
+    localStorage.setItem('jwt', next)
+    localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'ready', epoch: 'transition', actor: 'member', tenantId: 'B', exp, token: next }))
+    installRead(profile({ orgId: 'B', name: 'Company B' }))
+    notifyMarker()
+    await flushUi()
+    expect(container?.querySelector('[data-testid="org-profile-org-id"]')?.textContent).toBe('B')
+    expect(nameInput().value).toBe('Company B')
+    expect(apiFetchMock.mock.calls.map(([,init]) => methodOf(init))).toEqual(['GET', 'GET'])
   })
 
   it('refreshes the shell from a confirming read after a logo removal loses its reply', async () => {

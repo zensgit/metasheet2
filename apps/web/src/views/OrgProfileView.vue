@@ -372,6 +372,9 @@ let mounted = true
 /** Signature of the session that produced the draft now on screen. */
 type DraftSession = { signature: string; authorization: string | null }
 let boundSession: DraftSession | null = null
+// The switch marker may be observed before its new token is ready. Keep observing even
+// after the old draft is gone, so publishing the complete session starts a fresh read.
+let lastLoadSignature: string | null = null
 /** Bumped when a session change voids every request already in flight. */
 let voidEpoch = 0
 /** Normalized name and short name of the write whose result is still unknown. */
@@ -452,7 +455,8 @@ function terminalKind(kind: OrgProfileFailure['kind']): boolean {
 
 function noteSessionMaybeChanged(): void {
   if (!mounted) return
-  if (boundSession === null || readAuthSessionSignature() === boundSession.signature) return
+  const observed = boundSession?.signature ?? lastLoadSignature
+  if (observed === null || readAuthSessionSignature() === observed) return
   voidDraftForSessionChange()
 }
 
@@ -601,6 +605,7 @@ function blankLabel(value: string | null): string {
 async function load(options?: { session?: boolean }): Promise<void> {
   if (!mounted || activity.value !== 'idle') return
   const signature = readAuthSessionSignature()
+  lastLoadSignature = signature
   const token = readStoredToken()?.trim()
   const session = { signature, authorization: token ? 'Bearer ' + token : null }
   const sessionReload = options?.session === true || (boundSession !== null && signature !== boundSession.signature)
@@ -615,6 +620,12 @@ async function load(options?: { session?: boolean }): Promise<void> {
     sessionSwitching.value = true
   } else if (phase.value !== 'ready') {
     phase.value = 'loading'
+  }
+  if (signature === 'invalid') {
+    finishRequest('read')
+    sessionSwitching.value = false
+    applyLoadFailure({ kind: 'unavailable' })
+    return
   }
   const result = await loadOrgProfile(checkRequestSession(session, epoch))
   finishRequest('read')
