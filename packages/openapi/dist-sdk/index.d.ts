@@ -2182,6 +2182,11 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /**
+                                 * @description The employee may request a read-only preview of a shorter duration.
+                                 * @enum {boolean}
+                                 */
+                                compTimeShorteningPreviewEnabled?: true;
                                 requestSnapshot?: {
                                     version: number;
                                     fingerprint: string;
@@ -2355,6 +2360,116 @@ export interface paths {
                 404: components["responses"]["NotFound"];
             };
         };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/requests/{id}/comp-time-shortening-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview shorter hours on the caller's approved comp-time leave
+         * @description Reads the original leave in the authenticated organization. No revision is submitted and no balance or calendar is updated.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        minutes: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Original and proposed duration on the same business document */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: {
+                                /** Format: uuid */
+                                requestId: string;
+                                /** Format: date */
+                                workDate: string;
+                                /** @enum {string} */
+                                mode: "minutes_only" | "time_range";
+                                original: {
+                                    minutes: number;
+                                    /** Format: date-time */
+                                    requestedInAt: string | null;
+                                    /** Format: date-time */
+                                    requestedOutAt: string | null;
+                                };
+                                proposed: {
+                                    minutes: number;
+                                    /** Format: date-time */
+                                    requestedInAt: string | null;
+                                    /** Format: date-time */
+                                    requestedOutAt: string | null;
+                                };
+                                reductionMinutes: number;
+                                /** @enum {string} */
+                                balanceEffect: "not_calculated";
+                                /** @enum {boolean} */
+                                readOnly: true;
+                                /** @enum {boolean} */
+                                submittable: false;
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid input */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                /** @description Original content or frozen time context cannot support shortening */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Requested minutes must be a positive integer shorter than the original duration */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Original attendance information is temporarily unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;

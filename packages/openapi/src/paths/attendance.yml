@@ -789,6 +789,10 @@ paths:
                   data:
                     type: object
                     properties:
+                      compTimeShorteningPreviewEnabled:
+                        type: boolean
+                        enum: [true]
+                        description: The employee may request a read-only preview of a shorter duration.
                       requestSnapshot:
                         type: object
                         required: [version, fingerprint]
@@ -952,6 +956,60 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/attendance/requests/{id}/comp-time-shortening-preview:
+    x-plugin: plugin-attendance
+    post:
+      summary: Preview shorter hours on the caller's approved comp-time leave
+      description: Reads the original leave in the authenticated organization. No revision is submitted and no balance or calendar is updated.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [minutes]
+              properties:
+                minutes: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Original and proposed duration on the same business document
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [requestId, workDate, mode, original, proposed, reductionMinutes, balanceEffect, readOnly, submittable]
+                    properties:
+                      requestId: { type: string, format: uuid }
+                      workDate: { type: string, format: date }
+                      mode: { type: string, enum: [minutes_only, time_range] }
+                      original: &compTimeShorteningInterval
+                        type: object
+                        required: [minutes, requestedInAt, requestedOutAt]
+                        properties:
+                          minutes: { type: integer, minimum: 1 }
+                          requestedInAt: { type: string, format: date-time, nullable: true }
+                          requestedOutAt: { type: string, format: date-time, nullable: true }
+                      proposed: *compTimeShorteningInterval
+                      reductionMinutes: { type: integer, minimum: 1 }
+                      balanceEffect: { type: string, enum: [not_calculated] }
+                      readOnly: { type: boolean, enum: [true] }
+                      submittable: { type: boolean, enum: [false] }
+        '400': { description: Invalid input }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Original content or frozen time context cannot support shortening }
+        '422': { description: Requested minutes must be a positive integer shorter than the original duration }
+        '503': { description: Original attendance information is temporarily unavailable }
   /api/attendance/requests/{id}/approve:
     x-plugin: plugin-attendance
     post:

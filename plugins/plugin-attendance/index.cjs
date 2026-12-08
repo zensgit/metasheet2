@@ -72,6 +72,10 @@ const { createBusinessTripService, getBusinessTripServerInstant } = require('./l
 const { lockAttendanceTimezoneOrg, AttendanceTimezonePolicyError } = require('./lib/attendance-timezone-policy-store.cjs')
 const { createBusinessTripRequestAdapter } = require('./lib/attendance-business-trip-request-adapter.cjs')
 const {
+  registerCompTimeShorteningPreviewRoutes,
+  readCompTimeShorteningPreviewEnabled,
+} = require('./lib/comp-time-shortening-preview.cjs')
+const {
   parseAttendanceOrgResolutionShadowModeV1,
   recordShadowOrgResolutionV1,
   startShadowMetricsLoggingV1,
@@ -37750,6 +37754,10 @@ module.exports = {
       const known = error instanceof HttpError
       res.status(known ? error.status : 503).json({ ok:false,error:{ code:known ? error.code : 'ATTENDANCE_TRIP_SOURCE_UNAVAILABLE' } })
     }
+    registerCompTimeShorteningPreviewRoutes(context, {
+      db, withPermission, resolveActor: resolveAttendanceGroupRouteActorContext,
+      getTokenSubject: getAuthenticatedTokenSubjectUserId,
+    })
     context.api.http.addRoute('POST','/api/attendance/business-trip-requests',withPermission('attendance:write',async (req,res) => {
       const actor = resolveAttendanceGroupRouteActorContext(req,res)
       if (!actor) return
@@ -38041,10 +38049,14 @@ module.exports = {
           const { decision_version, decision_node, decision_step, snapshot_version, snapshot_fingerprint, ...row } = rows[0]
           await ensureAttendanceRequestAccess(row, requesterId, 'view request')
           const requests = await applyScheduleDispatchMetadataLabelsToRequests(db, orgId, [mapAttendanceRequestRow(row)])
+          const compTimeShorteningPreviewEnabled = await readCompTimeShorteningPreviewEnabled(db, row, {
+            userId: getAuthenticatedUserId(req), orgId: getAuthenticatedOrgId(req),
+          })
           res.json({
             ok: true,
             data: {
               request: requests[0],
+              ...(compTimeShorteningPreviewEnabled ? { compTimeShorteningPreviewEnabled: true } : {}),
               ...(decision_version != null ? { approvalCursor: {
                 version: Number(decision_version),
                 node: decision_node || buildAttendanceApprovalNodeKey(decision_step),

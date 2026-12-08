@@ -20,6 +20,8 @@
         <p v-if="item.metadata?.minutes">{{ tr('Minutes', '分钟') }} · {{ item.metadata.minutes }}</p>
         <p v-if="item.requested_in_at || item.requested_out_at">{{ item.requested_in_at }} – {{ item.requested_out_at }}</p>
         <AttendanceApprovalRequestDetails :request="item" />
+        <AttendanceCompTimeShorteningPreview v-if="showShorteningPreview" :key="item.id"
+          :request-id="item.id" :work-date="item.work_date" />
         <form v-if="item.status === 'pending' && canReview" @submit.prevent>
           <label>{{ tr('Decision comment', '办理意见') }} <textarea v-model="comment" maxlength="2000" /></label>
           <button type="button" :disabled="busy" @click="decide('approve')">{{ tr('Approve', '批准') }}</button>
@@ -61,6 +63,7 @@ import AttendanceCancelRoundApproverPanel from '../attendance/AttendanceCancelRo
 import AttendanceCancelRoundPanel from '../attendance/AttendanceCancelRoundPanel.vue'
 import { ATTENDANCE_TYPE_EN, ATTENDANCE_TYPE_ZH } from './approvalCenterLabels'
 import AttendanceApprovalRequestDetails from './AttendanceApprovalRequestDetails.vue'
+import AttendanceCompTimeShorteningPreview from './AttendanceCompTimeShorteningPreview.vue'
 import { withdrawalResource, parseWithdrawalSnapshot, type RequestSnapshot } from './attendanceRequestWithdrawal'
 
 type Tab = 'pending' | 'mine' | 'processed'
@@ -73,7 +76,7 @@ interface RequestDetail {
   reason?: string
   requested_in_at?: string
   requested_out_at?: string
-  metadata?: { resolution?: { comment?: string }, reason?: string, minutes?: number, leaveType?: { name?: string }, overtimeRule?: { name?: string } }
+  metadata?: { resolution?: { comment?: string }, reason?: string, minutes?: number, leaveType?: { name?: string, code?: string }, overtimeRule?: { name?: string } }
 }
 const route = useRoute()
 const auth = useAuth()
@@ -116,6 +119,10 @@ const approvalCursor = ref<{ version: number, node: string } | null>(null)
 const requestSnapshot = ref<RequestSnapshot | null>(null)
 const decisionNote = computed(() => item.value?.metadata?.resolution?.comment?.trim())
 const actor = ref<string | null>(null)
+const shorteningPreviewEnabled = ref(false)
+const showShorteningPreview = computed(() => shorteningPreviewEnabled.value && !!actor.value
+  && item.value?.user_id === actor.value && item.value.status === 'approved'
+  && item.value.request_type === 'leave' && item.value.metadata?.leaveType?.code === 'comp_time')
 const canReview = computed(() => !!item.value && !!actor.value && (
   canDecide.value || canReviewAttendanceRequestRow(item.value, actor.value, false)
 ))
@@ -131,6 +138,7 @@ async function load() {
   const seq = ++generation
   const id = requestId.value
   approvalCursor.value = null
+  shorteningPreviewEnabled.value = false
   requestSnapshot.value = null
   item.value = null
   rows.value = []
@@ -144,6 +152,7 @@ async function load() {
       const userId = await auth.getCurrentUserId()
       if (seq === generation && guard.isCurrent()) {
         approvalCursor.value = body.data.approvalCursor ?? null
+        shorteningPreviewEnabled.value = body.data.compTimeShorteningPreviewEnabled === true
         requestSnapshot.value = parseWithdrawalSnapshot(body.data.requestSnapshot)
         item.value = body.data.request
         actor.value = userId

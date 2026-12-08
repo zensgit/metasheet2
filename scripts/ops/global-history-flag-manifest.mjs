@@ -1068,6 +1068,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'apps/web/src/multitable/utils/grid-range-fill-flags.ts#isGridRangeFillEnabled',
   },
   {
+    key: 'ATTENDANCE_COMP_TIME_SHORTENING_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Expose the read-only shortening preview to the owner of an approved compensatory leave request. Default OFF. Only the exact literal true enables it.',
+    source: 'plugins/plugin-attendance/lib/comp-time-shortening-preview.cjs#enabled',
+  },
+  {
     key: 'ATTENDANCE_CANCEL_ROUND_ENTRY_ENABLED',
     type: 'boolean',
     activationValue: 'true',
