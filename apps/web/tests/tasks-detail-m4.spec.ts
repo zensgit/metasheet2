@@ -1018,6 +1018,37 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     expect(patchBodies()[1]).toBe('{"expectedVersion":4,"title":"Mine"}')
   })
 
+  it.each([
+    ['same instant', '2031-03-15T01:30:00.000Z', true],
+    ['explicit null', null, true],
+    ['untouched default', '2031-03-15T01:30:00.000Z', false],
+  ] as const)('[Q5] retries a deadline edit after 409 with the original reminder intent: %s', async (_label, original, explicit) => {
+    conflictOnce(4)
+    const concurrentReminder = '2031-03-16T01:30:00.000Z'
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: original }
+      : { version: 4, remindAt: concurrentReminder })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    if (explicit && original !== null) {
+      await changeTo(el, 'remind-at-input', localInput(original))
+    } else if (explicit) {
+      // Choose a time and then return to "No reminder", making null an explicit selection.
+      await click(el, 'tasks-detail-editor-remind-at')
+      await click(el, 'tasks-detail-editor-remind-none')
+    }
+    const fields = { dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', ...(explicit ? { remindAt: original } : {}) }
+    await save(el)
+    must(el, 'tasks-detail-editor-conflict')
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 3, ...fields }])
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 3, ...fields },
+      { expectedVersion: 4, ...fields },
+    ])
+  })
+
   it("[fe-19] a reminder touched and left at its value takes the reloaded one; the next save does not send the old reminder over it", async () => {
     conflictOnce(4)
     let reads = 0

@@ -133,13 +133,13 @@ type RebasedField = Exclude<TaskDraftField, 'remindAt'>
  * The draft carried across a reload (`[fe-19]`). A field the viewer changed — `draft` differs from
  * `base`, the values the draft was taken from — keeps the viewer's value; every other field takes
  * `next`, the reloaded values. A later save therefore sends the viewer's own changes and never
- * writes an older value back over a field someone else changed in between. The reminder counts as
- * changed only when it was touched and differs; `remindTouched` follows that. All three drafts are
- * in the canonical form (`initDraft`).
+ * writes an older value back over a field someone else changed in between. Preserve a reminder
+ * that the viewer's patch explicitly sends, including the old instant or null pinned during a
+ * deadline edit. All three drafts are in the canonical form (`initDraft`).
  */
 export function rebaseDraft(base: TaskDraft, draft: TaskDraft, next: TaskDraft): TaskDraft {
   const keep = <K extends RebasedField>(key: K): TaskDraft[K] => (draft[key] !== base[key] ? draft[key] : next[key])
-  const remindChanged = draft.remindTouched && draft.remindAt !== base.remindAt
+  const keepReminder = buildTaskPatch(base, draft)?.remindAt !== undefined
   return {
     title: keep('title'),
     description: keep('description'),
@@ -148,8 +148,8 @@ export function rebaseDraft(base: TaskDraft, draft: TaskDraft, next: TaskDraft):
     startDate: keep('startDate'),
     startTime: keep('startTime'),
     timeZone: keep('timeZone'),
-    remindAt: remindChanged ? draft.remindAt : next.remindAt,
-    remindTouched: remindChanged,
+    remindAt: keepReminder ? draft.remindAt : next.remindAt,
+    remindTouched: keepReminder,
   }
 }
 
