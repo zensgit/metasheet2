@@ -20,7 +20,12 @@
         <p v-if="item.metadata?.minutes">{{ tr('Minutes', '分钟') }} · {{ item.metadata.minutes }}</p>
         <p v-if="item.requested_in_at || item.requested_out_at">{{ item.requested_in_at }} – {{ item.requested_out_at }}</p>
         <AttendanceApprovalRequestDetails :request="item" />
-        <AttendanceCompTimeShorteningPreview v-if="showShorteningPreview" :key="item.id"
+        <AttendanceCompTimeShorteningWorkflow v-if="showShorteningWorkflow" :key="'shortening-' + item.id"
+          :request-id="item.id" :work-date="item.work_date" :is-owner="item.user_id === actor"
+          :preview-enabled="showShorteningPreview" :approved-minutes="item.metadata?.minutes"
+          :requested-in-at="item.requested_in_at" :requested-out-at="item.requested_out_at"
+          @updated="shorteningUpdated" @reload="load" />
+        <AttendanceCompTimeShorteningPreview v-else-if="showShorteningPreview" :key="'preview-' + item.id"
           :request-id="item.id" :work-date="item.work_date" />
         <form v-if="item.status === 'pending' && canReview" @submit.prevent>
           <label>{{ tr('Decision comment', '办理意见') }} <textarea v-model="comment" maxlength="2000" /></label>
@@ -64,6 +69,7 @@ import AttendanceCancelRoundPanel from '../attendance/AttendanceCancelRoundPanel
 import { ATTENDANCE_TYPE_EN, ATTENDANCE_TYPE_ZH } from './approvalCenterLabels'
 import AttendanceApprovalRequestDetails from './AttendanceApprovalRequestDetails.vue'
 import AttendanceCompTimeShorteningPreview from './AttendanceCompTimeShorteningPreview.vue'
+import AttendanceCompTimeShorteningWorkflow from './AttendanceCompTimeShorteningWorkflow.vue'
 import { withdrawalResource, parseWithdrawalSnapshot, type RequestSnapshot } from './attendanceRequestWithdrawal'
 
 type Tab = 'pending' | 'mine' | 'processed'
@@ -120,9 +126,12 @@ const requestSnapshot = ref<RequestSnapshot | null>(null)
 const decisionNote = computed(() => item.value?.metadata?.resolution?.comment?.trim())
 const actor = ref<string | null>(null)
 const shorteningPreviewEnabled = ref(false)
-const showShorteningPreview = computed(() => shorteningPreviewEnabled.value && !!actor.value
-  && item.value?.user_id === actor.value && item.value.status === 'approved'
+const shorteningEnabled = ref(false)
+const approvedCompTime = computed(() => !!item.value && item.value.status === 'approved'
   && item.value.request_type === 'leave' && item.value.metadata?.leaveType?.code === 'comp_time')
+const showShorteningPreview = computed(() => approvedCompTime.value && shorteningPreviewEnabled.value
+  && !!actor.value && item.value?.user_id === actor.value)
+const showShorteningWorkflow = computed(() => approvedCompTime.value && shorteningEnabled.value && !!actor.value)
 const canReview = computed(() => !!item.value && !!actor.value && (
   canDecide.value || canReviewAttendanceRequestRow(item.value, actor.value, false)
 ))
@@ -139,6 +148,7 @@ async function load() {
   const id = requestId.value
   approvalCursor.value = null
   shorteningPreviewEnabled.value = false
+  shorteningEnabled.value = false
   requestSnapshot.value = null
   item.value = null
   rows.value = []
@@ -153,6 +163,7 @@ async function load() {
       if (seq === generation && guard.isCurrent()) {
         approvalCursor.value = body.data.approvalCursor ?? null
         shorteningPreviewEnabled.value = body.data.compTimeShorteningPreviewEnabled === true
+        shorteningEnabled.value = body.data.compTimeShorteningEnabled === true
         requestSnapshot.value = parseWithdrawalSnapshot(body.data.requestSnapshot)
         item.value = body.data.request
         actor.value = userId
@@ -236,6 +247,11 @@ async function decide(action: 'approve' | 'reject' | 'cancel') {
   } finally {
     busy.value = false
   }
+}
+async function shorteningUpdated(action: 'launch' | 'approve' | 'reject') {
+  notice.value = action === 'launch' ? tr('Change request submitted.', '已提交时长变更申请。')
+    : tr('Change decision submitted.', '已提交变更办理意见。')
+  await load()
 }
 watch([activeTab, requestId], () => { page.value = 1; comment.value = ''; notice.value = '' }, { flush: 'sync' })
 watch([activeTab, requestId, page], load, { immediate: true })

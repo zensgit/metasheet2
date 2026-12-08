@@ -1,13 +1,17 @@
 <template>
-  <section data-comp-time-shortening-preview>
-    <h3>{{ tr('Preview shorter comp time', '预览缩短时长') }}</h3>
-    <p>{{ tr('This preview does not submit a change or calculate a balance adjustment.', '仅供预览，不提交变更，也不计算额度返还。') }}</p>
-    <form @submit.prevent="loadPreview">
+  <section :data-comp-time-shortening-preview="previewEnabled ? '' : undefined" :data-comp-time-shortening-form="submitEnabled ? '' : undefined">
+    <h3>{{ submitEnabled ? tr('Request shorter comp time', '申请缩短调休') : tr('Preview shorter comp time', '预览缩短时长') }}</h3>
+    <p>{{ submitEnabled ? tr('The approved duration stays in effect until the change is approved.', '变更获批前，原时长继续生效。')
+      : tr('This preview does not submit a change or calculate a balance adjustment.', '仅供预览，不提交变更，也不计算额度返还。') }}</p>
+    <form @submit.prevent="previewEnabled ? loadPreview() : requestChange()">
       <label>{{ tr('New duration (minutes)', '缩短后的时长（分钟）') }}
-        <input v-model="minutes" type="number" min="1" step="1" required />
+        <input v-model="minutes" type="number" min="1" step="1" required :disabled="writing" />
       </label>
-      <button type="submit" :disabled="pending || !validMinutes">
+      <button v-if="previewEnabled" type="submit" :disabled="writing || pending || !validMinutes">
         {{ pending ? tr('Loading…', '加载中…') : tr('Preview', '预览') }}
+      </button>
+      <button v-if="submitEnabled" type="button" data-shortening-submit :disabled="writing || !canRequest" @click="requestChange">
+        {{ tr('Submit change request', '提交变更申请') }}
       </button>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
@@ -26,6 +30,7 @@
           <dd>{{ instant(preview.proposed.requestedInAt) }} – {{ instant(preview.proposed.requestedOutAt) }}</dd>
         </template>
       </dl>
+      <p v-if="submitEnabled">{{ tr('The preview does not calculate a balance adjustment.', '此预览不计算额度返还。') }}</p>
     </div>
   </section>
 </template>
@@ -53,7 +58,10 @@ interface Preview {
   submittable: boolean
   balanceEffect: string
 }
-const props = defineProps<{ requestId: string, workDate: string }>()
+const props = withDefaults(defineProps<{ requestId: string, workDate: string, previewEnabled?: boolean, submitEnabled?: boolean, approvedMinutes?: number, writing?: boolean }>(), {
+  previewEnabled: true,
+})
+const emit = defineEmits<{ requestChange: [minutes: number] }>()
 const { isZh } = useLocale()
 const tr = (en: string, zh: string) => isZh.value ? zh : en
 const instant = (value: string | null) => formatApprovalInstant(value, isZh.value ? 'zh-CN' : 'en-US')
@@ -61,6 +69,13 @@ const session = useAttendanceSessionGuard()
 const send = session.wrapFetch(apiFetch)
 const minutes = ref<number | ''>('')
 const validMinutes = computed(() => typeof minutes.value === 'number' && Number.isSafeInteger(minutes.value) && minutes.value > 0)
+const canRequest = computed(() => validMinutes.value && typeof minutes.value === 'number'
+  && props.approvedMinutes !== undefined && minutes.value < props.approvedMinutes)
+function requestChange() {
+  if (props.submitEnabled && !props.writing && canRequest.value && typeof minutes.value === 'number' && session.isCurrent()) {
+    emit('requestChange', minutes.value)
+  }
+}
 const pending = ref(false)
 const error = ref('')
 const preview = ref<Preview | null>(null)
@@ -74,7 +89,7 @@ function validInterval(interval: Interval | undefined, mode: Preview['mode']) {
 }
 
 async function loadPreview() {
-  if (!validMinutes.value || pending.value || !session.isCurrent()) return
+  if (!props.previewEnabled || props.writing || !validMinutes.value || pending.value || !session.isCurrent()) return
   const seq = ++generation
   const current = () => seq === generation && session.isCurrent()
   const target = minutes.value

@@ -235,6 +235,12 @@ export function isAttendanceClassification(
   return classification.kind === 'attendance'
 }
 
+export const COMP_TIME_SHORTENING_WORKFLOW_KEY = 'attendance.comp-time-shortening'
+
+export function isCompTimeShorteningInstance(instance: { workflow_key?: string | null }): boolean {
+  return instance.workflow_key === COMP_TIME_SHORTENING_WORKFLOW_KEY
+}
+
 /**
  * Fail closed for central paths that terminalize or mutate assignments but are
  * not the P26 reassign contract (R0 does not invent plugin reconciliation).
@@ -244,8 +250,10 @@ export async function assertAttendanceCentralMutationFailClosed(
   client: W4c3bQueryClient,
   instance: W4c3bApprovalInstanceRef,
 ): Promise<void> {
-  const classification = await classifyAndLockAttendanceRequestForInstance(client, instance)
-  if (classification.kind === 'not_attendance') return
+  if (!isCompTimeShorteningInstance(instance)) {
+    const classification = await classifyAndLockAttendanceRequestForInstance(client, instance)
+    if (classification.kind === 'not_attendance') return
+  }
   throw new AttendanceCentralApprovalError(
     W4C3B_CENTRAL_APPROVAL_ERROR_CODES.ATTENDANCE_CENTRAL_MUTATION_UNSUPPORTED,
     409,

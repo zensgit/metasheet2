@@ -1957,6 +1957,7 @@ export interface PluginServices {
       trx: Pick<import('../attendance/w4c2-live-scheduled-boundary').AttendancePluginShapedTrxV1, 'query'>,
       orgId: string,
     ): Promise<{ readonly referenceSegments: boolean }>
+    appendRequestCalculationSnapshotOnApprovedRevision: typeof import('../attendance/w4c3b-request-snapshots').appendAttendanceApprovedRevisionSnapshotV1
     resolveOrgSegmentCalculationPosture(
       trx: DatabaseTransaction,
       orgId: string,

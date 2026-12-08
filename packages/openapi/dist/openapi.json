@@ -21221,6 +21221,13 @@
                     "data": {
                       "type": "object",
                       "properties": {
+                        "compTimeShorteningEnabled": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ],
+                          "description": "The authenticated participant may open the shortening workflow."
+                        },
                         "compTimeShorteningPreviewEnabled": {
                           "type": "boolean",
                           "enum": [
@@ -21611,6 +21618,492 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/attendance/requests/{id}/comp-time-shortening": {
+      "x-plugin": "plugin-attendance",
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read the latest shortening round and actions available to the caller",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current participant view of the shortening round",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "round",
+                        "canSubmit"
+                      ],
+                      "properties": {
+                        "canSubmit": {
+                          "type": "boolean"
+                        },
+                        "round": {
+                          "type": "object",
+                          "nullable": true,
+                          "required": [
+                            "id",
+                            "fingerprint",
+                            "status",
+                            "originalMinutes",
+                            "proposedMinutes",
+                            "comment",
+                            "canDecide"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "fingerprint": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending",
+                                "applied",
+                                "rejected"
+                              ]
+                            },
+                            "originalMinutes": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "proposedMinutes": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "comment": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "canDecide": {
+                              "type": "boolean"
+                            },
+                            "balanceAdjustment": {
+                              "type": "object",
+                              "description": "Final adjustment recorded by the applied revision.",
+                              "required": [
+                                "returnedMinutes",
+                                "expiredMinutes"
+                              ],
+                              "properties": {
+                                "returnedMinutes": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "expiredMinutes": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Shortening state unavailable"
+          }
+        }
+      },
+      "post": {
+        "summary": "Propose a shorter duration for the caller's approved compensatory leave",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "operationId",
+                  "minutes",
+                  "expectedMinutes"
+                ],
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "minutes": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expectedMinutes": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Current participant view of the shortening round",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "round",
+                        "canSubmit"
+                      ],
+                      "properties": {
+                        "canSubmit": {
+                          "type": "boolean"
+                        },
+                        "round": {
+                          "type": "object",
+                          "nullable": true,
+                          "required": [
+                            "id",
+                            "fingerprint",
+                            "status",
+                            "originalMinutes",
+                            "proposedMinutes",
+                            "comment",
+                            "canDecide"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "fingerprint": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending",
+                                "applied",
+                                "rejected"
+                              ]
+                            },
+                            "originalMinutes": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "proposedMinutes": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "comment": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "canDecide": {
+                              "type": "boolean"
+                            },
+                            "balanceAdjustment": {
+                              "type": "object",
+                              "description": "Final adjustment recorded by the applied revision.",
+                              "required": [
+                                "returnedMinutes",
+                                "expiredMinutes"
+                              ],
+                              "properties": {
+                                "returnedMinutes": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "expiredMinutes": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Source",
+            "approvers or round has changed or is unsupported": null
+          },
+          "422": {
+            "description": "Duration is ineligible"
+          },
+          "503": {
+            "description": "Shortening state unavailable"
+          }
+        }
+      }
+    },
+    "/api/attendance/requests/{id}/comp-time-shortening/{roundId}/decision": {
+      "x-plugin": "plugin-attendance",
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "roundId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Record the assigned approver's decision on the frozen proposed duration",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "operationId",
+                  "decision",
+                  "fingerprint"
+                ],
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "approve",
+                      "reject"
+                    ]
+                  },
+                  "fingerprint": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "comment": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Required when rejecting"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current participant view of the shortening round",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "round",
+                        "canSubmit"
+                      ],
+                      "properties": {
+                        "canSubmit": {
+                          "type": "boolean"
+                        },
+                        "round": {
+                          "type": "object",
+                          "nullable": true,
+                          "required": [
+                            "id",
+                            "fingerprint",
+                            "status",
+                            "originalMinutes",
+                            "proposedMinutes",
+                            "comment",
+                            "canDecide"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "fingerprint": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending",
+                                "applied",
+                                "rejected"
+                              ]
+                            },
+                            "originalMinutes": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "proposedMinutes": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "comment": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "canDecide": {
+                              "type": "boolean"
+                            },
+                            "balanceAdjustment": {
+                              "type": "object",
+                              "description": "Final adjustment recorded by the applied revision.",
+                              "required": [
+                                "returnedMinutes",
+                                "expiredMinutes"
+                              ],
+                              "properties": {
+                                "returnedMinutes": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "expiredMinutes": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid decision or missing rejection reason"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The candidate",
+            "routing": null,
+            "or ledger is no longer current": null
+          },
+          "422": {
+            "description": "Decision is ineligible"
+          },
+          "503": {
+            "description": "Shortening state unavailable"
           }
         }
       }

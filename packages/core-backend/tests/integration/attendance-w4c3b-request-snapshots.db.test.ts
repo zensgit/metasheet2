@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import { Pool, type PoolClient } from 'pg'
 import {
   AttendanceRequestSnapshotError,
+  appendAttendanceApprovedRevisionSnapshotV1,
   appendAttendanceRequestCreateSnapshotV1,
   appendAttendanceRequestEditSnapshotV1,
   bindAttendanceRequestTerminalSnapshotV1,
@@ -114,6 +115,16 @@ describe('W4C-3b P12 request snapshot guards', () => {
     }
   })
 
+  it('performs no approved-revision writes or business reads in the legacy posture', async () => {
+    const sql: string[] = []
+    const client = { query: async (text: string) => { sql.push(text); return [] } }
+    const result = await appendAttendanceApprovedRevisionSnapshotV1({
+      client, orgId: 'legacy-non-rollout-org', requestId: uuid(), revisionId: uuid(), actorUserId: 'actor', subjectUserId: 'owner',
+    })
+    expect(result).toEqual({ kind: 'legacy_skipped', writePosture: 'legacy_projection_only' })
+    expect(sql).toEqual([])
+  })
+
   it('rejects unknown keys, accessors, and invalid nested segments in frozen context', () => {
     const context = {
       schemaVersion: 1,
@@ -168,6 +179,70 @@ describeIfDatabase('W4C-3b P12 request snapshots (real PostgreSQL)', () => {
 
   afterAll(async () => {
     await pool.end()
+  })
+
+  it('appends only the effective approved shortening, preserves its frozen material and fences old tokens', async () => {
+    await inRollbackTransaction(pool, async client => {
+      const orgId = uuid(), requestId = uuid(), subjectUserId = uuid(), actorUserId = uuid()
+      const sourceId = uuid(), revisionId = uuid(), originalApproval = uuid(), engine = uuid(), round = uuid()
+      const key = { client, orgId, requestId, subjectUserId, actorUserId }
+      const input = { ...key, revisionId }
+      const previousAllowlist = process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
+      process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = orgId
+      const day = '2026-12-08'
+      const date = (hour: number) => day + 'T' + String(hour).padStart(2, '0') + ':00:00.000Z'
+      const source = { workDate: day, requestedInAt: date(9), requestedOutAt: date(11), minutes: 120,
+        metadata: { minutes: 120, leaveType: { code: 'comp_time' } } }
+      const next = { ...source, requestedOutAt: date(10), minutes: 60, metadata: { ...source.metadata, minutes: 60 } }
+      try {
+        await client.query(`INSERT INTO attendance_calculation_rollout_state
+          (org_id,state,engine_version,reason_code,actor_id,version,prior_state)
+          VALUES ($1,'shadow','synthetic','TEST_FIXTURE','synthetic',1,NULL)`, [orgId])
+        await client.query(`INSERT INTO approval_instances (id,status,workflow_key,business_key,org_id,title)
+          VALUES ($1,'approved','attendance.request',$3,$4,'Synthetic'),
+                 ($2,'pending','attendance.comp-time-shortening',$3,$4,'Synthetic')`, [originalApproval,engine,requestId,orgId])
+        await client.query(`INSERT INTO attendance_requests(id,user_id,org_id,work_date,requested_in_at,requested_out_at,
+          request_type,status,approval_instance_id,approval_workflow_key,metadata) VALUES ($1,$2,$3,$4,$5,$6,'leave','pending',$7,'attendance.request',$8::jsonb)`,
+          [requestId,subjectUserId,orgId,day,source.requestedInAt,source.requestedOutAt,originalApproval,JSON.stringify(source.metadata)])
+        const created = await appendAttendanceRequestCreateSnapshotV1({ ...key, requestType: 'leave', actorUserId: subjectUserId,
+          payloadFields: { minutes: 120, leaveTypeCode: 'comp_time' }, attributionSnapshot: unsupported(), contextSnapshot: null })
+        if (created.kind !== 'appended') throw new Error('Expected W4 request snapshot')
+        const invalid = { code: 'W4C3B_REQUEST_SNAPSHOT_BINDING_INVALID' }
+        await expect(appendAttendanceApprovedRevisionSnapshotV1(input)).rejects.toMatchObject(invalid)
+        await client.query("UPDATE attendance_requests SET status='approved' WHERE id=$1", [requestId])
+        await expect(appendAttendanceRequestEditSnapshotV1({ ...key, requestType: 'leave',
+          expectedSnapshotVersion: 1, expectedSnapshotFingerprint: created.snapshot.payloadFingerprint,
+        })).rejects.toMatchObject({ code: 'W4C3B_REQUEST_SNAPSHOT_REQUEST_NOT_PENDING' })
+        await expect(appendAttendanceApprovedRevisionSnapshotV1(input)).rejects.toMatchObject(invalid)
+        await client.query(`INSERT INTO approval_rounds (id,document_id,kind,engine_instance_id,requested_by,outcome,policy_snapshot_at_create)
+          VALUES ($1,$2,'comp_time_shorten',$3,$4,'pending','{}'::jsonb)`, [round,originalApproval,engine,subjectUserId])
+        await client.query(`INSERT INTO attendance_document_revisions
+          (id,org_id,document_id,revision_id,operation_id,status,fingerprint,revision_kind,request_id,content_snapshot,
+           source_fingerprint,is_effective,source_revision_id,round_id)
+          VALUES ($1::uuid,$2,$3::text,'baseline',$1::text,'applied',$4,'baseline',$3::uuid,$5::jsonb,$4,false,NULL,NULL),
+                 ($6::uuid,$2,$3::text,$6::text,$6::text,'applied',$4,'comp_time_shortening',$3::uuid,$7::jsonb,$4,true,$1::uuid,$8)`,
+          [sourceId,orgId,requestId,'a'.repeat(64),JSON.stringify(source),revisionId,JSON.stringify(next),round])
+        const metadata = { ...next.metadata, compTimeShorteningEffectiveRevisionId: revisionId }
+        await client.query('UPDATE attendance_requests SET metadata=$2::jsonb WHERE id=$1', [requestId,JSON.stringify(metadata)])
+        // The immutable candidate ends at 10. A partially updated request still ends at 11.
+        await expect(appendAttendanceApprovedRevisionSnapshotV1(input)).rejects.toMatchObject(invalid)
+        await client.query('UPDATE attendance_requests SET requested_out_at=$2 WHERE id=$1', [requestId,next.requestedOutAt])
+        await expect(appendAttendanceApprovedRevisionSnapshotV1({ ...input, subjectUserId: uuid() })).rejects
+          .toMatchObject({ code: 'W4C3B_REQUEST_SNAPSHOT_REQUEST_SUBJECT_MISMATCH' })
+        const effective = await appendAttendanceApprovedRevisionSnapshotV1(input)
+        if (effective.kind !== 'appended') throw new Error('Expected effective revision snapshot')
+        expect(effective.snapshot).toEqual({ ...created.snapshot, version: 2, createdBy: actorUserId,
+          payloadFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+          payload: { ...created.snapshot.payload, minutes: 60, requestedOutAt: date(10) } })
+        expect(effective.snapshot.payloadFingerprint).not.toBe(created.snapshot.payloadFingerprint)
+        await expect(appendAttendanceApprovedRevisionSnapshotV1(input)).rejects.toMatchObject(invalid)
+        const versions = await client.query('SELECT version FROM attendance_request_calculation_snapshots WHERE request_id=$1 ORDER BY version', [requestId])
+        expect(versions.rows).toEqual([{ version: 1 }, { version: 2 }])
+      } finally {
+        if (previousAllowlist === undefined) delete process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
+        else process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = previousAllowlist
+      }
+    })
   })
 
   it('requires exact OCC tokens and appends A -> B -> A as versions 1..3', async () => {

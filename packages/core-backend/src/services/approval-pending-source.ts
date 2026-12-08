@@ -20,7 +20,7 @@ import {
   type DecidableInstanceRow,
 } from './approval-seat-authorization'
 import type { PendingItem, PendingSource, PendingViewer } from './pending-source-registry'
-import { APPROVAL_CANCEL_ROUND_WORKFLOW_KEY } from '../attendance/w4c3b-central-approval-hooks'
+import { APPROVAL_CANCEL_ROUND_WORKFLOW_KEY, COMP_TIME_SHORTENING_WORKFLOW_KEY } from '../attendance/w4c3b-central-approval-hooks'
 import type { Pool } from '../db/pg'
 
 export const APPROVAL_PENDING_SOURCE_NAME = 'approval'
@@ -56,22 +56,26 @@ function attendanceRequestHref(requestId: string): string {
  * round), never one per row. A round whose document is not an attendance request falls back to the
  * original document's approval detail; a row with no round record keeps the generic link.
  */
-async function resolveCancelRoundOriginalHrefs(db: Pool, roundInstanceIds: string[]): Promise<Map<string, string>> {
+async function resolveAttendanceRoundOriginalHrefs(db: Pool, roundInstanceIds: string[]): Promise<Map<string, string>> {
   const hrefs = new Map<string, string>()
   if (roundInstanceIds.length === 0) return hrefs
-  const result = await db.query<{ engine_instance_id: string; document_id: string; request_id: string | null }>(
+  const result = await db.query<{ engine_instance_id: string; document_id: string; request_id: string | null; kind: string }>(
     `SELECT DISTINCT ON (r.engine_instance_id)
-            r.engine_instance_id,
+            r.engine_instance_id, r.kind,
             r.document_id,
             ar.id::text AS request_id
        FROM approval_rounds r
        LEFT JOIN attendance_requests ar ON ar.approval_instance_id = r.document_id
       WHERE r.engine_instance_id = ANY($1::text[])
-        AND r.kind = 'cancel'
+        AND r.kind IN ('cancel','comp_time_shorten')
       ORDER BY r.engine_instance_id, ar.id`,
     [roundInstanceIds],
   )
   for (const row of result.rows) {
+    if (row.kind === 'comp_time_shorten' && row.request_id) {
+      hrefs.set(row.engine_instance_id, `/approvals/attendance?tab=pending&requestId=${encodeURIComponent(row.request_id)}`)
+      continue
+    }
     hrefs.set(
       row.engine_instance_id,
       row.request_id ? attendanceRequestHref(row.request_id) : approvalItemHref(row.document_id),
@@ -106,9 +110,9 @@ export const approvalPendingSource: PendingSource = {
       toApprovalPendingViewer(viewer),
       AGGREGATE_ALL_SOURCE_SYSTEMS,
     )
-    const cancelRoundHrefs = await resolveCancelRoundOriginalHrefs(
+    const attendanceRoundHrefs = await resolveAttendanceRoundOriginalHrefs(
       pool,
-      rows.filter((row) => row.workflowKey === APPROVAL_CANCEL_ROUND_WORKFLOW_KEY).map((row) => row.id),
+      rows.filter((row) => row.workflowKey === APPROVAL_CANCEL_ROUND_WORKFLOW_KEY || row.workflowKey === COMP_TIME_SHORTENING_WORKFLOW_KEY).map((row) => row.id),
     )
     return rows.map((row) => {
       const instance: DecidableInstanceRow = {
@@ -129,7 +133,7 @@ export const approvalPendingSource: PendingSource = {
         source: APPROVAL_PENDING_SOURCE_NAME,
         id: row.id,
         title: approvalItemTitle(row),
-        href: cancelRoundHrefs.get(row.id) ?? approvalItemHref(row.id),
+        href: attendanceRoundHrefs.get(row.id) ?? approvalItemHref(row.id),
         updatedAt: row.updatedAt,
         actionable,
         workflowKey: row.workflowKey,

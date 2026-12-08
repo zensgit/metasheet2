@@ -1206,6 +1206,75 @@ export async function appendAttendanceRequestEditSnapshotV1(
   return { kind: 'appended', writePosture, snapshot }
 }
 
+export type AppendAttendanceApprovedRevisionSnapshotInputV1 = Readonly<{
+  client: W4c3bRequestSnapshotQueryClient
+  orgId: string
+  requestId: string
+  subjectUserId: string
+  actorUserId: string
+  revisionId: string
+}>
+
+/** Final shortening only. The immutable revisions and the locked request supply
+ * the business values. The preceding W4 snapshot supplies the frozen context. */
+export async function appendAttendanceApprovedRevisionSnapshotV1(
+  input: AppendAttendanceApprovedRevisionSnapshotInputV1,
+): Promise<AttendanceRequestSnapshotAppendResultV1> {
+  const orgId = requireNonEmptyString(input.orgId, 128)
+  const requestId = requireUuid(input.requestId)
+  const revisionId = requireUuid(input.revisionId)
+  const subjectUserId = requireNonEmptyString(input.subjectUserId, 128)
+  const actorUserId = requireNonEmptyString(input.actorUserId, 128)
+  const writePosture = await resolveWritePosture(input.client, orgId)
+  if (writePosture === 'legacy_projection_only') return { kind: 'legacy_skipped', writePosture }
+
+  const locked = await lockAttendanceRequestRow(input.client, { orgId, requestId, subjectUserId, requestType: 'leave', requirePending: false })
+  const conflict = (): never => fail(W4C3B_REQUEST_SNAPSHOT_ERROR_CODES.BINDING_INVALID, 409, 'Invalid approved revision binding')
+  if (locked.status !== 'approved') return conflict()
+  const latest = await lockLatestSnapshot(input.client, orgId, requestId)
+  if (!latest || latest.subjectUserId !== subjectUserId || latest.requestType !== 'leave') return conflict()
+
+  const [revision] = await queryRows(input.client, `
+    SELECT source.content_snapshot AS original, ar.metadata
+    FROM attendance_document_revisions candidate
+    JOIN attendance_document_revisions source ON source.id = candidate.source_revision_id
+      AND source.org_id = candidate.org_id AND source.document_id = candidate.document_id
+      AND source.status = 'applied' AND NOT source.is_effective
+    JOIN attendance_requests ar ON ar.id = candidate.request_id AND ar.org_id = candidate.org_id
+    WHERE candidate.id = $1::uuid AND candidate.org_id = $2 AND candidate.request_id = $3::uuid
+      AND candidate.revision_kind = 'comp_time_shortening' AND candidate.status = 'applied' AND candidate.is_effective
+      AND ar.metadata->>'compTimeShorteningEffectiveRevisionId' = candidate.id::text
+      AND ar.metadata - 'compTimeShorteningEffectiveRevisionId' = candidate.content_snapshot->'metadata'
+      AND ar.work_date::text = candidate.content_snapshot->>'workDate'
+      AND ar.requested_in_at IS NOT DISTINCT FROM (candidate.content_snapshot->>'requestedInAt')::timestamptz
+      AND ar.requested_out_at IS NOT DISTINCT FROM (candidate.content_snapshot->>'requestedOutAt')::timestamptz`,
+    [revisionId, orgId, requestId])
+  if (!revision) return conflict()
+
+  const original = coerceAttendanceRequestMetadataObjectV1(revision.original)
+  const payload = buildAttendanceRequestCalculationPayloadFromRequestRowV1({
+    ...locked, ...extractAttendanceRequestPayloadMetadataFieldsV1(revision.metadata),
+  })
+  const previous = latest.payload
+  // PostgreSQL canonicalizes timestamptz. A frozen input can spell the same instant with an offset.
+  const sameInstant = (left: string | null, right: unknown) =>
+    left === right || (typeof left === 'string' && typeof right === 'string' && Date.parse(left) === Date.parse(right))
+  if (computeAttendanceRequestPayloadFingerprintV1(previous) !== latest.payloadFingerprint
+    || previous.leaveTypeCode !== 'comp_time' || payload.leaveTypeCode !== 'comp_time'
+    || previous.workDate !== original.workDate || previous.workDate !== payload.workDate
+    || previous.reason !== payload.reason || previous.minutes === null || previous.minutes !== original.minutes
+    || payload.minutes === null || payload.minutes <= 0 || payload.minutes >= previous.minutes
+    || !sameInstant(previous.requestedInAt, original.requestedInAt) || !sameInstant(previous.requestedOutAt, original.requestedOutAt)
+    || !sameInstant(previous.requestedInAt, payload.requestedInAt)
+    || previous.outdoorPunch !== null || payload.outdoorPunch !== null) return conflict()
+
+  assertSnapshotMaterialCongruence({ ...latest, orgId, subjectUserId, payload })
+  const snapshot = Object.freeze({ ...latest, version: latest.version + 1, payload,
+    payloadFingerprint: computeAttendanceRequestPayloadFingerprintV1(payload), createdBy: actorUserId })
+  await insertSnapshotRow(input.client, snapshot)
+  return { kind: 'appended', writePosture, snapshot }
+}
+
 export type BindAttendanceRequestTerminalSnapshotInputV1 = Readonly<{
   client: W4c3bRequestSnapshotQueryClient
   orgId: string

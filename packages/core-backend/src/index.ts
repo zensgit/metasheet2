@@ -261,6 +261,7 @@ import {
 } from './attendance/w4c3c-active-current'
 // W4C-3b P12: immutable request calculation snapshot plumbing (lock §7.2 / §12.5).
 import {
+  appendAttendanceApprovedRevisionSnapshotV1,
   appendAttendanceRequestCreateSnapshotV1,
   appendAttendanceRequestEditSnapshotV1,
   bindAttendanceRequestTerminalSnapshotV1,
@@ -3694,6 +3695,7 @@ export class MetaSheetServer {
                 appendRequestCalculationSnapshotOnCreate: (
                   input: Parameters<typeof appendAttendanceRequestCreateSnapshotV1>[0],
                 ) => appendAttendanceRequestCreateSnapshotV1(input),
+                appendRequestCalculationSnapshotOnApprovedRevision: appendAttendanceApprovedRevisionSnapshotV1,
                 appendRequestCalculationSnapshotOnEdit: (
                   input: Parameters<typeof appendAttendanceRequestEditSnapshotV1>[0],
                 ) => appendAttendanceRequestEditSnapshotV1(input),

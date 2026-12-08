@@ -304,6 +304,7 @@ on:
       - 'apps/web/tests/attendanceApprovalRequestDetails.spec.ts'
       - 'apps/web/src/views/approval/AttendanceApprovalWorkspace.vue'
       - 'apps/web/src/views/approval/AttendanceCompTimeShorteningPreview.vue'
+      - 'apps/web/src/views/approval/AttendanceCompTimeShorteningWorkflow.vue'
       - 'apps/web/tests/attendanceCompTimeShorteningPreview.spec.ts'
       - 'apps/web/tests/attendanceSchedulingOperations.spec.ts'
       # UF-3 — status-color convergence: the shared StatusTag/statusDomains map now renders the
@@ -808,6 +809,7 @@ on:
       - 'apps/web/tests/attendanceApprovalRequestDetails.spec.ts'
       - 'apps/web/src/views/approval/AttendanceApprovalWorkspace.vue'
       - 'apps/web/src/views/approval/AttendanceCompTimeShorteningPreview.vue'
+      - 'apps/web/src/views/approval/AttendanceCompTimeShorteningWorkflow.vue'
       - 'apps/web/tests/attendanceCompTimeShorteningPreview.spec.ts'
       - 'apps/web/tests/attendanceSchedulingOperations.spec.ts'
       # UF-3 — status-color convergence: the shared StatusTag/statusDomains map now renders the
