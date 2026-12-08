@@ -514,7 +514,7 @@ S8 实现时定下的细则（`[own-48]`–`[own-52]`）：
 
 唯一的例外是 `PATCH /api/task-settings`：它只动调用者自己的一行，不进结构锁。普通事务，首句同样是 `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`，然后 `INSERT … ON CONFLICT (user_id, org_id) DO NOTHING` 占位缺省行、`SELECT … FOR UPDATE` 取行、`parseSettingsPatch` 合并、`UPDATE`。行锁防止同一用户两个并发 PATCH 互相覆盖对方没提的字段。校验失败时留下的缺省行与「无行」语义相同。
 
-Owner 2026-12-04 同意修正个人任务页和具名清单页的读取。`GET /api/tasks` 在只读可重复读事务中查询本页与总数。具名清单的成员、动态、条目、分组、摆放分页用同一事务验证成员资格、读取行与总数。以上读取不取结构锁。
+Owner 2026-12-04 同意修正个人任务页和具名清单页的读取。`GET /api/tasks` 在只读可重复读事务中查询本页与总数。具名清单的成员、动态、条目、分组、摆放分页也在同一只读快照中读取行与总数。以上读取不取结构锁。
 
 校验失败先于开事务的约定保持：`createTask` 的标题、模式校验，以及新加的日期形状校验，都在开事务之前；现有单测断言这类失败时事务数为 0。
 
@@ -781,7 +781,7 @@ WHERE tli.task_id = ANY($1)
 
 - query `limit`：1..100，缺省 100。`offset`：≥ 0，缺省 0。缺省值的来源要说明：裁决包里 R15 的条目行与 owner 回复模板给出的 `limit` 缺省值不一致，本件取回复模板的 100（`ASSUMPTION(task-m4): [R15]`）。理由：它等于 `/api/tasks` 与 `/pending` 现在的硬上限，M3 前端不带分页参数时拿到的行不变（§7.3）；取更小的值会让现有前端静默少看到行。取哪一个列进 §12-Q8。
 - 非整数、越界、负数、前导零、数组或对象形式的参数：422 `INVALID_LIMIT` 或 `INVALID_OFFSET`，不夹取。解析用任务 D 的 `parsePageParams`。
-- 响应 `{ items, total }`。`total` 是同一条件下不分页的行数。个人任务页和具名清单的这五个分页端点在一个只读可重复读快照中查出两者，即使 offset 越过末行也返回原有总数。每个后续 HTTP 请求取得新快照，跨页之间的新增、删除或重排仍可能让 offset 分页跳过或重复行，或令“加载更多”消失。
+- 响应 `{ items, total }`。`total` 是同一条件下不分页的行数。个人任务页和具名清单的这五个分页端点在一个只读可重复读快照中查出两者，即使 offset 越过末行也返回原有总数。清单索引（`GET /api/task-lists`）、待办页和评论列表的总数仍由另一次计数查询取得。每个后续 HTTP 请求取得新快照，跨页之间的新增、删除或重排仍可能让 offset 分页跳过或重复行，或令“加载更多”消失。
 - 排序稳定，末位用 id 打破平局。任务行用任务 D 的 `TASK_PAGE_SORT_KEY`（`tasks.updated_at DESC, tasks.id DESC`，D9）。其余列表的排序键是 `task-list-access.ts` 里的常量：清单 `task_lists.updated_at DESC, task_lists.id DESC`；成员 `created_at, user_id`；动态 `occurred_at DESC, id DESC`；分组 `position, id`；摆放 `group_id, position, task_id`（S8：分组与摆放的 id 按字节序，`position` 在摆放里是稠密下标，`[own-51]`）。
 - cursor 不做（R15 把它再推到 P2）。
 - 降级响应（`org_missing`、`predicate_error`）**不带 `total`**，与 M2 逐字节相同（三处 `toEqual` 在钉）。
