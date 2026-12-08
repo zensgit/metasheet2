@@ -51,6 +51,7 @@ import {
   assertAttendanceCentralMutationFailClosed,
   attendanceCentralApprovalErrorToServiceFields,
   isCancelRoundInstance,
+  isCompTimeShorteningInstance,
 } from '../attendance/w4c3b-central-approval-hooks'
 
 /**
@@ -1804,6 +1805,9 @@ export function rejectIfCancelRound(
   instance: { workflow_key?: string | null },
   outletLabel: string,
 ): void {
+  if (isCompTimeShorteningInstance(instance)) {
+    throw new ServiceError('Use the attendance shortening workflow', 409, 'COMP_TIME_SHORTENING_DEDICATED_ACTION_REQUIRED')
+  }
   if (!isCancelRoundInstance(instance)) return
   throw new CancelRoundOutletForbiddenError(
     `Cancel-round instances cannot be actioned through ${outletLabel}`,

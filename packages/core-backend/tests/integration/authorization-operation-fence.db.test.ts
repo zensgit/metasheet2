@@ -186,6 +186,14 @@ suite('authorization operation table fence on a migrated synthetic database', ()
         ADD CONSTRAINT ncv_conn_fk FOREIGN KEY (connection_id, provider) REFERENCES public.directory_integrations(id, provider) ON UPDATE RESTRICT ON DELETE CASCADE` },
     { name: 'additional foreign key from the registered N78 source', ddl: `ALTER TABLE public.notification_connection_verifications
         ADD CONSTRAINT ncv_extra_fk FOREIGN KEY (connection_id) REFERENCES public.directory_integrations(id)` },
+    { name: 'changed comp-time shortening function body', ddl: `CREATE OR REPLACE FUNCTION public.acs_commands_immutable() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'COMP_TIME_SHORTENING_COMMAND_IMMUTABLE_DRIFT'; END $$` },
+    { name: 'comp-time shortening function made SECURITY DEFINER', ddl: 'ALTER FUNCTION public.acs_commands_immutable() SECURITY DEFINER' },
+    { name: 'unexpected comp-time shortening function', ddl: "CREATE FUNCTION public.acs_unregistered() RETURNS integer LANGUAGE sql AS 'SELECT 1'" },
+    { name: 'comp-time shortening function overload', ddl: "CREATE FUNCTION public.acs_revision_binding(marker integer) RETURNS integer LANGUAGE sql AS 'SELECT marker'" },
+    { name: 'missing comp-time shortening function', ddl: [
+      'DROP TRIGGER acs_commands_immutable ON public.attendance_comp_time_shortening_commands',
+      'DROP FUNCTION public.acs_commands_immutable()',
+    ] },
   ]) it(`refuses ${name} without weakening the original profile`, async () => {
     const query = (sql: string, params?: unknown[]) => other.query(sql, params)
     await other.query('BEGIN')
@@ -193,8 +201,37 @@ suite('authorization operation table fence on a migrated synthetic database', ()
       await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
       await assertAuthorizationOperationSchema(query)
       await other.query('SAVEPOINT original_profile')
-      await other.query(ddl)
+      for (const statement of Array.isArray(ddl) ? ddl : [ddl]) await other.query(statement)
       await expect(assertAuthorizationOperationSchema(query)).rejects.toMatchObject({ code: 'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE' })
+      await other.query('ROLLBACK TO SAVEPOINT original_profile')
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
+  it('accepts the measured authorization profile when every comp-time shortening function is absent', async () => {
+    // The migration's tables remain. Dropping every function leaves the fenced
+    // catalog and the public-function set of the qualified profile. This fence
+    // does not read attendance relations or the migration ledger.
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    const remove = [
+      'DROP TRIGGER acs_revision_immutable ON public.attendance_document_revisions',
+      'DROP FUNCTION public.acs_revision_immutable()',
+      'DROP TRIGGER acs_revision_binding ON public.attendance_document_revisions',
+      'DROP FUNCTION public.acs_revision_binding()',
+      'DROP TRIGGER acs_receipt_binding ON public.attendance_comp_time_shortening_receipts',
+      'DROP FUNCTION public.acs_receipt_binding()',
+      'DROP TRIGGER acs_commands_immutable ON public.attendance_comp_time_shortening_commands',
+      'DROP FUNCTION public.acs_commands_immutable()',
+    ]
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      await assertAuthorizationOperationSchema(query)
+      await other.query('SAVEPOINT original_profile')
+      for (const statement of remove) await other.query(statement)
+      const tables = await other.query(`SELECT to_regclass('public.attendance_comp_time_shortening_commands') AS commands, to_regclass('public.attendance_comp_time_shortening_receipts') AS receipts`)
+      expect(tables.rows[0]).toEqual({ commands: 'attendance_comp_time_shortening_commands', receipts: 'attendance_comp_time_shortening_receipts' })
+      await assertAuthorizationOperationSchema(query)
       await other.query('ROLLBACK TO SAVEPOINT original_profile')
       await assertAuthorizationOperationSchema(query)
     } finally { await other.query('ROLLBACK') }

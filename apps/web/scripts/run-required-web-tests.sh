@@ -1750,6 +1750,7 @@ exec npx vitest run \
   attendanceAudienceChipField.spec.ts \
   attendanceBusinessTripRequestCard \
   attendanceCapabilityUnavailable \
+  attendanceCompTimeShorteningPreview \
   attendanceCurrentTimeContext \
   attendanceDayTimeContext \
   attendanceEmployeeLeaveRequestCard \

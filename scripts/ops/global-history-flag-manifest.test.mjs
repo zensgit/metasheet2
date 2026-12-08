@@ -615,9 +615,12 @@ function globalHistoryFlagsInSource() {
   // The leave cancel-round launch flag (AGENTS.md: every new env flag; reviewer finding F3, 2026-10-08) is
   // read by the attendance PLUGIN, not under packages/core-backend/src. Only this one family is scanned
   // there: the plugin's older env flags go through its lenient parseBoolean and are NOT registered here.
+  const attendanceShortening = grepFlagTokens('ATTENDANCE_COMP_TIME_SHORTENING_[A-Z_0-9]+', {
+    file: 'plugins/plugin-attendance/lib/comp-time-shortening-preview.cjs',
+  })
   const attendanceCancelRound = grepFlagTokens('ATTENDANCE_CANCEL_ROUND_[A-Z_0-9]+', { file: ATTENDANCE_PLUGIN_SOURCE })
     .filter((t) => t.endsWith('_ENABLED'))
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceShortening, ...grepFlagTokens('ATTENDANCE_COMP_TIME_SHORTENING_[A-Z_0-9]+', { file: 'plugins/plugin-attendance/lib/comp-time-shortening-flags.cjs' }).filter(key => key.endsWith('_ENABLED')), ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {

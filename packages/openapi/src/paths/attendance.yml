@@ -791,6 +791,14 @@ paths:
                   data:
                     type: object
                     properties:
+                      compTimeShorteningEnabled:
+                        type: boolean
+                        enum: [true]
+                        description: The authenticated participant may open the shortening workflow.
+                      compTimeShorteningPreviewEnabled:
+                        type: boolean
+                        enum: [true]
+                        description: The employee may request a read-only preview of a shorter duration.
                       requestSnapshot:
                         type: object
                         required: [version, fingerprint]
@@ -954,6 +962,159 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/attendance/requests/{id}/comp-time-shortening:
+    x-plugin: plugin-attendance
+    parameters:
+      - &shorteningDocumentId { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+    get:
+      summary: Read the latest shortening round and actions available to the caller
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200': &shorteningState
+          description: Current participant view of the shortening round
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [round, canSubmit]
+                    properties:
+                      canSubmit: { type: boolean }
+                      round:
+                        type: object
+                        nullable: true
+                        required: [id, fingerprint, status, originalMinutes, proposedMinutes, comment, canDecide]
+                        properties:
+                          id: { type: string, format: uuid }
+                          fingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
+                          status: { type: string, enum: [pending, applied, rejected] }
+                          originalMinutes: { type: integer, minimum: 1 }
+                          proposedMinutes: { type: integer, minimum: 1 }
+                          comment: { type: string, nullable: true }
+                          canDecide: { type: boolean }
+                          balanceAdjustment:
+                            type: object
+                            description: Final adjustment recorded by the applied revision.
+                            required: [returnedMinutes, expiredMinutes]
+                            properties:
+                              returnedMinutes: { type: integer, minimum: 0 }
+                              expiredMinutes: { type: integer, minimum: 0 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { description: Shortening state unavailable }
+    post:
+      summary: Propose a shorter duration for the caller's approved compensatory leave
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, minutes, expectedMinutes]
+              properties:
+                operationId: { type: string, format: uuid }
+                minutes: { type: integer, minimum: 1 }
+                expectedMinutes: { type: integer, minimum: 1 }
+      responses:
+        '201': *shorteningState
+        '400': { description: Invalid input }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Source, approvers or round has changed or is unsupported }
+        '422': { description: Duration is ineligible }
+        '503': { description: Shortening state unavailable }
+  /api/attendance/requests/{id}/comp-time-shortening/{roundId}/decision:
+    x-plugin: plugin-attendance
+    parameters:
+      - *shorteningDocumentId
+      - { in: path, name: roundId, required: true, schema: { type: string, format: uuid } }
+    post:
+      summary: Record the assigned approver's decision on the frozen proposed duration
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, decision, fingerprint]
+              properties:
+                operationId: { type: string, format: uuid }
+                decision: { type: string, enum: [approve, reject] }
+                fingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
+                comment: { type: string, maxLength: 500, description: Required when rejecting }
+      responses:
+        '200': *shorteningState
+        '400': { description: Invalid decision or missing rejection reason }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: The candidate, routing, or ledger is no longer current }
+        '422': { description: Decision is ineligible }
+        '503': { description: Shortening state unavailable }
+  /api/attendance/requests/{id}/comp-time-shortening-preview:
+    x-plugin: plugin-attendance
+    post:
+      summary: Preview shorter hours on the caller's approved comp-time leave
+      description: Reads the original leave in the authenticated organization. No revision is submitted and no balance or calendar is updated.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [minutes]
+              properties:
+                minutes: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Original and proposed duration on the same business document
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [requestId, workDate, mode, original, proposed, reductionMinutes, balanceEffect, readOnly, submittable]
+                    properties:
+                      requestId: { type: string, format: uuid }
+                      workDate: { type: string, format: date }
+                      mode: { type: string, enum: [minutes_only, time_range] }
+                      original: &compTimeShorteningInterval
+                        type: object
+                        required: [minutes, requestedInAt, requestedOutAt]
+                        properties:
+                          minutes: { type: integer, minimum: 1 }
+                          requestedInAt: { type: string, format: date-time, nullable: true }
+                          requestedOutAt: { type: string, format: date-time, nullable: true }
+                      proposed: *compTimeShorteningInterval
+                      reductionMinutes: { type: integer, minimum: 1 }
+                      balanceEffect: { type: string, enum: [not_calculated] }
+                      readOnly: { type: boolean, enum: [true] }
+                      submittable: { type: boolean, enum: [false] }
+        '400': { description: Invalid input }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Original content or frozen time context cannot support shortening }
+        '422': { description: Requested minutes must be a positive integer shorter than the original duration }
+        '503': { description: Original attendance information is temporarily unavailable }
   /api/attendance/requests/{id}/approve:
     x-plugin: plugin-attendance
     post:

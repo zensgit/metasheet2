@@ -103,6 +103,14 @@ describe('classifyAndLockAttendanceRequestForInstance', () => {
 })
 
 describe('assertAttendanceCentralMutationFailClosed', () => {
+  it('requires the dedicated transaction to decide comp-time shortening', async () => {
+    const client = mockClient(() => { throw new Error('unexpected query') })
+    await expect(assertAttendanceCentralMutationFailClosed(client, {
+      id: INSTANCE_ID, workflow_key: 'attendance.comp-time-shortening',
+    })).rejects.toMatchObject({ statusCode: 409, code: 'ATTENDANCE_CENTRAL_MUTATION_UNSUPPORTED' })
+    expect(client.query).not.toHaveBeenCalled()
+  })
+
   it('no-ops for non-attendance', async () => {
     const client = mockClient(() => {
       throw new Error('unexpected')

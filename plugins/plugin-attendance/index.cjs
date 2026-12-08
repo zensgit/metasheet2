@@ -68,9 +68,14 @@ const { registerAttendanceTimezoneTargetRoutes } = require('./lib/attendance-tim
 const { createAttendanceTimezoneReadContext, withTimezoneExportColumns } = require('./lib/attendance-timezone-read-context.cjs')
 const { createAttendanceTimezoneRuntime } = require('./lib/attendance-timezone-runtime.cjs')
 const { authorizeAttendanceTimezoneManage } = require('./lib/attendance-timezone-manage-authority.cjs')
+const shorteningRoutes = require('./lib/comp-time-shortening-routes.cjs')
 const { createBusinessTripService, getBusinessTripServerInstant } = require('./lib/attendance-business-trip.cjs')
 const { lockAttendanceTimezoneOrg, AttendanceTimezonePolicyError } = require('./lib/attendance-timezone-policy-store.cjs')
 const { createBusinessTripRequestAdapter } = require('./lib/attendance-business-trip-request-adapter.cjs')
+const {
+  registerCompTimeShorteningPreviewRoutes,
+  readCompTimeShorteningPreviewEnabled,
+} = require('./lib/comp-time-shortening-preview.cjs')
 const {
   parseAttendanceOrgResolutionShadowModeV1,
   recordShadowOrgResolutionV1,
@@ -19740,7 +19745,7 @@ async function deductLeaveBalance(trx, { orgId, userId, leaveTypeCode, amountMin
        FROM attendance_leave_balances
       WHERE org_id = $1 AND user_id = $2 AND leave_type_code = $3
         AND status = 'active' AND remaining_minutes > 0
-      ORDER BY expires_at ASC NULLS LAST, granted_at ASC
+      ORDER BY expires_at ASC NULLS LAST, granted_at ASC, id ASC
       FOR UPDATE`,
     [orgId, userId, leaveTypeCode]
   )).map((row) => ({ id: row.id, remaining: Number(row.remaining_minutes), status: row.status }))
@@ -36274,6 +36279,12 @@ module.exports = {
           throw new HttpError(400, 'INVALID_STATUS', 'Request already resolved')
         }
         let cancellationCalculation = null
+        if (approvedLeave && lockedApproval && requestRow.metadata?.leaveType?.code === 'comp_time') {
+          const pending = await trx.query(`SELECT 1 FROM approval_rounds WHERE document_id=$1
+            AND kind='comp_time_shorten' AND outcome='pending' LIMIT 1`, [lockedApproval.id])
+          if (pending.length) throw new HttpError(409, 'COMP_TIME_SHORTENING_PENDING', 'COMP_TIME_SHORTENING_PENDING')
+        }
+        const revisedLeave = approvedLeave && await shorteningRoutes.hasEffectiveRevision(trx, requestRow)
         if (approvedLeave && operation.acceptedWritePosture !== 'legacy_projection_only') {
           const requestWorkDate = normalizeDateOnly(requestRow.work_date)
           if (!requestWorkDate || !/^\d{4}-\d{2}-\d{2}$/.test(requestWorkDate)) {
@@ -36294,7 +36305,13 @@ module.exports = {
             correlationId: operation.correlationId,
             mode: operation.acceptedWritePosture === 'authoritative' ? 'authoritative' : 'shadow',
           })
-          if (cancellationCalculation.kind === 'review_required') {
+          // A verified revised leave may have only a frozen day projection and no
+          // calculation version. In shadow mode there is then no version to reverse.
+          if (revisedLeave && operation.acceptedWritePosture === 'shadow'
+            && cancellationCalculation.kind === 'review_required' && cancellationCalculation.reason === 'no_current_calculation') {
+            cancellationCalculation = null
+          }
+          if (cancellationCalculation?.kind === 'review_required') {
             // Lock §3 C-3 / §11-④ (approval-change-request lock:126-130). This used to `throw` the
             // 409 straight from here. A throw is the WRONG shape for a business outcome that the
             // approval side has to be able to decide on: an approved document's cancel round must
@@ -36375,7 +36392,13 @@ module.exports = {
         if (approvedTrip) await businessTripService.cancel(trx,requestRow,resolvedAt)
         let reversal = null
         if (approvedLeave) {
-          reversal = await reverseLeaveBalanceDeduction(trx, {
+          if (revisedLeave) {
+            await shorteningRoutes.projectEffectiveDay(trx, { ...requestRow, work_date: normalizeDateOnly(requestRow.work_date) }, shorteningProjection)
+          }
+          const reverseBalance = revisedLeave
+            ? require('./lib/comp-time-shortening-ledger.cjs').reverseCompTimeShorteningRemainder
+            : reverseLeaveBalanceDeduction
+          reversal = await reverseBalance(trx, {
             orgId: requestOrgId,
             userId: requestRow.user_id,
             requestId: route.requestId,
@@ -37751,6 +37774,18 @@ module.exports = {
       const known = error instanceof HttpError
       res.status(known ? error.status : 503).json({ ok:false,error:{ code:known ? error.code : 'ATTENDANCE_TRIP_SOURCE_UNAVAILABLE' } })
     }
+    const shorteningProjection = { runtime: attendanceTimezoneRuntime, loadApprovedMinutes, loadAttendanceRecordForUpdate, upsertAttendanceRecord, HttpError }
+    const shorteningDeps = {
+      db, withPermission, resolveActor: resolveAttendanceGroupRouteActorContext,
+      getTokenSubject: getAuthenticatedTokenSubjectUserId,
+    }
+    registerCompTimeShorteningPreviewRoutes(context, shorteningDeps)
+    shorteningRoutes.registerShorteningRoutes(context, {
+      ...shorteningDeps,
+      writeDatabase: shorteningRoutes.createWriteDatabase({
+        db, port: attendanceW4SegmentCalculationPort, projection: shorteningProjection, HttpError,
+      }),
+    })
     context.api.http.addRoute('POST','/api/attendance/business-trip-requests',withPermission('attendance:write',async (req,res) => {
       const actor = resolveAttendanceGroupRouteActorContext(req,res)
       if (!actor) return
@@ -37993,7 +38028,7 @@ module.exports = {
           dispatchScopeSql = params => access.fullAdmin ? '' : buildScheduleDispatchViewSql(dispatch.scopes, params, 'd')
         }
         const data = await require('./lib/approval-inbox.cjs').listApprovalInbox(db, {
-          orgId: actor.orgId, actorId: actor.userId, roles, permissions, tab, pageSize, offset, dispatchScopeSql,
+          orgId: actor.orgId, actorId: actor.userId, roles, permissions, tab, pageSize, offset, dispatchScopeSql, shorteningEnabled: shorteningRoutes.enabled(),
         })
         res.json({ ok: true, data })
       } catch {
@@ -38042,12 +38077,20 @@ module.exports = {
             return
           }
           const { decision_version, decision_node, decision_step, snapshot_version, snapshot_fingerprint, ...row } = rows[0]
-          await ensureAttendanceRequestAccess(row, requesterId, 'view request')
+          const signedUser = getAuthenticatedUserId(req)
+          const compTimeShorteningEnabled = shorteningRoutes.enabled() && signedUser === getAuthenticatedTokenSubjectUserId(req)
+            && await shorteningRoutes.canOpenShortening(db, row, { userId: signedUser, orgId: getAuthenticatedOrgId(req) })
+          if (!compTimeShorteningEnabled) await ensureAttendanceRequestAccess(row, requesterId, 'view request')
           const requests = await applyScheduleDispatchMetadataLabelsToRequests(db, orgId, [mapAttendanceRequestRow(row)])
+          const compTimeShorteningPreviewEnabled = await readCompTimeShorteningPreviewEnabled(db, row, {
+            userId: getAuthenticatedUserId(req), orgId: getAuthenticatedOrgId(req),
+          })
           res.json({
             ok: true,
             data: {
               request: requests[0],
+              ...(compTimeShorteningEnabled ? { compTimeShorteningEnabled: true } : {}),
+              ...(compTimeShorteningPreviewEnabled ? { compTimeShorteningPreviewEnabled: true } : {}),
               ...(decision_version != null ? { approvalCursor: {
                 version: Number(decision_version),
                 node: decision_node || buildAttendanceApprovalNodeKey(decision_step),

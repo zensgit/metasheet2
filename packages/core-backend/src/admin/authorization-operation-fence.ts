@@ -160,6 +160,25 @@ const YIDA_LAYOUT_FUNCTIONS = new Set(['integration_yida_generated_layout_immuta
 // authorization tables. Pin the entire ordered pg_proc projection, including bodies and settings.
 const PROJECT_DELETE_FUNCTION_PROFILE = '2704da5fa9cf8526d653851a30faef18a7df8971524ff9fa072cd0e2045b062f'
 
+// The comp-time shortening migration adds these four public trigger functions and
+// no triggers on the fenced authorization tables. Authorization writes do not call
+// them. This fence's catalog is the fenced tables plus every public function, so a
+// function matters when it is present and could be reached from those tables.
+// Zero of these four leaves that catalog identical to the previously qualified
+// profile, whether the database never installed the migration or installed it and
+// then dropped all four functions. Those two databases are not distinguished here:
+// attendance relations and the migration ledger are outside these queries, and no
+// marker is added, so historical profile hashes stay unchanged. This is not a
+// claim that the shortening migration is installed or complete. One to three
+// functions, or four rows that differ from the projection below, are not that
+// qualified profile and are refused. The projection was measured on PostgreSQL
+// 15.17, C collation, UTF8. Captured PG14–17 plpgsql trigger functions use the
+// same wrapper, so it is not versioned.
+const COMP_TIME_SHORTENING_FUNCTION_PROFILE = 'f047cb5644b45508f1b48154d93a6460e6b2eeade1242cc83fe25d7446dd4118'
+const COMP_TIME_SHORTENING_FUNCTIONS = new Set([
+  'acs_commands_immutable', 'acs_receipt_binding', 'acs_revision_binding', 'acs_revision_immutable',
+])
+
 function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
   return section === 7 && YIDA_LAYOUT_FUNCTIONS.has(String(row.proname))
 }
@@ -182,8 +201,13 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   const d21 = rows.map(() => [] as CatalogRow[])
   const yidaLayout = rows.map(() => [] as CatalogRow[])
   const projectDeleteFunctions: CatalogRow[] = []
+  const compTimeShorteningFunctions: CatalogRow[] = []
   for (const [section, catalog] of rows.entries()) {
     for (const row of catalog) {
+      if (section === 7 && COMP_TIME_SHORTENING_FUNCTIONS.has(String(row.proname))) {
+        compTimeShorteningFunctions.push(row)
+        continue
+      }
       if (section === 7 && /^(?:stock_prep_project_delete_|sp_delete_business_)/.test(String(row.proname))) {
         projectDeleteFunctions.push(row)
         continue
@@ -200,6 +224,9 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   // when both additions exist, each must match its own complete digest.
   if (n78[2].length > 0 && schemaDigest(n78) !== N78_CATALOG_ADDITIONS) return undefined
   if (projectDeleteFunctions.length > 0 && schemaDigest(projectDeleteFunctions) !== PROJECT_DELETE_FUNCTION_PROFILE) return undefined
+  // Length 0 is the qualified authorization catalog. It is not proof the
+  // shortening migration is absent. Any non-empty set must be the whole projection.
+  if (compTimeShorteningFunctions.length > 0 && schemaDigest(compTimeShorteningFunctions) !== COMP_TIME_SHORTENING_FUNCTION_PROFILE) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
     && schemaDigest(yidaLayout) === YIDA_LAYOUT_CATALOG_ADDITIONS) return schemaDigest({ database, rows: base })
 }

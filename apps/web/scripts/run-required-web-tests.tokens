@@ -172,6 +172,7 @@ attendanceApprovalRequestDetails
 attendanceAudienceChipField.spec.ts
 attendanceBusinessTripRequestCard
 attendanceCapabilityUnavailable
+attendanceCompTimeShorteningPreview
 attendanceCurrentTimeContext
 attendanceDayTimeContext
 attendanceEmployeeLeaveRequestCard

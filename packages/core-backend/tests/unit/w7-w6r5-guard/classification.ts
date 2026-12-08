@@ -212,6 +212,11 @@ export const ATTENDANCE_W7_CALCULATION_PATH_FILES_V1: readonly string[] = Object
   'plugins/plugin-attendance/lib/attendance-punch-org-resolution.cjs',
   // The inbox reads the request's frozen flow steps to determine approver eligibility.
   'plugins/plugin-attendance/lib/approval-inbox.cjs',
+  'plugins/plugin-attendance/lib/comp-time-shortening-preview.cjs',
+  'plugins/plugin-attendance/lib/comp-time-shortening-flags.cjs',
+  'plugins/plugin-attendance/lib/comp-time-shortening-routes.cjs',
+  'plugins/plugin-attendance/lib/comp-time-shortening-service.cjs',
+  'plugins/plugin-attendance/lib/comp-time-shortening-ledger.cjs',
   // Records/calendar pre-read identity boundary, not a calculation engine.
   // Keep the stricter partition: both W6 aggregate bans apply, with no carve-out.
   'plugins/plugin-attendance/lib/attendance-record-read-identity.cjs',

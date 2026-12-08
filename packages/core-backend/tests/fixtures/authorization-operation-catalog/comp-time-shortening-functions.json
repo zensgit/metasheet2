@@ -1,0 +1,50 @@
+[
+  {
+    "nspname": "public",
+    "proname": "acs_commands_immutable",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.acs_commands_immutable()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\n  BEGIN RAISE EXCEPTION 'COMP_TIME_SHORTENING_COMMAND_IMMUTABLE'; END $function$\n",
+    "owner_trusted": true
+  },
+  {
+    "nspname": "public",
+    "proname": "acs_receipt_binding",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.acs_receipt_binding()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\n  BEGIN\n    IF TG_OP<>'INSERT' THEN RAISE EXCEPTION 'COMP_TIME_SHORTENING_RECEIPT_IMMUTABLE'; END IF;\n    IF NOT EXISTS (SELECT 1 FROM attendance_document_revisions rev\n      JOIN attendance_requests ar ON ar.id=rev.request_id AND ar.org_id=rev.org_id\n      JOIN attendance_leave_balance_events e ON e.id=NEW.deduction_event_id\n        AND e.org_id=rev.org_id AND e.user_id=ar.user_id AND e.source_id=ar.id::text\n        AND e.event_type='deduct' AND e.balance_id=NEW.balance_id\n      JOIN attendance_leave_balances b ON b.id=e.balance_id AND b.org_id=e.org_id\n        AND b.user_id=e.user_id AND b.leave_type_code='comp_time'\n      WHERE rev.id=NEW.revision_id AND rev.org_id=NEW.org_id AND rev.request_id=NEW.request_id\n        AND rev.revision_kind='comp_time_shortening'\n        AND NEW.returned_minutes+NEW.expired_minutes+COALESCE((\n          SELECT sum(existing.returned_minutes+existing.expired_minutes)\n          FROM attendance_comp_time_shortening_receipts existing\n          WHERE existing.deduction_event_id=e.id),0)<=-e.delta_minutes)\n    THEN RAISE EXCEPTION 'COMP_TIME_SHORTENING_RECEIPT_BINDING_INVALID'; END IF;\n    RETURN NEW;\n  END $function$\n",
+    "owner_trusted": true
+  },
+  {
+    "nspname": "public",
+    "proname": "acs_revision_binding",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.acs_revision_binding()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\n  BEGIN\n    IF NEW.revision_kind IS NOT NULL AND NOT EXISTS (\n      SELECT 1 FROM attendance_requests ar WHERE ar.id=NEW.request_id AND ar.org_id=NEW.org_id\n        AND NEW.document_id=ar.id::text AND (NEW.revision_kind='baseline' OR EXISTS (\n          SELECT 1 FROM approval_rounds r WHERE r.id=NEW.round_id AND r.document_id=ar.approval_instance_id\n            AND r.kind='comp_time_shorten')))\n    THEN RAISE EXCEPTION 'COMP_TIME_SHORTENING_REVISION_BINDING_INVALID'; END IF;\n    RETURN NEW;\n  END $function$\n",
+    "owner_trusted": true
+  },
+  {
+    "nspname": "public",
+    "proname": "acs_revision_immutable",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.acs_revision_immutable()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\n  BEGIN\n    IF TG_OP='DELETE' THEN RAISE EXCEPTION 'COMP_TIME_SHORTENING_REVISION_IMMUTABLE'; END IF;\n    IF ROW(NEW.id,NEW.org_id,NEW.document_id,NEW.revision_id,NEW.operation_id,NEW.fingerprint,\n      NEW.revision_kind,NEW.request_id,NEW.source_revision_id,NEW.round_id,NEW.content_snapshot,NEW.source_fingerprint)\n      IS DISTINCT FROM ROW(OLD.id,OLD.org_id,OLD.document_id,OLD.revision_id,OLD.operation_id,OLD.fingerprint,\n      OLD.revision_kind,OLD.request_id,OLD.source_revision_id,OLD.round_id,OLD.content_snapshot,OLD.source_fingerprint)\n      THEN RAISE EXCEPTION 'COMP_TIME_SHORTENING_REVISION_IMMUTABLE'; END IF;\n    RETURN NEW;\n  END $function$\n",
+    "owner_trusted": true
+  }
+]

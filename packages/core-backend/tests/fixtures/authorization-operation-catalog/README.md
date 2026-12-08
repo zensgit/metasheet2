@@ -37,3 +37,19 @@ order and row order are as returned. The two digests are the constants pinned in
 `YIDA_LAYOUT_CATALOG_ADDITIONS`). The real-database matrix checks the same
 constants on PostgreSQL 14 to 17, which is why one measurement serves all four
 captures; the rows are not a separate live capture of 15, 16 or 17.
+
+## Comp-time shortening functions (`comp-time-shortening-functions.json`)
+
+`comp-time-shortening-functions.json` is the four `acs_*` rows from the
+public-function section of the production schema query. They were read on
+PostgreSQL 15.17 (C collation and ctype, UTF8) after the comp-time shortening
+migration, with `search_path` set to `pg_catalog, public, pg_temp`. Row order
+is the query order. Their SHA-256 is `COMP_TIME_SHORTENING_FUNCTION_PROFILE`
+in `src/admin/authorization-operation-fence.ts`. This file is not a separate
+capture of PostgreSQL 14, 16, or 17. The unit suite replays these rows onto
+each earlier capture; those captures already show the same plpgsql trigger
+wrapper for an unchanged function body. The captures contain none of these
+functions. Replaying none of them, or adding all four and then removing all
+four, is the same authorization catalog as the measured profile. The fence
+does not read attendance tables or the migration ledger, so that result does
+not say whether the shortening migration is installed.

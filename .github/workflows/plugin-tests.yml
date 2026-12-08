@@ -3201,6 +3201,17 @@ jobs:
         if: always()
         run: dropdb --host=localhost --username=postgres --if-exists attendance_timezone_ci
 
+      - name: Run comp-time shortening real database gate
+        run: |
+          db="attendance_shortening_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          createdb --host=localhost --username=postgres "$db"
+          trap 'dropdb --host=localhost --username=postgres --if-exists "$db"' EXIT
+          export DATABASE_URL="postgresql://postgres@localhost:5432/$db"
+          export ATTENDANCE_TEST_DATABASE_URL="$DATABASE_URL"
+          pnpm --filter @metasheet/core-backend migrate
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/attendance-comp-time-shortening-write.db.test.ts --reporter=dot
+
       - name: Upload attendance-db test results
         if: always()
         uses: actions/upload-artifact@v4

@@ -187,6 +187,7 @@ import {
   type AttendanceReassignAuditWitnessV1,
   AttendanceCentralApprovalError,
   isCancelRoundInstance,
+  isCompTimeShorteningInstance,
   APPROVAL_CANCEL_ROUND_WORKFLOW_KEY,
 } from '../attendance/w4c3b-central-approval-hooks'
 // Lock §3 C-1 — the PORT the cancel-round redemption reaches 完整业务取消 through. Approval takes
@@ -11824,6 +11825,9 @@ export class ApprovalProductService {
       // §3.4; every other dispatch keeps its own transaction). Refused here, before any write, so the
       // port's ROLLBACK leaves the row as it was, and the node-operation policy branch below stays
       // out of reach of every handed-over dispatch, not only of the cancel-round action set.
+      if (isCompTimeShorteningInstance(instance)) {
+        throw new ServiceError('Use the attendance shortening workflow', 409, 'COMP_TIME_SHORTENING_DEDICATED_ACTION_REQUIRED')
+      }
       if (handover && !isCancelRoundInstance(instance)) {
         throw new Error('settlement coordination: only a cancel-round instance is dispatched handed over')
       }
