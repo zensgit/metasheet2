@@ -25456,6 +25456,7 @@ module.exports = {
     loadAttendanceScopeContextMapForUsers,
   },
   __attendanceApprovalCenterForTests: {
+    resolveAttendanceGroupRouteActorContext,
     ATTENDANCE_APPROVAL_WORKFLOW_KEY,
     ATTENDANCE_APPROVAL_QUEUE_PERMISSIONS,
     APPROVAL_CANCEL_ROUND_WORKFLOW_KEY,
@@ -38004,11 +38005,9 @@ module.exports = {
       'GET',
       '/api/attendance/requests/:id',
       withPermission('attendance:read', async (req, res) => {
-        const requesterId = getUserId(req)
-        if (!requesterId) {
-          res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
-          return
-        }
+        const actor = resolveAttendanceGroupRouteActorContext(req, res)
+        if (!actor) return
+        const requesterId = actor.userId
 
         const requestId = normalizeUuidString(req.params.id)
         if (!requestId) {
@@ -38019,14 +38018,18 @@ module.exports = {
         try {
           const tripScope = await resolveBusinessTripActionScope(req, res, requestId)
           if (!tripScope) return
-          const orgId = tripScope.orgId ?? getOrgId(req)
+          const orgId = actor.orgId
           if (tripScope.orgId) await attendanceBusinessTripService.member(db, orgId, getAuthenticatedUserId(req))
           const rows = await db.query(
-            `SELECT ar.*, ai.version AS decision_version, ai.current_node_key AS decision_node,
+            `SELECT ar.*, NULLIF(BTRIM(requester_user.name), '') AS user_name,
+                    ai.version AS decision_version, ai.current_node_key AS decision_node,
                     ai.current_step AS decision_step, snap.version AS snapshot_version,
                     snap.payload_fingerprint AS snapshot_fingerprint
                FROM attendance_requests ar LEFT JOIN approval_instances ai
                  ON ar.status = 'pending' AND ai.id = ar.approval_instance_id AND ai.workflow_key = $3
+               LEFT JOIN users requester_user ON requester_user.id = ar.user_id AND EXISTS (
+                 SELECT 1 FROM user_orgs requester_org
+                 WHERE requester_org.user_id = requester_user.id AND requester_org.org_id = ar.org_id)
                LEFT JOIN LATERAL (
                  SELECT version, payload_fingerprint FROM attendance_request_calculation_snapshots
                   WHERE org_id = ar.org_id AND request_id = ar.id ORDER BY version DESC LIMIT 1

@@ -2122,6 +2122,9 @@ export interface paths {
                                     request_type: string;
                                     /** Format: date */
                                     work_date: string;
+                                    user_id: string;
+                                    /** @description Display name of the employee on this request. */
+                                    user_name: string | null;
                                 }[];
                             };
                         };
@@ -20752,6 +20755,8 @@ export interface components {
         AttendanceRequest: {
             id?: string;
             user_id?: string;
+            /** @description Employee display name when available in request detail. */
+            user_name?: string | null;
             org_id?: string;
             /** Format: date */
             work_date?: string;

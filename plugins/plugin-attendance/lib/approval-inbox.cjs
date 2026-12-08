@@ -30,15 +30,19 @@ async function listApprovalInbox(db, { orgId, actorId, roles, permissions, tab, 
   const instanceJoin = tab === 'mine' ? 'LEFT JOIN' : 'JOIN'
   const from = `FROM attendance_requests ar ${instanceJoin} approval_instances ai
     ON ai.id = ar.approval_instance_id AND ai.workflow_key = 'attendance.request'
+    LEFT JOIN users requester_user ON requester_user.id = ar.user_id AND EXISTS (
+      SELECT 1 FROM user_orgs requester_org
+      WHERE requester_org.user_id = requester_user.id AND requester_org.org_id = ar.org_id)
     WHERE ar.org_id = $1 AND (ar.request_type <> 'business_trip' OR EXISTS (
       SELECT 1 FROM users u JOIN user_orgs uo ON uo.user_id = u.id
       WHERE u.id = $2 AND u.is_active AND uo.is_active AND uo.org_id = ar.org_id))
       AND ${predicate}`
   const [page] = await db.query(`WITH matched AS NOT MATERIALIZED (
-      SELECT ar.id, ar.request_type, ar.work_date, ar.created_at ${from}
+      SELECT ar.id, ar.user_id, NULLIF(BTRIM(requester_user.name), '') AS user_name,
+             ar.request_type, ar.work_date, ar.created_at ${from}
     )
     SELECT COALESCE((SELECT json_agg(p) FROM (
-      SELECT id, request_type, to_char(work_date, 'YYYY-MM-DD') AS work_date
+      SELECT id, user_id, user_name, request_type, to_char(work_date, 'YYYY-MM-DD') AS work_date
       FROM matched ORDER BY created_at DESC, id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}
     ) p), '[]'::json) AS items, (SELECT count(*)::int FROM matched) AS total`, [...params, pageSize, offset])
   return page
