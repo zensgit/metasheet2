@@ -1028,6 +1028,7 @@ watch([newDueDate, newDueTime], () => {
   createDueError.value = null
 })
 const creating = ref(false)
+let createSubmission = 0
 const createErrorVisible = ref(false)
 const createErrorInvalidTitle = ref(false)
 // Creation errors follow the current locale, including errors about the chosen people.
@@ -1597,6 +1598,7 @@ async function onCreate(): Promise<void> {
     return
   }
   creating.value = true
+  const submission = ++createSubmission
   const page = listPageToken
   const reader = peopleIdentitySwitches
   const otherAssignees = [...newAssignees.value.keys()]
@@ -1614,32 +1616,27 @@ async function onCreate(): Promise<void> {
     // Same page-moved-on guard as `onComplete`/`onReopen` below — a late org_missing here would
     // otherwise flip `orgMissingFromAction`, which the detail-page template checks FIRST (before
     // its own states). A late success still notifies the badge bus because the task was created.
-    if (!peopleIdentityHolds() || reader !== peopleIdentitySwitches) {
-      if (result.kind === 'ok') {
-        // A previous account can clear its unchanged draft only while no newer create is pending.
-        // Account switches reset people to defaults; even a failed newer submission may leave this draft.
-        if (!disposed && !creating.value
-          && newTitle.value.trim() === title
-          && newDueDate.value === dueDate
-          && newDueTime.value === dueTime
-          && newCompletionMode.value === completionMode
-          && newCreatorAssigned.value && newAssignees.value.size === 0) {
-          clearCreateForm()
-        }
-        notifyTasksChanged()
-      }
-      return
-    }
-    if (page !== listPageToken) {
-      if (result.kind === 'ok') {
-        clearCreateForm()
-        notifyTasksChanged()
-      }
-      return
-    }
+    const sameReader = peopleIdentityHolds() && reader === peopleIdentitySwitches
+    const samePage = sameReader && page === listPageToken
     if (result.kind === 'ok') {
-      clearCreateForm()
+      // Account switches reset the people fields. A newer submission owns the draft even if it fails.
+      const peopleMatch = sameReader
+        ? newCreatorAssigned.value === creatorAssigned
+          && newAssignees.value.size === otherAssignees.length
+          && otherAssignees.every((id) => newAssignees.value.has(id))
+        : newCreatorAssigned.value && newAssignees.value.size === 0
+      if (!disposed && submission === createSubmission
+        && newTitle.value.trim() === title
+        && newDueDate.value === dueDate
+        && newDueTime.value === dueTime
+        && newCompletionMode.value === completionMode
+        && peopleMatch) {
+        clearCreateForm()
+      }
       notifyTasksChanged()
+    }
+    if (!samePage) return
+    if (result.kind === 'ok') {
       // Use the submitted people, status and search, even when the new row is outside the loaded page.
       const bySearch = activeSearch.value !== '' && !titleHoldsTaskSearch(title, activeSearch.value)
       const byStatus = statusFilterHidesNewTask(currentStatus.value)
