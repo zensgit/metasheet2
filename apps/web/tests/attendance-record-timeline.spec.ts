@@ -183,7 +183,13 @@ describe('Attendance record timeline', () => {
         }
       },
     })
-    router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/attendance', component: entrypoint }] })
+    router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/attendance', component: entrypoint },
+        { path: '/approvals/attendance', name: 'approval-attendance', component: { render: () => null } },
+      ],
+    })
     await router.push('/attendance?tab=reports')
     await router.isReady()
     app = createApp({ render: () => h(RouterView) })

@@ -344,6 +344,9 @@ function group(disposition: AllowlistEntry['disposition'], reason: string, entri
 }
 
 const ALLOWLIST: AllowlistEntry[] = [
+  ...group('OUT-OF-SCOPE', 'Compare the returned request ID with the selected document before displaying details.', [
+    ['src/views/approval/AttendanceApprovalWorkspace.vue', 'if (!response.ok || !body.ok || body.data?.request?.id !== id) throw new Error()'],
+  ]),
   // ---- VALUES-FREE-FIXED: the pattern IS the fix (an ordinal/resolver-backed fallback, not a leak) ----
   // O-8 / F8-1 (approval member-surface locale): the ordinal is now locale-aware
   // (`成员 N` / `Member N`) — same values-free fix, the entry follows the line.
