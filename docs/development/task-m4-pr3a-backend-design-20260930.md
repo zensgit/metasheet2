@@ -781,7 +781,7 @@ WHERE tli.task_id = ANY($1)
 
 - query `limit`：1..100，缺省 100。`offset`：≥ 0，缺省 0。缺省值的来源要说明：裁决包里 R15 的条目行与 owner 回复模板给出的 `limit` 缺省值不一致，本件取回复模板的 100（`ASSUMPTION(task-m4): [R15]`）。理由：它等于 `/api/tasks` 与 `/pending` 现在的硬上限，M3 前端不带分页参数时拿到的行不变（§7.3）；取更小的值会让现有前端静默少看到行。取哪一个列进 §12-Q8。
 - 非整数、越界、负数、前导零、数组或对象形式的参数：422 `INVALID_LIMIT` 或 `INVALID_OFFSET`，不夹取。解析用任务 D 的 `parsePageParams`。
-- 响应 `{ items, total }`。`total` 是同一条件下不分页的行数。个人任务页和具名清单的这五个分页端点在一个只读可重复读快照中查出两者，即使 offset 越过末行也返回原有总数。清单索引（`GET /api/task-lists`）、待办页和评论列表的总数仍由另一次计数查询取得。每个后续 HTTP 请求取得新快照，跨页之间的新增、删除或重排仍可能让 offset 分页跳过或重复行，或令“加载更多”消失。
+- 响应 `{ items, total }`。`total` 是同一条件下不分页的行数。个人任务页和具名清单的这五个分页端点在一个只读可重复读快照中查出两者，即使 offset 越过末行也返回原有总数。清单索引（`GET /api/task-lists`）、个人分组摆放（`GET /api/task-groups/items`）、待办页和评论列表的总数仍由另一次计数查询取得。每个后续 HTTP 请求取得新快照，跨页之间的新增、删除或重排仍可能让 offset 分页跳过或重复行，或令“加载更多”消失。
 - 排序稳定，末位用 id 打破平局。任务行用任务 D 的 `TASK_PAGE_SORT_KEY`（`tasks.updated_at DESC, tasks.id DESC`，D9）。其余列表的排序键是 `task-list-access.ts` 里的常量：清单 `task_lists.updated_at DESC, task_lists.id DESC`；成员 `created_at, user_id`；动态 `occurred_at DESC, id DESC`；分组 `position, id`；摆放 `group_id, position, task_id`（S8：分组与摆放的 id 按字节序，`position` 在摆放里是稠密下标，`[own-51]`）。
 - cursor 不做（R15 把它再推到 P2）。
 - 降级响应（`org_missing`、`predicate_error`）**不带 `total`**，与 M2 逐字节相同（三处 `toEqual` 在钉）。

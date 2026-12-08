@@ -56,6 +56,7 @@ describe('task page snapshot rollback and observation', () => {
     expect(increment.mock.calls.filter(([name]) => name === 'db_slow_queries_total')).toEqual(
       slow ? [['db_slow_queries_total', label]] : [],
     )
+    expect(increment.mock.calls.filter(([name]) => name === 'db_query_errors_total')).toEqual([])
     expect(warn.mock.calls.filter(([message]) => message.startsWith('Slow query:') && message.endsWith(' - task-list.items'))).toEqual(
       slow ? [['Slow query: 2000ms - task-list.items']] : [],
     )
