@@ -183,3 +183,27 @@ export const CENTER_PANE_EN: Record<keyof typeof CENTER_PANE_ZH, string> = {
   reject: 'Reject',
   openFull: 'Open full details',
 }
+
+export const ATTENDANCE_TYPE_ZH = {
+  missed_check_in: '漏打上班卡',
+  missed_check_out: '漏打下班卡',
+  time_correction: '时间更正',
+  leave: '请假',
+  business_trip: '出差',
+  overtime: '加班',
+  outdoor_punch: '外勤打卡',
+  shift_swap: '换班',
+  schedule_dispatch: '调度',
+}
+
+export const ATTENDANCE_TYPE_EN: Record<keyof typeof ATTENDANCE_TYPE_ZH, string> = {
+  missed_check_in: 'Missed check-in',
+  missed_check_out: 'Missed check-out',
+  time_correction: 'Time correction',
+  leave: 'Leave',
+  business_trip: 'Business trip',
+  overtime: 'Overtime',
+  outdoor_punch: 'Outdoor punch',
+  shift_swap: 'Shift swap',
+  schedule_dispatch: 'Schedule dispatch',
+}

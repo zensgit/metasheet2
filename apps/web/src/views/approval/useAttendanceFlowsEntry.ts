@@ -2,13 +2,8 @@ import { onMounted, ref } from 'vue'
 import { apiFetch } from '../../utils/api'
 
 /**
- * Whether the viewer may open the attendance approval-flow configuration.
- *
- * The answer comes from ONE real probe of the endpoint that serves that configuration, not from any
- * session flag: `GET /api/attendance/approval-flows` is guarded server-side by `attendance:admin`
- * (platform admin, or a delegated attendance admin), so 200 means the viewer can open the admin
- * section and 403 means they cannot. A session-level admin flag would disagree with the server for
- * exactly the delegated case.
+ * Server authorization for the approval-flow configuration endpoint.
+ * The view also checks the destination's attendanceAdmin feature before showing the entry.
  *
  *   unknown  - not probed yet
  *   allowed  - 200

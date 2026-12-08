@@ -5,6 +5,7 @@
 // and `current_step` starting at 0, whereas platform-native instances count steps from 1
 // (ApprovalGraphExecutor.stepIndexForNode returns index + 1). Only attendance rows therefore get
 // the +1 conversion below; every other row keeps its raw step number.
+import { ATTENDANCE_TYPE_EN, ATTENDANCE_TYPE_ZH } from './approvalCenterLabels'
 import type { UnifiedApprovalDTO } from '../../types/approval'
 
 export const ATTENDANCE_WORKFLOW_KEY = 'attendance.request'
@@ -15,15 +16,19 @@ export function isAttendanceApprovalRow(row: UnifiedApprovalDTO): boolean {
     || row.formSnapshot?.attendanceRequestId !== undefined
 }
 
-/** The request type name the attendance plugin writes into `subject_snapshot.label`. */
-export function attendanceTypeName(row: UnifiedApprovalDTO): string {
+function attendanceTypeName(row: UnifiedApprovalDTO, isZh: boolean): string {
+  const requestType = row.subject?.requestType
+  const labels = isZh ? ATTENDANCE_TYPE_ZH : ATTENDANCE_TYPE_EN
+  if (typeof requestType === 'string' && Object.prototype.hasOwnProperty.call(labels, requestType)) {
+    return labels[requestType as keyof typeof labels]
+  }
   const label = row.subject?.label
   return typeof label === 'string' ? label.trim() : ''
 }
 
 export function attendanceTypeTagText(row: UnifiedApprovalDTO, isZh: boolean): string {
   const base = isZh ? '考勤' : 'Attendance'
-  const type = attendanceTypeName(row)
+  const type = attendanceTypeName(row, isZh)
   return type ? `${base} · ${type}` : base
 }
 

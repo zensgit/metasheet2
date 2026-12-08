@@ -1139,7 +1139,7 @@ describe('O-8 / F8-1 — approval member-surface source guard (per changed file)
     },
     { file: 'src/views/approval/MyDelegationView.vue', ternary: 2 },
     { file: 'src/views/approval/approvalCardDecisionLabels.ts', zhTable: 1 },
-    { file: 'src/views/approval/approvalCenterLabels.ts', zhTable: 3 },
+    { file: 'src/views/approval/approvalCenterLabels.ts', zhTable: 4 },
     { file: 'src/views/approval/approvalDetailLabels.ts', zhTable: 3 },
     { file: 'src/views/approval/approvalNewLabels.ts', zhTable: 1 },
     // P1: the attendance row tag / step-progress text (3 ternaries: tag prefix, raw steps, attendance steps).

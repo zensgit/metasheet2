@@ -6,7 +6,7 @@
 
 ### 1. 考勤审批流程入口（审批中心页头）
 - `apps/web/src/views/approval/useAttendanceFlowsEntry.ts`（新）：挂载时调一次 `GET /api/attendance/approval-flows?page=1&pageSize=1`（`apiFetch`，`suppressUnauthorizedRedirect: true`，不读响应体）。状态 `unknown | allowed | denied | error`：200 为 `allowed`，403 为 `denied`，其余（401、5xx、网络错）为 `error`。不读 `useAuth()` 的任何管理员标志，也不读 `hasFeature()`；组合式函数自身不重试。
-- `ApprovalCenterView.vue` 页头 `#actions` 槽，紧挨「发起审批」按钮：仅 `allowed` 时渲染 `data-testid="approval-attendance-flows-entry"` 的按钮，点击 `router.push({ name: 'attendance', query: { tab: 'admin', section: 'attendance-admin-approval-flows' } })`。路由名与 query 约定同 `router/appRoutes.ts:102-106` 与 `views/UserManagementView.vue` 的 `buildAttendanceAdminSectionLocation`。
+- `ApprovalCenterView.vue` 页头 `#actions` 槽，紧挨「发起审批」按钮：仅 `allowed` 且目标页 `attendanceAdmin` 特性可用时渲染 `data-testid="approval-attendance-flows-entry"` 的按钮，点击 `router.push({ name: 'attendance', query: { tab: 'admin', section: 'attendance-admin-approval-flows' } })`。路由名与 query 约定同 `router/appRoutes.ts:102-106` 与 `views/UserManagementView.vue` 的 `buildAttendanceAdminSectionLocation`。
 - 文案进 `approvalCenterLabels.ts` 中英两表：`attendanceFlowsEntry`（考勤审批流程 / Attendance approval flows）。`attendanceBody` 未动。
 - 依据：该接口由 `withPermission('attendance:admin', …)` 守门（`plugins/plugin-attendance/index.cjs` 的 `GET /api/attendance/approval-flows` 路由），200 等价于平台管理员或持 `attendance:admin`；会话里的平台管理员标志（`hasAdminAccess()`）看不到只被委派 `attendance:admin` 的人，两者会不一致。
 
@@ -18,7 +18,7 @@
 
 ### 3. 考勤行的类型与进度（桌面表格与手机卡片）
 - `apps/web/src/views/approval/attendanceRowDisplay.ts`（新）：`isAttendanceApprovalRow`（与原 `isAttendanceApproval` 同判据，原函数改为转调）、`attendanceTypeTagText`、`stepProgressDisplay`。
-- 类型标签：考勤行在标题旁显示「考勤 · <subject.label>」（无 label 时只显示「考勤」；英文 `Attendance · …`），`data-testid="approval-attendance-type-tag"`。`subject.label` 由考勤插件写入中心表（`subject_snapshot.label`）。桌面在 `ApprovalCenterTable.vue` 标题列，手机在 `ApprovalMobileList.vue` 元信息行。
+- 类型标签：考勤行按 `subject.requestType` 显示九类内置类型的中英文标签；未知或历史类型沿用记录的 label，两者都缺失时只显示「考勤」或 Attendance，`data-testid="approval-attendance-type-tag"`。`subject.label` 由考勤插件写入中心表（`subject_snapshot.label`）。桌面在 `ApprovalCenterTable.vue` 标题列，手机在 `ApprovalMobileList.vue` 元信息行。
 - 步数基数：考勤写中心表时 `currentStep: 0`（`plugins/plugin-attendance/index.cjs` 的 `upsertAttendanceApprovalInstance` 载荷，约 24773 行），平台引擎的 `current_step` 来自 `ApprovalGraphExecutor.stepIndexForNode`（`index + 1`，约 1848-1850 行），即从 1 起。因此只对考勤行显示 `currentStep + 1`；平台行一字不变（含 0 仍显示 0）。考勤插件写中心表时总步数下限为 1（`plugins/plugin-attendance/index.cjs`），无流程的申请在列表里显示「第 1/1 步」，列表不另作区分；`totalSteps <= 0` 的考勤行造不出来，输出与平台行相同（不 +1）。手机卡片原本没有步数展示，本片没有新增。
 - `ApprovalCenterTable.vue` 的 `stepProgressText` 移入 helper；`tests/templateCenterI18n.spec.ts` 里该文件的 ternary 钉数 2 改为 1，并为新 helper 登记 `ternary: 3`，条目按路径排序放在 `approvalNewLabels.ts` 之后。
 
@@ -28,9 +28,18 @@
 
 ## 已知限制
 - 无流程的考勤申请：考勤插件写中心表时总步数下限为 1（`plugins/plugin-attendance/index.cjs` 的 `flowSteps.length > 0 ? flowSteps.length : 1` 及两处 upsert），这类申请在列表里显示「第 1/1 步」，列表不另作区分。
-- 类型名取自考勤插件写入的 `subject.label`（中文类型名），英文界面下标签是 `Attendance · <该名>`，不翻译。
 - 页签与待办徽标的计数不跟「考勤」筛选：计数路由只收 `sourceSystem`（`routes/approvals.ts` 的待办计数处），仍是全量。
 - 嵌入审批流编辑器不在本片；入口只是跳转到考勤管理台审批流分区。落地要求目标用户有 `attendanceAdmin` 特性，否则考勤页会把 tab 改回概览。
 - 考勤专注模式下 `/approvals` 被路由守卫拦走，入口不会出现；PLM 工作台专注下可达，显隐仍取决于探测。
 - 探测请求经 `apiFetch` 发出，传输层对幂等 GET 在网络错误时有自带的退避重试（最多 2 次，与本组合式函数无关）；探测期间入口不显示。
 - 平台行的步数显示、点行跳考勤页、批量/内联操作排除考勤行、入口卡与 `attendanceBody` 均未改。
+
+## 12 月 7 日入口修订验收
+
+主干基线 `396b652651`，叠加 #7109 的 `e3a9750cfe`。修订前用两条断言分别复现功能关闭时误显入口、英文标签出现中文。修订后入口、审批中心、目标页、API 和双语五份 Vitest 规格通过 213 项。Chromium 通过两组委派管理员验收，接口使用合成响应，覆盖功能关闭时隐藏入口以及开启时从真实审批中心路由点进可编辑的流程名称。浏览器规格由现有 approval-browser-verify 工作流运行。
+
+```sh
+cd apps/web
+pnpm exec vitest run tests/{approval-center-attendance-entry,approvalApiErrorSurfacing,templateCenterI18n,attendance-experience-entrypoints,approval-center}.spec.ts
+pnpm exec playwright test --config playwright.approval-verification.config.ts approval-attendance-flows-entry
+```

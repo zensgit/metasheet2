@@ -25,6 +25,22 @@ vi.mock('../src/utils/api', async () => {
 })
 
 // The session's platform-admin flag, controllable per test. The entry must NOT follow it.
+const canOpenAttendanceAdmin = ref(true)
+vi.mock('../src/stores/featureFlags', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/stores/featureFlags')>()
+  return {
+    ...actual,
+    useFeatureFlags: () => {
+      const flags = actual.useFeatureFlags()
+      return {
+        ...flags,
+        hasFeature: (key: Parameters<typeof flags.hasFeature>[0]) =>
+          key === 'attendanceAdmin' ? canOpenAttendanceAdmin.value : flags.hasFeature(key),
+      }
+    },
+  }
+})
+
 let sessionIsPlatformAdmin = false
 vi.mock('../src/composables/useAuth', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('../src/composables/useAuth')
@@ -513,6 +529,7 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
     exportApprovalsCsvSpy.mockReset()
     apiFetchSpy.mockReset()
     probeAnswers(403)
+    canOpenAttendanceAdmin.value = true
     sessionIsPlatformAdmin = false
     mockRoute.name = 'approval-list'
     mockRoute.query = {}
@@ -587,6 +604,13 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
       const entry = container!.querySelector(ENTRY)
       expect(entry).toBeTruthy()
       expect(entry!.textContent?.trim()).toBe('考勤审批流程')
+    })
+
+    it('hides the entry when the endpoint allows access but the destination is disabled', async () => {
+      canOpenAttendanceAdmin.value = false
+      probeAnswers(200)
+      await mountView()
+      expect(container!.querySelector(ENTRY)).toBeNull()
     })
 
     it('403 hides the entry', async () => {
@@ -798,10 +822,21 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
 
     it('English locale: Step 1/2 and the Attendance · tag', async () => {
       useLocale().setLocale('en')
-      mockPendingApprovals.value = [attendanceRow()]
+      mockPendingApprovals.value = [attendanceRow({
+        subject: { requestType: 'leave', label: '请假' },
+      })]
       await mountView()
       expect(rowEl('apv_att').querySelector('.approval-center__wait-progress')?.textContent?.trim()).toBe('Step 1/2')
-      expect(rowEl('apv_att').querySelector('[data-testid="approval-attendance-type-tag"]')?.textContent?.trim()).toBe('Attendance · 请假')
+      expect(rowEl('apv_att').querySelector('[data-testid="approval-attendance-type-tag"]')?.textContent?.trim()).toBe('Attendance · Leave')
+    })
+
+    it('preserves the stored label for an unknown request type', async () => {
+      useLocale().setLocale('en')
+      mockPendingApprovals.value = [attendanceRow({
+        subject: { requestType: 'custom', label: 'Custom request' },
+      })]
+      await mountView()
+      expect(rowEl('apv_att').querySelector('[data-testid="approval-attendance-type-tag"]')?.textContent?.trim()).toBe('Attendance · Custom request')
     })
 
     it('row click on an attendance row still goes to the attendance page', async () => {

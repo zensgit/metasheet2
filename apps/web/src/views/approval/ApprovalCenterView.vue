@@ -27,11 +27,8 @@
         >
           {{ t.create }}
         </el-button>
-        <!-- P1 (考勤审批入口并入审批中心): shown only when a real probe of the attendance
-             approval-flow endpoint answered 200 (see useAttendanceFlowsEntry.ts). A jump to the
-             attendance admin approval-flow section; the editor is not embedded here. -->
         <el-button
-          v-if="attendanceFlowsState === 'allowed'"
+          v-if="hasFeature('attendanceAdmin') && attendanceFlowsState === 'allowed'"
           class="approval-center__attendance-flows-button"
           data-testid="approval-attendance-flows-entry"
           @click="openAttendanceFlows"
