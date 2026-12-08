@@ -168,6 +168,7 @@ attendance-server-clock-view.spec.ts
 attendance-server-clock.spec.ts
 attendanceAdminEndpointCompatibility
 attendanceAdminGuide.spec.ts
+attendanceApprovalRequestDetails
 attendanceAudienceChipField.spec.ts
 attendanceBusinessTripRequestCard
 attendanceCapabilityUnavailable
@@ -190,6 +191,7 @@ attendanceRequestDecisionTime
 attendanceRequestReviewEntitlement
 attendanceRequestTimezoneIntegration
 AttendanceScheduledFeatureStatus
+attendanceSchedulingOperations
 attendanceShellSections.spec.ts
 attendanceTimezonePolicyPanel
 attendanceTimezoneTarget

@@ -1647,8 +1647,6 @@ exec npx vitest run \
   approval-canvas-viewport \
   approval-center \
   approval-center-attendance-entry \
-  attendanceApprovalRequestDetails \
-  attendanceSchedulingOperations \
   approval-center-detail-pane-controller \
   approval-center-master-detail \
   approval-center-notify-badges \
@@ -1748,6 +1746,7 @@ exec npx vitest run \
   attendance-server-clock.spec.ts \
   attendanceAdminEndpointCompatibility \
   attendanceAdminGuide.spec.ts \
+  attendanceApprovalRequestDetails \
   attendanceAudienceChipField.spec.ts \
   attendanceBusinessTripRequestCard \
   attendanceCapabilityUnavailable \
@@ -1770,6 +1769,7 @@ exec npx vitest run \
   attendanceRequestReviewEntitlement \
   attendanceRequestTimezoneIntegration \
   AttendanceScheduledFeatureStatus \
+  attendanceSchedulingOperations \
   attendanceShellSections.spec.ts \
   attendanceTimezonePolicyPanel \
   attendanceTimezoneTarget \
