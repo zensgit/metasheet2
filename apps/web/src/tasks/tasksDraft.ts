@@ -269,7 +269,7 @@ export function checkTaskDates(draft: Pick<TaskDraft, TaskDateField>): TaskDates
 
 // RULED(2026-10-07): [R03] — the patch is the key-by-key difference between the draft and the
 // server's values.
-// ASSUMPTION(task-m4-fe): [own-06] (PR-3a) — `remindAt` is never derived from a date change.
+// Leave automatic reminder changes to the server, which has the creator's current settings.
 /**
  * The keys of `draft` that differ from `initDraft(current)` (both in the canonical form, so
  * `'10:00:00'` against `'10:00'`, a `null` description against `''` and a `null` zone against `''`
@@ -305,7 +305,9 @@ export function buildTaskPatch(current: TaskDraftSource, draft: TaskDraft): Task
   const zoneChanged = draft.timeZone !== base.timeZone
   if ((touchedDates && hasDate) || zoneChanged) patch.timeZone = draft.timeZone === '' ? null : draft.timeZone
 
-  if (draft.remindTouched && draft.remindAt !== base.remindAt) patch.remindAt = draft.remindAt
+  // Re-selecting the old reminder during a deadline edit is an explicit override.
+  const deadlineChanged = 'dueDate' in patch || 'dueTime' in patch || (dueDate !== null && zoneChanged)
+  if (draft.remindTouched && (draft.remindAt !== base.remindAt || deadlineChanged)) patch.remindAt = draft.remindAt
 
   return Object.keys(patch).length === 0 ? null : patch
 }

@@ -577,6 +577,7 @@ describe('FE-4 editor — request bodies', () => {
   it('a zone change alone carries only the zone', async () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'time-zone', 'Asia/Tokyo')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('与默认时间一致的提醒会随截止日期调整')
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"timeZone":"Asia/Tokyo"}'])
   })
@@ -635,19 +636,34 @@ describe('FE-4 editor — request bodies', () => {
     expect(patchBodies()).toEqual([`{"expectedVersion":3,"remindAt":"${sent}"}`])
   })
 
-  it('the reminder enters a body only when touched; a changed due date shows that it does not follow', async () => {
+  it('the reminder enters a body only when touched; a changed due date explains when the reminder follows', async () => {
+    let reads = 0
+    const remindAt = '2031-03-20T01:30:00.000Z'
+    h_.patchReply.mockImplementation(() => jsonResponse(200, { id: 't1', version: 4, remindAt }))
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1 ? {} : { version: 4, dueDate: '2031-03-20', remindAt })))
     const el = await mountAt('/tasks/t1')
     expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
     await changeTo(el, 'due-date', '2031-03-20')
-    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('提醒时刻不会自动跟随截止日期')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('与默认时间一致的提醒会随截止日期调整')
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-20","timeZone":"Asia/Shanghai"}'])
+    expect(control(el, 'remind-at-input').value).toBe(localInput(remindAt))
+    expect(reads).toBe(2)
   })
 
   it('a change of the due time alone shows that note too', async () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-time', '11:00')
-    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('提醒时刻不会自动跟随截止日期')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('与默认时间一致的提醒会随截止日期调整')
+  })
+
+  it('a reselected reminder enters the same request as a changed deadline, even at its previous instant', async () => {
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await changeTo(el, 'remind-at-input', localInput('2031-03-15T01:30:00.000Z'))
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+    await save(el)
+    expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-20","timeZone":"Asia/Shanghai","remindAt":"2031-03-15T01:30:00.000Z"}'])
   })
 
   it('touching the reminder hides that note', async () => {
@@ -1021,7 +1037,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"title":"Mine"}', '{"expectedVersion":4,"title":"Mine"}'])
   })
 
-  it('[fe-19] after that reload the reminder counts as untouched again: a due-date change shows that it does not follow', async () => {
+  it('[fe-19] after that reload the reminder counts as untouched again: a due-date change explains when the reminder follows', async () => {
     conflictOnce(4)
     let reads = 0
     h_.detailReply.mockImplementation(() => {
@@ -1034,7 +1050,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     await save(el)
     must(el, 'tasks-detail-editor-conflict')
     await changeTo(el, 'due-date', '2031-03-20')
-    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('提醒时刻不会自动跟随截止日期')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('与默认时间一致的提醒会随截止日期调整')
   })
 
   it("[fe-19] across two reloads: a reload after the 409 rebases on the 409 reload, so the first reload's values never count as the viewer's", async () => {

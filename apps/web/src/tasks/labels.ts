@@ -219,8 +219,7 @@ export const TASKS_ZH = {
   editorReminderNone: '不提醒',
   editorReminderAt: '指定时刻',
   editorReminderTimeLabel: '提醒时刻',
-  // ASSUMPTION(task-m4-fe): [own-06] (PR-3a) — a PATCH never derives the reminder from the due date.
-  editorReminderNotFollowing: '提醒时刻不会自动跟随截止日期',
+  editorReminderFollowsDefault: '与默认时间一致的提醒会随截止日期调整',
   editorDiscard: '放弃我的修改',
   editorServerUpdated: '服务端已更新；你未保存的修改仍保留',
   // `VERSION_CONFLICT` without a usable `currentVersion` in the 409 body; with one, the
@@ -598,7 +597,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   editorReminderNone: 'No reminder',
   editorReminderAt: 'At a set time',
   editorReminderTimeLabel: 'Reminder time',
-  editorReminderNotFollowing: 'The reminder time does not follow the due date automatically',
+  editorReminderFollowsDefault: 'A reminder that matches the default follows the due date',
   editorDiscard: 'Discard my changes',
   editorServerUpdated: 'The task was updated on the server; your unsaved changes are kept',
   versionConflictUnknown: 'This task was changed by someone else. The latest content has been loaded; please review it before saving.',

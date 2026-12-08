@@ -13,7 +13,7 @@
  * eight takes a signal collector and publishes it.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, posix, relative } from 'node:path'
+import { join, posix, relative, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildAuthenticatedUserRoom } from '../../src/services/CollabService'
 import { resetTaskCountsBroadcasterForTests, setTaskCountsBroadcaster } from '../../src/services/task-counts-realtime'
@@ -363,7 +363,7 @@ describe('tasks:counts-updated touchpoints (M4 PR-3c)', () => {
   ] as const)('patchTask: an edit of %s alone commits and sends nothing ([own-3c-03])', async (_label, body) => {
     respondWith({ createdBy: C, assignees: [{ userId: A }], followers: [F], timeZone: 'Asia/Shanghai' })
     // A real write: the version comes from the UPDATE (the mock answers 2), not the no-op's 1.
-    await expect(patchTask({ orgId: ORG, actorId: C, taskId: TASK, body: { expectedVersion: 1, ...body } })).resolves.toEqual({ id: TASK, version: 2 })
+    await expect(patchTask({ orgId: ORG, actorId: C, taskId: TASK, body: { expectedVersion: 1, ...body } })).resolves.toEqual({ id: TASK, version: 2, remindAt: null })
     expect(state.log).toContain('COMMIT')
     expect(emitted()).toEqual([])
   })
@@ -620,7 +620,7 @@ describe('census of the pending-predicate writers (design §2.3)', () => {
     expect(files.length).toBeGreaterThan(100)
     const writers = files
       .filter((path) => inputWriters(readFileSync(path, 'utf8')).length > 0)
-      .map((path) => relative(SRC_DIR, path))
+      .map((path) => relative(SRC_DIR, path).split(sep).join('/'))
       .sort()
     expect(writers).toEqual(['services/task-patch.ts', 'services/task-records.ts', 'services/task-structure.ts'])
   })
