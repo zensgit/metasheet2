@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, provide, ref, type App as VueApp } from 'vue'
 import { useAuth } from '../src/composables/useAuth'
@@ -126,7 +127,7 @@ describe('ApprovalTemplateGroupsPanel — acceptance J (design lock v2.13 §4)',
     const select = el.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
     select.value = 'org-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await settle(6)
+    await vi.waitFor(() => expect(el.textContent).toContain('Ops'))
 
     expect(createAttempts).toBe(2)
     expect(el.querySelector('[data-testid="session-org-switcher"]')).toBeNull()
@@ -168,7 +169,7 @@ describe('ApprovalTemplateGroupsPanel — acceptance J (design lock v2.13 §4)',
     const select = el.querySelector('select[name="sessionOrgId"]') as HTMLSelectElement
     select.value = 'org-b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await settle(6)
+    await vi.waitFor(() => expect(el.textContent).toContain('Legal'))
 
     expect(listAttempts).toBe(2)
     expect(el.querySelector('[data-testid="session-org-switcher"]')).toBeNull()

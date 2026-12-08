@@ -13,6 +13,7 @@
  * was handled.
  */
 /* eslint-disable vue/one-component-per-file -- Tests mount isolated apps with local page stubs. */
+import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -289,9 +290,9 @@ describe('the enterprise switcher in the application shell', () => {
     await click(root, '[data-org-id="second"]')
     expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/org-profiles/mine'])
     await click(document, '[data-testid="org-chip-confirm-switch"]')
-    expect(fetch).toHaveBeenCalledWith('/api/auth/session-org', expect.objectContaining({
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/auth/session-org', expect.objectContaining({
       method: 'POST', body: JSON.stringify({ orgId: 'second' }),
-    }))
+    })))
     expect(root.querySelector('[data-testid="org-chip-trigger"]')?.textContent).toContain('First')
     await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('切换企业失败'))
     expect(reload).not.toHaveBeenCalled()

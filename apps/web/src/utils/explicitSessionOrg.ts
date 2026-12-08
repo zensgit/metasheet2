@@ -7,6 +7,70 @@ const INVALID_SESSION = 'SESSION_ORG_REAUTH_REQUIRED'
 type ExplicitSession = { token: string; actor: string; tenantId: string; exp: number; epoch: string }
 type SessionChange = { previous: string | null; epoch: string }
 
+// All tabs reserve and publish through this store. Only a random intent ID is
+// persisted. Each readwrite transaction ends before any network I/O.
+const INTENT_STORE = 'switches'
+const CURRENT_INTENT = 'latest'
+
+function withSwitchIntent(update: (store: IDBObjectStore, latest: unknown) => boolean): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('metasheet.sessionOrgSwitch', 1)
+    let blocked = false
+    open.onupgradeneeded = () => open.result.createObjectStore(INTENT_STORE)
+    open.onerror = () => reject(open.error)
+    open.onblocked = () => {
+      blocked = true
+      reject(new Error('SESSION_ORG_SWITCH_UNAVAILABLE'))
+    }
+    open.onsuccess = () => {
+      const db = open.result
+      try {
+        if (blocked) return
+        // A competing tab cannot reserve a new intent between this read and
+        // the synchronous session write performed by the winning callback.
+        const tx = db.transaction(INTENT_STORE, 'readwrite')
+        const store = tx.objectStore(INTENT_STORE)
+        const read = store.get(CURRENT_INTENT)
+        let result = false
+        tx.oncomplete = () => resolve(result)
+        tx.onabort = () => reject(tx.error ?? new Error('SESSION_ORG_SWITCH_UNAVAILABLE'))
+        read.onsuccess = () => {
+          try { result = update(store, read.result) } catch { tx.abort() }
+        }
+      } catch (err) {
+        reject(err)
+      } finally {
+        db.close() // Outstanding transactions finish before the connection closes.
+      }
+    }
+  })
+}
+
+export async function reserveSessionOrgSwitch(isCurrent: () => boolean): Promise<string | null> {
+  const id = randomUuid()
+  const reserved = await withSwitchIntent((store) => {
+    if (!isCurrent()) return false
+    store.put(id, CURRENT_INTENT)
+    return true
+  })
+  return reserved ? id : null
+}
+
+export async function finishSessionOrgSwitch(id: string, publish: () => boolean): Promise<boolean> {
+  let published = false
+  try {
+    return await withSwitchIntent((_store, latest) => {
+      published = latest === id && publish()
+      return published
+    })
+  } catch (err) {
+    // Publication changes localStorage while this transaction holds the lock.
+    // A subsequent IndexedDB abort cannot undo an already installed session.
+    if (published) return true
+    throw err
+  }
+}
+
 // Origin-shared current-session metadata, never a login preference or grant.
 // No auth/API imports: the principal module supplies its existing payload parser.
 export function readExplicitSession(token: string | null, payload: Record<string, unknown> | null): ExplicitSession | null {

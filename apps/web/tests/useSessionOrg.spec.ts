@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto'
 import { effectScope, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseJwtPayload, readAuthSessionSignature } from '../src/composables/authPrincipal'
@@ -16,9 +17,19 @@ vi.mock('../src/utils/api', () => ({
   getApiBase: () => '',
 }))
 
-const jwt = (org: string) => `header.${btoa(JSON.stringify({ userId: 'actor', tenantId: org, exp: Math.floor(Date.now() / 1000) + 60 }))}.signature`
+let tokenExpiry: number
+const jwt = (org: string) => `header.${btoa(JSON.stringify({ userId: 'actor', tenantId: org, exp: tokenExpiry }))}.signature`
 const response = (data: unknown, ok = true) => ({ ok, json: async () => ({ success: ok, data }) })
 let scopes: ReturnType<typeof effectScope>[] = []
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+async function waitForSwitchPost(orgId: string) {
+  await vi.waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/auth/session-org',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ orgId }) })))
+}
 function session() {
   const scope = effectScope()
   scopes.push(scope)
@@ -29,6 +40,7 @@ describe('explicit session organization', () => {
   beforeEach(() => {
     localStorage.clear()
     mocks.apiFetch.mockReset()
+    tokenExpiry = Math.floor(Date.now() / 1000) + 60
     useAuth().setToken(jwt('org-a'))
   })
   afterEach(() => { scopes.forEach(scope => scope.stop()); scopes = [] })
@@ -55,6 +67,7 @@ describe('explicit session organization', () => {
     mocks.apiFetch.mockImplementation(() => new Promise(done => { resolve = done }))
     const state = session()
     const pending = state.switchSessionOrg('org-b')
+    await waitForSwitchPost('org-b')
     useAuth().setToken(jwt('org-c'))
     resolve(response({ token: jwt('org-b'), currentOrgId: 'org-b', user: { id: 'actor' } }))
     expect(await pending).toBe(false)
@@ -67,6 +80,7 @@ describe('explicit session organization', () => {
     mocks.apiFetch.mockImplementation(() => new Promise(done => { resolve = done }))
     const state = session()
     const pending = state.switchSessionOrg('org-b')
+    await waitForSwitchPost('org-b')
     useAuth().setToken(jwt('org-a'))
     resolve(response({ token: jwt('org-b'), currentOrgId: 'org-b', user: { id: 'actor' } }))
     expect(await pending).toBe(false)
@@ -79,6 +93,7 @@ describe('explicit session organization', () => {
     const state = session()
     const pending = state.switchSessionOrg('org-b')
     expect(await state.switchSessionOrg('org-c')).toBe(false)
+    await waitForSwitchPost('org-b')
     resolve(response(null, false))
     expect(await pending).toBe(false)
     expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
@@ -90,11 +105,139 @@ describe('explicit session organization', () => {
     mocks.apiFetch.mockImplementation(() => new Promise(done => { resolve = done }))
     const state = session()
     const pending = state.loadSessionOrgs()
+    await vi.waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledTimes(1))
     useAuth().setToken(jwt('org-b'))
     resolve(response({ orgs: ['org-a'], currentOrgId: 'org-a' }))
     await pending
     expect(state.orgs.value).toEqual([])
     expect(state.currentOrgId.value).toBeNull()
+  })
+
+  it('does not request memberships while the explicit session is changing', async () => {
+    const state = session()
+    expect(beginExplicitSessionOrgChange(jwt('org-a'))).not.toBeNull()
+    await state.loadSessionOrgs()
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+    expect(state.orgs.value).toEqual([])
+    expect(state.loading.value).toBe(false)
+  })
+
+  it('discards memberships read before the same token acquired a new session epoch', async () => {
+    const state = session()
+    const token = jwt('org-a')
+    expect(useAuth().setExplicitSessionOrg(token, 'org-a', token)).toBe(true)
+    const replied = deferred<ReturnType<typeof response>>()
+    mocks.apiFetch.mockReturnValueOnce(replied.promise)
+    const pending = state.loadSessionOrgs()
+    await vi.waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/auth/session-orgs',
+      expect.objectContaining({ suppressUnauthorizedRedirect: true })))
+    const change = beginExplicitSessionOrgChange(token)!
+    expect(installExplicitSessionOrg(token, 'org-a', parseJwtPayload(token)!, change)).toBe(true)
+    replied.resolve(response({ orgs: ['org-a', 'org-b'], currentOrgId: 'org-a' }))
+    await pending
+    expect(state.orgs.value).toEqual([])
+    expect(state.currentOrgId.value).toBeNull()
+    expect(state.errorMessage.value).toBe('')
+  })
+
+  it.each([
+    { firstReply: 'earlier', earlierAccepted: true, laterAccepted: true },
+    { firstReply: 'later', earlierAccepted: true, laterAccepted: true },
+    { firstReply: 'earlier', earlierAccepted: true, laterAccepted: false },
+    { firstReply: 'later', earlierAccepted: true, laterAccepted: false },
+    { firstReply: 'earlier', earlierAccepted: false, laterAccepted: true },
+    { firstReply: 'later', earlierAccepted: false, laterAccepted: false },
+  ])('only publishes the latest selection ($firstReply replies first, earlier=$earlierAccepted, later=$laterAccepted)', async ({ firstReply, earlierAccepted, laterAccepted }) => {
+    const earlier = session()
+    const later = session()
+    const original = useAuth().getToken()
+    const b = deferred<ReturnType<typeof response>>()
+    const c = deferred<ReturnType<typeof response>>()
+    mocks.apiFetch.mockReturnValueOnce(b.promise).mockReturnValueOnce(c.promise)
+    const pendingB = earlier.switchSessionOrg('org-b')
+    await waitForSwitchPost('org-b')
+    const pendingC = later.switchSessionOrg('org-c')
+    await waitForSwitchPost('org-c')
+
+    async function completeEarlier() {
+      b.resolve(earlierAccepted ? response({ currentOrgId: 'org-b', token: jwt('org-b') }) : response(null, false))
+      expect(await pendingB).toBe(false)
+      expect(earlier.currentOrgId.value).toBeNull()
+      expect(earlier.errorMessage.value).toBe('')
+    }
+    async function completeLater() {
+      c.resolve(laterAccepted ? response({ currentOrgId: 'org-c', token: jwt('org-c') }) : response(null, false))
+      expect(await pendingC).toBe(laterAccepted)
+    }
+    if (firstReply === 'earlier') {
+      await completeEarlier()
+      expect(useAuth().getToken()).toBe(original)
+      await completeLater()
+    } else {
+      await completeLater()
+      await completeEarlier()
+    }
+    expect(useAuth().getToken()).toBe(laterAccepted ? jwt('org-c') : original)
+    expect(later.currentOrgId.value).toBe(laterAccepted ? 'org-c' : null)
+    expect(later.errorMessage.value).toBe(laterAccepted ? '' : 'SESSION_ORG_SWITCH_REFUSED')
+  })
+
+  it.each(['before POST', 'before publication'])('preserves the current session when shared intent storage is unavailable %s', async (when) => {
+    const state = session()
+    const original = readAuthSessionSignature()
+    const replied = deferred<ReturnType<typeof response>>()
+    mocks.apiFetch.mockReturnValueOnce(replied.promise)
+    const inFlight = when === 'before publication' ? state.switchSessionOrg('org-b') : null
+    if (inFlight) await waitForSwitchPost('org-b')
+    const unavailable = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(() => {
+      throw new DOMException('Synthetic storage refusal', 'InvalidStateError')
+    })
+    try {
+      const pending = inFlight ?? state.switchSessionOrg('org-b')
+      replied.resolve(response({ currentOrgId: 'org-b', token: jwt('org-b') }))
+      expect(await pending).toBe(false)
+      expect(mocks.apiFetch).toHaveBeenCalledTimes(inFlight ? 1 : 0)
+      expect(readAuthSessionSignature()).toBe(original)
+      expect(state.currentOrgId.value).toBeNull()
+    } finally {
+      unavailable.mockRestore()
+    }
+  })
+
+  it.each(['after reservation write', 'before publication read', 'after session publication'])('reports the actual session when the intent transaction aborts %s', async (when) => {
+    const state = session()
+    const replied = deferred<ReturnType<typeof response>>()
+    mocks.apiFetch.mockReturnValueOnce(replied.promise)
+    const inFlight = when === 'after reservation write' ? null : state.switchSessionOrg('org-b')
+    if (inFlight) await waitForSwitchPost('org-b')
+    const originalGet = IDBObjectStore.prototype.get
+    const aborted = deferred<void>()
+    let orgAtAbort: string | null = null
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, key) {
+      const read = originalGet.call(this, key)
+      const tx = this.transaction
+      tx.addEventListener('abort', () => aborted.resolve(), { once: true })
+      const abort = () => {
+        orgAtAbort = state.currentOrgId.value
+        tx.abort()
+      }
+      if (when === 'before publication read') abort()
+      else read.addEventListener('success', () => queueMicrotask(abort), { once: true })
+      return read
+    })
+    try {
+      const switching = inFlight ?? state.switchSessionOrg('org-b')
+      replied.resolve(response({ currentOrgId: 'org-b', token: jwt('org-b') }))
+      const reported = await switching
+      await aborted.promise
+      const published = when === 'after session publication'
+      expect(mocks.apiFetch).toHaveBeenCalledTimes(inFlight ? 1 : 0)
+      expect(orgAtAbort).toBe(published ? 'org-b' : null)
+      expect(useAuth().getToken()).toBe(jwt(published ? 'org-b' : 'org-a'))
+      expect(reported).toBe(published)
+    } finally {
+      get.mockRestore()
+    }
   })
 })
 
@@ -112,12 +255,6 @@ describe('shell session organization switcher', () => {
 
   function flushPromises(): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, 0))
-  }
-
-  function deferred<T>() {
-    let resolve!: (value: T) => void
-    const promise = new Promise<T>((done) => { resolve = done })
-    return { promise, resolve }
   }
 
   let scope: ReturnType<typeof effectScope>
@@ -298,6 +435,7 @@ describe('shell session organization switcher', () => {
     const switchResult = state.requestSwitch('org-b')
     expect(state.switching.value).toBe(true)
     await state.requestSwitch('org-b')
+    await waitForSwitchPost('org-b')
     expect(mocks.apiFetch.mock.calls.slice(1)).toEqual([[switchPath, {
       method: 'POST', body: JSON.stringify({ orgId: 'org-b' }), suppressUnauthorizedRedirect: true,
     }]])
@@ -349,6 +487,7 @@ describe('shell session organization switcher', () => {
     const state = mount()
     await flushPromises()
     const done = state.requestSwitch('org-b')
+    await waitForSwitchPost('org-b')
     useAuth().setToken(jwt('member-b', 'org-b'))
     await flushPromises()
     expect(state.items.value).toEqual([second])
@@ -368,6 +507,7 @@ describe('shell session organization switcher', () => {
     const state = mount()
     await flushPromises()
     const done = state.requestSwitch('org-b')
+    await waitForSwitchPost('org-b')
 
     const change = beginExplicitSessionOrgChange(token)!
     if (markerState === 'ready') expect(installExplicitSessionOrg(token, 'org-a', parseJwtPayload(token)!, change)).toBe(true)
@@ -411,6 +551,7 @@ describe('shell session organization switcher', () => {
     await flushPromises()
     const originalSession = readAuthSessionSignature()
     const done = state.requestSwitch('org-b')
+    await waitForSwitchPost('org-b')
     scope.stop()
     pending.resolve(response({ success: true, data: { currentOrgId: 'org-b', token: jwt('member-a', 'org-b') } }))
     await done

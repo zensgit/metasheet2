@@ -39,7 +39,7 @@ function parseProfiles(body: unknown): OrgProfiles | null {
 }
 
 export function useShellOrgSwitcher(enabled: Readonly<Ref<boolean>>, routePath?: () => string) {
-  const { switchSessionOrg } = useSessionOrg()
+  const { switchSessionOrg, errorMessage: sessionSwitchError } = useSessionOrg()
   const { isZh } = useLocale()
   const profiles = shallowRef<OrgProfiles | null>(null)
   const items = computed(() => profiles.value?.items ?? [])
@@ -130,20 +130,21 @@ export function useShellOrgSwitcher(enabled: Readonly<Ref<boolean>>, routePath?:
     pendingOrgId.value = orgId
     failed.value = false
     let acceptedSession: string | null = null
+    let refused = false
     try {
       if (await switchSessionOrg(orgId)) {
         const signature = readAuthSessionSignature()
         if (signature !== 'invalid' && explicitSessionOrg(readStoredToken()) === orgId) acceptedSession = signature
-      }
+      } else refused = Boolean(sessionSwitchError.value)
     } catch {
-      // The switch helper normally returns false for refusals. A rejection has the same UI.
+      refused = true
     } finally {
       pendingOrgId.value = null
     }
     if (disposed) return
     const currentSession = readAuthSessionSignature()
     if (acceptedSession === currentSession) shellOrgSwitcherPage.reload()
-    else if (started === generation && startedSession === currentSession) failed.value = true
+    else if (started === generation && startedSession === currentSession) failed.value = refused
     else if (deferredRead || session !== currentSession) void loadProfiles()
   }
 
