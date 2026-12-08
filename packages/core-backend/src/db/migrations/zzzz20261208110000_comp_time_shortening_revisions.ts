@@ -16,6 +16,10 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     ADD CONSTRAINT acs_revision_content CHECK (revision_kind IS NULL OR
       (request_id IS NOT NULL AND document_id=request_id::text AND content_snapshot IS NOT NULL AND source_fingerprint IS NOT NULL)),
     ADD CONSTRAINT acs_revision_effective CHECK (NOT is_effective OR status='applied'),
+    ADD CONSTRAINT acs_revision_shape CHECK (revision_kind IS NULL OR
+      (source_fingerprint ~ '^[a-f0-9]{64}$' AND fingerprint ~ '^[a-f0-9]{64}$' AND
+       ((revision_kind='baseline' AND source_revision_id IS NULL AND round_id IS NULL)
+        OR (revision_kind='comp_time_shortening' AND source_revision_id IS NOT NULL AND round_id IS NOT NULL)))),
     ADD CONSTRAINT acs_revision_org_document_id UNIQUE (org_id,document_id,id),
     ADD CONSTRAINT acs_revision_source FOREIGN KEY (org_id,document_id,source_revision_id)
       REFERENCES attendance_document_revisions(org_id,document_id,id)`.execute(db)
@@ -73,12 +77,20 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       JOIN attendance_leave_balances b ON b.id=e.balance_id AND b.org_id=e.org_id
         AND b.user_id=e.user_id AND b.leave_type_code='comp_time'
       WHERE rev.id=NEW.revision_id AND rev.org_id=NEW.org_id AND rev.request_id=NEW.request_id
-        AND rev.revision_kind='comp_time_shortening')
+        AND rev.revision_kind='comp_time_shortening'
+        AND NEW.returned_minutes+NEW.expired_minutes+COALESCE((
+          SELECT sum(existing.returned_minutes+existing.expired_minutes)
+          FROM attendance_comp_time_shortening_receipts existing
+          WHERE existing.deduction_event_id=e.id),0)<=-e.delta_minutes)
     THEN RAISE EXCEPTION 'COMP_TIME_SHORTENING_RECEIPT_BINDING_INVALID'; END IF;
     RETURN NEW;
   END $$`.execute(db)
   await sql`CREATE TRIGGER acs_receipt_binding BEFORE INSERT OR UPDATE OR DELETE ON attendance_comp_time_shortening_receipts
     FOR EACH ROW EXECUTE FUNCTION acs_receipt_binding()`.execute(db)
+  await sql`CREATE FUNCTION acs_commands_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN RAISE EXCEPTION 'COMP_TIME_SHORTENING_COMMAND_IMMUTABLE'; END $$`.execute(db)
+  await sql`CREATE TRIGGER acs_commands_immutable BEFORE UPDATE OR DELETE ON attendance_comp_time_shortening_commands
+    FOR EACH ROW EXECUTE FUNCTION acs_commands_immutable()`.execute(db)
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {
@@ -96,13 +108,14 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`DROP TABLE attendance_comp_time_shortening_receipts`.execute(db)
   await sql`DROP FUNCTION acs_receipt_binding()`.execute(db)
   await sql`DROP TABLE attendance_comp_time_shortening_commands`.execute(db)
+  await sql`DROP FUNCTION acs_commands_immutable()`.execute(db)
   await sql`DROP INDEX acs_revision_effective`.execute(db)
   await sql`DROP INDEX acs_revision_baseline`.execute(db)
   await sql`DROP INDEX acs_revision_round`.execute(db)
   await sql`DROP INDEX acs_revision_pending`.execute(db)
   await sql`ALTER TABLE attendance_document_revisions
     DROP CONSTRAINT acs_revision_source, DROP CONSTRAINT acs_revision_org_document_id,
-    DROP CONSTRAINT acs_revision_effective, DROP CONSTRAINT acs_revision_content, DROP CONSTRAINT acs_revision_kind,
+    DROP CONSTRAINT acs_revision_effective, DROP CONSTRAINT acs_revision_content, DROP CONSTRAINT acs_revision_kind, DROP CONSTRAINT acs_revision_shape,
     DROP COLUMN is_effective, DROP COLUMN source_fingerprint, DROP COLUMN content_snapshot,
     DROP COLUMN round_id, DROP COLUMN source_revision_id, DROP COLUMN request_id, DROP COLUMN revision_kind`.execute(db)
   await sql`ALTER TABLE approval_rounds DROP CONSTRAINT approval_rounds_kind_check`.execute(db)
