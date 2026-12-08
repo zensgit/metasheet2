@@ -22,7 +22,7 @@ for (const outcome of ['approve', 'reject', 'forbidden', 'conflict', 'withdraw-s
         return route.fulfill({ json: { data: rows, total: rows.length } })
       }
       if (path === '/api/attendance/requests/' + id) return route.fulfill({ json: { ok: true, data: { request: {
-        id, user_id: outcome === 'withdraw-swap' ? 'reviewer' : 'employee', request_type: outcome === 'withdraw-swap' ? 'shift_swap' : 'time_correction', status: state, reason: '更正上班时间', work_date: '2026-12-07',
+        id, user_id: outcome === 'withdraw-swap' ? 'reviewer' : 'employee', request_type: outcome === 'withdraw-swap' ? 'shift_swap' : 'time_correction', status: state, metadata: state === 'rejected' ? { resolution: { comment: '请核对日期' } } : {}, reason: '更正上班时间', work_date: '2026-12-07',
       } } } })
       if (route.request().method() === 'POST' && path.startsWith('/api/attendance/')) {
         writes.push([path, route.request().postDataJSON()])
@@ -55,6 +55,7 @@ for (const outcome of ['approve', 'reject', 'forbidden', 'conflict', 'withdraw-s
     } else {
       await expect(page.getByRole('article')).toContainText(outcome === 'withdraw-swap' ? '已取消' : outcome === 'approve' ? '已批准' : '已驳回')
       await expect(reject).toHaveCount(0)
+      if (outcome === 'reject') await expect(page.getByRole('article')).toContainText('驳回说明 · 请核对日期')
     }
     const path = outcome === 'withdraw-swap' ? '/api/attendance/shift-swap-requests/' + id + '/cancel'
       : '/api/attendance/requests/' + id + '/' + (outcome === 'reject' ? 'reject' : 'approve')

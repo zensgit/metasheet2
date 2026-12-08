@@ -14,6 +14,7 @@
         <p>{{ tr('Status', '状态') }} · {{ statusLabel(item.status) }}</p>
         <p v-if="item.metadata?.leaveType?.name">{{ tr('Leave type', '假种') }} · {{ item.metadata.leaveType.name }}</p>
         <p v-if="item.metadata?.overtimeRule?.name">{{ tr('Overtime rule', '加班规则') }} · {{ item.metadata.overtimeRule.name }}</p>
+        <p v-if="decisionNote">{{ item.status === 'rejected' ? tr('Rejection note', '驳回说明') : tr('Decision note', '审批说明') }} · {{ decisionNote }}</p>
         <p v-if="item.reason">{{ item.reason }}</p>
         <p v-if="item.metadata?.reason && !item.reason">{{ item.metadata.reason }}</p>
         <p v-if="item.metadata?.minutes">{{ tr('Minutes', '分钟') }} · {{ item.metadata.minutes }}</p>
@@ -68,7 +69,7 @@ interface RequestDetail {
   reason?: string
   requested_in_at?: string
   requested_out_at?: string
-  metadata?: { reason?: string, minutes?: number, leaveType?: { name?: string }, overtimeRule?: { name?: string } }
+  metadata?: { resolution?: { comment?: string }, reason?: string, minutes?: number, leaveType?: { name?: string }, overtimeRule?: { name?: string } }
 }
 const route = useRoute()
 const auth = useAuth()
@@ -103,6 +104,7 @@ const page = ref(1)
 const total = ref(0)
 const rows = ref<{ id: string, title: string }[]>([])
 const item = ref<RequestDetail | null>(null)
+const decisionNote = computed(() => item.value?.metadata?.resolution?.comment?.trim())
 const actor = ref<string | null>(null)
 const canReview = computed(() => !!item.value && !!actor.value && (
   canDecide.value || canReviewAttendanceRequestRow(item.value, actor.value, false)
