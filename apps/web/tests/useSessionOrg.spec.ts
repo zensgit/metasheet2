@@ -1,17 +1,28 @@
+import { effectScope, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectScope } from 'vue'
+import { parseJwtPayload, readAuthSessionSignature } from '../src/composables/authPrincipal'
 import { useAuth } from '../src/composables/useAuth'
-import { useSessionOrg } from '../src/composables/useSessionOrg'
+import { useLocale } from '../src/composables/useLocale'
+import * as sessionOrg from '../src/composables/useSessionOrg'
+import { shellOrgSwitcherPage, useShellOrgSwitcher } from '../src/composables/useShellOrgSwitcher'
+import { beginExplicitSessionOrgChange, EXPLICIT_SESSION_ORG_KEY, installExplicitSessionOrg } from '../src/utils/explicitSessionOrg'
 
 const mocks = vi.hoisted(() => ({ apiFetch: vi.fn() }))
-vi.mock('../src/utils/api', () => ({ apiFetch: mocks.apiFetch, getApiBase: () => '' }))
+vi.mock('../src/utils/api', () => ({
+  // The global admin capability listener also handles auth storage events.
+  apiFetch: (...args: Parameters<typeof import('../src/utils/api').apiFetch>) => args[0] === '/api/admin/access-capabilities'
+    ? Promise.resolve({ ok: false, json: async () => null })
+    : mocks.apiFetch(...args),
+  getApiBase: () => '',
+}))
+
 const jwt = (org: string) => `header.${btoa(JSON.stringify({ userId: 'actor', tenantId: org, exp: Math.floor(Date.now() / 1000) + 60 }))}.signature`
 const response = (data: unknown, ok = true) => ({ ok, json: async () => ({ success: ok, data }) })
 let scopes: ReturnType<typeof effectScope>[] = []
 function session() {
   const scope = effectScope()
   scopes.push(scope)
-  return scope.run(() => useSessionOrg())!
+  return scope.run(() => sessionOrg.useSessionOrg())!
 }
 
 describe('explicit session organization', () => {
@@ -84,5 +95,320 @@ describe('explicit session organization', () => {
     await pending
     expect(state.orgs.value).toEqual([])
     expect(state.currentOrgId.value).toBeNull()
+  })
+})
+
+describe('shell session organization switcher', () => {
+  const mine = '/api/org-profiles/mine'
+  const switchPath = '/api/auth/session-org'
+  const first = { orgId: 'org-a', name: 'Enterprise A', shortName: null }
+  const second = { orgId: 'org-b', name: null, shortName: null }
+  const response = (body: unknown, ok = true) => ({ ok, json: async () => body })
+  const list = (items = [first, second], currentOrgId: string | null = 'org-a') =>
+    response({ ok: true, data: { items, currentOrgId } })
+  const jwt = (actor: string, org: string) => `header.${btoa(JSON.stringify({
+    userId: actor, tenantId: org, exp: Math.floor(Date.now() / 1000) + 60,
+  }))}.signature`
+
+  function flushPromises(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((done) => { resolve = done })
+    return { promise, resolve }
+  }
+
+  let scope: ReturnType<typeof effectScope>
+  function mount(enabled = ref(true)) {
+    return scope.run(() => useShellOrgSwitcher(enabled))!
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+    scope = effectScope()
+    mocks.apiFetch.mockReset()
+    vi.spyOn(shellOrgSwitcherPage, 'reload').mockImplementation(() => {})
+    useLocale().setLocale('en')
+    useAuth().setToken(jwt('member-a', 'org-a'))
+  })
+
+  afterEach(() => {
+    scope.stop()
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
+
+  it('reads only while the shell is enabled and a session exists, including a later login', async () => {
+    const enabled = ref(false)
+    mocks.apiFetch.mockResolvedValue(list())
+    const state = mount(enabled)
+    await flushPromises()
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+    useAuth().clearToken()
+    enabled.value = true
+    await flushPromises()
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+    useAuth().setToken(jwt('member-a', 'org-a'))
+    await flushPromises()
+    expect(mocks.apiFetch.mock.calls).toEqual([[mine, { suppressUnauthorizedRedirect: true }]])
+    expect(state.items.value).toEqual([first, second])
+    expect(state.currentOrgId.value).toBe('org-a')
+    expect(state.available.value).toBe(true)
+    enabled.value = false
+    expect(state.available.value).toBe(false)
+    expect(state.items.value).toEqual([])
+    await state.requestSwitch('org-b')
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { items: [], currentOrgId: null, available: false },
+    { items: [first], currentOrgId: first.orgId, available: false },
+    { items: [second], currentOrgId: null, available: true },
+    { items: [first, second], currentOrgId: null, available: true },
+  ])('exposes selectable targets for $items.length memberships with current=$currentOrgId', async (entry) => {
+    mocks.apiFetch.mockResolvedValue(list(entry.items, entry.currentOrgId))
+    const state = mount()
+    await flushPromises()
+    expect(state.items.value).toEqual(entry.items)
+    expect(state.currentOrgId.value).toBe(entry.currentOrgId)
+    expect(state.available.value).toBe(entry.available)
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    response({ success: true, data: { items: [first], currentOrgId: null } }),
+    response({ ok: true, data: { items: [first], currentOrgId: null } }, false),
+    response({ ok: true, data: { items: [first] } }),
+    response({ ok: true, data: { items: [first], currentOrgId: 'missing' } }),
+    response({ ok: true, data: { items: {}, currentOrgId: null } }),
+    response({ ok: true, data: { items: [null], currentOrgId: null } }),
+    response({ ok: true, data: { items: [first, first], currentOrgId: null } }),
+    response({ ok: true, data: { items: [first, { ...second, orgId: ' ' }], currentOrgId: null } }),
+    response({ ok: true, data: { items: [first, { ...second, name: 2 }], currentOrgId: null } }),
+    response({ ok: true, data: { items: [first, { orgId: 'org-b', name: null }], currentOrgId: null } }),
+    { ok: true, json: async () => { throw new SyntaxError() } },
+  ])('leaves the in-page selector available on an invalid list (%#)', async (reply) => {
+    mocks.apiFetch.mockResolvedValue(reply)
+    const state = mount()
+    await flushPromises()
+    expect(state.items.value).toEqual([])
+    expect(state.currentOrgId.value).toBeNull()
+    expect(state.available.value).toBe(false)
+    await state.requestSwitch('org-b')
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears names on principal resets and rejects an older list even when the same token returns', async () => {
+    const late = deferred<ReturnType<typeof list>>()
+    const another = { ...first, orgId: 'org-other', name: 'Enterprise Other' }
+    mocks.apiFetch.mockResolvedValueOnce(list()).mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(list([another], another.orgId))
+    const state = mount()
+    await flushPromises()
+    const original = useAuth().getToken()!
+    useAuth().setToken(original)
+    expect(state.items.value).toEqual([])
+    await flushPromises()
+    useAuth().setToken(jwt('member-b', another.orgId))
+    await flushPromises()
+    late.resolve(list())
+    await flushPromises()
+    expect(state.items.value).toEqual([another])
+    expect(state.currentOrgId.value).toBe(another.orgId)
+    useAuth().clearToken()
+    expect(state.items.value).toEqual([])
+    expect(state.available.value).toBe(false)
+  })
+
+  it.each(['storage event', 'selection'])('rechecks ordinary cross-tab logins on %s', async (trigger) => {
+    mocks.apiFetch.mockResolvedValueOnce(list()).mockResolvedValueOnce(list([second], 'org-b'))
+    const state = mount()
+    await flushPromises()
+    localStorage.setItem('auth_token', jwt('member-b', 'org-b'))
+    if (trigger === 'storage event') window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    else void state.requestSwitch('org-b')
+    expect(state.items.value).toEqual([])
+    await flushPromises()
+    expect(state.items.value).toEqual([second])
+    expect(mocks.apiFetch.mock.calls.map(([path]) => path)).toEqual([mine, mine])
+  })
+
+  it('coalesces storage events for the same auth update and ignores unrelated storage', async () => {
+    mocks.apiFetch.mockResolvedValueOnce(list()).mockResolvedValueOnce(list([second], 'org-b'))
+    const state = mount()
+    await flushPromises()
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
+    await flushPromises()
+    expect(state.items.value).toEqual([first, second])
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
+
+    const token = jwt('member-b', 'org-b')
+    localStorage.setItem('auth_token', token)
+    localStorage.setItem('jwt', token)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    window.dispatchEvent(new StorageEvent('storage', { key: 'jwt' }))
+    expect(state.items.value).toEqual([])
+    await flushPromises()
+    expect(state.items.value).toEqual([second])
+    window.dispatchEvent(new StorageEvent('storage', { key: 'jwt' }))
+    await flushPromises()
+    expect(mocks.apiFetch.mock.calls.map(([path]) => path)).toEqual([mine, mine])
+  })
+
+  it('discards an old list when the explicit session epoch changes under the same token', async () => {
+    const pending = deferred<ReturnType<typeof list>>()
+    const token = useAuth().getToken()!
+    expect(useAuth().setExplicitSessionOrg(token, 'org-a', token)).toBe(true)
+    mocks.apiFetch.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(list([first]))
+    const state = mount()
+    await flushPromises()
+
+    // Model a remint in another tab before this document receives its storage notification.
+    const change = beginExplicitSessionOrgChange(token)!
+    expect(installExplicitSessionOrg(token, 'org-a', parseJwtPayload(token)!, change)).toBe(true)
+    pending.resolve(list())
+    await flushPromises()
+    expect(state.items.value).toEqual([])
+
+    window.dispatchEvent(new StorageEvent('storage', { key: EXPLICIT_SESSION_ORG_KEY }))
+    await flushPromises()
+    expect(state.items.value).toEqual([first])
+    expect(mocks.apiFetch.mock.calls.map(([path]) => path)).toEqual([mine, mine])
+  })
+
+  it('refuses foreign, current and concurrent selections, then reloads after a real accepted remint', async () => {
+    const pending = deferred<ReturnType<typeof response>>()
+    mocks.apiFetch.mockImplementation((path) => path === mine ? list() : pending.promise)
+    const state = mount()
+    await flushPromises()
+    await state.requestSwitch('other')
+    await state.requestSwitch('org-a')
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
+    const switchResult = state.requestSwitch('org-b')
+    expect(state.switching.value).toBe(true)
+    await state.requestSwitch('org-b')
+    expect(mocks.apiFetch.mock.calls.slice(1)).toEqual([[switchPath, {
+      method: 'POST', body: JSON.stringify({ orgId: 'org-b' }), suppressUnauthorizedRedirect: true,
+    }]])
+    expect(shellOrgSwitcherPage.reload).not.toHaveBeenCalled()
+    const token = jwt('member-a', 'org-b')
+    pending.resolve(response({ success: true, data: { currentOrgId: 'org-b', token } }))
+    await switchResult
+    expect(useAuth().getToken()).toBe(token)
+    expect(state.switching.value).toBe(false)
+    expect(shellOrgSwitcherPage.reload).toHaveBeenCalledTimes(1)
+    await flushPromises()
+    expect(mocks.apiFetch.mock.calls.map(([path]) => path)).toEqual([mine, switchPath])
+  })
+
+  it.each(['refusal', 'exception'])('localizes a switch %s and allows a retry', async (failure) => {
+    if (failure === 'exception') {
+      const original = sessionOrg.useSessionOrg
+      vi.spyOn(sessionOrg, 'useSessionOrg').mockImplementationOnce(() => {
+        const session = original()
+        return {
+          ...session,
+          switchSessionOrg: vi.fn(session.switchSessionOrg).mockRejectedValueOnce(new Error('internal detail')),
+        }
+      })
+    }
+    mocks.apiFetch.mockResolvedValueOnce(list()).mockResolvedValue(response({ success: false }, false))
+    const state = mount()
+    await flushPromises()
+    await state.requestSwitch('org-b')
+    expect(state.error.value).toBe('Could not switch enterprise. Please try again.')
+    useLocale().setLocale('zh-CN')
+    expect(state.error.value).toBe('切换企业失败，请重试。')
+    expect(state.switching.value).toBe(false)
+    expect(state.available.value).toBe(true)
+    expect(shellOrgSwitcherPage.reload).not.toHaveBeenCalled()
+
+    mocks.apiFetch.mockResolvedValue(response({
+      success: true, data: { currentOrgId: 'org-b', token: jwt('member-a', 'org-b') },
+    }))
+    await state.requestSwitch('org-b')
+    expect(state.error.value).toBe('')
+    expect(shellOrgSwitcherPage.reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('suppresses a late switch result for a previous account', async () => {
+    const pending = deferred<ReturnType<typeof response>>()
+    mocks.apiFetch.mockResolvedValueOnce(list()).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(list([second], 'org-b'))
+    const state = mount()
+    await flushPromises()
+    const done = state.requestSwitch('org-b')
+    useAuth().setToken(jwt('member-b', 'org-b'))
+    await flushPromises()
+    expect(state.items.value).toEqual([second])
+    pending.resolve(response({ success: true, data: { currentOrgId: 'org-b', token: jwt('member-a', 'org-b') } }))
+    await done
+    expect(state.items.value).toEqual([second])
+    expect(state.error.value).toBe('')
+    expect(shellOrgSwitcherPage.reload).not.toHaveBeenCalled()
+  })
+
+  it.each(['changing', 'ready'])('rejects a late switch after another tab installs a %s marker under the same token', async (markerState) => {
+    const pending = deferred<ReturnType<typeof response>>()
+    const token = useAuth().getToken()!
+    expect(useAuth().setExplicitSessionOrg(token, 'org-a', token)).toBe(true)
+    mocks.apiFetch.mockResolvedValueOnce(list()).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(list([first]))
+    const state = mount()
+    await flushPromises()
+    const done = state.requestSwitch('org-b')
+
+    const change = beginExplicitSessionOrgChange(token)!
+    if (markerState === 'ready') expect(installExplicitSessionOrg(token, 'org-a', parseJwtPayload(token)!, change)).toBe(true)
+    const currentSession = readAuthSessionSignature()
+    pending.resolve(response({ success: true, data: { currentOrgId: 'org-b', token: jwt('member-a', 'org-b') } }))
+    await done
+
+    expect(readAuthSessionSignature() === currentSession).toBe(true)
+    expect(state.error.value).toBe('')
+    expect(shellOrgSwitcherPage.reload).not.toHaveBeenCalled()
+    await flushPromises()
+    expect(state.items.value).toEqual(markerState === 'ready' ? [first] : [])
+    expect(mocks.apiFetch.mock.calls.map(([path]) => path)).toEqual(markerState === 'ready' ? [mine, switchPath, mine] : [mine, switchPath])
+  })
+
+  it('discards pending reads on disposal and releases both session listeners', async () => {
+    const pending = deferred<ReturnType<typeof list>>()
+    mocks.apiFetch.mockReturnValueOnce(pending.promise)
+    const state = mount()
+    await flushPromises()
+    scope.stop()
+    useAuth().setToken(jwt('member-b', 'org-b'))
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    pending.resolve(list())
+    await flushPromises()
+    expect(state.items.value).toEqual([])
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start a queued read after disposal', async () => {
+    mount()
+    scope.stop()
+    await flushPromises()
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+  })
+
+  it('discards a pending switch on disposal', async () => {
+    const pending = deferred<ReturnType<typeof response>>()
+    mocks.apiFetch.mockResolvedValueOnce(list()).mockReturnValueOnce(pending.promise)
+    const state = mount()
+    await flushPromises()
+    const originalSession = readAuthSessionSignature()
+    const done = state.requestSwitch('org-b')
+    scope.stop()
+    pending.resolve(response({ success: true, data: { currentOrgId: 'org-b', token: jwt('member-a', 'org-b') } }))
+    await done
+    expect(readAuthSessionSignature() === originalSession).toBe(true)
+    expect(state.error.value).toBe('')
+    expect(shellOrgSwitcherPage.reload).not.toHaveBeenCalled()
   })
 })

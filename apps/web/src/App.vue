@@ -233,10 +233,17 @@
           :pages="recentPageSources"
           :is-app-visible="isRecentAppVisible"
         />
-        <!-- Enterprise chip mount point (not built here): an enterprise logo / short name /
-             switcher goes HERE, between the 最近 menu and the account trigger. `.nav-actions` is a
-             flex row with a gap, so a sibling placed here needs no layout change. Nothing renders
-             in this position today. -->
+        <ShellOrgChip
+          v-if="showOrgChip && orgItems.length"
+          :items="orgItems"
+          :current-org-id="currentOrgId"
+          :is-platform-admin="canManageUsers"
+          :switching="switchingOrg"
+          :error="orgSwitchError"
+          :locale="locale"
+          @request-switch="requestSwitch"
+          @open-settings="canManageUsers && $router.push('/admin/org-profile')"
+        />
         <!-- Account menu (2026-12-05). The top-right used to be five separate things in a row: a
              language select, the account e-mail, 我的委托, 我的会话 and 退出登录. They are now one
              trigger showing the person's NAME, with those entries inside. The language select is
@@ -321,11 +328,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from './composables/adminAccessCapabilities'
 import { useAuth } from './composables/useAuth'
 import { useLocale } from './composables/useLocale'
+import { shellOrgSwitcherAvailableKey, useShellOrgSwitcher } from './composables/useShellOrgSwitcher'
 import { usePlugins } from './composables/usePlugins'
 import ApprovalTodoBadge from './approvals/components/ApprovalTodoBadge.vue'
 import ApprovalBatchTransferNavEntry from './approvals/components/ApprovalBatchTransferNavEntry.vue'
@@ -333,6 +341,7 @@ import TasksTodoBadge from './tasks/TasksTodoBadge.vue'
 import { canSeeTasksEntry } from './tasks/tasksAccess'
 import ShellChromeBoundary from './components/ShellChromeBoundary.vue'
 import ShellNavMenu from './components/layout/ShellNavMenu.vue'
+import ShellOrgChip from './components/layout/ShellOrgChip.vue'
 import ShellRecentMenu from './components/layout/ShellRecentMenu.vue'
 import { isPlatformAppAccessible, isPlatformAppFeatureEnabled, type PlatformAppSummary } from './composables/usePlatformApps'
 import { setMultitableApiErrorLocaleResolver } from './multitable/api/client'
@@ -374,6 +383,11 @@ const isPublicRoute = computed(() => {
     || route.meta?.skipShellBootstrap === true
 })
 const attendanceFocused = computed(() => isAttendanceFocused())
+const showOrgChip = computed(() => showNav.value && !isPublicRoute.value)
+const {
+  items: orgItems, currentOrgId, switching: switchingOrg, error: orgSwitchError, available, requestSwitch,
+} = useShellOrgSwitcher(showOrgChip)
+provide(shellOrgSwitcherAvailableKey, available)
 const plmWorkbenchFocused = computed(() => isPlmWorkbenchFocused())
 const isAdmin = computed(() => hasFeature('attendanceAdmin'))
 const canManageUsers = computed(() => {
