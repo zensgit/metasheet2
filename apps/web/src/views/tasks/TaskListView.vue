@@ -138,7 +138,7 @@
                 <router-link :to="`/tasks/${encodeURIComponent(item.id)}`" data-testid="tasks-list-detail-item-link">{{ item.title }}</router-link>
                 <span data-testid="tasks-list-detail-item-status">{{ item.status === 'done' ? t.statusDone : t.statusOpen }}</span>
                 <TaskSubtaskProgress :progress="item.subtask_progress" />
-                <span v-if="item.due_at" data-testid="tasks-list-detail-item-due">{{ formatViewerInstant(item.due_at, undefined, viewerLocale) }}</span>
+                <TaskRowDue :row="item" :overdue="overdueIds.has(item.id)" prefix="tasks-list-detail-item" />
                 <template v-if="canManage">
                   <button
                     v-if="confirmingRemoveId !== item.id"
@@ -420,6 +420,8 @@ import {
   type WriteFailure,
 } from '../../tasks/tasksApi'
 import { formatViewerInstant } from '../../tasks/tasksDateDisplay'
+import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
+import TaskRowDue from './TaskRowDue.vue'
 import { notifyListsChanged } from '../../tasks/tasksListsBus'
 import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
@@ -475,6 +477,7 @@ type AddTaskError = { kind: 'not_found' } | { kind: 'code'; code: string }
 const contextState = ref<TasksContextResult | null>(null)
 const listResult = ref<ListState>({ kind: 'loading' })
 const itemsResult = ref<ItemsState>({ kind: 'loading' })
+const overdueIds = useOverdueTaskRows(() => itemsResult.value.kind === 'ok' ? itemsResult.value.items : [])
 const groupsResult = ref<GroupsState>({ kind: 'loading' })
 const placementsResult = ref<PlacementsState>({ kind: 'loading' })
 const orgMissing = ref(false)

@@ -391,7 +391,7 @@ describe('list page — context and page states', () => {
       items.tl_1 = [item('new-task', 'New account task')]
       localStorage.setItem('auth_token', 'list-reader-b')
       if (change === 'notified') window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
-      oldItems.resolve(jsonResponse(200, { items: [item('old-task', 'Private old task')], total: 1 }))
+      oldItems.resolve(jsonResponse(200, { items: [item('old-task', 'Private old task', { due_date: '2000-01-01', due_time: null, time_zone: 'UTC' })], total: 1 }))
       await flush()
       oldList.resolve(jsonResponse(200, listBody('tl_1', { name: 'Private old list', myRole: 'owner' })))
       oldUser.resolve('u1')
@@ -406,6 +406,8 @@ describe('list page — context and page states', () => {
       expect(shown(el, 'tasks-list-detail-archive')).toBeNull()
       expect(h_.getCurrentUserId).toHaveBeenLastCalledWith(false, { revalidate: true })
       expect(el.textContent).not.toContain('Private old')
+      expect(shown(el, 'tasks-list-detail-item-due')).toBeNull()
+      expect(shown(el, 'tasks-list-detail-item-overdue')).toBeNull()
     } finally {
       if (previous === null) localStorage.removeItem('auth_token')
       else localStorage.setItem('auth_token', previous)
@@ -498,9 +500,18 @@ describe('list page — context and page states', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('list page — items', () => {
+  it('shows an overdue floating date only on the open named-list item', async () => {
+    const date = { due_date: '2000-01-01', due_time: null, due_at: null, time_zone: 'Pacific/Kiritimati' }
+    items.tl_1 = [item('t1', 'Old', date), item('t2', 'Done', { ...date, status: 'done' }), item('t3', 'Undated')]
+    const el = await mountAt('/task-lists/tl_1')
+    const rows = shownAll(el, 'tasks-list-detail-item')
+    expect(rows.map((row) => row.querySelector('[data-testid="tasks-list-detail-item-overdue"]')?.textContent ?? null)).toEqual(['已逾期', null, null])
+    expect(rows.map((row) => row.querySelector('[data-testid="tasks-list-detail-item-due"]')?.textContent ?? null)).toEqual(['2000-01-01', '2000-01-01', null])
+  })
+
   it('shows the returned subtask counts on the matching list item without reading the task', async () => {
     items.tl_1 = [
-      item('p', 'Parent', { subtask_progress: { done: 0, total: 2 } }),
+      item('p', 'Parent', { due_date: '2000-01-01', due_time: null, due_at: '2000-01-01T23:59:59.999Z', time_zone: 'UTC', subtask_progress: { done: 0, total: 2 } }),
       item('leaf', 'Leaf', { subtask_progress: { done: 0, total: 0 } }),
       item('legacy', 'Legacy'),
     ]
@@ -508,6 +519,9 @@ describe('list page — items', () => {
     const rows = shownAll(el, 'tasks-list-detail-item')
     expect(rows.map((row) => shown(row, 'task-subtask-progress')?.textContent?.trim() ?? null)).toEqual(['子任务已完成 0/2', null, null])
     expect(requests('GET', '/api/tasks/p')).toHaveLength(0)
+    expect(rows[0].querySelectorAll('[data-testid="tasks-list-detail-item-due"]')).toHaveLength(1)
+    expect(shown(rows[0], 'tasks-list-detail-item-due')?.textContent).toBe('2000-01-01')
+    expect(shown(rows[0], 'tasks-list-detail-item-overdue')?.textContent).toBe('已逾期')
   })
 
   it('rows link to the task page and show status and the due instant', async () => {

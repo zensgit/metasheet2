@@ -60,6 +60,7 @@ import {
   loadTaskListIds,
   parseTaskPage,
   plainDb,
+  TASK_LIST_ROW_COLUMNS,
   withOrgStructure,
   withTaskReadSnapshot,
   type TaskListPageOperation,
@@ -721,7 +722,7 @@ export async function listTaskListItems(input: TaskListPageInput): Promise<{ ite
   return readListPage('task-list.items', input, async (db, page) => {
     const cond = buildTaskInListCondition({ listIdParam: input.listId, orgParam: input.orgId })
     const rows = await db.query(
-      `SELECT id, title, status, completion_mode, created_by, due_at, ${subtaskProgressSql('$3')} FROM tasks WHERE ${cond.sql}
+      `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$3')} FROM tasks WHERE ${cond.sql}
        ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $4 OFFSET $5`,
       [...cond.params, input.actorId, page.limit, page.offset],
     )

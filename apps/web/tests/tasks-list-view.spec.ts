@@ -136,6 +136,9 @@ function taskItem(over: Partial<{
   completion_mode: 'all' | 'any'
   created_by: string
   due_at: string | null
+  due_date: string | null
+  due_time: string | null
+  time_zone: string | null
 }> = {}) {
   return {
     id: 't1',
@@ -202,26 +205,36 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
         .mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 'new', title: 'Visible to B' })] })
       const el = await mountReady()
       localStorage.setItem('auth_token', 'reader-b')
-      pending.resolve({ kind: 'ok', items: [taskItem({ title: 'Late A response' })] })
+      pending.resolve({ kind: 'ok', items: [taskItem({ title: 'Late A response', due_date: '2000-01-01', due_time: null, time_zone: 'UTC' })] })
       await flush(16)
       expect(h.loadTasksContext).toHaveBeenCalledTimes(2)
       expect(h.listTasks).toHaveBeenCalledTimes(2)
       expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open')
       expect(el.textContent).toContain('Visible to B')
       expect(el.textContent).not.toContain('Late A response')
+      expect(shown(el, 'tasks-list-item-due')).toBeNull()
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
     } finally {
       if (original === null) localStorage.removeItem('auth_token')
       else localStorage.setItem('auth_token', original)
     }
   })
 
-  it('clears loaded personal rows immediately and checks the new organization before fetching tasks', async () => {
+  it.each(['assigned', 'following'] as const)('clears loaded %s rows and their deadlines before fetching the new organization', async (view) => {
     const original = localStorage.getItem('auth_token')
     const token = (org: string) => `h.${btoa(JSON.stringify({ sub: 'same-reader', tenantId: org }))}.s`
     localStorage.setItem('auth_token', token('org-a'))
     try {
-      h.listTasks.mockResolvedValue({ kind: 'ok', items: [taskItem({ title: 'Only in the first org' })] })
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [taskItem({ title: 'Only in the first org', due_date: '2000-01-01', due_time: null, time_zone: 'UTC' })] })
       const el = await mountReady()
+      if (view === 'following') {
+        shown(el, 'tasks-view-switch-following')!.click()
+        await flush()
+      }
+      const firstOrgReads = view === 'following' ? 2 : 1
+      expect(h.listTasks).toHaveBeenCalledTimes(firstOrgReads)
+      expect(shown(el, 'tasks-list-item-due')?.textContent).toBe('2000-01-01')
+      expect(shown(el, 'tasks-list-item-overdue')?.textContent).toBe('已逾期')
       expect(el.textContent).toContain('Only in the first org')
       const nextContext = deferred<{ state: 'forbidden' }>()
       h.loadTasksContext.mockReturnValueOnce(nextContext.promise)
@@ -229,11 +242,13 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
       window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
       await flush()
       expect(el.textContent).not.toContain('Only in the first org')
-      expect(h.listTasks).toHaveBeenCalledTimes(1)
+      expect(shown(el, 'tasks-list-item-due')).toBeNull()
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+      expect(h.listTasks).toHaveBeenCalledTimes(firstOrgReads)
       nextContext.resolve({ state: 'forbidden' })
       await flush()
       expect(shown(el, 'tasks-view-forbidden')).not.toBeNull()
-      expect(h.listTasks).toHaveBeenCalledTimes(1)
+      expect(h.listTasks).toHaveBeenCalledTimes(firstOrgReads)
     } finally {
       if (original === null) localStorage.removeItem('auth_token')
       else localStorage.setItem('auth_token', original)
@@ -243,15 +258,19 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
   it('shows the returned subtask progress in both the assigned board and the flat view', async () => {
     const legacy = taskItem({ id: 'legacy' })
     const leaf = { ...taskItem({ id: 'leaf' }), subtask_progress: { done: 0, total: 0 } }
-    const parent = taskItem({ id: 'parent' })
+    const parent = taskItem({ id: 'parent', due_date: '2000-01-01', due_time: null, due_at: '2000-01-01T23:59:59.999Z', time_zone: 'UTC' })
     h.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [legacy, leaf, { ...parent, subtask_progress: { done: 1, total: 2 } }] })
     const el = await mountReady()
     const progress = () => Array.from(el.querySelectorAll('[data-testid="task-subtask-progress"]'), (node) => node.textContent?.trim())
     expect(progress()).toEqual(['子任务已完成 1/2'])
+    expect(el.querySelectorAll('[data-testid="tasks-list-item-due"]')).toHaveLength(1)
+    expect(shown(el, 'tasks-list-item-overdue')?.textContent).toBe('已逾期')
     h.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [{ ...parent, subtask_progress: { done: 2, total: 2 } }] })
     ;(shown(el, 'tasks-view-switch-following') as HTMLButtonElement).click()
     await flush()
     expect(progress()).toEqual(['子任务已完成 2/2'])
+    expect(el.querySelectorAll('[data-testid="tasks-list-item-due"]')).toHaveLength(1)
+    expect(shown(el, 'tasks-list-item-overdue')?.textContent).toBe('已逾期')
     expect(h.getTask).not.toHaveBeenCalled()
   })
 
@@ -285,6 +304,58 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
     const due = shown(el, 'tasks-list-item-due')
     expect(due?.textContent).toBe(formatViewerInstant('2026-10-01T09:00:00Z'))
     expect(due?.textContent).not.toBe('2026-10-01T09:00:00Z')
+  })
+
+  it('updates timed and floating overdue labels in grouped and flat rows as deadlines pass', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-02T09:59:59.999Z'))
+      h.resolveViewerTimeZone.mockReturnValue('Pacific/Kiritimati')
+      const date = { due_date: '2026-12-02', due_time: null, time_zone: 'Pacific/Pago_Pago' }
+      const timed = { ...date, due_time: '10:00:00', due_at: '2026-12-02T10:00:00.000Z', time_zone: 'UTC' }
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [
+        taskItem({ ...date, id: 'floating', title: 'Floating', due_at: '2026-12-03T10:59:59.999Z' }),
+        taskItem({ ...timed, id: 'instant', title: 'Instant' }),
+        taskItem({ ...date, id: 'done', title: 'Done', status: 'done', due_date: '2025-01-01' }),
+        taskItem({ id: 'undated' }),
+        taskItem({ id: 'legacy', due_at: '2025-01-01T00:00:00Z' }),
+      ] })
+      const el = await mountReady()
+      const marked = () => Array.from(el.querySelectorAll('[data-testid="tasks-list-item"]'))
+        .filter((row) => row.querySelector('[data-testid="tasks-list-item-overdue"]'))
+        .map((row) => row.querySelector('[data-testid="tasks-list-item-link"]')?.textContent)
+      expect(shown(el, 'tasks-list-item-due')?.textContent).toBe('2026-12-02')
+      expect(marked()).toEqual([])
+      await vi.advanceTimersByTimeAsync(1) // Viewer midnight and exact timed deadline.
+      expect(marked()).toEqual(['Floating'])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(marked()).toEqual(['Floating', 'Instant'])
+      shown(el, 'tasks-view-switch-following')!.click()
+      await flush()
+      expect(marked()).toEqual(['Floating', 'Instant'])
+      expect(shown(el, 'tasks-list-item-overdue')?.textContent).toBe('已逾期')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['', 'Invalid/Zone'])('uses each task zone when the viewer zone is %j', async (zone) => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-02T10:00:00Z'))
+      h.resolveViewerTimeZone.mockReturnValue(zone)
+      const date = { due_date: '2026-12-02', due_time: null, due_at: null }
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [
+        taskItem({ ...date, id: 'east', time_zone: 'Pacific/Kiritimati' }),
+        taskItem({ ...date, id: 'west', time_zone: 'Pacific/Pago_Pago' }),
+      ] })
+      const el = await mountReady()
+      const rows = el.querySelectorAll('[data-testid="tasks-list-item"]')
+      expect(Array.from(rows, (row) => row.querySelector('[data-testid="tasks-list-item-overdue"]')?.textContent ?? null)).toEqual(['已逾期', null])
+      expect(Array.from(rows, (row) => row.querySelector('[data-testid="tasks-list-item-due"]')?.textContent)).toEqual(['2026-12-02', '2026-12-02'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('renders no due element for a row with due_at: null', async () => {

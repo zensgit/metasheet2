@@ -35,6 +35,10 @@ export interface TaskListItem {
   completion_mode: CompletionMode
   created_by: string
   due_at: string | null
+  // Absent together when an older server still returns its original six columns.
+  due_date?: string | null
+  due_time?: string | null
+  time_zone?: string | null
   subtask_progress?: SubtaskProgress
 }
 
@@ -316,9 +320,8 @@ export async function listTasks(view: TaskView, page?: { offset: number }, statu
     return { kind: 'error', status: response.status }
   }
 
-  if (!Array.isArray(record.items)) return { kind: 'error', status: response.status }
-  if (!record.items.every((row) => row && validSubtaskProgress(row.subtask_progress))) return { kind: 'error', status: response.status }
-  const items = record.items as TaskListItem[]
+  if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
+  const items = record.items
   if (record.total === undefined) return { kind: 'ok', items }
   if (!isNonNegativeInteger(record.total)) return { kind: 'error', status: response.status }
   return { kind: 'ok', items, total: record.total }
@@ -1712,7 +1715,7 @@ function validSubtaskProgress(value: unknown): boolean {
   return isNonNegativeInteger(done) && isNonNegativeInteger(total) && done <= total
 }
 
-/** The list row, including progress when supplied by the server. */
+/** Both list endpoints use this shape. The deadline fields arrive together on newer servers. */
 function isTaskListItem(value: unknown): value is TaskListItem {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
@@ -1722,7 +1725,9 @@ function isTaskListItem(value: unknown): value is TaskListItem {
   if (record.completion_mode !== 'all' && record.completion_mode !== 'any') return false
   if (typeof record.created_by !== 'string') return false
   if (!isNullableString(record.due_at)) return false
-  return validSubtaskProgress(record.subtask_progress)
+  if (!validSubtaskProgress(record.subtask_progress)) return false
+  if (!('due_date' in record || 'due_time' in record || 'time_zone' in record)) return true
+  return isNullableString(record.due_date) && isNullableString(record.due_time) && isNullableString(record.time_zone)
 }
 
 /** `GET /api/task-lists/:id/items`, every page. Past `TASK_MAX_PAGES` the result has
