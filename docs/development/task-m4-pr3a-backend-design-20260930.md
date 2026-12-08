@@ -304,7 +304,7 @@ CREATE INDEX idx_tskn_source ON task_notification_deliveries (org_id, source_typ
 | 方法 路径 | 码 | 行级 | 请求 | 成功 200 | 错误 | 幂等 |
 |---|---|---|---|---|---|---|
 | `POST /api/tasks` | write | — | M2 三字段，另加可选 `dueDate` `dueTime` `startDate` `startTime` `timeZone` `remindAt` | `{ id, version }` | 422 `ORG_MISSING` `INVALID_TITLE` `INVALID_MODE` `INVALID_ASSIGNEES` `INVALID_DATE` `INVALID_TIME_ZONE` `TIME_ZONE_REQUIRED` `INVALID_REMIND_AT` `INACTIVE_ORG_MEMBER` | 否（每次新建） |
-| `PATCH /api/tasks/:id` | write | `edit` | `{ expectedVersion, title?, description?, dueDate?, dueTime?, startDate?, startTime?, timeZone?, remindAt? }` | `{ id, version }` | 404；422 `ORG_MISSING` `INVALID_VERSION` `INVALID_TITLE` `INVALID_DESCRIPTION` `INVALID_DATE` `INVALID_TIME_ZONE` `TIME_ZONE_REQUIRED` `INVALID_REMIND_AT`；409 `{ error: { code: 'VERSION_CONFLICT' }, currentVersion }` | 同一请求重放：首次成功后 `version` 已变，重放得 409；内容与现值相同的请求是空操作 |
+| `PATCH /api/tasks/:id` | write | `edit` | `{ expectedVersion, title?, description?, dueDate?, dueTime?, startDate?, startTime?, timeZone?, remindAt? }` | `{ id, version, remindAt }` | 404；422 `ORG_MISSING` `INVALID_VERSION` `INVALID_TITLE` `INVALID_DESCRIPTION` `INVALID_DATE` `INVALID_TIME_ZONE` `TIME_ZONE_REQUIRED` `INVALID_REMIND_AT`；409 `{ error: { code: 'VERSION_CONFLICT' }, currentVersion }` | 同一请求重放：首次成功后 `version` 已变，重放得 409；内容与现值相同的请求是空操作 |
 | `GET /api/tasks/:id` | read | `view` | — | M3 详情，另加 `description` `startDate` `startTime` `remindAt` `listIds` | 404 | — |
 | `POST /api/tasks/:id/complete` | write | `complete`；零负责人任务只有创建人（§6.3） | — | `{ done, version }` | 同 M2 | 同 M2 |
 | `POST /api/tasks/:id/reopen` | write | `reopen`；零负责人任务只有创建人（§6.3） | `{ scope? }` | `{ ok: true, version }` | 同 M2 | 同 M2 |
@@ -667,11 +667,11 @@ WHERE uo.org_id = $1 AND uo.user_id = ANY($2) AND uo.is_active = true AND u.is_a
 3. `parseExpectedVersion`；缺失或非法 ⇒ 422 `INVALID_VERSION`。
 4. `expectedVersion !== 当前 version` ⇒ 409，体为 `{ error: { code: 'VERSION_CONFLICT' }, currentVersion }`。这一步排在字段校验之前：版本过期的调用方反正要重新取详情。
 5. `planTaskPatch({ current, patch })`：逐键合并（键缺省 = 不改；`null` = 清空，`title` 除外），跑 §5.1 的校验，算出新的 `due_at`，给出变化面与事件表。
-6. 没有任何变化 ⇒ 200 `{ id, version }`（`version` 不变），不写行、不写事件。
+6. 没有任何变化 ⇒ 200 `{ id, version, remindAt }`（`version` 不变），不写行、不写事件。
 7. 有变化 ⇒ 一条 `UPDATE tasks AS t SET …, updated_at = s.at, version = t.version + 1 FROM (SELECT clock_timestamp() AS at) AS s WHERE t.id = $1 AND t.version = $2 RETURNING t.version`；0 行按 409 处理（结构锁下不应发生，留作兜底）。再写事件，每条的 `occurred_at` 从任务行的 `updated_at` 复制（§4.5）。
-8. 成功体 `{ id, version }`。
+8. 成功体 `{ id, version, remindAt }`。
 
-`remind_at` 在 PATCH 里的规则（`[own-06]`）：**PATCH 从不派生**。没有 `remindAt` 键 ⇒ 不动；`null` ⇒ 清空；瞬时 ⇒ 设置。锁的缺省算法只定义在创建时，而库里没有任何信息能区分一个 `remind_at` 是缺省派生的还是用户指定的。后果要写明：改截止日而不带 `remindAt`，提醒时刻不跟着动。这是否可接受需要 owner 定，见 §12-Q2。
+改期时显式提供的 `remindAt`（含 `null`）优先。省略该键时，服务端按创建人当前的提醒设置计算旧默认值。若它与原提醒相等（含两者都为空），则按新截止时间重算提醒，否则保留原提醒。见[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md)。
 
 `PATCH` 吸收了计划里的 `PATCH …/reminder`，不另开路由（对计划的偏离，R03）。
 
@@ -1158,7 +1158,7 @@ gate19m4|list-reader|following
 - POST：全天任务的 `due_at` 是当地 23:59:59.999；定时任务的 `due_at` 是该墙上时间的瞬时；有日期没时区 422；有时间没日期 422；`2026-02-30` 422；`25:00` 422。
 - 类型闸（§5.1 第 1 步），POST 与 PATCH 各一组：`dueTime` / `startTime` 为 `''`、`0`、`false`，`dueDate` 为 `['2026-09-30']`、`20260930`、`{}` ⇒ 各 422 `INVALID_DATE`，不是 500；库里没有新行 / 行未变。`task-edit.test.ts` 里同一组值对 `planTaskDates` 各有一格单测，断言返回 `reason: 'invalid_date'` 而不是抛错。
 - 缺省提醒三格：定时 ⇒ `due_at − 30min`；全天 ⇒ 任务时区 18:00（查看者头设成别的时区，结果不变）；`00:10` 截止 ⇒ 前一日。策略 `none` ⇒ `NULL`；显式 `remindAt: null` ⇒ `NULL`；显式瞬时原样；非法 `remindAt` 422。
-- PATCH：缺 `expectedVersion` 422；过期 409 且体里的 `currentVersion` 等于库值；成功后 `version` +1 且只 +1（一次改三个字段）；空操作 `version` 不变、无事件；每个变化面恰一条事件、`actor_id` 是操作者；改截止日不带 `timeZone` 422；只带 `timeZone` 时 `due_at` 重算并写 `due_changed`；改截止日不带 `remindAt` 时 `remind_at` 不变；`remindAt` 变化写 `remind_changed`；非编辑者 404 且行未变；他 org 404；已软删 404。
+- PATCH：缺 `expectedVersion` 422；过期 409 且体里的 `currentVersion` 等于库值；成功后 `version` +1 且只 +1（一次改三个字段）；空操作 `version` 不变、无事件；每个变化面恰一条事件、`actor_id` 是操作者；改截止日不带 `timeZone` 422；只带 `timeZone` 时 `due_at` 重算并写 `due_changed`；改截止日不带 `remindAt` 时，仅与旧默认值相等的提醒重算；`remindAt` 变化写 `remind_changed`；非编辑者 404 且行未变；他 org 404；已软删 404。
 - 缺省的键保留库值（S4 闸审 S4-T2 / S4-T3）：一个日期、时间、时区、提醒、描述都有值的任务，先只改描述、再只改标题，每一次除被改的列与 `version`、`updated_at` 外整行不变；纯函数层同样两格（`planTaskPatch` 的 `next` 等于库值只换那一列）。
 - 截止瞬时的年份范围（`[own-38]`）：POST 与 PATCH 各有 `9999-12-31` 在 UTC 以西算到 10000 年的格，422 `INVALID_DATE`、无新行 / 行不变；东京的同一天是 200（`due_at` `9999-12-31T14:59:59.999Z`），把它的时区改到纽约 422 且行不变。
 - 时间戳取在锁后（S4 闸审 AUTHZ-2）：另一条连接持 org 结构锁，PATCH 在锁上排队（`pg_locks` 里出现未授予的 advisory 锁）之后，持锁方读一次 `clock_timestamp()` 再提交；PATCH 的 `updated_at` 必须晚于这个时刻，事件的 `occurred_at` 与 `updated_at` 相等。
@@ -1310,7 +1310,7 @@ M2 与 M3 的全部真库文件、鉴权门在最终 head 上重跑。完整的�
 | `[own-03]` | `task_lists.icon` 按计划建列，本 PR 的接口不读不写 |
 | `[own-04]` | 所有 M4 写操作复用 org 结构锁，不新增锁键；设置写用行锁 |
 | `[own-05]` | `version` 只在状态翻转与 PATCH 有变化时 +1 |
-| `[own-06]` | PATCH 从不派生 `remind_at`；缺省算法只在创建时用 |
+| `[own-06]` | 改期时提醒按 §5.3 与[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md)处理 |
 | `[own-07]` | 碰日期的请求必须同体带 `timeZone`；不做隐式联动清空；不加「开始不晚于截止」 |
 | `[own-08]` | `description` 上限 20000 码点，空串存 NULL，不修剪 |
 | `[own-09]` | 清单级能力不足也回 404；错误码 = 纯函数 reason 转大写 |
@@ -1366,7 +1366,7 @@ M2 与 M3 的全部真库文件、鉴权门在最终 head 上重跑。完整的�
 ## 12. 只有 owner 能答的问题
 
 1. **R04（已裁 2026-10-07，只剩一处）**：(a) 改任务 B 的 `task-access.ts`（加两个导出、抽私有生成器，既有输出逐字节不变）与 (b) `i-m4` 清单、`gate19m4|` 前缀，都在回复模板末句里一并同意。仍待点名的是：`i-m4` 块何时、由哪个 PR 写进锁（承载 R01 新行的锁 PR 不改这一块）。在那之前，本 PR 的 25 格算候选，不算 `M4|19|清单角色` 已计分。
-2. **`remind_at` 在改期时怎么办**：库里分不出「缺省派生」与「用户指定」。本件取「PATCH 从不派生」，后果是改截止日后提醒不跟着动。备选：(i) 加一列记来源，改期时只重算缺省派生的；(ii) 允许请求显式要求「按我的策略重算」；(iii) 以「现值等于旧缺省值」推断来源。三者都要 owner 说一句；(i) 还要加 DDL。
+2. **`remind_at` 在改期时怎么办**：改期采用原提醒与旧默认值相等时重算的规则，见 §5.3 与[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md)。
 3. **R17 / N2（已裁，本题只剩本件自选的三处）**：owner 2026-10-07 裁定：负责人、关注人与清单成员的写入按登录判据校验本 org 在职（会话 org 与账号闸两半，§4.6），一个 helper、一个 422 码，发送时再复核（PR-3b）；回填 M2 的创建与 M3 的增负责人、增关注人并补夹具种子，已在 S9 落地（§4.6）。仍是本件自选、owner 可以点名推翻的：(a) 码名 `INACTIVE_ORG_MEMBER`，四种原因不区分；(b) 操作者本人豁免（`[own-16]`）；(c) 转让所有者的目标也过同一校验（`[own-27]`）。
 4. **N1 归哪个 PR**（N1 的内容已于 2026-10-07 裁定）：本件没做。它要改 M3 的两个 handler，消费方是 PR-3b 的通知扇出，本件建议放进 PR-3b。放 PR-3a 还是 PR-3b，请点名。
 5. **基分支与栈**：M3 后端已随 #6229 合入 main（`57621d2403`），本分支经 `f1510d0bed` 并入了它（验证 MD §S6.0），所以 PR-3a 以 main 为基时 diff 里不再带 M3 的提交；任务 D 仍是 #6186（Draft，基为 main），以 main 为基时 diff 里会带上任务 D 的全部提交。PR-3a 的 Draft 以什么为基？以非 main 为基时 `plugin-tests`、`web-tests`、contracts、`migration-replay` 不会触发。

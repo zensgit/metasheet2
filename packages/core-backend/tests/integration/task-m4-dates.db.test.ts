@@ -16,10 +16,11 @@ import { startTasksListener, tasksClient, type TasksClient, type TasksListener }
 
 /**
  * M4 PR-3a S4 (design task-m4-pr3a-backend-design-20260930.md §5, §10.5, §10.6).
+ * The PATCH reminder rule replacing [own-06] is in task-default-reminder-rescheduling-design-20261207.md.
  * RULED(2026-10-07): [R03] POST accepts the date keys, `timeZone` and `remindAt`;
  * `PATCH /api/tasks/:id` edits them with a required `expectedVersion` (stale ⇒ 409 with
  * `currentVersion`); complete / reopen answer with `version`; the stored zone is the canonical name.
- * ASSUMPTION(task-m4): [own-05] [own-06] [own-07] [own-08] [own-18] [own-29] [own-30] [own-31]
+ * ASSUMPTION(task-m4): [own-05] [own-07] [own-08] [own-18] [own-29] [own-30] [own-31]
  * [own-38] are the values the cells below pin.
  * The gate 8 cells are candidates for the `M4|8` row (design §10.0), not scored.
  * HTTP goes through `tasksRouter()` on one express listener per file (tests/helpers/tasks-http-harness.ts;
@@ -473,6 +474,37 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
     expect((await events(f.id)).map((e) => [e.type, e.actor])).toEqual([
       ['created', f.me.userId], ['due_changed', f.me.userId], ['remind_changed', f.me.userId],
     ])
+  })
+
+  it.each([
+    {
+      scenario: 'spring DST change', dueDate: '2027-03-13', oldDefault: '2027-03-13T23:00:00.000Z',
+      changes: { dueDate: '2027-03-14', timeZone: 'America/New_York' }, newDefault: '2027-03-14T22:00:00.000Z',
+    },
+    {
+      scenario: 'fall DST change', dueDate: '2027-11-06', oldDefault: '2027-11-06T22:00:00.000Z',
+      changes: { dueDate: '2027-11-07', timeZone: 'America/New_York' }, newDefault: '2027-11-07T23:00:00.000Z',
+    },
+    {
+      scenario: 'time zone change alone', dueDate: '2027-07-10', oldDefault: '2027-07-10T22:00:00.000Z',
+      changes: { timeZone: 'America/Los_Angeles' }, newDefault: '2027-07-11T01:00:00.000Z',
+    },
+  ])('m4dates|reschedule|all-day $scenario moves local 18:00 and preserves a custom reminder', async ({
+    dueDate, oldDefault, changes, newDefault,
+  }) => {
+    const initial = { dueDate, timeZone: 'America/New_York' }
+    const custom = new Date(Date.parse(oldDefault) - 60_000).toISOString()
+    for (const [body, before, after] of [
+      [initial, oldDefault, newDefault],
+      [{ ...initial, remindAt: custom }, custom, custom],
+    ] as const) {
+      const f = await fixture('alldaymove', body)
+      expect((await taskRow(f.id)).remind_at).toBe(before)
+      const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, ...changes })
+      expect(response.status).toBe(200)
+      expect(response.body).toEqual({ id: f.id, version: 2, remindAt: after })
+      expect((await taskRow(f.id)).remind_at).toBe(after)
+    }
   })
 
   it.each([null, '2031-03-14T00:30:00.000Z'])('m4dates|reschedule|preserves a manual reminder (%s)', async (remindAt) => {

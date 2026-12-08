@@ -130,12 +130,11 @@ type RebasedField = Exclude<TaskDraftField, 'remindAt'>
 // RULED(2026-10-07): [R03] — a draft survives a reload of the task, the 409 reload included
 // (design §4.3, §7.3, §12-Q6). Which part of it survives is `[fe-19]`, below.
 /**
- * The draft carried across a reload (`[fe-19]`). A field the viewer changed — `draft` differs from
- * `base`, the values the draft was taken from — keeps the viewer's value; every other field takes
- * `next`, the reloaded values. A later save therefore sends the viewer's own changes and never
- * writes an older value back over a field someone else changed in between. Preserve a reminder
- * that the viewer's patch explicitly sends, including the old instant or null pinned during a
- * deadline edit. All three drafts are in the canonical form (`initDraft`).
+ * Rebuild the draft after a reload, including a 409 ([fe-19]). For ordinary fields, keep
+ * changes relative to the original base and take the latest server values for the rest.
+ * If the pending patch explicitly included a reminder, keep that choice for the retry even
+ * when the server reminder has changed. A deadline edit can explicitly pin the original
+ * instant or null. Otherwise the draft adopts the reloaded reminder.
  */
 export function rebaseDraft(base: TaskDraft, draft: TaskDraft, next: TaskDraft): TaskDraft {
   const keep = <K extends RebasedField>(key: K): TaskDraft[K] => (draft[key] !== base[key] ? draft[key] : next[key])

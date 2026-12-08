@@ -751,7 +751,7 @@ describe('archive', () => {
 
     const first = await patch(1, '备料复核一')
     expect(first.status).toBe(200)
-    expect(first.body).toEqual({ id: task.id, version: 2 })
+    expect(first.body).toEqual({ id: task.id, version: 2, remindAt: null })
     expect((await comment(editor, 'editor before')).status).toBe(200)
     expect((await comment(reader, 'reader before')).status).toBe(200)
     const readerBefore = await detail(reader)
@@ -773,7 +773,7 @@ describe('archive', () => {
     expect(editorAfter.body).toEqual(editorBefore.body)
     const second = await patch(2, '备料复核二')
     expect(second.status).toBe(200)
-    expect(second.body).toEqual({ id: task.id, version: 3 })
+    expect(second.body).toEqual({ id: task.id, version: 3, remindAt: null })
     expect((await comment(editor, 'editor after')).status).toBe(200)
     expect((await comment(reader, 'reader after')).status).toBe(200)
     const comments = await server.get(`/api/tasks/${task.id}/comments`).set(auth(reader.bearer))

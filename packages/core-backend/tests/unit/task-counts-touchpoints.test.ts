@@ -13,7 +13,7 @@
  * eight takes a signal collector and publishes it.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, posix, relative, sep } from 'node:path'
+import { join, posix, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildAuthenticatedUserRoom } from '../../src/services/CollabService'
 import { resetTaskCountsBroadcasterForTests, setTaskCountsBroadcaster } from '../../src/services/task-counts-realtime'
@@ -620,7 +620,7 @@ describe('census of the pending-predicate writers (design §2.3)', () => {
     expect(files.length).toBeGreaterThan(100)
     const writers = files
       .filter((path) => inputWriters(readFileSync(path, 'utf8')).length > 0)
-      .map((path) => relative(SRC_DIR, path).split(sep).join('/'))
+      .map((path) => relative(SRC_DIR, path))
       .sort()
     expect(writers).toEqual(['services/task-patch.ts', 'services/task-records.ts', 'services/task-structure.ts'])
   })

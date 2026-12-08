@@ -25,6 +25,8 @@ import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-
  * the instance is reused across route changes) and the components are real.
  */
 
+const DEFAULT_REMINDER_HINT = '与默认时间一致的提醒会随截止日期调整。给原本没有截止日期和提醒的任务添加截止日期时，会按创建人的设置添加提醒。要保留原设置，请先切换提醒选项，再选回原选项。如有提醒时刻，请重新填入原时间。'
+
 const h_ = vi.hoisted(() => ({
   apiFetch: vi.fn(),
   loadTasksContext: vi.fn(),
@@ -570,6 +572,7 @@ describe('FE-4 editor — request bodies', () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-date', '2031-03-20')
     expect(control(el, 'time-zone').value).toBe('Asia/Tokyo')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-20","timeZone":"Asia/Tokyo"}'])
   })
@@ -577,7 +580,7 @@ describe('FE-4 editor — request bodies', () => {
   it('a zone change alone carries only the zone', async () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'time-zone', 'Asia/Tokyo')
-    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('与默认时间一致的提醒会随截止日期调整')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"timeZone":"Asia/Tokyo"}'])
   })
@@ -644,7 +647,7 @@ describe('FE-4 editor — request bodies', () => {
     const el = await mountAt('/tasks/t1')
     expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
     await changeTo(el, 'due-date', '2031-03-20')
-    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('与默认时间一致的提醒会随截止日期调整')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-20","timeZone":"Asia/Shanghai"}'])
     expect(control(el, 'remind-at-input').value).toBe(localInput(remindAt))
@@ -654,12 +657,14 @@ describe('FE-4 editor — request bodies', () => {
   it('a change of the due time alone shows that note too', async () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-time', '11:00')
-    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('与默认时间一致的提醒会随截止日期调整')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
   })
 
   it('a reselected reminder enters the same request as a changed deadline, even at its previous instant', async () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-remind-none')
+    await click(el, 'tasks-detail-editor-remind-at')
     await changeTo(el, 'remind-at-input', localInput('2031-03-15T01:30:00.000Z'))
     expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
     await save(el)
@@ -1022,7 +1027,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     ['same instant', '2031-03-15T01:30:00.000Z', true],
     ['explicit null', null, true],
     ['untouched default', '2031-03-15T01:30:00.000Z', false],
-  ] as const)('[Q5] retries a deadline edit after 409 with the original reminder intent: %s', async (_label, original, explicit) => {
+  ] as const)('retries a deadline edit after 409 with the original reminder intent: %s', async (_label, original, explicit) => {
     conflictOnce(4)
     const concurrentReminder = '2031-03-16T01:30:00.000Z'
     let reads = 0
@@ -1032,6 +1037,8 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-date', '2031-03-20')
     if (explicit && original !== null) {
+      await click(el, 'tasks-detail-editor-remind-none')
+      await click(el, 'tasks-detail-editor-remind-at')
       await changeTo(el, 'remind-at-input', localInput(original))
     } else if (explicit) {
       // Choose a time and then return to "No reminder", making null an explicit selection.
@@ -1081,7 +1088,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     await save(el)
     must(el, 'tasks-detail-editor-conflict')
     await changeTo(el, 'due-date', '2031-03-20')
-    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('与默认时间一致的提醒会随截止日期调整')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
   })
 
   it("[fe-19] across two reloads: a reload after the 409 rebases on the 409 reload, so the first reload's values never count as the viewer's", async () => {

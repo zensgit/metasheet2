@@ -15,7 +15,8 @@ import {
 
 /**
  * M4 PR-3a S4 (design task-m4-pr3a-backend-design-20260930.md §5.1–§5.3, §10.6, §10.8).
- * RULED(2026-10-07): [R03] field rules for create and PATCH. ASSUMPTION(task-m4): [own-06] [own-07]
+ * The PATCH reminder rule replacing [own-06] is in task-default-reminder-rescheduling-design-20261207.md.
+ * RULED(2026-10-07): [R03] field rules for create and PATCH. ASSUMPTION(task-m4): [own-07]
  * [own-08] [own-18] [own-29] [own-30] [own-31] [own-38] are the values pinned below.
  */
 
