@@ -46,7 +46,7 @@ describe('org profile admin API', () => {
     apiFetchMock.mockReset()
   })
 
-  it('reads the wrapped profile and does not add a query string', async () => {
+  it('reads the wrapped legacy profile, normalizes an absent logo to null, and does not add a query string', async () => {
     apiFetchMock.mockImplementation((input: unknown) => {
       if (!isOrgProfilePath(input)) return Promise.reject(new Error(`unexpected ${pathnameOf(input)}`))
       return Promise.resolve(jsonResponse({
@@ -67,6 +67,7 @@ describe('org profile admin API', () => {
       ok: true,
       profile: {
         orgId: 'org-acme',
+        logo: null,
         name: null,
         shortName: null,
         version: 0,
