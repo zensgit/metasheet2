@@ -155,6 +155,8 @@
             >
               <template #trigger>{{ navLabels.organizationMenu }}</template>
               <router-link v-if="canManageUsers" to="/admin/users" class="nav-link" role="menuitem">{{ navLabels.membersAuthorization }}</router-link>
+              <!-- Same platform-admin gate as 成员与授权. A member of this menu only; 最近 does not record it. -->
+              <router-link v-if="canManageUsers" to="/admin/org-profile" class="nav-link" role="menuitem">{{ navLabels.enterpriseProfile }}</router-link>
               <router-link v-if="canManageUsers" to="/admin/roles" class="nav-link" role="menuitem">{{ navLabels.roles }}</router-link>
               <router-link v-if="canManageScopeEntry" to="/admin/role-delegation" class="nav-link" role="menuitem">{{ navLabels.managementScope }}</router-link>
               <router-link v-if="canManagePermissionSources" to="/admin/permissions" class="nav-link" role="menuitem">{{ navLabels.permissionSources }}</router-link>
@@ -440,7 +442,7 @@ const showMoreAdminGroup = computed(() => canManageUsers.value || isAdmin.value)
 // A menu trigger is highlighted while the current route is one of its members'. `route.path` is
 // compared against the same paths the links in the template point at; `shell-topbar-groups.spec.ts`
 // walks every rendered member link and fails if one is missing here.
-const ORGANIZATION_MENU_PATHS = ['/admin/users', '/admin/roles', '/admin/role-delegation', '/admin/permissions']
+const ORGANIZATION_MENU_PATHS = ['/admin/users', '/admin/org-profile', '/admin/roles', '/admin/role-delegation', '/admin/permissions']
 const MORE_MENU_PATHS = [
   '/apps',
   '/integrations/workbench',
@@ -535,6 +537,7 @@ const navLabels = computed(() => {
       moreData: '数据与集成',
       moreAdmin: '系统管理',
       membersAuthorization: '成员与授权',
+      enterpriseProfile: '企业信息',
       roles: '角色',
       managementScope: '管理范围',
       permissionSources: '权限来源与例外',
@@ -576,6 +579,7 @@ const navLabels = computed(() => {
     moreData: 'Data and integration',
     moreAdmin: 'Administration',
     membersAuthorization: 'Members and authorization',
+    enterpriseProfile: 'Enterprise Profile',
     roles: 'Roles',
     managementScope: 'Management scope',
     permissionSources: 'Permission sources and exceptions',
