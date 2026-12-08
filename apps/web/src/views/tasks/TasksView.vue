@@ -245,6 +245,7 @@
                  both fields; this fallback only protects rendering against a caller that skips it. -->
             <section class="tasks-view__subtasks" data-testid="tasks-detail-subtasks-section">
               <h3>{{ t.subtasksHeading }}</h3>
+              <TaskSubtaskProgress :progress="detailSubtaskProgress" show-empty />
               <p data-testid="tasks-detail-depth">{{ t.depthLabel }}{{ detailResult.task.depth ?? 0 }}</p>
               <p v-if="detailResult.task.parentId" data-testid="tasks-detail-parent">
                 {{ t.parentLabel }}
@@ -739,6 +740,7 @@
                   data-testid="tasks-list-item-link"
                 >{{ task.title }}</router-link>
                 <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
+                <TaskSubtaskProgress :progress="task.subtask_progress" />
                 <span v-if="task.due_at" class="tasks-view__item-due" data-testid="tasks-list-item-due">{{ formatViewerInstant(task.due_at, undefined, viewerLocale) }}</span>
                 <router-link
                   v-if="task.completion_mode === 'all'"
@@ -767,6 +769,7 @@
                   data-testid="tasks-list-item-link"
                 >{{ task.title }}</router-link>
                 <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
+                <TaskSubtaskProgress :progress="task.subtask_progress" />
                 <span v-if="task.due_at" class="tasks-view__item-due" data-testid="tasks-list-item-due">{{ formatViewerInstant(task.due_at, undefined, viewerLocale) }}</span>
                 <router-link
                   v-if="task.completion_mode === 'all'"
@@ -922,6 +925,7 @@ import TaskDetailEditor from './TaskDetailEditor.vue'
 import TaskDetailLists, { type DetailListsError, type MyListsState } from './TaskDetailLists.vue'
 import TaskListsSidebar from './TaskListsSidebar.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
+import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -1001,6 +1005,11 @@ type DetailRenderState =
   | { kind: 'error' }
 
 const detailResult = ref<DetailRenderState>({ kind: 'loading' })
+const detailSubtaskProgress = computed(() => {
+  if (detailResult.value.kind !== 'ok') return undefined
+  const children = detailResult.value.task.children ?? []
+  return { done: children.filter((child) => child.status === 'done').length, total: children.length }
+})
 // Package 2 (S-G2): the app path of the source record, or `null` (no source, or no link can be built).
 const detailSourceLink = computed<string | null>(() => {
   const state = detailResult.value
