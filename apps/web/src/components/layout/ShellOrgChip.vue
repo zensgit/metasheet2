@@ -42,47 +42,55 @@
         <span class="shell-org-chip__arrow" aria-hidden="true">▾</span>
       </button>
 
+      <!-- One frame for the open menu and a closed refusal. The alert stays mounted
+           across open and close, so the same error is not announced twice. -->
       <div
-        v-if="menuOpen"
-        :id="menuId"
-        ref="menuRef"
-        class="shell-org-chip__menu"
-        role="menu"
-        tabindex="-1"
-        :aria-labelledby="triggerId"
-        data-testid="org-chip-menu"
-        @keydown="onMenuKeydown"
+        v-if="menuOpen || error"
+        ref="panelRef"
+        class="shell-org-chip__panel"
       >
-        <template v-if="state.kind === 'select' || state.kind === 'multiple'">
+        <div
+          v-if="menuOpen"
+          :id="menuId"
+          ref="menuRef"
+          class="shell-org-chip__menu"
+          role="menu"
+          tabindex="-1"
+          :aria-labelledby="triggerId"
+          data-testid="org-chip-menu"
+          @keydown="onMenuKeydown"
+        >
+          <template v-if="state.kind === 'select' || state.kind === 'multiple'">
+            <button
+              v-for="item in items"
+              :key="item.orgId"
+              type="button"
+              class="shell-org-chip__menu-item"
+              role="menuitem"
+              data-menu-item
+              :data-org-id="item.orgId"
+              :aria-disabled="switching || item.orgId === selectedOrgId ? 'true' : undefined"
+              :aria-current="item.orgId === selectedOrgId ? 'true' : undefined"
+              @click="chooseOrg(item)"
+            >
+              <span class="shell-org-chip__check" aria-hidden="true">{{ item.orgId === selectedOrgId ? '✓' : '' }}</span>
+              <bdi>{{ orgChipFullName(item) }}</bdi>
+            </button>
+          </template>
+
           <button
-            v-for="item in items"
-            :key="item.orgId"
+            v-if="isPlatformAdmin && (state.kind === 'single-named' || state.kind === 'multiple')"
             type="button"
-            class="shell-org-chip__menu-item"
+            class="shell-org-chip__menu-item shell-org-chip__menu-item--settings"
             role="menuitem"
             data-menu-item
-            :data-org-id="item.orgId"
-            :aria-disabled="switching || item.orgId === selectedOrgId ? 'true' : undefined"
-            :aria-current="item.orgId === selectedOrgId ? 'true' : undefined"
-            @click="chooseOrg(item)"
+            data-testid="org-chip-settings"
+            :aria-disabled="switching ? 'true' : undefined"
+            @click="openSettings"
           >
-            <span class="shell-org-chip__check" aria-hidden="true">{{ item.orgId === selectedOrgId ? '✓' : '' }}</span>
-            <bdi>{{ orgChipFullName(item) }}</bdi>
+            {{ copy.enterpriseProfileSettings }}
           </button>
-        </template>
-
-        <button
-          v-if="isPlatformAdmin && (state.kind === 'single-named' || state.kind === 'multiple')"
-          type="button"
-          class="shell-org-chip__menu-item shell-org-chip__menu-item--settings"
-          role="menuitem"
-          data-menu-item
-          data-testid="org-chip-settings"
-          :aria-disabled="switching ? 'true' : undefined"
-          @click="openSettings"
-        >
-          {{ copy.enterpriseProfileSettings }}
-        </button>
+        </div>
         <p v-if="error" class="shell-org-chip__error" role="alert">{{ error }}</p>
       </div>
     </template>
@@ -199,7 +207,9 @@ const dialogTitleId = `shell-org-chip-dialog-${useId()}`
 const dialogDescriptionId = `shell-org-chip-description-${useId()}`
 const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
+const panelRef = ref<HTMLElement | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
+const VIEWPORT_MARGIN_PX = 8
 const overlayRef = ref<HTMLElement | null>(null)
 const dialogRef = ref<HTMLElement | null>(null)
 const cancelButtonRef = ref<HTMLButtonElement | null>(null)
@@ -235,9 +245,33 @@ function focusMenuItem(index: number): void {
   buttons[normalizedIndex]?.focus()
 }
 
+function fitPanelInViewport(): void {
+  const panel = panelRef.value
+  const root = rootRef.value
+  if (!panel || !root) return
+  // Measure the stylesheet position (right-aligned to the trigger). Shift with `left`
+  // only when that box would cross the viewport, same as ShellNavMenu. A transform would
+  // still widen the page's scroll width on a phone.
+  panel.style.left = ''
+  panel.style.right = ''
+  const rect = panel.getBoundingClientRect()
+  if (rect.width === 0) return
+  const viewportWidth = document.documentElement.clientWidth || window.innerWidth
+  let left = rect.left
+  if (left + rect.width > viewportWidth - VIEWPORT_MARGIN_PX) {
+    left = viewportWidth - VIEWPORT_MARGIN_PX - rect.width
+  }
+  if (left < VIEWPORT_MARGIN_PX) left = VIEWPORT_MARGIN_PX
+  if (Math.abs(left - rect.left) >= 0.5) {
+    panel.style.left = `${Math.round(left - root.getBoundingClientRect().left)}px`
+    panel.style.right = 'auto'
+  }
+}
+
 function openMenu(focusLast = false): void {
   menuOpen.value = true
   void nextTick(() => {
+    fitPanelInViewport()
     const available = availableMenuItems()
     const target = focusLast ? available[available.length - 1] : available[0]
     if (target) target.focus()
@@ -404,6 +438,13 @@ function onDocumentKeydown(event: KeyboardEvent): void {
   }
 }
 
+watch([menuOpen, () => props.error], () => {
+  void nextTick(() => {
+    if (isUnmounted) return
+    fitPanelInViewport()
+  })
+})
+
 watch(
   [state, isVisible, () => props.isPlatformAdmin, () => props.switching],
   ([currentState, visible, isPlatformAdmin], [previousState, wasVisible, wasPlatformAdmin]) => {
@@ -432,6 +473,8 @@ watch(
 onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerdown)
   document.addEventListener('keydown', onDocumentKeydown)
+  window.addEventListener('resize', fitPanelInViewport)
+  fitPanelInViewport()
 })
 
 onBeforeUnmount(() => {
@@ -439,6 +482,7 @@ onBeforeUnmount(() => {
   restoreBackgroundInert()
   document.removeEventListener('pointerdown', onDocumentPointerdown)
   document.removeEventListener('keydown', onDocumentKeydown)
+  window.removeEventListener('resize', fitPanelInViewport)
 })
 </script>
 
@@ -500,13 +544,13 @@ onBeforeUnmount(() => {
   font-size: 11px;
 }
 
-.shell-org-chip__menu {
+.shell-org-chip__panel {
   position: absolute;
   z-index: 1000;
   top: calc(100% + 4px);
   right: 0;
-  min-width: 220px;
-  max-width: min(320px, 90vw);
+  min-width: min(220px, calc(100vw - 16px));
+  max-width: min(320px, calc(100vw - 16px));
   padding: 4px;
   border: 1px solid #e0e0e0;
   border-radius: 6px;
@@ -519,6 +563,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-width: 0;
   padding: 8px 10px;
   border: 0;
   border-radius: 4px;
@@ -527,6 +572,11 @@ onBeforeUnmount(() => {
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.shell-org-chip__menu-item bdi {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .shell-org-chip__menu-item:hover:not([aria-disabled='true']) {
@@ -553,6 +603,7 @@ onBeforeUnmount(() => {
   color: #b42318;
   font-size: 12px;
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .shell-org-chip__dialog-overlay {

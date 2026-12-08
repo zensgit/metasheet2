@@ -421,6 +421,43 @@ describe('ShellOrgChip', () => {
     expect(q(container, '[role="alert"]')?.textContent).toBe('切换失败，请重试')
   })
 
+  it('确认后先关对话框和下拉，延迟拒绝只显示一条可见 alert，不抢焦点，仍可重试', async () => {
+    const refused = 'The enterprise switch was refused. Try again.'
+    const { container, requestSwitch, setProps } = mountChip()
+    const trigger = q<HTMLButtonElement>(container, '[data-testid="org-chip-trigger"]')!
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    await openBetaConfirmation(container)
+    await click(q(document.body, '[data-testid="org-chip-confirm-switch"]'))
+    expect(requestSwitch).toHaveBeenCalledTimes(1)
+    expect(requestSwitch).toHaveBeenCalledWith(beta.orgId)
+    expect(q(document.body, '[data-testid="org-chip-confirm"]')).toBeNull()
+    expect(q(container, '[data-testid="org-chip-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+
+    outside.focus()
+    await setProps({ switching: true })
+    await setProps({ error: refused })
+    const alerts = Array.from(container.querySelectorAll<HTMLElement>('[role="alert"]'))
+    const alert = alerts[0]
+    expect(alerts).toHaveLength(1)
+    expect(alert?.textContent).toBe(refused)
+    expect(alert?.hidden).toBe(false)
+    expect(alert?.closest('[hidden]')).toBeNull()
+    expect(q(container, '[role="menu"]')).toBeNull()
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(outside)
+
+    await setProps({ switching: false })
+    await click(trigger)
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1)
+    expect(container.querySelector('[role="alert"]')).toBe(alert)
+    await click(orgButtons(container).find((button) => button.dataset.orgId === beta.orgId)!)
+    await click(q(document.body, '[data-testid="org-chip-confirm-switch"]'))
+    expect(requestSwitch).toHaveBeenCalledTimes(2)
+    expect(requestSwitch).toHaveBeenLastCalledWith(beta.orgId)
+  })
+
   it('switching 时点击组织项不弹确认框', async () => {
     const { container, requestSwitch } = mountChip({ switching: true })
     await click(q(container, '[data-testid="org-chip-trigger"]'))
