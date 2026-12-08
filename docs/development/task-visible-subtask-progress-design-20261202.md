@@ -9,4 +9,4 @@ The personal task views, list item rows and task detail show how many of the vie
 | Task detail | Show the completed and total counts from the same visible children rendered in the subtasks section, including zero of zero. |
 | Verification | Exercise both paged reads with two readers, overlapping direct and list roles, hidden, deleted, foreign and nested children, and a change in completion status. Check Chinese and English, legacy list responses, and the two task-list layouts. |
 
-The visibility contract is defined in [M3 backend design §3.2](task-m3-backend-design-20260928.md#32-get-apitasksid-详情新增字段).
+The visibility contract is defined in [M3 backend design, 3.2 GET /api/tasks/:id](task-m3-backend-design-20260928.md#32-get-apitasksid).

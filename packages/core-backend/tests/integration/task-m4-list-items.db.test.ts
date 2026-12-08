@@ -7,6 +7,7 @@ import pg from 'pg'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { createTask } from '../../src/services/task-records'
 import { newTaskListId } from '../../src/services/task-ids-runtime'
+import { TASK_ROLES, can, type TaskRole } from '../../src/tasks/task-access'
 import { TASK_LISTS_PER_TASK_SOFT_LIMIT, type TaskListMemberRole } from '../../src/tasks/task-lists'
 import {
   dropTaskM4Fixtures,
@@ -862,6 +863,42 @@ describe('read', () => {
     expect(completed.status).toBe(200)
     expect(await detailStatuses(reader)).toEqual({ [shared]: 'done', [assignedOnly]: 'open', [listOnly]: 'done' })
     await checkPages(reader, 2, 3)
+  })
+
+  it('task detail returns the direct children visible to each task role', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('roles', stamp)
+    const viewer = await actor('viewer', stamp, orgId)
+    const other = await actor('other', stamp, orgId)
+    const parent = await newTask(orgId, viewer.userId, [])
+    const db = poolManager.get()
+
+    async function listChild(membership: TaskListMemberRole): Promise<string> {
+      const child = await newTask(orgId, other.userId, [])
+      const members: Array<[string, TaskListMemberRole]> = [[viewer.userId, membership]]
+      if (membership !== 'owner') members.push([other.userId, 'owner'])
+      await seedList(orgId, membership === 'owner' ? viewer.userId : other.userId, members, { taskIds: [child] })
+      return child
+    }
+
+    // Separate children keep each grant independent, including the two paths to list-editor.
+    const children: Record<TaskRole, string[]> = {
+      creator: [await newTask(orgId, viewer.userId, [])],
+      assignee: [await newTask(orgId, other.userId, [viewer.userId])],
+      follower: [await newTask(orgId, other.userId, [])],
+      'list-editor': [await listChild('owner'), await listChild('edit')],
+      'list-reader': [await listChild('read')],
+      none: [await newTask(orgId, other.userId, [])],
+    }
+    await db.query('INSERT INTO task_followers (task_id, user_id) VALUES ($1, $2)', [children.follower[0], viewer.userId])
+    await db.query('UPDATE tasks SET parent_id = $1, depth = 1 WHERE id = ANY($2::text[])', [
+      parent, Object.values(children).flat(),
+    ])
+
+    const detail = await app().get(`/api/tasks/${parent}`).set(auth(viewer.bearer))
+    expect(detail.status).toBe(200)
+    const expected = TASK_ROLES.filter((role) => can([role], 'view')).flatMap((role) => children[role])
+    expect(detail.body.children.map((child: { id: string }) => child.id).sort()).toEqual(expected.sort())
   })
 
   it('m4list|list: a non-member gets the 404 of a missing list, also with an invalid page; a member with an invalid page gets 422; no org claim is 404', async () => {
