@@ -2193,6 +2193,8 @@ export default defineConfig({
       'tests/integration/task-m4-realtime.db.test.ts',
       // G2-core status filter on GET /api/tasks: real DB, same lane as the files above.
       'tests/integration/task-g2-status-filter.db.test.ts',
+      // Two-session task page snapshots use the migrated database in tasks-realdb.yml.
+      'tests/integration/task-page-snapshots.db.test.ts',
       // The todo center's task source under the production wiring: real DB, same lane.
       'tests/integration/task-todo-source.db.test.ts',
       // Draft attachments bound on write (create-form uploads kept by the draft sweep): real DB, its own step in
