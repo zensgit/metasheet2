@@ -590,6 +590,9 @@
             <form class="tasks-view__create" data-testid="tasks-create-form" @submit.prevent="onCreate">
               <input
                 v-model="newTitle"
+                @compositionstart="titleComposing = true"
+                @compositionend="titleComposing = false"
+                @vue:before-unmount="titleComposing = false"
                 type="text"
                 class="tasks-view__create-title"
                 data-testid="tasks-create-title"
@@ -1010,6 +1013,7 @@ const detailSourceLink = computed<string | null>(() => {
 const orgMissingFromAction = ref(false)
 
 const newTitle = ref('')
+const titleComposing = ref(false)
 const newCompletionMode = ref<CompletionMode>('all')
 const newCreatorAssigned = ref(true)
 const newAssignees = ref(new Map<string, string>())
@@ -1567,8 +1571,11 @@ function onCreatePeoplePicked(picked: TaskPeoplePicked): void {
   createPeoplePickerOpen.value = false
 }
 
-/** A successful create resets the draft, keeping the completion mode. */
+/** Clear an unchanged draft after creation, keeping the completion mode. */
 function clearCreateForm(): void {
+  createErrorVisible.value = false
+  createErrorInvalidTitle.value = false
+  createErrorCode.value = null
   newTitle.value = ''
   newDueDate.value = ''
   newDueTime.value = ''
@@ -1620,12 +1627,13 @@ async function onCreate(): Promise<void> {
     const samePage = sameReader && page === listPageToken
     if (result.kind === 'ok') {
       // Account switches reset the people fields. A newer submission owns the draft even if it fails.
+      // People controls are locked during a request. Cover same-reader edits if that lock is lifted.
       const peopleMatch = sameReader
         ? newCreatorAssigned.value === creatorAssigned
           && newAssignees.value.size === otherAssignees.length
           && otherAssignees.every((id) => newAssignees.value.has(id))
         : newCreatorAssigned.value && newAssignees.value.size === 0
-      if (!disposed && submission === createSubmission
+      if (!disposed && !titleComposing.value && submission === createSubmission
         && newTitle.value.trim() === title
         && newDueDate.value === dueDate
         && newDueTime.value === dueTime
