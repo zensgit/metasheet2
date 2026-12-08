@@ -1,6 +1,6 @@
 # Task list overdue markers
 
-Both task lists extend the row projection defined in the M4 backend design §3.4. The date rules follow the task feature design lock §4.4. Task status follows the G2-core design §2.
+Both task lists extend the row projection defined in [the task-list backend design, section 3.4](task-m4-pr3a-backend-design-20260930.md#34-清单项). The date rules follow the task feature design lock §4.4. Task status follows the G2-core design §2.
 
 | Gate | Required behavior |
 | --- | --- |

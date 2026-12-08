@@ -564,6 +564,28 @@ describe('TasksView create / complete / reopen mutations', () => {
     expect(shown(el, 'tasks-action-error')).toBeNull()
   })
 
+  it('removes the overdue marker from the completed row under the all-status filter', async () => {
+    const row = taskItem({
+      completion_mode: 'any', due_date: '2000-01-01', due_time: null, time_zone: 'UTC',
+    })
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [row] })
+    h.completeTask.mockResolvedValue({ kind: 'ok', done: true })
+    const el = await mountReady()
+    shown(el, 'tasks-status-switch-all')!.click()
+    await flush()
+    expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'all')
+    expect(shown(el, 'tasks-list-item-overdue')?.textContent).toBe('已逾期')
+
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [{ ...row, status: 'done' }] })
+    shown(el, 'tasks-complete-button')!.click()
+    await flush()
+    expect(h.completeTask).toHaveBeenCalledWith(row.id)
+    expect(shown(el, 'tasks-reopen-button')).not.toBeNull()
+    expect(shown(el, 'tasks-list-item-link')?.textContent).toBe(row.title)
+    expect(shown(el, 'tasks-list-item-due')?.textContent).toBe(row.due_date)
+    expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+  })
+
   it('clicking reopen sends scope self and refreshes the list', async () => {
     h.listTasks
       .mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ id: 't2', status: 'done', completion_mode: 'any' })] })

@@ -509,6 +509,24 @@ describe('list page — items', () => {
     expect(rows.map((row) => row.querySelector('[data-testid="tasks-list-detail-item-due"]')?.textContent ?? null)).toEqual(['2000-01-01', '2000-01-01', null])
   })
 
+  it('swaps which open named-list row is overdue on quiet refresh and keeps both rows when the overdue set stays the same size', async () => {
+    const overdue = { due_date: '2000-01-01', due_time: null, due_at: null, time_zone: 'UTC' }
+    const scheduled = { due_date: '2099-01-01', due_time: null, due_at: null, time_zone: 'UTC' }
+    items.tl_1 = [item('t1', 'Alpha', overdue), item('t2', 'Beta', scheduled)]
+    const el = await mountAt('/task-lists/tl_1')
+    const overdueByTask = () => shownAll(el, 'tasks-list-detail-item').map((row) => [
+      row.getAttribute('data-task-id'),
+      row.querySelector('[data-testid="tasks-list-detail-item-overdue"]')?.textContent ?? null,
+    ])
+    expect(itemRows(el)).toEqual([['t1', 'Alpha'], ['t2', 'Beta']])
+    expect(overdueByTask()).toEqual([['t1', '已逾期'], ['t2', null]])
+    items.tl_1 = [item('t1', 'Alpha', scheduled), item('t2', 'Beta', overdue)]
+    await click(el, 'tasks-groups-refresh')
+    expect(itemRows(el)).toEqual([['t1', 'Alpha'], ['t2', 'Beta']])
+    expect(overdueByTask()).toEqual([['t1', null], ['t2', '已逾期']])
+    expect(shown(el, 'tasks-list-detail-items-loading')).toBeNull()
+  })
+
   it('shows the returned subtask counts on the matching list item without reading the task', async () => {
     items.tl_1 = [
       item('p', 'Parent', { due_date: '2000-01-01', due_time: null, due_at: '2000-01-01T23:59:59.999Z', time_zone: 'UTC', subtask_progress: { done: 0, total: 2 } }),
