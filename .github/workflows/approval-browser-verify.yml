@@ -71,6 +71,7 @@ jobs:
             while IFS= read -r path; do
               case "$path" in
                 apps/web/src/approvals/*|\
+                apps/web/src/views/attendance/attendanceRequester.ts|\
                 apps/web/src/views/approval*|\
                 apps/web/src/types/approval.ts|\
                 apps/web/src/composables/useAuth.ts|\

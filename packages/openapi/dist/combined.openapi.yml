@@ -2817,6 +2817,10 @@ components:
           type: string
         user_id:
           type: string
+        user_name:
+          type: string
+          nullable: true
+          description: Employee display name when available in request detail.
         org_id:
           type: string
         work_date:
@@ -15892,6 +15896,8 @@ paths:
                             - id
                             - request_type
                             - work_date
+                            - user_id
+                            - user_name
                           properties:
                             id:
                               type: string
@@ -15901,6 +15907,12 @@ paths:
                             work_date:
                               type: string
                               format: date
+                            user_id:
+                              type: string
+                            user_name:
+                              type: string
+                              nullable: true
+                              description: Display name of the employee on this request.
         '400':
           description: Invalid inbox tab or pagination
         '401':

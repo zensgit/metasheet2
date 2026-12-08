@@ -11,6 +11,7 @@
       <p v-if="loading">{{ tr('Loading…', '加载中…') }}</p>
       <article v-if="item">
         <h2>{{ typeLabel(item.request_type) }} · {{ item.work_date }}</h2>
+        <p>{{ tr('Applicant', '申请人') }} · {{ attendanceRequesterLabel(item.user_name, item.user_id, tr) }}</p>
         <p>{{ tr('Status', '状态') }} · {{ statusLabel(item.status) }}</p>
         <p v-if="item.metadata?.leaveType?.name">{{ tr('Leave type', '假种') }} · {{ item.metadata.leaveType.name }}</p>
         <p v-if="item.metadata?.overtimeRule?.name">{{ tr('Overtime rule', '加班规则') }} · {{ item.metadata.overtimeRule.name }}</p>
@@ -39,7 +40,9 @@
       <template v-if="!requestId && !loading && !error">
         <p v-if="!rows.length">{{ tr('No requests in this list.', '当前列表没有申请。') }}</p>
         <ul><li v-for="row in rows" :key="row.id">
-          <router-link :to="location(activeTab, row.id)">{{ row.title }}</router-link>
+          <router-link :to="location(activeTab, row.id)">
+            <strong>{{ attendanceRequesterLabel(row.userName, row.userId, tr) }}</strong> · {{ row.title }}
+          </router-link>
         </li></ul>
         <nav v-if="page > 1 || page * size < total">
           <button :disabled="page === 1" @click="page--">{{ tr('Previous', '上一页') }}</button>
@@ -63,6 +66,7 @@ import { useAuth } from '../../composables/useAuth'
 import { useLocale } from '../../composables/useLocale'
 import { attendanceRequestIdOf } from './attendanceRowDisplay'
 import { apiFetch } from '../../utils/api'
+import { attendanceRequesterLabel, platformAttendanceRequester } from '../attendance/attendanceRequester'
 import { canReviewAttendanceRequestRow } from '../attendance/attendanceRequestReviewEntitlement'
 import AttendanceCancelRoundApproverPanel from '../attendance/AttendanceCancelRoundApproverPanel.vue'
 import AttendanceCancelRoundPanel from '../attendance/AttendanceCancelRoundPanel.vue'
@@ -76,6 +80,7 @@ type Tab = 'pending' | 'mine' | 'processed'
 interface RequestDetail {
   id: string
   user_id: string
+  user_name?: string | null
   status: string
   request_type: string
   work_date: string
@@ -119,7 +124,7 @@ function statusLabel(key: string) {
 const size = 20
 const page = ref(1)
 const total = ref(0)
-const rows = ref<{ id: string, title: string }[]>([])
+const rows = ref<{ id: string, title: string, userId?: string, userName?: string | null }[]>([])
 const item = ref<RequestDetail | null>(null)
 const approvalCursor = ref<{ version: number, node: string } | null>(null)
 const requestSnapshot = ref<RequestSnapshot | null>(null)
@@ -175,7 +180,9 @@ async function load() {
       const body = await response.json()
       if (!response.ok || !body.ok || !Array.isArray(body.data?.items)) throw new Error()
       if (seq === generation && guard.isCurrent()) {
-        rows.value = body.data.items.map((r: RequestDetail) => ({ id: r.id, title: typeLabel(r.request_type) + ' · ' + r.work_date }))
+        rows.value = body.data.items.map((r: RequestDetail) => ({
+          id: r.id, title: typeLabel(r.request_type) + ' · ' + r.work_date, userId: r.user_id, userName: r.user_name,
+        }))
         total.value = body.data.total
       }
     } else {
@@ -184,7 +191,8 @@ async function load() {
         rows.value = result.data.map(row => {
           const id = attendanceRequestIdOf(row)
           if (!id) throw new Error('ATTENDANCE_REQUEST_REFERENCE_MISSING')
-          return { id, title: row.title || row.requestNo || tr('Attendance request', '考勤申请') }
+          const applicant = platformAttendanceRequester(row)
+          return { id, title: row.title || row.requestNo || tr('Attendance request', '考勤申请'), userId: applicant.id, userName: applicant.name }
         })
         total.value = result.total
       }

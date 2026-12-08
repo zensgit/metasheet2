@@ -347,6 +347,9 @@ const ALLOWLIST: AllowlistEntry[] = [
   ...group('OUT-OF-SCOPE', 'Compare the returned request ID with the selected document before displaying details.', [
     ['src/views/approval/AttendanceApprovalWorkspace.vue', 'if (!response.ok || !body.ok || body.data?.request?.id !== id) throw new Error()'],
   ]),
+  ...group('OUT-OF-SCOPE', 'The authorized attendance inbox identifies the subject employee by the stored user ID when their name is unavailable, as on its cancellation inbox.', [
+    ['src/views/approval/AttendanceApprovalWorkspace.vue', 'attendanceRequesterLabel(row.userName, row.userId, tr)'],
+  ]),
   // ---- VALUES-FREE-FIXED: the pattern IS the fix (an ordinal/resolver-backed fallback, not a leak) ----
   // O-8 / F8-1 (approval member-surface locale): the ordinal is now locale-aware
   // (`成员 N` / `Member N`) — same values-free fix, the entry follows the line.

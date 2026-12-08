@@ -757,11 +757,13 @@ paths:
                         type: array
                         items:
                           type: object
-                          required: [id, request_type, work_date]
+                          required: [id, request_type, work_date, user_id, user_name]
                           properties:
                             id: { type: string, format: uuid }
                             request_type: { type: string }
                             work_date: { type: string, format: date }
+                            user_id: { type: string }
+                            user_name: { type: string, nullable: true, description: Display name of the employee on this request. }
         '400': { description: Invalid inbox tab or pagination }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }

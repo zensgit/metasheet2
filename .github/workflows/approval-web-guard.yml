@@ -299,6 +299,7 @@ on:
       # P1 (attendance approval entry in the approval center): the entry probe composable, the pure
       # attendance row display helpers, and the spec covering entry / 考勤 filter / type tag / step display.
       - 'apps/web/src/views/approval/attendanceRowDisplay.ts'
+      - 'apps/web/src/views/attendance/attendanceRequester.ts'
       - 'apps/web/src/views/approval/useAttendanceFlowsEntry.ts'
       - 'apps/web/tests/approval-center-attendance-entry.spec.ts'
       - 'apps/web/tests/attendanceApprovalRequestDetails.spec.ts'
@@ -804,6 +805,7 @@ on:
       # P1 (attendance approval entry in the approval center): the entry probe composable, the pure
       # attendance row display helpers, and the spec covering entry / 考勤 filter / type tag / step display.
       - 'apps/web/src/views/approval/attendanceRowDisplay.ts'
+      - 'apps/web/src/views/attendance/attendanceRequester.ts'
       - 'apps/web/src/views/approval/useAttendanceFlowsEntry.ts'
       - 'apps/web/tests/approval-center-attendance-entry.spec.ts'
       - 'apps/web/tests/attendanceApprovalRequestDetails.spec.ts'
