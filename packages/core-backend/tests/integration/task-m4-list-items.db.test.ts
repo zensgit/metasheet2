@@ -888,9 +888,13 @@ describe('read', () => {
       follower: [await newTask(orgId, other.userId, [])],
       'list-editor': [await listChild('owner'), await listChild('edit')],
       'list-reader': [await listChild('read')],
-      none: [await newTask(orgId, other.userId, [])],
+      none: [await newTask(orgId, other.userId, [other.userId])],
     }
-    await db.query('INSERT INTO task_followers (task_id, user_id) VALUES ($1, $2)', [children.follower[0], viewer.userId])
+    const [otherOnly] = children.none
+    await seedList(orgId, other.userId, [[other.userId, 'owner']], { taskIds: [otherOnly] })
+    await db.query('INSERT INTO task_followers (task_id, user_id) VALUES ($1, $2), ($3, $4)', [
+      children.follower[0], viewer.userId, otherOnly, other.userId,
+    ])
     await db.query('UPDATE tasks SET parent_id = $1, depth = 1 WHERE id = ANY($2::text[])', [
       parent, Object.values(children).flat(),
     ])
@@ -898,7 +902,17 @@ describe('read', () => {
     const detail = await app().get(`/api/tasks/${parent}`).set(auth(viewer.bearer))
     expect(detail.status).toBe(200)
     const expected = TASK_ROLES.filter((role) => can([role], 'view')).flatMap((role) => children[role])
-    expect(detail.body.children.map((child: { id: string }) => child.id).sort()).toEqual(expected.sort())
+    const visibleIds = detail.body.children.map((child: { id: string }) => child.id)
+    expect([...visibleIds].sort()).toEqual(expected.sort())
+
+    for (const childId of Object.values(children).flat()) {
+      const child = await app().get(`/api/tasks/${childId}`).set(auth(viewer.bearer))
+      expect(child.status).toBe(visibleIds.includes(childId) ? 200 : 404)
+    }
+    const page = await app().get('/api/tasks?view=created').set(auth(viewer.bearer))
+    expect(page.status).toBe(200)
+    const row = page.body.items.find((item: { id: string }) => item.id === parent)
+    expect(row?.subtask_progress).toEqual({ done: 0, total: expected.length })
   })
 
   it('m4list|list: a non-member gets the 404 of a missing list, also with an invalid page; a member with an invalid page gets 422; no org claim is 404', async () => {
