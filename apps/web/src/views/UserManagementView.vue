@@ -289,7 +289,7 @@
           >
             <option value="">不指定组织（不写入组织归属）</option>
             <option v-for="orgId in attendanceOrgOptions" :key="orgId" :value="orgId">
-              {{ orgId }}
+              {{ orgOptionLabel(orgId) }}
             </option>
           </select>
           <button
@@ -1461,6 +1461,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
 import { useLocale } from '../composables/useLocale'
+import { useOrgOptionLabel } from '../composables/useOrgOptionLabel'
 import { userRecycleLabel, type UserRecycleLabelKey } from './userRecycleLabels'
 import { sanitizeCsvCell, sanitizeCsvRow } from '../utils/csvFormulaCell'
 import { apiFetch } from '../utils/api'
@@ -1981,6 +1982,8 @@ const attendanceSetupLoadError = ref('')
 const attendanceOrgOptions = ref<string[]>([])
 const attendanceOrgOptionsLoading = ref(false)
 const attendanceOrgOptionsFailed = ref(false)
+// Display text only. The option value and the create payload stay the membership id.
+const orgOptionLabel = useOrgOptionLabel()
 const presetModeFilter = ref<'' | 'platform' | 'attendance' | 'plm-workbench'>('')
 const selectedNamespace = ref('')
 const selectedUserId = ref('')

@@ -20,6 +20,7 @@ import { resolve } from 'node:path'
 import { computed, createApp, h, inject, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import App from '../src/App.vue'
+import SessionOrgSwitcher from '../src/components/SessionOrgSwitcher.vue'
 import { shellOrgSwitcherAvailableKey, shellOrgSwitcherPage } from '../src/composables/useShellOrgSwitcher'
 import * as api from '../src/utils/api'
 import OrgProfileView from '../src/views/OrgProfileView.vue'
@@ -248,6 +249,33 @@ describe('the enterprise switcher in the application shell', () => {
         ? new Response(JSON.stringify({ ok: true, data: membership }))
         : new Response(null, { status: 403 }))
   }
+
+  it('labels only the page’s own options, distinguishes equal names, and drops names when the next session cannot load profiles', async () => {
+    const orgs = ['alpha', 'bravo', 'charlie']
+    const page: Component = {
+      setup: () => () => h(SessionOrgSwitcher, { orgs, modelValue: 'alpha', tr: en => en }),
+    }
+    localStorage.setItem('auth_token', 'fixture-first-session')
+    const fetch = vi.spyOn(api, 'apiFetch').mockImplementation(async path => {
+      if (path !== '/api/org-profiles/mine' || localStorage.getItem('auth_token') !== 'fixture-first-session') {
+        return new Response(null, { status: 503 })
+      }
+      const items = ['alpha', 'bravo', 'shell-only'].map(orgId => ({
+        orgId, name: orgId === 'shell-only' ? 'Another company' : 'Example company', shortName: null,
+      }))
+      return new Response(JSON.stringify({ ok: true, data: { currentOrgId: 'alpha', items } }))
+    })
+    const root = await mountShell('/apps', page)
+    const options = () => Array.from(root.querySelectorAll<HTMLOptionElement>('select[name="sessionOrgId"] option'))
+      .map(option => [option.value, option.text.trim()])
+    await vi.waitFor(() => expect(options()).toEqual([
+      ['alpha', 'Example company (alpha)'], ['bravo', 'Example company (bravo)'], ['charlie', 'charlie'],
+    ]))
+    localStorage.setItem('auth_token', 'fixture-second-session')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await vi.waitFor(() => expect(options()).toEqual(orgs.map(id => [id, id])))
+    expect(fetch.mock.calls.filter(([path]) => path === '/api/org-profiles/mine')).toHaveLength(2)
+  })
 
   async function click(root: ParentNode, selector: string) {
     const button = root.querySelector<HTMLButtonElement>(selector)

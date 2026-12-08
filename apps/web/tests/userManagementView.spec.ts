@@ -2,8 +2,9 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { createApp, nextTick, ref, type App, type Ref } from 'vue'
 import UserManagementView from '../src/views/UserManagementView.vue'
+import { orgOptionLabelsKey } from '../src/composables/useOrgOptionLabel'
 import { useLocale } from '../src/composables/useLocale'
 import { describeCreateUserError } from '../src/utils/createUserValidationCopy'
 
@@ -2183,9 +2184,10 @@ describe('UserManagementView', () => {
   })
 
   describe('W1-6: create-form org selector (owner ruling 2026-10-10)', () => {
-    function mountWith(options: ApiImplementationOptions): void {
+    function mountWith(options: ApiImplementationOptions, labels?: Ref<ReadonlyMap<string, string>>): void {
       apiFetchMock.mockImplementation(createApiImplementation(callLog, createApiState(), options))
       app = createApp(UserManagementView)
+      if (labels) app.provide(orgOptionLabelsKey, labels)
       registerRouterLink(app, true)
       app.mount(container!)
     }
@@ -2407,6 +2409,24 @@ describe('UserManagementView', () => {
       expect(describeCreateUserError({ code: 'ATTENDANCE_ORG_CONFLICT' }, 'zh'))
         .toBe('所选组织与考勤组/默认班次所属的组织不一致，未创建用户')
       expect(describeCreateUserError({ code: 'ATTENDANCE_ORG_NOT_FOUND' }, 'en')).toContain('not set up in the directory')
+    })
+
+    it('uses names for display and submits exactly the chosen membership ID', async () => {
+      const labels = ref(new Map([['org-alpha', 'Synthetic North'], ['org-beta', 'Synthetic South']]))
+      mountWith({ sessionOrgs: ['org-alpha', 'org-beta'], sessionCurrentOrgId: 'org-alpha' }, labels)
+      await flushUi(20)
+
+      const options = () => Array.from(orgSelect().options, option => [option.value, option.text.trim()])
+      const blank = ['', '不指定组织（不写入组织归属）']
+      expect(orgSelect().value).toBe('')
+      expect(options()).toEqual([blank, ['org-alpha', 'Synthetic North'], ['org-beta', 'Synthetic South']])
+      await setSelectValue(orgSelect(), 'org-beta')
+      labels.value = new Map([['org-beta', 'South renamed'], ['unavailable', 'Not an option']])
+      await flushUi(2)
+      expect(options()).toEqual([blank, ['org-alpha', 'org-alpha'], ['org-beta', 'South renamed']])
+      expect(orgSelect().value).toBe('org-beta')
+      expect((await fillRequiredAndSubmit()).attendanceOrgId).toBe('org-beta')
+      expect(callLog).not.toContain('/api/org-profiles/mine')
     })
   })
 

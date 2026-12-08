@@ -334,6 +334,7 @@ import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from '
 import { useAuth } from './composables/useAuth'
 import { useLocale } from './composables/useLocale'
 import { shellOrgProfilesRefreshKey, shellOrgSwitcherAvailableKey, useShellOrgSwitcher } from './composables/useShellOrgSwitcher'
+import { provideOrgOptionLabels } from './composables/useOrgOptionLabel'
 import { usePlugins } from './composables/usePlugins'
 import ApprovalTodoBadge from './approvals/components/ApprovalTodoBadge.vue'
 import ApprovalBatchTransferNavEntry from './approvals/components/ApprovalBatchTransferNavEntry.vue'
@@ -388,6 +389,7 @@ const {
   items: orgItems, currentOrgId, switching: switchingOrg, error: orgSwitchError, available, requestSwitch, refreshProfiles,
 } = useShellOrgSwitcher(showOrgChip, () => route.path)
 provide(shellOrgSwitcherAvailableKey, available)
+provideOrgOptionLabels(orgItems)
 provide(shellOrgProfilesRefreshKey, refreshProfiles)
 const plmWorkbenchFocused = computed(() => isPlmWorkbenchFocused())
 const isAdmin = computed(() => hasFeature('attendanceAdmin'))
