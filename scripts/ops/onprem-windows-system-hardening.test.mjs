@@ -884,7 +884,9 @@ test('PM2 startup helper initializes SYSTEM profile env before invoking PM2', ()
 test('PM2 startup helper replaces stale app definitions instead of restart-only reuse', () => {
   const script = readScript('scripts/ops/attendance-onprem-start-pm2.ps1')
 
-  assert.match(script, /function Get-Pm2AppProcess/)
+  assert.match(script, /function Get-Pm2AppInspection/)
+  assert.match(script, /attendance-onprem-pm2-jlist-project\.mjs/)
+  assert.match(script, /pm2 jlist JSON parse failed for \$Pm2AppName; this is a parse error, not a missing app/)
   assert.match(script, /function Test-Pm2AppMatchesTarget/)
   assert.match(script, /pm_exec_path/)
   assert.match(script, /pm_cwd/)

@@ -266,7 +266,55 @@ function Invoke-Pm2Inspection {
   return [pscustomobject]@{ ExitCode = $exitCode; Output = $output }
 }
 
-function Get-Pm2AppProcess {
+function Read-Pm2JlistApps {
+  param([string]$Json)
+
+  # Node keeps case-distinct duplicate keys. PowerShell ConvertFrom-Json does not,
+  # and a rejected payload used to look the same as "app missing".
+  $helper = Join-Path $PSScriptRoot 'attendance-onprem-pm2-jlist-project.mjs'
+  $node = Get-Command -Name 'node' -ErrorAction SilentlyContinue
+  $nodeExe = $null
+  if ($null -ne $node) {
+    if ($node.Source -match '\.exe$') {
+      $nodeExe = $node.Source
+    }
+    else {
+      $sibling = Join-Path (Split-Path -Parent $node.Source) 'node.exe'
+      if (Test-Path -LiteralPath $sibling) {
+        $nodeExe = $sibling
+      }
+    }
+  }
+
+  if ($nodeExe -and (Test-Path -LiteralPath $helper)) {
+    # Windows PowerShell 5.1 turns redirected native stderr into a terminating error.
+    $ErrorActionPreference = 'Continue'
+    $projected = $Json | & $nodeExe $helper 2>$null
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) {
+      return [pscustomobject]@{ ParseFailed = $true }
+    }
+    $text = ($projected | Out-String).Trim()
+    if ([string]::IsNullOrWhiteSpace($text)) {
+      return [pscustomobject]@{ ParseFailed = $true }
+    }
+    try {
+      return [pscustomobject]@{ Apps = @($text | ConvertFrom-Json) }
+    }
+    catch {
+      return [pscustomobject]@{ ParseFailed = $true }
+    }
+  }
+
+  try {
+    return [pscustomobject]@{ Apps = @($Json | ConvertFrom-Json) }
+  }
+  catch {
+    return [pscustomobject]@{ ParseFailed = $true }
+  }
+}
+
+function Get-Pm2AppInspection {
   param(
     [string]$Pm2Command,
     [string]$AppName
@@ -274,21 +322,24 @@ function Get-Pm2AppProcess {
 
   $inspection = Invoke-Pm2Inspection -Pm2Command $Pm2Command -Arguments @('jlist')
   if ($inspection.ExitCode -ne 0) {
-    return $null
+    return [pscustomobject]@{ Kind = 'unavailable' }
   }
 
   $json = ($inspection.Output | Out-String).Trim()
   if ([string]::IsNullOrWhiteSpace($json)) {
-    return $null
+    return [pscustomobject]@{ Kind = 'unavailable' }
   }
 
-  try {
-    $apps = $json | ConvertFrom-Json
-    return @($apps) | Where-Object { $_.name -eq $AppName } | Select-Object -First 1
+  $read = Read-Pm2JlistApps -Json $json
+  if ($read.ParseFailed) {
+    return [pscustomobject]@{ Kind = 'parse-failed' }
   }
-  catch {
-    return $null
+
+  $app = @($read.Apps) | Where-Object { $_ -and $_.name -eq $AppName } | Select-Object -First 1
+  if ($null -eq $app) {
+    return [pscustomobject]@{ Kind = 'missing' }
   }
+  return [pscustomobject]@{ Kind = 'found'; App = $app }
 }
 
 function Test-Pm2AppMatchesTarget {
@@ -378,9 +429,10 @@ New-Item -ItemType Directory -Force -Path (Join-Path $resolvedRoot 'output\logs'
 
 $pm2Command = Resolve-Pm2Command -BaseDir $resolvedRoot
 $expectedScriptPath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\index.js'
-$existingApp = Get-Pm2AppProcess -Pm2Command $pm2Command -AppName $Pm2AppName
+$appInspection = Get-Pm2AppInspection -Pm2Command $pm2Command -AppName $Pm2AppName
 
-if ($null -ne $existingApp) {
+if ($appInspection.Kind -eq 'found') {
+  $existingApp = $appInspection.App
   if (Test-Pm2AppHasRetiredSensitiveEnvKey -App $existingApp -KeyNames $RetiredSensitiveEnvKeys -EnvFileKeys $envFileKeys) {
     Write-Host "[attendance-onprem-start-pm2] deleting pm2 app definition for $Pm2AppName to retire sensitive/test-only env keys"
     & $pm2Command delete $Pm2AppName
@@ -402,6 +454,20 @@ if ($null -ne $existingApp) {
       throw "pm2 delete failed for stale $Pm2AppName"
     }
     Start-Pm2App -Pm2Command $pm2Command -ConfigPath $ecosystemConfig -AppName $Pm2AppName -EnvName $Pm2Env
+  }
+}
+elseif ($appInspection.Kind -eq 'parse-failed') {
+  Write-Host "[attendance-onprem-start-pm2] pm2 jlist JSON parse failed for $Pm2AppName; this is a parse error, not a missing app"
+  $describe = Invoke-Pm2Inspection -Pm2Command $pm2Command -Arguments @('describe', $Pm2AppName)
+  if ($describe.ExitCode -ne 0) {
+    Start-Pm2App -Pm2Command $pm2Command -ConfigPath $ecosystemConfig -AppName $Pm2AppName -EnvName $Pm2Env
+  }
+  else {
+    Write-Host "[attendance-onprem-start-pm2] pm2 jlist JSON parse failed for $Pm2AppName; falling back to restart"
+    & $pm2Command restart $Pm2AppName --update-env
+    if ($LASTEXITCODE -ne 0) {
+      throw "pm2 restart failed for $Pm2AppName"
+    }
   }
 }
 else {

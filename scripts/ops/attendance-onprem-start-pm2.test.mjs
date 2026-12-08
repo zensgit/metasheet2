@@ -426,7 +426,7 @@ test(`${shellLabel}: retired sensitive keys absent from synthetic app.env force 
   assert.ok(!run.verbs.includes('restart'))
 })
 
-test(`${shellLabel}: malformed jlist preserves existing sensitive retirement fallback`, { timeout: TEST_TIMEOUT_MS }, (t) => {
+test(`${shellLabel}: malformed jlist is a parse error and restarts instead of deleting`, { timeout: TEST_TIMEOUT_MS }, (t) => {
   const fixture = createFixture(t, {
     jlist: nativeOk('[{ this is not json'),
     describe: nativeOk(''),
@@ -437,10 +437,37 @@ test(`${shellLabel}: malformed jlist preserves existing sensitive retirement fal
   }
   const run = runStartPm2(fixture)
   assertReady(run)
-  assert.deepEqual(run.verbs, ['jlist', 'describe', 'delete', 'start', 'save'])
-  assert.match(
-    run.output,
-    /pm2 jlist did not return metasheet-backend; deleting existing pm2 app definition to retire sensitive\/test-only env keys/,
-  )
-  assert.ok(!run.verbs.includes('restart'))
+  assert.deepEqual(run.verbs, ['jlist', 'describe', 'restart', 'save'])
+  assert.match(run.output, /pm2 jlist JSON parse failed for metasheet-backend; this is a parse error, not a missing app/)
+  assert.match(run.output, /pm2 jlist JSON parse failed for metasheet-backend; falling back to restart/)
+  assert.doesNotMatch(run.output, /did not return metasheet-backend/)
+  assert.ok(!run.verbs.includes('delete'))
+  assert.ok(!run.verbs.includes('start'))
+})
+
+test(`${shellLabel}: case-colliding jlist env keys still match the install and restart`, { timeout: TEST_TIMEOUT_MS }, (t) => {
+  const fixture = createFixture(t)
+  const drive = 'CASE-KEY-SENTINEL'
+  const jlist = JSON.stringify([{
+    name: 'metasheet-backend',
+    pm_id: 0,
+    pid: 7868,
+    pm2_env: {
+      status: 'online',
+      pm_exec_path: path.join(fixture.root, 'packages', 'core-backend', 'dist', 'src', 'index.js'),
+      pm_cwd: fixture.root,
+      SYSTEMDRIVE: drive,
+      SystemDrive: drive,
+      env: { Path: 'first', PATH: 'second' },
+    },
+  }])
+  writeFakeConfig(fixture, {
+    jlist: nativeOk(`${jlist}\n`),
+  })
+  const run = runStartPm2(fixture)
+  assertReady(run)
+  assert.equal(run.output.includes(drive), false)
+  assert.deepEqual(run.verbs, ['jlist', 'restart', 'save'])
+  assert.ok(!run.verbs.includes('delete'))
+  assert.ok(!run.verbs.includes('describe'))
 })
