@@ -451,6 +451,10 @@ function syncFromRoute(): void {
     activeTab.value = ensureTabAllowed('admin')
     return
   }
+  if (route.query.section === 'attendance-overview-requests' && typeof route.query.requestId === 'string' && route.query.requestId) {
+    void router.replace({ name: 'approval-attendance', query: { requestId: route.query.requestId } })
+    return
+  }
   const queryTab = normalizeAttendanceTab(route.query.tab)
   const allowedTab = ensureTabAllowed(queryTab)
   if (allowedTab !== queryTab) {
@@ -545,7 +549,7 @@ async function openGroupRoute(target: {
   await router.push(href)
 }
 
-watch(() => [route.path, route.name, route.query.tab, route.query.surface, route.query.returnTo, route.params?.groupId, route.params?.step], () => {
+watch(() => [route.path, route.name, route.query.tab, route.query.section, route.query.requestId, route.query.surface, route.query.returnTo, route.params?.groupId, route.params?.step], () => {
   if (!featuresReady.value) return
   syncFromRoute()
 })

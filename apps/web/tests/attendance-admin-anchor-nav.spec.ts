@@ -199,7 +199,7 @@ describe('Attendance admin anchor navigation', () => {
     expect(taskHome?.textContent).toContain('Reporting and payroll')
 
     const pendingApprovalsLink = taskHome!.querySelector<HTMLAnchorElement>('[data-admin-task-action="pending-attendance-approvals"]')
-    expect(pendingApprovalsLink?.getAttribute('href')).toBe('/attendance?tab=overview&section=attendance-overview-requests')
+    expect(pendingApprovalsLink?.getAttribute('href')).toBe('/approvals/attendance?tab=mine')
     // Relabeled per GATE-5086 (P2-1/P3-5): this link's destination is scoped to the viewer's own
     // requests by default, never an org-wide review queue — "Pending approvals" over-promised.
     expect(pendingApprovalsLink?.textContent?.trim()).toBe('My requests')
@@ -262,7 +262,7 @@ describe('Attendance admin anchor navigation', () => {
       link!.click()
       await flushUi(2)
 
-      expect(assign).toHaveBeenCalledWith('/attendance?tab=overview&section=attendance-overview-requests')
+      expect(assign).toHaveBeenCalledWith('/approvals/attendance?tab=mine')
     } finally {
       Object.defineProperty(window, 'location', {
         value: originalLocation,
@@ -310,7 +310,7 @@ describe('Attendance admin anchor navigation', () => {
       // reliably covers (documented pitfall from this PR's own earlier router-link investigation)
       // — poll until settled rather than assuming a fixed tick count catches it.
       await vi.waitFor(() => {
-        expect(router.currentRoute.value.fullPath).toBe('/attendance?tab=overview&section=attendance-overview-requests')
+        expect(router.currentRoute.value.fullPath).toBe('/approvals/attendance?tab=mine')
       })
     } finally {
       routedApp.unmount()

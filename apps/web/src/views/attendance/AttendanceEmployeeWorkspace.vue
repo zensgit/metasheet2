@@ -267,7 +267,7 @@
 
       <div class="attendance-ew__request-footer" data-selfservice-card="requests">
         <div class="attendance-ew__request-footer-row">
-          <h3>{{ tr('My applications', '我的申请') }}</h3>
+          <h3><router-link :to="{ name: 'approval-attendance', query: { tab: 'mine' } }">{{ tr('My applications', '我的申请') }}</router-link></h3>
           <strong
             v-if="hasRequestBody"
             class="attendance-ew__request-count"
@@ -305,7 +305,13 @@
               </div>
               <p>{{ selfServiceRequestFollowup.detail }}</p>
             </div>
-            <button
+            <router-link
+              v-if="selfServiceRequestFollowup.requestId"
+              class="attendance__btn attendance__btn--inline"
+              data-selfservice-action="request-followup"
+              :to="{ name: 'approval-attendance', query: { tab: 'mine', requestId: selfServiceRequestFollowup.requestId } }"
+            >{{ selfServiceRequestFollowup.actionLabel }}</router-link>
+            <button v-else
               class="attendance__btn attendance__btn--inline"
               type="button"
               data-selfservice-action="request-followup"
@@ -566,6 +572,7 @@ interface RequestStatusItem {
 }
 
 interface RequestFollowup {
+  requestId?: string
   title: string
   detail: string
   status: string | null

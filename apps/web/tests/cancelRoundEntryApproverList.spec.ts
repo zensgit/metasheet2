@@ -366,36 +366,12 @@ describe('decisions go through the attendance route naming the listed round (pha
   })
 })
 
-describe('AttendanceView wiring', () => {
-  const source = readFileSync(resolve(__dirname, '../src/views/AttendanceView.vue'), 'utf8')
-
-  it('mounted once, as its own overview card before (not inside) the collapsed request tools', () => {
-    const tagIndex = source.indexOf('<AttendanceCancelRoundApproverPanel')
-    expect(tagIndex).toBeGreaterThan(-1)
-    expect(source.indexOf('<AttendanceCancelRoundApproverPanel', tagIndex + 1)).toBe(-1)
-    const toolsIndex = source.indexOf('data-attendance-request-tools')
-    expect(toolsIndex).toBeGreaterThan(tagIndex)
-    // not nested in any <details>: every <details> opened before the tag is closed before it
-    const before = source.slice(0, tagIndex)
-    expect(before.split('<details').length).toBe(before.split('</details>').length)
-    const tag = source.slice(tagIndex, source.indexOf('/>', tagIndex))
-    expect(tag).toContain('v-if="showOverview"')
-    expect(tag).toContain(':can-decide="cancelRoundApproverVisible"')
-    expect(tag).toContain(':focus-request-id="focusedAttendanceRequestId"')
-    expect(tag).toContain('@focused-row-shown="cancelRoundApproverLandedFor = $event"')
-  })
-
-  it('the deep-link section scroll leaves the approver row in view once the list has shown it', () => {
-    const fn = source.slice(source.indexOf('async function focusInitialAttendanceSection('), source.indexOf('\nfunction ', source.indexOf('async function focusInitialAttendanceSection(')))
-    expect(fn).toContain('cancelRoundApproverLandedFor.value === props.initialRequestId.trim()')
-    expect(fn).toContain("if (!approverRowShown) target.scrollIntoView({ behavior: 'auto', block: 'start' })")
-    expect(fn.match(/scrollIntoView\(/g)).toHaveLength(1)
-  })
-
-  it('the grant predicate is the shared canDecideCancelRoundWith over the session access snapshot', () => {
-    const decl = source.slice(source.indexOf('const cancelRoundApproverVisible'), source.indexOf('))', source.indexOf('const cancelRoundApproverVisible')) + 2)
-    expect(decl).toContain("typeof auth.getAccessSnapshot === 'function'")
-    expect(decl).toContain('canDecideCancelRoundWith(auth.getAccessSnapshot())')
+describe('Approval center wiring', () => {
+  it('mounts AttendanceCancelRoundApproverPanel only in the attendance category', () => {
+    const center = readFileSync(resolve(__dirname, '../src/views/approval/AttendanceApprovalWorkspace.vue'), 'utf8')
+    const workbench = readFileSync(resolve(__dirname, '../src/views/AttendanceView.vue'), 'utf8')
+    expect(center.split('<AttendanceCancelRoundApproverPanel')).toHaveLength(2)
+    expect(workbench).not.toContain('<AttendanceCancelRoundApproverPanel')
   })
 })
 

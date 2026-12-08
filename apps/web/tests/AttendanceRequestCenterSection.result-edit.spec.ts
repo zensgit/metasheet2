@@ -59,8 +59,6 @@ function mountSection(overrides: Partial<{
     isLeaveOrOvertimeRequest: ref(false),
     submitRequest: vi.fn(),
     loadRequests: vi.fn(),
-    cancelRequest: vi.fn(),
-    resolveRequest: vi.fn(),
     loadAnomalies: vi.fn(),
     prefillRequestFromAnomaly: vi.fn(),
     resultEditCapabilityUnknown: ref(overrides.resultEditCapabilityUnknown ?? false),

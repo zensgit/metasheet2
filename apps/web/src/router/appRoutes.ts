@@ -384,6 +384,12 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Todo Center', titleZh: '待办中心', requiresAuth: true, permissionsAnyOf: ['approvals:read', 'tasks:read'] }
   },
   {
+    path: '/approvals/attendance',
+    name: 'approval-attendance',
+    component: () => import('../views/approval/AttendanceApprovalWorkspace.vue'),
+    meta: { title: 'Attendance approvals', titleZh: '考勤审批', requiresAuth: true, requiredFeature: 'attendance' },
+  },
+  {
     path: '/approvals/new/:templateId',
     name: 'approval-create',
     component: () => import('../views/approval/ApprovalNewView.vue'),

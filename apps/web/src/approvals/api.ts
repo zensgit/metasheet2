@@ -1010,6 +1010,7 @@ export async function listApprovals(
 ): Promise<{ data: UnifiedApprovalDTO[]; total: number }> {
   if (USE_MOCK) {
     let items = Array.from({ length: 25 }, (_, i) => mockApproval(i + 1))
+    if (query?.workflowKey) items = items.filter(a => a.workflowKey === query.workflowKey)
     if (query?.tab === 'pending') items = items.filter((a) => a.status === 'pending')
     else if (query?.tab === 'mine') items = items.filter((a) => a.requester?.id === 'user_1')
     else if (query?.tab === 'cc') items = items.slice(0, 3)

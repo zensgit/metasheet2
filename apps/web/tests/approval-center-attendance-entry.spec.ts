@@ -839,14 +839,14 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
       expect(rowEl('apv_att').querySelector('[data-testid="approval-attendance-type-tag"]')?.textContent?.trim()).toBe('Attendance · Custom request')
     })
 
-    it('row click on an attendance row still goes to the attendance page', async () => {
+    it('row click on an attendance row opens the original request in the approval center', async () => {
       mockPendingApprovals.value = [attendanceRow()]
       await mountView()
       rowEl('apv_att').click()
       await flushUi()
       expect(pushSpy).toHaveBeenCalledWith({
-        name: 'attendance',
-        query: { section: 'attendance-overview-requests', requestId: 'r1' },
+        name: 'approval-attendance',
+        query: { tab: 'pending', requestId: 'r1' },
       })
     })
   })

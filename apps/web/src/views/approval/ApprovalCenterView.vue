@@ -755,7 +755,7 @@ import { useMobileViewport } from '../../composables/useMobileViewport'
 import { useLocale } from '../../composables/useLocale'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
 import { CENTER_EN, CENTER_ZH } from './approvalCenterLabels'
-import { ATTENDANCE_WORKFLOW_KEY, isAttendanceApprovalRow } from './attendanceRowDisplay'
+import { ATTENDANCE_WORKFLOW_KEY, attendanceRequestIdOf, isAttendanceApprovalRow } from './attendanceRowDisplay'
 import { useAttendanceFlowsEntry } from './useAttendanceFlowsEntry'
 import ApprovalMobileList from './ApprovalMobileList.vue'
 import ApprovalCenterTable from './ApprovalCenterTable.vue'
@@ -1515,7 +1515,7 @@ const createdRange = ref<[string, string] | null>(null)
 const filtersExpanded = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
-const attendanceRequestsSection = 'attendance-overview-requests'
+
 
 const advancedFilterCount = computed(() => [
   statusFilter.value,
@@ -1821,27 +1821,10 @@ function openAttendanceFlows() {
   })
 }
 
-function attendanceRequestIdOf(row: UnifiedApprovalDTO): string | null {
-  const rawRequestId = row.formSnapshot?.attendanceRequestId
-  if (rawRequestId === undefined || rawRequestId === null) return null
-  const requestId = String(rawRequestId).trim()
-  return requestId ? requestId : null
-}
-
-function attendanceRequestQuery(row?: UnifiedApprovalDTO): Record<string, string> {
-  const query: Record<string, string> = { section: attendanceRequestsSection }
-  if (!row) return query
-  const requestId = attendanceRequestIdOf(row)
-  if (requestId) query.requestId = requestId
-  return query
-}
-
 function handleRowClick(row: UnifiedApprovalDTO) {
   if (isAttendanceApproval(row)) {
-    router.push({
-      name: 'attendance',
-      query: attendanceRequestQuery(row),
-    })
+    const requestId = attendanceRequestIdOf(row)
+    void router.push({ name: 'approval-attendance', query: { tab: activeTab.value, ...(requestId ? { requestId } : {}) } })
     return
   }
   // UI-7: wide desktop only — select into the master-detail pane instead of navigating away.
@@ -1855,13 +1838,7 @@ function handleRowClick(row: UnifiedApprovalDTO) {
 }
 
 function openAttendanceApprovalQueue() {
-  const firstPendingAttendanceRequest = store.pendingApprovals.find(row =>
-    isAttendanceApproval(row) && attendanceRequestIdOf(row) !== null,
-  )
-  router.push({
-    name: 'attendance',
-    query: attendanceRequestQuery(firstPendingAttendanceRequest),
-  })
+  void router.push({ name: 'approval-attendance', query: { tab: 'pending' } })
 }
 
 // B3-03 (看板钻取): ApprovalMetricsView's KPI tiles / per-template rows deep-link here with

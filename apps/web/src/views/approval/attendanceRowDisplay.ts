@@ -16,6 +16,13 @@ export function isAttendanceApprovalRow(row: UnifiedApprovalDTO): boolean {
     || row.formSnapshot?.attendanceRequestId !== undefined
 }
 
+export function attendanceRequestIdOf(row: UnifiedApprovalDTO): string | null {
+  const key = row.businessKey
+  const id = row.formSnapshot?.attendanceRequestId ?? row.subject?.requestId
+    ?? (key?.startsWith('attendance-request:') ? key.slice('attendance-request:'.length) : undefined)
+  return typeof id === 'string' && id.trim() ? id.trim() : null
+}
+
 function attendanceTypeName(row: UnifiedApprovalDTO, isZh: boolean): string {
   const requestType = row.subject?.requestType
   const labels = isZh ? ATTENDANCE_TYPE_ZH : ATTENDANCE_TYPE_EN

@@ -619,20 +619,12 @@ describe('P-6 on the self-service panel (§15.6): no approver / seat names, no a
   })
 })
 
-describe('AttendanceView wiring', () => {
-  it('the panel is mounted once, on LEAVE rows of 最近申请 — not in the shift-swap list', () => {
-    const source = readFileSync(resolve(__dirname, '../src/views/AttendanceView.vue'), 'utf8')
-    const tagIndex = source.indexOf('<AttendanceCancelRoundPanel')
-    expect(tagIndex).toBeGreaterThan(-1)
-    expect(source.indexOf('<AttendanceCancelRoundPanel', tagIndex + 1)).toBe(-1)
-    const recentHeader = source.indexOf("tr('Recent requests', '最近申请')")
-    const shiftSwapBlock = source.indexOf('data-shift-swap-requests')
-    expect(recentHeader).toBeGreaterThan(-1)
-    expect(tagIndex).toBeGreaterThan(recentHeader)
-    expect(tagIndex).toBeLessThan(shiftSwapBlock)
-    const tag = source.slice(tagIndex, source.indexOf('/>', tagIndex))
-    expect(tag).toContain('v-if="item.request_type === \'leave\' || item.request_type === \'business_trip\'"')
-    expect(tag).toContain(':current-user-id="currentUserId"')
+describe('Approval center wiring', () => {
+  it('mounts AttendanceCancelRoundPanel only in the attendance category', () => {
+    const center = readFileSync(resolve(__dirname, '../src/views/approval/AttendanceApprovalWorkspace.vue'), 'utf8')
+    const workbench = readFileSync(resolve(__dirname, '../src/views/AttendanceView.vue'), 'utf8')
+    expect(center.split('<AttendanceCancelRoundPanel')).toHaveLength(2)
+    expect(workbench).not.toContain('<AttendanceCancelRoundPanel')
   })
 })
 
