@@ -152,11 +152,17 @@ type StackAdditions = {
   yidaLayout: { digest: string; rows: CatalogRow[][] }
 }
 const stack: StackAdditions = JSON.parse(readFileSync(new URL('stack-additions.json', fixtureRoot), 'utf8'))
+const compTimeRows: CatalogRow[] = JSON.parse(readFileSync(new URL('comp-time-shortening-functions.json', fixtureRoot), 'utf8'))
 const D21_DIGEST = '829ae23e6dab95d660cb84902adcafe02dc982109568f23b1e0627760f73bb76'
 const YIDA_LAYOUT_DIGEST = 'bcd3224cc13d9701dc2da0f16b708e7ba012b4c22efc57f73d694b3b0ccf9432'
+const COMP_TIME_DIGEST = 'f047cb5644b45508f1b48154d93a6460e6b2eeade1242cc83fe25d7446dd4118'
 
 function withStack(rows: CatalogRow[][], parts: ReadonlyArray<'d21' | 'yidaLayout'> = ['d21', 'yidaLayout']): CatalogRow[][] {
   return rows.map((section, index) => [...section, ...parts.flatMap(part => stack[part].rows[index])])
+}
+
+function withCompTime(rows: CatalogRow[][], functions: CatalogRow[] = compTimeRows): CatalogRow[][] {
+  return rows.map((section, index) => index === 7 ? [...section, ...functions] : [...section])
 }
 
 async function inspectCatalog(database: CatalogRow, rows: CatalogRow[][], versionTable: CatalogRow[][] = stack.d21.versionTable) {
@@ -169,6 +175,23 @@ async function inspectCatalog(database: CatalogRow, rows: CatalogRow[][], versio
   expect(calls).toBe(16)
   return result
 }
+
+describe('measured comp-time shortening functions', () => {
+  it('are the pinned PostgreSQL 15 public-function projection', () => {
+    expect(compTimeRows.map(row => row.proname)).toEqual([
+      'acs_commands_immutable', 'acs_receipt_binding', 'acs_revision_binding', 'acs_revision_immutable',
+    ])
+    expect(digest(compTimeRows)).toBe(COMP_TIME_DIGEST)
+    for (const row of compTimeRows) {
+      expect(row).toMatchObject({
+        nspname: 'public', arguments: '', lanname: 'plpgsql', prosecdef: false,
+        provolatile: 'v', proparallel: 'u', proconfig: null, owner_trusted: true,
+      })
+      expect(String(row.definition)).toContain(`FUNCTION public.${String(row.proname)}()`)
+      expect(String(row.definition)).toContain('COMP_TIME_SHORTENING_')
+    }
+  })
+})
 
 describe('measured YiDa stack additions', () => {
   it('carry exactly the pinned D21 and Y6 layout digests', () => {
@@ -342,5 +365,104 @@ describe.each(manifest.snapshots)('measured PostgreSQL $major authorization cata
   ])('rejects unqualified database %s with valid additions', async (field, value) => {
     const database = { ...snapshot.database, [String(field)]: value }
     expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(database, withStack(snapshot.rows)))).toBe(false)
+  })
+
+  it(`accepts attested comp-time shortening functions and the pristine catalog (PG${major})`, async () => {
+    const captured = snapshot.rows[7].find(row => row.proname === 'update_updated_at')
+    const attested = compTimeRows[0]
+    const header = (definition: string, name: string) => definition.split('$function$')[0].replaceAll(name, 'FUNCTION')
+    expect(captured, 'captured plpgsql trigger').toBeDefined()
+    expect(header(String(captured?.definition), 'update_updated_at')).toBe(header(String(attested.definition), String(attested.proname)))
+    for (const field of ['nspname', 'arguments', 'lanname', 'prosecdef', 'provolatile', 'proparallel', 'proconfig', 'owner_trusted']) {
+      expect(captured?.[field]).toEqual(attested[field])
+    }
+    const pristine = await inspectCatalog(snapshot.database, withStack(snapshot.rows))
+    const migrated = await inspectCatalog(snapshot.database, withCompTime(withStack(snapshot.rows)))
+    expect(pristine.baseDigest).toBe(snapshot.digests.base)
+    expect(migrated.baseDigest).toBe(snapshot.digests.base)
+    expect(migrated.digest).not.toBe(pristine.digest)
+    expect(pristine.ordinary).toBe(true)
+    expect(migrated.ordinary).toBe(true)
+    expect(pristine.d21Ready).toBe(true)
+    expect(migrated.d21Ready).toBe(true)
+    expect(isSupportedAuthorizationOperationSchema(pristine)).toBe(true)
+    expect(isSupportedAuthorizationOperationSchema(migrated)).toBe(true)
+  })
+
+  it(`accepts all four comp-time functions absent as the measured authorization profile (PG${major})`, async () => {
+    // The captures predate the migration. Removing every attested row afterward is
+    // the same public-function catalog. The fence does not read attendance tables
+    // or the migration ledger, so it cannot tell a pre-migration schema from a
+    // migrated schema whose four functions were all dropped. Both match the strict
+    // measured profile; a partial set does not.
+    expect(snapshot.rows[7].some(row => compTimeRows.some(attested => attested.proname === row.proname))).toBe(false)
+    const preMigration = await inspectCatalog(snapshot.database, withStack(snapshot.rows))
+    const dropped = withCompTime(withStack(snapshot.rows)).map((section, index) => index === 7
+      ? section.filter(row => !compTimeRows.some(attested => attested.proname === row.proname))
+      : section)
+    const afterDrop = await inspectCatalog(snapshot.database, dropped)
+    expect(afterDrop.digest).toBe(preMigration.digest)
+    expect(afterDrop.baseDigest).toBe(preMigration.baseDigest)
+    expect(afterDrop.baseDigest).toBe(snapshot.digests.base)
+    expect(afterDrop.ordinary).toBe(true)
+    expect(afterDrop.d21Ready).toBe(true)
+    expect(isSupportedAuthorizationOperationSchema(preMigration)).toBe(true)
+    expect(isSupportedAuthorizationOperationSchema(afterDrop)).toBe(true)
+  })
+
+  it(`refuses a partial comp-time shortening function set (PG${major})`, async () => {
+    for (const proname of compTimeRows.map(row => String(row.proname))) {
+      const rows = structuredClone(withCompTime(withStack(snapshot.rows)))
+      rows[7].splice(rows[7].findIndex(row => row.proname === proname), 1)
+      const result = await inspectCatalog(snapshot.database, rows)
+      expect(result.baseDigest, proname).toBeUndefined()
+      expect(result.d21Ready, proname).toBe(true)
+      expect(isSupportedAuthorizationOperationSchema(result), proname).toBe(false)
+    }
+  })
+
+  it.each([
+    ['a changed comp-time shortening function body', (rows: CatalogRow[][]) => {
+      const row = rows[7].find(candidate => candidate.proname === 'acs_revision_immutable')!
+      row.definition = `${String(row.definition)}\n`
+    }],
+    ['a comp-time shortening function made SECURITY DEFINER', (rows: CatalogRow[][]) => {
+      const row = rows[7].find(candidate => candidate.proname === 'acs_receipt_binding')!
+      row.prosecdef = true
+      row.definition = String(row.definition).replace('LANGUAGE plpgsql\n', 'LANGUAGE plpgsql\n SECURITY DEFINER\n')
+    }],
+    ['reordered comp-time shortening functions', (rows: CatalogRow[][]) => {
+      const start = rows[7].findIndex(candidate => candidate.proname === 'acs_commands_immutable')
+      rows[7].splice(start, compTimeRows.length, ...rows[7].slice(start, start + compTimeRows.length).reverse())
+    }],
+  ] as Array<[string, (rows: CatalogRow[][]) => void]>)(`refuses %s (PG${major})`, async (_name, change) => {
+    const rows = structuredClone(withCompTime(withStack(snapshot.rows)))
+    change(rows)
+    const result = await inspectCatalog(snapshot.database, rows)
+    expect(result.d21Ready).toBe(true)
+    expect(result.baseDigest).toBeUndefined()
+    expect(isSupportedAuthorizationOperationSchema(result)).toBe(false)
+  })
+
+  it(`refuses an unexpected comp-time shortening function (PG${major})`, async () => {
+    const rows = structuredClone(withCompTime(withStack(snapshot.rows)))
+    const attested = rows[7].find(row => row.proname === 'acs_commands_immutable')!
+    rows[7].push({ ...attested, proname: 'acs_unregistered' })
+    const result = await inspectCatalog(snapshot.database, rows)
+    expect(result.ordinary).toBe(true)
+    expect(result.d21Ready).toBe(true)
+    expect(result.baseDigest).toBeDefined()
+    expect(result.baseDigest).not.toBe(snapshot.digests.base)
+    expect(isSupportedAuthorizationOperationSchema(result)).toBe(false)
+  })
+
+  it(`refuses an overload of a comp-time shortening function (PG${major})`, async () => {
+    const rows = structuredClone(withCompTime(withStack(snapshot.rows)))
+    const attested = rows[7].find(row => row.proname === 'acs_revision_binding')!
+    rows[7].push({ ...attested, arguments: 'marker integer' })
+    const result = await inspectCatalog(snapshot.database, rows)
+    expect(result.d21Ready).toBe(true)
+    expect(result.baseDigest).toBeUndefined()
+    expect(isSupportedAuthorizationOperationSchema(result)).toBe(false)
   })
 })
