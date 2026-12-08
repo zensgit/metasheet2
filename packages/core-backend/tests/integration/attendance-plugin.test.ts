@@ -12209,7 +12209,7 @@ attendanceIntegrationDescribe(
     const runSuffix = Date.now().toString(36)
     const testUserId = `attendance-request-item-${runSuffix}`
     const tokenRes = await requestNeutralFixtureToken(
-      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&roles=admin&perms=attendance:read,attendance:write,attendance:admin,attendance:approve`
+      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&tenantId=default&roles=admin&perms=attendance:read,attendance:write,attendance:admin,attendance:approve`
     )
     const token = (tokenRes.body as { token?: string } | undefined)?.token
     expect(token).toBeTruthy()
@@ -12288,7 +12288,7 @@ attendanceIntegrationDescribe(
     const runSuffix = Date.now().toString(36)
     const testUserId = `attendance-reject-note-${runSuffix}`
     const tokenRes = await requestNeutralFixtureToken(
-      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&roles=admin&perms=attendance:read,attendance:write,attendance:admin,attendance:approve`
+      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&tenantId=default&roles=admin&perms=attendance:read,attendance:write,attendance:admin,attendance:approve`
     )
     const token = (tokenRes.body as { token?: string } | undefined)?.token
     expect(token).toBeTruthy()
@@ -12375,7 +12375,7 @@ attendanceIntegrationDescribe(
     const runSuffix = Date.now().toString(36)
     const testUserId = `attendance-invalid-id-${runSuffix}`
     const tokenRes = await requestJson(
-      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&roles=user&perms=attendance:read,attendance:write,attendance:admin`
+      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&tenantId=default&roles=user&perms=attendance:read,attendance:write,attendance:admin`
     )
     const token = (tokenRes.body as { token?: string } | undefined)?.token
     expect(token).toBeTruthy()
