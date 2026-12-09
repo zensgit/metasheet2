@@ -288,6 +288,9 @@
             data-create-user-org-select
           >
             <option value="">不指定组织（不写入组织归属）</option>
+            <option v-if="unverifiedInviteMembership" :value="createForm.attendanceOrgId" disabled>
+              {{ orgOptionLabel(createForm.attendanceOrgId) }}
+            </option>
             <option v-for="orgId in attendanceOrgOptions" :key="orgId" :value="orgId">
               {{ orgOptionLabel(orgId) }}
             </option>
@@ -360,7 +363,7 @@
         {{ attendanceOnboardingOrgNote }}
       </p>
       <div class="user-admin__role-actions">
-        <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready'" @click="void requestCreateUser()">
+        <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || unverifiedInviteMembership" @click="void requestCreateUser()">
           创建用户
         </button>
         <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="!createdInviteMessage" @click="void copyInviteMessage()">
@@ -1459,12 +1462,13 @@ import {
 import { copyText } from '../utils/clipboard'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
+import { onAuthSessionSwitch, parseJwtPayload, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
 import { useLocale } from '../composables/useLocale'
 import { useOrgOptionLabel } from '../composables/useOrgOptionLabel'
 import { userRecycleLabel, type UserRecycleLabelKey } from './userRecycleLabels'
 import { sanitizeCsvCell, sanitizeCsvRow } from '../utils/csvFormulaCell'
-import { apiFetch } from '../utils/api'
+import { apiFetch, authHeaders } from '../utils/api'
 import { subscribeToLocationChanges } from '../utils/browserLocation'
 import { describeCreateUserError, getCreateUserRuleHints } from '../utils/createUserValidationCopy'
 import {
@@ -1982,6 +1986,9 @@ const attendanceSetupLoadError = ref('')
 const attendanceOrgOptions = ref<string[]>([])
 const attendanceOrgOptionsLoading = ref(false)
 const attendanceOrgOptionsFailed = ref(false)
+let inviteSession = captureInviteSession()
+let inviteActor = inviteSession.actor
+let inviteDisposed = false
 // Display text only. The option value and the create payload stay the membership id.
 const orgOptionLabel = useOrgOptionLabel()
 const presetModeFilter = ref<'' | 'platform' | 'attendance' | 'plm-workbench'>('')
@@ -2132,29 +2139,39 @@ const profileDraftPosition = ref('')
 const profileDraftHireDate = ref('')
 const appliedUserNavigationKey = ref('')
 const createUserRuleHints = getCreateUserRuleHints('zh')
-const createForm = ref<CreateUserForm>({
-  name: '',
-  email: '',
-  username: '',
-  mobile: '',
-  employeeNo: '',
-  department: '',
-  position: '',
-  hireDate: '',
-  attendanceGroupId: '',
-  defaultShiftId: '',
-  defaultShiftStartDate: '',
-  attendanceOrgId: '',
-  password: '',
-  presetId: '',
-  role: 'user',
-  roleId: '',
-  isActive: true,
-})
+function emptyCreateForm(): CreateUserForm {
+  return {
+    name: '',
+    email: '',
+    username: '',
+    mobile: '',
+    employeeNo: '',
+    department: '',
+    position: '',
+    hireDate: '',
+    attendanceGroupId: '',
+    defaultShiftId: '',
+    defaultShiftStartDate: '',
+    attendanceOrgId: '',
+    password: '',
+    presetId: '',
+    role: 'user',
+    roleId: '',
+    isActive: true,
+  }
+}
+const createForm = ref(emptyCreateForm())
+const unverifiedInviteMembership = computed(() =>
+  Boolean(createForm.value.attendanceOrgId) && !attendanceOrgOptions.value.includes(createForm.value.attendanceOrgId),
+)
 const selectedPreset = computed(() => accessPresets.value.find((preset) => preset.id === createForm.value.presetId) || null)
 const createAdmissionOffer = computed(() => offeredCreateNamespaces())
 const presetInheritedPreview = computed(() => presetInheritedState())
 const attendanceOrgHint = computed(() => {
+  if (unverifiedInviteMembership.value) {
+    if (attendanceOrgOptionsLoading.value) return '正在核对已选所属组织。'
+    return '暂时无法确认已选所属组织，请重新选择或清除组织后再创建。'
+  }
   if (attendanceOrgOptionsFailed.value) return '组织列表暂不可用；不指定组织时不会写入组织归属。'
   if (!attendanceOrgOptionsLoading.value && attendanceOrgOptions.value.length === 0) {
     return '当前账号没有可选的组织；不指定组织时不会写入组织归属。'
@@ -3341,18 +3358,96 @@ function formatShiftOptionTime(shift: AttendanceShiftOption): string {
   return ` · ${shift.workStartTime}-${shift.workEndTime}`
 }
 
-async function loadAttendanceOnboardingOptions(): Promise<void> {
+function captureInviteSession() {
+  const signature = readAuthSessionSignature()
+  const token = readStoredToken()
+  const claims = token ? parseJwtPayload(token) : null
+  const actor = claims?.sub ?? claims?.userId ?? claims?.id ?? token
+  let headers: Record<string, string> | null = null
+  if (signature !== 'invalid' && token) {
+    try { headers = authHeaders() } catch { /* An organization switch may still be publishing. */ }
+  }
+  return { signature, actor, headers }
+}
+
+type InviteSession = ReturnType<typeof captureInviteSession>
+
+function sameInviteSession(left: InviteSession, right: InviteSession): boolean {
+  // An ordinary session can update its tenant hint without issuing a new token.
+  // Explicit sessions also carry a switch epoch, including when returning to the first org.
+  return left.signature === right.signature && left.headers?.Authorization === right.headers?.Authorization
+    && left.headers?.['x-tenant-id'] === right.headers?.['x-tenant-id']
+}
+
+function inviteStillCurrent(session: InviteSession): boolean {
+  return !inviteDisposed && session === inviteSession && session.headers !== null
+    && sameInviteSession(session, captureInviteSession())
+}
+
+function checkInviteRequest(session: InviteSession) {
+  return (headers: Headers): void => {
+    if (!inviteStillCurrent(session) || headers.get('authorization') !== session.headers?.Authorization
+      || headers.get('x-tenant-id') !== (session.headers?.['x-tenant-id'] ?? null)) {
+      throw new Error('邀请会话已更改，请重新确认。')
+    }
+  }
+}
+
+function syncInviteSession(): boolean {
+  if (inviteDisposed) return false
+  const current = captureInviteSession()
+  if (sameInviteSession(inviteSession, current)) return current.headers !== null
+  inviteSession = current
+  attendanceGroups.value = []
+  attendanceShifts.value = []
+  attendanceOrgOptions.value = []
+  attendanceSetupLoadError.value = ''
+  attendanceOrgOptionsFailed.value = false
+  attendanceSetupLoading.value = false
+  attendanceOrgOptionsLoading.value = false
+  const hadConfirmation = authorizationDraft.value?.kind === 'create-user'
+  if (hadConfirmation) clearAuthorization()
+  if (hadConfirmation || createForm.value.attendanceGroupId || createForm.value.defaultShiftId) {
+    setStatus('会话已变更，请重新核对邀请中的考勤安排。')
+  }
+  createForm.value.attendanceGroupId = ''
+  createForm.value.defaultShiftId = ''
+  createForm.value.defaultShiftStartDate = ''
+  createdTemporaryPassword.value = ''
+  createdInviteMessage.value = ''
+  createdOnboarding.value = null
+  createdAttendanceOnboardingTarget.value = null
+  // Keep the same admin's explicit membership choice through the switch barrier.
+  // A different account (or sign-out) starts a fresh invitation.
+  if (inviteSession.signature !== 'invalid') {
+    if (inviteSession.actor !== inviteActor) {
+      createForm.value = emptyCreateForm()
+      createAdmissionNamespaces.value = []
+    }
+    inviteActor = inviteSession.actor
+  }
+  if (inviteSession.headers) {
+    void loadAttendanceOnboardingOptions(inviteSession)
+    void loadAttendanceOrgOptions(inviteSession)
+  }
+  // A click that discovered this change belonged to the previous form.
+  return false
+}
+
+async function loadAttendanceOnboardingOptions(session: InviteSession): Promise<void> {
+  if (!inviteStillCurrent(session)) return
   attendanceSetupLoading.value = true
   attendanceSetupLoadError.value = ''
   try {
     const [groupsResponse, shiftsResponse] = await Promise.all([
-      apiFetch('/api/attendance/groups?page=1&pageSize=100'),
-      apiFetch('/api/attendance/shifts?page=1&pageSize=100'),
+      apiFetch('/api/attendance/groups?page=1&pageSize=100', { assertSession: checkInviteRequest(session) }),
+      apiFetch('/api/attendance/shifts?page=1&pageSize=100', { assertSession: checkInviteRequest(session) }),
     ])
     const [groupsPayload, shiftsPayload] = await Promise.all([
       readJson(groupsResponse),
       readJson(shiftsResponse),
     ])
+    if (!inviteStillCurrent(session)) return
     if (!groupsResponse.ok || groupsPayload.ok !== true) {
       throw new Error(String((groupsPayload.error as Record<string, unknown> | undefined)?.message || '加载考勤组失败'))
     }
@@ -3363,11 +3458,12 @@ async function loadAttendanceOnboardingOptions(): Promise<void> {
     attendanceGroups.value = normalizeAttendanceGroupOptions(groupsPayload)
     attendanceShifts.value = normalizeAttendanceShiftOptions(shiftsPayload)
   } catch {
+    if (!inviteStillCurrent(session)) return
     attendanceGroups.value = []
     attendanceShifts.value = []
     attendanceSetupLoadError.value = '考勤配置选项暂不可用，可创建后从下一步进入考勤管理配置。'
   } finally {
-    attendanceSetupLoading.value = false
+    if (inviteStillCurrent(session)) attendanceSetupLoading.value = false
   }
 }
 
@@ -3380,21 +3476,24 @@ function normalizeAttendanceOrgOptions(payload: Record<string, unknown>): string
   return Array.from(new Set(normalized))
 }
 
-async function loadAttendanceOrgOptions(): Promise<void> {
+async function loadAttendanceOrgOptions(session: InviteSession): Promise<void> {
+  if (!inviteStillCurrent(session)) return
   attendanceOrgOptionsLoading.value = true
   attendanceOrgOptionsFailed.value = false
   try {
-    const response = await apiFetch('/api/auth/session-orgs')
+    const response = await apiFetch('/api/auth/session-orgs', { assertSession: checkInviteRequest(session) })
     const payload = await readJson(response)
+    if (!inviteStillCurrent(session)) return
     const options = response.ok ? normalizeAttendanceOrgOptions(payload) : null
     if (!options) throw new Error('SESSION_ORGS_UNAVAILABLE')
     attendanceOrgOptions.value = options
   } catch {
+    if (!inviteStillCurrent(session)) return
     attendanceOrgOptions.value = []
     attendanceOrgOptionsFailed.value = true
   } finally {
-    // Loaded once at mount; the response's currentOrgId is deliberately ignored (never a default).
-    attendanceOrgOptionsLoading.value = false
+    // currentOrgId is deliberately ignored: membership is always an explicit choice.
+    if (inviteStillCurrent(session)) attendanceOrgOptionsLoading.value = false
   }
 }
 
@@ -4178,6 +4277,7 @@ function toggleCreateAdmission(namespace: string, event: Event): void {
 }
 
 function requestCreateUser(): void {
+  if (!syncInviteSession() || unverifiedInviteMembership.value) return
   if (busy.value || authorizationBusy.value) return
   if (namespaceAdmissionCapability.value !== 'ready') {
     setStatus('当前服务还不能按你的选择开通插件使用，已暂停创建，避免创建时自动开通。请重试加载。', 'error')
@@ -4575,7 +4675,7 @@ function buildAttendanceAdminSectionLocation(sectionId: string): string {
   return `/attendance?${params.toString()}`
 }
 
-async function commitCreateUser(draft: AdminAuthorizationDraft): Promise<void> {
+async function commitCreateUser(draft: AdminAuthorizationDraft, session: InviteSession): Promise<void> {
   createdTemporaryPassword.value = ''
   createdInviteMessage.value = ''
   createdOnboarding.value = null
@@ -4584,8 +4684,10 @@ async function commitCreateUser(draft: AdminAuthorizationDraft): Promise<void> {
     const response = await apiFetch('/api/admin/users', {
       method: 'POST',
       body: JSON.stringify(draft.createPayload || {}),
+      assertSession: checkInviteRequest(session),
     })
     const payload = await readJson(response)
+    if (!inviteStillCurrent(session)) return
     if (!response.ok || payload.ok !== true) {
       const errorPayload = payload.error as Record<string, unknown> | undefined
       // Known validation codes render Chinese copy; anything else keeps the server message.
@@ -4604,31 +4706,13 @@ async function commitCreateUser(draft: AdminAuthorizationDraft): Promise<void> {
     createdOnboarding.value = ((payload.data as Record<string, unknown>).onboarding as OnboardingPacket | undefined) || null
     createdInviteMessage.value = String(createdOnboarding.value?.inviteMessage || '')
     createdAttendanceOnboardingTarget.value = buildAttendanceOnboardingTarget(access.value.user)
-    createForm.value = {
-      name: '',
-      email: '',
-      username: '',
-      mobile: '',
-      employeeNo: '',
-      department: '',
-      position: '',
-      hireDate: '',
-      attendanceGroupId: '',
-      defaultShiftId: '',
-      defaultShiftStartDate: '',
-      attendanceOrgId: '',
-      password: '',
-      presetId: '',
-      role: 'user',
-      roleId: '',
-      isActive: true,
-    }
+    createForm.value = emptyCreateForm()
     createAdmissionNamespaces.value = []
     presetModeFilter.value = ''
     await Promise.all([loadUsers(), loadInviteRecords(access.value?.user.id), loadMemberAdmission(access.value?.user.id)])
-    setStatus('用户已创建')
+    if (inviteStillCurrent(session)) setStatus('用户已创建')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '创建用户失败', 'error')
+    if (inviteStillCurrent(session)) setStatus(error instanceof Error ? error.message : '创建用户失败', 'error')
   }
 }
 
@@ -5017,6 +5101,7 @@ async function settleAfterConfirm(token: MemberToken): Promise<void> {
 async function confirmAuthorization(): Promise<void> {
   const draft = authorizationDraft.value
   if (!draft || authorizationBusy.value || busy.value || authorizationPanelHeld.value) return
+  if (draft.kind === 'create-user' && !syncInviteSession()) return
   if (draft.requiresTypedPhrase && authorizationPhrase.value !== draft.requiresTypedPhrase) return
   if (!adminAuthorizationStillCurrent(draft, liveAuthorizationFingerprint())) {
     clearAuthorization()
@@ -5028,7 +5113,7 @@ async function confirmAuthorization(): Promise<void> {
     const frozen = draft
     clearAuthorization()
     try {
-      await commitCreateUser(frozen)
+      await commitCreateUser(frozen, inviteSession)
     } finally {
       authorizationBusy.value = false
       busy.value = false
@@ -5131,6 +5216,7 @@ function syncAuthorizationIdentity(): void {
 
 function onAuthorizationIdentitySignal(): void {
   syncAuthorizationIdentity()
+  syncInviteSession()
 }
 
 function assignRole(): void {
@@ -6121,14 +6207,17 @@ const stopUserLocationSync = subscribeToLocationChanges(() => {
   void handleUserNavigationChange()
 })
 
+const stopInviteSession = onAuthSessionSwitch(syncInviteSession)
 onMounted(async () => {
   window.addEventListener('keydown', onUserAdminKeydown)
   window.addEventListener('focus', onAuthorizationIdentitySignal)
   window.addEventListener('storage', onAuthorizationIdentitySignal)
-  await Promise.all([loadRoles(), loadUsers(), loadAccessPresets(), loadInviteRecords(), loadAttendanceOnboardingOptions(), loadAttendanceOrgOptions()])
+  await Promise.all([loadRoles(), loadUsers(), loadAccessPresets(), loadInviteRecords(), loadAttendanceOnboardingOptions(inviteSession), loadAttendanceOrgOptions(inviteSession)])
 })
 
 onUnmounted(() => {
+  inviteDisposed = true
+  stopInviteSession()
   window.removeEventListener('keydown', onUserAdminKeydown)
   window.removeEventListener('focus', onAuthorizationIdentitySignal)
   window.removeEventListener('storage', onAuthorizationIdentitySignal)

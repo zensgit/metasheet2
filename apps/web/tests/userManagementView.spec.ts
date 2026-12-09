@@ -6,6 +6,9 @@ import { createApp, nextTick, ref, type App, type Ref } from 'vue'
 import UserManagementView from '../src/views/UserManagementView.vue'
 import { orgOptionLabelsKey } from '../src/composables/useOrgOptionLabel'
 import { useLocale } from '../src/composables/useLocale'
+import { notifyAuthPrincipalChange, readAuthSessionSignature } from '../src/composables/authPrincipal'
+import { authHeaders, type ApiFetchOptions } from '../src/utils/api'
+import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
 import { describeCreateUserError } from '../src/utils/createUserValidationCopy'
 
 const userBatchUpdatePath = ['/api/admin', 'users/batch/update'].join('/')
@@ -21,9 +24,15 @@ vi.mock('../src/composables/useAuth', () => ({
   }),
 }))
 
-vi.mock('../src/utils/api', () => ({
+vi.mock('../src/utils/api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/utils/api')>(),
   apiFetch: (...args: unknown[]) => apiFetchMock(...args),
 }))
+
+beforeEach(() => {
+  // The view binds invitation reads and confirmations to the signed-in test administrator.
+  localStorage.setItem('auth_token', 'test-admin-session')
+})
 
 async function flushUi(cycles = 8): Promise<void> {
   for (let index = 0; index < cycles; index += 1) {
@@ -2309,6 +2318,236 @@ describe('UserManagementView', () => {
       expect(Array.from(orgSelect().options).map((option) => option.value)).toEqual([''])
       expect(container!.querySelector('[data-create-user-org-hint]')?.textContent?.trim())
         .toBe('当前账号没有可选的组织；不指定组织时不会写入组织归属。')
+    })
+
+    describe('attendance options across session switches', () => {
+      const exp = Math.floor(Date.now() / 1000) + 3600
+      function publishOrg(tenantId: string, actor = authState.adminId): void {
+        const token = 'e30.' + btoa(JSON.stringify({ sub: actor, tenantId, exp })) + '.test'
+        localStorage.setItem('auth_token', token)
+        localStorage.setItem('jwt', token)
+        localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({
+          state: 'ready', actor, token, tenantId, exp, epoch: crypto.randomUUID(),
+        }))
+      }
+
+      function signalSwitch(): void {
+        notifyAuthPrincipalChange()
+        window.dispatchEvent(new StorageEvent('storage', { key: EXPLICIT_SESSION_ORG_KEY }))
+      }
+
+      function mountCatalogues(holdAlpha?: Promise<void>, ordinarySession = false): string[] {
+        publishOrg('alpha')
+        if (ordinarySession) {
+          localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+          localStorage.setItem('tenantId', 'alpha')
+        }
+        const base = createApiImplementation(callLog, createApiState(), { sessionOrgs: ['alpha', 'beta'] })
+        const reads: string[] = []
+        apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+          const path = String(input).split('?')[0]
+          if (path !== '/api/attendance/groups' && path !== '/api/attendance/shifts') return base(input, init)
+          const org = authHeaders()['x-tenant-id']
+          const item = org + '-' + path.split('/').pop()
+          reads.push(item)
+          if (org === 'alpha' && holdAlpha) await holdAlpha
+          return createJsonResponse({ ok: true, data: { items: [{ id: item, name: item, orgId: org }] } })
+        })
+        app = createApp(UserManagementView)
+        registerRouterLink(app)
+        app.mount(container!)
+        return reads
+      }
+
+      function field<T extends HTMLElement>(selector: string): T {
+        const element = container!.querySelector<T>(selector)
+        if (!element) throw new Error('Invitation field missing: ' + selector)
+        return element
+      }
+      const group = () => field<HTMLSelectElement>('select[aria-label="考勤组（可选）"]')
+      const shift = () => field<HTMLSelectElement>('select[aria-label="默认班次（可选）"]')
+      const start = () => field<HTMLInputElement>('input[aria-label="默认班次生效日期（可选）"]')
+      const name = () => field<HTMLInputElement>('input[placeholder="姓名"]')
+      const creates = () => apiFetchMock.mock.calls.filter(([url, opts]) => url === '/api/admin/users' && opts?.method === 'POST')
+
+      it('reloads once and clears the old attendance arrangement while preserving unrelated input and explicit membership', async () => {
+        const reads = mountCatalogues()
+        await flushUi(20)
+        name().value = '测试成员'
+        name().dispatchEvent(new Event('input', { bubbles: true }))
+        await setSelectValue(group(), 'alpha-groups')
+        await setSelectValue(shift(), 'alpha-shifts')
+        start().value = '2026-12-10'
+        start().dispatchEvent(new Event('input', { bubbles: true }))
+        await setSelectValue(orgSelect(), 'alpha')
+        findButtonByText(container!, '创建用户').click()
+        await flushUi()
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).not.toBeNull()
+        publishOrg('beta')
+        signalSwitch()
+        window.dispatchEvent(new Event('focus'))
+        await flushUi(20)
+        expect(reads).toEqual(['alpha-groups', 'alpha-shifts', 'beta-groups', 'beta-shifts'])
+        expect(Array.from(group().options, (option) => option.value)).toEqual(['', 'beta-groups'])
+        expect(Array.from(shift().options, (option) => option.value)).toEqual(['', 'beta-shifts'])
+        expect([group().value, shift().value, start().value]).toEqual(['', '', ''])
+        expect(name().value).toBe('测试成员')
+        expect(orgSelect().value).toBe('alpha')
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
+        expect(creates()).toHaveLength(0)
+      })
+
+      it.each(['success', 'failure'])('ignores a late %s from the previous catalogue', async (result) => {
+        let release!: () => void
+        const held = new Promise<void>((resolve, reject) => {
+          release = result === 'success' ? resolve : () => reject(new Error('Old catalogue unavailable'))
+        })
+        mountCatalogues(held)
+        await flushUi()
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        release()
+        await flushUi(20)
+        expect(Array.from(group().options, (option) => option.value)).toEqual(['', 'beta-groups'])
+        expect(Array.from(shift().options, (option) => option.value)).toEqual(['', 'beta-shifts'])
+        expect(orgSelect().value).toBe('')
+        expect(container!.textContent).not.toContain('考勤配置选项暂不可用')
+      })
+
+      it('reloads for a changed ordinary tenant hint under the same token and ignores the earlier read', async () => {
+        let release!: () => void
+        const held = new Promise<void>((resolve) => { release = resolve })
+        const reads = mountCatalogues(held, true)
+        await flushUi()
+        const signature = readAuthSessionSignature()
+        localStorage.setItem('tenantId', 'beta')
+        localStorage.setItem('workspaceId', 'beta')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
+        await flushUi(20)
+        expect(readAuthSessionSignature()).toBe(signature)
+        release()
+        await flushUi(20)
+        expect(reads).toEqual(['alpha-groups', 'alpha-shifts', 'beta-groups', 'beta-shifts'])
+        expect(Array.from(group().options, (option) => option.value)).toEqual(['', 'beta-groups'])
+        const previous = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation((url: string, init?: ApiFetchOptions) => {
+          init?.assertSession?.(new Headers(authHeaders()))
+          return previous(url, init)
+        })
+        await setSelectValue(group(), 'beta-groups')
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        await flushUi(20)
+        expect(creates()).toHaveLength(1)
+        expect(container!.textContent).toContain('用户已创建')
+      })
+
+      it('rejects an open creation confirmation even before switch notification, then accepts a fresh choice', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        await setSelectValue(group(), 'alpha-groups')
+        findButtonByText(container!, '创建用户').click()
+        await flushUi()
+        const oldConfirm = field<HTMLButtonElement>('[data-testid="admin-authorization-confirm"]')
+        publishOrg('beta')
+        oldConfirm.click()
+        await flushUi(20)
+        expect(creates()).toHaveLength(0)
+        expect(group().value).toBe('')
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
+        await setSelectValue(group(), 'beta-groups')
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        const body = JSON.parse(creates()[0][1].body)
+        expect(body.attendanceGroupId).toBe('beta-groups')
+        expect(body).not.toHaveProperty('attendanceOrgId')
+      })
+
+      it('requires an explicit choice when the former membership cannot be verified again', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        await setSelectValue(orgSelect(), 'alpha')
+        const previous = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation((url: string, init?: RequestInit) =>
+          url === '/api/auth/session-orgs' ? createJsonResponse({}, 503) : previous(url, init))
+        publishOrg('beta')
+        // Discover the switch on the first Create click, before a storage event.
+        findButtonByText(container!, '创建用户').click()
+        await flushUi(20)
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
+        expect(orgSelect().value).toBe('alpha')
+        expect(findButtonByText(container!, '创建用户').disabled).toBe(true)
+        field<HTMLButtonElement>('[data-create-user-org-clear]').click()
+        await flushUi()
+        expect(orgSelect().value).toBe('')
+        expect(findButtonByText(container!, '创建用户').disabled).toBe(false)
+        expect(creates()).toHaveLength(0)
+      })
+
+      it('requires a fresh confirmation after leaving and returning to the same explicit organization', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        await setSelectValue(shift(), 'alpha-shifts')
+        findButtonByText(container!, '创建用户').click()
+        await flushUi()
+        const confirm = field<HTMLButtonElement>('[data-testid="admin-authorization-confirm"]')
+        const original = authHeaders()
+        publishOrg('beta')
+        publishOrg('alpha')
+        expect(authHeaders()).toEqual(original)
+        confirm.click()
+        await flushUi(20)
+        expect(shift().value).toBe('')
+        expect(creates()).toHaveLength(0)
+      })
+
+      it('ignores an already sent create response after the invite moves to a new organization', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        await setSelectValue(group(), 'alpha-groups')
+        let release!: () => void
+        const held = new Promise<void>((resolve) => { release = resolve })
+        const previous = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+          if (url === '/api/admin/users' && init?.method === 'POST') await held
+          return previous(url, init)
+        })
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        expect(creates()).toHaveLength(1)
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        name().value = '新邀请'
+        name().dispatchEvent(new Event('input', { bubbles: true }))
+        release()
+        await flushUi(20)
+        expect(name().value).toBe('新邀请')
+        expect(container!.textContent).not.toContain('用户已创建')
+        expect(creates()).toHaveLength(1)
+      })
+
+      it('drops the former account’s invite choices at sign-out and reloads for the next administrator', async () => {
+        const reads = mountCatalogues()
+        await flushUi(20)
+        await setSelectValue(orgSelect(), 'alpha')
+        await setSelectValue(group(), 'alpha-groups')
+        localStorage.clear()
+        authState.adminId = ''
+        signalSwitch()
+        await flushUi(20)
+        expect(reads).toEqual(['alpha-groups', 'alpha-shifts'])
+        expect(group().options).toHaveLength(1)
+        expect(orgSelect().value).toBe('')
+        authState.adminId = 'second-admin'
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        expect(Array.from(group().options, (option) => option.value)).toEqual(['', 'beta-groups'])
+        expect(orgSelect().value).toBe('')
+        expect(creates()).toHaveLength(0)
+      })
     })
 
     // W1-6 ⑥ (owner ruling 2026-10-10): show which org a picked attendance group / default shift puts
