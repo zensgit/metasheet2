@@ -1460,7 +1460,7 @@ import {
   type UpdatePreviewRow,
 } from './adminUserBatch'
 import { copyText } from '../utils/clipboard'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
 import { onAuthSessionSwitch, parseJwtPayload, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
@@ -1824,7 +1824,9 @@ const loadingDingTalk = ref(false)
 const loadingAdmission = ref(false)
 const attendanceSetupLoading = ref(false)
 const bulkBusy = ref(false)
-const busy = ref(false)
+const managementBusy = ref(false)
+const activeCreate = shallowRef<InviteCreation | null>(null)
+const busy = computed(() => managementBusy.value || activeCreate.value !== null)
 const status = ref('')
 const statusTone = ref<'info' | 'error'>('info')
 const search = ref('')
@@ -1999,7 +2001,8 @@ const namespaceAdmissionCapability = ref<'unknown' | 'ready' | 'unavailable'>('u
 const createAdmissionNamespaces = ref<string[]>([])
 const authorizationDraft = ref<AdminAuthorizationDraft | null>(null)
 const authorizationPhrase = ref('')
-const authorizationBusy = ref(false)
+const memberAuthorizationBusy = ref(false)
+const authorizationBusy = computed(() => memberAuthorizationBusy.value || activeCreate.value !== null)
 const authorizationPanelHeld = ref(false)
 const authorizationDetached = ref(false)
 const authorizationOutcomeText = ref('')
@@ -2820,12 +2823,12 @@ function memberTokenCurrent(token: MemberToken): boolean {
 
 function claimMemberBusy(token: MemberToken): void {
   busyToken = token
-  busy.value = true
+  managementBusy.value = true
 }
 
 function releaseMemberBusy(token: MemberToken): void {
   if (!busyToken || busyToken.generation !== token.generation || busyToken.userId !== token.userId) return
-  busy.value = false
+  managementBusy.value = false
   busyToken = null
 }
 
@@ -2915,7 +2918,7 @@ function resetMemberScopedState(): void {
   inviteRecords.value = []
   userAccessReadGeneration.value = nextAccessReadGeneration(userAccessReadGeneration.value)
   if (busyToken && !memberTokenCurrent(busyToken)) {
-    busy.value = false
+    managementBusy.value = false
     busyToken = null
   }
   if (statusScope === 'member' && statusMemberId !== selectedUserId.value) {
@@ -3371,6 +3374,7 @@ function captureInviteSession() {
 }
 
 type InviteSession = ReturnType<typeof captureInviteSession>
+type InviteCreation = { session: InviteSession; readbacks: AbortController; createdUserId: string | null }
 
 function sameInviteSession(left: InviteSession, right: InviteSession): boolean {
   // An ordinary session can update its tenant hint without issuing a new token.
@@ -3397,7 +3401,13 @@ function syncInviteSession(): boolean {
   if (inviteDisposed) return false
   const current = captureInviteSession()
   if (sameInviteSession(inviteSession, current)) return current.headers !== null
+  const pending = activeCreate.value
   inviteSession = current
+  if (pending) {
+    activeCreate.value = null
+    pending.readbacks.abort()
+    if (pending.createdUserId && selectedUserId.value === pending.createdUserId) clearStaleUserSelection()
+  }
   attendanceGroups.value = []
   attendanceShifts.value = []
   attendanceOrgOptions.value = []
@@ -3407,7 +3417,9 @@ function syncInviteSession(): boolean {
   attendanceOrgOptionsLoading.value = false
   const hadConfirmation = authorizationDraft.value?.kind === 'create-user'
   if (hadConfirmation) clearAuthorization()
-  if (hadConfirmation || createForm.value.attendanceGroupId || createForm.value.defaultShiftId) {
+  if (pending) {
+    setStatus(pending.createdUserId ? '已在原企业创建成员，请返回原企业查看。' : '上次邀请已发出，请在原企业核对邀请结果。')
+  } else if (hadConfirmation || createForm.value.attendanceGroupId || createForm.value.defaultShiftId) {
     setStatus('会话已变更，请重新核对邀请中的考勤安排。')
   }
   createForm.value.attendanceGroupId = ''
@@ -3643,14 +3655,38 @@ async function collectFilteredUsers(version = selectionFilterVersion): Promise<M
   return collected
 }
 
-async function loadUsers(): Promise<void> {
+function inviteReadbackCurrent(creation?: InviteCreation): boolean {
+  return !creation || (!creation.readbacks.signal.aborted && inviteStillCurrent(creation.session))
+}
+
+function fetchMemberRead(path: string, creation?: InviteCreation): Promise<Response> {
+  if (!creation) return apiFetch(path)
+  return apiFetch(path, { assertSession: checkInviteRequest(creation.session), signal: creation.readbacks.signal })
+}
+
+// A switched-away create can release its own spinner before the response body settles.
+// Each reader's release function already checks that a newer reader hasn't taken ownership.
+function finishMemberRead(creation: InviteCreation | undefined, release: () => void): () => void {
+  const signal = creation?.readbacks.signal
+  signal?.addEventListener('abort', release, { once: true })
+  return () => {
+    signal?.removeEventListener('abort', release)
+    release()
+  }
+}
+
+async function loadUsers(creation?: InviteCreation): Promise<void> {
+  if (!inviteReadbackCurrent(creation)) return
   const generation = ++userListGeneration
   loading.value = true
+  const finish = finishMemberRead(creation, () => {
+    if (generation === userListGeneration) loading.value = false
+  })
   try {
     const params = buildUserListParams(page.value, pageSize, true)
-    const response = await apiFetch(`/api/admin/users?${params.toString()}`)
+    const response = await fetchMemberRead(`/api/admin/users?${params.toString()}`, creation)
     const payload = await readJson(response)
-    if (generation !== userListGeneration) return
+    if (generation !== userListGeneration || !inviteReadbackCurrent(creation)) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户失败'))
     }
@@ -3674,6 +3710,9 @@ async function loadUsers(): Promise<void> {
 
     const retainId = retainedSelectionId.value
     retainedSelectionId.value = ''
+    // Creation explicitly opened the new member. Only a navigation-driven refresh should
+    // reopen the member from the existing URL and issue that member's detail reads.
+    if (creation) return
     const requestedId = userNavigation.value.userId.trim()
     if (requestedId) {
       const requestedUser = users.value.find((item) => item.id === requestedId)
@@ -3694,7 +3733,7 @@ async function loadUsers(): Promise<void> {
       clearStaleUserSelection()
     }
   } catch (error) {
-    if (generation !== userListGeneration) return
+    if (generation !== userListGeneration || !inviteReadbackCurrent(creation)) return
     if (admissionFilterNamespace.value && admissionFilterStatus.value) {
       users.value = []
       userTotal.value = 0
@@ -3703,7 +3742,7 @@ async function loadUsers(): Promise<void> {
     }
     setStatus(error instanceof Error ? error.message : '加载用户失败', 'error')
   } finally {
-    if (generation === userListGeneration) loading.value = false
+    finish()
   }
 }
 
@@ -3741,17 +3780,20 @@ async function loadAccessPresets(): Promise<void> {
   }
 }
 
-async function loadInviteRecords(userId?: string): Promise<void> {
+async function loadInviteRecords(userId?: string, creation?: InviteCreation): Promise<void> {
+  if (!inviteReadbackCurrent(creation)) return
   const token: MemberToken | null = userId
     ? { userId, generation: userAccessReadGeneration.value }
     : null
   const ownedSerial = ++inviteReadSerial
   loadingInvites.value = true
+  const finish = finishMemberRead(creation, () => releaseOwnedLoading(loadingInvites, ownedSerial, inviteReadSerial, token))
   try {
     const params = new URLSearchParams({ page: '1', pageSize: '10' })
     if (userId) params.set('userId', userId)
-    const response = await apiFetch(`/api/admin/invites?${params.toString()}`)
+    const response = await fetchMemberRead(`/api/admin/invites?${params.toString()}`, creation)
     const payload = await readJson(response)
+    if (!inviteReadbackCurrent(creation)) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载邀请记录失败'))
     }
@@ -3777,12 +3819,13 @@ async function loadInviteRecords(userId?: string): Promise<void> {
         }))
       : []
   } catch (error) {
+    if (!inviteReadbackCurrent(creation)) return
     if (token && !memberTokenCurrent(token)) return
     const message = error instanceof Error ? error.message : '加载邀请记录失败'
     if (token) setMemberStatus(token, message, 'error')
     else setStatus(message, 'error')
   } finally {
-    releaseOwnedLoading(loadingInvites, ownedSerial, inviteReadSerial, token)
+    finish()
   }
 }
 
@@ -3939,7 +3982,8 @@ async function loadDingTalkAccess(userId?: string): Promise<void> {
   }
 }
 
-async function loadMemberAdmission(userId?: string): Promise<void> {
+async function loadMemberAdmission(userId?: string, creation?: InviteCreation): Promise<void> {
+  if (!inviteReadbackCurrent(creation)) return
   if (!userId) {
     memberAdmission.value = null
     memberAdmissionLoadFailure.value = null
@@ -3949,11 +3993,12 @@ async function loadMemberAdmission(userId?: string): Promise<void> {
   const ownedSerial = ++admissionReadSerial
 
   loadingAdmission.value = true
+  const finish = finishMemberRead(creation, () => releaseOwnedLoading(loadingAdmission, ownedSerial, admissionReadSerial, token))
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/member-admission`)
+    const response = await fetchMemberRead(`/api/admin/users/${encodeURIComponent(userId)}/member-admission`, creation)
     const payload = await readJson(response)
     // A late answer, including one from the first visit in A → B → A, must not overwrite the panel.
-    if (!memberTokenCurrent(token)) return
+    if (!memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
     if (!response.ok || payload.ok !== true) {
       memberAdmission.value = null
       memberAdmissionLoadFailure.value = readSidePanelLoadFailure(payload)
@@ -3969,11 +4014,11 @@ async function loadMemberAdmission(userId?: string): Promise<void> {
     memberAdmission.value = admission
     memberAdmissionLoadFailure.value = null
   } catch {
-    if (!memberTokenCurrent(token)) return
+    if (!memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
     memberAdmission.value = null
     memberAdmissionLoadFailure.value = { correlationId: null }
   } finally {
-    releaseOwnedLoading(loadingAdmission, ownedSerial, admissionReadSerial, token)
+    finish()
   }
 }
 
@@ -4675,7 +4720,8 @@ function buildAttendanceAdminSectionLocation(sectionId: string): string {
   return `/attendance?${params.toString()}`
 }
 
-async function commitCreateUser(draft: AdminAuthorizationDraft, session: InviteSession): Promise<void> {
+async function commitCreateUser(draft: AdminAuthorizationDraft, creation: InviteCreation): Promise<void> {
+  const { session } = creation
   createdTemporaryPassword.value = ''
   createdInviteMessage.value = ''
   createdOnboarding.value = null
@@ -4698,6 +4744,7 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, session: InviteS
     }
 
     access.value = payload.data as UserAccess
+    creation.createdUserId = access.value.user.id
     syncProfileDraftFromAccess()
     selectedUserId.value = access.value.user.id
     retainedSelectionId.value = access.value.user.id
@@ -4709,7 +4756,7 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, session: InviteS
     createForm.value = emptyCreateForm()
     createAdmissionNamespaces.value = []
     presetModeFilter.value = ''
-    await Promise.all([loadUsers(), loadInviteRecords(access.value?.user.id), loadMemberAdmission(access.value?.user.id)])
+    await Promise.all([loadUsers(creation), loadInviteRecords(creation.createdUserId, creation), loadMemberAdmission(creation.createdUserId, creation)])
     if (inviteStillCurrent(session)) setStatus('用户已创建')
   } catch (error) {
     if (inviteStillCurrent(session)) setStatus(error instanceof Error ? error.message : '创建用户失败', 'error')
@@ -4717,7 +4764,7 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, session: InviteS
 }
 
 async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
-  busy.value = true
+  managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/revoke`, {
       method: 'POST',
@@ -4732,12 +4779,12 @@ async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '撤销邀请失败', 'error')
   } finally {
-    busy.value = false
+    managementBusy.value = false
   }
 }
 
 async function resendInvite(record: InviteLedgerRecord): Promise<void> {
-  busy.value = true
+  managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/resend`, {
       method: 'POST',
@@ -4755,7 +4802,7 @@ async function resendInvite(record: InviteLedgerRecord): Promise<void> {
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '重发邀请失败', 'error')
   } finally {
-    busy.value = false
+    managementBusy.value = false
   }
 }
 
@@ -5108,15 +5155,13 @@ async function confirmAuthorization(): Promise<void> {
     return
   }
   if (draft.kind === 'create-user') {
-    authorizationBusy.value = true
-    busy.value = true
-    const frozen = draft
+    const creation: InviteCreation = { session: inviteSession, readbacks: new AbortController(), createdUserId: null }
+    activeCreate.value = creation
     clearAuthorization()
     try {
-      await commitCreateUser(frozen, inviteSession)
+      await commitCreateUser(draft, creation)
     } finally {
-      authorizationBusy.value = false
-      busy.value = false
+      if (activeCreate.value === creation) activeCreate.value = null
     }
     return
   }
@@ -5130,7 +5175,7 @@ async function confirmAuthorization(): Promise<void> {
   const token: MemberToken = { userId: request.targetUserId, generation: userAccessReadGeneration.value }
   if (!memberTokenCurrent(token)) return
   // Synchronous latch. The dialog stays mounted so a second click cannot pass through.
-  authorizationBusy.value = true
+  memberAuthorizationBusy.value = true
   authorizationPanelHeld.value = true
   claimMemberBusy(token)
   submittedRequest.value = request
@@ -5141,7 +5186,7 @@ async function confirmAuthorization(): Promise<void> {
     if (!memberTokenCurrent(token)) return
     await settleAfterConfirm(token)
   } finally {
-    authorizationBusy.value = false
+    memberAuthorizationBusy.value = false
     releaseMemberBusy(token)
   }
 }
@@ -6217,6 +6262,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   inviteDisposed = true
+  activeCreate.value?.readbacks.abort()
   stopInviteSession()
   window.removeEventListener('keydown', onUserAdminKeydown)
   window.removeEventListener('focus', onAuthorizationIdentitySignal)

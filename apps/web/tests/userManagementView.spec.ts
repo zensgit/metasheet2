@@ -2528,6 +2528,136 @@ describe('UserManagementView', () => {
         expect(creates()).toHaveLength(1)
       })
 
+      it.each(['create', 'account update'])('releases the previous create without unlocking a pending %s in the new org', async (action) => {
+        mountCatalogues()
+        await flushUi(20)
+        const release: Array<() => void> = []
+        const base = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+          if ((url === '/api/admin/users' && init?.method === 'POST') || (url.endsWith('/status') && init?.method === 'PATCH')) {
+            await new Promise<void>((resolve) => { release.push(resolve) })
+          }
+          return base(url, init)
+        })
+        const createButton = () => findButtonByText(container!, '创建用户')
+        createButton().click()
+        await confirmAdminAuthorization(container!)
+        expect(release).toHaveLength(1)
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        expect(createButton().disabled).toBe(false)
+        expect(container!.textContent).toContain('请在原企业核对邀请结果')
+        if (action === 'create') {
+          createButton().click()
+          await confirmAdminAuthorization(container!)
+        } else {
+          await openListedUser(container!, 'Alpha')
+          findButtonByText(container!, '停用账号').click()
+        }
+        await flushUi()
+        expect(release).toHaveLength(2)
+        release[0]()
+        await flushUi(20)
+        expect(createButton().disabled).toBe(true)
+        createButton().click()
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
+        if (action === 'account update') {
+          publishOrg('alpha')
+          signalSwitch()
+          await flushUi()
+          expect(createButton().disabled).toBe(true)
+        }
+        release[1]()
+        await flushUi(20)
+        expect(createButton().disabled).toBe(false)
+      })
+
+      it('discards a late parsed error from each invite readback after a confirmed create', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const base = apiFetchMock.getMockImplementation()!
+        const reads: string[] = []
+        let release!: () => void
+        const held = new Promise<void>((resolve) => { release = resolve })
+        apiFetchMock.mockImplementation(async (url: string, init?: ApiFetchOptions) => {
+          const path = url.split('?')[0]
+          if ((init?.method ?? 'GET') === 'GET' && (
+            path === '/api/admin/users' || path === '/api/admin/invites' || path.endsWith('/member-admission')
+          )) {
+            reads.push(path)
+            return { ok: false, status: 401, json: async () => {
+              await held
+              return { ok: false, error: { message: 'former invitation read failed' } }
+            } }
+          }
+          return base(url, init)
+        })
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        await flushUi(20)
+        expect(reads).toEqual(['/api/admin/users', '/api/admin/invites', '/api/admin/users/user-created/member-admission'])
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        release()
+        await flushUi(20)
+        expect(container!.textContent).not.toContain('former invitation read failed')
+        expect(container!.textContent).not.toContain('成员准入信息暂时无法加载')
+      })
+
+      it('keeps the current session when a created member’s three former GETs return 401 before the switch event', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const actual = await vi.importActual<typeof import('../src/utils/api')>('../src/utils/api')
+        const base = apiFetchMock.getMockImplementation()!
+        const reads: Array<Promise<Response>> = []
+        let release!: () => void
+        const held = new Promise<void>((resolve) => { release = resolve })
+        vi.stubGlobal('fetch', async () => {
+          await held
+          return new Response(JSON.stringify({ error: { message: 'Previous session expired' } }), {
+            status: 401, headers: { 'Content-Type': 'application/json' },
+          })
+        })
+        onTestFinished(() => vi.unstubAllGlobals())
+        apiFetchMock.mockImplementation((url: string, init?: ApiFetchOptions) => {
+          const path = url.split('?')[0]
+          if ((init?.method ?? 'GET') === 'GET' && (
+            path === '/api/admin/users' || path === '/api/admin/invites' || path.endsWith('/member-admission')
+          )) {
+            const read = actual.apiFetch(url, init)
+            reads.push(read)
+            return read
+          }
+          return base(url, init)
+        })
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        await flushUi(20)
+        expect(reads).toHaveLength(3)
+        publishOrg('beta')
+        publishOrg('alpha')
+        const current = readAuthSessionSignature()
+        release()
+        const results = await Promise.allSettled(reads)
+        expect(results.every((result) => result.status === 'rejected')).toBe(true)
+        expect(readAuthSessionSignature()).toBe(current)
+      })
+
+      it('keeps the newly created member selected during the create readback on an existing member deep link', async () => {
+        window.history.replaceState({}, '', '/admin/users?userId=user-1')
+        mountCatalogues()
+        await flushUi(25)
+        expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha')
+        name().value = '新建成员'
+        name().dispatchEvent(new Event('input', { bubbles: true }))
+        findButtonByText(container!, '创建用户').click()
+        await confirmAdminAuthorization(container!)
+        await flushUi(25)
+        expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('新建成员')
+      })
+
       it('drops the former account’s invite choices at sign-out and reloads for the next administrator', async () => {
         const reads = mountCatalogues()
         await flushUi(20)
