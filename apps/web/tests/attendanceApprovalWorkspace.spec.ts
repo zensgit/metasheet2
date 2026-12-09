@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive, ref, type App } from 'vue'
 import Workspace from '../src/views/approval/AttendanceApprovalWorkspace.vue'
 import { apiFetch } from '../src/utils/api'
-import { listApprovals } from '../src/approvals/api'
+import { ApprovalApiError, listApprovals } from '../src/approvals/api'
 import { attendanceSessionGuardKey, createAttendanceSessionGuard } from '../src/composables/useAttendanceSessionGuard'
 
 const route = reactive({ query: {} as Record<string, string> })
@@ -70,7 +70,40 @@ it.each(['list', 'detail'])('guides a session without a signed organization to t
   expect(select).toHaveBeenCalledWith('组织乙')
 })
 
+it('guides a platform-list viewer without a signed organization to the selector', async () => {
+  platformOnly = true
+  vi.mocked(listApprovals).mockRejectedValue(new ApprovalApiError('Session organization required', 403, 'SESSION_ORG_REQUIRED'))
+  mount()
+  await rendered()
+  expect(listApprovals).toHaveBeenCalledWith(expect.objectContaining({ workflowKey: 'attendance.request', tab: 'pending' }))
+  expect(root.textContent).toContain('请选择会话组织以查看考勤审批')
+  expect(root.querySelector('select')).toBeTruthy()
+  expect(root.textContent).not.toContain('当前无法读取考勤审批')
+})
+
+it('reports other platform-list failures without the organization selector', async () => {
+  platformOnly = true
+  vi.mocked(listApprovals).mockRejectedValue(new ApprovalApiError('Forbidden', 403, 'FORBIDDEN'))
+  mount()
+  await rendered()
+  expect(root.textContent).toContain('当前无法读取考勤审批')
+  expect(root.querySelector('select')).toBeNull()
+})
+
 describe('delegated employee identity', () => {
+  it('shows only the filer id when the filer name is not available in this organization', async () => {
+    send.mockImplementation(async path => reply(String(path).includes('approval-inbox')
+      ? { items: [{ ...second, delegate_name: null }], total: 1 } : { request: { ...second, delegate_name: null } }))
+    mount()
+    await rendered()
+    expect(root.querySelector('li')?.textContent).toContain('代办人：用户 scheduler')
+    expect(root.textContent).not.toContain('沈舟')
+    route.query = { requestId: 'b' }
+    await nextTick()
+    await rendered()
+    expect(root.querySelector('article')?.textContent).toContain('代办人：用户 scheduler')
+  })
+
   it('distinguishes same-name employees on the same day and identifies only the delegated row and detail', async () => {
     send.mockImplementation(async path => reply(String(path).includes('approval-inbox')
       ? { items: [first, second], total: 2 } : { request: second }))

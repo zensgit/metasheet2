@@ -1630,6 +1630,15 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # directions over every manifest token finds none. The first is also registered in the domain guard
 # (.github/workflows/attendance-web-guard.yml); the second is not (App.vue is outside that lane's path filter, and
 # this lane runs on every pull request). The manifest was regenerated with the same command.
+# Attendance approval workspace and route (2026-12-09): TWO tokens added. `attendanceApprovalWorkspace` is the
+# approval-center attendance workspace spec (lists, detail, the decision form and who sees it, withdrawal, the
+# organization selector on both the attendance list and the platform list); until now only the path-filtered
+# approval-web-guard ran it. `attendanceApprovalRoute` is new: it drives the real `/approvals/attendance` route
+# record on a memory router and pins both states of its approval-center flag (off: back to the attendance
+# workbench request section, keeping the request id; on: the workspace). Inserted at their case-insensitive
+# positions between `attendanceApprovalRequestDetails` and `attendanceAudienceChipField.spec.ts`. Each matches
+# exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds
+# none. The manifest was regenerated with the same command.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1747,6 +1756,8 @@ exec npx vitest run \
   attendanceAdminEndpointCompatibility \
   attendanceAdminGuide.spec.ts \
   attendanceApprovalRequestDetails \
+  attendanceApprovalRoute \
+  attendanceApprovalWorkspace \
   attendanceAudienceChipField.spec.ts \
   attendanceBusinessTripRequestCard \
   attendanceCapabilityUnavailable \

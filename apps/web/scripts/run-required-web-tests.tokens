@@ -169,6 +169,8 @@ attendance-server-clock.spec.ts
 attendanceAdminEndpointCompatibility
 attendanceAdminGuide.spec.ts
 attendanceApprovalRequestDetails
+attendanceApprovalRoute
+attendanceApprovalWorkspace
 attendanceAudienceChipField.spec.ts
 attendanceBusinessTripRequestCard
 attendanceCapabilityUnavailable

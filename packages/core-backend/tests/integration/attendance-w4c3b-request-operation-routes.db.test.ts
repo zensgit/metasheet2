@@ -446,6 +446,45 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     }
   })
 
+  it('keeps the filer id but not the filer name once the filer is no longer an organization member', async () => {
+    const admin = await seedOrg('shadow')
+    const employee = await seedOrgActor(admin.orgId, 'attendance:write')
+    const approver = await seedOrgActor(admin.orgId, 'attendance:admin')
+    const headers = (token: string) => ({ Authorization: 'Bearer ' + token })
+    await pool.query("UPDATE users SET name=CASE WHEN id=$1 THEN 'Filing Admin' ELSE 'Employee' END WHERE id=ANY($2::text[])", [admin.userId, [admin.userId, employee.userId]])
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_admin'),($2,'attendance_admin')", [admin.userId, approver.userId])
+    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true)", [admin.userId])
+    await pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'approvals:read')", [approver.userId])
+    const flow = await requestJson(baseUrl + '/api/attendance/approval-flows', {
+      method: 'POST', headers: headers(admin.token),
+      body: { name: 'Departed filer', requestType: 'business_trip', steps: [{ approverUserIds: [approver.userId] }] },
+    })
+    expect(flow.status, flow.raw).toBe(201)
+    const start = new Date(Date.now() + 2592000000)
+    const trip = await requestJson(baseUrl + '/api/attendance/business-trip-requests', {
+      method: 'POST', headers: headers(admin.token), body: { operationId: randomUUID(), userId: employee.userId,
+        startAt: start.toISOString(), endAt: new Date(start.getTime() + 86400000).toISOString(),
+        destinationTimezone: 'Asia/Tokyo', approvalFlowId: flow.body?.data.id },
+    })
+    expect(trip.status, trip.raw).toBe(201)
+    const tripId = trip.body?.data.request.id as string
+    const approvalId = trip.body?.data.request.approval_instance_id as string
+    await pool.query('DELETE FROM user_orgs WHERE user_id=$1 AND org_id=$2', [admin.userId, admin.orgId])
+
+    const identity = { user_id: employee.userId, user_name: 'Employee', delegate_id: admin.userId, delegate_name: null }
+    const inbox = await requestJson(baseUrl + '/api/attendance/approval-inbox?tab=pending&pageSize=100', { headers: headers(approver.token) })
+    expect(inbox.status, inbox.raw).toBe(200)
+    expect(inbox.body?.data.items.find((row: { id: string }) => row.id === tripId)).toMatchObject(identity)
+    const detail = await requestJson(baseUrl + '/api/attendance/requests/' + tripId, { headers: headers(approver.token) })
+    expect(detail.status, detail.raw).toBe(200)
+    expect(detail.body?.data.request).toMatchObject(identity)
+    const platform = await requestJson(baseUrl + '/api/approvals?workflowKey=attendance.request&tab=pending&pageSize=100', { headers: headers(approver.token) })
+    expect(platform.status, platform.raw).toBe(200)
+    const row = (platform.body?.data as Array<{ id: string, subject?: Record<string, unknown> }>).find(item => item.id === approvalId)
+    expect(row?.subject).toMatchObject({ userId: employee.userId, delegateId: admin.userId, delegateName: null })
+    for (const body of [inbox.body, detail.body, platform.body]) expect(JSON.stringify(body)).not.toContain('Filing Admin')
+  })
+
   it('returns organization-bound requester identity for inbox and detail without dropping legacy rows', async () => {
     const org = await seedOrg('shadow')
     const remote = await seedOrg('shadow')
