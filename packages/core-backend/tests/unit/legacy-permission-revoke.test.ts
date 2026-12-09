@@ -345,7 +345,7 @@ describe('legacy permission revoke', () => {
     expect(script.sqlLog.some((sql) => sql.includes('directory_deprovision_effects'))).toBe(true)
     expect(script.order).toEqual(['commit'])
     expect(transactionMock).toHaveBeenCalledWith(expect.objectContaining({
-      intent: 'REVOKE_DIRECT', userIds: ['admin-1', 'user-1'], admissionUserIds: ['admin-1', 'user-1'],
+      intent: 'REVOKE_DIRECT', userIds: ['user-1'], admissionUserIds: ['user-1'],
       witness: { userIds: ['admin-1', 'user-1'], admissionUserIds: ['admin-1', 'user-1'] },
     }), expect.any(Function))
     expect(rbacMocks.invalidateUserPerms).toHaveBeenCalledWith('user-1')

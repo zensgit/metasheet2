@@ -87,6 +87,10 @@ export function createProtectionHarness(options: {
   env?: Record<string, string | undefined>
   installation?: RealtimeInstallationFacts
   sweepIntervalMs?: number
+  /** Replaces the in-memory authority of this harness, for a test that runs the production reader. */
+  authority?: RealtimeAuthorityReader
+  /** Replaces the credential binding of this harness, for a test whose sessions carry a session id. */
+  bindCredential?: (token: string) => RealtimeSessionBinding | null
 } = {}): ProtectionHarness {
   const facts: FakeFacts = {
     revokedUsers: new Set(),
@@ -128,8 +132,8 @@ export function createProtectionHarness(options: {
       probes.count += 1
       return facts.installation
     },
-    authority,
-    bindCredential: bindFakeCredential,
+    authority: options.authority ?? authority,
+    bindCredential: options.bindCredential ?? bindFakeCredential,
     listener,
     diagnostics,
     reprobeIntervalMs: 3_600_000,

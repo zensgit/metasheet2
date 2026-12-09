@@ -66,6 +66,7 @@ jobs:
           --config vitest.integration.config.ts run
           tests/integration/task-p0a.db.test.ts
           tests/integration/task-read-path.db.test.ts
+          tests/integration/task-page-snapshots.db.test.ts
           tests/integration/task-completion-grid.db.test.ts
           tests/integration/task-rbac-trust.db.test.ts
           tests/integration/task-m3-tree.db.test.ts

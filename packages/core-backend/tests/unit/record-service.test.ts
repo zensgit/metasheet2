@@ -650,7 +650,7 @@ describe('RecordService', () => {
 
     expect(result.version).toBe(5)
     expect(result.patch).toEqual({ fld_title: 'Updated', fld_customer: ['rec_customer_2'] })
-    expect(yjsInvalidator).toHaveBeenCalledWith(['rec_existing'], [{ recordId: 'rec_existing', incarnation: 'replacement' }])
+    expect(yjsInvalidator).toHaveBeenCalledWith(['rec_existing'], [{ recordId: 'rec_existing', incarnation: 'replacement', retired: true }])
     expect(pool.queryMock).toHaveBeenCalledWith(expect.stringContaining('RETURNING version, yjs_incarnation'), expect.any(Array))
     expect(pool.queryMock).toHaveBeenCalledWith(
       expect.stringContaining('UPDATE meta_records'),

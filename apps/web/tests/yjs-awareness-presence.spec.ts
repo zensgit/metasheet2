@@ -80,7 +80,7 @@ describe('Yjs awareness presence', () => {
     handlers.get('connect')?.()
     await flushUi(2)
 
-    expect(emitMock).toHaveBeenCalledWith('yjs:subscribe', { recordId: 'rec_yjs_1' })
+    expect(emitMock).toHaveBeenCalledWith('yjs:subscribe', { recordId: 'rec_yjs_1', protocol: 1, generation: null })
 
     // Backend seeds Y.Text entries for string fields on fresh-doc
     // create. Simulate that by pushing a SyncStep2 carrying a primer

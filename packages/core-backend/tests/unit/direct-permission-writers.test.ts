@@ -211,8 +211,11 @@ describe('permission exception root witnesses', () => {
     const ids = Object.freeze(['actor','target'])
     const intent = revoking ? 'REVOKE_DIRECT' as const : 'GRANT_DIRECT' as const
     const make = () => {
-      const plan: AuthorizationInputPlan = Object.freeze({intent,userIds:ids,admissionUserIds:ids,roleIds:Object.freeze([]),witness:Object.freeze({userIds:ids,admissionUserIds:ids})})
-      const tx = {world:'shared',plan,locked:new Map(ids.map(id=>[id,{}])),roleRows:new Map(),born:new Set(),witnessed:{userIds:new Set(ids),admissionUserIds:new Set(ids)}} as unknown as AuthorizationInputTx
+      // The written user is the only target of the plan; the operator is a witness.
+      const targets = Object.freeze(['target'])
+      const plan: AuthorizationInputPlan = Object.freeze({intent,userIds:targets,admissionUserIds:targets,roleIds:Object.freeze([]),witness:Object.freeze({userIds:ids,admissionUserIds:ids})})
+      const tx = {world:'shared',plan,locked:new Map(ids.map(id=>[id,{}])),roleRows:new Map(),born:new Set(),witnessed:{userIds:new Set(ids),admissionUserIds:new Set(ids)},
+        requireWriteTargets(this: AuthorizationInputTx, written: readonly string[]) { if (written.some(id => !this.plan.userIds?.includes(id) || !this.plan.admissionUserIds?.includes(id))) throw new Error('not a write target') }} as unknown as AuthorizationInputTx
       return {tx,context:Object.freeze({ actorId:'actor',userId:'target',plan })}
     }
     const baseline = make()
@@ -221,7 +224,7 @@ describe('permission exception root witnesses', () => {
     expect(() => assertPermissionExceptionRoot(baseline.tx,baseline.context,revoking,true)).not.toThrow()
     handle.close()
     expect(() => assertPermissionExceptionRoot(baseline.tx,baseline.context,revoking,true)).toThrow()
-    for (const field of ['actor R3','target R3','actor R5','target R5','actual witness','born only','role row','world','context freeze','plan freeze','intent','identity','planned R3','planned R5','declared witness'] as const) {
+    for (const field of ['actor R3','target R3','actor R5','target R5','actual witness','born only','role row','world','context freeze','plan freeze','intent','identity','planned R3','planned R5','operator as target','declared witness'] as const) {
       const fixture = make()
       let {tx,context} = fixture
       if (field.endsWith('R3') && field !== 'planned R3') (tx.witnessed.admissionUserIds as Set<string>).delete(field.split(' ')[0])
@@ -232,11 +235,12 @@ describe('permission exception root witnesses', () => {
       if (field === 'world') tx={...tx,world:'exclusive'}
       if (field === 'context freeze') context={...context}
       if (field === 'identity') tx={...tx,plan:Object.freeze({...context.plan})}
-      if (['intent','plan freeze','planned R3','planned R5','declared witness'].includes(field)) {
+      if (['intent','plan freeze','planned R3','planned R5','operator as target','declared witness'].includes(field)) {
         const plan = { ...context.plan }
         if (field === 'intent') plan.intent = revoking ? 'GRANT_DIRECT' : 'REVOKE_DIRECT'
         if (field === 'planned R3') plan.admissionUserIds = Object.freeze(['actor'])
-        if (field === 'planned R5') plan.userIds = Object.freeze(['target'])
+        if (field === 'planned R5') plan.userIds = Object.freeze(['actor'])
+        if (field === 'operator as target') { plan.userIds = ids; plan.admissionUserIds = ids }
         if (field === 'declared witness') plan.witness = Object.freeze({userIds:ids,admissionUserIds:Object.freeze(['actor'])})
         context=Object.freeze({...context,plan:field === 'plan freeze' ? plan : Object.freeze(plan)})
         tx={...tx,plan:context.plan}

@@ -30,6 +30,10 @@ export type BatchItemResult = {
   message: string
   temporaryPassword?: string
   changes?: Array<{ field: string; before: string | null; after: string | null }>
+  /** True when the item may be submitted again as it is. */
+  retryable?: boolean
+  /** What the item already changed when it is not a success. Absent when nothing was written. */
+  applied?: Record<string, boolean>
 }
 
 export type PlannedCreateRow = {
@@ -63,6 +67,8 @@ export type PlannedUpdate = {
   department?: string | null
   roleId?: string
   isActive?: boolean
+  /** The item asks for a disabled account: its session watermark is written, changed or not. */
+  revokeSessions?: true
   changes: Array<{ field: string; before: string | null; after: string | null }>
 }
 
@@ -302,7 +308,11 @@ export function planUpdateBatch(input: {
       })
     }
 
-    if (changes.length === 0 && planned.roleId === undefined) {
+    // A request to disable ends with the session watermark written also when the account is already
+    // disabled: submitting the item again completes a watermark that was not written the first time.
+    if (hasActive && record.isActive === false) planned.revokeSessions = true
+
+    if (changes.length === 0 && planned.roleId === undefined && !planned.revokeSessions) {
       failures.push({
         index,
         ok: true,
@@ -491,7 +501,9 @@ function planRecycleMove(input: {
       return
     }
     if (known?.deletedAt) {
-      fail('ALREADY_IN_RECYCLE', '已在回收站', true)
+      // Moving an account that is already there changes nothing and writes its session watermark:
+      // the item goes on, so that a watermark that was not written the first time is completed.
+      rows.push({ index, userId })
       return
     }
     if (countsAsBackupEligibleAdmin(known)) {

@@ -130,16 +130,15 @@ type RebasedField = Exclude<TaskDraftField, 'remindAt'>
 // RULED(2026-10-07): [R03] — a draft survives a reload of the task, the 409 reload included
 // (design §4.3, §7.3, §12-Q6). Which part of it survives is `[fe-19]`, below.
 /**
- * The draft carried across a reload (`[fe-19]`). A field the viewer changed — `draft` differs from
- * `base`, the values the draft was taken from — keeps the viewer's value; every other field takes
- * `next`, the reloaded values. A later save therefore sends the viewer's own changes and never
- * writes an older value back over a field someone else changed in between. The reminder counts as
- * changed only when it was touched and differs; `remindTouched` follows that. All three drafts are
- * in the canonical form (`initDraft`).
+ * Rebuild the draft after a reload, including a 409 ([fe-19]). For ordinary fields, keep
+ * changes relative to the original base and take the latest server values for the rest.
+ * If the pending patch explicitly included a reminder, keep that choice for the retry even
+ * when the server reminder has changed. A deadline edit can explicitly pin the original
+ * instant or null. Otherwise the draft adopts the reloaded reminder.
  */
 export function rebaseDraft(base: TaskDraft, draft: TaskDraft, next: TaskDraft): TaskDraft {
   const keep = <K extends RebasedField>(key: K): TaskDraft[K] => (draft[key] !== base[key] ? draft[key] : next[key])
-  const remindChanged = draft.remindTouched && draft.remindAt !== base.remindAt
+  const keepReminder = buildTaskPatch(base, draft)?.remindAt !== undefined
   return {
     title: keep('title'),
     description: keep('description'),
@@ -148,8 +147,8 @@ export function rebaseDraft(base: TaskDraft, draft: TaskDraft, next: TaskDraft):
     startDate: keep('startDate'),
     startTime: keep('startTime'),
     timeZone: keep('timeZone'),
-    remindAt: remindChanged ? draft.remindAt : next.remindAt,
-    remindTouched: remindChanged,
+    remindAt: keepReminder ? draft.remindAt : next.remindAt,
+    remindTouched: keepReminder,
   }
 }
 
@@ -269,7 +268,7 @@ export function checkTaskDates(draft: Pick<TaskDraft, TaskDateField>): TaskDates
 
 // RULED(2026-10-07): [R03] — the patch is the key-by-key difference between the draft and the
 // server's values.
-// ASSUMPTION(task-m4-fe): [own-06] (PR-3a) — `remindAt` is never derived from a date change.
+// Leave automatic reminder changes to the server, which has the creator's current settings.
 /**
  * The keys of `draft` that differ from `initDraft(current)` (both in the canonical form, so
  * `'10:00:00'` against `'10:00'`, a `null` description against `''` and a `null` zone against `''`
@@ -305,7 +304,9 @@ export function buildTaskPatch(current: TaskDraftSource, draft: TaskDraft): Task
   const zoneChanged = draft.timeZone !== base.timeZone
   if ((touchedDates && hasDate) || zoneChanged) patch.timeZone = draft.timeZone === '' ? null : draft.timeZone
 
-  if (draft.remindTouched && draft.remindAt !== base.remindAt) patch.remindAt = draft.remindAt
+  // Re-selecting the old reminder during a deadline edit is an explicit override.
+  const deadlineChanged = 'dueDate' in patch || 'dueTime' in patch || (dueDate !== null && zoneChanged)
+  if (draft.remindTouched && (draft.remindAt !== base.remindAt || deadlineChanged)) patch.remindAt = draft.remindAt
 
   return Object.keys(patch).length === 0 ? null : patch
 }

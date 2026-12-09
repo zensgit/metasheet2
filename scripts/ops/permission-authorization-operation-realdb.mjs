@@ -134,8 +134,14 @@ export function validateDeadlineReport(unit) {
   const files=unit?.testResults
   if (!unit?.success || !Array.isArray(files) || files.length!==1 || !String(files[0].name).replaceAll('\\','/').endsWith('/tests/unit/authorization-operation-deadline.test.ts')) throw new Error('Deadline unit report missing')
   const tests=files[0].assertionResults
-  const required=['returns unknown and never starts the roles read if receipt lookup exceeds the deadline','returns unknown and never starts the write transaction if role planning exceeds the deadline']
-  if (!Array.isArray(tests) || tests.length!==2 || tests.some(test=>test.status!=='passed') || required.some(name=>tests.filter(test=>test.title===name).length!==1)) throw new Error('Deadline unit test report incomplete')
+  const required = [
+    'returns unknown and never starts the roles read if receipt lookup exceeds the deadline',
+    'returns unknown and never starts the write transaction if role planning exceeds the deadline',
+    "expires lookup while the checkout is 'already returned'",
+    "expires lookup while the checkout is 'still borrowed'",
+    "expires lookup while the checkout is 'borrow state unavailable'",
+  ]
+  if (!Array.isArray(tests) || tests.length!==required.length || tests.some(test=>test.status!=='passed') || required.some(name=>tests.filter(test=>test.title===name).length!==1)) throw new Error('Deadline unit test report incomplete')
 }
 function run(command,args,env,cwd=root) {
   const executable=process.platform==='win32' && command==='pnpm' ? 'pnpm.cmd' : command

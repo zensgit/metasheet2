@@ -817,11 +817,13 @@ describe('top bar: the account menu', () => {
     expect(root.querySelector('[data-testid="locale-switcher"]')).toBeNull()
   })
 
-  it('leaves the place for an enterprise chip empty: the account menu is the only thing in the account area', async () => {
+  // 最近 (2026-12-05) is the first thing in the account area; the enterprise chip's place, between
+  // it and the account trigger, is still empty. shell-recent-menu.spec.ts covers the 最近 menu.
+  it('leaves the place for an enterprise chip empty: only 最近 and the account menu are in the account area', async () => {
     const root = await mountShell()
 
     const actions = root.querySelector('.nav-actions') as HTMLElement
-    expect(Array.from(actions.children).map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['account'])
+    expect(Array.from(actions.children).map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['recent', 'account'])
   })
 
   // The avatar (2026-12-05) is decoration: hidden from assistive technology, its character drawn

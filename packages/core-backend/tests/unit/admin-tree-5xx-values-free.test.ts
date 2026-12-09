@@ -1974,6 +1974,26 @@ function sinkCallAtLine(sf: ts.SourceFile, line: number): ts.CallExpression | un
   return found
 }
 
+function expectAdminUsersFailureHelperResponses(source: string): void {
+  const sf = parseSource(ADMIN_USERS, source)
+  const helperSinks = scanResponseErrorEcho(ADMIN_USERS, source).sinks.flatMap((sink) => {
+    const call = sinkCallAtLine(sf, sink.line)
+    return call && enclosingRouteOf(call) === `function ${ADMIN_USERS_FAILURE_HELPER}`
+      ? [{ ...sink, call }]
+      : []
+  }).sort((left, right) => String(left.status).localeCompare(String(right.status)))
+  expect(helperSinks.map(({ status }) => status)).toEqual([500, 503])
+  expect(helperSinks[0].call.expression.getText(sf)).toBe('res.status(500).json')
+  expect(helperSinks[1].call.expression.getText(sf)).toBe('jsonError')
+  expect(helperSinks[1].call.arguments.map((argument) => argument.getText(sf))).toEqual([
+    'res',
+    '503',
+    'USER_ACCESS_OUTCOME_UNKNOWN_CODE',
+    'USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE',
+    '{ retryable: false }',
+  ])
+}
+
 /** Offenders of a source text, keyed by route and error code. */
 function adminUsersOffenderKeys(source: string): string[] {
   const sf = parseSource(ADMIN_USERS, source)
@@ -2161,7 +2181,7 @@ describe('structural guard: routes/admin-users.ts (mounted at the root, outside 
     expect(nonLiteralSentenceSites(readRoute(ADMIN_USERS))).toEqual([])
   })
 
-  it('is not vacuous: 48 helper calls, each inside a catch and handing it the caught value; the helper itself is a 500 sink', () => {
+  it('is not vacuous: 48 helper calls, each inside a catch and handing it the caught value', () => {
     const source = readRoute(ADMIN_USERS)
     const sf = parseSource(ADMIN_USERS, source)
     const calls = failureHelperCalls(sf)
@@ -2174,13 +2194,20 @@ describe('structural guard: routes/admin-users.ts (mounted at the root, outside 
       expect({ at: enclosingRouteOf(call), caught: binding && ts.isIdentifier(binding) ? binding.text : null })
         .toEqual({ at: enclosingRouteOf(call), caught: errorText })
     }
-    const lines = source.split('\n')
-    const helperSinks = scanResponseErrorEcho(ADMIN_USERS, source).sinks.filter((sink) => {
-      const call = sinkCallAtLine(sf, sink.line)
-      return call !== undefined && enclosingRouteOf(call) === `function ${ADMIN_USERS_FAILURE_HELPER}`
-    })
-    expect(helperSinks.map((sink) => sink.status)).toEqual([500])
-    expect(lines[helperSinks[0].line - 1]).toContain('res.status(500).json(')
+  })
+
+  it('pins the failure helper to a generic 500 and a fixed outcome-unknown 503', () => {
+    expectAdminUsersFailureHelperResponses(readRoute(ADMIN_USERS))
+  })
+
+  it('mutation self-proof: an unexpected 5xx in the failure helper turns the response guard red', () => {
+    const source = readRoute(ADMIN_USERS)
+    const mutant = source.replace(
+      'jsonError(res, 503, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, { retryable: false })',
+      'jsonError(res, 502, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, { retryable: false })',
+    )
+    expect(mutant).not.toBe(source)
+    expect(() => expectAdminUsersFailureHelperResponses(mutant)).toThrow()
   })
 
   it('mutation self-proof: at EVERY helper call site, each echo shape turns this guard red', () => {

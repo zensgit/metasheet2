@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto'
-import { transaction } from '../db/pg'
+import { requireUserAccessBatchCapacity } from '../auth/user-access-capacity'
+import { requireDeclaredForWrite } from '../auth/user-access-lock'
+import { transaction } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
 import { acquireSourceSyncFreezeLock } from './source-sync-freeze-lock'
-import { lockUsersForAccessGraphWrite } from './access-graph-mutex'
+import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite } from './access-graph-mutex'
+import { applyWithDeclaredUsers } from './batch-user-plan'
 import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
 
 type Row = Record<string, unknown>
@@ -64,6 +68,29 @@ async function assertOperator(c: Client, actorId: string): Promise<void> {
   )
 }
 
+const HANDOVER_LINKED_USERS = `SELECT DISTINCT l.local_user_id FROM directory_account_links l
+    JOIN directory_accounts a ON a.id = l.directory_account_id
+    WHERE a.integration_id = ANY($1::uuid[]) AND l.local_user_id IS NOT NULL ORDER BY l.local_user_id`
+
+/**
+ * The users whose rows a handover of this pair locks: every user linked to an account of either
+ * integration, and the operator. Read before the transaction, to be declared as its first lock.
+ */
+async function readHandoverUsers(c: Client, p: Pair, actorId: string): Promise<string[]> {
+  const users = await c.query(HANDOVER_LINKED_USERS, [[p.sourceIntegrationId, p.targetIntegrationId]])
+  return [...users.rows.map((r) => String(r.local_user_id)), actorId]
+}
+
+/** How a handover takes part in the user access protocol: see batch-user-plan. */
+function handoverUsers(plan: () => Promise<readonly string[]>) {
+  return {
+    batch: 'directory-handover',
+    capacity: requireUserAccessBatchCapacity('directory-handover'),
+    plan,
+    unstable: () => new DirectoryHandoverConflict('Linked users changed during handover'),
+  }
+}
+
 async function lockPair(c: Client, p: Pair, actorId: string): Promise<void> {
   requireCondition(
     p.sourceIntegrationId !== p.targetIntegrationId,
@@ -73,13 +100,7 @@ async function lockPair(c: Client, p: Pair, actorId: string): Promise<void> {
   // Same order as sync: freeze key before local apply. Both ends prevent a late target sync.
   for (const id of [p.sourceIntegrationId, p.targetIntegrationId].sort())
     await acquireSourceSyncFreezeLock(c, id)
-  const linkedUsers = () =>
-    c.query(
-      `SELECT DISTINCT l.local_user_id FROM directory_account_links l
-    JOIN directory_accounts a ON a.id = l.directory_account_id
-    WHERE a.integration_id = ANY($1::uuid[]) AND l.local_user_id IS NOT NULL ORDER BY l.local_user_id`,
-      [[p.sourceIntegrationId, p.targetIntegrationId]],
-    )
+  const linkedUsers = () => c.query(HANDOVER_LINKED_USERS, [[p.sourceIntegrationId, p.targetIntegrationId]])
   // D21 (Y5a): the subject authorization version rows FIRST (sorted): before any users-row lock, as
   // every access-graph writer and every admission takes them (subject → users), and before the
   // table fences below. The handover WAITS here behind an in-flight admission or bump-first writer,
@@ -100,6 +121,10 @@ async function lockPair(c: Client, p: Pair, actorId: string): Promise<void> {
     ...(await linkedUsers()).rows.map((r) => String(r.local_user_id)),
     actorId,
   ].sort()
+  // The version rows taken
+  // here are rows of users the transaction declared as its first lock. A user linked since that
+  // declaration stops the transaction before any version row is taken.
+  requireDeclaredForWrite(versionedUserIds)
   await bumpSubjectAuthorizationVersions(c, versionedUserIds)
   // Existing permission writers do not all use the user mutex. This rare operator transaction
   // refuses concurrent authority writes rather than certifying a stale permission snapshot.
@@ -128,6 +153,8 @@ async function lockPair(c: Client, p: Pair, actorId: string): Promise<void> {
   // the one holder-vs-writer cycle the protocol forbids. They are already held from the bump above,
   // so the probe runs against users rows that protocol-following transactions have released and
   // keeps its fail-fast meaning for every other concurrent users-row holder.
+  // The rows locked next are rows of users the transaction declared before any other lock.
+  requireDeclaredForWrite(userIds)
   await c.query(
     'SELECT id FROM users WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE NOWAIT',
     [userIds],
@@ -398,10 +425,12 @@ export async function applyDirectoryHandover(
   expectedDigest: string,
   actorId: string,
 ) {
-  return transaction(async (c) => {
+  return applyWithDeclaredUsers(handoverUsers(() => readHandoverUsers({ query }, p, actorId)), (declaredUserIds) => transaction(async (c) => {
     await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
     await c.query("SET LOCAL lock_timeout='5s'")
     await c.query("SET LOCAL statement_timeout='30s'")
+    // The users read before the transaction, declared as a complete set: its first lock.
+    await declareUsersForAccessGraphWrite(c, declaredUserIds, { complete: true })
     await lockPair(c, p, actorId)
     await assertOperator(c, actorId)
     const before = await snapshot(c, p)
@@ -493,7 +522,7 @@ export async function applyDirectoryHandover(
       digest: digest(after),
       accounts: accountIds.length,
     }
-  })
+  }))
 }
 
 export async function finishDirectoryHandover(
@@ -502,10 +531,22 @@ export async function finishDirectoryHandover(
   actorId: string,
   action: 'rollback' | 'finalize',
 ) {
-  return transaction(async (c) => {
+  // The pair is recorded with the handover. A handover that is not found has no users to read: the
+  // transaction declares the operator alone and answers that it was not found.
+  const plan = async (): Promise<string[]> => {
+    const recorded = await query('SELECT source_integration_id, target_integration_id FROM directory_handovers WHERE id=$1', [id])
+    if (recorded.rows.length !== 1) return [actorId]
+    return readHandoverUsers({ query }, {
+      sourceIntegrationId: String(recorded.rows[0].source_integration_id),
+      targetIntegrationId: String(recorded.rows[0].target_integration_id),
+    }, actorId)
+  }
+  return applyWithDeclaredUsers(handoverUsers(plan), (declaredUserIds) => transaction(async (c) => {
     await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
     await c.query("SET LOCAL lock_timeout='5s'")
     await c.query("SET LOCAL statement_timeout='30s'")
+    // The users read before the transaction, declared as a complete set: its first lock.
+    await declareUsersForAccessGraphWrite(c, declaredUserIds, { complete: true })
     const found = await c.query(
       'SELECT * FROM directory_handovers WHERE id=$1',
       [id],
@@ -586,5 +627,5 @@ export async function finishDirectoryHandover(
       [id, action === 'rollback' ? 'rolled_back' : 'finalized', actorId],
     )
     return { id, state: action === 'rollback' ? 'rolled_back' : 'finalized' }
-  })
+  }))
 }

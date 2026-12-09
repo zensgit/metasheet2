@@ -1,5 +1,10 @@
 import type { Request, Response } from 'express'
+import { UserAccessOutcomeUnknownError } from '../../src/auth/user-access-transaction'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { answeringUserAccessDeclaration, declarationFault, declarationsCameFirst, expectedExclusiveDeclaration, lockWaitRanOut, type RecordedDeclaration } from '../helpers/user-access-declaration'
+
+// Every user access declaration the fake transaction clients of this file answered.
+const declared: RecordedDeclaration[] = []
 
 const authServiceMocks = vi.hoisted(() => ({
   login: vi.fn(),
@@ -16,7 +21,7 @@ const inviteTokenMocks = vi.hoisted(() => ({
 const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
   transaction: vi.fn(async (handler: (client: { query: typeof pgMocks.query }) => Promise<unknown>) =>
-    handler({ query: pgMocks.query }),
+    handler({ query: answeringUserAccessDeclaration(pgMocks.query, declared) }),
   ),
 }))
 
@@ -46,7 +51,9 @@ vi.mock('../../src/db/pg', () => ({
 
 vi.mock('bcryptjs', () => bcryptMocks)
 
-vi.mock('../../src/auth/session-revocation', () => ({
+// Only the stand-alone watermark write is replaced; the write on the acceptance transaction is the code under test.
+vi.mock('../../src/auth/session-revocation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/auth/session-revocation')>()),
   revokeUserSessions: sessionMocks.revokeUserSessions,
 }))
 
@@ -132,15 +139,18 @@ describe('auth invite routes', () => {
     inviteTokenMocks.verifyInviteToken.mockReset()
     pgMocks.query.mockReset()
     pgMocks.transaction.mockClear()
+    declared.length = 0
     pgMocks.transaction.mockImplementation(
       async (handler: (client: { query: typeof pgMocks.query }) => Promise<unknown>) =>
         // D21 (Y5a): the access-graph mutex now bumps the subject authorization version row before
         // `users FOR UPDATE`; answer that protocol statement inline so the positional once-chains
         // below keep scripting the invite acceptance's own statements.
+        // The user access declaration is answered and recorded
+        // around that same bump-answering query.
         handler({
-          query: ((sql: string, params?: unknown[]) => /INSERT INTO subject_authorization_versions/.test(String(sql))
+          query: answeringUserAccessDeclaration(((sql: string, params?: unknown[]) => /INSERT INTO subject_authorization_versions/.test(String(sql))
             ? Promise.resolve({ rows: [], rowCount: 1 })
-            : pgMocks.query(sql, params)) as typeof pgMocks.query,
+            : pgMocks.query(sql, params)) as typeof pgMocks.query, declared),
         }),
     )
     bcryptMocks.hash.mockReset()
@@ -361,6 +371,68 @@ describe('auth invite routes', () => {
     expect(bcryptMocks.hash).not.toHaveBeenCalled()
   })
 
+  describe('one transaction for the acceptance and its session watermark', () => {
+    const pendingInvite = () => {
+      inviteTokenMocks.verifyInviteToken.mockReturnValue({ type: 'invite', userId: 'user-1', email: 'alpha@example.com', presetId: 'attendance-employee', iat: Math.floor(Date.now() / 1000) - 60 })
+      bcryptMocks.hash.mockResolvedValue('hashed-password')
+      return pgMocks.query
+        .mockResolvedValueOnce(LEDGER_PENDING)
+        .mockResolvedValueOnce({ rows: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', is_active: true, activation_status: 'activated', updated_at: '2026-03-13T00:00:00.000Z' }] })
+    }
+    const accept = () => invokeRoute('post', '/invite/accept', { body: { token: 'invite-accept-token', password: 'WelcomePass9A', name: 'Alpha User' } })
+
+    it('a wait for the account that runs out is a retryable busy answer: the invite is not consumed and nobody is signed in', async () => {
+      pendingInvite()
+      declarationFault.error = lockWaitRanOut()
+
+      const response = await accept()
+
+      expect(response.statusCode).toBe(409)
+      expect(response.body).toEqual({ success: false, error: 'The account is busy; retry this change.', code: 'USER_ACCESS_BUSY', details: { retryable: true } })
+      expect(declarationFault.error).toBeNull()
+      const issued = pgMocks.query.mock.calls.map(([sql]) => String(sql))
+      expect(issued.filter((sql) => /^\s*(UPDATE|INSERT|DELETE)\b/i.test(sql))).toEqual([])
+      expect(issued.filter((sql) => /FOR UPDATE/.test(sql))).toEqual([])
+      expect(authServiceMocks.login).not.toHaveBeenCalled()
+    })
+
+    it('a watermark that cannot be written fails the acceptance with it: nobody is signed in and the answer names no table', async () => {
+      pendingInvite()
+        .mockResolvedValueOnce({ rows: [{ id: 'user-1', email: 'alpha@example.com', username: null, mobile: null, is_active: true, activation_status: 'activated', access_generation: 0 }] })
+        .mockResolvedValueOnce({ rows: [{ id: 'invite-1', user_id: 'user-1', email: 'alpha@example.com', status: 'accepted', consumed_by: 'user-1' }] })
+        .mockResolvedValueOnce({ rows: [{ id: 'user-1' }] })
+        .mockRejectedValueOnce(Object.assign(new Error('relation "user_session_revocations" does not exist'), { code: '42P01' }))
+
+      const response = await accept()
+
+      // The failure is raised on the transaction that consumed the invite and wrote the password.
+      const issued = pgMocks.query.mock.calls.map(([sql]) => String(sql))
+      expect(issued[issued.length - 1]).toContain('INSERT INTO user_session_revocations')
+      expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+      expect(response.statusCode).toBe(500)
+      expect(JSON.stringify(response.body)).not.toContain('user_session_revocations')
+      expect(authServiceMocks.login).not.toHaveBeenCalled()
+      expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
+    })
+
+    it('does not retry an unconfirmed acceptance or issue a login session', async () => {
+      pendingInvite()
+      pgMocks.transaction.mockRejectedValueOnce(new UserAccessOutcomeUnknownError())
+
+      const response = await accept()
+
+      expect(response.statusCode).toBe(503)
+      expect(response.body).toEqual({
+        success: false,
+        error: 'The change may have taken effect; check the current state before trying again.',
+        code: 'USER_ACCESS_OUTCOME_UNKNOWN',
+        details: { retryable: false },
+      })
+      expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+      expect(authServiceMocks.login).not.toHaveBeenCalled()
+    })
+  })
+
   it('accepts invite, updates password, revokes sessions, and logs the user in', async () => {
     inviteTokenMocks.verifyInviteToken.mockReturnValue({
       type: 'invite',
@@ -417,8 +489,9 @@ describe('auth invite routes', () => {
       .mockResolvedValueOnce({ rows: [] }) // supersede effects
       .mockResolvedValueOnce({ rows: [] }) // supersede events
       .mockResolvedValueOnce({ rows: [{ access_generation: 1 }] })
+      // The session watermark, written on the acceptance transaction.
+      .mockResolvedValueOnce({ rows: [{ revoked_after: '2026-03-13T00:05:00.000Z', updated_at: '2026-03-13T00:05:00.000Z', updated_by: 'user-1', reason: 'invite-accepted' }] })
     bcryptMocks.hash.mockResolvedValue('hashed-password')
-    sessionMocks.revokeUserSessions.mockResolvedValue({ revokedAfter: '2026-03-13T00:05:00.000Z' })
     authServiceMocks.login.mockResolvedValue({
       user: {
         id: 'user-1',
@@ -441,6 +514,9 @@ describe('auth invite routes', () => {
     })
 
     expect(response.statusCode).toBe(200)
+    // The invited user is declared before the first statement of the acceptance transaction.
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedExclusiveDeclaration(['user-1']))
+    expect(declarationsCameFirst(declared)).toBe(true)
     expect(bcryptMocks.hash).toHaveBeenCalledWith('WelcomePass9A', 10)
     expect(pgMocks.transaction).toHaveBeenCalled()
     // The ledger is read first, then the account; the transaction then locks the account, consumes
@@ -465,10 +541,15 @@ describe('auth invite routes', () => {
       String(call[0]).includes('UPDATE directory_deprovision_effects'))).toBe(true)
     expect(pgMocks.query.mock.calls.some((call) =>
       String(call[0]).includes('access_generation = COALESCE'))).toBe(true)
-    expect(sessionMocks.revokeUserSessions).toHaveBeenCalledWith('user-1', expect.objectContaining({
-      updatedBy: 'user-1',
-      reason: 'invite-accepted',
-    }))
+    // The session watermark is the last statement of the acceptance transaction; no second
+    // transaction is opened for it.
+    const issued = pgMocks.query.mock.calls.map(([sql, params]) => [String(sql), params])
+    const watermarkAt = issued.findIndex(([sql]) => String(sql).includes('INSERT INTO user_session_revocations'))
+    expect(watermarkAt).toBe(issued.length - 1)
+    expect(watermarkAt).toBeGreaterThan(issued.findIndex(([sql]) => String(sql).includes('UPDATE users')))
+    expect(issued[watermarkAt][1]).toEqual(['user-1', 'user-1', 'invite-accepted'])
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+    expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
     expect(authServiceMocks.login).toHaveBeenCalledWith(
       'alpha@example.com',
       'WelcomePass9A',

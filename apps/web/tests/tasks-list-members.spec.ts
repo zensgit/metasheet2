@@ -1767,6 +1767,95 @@ const SEEN_SWITCHES: Array<[string, (token: string) => void]> = [
   ['this tab (a session switch)', signInHere],
 ]
 
+/** The second reader gets a different list role and roster under the same route. */
+function serveTwoReaders(scoped: boolean): void {
+  const second = () => localStorage.getItem('auth_token') === TOKEN_B
+  h_.getCurrentUserId.mockImplementation(async () => second() ? 'u9' : 'u1')
+  h_.listReply.mockImplementation((id: string) => {
+    if (id === 'tl_1' && second()) {
+      return jsonResponse(200, listBody(id, { createdBy: 'u8', ownerId: 'u8', myRole: 'read' }))
+    }
+    return lists[id] ? jsonResponse(200, lists[id]) : NOT_FOUND()
+  })
+  h_.membersReply.mockImplementation((id: string, query: string) => {
+    if (id === 'tl_1' && second()) {
+      return page([member('u8', 'owner', scoped ? 'Second owner' : undefined),
+        member('u9', 'read', scoped ? 'Second reader' : undefined)], query)
+    }
+    return rosters[id] ? page(rosters[id], query) : NOT_FOUND()
+  })
+}
+
+function expectSecondRoster(el: HTMLElement): void {
+  must(el, 'tasks-list-members-dialog')
+  expect(rows(el)).toEqual([['u8', 'owner'], ['u9', 'read']])
+  expect(idTexts(el)).toEqual(['Second owner', 'Second reader'])
+  expect(shown(el, 'tasks-list-add-member-form')).toBeNull()
+  expect(shown(el, 'tasks-list-member-role-select')).toBeNull()
+  expect(shown(el, 'tasks-list-member-transfer-confirm')).toBeNull()
+  expect(errorSpots(el)).toEqual({})
+}
+
+describe('members dialog — first action after an account switch', () => {
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  it('a silent switch before opening members reloads the reader without opening or reading the old roster', async () => {
+    signIn(TOKEN_A)
+    const el = await mountAt('/task-lists/tl_1')
+    expect(listReads()).toBe(1)
+    expect(h_.membersReply).not.toHaveBeenCalled()
+    serveTwoReaders(true)
+    signIn(TOKEN_B)
+    await click(el, 'tasks-list-detail-members')
+    expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+    expect(h_.membersReply).not.toHaveBeenCalled()
+    expect(writes()).toEqual([])
+    expect(listReads()).toBe(2)
+    expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('read')
+    await click(el, 'tasks-list-detail-members')
+    expect(h_.membersReply).toHaveBeenCalledTimes(1)
+    expectSecondRoster(el)
+    expect(writes()).toEqual([])
+  })
+
+  it('does not leave with the previous reader’s member id when confirmation detects a silent switch', async () => {
+    const first = fakeToken({ sub: 'u2' })
+    signIn(first)
+    viewAs('u2', { myRole: 'edit' })
+    const el = await openDialog()
+    await click(el, 'tasks-list-leave')
+    must(el, 'tasks-list-leave-confirm')
+    serveTwoReaders(true)
+    signIn(TOKEN_B)
+    await click(el, 'tasks-list-leave-confirm-yes')
+    expect(writes()).toEqual([])
+    expect(router!.currentRoute.value.path).toBe('/task-lists/tl_1')
+    expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+    await click(el, 'tasks-list-detail-members')
+    expectSecondRoster(el)
+    expect(shown(el, 'tasks-list-leave-confirm')).toBeNull()
+  })
+
+  it.each([
+    { createdBy: 'u9', archive: true, leave: false },
+    { createdBy: 'u8', archive: false, leave: true },
+  ])('looks up the new reader when the list creator is $createdBy so archive and leave follow their identity', async ({ createdBy, archive, leave }) => {
+    signIn(TOKEN_A)
+    viewAs('u1', { ownerId: 'u8', createdBy: 'u8', myRole: 'read' }, [['u8', 'owner'], ['u1', 'read']])
+    const el = await openDialog()
+    expect(shown(el, 'tasks-list-detail-archive')).toBeNull()
+    viewAs('u9', { ownerId: 'u8', createdBy, myRole: 'read' }, [['u8', 'owner'], ['u9', 'read']])
+    signInHere(TOKEN_B)
+    await flush()
+    expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+    expect(shown(el, 'tasks-list-detail-archive') !== null).toBe(archive)
+    expect(h_.getCurrentUserId).toHaveBeenCalledTimes(2)
+    await click(el, 'tasks-list-detail-members')
+    expect(rows(el)).toEqual([['u8', 'owner'], ['u9', 'read']])
+    expect(dialogControls(el)).toEqual({ add: false, leave })
+  })
+})
+
 describe('members dialog — names', () => {
   it("the rows, the row controls' names and the transfer prompt show the names; a member the lookup leaves out shows the id", async () => {
     h_.peopleReply.mockImplementation(() => named([['u1', '张三'], ['u2', '李四']]))
@@ -1831,7 +1920,10 @@ describe('members dialog — names', () => {
     beforeEach(() => {
       localStorage.removeItem('auth_token')
       signIn(TOKEN_A)
-      h_.peopleReply.mockImplementation(() => named([['u2', '李四']]))
+      serveTwoReaders(false)
+      h_.peopleReply.mockImplementation(() => localStorage.getItem('auth_token') === TOKEN_B
+        ? named([['u8', 'Second owner'], ['u9', 'Second reader']])
+        : named([['u2', '李四']]))
     })
 
     afterEach(() => {
@@ -1839,13 +1931,18 @@ describe('members dialog — names', () => {
     })
 
     for (const [how, switchTo] of SEEN_SWITCHES) {
-      it(`a switch to another account from ${how} drops the names`, async () => {
+      it(`a switch to another account from ${how} closes the dialog; opening it again resolves the new names`, async () => {
         const el = await openDialog()
         expect(idTexts(el)).toEqual(['u1', '李四', 'u3'])
         switchTo(TOKEN_B)
         await flush()
-        expect(idTexts(el)).toEqual(['u1', 'u2', 'u3'])
-        must(el, 'tasks-list-members-dialog')
+        expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+        expect(memberReads()).toBe(1)
+        expect(writes()).toEqual([])
+        await click(el, 'tasks-list-detail-members')
+        expectSecondRoster(el)
+        expect(lookups()).toEqual([['u1', 'u2', 'u3'], ['u8', 'u9']])
+        expect(memberReads()).toBe(2)
       })
     }
   })
@@ -1994,6 +2091,7 @@ describe('members dialog — scoped names', () => {
     beforeEach(() => {
       localStorage.removeItem('auth_token')
       signIn(TOKEN_A)
+      serveTwoReaders(true)
       rosters.tl_1 = [member('u1', 'owner', '张三'), member('u2', 'edit', '李四'), member('u3', 'read', null)]
     })
 
@@ -2002,28 +2100,52 @@ describe('members dialog — scoped names', () => {
     })
 
     for (const [how, switchTo] of SEEN_SWITCHES) {
-      it(`a switch to another account from ${how} drops the list names and does not look anyone up`, async () => {
+      it(`a switch to another account from ${how} closes the dialog; opening it again reads the new scoped names`, async () => {
         const el = await openDialog()
         expect(idTexts(el)).toEqual(['张三', '李四', 'u3'])
         switchTo(TOKEN_B)
         await flush()
-        expect(idTexts(el)).toEqual(['u1', 'u2', 'u3'])
+        expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+        expect(memberReads()).toBe(1)
+        expect(writes()).toEqual([])
+        await click(el, 'tasks-list-detail-members')
+        expectSecondRoster(el)
         expect(lookups()).toEqual([])
-        must(el, 'tasks-list-members-dialog')
+        expect(memberReads()).toBe(2)
       })
     }
 
-    it('a token refresh for the same person keeps the list names', async () => {
+    it('waits for the new reader’s list permission before reopening the roster and keeps it closed on refusal', async () => {
+      const el = await openDialog()
+      expect(idTexts(el)).toEqual(['张三', '李四', 'u3'])
+      const permission = deferred<Response>()
+      h_.listReply.mockImplementationOnce(() => permission.promise)
+      signInHere(TOKEN_B)
+      await flush()
+      expect(idTexts(el)).toEqual([])
+      expect(memberReads()).toBe(1)
+      permission.resolve(NOT_FOUND())
+      await flush()
+      expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+      expect(idTexts(el)).toEqual([])
+      expect(memberReads()).toBe(1)
+      expect(lookups()).toEqual([])
+      expect(writes()).toEqual([])
+    })
+
+    it('a token refresh for the same person keeps the open dialog and the list names', async () => {
       const el = await openDialog()
       expect(idTexts(el)).toEqual(['张三', '李四', 'u3'])
       signInElsewhereWithEvent(TOKEN_REFRESHED)
       notifyAuthPrincipalChange()
       await flush()
+      must(el, 'tasks-list-members-dialog')
       expect(idTexts(el)).toEqual(['张三', '李四', 'u3'])
       expect(lookups()).toEqual([])
+      expect(memberReads()).toBe(1)
     })
 
-    it('a roster that lands after an account switch shows ids and does not look anyone up', async () => {
+    it('discards a late roster after an announced account switch and shows only the new scoped names when opened again', async () => {
       const late = deferred<Response>()
       h_.membersReply.mockImplementationOnce(() => late.promise)
       const el = await openDialog()
@@ -2033,7 +2155,13 @@ describe('members dialog — scoped names', () => {
         total: 4,
       }))
       await flush()
-      expect(idTexts(el)).toEqual(['u1', 'u2', 'u3', 'u4'])
+      expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+      expect(idTexts(el)).toEqual([])
+      expect(memberReads()).toBe(1)
+      expect(lookups()).toEqual([])
+      await click(el, 'tasks-list-detail-members')
+      expectSecondRoster(el)
+      expect(memberReads()).toBe(2)
       expect(lookups()).toEqual([])
     })
 
@@ -2046,11 +2174,16 @@ describe('members dialog — scoped names', () => {
       first.resolve(jsonResponse(200, { items, total: 101 }))
       await flush()
       expect(requests('GET', '/api/task-lists/tl_1/members?limit=100&offset=100')).toHaveLength(0)
-      expect(idTexts(el)).toEqual(items.map((row) => row.userId))
+      expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+      expect(requests('GET', '/api/task-lists/tl_1/members?limit=100&offset=0')).toHaveLength(1)
+      expect(lookups()).toEqual([])
+      await click(el, 'tasks-list-detail-members')
+      expectSecondRoster(el)
+      expect(requests('GET', '/api/task-lists/tl_1/members?limit=100&offset=0')).toHaveLength(2)
       expect(lookups()).toEqual([])
     })
 
-    it('a roster that lands after a silent account switch shows ids and does not look anyone up', async () => {
+    it('discards a late roster after a silent account switch and shows only the new scoped names when opened again', async () => {
       const late = deferred<Response>()
       h_.membersReply.mockImplementationOnce(() => late.promise)
       const el = await openDialog()
@@ -2060,11 +2193,31 @@ describe('members dialog — scoped names', () => {
         total: 2,
       }))
       await flush()
-      expect(idTexts(el)).toEqual(['u1', 'u2'])
+      expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+      expect(idTexts(el)).toEqual([])
+      expect(memberReads()).toBe(1)
+      expect(lookups()).toEqual([])
+      await click(el, 'tasks-list-detail-members')
+      expectSecondRoster(el)
+      expect(memberReads()).toBe(2)
       expect(lookups()).toEqual([])
     })
 
-    it.each(['add', 'role', 'remove', 'transfer'] as const)('a late %s after a silent account switch clears names and releases the dialog', async (action) => {
+    it('a late roster 404 after a silent account switch does not read the list for that answer', async () => {
+      const late = deferred<Response>()
+      h_.membersReply.mockImplementationOnce(() => late.promise)
+      const el = await openDialog()
+      const reads = listReads()
+      signIn(TOKEN_B)
+      late.resolve(NOT_FOUND())
+      await flush()
+      expect(listReads()).toBe(reads + 1)
+      expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+      expect(memberReads()).toBe(1)
+      expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+    })
+
+    it.each(['add', 'role', 'remove', 'transfer'] as const)('a late %s after a silent account switch leaves the new reader’s roster and releases the page', async (action) => {
       const pending = deferred<Response>()
       const el = await perform(action, () => pending.promise)
       expect(idTexts(el)).toEqual(['张三', '李四', 'u3'])
@@ -2078,11 +2231,17 @@ describe('members dialog — scoped names', () => {
       }[action]
       pending.resolve(jsonResponse(200, { id: 'tl_1', members: changed.map(({ userId, role }) => ({ userId, role })) }))
       await flush()
-      expect(idTexts(el)).toEqual(['u1', 'u2', 'u3'])
-      expect(rows(el)).toEqual([['u1', 'owner'], ['u2', 'edit'], ['u3', 'read']])
+      expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+      expect(writes()).toHaveLength(1)
       expect(lookups()).toEqual([])
-      expect(listReads()).toBe(1)
+      expect(listReads()).toBe(2)
+      expect(memberReads()).toBe(1)
+      expect(must(el, 'tasks-list-detail').getAttribute('aria-busy')).toBe('false')
+      await click(el, 'tasks-list-detail-members')
+      expectSecondRoster(el)
+      expect(memberReads()).toBe(2)
       expect((must(el, 'tasks-list-members-close') as HTMLButtonElement).disabled).toBe(false)
+      expect(lookups()).toEqual([])
     })
 
     it('an add completed after a reported account switch does not look up its target for the new account', async () => {
@@ -2094,8 +2253,13 @@ describe('members dialog — scoped names', () => {
       }))
       await flush()
       expect(lookups()).toEqual([])
-      expect(idTexts(el)).toEqual(['u1', 'u2', 'u3'])
+      expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+      expect(writes()).toHaveLength(1)
+      expect(must(el, 'tasks-list-detail').getAttribute('aria-busy')).toBe('false')
+      await click(el, 'tasks-list-detail-members')
+      expectSecondRoster(el)
       expect((must(el, 'tasks-list-members-close') as HTMLButtonElement).disabled).toBe(false)
+      expect(lookups()).toEqual([])
     })
 
     it('a roster that lands after the route moves on does not show the previous list names', async () => {

@@ -55,6 +55,9 @@ export type RowDensity = 'compact' | 'normal' | 'expanded'
 
 // --- Core entities ---
 export interface MetaBase {
+  createdAt?: string | null
+  creatorName?: string | null
+  recordCount?: number | null
   id: string
   name: string
   icon?: string | null

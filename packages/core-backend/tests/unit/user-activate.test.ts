@@ -1,9 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { declarationsCameFirst, expectedExclusiveDeclaration, recordingTransactionClient, type RecordedDeclaration } from '../helpers/user-access-declaration'
+
+// Every user access declaration the fake transaction clients of this file answered.
+const declared: RecordedDeclaration[] = []
+// The statements of each fake transaction, in order.
+const transactionStatements: string[][] = []
 
 const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
   transaction: vi.fn(async (handler: (c: { query: typeof pgMocks.query }) => Promise<unknown>) =>
-    handler({ query: pgMocks.query }),
+    handler({ query: recordingTransactionClient(pgMocks.query, declared, transactionStatements) }),
   ),
 }))
 
@@ -41,15 +47,19 @@ const LINKED_ACTIVE_SOURCE = {
 describe('activatePendingUser (T3)', () => {
   beforeEach(async () => {
     pgMocks.query.mockReset()
+    declared.length = 0
+    transactionStatements.length = 0
     pgMocks.transaction.mockImplementation(
       async (handler: (c: { query: typeof pgMocks.query }) => Promise<unknown>) =>
         // D21 (Y5a): the access-graph mutex now bumps the subject authorization version row before
         // `users FOR UPDATE`; answer that protocol statement inline so the positional once-chains
         // below keep scripting the activation's own statements.
+        // The user access declaration is answered and recorded
+        // around that same bump-answering query.
         handler({
-          query: ((sql: string, params?: unknown[]) => /INSERT INTO subject_authorization_versions/.test(String(sql))
+          query: recordingTransactionClient(((sql: string, params?: unknown[]) => /INSERT INTO subject_authorization_versions/.test(String(sql))
             ? Promise.resolve({ rows: [], rowCount: 1 })
-            : pgMocks.query(sql, params)) as typeof pgMocks.query,
+            : pgMocks.query(sql, params)) as typeof pgMocks.query, declared, transactionStatements),
         }),
     )
     const { claimLoginAlias } = await import('../../src/auth/login-alias-service')
@@ -66,6 +76,45 @@ describe('activatePendingUser (T3)', () => {
     for (const value of ['', 'passwordish', 'SSO', null, 1, {}, []]) {
       expect(isActivateMode(value)).toBe(false)
     }
+  })
+
+  it('sign-in activation: the isolation level is set first, then the user is declared, then the user row is locked', async () => {
+    pgMocks.query.mockResolvedValue({ rows: [] })
+    await expect(activatePendingUser({
+      userId: 'u1',
+      mode: 'sso',
+      loginSource: { connectionId: null, corpId: 'corp-1', orgId: null, appKey: 'app', configuredCorp: null, explicit: false, strict: false },
+    })).rejects.toMatchObject({ code: 'ACTIVATE_USER_NOT_FOUND' })
+    expect(transactionStatements).toHaveLength(1)
+    // SET TRANSACTION must be the first statement of a transaction: a declaration ahead of it would make it fail.
+    // The version row of the same user comes between the
+    // declaration and the user row.
+    expect(transactionStatements[0].slice(0, 5)).toEqual([
+      'SET TRANSACTION ISOLATION LEVEL READ COMMITTED',
+      ...expectedExclusiveDeclaration(['u1']).map(({ sql }) => sql),
+      expect.stringMatching(/^\s*INSERT INTO subject_authorization_versions/),
+      expect.stringMatching(/FROM users WHERE id = \$1::text FOR UPDATE$/),
+    ])
+    expect(declared.map(({ params }) => params)).toEqual(expectedExclusiveDeclaration(['u1']).map(({ params }) => params))
+  })
+
+  it('activation without a sign-in source sets no isolation level: the declaration is the first statement', async () => {
+    pgMocks.query.mockResolvedValue({ rows: [] })
+    await expect(activatePendingUser({ userId: 'u1', mode: 'temp_password', temporaryPassword: 'TempPass9A!' })).rejects.toMatchObject({ code: 'ACTIVATE_USER_NOT_FOUND' })
+    // As above, the version row sits between the two.
+    expect(transactionStatements[0].slice(0, 4)).toEqual([
+      ...expectedExclusiveDeclaration(['u1']).map(({ sql }) => sql),
+      expect.stringMatching(/^\s*INSERT INTO subject_authorization_versions/),
+      expect.stringMatching(/FROM users WHERE id = \$1::text FOR UPDATE$/),
+    ])
+  })
+
+  it('a caller may pass the budget of its request: a deadline that has passed refuses the activation before any statement of the transaction', async () => {
+    pgMocks.query.mockResolvedValue({ rows: [] })
+    await expect(activatePendingUser({ userId: 'u1', adminUserId: 'admin-1', mode: 'admin_no_password' }, undefined, { deadlineAt: Date.now() - 1 }))
+      .rejects.toMatchObject({ name: 'UserAccessDeadlineError', code: 'USER_ACCESS_BUSY' })
+    expect(declared).toEqual([])
+    expect(transactionStatements.flat()).toEqual([])
   })
 
   it('promotes pending → activated with temp password in one transaction', async () => {
@@ -98,6 +147,9 @@ describe('activatePendingUser (T3)', () => {
     expect(result.temporaryPassword).toBe('TempPass9A!')
     expect(result.localPasswordSet).toBe(true)
     expect(pgMocks.transaction).toHaveBeenCalled()
+    // The activated user is declared before the first statement of the transaction.
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedExclusiveDeclaration(['u1']))
+    expect(declarationsCameFirst(declared)).toBe(true)
     const updateSql = String(pgMocks.query.mock.calls.find((c) => String(c[0]).includes('UPDATE users'))?.[0] || '')
     expect(updateSql).toContain("activation_status = 'activated'")
     expect(updateSql).toContain('local_password_set')

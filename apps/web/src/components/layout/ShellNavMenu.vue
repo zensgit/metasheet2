@@ -104,11 +104,13 @@ const props = withDefaults(defineProps<{
   align?: 'start' | 'end'
   /** Any value that changes on navigation. A change closes the menu. */
   closeKey?: string
+  itemsPending?: boolean
 }>(), {
   menuId: '',
   active: false,
   align: 'start',
   closeKey: '',
+  itemsPending: false,
 })
 
 const baseId = useId()
@@ -120,6 +122,7 @@ const triggerEl = ref<HTMLButtonElement | null>(null)
 const panelEl = ref<HTMLElement | null>(null)
 const itemsEl = ref<HTMLElement | null>(null)
 const isOpen = ref(false)
+let waitingForFocus: 'first' | 'last' | undefined
 
 const VIEWPORT_MARGIN_PX = 8
 /** Never squeeze the panel below roughly three rows, even on a very short viewport. */
@@ -205,14 +208,30 @@ async function open(options: { focus?: 'first' | 'last' } = {}): Promise<void> {
   if (!isOpen.value) return
   fitPanelInViewport()
   if (!options.focus) return
+  if (props.itemsPending) {
+    waitingForFocus = options.focus
+    return
+  }
+  focusEdgeItem(options.focus)
+}
+
+function focusEdgeItem(edge: 'first' | 'last'): void {
   const items = menuItems()
-  const item = options.focus === 'first' ? items[0] : items[items.length - 1]
+  const item = edge === 'first' ? items[0] : items[items.length - 1]
   item?.focus()
 }
+
+watch(() => props.itemsPending, (pending) => {
+  if (pending || !waitingForFocus) return
+  const edge = waitingForFocus
+  waitingForFocus = undefined
+  if (isOpen.value && document.activeElement === triggerEl.value) focusEdgeItem(edge)
+}, { flush: 'post' })
 
 function close(options: { restoreFocus?: boolean } = {}): void {
   if (!isOpen.value) return
   isOpen.value = false
+  waitingForFocus = undefined
   unbindWhileOpen()
   if (options.restoreFocus) triggerEl.value?.focus()
 }

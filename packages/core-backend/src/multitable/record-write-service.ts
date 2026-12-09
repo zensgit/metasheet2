@@ -38,6 +38,7 @@ import {
   loadHierarchyParentFieldIds,
 } from './hierarchy-cycle-guard'
 import { recordRecordRevision } from './record-history-service'
+import { readRecordVersionRange, type RecordVersionMarker, type RecordVersionRevision } from './record-version-range'
 import { fenceWriterEntry } from './canonical-sheet-fence'
 import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-recheck'
 import { mintOperation, sealOperation, OperationLedger } from './operation-ledger'
@@ -256,6 +257,41 @@ export type FieldMutationGuard = {
   property?: Record<string, unknown>
 }
 
+/**
+ * What a record write made from a realtime record document does inside the write transaction.
+ * Only the bridge of those documents supplies it.
+ */
+export interface RecordDocumentWriteHooks {
+  /**
+   * Runs once, after the writer fence and before any record row is locked. A throw gives the whole
+   * write up: nothing of it is written.
+   */
+  beforeRecordLocks(query: QueryFn): Promise<void>
+  /**
+   * Asked when the version the write expects is not the version of the record, under the row lock
+   * of the record, with everything that advanced the version in between. It answers at once and
+   * reads nothing itself: `'merge'` lets the write go on, on the record as it is now; any other
+   * answer gives the write up with the version conflict a caller without this would get.
+   */
+  onVersionMismatch?(facts: RecordVersionMismatchFacts): 'merge' | 'refuse'
+}
+
+/** What a write made from a realtime record document is told when the record has moved on. */
+export interface RecordVersionMismatchFacts {
+  recordId: string
+  /** The version the write expected. */
+  expectedVersion: number
+  /** The version, the data and the lock of the record now, read under its row lock. */
+  currentVersion: number
+  currentData: Record<string, unknown>
+  locked: boolean
+  lockedBy: string | null
+  createdBy: string | null
+  /** Every version after the expected one up to the current one: what advanced it. */
+  revisions: RecordVersionRevision[]
+  markers: RecordVersionMarker[]
+}
+
 export interface RecordPatchInput {
   sheetId: string
   changesByRecord: Map<string, RecordChange[]>
@@ -319,6 +355,12 @@ export interface RecordPatchInput {
    * on every existing path (C2/I-1); this seam carries authorization for the ONE gated op only.
    */
   preWriteGuard?: (query: QueryFn) => Promise<void>
+  /**
+   * Supplied by the bridge of the realtime record documents and by nobody else: what a record write
+   * made from such a document does inside this transaction. Every other caller leaves it out, and
+   * nothing changes for them.
+   */
+  documentWrite?: RecordDocumentWriteHooks
   /**
    * C2 cross-base mirror write-through (#3440 Lock A/B): when true, skip the SHEET-LEVEL
    * `ensureRecordWriteAllowed` record-write gate for the records this patch mutates — the mirror op's
@@ -417,7 +459,7 @@ export interface RecordWriteHelpers {
     sourceSheetId: string,
     updatedRecordIds: string[],
     changedFieldIds: string[],
-  ) => Promise<Array<{ sheetId: string; recordId: string; data: Record<string, unknown>; affectedFieldIds: string[]; owner?: YjsRecordIncarnation }>>
+  ) => Promise<Array<{ sheetId: string; recordId: string; data: Record<string, unknown>; affectedFieldIds: string[] }>>
   /**
    * Recalculate `formula` fields for the given just-updated records when a
    * changed field has a dependent formula (per `formula_dependencies`). Returns
@@ -687,6 +729,7 @@ export class RecordWriteService {
    * 7. EventBus emit → webhook/automation trigger
    */
   async patchRecords(input: RecordPatchInput): Promise<RecordPatchResult> {
+    if (input.preWriteGuard && input.documentWrite) throw new Error('Cannot combine preWriteGuard and documentWrite')
     const {
       sheetId,
       changesByRecord,
@@ -866,6 +909,10 @@ export class RecordWriteService {
       if (input.bypassWriterBlock !== true) ledger = await mintOperation(query, sheetId)
       // C2 mirror write-through: in-transaction authority/no-oracle guard (see RecordPatchInput.preWriteGuard).
       if (input.preWriteGuard) await input.preWriteGuard(query)
+      // A write made from a realtime record document: after the writer fence and before the first
+      // record row is locked. The position is part of the lock order (the control row of a record
+      // document before the record row) and must not move below the row locks.
+      if (input.documentWrite) await input.documentWrite.beforeRecordLocks(query)
       const updated: Array<{ recordId: string; version: number }> = []
 
       // Native person (人员): resolve the sheet member set ONCE per patch op (lazily, only when a
@@ -940,7 +987,25 @@ export class RecordWriteService {
 
         const serverVersion = Number(recordRow?.version ?? 1)
         if (typeof expectedVersion === 'number' && expectedVersion !== serverVersion) {
-          throw new VersionConflictError(recordId, serverVersion)
+          // A write made from a realtime record document may be able to go on although the record
+          // has moved on. It is judged here, under the row lock, on what advanced the version in
+          // between: nothing else can advance it before this transaction ends. Every other caller
+          // gets the version conflict it always got.
+          const judge = input.documentWrite?.onVersionMismatch
+          if (!judge) throw new VersionConflictError(recordId, serverVersion)
+          const range = await readRecordVersionRange(query, { sheetId, recordId, afterVersion: expectedVersion, uptoVersion: serverVersion })
+          const verdict = judge({
+            recordId,
+            expectedVersion,
+            currentVersion: serverVersion,
+            currentData: h.normalizeJson(recordRow?.data),
+            locked: recordRow?.locked === true,
+            lockedBy: typeof recordRow?.locked_by === 'string' ? recordRow.locked_by : null,
+            createdBy: typeof recordRow?.created_by === 'string' ? recordRow.created_by : null,
+            revisions: range.revisions,
+            markers: range.markers,
+          })
+          if (verdict !== 'merge') throw new VersionConflictError(recordId, serverVersion)
         }
         const previousData = h.normalizeJson(recordRow?.data)
 
@@ -1093,7 +1158,7 @@ export class RecordWriteService {
         }
         const row = updateRes.rows[0] as { version: number; yjs_incarnation: string | null }
         const nextVersion = Number(row.version)
-        committedOwners.push({ recordId, incarnation: row.yjs_incarnation })
+        committedOwners.push({ recordId, incarnation: row.yjs_incarnation, retired: true })
         // After-image MUST drop the removed keys (not just the live row) so a later
         // restore-of-this-revision reproduces the absence; `changedFieldIds` lists the
         // removed ids and the revision `patch` marks each removal with the `null` sentinel.
@@ -1205,7 +1270,7 @@ export class RecordWriteService {
       }
 
       if (this.postCommitHooks.length && source !== 'yjs-bridge') {
-        await retireYjsRecordDocuments(query, updated.map(({ recordId }) => recordId))
+        await retireYjsRecordDocuments(query, committedOwners)
       }
 
       // OAPI-2a §6: committed token-write audit, INSIDE the mutation txn → a failed insert rolls back the
@@ -1372,7 +1437,6 @@ export class RecordWriteService {
     const relatedOwners = new Map([...mirrorOwners, ...committedOwners].map(owner => [owner.recordId, owner]))
     for (const record of relatedRecords) {
       if (record.affectedFieldIds.length === 0) continue
-      if (record.owner && !relatedOwners.has(record.recordId)) relatedOwners.set(record.recordId, record.owner)
       let group = affectedRelatedBySheet.get(record.sheetId)
       if (!group) {
         group = { recordIds: [], fieldIds: new Set<string>() }
@@ -1403,11 +1467,8 @@ export class RecordWriteService {
       for (const mirrorFieldId of group.mirrorFieldIds) existing.fieldIds.add(mirrorFieldId)
     }
 
-    // FOL-1 (§2.1 decision 5): the helper just materialized fresh formula values onto the
-    // affected related records, so any cached Y.Doc for them is now stale. Send their ids
-    // through the same post-commit seam as the source records (Step 3) — the Yjs hook is
-    // record-id keyed and itself skips `source === 'yjs-bridge'`, mirroring source-record
-    // behavior (the bridge additionally stubs the helper to [], a natural no-op).
+    // Hooks receive the affected group. Only direct edits and changed mirror links
+    // carry document targets; a formula refresh alone leaves editors in their generation.
     if (this.postCommitHooks.length > 0 && affectedRelatedBySheet.size > 0) {
       for (const [relatedSheetId, group] of affectedRelatedBySheet.entries()) {
         const relatedContext: RecordPostCommitContext = {

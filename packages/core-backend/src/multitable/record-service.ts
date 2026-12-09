@@ -1527,14 +1527,24 @@ export class RecordService {
       if (occupied.rows.length > 0) {
         throw new RecordRestoreConflictError(`Record id is occupied, cannot restore: ${recordId}`)
       }
+      // The version of a record only ever goes up, across a delete and a restore too: the row comes
+      // back one above the version it was deleted at, which the trash row carries. A writer that
+      // still holds a version from before the delete can then never match the restored row again.
+      // A trash row that does not say which version the record was deleted at is not restored:
+      // starting over at a low version would bring back versions the record has already used.
+      const deletedAtVersion = Number(lockedRow.original_version)
+      if (!Number.isInteger(deletedAtVersion) || deletedAtVersion < 1) {
+        throw new RecordRestoreConflictError(`Record cannot be restored, the version it was deleted at is not recorded: ${recordId}`)
+      }
+      const restoreAtVersion = deletedAtVersion + 1
       let inserted: { rows: Array<{ version?: number }> }
       try {
-        // revision-emitted: trash restore — recordRecordRevision(action:'create', source:'restore') below.
+        // revision-emitted: trash restore — recordRecordRevision(action:'create', source:'rest') below.
         inserted = await query(
           `INSERT INTO meta_records (id, sheet_id, data, version, created_by, modified_by, created_at, updated_at)
-           VALUES ($1, $2, $3::jsonb, 1, $4, $5, COALESCE($6, now()), COALESCE($7, now()))
+           VALUES ($1, $2, $3::jsonb, $8, $4, $5, COALESCE($6, now()), COALESCE($7, now()))
            RETURNING version`,
-          [recordId, sheetId, JSON.stringify(snapshot), createdBy, actorId, originalCreatedAt, originalUpdatedAt],
+          [recordId, sheetId, JSON.stringify(snapshot), createdBy, actorId, originalCreatedAt, originalUpdatedAt, restoreAtVersion],
         )
       } catch (err) {
         // TOCTOU: a concurrent create/restore can take the id between the FOR UPDATE check and this INSERT.
@@ -1598,7 +1608,7 @@ export class RecordService {
           inboundOut = { replayed: 0, skipped: { neighborGone: 0, fieldGone: 0, fieldNotLink: 0, fieldMirror: 0, neighborDeclined: 0, alreadyPresent: 0 }, total: 0, recoverable: false }
         }
       }
-      const restoredVersion = Number((inserted.rows[0] as { version?: number } | undefined)?.version ?? 1)
+      const restoredVersion = Number((inserted.rows[0] as { version?: number } | undefined)?.version ?? restoreAtVersion)
       await recordRecordRevision(query, {
         sheetId,
         recordId,
@@ -1928,8 +1938,9 @@ export class RecordService {
         const row = updateRes.rows[0] as { version: number; yjs_incarnation: string | null } | undefined
         if (!row) throw new RecordNotFoundError(`Record not found: ${recordId}`)
         nextVersion = Number(row.version)
-        owners.push({ recordId, incarnation: row.yjs_incarnation })
-        if (this.postCommitHooks.length) await retireYjsRecordDocuments(query, [recordId])
+        const owner = { recordId, incarnation: row.yjs_incarnation, retired: true }
+        owners.push(owner)
+        if (this.postCommitHooks.length) await retireYjsRecordDocuments(query, [owner])
         const revisionId = await recordRecordRevision(query, {
           sheetId,
           recordId,

@@ -13,11 +13,18 @@
  * in share mode, admission lock, user row) serialize on the role row in either arrival order with
  * no deadlock. Every scenario orders its sessions by `pg_stat_activity` and `pg_locks`, never by
  * sleeping.
+ *
+ * The deadline entry runs on the main pool, which it opens itself: `work` is handed the connection
+ * of its own transaction with the planned locks already held, a transaction still running at the
+ * deadline is ended with nothing kept and its keys free, and the wait for a user key is what is left
+ * of the deadline.
  */
 import { randomUUID } from 'node:crypto'
 import { Pool as PgPool } from 'pg'
 import type { PoolClient } from 'pg'
 import { resolveAdminGrantTargetSet, AdminGrantReceivingRefusal } from '../../src/auth/admin-grant-receiving-reader'
+import { deriveUserAccessLockKey, USER_ACCESS_LOCK_NAMESPACE, USER_BATCH_NAMESPACE } from '../../src/auth/user-access-lock'
+import { armUserAccessDeadline } from '../../src/auth/user-access-scope'
 import { assessSecurityActionPrivilege } from '../../src/auth/security-action-privilege'
 import { acquireSourceSyncFreezeLock } from '../../src/directory/source-sync-freeze-lock'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -27,11 +34,13 @@ import { SUBJECT_AUTHORIZATION_VERSIONS_BUMP_SQL, SUBJECT_AUTHORIZATION_VERSIONS
 import { unassignUserRoles } from '../../src/rbac/role-assignment'
 import { applyRoleMatrix } from '../../src/services/PluginRbacProvisioningService'
 import {
+  AUTHORIZATION_INPUT_LATE_USER_READ,
   AUTHORIZATION_INPUT_STATEMENTS,
   AUTHORIZATION_INPUT_WORLD_LOCK_KEY1,
   AUTHORIZATION_INPUT_WORLD_LOCK_KEY2,
   AuthorizationInputBusyError,
   enterAuthorizationInputTransaction,
+  withAuthorizationInputDeadlineTransaction,
   withAuthorizationInputTransaction,
 } from '../../src/rbac/authorization-input-lock'
 import type { AuthorizationInputEntryOptions, AuthorizationInputHandlerClient, AuthorizationInputTx } from '../../src/rbac/authorization-input-lock'
@@ -289,7 +298,10 @@ describeIfDatabase('authorization-input serialization (real PostgreSQL)', () => 
       let callbacks = 0
       let waiter: Promise<void> | undefined
       let paused = false
-      const holder = withAuthorizationInputTransaction(fixture.plan, async () => undefined, {
+      // Both consumers read the same user as the basis of their decision: it is named as a witness, as
+      // the consumer plans of the product name it, so the two do not queue on that user.
+      const consumerPlan = (sourceIntegrationIds: string[]) => ({ intent: fixture.plan.intent, identityRead: { sourceIntegrationIds }, roleIds: fixture.plan.roleIds, witness: { userIds: [fixture.userId] } })
+      const holder = withAuthorizationInputTransaction(consumerPlan(fixture.sourceIds), async () => undefined, {
         transaction: <Result>(handler: (client: AuthorizationInputHandlerClient) => Promise<Result>) => service.transaction(async (client) => {
           holderPid = Number((await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
           return handler({
@@ -309,7 +321,7 @@ describeIfDatabase('authorization-input serialization (real PostgreSQL)', () => 
       try {
         expect(await Promise.race([ready.promise.then(() => true), holder.then(() => false)])).toBe(true)
         const started = deferred()
-        waiter = withAuthorizationInputTransaction({ ...fixture.plan, identityRead: { sourceIntegrationIds: [...fixture.sourceIds].reverse() } }, async () => { callbacks += 1 }, {
+        waiter = withAuthorizationInputTransaction(consumerPlan([...fixture.sourceIds].reverse()), async () => { callbacks += 1 }, {
           transaction: <Result>(handler: (client: AuthorizationInputHandlerClient) => Promise<Result>) => service.transaction(async (client) => {
             waiterPid = Number((await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
             started.resolve()
@@ -837,6 +849,114 @@ describeIfDatabase('authorization-input serialization (real PostgreSQL)', () => 
     }, 20_000)
   })
 
+  describe('the deadline entry on the main pool', () => {
+    const seedUser = async (): Promise<string> => {
+      const userId = `ais-deadline-${randomUUID()}`
+      createdUserIds.push(userId)
+      await observer.query("INSERT INTO users (id, username, name, password_hash, is_active, is_admin, role, permissions, activation_status, local_password_set) VALUES ($1, $1, $1, 'synthetic-unused', true, false, 'user', '[]'::jsonb, 'activated', false)", [userId])
+      return userId
+    }
+    // The two halves of a key are read as the signed numbers the lock statements were given.
+    const signed = (value: unknown): number => { const n = Number(value); return n > 0x7fffffff ? n - 0x100000000 : n }
+    const advisoryOf = async (pid: number): Promise<Array<{ classid: number; objid: number; mode: string; granted: boolean }>> => (await observer.query(
+      "SELECT classid::bigint AS classid, objid::bigint AS objid, mode, granted FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2 AND pid = $1",
+      [pid],
+    )).rows.map((row) => ({ classid: signed(row.classid), objid: signed(row.objid), mode: String(row.mode), granted: row.granted === true }))
+    const nameOf = async (userId: string): Promise<string> => String((await observer.query('SELECT name FROM users WHERE id = $1', [userId])).rows[0]?.name)
+
+    it('hands work the connection of its own transaction, with the planned locks already held', async () => {
+      const userId = await seedUser()
+      const deadlineAt = Date.now() + 15_000
+      const seen = await withAuthorizationInputDeadlineTransaction({ intent: 'REVOKE_DIRECT', userIds: [userId] }, async (tx, owned) => {
+        const throughToken = await tx.query('SELECT pg_backend_pid() AS pid, txid_current()::text AS txid')
+        const throughConnection = await owned.rawClient.query('SELECT pg_backend_pid() AS pid, txid_current()::text AS txid')
+        const pid = Number(throughToken.rows[0]?.pid)
+        // Seen from another session before work has issued any lock of its own.
+        const held = await advisoryOf(pid)
+        const rowLocked = await observer.query('SELECT id FROM users WHERE id = $1 FOR UPDATE SKIP LOCKED', [userId])
+        await tx.query('UPDATE users SET name = $2 WHERE id = $1', [userId, 'kept'])
+        return {
+          token: throughToken.rows[0],
+          connection: throughConnection.rows[0],
+          processId: (owned.rawClient as unknown as { processID: number }).processID,
+          deadlineAt: owned.deadlineAt,
+          held,
+          rowLocked: rowLocked.rows.length === 0,
+          pid,
+        }
+      }, { deadlineAt })
+      // One server process and one transaction, whichever way work reaches it.
+      expect(seen.connection).toEqual(seen.token)
+      expect(seen.processId).toBe(seen.pid)
+      expect(seen.deadlineAt).toBe(deadlineAt)
+      expect(seen.held).toContainEqual({ classid: USER_ACCESS_LOCK_NAMESPACE, objid: deriveUserAccessLockKey(userId), mode: 'ExclusiveLock', granted: true })
+      expect(seen.held).toContainEqual({ classid: AUTHORIZATION_INPUT_WORLD_LOCK_KEY1, objid: AUTHORIZATION_INPUT_WORLD_LOCK_KEY2, mode: 'ShareLock', granted: true })
+      expect(seen.rowLocked).toBe(true)
+      // Returned in time: committed, and nothing is left held.
+      expect(await nameOf(userId)).toBe('kept')
+      expect(await advisoryOf(seen.pid)).toEqual([])
+    }, 30_000)
+
+    it.each([
+      ['the entry alone holds the deadline', false],
+      ['work arms the same deadline on the connection it was handed', true],
+    ])('a transaction still running at the deadline is ended (%s): busy, its server process gone, its keys free, nothing kept', async (_label, armsToo) => {
+      const userId = await seedUser()
+      let pid = 0
+      const started = Date.now()
+      const error = await rejection(withAuthorizationInputDeadlineTransaction({ intent: 'REVOKE_DIRECT', userIds: [userId] }, async (tx, owned) => {
+        if (armsToo) armUserAccessDeadline(owned.deadlineAt, owned.rawClient)
+        pid = await pidOf(tx)
+        await tx.query('UPDATE users SET name = $2 WHERE id = $1', [userId, 'not-kept'])
+        await tx.query('SELECT pg_sleep(30)')
+        return 'finished'
+      }, { deadlineAt: started + 1_500 }))
+      expect(error).toBeInstanceOf(AuthorizationInputBusyError)
+      expect(error).toMatchObject({ code: 'AUTHORIZATION_INPUT_BUSY', retryable: true })
+      // Ended by the deadline, not by the sleep.
+      expect(Date.now() - started).toBeLessThan(15_000)
+      expect(pid).toBeGreaterThan(0)
+      expect(Number((await observer.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid = $1', [pid])).rows[0]?.n)).toBe(0)
+      expect(await advisoryOf(pid)).toEqual([])
+      expect(await nameOf(userId)).not.toBe('not-kept')
+      // The key and the row are free: the next writer of the same user is served, on another server process.
+      const next = await withAuthorizationInputDeadlineTransaction({ intent: 'REVOKE_DIRECT', userIds: [userId] }, async (tx) => pidOf(tx), { deadlineAt: Date.now() + 15_000 })
+      expect(next).not.toBe(pid)
+    }, 60_000)
+
+    it('the wait for a user key that another session holds is what is left of the deadline: the waiting statement gives up by itself, and work does not run', async () => {
+      const userId = await seedUser()
+      const holder = await observer.connect()
+      try {
+        await holder.query('BEGIN')
+        await holder.query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [USER_ACCESS_LOCK_NAMESPACE, deriveUserAccessLockKey(userId)])
+        let ran = false
+        const started = Date.now()
+        const error = await rejection(withAuthorizationInputDeadlineTransaction({ intent: 'REVOKE_DIRECT', userIds: [userId] }, async () => {
+          ran = true
+        }, { deadlineAt: started + 800 }))
+        const waited = Date.now() - started
+        expect(error).toBeInstanceOf(AuthorizationInputBusyError)
+        expect(ran).toBe(false)
+        expect(waited).toBeGreaterThanOrEqual(700)
+        // The statement that waits for the key was given what is left as its limit, so its server
+        // process ends with the deadline. A wait under the longer limit of the entry would outlive
+        // the deadline: its server process would be looked for during two more seconds and then
+        // terminated, and the answer would come about two seconds later than this.
+        expect(waited).toBeLessThan(2_000)
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined)
+        holder.release()
+      }
+    }, 30_000)
+
+    it('an entry that starts past its deadline opens nothing', async () => {
+      const userId = await seedUser()
+      const error = await rejection(withAuthorizationInputDeadlineTransaction({ intent: 'REVOKE_DIRECT', userIds: [userId] }, async () => 'ran', { deadlineAt: Date.now() - 1 }))
+      expect(error).toBeInstanceOf(AuthorizationInputBusyError)
+    })
+  })
+
   describe('role row before admission and user locks', () => {
     /** The backend whose current statement is `sql` and which waits on a lock held by `blockerPid`. */
     async function waitForWaiterOn(sql: string, blockerPid: number, timeoutMs = 8_000): Promise<number> {
@@ -865,10 +985,19 @@ describeIfDatabase('authorization-input serialization (real PostgreSQL)', () => 
          VALUES ($1, $1, $1, 'synthetic-unused', true, false, 'user', '[]'::jsonb, 'activated', false)`,
         [memberId],
       )
+      // The member holds the role: it is what a delete of the role reads ahead.
+      await observer.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [memberId, roleId])
+      createdPlanUserIds.push(memberId)
       return { roleId, memberId }
     }
 
-    it('delete shape first: the membership write waits on the role row holding no admission lock, the delete adds the member\'s admission lock without waiting, and both commit', async () => {
+    // A role delete reads its members ahead and declares them before any other lock, so the two
+    // shapes meet on the key of the member, ahead of the role row, and neither holds a lock the
+    // other still needs.
+    const USER_KEY_SQL = 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)'
+    const readsMembersAhead = { limit: 1, read: async (roleIds: readonly string[]) => (await service.query<{ id: string }>(AUTHORIZATION_INPUT_LATE_USER_READ, [[...roleIds]])).rows.map((row) => row.id) }
+
+    it('delete shape first: the membership write waits on the key of the member holding nothing but the gate, the delete adds the member\'s admission lock without waiting, and both commit', async () => {
       const { roleId, memberId } = await seed()
       const gate = deferred()
       const order: string[] = []
@@ -879,24 +1008,27 @@ describeIfDatabase('authorization-input serialization (real PostgreSQL)', () => 
         await gate.promise
         await tx.acquire({ admissionUserIds: [memberId] })
         order.push('delete')
-      }, { transaction: runnerOf(service) })
+      }, { transaction: runnerOf(service), lateUsers: readsMembersAhead })
       while (deletePid === 0) await new Promise((resolve) => setTimeout(resolve, 10))
       const memberShape = withAuthorizationInputTransaction({ intent: 'GRANT_ROLE', roleIds: [roleId], admissionUserIds: [memberId], userIds: [memberId] }, async (tx) => {
         expect(tx.roleRows.get(roleId)).toBe('held')
         expect(tx.locked.has(memberId)).toBe(true)
         order.push('member')
       }, { transaction: runnerOf(service) })
-      const memberPid = await waitForWaiterOn(AUTHORIZATION_INPUT_STATEMENTS.roleRowShared, deletePid)
-      // The waiter holds the world lock shared and nothing else that the delete shape asks for.
+      // The delete holds the key of the member it read ahead. The membership write waits for that key
+      // holding the gate and nothing else: no world lock, no role row, no admission lock.
+      const memberPid = await waitForWaiterOn(USER_KEY_SQL, deletePid)
       const heldByMember = await observer.query(`SELECT locktype, classid, objid, objsubid FROM pg_locks WHERE pid = $1 AND granted AND locktype = 'advisory'`, [memberPid])
-      expect(heldByMember.rows.map((row) => [Number(row.classid), Number(row.objid), Number(row.objsubid)])).toEqual([[AUTHORIZATION_INPUT_WORLD_LOCK_KEY1, AUTHORIZATION_INPUT_WORLD_LOCK_KEY2, 2]])
+      expect(heldByMember.rows.map((row) => [Number(row.classid), Number(row.objid), Number(row.objsubid)])).toEqual([[USER_BATCH_NAMESPACE, 0, 2]])
+      const heldByDelete = await observer.query(`SELECT classid, objid FROM pg_locks WHERE pid = $1 AND granted AND locktype = 'advisory' AND classid = $2`, [deletePid, USER_ACCESS_LOCK_NAMESPACE])
+      expect(heldByDelete.rows.map((row) => Number(row.objid))).toEqual([deriveUserAccessLockKey(memberId) >>> 0])
       gate.resolve()
       await expect(deleteShape).resolves.toBeUndefined()
       await expect(memberShape).resolves.toBeUndefined()
       expect(order).toEqual(['delete', 'member'])
     }, 30_000)
 
-    it('membership shape first: the delete waits on the role row holding no admission lock, and both commit', async () => {
+    it('membership shape first: the delete waits on the key of the member it read ahead holding nothing but the gate, and both commit', async () => {
       const { roleId, memberId } = await seed()
       const gate = deferred()
       const order: string[] = []
@@ -910,10 +1042,10 @@ describeIfDatabase('authorization-input serialization (real PostgreSQL)', () => 
       const deleteShape = withAuthorizationInputTransaction({ intent: 'DELETE_ROLE', roleIds: [roleId] }, async (tx) => {
         await tx.acquire({ admissionUserIds: [memberId] })
         order.push('delete')
-      }, { transaction: runnerOf(service) })
-      const deletePid = await waitForWaiterOn(AUTHORIZATION_INPUT_STATEMENTS.roleRow, memberPid)
+      }, { transaction: runnerOf(service), lateUsers: readsMembersAhead })
+      const deletePid = await waitForWaiterOn(USER_KEY_SQL, memberPid)
       const heldByDelete = await observer.query(`SELECT locktype, classid, objid, objsubid FROM pg_locks WHERE pid = $1 AND granted AND locktype = 'advisory'`, [deletePid])
-      expect(heldByDelete.rows.map((row) => [Number(row.classid), Number(row.objid), Number(row.objsubid)])).toEqual([[AUTHORIZATION_INPUT_WORLD_LOCK_KEY1, AUTHORIZATION_INPUT_WORLD_LOCK_KEY2, 2]])
+      expect(heldByDelete.rows.map((row) => [Number(row.classid), Number(row.objid), Number(row.objsubid)])).toEqual([[USER_BATCH_NAMESPACE, 0, 2]])
       gate.resolve()
       await expect(memberShape).resolves.toBeUndefined()
       await expect(deleteShape).resolves.toBeUndefined()
@@ -931,20 +1063,43 @@ describeIfDatabase('authorization-input serialization (real PostgreSQL)', () => 
       }, { transaction: runnerOf(service) })
       while (holderPid === 0) await new Promise((resolve) => setTimeout(resolve, 10))
       await waitUntilHolds(holderPid)
-      const maintenance = withAuthorizationInputTransaction({ intent: 'MAINTENANCE' }, async (tx) => pidOf(tx), { transaction: runnerOf(service), maintenance: { attempts: 80, baseDelayMs: 100, jitterMs: 0 } })
-      const maintenancePid = await (async () => {
-        const deadline = Date.now() + 8_000
-        while (Date.now() < deadline) {
-          // The maintenance session's last statement is the exclusive try; the observer itself is excluded by pid.
-          const trying = await observer.query(
-            `SELECT pid FROM pg_stat_activity WHERE pid <> $1 AND pid <> pg_backend_pid() AND query = $2 AND state IN ('active', 'idle in transaction') LIMIT 1`,
-            [holderPid, AUTHORIZATION_INPUT_STATEMENTS.worldExclusiveTry],
-          )
-          if (trying.rows[0]?.pid) return Number(trying.rows[0].pid)
-          await new Promise((resolve) => setTimeout(resolve, 20))
-        }
-        throw new Error('maintenance request never tried the world lock')
-      })()
+      // The maintenance request asks once per transaction and waits between its transactions holding
+      // nothing. It is retrying once its first attempt was refused, which is when it first waits.
+      const refused = deferred()
+      const resume = deferred()
+      let attempts = 0
+      const maintenance = withAuthorizationInputTransaction({ intent: 'MAINTENANCE' }, async (tx) => pidOf(tx), {
+        transaction: runnerOf(service),
+        maintenance: { attempts: 80, baseDelayMs: 100, jitterMs: 0 },
+        sleep: async (ms) => {
+          attempts += 1
+          if (attempts > 1) return new Promise((resolve) => setTimeout(resolve, ms))
+          refused.resolve()
+          await resume.promise
+        },
+      })
+      const maintenanceOutcome = maintenance.then((pid) => ({ pid }), (error: unknown) => ({ error }))
+      await Promise.race([refused.promise, maintenanceOutcome.then((outcome) => { throw new Error(`maintenance settled before it was refused: ${JSON.stringify(outcome)}`) })])
+      // Between its attempts the maintenance request has no open transaction: the holder is the only
+      // session of this database inside one, and the only one holding or asking for the world lock.
+      const openTransactions = async (): Promise<number[]> => (await observer.query(
+        `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid() AND xact_start IS NOT NULL ORDER BY pid`,
+      )).rows.map((row) => Number(row.pid))
+      expect(await openTransactions()).toEqual([holderPid])
+      // Control: the same observation does see a session that waits inside a transaction.
+      const waitingInside = deferred()
+      let waitingPid = 0
+      const inside = service.transaction(async (client) => {
+        waitingPid = Number((await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+        await waitingInside.promise
+      })
+      while (waitingPid === 0) await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(await openTransactions()).toEqual([holderPid, waitingPid].sort((left, right) => left - right))
+      waitingInside.resolve()
+      await inside
+      expect(await openTransactions()).toEqual([holderPid])
+      expect(await worldLockRows()).toEqual([{ pid: holderPid, mode: 'ShareLock', granted: true }])
+      resume.resolve()
       const second = await withAuthorizationInputTransaction({ intent: 'REVOKE_ROLE' }, async (tx) => {
         const pid = await pidOf(tx)
         const blocking = await observer.query('SELECT pg_blocking_pids($1) AS pids', [pid])
@@ -953,11 +1108,17 @@ describeIfDatabase('authorization-input serialization (real PostgreSQL)', () => 
         return pid
       }, { transaction: runnerOf(service) })
       expect(second).not.toBe(holderPid)
-      expect(second).not.toBe(maintenancePid)
       expect((await worldLockRows()).filter((row) => !row.granted)).toEqual([])
+      // It is refused again while the holder is still there: it kept retrying next to the shared request.
+      const refusedAgainBy = Date.now() + 10_000
+      while (attempts < 2 && Date.now() < refusedAgainBy) await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(attempts).toBeGreaterThanOrEqual(2)
       gate.resolve()
       await holder
-      expect(await maintenance).toBe(maintenancePid)
+      // The maintenance request is granted on a later attempt, after the holder is gone.
+      const outcome = await maintenanceOutcome
+      expect(outcome).toEqual({ pid: expect.any(Number) })
+      expect(attempts).toBeLessThan(80)
     }, 30_000)
   })
 

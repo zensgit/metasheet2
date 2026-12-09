@@ -20,6 +20,9 @@ function createMockSyncService() {
     getDoc(recordId: string) {
       return docs.get(recordId) ?? null
     },
+    generationOf(recordId: string) {
+      return docs.has(recordId) ? `generation-of-${recordId}` : undefined
+    },
   }
 }
 
@@ -149,14 +152,14 @@ describe('Yjs awareness presence socket protocol', () => {
         && payload.activeCount === 1
         && payload.users?.length === 1
       ))
-      alice.emit('yjs:subscribe', { recordId: 'rec_presence' })
+      alice.emit('yjs:subscribe', { recordId: 'rec_presence', protocol: 1, generation: null })
       await alicePresence
 
       const dualPresence = waitForEvent(alice, 'yjs:presence', (payload: any) => (
         payload.recordId === 'rec_presence'
         && payload.activeCount === 2
       ))
-      bob.emit('yjs:subscribe', { recordId: 'rec_presence' })
+      bob.emit('yjs:subscribe', { recordId: 'rec_presence', protocol: 1, generation: null })
       await dualPresence
 
       const fieldPresence = waitForEvent(alice, 'yjs:presence', (payload: any) => (
@@ -217,7 +220,7 @@ describe('Yjs awareness presence socket protocol', () => {
       const noSync = waitForNoEvent(client, 'yjs:message')
       const noPresence = waitForNoEvent(client, 'yjs:presence')
 
-      client.emit('yjs:subscribe', { recordId: 'rec_masked' })
+      client.emit('yjs:subscribe', { recordId: 'rec_masked', protocol: 1, generation: null })
 
       await expect(error).resolves.toMatchObject({
         recordId: 'rec_masked',
@@ -239,12 +242,12 @@ describe('Yjs awareness presence socket protocol', () => {
         payload.recordId === 'rec_presence'
         && payload.activeCount === 1
       ))
-      alice.emit('yjs:subscribe', { recordId: 'rec_presence' })
+      alice.emit('yjs:subscribe', { recordId: 'rec_presence', protocol: 1, generation: null })
       await alicePresence
 
       const invalidated = waitForEvent(alice, 'yjs:invalidated', (payload: any) => (
         payload.recordId === 'rec_presence'
-        && payload.reason === 'rest-write'
+        && payload.reason === 'reopen'
       ))
       const noBobEvent = waitForNoEvent(bob, 'yjs:invalidated')
 
@@ -252,7 +255,7 @@ describe('Yjs awareness presence socket protocol', () => {
 
       await expect(invalidated).resolves.toMatchObject({
         recordId: 'rec_presence',
-        reason: 'rest-write',
+        reason: 'reopen',
       })
       await expect(noBobEvent).resolves.toBeUndefined()
     } finally {

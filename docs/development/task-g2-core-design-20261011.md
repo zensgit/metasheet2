@@ -38,14 +38,14 @@ in the assigned view, and stays out of `/pending`.
 Implementation:
 
 - `services/task-records.ts`: `TASK_STATUS_FILTERS = ['open', 'done', 'all']`. The private
-  `taskViewCondition` (used by both `listTasks` and `countTasks`) appends the status clause after the
+  `taskViewCondition` (built once for both queries of `listTasksPage`) appends the status clause after the
   view condition. After the closed-set check, the clause is picked from a fixed map
   (`open` → ` AND tasks.status = 'open'`, `done` → ` AND tasks.status = 'done'`, `all` → nothing), so
   no request text is rendered into the SQL, the bind slots stay `$1`/`$2`, and the page binds keep
   their numbers. An invalid value throws `422 INVALID_STATUS` before any statement.
 - `buildTaskScopeCondition` and `buildTaskPendingCondition` (`tasks/task-access.ts`) are **not**
   changed. The scope builder is the org single-emission point, and `/pending` derives from it.
-- `routes/tasks.ts`: reads `status` and passes the same value to `listTasks` and `countTasks`;
+- `routes/tasks.ts`: reads `status` and passes it to `listTasksPage` for both queries;
   `INVALID_STATUS` joins `INVALID_VIEW` on the existing `predicate_error` branch.
 - The existing partial index `idx_tsk_org_status (org_id, status) WHERE deleted_at IS NULL` serves
   the clause. **No DDL, no migration.**
@@ -160,15 +160,19 @@ Backend real DB (`tests/integration/task-g2-status-filter.db.test.ts`, lane `tas
   the viewer only (stays `open`). Every view has at least one open and one done row.
 - per view × {open, done}: HTTP rows = `taskMatchesView` rows ∩ status, and the same set as the
   unfiltered view rows intersected with status; `total` = set size, unpaged and with `limit=1`;
-  `countTasks` agrees;
+  `listTasksPage` returns the same rows and total;
 - per view: absent = `all` = the pre-G2 answer, and its size = open + done;
 - the self-completed all-mode task is under open, not done, and not in `/pending`; `/pending` is
   unchanged;
 - invalid status answers like an invalid view; a bad page beats a bad status;
 - another actor's done list is that actor's rows only;
 - negative controls (`runSourceMutant`, backup, restore and byte-compare): nc1 delete the clause;
-  nc2 count without status (list right, total red); nc3 route total without status; nc4 route list
-  without status. Each child exits 0 only when the mutant makes the positive cell's assertion fail.
+  nc2 drops status from the service count inside `listTasksPage` (rows right, total red);
+  nc3 serializes the page length as the HTTP total, which fails on an empty page with matching tasks.
+  nc4 drops status when passing the route inputs.
+  Each child exits 0 only when the mutant makes the positive cell's assertion fail.
+
+On 2026-12-04 the owner approved reading the rows and total of each personal or named-list page in one read-only repeatable-read snapshot.
 
 Test names start with `g2core|` and never with the gate-19 prefix, so the gate 19 extractor is
 unaffected.

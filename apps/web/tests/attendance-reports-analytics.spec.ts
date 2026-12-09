@@ -272,6 +272,8 @@ describe('Attendance reports analytics', () => {
         return jsonResponse(200, { ok: true, data: { items: [{
           id: 'raw-in', userId: 'test-user', workDate: '2026-04-02',
           eventType: 'check_in', occurredAt: '2026-04-02T09:16:00+08:00', source: 'terminal',
+        }, {
+          id: 'raw-out', userId: 'test-user', workDate: '2026-04-02', eventType: 'check_out', occurredAt: '2026-04-02T18:00:00+08:00', source: 'terminal',
         }] } })
       }
       return defaultFetch(input, init)
@@ -298,7 +300,9 @@ describe('Attendance reports analytics', () => {
     expect(requests[0]!.textContent).toMatch(/approved-in.*Requested check-in.*9:20:00 AM/)
     expect(requests[1]!.textContent).toMatch(/approved-time.*Requested check-out.*6:05:00 PM/)
     const rawEvents = container!.querySelectorAll('.attendance__timeline-item')
-    expect(rawEvents).toHaveLength(1)
+    expect(rawEvents).toHaveLength(2)
+    expect(container!.textContent).toContain('already approved for this day')
+    expect(container!.textContent).not.toContain('Suggested request: Time correction')
     expect(rawEvents[0]!.textContent).toMatch(/9:16:00 AM.*terminal/)
     expect(findFilterButton(container!, 'record-status', 'adjusted').textContent).toContain('1')
 
@@ -474,6 +478,24 @@ describe('Attendance reports analytics', () => {
     await flushUi()
     expect(apiFetch).toHaveBeenCalledTimes(1)
     expect(String(vi.mocked(apiFetch).mock.calls[0]?.[0])).toContain('/api/attendance/reports/requests?')
+  })
+
+  it('explains the account ID filter on a successful empty report', async () => {
+    const fallback = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation((input, init) =>
+      String(input).includes('/attendance/records?') && String(input).includes('userId=1204')
+        ? Promise.resolve(jsonResponse(200, { ok: true, data: { items: [], total: 0 } }))
+        : fallback(input, init))
+    app = createApp(AttendanceView, { mode: 'reports' })
+    app.mount(container!)
+    await flushUi()
+    const input = container!.querySelector<HTMLInputElement>('#attendance-user-id')!
+    input.value = '1204'
+    input.dispatchEvent(new Event('input'))
+    await flushUi()
+    findButtonByText(container!, 'Reload report').click()
+    await flushUi()
+    expect(container!.textContent).toContain('Display names are not searched.')
   })
 
   it('clears stale report data and blocks export when the current user filter is forbidden', async () => {

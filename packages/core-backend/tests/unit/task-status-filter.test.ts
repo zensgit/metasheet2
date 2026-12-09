@@ -2,7 +2,7 @@
  * G2-core (design task-g2-core-design-20261011.md §3, §6): `GET /api/tasks?status=open|done|all`.
  *
  * `src/db/pg` is mocked: every statement is recorded with its params. The service cells check that
- * `listTasks` and `countTasks` carry the same status clause after the view condition, that `all`
+ * `listTasksPage` applies the same status clause after the view condition, that `all`
  * and an absent status emit the pre-G2 text, and that an unknown status is refused before any
  * statement. The route cells mount `tasksRouter()` with auth and RBAC stubbed and check that the
  * route hands the same status to both reads and answers an unknown one like an unknown view.
@@ -14,6 +14,7 @@
 import express from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { query, transaction } from '../../src/db/pg'
 import { buildTaskScopeCondition, TASK_VIEWS } from '../../src/tasks/task-access'
 import { usePinnedServer } from '../utils/pinned-server'
 
@@ -22,20 +23,21 @@ const state = vi.hoisted(() => ({
   count: '0',
 }))
 
-vi.mock('../../src/db/pg', () => ({
-  query: vi.fn(async (sql: string, params?: unknown[]) => {
+vi.mock('../../src/db/pg', () => {
+  async function record(sql: string, params?: unknown[]) {
     state.calls.push({ sql, params })
     if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: state.count }] }
     return { rows: [] }
-  }),
-  transaction: vi.fn(async () => {
-    throw new Error('no transaction expected on a list read')
-  }),
-}))
+  }
+  return {
+    query: vi.fn(record),
+    transaction: vi.fn(async (read: (db: { query: typeof record }) => Promise<unknown>) => read({ query: record })),
+  }
+})
 
 vi.mock('../../src/middleware/auth', () => {
   const authenticate = (req: express.Request, _res: express.Response, next: express.NextFunction) => {
-    ;(req as unknown as { user: unknown }).user = { id: 'usr_g2', sub: 'usr_g2' }
+    (req as unknown as { user: unknown }).user = { id: 'usr_g2', sub: 'usr_g2' }
     ;(req as unknown as { authenticatedTenantId: string }).authenticatedTenantId = 'org_g2'
     next()
   }
@@ -49,7 +51,7 @@ vi.mock('../../src/rbac/rbac', () => ({
 // The record read gate of a dispatch from a record; no cell here sends a `source`.
 vi.mock('../../src/routes/univer-meta', () => ({ requireRecordReadable: vi.fn() }))
 
-const { countTasks, listTasks, TASK_STATUS_FILTERS } = await import('../../src/services/task-records')
+const { listTasksPage, TASK_STATUS_FILTERS } = await import('../../src/services/task-records')
 
 const ORG = 'org_g2'
 const ME = 'usr_g2'
@@ -59,13 +61,24 @@ const CLAUSE = {
 } as const
 
 beforeEach(() => {
+  vi.clearAllMocks()
   state.calls = []
   state.count = '0'
 })
 
+function snapshotReads() {
+  expect(query).not.toHaveBeenCalled()
+  expect(transaction).toHaveBeenCalledTimes(1)
+  expect(state.calls).toHaveLength(3)
+  expect(state.calls[0].sql).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+  return state.calls.slice(1)
+}
+
 function whereOf(sql: string): string {
-  const at = sql.indexOf(' WHERE ')
-  const tail = sql.slice(at + ' WHERE '.length)
+  const outerFrom = ' FROM tasks WHERE '
+  const at = sql.indexOf(outerFrom)
+  expect(at).toBeGreaterThanOrEqual(0)
+  const tail = sql.slice(at + outerFrom.length)
   const order = tail.indexOf(' ORDER BY ')
   return order >= 0 ? tail.slice(0, order) : tail
 }
@@ -78,11 +91,12 @@ describe('G2-core service: list and total share one status condition', () => {
   it.each(TASK_VIEWS.flatMap((view) => (['open', 'done'] as const).map((status) => [view, status] as const)))(
     'g2core|svc|%s|%s: list and count carry the view condition followed by the same status clause',
     async (view, status) => {
-      await listTasks({ orgId: ORG, actorId: ME, view, status })
-      await countTasks({ orgId: ORG, actorId: ME, view, status })
-      expect(state.calls).toHaveLength(2)
+      await listTasksPage({ orgId: ORG, actorId: ME, view, status })
+      expect(snapshotReads()).toHaveLength(2)
       const base = buildTaskScopeCondition({ view, actorParam: ME, orgParam: ORG })
-      const [list, count] = state.calls
+      const [list, count] = snapshotReads()
+      expect(list.sql).toContain('AS subtask_progress FROM tasks WHERE')
+      expect(list.sql).toContain('child.created_by = $1')
       expect(whereOf(list.sql)).toBe(`${base.sql}${CLAUSE[status]}`)
       expect(whereOf(count.sql)).toBe(`${base.sql}${CLAUSE[status]}`)
       // The bind slots stay $1/$2; the page binds follow them on the list only.
@@ -93,31 +107,29 @@ describe('G2-core service: list and total share one status condition', () => {
   )
 
   it.each(TASK_VIEWS)('g2core|svc|%s|all: `all` and an absent status emit the pre-G2 text', async (view) => {
-    await listTasks({ orgId: ORG, actorId: ME, view })
-    await countTasks({ orgId: ORG, actorId: ME, view })
-    await listTasks({ orgId: ORG, actorId: ME, view, status: 'all' })
-    await countTasks({ orgId: ORG, actorId: ME, view, status: 'all' })
+    await listTasksPage({ orgId: ORG, actorId: ME, view })
+    await listTasksPage({ orgId: ORG, actorId: ME, view, status: 'all' })
     const base = buildTaskScopeCondition({ view, actorParam: ME, orgParam: ORG })
-    for (const call of state.calls) {
+    const selects = state.calls.filter(({ sql }) => sql.startsWith('SELECT'))
+    for (const call of selects) {
       expect(whereOf(call.sql)).toBe(base.sql)
       expect(call.sql).not.toContain('tasks.status')
     }
-    expect(state.calls[0]).toEqual(state.calls[2])
-    expect(state.calls[1]).toEqual(state.calls[3])
+    expect(selects[0]).toEqual(selects[2])
+    expect(selects[1]).toEqual(selects[3])
   })
 
   it.each(['', 'OPEN', 'Open', 'closed', 'undefined', 'open ', ' done', "open' OR '1'='1", 'all,open'])(
-    'g2core|svc|invalid %j: 422 INVALID_STATUS from both reads, before any statement',
+    'g2core|svc|invalid %j: 422 INVALID_STATUS from the page service, before any statement',
     async (status) => {
-      await expect(listTasks({ orgId: ORG, actorId: ME, view: 'assigned', status })).rejects.toMatchObject({ status: 422, code: 'INVALID_STATUS' })
-      await expect(countTasks({ orgId: ORG, actorId: ME, view: 'assigned', status })).rejects.toMatchObject({ status: 422, code: 'INVALID_STATUS' })
+      await expect(listTasksPage({ orgId: ORG, actorId: ME, view: 'assigned', status })).rejects.toMatchObject({ status: 422, code: 'INVALID_STATUS' })
       expect(state.calls).toHaveLength(0)
     },
   )
 
   it('g2core|svc|an unknown view is still INVALID_VIEW whatever the status', async () => {
-    await expect(listTasks({ orgId: ORG, actorId: ME, view: 'nope', status: 'open' })).rejects.toMatchObject({ code: 'INVALID_VIEW' })
-    await expect(listTasks({ orgId: ORG, actorId: ME, view: 'nope', status: 'bad' })).rejects.toMatchObject({ code: 'INVALID_VIEW' })
+    await expect(listTasksPage({ orgId: ORG, actorId: ME, view: 'nope', status: 'open' })).rejects.toMatchObject({ code: 'INVALID_VIEW' })
+    await expect(listTasksPage({ orgId: ORG, actorId: ME, view: 'nope', status: 'bad' })).rejects.toMatchObject({ code: 'INVALID_VIEW' })
     expect(state.calls).toHaveLength(0)
   })
 
@@ -155,8 +167,7 @@ describe('G2-core route: GET /api/tasks?status=', () => {
     const res = await request(pinned.url()).get('/api/tasks').query({ view: 'created', status })
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ items: [], total: 7 })
-    expect(state.calls).toHaveLength(2)
-    for (const call of state.calls) expect(whereOf(call.sql).endsWith(CLAUSE[status])).toBe(true)
+    for (const call of snapshotReads()) expect(whereOf(call.sql).endsWith(CLAUSE[status])).toBe(true)
   })
 
   it('g2core|route|absent and `all` send the same statements', async () => {
@@ -205,32 +216,31 @@ const SEARCH = (n: number) => ` AND tasks.title ILIKE $${n} ESCAPE '\\'`
 
 describe('search service: list and total share one title clause', () => {
   it.each(TASK_VIEWS)('search|svc|%s: the clause follows the view condition and the page binds number on after it', async (view) => {
-    await listTasks({ orgId: ORG, actorId: ME, view, q: 'alpha', page: { limit: 10, offset: 20 } })
-    await countTasks({ orgId: ORG, actorId: ME, view, q: 'alpha' })
+    await listTasksPage({ orgId: ORG, actorId: ME, view, q: 'alpha', page: { limit: 10, offset: 20 } })
     const base = buildTaskScopeCondition({ view, actorParam: ME, orgParam: ORG })
-    const [list, count] = state.calls
+    const [list, count] = snapshotReads()
     expect(whereOf(list.sql)).toBe(`${base.sql}${SEARCH(3)}`)
     expect(whereOf(count.sql)).toBe(`${base.sql}${SEARCH(3)}`)
     expect(list.sql).toContain('LIMIT $4 OFFSET $5')
     expect(list.params).toEqual([ME, ORG, '%alpha%', 10, 20])
     expect(count.params).toEqual([ME, ORG, '%alpha%'])
-    // The org clause is still emitted once, by the scope builder.
-    expect(list.sql.split('org_id').length).toBe(base.sql.split('org_id').length)
+    // The scope builder emits the parent predicate once. The child read scopes its own rows.
+    expect(whereOf(list.sql).split('org_id')).toHaveLength(base.sql.split('org_id').length)
+    expect(list.sql).toContain('child.org_id = $2')
   })
 
   it.each(['open', 'done'] as const)('search|svc|%s: the clause comes after the status clause', async (status) => {
-    await listTasks({ orgId: ORG, actorId: ME, view: 'created', status, q: 'alpha' })
-    await countTasks({ orgId: ORG, actorId: ME, view: 'created', status, q: 'alpha' })
+    await listTasksPage({ orgId: ORG, actorId: ME, view: 'created', status, q: 'alpha' })
     const base = buildTaskScopeCondition({ view: 'created', actorParam: ME, orgParam: ORG })
-    for (const call of state.calls) expect(whereOf(call.sql)).toBe(`${base.sql}${CLAUSE[status]}${SEARCH(3)}`)
+    for (const call of snapshotReads()) expect(whereOf(call.sql)).toBe(`${base.sql}${CLAUSE[status]}${SEARCH(3)}`)
   })
 
   it('search|svc|an absent query emits the statements it emitted before search', async () => {
-    await listTasks({ orgId: ORG, actorId: ME, view: 'any_role', status: 'open' })
-    await listTasks({ orgId: ORG, actorId: ME, view: 'any_role', status: 'open', q: undefined })
-    expect(state.calls[0]).toEqual(state.calls[1])
-    expect(state.calls[0].sql).not.toContain('ILIKE')
-    expect(state.calls[0].params).toEqual([ME, ORG, 100, 0])
+    await listTasksPage({ orgId: ORG, actorId: ME, view: 'any_role', status: 'open' })
+    await listTasksPage({ orgId: ORG, actorId: ME, view: 'any_role', status: 'open', q: undefined })
+    expect(state.calls.slice(0, 3)).toEqual(state.calls.slice(3))
+    expect(state.calls[1].sql).not.toContain('ILIKE')
+    expect(state.calls[1].params).toEqual([ME, ORG, 100, 0])
   })
 
   it.each([
@@ -244,9 +254,11 @@ describe('search service: list and total share one title clause', () => {
     ['decomposed text', 'café', '%café%'],
     ['a quote', "a' OR '1'='1", "%a' OR '1'='1%"],
   ])('search|svc|%s: the value reaches the statement only as an escaped bind', async (_label, q, pattern) => {
-    await countTasks({ orgId: ORG, actorId: ME, view: 'assigned', q })
-    expect(state.calls[0].params).toEqual([ME, ORG, pattern])
-    expect(state.calls[0].sql).not.toContain(q.trim() || q)
+    await listTasksPage({ orgId: ORG, actorId: ME, view: 'assigned', q })
+    const [list, count] = snapshotReads()
+    expect(list.params).toEqual([ME, ORG, pattern, 100, 0])
+    expect(count.params).toEqual([ME, ORG, pattern])
+    for (const { sql } of [list, count]) expect(sql).not.toContain(q.trim() || q)
   })
 
   it.each([
@@ -255,8 +267,8 @@ describe('search service: list and total share one title clause', () => {
     ['100 characters between blanks', `  ${'x'.repeat(100)}  `],
     ['one character', 'x'],
   ])('search|svc|%s is accepted', async (_label, q) => {
-    await countTasks({ orgId: ORG, actorId: ME, view: 'assigned', q })
-    expect(state.calls).toHaveLength(1)
+    await listTasksPage({ orgId: ORG, actorId: ME, view: 'assigned', q })
+    expect(snapshotReads()).toHaveLength(2)
   })
 
   it.each([
@@ -268,9 +280,8 @@ describe('search service: list and total share one title clause', () => {
     ['101 astral code points', '\u{1F600}'.repeat(101)],
     ['U+0000', 'a\u0000b'],
     ['a lone surrogate', 'a\ud83d'],
-  ])('search|svc|%s: 422 INVALID_QUERY from both reads, before any statement', async (_label, q) => {
-    await expect(listTasks({ orgId: ORG, actorId: ME, view: 'assigned', q })).rejects.toMatchObject({ status: 422, code: 'INVALID_QUERY' })
-    await expect(countTasks({ orgId: ORG, actorId: ME, view: 'assigned', q })).rejects.toMatchObject({ status: 422, code: 'INVALID_QUERY' })
+  ])('search|svc|%s: 422 INVALID_QUERY from the page service, before any statement', async (_label, q) => {
+    await expect(listTasksPage({ orgId: ORG, actorId: ME, view: 'assigned', q })).rejects.toMatchObject({ status: 422, code: 'INVALID_QUERY' })
     expect(state.calls).toHaveLength(0)
   })
 
@@ -282,23 +293,23 @@ describe('search service: list and total share one title clause', () => {
 })
 
 describe('search route: GET /api/tasks?q=', () => {
-  it('search|route|list and total read with the same clause and bind', async () => {
+  it('search|route|an empty page keeps the filtered total from its snapshot', async () => {
     state.count = '3'
     const res = await request(pinned.url()).get('/api/tasks').query({ view: 'created', status: 'open', q: ' alpha ', limit: '2', offset: '4' })
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ items: [], total: 3 })
-    expect(state.calls).toHaveLength(2)
+    const reads = snapshotReads()
     const base = buildTaskScopeCondition({ view: 'created', actorParam: ME, orgParam: ORG })
-    for (const call of state.calls) expect(whereOf(call.sql)).toBe(`${base.sql}${CLAUSE.open}${SEARCH(3)}`)
-    expect(state.calls[0].params).toEqual([ME, ORG, '%alpha%', 2, 4])
-    expect(state.calls[1].params).toEqual([ME, ORG, '%alpha%'])
+    for (const call of reads) expect(whereOf(call.sql)).toBe(`${base.sql}${CLAUSE.open}${SEARCH(3)}`)
+    expect(reads[0].params).toEqual([ME, ORG, '%alpha%', 2, 4])
+    expect(reads[1].params).toEqual([ME, ORG, '%alpha%'])
   })
 
   it('search|route|without q the statements are the ones sent before search', async () => {
     await request(pinned.url()).get('/api/tasks').query({ view: 'assigned', status: 'done' })
-    expect(state.calls).toHaveLength(2)
-    for (const call of state.calls) expect(call.sql).not.toContain('ILIKE')
-    expect(state.calls[1].params).toEqual([ME, ORG])
+    const reads = snapshotReads()
+    for (const call of reads) expect(call.sql).not.toContain('ILIKE')
+    expect(reads[1].params).toEqual([ME, ORG])
   })
 
   it.each([

@@ -23,6 +23,11 @@ export type CompletionMode = 'all' | 'any'
 export type TaskView = 'assigned' | 'following' | 'created' | 'delegated' | 'any_role'
 export type ReopenScope = 'self' | 'all'
 
+export interface SubtaskProgress {
+  done: number
+  total: number
+}
+
 export interface TaskListItem {
   id: string
   title: string
@@ -30,6 +35,11 @@ export interface TaskListItem {
   completion_mode: CompletionMode
   created_by: string
   due_at: string | null
+  // Absent together when an older server still returns its original six columns.
+  due_date?: string | null
+  due_time?: string | null
+  time_zone?: string | null
+  subtask_progress?: SubtaskProgress
 }
 
 /** One row of `TaskDetail.assignees`. */
@@ -310,8 +320,8 @@ export async function listTasks(view: TaskView, page?: { offset: number }, statu
     return { kind: 'error', status: response.status }
   }
 
-  if (!Array.isArray(record.items)) return { kind: 'error', status: response.status }
-  const items = record.items as TaskListItem[]
+  if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
+  const items = record.items
   if (record.total === undefined) return { kind: 'ok', items }
   if (!isNonNegativeInteger(record.total)) return { kind: 'error', status: response.status }
   return { kind: 'ok', items, total: record.total }
@@ -1292,7 +1302,7 @@ export interface TaskPatch {
   startTime?: string | null
   /** An IANA zone name; `null` clears the zone (only accepted when no date remains). */
   timeZone?: string | null
-  /** An ISO instant; `null` clears the reminder. Never derived by the server. */
+  /** An ISO instant; `null` clears the reminder. When omitted, a matching default reminder can follow the deadline. */
   remindAt?: string | null
 }
 
@@ -1313,7 +1323,7 @@ export interface TaskPatchRequest extends TaskPatch {
   expectedVersion: number
 }
 
-export type PatchTaskResult = { kind: 'ok'; id: string; version: number } | WriteFailure
+export type PatchTaskResult = { kind: 'ok'; id: string; version: number; remindAt?: string | null } | WriteFailure
 
 function isIdVersion(value: unknown): value is { id: string; version: number } {
   if (!value || typeof value !== 'object') return false
@@ -1336,7 +1346,12 @@ export async function patchTask(id: string, patch: TaskPatchRequest): Promise<Pa
   }
   const sent = await sendWrite(`/api/tasks/${encodeURIComponent(id)}`, 'PATCH', body)
   if (!sent.ok) return sent.failure
-  if (isIdVersion(sent.body)) return { kind: 'ok', id: sent.body.id, version: sent.body.version }
+  if (isIdVersion(sent.body)) {
+    const { id: savedId, version } = sent.body
+    // Older servers only return the version. The editor also reloads the detail after saving.
+    if (!('remindAt' in sent.body)) return { kind: 'ok', id: savedId, version }
+    if (isNullableString(sent.body.remindAt)) return { kind: 'ok', id: savedId, version, remindAt: sent.body.remindAt }
+  }
   return { kind: 'error', status: sent.status }
 }
 
@@ -1698,7 +1713,14 @@ export async function transferTaskListOwner(id: string, userId: string): Promise
 
 // ---- 3.2 list items (S7) ---------------------------------------------------------------------
 
-/** The strict form of a `TaskListItem` row (the list endpoints' snake_case six columns). */
+function validSubtaskProgress(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object') return false
+  const { done, total } = value as Record<string, unknown>
+  return isNonNegativeInteger(done) && isNonNegativeInteger(total) && done <= total
+}
+
+/** Both list endpoints use this shape. The deadline fields arrive together on newer servers. */
 function isTaskListItem(value: unknown): value is TaskListItem {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
@@ -1708,7 +1730,9 @@ function isTaskListItem(value: unknown): value is TaskListItem {
   if (record.completion_mode !== 'all' && record.completion_mode !== 'any') return false
   if (typeof record.created_by !== 'string') return false
   if (!isNullableString(record.due_at)) return false
-  return true
+  if (!validSubtaskProgress(record.subtask_progress)) return false
+  if (!('due_date' in record || 'due_time' in record || 'time_zone' in record)) return true
+  return isNullableString(record.due_date) && isNullableString(record.due_time) && isNullableString(record.time_zone)
 }
 
 /** `GET /api/task-lists/:id/items`, every page. Past `TASK_MAX_PAGES` the result has

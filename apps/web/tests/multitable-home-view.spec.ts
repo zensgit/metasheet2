@@ -7,6 +7,7 @@ import { useLocale } from '../src/composables/useLocale'
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   listBases: vi.fn(),
+  listBasesWithCounts: vi.fn(),
   listTemplates: vi.fn(),
   loadContext: vi.fn(),
   createBase: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('vue-router', async () => {
 vi.mock('../src/multitable/api/client', () => ({
   multitableClient: {
     listBases: mocks.listBases,
+    listBasesWithCounts: mocks.listBasesWithCounts,
     listTemplates: mocks.listTemplates,
     loadContext: mocks.loadContext,
     createBase: mocks.createBase,
@@ -70,7 +72,9 @@ function findCardButton(container: HTMLElement, cardTitle: string, buttonText: s
   if (!(card instanceof HTMLElement)) {
     throw new Error(`Card not found: ${cardTitle}`)
   }
-  return findButton(card, buttonText, { exact: true })
+  const button = Array.from(card.querySelectorAll('button')).find(node => node.getAttribute('aria-label') === `${buttonText} ${cardTitle}`)
+  if (!button) throw new Error(`Missing action: ${buttonText} ${cardTitle}`)
+  return button
 }
 
 function readBaseCardNames(container: HTMLElement): string[] {
@@ -96,6 +100,7 @@ describe('MultitableHomeView', () => {
     container = null
     localStorage.removeItem(FAVORITE_BASES_KEY)
     localStorage.removeItem(RECENT_BASES_KEY)
+    for (const key of ['layout', 'sort', 'sortField', 'direction', 'templates']) localStorage.removeItem('metasheet:multitable:home:' + key)
     localStorage.removeItem(USER_PERMISSIONS_KEY)
     useLocale().setLocale('en')
     vi.clearAllMocks()
@@ -116,6 +121,80 @@ describe('MultitableHomeView', () => {
     return container
   }
 
+  it('remembers the template disclosure, list layout and natural name ordering', async () => {
+    mocks.listBases.mockResolvedValue({ bases: [{ id: 'b', name: '项目10' }, { id: 'a', name: '项目2' }] })
+    mocks.listTemplates.mockResolvedValue({ templates: [] })
+    let root = mountView()
+    await flushUi()
+    expect(root.querySelector('[aria-controls="home-templates"]')?.getAttribute('aria-expanded')).toBe('false')
+    findButton(root, '模板快速开始').click()
+    findButton(root, '列表').click()
+    const sort = root.querySelector('select')!
+    sort.value = 'name'
+    sort.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['项目2', '项目10'])
+    root.querySelector<HTMLButtonElement>('.multitable-home__direction')!.click()
+    await flushUi()
+    app!.unmount()
+    root.remove()
+    root = mountView()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['项目10', '项目2'])
+    expect(root.querySelector('.multitable-home__grid--list')).not.toBeNull()
+    expect(root.querySelector('[aria-controls="home-templates"]')?.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it.each(['createdAt', 'creatorName', 'recordCount', 'lastOpenedAt'])('sorts %s in both directions with unknown values last', async (key) => {
+    const bases = [
+      { id: 'b', name: 'Beta', createdAt: '2026-02-01', creatorName: 'Zhou', recordCount: 12 },
+      { id: 'a', name: 'Alpha', createdAt: '2026-01-01', creatorName: 'Chen', recordCount: 2 },
+      { id: 'c', name: 'Unknown' },
+    ]
+    localStorage.setItem(RECENT_BASES_KEY, JSON.stringify(bases.slice(0, 2).map(b => ({ baseId: b.id, openedAt: b.createdAt }))))
+    mocks.listBases.mockResolvedValue({ bases })
+    mocks.listBasesWithCounts.mockResolvedValue({ bases })
+    mocks.listTemplates.mockResolvedValue({ templates: [] })
+    const root = mountView()
+    await flushUi()
+    const select = root.querySelector('select')!
+    select.value = key
+    select.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['Alpha', 'Beta', 'Unknown'])
+    root.querySelector<HTMLButtonElement>('.multitable-home__direction')!.click()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['Beta', 'Alpha', 'Unknown'])
+    expect(mocks.listBasesWithCounts).toHaveBeenCalledTimes(key === 'recordCount' ? 1 : 0)
+  })
+
+  it('starts with IDs collapsed and lets each row reveal its complete ID independently', async () => {
+    mocks.listBases.mockResolvedValue({ bases: [{ id: 'base_a', name: 'Alpha' }, { id: 'base_b', name: 'Beta' }] })
+    mocks.listTemplates.mockResolvedValue({ templates: [] })
+    const root = mountView()
+    await flushUi()
+    const [first, second] = root.querySelectorAll<HTMLButtonElement>('.multitable-home__id-toggle')
+    const id = root.querySelector<HTMLElement>('#home-base-id-base_a')!
+    expect(first.textContent?.trim()).toBe('')
+    expect(first.classList.contains('mt-button--ghost')).toBe(true)
+    expect(id.style.display).toBe('none')
+    first.click()
+    await flushUi()
+    expect(first.getAttribute('aria-expanded')).toBe('true')
+    expect(id.style.display).not.toBe('none')
+    expect(first.classList.contains('mt-button--primary')).toBe(true)
+    expect(second.classList.contains('mt-button--ghost')).toBe(true)
+    expect(id.textContent).toBe('base_a')
+    expect(second.getAttribute('aria-expanded')).toBe('false')
+    findButton(root, '列表').click()
+    await flushUi()
+    expect(first.getAttribute('aria-expanded')).toBe('true')
+    first.click()
+    await flushUi()
+    expect(first.classList.contains('mt-button--ghost')).toBe(true)
+    expect(id.style.display).toBe('none')
+  })
+
   it('lists bases and opens the first sheet/view for a base', async () => {
     mocks.listBases.mockResolvedValue({
       bases: [{ id: 'base_ops', name: 'Ops Base', color: '#0f766e' }],
@@ -134,7 +213,7 @@ describe('MultitableHomeView', () => {
 
     expect(root.textContent).toContain('Ops Base')
 
-    findButton(root, '打开', { exact: true }).click()
+    findCardButton(root, 'Ops Base', '打开').click()
     await flushUi()
 
     expect(mocks.loadContext).toHaveBeenCalledWith({ baseId: 'base_ops' })
@@ -182,7 +261,7 @@ describe('MultitableHomeView', () => {
 
     expect(root.textContent).not.toContain('Ops Base')
     expect(root.textContent).toContain('Sales Pipeline')
-    expect(root.textContent).toContain('匹配 1 / 2 个')
+    expect(root.textContent).toContain('显示 1 / 2 个')
 
     ;(search as HTMLInputElement).value = 'missing'
     search?.dispatchEvent(new Event('input'))
@@ -210,8 +289,20 @@ describe('MultitableHomeView', () => {
     await flushUi()
 
     expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
-    expect(root.textContent).toContain('已收藏')
     expect(JSON.parse(localStorage.getItem(FAVORITE_BASES_KEY) ?? '[]')).toEqual(['base_sales'])
+    expect(root.querySelector('.multitable-home__card .multitable-home__badges')).toBeNull()
+    expect(findCardButton(root, 'Sales Pipeline', '打开').closest('h3')).not.toBeNull()
+    findButton(root, '我的收藏 (1)').click()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['Sales Pipeline'])
+    expect(findCardButton(root, 'Sales Pipeline', '打开').textContent?.trim()).toBe('Sales Pipeline')
+    findCardButton(root, 'Sales Pipeline', '取消收藏').click()
+    await flushUi()
+    expect(root.textContent).toContain('还没有收藏的多维表')
+    findButton(root, '全部', { exact: true }).click()
+    await flushUi()
+    expect(readBaseCardNames(root).length).toBeGreaterThan(1)
+    expect(JSON.parse(localStorage.getItem(FAVORITE_BASES_KEY) ?? '[]')).toEqual([])
   })
 
   it('promotes recently opened bases without pinning them above favorites', async () => {

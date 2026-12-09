@@ -199,7 +199,7 @@ describe('record editing: the server says a change did not arrive', () => {
   })
 
   it('a voided document is still dropped as before, with or without a reason this client knows', async () => {
-    for (const reason of ['rest-write', 'something-new', undefined]) {
+    for (const reason of ['refused', 'something-new', undefined]) {
       const { api } = await openSynced()
       fire('yjs:invalidated', { recordId: 'rec_1', ...(reason === undefined ? {} : { reason }) })
       expect(api.error.value).toBe('INVALIDATED: document invalidated by REST write')
@@ -217,7 +217,7 @@ describe('record editing: the server says a change did not arrive', () => {
     const { api } = await openSynced()
     const before = firstSteps()
     fire('yjs:invalidated', { recordId: 'rec_1', reason: 'resync' })
-    fire('yjs:invalidated', { recordId: 'rec_1', reason: 'rest-write' })
+    fire('yjs:invalidated', { recordId: 'rec_1', reason: 'refused' })
     expect(api.doc.value).toBeNull()
     await vi.advanceTimersByTimeAsync(120_000)
     expect(firstSteps()).toBe(before + 1)

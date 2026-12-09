@@ -66,6 +66,7 @@ export const TASKS_ZH = {
   loading: '加载中…',
   statusOpen: '进行中',
   statusDone: '已完成',
+  rowOverdue: '已逾期',
   complete: '完成',
   reopen: '重启',
   // the detail page's complete / reopen buttons when the click would change nothing ("all" mode)
@@ -219,8 +220,7 @@ export const TASKS_ZH = {
   editorReminderNone: '不提醒',
   editorReminderAt: '指定时刻',
   editorReminderTimeLabel: '提醒时刻',
-  // ASSUMPTION(task-m4-fe): [own-06] (PR-3a) — a PATCH never derives the reminder from the due date.
-  editorReminderNotFollowing: '提醒时刻不会自动跟随截止日期',
+  editorReminderFollowsDefault: '与默认时间一致的提醒会随截止日期调整。给原本没有截止日期和提醒的任务添加截止日期时，会按创建人的设置添加提醒。要保留原设置，请先切换提醒选项，再选回原选项。如有提醒时刻，请重新填入原时间。',
   editorDiscard: '放弃我的修改',
   editorServerUpdated: '服务端已更新；你未保存的修改仍保留',
   // `VERSION_CONFLICT` without a usable `currentVersion` in the 409 body; with one, the
@@ -468,6 +468,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   loading: 'Loading…',
   statusOpen: 'In progress',
   statusDone: 'Completed',
+  rowOverdue: 'Overdue',
   complete: 'Complete',
   reopen: 'Reopen',
   completeNoopNotAssignee: 'You are not an assignee: in "All assignees complete" mode each assignee completes their own part',
@@ -598,7 +599,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   editorReminderNone: 'No reminder',
   editorReminderAt: 'At a set time',
   editorReminderTimeLabel: 'Reminder time',
-  editorReminderNotFollowing: 'The reminder time does not follow the due date automatically',
+  editorReminderFollowsDefault: 'A reminder that matches the default follows the deadline. Adding a deadline to a task with no deadline or reminder can create a reminder, depending on the creator’s settings. To keep the original setting, switch reminder options and then switch back. If you had a reminder time, enter it again.',
   editorDiscard: 'Discard my changes',
   editorServerUpdated: 'The task was updated on the server; your unsaved changes are kept',
   versionConflictUnknown: 'This task was changed by someone else. The latest content has been loaded; please review it before saving.',
@@ -765,6 +766,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 // Sentences with an interpolated value. The badge's `aria-label` for the 'ready' state
 // (`${label}${count}`) is not here: it is a prop and a number with no copy of its own.
 export const TASKS_FMT_ZH = {
+  subtaskProgress: (done: number, total: number): string => `子任务已完成 ${done}/${total}`,
   /** Detail page assignee row — `when` is the already-formatted viewer-local instant. */
   completedAt: (when: string): string => `已完成于 ${when}`,
   /** The nav badge's `aria-label` / `title` — `label` is the nav entry's own label. */
@@ -810,6 +812,7 @@ export const TASKS_FMT_ZH = {
 export type TasksFmt = typeof TASKS_FMT_ZH
 
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
+  subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
   completedAt: (when) => `Completed at ${when}`,
   badgeUnavailable: (label) => `${label} (data unavailable)`,
   badgeLoading: (label) => `${label} loading`,

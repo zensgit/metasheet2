@@ -11,6 +11,7 @@ import * as Y from 'yjs'
 import { bindYjsRecord } from '../../src/collab/yjs-record-incarnation'
 import type { YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { YjsWebSocketAdapter } from '../../src/collab/yjs-websocket-adapter'
+import { seededMemoryStore } from '../helpers/yjs-memory-document-store'
 
 // ═══════════════════════════════════════════════════════════════════
 // JWT/Auth socket integration
@@ -25,7 +26,7 @@ describe('YjsWebSocketAdapter auth integration', () => {
       serverDoc.getText('body').insert(0, 'synthetic record text')
       bindYjsRecord(serverDoc, { recordId, incarnation: 'synthetic-incarnation' })
       const isCurrentDocument = vi.fn().mockRejectedValueOnce(new Error('synthetic lookup failure')).mockResolvedValue(true)
-      const sync = { getOrCreateDoc: async () => serverDoc, getDoc: () => serverDoc, isCurrentDocument }
+      const sync = { getOrCreateDoc: async () => serverDoc, getDoc: () => serverDoc, generationOf: () => 'test-generation', isCurrentDocument }
       const adapter = new YjsWebSocketAdapter(sync as unknown as YjsSyncService)
       adapter.setTokenVerifier(async () => 'synthetic-reader')
       adapter.setAuthChecker(async () => ({ canRead: true, canWrite: false }))
@@ -41,8 +42,8 @@ describe('YjsWebSocketAdapter auth integration', () => {
       await middleware.mock.calls[0][0](socket, next)
       expect(next.mock.calls).toEqual([[]])
       namespace.listeners('connection')[0](socket)
-      await inbound.listeners('yjs:subscribe')[0]({ recordId })
-      expect(send.mock.calls.map(([event]) => event)).toEqual(['yjs:message'])
+      await inbound.listeners('yjs:subscribe')[0]({ recordId, protocol: 1, generation: 'test-generation' })
+      expect(send.mock.calls.map(([event]) => event)).toEqual(['yjs:subscribed', 'yjs:message'])
       send.mockClear()
       const broadcast = vi.spyOn(namespace, 'to')
 
@@ -73,12 +74,7 @@ describe('YjsWebSocketAdapter auth integration', () => {
     const { YjsWebSocketAdapter } = await import('../../src/collab/yjs-websocket-adapter')
     const { YjsSyncService } = await import('../../src/collab/yjs-sync-service')
 
-    const mockPersistence = {
-      loadDoc: vi.fn().mockResolvedValue(null),
-      storeUpdate: vi.fn().mockResolvedValue(undefined),
-      storeSnapshot: vi.fn().mockResolvedValue(undefined),
-    }
-    const syncService = new YjsSyncService(mockPersistence as any)
+    const syncService = new YjsSyncService(seededMemoryStore().store)
     const adapter = new YjsWebSocketAdapter(syncService)
 
     // Token verifier rejects missing token
@@ -106,12 +102,7 @@ describe('YjsWebSocketAdapter auth integration', () => {
     const { YjsWebSocketAdapter } = await import('../../src/collab/yjs-websocket-adapter')
     const { YjsSyncService } = await import('../../src/collab/yjs-sync-service')
 
-    const mockPersistence = {
-      loadDoc: vi.fn().mockResolvedValue(null),
-      storeUpdate: vi.fn().mockResolvedValue(undefined),
-      storeSnapshot: vi.fn().mockResolvedValue(undefined),
-    }
-    const syncService = new YjsSyncService(mockPersistence as any)
+    const syncService = new YjsSyncService(seededMemoryStore().store)
     const adapter = new YjsWebSocketAdapter(syncService)
 
     expect(adapter.getSocketUserId('nonexistent')).toBeUndefined()
@@ -191,12 +182,7 @@ describe('Write-own e2e through capability chain', () => {
 describe('Yjs observability', () => {
   it('YjsSyncService.getMetrics returns doc count', async () => {
     const { YjsSyncService } = await import('../../src/collab/yjs-sync-service')
-    const mockPersistence = {
-      loadDoc: vi.fn().mockResolvedValue(null),
-      storeUpdate: vi.fn().mockResolvedValue(undefined),
-      storeSnapshot: vi.fn().mockResolvedValue(undefined),
-    }
-    const service = new YjsSyncService(mockPersistence as any)
+    const service = new YjsSyncService(seededMemoryStore().store)
 
     expect(service.getMetrics().activeDocCount).toBe(0)
 

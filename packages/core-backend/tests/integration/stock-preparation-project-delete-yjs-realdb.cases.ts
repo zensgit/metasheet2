@@ -2,11 +2,16 @@ import * as Y from 'yjs'
 import { expect, vi } from 'vitest'
 import { db } from '../../src/db/db'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { YjsPersistenceAdapter } from '../../src/collab/yjs-persistence-adapter'
-import { getYjsRecordOwner, YjsRecordRetiredError } from '../../src/collab/yjs-record-incarnation'
-import { YjsSyncService } from '../../src/collab/yjs-sync-service'
+import { EventBus } from '../../src/integration/events/event-bus'
+import type { Request } from 'express'
+import { PostgresYjsDocumentStore, type YjsDocumentLease } from '../../src/collab/yjs-document-store'
+import { getYjsRecordOwner } from '../../src/collab/yjs-record-incarnation'
+import { YjsSyncService, YjsDocHeldElsewhereError } from '../../src/collab/yjs-sync-service'
+import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
+import { RecordWriteService, type RecordPatchInput } from '../../src/multitable/record-write-service'
+import { deriveCapabilities } from '../../src/multitable/sheet-capabilities'
 import { createYjsInvalidator } from '../../src/collab/yjs-invalidation'
-import { getYjsInvalidatorForRoutes, setYjsInvalidatorForRoutes } from '../../src/routes/univer-meta'
+import { createRecordWriteHelpers, getYjsInvalidatorForRoutes, setYjsInvalidatorForRoutes } from '../../src/routes/univer-meta'
 
 type Scope = { tenantId: string; projectNo: string; actor: string }
 type Preview = { challengeId: string; verificationCode: string }
@@ -15,191 +20,213 @@ type Service = {
   confirm(input: Scope & Preview): Promise<unknown>
 }
 
+const query = (statement: string, values: unknown[]) => poolManager.get().query(statement, values)
+
+async function counts(id: string) {
+  const result = await query(`SELECT (SELECT count(*)::int FROM meta_record_yjs_states WHERE record_id=$1) AS states,
+    (SELECT count(*)::int FROM meta_record_yjs_updates WHERE record_id=$1) AS updates`, [id])
+  return result.rows[0]
+}
+
+async function currentLease(recordId: string): Promise<YjsDocumentLease> {
+  const { rows } = await query('SELECT epoch, owner_instance, claim_token, record_binding FROM meta_record_yjs_control WHERE record_id=$1', [recordId])
+  expect(rows).toHaveLength(1)
+  expect(typeof rows[0].record_binding).toBe('string')
+  return { recordId, epoch: rows[0].epoch, owner: rows[0].owner_instance, claim: rows[0].claim_token,
+    incarnation: rows[0].record_binding === 'legacy' ? null : rows[0].record_binding }
+}
+
+function replica() { return new YjsSyncService(new PostgresYjsDocumentStore(db)) }
+
+async function storedUpdate(id: string, service?: YjsSyncService) {
+  await vi.waitFor(async () => {
+    expect(await counts(id)).toEqual({ states: 1, updates: 1 })
+    if (service) {
+      const { rows } = await query('SELECT written_seq FROM meta_record_yjs_control WHERE record_id=$1', [id])
+      expect(service.writeMark(id)?.ackedSeq).toBe(Number(rows[0].written_seq))
+    }
+  }, { timeout: 5_000 })
+}
+
 export async function checkRelatedBatchEditYjs(sourceId: string, recordId: string, fieldId: string, patch: () => Promise<void>) {
-  const query = poolManager.get().query.bind(poolManager.get())
-  const readRecord = async (id: string) =>
-    (await query('SELECT data FROM meta_records WHERE id=$1', [id])).rows[0]?.data ?? null
-  const restReplica = new YjsSyncService(new YjsPersistenceAdapter(db), readRecord)
-  const persistence = new YjsPersistenceAdapter(db)
-  const editingReplica = new YjsSyncService(persistence, readRecord)
-  const coldReplica = new YjsSyncService(new YjsPersistenceAdapter(db), readRecord)
-  const invalidate = createYjsInvalidator({
-    syncService: restReplica,
-    bridge: { cancelPending: vi.fn() },
-    adapter: { notifyInvalidated: vi.fn() },
-  })
+  const rest = replica()
+  const editor = replica()
+  const cold = replica()
+  const invalidate = createYjsInvalidator({ syncService: rest, bridge: { cancelPending: vi.fn() }, adapter: { notifyInvalidated: vi.fn() } })
   const previous = getYjsInvalidatorForRoutes()
   let saved = false
   try {
-    await restReplica.getOrCreateDoc(recordId)
-    setYjsInvalidatorForRoutes(async (recordIds, owners) => {
-      await invalidate(recordIds, owners)
-      if (!recordIds.includes(sourceId) || !recordIds.includes(recordId)) return
-
-      // The batch already committed. A second replica saves a snapshot and then an incremental
-      // edit before the REST replica finishes processing the dependent lookup.
-      const doc = await editingReplica.getOrCreateDoc(recordId)
-      const notes = doc.getMap<Y.Text>('fields').get(fieldId)
-      if (!notes) throw new Error('The new document did not load the edited note')
-      expect.soft(notes.toString()).toBe('dependent REST edit')
-      // Persist explicitly so both writes complete before the related invalidation runs.
-      doc.transact(() => notes.insert(notes.length, ' + snapshot edit'), 'persistence')
-      await persistence.storeSnapshot(recordId, doc)
-      const snapshotVector = Y.encodeStateVector(doc)
-      doc.transact(() => notes.insert(notes.length, ' + incremental edit'), 'persistence')
-      await persistence.storeUpdate(recordId, Y.encodeStateAsUpdate(doc, snapshotVector), getYjsRecordOwner(doc))
+    const before = await rest.getOrCreateDoc(recordId)
+    const old = getYjsRecordOwner(before)!
+    setYjsInvalidatorForRoutes(async (ids, owners) => {
+      await invalidate(ids, owners)
+      if (!ids.includes(sourceId) || !ids.includes(recordId) || saved) return
+      const first = await editor.getOrCreateDoc(recordId)
+      const notes = first.getMap<Y.Text>('fields').get(fieldId)!
+      expect(notes.toString()).toBe('dependent REST edit')
+      notes.insert(notes.length, ' + snapshot edit')
+      await storedUpdate(recordId, editor)
+      expect(await editor.releaseDoc(recordId)).toBe('released')
+      const active = await editor.getOrCreateDoc(recordId)
+      const text = active.getMap<Y.Text>('fields').get(fieldId)!
+      text.insert(text.length, ' + incremental edit')
+      await storedUpdate(recordId, editor)
+      const lease = await currentLease(recordId)
+      await editor.invalidateDocs([recordId], [old])
+      expect(await currentLease(recordId)).toEqual(lease)
+      expect(await counts(recordId)).toEqual({ states: 1, updates: 1 })
+      await expect(cold.getOrCreateDoc(recordId)).rejects.toBeInstanceOf(YjsDocHeldElsewhereError)
+      expect(cold.getDoc(recordId)).toBeUndefined()
+      expect(await editor.releaseDoc(recordId)).toBe('released')
+      expect(await counts(recordId)).toEqual({ states: 1, updates: 0 })
+      expect((await cold.getOrCreateDoc(recordId)).getMap('fields').get(fieldId)?.toString())
+        .toBe('dependent REST edit + snapshot edit + incremental edit')
       saved = true
     })
     await patch()
     expect(saved).toBe(true)
-    const { rows } = await query(
-      `SELECT (SELECT count(*)::int FROM meta_record_yjs_states WHERE record_id=$1) AS states,
-              (SELECT count(*)::int FROM meta_record_yjs_updates WHERE record_id=$1) AS updates`, [recordId],
-    )
-    expect.soft(rows[0]).toEqual({ states: 1, updates: 1 })
-    const reopened = await coldReplica.getOrCreateDoc(recordId)
-    expect(reopened.getMap('fields').get(fieldId)?.toString()).toBe('dependent REST edit + snapshot edit + incremental edit')
   } finally {
     setYjsInvalidatorForRoutes(previous)
-    await restReplica.destroy()
-    await editingReplica.destroy()
-    await coldReplica.destroy()
+    await Promise.all([rest.destroy(), editor.destroy(), cold.destroy()])
   }
 }
 
 export async function checkProjectDeleteYjs(
-  scope: Scope, service: Service, targetId: string, controlId: string, controlSheetId: string,
+  scope: Scope, service: Service, targetId: string, controlId: string, controlSheetId: string, controlField: string,
   recreate: () => Promise<{ sheetId: string; fields: { notes: string } }>,
   recycleAndRestore: (recordId: string) => Promise<void>,
   patch: (sheetId: string, recordId: string, fieldId: string, value: string) => Promise<void>,
   bulkPatch: (sheetId: string, recordId: string, fieldId: string, value: string) => Promise<void>,
 ) {
-  const query = poolManager.get().query.bind(poolManager.get())
-  const persistence = new YjsPersistenceAdapter(db)
-  const readRecord = async (id: string) =>
-    (await query('SELECT data FROM meta_records WHERE id=$1', [id])).rows[0]?.data ?? null
-  // Independent caches simulate a browser's worker holding a document across a deletion from another worker.
-  const first = new YjsSyncService(persistence)
-  const second = new YjsSyncService(new YjsPersistenceAdapter(db), readRecord)
-  const retrying = new YjsSyncService(persistence)
-  const restWorker = new YjsSyncService(persistence, readRecord)
-  const coldWorker = new YjsSyncService(new YjsPersistenceAdapter(db), readRecord)
+  const store = new PostgresYjsDocumentStore(db)
+  const first = new YjsSyncService(store)
+  const control = replica()
+  const replacement = replica()
+  const cold = replica()
+  const previous = getYjsInvalidatorForRoutes()
   const retired = vi.fn()
   first.setRetiredListener(retired)
-  const seed = new Y.Doc()
-  const control = new Y.Doc()
-  const fresh = new Y.Doc()
-  const counts = async (id: string) => (await query(
-    `SELECT (SELECT count(*)::int FROM meta_record_yjs_states WHERE record_id=$1) AS states,
-            (SELECT count(*)::int FROM meta_record_yjs_updates WHERE record_id=$1) AS updates`, [id],
-  )).rows[0]
+  const pool = poolManager.get()
+  const permissions = ['multitable:read', 'multitable:write']
+  const helpers = createRecordWriteHelpers({ user: { id: scope.actor, perms: permissions } } as unknown as Request, pool)
+  const writer = new RecordWriteService(pool, new EventBus(), helpers)
+  const fieldRows = await query('SELECT id,name,type,property,"order" FROM meta_fields WHERE sheet_id=$1 AND id=$2', [controlSheetId, controlField])
+  expect(fieldRows.rows).toHaveLength(1)
+  const fields = fieldRows.rows as RecordPatchInput['fields']
+  const bridge = new YjsRecordBridge(control, writer, async (id, patchValues, actorId) => ({
+    sheetId: controlSheetId, actorId, source: 'yjs-bridge',
+    changesByRecord: new Map([[id, Object.entries(patchValues).map(([fieldId, value]) => ({ fieldId, value }))]]),
+    fields, visiblePropertyFields: fields, visiblePropertyFieldIds: new Set([controlField]), attachmentFields: [],
+    fieldById: new Map([[controlField, { type: fields[0].type, readOnly: false, hidden: false }]]),
+    capabilities: deriveCapabilities(permissions, false), access: { userId: actorId, permissions, isAdminRole: false },
+  }), { mergeWindowMs: 60_000, maxDelayMs: 60_000 }, () => scope.actor)
   try {
-    seed.getText('field').insert(0, 'old project')
-    control.getText('field').insert(0, 'other project')
-    for (const [id, doc] of [[targetId, seed], [controlId, control]] as const) {
-      await persistence.storeSnapshot(id, doc)
-      await persistence.storeUpdate(id, Y.encodeStateAsUpdate(doc))
-    }
+    const other = await control.getOrCreateDoc(controlId)
+    bridge.observe(controlId, other)
+    other.transact(() => other.getMap('fields').set(controlField, new Y.Text('other project')), 'control-editor')
+    // Take the write mark after the store has acknowledged this edit.
+    await storedUpdate(controlId, control)
+    await bridge.drain()
+    await vi.waitFor(async () => {
+      expect((await query('SELECT data ->> $2::text AS value FROM meta_records WHERE id=$1', [controlId, controlField])).rows[0]?.value)
+        .toBe('other project')
+      const { rows } = await query('SELECT written_seq = confirmed_seq AS clean FROM meta_record_yjs_control WHERE record_id=$1', [controlId])
+      expect(rows[0]?.clean).toBe(true)
+    }, { timeout: 5_000 })
+    const oldControlOwner = getYjsRecordOwner(other)
+    other.getText('unconfirmed').insert(0, 'only in the document')
+    await vi.waitFor(async () => {
+      const { rows } = await query('SELECT written_seq > confirmed_seq AS dirty FROM meta_record_yjs_control WHERE record_id=$1', [controlId])
+      expect(rows[0]?.dirty).toBe(true)
+    })
+    expect(await counts(controlId)).toEqual({ states: 1, updates: 2 })
     const old = await first.getOrCreateDoc(targetId)
-    const otherOld = await second.getOrCreateDoc(targetId)
-    const staleCache = await restWorker.getOrCreateDoc(targetId)
-    expect(old.getText('field').toString()).toBe('old project')
-    await retrying.getOrCreateDoc(targetId)
-    const failOnce = vi.spyOn(persistence, 'purgeRecords').mockRejectedValueOnce(new Error('synthetic transient persistence failure'))
-    try {
-      await expect(retrying.invalidateDocs([targetId])).rejects.toThrow('synthetic transient persistence failure')
-    } finally {
-      failOnce.mockRestore()
-    }
+    old.getText('field').insert(0, 'old project')
+    await storedUpdate(targetId)
+    const stale = await currentLease(targetId)
+    const bytes = Y.encodeStateAsUpdate(old)
+    const staleVector = Y.encodeStateVector(old)
+    const owner = getYjsRecordOwner(old)!
     const plan = await service.preview(scope)
     await service.confirm({ ...scope, ...plan })
     expect(await counts(targetId)).toEqual({ states: 0, updates: 0 })
-    expect(await counts(controlId)).toEqual({ states: 1, updates: 1 })
-    await first.releaseDoc(targetId)
-    expect(retired).toHaveBeenCalledWith(targetId)
-    expect(await counts(targetId)).toEqual({ states: 0, updates: 0 })
-
-    const { sheetId, fields } = await recreate()
-    expect(sheetId).not.toBe(controlSheetId)
-    await query('INSERT INTO meta_records (id, sheet_id, data) VALUES ($1,$2,$3)', [targetId, sheetId, {}])
-    fresh.getText('field').insert(0, 'replacement')
-    fresh.getMap('fields').set(fields.notes, new Y.Text('previous replacement note'))
-    await persistence.storeSnapshot(targetId, fresh)
-    await persistence.storeUpdate(targetId, Y.encodeStateAsUpdate(fresh))
-    await expect(persistence.storeUpdate(targetId, Y.encodeStateAsUpdate(otherOld), getYjsRecordOwner(otherOld)))
-      .rejects.toBeInstanceOf(YjsRecordRetiredError)
-    // Compaction of the old document must neither replace the new snapshot nor delete its update.
-    await second.releaseDoc(targetId)
+    expect(await counts(controlId)).toEqual({ states: 1, updates: 2 })
+    expect(await first.isCurrentDocument(targetId, old)).toBe(false)
+    expect(retired.mock.calls).toEqual([[targetId]])
+    // X14: even before a successor claims, a deleted target accepts no bytes.
+    expect.soft(await store.appendUpdate(stale, bytes)).toBeNull()
+    expect.soft(await counts(targetId)).toEqual({ states: 0, updates: 0 })
+    const rebuilt = await recreate()
+    expect(rebuilt.sheetId).not.toBe(controlSheetId)
+    await query('INSERT INTO meta_records (id, sheet_id, data) VALUES ($1,$2,$3)', [targetId, rebuilt.sheetId, { [rebuilt.fields.notes]: 'replacement' }])
+    const fresh = await replacement.getOrCreateDoc(targetId)
+    expect(getYjsRecordOwner(fresh)).not.toEqual(owner)
+    expect(fresh.getMap('fields').get(rebuilt.fields.notes)?.toString()).toBe('replacement')
+    fresh.getText('field').insert(0, 'new-generation edit')
+    await storedUpdate(targetId)
+    expect(await store.appendUpdate(stale, bytes)).toBeNull()
+    expect(await store.release(stale, { state: bytes, stateVector: staleVector, quietSeq: 2 })).toBe('stale')
+    await replacement.invalidateDocs([targetId], [owner])
+    expect(replacement.getDoc(targetId)).toBe(fresh)
     expect(await counts(targetId)).toEqual({ states: 1, updates: 1 })
-    // The business row is still empty. Reconnecting the quarantined replica must preserve
-    // the new generation's persisted edit, including its incremental update.
-    const [retryA, retryB] = await Promise.all([retrying.getOrCreateDoc(targetId), retrying.getOrCreateDoc(targetId)])
-    expect(retryA).toBe(retryB)
-    expect(retryA.getText('field').toString()).toBe('replacement')
-    expect(await counts(targetId)).toEqual({ states: 1, updates: 1 })
-    const reopened = await first.getOrCreateDoc(targetId)
-    expect(reopened).not.toBe(otherOld)
-    expect(reopened.getText('field').toString()).toBe('replacement')
-    const retained = await second.getOrCreateDoc(controlId)
-    expect(retained.getText('field').toString()).toBe('other project')
-    await recycleAndRestore(controlId)
-    const restored = await second.getOrCreateDoc(controlId)
-    expect(restored).not.toBe(retained)
-    expect(getYjsRecordOwner(restored)).not.toEqual(getYjsRecordOwner(retained))
-    expect(restored.getText('field').toString()).toBe('other project')
-    expect(await counts(controlId)).toEqual({ states: 1, updates: 1 })
-
-    await first.releaseDoc(targetId)
-    await retrying.releaseDoc(targetId)
-    await persistence.storeUpdate(targetId, Y.encodeStateAsUpdate(fresh))
-    const secondBeforeRest = await second.getOrCreateDoc(targetId)
-    expect(secondBeforeRest.getMap('fields').get(fields.notes)?.toString()).toBe('previous replacement note')
-    expect(restWorker.getDoc(targetId)).toBe(staleCache)
-    const previous = getYjsInvalidatorForRoutes()
-    const invalidate = createYjsInvalidator({
-      syncService: restWorker,
-      bridge: { cancelPending: vi.fn() },
-      adapter: { notifyInvalidated: vi.fn() },
+    // Pause an actual bridge patch before the business transaction. It already carries the
+    // old document's lease and physical owner when the same record id is restored.
+    const patchRecords = writer.patchRecords.bind(writer)
+    let resume!: () => void
+    const gate = new Promise<void>(resolve => { resume = resolve })
+    const pending = vi.spyOn(writer, 'patchRecords').mockImplementationOnce(async input => {
+      await gate
+      return patchRecords(input)
     })
-    setYjsInvalidatorForRoutes(invalidate)
+    const refused = vi.fn()
+    bridge.setRefusalHandler(refused)
     try {
-      await patch(sheetId, targetId, fields.notes, 'committed replacement edit')
-      const edited = await restWorker.getOrCreateDoc(targetId)
-      expect(edited.getMap('fields').get(fields.notes)?.toString()).toBe('committed replacement edit')
-      const reopenedOnSecond = await second.getOrCreateDoc(targetId)
-      expect.soft(reopenedOnSecond).not.toBe(secondBeforeRest)
-      expect.soft(reopenedOnSecond.getMap('fields').get(fields.notes)?.toString()).toBe('committed replacement edit')
-      expect(await counts(targetId)).toEqual({ states: 0, updates: 0 })
-
-      // On the next REST edit B releases its old document after commit, before A's post-commit
-      // invalidator runs. C opens cold in the same window, so local notifications cannot mask a race.
-      let countsAfterRelease: { states: number; updates: number } | undefined
-      let coldValue: string | undefined
-      setYjsInvalidatorForRoutes(async (recordIds, owners) => {
-        await second.releaseDoc(targetId)
-        countsAfterRelease = await counts(targetId)
-        const cold = await coldWorker.getOrCreateDoc(targetId)
-        coldValue = cold.getMap('fields').get(fields.notes)?.toString()
-        await coldWorker.releaseDoc(targetId)
-        await invalidate(recordIds, owners)
-      })
-      await bulkPatch(sheetId, targetId, fields.notes, 'latest replacement edit')
-      expect.soft(countsAfterRelease).toEqual({ states: 0, updates: 0 })
-      expect.soft(coldValue).toBe('latest replacement edit')
-      // A's delayed invalidation may evict the old document but must preserve C's new snapshot.
-      expect(await counts(targetId)).toEqual({ states: 1, updates: 0 })
-      const latestOnRest = await restWorker.getOrCreateDoc(targetId)
-      expect(latestOnRest.getMap('fields').get(fields.notes)?.toString()).toBe('latest replacement edit')
+      other.transact(() => other.getMap('fields').set(controlField, new Y.Text('late old edit')), 'control-editor')
+      void bridge.drain()
+      await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(1))
+      await recycleAndRestore(controlId)
+      const restored = await control.getOrCreateDoc(controlId)
+      expect(restored).not.toBe(other)
+      expect(getYjsRecordOwner(restored)).not.toEqual(oldControlOwner)
+      expect(restored.getMap('fields').get(controlField)?.toString()).toBe('other project')
+      expect(restored.getText('unconfirmed').toString()).toBe('')
+      resume()
+      await bridge.drain()
+      expect(refused).toHaveBeenCalledWith(controlId, expect.objectContaining({ name: 'YjsDocumentNotCurrentError' }), oldControlOwner)
+      const value = await query('SELECT data ->> $2::text AS value FROM meta_records WHERE id=$1', [controlId, controlField])
+      expect(value.rows[0]?.value).toBe('other project')
     } finally {
-      setYjsInvalidatorForRoutes(previous)
+      resume()
+      await bridge.drain()
+      pending.mockRestore()
     }
-    expect(await counts(controlId)).toEqual({ states: 1, updates: 1 })
+    expect(await counts(controlId)).toEqual({ states: 1, updates: 0 })
+
+    const invalidate = createYjsInvalidator({ syncService: replacement, bridge: { cancelPending: vi.fn() }, adapter: { notifyInvalidated: vi.fn() } })
+    setYjsInvalidatorForRoutes(invalidate)
+    await patch(rebuilt.sheetId, targetId, rebuilt.fields.notes, 'committed replacement edit')
+    const edited = await replacement.getOrCreateDoc(targetId)
+    expect(edited).not.toBe(fresh)
+    expect(edited.getMap('fields').get(rebuilt.fields.notes)?.toString()).toBe('committed replacement edit')
+    let saved = false
+    setYjsInvalidatorForRoutes(async (ids, owners) => {
+      await replacement.releaseDoc(targetId)
+      expect.soft(await counts(targetId)).toEqual({ states: 0, updates: 0 })
+      const latest = await cold.getOrCreateDoc(targetId)
+      expect(latest.getMap('fields').get(rebuilt.fields.notes)?.toString()).toBe('latest replacement edit')
+      latest.getText('field').insert(0, 'cold incremental')
+      await storedUpdate(targetId)
+      await invalidate(ids, owners)
+      expect(await counts(targetId)).toEqual({ states: 1, updates: 1 })
+      expect(cold.getDoc(targetId)).toBe(latest)
+      saved = true
+    })
+    await bulkPatch(rebuilt.sheetId, targetId, rebuilt.fields.notes, 'latest replacement edit')
+    expect(saved).toBe(true)
+    expect(await counts(controlId)).toEqual({ states: 1, updates: 0 })
   } finally {
-    await first.destroy()
-    await second.destroy()
-    await retrying.destroy()
-    await restWorker.destroy()
-    await coldWorker.destroy()
-    for (const doc of [seed, control, fresh]) doc.destroy()
+    setYjsInvalidatorForRoutes(previous)
+    bridge.destroy()
+    await Promise.all([first.destroy(), control.destroy(), replacement.destroy(), cold.destroy()])
   }
 }

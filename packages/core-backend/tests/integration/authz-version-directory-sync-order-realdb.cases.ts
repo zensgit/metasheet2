@@ -22,7 +22,8 @@
  *          mocked, by the registering file): a barrier connection holds LOCK TABLE user_external_identities IN
  *          SHARE ROW EXCLUSIVE MODE, so the run parks at its own identical LOCK right after the inventory and
  *          before the projection; the projected member's and the admin's version rows are held by the run;
- *          #6924's exception writer is observed waiting on the run at a version-row statement; on release both
+ *          #6924's exception writer is observed waiting on the run at a user key, ahead of any version-row
+ *          statement (both declare their users first); on release both
  *          commit — no 40P01 — the member row is gone and the grant landed.
  *
  * Witnessed reds (evidence y5a-r2, real PG14):
@@ -45,6 +46,7 @@ import { Pool, type PoolClient } from 'pg'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { writeLegacyAuthorizationException } from '../../src/admin/authorization-exception-compat'
+import { deriveUserAccessLockKey, USER_ACCESS_LOCK_NAMESPACE, USER_BATCH_NAMESPACE } from '../../src/auth/user-access-lock'
 import {
   DirectoryConflictError,
   __directorySyncInternalsForTests,
@@ -274,7 +276,11 @@ export function defineAuthzVersionDirectorySyncOrderRealDbCases(dingtalk?: Direc
       await sync.query('ROLLBACK')
     })
 
-    test('DS-03 through the REAL syncDirectoryIntegration: parked after its inventory, the run holds the projected member\'s row; the exception writer waits on the run at a version row, then both commit — no 40P01', async () => {
+    // With the
+    // declaration as the first lock of both, the run declared the admin and the projected member, so
+    // the exception writer, which declares the same two, waits on the run at the first of those user
+    // keys, before it takes any version row. The run still holds both version rows; both still commit.
+    test('DS-03 through the REAL syncDirectoryIntegration: parked after its inventory, the run holds the projected member\'s row; the exception writer waits on the run at a user key, before any version row, then both commit — no 40P01', async () => {
       if (!dingtalk) throw new Error('DS-03 needs the DingTalk client stub from the registering file')
       const f = await fixture('ds03')
       // The group the fixture made carries a marker for a random integration; DS-03 lets the real run create its own.
@@ -314,9 +320,49 @@ export function defineAuthzVersionDirectorySyncOrderRealDbCases(dingtalk?: Direc
         // Parked after the inventory: T's row is held by the run (a NOWAIT probe answers 55P03).
         expect(await versionRowState(f.T)).toBe('held')
         expect(await versionRowState(f.A)).toBe('held')
-        // #6924's exception writer: actor A grants T — its one sorted bump waits on the run, at a version row.
+        // #6924's exception writer: actor A grants T. Its first lock is its declaration: T, which it
+        // writes, exclusive, and A, whose authority it reads, shared, in key order. The run holds
+        // both keys, so the writer waits on the run there.
         const writer = settle(() => writeLegacyAuthorizationException({ actorId: f.A, userId: f.T, action: { kind: 'direct.grant', code: f.perm } }))
-        await waitForBlocked(runPid, new RegExp(SUBJECT_AUTHORIZATION_VERSIONS_TABLE))
+        const writerPid = await waitForBlocked(runPid, /pg_advisory_xact_lock(_shared)?\(\$1::int4, \$2::int4\)/)
+        // Advisory locks by their keys: a lock on two int4 keys shows them as classid and objid
+        // (unsigned) with objsubid 2.
+        const advisoryOf = async (pid: number) =>
+          (await inspector.query(
+            `SELECT l.classid::int8 AS classid, l.objid::int8 AS objid, l.objsubid::int AS objsubid, l.mode, l.granted
+               FROM pg_locks l WHERE l.pid = $1 AND l.locktype = 'advisory'
+              ORDER BY l.granted, l.objsubid, l.classid, l.objid`,
+            [pid],
+          )).rows.map((l) => ({ classid: Number(l.classid), objid: Number(l.objid), objsubid: Number(l.objsubid), mode: String(l.mode), granted: l.granted === true }))
+        const unsigned = (value: number) => value >>> 0
+        const keyOf = { T: deriveUserAccessLockKey(f.T), A: deriveUserAccessLockKey(f.A) }
+        expect(keyOf.T).not.toBe(keyOf.A)
+        // The run holds both user keys, exclusive.
+        const runUserKeys = (await advisoryOf(runPid))
+          .filter((l) => l.granted && l.objsubid === 2 && l.classid === unsigned(USER_ACCESS_LOCK_NAMESPACE) && l.mode === 'ExclusiveLock')
+          .map((l) => l.objid)
+        expect(runUserKeys).toEqual(expect.arrayContaining([unsigned(keyOf.T), unsigned(keyOf.A)]))
+        // The writer: the shared gate of batch writers, granted, and exactly one user key, not
+        // granted: the first of its two in key order, in the mode it declared it (T exclusive, A
+        // shared). No other advisory lock at all.
+        const writerAdvisory = await advisoryOf(writerPid)
+        expect(writerAdvisory.filter((l) => l.granted)).toEqual([
+          { classid: unsigned(USER_BATCH_NAMESPACE), objid: 0, objsubid: 2, mode: 'ShareLock', granted: true },
+        ])
+        const first = keyOf.T < keyOf.A ? { key: keyOf.T, mode: 'ExclusiveLock' } : { key: keyOf.A, mode: 'ShareLock' }
+        expect(writerAdvisory.filter((l) => !l.granted)).toEqual([
+          { classid: unsigned(USER_ACCESS_LOCK_NAMESPACE), objid: unsigned(first.key), objsubid: 2, mode: first.mode, granted: false },
+        ])
+        // Before any version row: the writer holds no lock on any ordinary table, and both version
+        // rows are still the run's.
+        const writerTables = (await inspector.query(
+          `SELECT c.relname, l.mode FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+            WHERE l.pid = $1 AND l.locktype = 'relation' AND c.relkind = 'r' ORDER BY c.relname, l.mode`,
+          [writerPid],
+        )).rows
+        expect(writerTables).toEqual([])
+        expect(await versionRowState(f.T)).toBe('held')
+        expect(await versionRowState(f.A)).toBe('held')
         await barrier.query('ROLLBACK')
         barrierOpen = false
         const [runSide, writerSide] = await Promise.all([run, writer])

@@ -162,7 +162,7 @@ describe('platform role command using the real default entry and shared writers'
   it('uses frozen exact plan, parent before full R3/R5 and separate membership timeout', async () => {
     expect(await assignPlatformUserRoleCommand(input)).toEqual({ affectedUserIds: ['target'], rowCount: 1, delegatedAdminScopeCleanup: [] })
     const plan = mocks.entry.mock.calls[0][0] as AuthorizationInputPlan
-    expect(plan).toEqual({ intent: 'GRANT_ROLE', roleIds: ['crm_user'], userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'], witness: { userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'] } })
+    expect(plan).toEqual({ intent: 'GRANT_ROLE', roleIds: ['crm_user'], userIds: ['target'], admissionUserIds: ['target'], witness: { userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'] } })
     for (const value of [plan, plan.roleIds, plan.userIds, plan.admissionUserIds, plan.witness, plan.witness?.userIds, plan.witness?.admissionUserIds]) expect(Object.isFrozen(value)).toBe(true)
     const calls = mocks.query.mock.calls
     const parent = calls.findIndex(([sql]) => sql === 'SELECT id::text AS id FROM roles WHERE id = $1::text FOR SHARE')

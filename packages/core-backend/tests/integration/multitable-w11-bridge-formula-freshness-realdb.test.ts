@@ -32,18 +32,23 @@
  * Runs only with DATABASE_URL (sentinel fails-not-skips in CI per the suite convention).
  */
 import { EventEmitter } from 'events'
-import type { Request } from 'express'
+import express, { type Express, type Request } from 'express'
+import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, test, vi, type MockInstance } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { eventBus } from '../../src/integration/events/event-bus'
-import { YjsSyncService } from '../../src/collab/yjs-sync-service'
+import { EventBus, eventBus } from '../../src/integration/events/event-bus'
+import { createPostgresDocumentFixture } from '../helpers/yjs-postgres-document'
+import { getYjsRecordOwner, YjsRecordRetiredError, type YjsRecordIncarnation } from '../../src/collab/yjs-record-incarnation'
 import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
+import { createYjsCatchUp } from '../../src/collab/yjs-catch-up'
 import { RecordWriteService, type RecordPatchInput, type RecordWriteHelpers } from '../../src/multitable/record-write-service'
 import { resolveSheetCapabilitiesForUser, ensureRecordWriteAllowed } from '../../src/multitable/sheet-capabilities'
 import { isFieldAlwaysReadOnly } from '../../src/multitable/permission-derivation'
 import { loadSheetMemberUserIdSet } from '../../src/multitable/permission-service'
-import { recalculateFormulaFieldsForActor } from '../../src/routes/univer-meta'
+import { recalculateFormulaFieldsForActor, univerMetaRouter } from '../../src/routes/univer-meta'
+import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
+import { setMergeableWriteProbe } from '../../src/multitable/mergeable-write-probe'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 const q = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
@@ -183,18 +188,19 @@ async function recordVersion(recordId: string): Promise<number> {
   return Number((r.rows[0] as { version: number }).version)
 }
 
+/**
+ * The longest a record write made from one edit is waited for before the case goes on to its
+ * assertions. Two of them fit into the time a case has.
+ */
+const FLUSH_SETTLE_LIMIT_MS = 12_000
+
 /** Drive one Y.Doc field edit through the REAL bridge -> RecordWriteService.patchRecords spine. */
 async function driveFlush(recordId: string, actorId: string, patch: Record<string, unknown>): Promise<YjsRecordBridge> {
   const pool = poolManager.get()
   const eb = new EventEmitter() as never
   const helpers = buildBridgeHelpers()
   const recordWriteService = new RecordWriteService(pool as never, eb, helpers)
-  const persistence = { loadDoc: async () => null, storeUpdate: async () => {}, storeSnapshot: async () => {}, destroy: async () => {} }
-  const recordSeed = async (rid: string): Promise<Record<string, unknown> | null> => {
-    const res = await q('SELECT data FROM meta_records WHERE id = $1', [rid])
-    return (res.rows[0]?.data as Record<string, unknown>) ?? null
-  }
-  const svc = new YjsSyncService(persistence as never, recordSeed)
+  const { service: svc, close: closeDocument } = await createPostgresDocumentFixture(recordId)
   const socketId = `socket_${recordId}_${Math.random().toString(36).slice(2, 8)}`
   const bridge = new YjsRecordBridge(
     svc as never,
@@ -210,10 +216,16 @@ async function driveFlush(recordId: string, actorId: string, patch: Record<strin
     doc.transact(() => {
       for (const [key, value] of Object.entries(patch)) fields.set(key, value)
     }, socketId)
-    await new Promise((r) => setTimeout(r, 400))
+    // Until the record write made from this edit has ended, one way or the other. How long that
+    // takes depends on the database and on what else runs against it, so it is waited for and not
+    // guessed: a write that is still on its way after a fixed pause would look like no write at all.
+    const deadline = Date.now() + FLUSH_SETTLE_LIMIT_MS
+    while (bridge.getMetrics().flushSuccessCount + bridge.getMetrics().flushFailureCount === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25))
+    }
   } finally {
     bridge.unobserve(recordId)
-    await svc.destroy()
+    await closeDocument()
   }
   return bridge
 }
@@ -367,5 +379,478 @@ describeIfDatabase('W1-1 LOCK-F golden matrix — Yjs bridge formula recompute (
     // The named residual: REL's formula-over-lookup stays stale on the bridge path (flips only
     // when the cross-record fan-out follow-up slice lands).
     expect(await readField(REC_G9_REL, REL, REL_FORMULA)).toBe(100)
+  })
+
+  // A record write of the bridge that finds the record written by an automation in between. The
+  // write service reads what advanced the version under the row lock of the record; that read has
+  // no other real-database case. The catch-up is attached by hand, whatever its switch says.
+  test('an automation updated another field after the document was opened: the collab edit still lands, the record holds both, and the value of the automation is taken into the document', async () => {
+    const REC = `rec_w11bf_merge_${TS}`
+    await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1,$2,$3::jsonb,1)', [REC, MS, JSON.stringify({ [FLD_NOISE]: 'before', [FLD_G9_TARGET]: 1 })])
+    const pool = poolManager.get()
+    const recordWriteService = new RecordWriteService(pool as never, new EventEmitter() as never, buildBridgeHelpers())
+    const { service: svc, close: closeDocument } = await createPostgresDocumentFixture(REC)
+    const socketId = `socket_${REC}`
+    const bridge = new YjsRecordBridge(
+      svc as never,
+      recordWriteService,
+      makeGetWriteInput(),
+      { mergeWindowMs: 30, maxDelayMs: 100 },
+      (sid: string) => (sid === socketId ? WRITER_ID : 'unknown'),
+    )
+    const relayed: Uint8Array[] = []
+    bridge.setCatchUp(createYjsCatchUp({ sync: svc, bridge, adapter: { relayServerUpdate: (_recordId, update) => { relayed.push(update) } } }))
+    try {
+      const doc = await svc.getOrCreateDoc(REC)
+      bridge.observe(REC, doc)
+      // The automation: the record moves to its next version and leaves its revision, in one statement.
+      await q(
+        `WITH moved AS (
+           UPDATE meta_records SET data = data || $2::jsonb, version = version + 1 WHERE id = $1 RETURNING version
+         )
+         INSERT INTO meta_record_revisions (sheet_id, record_id, version, action, source, changed_field_ids)
+         SELECT $3, $1, version, 'update', 'automation', $4::text[] FROM moved`,
+        [REC, JSON.stringify({ [FLD_G9_TARGET]: 5 }), MS, [FLD_G9_TARGET]],
+      )
+      expect(await recordVersion(REC)).toBe(2)
+      // The editor changes another field on the document that still stands on version 1.
+      doc.transact(() => { doc.getMap('fields').set(FLD_NOISE, 'after') }, socketId)
+      const deadline = Date.now() + 10_000
+      while (bridge.getMetrics().flushSuccessCount + bridge.getMetrics().flushFailureCount === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      expect(bridge.getMetrics()).toMatchObject({ flushSuccessCount: 1, flushFailureCount: 0 })
+      expect(await readField(REC, MS, FLD_NOISE)).toBe('after')
+      expect(await readField(REC, MS, FLD_G9_TARGET)).toBe(5)
+      expect(await recordVersion(REC)).toBe(3)
+      expect(await revisionCount(REC)).toBe(2)
+      // The document took the value of the automation in, and it was handed on for the subscribers.
+      expect(doc.getMap('fields').get(FLD_G9_TARGET)).toBe(5)
+      expect(relayed).toHaveLength(1)
+      // The next write of the editor expects the version its own write left, and lands.
+      doc.transact(() => { doc.getMap('fields').set(FLD_NOISE, 'after again') }, socketId)
+      const second = Date.now() + 10_000
+      while (bridge.getMetrics().flushSuccessCount + bridge.getMetrics().flushFailureCount < 2 && Date.now() < second) {
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      expect(bridge.getMetrics()).toMatchObject({ flushSuccessCount: 2, flushFailureCount: 0 })
+      expect(await recordVersion(REC)).toBe(4)
+    } finally {
+      bridge.unobserve(REC)
+      await closeDocument()
+    }
+  })
+
+  test('somebody wrote the record the ordinary way after the document was opened: the collab edit is given up and the record keeps what that write left', async () => {
+    const REC = `rec_w11bf_refuse_${TS}`
+    await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1,$2,$3::jsonb,1)', [REC, MS, JSON.stringify({ [FLD_NOISE]: 'before', [FLD_G9_TARGET]: 1 })])
+    const pool = poolManager.get()
+    const recordWriteService = new RecordWriteService(pool as never, new EventEmitter() as never, buildBridgeHelpers())
+    const { service: svc, close: closeDocument } = await createPostgresDocumentFixture(REC)
+    const socketId = `socket_${REC}`
+    const bridge = new YjsRecordBridge(svc as never, recordWriteService, makeGetWriteInput(), { mergeWindowMs: 30, maxDelayMs: 100 }, (sid: string) => (sid === socketId ? WRITER_ID : 'unknown'))
+    bridge.setCatchUp(createYjsCatchUp({ sync: svc, bridge, adapter: { relayServerUpdate: () => undefined } }))
+    try {
+      const doc = await svc.getOrCreateDoc(REC)
+      bridge.observe(REC, doc)
+      await q(
+        `WITH moved AS (
+           UPDATE meta_records SET data = data || $2::jsonb, version = version + 1 WHERE id = $1 RETURNING version
+         )
+         INSERT INTO meta_record_revisions (sheet_id, record_id, version, action, source, changed_field_ids)
+         SELECT $3, $1, version, 'update', 'rest', $4::text[] FROM moved`,
+        [REC, JSON.stringify({ [FLD_G9_TARGET]: 5 }), MS, [FLD_G9_TARGET]],
+      )
+      doc.transact(() => { doc.getMap('fields').set(FLD_NOISE, 'after') }, socketId)
+      const deadline = Date.now() + 10_000
+      while (bridge.getMetrics().flushSuccessCount + bridge.getMetrics().flushFailureCount === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      expect(bridge.getMetrics()).toMatchObject({ flushSuccessCount: 0, flushFailureCount: 1 })
+      expect(await readField(REC, MS, FLD_NOISE)).toBe('before')
+      expect(await readField(REC, MS, FLD_G9_TARGET)).toBe(5)
+      expect(await recordVersion(REC)).toBe(2)
+      expect(await revisionCount(REC)).toBe(1)
+    } finally {
+      bridge.unobserve(REC)
+      await closeDocument()
+    }
+  })
+})
+
+/**
+ * The writes a record document may catch up with (an update by an automation, a lock, an unlock)
+ * first make sure they run in one transaction, where that is switched on. Here on a real database:
+ * the real executor and the real routes, each write inside the real transaction the product gives
+ * it, with the check switched on by hand.
+ */
+const PROBE_BASE = `base_w11bf_probe_${TS}`
+const PROBE_SHEET = `sheet_w11bf_probe_${TS}`
+const PROBE_TITLE = `fld_w11bf_probe_title_${TS}`
+const PROBE_USER = `u_w11bf_probe_${TS}`
+const PROBE_STATEMENT = /pg_current_xact_id/
+
+describeIfDatabase('the check in front of the writes a record document may catch up with (real DB)', () => {
+  let app: Express
+  let fenceBefore: string | undefined
+  let claimBefore: string | undefined
+  const counted = { executor: 0, route: 0 }
+  const transactions: MockInstance[] = []
+
+  /** The executor as the product builds it: with the transaction of the pool. Its statements are counted. */
+  function executorInTransactions(): AutomationExecutor {
+    const deps: AutomationDeps = {
+      eventBus: new EventBus(),
+      queryFn: (sql: string, params?: unknown[]) => q(sql, params ?? []),
+      transaction: async (handler) => poolManager.get().transaction(async ({ query }) =>
+        handler({
+          query: ((sql: string, params?: unknown[]) => {
+            if (PROBE_STATEMENT.test(String(sql))) counted.executor += 1
+            return query(sql, params)
+          }) as AutomationDeps['queryFn'],
+        })),
+    }
+    return new AutomationExecutor(deps)
+  }
+  /** An executor that was given no transaction: every statement of it is committed by itself. */
+  function executorWithoutTransactions(): AutomationExecutor {
+    return new AutomationExecutor({ eventBus: new EventBus(), queryFn: (sql: string, params?: unknown[]) => q(sql, params ?? []) })
+  }
+  const ruleWith = (action: { type: string; config: Record<string, unknown> }): AutomationRule => ({
+    id: `axr_w11bf_probe_${TS}_${Math.random().toString(36).slice(2, 8)}`,
+    name: 'probe',
+    sheetId: PROBE_SHEET,
+    enabled: true,
+    trigger: { type: 'record.updated', config: {} },
+    actions: [action as never],
+    createdBy: PROBE_USER,
+    createdAt: new Date().toISOString(),
+  } as unknown as AutomationRule)
+  const run = (executor: AutomationExecutor, recordId: string, action: { type: string; config: Record<string, unknown> }) =>
+    executor.execute(ruleWith(action), { recordId, sheetId: PROBE_SHEET, actorId: PROBE_USER, data: {} })
+  const lockThroughRoute = (recordId: string, locked: boolean) => request(app).post(`/api/multitable/records/${recordId}/lock`).send({ locked })
+  const seed = (recordId: string) =>
+    q('INSERT INTO meta_records (id, sheet_id, data, version, created_by) VALUES ($1,$2,$3::jsonb,1,$4)', [recordId, PROBE_SHEET, JSON.stringify({ [PROBE_TITLE]: 'before' }), PROBE_USER])
+  const markers = async (recordId: string): Promise<Array<{ version: number; kind: string }>> =>
+    ((await q('SELECT version, kind FROM meta_record_version_markers WHERE record_id = $1 ORDER BY version', [recordId])).rows as Array<{ version: number | string; kind: string }>).map((row) => ({ version: Number(row.version), kind: row.kind }))
+  const lockedState = async (recordId: string): Promise<boolean> =>
+    ((await q('SELECT locked FROM meta_records WHERE id = $1', [recordId])).rows[0] as { locked: boolean }).locked === true
+
+  beforeAll(async () => {
+    fenceBefore = process.env.MULTITABLE_ENABLE_WRITER_FENCE
+    delete process.env.MULTITABLE_ENABLE_WRITER_FENCE
+    // With the claim of an automation action switched on, the claim asks about its transaction too,
+    // and the counts below would not be those of the check alone.
+    claimBefore = process.env.AUTOMATION_CLASSA_CLAIM_ENABLED
+    delete process.env.AUTOMATION_CLASSA_CLAIM_ENABLED
+    app = express()
+    app.use(express.json())
+    app.use((req, _res, next) => {
+      ;(req as unknown as { user: unknown }).user = { id: PROBE_USER, roles: ['member'], perms: ['multitable:read', 'multitable:write', 'multitable:share'] }
+      next()
+    })
+    app.use('/api/multitable', univerMetaRouter())
+    await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [PROBE_BASE, 'W1-1 Probe Base'])
+    await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [PROBE_SHEET, PROBE_BASE, 'W1-1 Probe'])
+    await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [PROBE_TITLE, PROBE_SHEET, 'Title', 'string', '{}', 1])
+    await q(
+      `INSERT INTO users (id, email, name, password_hash, role, permissions, is_active, is_admin)
+       VALUES ($1,$2,$1,'x','member',$3::jsonb, TRUE, FALSE) ON CONFLICT (id) DO UPDATE SET permissions = EXCLUDED.permissions`,
+      [PROBE_USER, `${PROBE_USER}@t.local`, JSON.stringify(['multitable:read', 'multitable:write', 'multitable:share'])],
+    )
+    // The statements of every transaction of the pool are counted, which is how the routes are seen.
+    const pool = poolManager.get()
+    const original = pool.transaction.bind(pool) as (handler: (client: Record<string, unknown>) => Promise<unknown>) => Promise<unknown>
+    transactions.push(vi.spyOn(pool, 'transaction').mockImplementation(((handler: (client: Record<string, unknown>) => Promise<unknown>) =>
+      original((client) => handler({
+        ...client,
+        query: (sql: unknown, params?: unknown[], options?: unknown) => {
+          if (typeof sql === 'string' && PROBE_STATEMENT.test(sql)) counted.route += 1
+          return (client.query as (sql: unknown, params?: unknown[], options?: unknown) => Promise<unknown>)(sql, params, options)
+        },
+      }))) as never))
+  })
+
+  afterAll(async () => {
+    setMergeableWriteProbe(false)
+    for (const spy of transactions.splice(0)) spy.mockRestore()
+    if (fenceBefore === undefined) delete process.env.MULTITABLE_ENABLE_WRITER_FENCE
+    else process.env.MULTITABLE_ENABLE_WRITER_FENCE = fenceBefore
+    if (claimBefore === undefined) delete process.env.AUTOMATION_CLASSA_CLAIM_ENABLED
+    else process.env.AUTOMATION_CLASSA_CLAIM_ENABLED = claimBefore
+    for (const table of ['meta_record_version_markers', 'meta_record_revisions', 'meta_records', 'meta_fields']) {
+      await q(`DELETE FROM ${table} WHERE sheet_id = $1`, [PROBE_SHEET]).catch(() => {})
+    }
+    await q('DELETE FROM meta_sheets WHERE id = $1', [PROBE_SHEET]).catch(() => {})
+    await q('DELETE FROM meta_bases WHERE id = $1', [PROBE_BASE]).catch(() => {})
+    await q('DELETE FROM users WHERE id = $1', [PROBE_USER]).catch(() => {})
+  })
+
+  test('sentinel: DATABASE_URL set (real DB run, not skipped)', () => {
+    expect(process.env.DATABASE_URL).toBeTruthy()
+  })
+
+  test('switched off, which it is unless the start-up code switches it on: none of the five writes asks the database about its transaction', async () => {
+    const REC = `rec_w11bf_probe_off_${TS}`
+    await seed(REC)
+    setMergeableWriteProbe(false)
+    counted.executor = 0
+    counted.route = 0
+    const executor = executorInTransactions()
+    expect((await run(executor, REC, { type: 'update_record', config: { fields: { [PROBE_TITLE]: 'by the automation' } } })).steps[0]?.status).toBe('success')
+    expect((await run(executor, REC, { type: 'lock_record', config: { locked: true } })).steps[0]?.status).toBe('success')
+    expect((await run(executor, REC, { type: 'lock_record', config: { locked: false } })).steps[0]?.status).toBe('success')
+    expect((await lockThroughRoute(REC, true)).status).toBe(200)
+    expect((await lockThroughRoute(REC, false)).status).toBe(200)
+    expect(await recordVersion(REC)).toBe(6)
+    expect(counted).toEqual({ executor: 0, route: 0 })
+  })
+
+  test('switched on: an update, a lock and an unlock by an automation and a lock and an unlock through the interface each ask twice, are found in one transaction, and are made with what they leave behind', async () => {
+    const REC = `rec_w11bf_probe_on_${TS}`
+    await seed(REC)
+    setMergeableWriteProbe(true)
+    try {
+      counted.executor = 0
+      counted.route = 0
+      const executor = executorInTransactions()
+
+      expect((await run(executor, REC, { type: 'update_record', config: { fields: { [PROBE_TITLE]: 'by the automation' } } })).steps[0]?.status).toBe('success')
+      expect(counted.executor).toBe(2)
+      expect(await recordVersion(REC)).toBe(2)
+      expect(await readField(REC, PROBE_SHEET, PROBE_TITLE)).toBe('by the automation')
+      expect(await revisionCount(REC)).toBe(1)
+
+      expect((await run(executor, REC, { type: 'lock_record', config: { locked: true } })).steps[0]?.status).toBe('success')
+      expect(counted.executor).toBe(4)
+      expect(await lockedState(REC)).toBe(true)
+      expect((await run(executor, REC, { type: 'lock_record', config: { locked: false } })).steps[0]?.status).toBe('success')
+      expect(counted.executor).toBe(6)
+      expect(await lockedState(REC)).toBe(false)
+      expect(await recordVersion(REC)).toBe(4)
+
+      // The executor went through the pool as well; the routes are what is added from here.
+      const before = counted.route
+      expect((await lockThroughRoute(REC, true)).status).toBe(200)
+      expect(counted.route - before).toBe(2)
+      expect(await lockedState(REC)).toBe(true)
+      expect((await lockThroughRoute(REC, false)).status).toBe(200)
+      expect(counted.route - before).toBe(4)
+      expect(await lockedState(REC)).toBe(false)
+      expect(await recordVersion(REC)).toBe(6)
+      // Each lock and unlock left its marker at the version it made; the update left its revision.
+      expect(await markers(REC)).toEqual([
+        { version: 3, kind: 'lock' },
+        { version: 4, kind: 'unlock' },
+        { version: 5, kind: 'lock' },
+        { version: 6, kind: 'unlock' },
+      ])
+      expect(await revisionCount(REC)).toBe(1)
+    } finally {
+      setMergeableWriteProbe(false)
+    }
+  })
+
+  test('switched on, and the executor was given no transaction: the update and the lock fail, say why, and leave the record, its revisions and its markers as they were. Switched off, the same executor writes, which is what the check prevents', async () => {
+    const REC = `rec_w11bf_probe_none_${TS}`
+    await seed(REC)
+    const executor = executorWithoutTransactions()
+    setMergeableWriteProbe(true)
+    try {
+      const update = await run(executor, REC, { type: 'update_record', config: { fields: { [PROBE_TITLE]: 'never' } } })
+      expect(update.steps[0]?.status).toBe('failed')
+      expect(String(update.steps[0]?.error)).toMatch(/must run inside a real database TRANSACTION/)
+      const lock = await run(executor, REC, { type: 'lock_record', config: { locked: true } })
+      expect(lock.steps[0]?.status).toBe('failed')
+      expect(String(lock.steps[0]?.error)).toMatch(/must run inside a real database TRANSACTION/)
+      expect(await recordVersion(REC)).toBe(1)
+      expect(await readField(REC, PROBE_SHEET, PROBE_TITLE)).toBe('before')
+      expect(await lockedState(REC)).toBe(false)
+      expect(await revisionCount(REC)).toBe(0)
+      expect(await markers(REC)).toEqual([])
+    } finally {
+      setMergeableWriteProbe(false)
+    }
+    // The control: the same executor, the check off.
+    expect((await run(executor, REC, { type: 'update_record', config: { fields: { [PROBE_TITLE]: 'written' } } })).steps[0]?.status).toBe('success')
+    expect(await recordVersion(REC)).toBe(2)
+    expect(await readField(REC, PROBE_SHEET, PROBE_TITLE)).toBe('written')
+  })
+})
+
+/**
+ * The record of an open document is deleted, restored and written again by somebody the document
+ * does not hear from, as another process would be. What the holder then writes must not land on
+ * the restored record as if nothing had happened: the version of a record only goes up, across a
+ * delete and a restore too, so the write finds another version, and what it finds in between is
+ * nothing it may take in.
+ */
+const RESTORE_BASE = `base_w11bf_restore_${TS}`
+const RESTORE_SHEET = `sheet_w11bf_restore_${TS}`
+const RESTORE_TEXT = `fld_w11bf_restore_text_${TS}`
+const RESTORE_NUMBER = `fld_w11bf_restore_number_${TS}`
+const RESTORE_USER = `u_w11bf_restore_${TS}`
+
+describeIfDatabase('a record deleted, restored and written elsewhere while its document is open (real DB)', () => {
+  beforeAll(async () => {
+    await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [RESTORE_BASE, 'W1-1 Restore Base'])
+    await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [RESTORE_SHEET, RESTORE_BASE, 'W1-1 Restore'])
+    await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [RESTORE_TEXT, RESTORE_SHEET, 'Text', 'string', '{}', 1])
+    await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [RESTORE_NUMBER, RESTORE_SHEET, 'Number', 'number', '{}', 2])
+    await q(
+      `INSERT INTO users (id, email, name, password_hash, role, permissions, is_active, is_admin)
+       VALUES ($1,$2,$1,'x','member',$3::jsonb, TRUE, FALSE) ON CONFLICT (id) DO UPDATE SET permissions = EXCLUDED.permissions`,
+      [RESTORE_USER, `${RESTORE_USER}@t.local`, JSON.stringify(['multitable:read', 'multitable:write'])],
+    )
+  })
+
+  afterAll(async () => {
+    for (const table of ['meta_records_trash', 'meta_record_revisions', 'meta_records', 'meta_fields']) {
+      await q(`DELETE FROM ${table} WHERE sheet_id = $1`, [RESTORE_SHEET]).catch(() => {})
+    }
+    await q('DELETE FROM meta_sheets WHERE id = $1', [RESTORE_SHEET]).catch(() => {})
+    await q('DELETE FROM meta_bases WHERE id = $1', [RESTORE_BASE]).catch(() => {})
+    await q('DELETE FROM users WHERE id = $1', [RESTORE_USER]).catch(() => {})
+  })
+
+  test('sentinel: DATABASE_URL set (real DB run, not skipped)', () => {
+    expect(process.env.DATABASE_URL).toBeTruthy()
+  })
+
+  function elsewhere(recordId: string) {
+    const app = express()
+    app.use(express.json())
+    app.use((req, _res, next) => {
+      const perms = ['multitable:read', 'multitable:write']
+      ;(req as unknown as { user: unknown }).user = { id: RESTORE_USER, roles: ['member'], perms, permissions: perms }
+      next()
+    })
+    app.use('/api/multitable', univerMetaRouter())
+    return {
+      write: (data: Record<string, unknown>) => request(app).patch(`/api/multitable/records/${recordId}`).send({ data }),
+      remove: () => request(app).delete(`/api/multitable/records/${recordId}`),
+      restore: () => request(app).post(`/api/multitable/records/${recordId}/restore`),
+    }
+  }
+  async function heldDocument(recordId: string) {
+    const pool = poolManager.get()
+    const recordWriteService = new RecordWriteService(pool as never, new EventEmitter() as never, buildBridgeHelpers())
+    const { service: svc, store, close: closeDocument } = await createPostgresDocumentFixture(recordId)
+    const socketId = `socket_${recordId}`
+    const bridge = new YjsRecordBridge(svc as never, recordWriteService, makeGetWriteInput(), { mergeWindowMs: 30, maxDelayMs: 100 }, (sid: string) => (sid === socketId ? RESTORE_USER : 'unknown'))
+    const catchUp = createYjsCatchUp({ sync: svc, bridge, adapter: { relayServerUpdate: () => undefined } })
+    const judge = vi.fn(catchUp.judge)
+    bridge.setCatchUp({ ...catchUp, judge })
+    const givenUp = vi.fn(async (id: string, _error: unknown, owner?: YjsRecordIncarnation) => {
+      await svc.invalidateDocs([id], owner && [owner])
+    })
+    bridge.setRefusalHandler(givenUp)
+    const doc = await svc.getOrCreateDoc(recordId)
+    bridge.observe(recordId, doc)
+    const edit = async (fieldId: string, value: unknown) => {
+      doc.transact(() => { doc.getMap('fields').set(fieldId, value as never) }, socketId)
+      await bridge.drain()
+    }
+    return {
+      bridge,
+      async expectRecreated(expectedVersion: number, steps: Array<[number, string]>) {
+        expect(svc.versionForRecordWrite(recordId, svc.writeMark(recordId))).toBe(expectedVersion)
+        const { rows } = await q('SELECT yjs_incarnation FROM meta_records WHERE id=$1', [recordId])
+        const current = rows[0]?.yjs_incarnation
+        const original = getYjsRecordOwner(doc)?.incarnation
+        expect(typeof original).toBe('string')
+        expect(typeof current).toBe('string')
+        expect(current).not.toBe(original)
+        const movement = await store.readMovement(recordId, expectedVersion, current)
+        if (!movement) throw new Error('Missing restored record')
+        expect(movement.currentVersion).toBe(steps[steps.length - 1][0])
+        expect(movement.revisions.map(row => [row.version, row.action])).toEqual(steps)
+        expect(catchUp.judge(recordId, doc, { ...movement, ...movement.lock, expectedVersion }))
+          .toEqual({ kind: 'refuse', reason: 'not-mergeable' })
+      },
+      async editAndStore(fieldId: string, value: unknown) {
+        const mark = svc.writeMark(recordId)
+        if (!mark) throw new Error('Missing held document')
+        await edit(fieldId, value)
+        await vi.waitFor(() => expect(svc.writeMark(recordId)?.ackedSeq).toBe(mark.ackedSeq + 1), { timeout: 5_000 })
+      },
+      async expectRetiredEdit(fieldId: string, value: unknown) {
+        // Let the business write check its old identity before the append can retire the document.
+        let resume!: () => void
+        const gate = new Promise<void>(resolve => { resume = resolve })
+        const append = store.appendUpdate.bind(store)
+        const pending = vi.spyOn(store, 'appendUpdate').mockImplementationOnce(async (...args) => {
+          await gate
+          return append(...args)
+        })
+        try {
+          await edit(fieldId, value)
+          expect(judge).not.toHaveBeenCalled()
+          expect(givenUp.mock.calls).toEqual([[recordId, expect.any(YjsRecordRetiredError), getYjsRecordOwner(doc)]])
+        } finally {
+          resume()
+          pending.mockRestore()
+        }
+        await vi.waitFor(() => expect(svc.getDoc(recordId)).toBeUndefined())
+      },
+      close: async () => {
+        bridge.unobserve(recordId)
+        await closeDocument()
+      },
+    }
+  }
+  const trashedAt = async (recordId: string): Promise<number> =>
+    Number(((await q('SELECT original_version FROM meta_records_trash WHERE record_id = $1', [recordId])).rows[0] as { original_version: number | string }).original_version)
+
+  test('the record was deleted, restored and written again elsewhere after the document was opened, one of those writes on the field the editor changes: the collab edit is given up, and the record keeps what was written there', async () => {
+    const REC = `rec_w11bf_restored_${TS}`
+    // The document opens on a record that stands on version 3.
+    await q('INSERT INTO meta_records (id, sheet_id, data, version, created_by) VALUES ($1,$2,$3::jsonb,3,$4)', [REC, RESTORE_SHEET, JSON.stringify({ [RESTORE_TEXT]: 'before', [RESTORE_NUMBER]: 1 }), RESTORE_USER])
+    const held = await heldDocument(REC)
+    try {
+      const other = elsewhere(REC)
+      expect((await other.remove()).status).toBe(200)
+      expect(await trashedAt(REC)).toBe(3)
+      expect((await other.restore()).status).toBe(200)
+      expect((await other.write({ [RESTORE_NUMBER]: 2 })).status).toBe(200)
+      expect((await other.write({ [RESTORE_TEXT]: 'written elsewhere' })).status).toBe(200)
+
+      await held.expectRecreated(3, [[4, 'create'], [5, 'update'], [6, 'update']])
+      await held.expectRetiredEdit(RESTORE_TEXT, 'by the editor')
+
+      expect(held.bridge.getMetrics()).toMatchObject({ flushSuccessCount: 0, flushFailureCount: 1 })
+      expect(await readField(REC, RESTORE_SHEET, RESTORE_TEXT)).toBe('written elsewhere')
+      expect(await readField(REC, RESTORE_SHEET, RESTORE_NUMBER)).toBe(2)
+      expect(await recordVersion(REC)).toBe(6)
+    } finally {
+      await held.close()
+    }
+  })
+
+  test('the same, and the delete came right after a write of the editor, at the very version that write left: the next collab edit is given up as well', async () => {
+    const REC = `rec_w11bf_restored_at_${TS}`
+    await q('INSERT INTO meta_records (id, sheet_id, data, version, created_by) VALUES ($1,$2,$3::jsonb,1,$4)', [REC, RESTORE_SHEET, JSON.stringify({ [RESTORE_TEXT]: 'before', [RESTORE_NUMBER]: 1 }), RESTORE_USER])
+    const held = await heldDocument(REC)
+    try {
+      await held.editAndStore(RESTORE_TEXT, 'first by the editor')
+      expect(held.bridge.getMetrics()).toMatchObject({ flushSuccessCount: 1, flushFailureCount: 0 })
+      expect(await recordVersion(REC)).toBe(2)
+
+      const other = elsewhere(REC)
+      expect((await other.remove()).status).toBe(200)
+      expect(await trashedAt(REC)).toBe(2)
+      expect((await other.restore()).status).toBe(200)
+      expect((await other.write({ [RESTORE_TEXT]: 'written elsewhere' })).status).toBe(200)
+      expect(await recordVersion(REC)).toBe(4)
+
+      await held.expectRecreated(2, [[3, 'create'], [4, 'update']])
+      await held.expectRetiredEdit(RESTORE_TEXT, 'second by the editor')
+
+      expect(held.bridge.getMetrics()).toMatchObject({ flushSuccessCount: 1, flushFailureCount: 1 })
+      expect(await readField(REC, RESTORE_SHEET, RESTORE_TEXT)).toBe('written elsewhere')
+      expect(await recordVersion(REC)).toBe(4)
+    } finally {
+      await held.close()
+    }
   })
 })

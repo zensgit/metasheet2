@@ -10,6 +10,7 @@
  */
 import type { Request, Response, Router } from 'express'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { deriveUserAccessLockKey, USER_BATCH_NAMESPACE } from '../../src/auth/user-access-lock'
 
 const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -75,6 +76,8 @@ type SqlResult = { rows: unknown[]; rowCount: number }
 type RouteCall = {
   events: string[]
   lockKeys: string[]
+  userKeys: number[]
+  sharedUserKeys: number[]
   roleLockIds: string[]
   /** `users.id` values locked `FOR UPDATE`, in the order the handler took them. */
   userLockIds: string[]
@@ -155,6 +158,8 @@ function installTransaction(options: {
   const call: RouteCall = {
     events: [],
     lockKeys: [],
+    userKeys: [],
+    sharedUserKeys: [],
     roleLockIds: [],
     userLockIds: [],
     witnessParams: [],
@@ -167,6 +172,19 @@ function installTransaction(options: {
     const text = sql.replace(/\s+/g, ' ').trim()
     if (/SET TRANSACTION|set_config/.test(text)) return { rows: [], rowCount: 0 }
     if (/current_setting/.test(text)) return { rows: [{ lock_timeout: '0', statement_timeout: '0' }], rowCount: 1 }
+    // The subjects are declared first, ahead of the world lock: the wait is bounded, the gate is
+    // taken, then one key per subject, exclusive for a written user and shared for the operator.
+    if (text.startsWith("SELECT setting AS previous, set_config('lock_timeout', LEAST($1::int,")) return { rows: [{ previous: '0' }], rowCount: 1 }
+    if (text === "SELECT set_config('lock_timeout', $1, true)") return { rows: [], rowCount: 1 }
+    if (text === 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)' && params?.[0] === USER_BATCH_NAMESPACE) {
+      call.events.push('user-gate')
+      return { rows: [], rowCount: 1 }
+    }
+    if (text === 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)' || text === 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)') {
+      call.events.push('user-key')
+      ;(text.includes('_shared') ? call.sharedUserKeys : call.userKeys).push(Number(params?.[1]))
+      return { rows: [], rowCount: 1 }
+    }
     if (/pg_advisory_xact_lock_shared/.test(text)) {
       call.events.push('world-lock')
       return { rows: [], rowCount: 1 }
@@ -455,6 +473,8 @@ describe('attendance-admin unassign rechecks the locked actor and targets after 
     expect(call.events, JSON.stringify(call.events)).toEqual([
       'resolve-targets',
       'begin',
+      'user-gate',
+      ...subjects.map(() => 'user-key'),
       'world-lock',
       'role-lock',
       ...subjects.map(() => 'lock'),
@@ -499,6 +519,8 @@ describe('attendance-admin unassign rechecks the locked actor and targets after 
     expect(call.events, JSON.stringify(call.events)).toEqual([
       'resolve-targets',
       'begin',
+      'user-gate',
+      ...subjects.map(() => 'user-key'),
       'world-lock',
       'role-lock',
       ...subjects.map(() => 'lock'),
@@ -550,6 +572,9 @@ describe('attendance-admin unassign lock, DELETE and witness share one transacti
     expect(call.events, JSON.stringify(call.events)).toEqual([
       'resolve-targets',
       'begin',
+      'user-gate',
+      'user-key',
+      'user-key',
       'world-lock',
       'role-lock',
       'lock',
@@ -611,6 +636,11 @@ describe('attendance-admin unassign lock, DELETE and witness share one transacti
     expect(call.events, JSON.stringify(call.events)).toEqual([
       'resolve-targets',
       'begin',
+      'user-gate',
+      'user-key',
+      'user-key',
+      'user-key',
+      'user-key',
       'world-lock',
       'role-lock',
       'lock',
@@ -642,6 +672,9 @@ describe('attendance-admin unassign lock, DELETE and witness share one transacti
     expect(call.events.indexOf('lock')).toBeLessThan(call.events.indexOf('user-lock'))
     expect(call.events.lastIndexOf('resolve-targets')).toBeGreaterThan(call.events.lastIndexOf('user-lock'))
     expect(call.lockKeys).toEqual([ACTOR_ID, ...BATCH_SORTED_ORDER].map((id) => `namespace-admission:${id}`))
+    // The written users are taken exclusive, in key order; the operator, which is only read, is taken shared.
+    expect(call.userKeys).toEqual(BATCH_SORTED_ORDER.map(deriveUserAccessLockKey).sort((x, y) => x - y))
+    expect(call.sharedUserKeys).toEqual([deriveUserAccessLockKey(ACTOR_ID)])
     expect(call.userLockIds).toEqual([ACTOR_ID, ...BATCH_SORTED_ORDER])
     expect(call.namespaceRoleIds).toEqual([
       'attendance_employee',

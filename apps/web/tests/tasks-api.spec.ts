@@ -19,6 +19,7 @@ import {
   listTaskListEvents,
   listTaskListMembers,
   listTasks,
+  listTaskListItems,
   reopenTask,
 } from '../src/tasks/tasksApi'
 
@@ -92,6 +93,25 @@ describe('listTasks', () => {
   it('resolves error when apiFetch rejects (network failure)', async () => {
     h.apiFetch.mockRejectedValue(new TypeError('Failed to fetch'))
     await expect(listTasks('assigned')).resolves.toEqual({ kind: 'error', status: 0 })
+  })
+})
+
+describe('visible subtask counts on list reads', () => {
+  const row = { id: 'p', title: 'Parent', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }
+
+  it.each([null, { done: -1, total: 2 }, { done: 2, total: 1 }, { done: 1, total: 1.5 }, { total: 1 }])(
+    'rejects invalid progress on either list endpoint (%j)', async (subtask_progress) => {
+      h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [{ ...row, subtask_progress }], total: 1 }))
+      await expect(listTasks('assigned')).resolves.toEqual({ kind: 'error', status: 200 })
+      await expect(listTaskListItems('list')).resolves.toEqual({ kind: 'error', status: 200 })
+    },
+  )
+
+  it('keeps old rows that omit progress as well as counted rows', async () => {
+    const items = [row, { ...row, id: 'new', subtask_progress: { done: 0, total: 3 } }]
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items, total: 2 }))
+    await expect(listTasks('assigned')).resolves.toEqual({ kind: 'ok', items, total: 2 })
+    await expect(listTaskListItems('list')).resolves.toEqual({ kind: 'ok', items, total: 2 })
   })
 })
 

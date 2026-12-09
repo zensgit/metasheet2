@@ -237,8 +237,8 @@ describe('delegated scope commands through the real default root', () => {
     expect(plan).toEqual({
       intent: 'SET_DELEGATED_SCOPE',
       roleIds: ['crm_admin'],
-      userIds: ['actor', 'target'],
-      admissionUserIds: ['actor', 'target'],
+      userIds: ['target'],
+      admissionUserIds: ['target'],
       witness: { userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'] },
     })
     for (const value of [plan, plan.roleIds, plan.userIds, plan.admissionUserIds, plan.witness, plan.witness?.userIds, plan.witness?.admissionUserIds]) {

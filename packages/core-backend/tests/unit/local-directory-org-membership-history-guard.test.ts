@@ -29,7 +29,11 @@
 import express from 'express'
 import request from 'supertest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { answeringUserAccessDeclaration, declarationFault, expectedExclusiveDeclaration, lockWaitRanOut, type RecordedDeclaration } from '../helpers/user-access-declaration'
 import { usePinnedServer } from '../utils/pinned-server'
+
+// Every user access declaration the fake transaction client of this file answered.
+const declared: RecordedDeclaration[] = []
 
 type OrgRow = { user_id: string; org_id: string; is_active: boolean }
 type EvidenceRow = { local_user_id: string; status: string }
@@ -49,7 +53,13 @@ const INTEGRATION_ID = '7a1f0c2e-0000-4000-8000-00000000a001'
 const state = vi.hoisted(() => ({
   fixture: null as null | Record<string, unknown>,
   statements: [] as Array<{ sql: string; params: unknown[] }>,
+  // What the read made on the pool before an archive answers: the user the account is linked to.
+  linkedUserAhead: null as string | null,
+  // How many declaration statements had been answered each time the anchor work began.
+  declaredWhenAnchored: [] as number[],
+  declaredCount: () => 0,
 }))
+state.declaredCount = () => declared.length
 
 const auditMocks = vi.hoisted(() => ({ auditLog: vi.fn() }))
 
@@ -102,6 +112,10 @@ async function fakeQuery(sql: string, params: unknown[] = []) {
     return { rows: [evaluateHistory(sql, params, fx)] }
   }
   if (text.startsWith('INSERT INTO directory_account_links')) return { rows: [] }
+  // The archive finds the account already archived once its row is locked, and ends there.
+  if (/^SELECT id, is_active FROM directory_accounts WHERE id = \$1 AND integration_id = \$2 AND provider = 'local' FOR UPDATE$/.test(text)) {
+    return { rows: [{ id: ACCOUNT_ID, is_active: false }] }
+  }
   if (text.startsWith('INSERT INTO user_orgs')) return { rows: [{ user_id: params[0] }] }
   if (text.startsWith('UPDATE directory_deprovision_effects')) return { rows: [] }
   if (text.startsWith('UPDATE directory_deprovision_events')) return { rows: [] }
@@ -121,9 +135,10 @@ async function fakeQuery(sql: string, params: unknown[] = []) {
 }
 
 vi.mock('../../src/db/pg', () => ({
-  query: vi.fn(async () => ({ rows: [] })),
+  query: vi.fn(async () => ({ rows: state.linkedUserAhead === null ? [] : [{ local_user_id: state.linkedUserAhead }] })),
+  // The declaration of the user is answered apart from the statements these cases record.
   transaction: vi.fn(async (handler: (client: { query: typeof fakeQuery }) => Promise<unknown>) =>
-    handler({ query: fakeQuery })),
+    handler({ query: answeringUserAccessDeclaration(fakeQuery, declared) })),
   pool: { query: vi.fn(async () => ({ rows: [] })) },
 }))
 
@@ -135,10 +150,10 @@ vi.mock('../../src/directory/directory-sync', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/directory/directory-sync')>()
   return {
     ...actual,
-    getOrCreateLocalIntegrationInTransaction: vi.fn(async (_client: unknown, orgId: string) => ({
-      integration: { id: INTEGRATION_ID, orgId, provider: 'local' },
-      event: null,
-    })),
+    getOrCreateLocalIntegrationInTransaction: vi.fn(async (_client: unknown, orgId: string) => {
+      state.declaredWhenAnchored.push(state.declaredCount())
+      return { integration: { id: INTEGRATION_ID, orgId, provider: 'local' }, event: null }
+    }),
     emitLocalIntegrationAnchorAudit: vi.fn(async () => undefined),
   }
 })
@@ -147,6 +162,7 @@ import {
   LocalDirectoryConflictError,
   LocalDirectoryMembershipHistoryError,
   LocalDirectoryNotFoundError,
+  archiveLocalAccount,
   createLocalAccount,
 } from '../../src/directory/local-directory-org'
 import { adminDirectoryLocalRouter } from '../../src/routes/admin-directory-local'
@@ -193,6 +209,10 @@ function expectNoMembershipWrites(): void {
 
 beforeEach(() => {
   state.statements.length = 0
+  declared.length = 0
+  state.linkedUserAhead = null
+  state.declaredWhenAnchored.length = 0
+  declarationFault.error = null
   state.fixture = null
   auditMocks.auditLog.mockReset()
   auditMocks.auditLog.mockResolvedValue(undefined)
@@ -216,6 +236,13 @@ describe('createLocalAccount — slice C membership-history guard (refuseMembers
     expect(indexOf(isGenerationBump)).toBeGreaterThan(history)
     expect(state.statements[history]!.params).toEqual([USER_ID, 'default'])
     expect(state.statements[history]!.sql).toBe(normalize(ORG_MEMBERSHIP_HISTORY_SQL))
+    // The user is declared right after the isolation level of the transaction: before the anchor
+    // work and before every lock and write.
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedExclusiveDeclaration([USER_ID]))
+    expect(declared.every(({ businessStatementsBefore }) => businessStatementsBefore === 1)).toBe(true)
+    expect(state.statements[0]!.sql).toBe('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    // The anchor work began with the whole declaration already made: the gate and the key of the user.
+    expect(state.declaredWhenAnchored).toEqual([2])
   })
 
   it('a DEACTIVATED row in the target org is refused (never revived), before any membership write', async () => {
@@ -291,6 +318,7 @@ describe('createLocalAccount — slice C membership-history guard (refuseMembers
     expect(indexOf(isHistory)).toBe(-1)
 
     state.statements.length = 0
+  declared.length = 0
     useFixture({ user: { id: USER_ID, isActive: false }, rows: [{ user_id: USER_ID, org_id: 'default', is_active: false }] })
     const inactive = createLocalAccount({ orgId: 'default', localUserId: USER_ID, refuseMembershipHistory: true })
     await expect(inactive).rejects.toThrow('local user is inactive')
@@ -339,6 +367,20 @@ describe('POST /api/admin/directory/local/accounts — slice C refusal over HTTP
   async function post(body: Record<string, unknown>) {
     return request(pinned.url()).post('/api/admin/directory/local/accounts').send(body)
   }
+
+  it('an account that is busy answers 409, busy and retryable; nothing is locked, written or audited', async () => {
+    useFixture({})
+    declarationFault.error = lockWaitRanOut()
+
+    const res = await post({ localUserId: USER_ID })
+
+    expect(res.status).toBe(409)
+    expect(res.body).toEqual({ ok: false, error: { code: 'USER_ACCESS_BUSY', message: 'The account is busy; retry this change.', details: { retryable: true } } })
+    expect(declarationFault.error).toBeNull()
+    expect(state.statements.map(({ sql }) => sql)).toEqual(['SET TRANSACTION ISOLATION LEVEL READ COMMITTED'])
+    expect(state.declaredWhenAnchored).toEqual([])
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+  })
 
   it('the route sets the option: a deactivated default row answers 409 DIRECTORY_LOCAL_ORG_MEMBERSHIP_HISTORY, values-free, no audit', async () => {
     useFixture({ rows: [{ user_id: USER_ID, org_id: 'default', is_active: false }] })
@@ -404,5 +446,37 @@ describe('POST /api/admin/directory/local/accounts — slice C refusal over HTTP
     expect(JSON.stringify(res.body)).not.toContain('198.51.100.11')
     expectNoMembershipWrites()
     warn.mockRestore()
+  })
+})
+
+describe('archiveLocalAccount declares the user the account is linked to', () => {
+  const isLockOrWrite = (sql: string) => /FOR UPDATE|FOR SHARE|^(?:INSERT|UPDATE|DELETE)\b/.test(sql)
+
+  it('the user read ahead is declared before the anchor work and before the first lock', async () => {
+    useFixture({})
+    state.linkedUserAhead = USER_ID
+
+    await expect(archiveLocalAccount('default', ACCOUNT_ID, 'admin-1')).resolves.toMatchObject({ id: ACCOUNT_ID })
+
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedExclusiveDeclaration([USER_ID]))
+    expect(declared.every(({ businessStatementsBefore }) => businessStatementsBefore === 1)).toBe(true)
+    expect(state.declaredWhenAnchored).toEqual([2])
+    expect(state.statements[0]!.sql).toBe('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    expect(indexOf(isUserLock)).toBeGreaterThan(0)
+  })
+
+  it('a link that points to another user inside the transaction than the one read ahead stops the archive before any lock or write', async () => {
+    // Read ahead: nobody, then somebody else. Inside the transaction the account is linked to USER_ID.
+    for (const ahead of [null, 'user-slice-c-other']) {
+      state.statements.length = 0
+      declared.length = 0
+      useFixture({})
+      state.linkedUserAhead = ahead
+
+      await expect(archiveLocalAccount('default', ACCOUNT_ID, 'admin-1')).rejects.toThrow('local account binding changed; retry')
+
+      expect(state.statements.map(({ sql }) => sql).filter(isLockOrWrite)).toEqual([])
+      expect(declared.map(({ params }) => params)).toEqual(ahead === null ? [] : expectedExclusiveDeclaration([ahead]).map(({ params }) => params))
+    }
   })
 })

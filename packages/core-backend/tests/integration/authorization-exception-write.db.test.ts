@@ -15,8 +15,10 @@ suite('authorization exception writes on isolated PostgreSQL', () => {
   const client = new Client({ connectionString: url })
   const executor = { query: async (sql: string, params?: unknown[]) => client.query(sql, params) }
   const subjects = Object.freeze(['actor','target'])
+  const targets = Object.freeze(['target'])
   function exercise<T>(intent: 'GRANT_DIRECT' | 'REVOKE_DIRECT', check: (write: (action: AuthorizationExceptionAction) => Promise<{ changedCodes: string[] }>) => Promise<T>) {
-    const plan = Object.freeze({ intent, userIds: subjects, admissionUserIds: subjects, roleIds: Object.freeze([] as string[]),
+    // The written user is the only target of the plan; the operator is a witness.
+    const plan = Object.freeze({ intent, userIds: targets, admissionUserIds: targets, roleIds: Object.freeze([] as string[]),
       witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }) })
     return withAuthorizationInputTransaction(plan, tx => check(action => writeAuthorizationException(tx, Object.freeze({
       actorId: 'actor', userId: 'target', plan, action,
