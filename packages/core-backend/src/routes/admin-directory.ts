@@ -407,24 +407,25 @@ export function adminDirectoryRouter(): Router {
     return false
   }
 
-  for (const method of ['get', 'put'] as const) {
-    router[method]('/integrations/:integrationId/web-login', async (req: Request, res: Response) => {
-      const actor = await ensurePlatformAdmin(req, res)
-      if (!actor || !validateIdParam(req, res, 'integrationId')) return
-      try {
-        const id = req.params.integrationId
-        if (method === 'put') {
-          await saveWebLoginSelection(id, req.body?.redirectUri, actor)
-          await auditLog({ actorId: actor, actorType: 'user', action: 'update', resourceType: 'directory-web-login',
-            resourceId: id, meta: { enabled: req.body.redirectUri !== null } })
-        }
-        jsonOk(res, await webLoginSelection(id))
-      } catch (error) {
-        jsonError(res, error instanceof DirectoryWebLoginError ? error.status : 503, 'DIRECTORY_WEB_LOGIN',
-          error instanceof DirectoryWebLoginError ? error.message : '无法读取或保存网页登录配置。')
+  async function handleDirectoryWebLogin(req: Request, res: Response, method: 'get' | 'put'): Promise<void> {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      const id = req.params.integrationId
+      if (method === 'put') {
+        await saveWebLoginSelection(id, req.body?.redirectUri, actor)
+        await auditLog({ actorId: actor, actorType: 'user', action: 'update', resourceType: 'directory-web-login',
+          resourceId: id, meta: { enabled: req.body.redirectUri !== null } })
       }
-    })
+      jsonOk(res, await webLoginSelection(id))
+    } catch (error) {
+      jsonError(res, error instanceof DirectoryWebLoginError ? error.status : 503, 'DIRECTORY_WEB_LOGIN',
+        error instanceof DirectoryWebLoginError ? error.message : '无法读取或保存网页登录配置。')
+    }
   }
+
+  router.get('/integrations/:integrationId/web-login', (req, res) => handleDirectoryWebLogin(req, res, 'get'))
+  router.put('/integrations/:integrationId/web-login', (req, res) => handleDirectoryWebLogin(req, res, 'put'))
 
   router.get('/dingtalk/work-notification', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
