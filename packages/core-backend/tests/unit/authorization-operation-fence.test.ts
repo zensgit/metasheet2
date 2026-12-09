@@ -5,6 +5,19 @@ import { describe, expect, it } from 'vitest'
 import { AUTHORIZATION_OPERATION_FENCE_LOCK_SQL, AUTHORIZATION_OPERATION_FENCE_TABLES, AUTHORIZATION_OPERATION_SCHEMA_PROFILE, authorizationOperationD21AdditionDigest, authorizationOperationYidaLayoutAdditionDigest, inspectAuthorizationOperationSchema, isSupportedAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
 
 describe('authorization operation schema profile', () => {
+  it('accepts only the full migrated staging catalog with its measured base and D21 ready', () => {
+    const digest = 'f4d4da1533f554ffad9282142886850c12045e7d0b7d437c070cf8939b1d383c'
+    const baseDigest = 'e68f86e512384bede332535e0d51b8b164d1e880aadba5c0f439f5b9d2b8b2b9'
+    const staged = { digest, baseDigest, ordinary: true, d21Ready: true }
+    expect(isSupportedAuthorizationOperationSchema(staged)).toBe(true)
+    for (const drift of [
+      { digest: baseDigest, baseDigest: undefined }, { baseDigest: undefined },
+      { digest: 'changed' }, { baseDigest: 'changed' }, { ordinary: false }, { d21Ready: false },
+    ]) {
+      expect(isSupportedAuthorizationOperationSchema({ ...staged, ...drift })).toBe(false)
+    }
+  })
+
   it('requires the exact known digest and ordinary tables', () => {
     for (const digest of [
       AUTHORIZATION_OPERATION_SCHEMA_PROFILE,
