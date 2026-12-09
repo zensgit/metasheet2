@@ -59,6 +59,7 @@
         class="meta-cell-editor__input"
         type="text"
         :value="yjsActive ? yjsText : (modelValue ?? '')"
+        :readonly="yjsReadOnly"
         @input="onTextInput"
         @keydown.enter="onEnterTextConfirm"
         @keydown.escape="onEscapeCancel"
@@ -71,6 +72,13 @@
         :label="l('cell.editing')"
         :users="yjsCollaborators"
       />
+      <!-- The record is locked for this user: the input above does not take text, and this says why, at the cell. -->
+      <span
+        v-if="yjsReadOnly"
+        class="meta-cell-editor__locked"
+        role="status"
+        data-testid="cell-editor-record-locked"
+      >{{ l('yjs.recordLocked') }}</span>
     </div>
 
     <!-- rich longText: minimal rich editor (server re-sanitizes on write). Forward
@@ -585,6 +593,7 @@ const inertYjsBinding: YjsCellBinding = {
   setText: () => { /* inactive: non-text editors keep using REST */ },
   collaborators: ref([]),
   release: () => { /* nothing to release */ },
+  readOnly: ref(false),
 }
 // P3-1 (grid-commit-reliability, round 3): eligibility is the SAME predicate
 // MetaGridTable's D1 type-to-edit now checks (isYjsTextEligible, imported
@@ -612,6 +621,10 @@ const yjsBinding = yjsEligibleAtSetup
   : inertYjsBinding
 const yjsActive = computed(() => yjsBinding.active.value)
 const yjsText = computed(() => yjsBinding.text.value)
+// The record is locked for this user (the server said so when a change of this editor was refused,
+// or when it took the subscription): the input shows the value and does not let it be edited.
+// A binding that does not say is not read-only.
+const yjsReadOnly = computed(() => yjsBinding.readOnly?.value === true)
 const yjsCollaborators = computed(() => yjsBinding.collaborators.value)
 
 // --- Yjs opt-in binding for ATOMIC (non-text) scalar cells (LWW via the
@@ -1329,6 +1342,12 @@ onMounted(() => {
 }
 .meta-cell-editor__presence {
   flex-shrink: 0;
+}
+.meta-cell-editor__locked {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: #909399;
+  white-space: nowrap;
 }
 .meta-cell-editor__select {
   width: 100%; padding: 2px 4px; border: 1px solid #409eff; border-radius: 3px;

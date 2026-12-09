@@ -2505,7 +2505,7 @@ async function applyExactAnchorRecoveryAttempt(
             const links = pendingIndex === 0 ? resetLinkInvalidations : []
             await input.onMutationApplied(query, {
               kind: 'delete',
-              yjsOwners: [{ recordId: p.recordId, incarnation: deleted.yjs_incarnation },
+              yjsOwners: [{ recordId: p.recordId, incarnation: deleted.yjs_incarnation, retired: true },
                 ...await readYjsRecordOwners(query, links.flatMap(group => group.recordIds))],
               recordId: p.recordId,
               revisionId: p.revisionId,
@@ -2580,7 +2580,7 @@ async function applyExactAnchorRecoveryAttempt(
           const links = serializeLinkInvalidations(linkInvalidationGroups)
           await input.onMutationApplied(query, {
             kind: 'revert',
-            yjsOwners: [{ recordId: rw.recordId, incarnation: row.yjs_incarnation },
+            yjsOwners: [{ recordId: rw.recordId, incarnation: row.yjs_incarnation, committedVersion: newVersion },
               ...await readYjsRecordOwners(query, links.flatMap(group => group.recordIds))],
             recordId: rw.recordId,
             version: newVersion,

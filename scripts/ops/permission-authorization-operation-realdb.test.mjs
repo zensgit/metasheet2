@@ -59,10 +59,31 @@ test('requires a fresh UTF8 C cluster of the explicitly verified PostgreSQL majo
   assert.throws(()=>validateDatabaseInfo(valid,[{datname:'permission_command_test'}]))
 })
 
-test('deadline proof requires both specifically named tests to pass',()=>{
-  const valid={success:true,testResults:[{name:'/repo/tests/unit/authorization-operation-deadline.test.ts',assertionResults:[{title:'returns unknown and never starts the roles read if receipt lookup exceeds the deadline',status:'passed'},{title:'returns unknown and never starts the write transaction if role planning exceeds the deadline',status:'passed'}]}]}
+test('deadline proof requires exactly the five named tests to pass', () => {
+  const titles = [
+    'returns unknown and never starts the roles read if receipt lookup exceeds the deadline',
+    'returns unknown and never starts the write transaction if role planning exceeds the deadline',
+    "expires lookup while the checkout is 'already returned'",
+    "expires lookup while the checkout is 'still borrowed'",
+    "expires lookup while the checkout is 'borrow state unavailable'",
+  ]
+  const valid = { success: true, testResults: [{
+    name: '/repo/tests/unit/authorization-operation-deadline.test.ts',
+    assertionResults: titles.map(title => ({ title, status: 'passed' })),
+  }] }
   validateDeadlineReport(valid)
-  for(const edit of [r=>r.testResults=[],r=>r.testResults[0].assertionResults.pop(),r=>r.testResults[0].assertionResults[0].status='skipped',r=>r.testResults[0].assertionResults[0].title='different']) {const copy=structuredClone(valid);edit(copy);assert.throws(()=>validateDeadlineReport(copy))}
+  assert.throws(() => validateDeadlineReport({ ...valid, testResults: [] }), /Deadline unit report missing/)
+  for (const [name, edit] of [
+    ['missing case', cases => cases.pop()],
+    ['extra case', cases => cases.push({ title: 'unexpected extra case', status: 'passed' })],
+    ['skipped case', cases => { cases[0].status = 'skipped' }],
+    ['renamed case', cases => { cases[0].title = 'different' }],
+    ['duplicate case at the same count', cases => { cases[0].title = cases[1].title }],
+  ]) {
+    const candidate = structuredClone(valid)
+    edit(candidate.testResults[0].assertionResults)
+    assert.throws(() => validateDeadlineReport(candidate), /Deadline unit test report incomplete/, name)
+  }
 })
 
 test('unit reports are verified against the unit directory',()=>{

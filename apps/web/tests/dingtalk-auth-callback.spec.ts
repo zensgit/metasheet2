@@ -259,6 +259,7 @@ describe('DingTalkAuthCallbackView', () => {
       expect([...DINGTALK_CALLBACK_FAILURE_CODES]).toEqual([
         'ACCOUNT_ACTIVATION_INVALID',
         'ACCOUNT_PENDING_ACTIVATION',
+        'USER_ACCESS_OUTCOME_UNKNOWN',
         'activate_admin_required',
         'activate_commit_incomplete',
         'activate_connection_ambiguous',
@@ -286,6 +287,7 @@ describe('DingTalkAuthCallbackView', () => {
         'strict_connection_ambiguous',
         'unlinked_enabled_local_user',
         'unlinked_local_user',
+        'user_access_busy',
       ])
     })
 
@@ -299,6 +301,7 @@ describe('DingTalkAuthCallbackView', () => {
       ['grant_disabled', 403, true, '该账号的钉钉登录授权已关闭。请联系管理员核查。'],
       ['identity_ambiguous', 409, true, '该钉钉身份对应多个本地账号，无法确定要登录哪一个。请联系管理员核验。'],
       ['grant_state_unavailable', 503, true, '暂时无法核验钉钉登录授权。请稍后重新发起登录；不要为此更改账号或绑定。'],
+      ['USER_ACCESS_OUTCOME_UNKNOWN', 503, true, '账号激活结果未确认。请先联系管理员核对账号状态，不要直接重新激活。'],
       ['unlinked_enabled_local_user', 403, false, 'This DingTalk account is not linked to a local account that can sign in. Ask an administrator to verify the identity and complete the link.'],
       ['unlinked_local_user', 403, false, 'This DingTalk account is not linked to a local account. Ask an administrator to verify the identity and complete the link.'],
       ['local_user_disabled', 403, false, 'The linked local account cannot sign in right now (it may be disabled or deleted). Ask an administrator to check the account status.'],
@@ -306,6 +309,7 @@ describe('DingTalkAuthCallbackView', () => {
       ['grant_disabled', 403, false, 'DingTalk sign-in has been turned off for this account. Ask an administrator to check it.'],
       ['identity_ambiguous', 409, false, 'This DingTalk identity matches more than one local account, so the account to sign in cannot be determined. Ask an administrator to verify it.'],
       ['grant_state_unavailable', 503, false, 'DingTalk sign-in authorization cannot be verified right now. Start a new sign-in later; do not change accounts or bindings because of this.'],
+      ['USER_ACCESS_OUTCOME_UNKNOWN', 503, false, 'The activation outcome is unknown. Ask an administrator to check the account status before trying again.'],
     ])('shows the fixed guidance for %s (HTTP %i, zh=%s) and never the raw text', async (code, status, isZh, expected) => {
       localeMocks.isZh = isZh
       failWith({ success: false, code, error: `DingTalk account ${PRIVATE_EMAIL} ${PRIVATE_MARKER}` }, status)
