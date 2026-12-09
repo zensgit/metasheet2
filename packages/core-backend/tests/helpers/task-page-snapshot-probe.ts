@@ -53,6 +53,7 @@ export async function observeTaskPage(kind: PageKind, { changeMembership = false
     await writer.query('SET search_path TO ' + schema)
     const tables = ['tasks', 'task_lists', 'task_list_members', 'task_list_items']
     if (groupPage) tables.push('task_groups', 'task_group_items')
+    else tables.push('task_assignees', 'task_followers')
     for (const table of tables) {
       await writer.query('CREATE TABLE ' + table + ' (LIKE public.' + table + ' INCLUDING ALL)')
     }

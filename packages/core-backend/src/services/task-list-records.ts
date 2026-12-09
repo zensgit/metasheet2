@@ -48,6 +48,7 @@ import { buildTaskInListCondition } from '../tasks/task-access'
 import { TASK_DEFAULT_GROUP_NAME } from '../tasks/task-groups'
 import { TASK_PAGE_SORT_KEY, type TaskPageParams } from '../tasks/task-pagination'
 import { isPrintableId, isValidMemberId } from './task-create'
+import { subtaskProgressSql } from './task-visible-subtasks'
 import { newTaskEventId, newTaskGroupId, newTaskListEventId, newTaskListId } from './task-ids-runtime'
 import { enqueueTaskListEventNotifications } from './task-notification-producer'
 import { assertActiveOrgMembers, findActiveOrgMembers, listPersonNameSql } from './task-org-members'
@@ -59,6 +60,7 @@ import {
   loadTaskListIds,
   parseTaskPage,
   plainDb,
+  TASK_LIST_ROW_COLUMNS,
   withOrgStructure,
   withTaskReadSnapshot,
   type TaskListPageOperation,
@@ -719,11 +721,10 @@ async function writeTaskItemEvent(
 export async function listTaskListItems(input: TaskListPageInput): Promise<{ items: Row[]; total: number }> {
   return readListPage('task-list.items', input, async (db, page) => {
     const cond = buildTaskInListCondition({ listIdParam: input.listId, orgParam: input.orgId })
-    const n = cond.params.length + 1
     const rows = await db.query(
-      `SELECT id, title, status, completion_mode, created_by, due_at FROM tasks WHERE ${cond.sql}
-       ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $${n} OFFSET $${n + 1}`,
-      [...cond.params, page.limit, page.offset],
+      `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$3')} FROM tasks WHERE ${cond.sql}
+       ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $4 OFFSET $5`,
+      [...cond.params, input.actorId, page.limit, page.offset],
     )
     const counted = await db.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
     return { items: rows.rows, total: Number(counted.rows[0]?.n ?? 0) }

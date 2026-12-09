@@ -528,7 +528,9 @@ SessionOrgSwitcher.spec.ts
 shared-comments-stub-client
 shell-attendance-nav.spec.ts
 shell-nav-menu.spec.ts
+shell-recent-menu.spec.ts
 shell-topbar-groups.spec.ts
+shellRecentOpens.spec.ts
 statusTag
 StockPreparationCodeHelp
 stockPreparationConfirmationQueue

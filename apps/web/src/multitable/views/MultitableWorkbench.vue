@@ -1089,6 +1089,7 @@ import {
   rememberRecentBaseOpen,
   toggleFavoriteBaseId,
 } from '../utils/base-local-state'
+import { recordShellRecentBaseOpen } from '../../utils/shellRecentOpens'
 import { ElIcon } from 'element-plus'
 import {
   MessageBox as IconMentions,
@@ -5059,6 +5060,22 @@ function onToggleFavoriteBase(baseId: string) {
 
 function rememberWorkbenchBaseOpen(baseId: string) {
   recentBaseOpens.value = rememberRecentBaseOpen(baseId)
+  // 最近 / Recent (top bar): a base open is recorded here, by the workbench, not from the route: a
+  // sheet link does not always name its base, and a base picked inside the workbench does not
+  // change the route. Reached when an open's context loaded and when a switch succeeded (a context
+  // applied after mount is recorded in applyExternalContext). Per user
+  // and ids only (utils/shellRecentOpens.ts). (The global list above is unchanged.)
+  recordWorkbenchShellRecentBase()
+}
+
+// Callers reach this only after a successful open or switch; a base without a resolved sheet and
+// view is not recorded (its row could not be opened again).
+function recordWorkbenchShellRecentBase() {
+  const baseId = workbench.activeBaseId.value ?? ''
+  const sheetId = workbench.activeSheetId.value ?? ''
+  const viewId = workbench.activeViewId.value ?? ''
+  if (!baseId || !sheetId || !viewId) return
+  recordShellRecentBaseOpen(baseId, sheetId, viewId)
 }
 
 // Returns whether the active sheet is now `sheetId`: true if already there or switched, false if the
@@ -5350,6 +5367,9 @@ async function applyExternalContext(input: { baseId: string; sheetId: string; vi
   pendingExternalContextNoticeKey.value = ''
   const ok = await workbench.syncExternalContext(input)
   if (!ok) showError(workbench.error.value ?? wb('toast.contextSyncFailed', isZh.value))
+  // 最近 / Recent: a link to another sheet while the workbench stays mounted (the route reuses
+  // it) lands here, not in the mount path, so it is recorded here too.
+  else recordWorkbenchShellRecentBase()
   return ok
 }
 

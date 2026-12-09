@@ -245,6 +245,7 @@
                  both fields; this fallback only protects rendering against a caller that skips it. -->
             <section class="tasks-view__subtasks" data-testid="tasks-detail-subtasks-section">
               <h3>{{ t.subtasksHeading }}</h3>
+              <TaskSubtaskProgress :progress="detailSubtaskProgress" show-empty />
               <p data-testid="tasks-detail-depth">{{ t.depthLabel }}{{ detailResult.task.depth ?? 0 }}</p>
               <p v-if="detailResult.task.parentId" data-testid="tasks-detail-parent">
                 {{ t.parentLabel }}
@@ -590,6 +591,9 @@
             <form class="tasks-view__create" data-testid="tasks-create-form" @submit.prevent="onCreate">
               <input
                 v-model="newTitle"
+                @compositionstart="titleComposing = true"
+                @compositionend="titleComposing = false"
+                @vue:before-unmount="titleComposing = false"
                 type="text"
                 class="tasks-view__create-title"
                 data-testid="tasks-create-title"
@@ -622,8 +626,7 @@
               </fieldset>
               <!-- The optional due date: with one, the create request carries the date (and the time
                    when set) with the browser's zone, the same zone the detail editor fills in, and
-                   no reminder key, so the server sets the default reminder on create. A later
-                   PATCH never derives one. -->
+                   no reminder key, so the server sets the default reminder on create. -->
               <label class="tasks-view__create-due">
                 {{ t.createDueDateLabel }}
                 <input
@@ -739,7 +742,8 @@
                   data-testid="tasks-list-item-link"
                 >{{ task.title }}</router-link>
                 <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
-                <span v-if="task.due_at" class="tasks-view__item-due" data-testid="tasks-list-item-due">{{ formatViewerInstant(task.due_at, undefined, viewerLocale) }}</span>
+                <TaskSubtaskProgress :progress="task.subtask_progress" />
+                <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
                 <router-link
                   v-if="task.completion_mode === 'all'"
                   :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -767,7 +771,8 @@
                   data-testid="tasks-list-item-link"
                 >{{ task.title }}</router-link>
                 <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
-                <span v-if="task.due_at" class="tasks-view__item-due" data-testid="tasks-list-item-due">{{ formatViewerInstant(task.due_at, undefined, viewerLocale) }}</span>
+                <TaskSubtaskProgress :progress="task.subtask_progress" />
+                <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
                 <router-link
                   v-if="task.completion_mode === 'all'"
                   :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -890,6 +895,8 @@ import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
 import { formatDueDisplay, formatStartDisplay, formatViewerInstant } from '../../tasks/tasksDateDisplay'
+import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
+import TaskRowDue from './TaskRowDue.vue'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
 import { onListsChanged } from '../../tasks/tasksListsBus'
 import {
@@ -922,6 +929,7 @@ import TaskDetailEditor from './TaskDetailEditor.vue'
 import TaskDetailLists, { type DetailListsError, type MyListsState } from './TaskDetailLists.vue'
 import TaskListsSidebar from './TaskListsSidebar.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
+import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -989,6 +997,7 @@ type ListRenderState =
   | { kind: 'error'; invalidSearch?: boolean }
 
 const listResult = ref<ListRenderState>({ kind: 'loading' })
+const overdueIds = useOverdueTaskRows(() => listResult.value.kind === 'ok' ? listResult.value.items : [])
 const loadingMore = ref(false)
 const loadMoreFailed = ref(false)
 const refreshingList = ref(false)
@@ -1001,6 +1010,11 @@ type DetailRenderState =
   | { kind: 'error' }
 
 const detailResult = ref<DetailRenderState>({ kind: 'loading' })
+const detailSubtaskProgress = computed(() => {
+  if (detailResult.value.kind !== 'ok') return undefined
+  const children = detailResult.value.task.children ?? []
+  return { done: children.filter((child) => child.status === 'done').length, total: children.length }
+})
 // Package 2 (S-G2): the app path of the source record, or `null` (no source, or no link can be built).
 const detailSourceLink = computed<string | null>(() => {
   const state = detailResult.value
@@ -1010,6 +1024,7 @@ const detailSourceLink = computed<string | null>(() => {
 const orgMissingFromAction = ref(false)
 
 const newTitle = ref('')
+const titleComposing = ref(false)
 const newCompletionMode = ref<CompletionMode>('all')
 const newCreatorAssigned = ref(true)
 const newAssignees = ref(new Map<string, string>())
@@ -1573,8 +1588,11 @@ function onCreatePeoplePicked(picked: TaskPeoplePicked): void {
   createPeoplePickerOpen.value = false
 }
 
-/** A successful create resets the draft, keeping the completion mode. */
+/** Clear an unchanged draft after creation, keeping the completion mode. */
 function clearCreateForm(): void {
+  createErrorVisible.value = false
+  createErrorInvalidTitle.value = false
+  createErrorCode.value = null
   newTitle.value = ''
   newDueDate.value = ''
   newDueTime.value = ''
@@ -1626,12 +1644,13 @@ async function onCreate(): Promise<void> {
     const samePage = sameReader && page === listPageToken
     if (result.kind === 'ok') {
       // Account switches reset the people fields. A newer submission owns the draft even if it fails.
+      // People controls are locked during a request. Cover same-reader edits if that lock is lifted.
       const peopleMatch = sameReader
         ? newCreatorAssigned.value === creatorAssigned
           && newAssignees.value.size === otherAssignees.length
           && otherAssignees.every((id) => newAssignees.value.has(id))
         : newCreatorAssigned.value && newAssignees.value.size === 0
-      if (!disposed && submission === createSubmission
+      if (!disposed && !titleComposing.value && submission === createSubmission
         && newTitle.value.trim() === title
         && newDueDate.value === dueDate
         && newDueTime.value === dueTime

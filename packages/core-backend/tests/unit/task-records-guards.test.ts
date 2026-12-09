@@ -16,7 +16,7 @@ import {
   setTaskListArchived,
   transferTaskListOwner,
 } from '../../src/services/task-list-records'
-import { completeTask, countPending, createTask, parseTaskPage, reopenTask, toTaskPendingItem } from '../../src/services/task-records'
+import { completeTask, countPending, createTask, listTasksPage, parseTaskPage, reopenTask, toTaskPendingItem } from '../../src/services/task-records'
 import { addAssignee, addComment, addFollower, deleteTaskById, leaveTask, removeAssignee, removeFollower, switchCompletionMode } from '../../src/services/task-structure'
 import { resetTaskCountsBroadcasterForTests, setTaskCountsBroadcaster } from '../../src/services/task-counts-realtime'
 import { sendError } from '../../src/routes/tasks-http'
@@ -847,13 +847,21 @@ describe('task list items (M4 PR-3a S7)', () => {
     expect(statements[0]).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
     expect(statements[1]).toContain('FROM task_lists WHERE')
     expect(state.calls[1].params).toEqual(['tlst_1', 'org-1', 'usr-1'])
-    expect(statements[2]).toContain('SELECT id, title, status, completion_mode, created_by, due_at FROM tasks')
+    const columns = statements[2].split(', (SELECT json_build_object(')[0]
+    expect(columns).toBe('SELECT id, title, status, completion_mode, created_by, due_at, due_date::text AS due_date, due_time::text AS due_time, time_zone')
+    expect(statements[2]).toContain('AS subtask_progress FROM tasks WHERE')
+    expect(statements[2]).toContain('child.created_by = $3')
     expect(statements[3]).toBe(`SELECT count(*)::text AS n FROM tasks WHERE ${statements[2].split(' FROM tasks WHERE ')[1].split(' ORDER BY ')[0]}`)
     expect(state.calls[3].params).toEqual(['tlst_1', 'org-1'])
     const read = { sql: statements[2], params: state.calls[2].params }
     expect(read.sql).toContain('EXISTS (SELECT 1 FROM task_list_items tli WHERE tli.task_id = tasks.id AND tli.list_id = $1)')
-    expect(read.sql).toContain('ORDER BY tasks.updated_at DESC, tasks.id DESC LIMIT $3 OFFSET $4')
-    expect(read.params).toEqual(['tlst_1', 'org-1', 2, 1])
+    expect(read.sql).toContain('ORDER BY tasks.updated_at DESC, tasks.id DESC LIMIT $4 OFFSET $5')
+    expect(read.params).toEqual(['tlst_1', 'org-1', 'usr-1', 2, 1])
+
+    state.calls.length = 0
+    await listTasksPage({ orgId: base.orgId, actorId: base.actorId, view: 'created' })
+    expect(sqls()[1].split(', (SELECT json_build_object(')[0]).toBe(columns)
+    expect(sqls()[1]).toContain('child.created_by = $1')
   })
 })
 
