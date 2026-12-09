@@ -456,7 +456,7 @@
         </div>
         <div v-if="batchReport && batchReportFromInvite" class="user-admin__preset" data-testid="batch-import-report">
           <strong>导入结果：成功 {{ batchReport.successCount }}，失败 {{ batchReport.failureCount }}</strong>
-          <p v-for="item in batchReport.results" :key="`${item.index}-${item.email}`">{{ item.email || '—' }}：{{ item.message }}</p>
+          <p v-for="item in batchReport.results" :key="`${item.index}-${item.email}`">{{ item.email || '—' }}：{{ batchResultMessage(item) }}</p>
           <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="batchReport.failureCount === 0" @click="downloadFailedRows()">下载失败行</button>
         </div>
       </div>
@@ -1463,6 +1463,7 @@ import { useAdminAuthorizationOperation } from '../composables/useAdminAuthoriza
 import { useLocale } from '../composables/useLocale'
 import { userRecycleLabel, type UserRecycleLabelKey } from './userRecycleLabels'
 import { sanitizeCsvCell, sanitizeCsvRow } from '../utils/csvFormulaCell'
+import { adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
 import { apiFetch } from '../utils/api'
 import { subscribeToLocationChanges } from '../utils/browserLocation'
 import { describeCreateUserError, getCreateUserRuleHints } from '../utils/createUserValidationCopy'
@@ -2000,6 +2001,56 @@ const submittedRequest = ref<AdminAuthorizationRequest | null>(null)
 let authorizationFaultCode = ''
 let authorizationVerifyingToken: MemberToken | null = null
 
+function definiteAuthorizationRefusal(code: string): string | null {
+  if (code === 'USER_ACCESS_OUTCOME_UNKNOWN') return null
+  return adminAccessRefusalMessage({ code })
+}
+
+type AuthorizationFaultBinding = {
+  userId: string
+  operationId: number
+  code: string
+}
+
+const authorizationFaultSerial = ref(0)
+const authorizationFaultBinding = ref<AuthorizationFaultBinding | null>(null)
+
+function clearAuthorizationFaultBinding(): void {
+  authorizationFaultSerial.value += 1
+  authorizationFaultBinding.value = null
+}
+
+function beginAuthorizationFaultScope(): void {
+  clearAuthorizationFaultBinding()
+}
+
+function dropAuthorizationFaultBinding(operationId: number, userId: string): void {
+  if (operationId !== authorizationFaultSerial.value || userId !== selectedUserId.value.trim()) return
+  clearAuthorizationFaultBinding()
+}
+
+function rememberAuthorizationFault(operationId: number, userId: string, code: string): void {
+  if (operationId !== authorizationFaultSerial.value || userId !== selectedUserId.value.trim()) return
+  if (!code) {
+    authorizationFaultBinding.value = null
+    return
+  }
+  authorizationFaultBinding.value = { userId, operationId, code }
+}
+
+function boundAuthorizationFaultCode(): string {
+  const current = authorizationFaultBinding.value
+  if (!current) return ''
+  if (current.userId !== selectedUserId.value.trim() || current.operationId !== authorizationFaultSerial.value) return ''
+  return current.code
+}
+
+function authorizationContextCurrent(operationId: number, userId: string, principalId: string): boolean {
+  return operationId === authorizationFaultSerial.value
+    && userId === selectedUserId.value.trim()
+    && principalId === currentPrincipalId()
+}
+
 function currentPrincipalId(): string {
   const reader = auth.getCurrentUser
   if (typeof reader !== 'function') return ''
@@ -2015,20 +2066,36 @@ async function authorizationTransport(
   request: AdminAuthorizationTransportRequest,
 ): Promise<AdminAuthorizationTransportResponse> {
   const token = currentMemberToken()
-  const response = await apiFetch(request.path, {
-    method: request.method,
-    body: request.body === undefined ? undefined : JSON.stringify(request.body),
-    signal: request.signal,
-  })
-  const body = await readJson(response)
-  if (
-    request.method === 'POST'
-    && (response.status === 400 || response.status === 403 || response.status === 404 || response.status === 409 || response.status >= 500)
-    && memberTokenCurrent(token)
-  ) {
-    authorizationFaultCode = readErrorCode(body)
+  const operationId = authorizationFaultSerial.value
+  const userId = selectedUserId.value.trim()
+  const principalId = currentPrincipalId()
+  try {
+    const response = await apiFetch(request.path, {
+      method: request.method,
+      body: request.body === undefined ? undefined : JSON.stringify(request.body),
+      signal: request.signal,
+    })
+    const body = await readJson(response)
+    // An expired reply belongs to an earlier operation and writes nothing.
+    if (!memberTokenCurrent(token) || !authorizationContextCurrent(operationId, userId, principalId)) {
+      return { status: response.status, body }
+    }
+    if (request.method === 'GET') {
+      dropAuthorizationFaultBinding(operationId, userId)
+    } else if (
+      request.method === 'POST'
+      && (response.status === 400 || response.status === 403 || response.status === 404 || response.status === 409 || response.status >= 500)
+    ) {
+      authorizationFaultCode = readErrorCode(body)
+      rememberAuthorizationFault(operationId, userId, authorizationFaultCode)
+    }
+    return { status: response.status, body }
+  } catch (error) {
+    if (memberTokenCurrent(token) && authorizationContextCurrent(operationId, userId, principalId)) {
+      dropAuthorizationFaultBinding(operationId, userId)
+    }
+    throw error
   }
-  return { status: response.status, body }
 }
 
 const authorizationOperation = useAdminAuthorizationOperation({
@@ -2336,7 +2403,12 @@ const dialogPhase = computed<AdminAuthorizationOperationPhase | undefined>(() =>
   const draft = authorizationDraft.value
   if (!draft || draft.kind === 'create-user') return undefined
   if (authorizationDetached.value) return 'committed'
-  return authorizationOperation.phase.value
+  const phase = authorizationOperation.phase.value
+  if (
+    definiteAuthorizationRefusal(boundAuthorizationFaultCode())
+    && (phase === 'pending' || phase === 'unverified_no_read')
+  ) return 'validation_failed'
+  return phase
 })
 const dialogImpact = computed<ReadableAuthorizationImpact | null>(() => {
   if (!dialogPhase.value) return null
@@ -3499,7 +3571,7 @@ async function fetchUserListPage(pageNumber: number, size: number, withMeta: boo
   const response = await apiFetch(`/api/admin/users?${params.toString()}`)
   const payload = await readJson(response)
   if (!response.ok || payload.ok !== true) {
-    throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户失败'))
+    throw new Error(displayedApiError(payload, '加载用户失败'))
   }
   const data = payload.data as {
     items?: ManagedUser[]
@@ -3550,7 +3622,7 @@ async function loadUsers(): Promise<void> {
     const payload = await readJson(response)
     if (generation !== userListGeneration) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户失败'))
+      throw new Error(displayedApiError(payload, '加载用户失败'))
     }
     const data = payload.data as {
       items?: ManagedUser[]
@@ -3610,7 +3682,7 @@ async function loadRoles(): Promise<void> {
     const response = await apiFetch('/api/admin/roles')
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载角色失败'))
+      throw new Error(displayedApiError(payload, '加载角色失败'))
     }
 
     const data = payload.data as { items?: RoleCatalogItem[] } | undefined
@@ -3627,7 +3699,7 @@ async function loadAccessPresets(): Promise<void> {
     const response = await apiFetch(`/api/admin/access-presets${params.size ? `?${params.toString()}` : ''}`)
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载访问预设失败'))
+      throw new Error(displayedApiError(payload, '加载访问预设失败'))
     }
 
     const data = payload.data as { items?: AccessPreset[] } | undefined
@@ -3651,7 +3723,7 @@ async function loadInviteRecords(userId?: string): Promise<void> {
     const response = await apiFetch(`/api/admin/invites?${params.toString()}`)
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载邀请记录失败'))
+      throw new Error(displayedApiError(payload, '加载邀请记录失败'))
     }
 
     const data = payload.data as { items?: Array<Record<string, unknown>> } | undefined
@@ -3697,7 +3769,7 @@ async function loadUserSessions(userId?: string): Promise<void> {
     const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/sessions`)
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户会话失败'))
+      throw new Error(displayedApiError(payload, '加载用户会话失败'))
     }
 
     const data = payload.data as { items?: Array<Record<string, unknown>> } | undefined
@@ -3728,7 +3800,7 @@ async function fetchUserAccessOrThrow(userId: string): Promise<UserAccess> {
   const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/access`)
   const payload = await readJson(response)
   if (!response.ok || payload.ok !== true) {
-    throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户权限失败'))
+    throw new Error(displayedApiError(payload, '加载用户权限失败'))
   }
   return payload.data as UserAccess
 }
@@ -3916,6 +3988,8 @@ function describeJoinDefaultOrgFailure(result: Extract<JoinDefaultOrgResult, { o
     return JOIN_DEFAULT_ORG_CONFLICT_MESSAGES[result.code]
   }
   if (result.status === 404 && result.code === 'DIRECTORY_LOCAL_NOT_FOUND') return JOIN_DEFAULT_ORG_USER_GONE
+  const shared = adminAccessRefusalMessage({ code: result.code })
+  if (shared) return shared
   return JOIN_DEFAULT_ORG_FAILURE
 }
 
@@ -4166,6 +4240,19 @@ function readErrorCode(payload: Record<string, unknown>): string {
   return typeof payload.code === 'string' ? payload.code : ''
 }
 
+function displayedApiError(payload: unknown, fallback: string): string {
+  const shared = adminAccessRefusalMessage(payload)
+  if (shared) return shared
+  const error = payload && typeof payload === 'object'
+    ? (payload as Record<string, unknown>).error
+    : undefined
+  return String((error as Record<string, unknown> | undefined)?.message || fallback)
+}
+
+function batchResultMessage(item: Record<string, unknown>): string {
+  return adminAccessRefusalMessage(item) || (typeof item.message === 'string' ? item.message : '')
+}
+
 function toggleCreateAdmission(namespace: string, event: Event): void {
   const checked = event.target instanceof HTMLInputElement && event.target.checked
   const current = new Set(createAdmissionNamespaces.value)
@@ -4304,7 +4391,7 @@ async function readMemberAdmissionOrThrow(userId: string): Promise<MemberAdmissi
   const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/member-admission`)
   const payload = await readJson(response)
   if (!response.ok || payload.ok !== true) {
-    throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '成员准入回读失败'))
+    throw new Error(displayedApiError(payload, '成员准入回读失败'))
   }
   return memberAdmissionFromData(payload.data as Record<string, unknown> | undefined)
 }
@@ -4331,7 +4418,7 @@ async function updateDingTalkGrant(enabled: boolean): Promise<void> {
     const payload = await readJson(response)
     if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '更新钉钉登录状态失败'))
+      throw new Error(displayedApiError(payload, '更新钉钉登录状态失败'))
     }
     if (!dingTalkPayloadMatches(payload.data, token.userId)) {
       setMemberStatus(token, '更新钉钉登录状态失败', 'error')
@@ -4369,7 +4456,7 @@ async function bulkUpdateDingTalkGrants(enabled: boolean): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量更新钉钉扫码失败'))
+      throw new Error(displayedApiError(payload, '批量更新钉钉扫码失败'))
     }
 
     await loadUsers()
@@ -4405,7 +4492,7 @@ async function bulkDisableMissingOpenIdDingTalkGrants(): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量关闭缺 OpenID 钉钉扫码失败'))
+      throw new Error(displayedApiError(payload, '批量关闭缺 OpenID 钉钉扫码失败'))
     }
 
     await loadUsers()
@@ -4474,7 +4561,7 @@ async function submitBulkNamespaceEnable(): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量更新插件使用失败'))
+      throw new Error(displayedApiError(payload, '批量更新插件使用失败'))
     }
     const mismatches: string[] = []
     let detailAdmission: MemberAdmission | null = null
@@ -4535,7 +4622,7 @@ async function bulkUpdateNamespaceAdmissions(enabled: boolean): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量更新插件使用失败'))
+      throw new Error(displayedApiError(payload, '批量更新插件使用失败'))
     }
 
     await loadUsers()
@@ -4588,6 +4675,8 @@ async function commitCreateUser(draft: AdminAuthorizationDraft): Promise<void> {
       // Known validation codes render Chinese copy; anything else keeps the server message.
       const localizedError = describeCreateUserError(errorPayload, 'zh')
       if (localizedError) throw new Error(localizedError)
+      const shared = adminAccessRefusalMessage(errorPayload)
+      if (shared) throw new Error(shared)
       const detailText = Array.isArray(errorPayload?.details) ? `：${(errorPayload?.details as string[]).join('；')}` : ''
       throw new Error(String(errorPayload?.message || '创建用户失败') + detailText)
     }
@@ -4637,7 +4726,7 @@ async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '撤销邀请失败'))
+      throw new Error(displayedApiError(payload, '撤销邀请失败'))
     }
 
     await loadInviteRecords(selectedUserId.value || undefined)
@@ -4657,7 +4746,7 @@ async function resendInvite(record: InviteLedgerRecord): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '重发邀请失败'))
+      throw new Error(displayedApiError(payload, '重发邀请失败'))
     }
 
     const data = payload.data as Record<string, unknown>
@@ -4729,7 +4818,7 @@ async function toggleUserStatus(): Promise<void> {
     const payload = await readJson(response)
     if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '更新用户状态失败'))
+      throw new Error(displayedApiError(payload, '更新用户状态失败'))
     }
 
     const snapshot = payload.data as UserAccess
@@ -4777,6 +4866,8 @@ async function resetPassword(): Promise<void> {
         passwordResetInlineError.value = inlineError
         return
       }
+      const shared = adminAccessRefusalMessage(errorPayload)
+      if (shared) throw new Error(shared)
       throw new Error(String(errorPayload?.message || '重置密码失败'))
     }
 
@@ -4804,7 +4895,7 @@ async function revokeSessions(): Promise<void> {
     const payload = await readJson(response)
     if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '强制下线失败'))
+      throw new Error(displayedApiError(payload, '强制下线失败'))
     }
 
     setMemberStatus(token, '该用户现有会话已失效')
@@ -4828,7 +4919,7 @@ async function revokeSingleSession(sessionId: string): Promise<void> {
     const payload = await readJson(response)
     if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '踢下线失败'))
+      throw new Error(displayedApiError(payload, '踢下线失败'))
     }
 
     await loadUserSessions(token.userId)
@@ -4897,10 +4988,14 @@ async function previewAtomic(request: AdminAuthorizationRequest): Promise<void> 
     return
   }
   authorizationFaultCode = ''
+  beginAuthorizationFaultScope()
+  const operationId = authorizationFaultSerial.value
+  const targetUserId = request.targetUserId
   await authorizationOperation.preview(request)
   await authorizationOperation.whenSettled()
   if (!memberTokenCurrent(token)) return
   if (authorizationDetached.value || authorizationPanelHeld.value) return
+  if (selectedUserId.value.trim() !== targetUserId || authorizationFaultSerial.value !== operationId) return
   const phase = authorizationOperation.phase.value
   const detail = authorizationOperation.detail.value
   if (phase === 'awaiting_confirmation' || phase === 'previewing') return
@@ -4910,6 +5005,11 @@ async function previewAtomic(request: AdminAuthorizationRequest): Promise<void> 
   }
   if (authorizationFaultCode === 'LAST_PLATFORM_ADMIN') {
     setMemberStatus(token, LAST_PLATFORM_ADMIN_MESSAGE, 'error')
+    return
+  }
+  const sharedRefusal = adminAccessRefusalMessage({ code: authorizationFaultCode })
+  if (sharedRefusal) {
+    setMemberStatus(token, sharedRefusal, 'error')
     return
   }
   if (phase === 'validation_failed' && authorizationFaultCode) {
@@ -4993,6 +5093,13 @@ async function settleAfterConfirm(token: MemberToken): Promise<void> {
       publishAuthorizationMessage(token, LAST_PLATFORM_ADMIN_MESSAGE, 'error')
       return
     }
+    const sharedRefusal = adminAccessRefusalMessage({ code: authorizationFaultCode })
+    if (sharedRefusal) {
+      publishAuthorizationMessage(token, sharedRefusal, 'error')
+      await refreshRejectedAuthorizationReads(token)
+      if (!authorizationDetached.value) publishAuthorizationMessage(token, sharedRefusal, 'error')
+      return
+    }
     // The panel stays held. A rejected 409 does not open a new clickable preview.
     publishAuthorizationMessage(token, ROLE_VERSION_MISMATCH_MESSAGE, 'error')
     await refreshRejectedAuthorizationReads(token)
@@ -5005,7 +5112,11 @@ async function settleAfterConfirm(token: MemberToken): Promise<void> {
     return
   }
   if (phase === 'pending' || phase === 'unverified_no_read') {
-    publishAuthorizationMessage(token, AUTHORIZATION_PENDING_MESSAGE, 'error')
+    publishAuthorizationMessage(
+      token,
+      adminAccessRefusalMessage({ code: authorizationFaultCode }) || AUTHORIZATION_PENDING_MESSAGE,
+      'error',
+    )
     return
   }
   if (phase === 'committed') await finishCommittedAuthorization(token)
@@ -5047,6 +5158,7 @@ async function confirmAuthorization(): Promise<void> {
   claimMemberBusy(token)
   submittedRequest.value = request
   authorizationFaultCode = ''
+  beginAuthorizationFaultScope()
   try {
     await authorizationOperation.confirm()
     await authorizationOperation.whenSettled()
@@ -5109,7 +5221,14 @@ function presentRecoveredAuthorization(): void {
   authorizationPanelHeld.value = true
   authorizationDraft.value = draft
   if (phase === 'pending' || phase === 'unverified_no_read') {
-    authorizationOutcomeText.value = AUTHORIZATION_PENDING_MESSAGE
+    const code = boundAuthorizationFaultCode()
+    const definite = definiteAuthorizationRefusal(code)
+    const outcomeUnknown = code === 'USER_ACCESS_OUTCOME_UNKNOWN'
+      ? adminAccessRefusalMessage({ code })
+      : null
+    const message = definite || outcomeUnknown || AUTHORIZATION_PENDING_MESSAGE
+    authorizationOutcomeText.value = message
+    setMemberStatus(currentMemberToken(), message, 'error')
   }
   if (phase === 'committed') void finishCommittedAuthorization(currentMemberToken())
 }
@@ -5117,12 +5236,15 @@ function presentRecoveredAuthorization(): void {
 function syncAuthorizationIdentity(): void {
   const next = currentPrincipalId()
   const previous = authorizationPrincipalSeen
-  if (previous && next !== previous && authorizationPanelHeld.value) markAuthorizationDetached('principal')
+  const principalChanged = previous.length > 0 && next !== previous
+  if (principalChanged) clearAuthorizationFaultBinding()
+  if (principalChanged && authorizationPanelHeld.value) markAuthorizationDetached('principal')
   authorizationPrincipalSeen = next
   authorizationOperation.syncContext()
-  if (!authorizationPanelHeld.value && previous && next !== previous) {
+  if (!authorizationPanelHeld.value && principalChanged) {
     clearAuthorization()
     setStatus(next ? AUTHORIZATION_PRINCIPAL_CHANGED_MESSAGE : AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE, 'error')
+    presentRecoveredAuthorization()
   }
 }
 
@@ -5203,7 +5325,7 @@ async function saveUserProfile(): Promise<void> {
       }
     }
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '更新用户资料失败'))
+      throw new Error(displayedApiError(payload, '更新用户资料失败'))
     }
 
     if (!assignAccessSnapshot(token, payload.data as UserAccess)) {
@@ -5419,7 +5541,7 @@ function batchReportFromPayload(
         results: error.details.results,
       }
     }
-    throw new Error(error?.message || '批量操作失败')
+    throw new Error(adminAccessRefusalMessage(error) || error?.message || '批量操作失败')
   }
   return {
     successCount: data.successCount || 0,
@@ -5918,7 +6040,7 @@ async function fetchRecyclePage(pageNumber: number): Promise<{ items: RecycleBin
   const response = await apiFetch(`/api/admin/users/recycle?${params.toString()}`)
   const payload = await readJson(response)
   if (!response.ok || payload.ok !== true) {
-    throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || recycleText('loading')))
+    throw new Error(displayedApiError(payload, recycleText('loading')))
   }
   const data = payload.data as { items?: RecycleBinUser[]; total?: number; retentionDays?: number } | undefined
   const items = Array.isArray(data?.items) ? data.items : []
@@ -6069,11 +6191,13 @@ watch(selectedRoleId, (roleId, previous) => {
 })
 
 watch(selectedUserId, (userId, previous) => {
+  if (userId !== previous) clearAuthorizationFaultBinding()
   if (previous && userId !== previous) {
     if (authorizationPanelHeld.value) markAuthorizationDetached('member')
     resetMemberScopedState()
   }
   authorizationOperation.syncContext()
+  presentRecoveredAuthorization()
 }, { flush: 'sync' })
 
 watch(() => authorizationOperation.phase.value, () => {

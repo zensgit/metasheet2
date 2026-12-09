@@ -11,6 +11,7 @@ import * as bcrypt from 'bcryptjs'
 import express from 'express'
 import request from 'supertest'
 import { afterAll, describe, it, expect, onTestFinished, vi } from 'vitest'
+import { USER_ACCESS_LOCK_NAMESPACE } from '../../src/auth/user-access-lock'
 import { Pool as PgPool } from 'pg'
 import { readPoolConnection, resolveEffectiveRepairTimeout } from '../../src/auth/dingtalk-identity-repair-cli'
 const provider = vi.hoisted(() => ({
@@ -40,6 +41,7 @@ import * as sessionRegistry from '../../src/auth/session-registry'
 import { AuthService, authService } from '../../src/auth/AuthService'
 import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { authRouter } from '../../src/routes/auth'
+import { rolesRouter } from '../../src/routes/roles'
 import { ApiTokenService } from '../../src/multitable/api-token-service'
 import { probeEncryptedStores } from '../../src/security/encrypted-store-probe'
 import { ConnectionPool, poolManager } from '../../src/integration/db/connection-pool'
@@ -829,7 +831,10 @@ suite('DingTalk controlled login repair', () => {
       client.query = (async (...args: Parameters<typeof client.query>) => {
         const sql = typeof args[0] === 'string' ? args[0] : args[0].text
         const sharedRow = /FROM users WHERE id\s*=\s*\$1\s+FOR SHARE/i.test(sql)
-        const sharedLock = sharedRow || sql.includes('pg_advisory_xact_lock_shared(')
+        // A reader is one that asks for the shared user key. The shared gate has the same statement
+        // text and every participant takes it, the repair included, so it does not mark a reader.
+        const values = (typeof args[0] === 'string' ? args[1] : args[0].values) as unknown[] | undefined
+        const sharedLock = sharedRow || (sql.includes('pg_advisory_xact_lock_shared(') && values?.[0] === USER_ACCESS_LOCK_NAMESPACE)
         let pid = 0
         if (sharedLock) {
           pid = Number((await client.__rawClient.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
@@ -930,7 +935,7 @@ suite('DingTalk controlled login repair', () => {
   it.each(['rollback-timeout', 'healthy-rollback'] as const)(
     'releases user admission for a queued writer after %s without reusing an unfinished transaction',
     async mode => {
-      const { lockUserAccessShared, lockUserAccessExclusive } = await import('../../src/auth/user-access-lock')
+      const { lockUserAccessShared, declareUserAccess } = await import('../../src/auth/user-access-lock')
       const userId = await bareUser()
       // Only this test uses the short client timeout. The server keeps pg_sleep active long enough
       // that both the original query and its queued ROLLBACK hit independent client read timeouts.
@@ -962,7 +967,7 @@ suite('DingTalk controlled login repair', () => {
         await Promise.race([readerReady, reading.then(() => { throw new Error('Expected the reader to hold its admission') })])
         await writer.query('BEGIN')
         await writer.query("SET LOCAL lock_timeout='5s'")
-        writing = lockUserAccessExclusive(writer, [userId])
+        writing = declareUserAccess(writer, { exclusive: [userId] })
         void writing.catch(() => undefined)
         const writerPid = await waitingTransaction(readerPid, 'pg_advisory_xact_lock(')
         const queued = (await query(`SELECT a.pid,a.wait_event_type,a.wait_event,l.mode,l.granted,l.objsubid
@@ -2705,6 +2710,147 @@ suite('DingTalk controlled login repair', () => {
       expect(await identityRows(f.user)).toEqual(identityBefore)
     })
 
+    it('a protected role delete that holds the rows of its members does not wait on the apply of a repair of one of them: apply waits for the account key, with no table locked and no row', async () => {
+      const suffix = randomUUID().replace(/-/g, '').slice(0, 12)
+      // Protected by its id; it carries no permission code.
+      const roleId = `repairlk${suffix}_admin`
+      const deleter = randomUUID()
+      const f = await fixture()
+      // The repair is verified and previewed before its account joins the role, and applied
+      // after the delete has taken the role away again.
+      const proof = await f.verify(),
+        p = await previewDingTalkRepair(proof)
+      await query('INSERT INTO roles(id,name) VALUES($1,$1)', [roleId])
+      await query('INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)', [f.user, roleId])
+      await query(
+        "INSERT INTO users(id,username,name,password_hash,role,is_active,is_admin,activation_status,local_password_set) VALUES($1,$1,$1,'x','admin',true,true,'activated',true)",
+        [deleter],
+      )
+      await query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'admin')", [deleter])
+      const app = express()
+      app.use(express.json())
+      app.use((req, _res, next) => {
+        ;(req as unknown as { user: { id: string } }).user = { id: deleter }
+        next()
+      })
+      app.use(rolesRouter())
+      // A session that keeps the delete from its first membership write: by then the delete holds
+      // its declared account keys, the role row, and the rows of the operator and the member.
+      const holder = await pool!.connect()
+      let deleting: Promise<{ status: number }> | undefined
+      let applying: Promise<unknown> | undefined
+      try {
+        await holder.query('BEGIN')
+        await holder.query('LOCK TABLE user_roles IN SHARE MODE')
+        const holderPid = Number((await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+        deleting = Promise.resolve(request(app).delete(`/api/roles/${roleId}`))
+        deleting.catch(() => undefined)
+        expect(await waitUntilBlockedBy(holderPid)).toBe(true)
+        const deletePid = Number((await query<{ pid: number }>(
+          'SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))',
+          [holderPid],
+        )).rows[0].pid)
+        // The delete holds the row of the member.
+        expect((await query('SELECT id FROM users WHERE id=$1 FOR UPDATE SKIP LOCKED', [f.user])).rows).toEqual([])
+
+        applying = applyDingTalkRepair(proof, p.digest, 'apply')
+        applying.catch(() => undefined)
+        // Apply waits for the key of the account, which the delete holds.
+        const applyPid = await waitingTransaction(deletePid, 'pg_advisory_xact_lock')
+        expect(applyPid).not.toBe(deletePid)
+        // It waits for nothing else, has locked none of the tables it fences, and holds no row of users.
+        expect((await query('SELECT locktype FROM pg_locks WHERE pid=$1 AND NOT granted', [applyPid])).rows).toEqual([{ locktype: 'advisory' }])
+        expect((await query(
+          "SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE l.pid=$1 AND l.locktype='relation' AND l.mode IN ('ShareRowExclusiveLock','RowShareLock','RowExclusiveLock')",
+          [applyPid],
+        )).rows).toEqual([])
+        // The delete waits for the session that holds the table, and for nobody else.
+        expect((await query<{ blockers: number[] }>('SELECT pg_blocking_pids($1::int) AS blockers', [deletePid])).rows[0].blockers).toEqual([holderPid])
+
+        await holder.query('COMMIT')
+        expect((await deleting).status).toBe(200)
+        expect((await query('SELECT id FROM roles WHERE id=$1', [roleId])).rows).toEqual([])
+        expect((await query('SELECT user_id FROM user_roles WHERE role_id=$1', [roleId])).rows).toEqual([])
+        // Apply then goes on. Whatever it answers after the membership of its account changed, it
+        // was not stopped by a lock: neither as busy nor as the victim of a lock cycle.
+        const outcome = await applying.then(() => null, (error: unknown) => error as Error & { code?: string })
+        if (outcome) {
+          expect(String(outcome.message)).not.toContain('REPAIR_LOCK_BUSY')
+          expect(outcome.code).not.toBe('40P01')
+        }
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined)
+        holder.release()
+        await deleting?.catch(() => undefined)
+        await applying?.catch(() => undefined)
+        await query('DELETE FROM user_roles WHERE role_id=$1 OR user_id=$2', [roleId, deleter])
+        await query('DELETE FROM roles WHERE id=$1', [roleId])
+        await query('DELETE FROM delegated_role_admin_activation WHERE admin_user_id=$1', [f.user]).catch(() => undefined)
+        await query('DELETE FROM users WHERE id=$1', [deleter]).catch(() => undefined)
+      }
+    })
+
+    it('apply that holds the key of its account keeps a role delete of that account waiting for the key: the delete has locked no row, and both finish', async () => {
+      const deleter = randomUUID()
+      const f = await fixture()
+      // The ordinary role the fixture gave its account: its delete declares every member.
+      const roleId = 'login-repair-role-' + f.user
+      await query(
+        "INSERT INTO users(id,username,name,password_hash,role,is_active,is_admin,activation_status,local_password_set) VALUES($1,$1,$1,'x','admin',true,true,'activated',true)",
+        [deleter],
+      )
+      await query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'admin')", [deleter])
+      const proof = await f.verify(),
+        p = await previewDingTalkRepair(proof)
+      const app = express()
+      app.use(express.json())
+      app.use((req, _res, next) => {
+        ;(req as unknown as { user: { id: string } }).user = { id: deleter }
+        next()
+      })
+      app.use(rolesRouter())
+      // Apply declares first and is then kept from its table locks: it holds the key of its account.
+      const { holder, pid: holderPid } = await holdConflictingLock()
+      let deleting: Promise<{ status: number }> | undefined
+      let applying: Promise<unknown> | undefined
+      try {
+        applying = applyDingTalkRepair(proof, p.digest, 'apply')
+        applying.catch(() => undefined)
+        expect(await waitUntilBlockedBy(holderPid)).toBe(true)
+        const applyPid = Number((await query<{ pid: number }>(
+          'SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))',
+          [holderPid],
+        )).rows[0].pid)
+
+        deleting = Promise.resolve(request(app).delete(`/api/roles/${roleId}`))
+        deleting.catch(() => undefined)
+        // The delete waits for the key of the member, which apply holds.
+        const deletePid = await waitingTransaction(applyPid, 'pg_advisory_xact_lock')
+        expect(deletePid).not.toBe(applyPid)
+        // It waits for nothing else and has locked no row: neither the role row nor a row of users.
+        expect((await query('SELECT locktype FROM pg_locks WHERE pid=$1 AND NOT granted', [deletePid])).rows).toEqual([{ locktype: 'advisory' }])
+        expect((await query(
+          "SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE l.pid=$1 AND l.locktype='relation' AND l.mode IN ('RowShareLock','RowExclusiveLock')",
+          [deletePid],
+        )).rows).toEqual([])
+        // Apply waits for the session that holds the table, and for nobody else.
+        expect((await query<{ blockers: number[] }>('SELECT pg_blocking_pids($1::int) AS blockers', [applyPid])).rows[0].blockers).toEqual([holderPid])
+
+        await holder.query('COMMIT')
+        await expect(applying).resolves.toMatchObject({ id: expect.any(String) })
+        expect((await deleting).status).toBe(200)
+        expect((await query('SELECT id FROM roles WHERE id=$1', [roleId])).rows).toEqual([])
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined)
+        holder.release()
+        await applying?.catch(() => undefined)
+        await deleting?.catch(() => undefined)
+        await query('DELETE FROM user_roles WHERE role_id=$1 OR user_id=$2', [roleId, deleter])
+        await query('DELETE FROM roles WHERE id=$1', [roleId])
+        await query('DELETE FROM users WHERE id=$1', [deleter]).catch(() => undefined)
+      }
+    })
+
     it('an identity-maintenance advisory-lock wait past lock_timeout refuses with REPAIR_LOCK_BUSY and writes nothing', async () => {
       const f = await fixture(),
         proof = await f.verify(),
@@ -2739,6 +2885,11 @@ suite('DingTalk controlled login repair', () => {
     // user: writer (holds the version row, wants the users row), repair (holds the users row, wants
     // the mutex), handover (holds the mutex, wants the version row). The repair now asks for the mutex
     // holding its admission keys only.
+    // With the
+    // declaration as the first lock of both, the handover declared the user and its operator, so
+    // the overlapping repair, which declares the same two, waits at the first of those keys: it
+    // holds no maintenance mutex, no users row and no fence there. The three still finish in the
+    // same order.
     it('a same-subject access-graph write, a directory handover and a repair that overlap on one user finish in that order', async () => {
       const f = await fixture(),
         proof = await f.verify(),
@@ -2817,18 +2968,69 @@ suite('DingTalk controlled login repair', () => {
         const early = (name: string) => () => { throw new Error(`${name} ended before it queued`) }
         const handoverPid = await Promise.race([blockedBy(writerPid), handover.then(early('the handover'))])
 
-        // The real repair: its two admission keys, then it waits for the mutex the handover holds.
+        // The real repair: it declares the target and its operator, and waits at the first of those
+        // keys, which the handover holds. The handover waits for the writer, so the repair is behind
+        // the handover and nothing else.
         repair = applyDingTalkRepair(proof, p.digest, 'apply').finally(() => finished.push('repair'))
         repair.catch(() => undefined)
         const repairPid = await Promise.race([blockedBy(handoverPid), repair.then(early('the repair'))])
-        const repairLocks = await heldBy(repairPid)
-        expect(repairLocks.filter((l) => l.locktype === 'advisory')).toEqual([
-          { locktype: 'advisory', mode: 'ExclusiveLock', granted: false, relname: null },
-          { locktype: 'advisory', mode: 'ExclusiveLock', granted: true, relname: null },
-          { locktype: 'advisory', mode: 'ExclusiveLock', granted: true, relname: null },
+        const { USER_ACCESS_LOCK_NAMESPACE, USER_BATCH_NAMESPACE, deriveUserAccessLockKey } = await import('../../src/auth/user-access-lock')
+        // Advisory locks by their keys. A lock on two int4 keys shows them as classid and objid
+        // (unsigned) with objsubid 2; a lock on one bigint key shows its two halves with objsubid 1.
+        const advisoryOf = async (pid: number) =>
+          (
+            await query(
+              `SELECT l.classid::int8 AS classid, l.objid::int8 AS objid, l.objsubid::int AS objsubid, l.mode, l.granted
+                 FROM pg_locks l
+                WHERE l.pid=$1 AND l.locktype='advisory'
+                ORDER BY l.granted, l.objsubid, l.classid, l.objid`,
+              [pid],
+            )
+          ).rows.map((l) => ({ classid: Number(l.classid), objid: Number(l.objid), objsubid: Number(l.objsubid), mode: String(l.mode), granted: l.granted === true }))
+        const unsigned = (value: number) => value >>> 0
+        const userKeys = [f.user, f.admin].map((id) => unsigned(deriveUserAccessLockKey(id)))
+        expect(new Set(userKeys).size).toBe(2)
+        const repairAdvisory = await advisoryOf(repairPid)
+        const handoverAdvisory = await advisoryOf(handoverPid)
+        // The handover holds both user keys, exclusive (and those of any other user linked to the pair).
+        const handoverUserKeys = handoverAdvisory
+          .filter((l) => l.granted && l.objsubid === 2 && l.classid === unsigned(USER_ACCESS_LOCK_NAMESPACE) && l.mode === 'ExclusiveLock')
+          .map((l) => l.objid)
+        expect(handoverUserKeys).toEqual(expect.arrayContaining(userKeys))
+        // The repair: the shared gate of batch writers, granted, and exactly one user key, not
+        // granted, which is one of the two the handover holds. No other advisory lock at all.
+        const waiting = repairAdvisory.filter((l) => !l.granted)
+        expect(repairAdvisory.filter((l) => l.granted)).toEqual([
+          { classid: unsigned(USER_BATCH_NAMESPACE), objid: 0, objsubid: 2, mode: 'ShareLock', granted: true },
         ])
-        // It waits holding no users row: a row lock would show as its RowShareLock on the relation.
-        expect(repairLocks.filter((l) => l.locktype !== 'advisory')).toEqual([])
+        expect(waiting).toHaveLength(1)
+        expect(waiting[0]).toMatchObject({ classid: unsigned(USER_ACCESS_LOCK_NAMESPACE), objsubid: 2, mode: 'ExclusiveLock' })
+        expect(handoverUserKeys).toContain(waiting[0].objid)
+        // Not the maintenance mutex: the handover holds it, and the repair neither holds it nor
+        // waits for it.
+        const mutex = (
+          await query(
+            `SELECT ((hashtext('directory:identity-maintenance')::bigint >> 32) & 4294967295)::int8 AS classid,
+                    (hashtext('directory:identity-maintenance')::bigint & 4294967295)::int8 AS objid`,
+          )
+        ).rows[0]
+        const isMutex = (l: { classid: number; objid: number; objsubid: number }) =>
+          l.objsubid === 1 && l.classid === Number(mutex.classid) && l.objid === Number(mutex.objid)
+        expect(handoverAdvisory.filter((l) => l.granted && isMutex(l))).toHaveLength(1)
+        expect(repairAdvisory.filter(isMutex)).toEqual([])
+        // No users row and no fence: either would show as a lock of the repair on an ordinary table.
+        const repairTables = (
+          await query(
+            `SELECT c.relname, l.mode
+               FROM pg_locks l JOIN pg_class c ON c.oid=l.relation
+              WHERE l.pid=$1 AND l.locktype='relation' AND c.relkind='r'
+              ORDER BY c.relname, l.mode`,
+            [repairPid],
+          )
+        ).rows
+        expect(repairTables).toEqual([])
+        const repairLocks = await heldBy(repairPid)
+        expect(repairLocks.filter((l) => l.locktype === 'tuple')).toEqual([])
         expect(finished).toEqual([])
 
         // The writer now asks for the users row. Before, this request closed the cycle, and

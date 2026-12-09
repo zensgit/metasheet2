@@ -63,6 +63,11 @@ function sameIds(left: readonly string[] | undefined, right: readonly string[]):
   return left?.length === right.length && right.every((id, index) => left[index] === id)
 }
 
+/** The users whose membership the command writes: the requested users, without the operator unless it is one of them. */
+function targetIds(userIds: readonly string[]): readonly string[] {
+  return Object.freeze([...new Set(userIds)].sort(compareCodeUnits))
+}
+
 function subjectIds(actorId: string, userIds: readonly string[]): readonly string[] {
   return Object.freeze([...new Set([actorId, ...userIds])].sort(compareCodeUnits))
 }
@@ -110,8 +115,8 @@ function assertContext(tx: AuthorizationInputTx, context: AttendanceGlobalRoleCo
     || !Object.isFrozen(plan.witness?.userIds)
     || !Object.isFrozen(plan.witness?.admissionUserIds)
     || !sameIds(plan.roleIds, roleIds)
-    || !sameIds(plan.userIds, subjects)
-    || !sameIds(plan.admissionUserIds, subjects)
+    || !sameIds(plan.userIds, targetIds(context.userIds))
+    || !sameIds(plan.admissionUserIds, targetIds(context.userIds))
     || !sameIds(plan.witness?.userIds, subjects)
     || !sameIds(plan.witness?.admissionUserIds, subjects)
     || !parentMetadataAccepted(tx, roleIds)
@@ -147,7 +152,7 @@ function commandContext(
     legacyAdminClaim: input.legacyAdminClaim,
     includeProfile: input.includeProfile,
     action,
-    plan: buildPlan(intent, roleIds, subjects),
+    plan: buildPlan(intent, roleIds, subjects, targetIds(userIds)),
   })
 }
 
@@ -196,12 +201,15 @@ function buildPlan(
   intent: 'GRANT_ROLE' | 'REVOKE_ROLE',
   roleIds: readonly string[],
   subjects: readonly string[],
+  targets: readonly string[],
 ): AuthorizationInputPlan {
+  // Targets are the users whose authorization facts this transaction writes. The operator is named
+  // only as a witness: it is read as the basis of the decision. An operator acting on itself is a target.
   return Object.freeze({
     intent,
     roleIds: Object.freeze([...roleIds]),
-    userIds: subjects,
-    admissionUserIds: subjects,
+    userIds: targets,
+    admissionUserIds: targets,
     witness: Object.freeze({
       userIds: subjects,
       admissionUserIds: subjects,
@@ -230,6 +238,8 @@ export async function assignAttendanceGlobalRolesCommand(
     const targets = await resolveBatchUsers([...context.userIds], { kind: 'global' }, runQuery, true)
     assertAllRoleTargetsEligible([...context.userIds], targets)
     assertWitnessedSubjects(tx, context)
+    // A written user must be a target of the plan: a user named only as a witness is never written.
+    tx.requireWriteTargets(context.userIds)
     assertContext(tx, context)
     const roleWriteScope = deriveAttendanceRoleAssignmentScope({ kind: 'global' })
     const membership = await assignUserRoles({
@@ -258,6 +268,8 @@ export async function unassignAttendanceGlobalRolesCommand(
     const targets = await resolveBatchUsers([...context.userIds], { kind: 'global' }, runQuery, true)
     assertAllRoleTargetsEligible([...context.userIds], targets)
     assertWitnessedSubjects(tx, context)
+    // A written user must be a target of the plan: a user named only as a witness is never written.
+    tx.requireWriteTargets(context.userIds)
     assertContext(tx, context)
     const roleWriteScope = deriveAttendanceRoleAssignmentScope({ kind: 'global' })
     const membership = await unassignUserRoles({

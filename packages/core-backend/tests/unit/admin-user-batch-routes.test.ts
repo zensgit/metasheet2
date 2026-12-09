@@ -1,6 +1,8 @@
 import express from 'express'
 import request from 'supertest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { USER_ACCESS_LOCK_NAMESPACE } from '../../src/auth/user-access-lock'
+import { expectedExclusiveDeclaration, isUserAccessDeclaration, lockWaitRanOut } from '../helpers/user-access-declaration'
 import type { AuditLogOptions } from '../../src/audit/audit'
 import { usePinnedServer } from '../utils/pinned-server'
 
@@ -47,7 +49,11 @@ vi.mock('../../src/rbac/role-assignment', () => ({
   assignUserRoles: roles.assignUserRoles,
   unassignUserRoles: roles.unassignUserRoles,
 }))
-vi.mock('../../src/auth/session-revocation', () => ({ revokeUserSessions: sessions.revokeUserSessions }))
+// Only the watermark write is replaced: how its outcome is answered is the code under test.
+vi.mock('../../src/auth/session-revocation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/auth/session-revocation')>()),
+  revokeUserSessions: sessions.revokeUserSessions,
+}))
 vi.mock('../../src/rbac/service', () => ({
   isAdmin: rbac.isAdmin,
   invalidateUserPerms: rbac.invalidateUserPerms,
@@ -68,6 +74,7 @@ vi.mock('../../src/admin/admin-user-batch-birth-command', () => ({
 }))
 
 import { registerAdminUserBatchRoutes } from '../../src/routes/admin-user-batch'
+import { deriveUserAccessLockKey } from '../../src/auth/user-access-lock'
 
 function app() {
   const server = express()
@@ -93,7 +100,9 @@ describe('admin user batch routes', () => {
     roles.unassignUserRoles.mockReset()
     roles.assignUserRoles.mockResolvedValue({ rowCount: 1, affectedUserIds: [], delegatedAdminScopeCleanup: [] })
     roles.unassignUserRoles.mockResolvedValue({ rowCount: 1, affectedUserIds: [], delegatedAdminScopeCleanup: [] })
-    sessions.revokeUserSessions.mockClear()
+    // Reset, not only cleared: an outcome queued by one case and not consumed must not reach the next.
+    sessions.revokeUserSessions.mockReset()
+    sessions.revokeUserSessions.mockImplementation(async () => null)
     rbac.invalidateUserPerms.mockClear()
     birth.createAdminBatchUserCommand.mockReset()
     birth.createAdminBatchUserCommand.mockResolvedValue(undefined)
@@ -387,11 +396,17 @@ describe('admin user batch routes', () => {
     expect(pg.query.mock.calls.some((call) => String(call[0]).includes('is_admin'))).toBe(true)
     const sqls = pg.query.mock.calls.map((call) => String(call[0]))
     const lockAt = sqls.findIndex((sql) => sql.includes('FOR UPDATE'))
-    const admissionLockAt = sqls.findIndex((sql) => sql.includes('pg_advisory_xact_lock'))
+    const admissionLockAt = sqls.findIndex((sql) => sql.includes('pg_advisory_xact_lock') && !isUserAccessDeclaration(sql))
     const membershipAt = sqls.findIndex((sql) => sql.includes('SELECT role_id FROM user_roles'))
     expect(admissionLockAt).toBeGreaterThanOrEqual(0)
     expect(lockAt).toBeGreaterThan(admissionLockAt)
     expect(membershipAt).toBeGreaterThan(lockAt)
+    // The updated user is declared before every lock of its transaction: the platform lease, the role row, the admission lock.
+    const declaration = expectedExclusiveDeclaration(['user-lin'])
+    const declaredAt = sqls.findIndex((sql) => isUserAccessDeclaration(sql))
+    expect(pg.query.mock.calls.slice(declaredAt, declaredAt + declaration.length).map(([sql, params]) => ({ sql, params }))).toEqual(declaration)
+    expect(sqls.filter((sql) => isUserAccessDeclaration(sql))).toHaveLength(declaration.length)
+    expect(sqls.findIndex((sql) => /pg_advisory|FOR UPDATE|FOR SHARE/.test(sql))).toBe(declaredAt)
   })
 
   it('replaces leftover memberships when users.role already matches and records the unassign witness', async () => {
@@ -490,6 +505,33 @@ describe('admin user batch routes', () => {
     expect(response.body.error.code).toBe('FORBIDDEN')
   })
 
+  it.each([
+    ['disable', '/api/admin/users/batch/disable', { userIds: ['user-lin'], isActive: false }],
+    ['update', '/api/admin/users/batch/update', { items: [{ userId: 'user-lin', roleId: 'user' }] }],
+  ] as const)('batch %s: an item whose wait for the account runs out is reported as busy and retryable, with nothing written', async (_what, route, body) => {
+    pg.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      const text = String(sql)
+      if (text === 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)' && params?.[0] === USER_ACCESS_LOCK_NAMESPACE) throw lockWaitRanOut()
+      if (text.includes('FROM roles')) return { rows: [{ id: 'user' }] }
+      if (text.includes('FROM users')) {
+        return { rows: [{ id: 'user-lin', email: 'linlan@example.com', name: '林岚', role: 'admin', department: null, is_active: true, is_admin: true, activation_status: 'activated' }] }
+      }
+      return { rows: [] }
+    })
+
+    const response = await request(pinned.url()).post(route).send(body)
+
+    expect(response.status).toBe(200)
+    expect(response.body.data.successCount).toBe(0)
+    expect(response.body.data.results).toHaveLength(1)
+    expect(response.body.data.results[0]).toMatchObject({ ok: false, userId: 'user-lin', code: 'USER_ACCESS_BUSY', retryable: true })
+    const sqls = pg.query.mock.calls.map((call) => String(call[0]))
+    expect(sqls.filter((sql) => /^\s*(UPDATE|INSERT|DELETE)\b/i.test(sql))).toEqual([])
+    expect(sqls.filter((sql) => /FOR UPDATE|FOR SHARE/.test(sql))).toEqual([])
+    expect(sessions.revokeUserSessions).not.toHaveBeenCalled()
+    expect(roles.assignUserRoles).not.toHaveBeenCalled()
+  })
+
   it('disables selected users except the actor and revokes their sessions', async () => {
     pg.query.mockImplementation(async (sql: string) => {
       const text = String(sql)
@@ -532,6 +574,139 @@ describe('admin user batch routes', () => {
       'admin-1',
       'superseded by administrator user-status update',
     ])
+    // The disabled user is declared before every lock of its transaction, the platform lease included.
+    const declaration = expectedExclusiveDeclaration(['user-lin'])
+    const declaredAt = pg.query.mock.calls.findIndex((call) => isUserAccessDeclaration(call[0]))
+    expect(pg.query.mock.calls.slice(declaredAt, declaredAt + declaration.length).map(([sql, params]) => ({ sql, params }))).toEqual(declaration)
+    expect(pg.query.mock.calls.filter((call) => isUserAccessDeclaration(call[0]))).toHaveLength(declaration.length)
+    const firstLockAt = sqls.findIndex((sql) => /pg_advisory|FOR UPDATE|FOR SHARE/.test(sql))
+    expect(firstLockAt).toBe(declaredAt)
+  })
+
+  describe('a disabled account whose session watermark is not written', () => {
+    const FAILED = {
+      ok: false,
+      code: 'SESSION_REVOCATION_FAILED',
+      message: '变更已生效，但已有会话未撤销，请重试',
+      retryable: true,
+      applied: { isActive: false },
+    }
+    function usersAre(isActive: boolean) {
+      pg.query.mockImplementation(async (sql: string) => {
+        const text = String(sql)
+        if (text.includes('access_generation =')) return { rows: [{ access_generation: 1 }] }
+        if (text.includes('FROM users')) return { rows: [{ id: 'user-lin', email: 'linlan@example.com', name: '林岚', role: 'user', department: null, is_active: isActive }] }
+        if (text.includes('UPDATE users')) return { rows: [{ id: 'user-lin', email: 'linlan@example.com' }] }
+        return { rows: [] }
+      })
+    }
+    // The statement that disables the account.
+    const wrote = () => pg.query.mock.calls.map((call) => String(call[0])).filter((sql) => /^\s*UPDATE users\s+SET is_active/.test(sql))
+    const failureAudits = () => audit.auditLog.mock.calls.map((call) => call[0]).filter((entry) => entry?.meta?.sessionRevocationFailed === true)
+
+    it('batch disable answers the item as not done, retryable, with what took effect, and does not count it', async () => {
+      usersAre(true)
+      sessions.revokeUserSessions.mockRejectedValueOnce(new Error('watermark unavailable'))
+
+      const response = await request(pinned.url()).post('/api/admin/users/batch/disable').send({ userIds: ['user-lin'], isActive: false })
+
+      expect(response.status).toBe(200)
+      expect(response.body.data.results).toEqual([{ index: 0, email: 'linlan@example.com', userId: 'user-lin', ...FAILED }])
+      expect(response.body.data.successCount).toBe(0)
+      expect(wrote()).toHaveLength(1)
+      expect(failureAudits()).toHaveLength(1)
+      expect(failureAudits()[0]).toMatchObject({ resourceId: 'user-lin', meta: { after: { is_active: false } } })
+    })
+
+    it('batch update answers the item as not done and keeps the changes it committed in the answer', async () => {
+      usersAre(true)
+      sessions.revokeUserSessions.mockRejectedValueOnce(new Error('watermark unavailable'))
+
+      const response = await request(pinned.url()).post('/api/admin/users/batch/update').send({ items: [{ userId: 'user-lin', isActive: false }] })
+
+      expect(response.status).toBe(200)
+      const changes = [{ field: 'isActive', before: 'true', after: 'false' }]
+      expect(response.body.data.results).toEqual([{ index: 0, email: 'linlan@example.com', userId: 'user-lin', ...FAILED, changes }])
+      expect(response.body.data.successCount).toBe(0)
+      expect(wrote()).toHaveLength(1)
+      expect(failureAudits()).toHaveLength(1)
+      expect(failureAudits()[0]).toMatchObject({ resourceId: 'user-lin', meta: { changes } })
+    })
+
+    it.each([
+      ['/api/admin/users/batch/disable', { userIds: ['user-lin'], isActive: false }],
+      ['/api/admin/users/batch/update', { items: [{ userId: 'user-lin', isActive: false }] }],
+    ] as const)('%s keeps the committed change but not an unconfirmed watermark', async (path, body) => {
+      usersAre(true)
+      sessions.revokeUserSessions.mockRejectedValueOnce(new UserAccessOutcomeUnknownError())
+
+      const response = await request(pinned.url()).post(path).send(body)
+
+      expect(response.status).toBe(200)
+      expect(response.body.data).toMatchObject({ successCount: 0, failureCount: 1 })
+      expect(response.body.data.results).toEqual([{
+        index: 0, email: 'linlan@example.com', userId: 'user-lin', ok: false,
+        code: 'USER_ACCESS_OUTCOME_UNKNOWN',
+        message: 'The change may have taken effect; check the current state before trying again.',
+        retryable: false,
+        applied: { isActive: false },
+        ...(path.endsWith('/update') ? { changes: [{ field: 'isActive', before: 'true', after: 'false' }] } : {}),
+      }])
+      expect(wrote()).toHaveLength(1)
+      expect(failureAudits()).toHaveLength(0)
+      expect(audit.auditLog.mock.calls.some(([entry]) => entry.meta?.sessionRevocationOutcomeUnknown === true)).toBe(true)
+    })
+
+    it('submitting the batch update item again writes the watermark of the already disabled account and changes nothing', async () => {
+      usersAre(false)
+
+      const response = await request(pinned.url()).post('/api/admin/users/batch/update').send({ items: [{ userId: 'user-lin', isActive: false }] })
+
+      expect(response.status).toBe(200)
+      expect(response.body.data.results).toEqual([{ index: 0, ok: true, email: 'linlan@example.com', userId: 'user-lin', code: 'UNCHANGED', message: '没有变化', changes: [] }])
+      expect(sessions.revokeUserSessions.mock.calls).toEqual([['user-lin', { updatedBy: 'admin-1', reason: 'user-disabled', deadlineAt: expect.any(Number) }]])
+      // Only the watermark: no user row is locked or written and no account key is taken by the item.
+      const issued = pg.query.mock.calls.map((call) => String(call[0]))
+      expect(issued.filter((sql) => /UPDATE|INSERT|DELETE|FOR UPDATE|FOR SHARE|pg_advisory/.test(sql))).toEqual([])
+    })
+
+    it('submitting it again is still not done while the watermark is not written', async () => {
+      usersAre(false)
+      sessions.revokeUserSessions.mockRejectedValueOnce(new Error('watermark unavailable'))
+
+      const response = await request(pinned.url()).post('/api/admin/users/batch/update').send({ items: [{ userId: 'user-lin', isActive: false }] })
+
+      expect(response.body.data.results).toEqual([{ index: 0, email: 'linlan@example.com', userId: 'user-lin', ...FAILED, changes: [] }])
+      expect(response.body.data.successCount).toBe(0)
+      expect(failureAudits()).toHaveLength(1)
+    })
+
+    it('a preview of that item is still answered as unchanged and writes no watermark', async () => {
+      usersAre(false)
+
+      const response = await request(pinned.url()).post('/api/admin/users/batch/update').send({ dryRun: true, items: [{ userId: 'user-lin', isActive: false }] })
+
+      expect(response.status).toBe(200)
+      expect(response.body.data.dryRun).toBe(true)
+      expect(response.body.data.results).toEqual([{ index: 0, ok: true, email: 'linlan@example.com', userId: 'user-lin', code: 'UNCHANGED', message: '没有变化', changes: [] }])
+      expect(sessions.revokeUserSessions).not.toHaveBeenCalled()
+      expect(audit.auditLog).not.toHaveBeenCalled()
+      // A preview of an item that does disable the account is a preview, with its change.
+      usersAre(true)
+      const disabling = await request(pinned.url()).post('/api/admin/users/batch/update').send({ dryRun: true, items: [{ userId: 'user-lin', isActive: false }] })
+      expect(disabling.body.data.results).toEqual([expect.objectContaining({ code: 'DRY_RUN', changes: [{ field: 'isActive', before: 'true', after: 'false' }] })])
+      expect(sessions.revokeUserSessions).not.toHaveBeenCalled()
+    })
+
+    it('an item that does not ask for a disabled account writes no watermark, changed or not', async () => {
+      usersAre(false)
+
+      const unchanged = await request(pinned.url()).post('/api/admin/users/batch/update').send({ items: [{ userId: 'user-lin', name: '林岚' }] })
+      expect(unchanged.body.data.results[0]).toMatchObject({ ok: true, code: 'UNCHANGED' })
+      const enabled = await request(pinned.url()).post('/api/admin/users/batch/update').send({ items: [{ userId: 'user-lin', isActive: true }] })
+      expect(enabled.body.data.results[0]).toMatchObject({ ok: true, code: null })
+      expect(sessions.revokeUserSessions).not.toHaveBeenCalled()
+    })
   })
 
   it('locks and supersedes deprovision evidence when enabling a user', async () => {
@@ -589,6 +764,77 @@ describe('admin user batch routes', () => {
       resourceType: 'user-batch',
       resourceId: 'recycle',
     }))
+  })
+
+  it('a hard delete answers a busy account as busy and retryable and still moves the accounts after it', async () => {
+    pg.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (String(sql).includes('pg_advisory_xact_lock($1::int4, $2::int4)') && params?.[1] === deriveUserAccessLockKey('user-busy')) {
+        throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' })
+      }
+      const first = Array.isArray(params) ? params[0] : undefined
+      const ids = Array.isArray(first) ? first.map(String) : [typeof first === 'string' && first.startsWith('user-') ? first : 'user-lin']
+      return { rows: ids.map((id) => ({ id, email: `${id}@example.com`, name: id, role: 'user', department: null, is_active: true, access_generation: 1, c: 2 })) }
+    })
+
+    const response = await request(pinned.url())
+      .post('/api/admin/users/batch/delete')
+      .send({ userIds: ['user-busy', 'user-lin'], mode: 'hard', confirmText: '移入回收站' })
+
+    expect(response.status).toBe(200)
+    const byUser = Object.fromEntries((response.body.data.results as Array<{ userId: string }>).map((row) => [row.userId, row]))
+    expect(byUser['user-busy']).toMatchObject({ ok: false, code: 'USER_ACCESS_BUSY', message: '账号正忙，请稍后重试', retryable: true })
+    expect(byUser['user-lin']).toMatchObject({ ok: true, message: '已移入回收站' })
+    expect(sessions.revokeUserSessions.mock.calls.map((call) => call[0])).toEqual(['user-lin'])
+  })
+
+  describe('the session watermark of an account in the recycle bin', () => {
+    const FAILED = {
+      ok: false,
+      code: 'SESSION_REVOCATION_FAILED',
+      message: '变更已生效，但已有会话未撤销，请重试',
+      retryable: true,
+      applied: { recycled: true },
+    }
+    function userIs(deletedAt: string | null) {
+      pg.query.mockResolvedValue({
+        rows: [{ id: 'user-lin', email: 'linlan@example.com', name: '林岚', role: 'user', department: null, is_active: true, access_generation: 1, c: 2, deleted_at: deletedAt, purged_at: null }],
+      })
+    }
+    const recycle = () => request(pinned.url()).post('/api/admin/users/batch/delete').send({ userIds: ['user-lin'], mode: 'hard', confirmText: '移入回收站' })
+    const itemAudits = () => audit.auditLog.mock.calls.map((call) => call[0]).filter((entry) => entry?.resourceId === 'user-lin')
+
+    it('a move whose watermark is not written is answered as not done, retryable, with what took effect', async () => {
+      userIs(null)
+      sessions.revokeUserSessions.mockRejectedValueOnce(new Error('watermark unavailable'))
+
+      const response = await recycle()
+
+      expect(response.status).toBe(200)
+      expect(response.body.data.results).toEqual([{ index: 0, email: 'linlan@example.com', userId: 'user-lin', ...FAILED }])
+      expect(response.body.data.successCount).toBe(0)
+      expect(pg.query.mock.calls.some((call) => String(call[0]).includes('SET deleted_at'))).toBe(true)
+      expect(itemAudits()).toEqual([expect.objectContaining({ meta: expect.objectContaining({ sessionRevocationFailed: true }) })])
+    })
+
+    it('submitting the move again writes the watermark of the account that is already there and moves nothing', async () => {
+      userIs('2026-10-01T00:00:00.000Z')
+
+      const response = await recycle()
+
+      expect(response.body.data.results[0]).toMatchObject({ ok: true, code: 'ALREADY_IN_RECYCLE', userId: 'user-lin' })
+      expect(sessions.revokeUserSessions.mock.calls).toEqual([['user-lin', { updatedBy: 'admin-1', reason: 'user-recycled' }]])
+      expect(pg.query.mock.calls.some((call) => String(call[0]).includes('SET deleted_at'))).toBe(false)
+    })
+
+    it('submitting it again is still not done while the watermark is not written', async () => {
+      userIs('2026-10-01T00:00:00.000Z')
+      sessions.revokeUserSessions.mockRejectedValueOnce(new Error('watermark unavailable'))
+
+      const response = await recycle()
+
+      expect(response.body.data.results).toEqual([{ index: 0, email: 'linlan@example.com', userId: 'user-lin', ...FAILED }])
+      expect(response.body.data.successCount).toBe(0)
+    })
   })
 
   it('refuses to disable the last sign-in platform admin', async () => {
@@ -834,3 +1080,4 @@ describe('admin user batch routes', () => {
     expect(response.body.error.code).toBe('CONFIRM_TEXT_MISMATCH')
   })
 })
+import { UserAccessOutcomeUnknownError } from '../../src/auth/user-access-transaction'

@@ -2,7 +2,9 @@ import crypto from 'node:crypto'
 import * as bcrypt from 'bcryptjs'
 import Redis from 'ioredis'
 import { Logger } from '../core/logger'
-import { query, transaction } from '../db/pg'
+import { isUserAccessBusyError } from './user-access-lock'
+import { transaction } from './user-access-transaction'
+import { query } from '../db/pg'
 import {
   exchangeCodeForUserAccessToken,
   fetchDingTalkAppAccessToken,
@@ -44,6 +46,7 @@ import {
 import { StrictLoginGrantError } from './strict-login-grant-store'
 import type { AccessGraphTransactionClient } from '../directory/access-graph-mutex'
 import {
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
 } from '../directory/access-graph-mutex'
@@ -228,6 +231,20 @@ function createPolicyError(
   options: { statusCode?: number; code?: string } = {},
 ): DingTalkLoginPolicyError {
   return new DingTalkLoginPolicyError(message, options)
+}
+
+/**
+ * The wait for the account ran out before the sign-in wrote anything: the sign-in is started again.
+ * The authorization code of this attempt is spent either way.
+ */
+function rethrowBusyAccount(error: unknown): never {
+  if (isUserAccessBusyError(error)) {
+    throw createPolicyError('The account is busy; start the sign-in again.', {
+      statusCode: 409,
+      code: 'user_access_busy',
+    })
+  }
+  throw error
 }
 
 function rethrowStrictPolicy(error: unknown): never {
@@ -627,6 +644,8 @@ async function readGrantState(
  */
 async function ensureGrant(localUserId: string, corpId = readStringEnv('DINGTALK_CORP_ID') || null): Promise<void> {
   await transaction(async (client) => {
+    // The account is declared before any lock of the transaction.
+    await declareUsersForAccessGraphWrite(client, [localUserId])
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
     if (!lockedUsers.has(localUserId)) {
       throw createPolicyError('Local user no longer exists', {
@@ -1195,6 +1214,8 @@ async function upsertExternalIdentity(
   if (inTransaction) return write(inTransaction)
   return transaction(async (client) => {
     await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    // The account is declared before any lock of the transaction.
+    await declareUsersForAccessGraphWrite(client, [localUserId])
     return write(client)
   })
 }
@@ -1211,6 +1232,8 @@ async function enrichMissingOpenIdForRejectedLogin(localUserId: string, dtUser: 
 
   await transaction(async (client) => {
     await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    // The account is declared before any lock of the transaction.
+    await declareUsersForAccessGraphWrite(client, [localUserId])
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
     if (!lockedUsers.has(localUserId)) return
     if (source.connectionId) await checkOrdinaryDingTalkSource(client, source)
@@ -1271,6 +1294,10 @@ async function enrichMissingOpenIdForRejectedLogin(localUserId: string, dtUser: 
     // what the directory page needs before an admin can turn the grant on.
     await backfillDirectoryAccountOpenIdInTransaction(client, dtUser, identityCorpId ?? config.corpId, localUserId, emptyScope ? undefined : source)
     if (emptyScope) await checkEmptyDingTalkScope(client)
+  }).catch((error: unknown) => {
+    // The sign-in is refused whatever happens here. An account that is busy is left as it is: the
+    // identifier is added at a later attempt, and the refusal is answered, not the wait.
+    if (!isUserAccessBusyError(error)) throw error
   })
 }
 
@@ -1446,6 +1473,9 @@ async function createProvisionedUser<T>(
     // additive: every other error falls through the fail-closed mappings below unchanged.
     const row = await translateRecoveryConflict(() => transaction(async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      // The account is created in this transaction under an id chosen before it: its key is
+      // declared before the first write.
+      await declareUsersForAccessGraphWrite(client, [userId])
       // Persist real mobile on users.mobile in the same transaction as the alias claim.
       // Claiming a mobile login alias without storing users.mobile left profile/login
       // mirrors inconsistent under T2a OR-column reads.
@@ -1908,7 +1938,7 @@ export async function exchangeEnterpriseAuthCodeForUser(authCode: string, source
     mobile: detailMobile,
     avatarUrl: detailAvatar,
   }
-  const { localUser, isNewUser, sessionGeneration, externalOrigin, requiresEmptyScope } = await resolveLocalUser(dingtalkUser, context)
+  const { localUser, isNewUser, sessionGeneration, externalOrigin, requiresEmptyScope } = await resolveLocalUser(dingtalkUser, context).catch(rethrowBusyAccount)
 
   return {
     dingtalkUser,
@@ -1926,7 +1956,7 @@ export async function exchangeEnterpriseAuthCodeForUser(authCode: string, source
 export async function exchangeCodeForUser(code: string, source?: DingTalkLoginSource, config?: DingTalkOauthConfig): Promise<DingTalkExchangeResult> {
   const context = await readDingTalkLoginContext(source, config)
   const dingtalkUser = await exchangeCodeForDingTalkProfile(code, context.config)
-  const { localUser, isNewUser, sessionGeneration, externalOrigin, requiresEmptyScope } = await resolveLocalUser(dingtalkUser, context)
+  const { localUser, isNewUser, sessionGeneration, externalOrigin, requiresEmptyScope } = await resolveLocalUser(dingtalkUser, context).catch(rethrowBusyAccount)
 
   return {
     dingtalkUser,
@@ -1969,6 +1999,8 @@ export async function bindDingTalkIdentityToUser(input: {
   // fail-closed path below rethrows unchanged.
   await translateRecoveryConflict(() => transaction(async (client) => {
     if (!config.corpId) await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    // The account is declared before any lock of the transaction.
+    await declareUsersForAccessGraphWrite(client, [localUserId])
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
     if (!lockedUsers.has(localUserId)) {
       throw createPolicyError('Local user no longer exists', {
@@ -2089,6 +2121,8 @@ export async function unbindSelfManagedDingTalkIdentity(input: {
   // O2-S2: unbind runs under the access-graph users mutex — marker 40001 → named
   // retryable RecoveryConflictError; every other error rethrows unchanged.
   return translateRecoveryConflict(() => transaction(async (client) => {
+    // The account is declared before any lock of the transaction.
+    await declareUsersForAccessGraphWrite(client, [localUserId])
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
     if (!lockedUsers.has(localUserId)) {
       throw createPolicyError('Local user no longer exists', {

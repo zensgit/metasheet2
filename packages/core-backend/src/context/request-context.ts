@@ -14,6 +14,8 @@ export interface RequestContext {
   readonly privateObservationSurface?: 'yida-owner-http'
   userId?: string
   tenantId?: string
+  /** Epoch milliseconds at which the request reached the first middleware. */
+  readonly receivedAt?: number
 }
 
 const storage = new AsyncLocalStorage<RequestContext>()
@@ -36,6 +38,12 @@ export function enrichRequestContext(patch: Partial<Pick<RequestContext, 'userId
     current.tenantId = patch.tenantId.trim()
   }
   return current
+}
+
+/** When the request this code runs for arrived; undefined outside a request. */
+export function getRequestReceivedAt(): number | undefined {
+  const receivedAt = storage.getStore()?.receivedAt
+  return typeof receivedAt === 'number' && Number.isFinite(receivedAt) ? receivedAt : undefined
 }
 
 export function getCorrelationId(): string | undefined {
