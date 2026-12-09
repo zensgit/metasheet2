@@ -158,6 +158,42 @@ describe('connection disable with real PostgreSQL and synthetic data', () => {
     expect(saved.appKey).toBe('app-b')
     expect(await withDingTalkConnectionOperation('app-b',async () => 'peer-still-enabled')).toBe('peer-still-enabled')
   })
+  it('sends a scoped work notification only with the application registered on that same source', async () => {
+    const { sendDingTalkWorkNotification } = await import('../../src/integrations/dingtalk/client')
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ errcode: 0, task_id: 12 }), { status: 200 }))
+    const send = (appKey: string, integrationId?: string) => sendDingTalkWorkNotification(
+      'synthetic-token', { userIds: ['synthetic-employee'], title: 'Course', content: 'Lesson ready' },
+      { appKey, appSecret: 'synthetic-secret', agentId: '1', integrationId }, { fetchFn },
+    )
+    for (const key of ['app-c', 'unregistered']) {
+      await expect(send(key, a)).rejects.toMatchObject({ code: 'DIRECTORY_CONNECTION_SCOPE_REQUIRED', statusCode: 409 })
+    }
+    expect(fetchFn).not.toHaveBeenCalled()
+    await expect(send('app-a', a)).resolves.toMatchObject({ taskId: '12' })
+    await expect(send('app-c', c)).resolves.toMatchObject({ taskId: '12' })
+    await expect(send('unregistered')).resolves.toMatchObject({ taskId: '12' })
+    expect(fetchFn).toHaveBeenCalledTimes(3)
+  })
+  it('waits for an app edit on the scoped source and rechecks its current credentials before sending', async () => {
+    const editor = await pool.connect()
+    const send = vi.fn()
+    try {
+      await editor.query('BEGIN')
+      await editor.query("UPDATE directory_integrations SET config = config || jsonb_build_object('appKey', 'new-app') WHERE id = $1", [a])
+      const delivery = withDingTalkConnectionOperation('app-a', send, a)
+      const rejected = expect(delivery).rejects.toMatchObject({ code: 'DIRECTORY_CONNECTION_SCOPE_REQUIRED' })
+      await vi.waitFor(async () => {
+        const { rows } = await admin.query("SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock' AND query LIKE '%FOR SHARE%'", [appName])
+        expect(rows).toHaveLength(1)
+      })
+      await editor.query('COMMIT')
+      await rejected
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      await editor.query('ROLLBACK')
+      editor.release()
+    }
+  })
   it('rejects stale unregistered send contexts after a connection has stopped', async () => {
     await disableDirectoryConnection(a,'integration')
     const send = vi.fn()

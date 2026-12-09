@@ -22,7 +22,7 @@ beforeEach(() => {
     if (sql.includes('AS app_key')) return { rows }
     if (sql.includes('SELECT 1 FROM directory_integrations')) return { rows: shared ? [{ one: 1 }] : [] }
     if (sql.includes('AS disabled')) return { rows: [{ disabled: stopped }] }
-    if (sql.includes('AS app_matches')) return { rows }
+    if (sql.includes('OR id = $2::uuid')) return { rows }
     return { rows: [] }
   })
 })
@@ -98,7 +98,8 @@ describe('directory connection stop boundary', () => {
     vi.stubEnv('DINGTALK_APP_SECRET', 'synthetic-global-secret')
     vi.stubEnv('DINGTALK_AGENT_ID', '42')
     q.mockImplementation(async (sql: string, params: unknown[] = []) => {
-      if (sql.includes('AS app_matches')) return { rows: params[1] === id ? [{ id, app_matches: false }, { id: peer, app_matches: true }] : [{ id: peer, app_matches: true }] }
+      if (sql.includes('OR id = $2::uuid')) return { rows: params[1] === id ? [{ id }, { id: peer }] : [{ id: peer }] }
+      if (sql.includes("config->>'appKey' = $1 FOR SHARE")) return { rows: params[1] === peer ? [{ id: peer }] : [] }
       if (sql.includes('AS disabled')) return { rows: [{ disabled: params[0] === id }] }
       return { rows: [] }
     })
@@ -112,7 +113,7 @@ describe('directory connection stop boundary', () => {
     expect(fetchFn).toHaveBeenCalledOnce()
   })
   it('does not substitute a live application when the explicit source connection disappeared', async () => {
-    q.mockImplementation(async (sql: string) => ({ rows: sql.includes('AS app_matches') ? [{ id: peer }] : [] }))
+    q.mockImplementation(async (sql: string) => ({ rows: sql.includes('OR id = $2::uuid') ? [{ id: peer }] : [] }))
     const send = vi.fn()
     await expect(withDingTalkConnectionOperation('global-peer-app', send, id)).rejects.toMatchObject({ code: 'DIRECTORY_CONNECTION_NOT_FOUND' })
     expect(send).not.toHaveBeenCalled()

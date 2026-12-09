@@ -30,13 +30,21 @@ beforeEach(() => {
   vi.stubEnv('DINGTALK_INTERACTIVE_CARD_CLIENT_SECRET', 'synthetic-secret')
   vi.stubEnv('DINGTALK_INTERACTIVE_CARD_TEMPLATE_ID', 'synthetic-template')
   query.mockImplementation(async (sql: string, params: unknown[] = []) => {
-    if (sql.includes('AS app_matches')) return { rows: [
-      ...(params[1] ? [{ id: String(params[1]), app_matches: false }] : []),
-      ...(state.registered ? [{ id: peer, app_matches: true }] : []),
+    if (sql.includes("config->>'appKey' = $1 FOR SHARE")) return { rows:
+      state.registered && params[0] === 'global-peer-app' && params[1] === peer ? [{ id: peer }] : [],
+    }
+    if (sql.includes('OR id = $2::uuid')) return { rows: [
+      ...(params[1] ? [{ id: String(params[1]) }] : []),
+      ...(state.registered ? [{ id: peer }] : []),
     ] }
     if (sql.includes('AS disabled')) return { rows: [{ disabled: params[0] === source && state.stopped }] }
     if (sql.includes('SELECT 1 FROM directory_integrations')) return { rows: state.stopped ? [{ one: 1 }] : [] }
-    if (sql.includes('SELECT id, name, status, corp_id, org_id, config')) return { rows: [{ id: source, name: 'Synthetic', status: 'active', config: { appKey: 'source-app', appSecret: 'synthetic-secret', workNotificationAgentId: '42' } }] }
+    if (sql.includes('SELECT id, name, status, corp_id, org_id, config')) {
+      const id = params.includes(peer) ? peer : source
+      return { rows: [{ id, name: 'Synthetic', status: 'active', config: {
+        appKey: id === peer ? 'global-peer-app' : 'source-app', appSecret: 'synthetic-secret', workNotificationAgentId: '42',
+      } }] }
+    }
     if (sql.includes('SELECT corp_id')) return { rows: state.stopped ? [] : [{ corp_id: 'synthetic-corp' }] }
     if (sql.includes('FROM approval_instances')) return { rows: [{ id: 'synthetic-instance', status: 'revoked', policy_snapshot: {} }] }
     if (sql.includes('FROM dingtalk_approval_card_deliveries')) return { rows: [{ id: delivery, integration_id: source, delivery_kind: 'interactive_card' }] }
@@ -67,12 +75,15 @@ describe('source provenance at remaining outbound entry points', () => {
   })
 
   it('a committed local web decision stays successful while its stopped-source presentation update never leaves', async () => {
-    const outcome = { status: 'ok', summary: { integrationId: source, deliveryId: delivery, deliveryKind: 'interactive_card', approval: { status: 'revoked' } } } as ApprovalCardActionOutcome
-    expect(await applyDingTalkApprovalCardWebTerminalUpdate(outcome)).toMatchObject({ status: 'failed', reason: 'DirectoryConnectionError' })
+    const outcome = { status: 'ok', summary: { integrationId: source, deliveryId: delivery, deliveryKind: 'interactive_card', approval: { status: 'revoked' } } } as const
+    expect(await applyDingTalkApprovalCardWebTerminalUpdate(outcome as ApprovalCardActionOutcome)).toMatchObject({ status: 'failed', reason: 'DirectoryConnectionError' })
     expect(outcome.status).toBe('ok')
     expect(writes()).toHaveLength(0)
     state.stopped = false
-    expect(await applyDingTalkApprovalCardWebTerminalUpdate(outcome)).toMatchObject({ status: 'updated' })
+    expect(await applyDingTalkApprovalCardWebTerminalUpdate(outcome as ApprovalCardActionOutcome)).toMatchObject({ status: 'failed', reason: 'DirectoryConnectionError' })
+    expect(writes()).toHaveLength(0)
+    const peerOutcome = { ...outcome, summary: { ...outcome.summary, integrationId: peer } } as ApprovalCardActionOutcome
+    expect(await applyDingTalkApprovalCardWebTerminalUpdate(peerOutcome)).toMatchObject({ status: 'updated' })
     expect(writes()).toHaveLength(1)
   })
 
@@ -86,7 +97,9 @@ describe('source provenance at remaining outbound entry points', () => {
     await expect(testDingTalkWorkNotificationAgentId({ integrationId: source, recipientUserId: 'synthetic-user' })).rejects.toMatchObject({ code: 'DIRECTORY_CONNECTION_DISABLED' })
     expect(writes()).toHaveLength(0)
     state.stopped = false
-    await expect(testDingTalkWorkNotificationAgentId({ integrationId: source, recipientUserId: 'synthetic-user' })).resolves.toMatchObject({})
+    await expect(testDingTalkWorkNotificationAgentId({ integrationId: source, recipientUserId: 'synthetic-user' })).rejects.toMatchObject({ code: 'DIRECTORY_CONNECTION_SCOPE_REQUIRED' })
+    expect(writes()).toHaveLength(0)
+    await expect(testDingTalkWorkNotificationAgentId({ integrationId: peer, recipientUserId: 'synthetic-user' })).resolves.toMatchObject({})
     expect(writes()).toHaveLength(1)
   })
 

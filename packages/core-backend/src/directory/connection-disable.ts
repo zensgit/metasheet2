@@ -106,7 +106,7 @@ export async function withDingTalkConnectionOperation<T>(appKey: string | undefi
     await client.query("SET LOCAL lock_timeout = '5s'")
     if (appKey) await lockApp(client, appKey)
     const result = await client.query(
-      `SELECT id, (config->>'appKey' = $1 OR config->>'connectionDisabledAppKey' = $1) AS app_matches FROM directory_integrations
+      `SELECT id FROM directory_integrations
         WHERE provider = 'dingtalk'
           AND (($1 <> '' AND (config->>'appKey' = $1 OR config->>'connectionDisabledAppKey' = $1))
             OR ($1 = '' AND config->'connectionDisabled' = 'true'::jsonb)
@@ -116,7 +116,7 @@ export async function withDingTalkConnectionOperation<T>(appKey: string | undefi
       throw new DirectoryConnectionError('DIRECTORY_CONNECTION_NOT_FOUND', 404)
     }
     if (!appKey && result.rows.length) throw new DirectoryConnectionError('DIRECTORY_CONNECTION_SCOPE_REQUIRED', 409)
-    if (appKey && (result.rows.length === 0 || (integrationId && !result.rows.some((row) => row.app_matches === true)))) {
+    if (appKey && result.rows.length === 0) {
       const stopped = await client.query(
         `SELECT 1 FROM directory_integrations WHERE provider = 'dingtalk'
           AND config->'connectionDisabled' = 'true'::jsonb LIMIT 1`,
@@ -125,6 +125,15 @@ export async function withDingTalkConnectionOperation<T>(appKey: string | undefi
     }
     for (const row of result.rows) await acquireSourceSyncFreezeLock(client, String(row.id))
     for (const row of result.rows) await assertDirectoryConnectionEnabled(String(row.id), client)
+    if (integrationId) {
+      // Recheck the source after acquiring its freeze lock. Hold the row until the send finishes
+      // so an ordinary credential edit cannot move the source to another app mid-delivery.
+      const source = await client.query(
+        `SELECT id FROM directory_integrations WHERE id = $2::uuid AND provider = 'dingtalk'
+            AND config->>'appKey' = $1 FOR SHARE`, [appKey, integrationId],
+      )
+      if (!source.rows.length) throw new DirectoryConnectionError('DIRECTORY_CONNECTION_SCOPE_REQUIRED', 409)
+    }
     operationStarted = true
     const value = await operation()
     operationCompleted = true

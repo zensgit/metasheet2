@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const connectionDb = vi.hoisted(() => ({
   failCommit: false,
   query: vi.fn(async (sql: string, params: unknown[] = []) => ({ rows:
-    sql.includes('AS app_matches') ? [{ id: String(params[1] ?? 'guard-integration'), app_matches: true }]
+    (sql.includes('OR id = $2::uuid') || sql.includes("config->>'appKey' = $1 FOR SHARE")) ? [{ id: String(params[1] ?? 'guard-integration') }]
       : sql.includes('AS disabled') ? [{ disabled: false }] : [],
   })),
 }))

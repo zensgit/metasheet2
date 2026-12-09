@@ -50,9 +50,9 @@ vi.mock('../../src/db/pg', () => ({
   query: dbMocks.query,
   transaction: (run: (client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }) => Promise<unknown>) => run({
     async query(sql, params) {
-      if (sql.includes('AS app_matches')) {
+      if (sql.includes('OR id = $2::uuid') || sql.includes("config->>'appKey' = $1 FOR SHARE")) {
         expect(params).toEqual([ROW_KEY, INTEGRATION_ID])
-        return { rows: [{ id: INTEGRATION_ID, app_matches: true }] }
+        return { rows: [{ id: INTEGRATION_ID }] }
       }
       if (sql.includes('AS disabled')) return { rows: [{ disabled: false }] }
       return { rows: [] }
