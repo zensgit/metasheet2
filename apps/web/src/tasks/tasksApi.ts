@@ -1302,7 +1302,7 @@ export interface TaskPatch {
   startTime?: string | null
   /** An IANA zone name; `null` clears the zone (only accepted when no date remains). */
   timeZone?: string | null
-  /** An ISO instant; `null` clears the reminder. Never derived by the server. */
+  /** An ISO instant; `null` clears the reminder. When omitted, a matching default reminder can follow the deadline. */
   remindAt?: string | null
 }
 
@@ -1323,7 +1323,7 @@ export interface TaskPatchRequest extends TaskPatch {
   expectedVersion: number
 }
 
-export type PatchTaskResult = { kind: 'ok'; id: string; version: number } | WriteFailure
+export type PatchTaskResult = { kind: 'ok'; id: string; version: number; remindAt?: string | null } | WriteFailure
 
 function isIdVersion(value: unknown): value is { id: string; version: number } {
   if (!value || typeof value !== 'object') return false
@@ -1346,7 +1346,12 @@ export async function patchTask(id: string, patch: TaskPatchRequest): Promise<Pa
   }
   const sent = await sendWrite(`/api/tasks/${encodeURIComponent(id)}`, 'PATCH', body)
   if (!sent.ok) return sent.failure
-  if (isIdVersion(sent.body)) return { kind: 'ok', id: sent.body.id, version: sent.body.version }
+  if (isIdVersion(sent.body)) {
+    const { id: savedId, version } = sent.body
+    // Older servers only return the version. The editor also reloads the detail after saving.
+    if (!('remindAt' in sent.body)) return { kind: 'ok', id: savedId, version }
+    if (isNullableString(sent.body.remindAt)) return { kind: 'ok', id: savedId, version, remindAt: sent.body.remindAt }
+  }
   return { kind: 'error', status: sent.status }
 }
 

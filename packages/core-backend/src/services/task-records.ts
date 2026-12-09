@@ -89,7 +89,7 @@ export type TaskListPageOperation = 'task-list.items' | 'task-list.members' | 't
 
 const taskReadLogger = new Logger('TaskReadSnapshot')
 
-/** Keep the authorization, rows and total of a task page on one database snapshot. */
+/** Keep the rows and total of a task page on one database snapshot. */
 export function withTaskReadSnapshot<T>(
   operation: TaskListPageOperation | 'tasks.page',
   read: (db: Db) => Promise<T>,
@@ -101,7 +101,13 @@ export function withTaskReadSnapshot<T>(
     return read({
       async query(sql, params) {
         const start = Date.now()
-        const result = await db.query(sql, params)
+        let result: { rows: Row[] }
+        try {
+          result = await db.query(sql, params)
+        } catch (error) {
+          coreMetrics.increment('db_query_errors_total', labels)
+          throw error
+        }
         const elapsed = Date.now() - start
         coreMetrics.histogram('db_query_duration_ms', elapsed, labels)
         if (elapsed > slowMs) {

@@ -591,6 +591,9 @@
             <form class="tasks-view__create" data-testid="tasks-create-form" @submit.prevent="onCreate">
               <input
                 v-model="newTitle"
+                @compositionstart="titleComposing = true"
+                @compositionend="titleComposing = false"
+                @vue:before-unmount="titleComposing = false"
                 type="text"
                 class="tasks-view__create-title"
                 data-testid="tasks-create-title"
@@ -623,8 +626,7 @@
               </fieldset>
               <!-- The optional due date: with one, the create request carries the date (and the time
                    when set) with the browser's zone, the same zone the detail editor fills in, and
-                   no reminder key, so the server sets the default reminder on create. A later
-                   PATCH never derives one. -->
+                   no reminder key, so the server sets the default reminder on create. -->
               <label class="tasks-view__create-due">
                 {{ t.createDueDateLabel }}
                 <input
@@ -1022,6 +1024,7 @@ const detailSourceLink = computed<string | null>(() => {
 const orgMissingFromAction = ref(false)
 
 const newTitle = ref('')
+const titleComposing = ref(false)
 const newCompletionMode = ref<CompletionMode>('all')
 const newCreatorAssigned = ref(true)
 const newAssignees = ref(new Map<string, string>())
@@ -1040,6 +1043,7 @@ watch([newDueDate, newDueTime], () => {
   createDueError.value = null
 })
 const creating = ref(false)
+let createSubmission = 0
 const createErrorVisible = ref(false)
 const createErrorInvalidTitle = ref(false)
 // Creation errors follow the current locale, including errors about the chosen people.
@@ -1578,8 +1582,11 @@ function onCreatePeoplePicked(picked: TaskPeoplePicked): void {
   createPeoplePickerOpen.value = false
 }
 
-/** A successful create resets the draft, keeping the completion mode. */
+/** Clear an unchanged draft after creation, keeping the completion mode. */
 function clearCreateForm(): void {
+  createErrorVisible.value = false
+  createErrorInvalidTitle.value = false
+  createErrorCode.value = null
   newTitle.value = ''
   newDueDate.value = ''
   newDueTime.value = ''
@@ -1609,6 +1616,7 @@ async function onCreate(): Promise<void> {
     return
   }
   creating.value = true
+  const submission = ++createSubmission
   const page = listPageToken
   const reader = peopleIdentitySwitches
   const otherAssignees = [...newAssignees.value.keys()]
@@ -1626,33 +1634,28 @@ async function onCreate(): Promise<void> {
     // Same page-moved-on guard as `onComplete`/`onReopen` below — a late org_missing here would
     // otherwise flip `orgMissingFromAction`, which the detail-page template checks FIRST (before
     // its own states). A late success still notifies the badge bus because the task was created.
-    if (!peopleIdentityHolds() || reader !== peopleIdentitySwitches) {
-      if (result.kind === 'ok') {
-        // A previous account can clear only the unchanged, unsubmitted draft it left behind.
-        if (!disposed && !creating.value
-          && newTitle.value.trim() === title
-          && newDueDate.value === dueDate
-          && newDueTime.value === dueTime
-          && newCompletionMode.value === completionMode
-          && newCreatorAssigned.value === creatorAssigned
-          && newAssignees.value.size === otherAssignees.length
-          && otherAssignees.every((id) => newAssignees.value.has(id))) {
-          clearCreateForm()
-        }
-        notifyTasksChanged()
-      }
-      return
-    }
-    if (page !== listPageToken) {
-      if (result.kind === 'ok') {
-        clearCreateForm()
-        notifyTasksChanged()
-      }
-      return
-    }
+    const sameReader = peopleIdentityHolds() && reader === peopleIdentitySwitches
+    const samePage = sameReader && page === listPageToken
     if (result.kind === 'ok') {
-      clearCreateForm()
+      // Account switches reset the people fields. A newer submission owns the draft even if it fails.
+      // People controls are locked during a request. Cover same-reader edits if that lock is lifted.
+      const peopleMatch = sameReader
+        ? newCreatorAssigned.value === creatorAssigned
+          && newAssignees.value.size === otherAssignees.length
+          && otherAssignees.every((id) => newAssignees.value.has(id))
+        : newCreatorAssigned.value && newAssignees.value.size === 0
+      if (!disposed && !titleComposing.value && submission === createSubmission
+        && newTitle.value.trim() === title
+        && newDueDate.value === dueDate
+        && newDueTime.value === dueTime
+        && newCompletionMode.value === completionMode
+        && peopleMatch) {
+        clearCreateForm()
+      }
       notifyTasksChanged()
+    }
+    if (!samePage) return
+    if (result.kind === 'ok') {
       // Use the submitted people, status and search, even when the new row is outside the loaded page.
       const bySearch = activeSearch.value !== '' && !titleHoldsTaskSearch(title, activeSearch.value)
       const byStatus = statusFilterHidesNewTask(currentStatus.value)

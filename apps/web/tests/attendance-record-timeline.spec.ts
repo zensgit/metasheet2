@@ -76,6 +76,7 @@ function installAttendanceMock(options?: {
   timelineStatus?: number
   timelineItems?: Array<Record<string, unknown>>
   recordTimezone?: string | null
+  approvedPunchCorrections?: Array<Record<string, unknown>>
   recordUserId?: string
   targetOrgId?: string
   targetStatus?: number
@@ -122,7 +123,7 @@ function installAttendanceMock(options?: {
       return jsonResponse(200, {
         ok: true,
         data: {
-          items: [{ ...baseRecord, user_id: options?.recordUserId, workday_context: { timezone: options?.recordTimezone === undefined ? 'Asia/Shanghai' : options.recordTimezone } }],
+          items: [{ ...baseRecord, approvedPunchCorrections: options?.approvedPunchCorrections, user_id: options?.recordUserId, workday_context: { timezone: options?.recordTimezone === undefined ? 'Asia/Shanghai' : options.recordTimezone } }],
           total: 1,
         },
       })
@@ -293,6 +294,24 @@ describe('Attendance record timeline', () => {
     await flushUi(24)
     expect(container!.querySelector<HTMLInputElement>('#attendance-request-in')?.value).toBe('')
     expect(container!.querySelector<HTMLInputElement>('#attendance-request-out')?.value).toBe('')
+  })
+
+  it('keeps a raw check-in visible without offering the already approved missed check-out', async () => {
+    installAttendanceMock({
+      timelineItems: [{
+        id: 'raw-in', userId: 'user-1', workDate: baseRecord.work_date,
+        eventType: 'check_in', occurredAt: baseRecord.first_in_at, timezone: 'Asia/Shanghai',
+      }],
+      approvedPunchCorrections: [{
+        requestId: 'approved-out', requestType: 'missed_check_out', requestedOutAt: baseRecord.last_out_at,
+      }],
+    })
+    await mountReports()
+    findButton(container!, 'Details').click()
+    await flushUi()
+    expect(container!.querySelectorAll('.attendance__timeline-item')).toHaveLength(1)
+    expect(container!.textContent).toContain('already approved for this day')
+    expect(container!.textContent).not.toContain('Use as Missed check-out')
   })
 
   it('infers missed check-out when the loaded timeline only has a check-in event', async () => {
