@@ -100,13 +100,25 @@
           <button v-for="view in layouts" :key="view.id" type="button"
             :aria-pressed="layout === view.id" @click="layout = view.id">{{ view.label }}</button>
         </div>
-        <label>排序
-          <select v-model="order">
-            <option value="default">收藏与最近打开优先</option>
-            <option value="asc">名称升序</option>
-            <option value="desc">名称降序</option>
-          </select>
-        </label>
+        <div role="group" aria-label="多维表排序">
+          <label>排序
+            <select v-model="sortField">
+              <option value="default">收藏与最近打开优先</option>
+              <option value="lastOpenedAt">最近打开日期</option>
+              <option value="createdAt">创建日期</option>
+              <option value="creatorName">创建人</option>
+              <option value="name">名称</option>
+              <option value="recordCount">可见记录数</option>
+            </select>
+          </label>
+          <button v-if="sortField !== 'default'" type="button" class="multitable-home__direction"
+            :aria-label="directionLabel" :title="directionLabel" @click="direction = direction === 'asc' ? 'desc' : 'asc'">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path :d="direction === 'asc' ? 'M12 20V4m-6 6 6-6 6 6' : 'M12 4v16m-6-6 6 6 6-6'" />
+            </svg>
+          </button>
+        </div>
       </div>
       <div v-if="loading" class="multitable-home__state">正在加载多维表...</div>
       <div v-else-if="!bases.length" class="multitable-home__empty">
@@ -310,15 +322,28 @@ function preference<T extends string>(key: string, choices: readonly T[], fallba
   return value
 }
 const layout = preference('layout', ['grid', 'list'] as const, 'grid')
-const order = preference('sort', ['default', 'asc', 'desc'] as const, 'default')
+const legacyOrder = preference('sort', ['default', 'asc', 'desc'] as const, 'default')
+const sortField = preference('sortField', ['default', 'name', 'lastOpenedAt', 'createdAt', 'creatorName', 'recordCount'] as const, legacyOrder.value === 'default' ? 'default' : 'name')
+const direction = preference('direction', ['asc', 'desc'] as const, legacyOrder.value === 'desc' ? 'desc' : 'asc')
+const directionLabel = computed(() => direction.value === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序')
 const disclosure = preference('templates', ['open', 'closed'] as const, 'closed')
 const templatesOpen = computed({
   get: () => disclosure.value === 'open',
   set: (open: boolean) => { disclosure.value = open ? 'open' : 'closed' },
 })
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
-const visibleBases = computed(() => order.value === 'default' ? searchedBases.value :
-  [...searchedBases.value].sort((a, b) => collator.compare(a.name, b.name) * (order.value === 'asc' ? 1 : -1)))
+const visibleBases = computed(() => {
+  const key = sortField.value
+  if (key === 'default') return searchedBases.value
+  return [...searchedBases.value].sort((a, b) => {
+    const left = a[key], right = b[key]
+    if (left == null || right == null) return Number(left == null) - Number(right == null)
+    const diff = typeof left === 'number' && typeof right === 'number'
+      ? left - right : collator.compare(String(left), String(right))
+    return direction.value === 'asc' ? diff : -diff
+  })
+})
+watch(() => sortField.value === 'recordCount', () => { void loadBases() })
 
 function toggleFavoriteBase(baseId: string): void {
   favoriteBaseIds.value = toggleFavoriteBaseId(baseId)
@@ -366,16 +391,20 @@ function resolveOpenTarget(context: MetaContext): { sheet: MetaSheet; view: Meta
   return view ? { sheet, view } : null
 }
 
+let baseRequest = 0
 async function loadBases(opts?: { force?: boolean }): Promise<void> {
+  const request = ++baseRequest
   loading.value = true
   errorMessage.value = ''
   try {
-    const data = await multitableClient.listBases(opts)
+    const data = sortField.value === 'recordCount' ? await multitableClient.listBasesWithCounts() : await multitableClient.listBases(opts)
+    if (request !== baseRequest) return
     bases.value = data.bases ?? []
   } catch (error) {
+    if (request !== baseRequest) return
     errorMessage.value = error instanceof Error ? error.message : '加载多维表失败'
   } finally {
-    loading.value = false
+    if (request === baseRequest) loading.value = false
   }
 }
 
@@ -695,6 +724,8 @@ onMounted(loadHomeData)
   font: inherit;
   cursor: pointer;
 }
+.multitable-home__toolbar [aria-label="多维表排序"] { display: inline-flex; align-items: center; gap: 4px; }
+.multitable-home__toolbar .multitable-home__direction { display: inline-grid; place-items: center; padding-inline: 8px; }
 .multitable-home__toolbar button + button { margin-left: 4px; }
 .multitable-home__toolbar button[aria-pressed=true] { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
 .multitable-home__card-body { min-width: 0; overflow-wrap: anywhere; }

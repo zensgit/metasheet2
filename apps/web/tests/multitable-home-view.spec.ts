@@ -7,6 +7,7 @@ import { useLocale } from '../src/composables/useLocale'
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   listBases: vi.fn(),
+  listBasesWithCounts: vi.fn(),
   listTemplates: vi.fn(),
   loadContext: vi.fn(),
   createBase: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('vue-router', async () => {
 vi.mock('../src/multitable/api/client', () => ({
   multitableClient: {
     listBases: mocks.listBases,
+    listBasesWithCounts: mocks.listBasesWithCounts,
     listTemplates: mocks.listTemplates,
     loadContext: mocks.loadContext,
     createBase: mocks.createBase,
@@ -98,7 +100,7 @@ describe('MultitableHomeView', () => {
     container = null
     localStorage.removeItem(FAVORITE_BASES_KEY)
     localStorage.removeItem(RECENT_BASES_KEY)
-    for (const key of ['layout', 'sort', 'templates']) localStorage.removeItem('metasheet:multitable:home:' + key)
+    for (const key of ['layout', 'sort', 'sortField', 'direction', 'templates']) localStorage.removeItem('metasheet:multitable:home:' + key)
     localStorage.removeItem(USER_PERMISSIONS_KEY)
     useLocale().setLocale('en')
     vi.clearAllMocks()
@@ -128,12 +130,11 @@ describe('MultitableHomeView', () => {
     findButton(root, '模板快速开始').click()
     findButton(root, '列表').click()
     const sort = root.querySelector('select')!
-    sort.value = 'asc'
+    sort.value = 'name'
     sort.dispatchEvent(new Event('change'))
     await flushUi()
     expect(readBaseCardNames(root)).toEqual(['项目2', '项目10'])
-    sort.value = 'desc'
-    sort.dispatchEvent(new Event('change'))
+    root.querySelector<HTMLButtonElement>('.multitable-home__direction')!.click()
     await flushUi()
     app!.unmount()
     root.remove()
@@ -142,6 +143,29 @@ describe('MultitableHomeView', () => {
     expect(readBaseCardNames(root)).toEqual(['项目10', '项目2'])
     expect(root.querySelector('.multitable-home__grid--list')).not.toBeNull()
     expect(root.querySelector('[aria-controls="home-templates"]')?.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it.each(['createdAt', 'creatorName', 'recordCount', 'lastOpenedAt'])('sorts %s in both directions with unknown values last', async (key) => {
+    const bases = [
+      { id: 'b', name: 'Beta', createdAt: '2026-02-01', creatorName: 'Zhou', recordCount: 12 },
+      { id: 'a', name: 'Alpha', createdAt: '2026-01-01', creatorName: 'Chen', recordCount: 2 },
+      { id: 'c', name: 'Unknown' },
+    ]
+    localStorage.setItem(RECENT_BASES_KEY, JSON.stringify(bases.slice(0, 2).map(b => ({ baseId: b.id, openedAt: b.createdAt }))))
+    mocks.listBases.mockResolvedValue({ bases })
+    mocks.listBasesWithCounts.mockResolvedValue({ bases })
+    mocks.listTemplates.mockResolvedValue({ templates: [] })
+    const root = mountView()
+    await flushUi()
+    const select = root.querySelector('select')!
+    select.value = key
+    select.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['Alpha', 'Beta', 'Unknown'])
+    root.querySelector<HTMLButtonElement>('.multitable-home__direction')!.click()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['Beta', 'Alpha', 'Unknown'])
+    expect(mocks.listBasesWithCounts).toHaveBeenCalledTimes(key === 'recordCount' ? 1 : 0)
   })
 
   it('starts with IDs collapsed and lets each row reveal its complete ID independently', async () => {
