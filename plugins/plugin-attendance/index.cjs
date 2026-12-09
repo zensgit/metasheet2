@@ -38600,7 +38600,9 @@ module.exports = {
                 `SELECT ar.id, ar.user_id, ar.status, ar.request_type, ar.approval_instance_id,
                         ar.requested_in_at, ar.requested_out_at, u.name AS requester_name
                    FROM attendance_requests ar
-                   LEFT JOIN users u ON u.id = ar.user_id
+                   LEFT JOIN users u ON u.id = ar.user_id AND EXISTS (
+                     SELECT 1 FROM user_orgs requester_org
+                      WHERE requester_org.user_id = u.id AND requester_org.org_id = ar.org_id)
                   WHERE ar.org_id = $1
                     AND ar.approval_instance_id = ANY($2::text[])
                   ORDER BY ar.id`,
