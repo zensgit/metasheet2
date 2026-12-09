@@ -92,6 +92,7 @@ if [[ "${STAGING_DEPLOY_SCOPE}" == "full" ]]; then
   if [[ "${VITE_MULTITABLE_RANGE_FILL_ENABLED}" == "true" ]]; then
     WEB_BUILD_ARGS+=(--build-arg "VITE_MULTITABLE_RANGE_FILL_ENABLED=true")
   fi
+  WEB_BUILD_ARGS+=(--build-arg "VITE_ENABLE_YJS_COLLAB=${VITE_ENABLE_YJS_COLLAB:-false}")
   docker build -f "${BUILD_CONTEXT}/Dockerfile.frontend" "${WEB_BUILD_ARGS[@]}" -t "${WEB_IMAGE}" "${BUILD_CONTEXT}"
   docker image inspect "${WEB_IMAGE}" >/dev/null
   images+=("${WEB_IMAGE}")

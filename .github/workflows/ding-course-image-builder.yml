@@ -1,0 +1,59 @@
+name: Cloud classroom staging images
+on:
+  push:
+    branches: [codex/ding-course-image-builder-20261209]
+    paths: [.github/workflows/ding-course-image-builder.yml]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'zensgit/metasheet2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      IMAGE_TAG: 0696b7569af94fafe2e834c0a9e506b6880a8123
+      STAGING_DEPLOY_SCOPE: full
+      VITE_ENABLE_YJS_COLLAB: 'true'
+      VITE_MULTITABLE_RANGE_FILL_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.IMAGE_TAG }}
+          path: source
+          persist-credentials: false
+      - name: Build pinned local images
+        run: |
+          set -euo pipefail
+          install -d -m 0700 "$RUNNER_TEMP/artifact"
+          export IMAGE_PROVENANCE_FILE="$RUNNER_TEMP/artifact/provenance.json"
+          export SOURCE_DIR="$GITHUB_WORKSPACE/source"
+          bash tools/scripts/ops/build-dingtalk-staging-images.sh
+      - name: Verify frontend flags and archive image bytes
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/artifact"
+          backend=$(jq -er .backendImage provenance.json)
+          web=$(jq -er .webImage provenance.json)
+          for img in "$backend" "$web"; do
+            test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$img")" = linux/amd64
+          done
+          docker run --rm --network none --entrypoint cat "$web" /usr/share/nginx/html/build-info.json | jq -e --arg sha "$IMAGE_TAG" '.commit == $sha and .imageTag == $sha'
+          docker run --rm --network none --entrypoint sh "$web" -ec '
+            grep -Fql "VITE_ENABLE_YJS_COLLAB:\"true\"" /usr/share/nginx/html/assets/*.js
+            grep -Fql "VITE_MULTITABLE_RANGE_FILL_ENABLED:\"false\"" /usr/share/nginx/html/assets/*.js
+          '
+          docker run --rm --network none --entrypoint sh "$backend" -ec 'command -v ffprobe && test -f /app/packages/core-backend/dist/src/index.js'
+          docker save "$backend" "$web" | zstd -q -T2 -5 -o images.tar.zst
+          sha256sum images.tar.zst provenance.json > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ding-course-staging-${{ env.IMAGE_TAG }}
+          path: ${{ runner.temp }}/artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
