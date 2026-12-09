@@ -18,6 +18,7 @@ import { Router } from 'express'
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
 import { buildOnboardingPacket, getAccessPreset, listAccessPresets } from '../auth/access-presets'
+import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { getDingTalkRuntimeStatus } from '../auth/dingtalk-oauth'
 import {
   guardAdminLegacyGrantSwitch,
@@ -1073,7 +1074,7 @@ async function fetchDingTalkAccessSnapshot(userId: string) {
 
   const grant = grantResult.rows[0] ?? null
   const identity = identityResult.rows[0] ?? null
-  const runtime = getDingTalkRuntimeStatus()
+  const runtime = webLoginStatus(getDingTalkRuntimeStatus(), await readDirectoryWebLogin())
   const workNotification = await getDingTalkWorkNotificationRuntimeStatusFromStore()
   const linkedCount = Number(linkedDirectoryResult.rows[0]?.linked_count || 0)
 

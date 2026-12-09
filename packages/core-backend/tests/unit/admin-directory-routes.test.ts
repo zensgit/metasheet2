@@ -34,6 +34,11 @@ const rbacMocks = vi.hoisted(() => ({
   isRbacAdmin: vi.fn(),
 }))
 
+const webSelection = vi.hoisted(() => ({ saveWebLoginSelection: vi.fn(), webLoginSelection: vi.fn() }))
+vi.mock('../../src/auth/directory-web-login', async (original) => ({
+  ...await original<typeof import('../../src/auth/directory-web-login')>(), ...webSelection,
+}))
+
 const auditMocks = vi.hoisted(() => ({
   auditLog: vi.fn(),
 }))
@@ -310,6 +315,26 @@ describe('adminDirectoryRouter', () => {
     deprovisionMocks.previewDeprovisionForUser.mockReset()
     deprovisionMocks.readDeprovisionRuntimeFlags.mockReset()
     deprovisionMocks.restoreDeprovisionEvent.mockReset()
+  })
+
+  it.each(['get', 'put'] as const)('limits web login settings to platform admins (%s)', async method => {
+    const result = await invokeRoute(method, '/integrations/:integrationId/web-login', {
+      params: { integrationId: DEPROVISION_INTEGRATION_ID }, user: { id: 'member-1', role: 'user' },
+    })
+    expect(result.statusCode).toBe(403)
+    expect(webSelection.saveWebLoginSelection).not.toHaveBeenCalled()
+    expect(webSelection.webLoginSelection).not.toHaveBeenCalled()
+  })
+
+  it('lets the admin enable a saved directory app without returning its credentials', async () => {
+    const redirectUri = 'https://staff.example.org/login/dingtalk/callback'
+    webSelection.webLoginSelection.mockResolvedValue({ enabled: true, otherSelected: false, redirectUri })
+    const result = await invokeRoute('put', '/integrations/:integrationId/web-login', {
+      params: { integrationId: DEPROVISION_INTEGRATION_ID }, user: { id: 'admin-1', role: 'admin' }, body: { redirectUri },
+    })
+    expect(result.statusCode).toBe(200)
+    expect(webSelection.saveWebLoginSelection).toHaveBeenCalledWith(DEPROVISION_INTEGRATION_ID, redirectUri, 'admin-1')
+    expect(result.body).toMatchObject({ ok: true, data: { enabled: true, redirectUri } })
   })
 
   it('maps a superseded or already-restored deprovision event to 409 without auditing success', async () => {
@@ -3315,10 +3340,10 @@ describe('adminDirectoryRouter', () => {
       return called
     }
 
-    it('is not vacuous: 23 routes carry scoped ids, including 17 integration paths', () => {
+    it('is not vacuous: 25 routes carry scoped ids, including 19 integration paths', () => {
       const routes = paramRoutes()
-      expect(routes).toHaveLength(23)
-      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(17)
+      expect(routes).toHaveLength(25)
+      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(19)
       expect(routes.filter((r) => r.params.includes('accountId'))).toHaveLength(5)
       expect(routes.filter((r) => r.params.includes('alertId'))).toHaveLength(1)
     })
