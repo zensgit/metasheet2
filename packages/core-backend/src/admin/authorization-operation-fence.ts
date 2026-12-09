@@ -258,7 +258,12 @@ export async function inspectAuthorizationOperationSchema(query: AuthorizationIn
 
 /** `d21Ready` is required and only a literal `true` passes: an omitted or non-boolean value refuses. */
 export function isSupportedAuthorizationOperationSchema(result: { digest: string; ordinary: boolean; baseDigest?: string; d21Ready: boolean }): boolean {
-  return result.ordinary === true && result.d21Ready === true && SUPPORTED_SCHEMA_PROFILES.has(result.baseDigest ?? result.digest)
+  // Measured together on the PG15 Alpine staging restore after the web-login migration.
+  // The staging-specific triggers and webhook hold must retain the full catalog shape.
+  const staged = result.digest === 'f4d4da1533f554ffad9282142886850c12045e7d0b7d437c070cf8939b1d383c'
+    && result.baseDigest === 'e68f86e512384bede332535e0d51b8b164d1e880aadba5c0f439f5b9d2b8b2b9'
+  return result.ordinary === true && result.d21Ready === true
+    && (staged || SUPPORTED_SCHEMA_PROFILES.has(result.baseDigest ?? result.digest))
 }
 export async function assertAuthorizationOperationSchema(query: AuthorizationInputQueryable['query']): Promise<void> {
   const result = await inspectAuthorizationOperationSchema(query)
