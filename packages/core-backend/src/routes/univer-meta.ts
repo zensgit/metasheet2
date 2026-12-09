@@ -8728,34 +8728,66 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      const result = await pool.query(
-        `SELECT id, name, icon, color, owner_id, workspace_id
-         FROM meta_bases
-         WHERE deleted_at IS NULL
-         ORDER BY created_at ASC
-         LIMIT 200`,
-      )
-      const visibleSheetRows = filterVisibleSheetRows((
-        await pool.query(
-          `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind FROM meta_sheets WHERE deleted_at IS NULL ORDER BY created_at ASC LIMIT 200`,
+      const userId = access.userId
+      const counts = req.query.includeRecordCounts === 'true'
+      const list = async (query: QueryFn) => {
+        const result = await query(
+          `SELECT id, name, icon, color, owner_id, workspace_id, created_at,
+             (SELECT name FROM users WHERE users.id = meta_bases.created_by) AS creator_name
+           FROM meta_bases
+           WHERE deleted_at IS NULL
+           ORDER BY created_at ASC
+           LIMIT 200`,
         )
-      ).rows as any[])
-      const readableSheetRows = await filterReadableSheetRowsForAccess(
-        pool.query.bind(pool),
-        visibleSheetRows.map((row: any) => ({
-          id: String(row.id),
-          base_id: typeof row.base_id === 'string' ? row.base_id : null,
-        })),
-        access,
-      )
-      const readableBaseIds = new Set(
-        readableSheetRows
-          .map((row) => row.base_id)
-          .filter((baseId): baseId is string => typeof baseId === 'string' && baseId.length > 0),
-      )
-      const bases = result.rows
-        .filter((row: any) => readableBaseIds.has(String(row.id)))
-        .map((row: any) => serializeBaseRow(row))
+        const visibleSheetRows = filterVisibleSheetRows((
+          await query(
+            `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
+               (to_jsonb(meta_sheets) ->> 'row_level_read_permissions_enabled')::boolean AS row_level_read_permissions_enabled
+             FROM meta_sheets WHERE deleted_at IS NULL AND base_id = ANY($1::text[])`,
+            [result.rows.map((row: any) => row.id)],
+          )
+        ).rows as any[])
+        const readableSheetRows = await filterReadableSheetRowsForAccess(
+          query,
+          visibleSheetRows.map((row: any) => ({
+            id: String(row.id),
+            denyEnabled: row.row_level_read_permissions_enabled === true || row.base_id === APPROVAL_PROJECTION_BASE_ID,
+            base_id: typeof row.base_id === 'string' ? row.base_id : null,
+          })),
+          access,
+        )
+        const readableBaseIds = new Set(
+          readableSheetRows
+            .map((row) => row.base_id)
+            .filter((baseId): baseId is string => typeof baseId === 'string' && baseId.length > 0),
+        )
+        const totals = new Map<string, number>()
+        if (counts && readableSheetRows.length) {
+          const denied = new Set<string>()
+          for (const sheet of readableSheetRows) {
+            if (!access.isAdminRole && sheet.denyEnabled) {
+              for (const id of await loadDeniedRecordIds(query, sheet.id, userId)) denied.add(id)
+            }
+          }
+          const records = await query(
+            `SELECT sheet_id, count(*) AS total FROM meta_records
+             WHERE sheet_id = ANY($1::text[]) AND NOT (id = ANY($2::text[])) GROUP BY sheet_id`,
+            [readableSheetRows.map(sheet => sheet.id), [...denied]],
+          )
+          const perSheet = new Map(records.rows.map((row: any) => [String(row.sheet_id), Number(row.total)]))
+          for (const sheet of readableSheetRows) {
+            if (sheet.base_id) totals.set(sheet.base_id, (totals.get(sheet.base_id) ?? 0) + (perSheet.get(sheet.id) ?? 0))
+          }
+        }
+        return result.rows
+          .filter((row: any) => readableBaseIds.has(String(row.id)))
+          .map((row: any) => ({ ...serializeBaseRow(row), createdAt: row.created_at, creatorName: row.creator_name,
+            ...(counts ? { recordCount: totals.get(String(row.id)) ?? 0 } : {}) }))
+      }
+      const bases = counts ? await pool.transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        return list(query)
+      }) : await list(pool.query.bind(pool))
       return res.json({ ok: true, data: { bases } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -8897,8 +8929,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const insert = await pool.query(
-        `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING id, name, icon, color, owner_id, workspace_id`,
         [
           baseId,
@@ -8907,6 +8939,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           parsed.data.color ?? null,
           ownerId,
           parsed.data.workspaceId ?? null,
+          req.user?.id?.toString() ?? null,
         ],
       )
       return res.status(201).json({ ok: true, data: { base: serializeBaseRow((insert as any).rows[0]) } })
@@ -9310,6 +9343,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         template: resolvedTemplate,
         baseName: parsed.data.baseName,
         ownerId: access.userId,
+        createdBy: access.userId,
         workspaceId: parsed.data.workspaceId ?? null,
         idGenerator: (prefix) => buildId(prefix).slice(0, 50),
       })
