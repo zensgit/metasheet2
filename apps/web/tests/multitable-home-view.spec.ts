@@ -70,7 +70,9 @@ function findCardButton(container: HTMLElement, cardTitle: string, buttonText: s
   if (!(card instanceof HTMLElement)) {
     throw new Error(`Card not found: ${cardTitle}`)
   }
-  return findButton(card, buttonText, { exact: true })
+  const button = Array.from(card.querySelectorAll('button')).find(node => node.getAttribute('aria-label') === `${buttonText} ${cardTitle}`)
+  if (!button) throw new Error(`Missing action: ${buttonText} ${cardTitle}`)
+  return button
 }
 
 function readBaseCardNames(container: HTMLElement): string[] {
@@ -160,7 +162,7 @@ describe('MultitableHomeView', () => {
 
     expect(root.textContent).toContain('Ops Base')
 
-    findButton(root, '打开', { exact: true }).click()
+    findCardButton(root, 'Ops Base', '打开').click()
     await flushUi()
 
     expect(mocks.loadContext).toHaveBeenCalledWith({ baseId: 'base_ops' })
@@ -208,7 +210,7 @@ describe('MultitableHomeView', () => {
 
     expect(root.textContent).not.toContain('Ops Base')
     expect(root.textContent).toContain('Sales Pipeline')
-    expect(root.textContent).toContain('匹配 1 / 2 个')
+    expect(root.textContent).toContain('显示 1 / 2 个')
 
     ;(search as HTMLInputElement).value = 'missing'
     search?.dispatchEvent(new Event('input'))
@@ -236,8 +238,18 @@ describe('MultitableHomeView', () => {
     await flushUi()
 
     expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
-    expect(root.textContent).toContain('已收藏')
     expect(JSON.parse(localStorage.getItem(FAVORITE_BASES_KEY) ?? '[]')).toEqual(['base_sales'])
+    findButton(root, '我的收藏 (1)').click()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['Sales Pipeline'])
+    expect(findCardButton(root, 'Sales Pipeline', '打开').textContent?.trim()).toBe('')
+    findCardButton(root, 'Sales Pipeline', '取消收藏').click()
+    await flushUi()
+    expect(root.textContent).toContain('还没有收藏的多维表')
+    findButton(root, '全部', { exact: true }).click()
+    await flushUi()
+    expect(readBaseCardNames(root).length).toBeGreaterThan(1)
+    expect(JSON.parse(localStorage.getItem(FAVORITE_BASES_KEY) ?? '[]')).toEqual([])
   })
 
   it('promotes recently opened bases without pinning them above favorites', async () => {

@@ -77,7 +77,7 @@
         <div>
           <h2>可访问的 Base</h2>
           <p v-if="bases.length" class="multitable-home__panel-subtitle">
-            {{ baseSearch.trim() ? `匹配 ${visibleBases.length} / ${bases.length} 个` : `${bases.length} 个` }}
+            {{ baseSearch.trim() || favoritesOnly ? `显示 ${visibleBases.length} / ${bases.length} 个` : `${bases.length} 个` }}
           </p>
         </div>
         <label v-if="bases.length" class="multitable-home__search">
@@ -92,6 +92,10 @@
       </div>
 
       <div v-if="bases.length" class="multitable-home__toolbar">
+        <div role="group" aria-label="筛选多维表">
+          <button type="button" :aria-pressed="!favoritesOnly" @click="favoritesOnly = false">全部</button>
+          <button type="button" :aria-pressed="favoritesOnly" @click="favoritesOnly = true">我的收藏 ({{ favoriteBases.length }})</button>
+        </div>
         <div role="group" aria-label="显示方式">
           <button v-for="view in layouts" :key="view.id" type="button"
             :aria-pressed="layout === view.id" @click="layout = view.id">{{ view.label }}</button>
@@ -109,7 +113,7 @@
         暂无可访问的 Base。你可以新建一个，或从数据工厂/考勤等业务入口生成多维表。
       </div>
       <div v-else-if="!visibleBases.length" class="multitable-home__empty">
-        没有匹配的 Base。请调整搜索关键词。
+        {{ favoritesOnly && !favoriteBases.length ? '还没有收藏的多维表。回到“全部”，点击多维表上的星标即可收藏。' : '没有匹配的 Base。请调整搜索关键词。' }}
       </div>
       <div v-else class="multitable-home__grid" :class="{ 'multitable-home__grid--list': layout === 'list' }">
         <article v-for="base in visibleBases" :key="base.id" class="multitable-home__card">
@@ -180,17 +184,20 @@
             class="multitable-home__favorite"
             :aria-pressed="base.isFavorite"
             :aria-label="base.isFavorite ? `取消收藏 ${base.name}` : `收藏 ${base.name}`"
+            :title="base.isFavorite ? '取消收藏' : '收藏'"
             @click="toggleFavoriteBase(base.id)"
           >
-            {{ base.isFavorite ? '已收藏' : '收藏' }}
+            <template #icon><component :is="base.isFavorite ? StarFilled : Star" aria-hidden="true" /></template>
           </MtButton>
           <MtButton
             variant="primary"
             class="multitable-home__open"
-            :disabled="openingBaseId === base.id"
+            :aria-label="`打开 ${base.name}`"
+            :title="`打开 ${base.name}`"
+            :loading="openingBaseId === base.id"
             @click="openBase(base)"
           >
-            {{ openingBaseId === base.id ? '打开中...' : '打开' }}
+            <template #icon><FolderOpened aria-hidden="true" /></template>
           </MtButton>
           </div>
         </article>
@@ -202,6 +209,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { FolderOpened, Star, StarFilled } from '@element-plus/icons-vue'
 import { multitableClient } from '../multitable/api/client'
 import { useAuth } from '../composables/useAuth'
 import type {
@@ -258,10 +266,13 @@ const decoratedBases = computed(() => {
   return decorateAndSortBases(bases.value, favoriteBaseIds.value, recentBaseOpens.value)
 })
 
+const favoritesOnly = ref(false)
+const favoriteBases = computed(() => decoratedBases.value.filter(base => base.isFavorite))
 const searchedBases = computed<DecoratedBase[]>(() => {
   const query = baseSearch.value.trim().toLowerCase()
-  if (!query) return decoratedBases.value
-  return decoratedBases.value.filter((base) => {
+  const source = favoritesOnly.value ? favoriteBases.value : decoratedBases.value
+  if (!query) return source
+  return source.filter((base) => {
     return base.name.toLowerCase().includes(query) || base.id.toLowerCase().includes(query)
   })
 })
@@ -667,6 +678,9 @@ onMounted(loadHomeData)
 .multitable-home__toolbar button[aria-pressed=true] { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
 .multitable-home__card-body { min-width: 0; overflow-wrap: anywhere; }
 .multitable-home__card-actions { grid-column: 1 / -1; justify-content: flex-end; }
+.multitable-home__card-actions .mt-button { width: 40px; height: 40px; padding: 0; }
+.multitable-home__card-actions svg { width: 20px; height: 20px; }
+.multitable-home__favorite[aria-pressed="true"] { color: #946200; background: #fff4ca; }
 .multitable-home__grid--list { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 @media (min-width: 650px) {
   .multitable-home__grid--list .multitable-home__card { grid-template-columns: auto minmax(0, 1fr) auto; }
