@@ -2745,7 +2745,8 @@ describe('package 1b — account switches on the detail page', () => {
     localStorage.removeItem('auth_token')
     signIn(TOKEN_A)
     h_.detailReply.mockImplementation((id: string) => jsonResponse(200, memberBody({ canEdit: true, canManageMembers: true }, { id })))
-    h_.peopleReply.mockImplementation(() => jsonResponse(200, NAMES))
+    h_.peopleReply.mockImplementation((id: string) => jsonResponse(200,
+      id === 't1' && localStorage.getItem('auth_token') === TOKEN_B ? { people: {} } : NAMES))
     h_.peopleSearchReply.mockImplementation(() => jsonResponse(200, {
       items: [{ id: 'u7', name: '赵六', detail: 'zl***@example.test', canUseTasks: true }],
       hasMore: false,
@@ -2756,6 +2757,23 @@ describe('package 1b — account switches on the detail page', () => {
 
   afterEach(() => {
     localStorage.removeItem('auth_token')
+  })
+
+  it('keeps the new reader’s title and role when the previous reader’s detail arrives last', async () => {
+    const first = deferred<Response>()
+    h_.detailReply.mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => jsonResponse(200, memberBody({ canEdit: false, canManageMembers: false }, { title: 'Reader B title' })))
+    const el = await mountAt('/tasks/t1')
+    signInElsewhereWithEvent(TOKEN_B)
+    await flush()
+    expect(el.textContent).toContain('Reader B title')
+    expect(shown(el, 'tasks-detail-pick-assignee')).toBeNull()
+    first.resolve(jsonResponse(200, memberBody({ canEdit: true, canManageMembers: true }, { title: 'Reader A title' })))
+    await flush()
+    expect(requests('GET', '/api/tasks/t1')).toHaveLength(2)
+    expect(el.textContent).toContain('Reader B title')
+    expect(el.textContent).not.toContain('Reader A title')
+    expect(shown(el, 'tasks-detail-pick-assignee')).toBeNull()
   })
 
   for (const [how, switchTo] of [
@@ -2798,6 +2816,7 @@ describe('package 1b — account switches on the detail page', () => {
     await click(el, 'tasks-detail-pick-assignee')
     await searchFor(el, '赵')
     expect(pickerRows(el)).toEqual(['u7'])
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {} }))
     signInElsewhereWithEvent(fakeToken({ sub: 'u1', tenantId: 'org_2', exp: 4102444800 }))
     await flush()
     expect(assigneeTexts(el)).toEqual(['u1', 'u2'])
@@ -2832,7 +2851,7 @@ describe('package 1b — account switches on the detail page', () => {
   function serveDirectoryAuthor(): void {
     h_.peopleResolveReply.mockImplementation((query: string) => {
       const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
-      return jsonResponse(200, { items: ids.includes('u8') ? [directoryAuthor] : [], truncated: false })
+      return jsonResponse(200, { items: ids.includes('u8') && localStorage.getItem('auth_token') === TOKEN_A ? [directoryAuthor] : [], truncated: false })
     })
   }
 
@@ -2865,7 +2884,7 @@ describe('package 1b — account switches on the detail page', () => {
     const late = deferred<Response>()
     h_.peopleResolveReply.mockImplementation((query: string) => {
       const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
-      return ids.includes('u8') ? late.promise : jsonResponse(200, { items: [], truncated: false })
+      return ids.includes('u8') && localStorage.getItem('auth_token') === TOKEN_A ? late.promise : jsonResponse(200, { items: [], truncated: false })
     })
     const el = await mountAt('/tasks/t1')
     expect(authorTexts(el)).toEqual(['张三', 'u8'])
@@ -3006,7 +3025,7 @@ describe('package 1b — account switches on the detail page', () => {
         await flush()
         await flush()
         expect(addBodies(kind)).toEqual(['{"userId":"u7"}'])
-        expect(detailReads()).toBe(1)
+        expect(detailReads()).toBe(2)
         expect(followerTexts(el)).toEqual(['u5'])
         expect(shown(el, ADD_ERROR[kind])).toBeNull()
         expect(shown(el, 'tasks-action-error')).toBeNull()
@@ -3026,7 +3045,7 @@ describe('package 1b — account switches on the detail page', () => {
       expect(addBodies(kind)).toEqual(['{"userId":"u7"}'])
       expect(shown(el, ADD_ERROR[kind])).toBeNull()
       expect(shown(el, 'tasks-action-error')).toBeNull()
-      expect(detailReads()).toBe(1)
+      expect(detailReads()).toBe(2)
     })
 
     for (const [how, switchTo] of [
@@ -3046,7 +3065,7 @@ describe('package 1b — account switches on the detail page', () => {
         await flush()
         await flush()
         expect(addBodies(kind)).toEqual(['{"userId":"u7"}'])
-        expect(detailReads()).toBe(1)
+        expect(detailReads()).toBe(3)
         expect(followerTexts(el)).toEqual(['u5'])
         expect(disabled(el, PICK[kind])).toBe(false)
       })
@@ -3061,7 +3080,7 @@ describe('package 1b — account switches on the detail page', () => {
       await click(el, 'task-people-picker-confirm')
       await flush()
       expect(addBodies(kind)).toEqual([])
-      expect(detailReads()).toBe(1)
+      expect(detailReads()).toBe(2)
       expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
     })
 

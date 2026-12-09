@@ -2,7 +2,9 @@
  * P0-A task persistence. SQL text and completion transitions come from task B.
  * This module only executes them.
  */
+import { Logger } from '../core/logger'
 import { query, transaction } from '../db/pg'
+import { coreMetrics } from '../integration/metrics/metrics'
 import { acquireTaskStructureLock, type TaskAdvisoryQuery } from '../db/task-advisory-locks'
 import {
   buildTaskByIdCondition,
@@ -16,6 +18,7 @@ import {
   type TaskAbility,
   type TaskListMembership,
   type TaskRole,
+  type TaskScopeCondition,
   type TaskView,
 } from '../tasks/task-access'
 import { computeDueAt } from '../tasks/task-dates'
@@ -47,6 +50,7 @@ import {
 } from '../tasks/task-source-links'
 import { isPrintableId, isStorableText, resolveCreateAssigneeIds } from './task-create'
 import { taskCountsSignal } from './task-counts-realtime'
+import { subtaskProgressSql, visibleSubtasksSql } from './task-visible-subtasks'
 import { newTaskEventId, newTaskId } from './task-ids-runtime'
 import { enqueueTaskEventNotifications, type WrittenTaskEvent } from './task-notification-producer'
 import { assertActiveOrgMembers } from './task-org-members'
@@ -74,6 +78,41 @@ export const plainDb: Db = {
     const result = await query<Row>(sql, params)
     return { rows: result.rows }
   },
+}
+
+export type TaskListPageOperation = 'task-list.items' | 'task-list.members' | 'task-list.events' | 'task-list.groups' | 'task-list.placements'
+
+const taskReadLogger = new Logger('TaskReadSnapshot')
+
+/** Keep the rows and total of a task page on one database snapshot. */
+export function withTaskReadSnapshot<T>(
+  operation: TaskListPageOperation | 'tasks.page',
+  read: (db: Db) => Promise<T>,
+): Promise<T> {
+  return transaction(async (db) => {
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    const slowMs = parseInt(process.env.DB_SLOW_MS || '500', 10)
+    const labels = { pool: 'main' }
+    return read({
+      async query(sql, params) {
+        const start = Date.now()
+        let result: { rows: Row[] }
+        try {
+          result = await db.query(sql, params)
+        } catch (error) {
+          coreMetrics.increment('db_query_errors_total', labels)
+          throw error
+        }
+        const elapsed = Date.now() - start
+        coreMetrics.histogram('db_query_duration_ms', elapsed, labels)
+        if (elapsed > slowMs) {
+          coreMetrics.increment('db_slow_queries_total', labels)
+          taskReadLogger.warn(`Slow query: ${elapsed}ms - ${operation}`)
+        }
+        return result
+      },
+    })
+  })
 }
 
 function sameInstant(left: Date | null, right: Date | null): boolean {
@@ -339,7 +378,16 @@ function taskSearchPattern(q: string): string {
   return `%${escapeTaskSearchTerm(term)}%`
 }
 
-function taskViewCondition(input: { orgId: string; actorId: string; view: string; status?: string; q?: string }) {
+interface TaskViewInput {
+  orgId: string
+  actorId: string
+  view: string
+  status?: string
+  q?: string
+}
+
+// RULED(2026-10-07): [R04] list membership never enters the personal view arms.
+function taskViewCondition(input: TaskViewInput): TaskScopeCondition {
   if (!TASK_VIEWS.includes(input.view as TaskView)) fail(422, 'INVALID_VIEW')
   const statusClause = taskStatusClause(input.status)
   const pattern = input.q === undefined ? null : taskSearchPattern(input.q)
@@ -355,27 +403,28 @@ function taskViewCondition(input: { orgId: string; actorId: string; view: string
   return { sql: `${cond.sql}${statusClause} AND tasks.title ILIKE $${params.length} ESCAPE '\\'`, params }
 }
 
-// ASSUMPTION(task-m4): [own-10] the list functions keep their array return; the routes pair each
-// with the matching count function to build `{ items, total }`. RULED(2026-10-07): [R04] list
-// identity never enters these view arms.
-export async function listTasks(input: { orgId: string; actorId: string; view: string; status?: string; q?: string; page?: TaskPageParams }): Promise<Row[]> {
-  const cond = taskViewCondition(input)
-  const paged = pageClause(cond.params, pageOrDefault(input.page))
-  const result = await query<Row>(
-    `SELECT id, title, status, completion_mode, created_by, due_at FROM tasks WHERE ${cond.sql} ${paged.sql}`,
+async function readTaskRows(db: Db, cond: TaskScopeCondition, page?: TaskPageParams): Promise<Row[]> {
+  const paged = pageClause(cond.params, pageOrDefault(page))
+  const result = await db.query(
+    `SELECT id, title, status, completion_mode, created_by, due_at, ${subtaskProgressSql('$1')} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
     paged.params,
   )
   return result.rows
 }
 
-/** Unpaged row count under the same view, status and search condition as `listTasks`. */
-export async function countTasks(input: { orgId: string; actorId: string; view: string; status?: string; q?: string }): Promise<number> {
-  const cond = taskViewCondition(input)
-  const result = await query<{ n: string }>(
-    `SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`,
-    cond.params,
-  )
+async function readTaskCount(db: Db, cond: TaskScopeCondition): Promise<number> {
+  const result = await db.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
   return Number(result.rows[0]?.n ?? 0)
+}
+
+/** [own-10] Pair the page and its unpaged total under one predicate and snapshot, even for an empty page. */
+export async function listTasksPage(input: TaskViewInput & { page?: TaskPageParams }): Promise<{ items: Row[]; total: number }> {
+  const cond = taskViewCondition(input)
+  return withTaskReadSnapshot('tasks.page', async (db) => {
+    const items = await readTaskRows(db, cond, input.page)
+    const total = await readTaskCount(db, cond)
+    return { items, total }
+  })
 }
 
 /**
@@ -637,45 +686,17 @@ export async function getTask(input: { orgId: string; actorId: string; taskId: s
 }
 
 /**
- * Direct, undeleted, same-org children of `taskId`, each filtered by
- * `can(resolveTaskRoles(...), 'view')` for `actorId`. Invisible children are
+ * Visible direct children of `taskId`, using the same scope as the page counts. Invisible children are
  * omitted, never turn the parent into a 404 (contract §3.2). Ordered by id
  * byte order (`COLLATE "C"`, matching the pure `parentCandidates`' sort).
  */
 async function loadVisibleChildren(orgId: string, taskId: string, actorId: string): Promise<Row[]> {
-  const rows = await query<Row>(
-    `SELECT id, title, status, completion_mode, depth, created_by
-     FROM tasks WHERE parent_id = $1 AND org_id = $2 AND deleted_at IS NULL
-     ORDER BY id COLLATE "C"`,
-    [taskId, orgId],
+  const result = await query<Row>(
+    `SELECT child.id, child.title, child.status, child.completion_mode AS "completionMode", child.depth
+     ${visibleSubtasksSql('$1', '$3')} ORDER BY child.id COLLATE "C"`,
+    [taskId, orgId, actorId],
   )
-  if (rows.rows.length === 0) return []
-  const ids = rows.rows.map((row) => String(row.id))
-  const [assigneeRows, followerRows, membershipsByTask] = await Promise.all([
-    query<Row>(`SELECT task_id, user_id FROM task_assignees WHERE task_id = ANY($1)`, [ids]),
-    query<Row>(`SELECT task_id, user_id FROM task_followers WHERE task_id = ANY($1)`, [ids]),
-    loadActorListMemberships(plainDb, ids, actorId),
-  ])
-  const assigneesByTask = groupUserIdsByTask(assigneeRows.rows)
-  const followersByTask = groupUserIdsByTask(followerRows.rows)
-  const visible: Row[] = []
-  for (const row of rows.rows) {
-    const id = String(row.id)
-    const roles = resolveTaskRoles({
-      createdBy: String(row.created_by),
-      assigneeIds: assigneesByTask.get(id) ?? [],
-      followerIds: followersByTask.get(id) ?? [],
-    }, actorId, membershipsByTask.get(id) ?? [])
-    if (!can(roles, 'view')) continue
-    visible.push({
-      id,
-      title: String(row.title),
-      status: String(row.status),
-      completionMode: String(row.completion_mode),
-      depth: Number(row.depth),
-    })
-  }
-  return visible
+  return result.rows
 }
 
 /**

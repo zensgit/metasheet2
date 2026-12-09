@@ -1626,6 +1626,16 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # directions over every manifest token finds none. The first is also registered in the domain guard
 # (.github/workflows/attendance-web-guard.yml); the second is not (App.vue is outside that lane's path filter, and
 # this lane runs on every pull request). The manifest was regenerated with the same command.
+# 最近 / Recent menu in the top bar (2026-12-05): TWO tokens added, each a new spec that no CI entry ran before.
+# `shell-recent-menu.spec.ts` mounts the real App.vue and checks where the menu is (platform bar only, never the two
+# focused bars, signed out or on a public route), the empty state and the 查看全部 link, that nothing is fetched before
+# the first open and each list at most once after it, that rows resolve from live data with every gate applied, that
+# person B never sees person A's rows, and the width rule (stylesheet contract). `shellRecentOpens.spec.ts` is the
+# per-user, ids-only store, its route allowlist on a real router, and the row resolver. Inserted at their
+# case-insensitive positions: `shell-recent-menu.spec.ts` between `shell-nav-menu.spec.ts` and
+# `shell-topbar-groups.spec.ts`; `shellRecentOpens.spec.ts` between `shell-topbar-groups.spec.ts` and `statusTag`.
+# Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest
+# token finds none. The manifest was regenerated with the same command.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -2088,7 +2098,9 @@ exec npx vitest run \
   shared-comments-stub-client \
   shell-attendance-nav.spec.ts \
   shell-nav-menu.spec.ts \
+  shell-recent-menu.spec.ts \
   shell-topbar-groups.spec.ts \
+  shellRecentOpens.spec.ts \
   statusTag \
   StockPreparationCodeHelp \
   stockPreparationConfirmationQueue \

@@ -2,7 +2,7 @@ import '../helpers/assert-rbac-optional-off'
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { completeTask, createTask, getTask, listPending, listTasks, reopenTask } from '../../src/services/task-records'
+import { completeTask, createTask, getTask, listPending, listTasksPage, reopenTask } from '../../src/services/task-records'
 import { computeDueAt } from '../../src/tasks/task-dates'
 import { taskStructureLockKey } from '../../src/tasks/task-lock-keys'
 import { orgMemberSeeds } from '../helpers/task-m4-fixtures'
@@ -65,7 +65,7 @@ describe('tasks P0-A real db', () => {
       [created.id],
     )
     expect(events.rows[0]?.id.startsWith('tev_')).toBe(true)
-    const rows = await listTasks({ orgId, actorId: userA, view: 'created' })
+    const { items: rows } = await listTasksPage({ orgId, actorId: userA, view: 'created' })
     expect(rows.map((row) => row.id)).toContain(created.id)
   })
 

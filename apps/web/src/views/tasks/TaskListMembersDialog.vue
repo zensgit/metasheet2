@@ -269,6 +269,7 @@ const emit = defineEmits<{
   close: []
   left: []
   'org-missing': []
+  'identity-change': []
 }>()
 
 const { isZh } = useLocale()
@@ -306,7 +307,12 @@ function clearScopedMemberNames(): void {
   scopedMemberNames.value = new Map()
 }
 
-const memberNames = createTaskPeopleNames({ onSwitch: clearScopedMemberNames })
+const memberNames = createTaskPeopleNames({
+  onSwitch() {
+    clearScopedMemberNames()
+    emit('identity-change')
+  },
+})
 
 function acceptMemberNames(items: readonly TaskListMember[], switches: number): void {
   if (!memberNames.identityHolds() || memberNames.identitySwitches() !== switches) return
@@ -469,7 +475,7 @@ function writeAccountHolds(): boolean {
 /** The token of a write allowed to start now, or `null` while another write is in flight. */
 function beginWrite(): number | null {
   if (props.pending || writing) return null
-  memberNames.identityHolds()
+  if (!memberNames.identityHolds()) return null
   writeIdentitySwitches = memberNames.identitySwitches()
   writing = true
   const active = document.activeElement

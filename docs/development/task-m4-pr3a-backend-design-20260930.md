@@ -474,7 +474,7 @@ S8 实现时定下的细则（`[own-48]`–`[own-52]`）：
 | 纯函数（追加） | `src/tasks/task-lists.ts` | `applyRenameList`（同名空操作，否则事件 `renamed`）；`canRemoveListMember({ role, isSelf })`；`canAddTaskToList({ listRole, task, me })`；`canRemoveTaskFromList({ listRole, taskRoles, isTaskCreator, itemExists })`（§3.3、§3.4）；`visibleTaskListIds({ isTaskCreator, taskListIds, memberListIds })`（§5.5，S7 补） |
 | 纯函数（追加） | `src/tasks/task-groups.ts` | `TASK_DEFAULT_GROUP_NAME`；`planGroupItemOrder({ visibleOrderedIds, hiddenOrderedIds, taskId, position })`，返回整组的前后两个顺序（可见在前、不可见在后）或 `invalid_position`；`planGroupPositionsAfterDelete({ groups, deletedGroupId })`，返回需要改位置的分组（§3.5）。S8 另补 `parseTaskGroupName`、`syntheticUserDefaultGroup`、`userGroupsWithDefault`（合成默认组的形状与「没有默认组行就补在最前」）、`parseTargetGroupId`（摆放请求体的 `groupId`） |
 | 纯函数（追加） | `src/tasks/task-settings.ts` | `TASK_DEFAULT_USER_SETTINGS`、`toTaskUserSettings(row \| undefined)` |
-| 服务（改） | `src/services/task-records.ts` | `createTask`、`listTasks`、`listPending`、`countPending`、`getTask`、`loadTask`、`assertRowAbility`、`completeTask`、`reopenTask`；新增 `countTasks`、`countPendingList`、`parseTaskPage`、`loadActorListMemberships` |
+| 服务（改） | `src/services/task-records.ts` | `createTask`、`listTasksPage`、`listPending`、`countPending`、`getTask`、`loadTask`、`assertRowAbility`、`completeTask`、`reopenTask`；新增 `countPendingList`、`parseTaskPage`、`loadActorListMemberships` |
 | 服务（改） | `src/services/task-structure.ts` | `loadRoles`、`deleteTaskById`、`getParentCandidates`、`lockLiveTaskForShare`；`addAssignee` / `removeAssignee` / `addFollower` / `removeFollower` 经私有的 `loadMembersForChange` 调 `canChangeTaskMembers`（S6+S7 闸修复）；`addAssignee` / `addFollower` 的在职校验 |
 | 服务（改） | `src/services/task-ids-runtime.ts` | `newTaskListId`、`newTaskGroupId`、`newTaskListEventId` |
 | 服务（新） | `src/services/task-patch.ts` | `patchTask` |
@@ -514,7 +514,7 @@ S8 实现时定下的细则（`[own-48]`–`[own-52]`）：
 
 唯一的例外是 `PATCH /api/task-settings`：它只动调用者自己的一行，不进结构锁。普通事务，首句同样是 `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`，然后 `INSERT … ON CONFLICT (user_id, org_id) DO NOTHING` 占位缺省行、`SELECT … FOR UPDATE` 取行、`parseSettingsPatch` 合并、`UPDATE`。行锁防止同一用户两个并发 PATCH 互相覆盖对方没提的字段。校验失败时留下的缺省行与「无行」语义相同。
 
-读路径不进事务、不取锁（`plainDb`）。
+Owner 2026-12-04 同意修正个人任务页和具名清单页的读取。`GET /api/tasks` 在只读可重复读事务中查询本页与总数。具名清单的成员、动态、条目、分组、摆放分页也在同一只读快照中读取行与总数。以上读取不取结构锁。
 
 校验失败先于开事务的约定保持：`createTask` 的标题、模式校验，以及新加的日期形状校验，都在开事务之前；现有单测断言这类失败时事务数为 0。
 
@@ -781,7 +781,7 @@ WHERE tli.task_id = ANY($1)
 
 - query `limit`：1..100，缺省 100。`offset`：≥ 0，缺省 0。缺省值的来源要说明：裁决包里 R15 的条目行与 owner 回复模板给出的 `limit` 缺省值不一致，本件取回复模板的 100（`ASSUMPTION(task-m4): [R15]`）。理由：它等于 `/api/tasks` 与 `/pending` 现在的硬上限，M3 前端不带分页参数时拿到的行不变（§7.3）；取更小的值会让现有前端静默少看到行。取哪一个列进 §12-Q8。
 - 非整数、越界、负数、前导零、数组或对象形式的参数：422 `INVALID_LIMIT` 或 `INVALID_OFFSET`，不夹取。解析用任务 D 的 `parsePageParams`。
-- 响应 `{ items, total }`。`total` 是同一条件下不分页的行数，由单独一条 `count(*)` 查出；两条查询不在同一事务里，并发写入时可以差一两行（M3 评论列表同此）。
+- 响应 `{ items, total }`。`total` 是同一条件下不分页的行数。个人任务页和具名清单的这五个分页端点在一个只读可重复读快照中查出两者，即使 offset 越过末行也返回原有总数。清单索引（`GET /api/task-lists`）、个人分组摆放（`GET /api/task-groups/items`）、待办页和评论列表的总数仍由另一次计数查询取得。每个后续 HTTP 请求取得新快照，跨页之间的新增、删除或重排仍可能让 offset 分页跳过或重复行，或令“加载更多”消失。
 - 排序稳定，末位用 id 打破平局。任务行用任务 D 的 `TASK_PAGE_SORT_KEY`（`tasks.updated_at DESC, tasks.id DESC`，D9）。其余列表的排序键是 `task-list-access.ts` 里的常量：清单 `task_lists.updated_at DESC, task_lists.id DESC`；成员 `created_at, user_id`；动态 `occurred_at DESC, id DESC`；分组 `position, id`；摆放 `group_id, position, task_id`（S8：分组与摆放的 id 按字节序，`position` 在摆放里是稠密下标，`[own-51]`）。
 - cursor 不做（R15 把它再推到 P2）。
 - 降级响应（`org_missing`、`predicate_error`）**不带 `total`**，与 M2 逐字节相同（三处 `toEqual` 在钉）。
@@ -790,17 +790,16 @@ WHERE tli.task_id = ANY($1)
 
 ### 7.2 回填 `/api/tasks` 与 `/pending`
 
-服务签名保持向后兼容（`[own-10]`）：
+个人任务页和待办页的服务入口（`[own-10]`，2026-12-04 修订）：
 
 ```ts
-listTasks(input: { orgId; actorId; view; page?: TaskPageParams }): Promise<Row[]>          // 仍返回数组
-countTasks(input: { orgId; actorId; view }): Promise<number>                               // 新
+listTasksPage(input: { orgId; actorId; view; page?: TaskPageParams }): Promise<{ items: Row[]; total: number }>
 listPending(input: { orgId; actorId; viewerTz; page?: TaskPageParams }): Promise<Record<string, string>[]>
 countPendingList(input: { orgId; actorId }): Promise<number>                               // 新，scope 恒为 all_open
 parseTaskPage(query: { limit?: unknown; offset?: unknown }): TaskPageParams                // parsePageParams → fail(422, …)
 ```
 
-不把返回值改成 `{ items, total }`：`listTasks` / `listPending` 在三份测试文件和鉴权门的子进程脚本里被当数组用，改返回类型要动十余处既有断言，其中一处是写在字符串里的脚本。路由自己调两次服务再拼 `{ items, total }`。
+个人视图的生产路由、服务断言与鉴权门共用 `listTasksPage`。测试通过 `items` 核对原行集，并按需核对 `total`。待办路由继续使用 `listPending` 和 `countPendingList`。
 
 SQL：`… WHERE ${cond.sql} ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $n OFFSET $n+1`，`n = cond.params.length + 1`（五视角与 `all_open` 的片段只有两个绑定值，不能按「从 `$4` 起」硬编号）。列集不变（列表项仍是 snake_case 六列；`PendingItem` 仍是五键或六键）。
 
@@ -1008,7 +1007,7 @@ R01 已于 2026-10-07 裁定（回复模板末句一并同意的部分），取�
 | `assignee+list-reader` | {T} | ∅ | ∅ | ∅ | {T} |
 | `creator+list-editor` | ∅ | ∅ | {T} | {T} | {T} |
 
-- 写法同 M2 的 49 格：字面 `cells` 数组喂 `it.each(cells)('%s', …)`，每格独立 org 与用户，任务行不共享（人口隔离）。清单与成员行用 SQL 直接播种，不依赖清单路由。每格先断言 `taskMatchesView`（去掉清单身份的行）与期望一致，再比对 `listTasks` 的行集。
+- 写法同 M2 的 49 格：字面 `cells` 数组喂 `it.each(cells)('%s', …)`，每格独立 org 与用户，任务行不共享（人口隔离）。清单与成员行用 SQL 直接播种，不依赖清单路由。每格先断言 `taskMatchesView`（去掉清单身份的行）与期望一致，再比对 `listTasksPage` 的 `items` 行集。
 - 每格另加正控：`can(resolveTaskRoles(row, me, memberships), 'view') === true`，且 `GET /api/tasks/:id` 为 200。25 格里有 18 格是「详情可见、视角里没有」，这正是 R04 的内容。
 - 负控：在 `buildTaskScopeCondition` 的 `any_role` 上加一条清单臂（改写 `.join(' OR ')` 那一处，实现时断言 needle 唯一），子进程里 `list-reader|any_role` 那一格必须变红。
 - **期望清单的载体**（`[own-20]`）：25 个名字作为 ```` ```i-m4 ```` fenced block 放在本设计文档里（下块），标「候选，未入锁」。`tests/helpers/gate19-identities.ts` 的 `lockIdentities` 与 `passedIdentities` 各加可选参数（fence 名缺省 `'i-m2'`，前缀缺省 `'gate19|'`），现有单测与 M2 命令不受影响；新单测钉「设计文档里的 `i-m4` 块 = 测试文件里的 25 个名字」。抽取命令与 M2 同形，把 `-t` 换成 `'gate19m4[|]'`、正则换成 `gate19m4\|[A-Za-z0-9|+_-]+`、fence 换成 `i-m4`。把这一块搬进锁、并在 `arm-set` 里落行，是改已 ratify 的文本，需要 owner 点名（§12-Q1、Q6）。
@@ -1314,7 +1313,7 @@ M2 与 M3 的全部真库文件、鉴权门在最终 head 上重跑。完整的�
 | `[own-07]` | 碰日期的请求必须同体带 `timeZone`；不做隐式联动清空；不加「开始不晚于截止」 |
 | `[own-08]` | `description` 上限 20000 码点，空串存 NULL，不修剪 |
 | `[own-09]` | 清单级能力不足也回 404；错误码 = 纯函数 reason 转大写 |
-| `[own-10]` | 分页先于 `view` 判定；降级体不带 `total`；服务保留数组返回，另加计数函数 |
+| `[own-10]` | 分页先于 `view` 判定；降级体不带 `total`；个人任务响应由 `listTasksPage` 在同一快照中返回行与总数；pending 保留原配对 |
 | `[own-11]` | `badgeScope` 键只在 `off` 时出现；`countPending` 对 `off` 返回 `null`；路由两行 needle 原样保留 |
 | `[own-12]` | 默认组：清单 scope 随建清单创建；个人 scope 在首次写时落行（细节见 `[own-24]`）；名字取常量 `TASK_DEFAULT_GROUP_NAME`；计入 50 的上限；`groupId: null` 在两种 scope 都指默认组 |
 | `[own-13]` | 摆放稀疏，缺行视为默认组；`PUT { groupId, position }`，服务端构造顺序；读与写共用一个「可见集」（清单 scope：仍是清单项且未软删；个人 scope：仍在本人 assigned 臂且未软删），`position` 是可见集里的 0 起稠密下标；不可见的残留行不删，每次重写时原序排到可见行之后；分组自身位置保持 `0..n-1` 连续，删组同事务重编号（`planGroupPositionsAfterDelete`）；不提供分组自身重排 |
@@ -1412,7 +1411,7 @@ M2 与 M3 的全部真库文件、鉴权门在最终 head 上重跑。完整的�
 
 ### S3 分页、设置、红点范围、部署耦合的登记（依赖：S2）
 
-- 文件：`src/routes/tasks-http.ts`（新）、`src/routes/tasks-settings.ts`（新，`registerTaskSettingsRoutes`）、`src/routes/tasks.ts`（一行注册调用）；`src/services/task-records.ts`（`listTasks`、`listPending`、`countPending`，新 `countTasks`、`countPendingList`、`parseTaskPage`）；`src/services/task-user-settings.ts`（新）；`src/tasks/task-settings.ts`（追加）；`tests/integration/task-m4-paging-settings.db.test.ts`（新，登记三处）；`tests/unit/task-settings.test.ts`；`scripts/ops/staging-tasks-smoke.mjs` 与 `scripts/ops/staging-tasks-smoke.test.mjs`（preflight 加三张 M4 表与点名的失败信息，§9.2）；`scripts/ops/global-history-flag-manifest.mjs`（`TASKS_ENABLED` 条目：`danger` 调到 `medium`、`source` 改锚点、`purpose` 写明对 M4 迁移的依赖与 `/api/task-settings`；另两个前缀随 S5、S8 追加）。
+- 文件：`src/routes/tasks-http.ts`（新）、`src/routes/tasks-settings.ts`（新，`registerTaskSettingsRoutes`）、`src/routes/tasks.ts`（一行注册调用）；`src/services/task-records.ts`（`listTasksPage`、`listPending`、`countPending`，新 `countPendingList`、`parseTaskPage`）；`src/services/task-user-settings.ts`（新）；`src/tasks/task-settings.ts`（追加）；`tests/integration/task-m4-paging-settings.db.test.ts`（新，登记三处）；`tests/unit/task-settings.test.ts`；`scripts/ops/staging-tasks-smoke.mjs` 与 `scripts/ops/staging-tasks-smoke.test.mjs`（preflight 加三张 M4 表与点名的失败信息，§9.2）；`scripts/ops/global-history-flag-manifest.mjs`（`TASKS_ENABLED` 条目：`danger` 调到 `medium`、`source` 改锚点、`purpose` 写明对 M4 迁移的依赖与 `/api/task-settings`；另两个前缀随 S5、S8 追加）。
 - 这两处 ops 文件放在这一片，因为到 S3 为止任务路由已读 `task_list_items`、`task_list_members`（S2）与 `task_user_settings`（S3）三张表。
 - 测试：分页合同（缺省、边界、各种非法形式、`total`、两页不重不漏、同 `updated_at` 的稳定次序、降级体不带 `total`、分页非法先于坏 `view`）；设置的读写与各 422；`badge_scope` 三值下的 `/pending-count`（`off` 不查 `tasks`）；M2 门 8 路由 mutant、门 19 两个探针、门 4 仍绿；门 13 的设置正控与负控（注释掉 `registerTaskSettingsRoutes(router)` 那一行后变 404，§10.7）；smoke 单测：缺任一张 M4 表时 preflight 以点名信息失败。
 

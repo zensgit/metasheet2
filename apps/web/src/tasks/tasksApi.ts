@@ -23,6 +23,11 @@ export type CompletionMode = 'all' | 'any'
 export type TaskView = 'assigned' | 'following' | 'created' | 'delegated' | 'any_role'
 export type ReopenScope = 'self' | 'all'
 
+export interface SubtaskProgress {
+  done: number
+  total: number
+}
+
 export interface TaskListItem {
   id: string
   title: string
@@ -30,6 +35,7 @@ export interface TaskListItem {
   completion_mode: CompletionMode
   created_by: string
   due_at: string | null
+  subtask_progress?: SubtaskProgress
 }
 
 /** One row of `TaskDetail.assignees`. */
@@ -311,6 +317,7 @@ export async function listTasks(view: TaskView, page?: { offset: number }, statu
   }
 
   if (!Array.isArray(record.items)) return { kind: 'error', status: response.status }
+  if (!record.items.every((row) => row && validSubtaskProgress(row.subtask_progress))) return { kind: 'error', status: response.status }
   const items = record.items as TaskListItem[]
   if (record.total === undefined) return { kind: 'ok', items }
   if (!isNonNegativeInteger(record.total)) return { kind: 'error', status: response.status }
@@ -1703,7 +1710,14 @@ export async function transferTaskListOwner(id: string, userId: string): Promise
 
 // ---- 3.2 list items (S7) ---------------------------------------------------------------------
 
-/** The strict form of a `TaskListItem` row (the list endpoints' snake_case six columns). */
+function validSubtaskProgress(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object') return false
+  const { done, total } = value as Record<string, unknown>
+  return isNonNegativeInteger(done) && isNonNegativeInteger(total) && done <= total
+}
+
+/** The list row, including progress when supplied by the server. */
 function isTaskListItem(value: unknown): value is TaskListItem {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
@@ -1713,7 +1727,7 @@ function isTaskListItem(value: unknown): value is TaskListItem {
   if (record.completion_mode !== 'all' && record.completion_mode !== 'any') return false
   if (typeof record.created_by !== 'string') return false
   if (!isNullableString(record.due_at)) return false
-  return true
+  return validSubtaskProgress(record.subtask_progress)
 }
 
 /** `GET /api/task-lists/:id/items`, every page. Past `TASK_MAX_PAGES` the result has

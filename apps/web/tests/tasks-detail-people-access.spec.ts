@@ -327,12 +327,29 @@ describe('Task member access marks', () => {
       mocks.apiFetch.mockReturnValueOnce(pending.promise)
       await refreshWithNewFollower()
     }
+    const detailReads = mocks.getTask.mock.calls.length
+    const directoryReads = mocks.apiFetch.mock.calls.length
+    mocks.getTask.mockResolvedValue({ kind: 'ok', task: task({
+      title: 'Second reader detail',
+      canEdit: false,
+      assignees: [{ userId: 'blocked', completedAt: null }],
+      followers: ['b-follower'],
+    }) })
+    mocks.getTaskPeople.mockResolvedValue({ kind: 'ok', people: new Map([
+      ['blocked', { name: 'Current assignee', status: 'active' }],
+      ['b-follower', { name: 'Current follower', status: 'active' }],
+    ]) })
     mocks.identity = 'viewer-b'
     window.localStorage.setItem('auth_token', 'test-session-b')
     if (signal === 'session') notifyAuthPrincipalChange()
     if (signal === 'storage') window.dispatchEvent(new Event('storage'))
     pending.resolve(response())
     await flush()
+    expect(mocks.getTask).toHaveBeenCalledTimes(detailReads + 1)
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(directoryReads)
+    expect(host!.textContent).toContain('Second reader detail')
+    expect(rows('assignee').map((row) => row.firstElementChild?.textContent)).toEqual(['Current assignee'])
+    expect(rows('follower').map((row) => row.firstElementChild?.textContent)).toEqual(['Current follower'])
     expect(marks()).toHaveLength(0)
   })
 
