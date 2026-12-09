@@ -25,7 +25,11 @@ export function createYjsInvalidationPostCommitHook(
     if (source === 'yjs-bridge' || recordIds.length === 0) {
       return
     }
-    if (committedOwners) await invalidator(recordIds, committedOwners)
-    else await invalidator(recordIds)
+    if (committedOwners) {
+      // Related formula and lookup materializations have no document target.
+      const targets = new Set(committedOwners.map(owner => owner.recordId))
+      const affected = recordIds.filter(id => targets.has(id))
+      if (affected.length) await invalidator(affected, committedOwners)
+    } else await invalidator(recordIds)
   }
 }

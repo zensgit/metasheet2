@@ -575,6 +575,16 @@ async function prepare(input: {
   return { schema, userId, email, connectionId, token, witness: next }
 }
 
+async function readStoredWatermark(env: Prepared) {
+  const before = await env.witness.query<{ watermark_us: string; row_version: string }>(
+    `SELECT floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us, xmin::text AS row_version
+       FROM ${ident(env.schema, 'user_session_revocations')} WHERE user_id = $1`,
+    [env.userId],
+  )
+  expect(before.rows).toHaveLength(1)
+  return { timestampUs: before.rows[0].watermark_us, rowVersion: before.rows[0].row_version }
+}
+
 async function countRows(pool: PgPool, schema: string, relation: string): Promise<number> {
   const result = await pool.query(`SELECT count(*)::int AS count FROM ${ident(schema, relation)}`)
   return Number(result.rows[0]?.count ?? 0)
@@ -617,11 +627,34 @@ function requireRecordedPid(pid: number | null, code: string): number {
   return pid
 }
 
+const USER_GATE_SQL = 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)'
+const USER_KEY_SQL = 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)'
+const USER_WAIT_BOUND_SQL = "SELECT setting AS previous, set_config('lock_timeout', LEAST($1::int, NULLIF(setting::int, 0))::text, true) FROM pg_catalog.pg_settings WHERE name = 'lock_timeout'"
+const USER_REMAINING_BOUND_SQL = "SELECT set_config(name, LEAST($1::int, NULLIF(setting::int, 0))::text, true) FROM pg_catalog.pg_settings WHERE name IN ('lock_timeout', 'statement_timeout') ORDER BY name"
+
 async function assertPasswordChangeBoundary(
   env: Prepared,
   provenance: 'none' | 'commit' | 'rollback',
+  declaredWrites: 0 | 1 = 0,
 ): Promise<void> {
-  const records = state.transactions
+  // The pre-provenance path writes the password and the session watermark in one transaction,
+  // which declares the user (the shared gate, then the user key) first.
+  // The wait of a declaration is bounded before the gate, and what is left of the request bounds the
+  // rest of the transaction after the key: both are settings of the transaction, not locks.
+  const declares = (record: RecordedTransaction) => record.started.length > 1 && compactSql(record.started[1]) === USER_GATE_SQL
+  const declared = state.transactions.filter(declares)
+  expect(declared).toHaveLength(declaredWrites)
+  if (declaredWrites === 1) {
+    expect(declared.map((record) => record.outcome)).toEqual(['commit'])
+    expect(declared.map((record) => state.transactions.indexOf(record))).toEqual([2])
+    expect(declared[0].started.map(compactSql)).toEqual([
+      USER_WAIT_BOUND_SQL, USER_GATE_SQL, USER_KEY_SQL, USER_REMAINING_BOUND_SQL,
+      expect.stringMatching(/^UPDATE users SET password_hash = \$1,/),
+      expect.stringMatching(/^INSERT INTO user_session_revocations /),
+    ])
+    for (const record of declared) expect(record.completed.map(compactSql)).toEqual(record.started.map(compactSql))
+  }
+  const records = state.transactions.filter((record) => !declares(record))
   expect(records).toHaveLength(provenance === 'none' ? 2 : 3)
   for (const record of records.slice(0, 2)) {
     expect(record.outcome).toBe('commit')
@@ -634,7 +667,7 @@ async function assertPasswordChangeBoundary(
   }
   expect([...state.started, ...state.sql].some((sqlText) => sqlText.includes('directory_integrations'))).toBe(false)
   if (provenance === 'none') {
-    expect(state.commits).toBe(2)
+    expect(state.commits).toBe(2 + declaredWrites)
     expect(state.rollbacks).toBe(0)
   } else {
     const own = records[2]
@@ -644,7 +677,7 @@ async function assertPasswordChangeBoundary(
     expect(requireRecordedPid(own.pid, 'B2_ISSUER_PROVENANCE_PID_UNAVAILABLE')).toBeGreaterThan(0)
     expect([...own.started, ...own.completed].some((sqlText) => sqlText.includes('pg_backend_pid'))).toBe(false)
     expect(own.outcome).toBe(provenance)
-    expect(state.commits).toBe(provenance === 'commit' ? 3 : 2)
+    expect(state.commits).toBe((provenance === 'commit' ? 3 : 2) + declaredWrites)
     expect(state.rollbacks).toBe(provenance === 'rollback' ? 1 : 0)
   }
   const admission = await env.witness.query(
@@ -1250,7 +1283,7 @@ describe('ordinary final issuer and required password provenance', () => {
       expect(response.status).toBe(200)
       expect(response.body.success).toBe(true)
       expect(typeof (response.body.data as { token?: unknown }).token).toBe('string')
-      await assertPasswordChangeBoundary(env, 'none')
+      await assertPasswordChangeBoundary(env, 'none', 1)
       const held = await env.witness.query(
         `SELECT 1 AS held
            FROM pg_locks lk
@@ -1382,7 +1415,7 @@ describe('ordinary final issuer and required password provenance', () => {
       .set('Authorization', `Bearer ${env.token}`)
       .send({ password: NEW_PASSWORD })
     expect(changed.status).toBe(200)
-    await assertPasswordChangeBoundary(env, 'none')
+    await assertPasswordChangeBoundary(env, 'none', 1)
     await assertPasswordChangeSession(env.userId, env.token, changed.body.data.token)
     const user = await env.witness.query(
       `SELECT must_change_password, local_password_set, password_hash
@@ -1416,15 +1449,10 @@ describe('ordinary final issuer and required password provenance', () => {
     const changed = await request(app).post('/api/auth/password/change')
       .set('Authorization', `Bearer ${env.token}`).send({ password: NEW_PASSWORD })
     expect(changed.status).toBe(200)
-    const before = await env.witness.query<{ watermark_us: string; row_version: string }>(
-      `SELECT floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us, xmin::text AS row_version
-         FROM ${ident(env.schema, 'user_session_revocations')} WHERE user_id = $1`,
-      [env.userId],
-    )
-    const watermark = { timestampUs: before.rows[0].watermark_us, rowVersion: before.rows[0].row_version }
+    const watermark = await readStoredWatermark(env)
     const later = await revokeUserSessions(env.userId, { updatedBy: env.userId, reason: 'fixture-logout' })
-    expect(later).not.toBeNull()
-    expect(later?.watermark.timestampUs).not.toBe(watermark.timestampUs)
+    expect(Object.keys(later).sort()).toEqual(['reason', 'revokedAfter', 'updatedAt', 'updatedBy'])
+    expect((await readStoredWatermark(env)).timestampUs).not.toBe(watermark.timestampUs)
     // Both watermarks now pass the time check. Only the superseded value must prevent registration.
     await waitUntilMintedIatClearsWatermark(env.witness, env.schema, env.userId)
     await expect(createUserSession(env.userId, {
@@ -1439,21 +1467,22 @@ describe('ordinary final issuer and required password provenance', () => {
   it('refuses a superseded password-change row even when another transaction preserved its exact cutoff', async () => {
     const env = await prepare({ actor: 'absent', strict: false, integration: false, scope: false, mustChange: false, session: false })
     const changed = await revokeUserSessions(env.userId, { updatedBy: env.userId, reason: 'password-change-required-cleared' })
-    if (!changed) throw new Error('B2_ISSUER_PASSWORD_WATERMARK_MISSING')
+    expect(Object.keys(changed).sort()).toEqual(['reason', 'revokedAfter', 'updatedAt', 'updatedBy'])
+    const watermark = await readStoredWatermark(env)
     const later = await env.witness.query<{ watermark_us: string; row_version: string }>(
       `UPDATE ${ident(env.schema, 'user_session_revocations')} SET updated_at = clock_timestamp(), reason = 'fixture-logout'
         WHERE user_id = $1
         RETURNING floor(extract(epoch FROM revoked_after) * 1000000)::text AS watermark_us, xmin::text AS row_version`,
       [env.userId],
     )
-    expect(later.rows[0].watermark_us).toBe(changed.watermark.timestampUs)
-    expect(later.rows[0].row_version).not.toBe(changed.watermark.rowVersion)
+    expect(later.rows[0].watermark_us).toBe(watermark.timestampUs)
+    expect(later.rows[0].row_version).not.toBe(watermark.rowVersion)
     await waitUntilMintedIatClearsWatermark(env.witness, env.schema, env.userId)
     await expect(createUserSession(env.userId, {
       sessionId: randomUUID(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       expectedAccessGeneration: 0,
-      expectedRevocation: changed.watermark,
+      expectedRevocation: watermark,
     })).resolves.toBeNull()
     expect(await countRows(env.witness, env.schema, 'user_sessions')).toBe(0)
   }, 60_000)

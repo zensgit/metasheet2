@@ -1644,6 +1644,26 @@ describe('DirectoryManagementView', () => {
     expect(container!.querySelector('.directory-admin__account')?.textContent).toBe(accountBefore)
   })
 
+  it('shows Chinese when unbind reports the account is busy', async () => {
+    mockInitialLoad([], [createLinkedAccount('account-1', 'linked-member', { id: 'user-1', name: 'Member', email: 'member@example.com' })])
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: false,
+      error: {
+        code: 'USER_ACCESS_BUSY',
+        message: 'The account is handling another change',
+      },
+    }, 409))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    clickButton(container!, '解除绑定')
+    await flushUi(12)
+    const status = container!.querySelector('.directory-admin__status')
+    expect(status?.textContent?.trim()).toBe('相关账号正在处理另一项变更，请稍后重试。')
+    expect(status?.textContent).not.toContain('The account is handling another change')
+  })
+
   it('explains a second unbind while the first request is pending', async () => {
     const local = { id: 'user-a', name: 'Member', email: 'member@example.com' }
     mockInitialLoad([], [
@@ -13028,6 +13048,25 @@ describe('DirectoryManagementView', () => {
       expect(container?.textContent).not.toContain('目录同步失败')
       // busy resets on the benign-lease-refusal path, so the trigger is re-enabled (not a dead form).
       expect(findButton('手动同步')?.disabled).toBe(false)
+    })
+
+    it('shows Chinese when a manual directory sync exceeds the account batch capacity', async () => {
+      mockInitialLoad(createIntegration())
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+        ok: false,
+        error: {
+          code: 'USER_ACCESS_BATCH_CAPACITY_EXCEEDED',
+          message: 'This batch is over the account limit',
+        },
+      }, 409))
+      mountView()
+      await flushUi()
+      findButton('手动同步')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi(8)
+      const status = container!.querySelector('.directory-admin__status')
+      expect(status?.textContent?.trim()).toBe('这次操作涉及的账号数超过单次允许的上限，重试不会成功。请拆分成较小的批次，或联系系统管理员。')
+      expect(status?.textContent).toContain('重试不会成功')
+      expect(status?.textContent).not.toContain('This batch is over the account limit')
     })
 
     it('auto-admission FAIL-SAFE: warns that async discards one-time temp-password packets; declining sends no request', async () => {

@@ -3,8 +3,9 @@
  * The version UUID is assigned by the database trigger. This module records
  * only the current required-password-change of a genuine session.
  */
-import { transaction as runPoolTransaction } from '../db/pg'
+import { transaction as runPoolTransaction } from './user-access-transaction'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { declareUserAccess, isUserAccessBusyError } from './user-access-lock'
 import { evaluateUserAuthenticationGate } from './user-activation'
 import {
   assertAuthenticatedSessionContext,
@@ -473,6 +474,8 @@ export async function changeRequiredPasswordWithProvenance(
       await executor.query(SET_READ_COMMITTED)
       await executor.query(SET_LOCK_TIMEOUT)
       await executor.query(SET_STATEMENT_TIMEOUT)
+      // The account whose password is written is declared before any lock of the transaction.
+      await declareUserAccess(executor, { exclusive: [userId] })
       const schema = await resolveAdminGrantInstallSchema(executor, 'ADMIN_GRANT_CREDENTIAL_UNAVAILABLE')
       const statements = adminGrantCredentialStatements(schema)
       const users = await readRows(executor, statements.lockUser, [userId])
@@ -523,6 +526,8 @@ export async function changeRequiredPasswordWithProvenance(
     })
   } catch (error) {
     if (error instanceof AdminGrantActorInputError || error instanceof SecurityActionProofContractError) throw error
+    // The wait for the account ran out before anything was written: the request may be made again.
+    if (isUserAccessBusyError(error)) throw error
     throw unavailable()
   }
 }

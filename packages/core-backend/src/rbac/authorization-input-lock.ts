@@ -43,10 +43,14 @@
  * Neither entry point sets the idle-in-transaction session timeout, and no contract statement
  * carries a client-side query timeout. This module never imports the privilege classifier.
  */
+import { AsyncResource } from 'node:async_hooks'
 import { sql, type Transaction } from 'kysely'
 import type { PoolClient } from 'pg'
 import { acquireAuthorizationOperationFence } from '../admin/authorization-operation-fence'
-import { lockUsersForAccessGraphWrite } from '../directory/access-graph-mutex'
+import { UserAccessDeadlineError } from '../auth/user-access-lock'
+import { armUserAccessDeadline } from '../auth/user-access-scope'
+import { UserAccessOutcomeUnknownError, userAccessTransaction } from '../auth/user-access-transaction'
+import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite } from '../directory/access-graph-mutex'
 import type { LockedAccessGraphUser } from '../directory/access-graph-mutex'
 import { isInsidePullSourceGate } from '../directory/pull-source-gate-context'
 import { acquireSourceSyncFreezeLock } from '../directory/source-sync-freeze-lock'
@@ -276,6 +280,13 @@ export type AuthorizationInputTx = Readonly<{
   acquire(request: AuthorizationInputAcquireRequest): Promise<void>
   /** Throws before any statement unless every id is a user row this transaction locked or a user it created. */
   requireUserRows(userIds: readonly string[]): void
+  /**
+   * Throws before any statement unless every id is a target of the plan or a user this transaction
+   * created. A writer of a user's authorization facts (membership, admission, direct grant, the
+   * authorization columns of the user row, a session watermark advance) calls it for that user
+   * first: a user named only as a witness is read, never written.
+   */
+  requireWriteTargets(userIds: readonly string[]): void
   /** Throws before any statement unless the row lock of every role id is held; a `missing` row is not held. */
   requireRoleRows(roleIds: readonly string[]): void
   requireIdentityRead(sourceIntegrationIds: readonly string[]): void
@@ -389,7 +400,12 @@ export const AUTHORIZATION_INPUT_MAINTENANCE_BUDGET: AuthorizationInputExclusive
 /** Concurrent exclusive attempts per process; a further attempt is reported as busy at once. */
 export const AUTHORIZATION_INPUT_MAX_CONCURRENT_EXCLUSIVE = 2
 
-export type AuthorizationInputHandlerClient = { query: (sql: string, params?: unknown[]) => Promise<AuthorizationInputQueryResult>; __rawClient?: PoolClient }
+export type AuthorizationInputHandlerClient = {
+  query: (sql: string, params?: unknown[]) => Promise<AuthorizationInputQueryResult>
+  __rawClient?: PoolClient
+  /** False after this checkout ends; absent if the runner does not know. */
+  __isBorrowed?: () => boolean
+}
 
 export type AuthorizationInputTransactionRunner = <T>(handler: (client: AuthorizationInputHandlerClient) => Promise<T>) => Promise<T>
 
@@ -405,12 +421,54 @@ export type AuthorizationInputEntryOptions = Readonly<{
   signal?: AbortSignal
   /** Runs after the locks are held and before `work`; a hook for deterministic tests. */
   afterAcquire?: (tx: AuthorizationInputTx) => Promise<void>
+  /**
+   * How the entry reads ahead the users `work` may add, and how many it accepts; for deterministic
+   * tests. No production caller supplies it: the entry reads the members of the planned roles
+   * itself and accepts AUTHORIZATION_INPUT_LATE_USER_LIMIT of them.
+   */
+  lateUsers?: Readonly<{ read?: (roleIds: readonly string[]) => Promise<readonly string[]>; limit?: number }>
 }>
+
+/**
+ * The number of users a plan may add after its declaration. No number is signed yet, so it is
+ * zero: a plan whose roles have any member that `work` could add is refused before any lock.
+ */
+export const AUTHORIZATION_INPUT_LATE_USER_LIMIT = 0
+
+/** The users `work` may add to a plan over these roles: their members, read before the transaction starts. */
+export const AUTHORIZATION_INPUT_LATE_USER_READ = 'SELECT DISTINCT user_id::text AS id FROM user_roles WHERE role_id = ANY($1::text[]) ORDER BY 1'
+
+async function defaultLateUserRead(roleIds: readonly string[]): Promise<readonly string[]> {
+  // A read of its own on the pool: it holds nothing when the transaction of the plan begins.
+  const result = await poolManager.get().query<{ id: string }>(AUTHORIZATION_INPUT_LATE_USER_READ, [[...roleIds]])
+  return result.rows.map((row) => row.id)
+}
+
+/** What `work` of the deadline entry is handed next to the token: the connection of its own transaction. */
+export type AuthorizationInputOwned = Readonly<{
+  /** The connection this transaction runs on, and no other. */
+  rawClient: PoolClient
+  /** The absolute time, in milliseconds, by which this transaction, its COMMIT included, ends. For an operation it is never later than the cap of an operation. */
+  deadlineAt: number
+}>
+
+export type AuthorizationInputOwnedWork<T> = (tx: AuthorizationInputTx, owned: AuthorizationInputOwned) => Promise<T>
+
+/** The options of the deadline entry. There is no transaction runner among them. */
+export type AuthorizationInputDeadlineOptions = Readonly<{ deadlineAt: number; signal?: AbortSignal }>
+
+/** Carries the `work` of the deadline entry through the entry. Not exported: no caller can set it. */
+const OWNED_WORK = Symbol('authorization-input-owned-work')
+type InternalEntryOptions = AuthorizationInputEntryOptions & { readonly [OWNED_WORK]?: AuthorizationInputOwnedWork<unknown> }
+const ownedWorkOf = (options: AuthorizationInputEntryOptions | undefined): AuthorizationInputOwnedWork<unknown> | undefined =>
+  (options as InternalEntryOptions | undefined)?.[OWNED_WORK]
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-function defaultTransaction<T>(handler: (client: AuthorizationInputHandlerClient) => Promise<T>): Promise<T> {
-  return poolManager.get().transaction((client) => handler({ query: (sql, params) => client.query(sql, params), __rawClient: client.__rawClient }))
+function defaultTransaction<T>(handler: (client: AuthorizationInputHandlerClient) => Promise<T>, deadlineAt?: number): Promise<T> {
+  // The transaction of a holder of user keys: what the entry declares is remembered while it is open.
+  // With a deadline it ends by that time, its COMMIT included.
+  return userAccessTransaction((client) => handler({ query: (sql, params) => client.query(sql, params), __rawClient: client.__rawClient, __isBorrowed: client.__isBorrowed }), deadlineAt === undefined ? {} : { deadlineAt })
 }
 
 /* ───────────────────────────── plan validation ───────────────────────────── */
@@ -453,6 +511,14 @@ type NormalizedPlan = Readonly<{
   admissionUserIds: readonly string[]
   witnessUserIds: readonly string[]
   witnessAdmissionUserIds: readonly string[]
+  /**
+   * The user keys this plan declares. `exclusive`: every user the plan names as a target, for its
+   * row or for its admission; the transaction may write their authorization facts. `shared`: users
+   * named only as witnesses; they are read as the basis of the decision and not written.
+   */
+  declared: Readonly<{ exclusive: readonly string[]; shared: readonly string[] }>
+  /** Users read ahead and declared exclusive because `work` may add them; empty unless the entry read them. */
+  lateUserIds: readonly string[]
   roleRowMode: 'update' | 'share'
   platformAdminInvariant: boolean
   startWorld: AuthorizationInputWorldMode
@@ -461,6 +527,18 @@ type NormalizedPlan = Readonly<{
 
 function mergeIds(a: readonly string[], b: readonly string[]): string[] {
   return [...new Set([...a, ...b])].sort(compareCodeUnits)
+}
+
+/**
+ * The one place that decides the mode of each user key of a plan. A target (top-level `userIds` or
+ * `admissionUserIds`) is exclusive. A user named only in `witness` is shared. A user named in both
+ * is exclusive.
+ */
+function declaredUserKeys(targets: Readonly<{ userIds: readonly string[]; admissionUserIds: readonly string[] }>, witness: Readonly<{ userIds: readonly string[]; admissionUserIds: readonly string[] }>): NormalizedPlan['declared'] {
+  const exclusive = mergeIds(targets.userIds, targets.admissionUserIds)
+  const written = new Set(exclusive)
+  const shared = mergeIds(witness.userIds, witness.admissionUserIds).filter((userId) => !written.has(userId))
+  return Object.freeze({ exclusive: Object.freeze(exclusive), shared: Object.freeze(shared) })
 }
 
 /** The shapes are closed: a key the contract does not define names no lock, so it is refused, never ignored. */
@@ -582,6 +660,8 @@ function normalizePlan(plan: AuthorizationInputPlan, entry: 'self' | 'takeover')
     admissionUserIds: mergeIds(admissionUserIds, witnessAdmissionUserIds),
     witnessUserIds,
     witnessAdmissionUserIds,
+    declared: declaredUserKeys({ userIds, admissionUserIds }, { userIds: witnessUserIds, admissionUserIds: witnessAdmissionUserIds }),
+    lateUserIds: Object.freeze([] as string[]),
     roleRowMode,
     platformAdminInvariant: ruleOf.platformAdminInvariant || plan.platformAdminInvariant === true,
     startWorld,
@@ -593,21 +673,89 @@ function normalizePlan(plan: AuthorizationInputPlan, entry: 'self' | 'takeover')
 
 let inflightExclusive = 0
 
-async function acquireExclusive(query: AuthorizationInputQueryable['query'], budget: AuthorizationInputExclusiveBudget, options: AuthorizationInputEntryOptions | undefined): Promise<void> {
+/** Internal: `work` asked for a user the entry had not read ahead and declared. The transaction is given up and planned again. */
+class LateUserNotDeclared extends Error {
+  constructor() {
+    super('late user not declared')
+    this.name = 'LateUserNotDeclared'
+  }
+}
+
+/** Only these two may add users in the transaction: a role delete, and a role content edit in exclusive mode. */
+function mayAddUsers(normalized: NormalizedPlan, world: AuthorizationInputWorldMode): boolean {
+  const intent = normalized.plan.intent
+  return !normalized.identityRead && (intent === 'DELETE_ROLE' || (intent === 'EDIT_ROLE_CONTENT' && world === 'exclusive'))
+}
+
+/**
+ * Reads ahead, before the transaction and before any lock, the users `work` may add, and returns the
+ * plan with them declared exclusive. More of them than the limit is refused here, with nothing held.
+ */
+async function withLateUsersDeclared(normalized: NormalizedPlan, options: AuthorizationInputEntryOptions | undefined): Promise<NormalizedPlan> {
+  const limit = options?.lateUsers?.limit ?? AUTHORIZATION_INPUT_LATE_USER_LIMIT
+  if (!Number.isInteger(limit) || limit < 0) throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'late_user_limit_invalid')
+  let read: readonly string[]
+  try {
+    read = normalized.roleIds.length === 0 ? [] : await (options?.lateUsers?.read ?? defaultLateUserRead)(normalized.roleIds)
+  } catch (error) {
+    throw asBusyOrSame(error, false)
+  }
+  const planned = new Set(normalized.declared.exclusive)
+  const late = mergeIds(normalizeIds([...read], 'late_user_ids'), []).filter((userId) => !planned.has(userId))
+  if (late.length > limit) throw contractError('AUTHORIZATION_INPUT_FANOUT_LIMIT', 'late_users_over_limit', 409)
+  if (late.length === 0) return normalized
+  const exclusive = new Set(late)
+  return Object.freeze({
+    ...normalized,
+    lateUserIds: Object.freeze(late),
+    declared: Object.freeze({
+      exclusive: Object.freeze(mergeIds(normalized.declared.exclusive, late)),
+      shared: Object.freeze(normalized.declared.shared.filter((userId) => !exclusive.has(userId))),
+    }),
+  })
+}
+
+/** Internal: this transaction asked for the exclusive world lock once and did not get it. */
+class ExclusiveWorldNotGranted extends Error {
+  constructor() {
+    super('exclusive world lock not granted')
+    this.name = 'ExclusiveWorldNotGranted'
+  }
+}
+
+/**
+ * Runs an exclusive-world transaction with the retry budget of its intent. Each attempt is a whole
+ * transaction: it declares its users, asks for the world lock once without waiting, and when the
+ * lock is not granted it is rolled back. The wait before the next attempt happens outside any
+ * transaction, holding nothing: neither the gate nor a user key is held while sleeping.
+ */
+async function runExclusive<T>(normalized: NormalizedPlan, work: AuthorizationInputWork<T>, options: AuthorizationInputEntryOptions | undefined): Promise<T> {
   if (inflightExclusive >= AUTHORIZATION_INPUT_MAX_CONCURRENT_EXCLUSIVE) throw new AuthorizationInputBusyError('exclusive_exhausted')
   inflightExclusive += 1
+  // The count bounds the attempts contending for the lock, not the transaction that holds it.
+  let counted = true
+  const granted = () => {
+    if (counted) {
+      counted = false
+      inflightExclusive -= 1
+    }
+  }
   try {
+    const budget = budgetFor(normalized.plan.intent, options)
     const sleep = options?.sleep ?? defaultSleep
     const random = options?.random ?? Math.random
     const attempts = Math.max(1, Math.floor(budget.attempts))
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
-      const result = await query(AUTHORIZATION_INPUT_STATEMENTS.worldExclusiveTry)
-      if (result.rows[0]?.acquired === true) return
+      try {
+        return await runSelfBuilt(normalized, 'exclusive', work, options, granted)
+      } catch (error) {
+        if (!(error instanceof ExclusiveWorldNotGranted)) throw error
+      }
       if (attempt < attempts) await sleep(budget.baseDelayMs + Math.floor(random() * budget.jitterMs))
     }
     throw new AuthorizationInputBusyError('exclusive_exhausted')
   } finally {
-    inflightExclusive -= 1
+    granted()
   }
 }
 
@@ -649,7 +797,7 @@ async function openTimeoutWindow(query: AuthorizationInputQueryable['query'], op
  * transaction stays usable; after a failed statement the transaction is aborted and nothing is
  * restored.
  */
-async function acquireLocks(client: AuthorizationInputQueryable, normalized: NormalizedPlan, world: AuthorizationInputWorldMode, options: AuthorizationInputEntryOptions | undefined, connectionState?: { lost: boolean }): Promise<AcquiredLocks> {
+async function acquireLocks(client: AuthorizationInputQueryable, normalized: NormalizedPlan, world: AuthorizationInputWorldMode, options: AuthorizationInputEntryOptions | undefined, connectionState?: { lost: boolean }, own?: Readonly<{ onExclusiveGranted?: () => void; deadlineAt?: number }>): Promise<AcquiredLocks> {
   let statementFailed = false
   const query = async (sql: string, params?: unknown[]) => {
     try { return await client.query(sql, params) } catch (error) {
@@ -667,8 +815,15 @@ async function acquireLocks(client: AuthorizationInputQueryable, normalized: Nor
   const sourceHeld: string[] = []
 
   try {
+    // A transaction this module opened holds nothing yet: the users of the plan are declared here,
+    // ahead of the world lock, targets exclusive and witnesses shared. A joined transaction is
+    // declared by its owner at its own entry.
+    if (own) await declareUsersForAccessGraphWrite({ query }, normalized.declared.exclusive, { shared: normalized.declared.shared, deadlineAt: own.deadlineAt ?? (operation ? options?.deadlineAt : undefined) })
     if (world === 'exclusive') {
-      await acquireExclusive(query, budgetFor(normalized.plan.intent, options), options)
+      // One request without waiting. Not granted: the whole transaction is given up (see runExclusive).
+      const result = await query(AUTHORIZATION_INPUT_STATEMENTS.worldExclusiveTry)
+      if (result.rows[0]?.acquired !== true) throw new ExclusiveWorldNotGranted()
+      own?.onExclusiveGranted?.()
     } else if (normalized.sharedAcquire === 'try') {
       const result = await query(operation ? AUTHORIZATION_INPUT_STATEMENTS.worldSharedTry.replace('SELECT pg_', 'SELECT pg_catalog.pg_') : AUTHORIZATION_INPUT_STATEMENTS.worldSharedTry)
       if (result.rows[0]?.acquired !== true) {
@@ -783,7 +938,7 @@ function readonlySetView<T>(inner: ReadonlySet<T>): ReadonlySet<T> {
   return Object.freeze(view)
 }
 
-type MintedTx = Readonly<{ tx: AuthorizationInputTx; close(): void }>
+type MintedTx = Readonly<{ tx: AuthorizationInputTx; close(): void; lateUserRefused(): boolean }>
 
 function mintTx(client: AuthorizationInputQueryable, extraClients: readonly object[], normalized: NormalizedPlan, world: AuthorizationInputWorldMode, locks: AcquiredLocks): MintedTx {
   const born = new Set<string>()
@@ -809,6 +964,14 @@ function mintTx(client: AuthorizationInputQueryable, extraClients: readonly obje
   token.requireUserRows = (userIds) => {
     for (const userId of normalizeIds(userIds, 'required_user_ids')) {
       if (!locks.locked.has(userId) && !born.has(userId)) throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'user_row_not_held')
+    }
+  }
+  const writable = new Set(normalized.declared.exclusive)
+  const lateDeclared = new Set(normalized.lateUserIds)
+  let lateUserRefused = false
+  token.requireWriteTargets = (userIds) => {
+    for (const userId of normalizeIds(userIds, 'write_target_ids')) {
+      if (!writable.has(userId) && !born.has(userId)) throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'user_not_a_write_target')
     }
   }
   token.requireRoleRows = (roleIds) => {
@@ -849,6 +1012,12 @@ function mintTx(client: AuthorizationInputQueryable, extraClients: readonly obje
     const intent = normalized.identityRead ? 'CONSUME_CLASS_DECISION' : normalized.plan.intent
     const open = (intent === 'DELETE_ROLE' && userIds.length === 0) || (intent === 'EDIT_ROLE_CONTENT' && world === 'exclusive' && admissionUserIds.length === 0)
     if (!open) throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'acquire_not_open')
+    // A user that joins after the declaration has no key. It is taken only when the entry read it
+    // ahead and declared it; otherwise nothing is issued and the transaction is given up.
+    if ([...admissionUserIds, ...userIds].some((userId) => !lateDeclared.has(userId) && !writable.has(userId))) {
+      lateUserRefused = true
+      throw new LateUserNotDeclared()
+    }
     acquiring = true
     try {
       const restore = await openTimeoutWindow(query)
@@ -883,7 +1052,7 @@ function mintTx(client: AuthorizationInputQueryable, extraClients: readonly obje
     return { id }
   }
   Object.defineProperty(token, 'open', { enumerable: true, get: () => brand.isOpen() })
-  return Object.freeze({ tx: Object.freeze(token) as AuthorizationInputTx, close: brand.close })
+  return Object.freeze({ tx: Object.freeze(token) as AuthorizationInputTx, close: brand.close, lateUserRefused: () => lateUserRefused })
 }
 
 /* ───────────────────────────── self-built entry ───────────────────────────── */
@@ -898,8 +1067,14 @@ function refuseInsidePullSourceGate(): void {
  * a failed COMMIT) busy; a failure after `work` returned with no error heard before that point is the
  * caller's, because the entry cannot claim that no write reached the database.
  */
-async function runSelfBuilt<T>(normalized: NormalizedPlan, world: AuthorizationInputWorldMode, work: AuthorizationInputWork<T>, options: AuthorizationInputEntryOptions | undefined): Promise<T> {
-  const transaction = options?.transaction ?? defaultTransaction
+async function runSelfBuilt<T>(normalized: NormalizedPlan, world: AuthorizationInputWorldMode, work: AuthorizationInputWork<T>, options: AuthorizationInputEntryOptions | undefined, onExclusiveGranted?: () => void): Promise<T> {
+  // The deadline entry always runs on the transaction this module opens itself, and that transaction
+  // holds the deadline: the given time, and for an operation never later than the cap of an operation.
+  const ownedWork = ownedWorkOf(options)
+  const ownedDeadlineAt = !ownedWork ? undefined
+    : normalized.operation ? Math.min(options?.deadlineAt as number, Date.now() + AUTHORIZATION_OPERATION_DEADLINE_MS)
+      : options?.deadlineAt as number
+  const transaction: AuthorizationInputTransactionRunner = ownedWork ? (handler) => defaultTransaction(handler, ownedDeadlineAt) : options?.transaction ?? defaultTransaction
   let heardAny = false
   const connectionState = { lost: false }
   let heardBeforeReturn = false
@@ -916,12 +1091,24 @@ async function runSelfBuilt<T>(normalized: NormalizedPlan, world: AuthorizationI
     return await transaction(async (client) => {
       raw = client.__rawClient
       if (raw && typeof raw.on === 'function') raw.on('error', onError)
-      if (normalized.operation) {
+      if (ownedWork) {
+        // The connection must be one that can be ended: nothing else is handed to `work`.
+        const held = raw as (PoolClient & { connection?: { stream?: { destroy?: unknown } } }) | undefined
+        if (!held || typeof held.connection?.stream?.destroy !== 'function') throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'owned_connection_unavailable')
+        // An abort ends this transaction the way its deadline does, as of now.
+        abortListener = AsyncResource.bind(() => armUserAccessDeadline(Date.now(), held))
+        if (options?.signal?.aborted) throw new AuthorizationInputBusyError('statement_timeout')
+        options?.signal?.addEventListener('abort', abortListener, { once: true })
+      } else if (normalized.operation) {
         const stream = (raw as (PoolClient & { connection?: { stream?: { destroy(): void } } }) | undefined)?.connection?.stream
         if (!stream && options?.transaction === undefined) throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'operation_connection_unavailable')
         const deadlineAt = options?.deadlineAt ?? Date.now() + AUTHORIZATION_OPERATION_DEADLINE_MS
         if (!Number.isFinite(deadlineAt)) throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'operation_deadline_invalid')
-        abortListener = () => { deadlineExpired = true; stream?.destroy() }
+        abortListener = () => {
+          deadlineExpired = true
+          if (client.__isBorrowed?.() === false) return
+          stream?.destroy()
+        }
         if (options?.signal?.aborted || deadlineAt <= Date.now()) throw new AuthorizationInputBusyError('statement_timeout')
         options?.signal?.addEventListener('abort', abortListener, { once: true })
         deadlineTimer = setTimeout(abortListener, Math.min(AUTHORIZATION_OPERATION_DEADLINE_MS, deadlineAt - Date.now()))
@@ -930,11 +1117,20 @@ async function runSelfBuilt<T>(normalized: NormalizedPlan, world: AuthorizationI
       if (normalized.operation) {
         await client.query(AUTHORIZATION_INPUT_STATEMENTS.setTimeouts, [String(AUTHORIZATION_OPERATION_LOCK_TIMEOUT_MS), String(AUTHORIZATION_OPERATION_STATEMENT_TIMEOUT_MS)])
       }
-      const locks = await acquireLocks(client, normalized, world, options, connectionState)
+      const locks = await acquireLocks(client, normalized, world, options, connectionState, { onExclusiveGranted, deadlineAt: ownedDeadlineAt })
       const minted = mintTx(client, raw ? [raw] : [], normalized, world, locks)
       try {
         if (options?.afterAcquire) await options.afterAcquire(minted.tx)
-        const value = await work(minted.tx)
+        // Every planned lock is held from here on. The deadline entry hands `work` the connection of
+        // this very transaction next to the token.
+        const value = ownedWork
+          ? await ownedWork(minted.tx, Object.freeze({ rawClient: raw as PoolClient, deadlineAt: ownedDeadlineAt as number })) as T
+          : await work(minted.tx)
+        // `work` returned at or past the deadline, or after an abort: the transaction is given up
+        // here and nothing is committed, whatever the connection would still have taken.
+        if (ownedWork && (options?.signal?.aborted || Date.now() >= (ownedDeadlineAt as number))) throw new AuthorizationInputBusyError('statement_timeout')
+        // A refusal that `work` did not let through still gives the transaction up.
+        if (minted.lateUserRefused()) throw new LateUserNotDeclared()
         if (deadlineExpired) throw new AuthorizationInputBusyError('statement_timeout')
         heardBeforeReturn = heardAny
         workReturned = true
@@ -944,6 +1140,13 @@ async function runSelfBuilt<T>(normalized: NormalizedPlan, world: AuthorizationI
       }
     })
   } catch (error) {
+    if (ownedWork) {
+      // The transaction was ended at its deadline. While COMMIT was under way nobody here knows
+      // whether it committed, and that answer is passed on as it is; before that nothing was committed.
+      if (error instanceof UserAccessOutcomeUnknownError) throw error
+      if (error instanceof UserAccessDeadlineError) throw new AuthorizationInputBusyError('statement_timeout', error)
+    }
+    if (error instanceof ExclusiveWorldNotGranted || error instanceof LateUserNotDeclared) throw error
     if (workReturned && !heardBeforeReturn) throw error
     throw asBusyOrSame(error, heardAny)
   } finally {
@@ -962,16 +1165,86 @@ export async function withAuthorizationInputTransaction<T>(plan: AuthorizationIn
   refuseInsidePullSourceGate()
   const normalized = normalizePlan(plan, 'self')
   let world = normalized.startWorld
+  let plannedAgain = false
   for (;;) {
+    // The users `work` may add are read before the transaction and declared with the rest. More of
+    // them than the limit is refused here, before any lock.
+    const planned = mayAddUsers(normalized, world) ? await withLateUsersDeclared(normalized, options) : normalized
     try {
-      return await runSelfBuilt(normalized, world, work, options)
+      return world === 'exclusive' ? await runExclusive(planned, work, options) : await runSelfBuilt(planned, world, work, options)
     } catch (error) {
+      if (error instanceof LateUserNotDeclared) {
+        // The set changed between the read and the locks. Everything was rolled back; the plan is
+        // read once more, and a second change is reported to the caller.
+        if (plannedAgain) throw contractError('AUTHORIZATION_INPUT_PLAN_STALE', 'late_users_changed', 409)
+        plannedAgain = true
+        continue
+      }
       if (!(error instanceof AuthorizationInputUpgradeRequired)) throw error
       if (world === 'exclusive') throw contractError('AUTHORIZATION_INPUT_UPGRADE_LOOP', 'exclusive_requested_twice')
       if (!normalized.ruleOf.upgradeable) throw contractError('AUTHORIZATION_INPUT_UPGRADE_LOOP', 'intent_not_upgradeable')
       world = 'exclusive'
     }
   }
+}
+
+/** The furthest a deadline may lie ahead: what a timer and an integer limit of the database can hold. */
+export const AUTHORIZATION_INPUT_DEADLINE_MAX_AHEAD_MS = 2_147_483_647
+
+/**
+ * The same entry with an absolute deadline, for a caller that needs the connection of its own
+ * transaction: it opens the contract transaction itself, declares and takes every planned lock, and
+ * only then runs `work`, handing it the token and that connection.
+ *
+ *  - The transaction is the one this module opens on the main pool, as a holder of user keys. The
+ *    options carry a deadline and an abort signal and nothing else: a caller cannot supply a
+ *    transaction runner, a hook or a reader, and any other option is refused.
+ *  - `deadlineAt` holds for every plan, an operation or not. That transaction, its COMMIT included,
+ *    ends by it; for an operation it ends at the cap of an operation when that comes first. An entry
+ *    that starts past it, or with the signal already aborted, opens nothing. The users of the plan
+ *    are declared within what is left, and no limit of the plan is raised.
+ *  - `owned.rawClient` is the connection the transaction runs on, and `owned.deadlineAt` the time it
+ *    ends by. The locks were taken before `work` saw either. Arming the same deadline again on that
+ *    connection changes nothing. Await its use inside this invocation of `work`: do not release
+ *    it or keep using it after `work` ends. An upgrade to exclusive mode or a late-user replan
+ *    can roll back an attempt and run `work` again in a new transaction. Do not perform effects
+ *    in `work` that would survive that rollback.
+ *
+ * How it ends:
+ *  - `work` returned and COMMIT was acknowledged in time: its value.
+ *  - The deadline passed, or the signal was aborted, before `work` returned: the connection is ended,
+ *    nothing is committed, and the answer is the busy error. The server process is looked for on a
+ *    second connection before that answer is given.
+ *  - The deadline passed, or the abort took effect, while COMMIT was under way: whether it committed
+ *    is not known here, and `UserAccessOutcomeUnknownError` is passed on as it is. It is not busy.
+ *  - Anything else ends as it does at the other entry.
+ *
+ * The deadline bounds each transaction, not when the caller receives the result. It does not bound
+ * reads before the transaction, waiting for the pool, or the jittered sleep after an exclusive
+ * lock attempt that rolled back without entering `work`. If the deadline ends the connection,
+ * verifying that the server process is gone also uses the main pool and can wait for it. This
+ * check may use two 2-second polling windows with a termination request in between; the polling
+ * windows do not bound pool waits or query time.
+ *
+ * A plan without users declares nothing, so the database is given no limit from the deadline for
+ * it; ending the connection is what holds it. After the locks are taken the limits of the session
+ * are back, as at the other entry.
+ *
+ * `withAuthorizationInputTransaction` is unchanged.
+ */
+export async function withAuthorizationInputDeadlineTransaction<T>(plan: AuthorizationInputPlan, work: AuthorizationInputOwnedWork<T>, options: AuthorizationInputDeadlineOptions): Promise<T> {
+  if (typeof options !== 'object' || options === null) throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'deadline_options_missing')
+  refuseUnknownKeys(options, new Set(['deadlineAt', 'signal']), 'deadline_option_unknown')
+  if (typeof options.deadlineAt !== 'number' || !Number.isFinite(options.deadlineAt)) throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'deadline_invalid')
+  if (typeof work !== 'function') throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'work_missing')
+  const left = options.deadlineAt - Date.now()
+  if (left > AUTHORIZATION_INPUT_DEADLINE_MAX_AHEAD_MS) throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'deadline_too_far')
+  // Past the deadline, or aborted: nothing is read and nothing is opened.
+  if (left < 1 || options.signal?.aborted) throw new AuthorizationInputBusyError('statement_timeout')
+  // Only the deadline and the signal are taken over; everything else of the entry stays at its default.
+  const entry: InternalEntryOptions = { deadlineAt: options.deadlineAt, signal: options.signal, [OWNED_WORK]: work as AuthorizationInputOwnedWork<unknown> }
+  const neverCalled: AuthorizationInputWork<T> = async () => { throw contractError('AUTHORIZATION_INPUT_PLAN_INVALID', 'owned_work_not_run') }
+  return withAuthorizationInputTransaction(plan, neverCalled, entry)
 }
 
 /* ───────────────────────────── takeover entry ───────────────────────────── */

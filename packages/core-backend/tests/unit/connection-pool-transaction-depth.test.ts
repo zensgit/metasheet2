@@ -17,6 +17,43 @@ afterEach(async () => {
 })
 
 describe('ConnectionPool transaction depth', () => {
+  it('expires each checkout marker before returning even when the same client is reused', async () => {
+    const client = fakeClient()
+    const connectionPool = createPoolWithFakeClients(client)
+    let first: (() => boolean) | undefined
+    vi.mocked(client.release).mockImplementationOnce(() => {
+      expect(first?.()).toBe(false)
+    })
+    await connectionPool.transaction(async (checkout) => {
+      first = checkout.__isBorrowed
+      expect(first?.()).toBe(true)
+    })
+    await connectionPool.transaction(async (checkout) => {
+      expect(checkout.__rawClient).toBe(client)
+      expect(checkout.__isBorrowed()).toBe(true)
+      expect(first?.()).toBe(false)
+    })
+    expect(client.release).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['COMMIT', 'ROLLBACK'] as const)('keeps the checkout borrowed through %s', async (completion) => {
+    let isBorrowed: (() => boolean) | undefined
+    const observed: Array<boolean | undefined> = []
+    const client = fakeClient(undefined, (statement) => {
+      if (statement === completion) observed.push(isBorrowed?.())
+    })
+    const failure = new Error('business operation refused')
+    const operation = createPoolWithFakeClients(client).transaction(async (checkout) => {
+      isBorrowed = checkout.__isBorrowed
+      if (completion === 'ROLLBACK') throw failure
+      return 'committed'
+    })
+    if (completion === 'ROLLBACK') await expect(operation).rejects.toBe(failure)
+    else await expect(operation).resolves.toBe('committed')
+    expect(observed).toEqual([true])
+    expect(isBorrowed?.()).toBe(false)
+  })
+
   it('isolates concurrent async contexts and restores zero outside transactions', async () => {
     const connectionPool = createPoolWithFakeClients()
     const probe = connectionPool.transactionDepthProbe
@@ -205,7 +242,7 @@ function createPoolWithFakeClients(client?: PoolClient): ConnectionPool {
   return connectionPool
 }
 
-function fakeClient(rollbackFailure?: Error): PoolClient {
+function fakeClient(rollbackFailure?: Error, onStatement?: (statement: string) => void): PoolClient {
   const result: QueryResult = {
     command: '',
     rowCount: 0,
@@ -215,6 +252,7 @@ function fakeClient(rollbackFailure?: Error): PoolClient {
   }
   return {
     query: vi.fn(async (statement: string) => {
+      onStatement?.(statement)
       if (statement === 'ROLLBACK' && rollbackFailure) throw rollbackFailure
       return result
     }),
