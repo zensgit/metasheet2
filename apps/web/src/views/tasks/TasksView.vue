@@ -2310,7 +2310,7 @@ async function onDeleteConfirm(): Promise<void> {
 // ---------------------------------------------------------------------------------------------
 
 /** The editor state: `EditorState` plus the canonical values the draft was taken from (`base`,
- *  what `rebaseDraft` and `dirty` compare against) and a `form` slot for a code that names no
+ *  what `rebaseDraftWithReminderStatus` and `dirty` compare against) and a `form` slot for a code that names no
  *  field. */
 interface DetailEditorState extends EditorState {
   fieldErrors: Partial<Record<EditorErrorSlot, string>>
@@ -2338,7 +2338,7 @@ const editorAvailable = computed(() => {
 // any code after an `await loadDetail(...)` runs — and the editor's own handlers below see the
 // state this produced.
 // - a clean draft (or none yet) takes the reloaded values;
-// - a dirty draft is carried across (`rebaseDraft`, `[fe-19]`); after the editor's own 409 reload
+// - a dirty draft is carried across (`rebaseDraftWithReminderStatus`, `[fe-19]`); after the editor's own 409 reload
 //   the phase becomes `conflict`, after any other reload the viewer is told the server changed;
 // - `pending` / `reloading` are the editor's own phases; the PATCH-ok path resets the state to a
 //   clean one before it reloads, so that reload just re-initializes the draft.

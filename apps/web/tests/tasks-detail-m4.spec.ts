@@ -697,6 +697,17 @@ describe('FE-4 editor — request bodies', () => {
     expect(patchBodies()).toEqual([])
   })
 
+  it('undoing the deadline while the title stays changed saves the title without a reminder or due fields', async () => {
+    const el = await mountAt('/tasks/t1')
+    const previous = control(el, 'due-date').value
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await typeInto(el, 'title', 'Mine')
+    await changeTo(el, 'due-date', previous)
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 3, title: 'Mine' }])
+  })
+
   it('a start-date edit on a dated task does not show reminder keep controls or notes', async () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'start-date', '2031-03-10')
@@ -1129,7 +1140,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     must(el, 'tasks-detail-editor-conflict')
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 3, ...fields }])
     if (explicit) {
-      expect(text(el, 'tasks-detail-editor-reminder-reloaded')).toBe('提醒已被他人修改，如需保留请再点一次「保留原提醒」。')
+      expect(text(el, 'tasks-detail-editor-reminder-reloaded')).toBe('已保存的提醒已有变化，现显示最新设置。如需保留这一设置，请点「保留原提醒」。')
       expect(must(el, 'tasks-detail-editor-keep-reminder').getAttribute('aria-describedby')?.split(' ')).toContain('tasks-detail-editor-reminder-reloaded')
     } else {
       expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
@@ -1372,6 +1383,108 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
       { expectedVersion: 3, ...fields }, { expectedVersion: 4, ...fields },
     ])
+  })
+
+  it('a conflict reload drops a kept reminder and shows the note, a later reload with the same reminder keeps the note, and choosing no reminder clears it', async () => {
+    const original = '2031-03-15T01:30:47.123Z'
+    const latest = '2031-03-16T01:30:49.456Z'
+    let reads = 0
+    h_.detailReply.mockImplementation(() => {
+      reads += 1
+      if (reads === 1) return jsonResponse(200, detailBody({ remindAt: original }))
+      if (reads === 2) return jsonResponse(200, detailBody({ version: 4, remindAt: latest }))
+      return jsonResponse(200, detailBody({ version: 5, remindAt: latest, title: 'Reloaded' }))
+    })
+    h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await save(el)
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).not.toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    await click(el, 'tasks-detail-complete-button')
+    expect(control(el, 'title').value).toBe('Reloaded')
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).not.toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    await click(el, 'tasks-detail-editor-remind-none')
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 3, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: original },
+      { expectedVersion: 5, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: null },
+    ])
+  })
+
+  it('a reload that adds a reminder shows no note when the reminder was never touched and started empty', async () => {
+    const added = '2031-03-16T01:30:49.456Z'
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: null }
+      : { version: 4, remindAt: added })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-complete-button')
+    expect(detailReads()).toBe(2)
+    expect(control(el, 'remind-at').checked).toBe(true)
+    expect(control(el, 'remind-at-input').value).toBe(localInput(added))
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+  })
+
+  it('a clean draft clears the note, so a new deadline edit does not bring it back', async () => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: '2031-03-15T01:30:47.123Z' }
+      : { version: 4, remindAt: '2031-03-16T01:30:49.456Z' })))
+    h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
+    const el = await mountAt('/tasks/t1')
+    const previous = control(el, 'due-date').value
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await save(el)
+    must(el, 'tasks-detail-editor-reminder-reloaded')
+    await changeTo(el, 'due-date', previous)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await changeTo(el, 'due-date', '2031-03-21')
+    must(el, 'tasks-detail-editor-keep-reminder')
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+  })
+
+  it('a reload that already holds the new deadline leaves no note for a later deadline edit', async () => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: '2031-03-15T01:30:47.123Z' }
+      : { version: 4, dueAt: '2031-03-20T02:00:00.000Z', dueDate: '2031-03-20', remindAt: '2031-03-20T01:30:00.000Z' })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await click(el, 'tasks-detail-complete-button')
+    expect(detailReads()).toBe(2)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await changeTo(el, 'due-date', '2031-03-21')
+    must(el, 'tasks-detail-editor-keep-reminder')
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+  })
+
+  it('exposes the reloaded reminder as a status and the keep button as pressed only once chosen, and the note goes away when the deadline change is undone', async () => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: '2031-03-15T01:30:47.123Z' }
+      : { version: 4, remindAt: '2031-03-16T01:30:49.456Z' })))
+    h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
+    const el = await mountAt('/tasks/t1')
+    const previous = control(el, 'due-date').value
+    // The title stays edited, so putting the due date back leaves other edits in place. The note then hides only because the deadline change is gone.
+    await typeInto(el, 'title', 'Mine')
+    await changeTo(el, 'due-date', '2031-03-20')
+    expect(must(el, 'tasks-detail-editor-keep-reminder').getAttribute('aria-pressed')).toBe('false')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    expect(must(el, 'tasks-detail-editor-keep-reminder').getAttribute('aria-pressed')).toBe('true')
+    await save(el)
+    expect(must(el, 'tasks-detail-editor-reminder-reloaded').getAttribute('role')).toBe('status')
+    await changeTo(el, 'due-date', previous)
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    expect(control(el, 'title').value).toBe('Mine')
   })
 
   it('an unsaved draft survives an M3 action\'s reload, and the viewer is told the server changed', async () => {

@@ -8,7 +8,7 @@ This replaces the PATCH reminder rule in §5.3 of the M4 backend design and the 
 
 ## Rules
 
-When editing a deadline, the viewer can select **Keep original reminder** to save the existing reminder time or keep reminders off. The choice takes effect on Save. If another person changes the saved reminder before a reload, the editor shows their new setting and asks the viewer to select **Keep original reminder** again to keep that setting. The viewer can also choose a different reminder.
+When editing a deadline, the viewer can select **Keep original reminder** to save the existing reminder time or keep reminders off. The choice takes effect on Save. If the saved reminder changes before a reload, the editor shows the latest setting and asks the viewer to select **Keep original reminder** to keep it. The viewer can also choose a different reminder.
 
 - An explicit `remindAt` instant or `null` in the edit takes precedence.
 - The service uses the creator’s current reminder setting in the task’s organization for both calculations. The creation path supplies `{ mode: 'default' }` when the settings row is missing. An invalid stored policy or database read error fails the transaction.

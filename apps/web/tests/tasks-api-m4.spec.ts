@@ -2258,6 +2258,9 @@ describe('buildCreateDue', () => {
 // [fe-19] (ratified 2026-10-07): after a reload the draft keeps the fields the viewer changed and
 // takes the reloaded value for the rest; the reminder counts as changed only when it was touched
 // and differs from the value the draft was taken from.
+// Exception to [fe-19] since 2026-12-08, not part of that ruling: reselecting the saved reminder
+// during a deadline edit stays touched when the server reminder is unchanged, and takes the
+// reloaded value untouched when that reminder changes.
 describe('rebaseDraft ([fe-19])', () => {
   const REMIND = '2031-03-15T01:30:00.000Z'
   const THEIRS = '2031-03-14T01:30:00.000Z'

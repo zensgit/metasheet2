@@ -130,8 +130,9 @@ type RebasedField = Exclude<TaskDraftField, 'remindAt'>
 // RULED(2026-10-07): [R03] — a draft survives a reload of the task, the 409 reload included
 // (design §4.3, §7.3, §12-Q6). Which part of it survives is `[fe-19]`, below.
 
-/** Rebase the editor after any detail reload. A choice that restated the previous server
- *  reminder expires when that reminder changes. Explicit edits to a different value survive. */
+/** Rebase the editor after any detail reload. During a deadline edit, a choice that restated the
+ *  previous server reminder expires when that reminder changes. Explicit edits to a different value survive.
+ *  Exception to [fe-19] since 2026-12-08: during a deadline edit, a touched reminder equal to the saved one stays touched while the server value is unchanged, and is dropped, untouched, when it changes. */
 export function rebaseDraftWithReminderStatus(base: TaskDraft, draft: TaskDraft, next: TaskDraft) {
   const keep = <K extends RebasedField>(key: K): TaskDraft[K] => (draft[key] !== base[key] ? draft[key] : next[key])
   const pendingReminder = buildTaskPatch(base, draft)?.remindAt

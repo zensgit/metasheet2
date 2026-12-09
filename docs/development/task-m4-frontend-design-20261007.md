@@ -680,7 +680,7 @@ diff <(D) <(T) && diff <(T) <(G) && echo D=T=G
 | `[D14]` | 名称 100 码点、分组 50、单任务 10 清单、成员 100 的本地预检与禁用阈值 | `tasksDraft.ts`、分组板（`tasksGroupBoard.ts` 的 50 组上限，`TaskGroupBoard.vue` 的组名预检与 `LIMIT` 文案）、成员对话框、`TaskListsSidebar.vue` / `TaskListView.vue`（名称预检、`LIMIT` 文案） |
 | `[own-25]`（PR-3a） | **ruled 2026-10-07**（R12 的收窄版）。加入清单 404 的解释文案按「需要创建人或负责人」写；创建人移出支路按钮对所有 `listIds` 行显示 | `TaskDetailLists.vue`、`TaskListView.vue`（加入任务 404 的合写文案）、`labels.ts` |
 | `[own-24]`（PR-3a） | 个人默认组落行前 `id === null`、不可改名 | `TaskGroupBoard.vue`、`TaskPersonalGroups.vue`、`labels.ts`（改名提示）、`tasksApi.ts`（`Group` 解析） |
-| `[own-06]`（PR-3a） | 改期时省略 `remindAt`，与旧默认值相等的提醒会重算，点「保留原提醒」可明确提交当前时刻或不提醒。重载发现他人已改原提醒时，需再次选择才会明确提交新值。见[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md) | `TaskDetailEditor.vue` |
+| `[own-06]`（PR-3a） | 改期时省略 `remindAt`，与旧默认值相等的提醒会重算，点「保留原提醒」可明确提交当前时刻或不提醒。重载发现已保存的提醒有变化时，显示最新设置；需点「保留原提醒」才会明确提交该值。见[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md) | `TaskDetailEditor.vue` |
 | `[own-07]`（PR-3a） | 碰日期必带时区；清日期带时间 `null` | `buildTaskPatch` |
 | `[own-11]`（PR-3a，§12-Q12 待裁） | `badgeScope` 键只在 `off` 时出现。前端按容忍解析（`[fe-14]`），owner 的任一答案都不需要改前端 | `fetchPendingCount`、`useTasksBadge.ts` |
 | `[own-14]`（PR-3a） | 成员经同一条 `DELETE` 退出清单；§5.1「本人退出」行与 §5.2 退出按钮 | `TaskListMembersDialog.vue` |
@@ -711,7 +711,7 @@ diff <(D) <(T) && diff <(T) <(G) && echo D=T=G
 | `[fe-16]` | 「分配给我」视角的分组板只在 `listResult.kind === 'ok'` 时挂载、读 pending / 失败时回退平铺、根容器保留 `data-testid="tasks-list"`（§2.4 状态表） |
 | `[fe-17]` | 草稿与比较的规范形：时间 `HH:MM`（服务端 `HH:MM:SS` 截断）、描述 `null` ≡ `''`、时区 `null` ≡ `''`（`initDraft`） |
 | `[fe-18]` | 左栏 `TaskListsSidebar` 的 `data-testid` 全部以 `tasks-lists-` 为前缀，不与 `tasks-view.spec.ts` TESTIDS 的任何 id 同名（§4.1） |
-| `[fe-19]` | 409 之后（以及编辑区之外触发的任何重拉之后）草稿只保留用户改过的字段：草稿值与草稿取自的服务端值不同的字段保留草稿值，其余字段取重拉后的值；提醒只在碰过且不同时算改过；下一次保存的 `expectedVersion` 取重拉后的 `version`（`tasksDraft.ts#rebaseDraft`；§12-Q15）。**ratified 2026-10-07** |
+| `[fe-19]` | 409 之后（以及编辑区之外触发的任何重拉之后）草稿只保留用户改过的字段：草稿值与草稿取自的服务端值不同的字段保留草稿值，其余字段取重拉后的值；提醒只在碰过且不同时算改过；下一次保存的 `expectedVersion` 取重拉后的 `version`（`tasksDraft.ts#rebaseDraftWithReminderStatus`；§12-Q15）。**ratified 2026-10-07** 2026-12-08 起的例外（随「保留原提醒」引入，不在 2026-10-07 裁定内）：改截止时，碰过且与已保存提醒相同的提醒（点「保留原提醒」、重选同一时刻或再选「不提醒」），服务端提醒未变就保留、仍算碰过；服务端提醒已变就取重拉值、不算碰过，草稿仍在改截止时提示重新选择。 |
 | `[fe-20]` | 详情带 S4 四键组时，开始日期、描述、提醒三条只读行总是渲染，编辑区打开时同样渲染（§12-Q16） |
 | `[fe-21]` | 清单页的页面态只取自清单读：清单项读的任何失败（含 404）只把清单项区换成「暂时无法读取」，页头、改名与归档照常；清单项读不是 `ok` 时不渲染加入任务表单（§12-Q17） |
 | `[fe-22]` | 左栏读的 404 是单独的「清单功能暂不可用」态，403 是「无权限」态，二者都不用失败文案（§12-Q18） |
