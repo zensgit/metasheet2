@@ -10925,6 +10925,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/elearning/courses/{courseId}/scope/assignees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search people a teacher can include in the selected course audience
+         * @description Requires course scope authority and write access. Results are active organization members. Delegated teachers see only people covered by their active department scopes.
+         */
+        get: operations["searchElearningCourseScopeAssignees"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/elearning/courses/{courseId}/scope": {
         parameters: {
             query?: never;
@@ -27226,6 +27246,43 @@ export interface operations {
             403: components["responses"]["ElearningError"];
             404: components["responses"]["ElearningError"];
             500: components["responses"]["ElearningError"];
+        };
+    };
+    searchElearningCourseScopeAssignees: {
+        parameters: {
+            query?: {
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching people, ordered by display name and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: string;
+                            name: string | null;
+                            email: string | null;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
         };
     };
     getElearningCourseScope: {

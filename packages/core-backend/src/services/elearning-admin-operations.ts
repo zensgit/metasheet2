@@ -5,6 +5,7 @@
  * bind RBAC-derived global-admin context, object ACL, and management scope to
  * the same transaction as the protected read or write.
  */
+import { queryElearningAssignees } from './elearning-assignee-directory'
 import {
   assignElearningBatch,
   ElearningBatchAssignmentError,
@@ -417,6 +418,16 @@ async function readCourseScope(
   const rules = normalizeElearningAudienceRules(storedRules)
   if (rules.length) await assertElearningRulesWithinAdminScope(tx, { ...input, rules })
   return { courseId: input.courseId, revision, rules }
+}
+
+export async function searchElearningCourseScopeAssignees(
+  db: ElearningAdminOperationDb,
+  input: ScopeActor & { courseId: string; query: string; limit: number },
+) {
+  return withSerializedAuthorization(db, async tx => {
+    await authorizeObject(tx, { ...input, object: { courseId: input.courseId }, action: 'scope' })
+    return queryElearningAssignees(tx, input, input.isGlobalAdmin ? null : input.actorId)
+  })
 }
 
 export async function getElearningCourseScopeAuthorized(

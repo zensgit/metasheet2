@@ -896,7 +896,11 @@ describe('elearning routes (independent content/assignment/watch/exam gates)', (
     ])
   })
 
-  test.each(['/api/elearning/admin/scope-courses', `/api/elearning/courses/${REQUEST_ID}/scope`])(
+  test.each([
+    '/api/elearning/admin/scope-courses',
+    `/api/elearning/courses/${REQUEST_ID}/scope`,
+    `/api/elearning/courses/${REQUEST_ID}/scope/assignees`,
+  ])(
     'requires a writer for the teacher endpoint %s',
     async (path) => {
       const ctx = makeApp({ hasAdmin: false, hasRead: true })
