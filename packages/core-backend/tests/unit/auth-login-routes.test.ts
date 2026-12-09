@@ -22,6 +22,13 @@ const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
 }))
 
+const readWebSelection = vi.hoisted(() => vi.fn(async (): Promise<null | {
+  id: string; revision: string; config: { corpId: string; clientId: string; clientSecret: string; redirectUri: string }
+}> => null))
+vi.mock('../../src/auth/directory-web-login', async (original) => ({
+  ...await original<typeof import('../../src/auth/directory-web-login')>(), readDirectoryWebLogin: readWebSelection,
+}))
+
 const ordinarySource = vi.hoisted(() => ({
   connectionId: null, orgId: null, corpId: null, configuredCorp: null, appKey: 'test-app', explicit: false, strict: false,
 }))
@@ -2110,6 +2117,24 @@ describe('auth login routes', () => {
     expect((response.body as Record<string, any>).data.url).toBe('https://login.dingtalk.test/oauth')
   })
 
+  it('launches directory web login without server credentials and pins the selection to state', async () => {
+    const config = { corpId: 'corp', clientId: 'key', clientSecret: '', redirectUri: 'https://example.org/login/dingtalk/callback' }
+    readWebSelection.mockResolvedValueOnce({ id: 'directory-1', revision: 'revision-1', config })
+    dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(false)
+    dingtalkOauthMocks.generateState.mockResolvedValue('state-1')
+    const response = await invokeRoute('get', '/dingtalk/launch', { query: {} })
+    expect(response.statusCode).toBe(200)
+    expect(dingtalkOauthMocks.generateState).toHaveBeenCalledWith(expect.objectContaining({ webLoginRevision: 'revision-1' }))
+    expect(dingtalkOauthMocks.buildAuthUrl).toHaveBeenCalledWith('state-1', config)
+  })
+
+  it('rejects an outstanding QR code when its directory selection has been removed', async () => {
+    dingtalkOauthMocks.validateState.mockResolvedValue({ valid: true, webLoginRevision: 'old' })
+    const response = await invokeRoute('post', '/dingtalk/callback', { body: { code: 'code', state: 'state' } })
+    expect(response.statusCode).toBe(409)
+    expect(dingtalkOauthMocks.exchangeCodeForUser).not.toHaveBeenCalled()
+  })
+
   it('supports probing DingTalk availability without generating OAuth state', async () => {
     dingtalkOauthMocks.getDingTalkRuntimeStatus.mockReturnValue({
       configured: true,
@@ -2200,16 +2225,24 @@ describe('auth login routes', () => {
     })
   })
 
-  it('exchanges a DingTalk callback into a local session token', async () => {
+  it.each([false, true])('exchanges a DingTalk callback into the original local session (selected directory app: %s)', async (directory) => {
+    const config = { corpId: 'corp', clientId: 'app', clientSecret: 'test-secret', redirectUri: 'https://example.org/login/dingtalk/callback' }
+    const dirSource = { ...ordinarySource, connectionId: 'directory-1', corpId: 'corp', configuredCorp: 'corp', appKey: 'app' }
+    if (directory) {
+      readWebSelection.mockResolvedValueOnce({ id: 'directory-1', revision: 'r1', config })
+      const sources = await import('../../src/auth/dingtalk-login-source')
+      vi.mocked(sources.resolveDingTalkLoginSource).mockResolvedValueOnce(dirSource)
+    }
     const expSeconds = Math.floor(new Date('2026-04-08T10:00:00.000Z').getTime() / 1000)
 
     dingtalkOauthMocks.validateState.mockResolvedValue({
       valid: true,
       redirectPath: '/attendance',
+      ...(directory ? { webLoginRevision: 'r1' } : {}),
     })
-    dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+    dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(!directory)
     dingtalkOauthMocks.exchangeCodeForUser.mockResolvedValue({
-        externalOrigin: null,
+      externalOrigin: directory ? { kind: 'dingtalk', connectionId: dirSource.connectionId } : null,
       dingtalkUser: {
         openId: 'open-id-1',
         unionId: 'union-id-1',
@@ -2245,7 +2278,11 @@ describe('auth login routes', () => {
 
     expect(response.statusCode).toBe(200)
     expect(dingtalkOauthMocks.validateState).toHaveBeenCalledWith('state-1')
-    expect(dingtalkOauthMocks.exchangeCodeForUser).toHaveBeenCalledWith('auth-code', ordinarySource)
+    if (directory) {
+      expect(dingtalkOauthMocks.exchangeCodeForUser).toHaveBeenCalledWith('auth-code', { ...dirSource, webLoginRevision: 'r1' }, config)
+    } else {
+      expect(dingtalkOauthMocks.exchangeCodeForUser).toHaveBeenCalledWith('auth-code', ordinarySource, undefined)
+    }
     expect(rbacMocks.listUserPermissions).toHaveBeenCalledWith('user-1')
     expect(authServiceMocks.createToken).toHaveBeenCalledWith(
       expect.objectContaining({

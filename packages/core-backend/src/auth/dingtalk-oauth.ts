@@ -103,6 +103,7 @@ interface LocalUserRow {
 export type DingTalkOAuthIntent = 'login' | 'bind' | 'activate'
 
 interface StateRecord {
+  webLoginRevision?: string
   expiresAt: number
   redirectPath?: string
   intent?: DingTalkOAuthIntent
@@ -112,6 +113,7 @@ interface StateRecord {
 }
 
 export interface StateValidationResult {
+  webLoginRevision?: string
   valid: boolean
   error?: string
   redirectPath?: string
@@ -497,6 +499,7 @@ async function validateStateFromRedis(state: string): Promise<StateValidationRes
 
     return {
       valid: true,
+      ...(parsed.webLoginRevision ? { webLoginRevision: parsed.webLoginRevision } : {}),
       redirectPath: parsed.redirectPath,
       intent: parsed.intent,
       bindUserId: parsed.bindUserId,
@@ -534,6 +537,7 @@ function validateStateFromMemory(state: string): StateValidationResult {
 
   return {
     valid: true,
+    ...(record.webLoginRevision ? { webLoginRevision: record.webLoginRevision } : {}),
     redirectPath: record.redirectPath,
     intent: record.intent,
     bindUserId: record.bindUserId,
@@ -783,8 +787,7 @@ type OAuthLoginContext = {
   source: DingTalkLoginSource
 }
 
-export async function readDingTalkLoginContext(source?: DingTalkLoginSource): Promise<OAuthLoginContext> {
-  const current = readDingTalkOauthConfig()
+export async function readDingTalkLoginContext(source?: DingTalkLoginSource, current = readDingTalkOauthConfig()): Promise<OAuthLoginContext> {
   const config = { ...current, corpId: current.corpId || null }
   const selected = source ?? await resolveDingTalkLoginSource({}, {
     DINGTALK_CLIENT_ID: config.clientId,
@@ -1546,6 +1549,12 @@ async function resolveLocalUser(dtUser: DingTalkUserInfo, context: OAuthLoginCon
     }
   }
 
+  // Enabling a directory app authorizes no new identities.
+  if (context.source.webLoginRevision) {
+    throw createPolicyError('DingTalk account is not linked to a local user', {
+      statusCode: 403, code: 'unlinked_local_user',
+    })
+  }
   if (dtUser.email && shouldAutoLinkEmail()) {
     const emailUser = await findUserByEmail(dtUser.email)
     if (emailUser) {
@@ -1700,6 +1709,7 @@ export function getDingTalkRuntimeStatus(): DingTalkRuntimeStatus {
 }
 
 export async function generateState(options: {
+  webLoginRevision?: string
   redirectPath?: string | null
   intent?: DingTalkOAuthIntent | null
   bindUserId?: string | null
@@ -1729,6 +1739,7 @@ export async function generateState(options: {
     throw new Error('DingTalk activation state requires target and administrator')
   }
   const record: StateRecord = {
+    ...(options.webLoginRevision ? { webLoginRevision: options.webLoginRevision } : {}),
     expiresAt: Date.now() + STATE_TTL_MS,
     ...(typeof options.redirectPath === 'string' && options.redirectPath.trim().length > 0
       ? { redirectPath: options.redirectPath.trim() }
@@ -1818,8 +1829,7 @@ export async function __resetDingTalkOAuthStateStoreForTests(): Promise<void> {
   await invalidateRedisStateClient(client)
 }
 
-export function buildAuthUrl(state: string): string {
-  const config = readDingTalkOauthConfig()
+export function buildAuthUrl(state: string, config = readDingTalkOauthConfig()): string {
   const params = new URLSearchParams({
     client_id: config.clientId,
     redirect_uri: config.redirectUri,
@@ -1913,8 +1923,8 @@ export async function exchangeEnterpriseAuthCodeForUser(authCode: string, source
   }
 }
 
-export async function exchangeCodeForUser(code: string, source?: DingTalkLoginSource): Promise<DingTalkExchangeResult> {
-  const context = await readDingTalkLoginContext(source)
+export async function exchangeCodeForUser(code: string, source?: DingTalkLoginSource, config?: DingTalkOauthConfig): Promise<DingTalkExchangeResult> {
+  const context = await readDingTalkLoginContext(source, config)
   const dingtalkUser = await exchangeCodeForDingTalkProfile(code, context.config)
   const { localUser, isNewUser, sessionGeneration, externalOrigin, requiresEmptyScope } = await resolveLocalUser(dingtalkUser, context)
 

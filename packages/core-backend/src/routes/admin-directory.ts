@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import { Router } from 'express'
+import { DirectoryWebLoginError, saveWebLoginSelection, webLoginSelection } from '../auth/directory-web-login'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
 import {
@@ -404,6 +405,25 @@ export function adminDirectoryRouter(): Router {
     if (UUID_SHAPE_RE.test(String(req.params[name] ?? ''))) return true
     jsonError(res, 400, ID_PARAM_INVALID[name].code, ID_PARAM_INVALID[name].message)
     return false
+  }
+
+  for (const method of ['get', 'put'] as const) {
+    router[method]('/integrations/:integrationId/web-login', async (req: Request, res: Response) => {
+      const actor = await ensurePlatformAdmin(req, res)
+      if (!actor || !validateIdParam(req, res, 'integrationId')) return
+      try {
+        const id = req.params.integrationId
+        if (method === 'put') {
+          await saveWebLoginSelection(id, req.body?.redirectUri, actor)
+          await auditLog({ actorId: actor, actorType: 'user', action: 'update', resourceType: 'directory-web-login',
+            resourceId: id, meta: { enabled: req.body.redirectUri !== null } })
+        }
+        jsonOk(res, await webLoginSelection(id))
+      } catch (error) {
+        jsonError(res, error instanceof DirectoryWebLoginError ? error.status : 503, 'DIRECTORY_WEB_LOGIN',
+          error instanceof DirectoryWebLoginError ? error.message : '无法读取或保存网页登录配置。')
+      }
+    })
   }
 
   router.get('/dingtalk/work-notification', async (req: Request, res: Response) => {
