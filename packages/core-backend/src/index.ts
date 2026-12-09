@@ -436,6 +436,7 @@ import { adminNotificationVerificationsRouter } from './routes/admin-notificatio
 import './services/notification-adapter-bootstrap'
 import { meNotificationPreferencesRouter } from './routes/me-notification-preferences'
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
+import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
 import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
@@ -683,6 +684,8 @@ export class MetaSheetServer {
   private automationServiceReady = false
   private apiGateway?: APIGateway
   private yjsCleanupTimer?: NodeJS.Timeout
+  /** The orderly stop of the realtime record documents; set where they are started. */
+  private stopYjsDocuments?: () => Promise<'done' | 'out-of-time' | 'failed'>
   private realtimeProtection?: import('./realtime-authz/production').ProductionRealtimeProtection
   private yjsSyncMetricsSource?: { getMetrics(): { activeDocCount: number; docIds: string[] } }
   private yjsBridgeMetricsSource?: { getMetrics(): { pendingWriteCount: number; observedDocCount: number; flushSuccessCount: number; flushFailureCount: number } }
@@ -4076,6 +4079,17 @@ export class MetaSheetServer {
   private async stopOnce(signal: string): Promise<void> {
     // Latch/abort synchronously, then await below before DB teardown. PluginLoader
     // unloadAll does not await its hooks and is not an adequate draining barrier.
+    // The realtime record documents stop in the first stretch, next to the other drains and not
+    // behind them: nothing more is taken in from this statement on, and the documents that can be
+    // given up are given up while the pools are open. It has a limit of its own, shorter than the
+    // barrier below that waits for it.
+    const yjsDocumentsStopping = this.stopYjsDocuments?.()
+    const yjsDocumentsStop = this.observeShutdownTask(
+      (yjsDocumentsStopping ?? Promise.resolve('done' as const)).then((outcome) => {
+        if (outcome !== 'done') this.logger.warn(`Realtime record documents did not stop in order (${outcome}); what was not given up is taken over by the next process`)
+      }),
+    )
+    this.stopYjsDocuments = undefined
     const yidaOwnerDrain = this.observeShutdownTask(this.yidaOwnerRuntime.stop())
     const yidaInitializationDrain = this.observeShutdownTask(this.yidaInitializationRuntime.stop())
     const yidaConnectionTestDrain = this.observeShutdownTask(this.yidaConnectionTestRuntime.stop())
@@ -4167,7 +4181,7 @@ export class MetaSheetServer {
       this.logger.warn('APPROVAL_COMPLETION_SHUTDOWN_BARRIER_FAILED')
     }
 
-    const shutdownTasks: Promise<void>[] = [yidaOwnerDrain, yidaInitializationDrain, yidaConnectionTestDrain, yidaReconciliationDrain]
+    const shutdownTasks: Promise<void>[] = [yjsDocumentsStop, yidaOwnerDrain, yidaInitializationDrain, yidaConnectionTestDrain, yidaReconciliationDrain]
     // R-69 1b-ii: integration-job continuations (port call, heartbeat, Tx B) ride the FINAL barrier (T12).
     shutdownTasks.push(this.observeShutdownTask(this.drainIntegrationJobsForShutdown()))
 
@@ -4700,6 +4714,8 @@ export class MetaSheetServer {
         }
       })
 
+    // COMPOSITION ROOT of batch runs: first-stage limit approved by the owner on December 9.
+    configureUserAccessBatchCapacity(3000)
     try {
       await startDirectorySyncScheduler()
       this.logger.info('Directory sync scheduler initialized')
@@ -5202,42 +5218,48 @@ export class MetaSheetServer {
       this.logger.info('Yjs collaborative editing disabled (ENABLE_YJS_COLLAB != true)')
     }
     if (yjsEnabled) try {
-      const { YjsPersistenceAdapter } = await import('./collab/yjs-persistence-adapter')
+      const { PostgresYjsDocumentStore } = await import('./collab/yjs-document-store')
       const { YjsSyncService } = await import('./collab/yjs-sync-service')
       const { YjsWebSocketAdapter } = await import('./collab/yjs-websocket-adapter')
-      const { YjsRecordBridge } = await import('./collab/yjs-record-bridge')
-      const { createYjsInvalidator, createFieldSchemaRefusalHandler, createAuthorizationRefusalHandler, composeRefusalHandlers } = await import('./collab/yjs-invalidation')
+      const { YjsRecordBridge, YjsRecordGoneError } = await import('./collab/yjs-record-bridge')
+      const { createYjsInvalidator, createUnsuccessfulWriteHandler } = await import('./collab/yjs-invalidation')
       const { canReadEveryYjsFieldForUser } = await import('./collab/yjs-field-read-access')
+      const { isRealtimeEditingOfferedForRecord } = await import('./collab/yjs-sheet-offer')
+      const { YJS_CATCH_UP_ENABLED, createYjsCatchUp } = await import('./collab/yjs-catch-up')
+      const { setMergeableWriteProbe } = await import('./multitable/mergeable-write-probe')
       const { fieldPermissionsOfWriters } = await import('./collab/yjs-contribution-writers')
       const { RecordWriteService } = await import('./multitable/record-write-service')
       const { loadSheetMemberUserIdSet, loadFieldPermissionScopeMap } = await import('./multitable/permission-service')
       const { createYjsInvalidationPostCommitHook } = await import('./multitable/post-commit-hooks')
-      const { db: kyselyDbYjs } = await import('./db/db')
       const collabIO = this.injector.get(ICollabService).getIO()
-      if (collabIO) {
-        const yjsPersistence = new YjsPersistenceAdapter(kyselyDbYjs)
-        // Seed fresh Y.Docs from meta_records so the first opener of an
-        // existing cell sees its current value, not an empty textbox.
-        // See yjs-sync-service.ts for the seeding rule (strings only).
-        const yjsPoolRef = poolManager.get()
-        const yjsRecordSeeder = async (recordId: string) => {
-          try {
-            const result = await yjsPoolRef.query(
-              'SELECT data FROM meta_records WHERE id = $1',
-              [recordId],
-            )
-            const row = (result.rows as Array<{ data: unknown } | undefined>)[0]
-            if (!row) return null
-            if (row.data && typeof row.data === 'object' && !Array.isArray(row.data)) {
-              return row.data as Record<string, unknown>
-            }
-            return null
-          } catch (err) {
-            console.error(`[yjs] recordSeeder query failed for ${recordId}:`, err)
-            return null
-          }
-        }
-        const yjsSyncService = new YjsSyncService(yjsPersistence, yjsRecordSeeder)
+      // The pool, its time limits and the heartbeat timing have no defaults: with any of them missing
+      // or inconsistent, realtime documents are not started.
+      const { guardStorePool, readYjsStoreConfig, yjsStoreClientLimitProblems, yjsStorePoolOptions } = await import('./collab/yjs-store-config')
+      const yjsStoreConfig = readYjsStoreConfig(process.env)
+      // When the database cannot be reached, a statement of the store ends only at the limits on
+      // the side of the client. Without them realtime documents are not started either.
+      const yjsClientLimitProblems = yjsStoreClientLimitProblems(poolManager.get().getInternalPool().options)
+      if (yjsStoreConfig.ok === false) {
+        this.logger.error(`Yjs collaborative editing is NOT started, its store settings are incomplete: ${String(yjsStoreConfig.problems)}`)
+      } else if (yjsClientLimitProblems.length > 0) {
+        this.logger.error(`Yjs collaborative editing is NOT started, a statement of its store could wait without end: ${String(yjsClientLimitProblems)}`)
+      } else if (collabIO) {
+        // The stored state of every record document is written through this store, under the
+        // control row of the record. A document that has no loadable stored state is built from the
+        // committed record inside the store's open (see yjs-sync-service.ts for the seeding rule).
+        // The store and the heartbeat have connections of their own, apart from the application
+        // pool: every statement of the store runs under the session limits of its pool, and the
+        // heartbeat never waits behind another statement.
+        const { Kysely: YjsKysely, PostgresDialect: YjsPostgresDialect } = await import('kysely')
+        const yjsPoolOptions = yjsStorePoolOptions(poolManager.get().getInternalPool().options, yjsStoreConfig.config)
+        const yjsStoreDb = new YjsKysely<unknown>({ dialect: new YjsPostgresDialect({ pool: guardStorePool(poolManager.createPool('yjs-store', yjsPoolOptions.store).getInternalPool(), 'store') }) })
+        const yjsHeartbeatDb = new YjsKysely<unknown>({ dialect: new YjsPostgresDialect({ pool: guardStorePool(poolManager.createPool('yjs-heartbeat', yjsPoolOptions.heartbeat).getInternalPool(), 'heartbeat') }) })
+        const yjsDocumentStore = new PostgresYjsDocumentStore(yjsStoreDb, {
+          heartbeatDb: yjsHeartbeatDb,
+          holderExpirySeconds: yjsStoreConfig.config.holderExpiryMs / 1000,
+          sessionLimits: { statementTimeoutMs: yjsStoreConfig.config.statementTimeoutMs, lockTimeoutMs: yjsStoreConfig.config.lockTimeoutMs },
+        })
+        const yjsSyncService = new YjsSyncService(yjsDocumentStore, { heartbeatIntervalMs: yjsStoreConfig.config.heartbeatIntervalMs })
         const yjsWsAdapter = new YjsWebSocketAdapter(yjsSyncService)
 
         // JWT token verifier: verify token, extract trusted userId
@@ -5292,6 +5314,13 @@ export class MetaSheetServer {
             // as before; a write is not refused on it and not let through on it.
             return 'unknown'
           }
+        })
+
+        // Realtime editing is not offered on the sheets the system keeps for itself. Asked when a
+        // subscription is made, after the read access of the subscriber.
+        yjsWsAdapter.setOfferChecker((recordId) => {
+          const offerPool = poolManager.get()
+          return isRealtimeEditingOfferedForRecord(offerPool.query.bind(offerPool), recordId)
         })
 
         // Bridge: Y.Text changes → RecordWriteService.patchRecords()
@@ -5349,7 +5378,8 @@ export class MetaSheetServer {
                 'SELECT sheet_id FROM meta_records WHERE id = $1',
                 [recordId],
               )
-              if (recResult.rows.length === 0) return null
+              // The record is gone: a different answer from a read that failed, and both end the document.
+              if (recResult.rows.length === 0) throw new YjsRecordGoneError()
               const sheetId = String((recResult.rows[0] as any).sheet_id)
 
               // SHEET LIVENESS (soft delete). The subscribe-time auth check runs ONCE, so a session
@@ -5357,8 +5387,8 @@ export class MetaSheetServer {
               // "deleted" sheet — and those writes fire its automations. This closure runs on EVERY
               // debounced flush, so it is the point that actually stops an open session.
               //
-              // THROWN, not null-returned: `return null` is the quiet "context unavailable" path, which
-              // would make the refusal metric-invisible. This follows the FieldWritePermissionDeniedError
+              // THROWN, not null-returned: null is the answer "nothing to write", which would make the
+              // refusal metric-invisible and leave the content of this write in the document. This follows the FieldWritePermissionDeniedError
               // precedent below — rethrown past the generic catch so it reaches flushNow's failure counter.
               await assertSheetLive(pool.query.bind(pool), sheetId)
 
@@ -5475,8 +5505,11 @@ export class MetaSheetServer {
               // Same posture for a sheet deleted underneath an open session: a LOUD, coded refusal, not
               // a silent drop that would look identical to "record went away".
               if (err instanceof SheetNotLiveError) throw err
+              // Everything else is thrown on as well: a record that is gone, or facts that could not be
+              // read. Neither is "nothing to write". The content of this write is in the document and
+              // not in the record, so the write is unsuccessful and its document ends.
               console.error(`[yjs-bridge] Failed to build write input for ${recordId}:`, err)
-              return null
+              throw err
             }
           },
           { mergeWindowMs: 200, maxDelayMs: 500 },
@@ -5542,16 +5575,32 @@ export class MetaSheetServer {
         // bridge write would re-materialize the stale Yjs-cached value
         // on top of the just-committed REST change.
         const yjsInvalidate = createYjsInvalidator({ bridge: yjsBridge, syncService: yjsSyncService, adapter: yjsWsAdapter })
-        // Field retype slice 3b: a realtime edit refused because its column changed type while the flush waited
-        // (409 FIELD_SCHEMA_CHANGED) is no longer dropped in silence — the record's document is invalidated, so
-        // its editors are told with the message they already handle. Inert unless the conversion flag AND the
-        // writer fence are on; every other refusal on the bridge is left as it was.
-        // A write refused for an authorization reason (a contribution that is no longer authorized, a
-        // field the writer may not write) invalidates the document generation the same way, always.
-        yjsBridge.setRefusalHandler(composeRefusalHandlers(
-          createFieldSchemaRefusalHandler(yjsInvalidate),
-          createAuthorizationRefusalHandler(yjsInvalidate),
-        ))
+        // A document the sync service ends itself (a store write that was not stored, a stale lease)
+        // goes through the same invalidation, and a record with a record write waiting or running is
+        // not judged quiet.
+        yjsSyncService.setSelfInvalidator(yjsInvalidate)
+        // A record that somebody else wrote: whether its document may take that in instead of
+        // ending. One switch; while it is off, nothing is attached and such a document ends.
+        const yjsCatchUp = createYjsCatchUp({ sync: yjsSyncService, bridge: yjsBridge, adapter: yjsWsAdapter })
+        if (YJS_CATCH_UP_ENABLED) yjsSyncService.setCatchUp(yjsCatchUp)
+        if (YJS_CATCH_UP_ENABLED) yjsBridge.setCatchUp(yjsCatchUp)
+        // Where documents catch up with their records, the writes they catch up with first make
+        // sure they run in one transaction with what they leave behind.
+        if (YJS_CATCH_UP_ENABLED) setMergeableWriteProbe(true)
+        // A change that conflicts with a value taken in from the record ends the document for everybody.
+        yjsWsAdapter.setConflictHandler((recordId) => {
+          void yjsInvalidate([recordId]).catch((error) => {
+            console.error(`[yjs] invalidation of record ${recordId} after a conflict failed:`, error)
+          })
+        })
+        yjsSyncService.setActivityProbe((recordId) => yjsBridge.hasPendingRecord(recordId))
+        yjsSyncService.setWriteProbe((recordId) => yjsBridge.hasRunningWrite(recordId))
+        // Every record write of the bridge that does not end in a written record ends its document: a
+        // refusal of the write service (validation, record lock, recovery, a changed column, a sheet that
+        // is not live), an authorization reason, an input that could not be built, a record that is gone.
+        // The content of such a write is in the document and not in the record. The editors are told
+        // with the message they already handle, and a reopened document is built from the record.
+        yjsBridge.setRefusalHandler(createUnsuccessfulWriteHandler(yjsInvalidate))
         recordWriteService.setPostCommitHooks([
           createYjsInvalidationPostCommitHook(yjsInvalidate),
         ])
@@ -5561,12 +5610,15 @@ export class MetaSheetServer {
         this.yjsSyncMetricsSource = yjsSyncService
         this.yjsBridgeMetricsSource = yjsBridge
         this.yjsSocketMetricsSource = yjsWsAdapter
-        // Periodic cleanup: orphan states + compaction check every 10 minutes
+        const { shutdownYjs } = await import('./collab/yjs-shutdown')
+        this.stopYjsDocuments = () => shutdownYjs({ adapter: yjsWsAdapter, bridge: yjsBridge, sync: yjsSyncService, transports: collabIO.engine })
+        // Periodic sweep every 10 minutes: stored document content no control row names any more, and
+        // control rows of records that are gone.
         this.yjsCleanupTimer = setInterval(async () => {
           try {
-            const orphanCount = await yjsPersistence.cleanupOrphanStates()
-            if (orphanCount > 0) {
-              this.logger.info(`[yjs-cleanup] Removed ${orphanCount} orphan Yjs state rows`)
+            const swept = await yjsDocumentStore.sweep()
+            if (swept.contentRows > 0 || swept.controlRows > 0) {
+              this.logger.info(`[yjs-cleanup] Removed ${swept.contentRows} unreachable Yjs content rows and ${swept.controlRows} control rows of records that are gone`)
             }
           } catch (err) {
             this.logger.error('[yjs-cleanup] Orphan cleanup failed', err as Error)

@@ -471,7 +471,7 @@ describe('m4list task side', () => {
     // The other `edit` writes stay open to the list-only editor.
     const patched = await server.patch(`/api/tasks/${created.id}`).set(auth(editor)).send({ expectedVersion: 1, title: '备料复核(改)' })
     expect(patched.status).toBe(200)
-    expect(patched.body).toEqual({ id: created.id, version: 2 })
+    expect(patched.body).toEqual({ id: created.id, version: 2, remindAt: null })
     const mode = await server.patch(`/api/tasks/${created.id}/completion-mode`).set(auth(editor)).send({ completionMode: 'any' })
     expect(mode.status).toBe(200)
     expect(mode.body.completionMode).toBe('any')
@@ -553,7 +553,7 @@ describe('m4list task side', () => {
     await seedList(orgId, other, [[other, 'owner'], [editor.userId, 'edit']], [created.id])
     const response = await app().patch(`/api/tasks/${created.id}`).set(auth(editor)).send({ expectedVersion: 1, title: '备料复核(改)' })
     expect(response.status).toBe(200)
-    expect(response.body).toEqual({ id: created.id, version: 2 })
+    expect(response.body).toEqual({ id: created.id, version: 2, remindAt: null })
     const task = await poolManager.get().query(`SELECT title, version FROM tasks WHERE id = $1`, [created.id])
     expect(task.rows[0]).toEqual({ title: '备料复核(改)', version: 2 })
     expect(await eventTypes(created.id)).toEqual([`created:${other}`, `title_changed:${editor.userId}`])

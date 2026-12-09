@@ -8,6 +8,7 @@ accountAvatar.spec.ts
 accountCenterRead.spec.ts
 accountIdentityDisplay
 adminAccess.spec.ts
+adminAccessRefusal
 adminAuthorizationConfirm.spec.ts
 adminPageContentSearch.spec.ts
 adminUserBatch
@@ -691,5 +692,8 @@ workflowHubView
 xlsx-mapping
 yidaInitializationClient
 yidaMappingCheck
+yjs-awareness-presence.spec.ts
+yjs-client-outdated-notice.spec.ts
+yjs-document-invalidation.spec.ts
 yjs-document-reopen.spec.ts
 yjs-document-resync.spec.ts

@@ -385,10 +385,10 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
         const restored = await api.post(`/api/multitable/records/${recordId}/restore`).send({}).expect(200)
         expect(restored.body).toMatchObject({ ok: true, data: { restored: recordId, sheetId: control.sheetId } })
       }
-      await checkProjectDeleteYjs(scope, fixture.service, target.ids[0], controlId, control.sheetId, async () => {
+      await checkProjectDeleteYjs(scope, fixture.service, target.ids[0], controlId, control.sheetId, control.fields.notes, async () => {
         const rebuilt = await fixture.dedicated(scope, false)
         expect(rebuilt.sheetId).toBe(target.sheetId)
-        return rebuilt
+        return { sheetId: rebuilt.sheetId, fields: { notes: rebuilt.fields.notes } }
       }, recycleAndRestore, async (sheetId, recordId, fieldId, value) => {
         await api.patch(`/api/multitable/records/${recordId}`).send({ sheetId, data: { [fieldId]: value } }).expect(200)
       }, async (sheetId, recordId, fieldId, value) => {

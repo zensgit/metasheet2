@@ -152,6 +152,9 @@ async function reactivateAndSupersede(
   })
 }
 
+// The calls declare the account first: one of them gets its key and waits for the row the holder
+// locked; every other call waits for the key behind it. `blocked` counts both kinds of waiter,
+// `rooted` the one that waits for the row of the holder.
 async function waitForCompensationWaiters(
   holderPid: number,
   expected: number,
@@ -163,10 +166,11 @@ async function waitForCompensationWaiters(
       `SELECT
          count(*) FILTER (
            WHERE wait_event_type = 'Lock'
-             AND (query ILIKE '%INSERT INTO subject_authorization_versions%'
-                  OR (query ILIKE '%activation_status%'
-                      AND query ILIKE '%FROM users%'
-                      AND query ILIKE '%FOR UPDATE%'))
+             AND (
+               (query ILIKE '%activation_status%' AND query ILIKE '%FROM users%' AND query ILIKE '%FOR UPDATE%')
+               OR query ILIKE '%pg_advisory_xact_lock($1::int4, $2::int4)%'
+               OR query ILIKE '%INSERT INTO subject_authorization_versions%'
+             )
          )::int AS blocked,
          count(*) FILTER (
            WHERE $1 = ANY(pg_blocking_pids(pid))

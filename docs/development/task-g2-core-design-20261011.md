@@ -170,8 +170,9 @@ Backend real DB (`tests/integration/task-g2-status-filter.db.test.ts`, lane `tas
   nc2 drops status from the service count inside `listTasksPage` (rows right, total red);
   nc3 serializes the page length as the HTTP total, which fails on an empty page with matching tasks.
   nc4 drops status when passing the route inputs.
-  On 2026-12-04 the owner approved pairing personal rows and total in one read-only repeatable-read
-  snapshot and keeping named-list membership and page reads in that same snapshot. Each child exits 0 only when the mutant makes the positive cell's assertion fail.
+  Each child exits 0 only when the mutant makes the positive cell's assertion fail.
+
+On 2026-12-04 the owner approved reading the rows and total of each personal or named-list page in one read-only repeatable-read snapshot.
 
 Test names start with `g2core|` and never with the gate-19 prefix, so the gate 19 extractor is
 unaffected.
