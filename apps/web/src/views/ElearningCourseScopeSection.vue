@@ -33,6 +33,7 @@
           </label>
           <ElearningAssigneePicker
             v-if="row.rule.subjectType === 'user'"
+            :scope-course-id="scope.courseId"
             :model-value="row.rule.subjectRef ?? ''" :is-zh="isZh" :label="tr('Person', '人员')" show-selected-id
             :test-id-prefix="`elearning-scope-user-${i}`" :paste-test-id="`elearning-scope-user-id-${i}`"
             :disabled="busy || conflict" @update:model-value="row.rule.subjectRef = $event"

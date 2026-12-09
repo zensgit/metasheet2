@@ -99,6 +99,7 @@ import { ElearningApiError } from '../services/elearning'
 import {
   ELEARNING_ASSIGNEE_SEARCH_MAX_QUERY_LENGTH,
   searchElearningAssignees,
+  searchElearningScopeAssignees,
   type ElearningAssigneeCandidate,
 } from '../services/elearningContent'
 import {
@@ -114,6 +115,7 @@ const props = withDefaults(defineProps<{
   testIdPrefix: string
   pasteTestId: string
   disabled?: boolean
+  scopeCourseId?: string
   showSelectedId?: boolean
 }>(), { disabled: false, showSelectedId: false })
 
@@ -174,7 +176,9 @@ async function runSearch(): Promise<void> {
   }
   searchState.value = 'loading'
   try {
-    const found = await searchElearningAssignees(term)
+    const found = props.scopeCourseId === undefined
+      ? await searchElearningAssignees(term)
+      : await searchElearningScopeAssignees(props.scopeCourseId, term)
     if (seq !== searchSeq) return
     results.value = found
     searchState.value = found.length === 0 ? 'empty' : 'idle'

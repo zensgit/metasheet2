@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   createPractice: vi.fn(),
   listPractice: vi.fn(),
   searchAssignees: vi.fn(),
+  searchScopeAssignees: vi.fn(),
 }))
 
 vi.mock('../src/services/elearning', async () => {
@@ -54,7 +55,7 @@ vi.mock('../src/services/elearningContent', async () => {
   const actual = await vi.importActual<typeof import('../src/services/elearningContent')>(
     '../src/services/elearningContent',
   )
-  return { ...actual, searchElearningAssignees: h.searchAssignees }
+  return { ...actual, searchElearningAssignees: h.searchAssignees, searchElearningScopeAssignees: h.searchScopeAssignees }
 })
 
 vi.mock('../src/services/elearningPractice', async () => {
@@ -665,11 +666,13 @@ describe('ElearningAdminView', () => {
     control<HTMLButtonElement>(root, 'elearning-scope-add').click()
     await flushUi()
     expect(control<HTMLSelectElement>(root, 'elearning-scope-rule-type-0').value).toBe('user')
-    h.searchAssignees.mockResolvedValue([{ id: MEMBER, name: '测试学员', email: null }])
+    h.searchScopeAssignees.mockResolvedValue([{ id: MEMBER, name: '测试学员', email: null }])
     const search = control<HTMLInputElement>(root, 'elearning-scope-user-0-search')
     fillInput(search, '学员')
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await flushUi()
+    expect(h.searchScopeAssignees).toHaveBeenCalledWith(COURSE, '学员')
+    expect(h.searchAssignees).not.toHaveBeenCalled()
     control<HTMLButtonElement>(root, 'elearning-scope-user-0-option-0').click()
     fillInput(control<HTMLInputElement>(root, 'elearning-scope-reason'), '试点课程报名')
     await flushUi()

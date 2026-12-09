@@ -114,6 +114,7 @@ import {
   listElearningAssignmentProgressAuthorized,
   getElearningCourseScopeAuthorized,
   listElearningScopeCourses,
+  searchElearningCourseScopeAssignees,
   revokeElearningAssignmentMemberAuthorized,
   revokeElearningTrainingPlanAssignmentAuthorized,
   setElearningCourseScopeAuthorized,
@@ -1101,6 +1102,26 @@ export function createElearningPilotRouter(
       const list = deps.listElearningScopeCourses ?? listElearningScopeCourses
       const result = await list(deps.db, { ...ctx, ...search, isGlobalAdmin: isGlobalAdmin(req) })
       res.json(result)
+    }),
+  )
+
+  router.get(
+    '/api/elearning/courses/:courseId/scope/assignees',
+    ...gate(writeGuard, 'content', null),
+    asyncHandler(async (req, res) => {
+      const ctx = recheck(req, res, 'content')
+      if (!ctx) return
+      const courseId = uuidParam(req, 'courseId')
+      const search = readElearningSearchQuery(req)
+      if (!courseId || !search) return invalid(res)
+      try {
+        res.json(await searchElearningCourseScopeAssignees(deps.db, {
+          ...ctx, ...search, courseId, isGlobalAdmin: isGlobalAdmin(req),
+        }))
+      } catch (error) {
+        if (sendAdminAccessError(res, error)) return
+        throw error
+      }
     }),
   )
 

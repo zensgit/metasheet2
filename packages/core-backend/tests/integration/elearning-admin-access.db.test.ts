@@ -30,6 +30,7 @@ import {
 import {
   getElearningCourseScopeAuthorized,
   listElearningScopeCourses,
+  searchElearningCourseScopeAssignees,
   setElearningCourseScopeAuthorized,
 } from '../../src/services/elearning-admin-operations'
 import { publishElearningContentCourse } from '../../src/services/elearning-content-course-publish'
@@ -723,6 +724,32 @@ describe('teacher course visibility editor', () => {
     expect(await listElearningScopeCourses(db, { ...colleague, ...search })).toEqual({ items: [] })
     await expect(getElearningCourseScopeAuthorized(db, { ...colleague, courseId }))
       .rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  it('searches only manageable people for the selected course, before taking the page limit', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Scoped people lookup')
+    const actor = { orgId: ORG_A, actorId: COLLABORATOR, isGlobalAdmin: false }
+    const grant = {
+      orgId: ORG_A, actorId: OWNER, isGlobalAdmin: false, object: { courseId },
+      granteeUserId: COLLABORATOR, reason: 'delegate audience management',
+    }
+    const search = (query: string, limit = 50) =>
+      searchElearningCourseScopeAssignees(db, { ...actor, courseId, query, limit })
+    await replaceElearningObjectAcl(db, { ...grant, actions: ['scope'] })
+    const manage = { orgId: ORG_A, actorId: GLOBAL_ADMIN, targetUserId: COLLABORATOR, reason: 'department scope' }
+    await replaceElearningAdminScopes(db, { ...manage, scopes: [{ departmentId: ROOT_A, includeChildren: false }] })
+    expect((await search('', 1)).items.map(row => row.id)).toEqual([ROOT_USER])
+    await replaceElearningAdminScopes(db, { ...manage, scopes: [{ departmentId: ROOT_A, includeChildren: true }] })
+    expect((await search('')).items.map(row => row.id)).toEqual([CHILD_USER, ROOT_USER])
+    expect(await search(OUTSIDE_USER)).toEqual({ items: [] })
+    expect(await search(ORG_B_USER)).toEqual({ items: [] })
+    const foreignCourse = await publishCourse(ORG_B, ORG_B_USER, 'Other org')
+    await expect(searchElearningCourseScopeAssignees(db, { ...actor, courseId: foreignCourse, query: '', limit: 1 }))
+      .rejects.toMatchObject({ code: 'not_found' })
+    await replaceElearningAdminScopes(db, { ...manage, scopes: [] })
+    expect(await search('')).toEqual({ items: [] })
+    await replaceElearningObjectAcl(db, { ...grant, actions: [] })
+    await expect(search('')).rejects.toMatchObject({ code: 'forbidden' })
   })
 
   it('commits one competing initial revision and closes only from the current revision', async () => {
