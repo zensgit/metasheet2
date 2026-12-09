@@ -5,6 +5,7 @@ import {
   publishApprovalCountsUpdate,
   type ApprovalCountQuery,
 } from '../../src/services/approval-realtime'
+import { attendanceRequestPartyExclusionCondition, buildApprovalPendingConditions } from '../../src/services/approval-pending-query'
 
 describe('approval realtime count publisher', () => {
   it('computes pending and unread counts with user, role, and source filters', async () => {
@@ -23,6 +24,20 @@ describe('approval realtime count publisher', () => {
     expect(counts).toEqual({ count: 4, unreadCount: 2 })
     expect(query.mock.calls[0][0]).toContain(`assignment_type = 'source_queue'`)
     expect(query.mock.calls[0][0]).toContain(`COALESCE(i.source_system, 'platform') = $4`)
+  })
+
+  it('leaves attendance requests out of the count for their employee, counterparty and filer, like the shared pending query', async () => {
+    const query = vi.fn<ApprovalCountQuery>(async () => ({ rows: [{ count: '0', unread_count: '0' }] }))
+    await computeApprovalPendingCounts(query, { userId: 'u1' })
+    const exclusion = attendanceRequestPartyExclusionCondition('i', '$1')
+    expect(exclusion).toContain('party_request.user_id = $1')
+    expect(exclusion).toContain('party_swap.counterparty_user_id = $1')
+    expect(exclusion).toContain('party_creation.created_by = $1')
+    expect(exclusion).toContain('party_receipt.actor_id = $1')
+    expect(query.mock.calls[0][0]).toContain(exclusion)
+    const shared = buildApprovalPendingConditions({ actorId: 'u1', roles: [], permissions: [] }, null)
+    expect(shared.whereSql).toContain(exclusion)
+    expect(shared.params).toEqual(['u1', ['__none__'], ['__none__']])
   })
 
   it('publishes all/platform/plm count snapshots to the current user room', async () => {

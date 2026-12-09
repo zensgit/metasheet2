@@ -2,6 +2,7 @@ import type { Injector } from '@wendellhu/redi'
 import { ICollabService, type ICollabService as CollabServicePort, type ILogger } from '../di/identifiers'
 import { pool } from '../db/pg'
 import { buildAuthenticatedUserRoom } from './CollabService'
+import { attendanceRequestPartyExclusionCondition } from './approval-pending-query'
 
 export type ApprovalCountSourceSystem = 'all' | 'platform' | 'plm'
 
@@ -46,6 +47,9 @@ export async function computeApprovalPendingCounts(
       OR (a.assignment_type = 'role' AND a.assignee_id = ANY($2))
       OR (a.assignment_type = 'source_queue' AND a.assignee_id = ANY($3))
     )`,
+    // Same attendance party exclusion as the shared pending query, so this push never counts an
+    // attendance request for its own employee, counterparty or filer.
+    attendanceRequestPartyExclusionCondition('i', '$1'),
   ]
   const params: unknown[] = [input.userId, actorRolesParam, actorPermissionsParam]
 

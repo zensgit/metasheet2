@@ -36,6 +36,7 @@ import type {
 import { APPROVAL_ERROR_CODES } from './approval-bridge-types'
 import { isOrgPinEnabled, viewerActiveOrgIds, viewerRolesFailClosed } from './approval-instance-readability'
 import { approvalCcTabConditionSql, approvalCcUnreadConditionSql } from './approval-cc-predicate'
+import { attendanceRequestPartyExclusionCondition } from './approval-pending-query'
 import { approvalMineOutcomeUnseenConditionSql } from './approval-mine-outcome-predicate'
 import {
   collectActiveNodeKeys,
@@ -518,13 +519,8 @@ export class ApprovalBridgeService {
     if (options?.attendanceOrgId) {
       const orgParam = paramIndex++
       params.push(options.attendanceOrgId)
-      let applicantFilter = ''
-      if (options.tab === 'pending' && options.actorId) {
-        applicantFilter = ` AND ar.user_id <> $${paramIndex++}`
-        params.push(options.actorId)
-      }
       conditions.push(`EXISTS (SELECT 1 FROM attendance_requests ar
-        WHERE ar.approval_instance_id = approval_instances.id AND ar.org_id = $${orgParam}${applicantFilter})`)
+        WHERE ar.approval_instance_id = approval_instances.id AND ar.org_id = $${orgParam})`)
     }
     if (options?.businessKey) {
       conditions.push(`business_key = $${paramIndex++}`)
@@ -654,6 +650,7 @@ export class ApprovalBridgeService {
               )
             )`,
           )
+          conditions.push(attendanceRequestPartyExclusionCondition('approval_instances', `$${actorIdParam()}`))
         } else if (options.tab === 'mine') {
           conditions.push(`requester_snapshot->>'id' = $${actorIdParam()}`)
         } else if (options.tab === 'cc') {
@@ -725,6 +722,7 @@ export class ApprovalBridgeService {
                 )
             )`,
           )
+          conditions.push(attendanceRequestPartyExclusionCondition('approval_instances', `$${actorIdParam()}`))
         } else if (options.tab === 'mine') {
           conditions.push(`requester_snapshot->>'id' = $${actorIdParam()}`)
         } else if (options.tab === 'cc') {
