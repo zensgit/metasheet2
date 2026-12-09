@@ -1805,7 +1805,7 @@
       "symbol": "result",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "33a642e637b82fac190552a1a1067d6d840088ddd0de5b489824b62abe66695f",
+      "sha256": "12ad0693936e01feef026036187ac80889817538eb89b2b33e90a159375bf3fd",
       "coverage": "pending_other_source"
     },
     {
@@ -2351,6 +2351,24 @@
       "ordinal": 1,
       "sha256": "03a1bda96219b65503f695301b44e13626dae1e2187d5a016ebc5d0bccedffac",
       "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/auth/session-revocation.ts",
+      "symbol": "reportWatermarkNotWritten",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "b8bfe22746fcc1589488383ca286c99133db9ebb34ab3e2593a136f8f1e059b3",
+      "coverage": "pending_other_source",
+      "reason": "Session revocation reports a failed watermark write through the authentication logger."
+    },
+    {
+      "file": "packages/core-backend/src/auth/user-access-transaction.ts",
+      "symbol": "runUserAccessTransaction",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "5b87962cf90e5f05e3b60207adbc86b671c9d9d4e79d7d2ade79fa2c5340b508",
+      "coverage": "pending_other_source",
+      "reason": "The user access transaction reports the outcome of a backend termination check after its deadline."
     },
     {
       "file": "packages/core-backend/src/db/migrations/20250926_create_operation_audit_logs.ts",
@@ -3080,6 +3098,15 @@
       "ordinal": 7,
       "sha256": "2119cb86819720a9b1d6acc8b9d3782c052ff77960dda4944bc384460ff212d8",
       "coverage": "adapter_ready_callsite_pending"
+    },
+    {
+      "file": "packages/core-backend/src/directory/directory-sync.ts",
+      "symbol": "syncDirectoryIntegration",
+      "category": "warning-or-error",
+      "ordinal": 8,
+      "sha256": "fc29dc492a2dcef25108453f6fb72db275ad17dc2b88f2b9b2800f1a1580866b",
+      "coverage": "pending_other_source",
+      "reason": "This diagnostic identifies a user access batch capacity refusal. The existing directory run contracts do not cover admission capacity."
     },
     {
       "file": "packages/core-backend/src/gateway/APIGateway.ts",
@@ -5751,7 +5778,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 21,
-      "sha256": "af5ffbc632c524cc9503d318e78c1a8d96fd362fb96ee04bc57aa8a5d5397366",
+      "sha256": "191bcfa21e6f9b9706d088c98e0d120c99cba0f3d87e2ec9fb01f4375027b101",
       "coverage": "pending_other_source"
     },
     {
@@ -5759,7 +5786,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 22,
-      "sha256": "abb2af1d797ca7f7131d7188daa794d8bc290d36bcd852ba6a0909d4ec396288",
+      "sha256": "9e598c8369ee9c886e95069761e8b1686d5b40bfd30bcd6c8c94426b2b9cbf2e",
       "coverage": "pending_other_source"
     },
     {
@@ -5767,7 +5794,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 23,
-      "sha256": "ec2cbaa04114aea54dff3e0a757cc73c9fbf79ef461206e29fe912dd6701c334",
+      "sha256": "8c7dfd0d68e57c48f9232179160c4838c7f2daf4b44dae6db28d8e5b0b0782c9",
       "coverage": "pending_other_source"
     },
     {

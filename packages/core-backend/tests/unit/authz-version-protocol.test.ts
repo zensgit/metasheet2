@@ -672,7 +672,7 @@ describe('W — writers bump FIRST', () => {
     expect(writers).toEqual(['assignUserRoles', 'unassignUserRoles', 'unassignOrdinaryRoleMembers'])
     // The ordinary role delete bumps exactly the members it read, by the id of the role it deletes.
     const ordinary = roleAssignment.slice(roleAssignment.indexOf('\nexport async function unassignOrdinaryRoleMembers('))
-    expect(ordinary).toMatch(/const members = await executor\.query\(\s*'SELECT user_id FROM user_roles WHERE role_id = \$1',\s*\[roleId\],\s*\)\s*await bumpSubjectAuthorizationVersions\(executor, readAffectedUserIds\(members\.rows\)\)\s*const result = await executor\.query\(\s*'DELETE FROM user_roles WHERE role_id = \$1 RETURNING user_id',/)
+    expect(ordinary).toMatch(/const members = await executor\.query\(\s*'SELECT user_id FROM user_roles WHERE role_id = \$1',\s*\[roleId\],\s*\)\s*const memberIds = readAffectedUserIds\(members\.rows\)\s*checkMembers\?\.\(memberIds\)\s*await bumpSubjectAuthorizationVersions\(executor, memberIds\)\s*const result = await executor\.query\(\s*'DELETE FROM user_roles WHERE role_id = \$1 RETURNING user_id',/)
     const permissions = readFileSync(path.join(SRC, 'routes', 'permissions.ts'), 'utf8')
     // #6924 moved the direct grant / revoke, the template apply and the legacy revoke into
     // writeLegacyAuthorizationException: one withAuthorizationInputTransaction whose R5 step is the
@@ -684,7 +684,7 @@ describe('W — writers bump FIRST', () => {
     const compat = readFileSync(path.join(SRC, 'admin', 'authorization-exception-compat.ts'), 'utf8')
     // #6938 froze the compatibility plan first (actor + target sorted as `subjects`, both as R3 admission
     // and R5 user subjects), then enters the contract with it: the R5 step is the mutex (W-01).
-    expect(compat).toMatch(/const plan = Object\.freeze\(\{\s*intent: revoking \? 'REVOKE_DIRECT' as const : 'GRANT_DIRECT' as const,\s*roleIds: Object\.freeze\(\[\] as string\[\]\),\s*userIds: subjects,/)
+    expect(compat).toMatch(/const plan = Object\.freeze\(\{\s*intent: revoking \? 'REVOKE_DIRECT' as const : 'GRANT_DIRECT' as const,\s*roleIds: Object\.freeze\(\[\] as string\[\]\),\s*userIds: targets,\s*admissionUserIds: targets,\s*witness: Object\.freeze\(\{ userIds: subjects, admissionUserIds: subjects \}\),/)
     expect(compat).toMatch(/const result = await withAuthorizationInputTransaction\(plan, async \(tx\) => \{/)
     const exceptionWrite = readFileSync(path.join(SRC, 'admin', 'authorization-exception-write.ts'), 'utf8')
     expect(exceptionWrite).toMatch(/Caller holds the shared access-subject locks for both users through commit/)

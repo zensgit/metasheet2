@@ -167,6 +167,11 @@ const grantDbFiles = [
   'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
   'tests/integration/security-events-schema.db.test.ts',
   'tests/integration/security-events-directory.db.test.ts',
+  'tests/integration/yjs-control-migration.db.test.ts',
+  'tests/integration/yjs-heartbeat-migration.db.test.ts',
+  'tests/integration/yjs-document-store.db.test.ts',
+  'tests/integration/yjs-two-processes.db.test.ts',
+  'tests/integration/user-access-protocol.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {

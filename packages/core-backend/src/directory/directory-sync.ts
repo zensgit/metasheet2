@@ -10,7 +10,8 @@ import { LoginNameRuleError, assertLoginName } from '../auth/login-name-rule'
 import { validatePassword } from '../auth/password-policy'
 import { PasswordPolicyError } from '../auth/password-policy-error'
 import { Logger } from '../core/logger'
-import { query, transaction } from '../db/pg'
+import { transaction } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
 import { RecoveryConflictError, translateRecoveryConflict } from '../db/recovery-conflict'
 import {
   completeIdentityDeletion,
@@ -80,6 +81,9 @@ import { deliverDirectorySyncFailureAlert, getDirectoryManagerBindingCoverage } 
 import { classifyDirectoryFailureText, type FixedSentenceErrorClass } from './directory-failure-text'
 import { resolveDirectoryScheduleTimezone } from './directory-sync-timezone'
 import { acquireSourceSyncFreezeLock } from './source-sync-freeze-lock'
+import { describeUserAccessBatchRefusal, requireUserAccessBatchCapacity, UserAccessBatchCapacityExceededError, UserAccessBatchCapacityNotConfiguredError } from '../auth/user-access-capacity'
+import { isUserAccessBusyError, noteUserBornInTransaction, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, UserAccessUndeclaredError } from '../auth/user-access-lock'
+import { applyWithDeclaredUsers } from './batch-user-plan'
 import { applyDirectoryDeprovisionCandidate } from './deprovision-ledger'
 import { noProspectiveDeactivation, orgVouchExists } from './departure-vouching'
 import {
@@ -89,6 +93,7 @@ import {
   type DirectoryDeprovisionPolicy,
 } from './deprovision-planner'
 import {
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
   type AccessGraphTransactionClient,
@@ -2966,6 +2971,20 @@ export class DirectoryConflictError extends Error {
   }
 }
 
+/**
+ * The two sentences with which a synchronization answers a local user it found only inside its
+ * transaction. Such a transaction is rolled back; the run reads its users again and applies once
+ * more, and answers the same sentence when the second transaction finds one too.
+ */
+const DIRECTORY_SYNC_USER_SET_CHANGED_SENTENCES: ReadonlySet<string> = new Set([
+  'Directory sync account binding changed before the user mutex was acquired; retry the run',
+  'Directory sync resolved a local user after the mutex inventory; retry the run',
+])
+
+function isDirectorySyncUserSetChanged(error: unknown): boolean {
+  return error instanceof DirectoryConflictError && DIRECTORY_SYNC_USER_SET_CHANGED_SENTENCES.has(error.message)
+}
+
 export async function updateDirectoryIntegration(
   integrationId: string,
   input: DirectoryIntegrationInput,
@@ -3453,7 +3472,12 @@ export function buildUniqueLocalUserMatchMap(
   return { uniqueMap, ambiguousKeys }
 }
 
-async function lockDirectorySyncAccessGraphUsers(
+/**
+ * Every local user one synchronization of this integration may lock or write: the users linked to
+ * its accounts, the users its fetched members and its stored accounts match by identity, email or
+ * mobile. Read before the transaction, to be declared as its first lock, and again inside it.
+ */
+async function readDirectorySyncUserInventory(
   client: AccessGraphTransactionClient,
   options: {
     integrationId: string
@@ -3467,13 +3491,7 @@ async function lockDirectorySyncAccessGraphUsers(
      */
     projectedGroupMarkers: string[]
   },
-): Promise<{
-  lockedUserIds: Set<string>
-  /** The locked `users` rows themselves (post-lock state) — the membership gate reads these. */
-  lockedUsers: Map<string, LockedAccessGraphUser>
-  openRehireAccountIds: Set<string>
-  priorAccessByExternalUserId: Map<string, DirectorySyncPriorAccessRow>
-}> {
+): Promise<string[]> {
   // A missing provider would bind NULL to the identity arm below and silently match nothing.
   if (!normalizeText(options.provider)) {
     throw new Error('lockDirectorySyncAccessGraphUsers requires a provider')
@@ -3583,6 +3601,30 @@ async function lockDirectorySyncAccessGraphUsers(
   const candidateUserIds = candidates.rows
     .map((row) => normalizeText(row.local_user_id))
     .filter(Boolean)
+  return candidateUserIds
+}
+
+async function lockDirectorySyncAccessGraphUsers(
+  client: AccessGraphTransactionClient,
+  options: {
+    integrationId: string
+    provider: string
+    users: DirectoryMemberRecord[]
+    /** The same markers the inventory reads: see `readDirectorySyncUserInventory`. */
+    projectedGroupMarkers: string[]
+  },
+): Promise<{
+  lockedUserIds: Set<string>
+  /** The locked `users` rows themselves (post-lock state) — the membership gate reads these. */
+  lockedUsers: Map<string, LockedAccessGraphUser>
+  openRehireAccountIds: Set<string>
+  priorAccessByExternalUserId: Map<string, DirectorySyncPriorAccessRow>
+}> {
+  // A missing provider would bind NULL to the identity arm below and silently match nothing.
+  if (!normalizeText(options.provider)) {
+    throw new Error('lockDirectorySyncAccessGraphUsers requires a provider')
+  }
+  const candidateUserIds = await readDirectorySyncUserInventory(client, options)
   const lockedUsers = await lockUsersForAccessGraphWrite(client, candidateUserIds)
 
   const recheckedPrior = await client.query(
@@ -4191,6 +4233,9 @@ export async function syncDirectoryIntegration(
   let fetchDurationMs = 0
 
   try {
+    // A run declares every local user it may touch; how many one run may declare is configured
+    // where the process is assembled. Without it the run does not start.
+    const userKeyCapacity = requireUserAccessBatchCapacity('directory-sync')
     const fetchDepartmentsStartedAtMs = Date.now()
     const departments = await adapter.observeRetries(
       observePullRetry,
@@ -4243,7 +4288,35 @@ export async function syncDirectoryIntegration(
     // authority tables. A marker 40001 (recovery lease held) re-raises as the named retryable
     // RecoveryConflictError; every other error, DirectorySyncLeaseLostError included,
     // rethrows unchanged.
-    await translateRecoveryConflict(() => transaction(async (client) => {
+    //
+    // The local users of the run are read before the transaction, held against the capacity limit,
+    // and declared by the transaction as its first lock. A transaction that meets a user it did
+    // not declare is rolled back, and the run is planned and applied once more.
+    // The users declared are
+    // the users of the inventory the transaction reads again under its locks, and that inventory
+    // holds the current members of the member groups this run can project. So the read before the
+    // transaction names the same groups, by the same expression the transaction uses below.
+    const projectedGroupMarkersOfRun = (): string[] => buildDirectoryProjectedMemberGroupMarkers({
+      integrationId,
+      memberGroupSyncMode: config.memberGroupSyncMode,
+      memberGroupDepartmentIds: config.memberGroupDepartmentIds.filter((id) => departments.has(normalizeText(id))),
+    })
+    await applyWithDeclaredUsers({
+      batch: 'directory-sync',
+      capacity: userKeyCapacity,
+      plan: () => readDirectorySyncUserInventory({ query }, { integrationId, provider: integration.provider, users: Array.from(users.values()), projectedGroupMarkers: projectedGroupMarkersOfRun() }),
+      changed: isDirectorySyncUserSetChanged,
+      unstable: (error) => (isDirectorySyncUserSetChanged(error)
+        ? (error as Error)
+        : new DirectoryConflictError('Directory sync local users changed while the run was applied; retry the run')),
+    }, (declaredUserIds) => translateRecoveryConflict(() => transaction(async (client) => {
+      // Every attempt starts from nothing: what a transaction that was rolled back collected for
+      // the work after commit is dropped.
+      autoAdmissionInvites.length = 0
+      autoAdmissionOnboardingPackets.length = 0
+      governedUserIds.clear()
+      deprovisionOutcome = null
+      approvalDepartureManagerContexts = new Map<string, ApprovalDepartureManagerContext>()
       // §7.7 per-phase timing: apply-transaction wall-clock anchor and the bcrypt time spent
       // inside it (accumulated at the admission hash site below). Not statements — the
       // isolation pin below is still the transaction's first statement.
@@ -4259,8 +4332,11 @@ export async function syncDirectoryIntegration(
       // snapshot. Under the production RC default this is a no-op; its mechanism is proven in
       // directory-source-freeze-lock-correctness.db.test.ts (RR-default pool harness).
       await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      // The local users of the run, declared as a complete set: the first lock of the transaction,
+      // ahead of the source freeze lock.
+      await declareUsersForAccessGraphWrite(client, declaredUserIds, { complete: true })
       // T2 P1: shared source freeze lock is the first REAL operation of the local-apply
-      // transaction (nothing but the isolation pin above may precede it).
+      // transaction (nothing but the isolation pin and the declaration above may precede it).
       // Transfer create / freeze=true refreeze take the same key before writing freeze state.
       // Re-check under the lock before ANY directory upsert, absence sweep, membership rewrite,
       // identity/link write, local-user admission, group projection, deprovision, integration
@@ -4758,6 +4834,9 @@ export async function syncDirectoryIntegration(
                   created.userId,
                 )
               } catch (error) {
+                // A local user the run did not declare is not a failed admission: the whole
+                // transaction stops and the run is planned again.
+                if (error instanceof UserAccessUndeclaredError) throw error
                 autoAdmissionFailedCount += 1
                 logger.warn(`Failed to auto-admit DingTalk directory account ${account.id}: ${readErrorMessage(error, 'unknown error')}`)
                 localUserId = null
@@ -5104,7 +5183,7 @@ export async function syncDirectoryIntegration(
       if (completion.rows.length === 0) {
         throw new DirectorySyncLeaseLostError(runId)
       }
-    }))
+    })))
     directoryApplyCommitted = true
 
     // F4-E — consume the exact durable `user_changed` effects immediately after the directory
@@ -5275,7 +5354,17 @@ export async function syncDirectoryIntegration(
       )
       throw error
     }
-    await markSyncFailure(integrationId, runId, error)
+    // A run refused for the capacity limit is logged with the line of its refusal, and recorded
+    // and alerted with a sentence that names which of the two it was. The caller gets the refusal
+    // itself, with its own code.
+    const capacityRefusal = describeUserAccessBatchRefusal(error)
+    if (capacityRefusal) logger.error(`${capacityRefusal} integrationId=${integrationId} runId=${runId}`)
+    const recorded = error instanceof UserAccessBatchCapacityNotConfiguredError
+      ? new DirectoryConflictError('Directory sync did not run: the capacity limit of batch runs is not configured')
+      : error instanceof UserAccessBatchCapacityExceededError
+        ? new DirectoryConflictError('Directory sync did not run: it covers more accounts than one run may change')
+        : error
+    await markSyncFailure(integrationId, runId, recorded)
     throw error
   } finally {
     clearInterval(heartbeat)
@@ -6014,9 +6103,23 @@ export async function getDirectoryReviewItem(
  * Partial failure is a normal batch result, so callers can audit every success and
  * report exactly which items failed and why.
  */
+/**
+ * One item of a batch that was not done. `code` and `retryable` are present only when the wait for
+ * an account ran out before the item wrote anything: that item may be submitted again as it is.
+ */
+export type DirectoryAccountBatchFailure = { accountId: string; error: string; code?: string; retryable?: true }
+
+function directoryBatchFailure(accountId: string, error: unknown, fallback: string): DirectoryAccountBatchFailure {
+  if (isUserAccessBusyError(error)) {
+    return { accountId, error: USER_ACCESS_BUSY_MESSAGE, code: USER_ACCESS_BUSY_HTTP_CODE, retryable: true }
+  }
+  // R-41: `failed[].error` is answered at 200 — a typed sentence or the fixed one, never caught text.
+  return { accountId, error: directoryFailureText(error, fallback, { accountId }) }
+}
+
 export type DirectoryAccountBatchOutcome = {
   succeeded: DirectoryAccountMutationResult[]
-  failed: Array<{ accountId: string; error: string }>
+  failed: DirectoryAccountBatchFailure[]
   /**
    * #6163 S6: what each `failed` entry was thrown as, index-aligned with `failed`. A batch that commits
    * nothing is answered like the single-item route: the route rethrows `failedErrors[0]`, so the status
@@ -6040,11 +6143,7 @@ export async function batchUnbindDirectoryAccounts(
     try {
       outcome.succeeded.push(await unbindDirectoryAccount(directoryAccountId, input))
     } catch (error) {
-      // R-41: `failed[].error` is answered at 200 — a typed sentence or the fixed one, never caught text.
-      outcome.failed.push({
-        accountId: directoryAccountId,
-        error: directoryFailureText(error, 'Failed to unbind directory account', { accountId: directoryAccountId }),
-      })
+      outcome.failed.push(directoryBatchFailure(directoryAccountId, error, 'Failed to unbind directory account'))
       outcome.failedErrors.push(error)
     }
   }
@@ -6075,11 +6174,7 @@ export async function batchBindDirectoryAccounts(
         enableDingTalkGrant: entry.enableDingTalkGrant,
       }))
     } catch (error) {
-      // R-41: see batchUnbindDirectoryAccounts.
-      outcome.failed.push({
-        accountId: entry.accountId,
-        error: directoryFailureText(error, 'Failed to bind directory account', { accountId: entry.accountId }),
-      })
+      outcome.failed.push(directoryBatchFailure(entry.accountId, error, 'Failed to bind directory account'))
       outcome.failedErrors.push(error)
     }
   }
@@ -6165,11 +6260,7 @@ export async function batchAdmitDirectoryAccountUsers(
         enableDingTalkGrant: input.enableDingTalkGrant === true,
       }))
     } catch (error) {
-      // R-41: see batchUnbindDirectoryAccounts.
-      outcome.failed.push({
-        accountId,
-        error: directoryFailureText(error, 'Failed to create and bind local user for directory account', { accountId }),
-      })
+      outcome.failed.push(directoryBatchFailure(accountId, error, 'Failed to create and bind local user for directory account'))
       outcome.failedErrors.push(error)
     }
   }
@@ -6741,6 +6832,8 @@ async function createDirectoryAdmittedUserInTransaction(
   // ('Directory integration not found for account org resolution').
   await client.query('SAVEPOINT directory_admit_user')
   try {
+    // The row inserted next is a user this transaction creates: it goes on to write its facts.
+    noteUserBornInTransaction(userId)
     await client.query(
       `INSERT INTO users (
          id, email, username, name, mobile, password_hash, must_change_password,
@@ -7388,6 +7481,11 @@ export async function bindDirectoryAccount(
   // O2-S2: binds write users-adjacent recovery-authority state under the access-graph
   // mutex — marker 40001 → named retryable RecoveryConflictError; other errors unchanged.
   await translateRecoveryConflict(() => transaction(async (client) => {
+    // The target and the prior holder, both read before the transaction, are declared before any lock.
+    await declareUsersForAccessGraphWrite(client, [
+      localUser.id,
+      ...(expectedPriorLocalUserId ? [expectedPriorLocalUserId] : []),
+    ])
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [
       localUser.id,
       ...(expectedPriorLocalUserId ? [expectedPriorLocalUserId] : []),
@@ -7484,6 +7582,9 @@ export async function admitDirectoryAccountUser(
   // O2-S2: admission INSERTs a users row — a recovery-authority table. Marker 40001 →
   // named retryable RecoveryConflictError; other errors unchanged.
   await translateRecoveryConflict(() => transaction(async (client) => {
+    // The prior holder, read before the transaction, is declared before any lock. The admitted user
+    // is created inside the transaction and has no key before it exists.
+    if (previousLinkedUser?.local_user_id) await declareUsersForAccessGraphWrite(client, [previousLinkedUser.local_user_id])
     const created = await createDirectoryAdmittedUserInTransaction(client, {
       account,
       adminUserId: normalizedAdminUserId,
@@ -7587,7 +7688,20 @@ export async function unbindDirectoryAccount(
 
   // O2-S2: unbind writes users / deprovision evidence under the access-graph mutex —
   // marker 40001 → named retryable RecoveryConflictError; other errors unchanged.
+  // The holder of the binding is read before the transaction so that it can be declared as the first
+  // lock of it. Inside the transaction the holder is read again: another holder by then stops the
+  // unbind, which is made again.
+  // The same read as inside the transaction, whatever the status of the link.
+  const declaredHolder = await query<{ local_user_id: string | null }>(
+    `SELECT l.local_user_id
+       FROM directory_account_links l
+      WHERE l.directory_account_id = $1
+      LIMIT 1`,
+    [normalizedAccountId],
+  )
+  const declaredLocalUserId = declaredHolder.rows[0]?.local_user_id ?? null
   await translateRecoveryConflict(() => transaction(async (client) => {
+    if (declaredLocalUserId) await declareUsersForAccessGraphWrite(client, [declaredLocalUserId])
     // This unlocked read is only an expected-holder snapshot. The first row lock is still the
     // canonical users row; after it is held, the account/link are locked and re-read. A mismatch
     // fails closed instead of modifying an unprotected replacement holder.
@@ -7606,6 +7720,9 @@ export async function unbindDirectoryAccount(
       (expectedLinkedUserResult.rows[0] as DirectoryAccountLinkedUserRow | undefined)
       ?? null
     const expectedLocalUserId = expectedLinkedUser?.local_user_id ?? null
+    if (expectedLocalUserId !== declaredLocalUserId) {
+      throw new DirectoryConflictError('Directory account binding changed; retry the operation')
+    }
     if (expectedLocalUserId) {
       const lockedUsers = await lockUsersForAccessGraphWrite(client, [expectedLocalUserId])
       if (!lockedUsers.has(expectedLocalUserId)) {

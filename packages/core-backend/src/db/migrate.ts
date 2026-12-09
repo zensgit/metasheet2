@@ -164,7 +164,12 @@ Notes:
   user_notification_preferences holds any row, and
   zzzz20261121130000_create_notification_verifications_test_sends.ts
   refuses while notification_connection_verifications or
-  notification_test_sends holds any row.`)
+  notification_test_sends holds any row.
+- One down() deletes rows instead of refusing:
+  zzzz20261122190000_create_meta_record_yjs_control.ts deletes every row
+  of meta_record_yjs_states and meta_record_yjs_updates before it drops
+  the columns it added. Realtime documents are rebuilt from their records
+  on the next open; content that had not reached its record is lost.`)
 }
 
 async function main(): Promise<void> {

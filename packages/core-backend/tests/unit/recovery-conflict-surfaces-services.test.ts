@@ -196,6 +196,9 @@ describe('applyDirectoryDeprovisionCandidate (directory/deprovision-ledger.ts)',
 })
 
 describe('deprovision evidence writers (directory/deprovision-evidence-api.ts)', () => {
+  // The owner of the event is read on the pool before the transaction, to be declared in it.
+  beforeEach(() => { pgMocks.query.mockResolvedValue({ rows: [{ local_user_id: 'event-owner-1' }] }) })
+
   it('[recovery-census:deprovision-evidence:restore] restoreDeprovisionEvent: marker 40001 → named retryable RecoveryConflictError', async () => {
     installRejectingTransaction(markerError())
     expectNamedConflict(await caughtFrom(restoreDeprovisionEvent({
@@ -240,6 +243,9 @@ describe('deprovision evidence writers (directory/deprovision-evidence-api.ts)',
 })
 
 describe('unbindDirectoryAccount (directory/directory-sync.ts)', () => {
+  // The holder of the binding is read on the pool before the transaction; here there is none.
+  beforeEach(() => { pgMocks.query.mockResolvedValue({ rows: [] }) })
+
   it('[recovery-census:directory-sync:unbind] marker 40001 inside the unbind transaction → named retryable RecoveryConflictError', async () => {
     installRejectingTransaction(markerError())
     expectNamedConflict(await caughtFrom(unbindDirectoryAccount(

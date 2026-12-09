@@ -51,6 +51,7 @@ import {
   listMissingDingTalkLoginEnv,
 } from '../../src/auth/dingtalk-oauth'
 import { strictLoginUninstalledRows } from '../utils/strict-login-uninstalled-fixture'
+import { deriveUserAccessLockKey } from '../../src/auth/user-access-lock'
 
 const defaultTransactionStatements: string[] = []
 
@@ -256,6 +257,73 @@ describe('dingtalk oauth login gates', () => {
       'ding-corp',
       expect.stringContaining('"openId":"open-1"'),
     ])
+  })
+
+  describe('an account that is busy', () => {
+    // The key of the account is not granted within the wait of the declaration.
+    function busyTransactions(code = '55P03'): Array<{ sql: string; params: unknown[] }> {
+      const issued: Array<{ sql: string; params: unknown[] }> = []
+      pgMocks.transaction.mockImplementation(async (callback: (client: { query: typeof pgMocks.query }) => Promise<unknown>) => {
+        const fallback = createDefaultTransactionQuery()
+        const txQuery = vi.fn(async (sql: string, params: unknown[] = []) => {
+          issued.push({ sql: String(sql), params })
+          if (String(sql).includes('pg_advisory_xact_lock($1::int4, $2::int4)') && params[1] === deriveUserAccessLockKey('user-1')) {
+            throw Object.assign(new Error('canceling statement due to lock timeout'), { code })
+          }
+          return fallback(sql, params)
+        })
+        return callback({ query: txQuery as unknown as typeof pgMocks.query })
+      })
+      return issued
+    }
+    const USER = { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, activation_status: 'activated' }
+    const wrote = (issued: Array<{ sql: string }>) => issued.filter(({ sql }) => /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sql) || /FOR UPDATE|FOR SHARE/.test(sql))
+
+    it('a sign-in that would write the identity is answered 409 and told to start again; nothing is locked or written', async () => {
+      vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
+      vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '1')
+      const issued = busyTransactions()
+      pgMocks.query
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [USER] })
+        .mockResolvedValueOnce({ rows: [{ enabled: true }] })
+
+      await expect(exchangeCodeForUser('code-busy')).rejects.toMatchObject({
+        name: 'DingTalkLoginPolicyError',
+        statusCode: 409,
+        code: 'user_access_busy',
+        message: 'The account is busy; start the sign-in again.',
+      })
+      expect(issued.some(({ sql }) => sql.includes('pg_advisory_xact_lock($1::int4, $2::int4)'))).toBe(true)
+      expect(wrote(issued)).toEqual([])
+    })
+
+    it('a sign-in that is refused stays refused: the identifier is not added this time and the refusal is answered, not the wait', async () => {
+      vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
+      const issued = busyTransactions()
+      pgMocks.query
+        .mockResolvedValueOnce({ rows: [USER] })
+        .mockResolvedValueOnce({ rows: [] })
+
+      await expect(exchangeCodeForUser('code-busy-refused')).rejects.toMatchObject({
+        name: 'DingTalkLoginPolicyError',
+        statusCode: 403,
+        code: 'grant_required',
+      })
+      expect(issued.some(({ sql }) => sql.includes('pg_advisory_xact_lock($1::int4, $2::int4)'))).toBe(true)
+      expect(wrote(issued)).toEqual([])
+    })
+
+    it('a failure of the enrichment that is not a busy account is not swallowed', async () => {
+      vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
+      // The same statement fails, with a code that is not a wait that ran out.
+      busyTransactions('42P01')
+      pgMocks.query
+        .mockResolvedValueOnce({ rows: [USER] })
+        .mockResolvedValueOnce({ rows: [] })
+
+      await expect(exchangeCodeForUser('code-enrich-fails')).rejects.toMatchObject({ code: '42P01' })
+    })
   })
 
   it('does not bootstrap openId when the OAuth identity already belongs to another local user', async () => {
@@ -796,6 +864,32 @@ describe('dingtalk oauth login gates', () => {
       })
       expect(result.dingtalkUser.unionId).toBe('union-1')
       expect(result.dingtalkUser.openId).toBeUndefined()
+    })
+
+    it('a container sign-in whose account is busy is answered 409 and told to start again', async () => {
+      vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
+      vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '1')
+      // The key of the account is not granted within the wait of the declaration.
+      pgMocks.transaction.mockImplementation(async (callback: (client: { query: typeof pgMocks.query }) => Promise<unknown>) => {
+        const fallback = createDefaultTransactionQuery()
+        const txQuery = vi.fn(async (sql: string, params: unknown[] = []) => {
+          if (String(sql).includes('pg_advisory_xact_lock($1::int4, $2::int4)') && params[1] === deriveUserAccessLockKey('user-1')) {
+            throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' })
+          }
+          return fallback(sql, params)
+        })
+        return callback({ query: txQuery as unknown as typeof pgMocks.query })
+      })
+      pgMocks.query
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, activation_status: 'activated' }] })
+        .mockResolvedValueOnce({ rows: [{ enabled: true }] })
+
+      await expect(exchangeEnterpriseAuthCodeForUser('auth-code-busy')).rejects.toMatchObject({
+        name: 'DingTalkLoginPolicyError',
+        statusCode: 409,
+        code: 'user_access_busy',
+      })
     })
 
     it('upsert is non-destructive for the container surface (hasOpenId=false, openId param null)', async () => {

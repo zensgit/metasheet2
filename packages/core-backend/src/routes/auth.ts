@@ -33,7 +33,11 @@ import { INVITE_NOT_PENDING, isInviteTokenPending } from '../auth/invite-ledger'
 import { verifyInviteToken } from '../auth/invite-tokens'
 import { validatePassword } from '../auth/password-policy'
 import { classifyRecoveryConflict, sendIfRecoveryConflict } from '../db/recovery-conflict'
-import { query, transaction } from '../db/pg'
+import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
+import { declareUsersForAccessGraphWrite } from '../directory/access-graph-mutex'
+import { requestWriteDeadlineAt } from '../auth/user-access-deadline'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_HTTP_STATUS, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 import {
   closedPasswordOrigin,
   type ClosedExternalOrigin,
@@ -57,7 +61,7 @@ import type { AuthorizationInputTransactionRunner } from '../rbac/authorization-
 import { escapeLikePattern, visibleUserPredicate } from '../admin/user-visibility'
 import { activatePendingUser, type RegisteredActivationSession } from '../auth/user-activate'
 import { createUserSession, getUserSession, listUserSessions, revokeUserSession, touchUserSession } from '../auth/session-registry'
-import { passwordChangeSessionIssuedAt, revokeUserSessions, type RevocationWatermark } from '../auth/session-revocation'
+import { passwordChangeSessionIssuedAt, revokeUserSessions, type RevocationWatermark, writePasswordChangeWatermarkOnTransaction } from '../auth/session-revocation'
 import { readAuthenticatedSessionContext } from '../auth/security-action-proof'
 import {
   AdminGrantActorInputError,
@@ -595,12 +599,14 @@ async function isActivePlatformAdmin(userId: string): Promise<boolean> {
 class DingTalkActivationIntentError extends Error {
   readonly statusCode: number
   readonly code: string
+  readonly retryable: boolean
 
-  constructor(statusCode: number, code: string, message: string) {
+  constructor(statusCode: number, code: string, message: string, retryable = false) {
     super(message)
     this.name = 'DingTalkActivationIntentError'
     this.statusCode = statusCode
     this.code = code
+    this.retryable = retryable
   }
 }
 
@@ -697,6 +703,11 @@ async function loadActivatedAuthUser(userId: string): Promise<User> {
 
 function mapDingTalkActivationFailure(error: unknown): DingTalkActivationIntentError {
   if (error instanceof DingTalkActivationIntentError) return error
+  // A wait for the account that ran out before the activation wrote anything: the sign-in is
+  // started again. The authorization code of this attempt is spent either way.
+  if (isUserAccessBusyError(error)) {
+    return new DingTalkActivationIntentError(409, 'user_access_busy', 'The account is busy; start the sign-in again.', true)
+  }
   const code = error instanceof Error
     ? String((error as Error & { code?: unknown }).code || '')
     : ''
@@ -812,6 +823,15 @@ async function issueAuthSessionToken(
     if (!source || (source.connectionId && options.origin && options.origin.connectionId !== source.connectionId)) refuseDingTalkSource()
     const session = await transaction(async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      // The session is issued for an account this transaction only reads: its key is taken shared,
+      // before the row. A writer of the account that does not finish in time means the sign-in is
+      // started again.
+      try {
+        await declareUsersForAccessGraphWrite(client, [], { shared: [user.id] })
+      } catch (error) {
+        if (isUserAccessBusyError(error)) throw sessionChanged()
+        throw error
+      }
       const subject = await client.query('SELECT id FROM users WHERE id = $1 FOR SHARE', [user.id])
       if (subject.rows.length !== 1) throw sessionChanged()
       await checkOrdinaryDingTalkSource(client, source)
@@ -1082,6 +1102,15 @@ authRouter.get('/invite/preview', async (req: Request, res: Response) => {
 /**
  * 接受邀请并完成首次密码设置
  */
+function sendAuthWriteOutcomeUnknown(res: Response): Response {
+  return res.status(USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS).json({
+    success: false,
+    error: USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE,
+    code: USER_ACCESS_OUTCOME_UNKNOWN_CODE,
+    details: { retryable: false },
+  })
+}
+
 authRouter.post('/invite/accept', async (req: Request, res: Response) => {
   try {
     const ip = getClientIP(req)
@@ -1169,12 +1198,6 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
       requestedName,
     })
 
-    // Best-effort post-commit; user+invite already durable together.
-    await revokeUserSessions(payload.userId, {
-      updatedBy: payload.userId,
-      reason: 'invite-accepted',
-    })
-
     const result = await authService.login(payload.email, password, {
       ipAddress: ip,
       userAgent: req.headers['user-agent'] || null,
@@ -1204,9 +1227,19 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
       },
     })
   } catch (error) {
+    if (error instanceof UserAccessOutcomeUnknownError) return sendAuthWriteOutcomeUnknown(res)
     // O2-S2: applyInviteAcceptanceWrites re-raises a marker 40001 as the named retryable
     // RecoveryConflictError → uniform retryable 409. INVITE_* semantics unchanged below.
     if (sendIfRecoveryConflict(res, error)) return
+    // The wait for the account ran out before the acceptance wrote anything: the invite is not consumed.
+    if (isUserAccessBusyError(error)) {
+      return res.status(USER_ACCESS_BUSY_HTTP_STATUS).json({
+        success: false,
+        error: USER_ACCESS_BUSY_MESSAGE,
+        code: USER_ACCESS_BUSY_HTTP_CODE,
+        details: { retryable: true },
+      })
+    }
     const code = inviteAcceptWriteErrorCode(error)
     if (code === INVITE_TARGET_UPDATE_MISMATCH) {
       return res.status(409).json({
@@ -1264,6 +1297,8 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
       })
     }
 
+    // One budget for the request: it covers the password hash, the password write and the session watermark.
+    const passwordChangeDeadlineAt = requestWriteDeadlineAt()
     const passwordHash = await bcrypt.hash(password, getBcryptSaltRounds())
     const actorSession = readAuthenticatedSessionContext(req)
     const actorSchema = await classifyAdminGrantActorInputSchema({ query })
@@ -1275,21 +1310,22 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
     }
     let passwordChangeWatermark: RevocationWatermark
     if (actorSchema === 'absent') {
-      await query(
-        `UPDATE users
-         SET password_hash = $1,
-             must_change_password = FALSE,
-             local_password_set = TRUE,
-             updated_at = NOW()
-         WHERE id = $2`,
-        [passwordHash, authenticated.user.id],
-      )
-      const revocation = await revokeUserSessions(authenticated.user.id, {
-        updatedBy: authenticated.user.id,
-        reason: 'password-change-required-cleared',
+      passwordChangeWatermark = await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, [authenticated.user.id], { deadlineAt: passwordChangeDeadlineAt })
+        await client.query(
+          `UPDATE users
+           SET password_hash = $1,
+               must_change_password = FALSE,
+               local_password_set = TRUE,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [passwordHash, authenticated.user.id],
+        )
+        return writePasswordChangeWatermarkOnTransaction(client, authenticated.user.id, {
+          updatedBy: authenticated.user.id,
+          reason: 'password-change-required-cleared',
+        })
       })
-      if (!revocation) throw sessionChanged()
-      passwordChangeWatermark = revocation.watermark
     } else {
       if (actorSession === null || actorSession.userId !== authenticated.user.id) {
         return res.status(401).json({
@@ -1330,6 +1366,16 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
       },
     })
   } catch (error) {
+    if (error instanceof UserAccessOutcomeUnknownError) return sendAuthWriteOutcomeUnknown(res)
+    // The wait for the account ran out before the password transaction wrote anything.
+    if (isUserAccessBusyError(error)) {
+      return res.status(USER_ACCESS_BUSY_HTTP_STATUS).json({
+        success: false,
+        error: USER_ACCESS_BUSY_MESSAGE,
+        code: USER_ACCESS_BUSY_HTTP_CODE,
+        details: { retryable: true },
+      })
+    }
     if (error instanceof AdminGrantActorInputError) {
       return res.status(error.code === 'ADMIN_GRANT_CREDENTIAL_INELIGIBLE' ? 403 : 503).json({
         success: false,
@@ -1945,6 +1991,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
         })
         session = activated.session
       } catch (error) {
+        if (error instanceof UserAccessOutcomeUnknownError) return sendAuthWriteOutcomeUnknown(res)
         // O2-S2: a recovery conflict (named retryable RecoveryConflictError from
         // activatePendingUser) must NOT collapse into the 500 'activate_failed'
         // fallback — rethrow it whole for the outer catch's uniform retryable 409.
@@ -2089,6 +2136,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
       ...(error instanceof DingTalkActivationIntentError || error instanceof DingTalkLoginPolicyError
         ? { code: error.code }
         : {}),
+      ...(error instanceof DingTalkActivationIntentError && error.retryable ? { details: { retryable: true } } : {}),
     })
   }
 })

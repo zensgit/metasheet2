@@ -136,6 +136,7 @@ vi.mock('../../src/rbac/authorization-input-lock', async (importOriginal) => {
     const locked = new Map([[actor.id, actor], [target.id, target]])
     const tx = {
       plan, locked, roleRows: new Map(), born: new Set(), world: 'shared',
+      requireWriteTargets: (ids: readonly string[]) => { if (ids.some(id => !(plan.userIds ?? []).includes(id) || !(plan.admissionUserIds ?? []).includes(id))) throw new Error('not a write target') },
       witnessed: { userIds: new Set(locked.keys()), admissionUserIds: new Set(locked.keys()) },
       query: (sql: string, params?: unknown[]) => sql.includes('current_setting') || sql.includes('set_config')
         ? Promise.resolve({ rows: [] }) : pg.query(sql, params),

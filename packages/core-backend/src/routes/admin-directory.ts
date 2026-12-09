@@ -77,6 +77,13 @@ import {
   restoreDeprovisionEvent,
 } from '../directory/deprovision-evidence-api'
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
+import {
+  USER_ACCESS_BATCH_CAPACITY_EXCEEDED_CODE,
+  USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED_CODE,
+  UserAccessBatchCapacityExceededError,
+  UserAccessBatchCapacityNotConfiguredError,
+} from '../auth/user-access-capacity'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 import { LoginNameRuleError } from '../auth/login-name-rule'
 import { PasswordPolicyError } from '../auth/password-policy-error'
 // NOT a directory error: thrown by the alias claim inside admission (directory-sync.ts) with a fixed sentence.
@@ -183,6 +190,16 @@ function sendIfStrictUnbindUnavailable(res: Response, error: unknown, code: stri
 }
 
 /**
+ * The wait for an account ran out before the request wrote anything: the request may be made again
+ * as it is. Answered the same way by every route here whose write declares an account.
+ */
+function sendIfUserAccessBusy(res: Response, error: unknown): boolean {
+  if (!isUserAccessBusyError(error)) return false
+  jsonError(res, 409, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, { retryable: true })
+  return true
+}
+
+/**
  * #6163 S6: the failure responder the directory handlers below share. The status comes from the error's
  * TYPE, never from a regex over its text: the three typed directory-sync errors answer 400 / 404 / 409 with
  * their own developer-authored sentence (see their classes in directory-sync.ts). Anything else is
@@ -196,6 +213,18 @@ function sendDirectoryFailure(res: Response, error: unknown, code: string, fallb
     if (error.statusCode === 400) jsonError(res, 400, error.code, error.message)
     else if (error.statusCode === 404) jsonError(res, 404, error.code, error.message)
     else jsonError(res, 409, error.code, error.message)
+    return
+  }
+  if (sendIfUserAccessBusy(res, error)) return
+  // A run that covers more accounts than one run may change is refused before it locks anything.
+  // Making it again as it is does not help.
+  if (error instanceof UserAccessBatchCapacityExceededError) {
+    jsonError(res, 409, USER_ACCESS_BATCH_CAPACITY_EXCEEDED_CODE, 'The batch covers more accounts than one run may change.', { retryable: false })
+    return
+  }
+  // The limit itself is missing from the configuration of this process: no run is made.
+  if (error instanceof UserAccessBatchCapacityNotConfiguredError) {
+    jsonError(res, 503, USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED_CODE, 'The capacity limit of batch runs is not configured.')
     return
   }
   if (error instanceof DirectoryValidationError) {
@@ -1787,6 +1816,7 @@ export function adminDirectoryRouter(): Router {
       // unchanged (RECOVERY_AUTHORITY_BUSY is not in its lists, so it previously fell
       // to the unclassified 500).
       if (sendIfRecoveryConflict(res, error)) return
+      if (sendIfUserAccessBusy(res, error)) return
       // #6163 S6: the same coded mapping, one literal status per branch (a status chosen at run time is
       // held to the 5xx rule by the values-free scan). A coded refusal carries the sentence its service
       // set next to the code; anything else is the fixed 500.
@@ -1871,6 +1901,7 @@ export function adminDirectoryRouter(): Router {
       // O2-S2: compensateSupersededDenyGrant re-raises a marker 40001 as the named
       // retryable RecoveryConflictError → uniform retryable 409; mappings below unchanged.
       if (sendIfRecoveryConflict(res, error)) return
+      if (sendIfUserAccessBusy(res, error)) return
       // #6163 S6: the same coded mapping, one literal status per branch (see the restore catch above).
       const errorCode =
         (error as { code?: string })?.code

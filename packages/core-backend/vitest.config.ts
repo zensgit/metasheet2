@@ -531,6 +531,17 @@ export default defineConfig({
       'tests/integration/realtime-authority-read.db.test.ts',
       'tests/integration/realtime-revalidation.db.test.ts',
       'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
+      // Realtime document control row: the migration and the conditional writes on a real PostgreSQL;
+      // excluded from the no-DB job so describe.skip cannot report them green.
+      'tests/integration/yjs-control-migration.db.test.ts',
+      'tests/integration/yjs-heartbeat-migration.db.test.ts',
+      'tests/integration/yjs-document-store.db.test.ts',
+      // More than one server process on one real PostgreSQL; each process is started by the file
+      // itself. Excluded from the no-DB job so describe.skip cannot report it green.
+      'tests/integration/yjs-two-processes.db.test.ts',
+      // User access protocol: lock state read from a second connection on a real PostgreSQL; excluded
+      // from the no-DB job so describe.skip cannot report it green.
+      'tests/integration/user-access-protocol.db.test.ts',
       // Database-side census of the classifier input tables (triggers, rules, function bodies,
       // users-locking functions, cascading foreign keys, the default expressions of the three
       // users columns the classifier reads, views and materialized views over an input table, the

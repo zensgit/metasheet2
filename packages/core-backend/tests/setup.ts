@@ -3,11 +3,17 @@ import * as path from 'path'
 import { expect, beforeAll, afterAll, vi } from 'vitest'
 import { spreadsheetMatchers } from './utils/test-db'
 import { setSettlementCoordinationNestingModeV1 } from '../src/attendance/coordination/settlement-coordination-context'
+import { configureUserAccessBatchCapacity } from '../src/auth/user-access-capacity'
+import { TEST_USER_ACCESS_BATCH_CAPACITY } from './helpers/user-access-capacity'
 
 // Settlement coordination (P1-1, r6.1 §3.2 step 11, acceptance A11): inside a live coordination context a
 // main-pool access is refused in tests and only counted in production. A test that pins the production
 // behaviour sets 'count' itself.
 setSettlementCoordinationNestingModeV1('throw')
+
+// Batch writers of user facts do not run without an explicit capacity limit. Tests are given one
+// here; a test of the unconfigured state resets it itself.
+configureUserAccessBatchCapacity(TEST_USER_ACCESS_BATCH_CAPACITY)
 
 // Extend expect with custom matchers
 expect.extend({

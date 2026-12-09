@@ -2811,6 +2811,11 @@ jobs:
             tests/integration/realtime-yjs-startup-wiring.db.test.ts \
             tests/integration/security-events-schema.db.test.ts \
             tests/integration/security-events-directory.db.test.ts \
+            tests/integration/yjs-control-migration.db.test.ts \
+            tests/integration/yjs-heartbeat-migration.db.test.ts \
+            tests/integration/yjs-document-store.db.test.ts \
+            tests/integration/yjs-two-processes.db.test.ts \
+            tests/integration/user-access-protocol.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \

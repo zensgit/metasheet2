@@ -7,6 +7,9 @@
  * open deprovision evidence and advances the same user's generation in the
  * caller's transaction.
  *
+ * The transaction that will take these row locks first declares the same users through
+ * `declareUsersForAccessGraphWrite`, before any other lock it takes.
+ *
  * D21 (slice Y5a): the FIRST statement bumps the D21 subject authorization version row of every
  * locked user, sorted, BEFORE the `users … FOR UPDATE` rows are taken (under `nowait`, #6924's
  * authorization operation, it instead takes the existing version rows FOR UPDATE NOWAIT and writes
@@ -21,7 +24,7 @@
  *
  * The DingTalk identity repair (`auth/dingtalk-identity-repair.ts`) is not a caller since #6964.
  * It follows its own lock protocol (`auth/user-access-lock.ts`): sorted user admission keys, then
- * the identity-maintenance mutex, then the users rows. It takes no subject version row and needs
+ * the identity-maintenance mutex, then its table fences, then the users rows. It takes no subject version row and needs
  * none. On `users` it changes only `access_generation` and `updated_at` (its own statements and
  * `supersedeDeprovisionEvidenceForAccessGraphWrite` below), columns the D21 users trigger does not
  * watch, and it writes no other table that carries a D21 subject trigger. It asks for the mutex
@@ -29,6 +32,8 @@
  * for a subject version row.
  */
 import { bumpSubjectAuthorizationVersions, lockSubjectAuthorizationVersions, lockSubjectAuthorizationVersionsNowait } from '../multitable/authz-version-protocol'
+
+import { declareUserAccess, requireDeclaredForWrite, type UserAccessDeclarationOptions } from '../auth/user-access-lock'
 
 export type AccessGraphTransactionClient = {
   query: (
@@ -58,6 +63,22 @@ function normalizeUserIds(userIds: string[]): string[] {
   ).sort()
 }
 
+/**
+ * First lock of an access-graph writer: the user keys of every user the transaction will later
+ * lock with `lockUsersForAccessGraphWrite`. Keys only; the row locks keep their place. Ids are
+ * normalized exactly as the row locks normalize them. Call once, with the complete set.
+ */
+export async function declareUsersForAccessGraphWrite(
+  client: AccessGraphTransactionClient,
+  userIds: readonly string[],
+  options: UserAccessDeclarationOptions & Readonly<{ shared?: readonly string[] }> = {},
+): Promise<void> {
+  const { shared, ...declarationOptions } = options
+  // `shared`: users this transaction reads as the basis of its decision and whose authorization
+  // facts it does not write. A user named in both lists is taken in the stronger mode.
+  await declareUserAccess(client, { exclusive: normalizeUserIds([...userIds]), shared: normalizeUserIds([...(shared ?? [])]) }, declarationOptions)
+}
+
 export async function lockUsersForAccessGraphWrite(
   client: AccessGraphTransactionClient,
   userIds: string[],
@@ -65,6 +86,8 @@ export async function lockUsersForAccessGraphWrite(
 ): Promise<Map<string, LockedAccessGraphUser>> {
   const normalizedUserIds = normalizeUserIds(userIds)
   const lockedUsers = new Map<string, LockedAccessGraphUser>()
+  // A transaction that declared a complete set locks the rows of that set only.
+  requireDeclaredForWrite(normalizedUserIds)
 
   // D21: subject version rows first (sorted, one statement), then the users rows. Under `nowait`
   // (#6924's authorization operation) the existing version rows are taken NOWAIT and lock-only,
@@ -158,6 +181,8 @@ export async function supersedeDeprovisionEvidenceForAccessGraphWrite(
   if (!reason) throw new Error('access-graph supersede reason is required')
 
   const generations = new Map<string, number>()
+  // A transaction that declared a complete set writes the facts of that set only.
+  requireDeclaredForWrite(normalizeUserIds(options.userIds))
   for (const userId of normalizeUserIds(options.userIds)) {
     await client.query(
       `UPDATE directory_deprovision_effects
