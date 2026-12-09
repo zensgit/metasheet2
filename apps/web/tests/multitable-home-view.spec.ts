@@ -144,6 +144,25 @@ describe('MultitableHomeView', () => {
     expect(root.querySelector('[aria-controls="home-templates"]')?.getAttribute('aria-expanded')).toBe('true')
   })
 
+  it('starts with IDs collapsed and lets each row reveal its complete ID independently', async () => {
+    mocks.listBases.mockResolvedValue({ bases: [{ id: 'base_a', name: 'Alpha' }, { id: 'base_b', name: 'Beta' }] })
+    mocks.listTemplates.mockResolvedValue({ templates: [] })
+    const root = mountView()
+    await flushUi()
+    const [first, second] = root.querySelectorAll<HTMLDetailsElement>('.multitable-home__base-id')
+    expect(first.open).toBe(false)
+    expect(second.open).toBe(false)
+    first.querySelector('summary')!.click()
+    expect(first.open).toBe(true)
+    expect(first.querySelector('code')!.textContent).toBe('base_a')
+    expect(second.open).toBe(false)
+    findButton(root, '列表').click()
+    await flushUi()
+    expect(first.open).toBe(true)
+    first.querySelector('summary')!.click()
+    expect(first.open).toBe(false)
+  })
+
   it('lists bases and opens the first sheet/view for a base', async () => {
     mocks.listBases.mockResolvedValue({
       bases: [{ id: 'base_ops', name: 'Ops Base', color: '#0f766e' }],

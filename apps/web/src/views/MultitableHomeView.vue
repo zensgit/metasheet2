@@ -169,7 +169,10 @@
                 >&#x270E;</button>
               </div>
             </template>
-            <small>{{ base.id }}</small>
+            <details class="multitable-home__base-id">
+              <summary><span class="when-closed">显示 ID</span><span class="when-open">隐藏 ID</span></summary>
+              <code>{{ base.id }}</code>
+            </details>
             <div
               v-if="base.isFavorite || base.lastOpenedAt"
               class="multitable-home__badges"
@@ -701,9 +704,11 @@ onMounted(loadHomeData)
   font-size: 15px;
 }
 
-.multitable-home__card-body small {
-  color: #64748b;
-}
+.multitable-home__base-id { margin-top: 4px; color: #475569; font-size: 12px; }
+.multitable-home__base-id summary { width: fit-content; cursor: pointer; padding: 3px 0; }
+.multitable-home__base-id code { display: block; overflow-wrap: anywhere; user-select: all; }
+.multitable-home__base-id:not([open]) .when-open,
+.multitable-home__base-id[open] .when-closed { display: none; }
 
 .multitable-home__card-title {
   display: flex;
