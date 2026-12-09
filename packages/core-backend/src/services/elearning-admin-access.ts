@@ -686,6 +686,16 @@ async function loadElearningAdminScopeCoverage(
   }
 }
 
+// Closing registration creates no audience, but still requires an active delegation.
+export async function assertElearningAdminHasScope(
+  db: ElearningAdminAccessQueryable,
+  orgId: string,
+  actorId: string,
+): Promise<void> {
+  const coverage = await loadElearningAdminScopeCoverage(db, orgId, actorId, [])
+  if (coverage.scopeCount === 0) fail('scope_required')
+}
+
 export async function assertElearningUsersWithinAdminScope(
   db: ElearningAdminAccessQueryable,
   input: {

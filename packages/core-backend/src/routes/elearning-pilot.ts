@@ -101,6 +101,7 @@ import {
   type ElearningPlaybackErrorCode,
   type ElearningPlaybackDb,
 } from '../services/elearning-media-playback'
+import { readElearningSearchQuery } from './elearning-content'
 import {
   ElearningScopeError,
   type ElearningScopeDb,
@@ -111,6 +112,8 @@ import {
   assignElearningDirectAuthorized,
   assignElearningTrainingPlanAuthorized,
   listElearningAssignmentProgressAuthorized,
+  getElearningCourseScopeAuthorized,
+  listElearningScopeCourses,
   revokeElearningAssignmentMemberAuthorized,
   revokeElearningTrainingPlanAssignmentAuthorized,
   setElearningCourseScopeAuthorized,
@@ -155,7 +158,7 @@ const PUBLISH_KEYS = new Set([
   'maxAttempts',
   'questions',
 ])
-const SCOPE_KEYS = new Set(['reason', 'rules'])
+const SCOPE_KEYS = new Set(['reason', 'rules', 'expectedRevision'])
 const REVOKE_KEYS = new Set(['reason'])
 const TRAINING_PLAN_PUBLISH_KEYS = new Set(['requestId', 'title', 'items'])
 const TRAINING_PLAN_ASSIGN_KEYS = new Set(['sourceKey', 'deadline', 'rules'])
@@ -240,6 +243,8 @@ const LEARNER_STATUS: Record<ElearningLearnerCoursesErrorCode, number> = {
 }
 
 const SCOPE_STATUS: Record<ElearningScopeErrorCode, number> = {
+  scope_conflict: 409,
+  scope_busy: 409,
   invalid_input: 400,
   not_found: 404,
   subject_not_found: 404,
@@ -354,6 +359,8 @@ export interface ElearningPilotRouteDeps {
   getElearningExamReview?: typeof getElearningExamReview
   publishElearningCourse?: typeof publishElearningCourse
   listElearningLearnerCourses?: typeof listElearningLearnerCourses
+  listElearningScopeCourses?: typeof listElearningScopeCourses
+  getElearningCourseScope?: typeof getElearningCourseScopeAuthorized
   setElearningCourseScope?: typeof setElearningCourseScopeAuthorized
   createElearningQuestionBank?: Parameters<
     typeof createElearningAssessmentAdminRouter
@@ -1083,6 +1090,39 @@ export function createElearningPilotRouter(
     }),
   )
 
+  router.get(
+    '/api/elearning/admin/scope-courses',
+    ...gate(writeGuard, 'content', null),
+    asyncHandler(async (req, res) => {
+      const ctx = recheck(req, res, 'content')
+      if (!ctx) return
+      const search = readElearningSearchQuery(req)
+      if (!search) return invalid(res)
+      const list = deps.listElearningScopeCourses ?? listElearningScopeCourses
+      const result = await list(deps.db, { ...ctx, ...search, isGlobalAdmin: isGlobalAdmin(req) })
+      res.json(result)
+    }),
+  )
+
+  router.get(
+    '/api/elearning/courses/:courseId/scope',
+    ...gate(writeGuard, 'content', null),
+    asyncHandler(async (req, res) => {
+      const ctx = recheck(req, res, 'content')
+      if (!ctx) return
+      const courseId = uuidParam(req, 'courseId')
+      if (!courseId || Object.keys(req.query).length) return invalid(res)
+      const read = deps.getElearningCourseScope ?? getElearningCourseScopeAuthorized
+      try {
+        const result = await read(deps.db, { ...ctx, courseId, isGlobalAdmin: isGlobalAdmin(req) })
+        res.json(result)
+      } catch (error) {
+        if (sendAdminAccessError(res, error)) return
+        throw error
+      }
+    }),
+  )
+
   router.put(
     '/api/elearning/courses/:courseId/scope',
     ...gate(writeGuard, 'content'),
@@ -1095,6 +1135,10 @@ export function createElearningPilotRouter(
         !courseId ||
         !body ||
         rejectUnknownKeys(body, SCOPE_KEYS) ||
+        (body.expectedRevision !== undefined && (
+          typeof body.expectedRevision !== 'number' || !Number.isSafeInteger(body.expectedRevision)
+          || body.expectedRevision < 0
+        )) ||
         !Object.prototype.hasOwnProperty.call(body, 'reason') ||
         !Object.prototype.hasOwnProperty.call(body, 'rules')
       ) {
@@ -1108,6 +1152,7 @@ export function createElearningPilotRouter(
           courseId,
           reason: body.reason as string,
           rules: body.rules as never,
+          ...(typeof body.expectedRevision === 'number' ? { expectedRevision: body.expectedRevision } : {}),
           isGlobalAdmin: isGlobalAdmin(req),
         })
         res.status(200).json(result)

@@ -114,7 +114,8 @@ const props = withDefaults(defineProps<{
   testIdPrefix: string
   pasteTestId: string
   disabled?: boolean
-}>(), { disabled: false })
+  showSelectedId?: boolean
+}>(), { disabled: false, showSelectedId: false })
 
 const emit = defineEmits<{ (event: 'update:modelValue', value: string): void }>()
 
@@ -132,8 +133,9 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
 const selectedLabel = computed(() => {
   const current = picked.value
-  if (!current || current.id !== props.modelValue.trim()) return ''
-  return elearningAssigneeDisplayName(current, props.isZh)
+  const id = props.modelValue.trim()
+  if (current && current.id === id) return elearningAssigneeDisplayName(current, props.isZh)
+  return props.showSelectedId ? id : ''
 })
 
 const statusText = computed(() => {
