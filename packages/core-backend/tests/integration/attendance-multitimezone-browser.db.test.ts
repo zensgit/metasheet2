@@ -38,6 +38,9 @@ let adminContext: BrowserContext | undefined
 let employeePage: Page
 let adminPage: Page
 const priorCancelEntry = process.env.ATTENDANCE_CANCEL_ROUND_ENTRY_ENABLED
+// This suite drives the approval-center attendance workspace (`/approvals/attendance`), which the
+// login payload offers only when ATTENDANCE_APPROVAL_CENTER_ENABLED is exactly 'true' (off by default).
+const priorApprovalCenter = process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED
 const pageErrors: string[] = []
 let approvedTripId = ''
 const tripDay = new Date(targetDay.getTime() + 86_400_000)
@@ -106,6 +109,7 @@ async function refreshEmployee() {
 describe('multi-timezone actual browser login, API and isolated PostgreSQL', () => {
   beforeAll(async () => {
     process.env.ATTENDANCE_CANCEL_ROUND_ENTRY_ENABLED = 'true'
+    process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED = 'true'
     await mkdir(output, { recursive: true })
     setScenarioInstant(initialServerInstant)
     admin = await fixture.start()
@@ -214,6 +218,8 @@ describe('multi-timezone actual browser login, API and isolated PostgreSQL', () 
     setBusinessTripInstantForTests(null)
     if (priorCancelEntry === undefined) delete process.env.ATTENDANCE_CANCEL_ROUND_ENTRY_ENABLED
     else process.env.ATTENDANCE_CANCEL_ROUND_ENTRY_ENABLED = priorCancelEntry
+    if (priorApprovalCenter === undefined) delete process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED
+    else process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED = priorApprovalCenter
   }, 60_000)
 
   it('logs in through the real form and shows the system default when multi-timezone is OFF', async () => {

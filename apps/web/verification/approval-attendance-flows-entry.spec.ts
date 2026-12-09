@@ -23,13 +23,23 @@ for (const enabled of [false, true]) {
       if (pathname === '/api/approvals') return route.fulfill({ json: { data: [], total: 0 } })
       return route.fulfill({ json: { ok: true, data: { items: [], total: 0 } } })
     })
-    const probe = page.waitForResponse((response) =>
-      response.url().includes('/api/attendance/approval-flows?page=1&pageSize=1') && response.status() === 200)
+    // With attendanceAdmin off the entry is not offered, so its endpoint probe is never sent.
+    const probes: string[] = []
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/attendance/approval-flows') probes.push(request.url())
+    })
+    const probe = enabled
+      ? page.waitForResponse((response) =>
+        response.url().includes('/api/attendance/approval-flows?page=1&pageSize=1') && response.status() === 200)
+      : null
+    const listed = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/approvals')
     await page.goto('/approvals')
-    await probe
+    await listed
+    if (probe) await probe
     const entry = page.getByTestId('approval-attendance-flows-entry')
     if (!enabled) {
       await expect(entry).toHaveCount(0)
+      expect(probes).toEqual([])
       return
     }
     await entry.click()
