@@ -13,7 +13,7 @@ import { apiFetch } from '../../utils/api'
  */
 export type AttendanceFlowsEntryState = 'unknown' | 'allowed' | 'denied' | 'error'
 
-export function useAttendanceFlowsEntry() {
+export function useAttendanceFlowsEntry(canOpen: () => boolean) {
   const state = ref<AttendanceFlowsEntryState>('unknown')
 
   async function probe(): Promise<void> {
@@ -33,7 +33,7 @@ export function useAttendanceFlowsEntry() {
   }
 
   onMounted(() => {
-    void probe()
+    if (canOpen()) void probe()
   })
 
   return { state }

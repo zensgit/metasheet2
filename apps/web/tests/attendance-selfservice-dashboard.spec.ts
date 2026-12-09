@@ -1,5 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+const handlingMode = vi.hoisted(() => ({ enabled: false }))
+vi.mock('../src/stores/featureFlags', async importOriginal => {
+  const original = await importOriginal<typeof import('../src/stores/featureFlags')>()
+  return { ...original, useFeatureFlags: () => {
+    const flags = original.useFeatureFlags()
+    return { ...flags, hasFeature: (key: Parameters<typeof flags.hasFeature>[0]) =>
+      key === 'attendanceApprovalCenter' ? handlingMode.enabled : flags.hasFeature(key) }
+  } }
+})
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, reactive, ref, type App } from 'vue'
 import { routeLocationKey, type RouteLocationNormalizedLoaded } from 'vue-router'
@@ -813,6 +822,7 @@ describe('Attendance self-service dashboard', () => {
   const originalScrollIntoView = HTMLElement.prototype.scrollIntoView
 
   beforeEach(() => {
+    handlingMode.enabled = false
     vi.clearAllMocks()
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-04-15T08:00:00Z'))
@@ -1997,6 +2007,7 @@ describe('Attendance self-service dashboard', () => {
   })
 
   it('hides approval actions from employee self-service request cards', async () => {
+    handlingMode.enabled = true
     app = createApp(AttendanceView, { mode: 'overview' })
     app.mount(container!)
     await flushUi()
@@ -2014,6 +2025,7 @@ describe('Attendance self-service dashboard', () => {
   })
 
   it('links a foreign pending request to the center for review', async () => {
+    handlingMode.enabled = true
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : (input as Request).url
@@ -2211,7 +2223,7 @@ describe('Attendance self-service dashboard', () => {
 
     const pendingReads = vi.mocked(apiFetch).mock.calls.filter(call =>
       String(call[0]).endsWith(`/api/attendance/cancel-rounds/pending?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`))
-    expect(pendingReads).toHaveLength(0)
+    expect(pendingReads).toHaveLength(1)
     expect(container!.querySelector('[data-attendance-request-tools]')).toBeTruthy()
     expect(container!.querySelector('[data-cancel-round-pending]')).toBeNull()
     expect(container!.textContent).not.toContain('Cancellation requests awaiting my approval')
@@ -2601,6 +2613,7 @@ describe('Attendance self-service dashboard', () => {
   })
 
   it('links the requester to the center to withdraw a pending shift swap', async () => {
+    handlingMode.enabled = true
     authMockState.currentUserId = 'swap-user-a'
     const { cancelCalls } = installShiftSwapSelfServiceMock({ actorUserId: 'swap-user-a' })
     app = createApp(AttendanceView, { mode: 'overview' })

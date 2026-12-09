@@ -731,10 +731,10 @@ paths:
   /api/attendance/approval-inbox:
     x-plugin: plugin-attendance
     get:
-      summary: List attendance requests assigned to, processed by, or submitted by the current user
+      summary: List attendance requests for the employee, approval seat, administrator, or dispatch scope
       security: [ { bearerAuth: [] } ]
       parameters:
-        - { in: query, name: tab, required: true, schema: { type: string, enum: [pending, processed, mine] } }
+        - { in: query, name: tab, required: true, schema: { type: string, enum: [pending, processed, mine, dispatch] } }
         - { in: query, name: page, schema: { type: integer, minimum: 1 } }
         - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 200 } }
         - { in: query, name: orgId, schema: { type: string }, description: Must match the authenticated organization. }
@@ -764,6 +764,8 @@ paths:
                             work_date: { type: string, format: date }
                             user_id: { type: string }
                             user_name: { type: string, nullable: true, description: Display name of the employee on this request. }
+                            delegate_id: { type: string, nullable: true }
+                            delegate_name: { type: string, nullable: true }
         '400': { description: Invalid inbox tab or pagination }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -797,6 +799,8 @@ paths:
                         properties:
                           version: { type: integer }
                           fingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                      canWithdrawDispatch: { type: boolean, description: Current viewer has dispatch scope on this pending request. }
+                      approvalStep: { type: integer, minimum: 1 }
                       approvalCursor:
                         type: object
                         required: [version, node]

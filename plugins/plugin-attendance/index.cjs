@@ -37958,11 +37958,12 @@ module.exports = {
       })
     )
 
+    const { listApprovalInbox, delegateJoin, delegateFields } = require('./lib/approval-inbox.cjs')
     context.api.http.addRoute('GET', '/api/attendance/approval-inbox', async (req, res) => {
       const actor = resolveAttendanceGroupRouteActorContext(req, res)
       if (!actor) return
       const { tab } = req.query
-      if (tab !== 'mine' && tab !== 'pending' && tab !== 'processed') {
+      if (tab !== 'mine' && tab !== 'pending' && tab !== 'processed' && tab !== 'dispatch') {
         res.status(400).json({ ok: false, error: { code: 'INVALID_APPROVAL_INBOX_TAB' } })
         return
       }
@@ -37977,7 +37978,8 @@ module.exports = {
           res.status(503).json({ ok: false, error: { code: 'APPROVAL_INBOX_ACCESS_UNAVAILABLE' } })
           return
         }
-        const access = await getAccess(actor.userId, tab)
+        const access = tab === 'dispatch' ? { fullAdmin: await hasAttendanceAdminAccess(actor.userId) }
+          : await getAccess(actor.userId, tab)
         if (!access) {
           res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
           return
@@ -37985,18 +37987,20 @@ module.exports = {
         const roles = tab === 'pending' ? await loadAttendanceActorRoleIds(db, actor.userId, logger) : []
         const permissions = tab === 'pending' ? await loadAttendanceActorPermissionCodes(db, actor.userId, logger) : []
         let dispatchScopeSql
-        if (tab === 'pending') {
+        if (tab === 'pending' || tab === 'dispatch') {
           const dispatch = await loadAttendanceSchedulerScopesForAction(req, res, {
             action: 'dispatch', actorAccess: { ...actor, fullAdmin: access.fullAdmin },
           })
           if (!dispatch) return
           dispatchScopeSql = params => access.fullAdmin ? '' : buildScheduleDispatchViewSql(dispatch.scopes, params, 'd')
         }
-        const data = await require('./lib/approval-inbox.cjs').listApprovalInbox(db, {
+        const data = await listApprovalInbox(db, {
+          fullAdmin: access.fullAdmin,
           orgId: actor.orgId, actorId: actor.userId, roles, permissions, tab, pageSize, offset, dispatchScopeSql,
         })
         res.json({ ok: true, data })
-      } catch {
+      } catch (error) {
+        logger.error('Attendance approval inbox failed', error)
         res.status(503).json({ ok: false, error: { code: 'APPROVAL_INBOX_UNAVAILABLE' } })
       }
     })
@@ -38004,7 +38008,7 @@ module.exports = {
     context.api.http.addRoute(
       'GET',
       '/api/attendance/requests/:id',
-      withPermission('attendance:read', async (req, res) => {
+      async (req, res) => {
         const actor = resolveAttendanceGroupRouteActorContext(req, res)
         if (!actor) return
         const requesterId = actor.userId
@@ -38016,47 +38020,68 @@ module.exports = {
         }
 
         try {
-          const tripScope = await resolveBusinessTripActionScope(req, res, requestId)
-          if (!tripScope) return
-          const orgId = actor.orgId
-          if (tripScope.orgId) await attendanceBusinessTripService.member(db, orgId, getAuthenticatedUserId(req))
-          const rows = await db.query(
-            `SELECT ar.*, NULLIF(BTRIM(requester_user.name), '') AS user_name,
-                    ai.version AS decision_version, ai.current_node_key AS decision_node,
-                    ai.current_step AS decision_step, snap.version AS snapshot_version,
-                    snap.payload_fingerprint AS snapshot_fingerprint
-               FROM attendance_requests ar LEFT JOIN approval_instances ai
-                 ON ar.status = 'pending' AND ai.id = ar.approval_instance_id AND ai.workflow_key = $3
-               LEFT JOIN users requester_user ON requester_user.id = ar.user_id AND EXISTS (
-                 SELECT 1 FROM user_orgs requester_org
-                 WHERE requester_org.user_id = requester_user.id AND requester_org.org_id = ar.org_id)
-               LEFT JOIN LATERAL (
-                 SELECT version, payload_fingerprint FROM attendance_request_calculation_snapshots
-                  WHERE org_id = ar.org_id AND request_id = ar.id ORDER BY version DESC LIMIT 1
-               ) snap ON true
-              WHERE ar.id = $1 AND ar.org_id = $2`,
-            [requestId, orgId, ATTENDANCE_APPROVAL_WORKFLOW_KEY]
-          )
-          if (rows.length === 0) {
-            res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Request not found' } })
-            return
+          const dispatch = await loadScheduleDispatchDetail(db, actor.orgId, requestId)
+          let canWithdrawDispatch = false
+          if (dispatch?.request_status === 'pending') {
+            try {
+              await assertScheduleDispatchScopeAllowed(db, actor.orgId, {
+                ...actor, fullAdmin: await hasAttendanceAdminAccess(requesterId),
+              }, buildScheduleDispatchSchedulerScopeTarget(dispatch))
+              canWithdrawDispatch = true
+            } catch (error) {
+              if (!(error instanceof HttpError) || error.code !== 'SCHEDULER_SCOPE_FORBIDDEN') throw error
+            }
           }
-          const { decision_version, decision_node, decision_step, snapshot_version, snapshot_fingerprint, ...row } = rows[0]
-          await ensureAttendanceRequestAccess(row, requesterId, 'view request')
-          const requests = await applyScheduleDispatchMetadataLabelsToRequests(db, orgId, [mapAttendanceRequestRow(row)])
-          res.json({
-            ok: true,
-            data: {
-              request: requests[0],
-              ...(decision_version != null ? { approvalCursor: {
-                version: Number(decision_version),
-                node: decision_node || buildAttendanceApprovalNodeKey(decision_step),
-              } } : {}),
-              ...(snapshot_version != null ? { requestSnapshot: {
-                version: Number(snapshot_version), fingerprint: String(snapshot_fingerprint),
-              } } : {}),
-            },
-          })
+          const readDetail = async () => {
+            const tripScope = await resolveBusinessTripActionScope(req, res, requestId)
+            if (!tripScope) return
+            const orgId = actor.orgId
+            if (tripScope.orgId) await attendanceBusinessTripService.member(db, orgId, getAuthenticatedUserId(req))
+            const rows = await db.query(
+              `SELECT ar.*, NULLIF(BTRIM(requester_user.name), '') AS user_name, ${delegateFields},
+                      ai.version AS decision_version, ai.current_node_key AS decision_node,
+                      ai.current_step AS decision_step, snap.version AS snapshot_version,
+                      snap.payload_fingerprint AS snapshot_fingerprint
+                 FROM attendance_requests ar LEFT JOIN approval_instances ai
+                   ON ar.status = 'pending' AND ai.id = ar.approval_instance_id AND ai.workflow_key = $3
+                 LEFT JOIN users requester_user ON requester_user.id = ar.user_id AND EXISTS (
+                   SELECT 1 FROM user_orgs requester_org
+                   WHERE requester_org.user_id = requester_user.id AND requester_org.org_id = ar.org_id)
+                 ${delegateJoin}
+                 LEFT JOIN LATERAL (
+                   SELECT version, payload_fingerprint FROM attendance_request_calculation_snapshots
+                    WHERE org_id = ar.org_id AND request_id = ar.id ORDER BY version DESC LIMIT 1
+                 ) snap ON true
+                WHERE ar.id = $1 AND ar.org_id = $2`,
+              [requestId, orgId, ATTENDANCE_APPROVAL_WORKFLOW_KEY]
+            )
+            if (rows.length === 0) {
+              res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Request not found' } })
+              return
+            }
+            const { decision_version, decision_node, decision_step, snapshot_version, snapshot_fingerprint, ...row } = rows[0]
+            if (canWithdrawDispatch && (row.request_type !== 'schedule_dispatch' || row.status !== 'pending')) {
+              throw new HttpError(409, 'REQUEST_STATE_CONFLICT', 'Dispatch changed during detail read')
+            }
+            if (!canWithdrawDispatch) await ensureAttendanceRequestAccess(row, requesterId, 'view request')
+            const requests = await applyScheduleDispatchMetadataLabelsToRequests(db, orgId, [mapAttendanceRequestRow(row)])
+            res.json({
+              ok: true,
+              data: {
+                request: requests[0],
+                ...(canWithdrawDispatch ? { canWithdrawDispatch: true } : {}),
+                ...(decision_version != null ? { approvalStep: Number(decision_step ?? 0) + 1, approvalCursor: {
+                  version: Number(decision_version),
+                  node: decision_node || buildAttendanceApprovalNodeKey(decision_step),
+                } } : {}),
+                ...(snapshot_version != null ? { requestSnapshot: {
+                  version: Number(snapshot_version), fingerprint: String(snapshot_fingerprint),
+                } } : {}),
+              },
+            })
+          }
+          if (canWithdrawDispatch) await readDetail()
+          else await withPermission('attendance:read', readDetail)(req, res)
         } catch (error) {
           if (error instanceof HttpError) {
             res.status(error.status).json({ ok: false, error: { code: error.code, message: error.message } })
@@ -38069,7 +38094,7 @@ module.exports = {
           logger.error('Attendance request item failed', error)
           res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load request' } })
         }
-      })
+      }
     )
 
     // ── Approval change-request lock v5.9, product entry v2 (lock header 「RATIFY 追记」 2026-09-28),

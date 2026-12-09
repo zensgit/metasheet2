@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
 async function openSession(page: Page, permissions: string[]) {
-  const user = { id: 'reviewer', roles: ['member'], permissions, features: { attendance: true, workflow: true, mode: 'platform' } }
+  const user = { id: 'handler', roles: ['member'], permissions, features: { attendanceApprovalCenter: true, attendance: true, workflow: true, mode: 'platform' } }
   await page.addInitScript(token => {
     localStorage.setItem('auth_token', token)
     localStorage.setItem('metasheet_locale', 'zh-CN')
@@ -32,6 +32,9 @@ for (const outcome of ['approve', 'reject', 'forbidden', 'conflict', 'withdraw-s
       if (path === '/api/attendance/requests/' + id) return route.fulfill({ json: { ok: true, data: { request: {
         id, ...owner, request_type: requestType, status: state, metadata: state === 'rejected' ? { resolution: { comment: '请核对日期' } } : {}, reason: '更正上班时间', work_date: '2026-12-07',
       } } } })
+      if (path === '/api/attendance/shift-swap-requests/' + id) {
+        return route.fulfill({ json: { ok: true, data: { shiftSwap: { requestId: id, counterpartyStatus: 'pending' } } } })
+      }
       if (route.request().method() === 'POST' && path.startsWith('/api/attendance/')) {
         writes.push([path, route.request().postDataJSON()])
         if (outcome === 'forbidden' || outcome === 'conflict') return route.fulfill({ status: outcome === 'forbidden' ? 403 : 409, json: { ok: false } })
@@ -43,8 +46,8 @@ for (const outcome of ['approve', 'reject', 'forbidden', 'conflict', 'withdraw-s
     if (outcome === 'approve') {
       await page.goto('/approvals/attendance')
       const workspace = page.locator('main.attendance-approvals')
-      const first = page.getByRole('link', { name: '沈舟 · 时间更正 · 2026-12-07', exact: true })
-      const selected = page.getByRole('link', { name: '周宁 · 时间更正 · 2026-12-07', exact: true })
+      const first = page.getByRole('link', { name: '沈舟 (employee-a) · 时间更正 · 2026-12-07', exact: true })
+      const selected = page.getByRole('link', { name: '周宁 (employee-b) · 时间更正 · 2026-12-07', exact: true })
       await expect(first).toHaveAttribute('href', new RegExp('requestId=' + otherId))
       await expect(selected).toHaveAttribute('href', new RegExp('requestId=' + id))
       await workspace.screenshot({ path: testInfo.outputPath('applicants.png') })
@@ -53,7 +56,7 @@ for (const outcome of ['approve', 'reject', 'forbidden', 'conflict', 'withdraw-s
       await page.goto('/attendance?section=attendance-overview-requests&requestId=' + id)
     }
     await expect(page).toHaveURL(new RegExp('/approvals/attendance.*requestId=' + id))
-    await expect(page.getByRole('article')).toContainText('申请人 · ' + (owner.user_name ?? '用户 ' + owner.user_id))
+    await expect(page.getByRole('article')).toContainText('员工 · ' + (owner.user_name ?? '用户 ' + owner.user_id))
     if (outcome === 'approve') await page.locator('main.attendance-approvals').screenshot({ path: testInfo.outputPath('applicant-detail.png') })
     const reject = page.getByRole('button', { name: '驳回', exact: true })
     await expect(reject).toBeDisabled()
@@ -84,8 +87,8 @@ test('platform approval rows identify the attendance employee when a delegate fi
   const user = await openSession(page, ['approvals:read'])
   const day = '2026-12-07'
   const rows = [
-    { id: 'approval-one', subject: { userId: 'employee-a' }, requester: { id: 'employee-a', name: '沈舟' } },
-    { id: 'approval-two', subject: { userId: 'employee-b' }, requester: { id: 'delegate', name: '代办人' } },
+    { id: 'approval-one', subject: { userId: 'employee-a', userName: '沈舟' }, requester: { id: 'employee-a', name: '沈舟' } },
+    { id: 'approval-two', subject: { userId: 'employee-b', delegateId: 'scheduler', delegateName: '沈舟' }, requester: { id: 'employee-b', name: '代办人' } },
   ].map(row => ({ ...row, workflowKey: 'attendance.request', title: '时间更正 · ' + day,
     formSnapshot: { attendanceRequestId: 'request-' + row.subject.userId, userId: row.subject.userId } }))
   const reads: string[] = []
@@ -100,8 +103,8 @@ test('platform approval rows identify the attendance employee when a delegate fi
     return route.fulfill({ json: { ok: true, data: { items: [], total: 0 } } })
   })
   await page.goto('/approvals/attendance?tab=pending')
-  await expect(page.getByRole('link', { name: '沈舟 · 时间更正 · ' + day, exact: true })).toHaveAttribute('href', /requestId=request-employee-a/)
-  await expect(page.getByRole('link', { name: '用户 employee-b · 时间更正 · ' + day, exact: true })).toHaveAttribute('href', /requestId=request-employee-b/)
-  await expect(page.getByText('代办人')).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '沈舟 (employee-a) · 时间更正 · ' + day, exact: true })).toHaveAttribute('href', /requestId=request-employee-a/)
+  await expect(page.getByRole('link', { name: '用户 employee-b · 时间更正 · ' + day + ' · 代办人：沈舟 (scheduler)', exact: true })).toHaveAttribute('href', /requestId=request-employee-b/)
+  await expect(page.getByText('代办人：沈舟 (scheduler)', { exact: false })).toBeVisible()
   expect(reads).toEqual(['attendance.request'])
 })

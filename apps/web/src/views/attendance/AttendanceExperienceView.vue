@@ -451,7 +451,8 @@ function syncFromRoute(): void {
     activeTab.value = ensureTabAllowed('admin')
     return
   }
-  if (route.query.section === 'attendance-overview-requests' && typeof route.query.requestId === 'string' && route.query.requestId) {
+  if (hasFeature('attendanceApprovalCenter') && (!route.query.section || route.query.section === 'attendance-overview-requests')
+    && typeof route.query.requestId === 'string' && route.query.requestId) {
     void router.replace({ name: 'approval-attendance', query: { requestId: route.query.requestId } })
     return
   }

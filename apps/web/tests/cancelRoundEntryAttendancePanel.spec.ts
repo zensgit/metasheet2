@@ -620,11 +620,11 @@ describe('P-6 on the self-service panel (§15.6): no approver / seat names, no a
 })
 
 describe('Approval center wiring', () => {
-  it('mounts AttendanceCancelRoundPanel only in the attendance category', () => {
+  it('mounts AttendanceCancelRoundPanel on the workbench while center handling is disabled', () => {
     const center = readFileSync(resolve(__dirname, '../src/views/approval/AttendanceApprovalWorkspace.vue'), 'utf8')
     const workbench = readFileSync(resolve(__dirname, '../src/views/AttendanceView.vue'), 'utf8')
     expect(center.split('<AttendanceCancelRoundPanel')).toHaveLength(2)
-    expect(workbench).not.toContain('<AttendanceCancelRoundPanel')
+    expect(workbench.match(/<AttendanceCancelRoundPanel\s+v-if="([^"]+)"/)?.[1]).toContain('!centerEnabled')
   })
 })
 

@@ -2821,6 +2821,14 @@ components:
           type: string
           nullable: true
           description: Employee display name when available in request detail.
+        delegate_id:
+          type: string
+          nullable: true
+          description: Identified creation actor on a delegated request.
+        delegate_name:
+          type: string
+          nullable: true
+          description: Organization member name for the creation actor.
         org_id:
           type: string
         work_date:
@@ -15837,8 +15845,8 @@ paths:
     x-plugin: plugin-attendance
     get:
       summary: >-
-        List attendance requests assigned to, processed by, or submitted by the
-        current user
+        List attendance requests for the employee, approval seat, administrator,
+        or dispatch scope
       security:
         - bearerAuth: []
       parameters:
@@ -15851,6 +15859,7 @@ paths:
               - pending
               - processed
               - mine
+              - dispatch
         - in: query
           name: page
           schema:
@@ -15913,6 +15922,12 @@ paths:
                               type: string
                               nullable: true
                               description: Display name of the employee on this request.
+                            delegate_id:
+                              type: string
+                              nullable: true
+                            delegate_name:
+                              type: string
+                              nullable: true
         '400':
           description: Invalid inbox tab or pagination
         '401':
@@ -15959,6 +15974,14 @@ paths:
                           fingerprint:
                             type: string
                             pattern: ^[0-9a-f]{64}$
+                      canWithdrawDispatch:
+                        type: boolean
+                        description: >-
+                          Current viewer has dispatch scope on this pending
+                          request.
+                      approvalStep:
+                        type: integer
+                        minimum: 1
                       approvalCursor:
                         type: object
                         required:

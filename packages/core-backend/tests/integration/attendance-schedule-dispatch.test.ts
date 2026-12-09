@@ -1085,6 +1085,20 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       expect(scopedIds).toContain(requestId)
       expect(scopedIds).not.toContain(siblingRequestId)
 
+      const employeeToken = await mintToken(dispatchedUserId, 'attendance:read')
+      await pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'attendance:read') ON CONFLICT DO NOTHING",
+        [dispatchedUserId])
+      const detail = (bearer: string) => requestJson(baseUrl + '/api/attendance/requests/' + requestId, { headers: authHeaders(bearer) })
+      const employeeDetail = await detail(employeeToken)
+      expect(employeeDetail.status, employeeDetail.raw).toBe(200)
+      expect(employeeDetail.body).not.toHaveProperty('data.canWithdrawDispatch')
+      const scopedInbox = await requestJson(baseUrl + '/api/attendance/approval-inbox?tab=dispatch', { headers: authHeaders(token) })
+      expect(scopedInbox.status, scopedInbox.raw).toBe(200)
+      expect((scopedInbox.body as { data: { items: { id: string }[] } }).data.items.map(row => row.id)).toEqual([requestId])
+      const schedulerDetail = await detail(token)
+      expect(schedulerDetail.status, schedulerDetail.raw).toBe(200)
+      expect(schedulerDetail.body).toHaveProperty('data.canWithdrawDispatch', true)
+
       const scopedReadAllowed = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests/${requestId}`, {
         headers: authHeaders(token),
       })

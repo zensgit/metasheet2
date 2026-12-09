@@ -402,13 +402,48 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     expect(mine.status, mine.raw).toBe(200)
     expect(mine.body?.data.total).toBe(1)
     expect(mine.body?.data.items.map((row: { id: string }) => row.id)).toEqual([mineId])
-    expect(mine.body?.data.items[0]).toEqual({ id: mineId, request_type: 'missed_check_in', work_date: '2049-07-05', user_id: actor.userId, user_name: 'W4C-3b org actor' })
+    expect(mine.body?.data.items[0]).toEqual({ id: mineId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-05', user_id: actor.userId, user_name: 'W4C-3b org actor' })
     const invalid = await getInbox('bogus')
     expect(invalid.status).toBe(400)
     expect(invalid.body).toEqual({ ok: false, error: { code: 'INVALID_APPROVAL_INBOX_TAB' } })
     await pool.query("UPDATE user_namespace_admissions SET enabled = false WHERE user_id = $1 AND namespace = 'attendance'", [actor.userId])
     const denied = await getInbox('pending')
     expect(denied.status).toBe(403)
+  })
+
+  it('returns actual same-day employees and the creation actor on a delegated business trip', async () => {
+    const admin = await seedOrg('shadow')
+    const employee = await seedOrgActor(admin.orgId, 'attendance:write')
+    const other = await seedOrgActor(admin.orgId, 'attendance:write')
+    const headers = (token: string) => ({ Authorization: 'Bearer ' + token })
+    await pool.query("UPDATE users SET name=CASE WHEN id=$1 THEN 'Scheduler' ELSE 'Employee' END WHERE id=ANY($2::text[])", [admin.userId, [admin.userId, employee.userId, other.userId]])
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_admin')", [admin.userId])
+    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true)", [admin.userId])
+    const flow = await requestJson(baseUrl + '/api/attendance/approval-flows', {
+      method: 'POST', headers: headers(admin.token), body: { name: 'Trip identity', requestType: 'business_trip', steps: [{ approverUserIds: [admin.userId] }] },
+    })
+    expect(flow.status, flow.raw).toBe(201)
+    const start = new Date(Date.now() + 864000000)
+    const trips = []
+    for (const [actor, subject] of [[admin, employee], [other, other]] as const) {
+      const trip = await requestJson(baseUrl + '/api/attendance/business-trip-requests', {
+        method: 'POST', headers: headers(actor.token), body: { operationId: randomUUID(), userId: subject.userId,
+          startAt: start.toISOString(), endAt: new Date(start.getTime() + 86400000).toISOString(),
+          destinationTimezone: 'Asia/Tokyo', approvalFlowId: flow.body?.data.id },
+      })
+      expect(trip.status, trip.raw).toBe(201)
+      trips.push(trip.body?.data.request.id)
+    }
+    const inbox = await requestJson(baseUrl + '/api/attendance/approval-inbox?tab=pending', { headers: headers(admin.token) })
+    expect(inbox.status, inbox.raw).toBe(200)
+    for (const [index, subject] of [employee, other].entries()) {
+      const identity = { user_id: subject.userId, user_name: 'Employee', delegate_id: index === 0 ? admin.userId : null,
+        delegate_name: index === 0 ? 'Scheduler' : null }
+      expect(inbox.body?.data.items.find((r: { id: string }) => r.id === trips[index])).toMatchObject(identity)
+      const detail = await requestJson(baseUrl + '/api/attendance/requests/' + trips[index], { headers: headers(admin.token) })
+      expect(detail.status, detail.raw).toBe(200)
+      expect(detail.body?.data.request).toMatchObject(identity)
+    }
   })
 
   it('returns organization-bound requester identity for inbox and detail without dropping legacy rows', async () => {
@@ -440,10 +475,10 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
       expect(inbox.status, inbox.raw).toBe(200)
       expect(inbox.body?.data.total).toBe(4)
       expect(inbox.body?.data.items.slice().sort((a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id))).toEqual([
-        { id: firstId, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: org.userId, user_name: 'Synthetic Requester One' },
-        { id: secondId, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: employee.userId, user_name: 'Synthetic Requester Two' },
-        { id: legacyId, request_type: 'missed_check_in', work_date: '2049-07-12', user_id: missingUserId, user_name: null },
-        { id: unboundId, request_type: 'missed_check_in', work_date: '2049-07-13', user_id: remote.userId, user_name: null },
+        { id: firstId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: org.userId, user_name: 'Synthetic Requester One' },
+        { id: secondId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: employee.userId, user_name: 'Synthetic Requester Two' },
+        { id: legacyId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-12', user_id: missingUserId, user_name: null },
+        { id: unboundId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-13', user_id: remote.userId, user_name: null },
       ].sort((a, b) => a.id.localeCompare(b.id)))
       for (const [requestId, userId, name] of [[firstId, org.userId, 'Synthetic Requester One'], [secondId, employee.userId, 'Synthetic Requester Two'], [legacyId, missingUserId, null], [unboundId, remote.userId, null]] as const) {
         const detail = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}`, { headers: header })
@@ -455,7 +490,7 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
       expect(unnamedInbox.status).toBe(200)
       expect(unnamedInbox.body?.data.total).toBe(4)
       expect(unnamedInbox.body?.data.items.find((row: { id: string }) => row.id === secondId)).toEqual({
-        id: secondId, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: employee.userId, user_name: null,
+        id: secondId, delegate_id: null, delegate_name: null, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: employee.userId, user_name: null,
       })
       const unnamedDetail = await requestJson(`${baseUrl}/api/attendance/requests/${secondId}`, { headers: header })
       expect(unnamedDetail.status).toBe(200)
@@ -704,14 +739,24 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     const requestId = await createRequest(fixture, '2049-08-06')
     const approval = await loadApprovalCursor(requestId)
     await assignApprovalUser(approval, fixture.userId)
+    const detail = await requestJson(baseUrl + '/api/attendance/requests/' + requestId, {
+      headers: { Authorization: 'Bearer ' + fixture.token },
+    })
+    expect(detail.status, detail.raw).toBe(200)
+    const cursor = detail.body?.data.approvalCursor
+    expect(cursor).toEqual({ version: approval.version, node: approval.node })
     const operationId = randomUUID()
     const body = {
       operationId,
-      expectedApprovalVersion: approval.version,
-      expectedApprovalNode: approval.node,
+      expectedApprovalVersion: cursor.version,
+      expectedApprovalNode: cursor.node,
       comment: 'reject exactly once',
     }
     const headers = { Authorization: `Bearer ${fixture.token}` }
+    const stale = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/reject`, {
+      method: 'POST', headers, body: { ...body, operationId: randomUUID(), expectedApprovalVersion: cursor.version + 1 },
+    })
+    expect(stale.status, stale.raw).toBe(409)
     const first = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/reject`, {
       method: 'POST', headers, body,
     })

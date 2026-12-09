@@ -1042,7 +1042,9 @@ export async function listApprovals(
     return { data: items.slice(start, start + pageSize), total: items.length }
   }
   const qs = approvalListSearchParams(query, true).toString()
-  return apiGet(`/api/approvals${qs ? `?${qs}` : ''}`)
+  const path = `/api/approvals${qs ? `?${qs}` : ''}`
+  if (query?.workflowKey === 'attendance.request') return getApprovalJson(path)
+  return apiGet(path)
 }
 
 /**

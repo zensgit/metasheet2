@@ -182,7 +182,7 @@ describe('attendance approval business details', () => {
 describe('attendance applicant labels', () => {
   const zh = (_en: string, chinese: string) => chinese
   it.each([
-    [' 沈舟 ', 'employee-a', '沈舟'],
+    [' 沈舟 ', 'employee-a', '沈舟 (employee-a)'],
     [null, ' employee-b ', '用户 employee-b'],
     [' ', 'employee-c', '用户 employee-c'],
     [null, null, '--'],
@@ -191,10 +191,10 @@ describe('attendance applicant labels', () => {
   })
   it.each([
     [{ subject: { userId: 'a', userName: '员工甲' }, requester: { id: 'delegate', name: '代办人' } }, { id: 'a', name: '员工甲' }],
-    [{ formSnapshot: { userId: 'b', userName: '员工乙' }, requester: { id: 'a', name: '员工甲' } }, { id: 'b', name: '员工乙' }],
+    [{ formSnapshot: { userId: 'b', userName: '员工乙' }, requester: { id: 'a', name: '员工甲' } }, { id: 'b', name: '' }],
     [{ formSnapshot: { userId: 'b' }, requester: { id: 'a', name: '员工甲' } }, { id: 'b', name: '' }],
     [{ subject: { userId: 'b' }, formSnapshot: { userId: 'a', userName: '员工甲' }, requester: { name: '代办人' } }, { id: 'b', name: '' }],
-    [{ requester: { id: 'a', name: '员工甲' } }, { id: 'a', name: '员工甲' }],
+    [{ requester: { id: 'a', name: '员工甲' } }, { id: 'a', name: '' }],
     [{ requester: { id: 'a', name: 'a' } }, { id: 'a', name: '' }],
   ] as const)('binds the name to the attendance employee across platform snapshots', (row, expected) => {
     expect(platformAttendanceRequester(row)).toEqual(expected)

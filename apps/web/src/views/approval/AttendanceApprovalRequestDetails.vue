@@ -20,6 +20,7 @@ import { useAttendanceSessionGuard } from '../../composables/useAttendanceSessio
 import { useLocale } from '../../composables/useLocale'
 import { apiFetch } from '../../utils/api'
 
+const emit = defineEmits<{ ready: [value: boolean] }>()
 const props = defineProps<{ request: { id: string, request_type: string, metadata?: unknown } }>()
 const guard = useAttendanceSessionGuard()
 const send = guard.wrapFetch(apiFetch)
@@ -139,7 +140,11 @@ watch(() => props.request, async () => {
   photoLoading.value = false
   clearPhoto()
   const type = props.request.request_type
-  if (type !== 'shift_swap' && type !== 'business_trip') return
+  if (type !== 'shift_swap' && type !== 'business_trip') {
+    emit('ready', true)
+    return
+  }
+  emit('ready', false)
   loading.value = true
   const id = props.request.id
   try {
@@ -150,7 +155,10 @@ watch(() => props.request, async () => {
     const data = record(type === 'shift_swap' ? body.data?.shiftSwap : body.data?.businessTrip)
     if (!response.ok || body.ok !== true || data.requestId !== id || (guard.orgId && data.orgId !== guard.orgId)) throw new Error()
     if (type === 'business_trip' && (body.data?.request?.id !== id || body.data?.request?.request_type !== type)) throw new Error()
-    if (seq === generation && guard.isCurrent()) detail.value = data
+    if (seq === generation && guard.isCurrent()) {
+      detail.value = data
+      emit('ready', true)
+    }
   } catch {
     if (seq === generation && guard.isCurrent()) failed.value = true
   } finally {

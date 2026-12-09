@@ -2090,11 +2090,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List attendance requests assigned to, processed by, or submitted by the current user */
+        /** List attendance requests for the employee, approval seat, administrator, or dispatch scope */
         get: {
             parameters: {
                 query: {
-                    tab: "pending" | "processed" | "mine";
+                    tab: "pending" | "processed" | "mine" | "dispatch";
                     page?: number;
                     pageSize?: number;
                     /** @description Must match the authenticated organization. */
@@ -2125,6 +2125,8 @@ export interface paths {
                                     user_id: string;
                                     /** @description Display name of the employee on this request. */
                                     user_name: string | null;
+                                    delegate_id?: string | null;
+                                    delegate_name?: string | null;
                                 }[];
                             };
                         };
@@ -2189,6 +2191,9 @@ export interface paths {
                                     version: number;
                                     fingerprint: string;
                                 };
+                                /** @description Current viewer has dispatch scope on this pending request. */
+                                canWithdrawDispatch?: boolean;
+                                approvalStep?: number;
                                 approvalCursor?: {
                                     version: number;
                                     node: string;
@@ -20757,6 +20762,10 @@ export interface components {
             user_id?: string;
             /** @description Employee display name when available in request detail. */
             user_name?: string | null;
+            /** @description Identified creation actor on a delegated request. */
+            delegate_id?: string | null;
+            /** @description Organization member name for the creation actor. */
+            delegate_name?: string | null;
             org_id?: string;
             /** Format: date */
             work_date?: string;

@@ -367,11 +367,11 @@ describe('decisions go through the attendance route naming the listed round (pha
 })
 
 describe('Approval center wiring', () => {
-  it('mounts AttendanceCancelRoundApproverPanel only in the attendance category', () => {
+  it('mounts AttendanceCancelRoundApproverPanel on the workbench while center handling is disabled', () => {
     const center = readFileSync(resolve(__dirname, '../src/views/approval/AttendanceApprovalWorkspace.vue'), 'utf8')
     const workbench = readFileSync(resolve(__dirname, '../src/views/AttendanceView.vue'), 'utf8')
     expect(center.split('<AttendanceCancelRoundApproverPanel')).toHaveLength(2)
-    expect(workbench).not.toContain('<AttendanceCancelRoundApproverPanel')
+    expect(workbench.match(/<AttendanceCancelRoundApproverPanel\s+v-if="([^"]+)"/)?.[1]).toContain('!centerEnabled')
   })
 })
 

@@ -606,10 +606,11 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
       expect(entry!.textContent?.trim()).toBe('考勤审批流程')
     })
 
-    it('hides the entry when the endpoint allows access but the destination is disabled', async () => {
+    it('skips the endpoint probe when the destination is disabled', async () => {
       canOpenAttendanceAdmin.value = false
       probeAnswers(200)
       await mountView()
+      expect(apiFetchSpy.mock.calls.some(([path]) => String(path).startsWith('/api/attendance/approval-flows'))).toBe(false)
       expect(container!.querySelector(ENTRY)).toBeNull()
     })
 

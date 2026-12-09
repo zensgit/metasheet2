@@ -125,11 +125,13 @@ export const approvalPendingSource: PendingSource = {
         viewerUserId: viewer.actorId,
         viewerRoles: viewer.roles,
       })
+      const attendanceId = row.workflowKey === 'attendance.request' && row.businessKey?.startsWith('attendance-request:')
+        ? row.businessKey.slice('attendance-request:'.length) : null
       return {
         source: APPROVAL_PENDING_SOURCE_NAME,
         id: row.id,
         title: approvalItemTitle(row),
-        href: cancelRoundHrefs.get(row.id) ?? approvalItemHref(row.id),
+        href: cancelRoundHrefs.get(row.id) ?? (attendanceId ? attendanceRequestHref(attendanceId) : approvalItemHref(row.id)),
         updatedAt: row.updatedAt,
         actionable,
         workflowKey: row.workflowKey,

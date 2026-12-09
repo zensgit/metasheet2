@@ -618,9 +618,33 @@
           </div>
         </div>
 
-        <div v-if="showOverview" class="attendance__card">
+        <details v-if="showOverview && !centerEnabled" class="attendance__card" @toggle="onDispatchListToggle">
+          <summary>{{ tr('Dispatches in my scope', '我的调度范围') }}</summary>
+          <p v-if="scheduleDispatchLoading">{{ tr('Loading…', '加载中…') }}</p>
+          <template v-else>
+            <p v-if="!scheduleDispatchRequests.length">{{ tr('No pending dispatches.', '没有待审调度单。') }}</p>
+            <ul v-else><li v-for="dispatch in scheduleDispatchRequests" :key="dispatch.requestId">
+              {{ dispatch.userId }} · {{ scheduleDispatchDateRangeLabel(dispatch) }} · {{ scheduleDispatchShiftLabel(dispatch) }}
+              <button class="attendance__btn" @click="withdrawDispatch(dispatch.requestId)">{{ tr('Withdraw dispatch', '撤回调度单') }}</button>
+            </li></ul>
+          </template>
+          <button v-if="dispatchPage > 1" :disabled="scheduleDispatchLoading" @click="changeDispatchPage(-1)">{{ tr('Previous', '上一页') }}</button>
+          <button v-if="dispatchPage * 20 < scheduleDispatchRequestsTotal" :disabled="scheduleDispatchLoading" @click="changeDispatchPage(1)">{{ tr('Next', '下一页') }}</button>
+        </details>
+        <AttendanceCancelRoundApproverPanel
+          v-if="showOverview && !centerEnabled"
+          class="attendance__card"
+          :can-decide="cancelRoundApproverVisible"
+          :org-id="normalizedOrgId()"
+          :focus-request-id="focusedAttendanceRequestId"
+          :format-date-time="formatDateTime"
+          :format-request-type="formatRequestType"
+          @focused-row-shown="cancelRoundApproverLandedFor = $event"
+        />
+
+        <div v-if="showOverview && centerEnabled" class="attendance__card">
           <router-link :to="{ name: 'approval-attendance', query: { tab: 'pending' } }">{{ tr('Attendance approvals', '考勤审批') }}</router-link>
-          · <router-link :to="{ name: 'approval-attendance', query: { tab: 'mine' } }">{{ tr('My requests', '我发起的') }}</router-link>
+          · <router-link :to="{ name: 'approval-attendance', query: { tab: 'mine' } }">{{ tr('My attendance records', '我的考勤单') }}</router-link>
         </div>
 
         <details
@@ -907,7 +931,24 @@
                     :data-attendance-request-decision="decision.kind"
                   >{{ requestDecisionTimeLabel(decision.kind) }}: {{ formatRequestInstant(decision.at) }}</span>
                 </div>
-                <router-link :to="{ name: 'approval-attendance', query: { requestId: item.id } }">{{ tr('Open in approval center', '在审批中心查看') }}</router-link>
+                <div class="attendance__request-actions" v-if="!centerEnabled && item.status === 'pending'">
+                  <button v-if="!isFocusedAttendanceRequest(item) && item.request_type !== 'schedule_dispatch'" class="attendance__btn" @click="cancelRequest(item.id, item.request_type)">{{ tr('Cancel', '取消') }}</button>
+                  <template v-if="canReviewAttendanceRequest(item)">
+                    <button class="attendance__btn" @click="resolveRequest(item.id, 'approve')">{{ tr('Approve', '批准') }}</button>
+                    <button class="attendance__btn attendance__btn--danger" @click="resolveRequest(item.id, 'reject')">
+                      {{ tr('Reject', '驳回') }}
+                    </button>
+                  </template>
+                </div>
+                <!-- 请假撤销入口(撤销锁 P-1):only on LEAVE rows of this list — never the shift-swap list below. -->
+                <AttendanceCancelRoundPanel
+                  v-if="!centerEnabled && (item.request_type === 'leave' || item.request_type === 'business_trip')"
+                  :request="item"
+                  :org-id="orgId"
+                  :current-user-id="currentUserId"
+                  :format-date-time="formatDateTime"
+                />
+                <router-link v-if="centerEnabled" :to="{ name: 'approval-attendance', query: { requestId: item.id } }">{{ tr('Open in approval center', '在审批中心查看') }}</router-link>
               </li>
             </ul>
           </div>
@@ -953,7 +994,10 @@
                   <button v-if="canRejectShiftSwap(item)" class="attendance__btn attendance__btn--danger" @click="respondShiftSwap(item.requestId, 'reject')">
                     {{ tr('Reject swap', '拒绝换班') }}
                   </button>
-                  <router-link v-if="canCancelShiftSwap(item)" :to="{ name: 'approval-attendance', query: { tab: 'mine', requestId: item.requestId } }">{{ tr('Open in approval center', '在审批中心查看') }}</router-link>
+                  <button v-if="!centerEnabled && canCancelShiftSwap(item)" class="attendance__btn" @click="cancelShiftSwapRequest(item.requestId)">
+                    {{ tr('Cancel', '取消') }}
+                  </button>
+                  <router-link v-if="centerEnabled && canCancelShiftSwap(item)" :to="{ name: 'approval-attendance', query: { tab: 'mine', requestId: item.requestId } }">{{ tr('Open in approval center', '在审批中心查看') }}</router-link>
                 </div>
               </li>
             </ul>
@@ -8538,6 +8582,10 @@
                             {{ formatStatus(item.requestStatus || 'pending') }}
                           </span>
                           <div class="attendance__field-hint">{{ scheduleDispatchPublishStatusLabel(item.publishStatus) }}</div>
+                          <template v-if="item.requestStatus === 'pending'">
+                            <router-link v-if="centerEnabled" :to="{ name: 'approval-attendance', query: { tab: 'dispatch', requestId: item.requestId } }">{{ tr('Review or withdraw', '查看或撤回调度单') }}</router-link>
+                            <button v-else class="attendance__btn" @click="withdrawDispatch(item.requestId)">{{ tr('Withdraw dispatch', '撤回调度单') }}</button>
+                          </template>
                         </td>
                         <td>{{ scheduleDispatchAssignmentSummary(item) }}</td>
                       </tr>
@@ -10481,6 +10529,12 @@ import { copyText } from '../utils/clipboard'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getAuthPrincipalKey } from '../composables/authPrincipal'
+import { useFeatureFlags } from '../stores/featureFlags'
+import AttendanceCancelRoundPanel from './attendance/AttendanceCancelRoundPanel.vue'
+import AttendanceCancelRoundApproverPanel from './attendance/AttendanceCancelRoundApproverPanel.vue'
+import { canDecideCancelRoundWith } from '../approvals/cancelRound'
+import { canReviewAttendanceRequestRow } from './attendance/attendanceRequestReviewEntitlement'
+import { parseWithdrawalSnapshot } from './approval/attendanceRequestWithdrawal'
 import { createAttendanceOperationSender } from './attendance/attendanceOperation'
 import { createAttendanceSchedulingOperations } from './attendance/attendanceSchedulingOperations'
 import { randomUuid } from '../utils/uuid'
@@ -12970,6 +13024,14 @@ const attendanceSessionGuard = provideAttendanceSessionGuard(
 )
 const attendanceSessionStale = attendanceSessionGuard.stale
 const apiFetch = attendanceSessionGuard.wrapFetch(sendApiFetch)
+const { hasFeature } = useFeatureFlags()
+const centerEnabled = computed(() => hasFeature('attendanceApprovalCenter'))
+const cancelRoundApproverVisible = computed(() => (
+  typeof auth.getAccessSnapshot === 'function' && canDecideCancelRoundWith(auth.getAccessSnapshot())
+))
+// The deep-linked request id whose row the approver list brought into view (P-11 (a): a cancel round's todo
+// item links here). That row is where this viewer decides, so the deep-link section scroll leaves it in view.
+const cancelRoundApproverLandedFor = ref('')
 const schedulingOperations = createAttendanceSchedulingOperations(apiFetch)
 function reloadAttendanceSession() { window.location.reload() }
 const attendanceAdminGlobalUserScope = computed(() => (
@@ -14073,7 +14135,7 @@ const selfServiceRequestFollowup = computed<AttendanceSelfServiceRequestFollowup
       status: 'pending',
       requestId: pending.id,
       action: 'request-report',
-      actionLabel: tr('View request', '查看申请'),
+      actionLabel: centerEnabled.value ? tr('View request', '查看申请') : tr('Open request report', '打开申请报表'),
     }
   }
 
@@ -14085,7 +14147,7 @@ const selfServiceRequestFollowup = computed<AttendanceSelfServiceRequestFollowup
       status: 'rejected',
       requestId: rejected.id,
       action: 'request-report',
-      actionLabel: tr('View request', '查看申请'),
+      actionLabel: centerEnabled.value ? tr('View request', '查看申请') : tr('Review request history', '查看申请历史'),
     }
   }
 
@@ -14097,7 +14159,7 @@ const selfServiceRequestFollowup = computed<AttendanceSelfServiceRequestFollowup
       status: 'approved',
       requestId: approved.id,
       action: 'request-report',
-      actionLabel: tr('View request', '查看申请'),
+      actionLabel: centerEnabled.value ? tr('View request', '查看申请') : tr('Open request report', '打开申请报表'),
     }
   }
 
@@ -16363,7 +16425,7 @@ const adminTaskHomeGroups = computed<AttendanceAdminTaskHomeGroup[]>(() => {
       {
         key: 'pending-attendance-approvals',
         label: tr('My requests', '我的申请'),
-        href: '/approvals/attendance?tab=mine',
+        href: centerEnabled.value ? '/approvals/attendance?tab=mine' : '/attendance?tab=overview&section=attendance-overview-requests',
         primary: true,
       },
       {
@@ -16580,7 +16642,9 @@ async function focusInitialAttendanceSection(): Promise<void> {
   ) ?? overviewSectionElements.get(targetId) ?? document.getElementById(targetId)
   if (target instanceof HTMLElement) {
     revealOverviewHistoryDetails(target)
-    target.scrollIntoView({ behavior: 'auto', block: 'start' })
+    const approverRowShown = Boolean(cancelRoundApproverLandedFor.value)
+      && cancelRoundApproverLandedFor.value === props.initialRequestId.trim()
+    if (!approverRowShown) target.scrollIntoView({ behavior: 'auto', block: 'start' })
   }
 }
 
@@ -18045,6 +18109,10 @@ function requestDecisionCommentLabel(item: AttendanceRequest): string {
 
 function isFocusedAttendanceRequest(item: AttendanceRequest): boolean {
   return Boolean(focusedAttendanceRequestId.value && item.id === focusedAttendanceRequestId.value)
+}
+
+function canReviewAttendanceRequest(item: AttendanceRequest): boolean {
+  return canReviewAttendanceRequestRow(item, currentUserId.value, isFocusedAttendanceRequest(item))
 }
 
 function requestTypeCtaLabel(value: string): string {
@@ -23552,13 +23620,25 @@ function employeeScheduleDispatchSlot(item: AttendanceRequest): number {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0
 }
 
+const dispatchPage = ref(1)
+function onDispatchListToggle(event: Event) {
+  if ((event.target as HTMLDetailsElement).open) {
+    dispatchPage.value = 1
+    void loadScheduleDispatchRequests()
+  }
+}
+function changeDispatchPage(delta: number) {
+  dispatchPage.value += delta
+  void loadScheduleDispatchRequests()
+}
 async function loadScheduleDispatchRequests() {
   scheduleDispatchLoading.value = true
   try {
     const query = buildQuery({
       orgId: normalizedOrgId(),
-      page: '1',
-      pageSize: '200',
+      page: showOverview.value ? String(dispatchPage.value) : '1',
+      pageSize: showOverview.value ? '20' : '200',
+      status: showOverview.value ? 'pending' : undefined,
     })
     const response = await apiFetch(`/api/attendance/schedule-dispatch-requests?${query.toString()}`)
     if (response.status === 403 || response.status === 404) {
@@ -23671,6 +23751,10 @@ async function loadFocusedAttendanceRequest(): Promise<AttendanceRequest | null>
   const response = await apiFetch(`/api/attendance/requests/${encodeURIComponent(requestId)}?${query.toString()}`)
   const data = await response.json()
   if (!response.ok || !data.ok) {
+    if (response.status === 403 && data.error?.message === 'Authenticated organization not found') {
+      throw new Error(tr('Select a session organization at the top of the workbench. If none is available, contact an administrator.',
+        '请在工作台顶部选择会话组织。若没有可选组织，请联系管理员添加组织成员资格。'))
+    }
     throw new Error(readErrorMessage(data, tr('Failed to load focused request', '加载待处理申请失败')))
   }
   return data.data?.request ?? null
@@ -24279,6 +24363,53 @@ async function submitRequest() {
   }
 }
 
+async function resolveRequest(id: string, action: 'approve' | 'reject') {
+  const payload: { comment?: string } = {}
+  if (action === 'reject') {
+    const comment = window.prompt(
+      tr('Rejection reason is required', '请填写驳回原因'),
+      '',
+    )
+    if (comment === null) return
+    const normalizedComment = comment.trim()
+    if (!normalizedComment) {
+      setStatus(
+        appendStatusContext(tr('Rejection reason is required.', '驳回原因不能为空。'), requestTimezoneContextHint.value),
+        'error',
+      )
+      return
+    }
+    payload.comment = normalizedComment
+  }
+
+  try {
+    const response = await apiFetch(`/api/attendance/requests/${id}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    })
+    const data = await response.json()
+    if (!response.ok || !data.ok) {
+      throw createApiError(response, data, tr('Request update failed', '申请处理失败'))
+    }
+    const actionLabel = action === 'approve'
+      ? tr('Request approved.', '申请已批准。')
+      : tr('Request rejected.', '申请已驳回。')
+    setStatus(
+      appendStatusContext(actionLabel, requestTimezoneContextHint.value),
+    )
+    await loadRequests()
+    await loadSummary()
+    await loadRecords()
+  } catch (error: any) {
+    setStatusFromErrorWithContext(
+      error,
+      tr('Request update failed', '申请处理失败'),
+      requestTimezoneContextHint.value,
+      'request-resolve',
+    )
+  }
+}
+
 function canAcceptShiftSwap(item: AttendanceShiftSwapRequest): boolean {
   const actor = currentUserId.value ?? ''
   return item.counterpartyStatus === 'pending' && item.counterpartyUserId === actor
@@ -24312,6 +24443,75 @@ async function respondShiftSwap(id: string, action: 'accept' | 'reject') {
       tr('Shift-swap update failed', '换班处理失败'),
       requestTimezoneContextHint.value,
       'request-resolve',
+    )
+  }
+}
+
+async function cancelShiftSwapRequest(id: string) {
+  try {
+    const response = await apiFetch(`/api/attendance/shift-swap-requests/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    })
+    const data = await response.json().catch(() => null)
+    if (!response.ok || !data?.ok) {
+      throw createApiError(response, data, tr('Shift-swap cancel failed', '取消换班失败'))
+    }
+    setStatus(appendStatusContext(tr('Shift-swap request cancelled.', '换班申请已取消。'), requestTimezoneContextHint.value))
+    await loadRequests()
+    await loadShiftSwapRequests()
+  } catch (error) {
+    setStatusFromErrorWithContext(
+      error,
+      tr('Shift-swap cancel failed', '取消换班失败'),
+      requestTimezoneContextHint.value,
+      'request-cancel',
+    )
+  }
+}
+
+async function withdrawDispatch(id: string) {
+  if (!window.confirm(tr('Withdraw this dispatch?', '确认撤回这张调度单？'))) return
+  const suffix = '?' + buildQuery({ orgId: normalizedOrgId() }).toString()
+  try {
+    const read = await apiFetch('/api/attendance/requests/' + encodeURIComponent(id) + suffix)
+    const detail = await read.json()
+    if (!read.ok || detail.data?.canWithdrawDispatch !== true) throw createForbiddenError()
+    const snapshot = parseWithdrawalSnapshot(detail.data.requestSnapshot)
+    if (!snapshot) throw new Error(tr('Reload the dispatch.', '请重新加载调度单。'))
+    const response = await submitAttendanceOperation(apiFetch, '/api/attendance/schedule-dispatch-requests/' + encodeURIComponent(id) + '/cancel' + suffix, {}, {
+      expectedSnapshotVersion: snapshot.version, expectedSnapshotFingerprint: snapshot.fingerprint,
+    })
+    const result = await response.json()
+    if (!response.ok || !result.ok) throw createApiError(response, result, tr('Withdrawal failed', '撤回失败'))
+    await loadScheduleDispatchRequests()
+  } catch (error) {
+    setStatusFromErrorWithContext(error, tr('Withdrawal failed', '撤回失败'), requestTimezoneContextHint.value, 'request-cancel')
+  }
+}
+
+async function cancelRequest(id: string, requestType = '') {
+  if (requestType === 'shift_swap') {
+    await cancelShiftSwapRequest(id)
+    return
+  }
+  try {
+    const response = await apiFetch(`/api/attendance/requests/${id}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+    const data = await response.json()
+    if (!response.ok || !data.ok) {
+      throw createApiError(response, data, tr('Request cancel failed', '申请取消失败'))
+    }
+    setStatus(appendStatusContext(tr('Request cancelled.', '申请已取消。'), requestTimezoneContextHint.value))
+    await loadRequests()
+  } catch (error: any) {
+    setStatusFromErrorWithContext(
+      error,
+      tr('Request cancel failed', '申请取消失败'),
+      requestTimezoneContextHint.value,
+      'request-cancel',
     )
   }
 }

@@ -975,7 +975,7 @@ const { isZh } = useLocale()
 // (flat strings) and the small interpolating helpers below (counts / titles).
 const t = computed(() => (isZh.value ? CENTER_ZH : CENTER_EN))
 // P1: one probe on mount decides whether the attendance approval-flow entry is shown.
-const { state: attendanceFlowsState } = useAttendanceFlowsEntry()
+const { state: attendanceFlowsState } = useAttendanceFlowsEntry(() => hasFeature('attendanceAdmin'))
 const filterSummaryText = computed(() => (isZh.value ? `已启用 ${activeFilterCount.value} 项筛选` : `${activeFilterCount.value} filter(s) active`))
 const pendingBadgeTooltip = computed(() => (isZh.value ? `待办 ${pendingTotalCount.value} / 其中 ${pendingBadgeCount.value} 未读` : `${pendingTotalCount.value} to-do / ${pendingBadgeCount.value} unread`))
 const ccUnreadBadgeTooltip = computed(() => `${ccUnreadCount.value} ${t.value.ccUnreadBadgeSuffix}`)
