@@ -200,7 +200,13 @@
             :loading="openingBaseId === base.id"
             @click="openBase(base)"
           >
-            <template #icon><FolderOpened aria-hidden="true" /></template>
+            <template #icon>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M12 20H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5M3 9h16M8 9v11M3 14h8" />
+                <path d="M13 16h8m-3.5-3.5L21 16l-3.5 3.5" />
+              </svg>
+            </template>
           </MtButton>
           </div>
         </article>
@@ -212,7 +218,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { FolderOpened, Star, StarFilled } from '@element-plus/icons-vue'
+import { Star, StarFilled } from '@element-plus/icons-vue'
 import { multitableClient } from '../multitable/api/client'
 import { useAuth } from '../composables/useAuth'
 import type {
