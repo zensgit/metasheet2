@@ -439,7 +439,7 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
     // `select-record` alone is now a plain cursor move (W2 lock §3.1 erratum) and no longer opens
     // the inspector; tests that need the panel OPEN click the new `data-expand-record` button
     // (mirrors the real grid's row-number icon → `expand-record`).
-    emits: ['select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
+    emits: ['patch-cell', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
     render() {
       gridStubSeen.fetchRecord = this.$props.fetchRecord as typeof gridStubSeen.fetchRecord
       gridStubSeen.mentionSearch = this.$props.mentionSearch as typeof gridStubSeen.mentionSearch
@@ -455,6 +455,15 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
             onClick: () => this.$emit('select-record', 'rec_1'),
           },
           'select-record-1',
+        ),
+        // A cell of the grid is saved: what the real grid emits when an edit is confirmed.
+        h(
+          'button',
+          {
+            'data-grid-patch-cell': 'rec_1',
+            onClick: () => this.$emit('patch-cell', 'rec_1', 'fld_title', 'typed in the grid', 3),
+          },
+          'patch-cell-1',
         ),
         h(
           'button',
@@ -6235,6 +6244,70 @@ describe('MultitableWorkbench view wiring', () => {
   // `canAnchorFieldError` answer (`inspectorStubAnchor`, default true). The real panel's
   // alert/aria/draft behaviour and the real inspector's `canAnchorFieldError` predicate are pinned in
   // multitable-record-inspector-field-errors.spec.ts.
+  describe('a cell save of the grid that is not accepted is said to the user', () => {
+    async function saveACell() {
+      mountWorkbench()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-grid-patch-cell="rec_1"]')!.click()
+      await flushUi()
+      expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+      expect(gridMock.patchCell.mock.calls[0].slice(0, 4)).toEqual(['rec_1', 'fld_title', 'typed in the grid', 3])
+    }
+    /** What the grid does with a save that failed: its error is set and the failure of this save returned. */
+    function theSaveFails(message: string, failure: Record<string, unknown>) {
+      gridMock.patchCell.mockImplementation(async (recordId: string, fieldId: string, value: unknown) => {
+        gridMock.error.value = message || 'Failed to update cell'
+        if (failure.code === 'VERSION_CONFLICT') gridMock.conflict.value = { recordId, fieldId, attemptedValue: value, message, serverVersion: 9 }
+        return { recordId, fieldId, attemptedValue: value, message, ...failure }
+      })
+    }
+    const banner = () => container!.querySelector('.mt-workbench__conflict')
+
+    it.each([
+      ['the server answers that it is not available', 'Server is shutting down', { status: 503, code: 'SERVICE_UNAVAILABLE' }],
+      ['nothing answers', 'Failed to fetch', { status: 0 }],
+      ['the server refuses the value', 'Title is too long', { status: 422, code: 'VALIDATION_ERROR' }],
+    ])('%s: the user is told, with what the save answered', async (_label, message, failure) => {
+      theSaveFails(message, failure)
+      await saveACell()
+      expect(showErrorSpy).toHaveBeenCalledTimes(1)
+      expect(showErrorSpy).toHaveBeenCalledWith(message)
+      expect(banner()).toBeNull()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    })
+
+    it('a failure that says nothing itself is told with the words the page has for a cell that was not saved', async () => {
+      theSaveFails('', { status: 500 })
+      await saveACell()
+      expect(showErrorSpy).toHaveBeenCalledTimes(1)
+      expect(String(showErrorSpy.mock.calls[0][0]).length).toBeGreaterThan(0)
+    })
+
+    it('the record was changed elsewhere: the banner is shown, and nothing is said a second time', async () => {
+      theSaveFails('Row changed elsewhere', { status: 409, code: 'VERSION_CONFLICT' })
+      await saveACell()
+      expect(banner()).not.toBeNull()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+    })
+
+    it('the save was accepted: nothing is said', async () => {
+      gridMock.patchCell.mockImplementation(async () => {
+        gridMock.error.value = null
+        return null
+      })
+      await saveACell()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(banner()).toBeNull()
+    })
+
+    it('the save was replaced by a newer save of the same cell before it was sent: nothing is said for it', async () => {
+      const { CELL_WRITE_SUPERSEDED } = await import('../src/multitable/utils/cell-write')
+      gridMock.patchCell.mockImplementation(async () => CELL_WRITE_SUPERSEDED)
+      await saveACell()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+    })
+  })
+
   describe('onDrawerPatch — field-anchored server errors (PR-B2 §1.3)', () => {
     const ATTEMPTED = 'Patched title' // what the stub's `data-patch-record="fld_title"` button emits
     const ATTEMPTED_STATUS = 'Patched status' // …and its `fld_status` sibling

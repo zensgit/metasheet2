@@ -19,13 +19,15 @@
  */
 
 import * as bcrypt from 'bcryptjs'
-import { transaction } from '../db/pg'
+import { transaction } from './user-access-transaction'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
 import { getBcryptSaltRounds } from '../security/auth-runtime-config'
 import {
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
 } from '../directory/access-graph-mutex'
+import { USER_ACCESS_WRITE_DEADLINE_MS } from './user-access-lock'
 import { claimLoginAlias } from './login-alias-service'
 import { buildUnusablePasswordHash } from './user-activation'
 import {
@@ -150,9 +152,13 @@ function throwCoded(message: string, code: ActivateErrorCode): never {
 export async function activatePendingUser(
   input: ActivateUserInput,
   registerSession?: (client: Parameters<Parameters<typeof transaction>[0]>[0]) => Promise<RegisteredActivationSession>,
+  options: { /** Epoch milliseconds by which the activation should have committed; from now when absent. */ deadlineAt?: number } = {},
 ): Promise<ActivateUserResult> {
   const userId = String(input.userId || '').trim()
   if (!userId) throwCoded('userId is required', 'ACTIVATE_USER_REQUIRED')
+  // One budget for the activation: it covers the password hash and the transaction. A caller that
+  // activates one account for one request passes the budget of that request; otherwise it starts here.
+  const deadlineAt = options.deadlineAt ?? Date.now() + USER_ACCESS_WRITE_DEADLINE_MS
 
   let temporaryPassword: string | undefined
   let passwordHash: string | null = null
@@ -184,6 +190,7 @@ export async function activatePendingUser(
   // error — every ACTIVATE_* reason included — rethrows unchanged.
   const session = await translateRecoveryConflict(() => transaction(async (client) => {
     if (input.loginSource) await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [userId])
     const user = lockedUsers.get(userId)
     if (!user) {

@@ -1,18 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import { YjsPersistenceAdapter } from '../../src/collab/yjs-persistence-adapter'
-import { bindYjsRecord, getYjsRecordOwner, YjsRecordRetiredError } from '../../src/collab/yjs-record-incarnation'
+import { bindYjsRecord, getYjsRecordOwner, retireYjsRecordDocuments, YjsRecordRetiredError } from '../../src/collab/yjs-record-incarnation'
 import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
-import type { RecordPatchInput } from '../../src/multitable/record-write-service'
-import { YjsSyncService } from '../../src/collab/yjs-sync-service'
+import { YjsSyncService, YjsDocHeldElsewhereError } from '../../src/collab/yjs-sync-service'
+import { MemoryYjsDocumentStore, createMemoryDocumentWorld } from '../helpers/yjs-memory-document-store'
 
-function createMockPersistenceWithCompaction() {
-  return {
-    loadDoc: vi.fn().mockResolvedValue(null),
-    storeUpdate: vi.fn().mockResolvedValue(undefined),
-    storeSnapshot: vi.fn().mockResolvedValue(undefined),
-    compactDoc: vi.fn().mockResolvedValue(undefined),
-  }
+const recordId = 'record'
+function fixture(incarnation: string | null = null) {
+  const world = createMemoryDocumentWorld([[recordId, { data: { field: 'authoritative' }, version: 1, incarnation }]])
+  const store = new MemoryYjsDocumentStore(world)
+  const service = new YjsSyncService(store)
+  return { world, store, service }
 }
 
 function createTransactionalMockDb() {
@@ -47,7 +46,7 @@ function createTransactionalMockDb() {
 
   return {
     transaction: vi.fn(() => ({
-      execute: vi.fn(async (callback: (trx: typeof trx) => Promise<void>) => callback(trx)),
+      execute: vi.fn(async (callback: (client: typeof trx) => Promise<void>) => callback(trx)),
     })),
     _trx: trx,
     _snapshotChain: snapshotChain,
@@ -56,192 +55,240 @@ function createTransactionalMockDb() {
 }
 
 describe('Yjs persistence hardening', () => {
-  it.each([null, 'replacement'])('recovers from a failed first ID-only lookup with live incarnation %s', async incarnation => {
-    const recordId = 'cold'
-    const owner = { recordId, incarnation }
-    const persistence = {
-      ...createMockPersistenceWithCompaction(),
-      getRecordIncarnation: vi.fn(async () => owner),
-      getRecordIncarnations: vi.fn(async () => [owner]).mockRejectedValueOnce(new Error('temporary owner lookup failure')),
-      purgeRecords: vi.fn(async () => {}),
-    }
-    const service = new YjsSyncService(persistence as unknown as YjsPersistenceAdapter)
+  it.each([null, 'old'])('a cold ID-only invalidation does nothing and reopening after rotation cannot publish the old bytes (%s)', async incarnation => {
+    const { world, service, store } = fixture(incarnation)
+    const writer = new YjsSyncService(new MemoryYjsDocumentStore(world))
     try {
-      await expect(service.invalidateDocs([recordId])).rejects.toThrow('temporary owner lookup failure')
+      const old = await writer.getOrCreateDoc(recordId)
+      old.getMap('fields').set('onlyInOldSnapshot', 'old bytes')
+      await vi.waitFor(() => expect(writer.writeMark(recordId)?.ackedSeq).toBe(2))
+      expect(await writer.releaseDoc(recordId)).toBe('released')
+      const saved = world.snapshots.get(recordId)!
+      const inspect = vi.spyOn(store, 'inspect')
+      const before = [...world.log]
+      const heartbeats = [...world.heartbeatLog]
+      await service.invalidateDocs([recordId])
+      expect(world.log).toEqual(before)
+      expect(world.heartbeatLog).toEqual(heartbeats)
+      expect(world.snapshots.get(recordId)).toBe(saved)
+      expect(service.getDoc(recordId)).toBeUndefined()
+      // Same business version and a decodable prior snapshot; only the physical identity changes.
+      world.records.set(recordId, { data: { field: 'new value' }, version: 1, incarnation: 'successor' })
+      const fresh = await service.getOrCreateDoc(recordId)
+      expect(inspect).toHaveBeenCalled()
+      expect(getYjsRecordOwner(fresh)).toEqual({ recordId, incarnation: 'successor', epoch: service.generationOf(recordId), claim: world.control.get(recordId)!.claim, openedVersion: 1 })
+      expect(fresh.getMap('fields').toJSON()).toEqual({ field: 'new value' })
+    } finally { await writer.destroy(); await service.destroy() }
+  })
+
+  it('the authoritative cleanup carries the captured identities and cannot treat an unknown one as legacy NULL', async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [{ id: recordId }] }).mockResolvedValue({ rows: [] })
+    const uuid = '11111111-1111-4111-8111-111111111111'
+    await expect(retireYjsRecordDocuments(query, [{ recordId, incarnation: undefined as never }])).rejects.toThrow('Record identity is unavailable')
+    expect(query).not.toHaveBeenCalled()
+    await retireYjsRecordDocuments(query, [{ recordId, incarnation: null }, { recordId: 'second', incarnation: uuid }])
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(query.mock.calls[0][1]).toEqual([[recordId, 'second'], [null, uuid]])
+    expect(query.mock.calls[0][0]).toContain('meta_records.yjs_incarnation IS NOT DISTINCT FROM target.incarnation')
+    expect(query.mock.calls[0][0]).toContain('DELETE FROM meta_record_yjs_states WHERE record_id IN (SELECT id FROM retired)')
+    expect(query.mock.calls[1]).toEqual(['DELETE FROM meta_record_yjs_updates WHERE record_id = ANY($1::text[])', [[recordId]]])
+  })
+
+  it('cold targeted notices cannot retire a foreign lease, including repeated notices for the original target', async () => {
+    const { world, service } = fixture('successor')
+    const remote = new YjsSyncService(new MemoryYjsDocumentStore(world))
+    try {
+      const doc = await remote.getOrCreateDoc(recordId)
+      doc.getMap('fields').set('increment', 'new edit')
+      await vi.waitFor(() => expect(remote.writeMark(recordId)?.ackedSeq).toBe(2))
+      const control = { ...world.control.get(recordId) }
+      const snapshot = world.snapshots.get(recordId)
+      const updates = [...world.updates]
+      const log = [...world.log]
+      for (const incarnation of ['old', 'successor', 'old']) {
+        await service.invalidateDocs([recordId], [{ recordId, incarnation }])
+      }
+      expect(world.log).toEqual(log)
+      expect(world.control.get(recordId)).toEqual(control)
+      expect(world.snapshots.get(recordId)).toBe(snapshot)
+      expect(world.updates).toEqual(updates)
+      expect(remote.getDoc(recordId)).toBe(doc)
+      expect(service.getDoc(recordId)).toBeUndefined()
+    } finally { await remote.destroy(); await service.destroy() }
+  })
+
+  it.each([null, 'unknown'] as const)('a scoped notification cancels only a matching pending bridge write (%s)', async marker => {
+    const { service } = fixture()
+    const doc = new Y.Doc()
+    if (marker === null) bindYjsRecord(doc, { recordId, incarnation: null })
+    const bridge = new YjsRecordBridge(service, { patchRecords: vi.fn() } as never, async () => null)
+    try {
+      bridge.observe(recordId, doc)
+      doc.getMap('fields').set('edited', 'typed')
+      expect(bridge.getMetrics().pendingWriteCount).toBe(1)
+      bridge.cancelPending([recordId], [{ recordId, incarnation: 'prior' }])
+      expect(bridge.getMetrics().pendingWriteCount).toBe(1)
+      bridge.cancelPending([recordId], [{ recordId, incarnation: null }])
+      expect(bridge.getMetrics().pendingWriteCount).toBe(marker === null ? 0 : 1)
+    } finally { bridge.destroy(); doc.destroy(); await service.destroy() }
+  })
+
+  it.each([null, 'replacement'])('refuses an unreadable identity and retries against the live target %s', async incarnation => {
+    const { store, service, world } = fixture(incarnation)
+    try {
+      vi.spyOn(store, 'inspect').mockRejectedValueOnce(new Error('temporary owner lookup failure'))
+      await expect(service.getOrCreateDoc(recordId)).rejects.toThrow()
+      expect(service.getDoc(recordId)).toBeUndefined()
       const [a, b] = await Promise.all([service.getOrCreateDoc(recordId), service.getOrCreateDoc(recordId)])
       expect(a).toBe(b)
-      expect(persistence.getRecordIncarnations).toHaveBeenCalledTimes(2)
-      if (incarnation === null) expect(persistence.purgeRecords).toHaveBeenCalledWith([recordId], [owner])
-      else expect(persistence.purgeRecords).not.toHaveBeenCalled()
-    } finally {
-      await service.destroy()
-    }
+      expect(getYjsRecordOwner(a)).toEqual({ recordId, incarnation, epoch: service.generationOf(recordId), claim: world.control.get(recordId)!.claim, openedVersion: 1 })
+      expect(a.getMap('fields').toJSON()).toEqual({ field: 'authoritative' })
+      expect(world.updates).toEqual([])
+    } finally { await service.destroy() }
   })
 
-  it('a delayed old invalidation cannot displace an outstanding purge for the current REST commit', async () => {
-    const recordId = 'late-rest'
-    const live = { recordId, incarnation: 'replacement' }
-    const old = { recordId, incarnation: null }
-    const persistence = {
-      ...createMockPersistenceWithCompaction(),
-      getRecordIncarnation: vi.fn(async () => live),
-      getRecordIncarnations: vi.fn(async () => [live]),
-      purgeRecords: vi.fn().mockRejectedValueOnce(new Error('temporary purge failure')),
-    }
-    const service = new YjsSyncService(persistence as unknown as YjsPersistenceAdapter)
+  it('an unbound legacy control row with a live owner cannot be taken over by a second instance', async () => {
+    const { service, world } = fixture('physical')
+    const second = new YjsSyncService(new MemoryYjsDocumentStore(world))
     try {
-      await expect(service.invalidateDocs([recordId], [live])).rejects.toThrow('temporary purge failure')
-      await service.invalidateDocs([recordId], [old])
-      expect(getYjsRecordOwner(await service.getOrCreateDoc(recordId))).toEqual(live)
-      expect(persistence.purgeRecords.mock.calls).toEqual([
-        [[recordId], [live]], [[recordId], [old]], [[recordId], [live]],
-      ])
-      expect(persistence.getRecordIncarnations).not.toHaveBeenCalled()
-    } finally {
-      await service.destroy()
-    }
-  })
-  it.each([false, true])('a failed purge keeps its original row identity across retries (cached=%s)', async (cached) => {
-    const recordId = 'same-id'
-    let live = { recordId, incarnation: 'before' }
-    const source = new Y.Doc()
-    let state: Uint8Array | null = null
-    const purge = vi.fn(async (_ids: string[], owners: { incarnation: string }[]) => {
-      if (owners.some(owner => owner.incarnation === live.incarnation)) state = null
-    })
-    const persistence = {
-      ...createMockPersistenceWithCompaction(),
-      getRecordIncarnation: vi.fn(async () => live),
-      getRecordIncarnations: vi.fn(async () => [live]),
-      loadDoc: vi.fn(async () => state),
-      purgeRecords: purge,
-    }
-    const service = new YjsSyncService(persistence as unknown as YjsPersistenceAdapter)
-    try {
-      if (cached) await service.getOrCreateDoc(recordId)
-      purge.mockRejectedValueOnce(new Error('synthetic outage'))
-      await expect(service.invalidateDocs([recordId])).rejects.toThrow('synthetic outage')
-      live = { recordId, incarnation: 'after' }
-      source.getText('field').insert(0, 'replacement')
-      state = Y.encodeStateAsUpdate(source)
       const doc = await service.getOrCreateDoc(recordId)
-      expect(doc.getText('field').toString()).toBe('replacement')
-      expect(purge.mock.calls).toEqual([
-        [[recordId], [{ recordId, incarnation: 'before' }]],
-        [[recordId], [{ recordId, incarnation: 'before' }]],
-      ])
-      expect(persistence.getRecordIncarnations).toHaveBeenCalledTimes(cached ? 0 : 1)
-    } finally {
-      await service.destroy()
-      source.destroy()
-    }
+      const control = world.control.get(recordId)!
+      delete control.incarnation
+      const snapshot = world.snapshots.get(recordId)
+      await expect(second.getOrCreateDoc(recordId)).rejects.toBeInstanceOf(YjsDocHeldElsewhereError)
+      expect(second.getDoc(recordId)).toBeUndefined()
+      expect(service.getDoc(recordId)).toBe(doc)
+      expect(world.control.get(recordId)).toBe(control)
+      expect(world.snapshots.get(recordId)).toBe(snapshot)
+      expect(world.updates).toEqual([])
+    } finally { await second.destroy(); await service.destroy() }
   })
 
-  describe('YjsSyncService compaction path', () => {
-    let persistence: ReturnType<typeof createMockPersistenceWithCompaction>
-    let service: YjsSyncService
-
-    beforeEach(() => {
-      persistence = createMockPersistenceWithCompaction()
-      service = new YjsSyncService(persistence as any)
-    })
-
-    afterEach(async () => {
-      await service.destroy()
-    })
-
-    it('releaseDoc prefers compactDoc over storeSnapshot', async () => {
-      await service.getOrCreateDoc('rec_compact_release')
-
-      await service.releaseDoc('rec_compact_release')
-
-      expect(persistence.compactDoc).toHaveBeenCalledWith('rec_compact_release', expect.any(Y.Doc))
-      expect(persistence.storeSnapshot).not.toHaveBeenCalled()
-    })
-
-    it('cleanupIdleDocs compacts idle docs before eviction', async () => {
-      await service.getOrCreateDoc('rec_compact_idle')
-
-      const originalNow = Date.now
-      Date.now = () => originalNow() + 120_000
-      try {
-        await service.cleanupIdleDocs(60_000)
-      } finally {
-        Date.now = originalNow
-      }
-
-      expect(persistence.compactDoc).toHaveBeenCalledWith('rec_compact_idle', expect.any(Y.Doc))
-      expect(service.size).toBe(0)
-    })
+  it('retries the same unpublished claim after a transient identity read without replacing a verified snapshot', async () => {
+    const { service, store, world } = fixture('original')
+    try {
+      const first = await service.getOrCreateDoc(recordId)
+      first.getMap('fields').set('saved', ['snapshot witness'])
+      await vi.waitFor(() => expect(service.writeMark(recordId)?.ackedSeq).toBe(2))
+      expect(await service.releaseDoc(recordId)).toBe('released')
+      const baseline = world.snapshots.get(recordId)
+      const open = vi.spyOn(store, 'open')
+      vi.spyOn(store, 'inspect').mockRejectedValueOnce(new Error('unavailable'))
+      await expect(service.getOrCreateDoc(recordId)).rejects.toThrow()
+      expect(service.getDoc(recordId)).toBeUndefined()
+      const retry = await service.getOrCreateDoc(recordId)
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(world.snapshots.get(recordId)).toBe(baseline)
+      expect(retry.getMap('fields').get('saved')).toEqual(['snapshot witness'])
+    } finally { await service.destroy() }
   })
 
-  it('evicts only the retired worker copy and reopens a reused id from the new record', async () => {
-    const recordId = 'test-record'
-    let live: { recordId: string; incarnation: string | null } | null = { recordId, incarnation: null }
-    const persistence = {
-      ...createMockPersistenceWithCompaction(),
-      getRecordIncarnation: vi.fn(async () => live),
-      purgeRecords: vi.fn(),
-    }
-    const service = new YjsSyncService(persistence as unknown as YjsPersistenceAdapter)
+  it('eventually releases an unpublished claim after the requester has gone', async () => {
+    const { service, store, world } = fixture('original')
+    try {
+      vi.spyOn(store, 'inspect').mockRejectedValueOnce(new Error('temporary read failure'))
+      await expect(service.getOrCreateDoc(recordId)).rejects.toThrow()
+      const before = world.control.get(recordId)!.epoch
+      expect(service.getDoc(recordId)).toBeUndefined()
+      await service.cleanupIdleDocs(-1)
+      await service.cleanupIdleDocs(-1)
+      expect(service.getDoc(recordId)).toBeUndefined()
+      expect(world.control.get(recordId)).toMatchObject({ epoch: before, owner: null })
+      expect(world.updates).toEqual([])
+    } finally { await service.destroy() }
+  })
+
+  it.each([null, 'old'])('a failed retirement remains scoped to its original claim and a delayed target leaves the successor intact (%s)', async incarnation => {
+    const { store, service, world } = fixture(incarnation)
+    const second = new YjsSyncService(new MemoryYjsDocumentStore(world))
+    try {
+      const old = await service.getOrCreateDoc(recordId)
+      const oldOwner = getYjsRecordOwner(old)!
+      const invalidate = vi.spyOn(store, 'invalidate').mockRejectedValueOnce(new Error('synthetic outage'))
+      await expect(service.invalidateDocs([recordId], [oldOwner])).rejects.toThrow('synthetic outage')
+      expect(service.getMetrics().quarantinedCount).toBe(1)
+      world.records.set(recordId, { data: { field: 'replacement' }, version: 1, incarnation: 'new' })
+      const fresh = await second.getOrCreateDoc(recordId)
+      fresh.getMap('fields').set('extra', 9)
+      await vi.waitFor(() => expect(world.updates).toHaveLength(1))
+      const snapshot = world.snapshots.get(recordId)
+      const updates = [...world.updates]
+      await second.invalidateDocs([recordId], [oldOwner])
+      await service.heartbeat()
+      expect(invalidate).toHaveBeenCalledTimes(2)
+      expect(invalidate.mock.calls[0][0]).toEqual(invalidate.mock.calls[1][0])
+      expect(second.getDoc(recordId)).toBe(fresh)
+      expect(world.snapshots.get(recordId)).toBe(snapshot)
+      expect(world.updates).toEqual(updates)
+      await expect(service.getOrCreateDoc(recordId)).rejects.toBeInstanceOf(YjsDocHeldElsewhereError)
+      expect(service.getDoc(recordId)).toBeUndefined()
+      await expect(second.releaseDoc(recordId)).resolves.toBe('released')
+      expect((await service.getOrCreateDoc(recordId)).getMap('fields').toJSON()).toEqual({ field: 'replacement', extra: 9 })
+    } finally { await second.destroy(); await service.destroy() }
+  })
+
+  it('a known retired document cannot displace the replacement even at the same record version', async () => {
+    const { world, service, store } = fixture()
+    const successorService = new YjsSyncService(new MemoryYjsDocumentStore(world))
     const retired = vi.fn()
     service.setRetiredListener(retired)
     try {
-      const first = await service.getOrCreateDoc(recordId)
-      const owner = getYjsRecordOwner(first)
-      expect(owner).toEqual({ recordId, incarnation: null })
-      first.getText('field').insert(0, 'old')
-      expect(persistence.storeUpdate).toHaveBeenCalledWith(recordId, expect.any(Uint8Array), owner)
-      live = null
+      const old = await service.getOrCreateDoc(recordId)
+      expect(getYjsRecordOwner(old)).toEqual({ recordId, incarnation: null, epoch: service.generationOf(recordId), claim: world.control.get(recordId)!.claim, openedVersion: 1 })
+      old.getText('old-value').insert(0, 'identifiable retired content')
+      await vi.waitFor(() => expect(world.updates).toHaveLength(1))
+      world.records.delete(recordId)
       await expect(service.getOrCreateDoc(recordId)).rejects.toThrow('Record document is not available')
-      expect(retired).toHaveBeenCalledTimes(1)
-      expect(retired).toHaveBeenCalledWith(recordId)
+      expect(retired.mock.calls).toEqual([[recordId]])
       expect(service.getDoc(recordId)).toBeUndefined()
-      expect(persistence.purgeRecords).not.toHaveBeenCalled()
-      live = { recordId, incarnation: 'new-row' }
-      const replacement = await service.getOrCreateDoc(recordId)
-      expect(replacement.getText('field').toString()).toBe('')
-      expect(getYjsRecordOwner(replacement)).toEqual(live)
-      expect(await service.isCurrentDocument(recordId, first)).toBe(false)
-      expect(service.getDoc(recordId)).toBe(replacement)
-      // A disconnected, stale worker learns about deletion from its final snapshot transaction.
-      persistence.compactDoc.mockRejectedValueOnce(new YjsRecordRetiredError())
-      await service.releaseDoc(recordId)
-      expect(retired).toHaveBeenCalledTimes(2)
-      expect(persistence.purgeRecords).not.toHaveBeenCalled()
-    } finally {
-      await service.destroy()
-    }
+      world.records.set(recordId, { data: { field: 'replacement' }, version: 1, incarnation: 'new' })
+      const fresh = await service.getOrCreateDoc(recordId)
+      expect(getYjsRecordOwner(fresh)).toEqual({ recordId, incarnation: 'new', epoch: service.generationOf(recordId), claim: world.control.get(recordId)!.claim, openedVersion: 1 })
+      expect(await service.isCurrentDocument(recordId, old)).toBe(false)
+      expect(service.getDoc(recordId)).toBe(fresh)
+      expect(fresh.getMap('fields').toJSON()).toEqual({ field: 'replacement' })
+      expect(fresh.getText('old-value').toString()).toBe('')
+      world.records.set(recordId, { data: { field: 'third target' }, version: 1, incarnation: 'successor' })
+      const successor = await successorService.getOrCreateDoc(recordId)
+      successor.getText('pending').insert(0, 'successor update')
+      await vi.waitFor(() => expect(successorService.writeMark(recordId)?.ackedSeq).toBe(2))
+      expect(world.updates).toHaveLength(1)
+      const snapshot = structuredClone(world.snapshots.get(recordId))
+      const updates = structuredClone(world.updates)
+      const logStart = world.log.length
+      const invalidation = vi.spyOn(store, 'invalidate')
+      const claim = structuredClone(world.control.get(recordId))
+      const release = vi.spyOn(store, 'release')
+      expect(await service.releaseDoc(recordId)).toBe('kept')
+      expect(await release.mock.results[0].value).toBe('stale')
+      expect(world.control.get(recordId)).toEqual(claim)
+      expect(successorService.getDoc(recordId)).toBe(successor)
+      expect(retired.mock.calls).toEqual([[recordId], [recordId]])
+      expect(world.snapshots.get(recordId)).toEqual(snapshot)
+      expect(world.updates).toEqual(updates)
+      expect(world.log.slice(logStart)).toEqual([`release:${recordId}`, `invalidate:${recordId}`])
+      expect(invalidation.mock.calls).toHaveLength(1)
+      expect(invalidation.mock.calls[0][0]).toMatchObject({ recordId, epoch: getYjsRecordOwner(fresh)!.epoch, claim: getYjsRecordOwner(fresh)!.claim })
+    } finally { await successorService.destroy(); await service.destroy() }
   })
 
-  it('binds a queued record patch to the observed document inside the business write transaction', async () => {
-    const doc = new Y.Doc()
-    const recordId = 'record-with-reused-id'
-    const owner = { recordId, incarnation: 'run-1' }
-    bindYjsRecord(doc, owner)
-    const captured: RecordPatchInput[] = []
-    const writer = { patchRecords: async (input: RecordPatchInput) => {
-      captured.push(input)
-      return { updated: [] }
-    } }
-    const originalGuard = vi.fn(async () => undefined)
-    const bridge = new YjsRecordBridge({} as never, writer as never,
-      async () => ({ preWriteGuard: originalGuard }) as unknown as RecordPatchInput,
-      { mergeWindowMs: 1, maxDelayMs: 10 })
+  it.each(['release', 'idle'])('compacts the held document before eviction by %s', async mode => {
+    const { store, world, service } = fixture()
     try {
-      bridge.observe(recordId, doc)
-      doc.getMap('fields').set('field', 'queued')
-      await vi.waitFor(() => expect(captured).toHaveLength(1))
-      const check = captured[0].preWriteGuard!
-      const gone = vi.fn(async () => ({ rows: [] }))
-      await expect(check(gone)).rejects.toBeInstanceOf(YjsRecordRetiredError)
-      expect(gone).toHaveBeenCalledWith(expect.stringContaining('FOR KEY SHARE'), [recordId, owner.incarnation])
-      await expect(check(async () => ({ rows: [{}] }))).resolves.toBeUndefined()
-      expect(originalGuard).toHaveBeenCalledTimes(2)
-    } finally {
-      bridge.destroy()
-      doc.destroy()
-    }
+      const doc = await service.getOrCreateDoc(recordId)
+      doc.getMap('fields').set('field', 'saved')
+      await vi.waitFor(() => expect(world.updates).toHaveLength(1))
+      await vi.waitFor(() => expect(service.writeMark(recordId)?.ackedSeq).toBe(2))
+      await service.recordWritten(recordId, service.writeMark(recordId)!, 1)
+      const release = vi.spyOn(store, 'release')
+      if (mode === 'release') expect(await service.releaseDoc(recordId)).toBe('released')
+      else await service.cleanupIdleDocs(-1)
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(world.updates).toHaveLength(0)
+      expect(service.getDoc(recordId)).toBeUndefined()
+      const restored = await service.getOrCreateDoc(recordId)
+      expect(restored.getMap('fields').get('field')).toBe('saved')
+    } finally { await service.destroy() }
   })
 
   describe('YjsPersistenceAdapter compaction + recovery', () => {
@@ -304,34 +351,27 @@ describe('Yjs persistence hardening', () => {
       }
     })
 
-    it('loadDoc recovers from updates-only persistence when snapshot is missing', async () => {
-      const baseDoc = new Y.Doc()
-      baseDoc.getText('body').insert(0, 'recovered-from-updates')
-      const updatesOnly = Y.encodeStateAsUpdate(baseDoc)
-      baseDoc.destroy()
-
-      const selectChain = {
-        select: vi.fn().mockReturnThis(),
-        where: vi.fn().mockReturnThis(),
-        orderBy: vi.fn().mockReturnThis(),
-        executeTakeFirst: vi.fn().mockResolvedValue(null),
-        execute: vi.fn().mockResolvedValue([
-          { update_data: Buffer.from(updatesOnly) },
-        ]),
+    it('rebuilds from the authoritative record when the only old bytes are an incremental update', async () => {
+      const { world, service } = fixture()
+      const historical = new Y.Doc()
+      const witness = new Y.Doc()
+      try {
+        historical.getText('body').insert(0, 'recovered-from-updates')
+        const update = Y.encodeStateAsUpdate(historical)
+        Y.applyUpdate(witness, update)
+        expect(witness.getText('body').toString()).toBe('recovered-from-updates')
+        world.updates.push({ recordId, update, epoch: null, seq: null, writtenAt: world.now() })
+        expect(world.snapshots.has(recordId)).toBe(false)
+        const opened = await service.getOrCreateDoc(recordId)
+        expect(opened.getMap('fields').toJSON()).toEqual({ field: 'authoritative' })
+        expect(opened.getText('body').toString()).toBe('')
+        expect(world.snapshots.has(recordId)).toBe(true)
+        expect(world.updates).toEqual([])
+      } finally {
+        witness.destroy()
+        historical.destroy()
+        await service.destroy()
       }
-
-      const mockDb = {
-        selectFrom: vi.fn(() => selectChain),
-      }
-
-      const adapter = new YjsPersistenceAdapter(mockDb as any)
-      const result = await adapter.loadDoc('rec_updates_only')
-
-      expect(result).not.toBeNull()
-      const recovered = new Y.Doc()
-      Y.applyUpdate(recovered, result!)
-      expect(recovered.getText('body').toString()).toBe('recovered-from-updates')
-      recovered.destroy()
     })
   })
 })

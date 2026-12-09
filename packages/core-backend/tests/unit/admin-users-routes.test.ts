@@ -1,5 +1,14 @@
 import type { Request, Response } from 'express'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { declarationFault, declarationsCameFirst, declarationTimeouts, expectedDeclaration, lockWaitRanOut, expectedExclusiveDeclaration, recordingTransactionClient, type RecordedDeclaration } from '../helpers/user-access-declaration'
+import { UserAccessDeadlineError } from '../../src/auth/user-access-lock'
+import { UserAccessOutcomeUnknownError } from '../../src/auth/user-access-transaction'
+import { runWithRequestContext } from '../../src/context/request-context'
+
+// Every user access declaration the fake transaction clients of this file answered.
+const declared: RecordedDeclaration[] = []
+// The statements of each fake transaction, in order; a statement issued on the pool is in none of them.
+const transactionStatements: string[][] = []
 import { StrictCredentialChainError } from '../../src/auth/strict-credential-chain'
 import { StrictLoginGrantError } from '../../src/auth/strict-login-grant-store'
 
@@ -17,6 +26,7 @@ const pgMocks = vi.hoisted(() => ({
   statements: [] as string[],
   /** The query function transaction() hands its client (the bump-answering wrapper below). */
   clientQuery: undefined as unknown as (sql: string, params?: unknown[]) => Promise<unknown>,
+  commit: vi.fn(),
 }))
 
 const rbacMocks = vi.hoisted(() => ({
@@ -179,8 +189,14 @@ vi.mock('../../src/db/pg', () => {
     // user_orgs atomicity requirement, §3.3). The handler's client.query is backed by the SAME
     // pgMocks.query mock so every existing test's call-order/count scripting (mockResolvedValueOnce
     // chains) is unaffected — transaction() is transparent here, not a second mock surface.
-    transaction: vi.fn(async (handler: (client: { query: typeof query }) => Promise<unknown>) =>
-      handler({ query })),
+    // Both protocols on one fake client. The D21 version bump
+    // is answered inline by `query` above; the user access declaration of a transaction is
+    // answered and recorded apart from the positional queue, around that same `query`.
+    transaction: vi.fn(async (handler: (client: { query: typeof query }) => Promise<unknown>) => {
+      const result = await handler({ query: recordingTransactionClient(query, declared, transactionStatements) })
+      await pgMocks.commit()
+      return result
+    }),
   }
 })
 
@@ -475,6 +491,10 @@ describe('admin-users routes', () => {
       id: 'admin-1',
       role: 'user',
     }
+    declared.length = 0
+    transactionStatements.length = 0
+    declarationTimeouts.length = 0
+    declarationFault.error = null
     state.authenticatedTenantId = undefined
     pgMocks.query.mockReset()
     pgMocks.statements.length = 0
@@ -1067,6 +1087,9 @@ describe('admin-users routes', () => {
       expect.stringContaining('UPDATE users'),
       ['Alpha', null, null, null, null, null, 'user-1', true, '13800138000'],
     )
+    // The user whose row the transaction locks and writes is declared before its first other statement.
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedExclusiveDeclaration(['user-1']))
+    expect(declarationsCameFirst(declared)).toBe(true)
     expect((response.body as Record<string, any>).data.user).toMatchObject({
       id: 'user-1',
       mobile: null,
@@ -1954,8 +1977,10 @@ describe('admin-users routes', () => {
       plan: expect.objectContaining({
         intent: 'SET_ADMISSION',
         roleIds: [],
-        userIds: ['admin-1', 'user-1'],
-        admissionUserIds: ['admin-1', 'user-1'],
+        // The written user is the target; the operator is named only as a witness.
+        userIds: ['user-1'],
+        admissionUserIds: ['user-1'],
+        witness: { userIds: ['admin-1', 'user-1'], admissionUserIds: ['admin-1', 'user-1'] },
       }),
     }))
     expect(auditMocks.auditLog).toHaveBeenCalledWith(expect.objectContaining({
@@ -2132,8 +2157,9 @@ describe('admin-users routes', () => {
       plan: expect.objectContaining({
         intent: 'SET_ADMISSION',
         roleIds: [],
-        userIds: ['admin-1', 'user-1', 'user-2'],
-        admissionUserIds: ['admin-1', 'user-1', 'user-2'],
+        userIds: ['user-1', 'user-2'],
+        admissionUserIds: ['user-1', 'user-2'],
+        witness: { userIds: ['admin-1', 'user-1', 'user-2'], admissionUserIds: ['admin-1', 'user-1', 'user-2'] },
       }),
     }))
     expect(namespaceAdmissionMocks.writeUserNamespaceAdmission).toHaveBeenNthCalledWith(2, expect.objectContaining({
@@ -2147,8 +2173,9 @@ describe('admin-users routes', () => {
       plan: expect.objectContaining({
         intent: 'SET_ADMISSION',
         roleIds: [],
-        userIds: ['admin-1', 'user-1', 'user-2'],
-        admissionUserIds: ['admin-1', 'user-1', 'user-2'],
+        userIds: ['user-1', 'user-2'],
+        admissionUserIds: ['user-1', 'user-2'],
+        witness: { userIds: ['admin-1', 'user-1', 'user-2'], admissionUserIds: ['admin-1', 'user-1', 'user-2'] },
       }),
     }))
     expect(rbacMocks.invalidateUserPerms).toHaveBeenCalledWith('user-1')
@@ -2304,8 +2331,9 @@ describe('admin-users routes', () => {
       plan: expect.objectContaining({
         intent: 'SET_ADMISSION',
         roleIds: ['crm_admin'],
-        userIds: ['crm-admin-1', 'user-1'],
-        admissionUserIds: ['crm-admin-1', 'user-1'],
+        userIds: ['user-1'],
+        admissionUserIds: ['user-1'],
+        witness: { userIds: ['crm-admin-1', 'user-1'], admissionUserIds: ['crm-admin-1', 'user-1'] },
       }),
     }))
     expect((response.body as { data: { namespaceAdmissions: Array<{ namespace: string }> } }).data.namespaceAdmissions).toEqual([
@@ -2615,6 +2643,11 @@ describe('admin-users routes', () => {
         delegableNamespaces: ['crm'],
       }),
     }))
+    // The subject, which the transaction writes, is declared exclusive and the acting delegate,
+    // which it only reads, shared: before the role share, the admission locks and the user rows.
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedDeclaration({ exclusive: ['user-1'], shared: ['crm-admin-1'] }))
+    expect(expectedDeclaration({ exclusive: ['user-1'], shared: ['crm-admin-1'] })).not.toEqual(expectedExclusiveDeclaration(['user-1', 'crm-admin-1']))
+    expect(declarationsCameFirst(declared)).toBe(true)
   })
 
   it('assigns delegated role when the target user is inside a delegated member group scope', async () => {
@@ -3415,6 +3448,9 @@ describe('admin-users routes', () => {
     })
 
     expect(response.statusCode).toBe(200)
+    // Every user the transaction locks is declared before its first other statement.
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedExclusiveDeclaration(['user-1']))
+    expect(declarationsCameFirst(declared)).toBe(true)
     expect((response.body as Record<string, any>).data.grant).toMatchObject({
       exists: true,
       enabled: true,
@@ -3546,6 +3582,9 @@ describe('admin-users routes', () => {
     })
 
     expect(response.statusCode).toBe(200)
+    // Every user the transaction locks is declared before its first other statement.
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedExclusiveDeclaration(['user-1', 'user-2']))
+    expect(declarationsCameFirst(declared)).toBe(true)
     expect((response.body as Record<string, any>).data).toMatchObject({
       enabled: false,
       updatedCount: 2,
@@ -4577,6 +4616,64 @@ describe('admin-users routes', () => {
     expect((response.body as Record<string, any>).error.code).toBe('UNAUTHENTICATED')
   })
 
+  it.each([
+    ['status change', 'patch', '/api/admin/users/:userId/status', { isActive: false }],
+    ['password reset', 'post', '/api/admin/users/:userId/reset-password', { password: 'TempPass9A' }],
+    ['grant switch', 'patch', '/api/admin/users/:userId/dingtalk-grant', { enabled: false }],
+    ['bulk grant switch', 'post', '/api/admin/users/dingtalk-grants/bulk', { enabled: false, userIds: ['user-1'] }],
+    ['profile update that locks the user row', 'patch', '/api/admin/users/:userId/profile', { mobile: '13900139000', expectedMobile: '13800138000' }],
+    ['delegated role assignment', 'post', '/api/admin/role-delegation/users/:userId/roles/:action(assign|unassign)', { roleId: 'crm_operator' }, { action: 'assign' }],
+    ['delegated role removal', 'post', '/api/admin/role-delegation/users/:userId/roles/:action(assign|unassign)', { roleId: 'crm_operator' }, { action: 'unassign' }],
+  ] as const)('%s: a wait for the account that runs out is a retryable busy answer and nothing is written', async (_what, method, route, body, more?: Record<string, string>) => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    pgMocks.query.mockResolvedValue({ rows: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, mobile: '13800138000', employeeNo: null, department: null, position: null, hireDate: null }] })
+    declarationFault.error = lockWaitRanOut()
+
+    const response = await invokeRoute(method, route, { params: { userId: 'user-1', ...(more ?? {}) }, body })
+
+    expect(response.statusCode).toBe(409)
+    expect(response.body).toEqual({ ok: false, error: { code: 'USER_ACCESS_BUSY', message: 'The account is busy; retry this change.', details: { retryable: true } } })
+    expect(declarationFault.error).toBeNull()
+    const issued = pgMocks.query.mock.calls.map(([sql]) => String(sql))
+    expect(issued.filter((sql) => /^\s*(UPDATE|INSERT|DELETE)\b/i.test(sql))).toEqual([])
+    expect(issued.filter((sql) => /FOR UPDATE|FOR SHARE|pg_advisory/.test(sql))).toEqual([])
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+  })
+
+  it('the write budget counts from the arrival of the request: what is left bounds the declaration, and a request that arrived too long ago writes nothing', async () => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    pgMocks.query.mockResolvedValue({ rows: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true }] })
+    // Four seconds of the five are gone before the handler runs.
+    await runWithRequestContext({ correlationId: 'arrived-earlier', receivedAt: Date.now() - 4000 }, () =>
+      invokeRoute('post', '/api/admin/users/:userId/reset-password', { params: { userId: 'user-1' }, body: { password: 'TempPass9A' } }))
+    expect(declarationTimeouts.length).toBeGreaterThan(0)
+    for (const { params } of declarationTimeouts) {
+      expect((params as number[])[0]).toBeGreaterThan(0)
+      expect((params as number[])[0]).toBeLessThanOrEqual(1000)
+    }
+
+    pgMocks.query.mockClear()
+    auditMocks.auditLog.mockClear()
+    const late = await runWithRequestContext({ correlationId: 'arrived-long-ago', receivedAt: Date.now() - 6000 }, () =>
+      invokeRoute('post', '/api/admin/users/:userId/reset-password', { params: { userId: 'user-1' }, body: { password: 'TempPass9A' } }))
+    expect(late.statusCode).toBe(409)
+    expect(late.body).toEqual({ ok: false, error: { code: 'USER_ACCESS_BUSY', message: 'The account is busy; retry this change.', details: { retryable: true } } })
+    const issued = pgMocks.query.mock.calls.map(([sql]) => String(sql))
+    expect(issued.filter((sql) => /^\s*(UPDATE|INSERT|DELETE)\b/i.test(sql))).toEqual([])
+    expect(issued.filter((sql) => /pg_advisory|FOR UPDATE/.test(sql))).toEqual([])
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+  })
+
+  it('the same database code on a later statement of the status transaction is not a busy answer', async () => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    pgMocks.query.mockRejectedValue(lockWaitRanOut())
+
+    const response = await invokeRoute('patch', '/api/admin/users/:userId/status', { params: { userId: 'user-1' }, body: { isActive: false } })
+
+    expect(response.statusCode).toBe(500)
+    expect((response.body as { error: { code: string } }).error.code).toBe('USER_STATUS_FAILED')
+  })
+
   it('updates user active status', async () => {
     rbacMocks.isAdmin
       .mockResolvedValueOnce(true)
@@ -4637,12 +4734,158 @@ describe('admin-users routes', () => {
     })
 
     expect(response.statusCode).toBe(200)
+    // Every user the transaction locks is declared before its first other statement.
+    // The status transaction declares the subject, which it writes, exclusive and the actor, which
+    // it only reads, shared; the watermark then commits in a transaction of its own, which declares
+    // the subject again.
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual([
+      ...expectedDeclaration({ exclusive: ['user-1'], shared: ['admin-1'] }),
+      ...expectedExclusiveDeclaration(['user-1']),
+    ])
+    // The two modes are different statements: the actor is not taken exclusive.
+    expect(expectedDeclaration({ exclusive: ['user-1'], shared: ['admin-1'] })).not.toEqual(expectedExclusiveDeclaration(['user-1', 'admin-1']))
+    // Both transactions of the request share one budget: every wait is bounded by what is left of it.
+    expect(declarationTimeouts).toHaveLength(4)
+    for (const { params } of declarationTimeouts) {
+      expect((params as number[])[0]).toBeGreaterThan(0)
+      expect((params as number[])[0]).toBeLessThanOrEqual(5000)
+    }
+    // Positions, counted in lock statements from the first bound: before 3 locks, after them, before 2 more, after them.
+    expect(declarationTimeouts.map(({ locksBefore }) => locksBefore - declarationTimeouts[0].locksBefore)).toEqual([0, 3, 3, 5])
+    expect(declarationsCameFirst(declared)).toBe(true)
     expect((response.body as Record<string, any>).data.user.is_active).toBe(false)
     expect(auditMocks.auditLog).toHaveBeenCalled()
     expect(pgMocks.query.mock.calls.some((call) =>
       String(call[0]).includes('UPDATE directory_deprovision_effects'))).toBe(true)
     expect(pgMocks.query.mock.calls.some((call) =>
       String(call[0]).includes('access_generation = COALESCE'))).toBe(true)
+  })
+
+  it('a disabled account whose watermark is not written is answered as not done, retryable, with what took effect', async () => {
+    rbacMocks.isAdmin.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    pgMocks.query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce(lockedUserResult('admin-1', 'admin'))
+      .mockResolvedValueOnce({ rows: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, activation_status: 'activated', access_generation: 0, is_admin: false, last_login_at: null, created_at: '2026-03-12T00:00:00.000Z', updated_at: '2026-03-12T00:00:00.000Z' }] })
+      .mockResolvedValueOnce({ rows: [{ role_id: 'admin' }] })
+      .mockResolvedValueOnce({ rows: [{ is_sign_in_admin: false }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ access_generation: 1 }] })
+      // The watermark write waits out its budget. The status change is already committed.
+      .mockRejectedValueOnce(new UserAccessDeadlineError())
+
+    const response = await invokeRoute('patch', '/api/admin/users/:userId/status', { params: { userId: 'user-1' }, body: { isActive: false } })
+
+    // Not the answer of a request that wrote nothing, and not a success.
+    expect(response.statusCode).toBe(409)
+    expect(response.body).toEqual({ ok: false, error: {
+      code: 'SESSION_REVOCATION_FAILED',
+      message: 'The change took effect, but existing sessions were not revoked; retry this change.',
+      details: { retryable: true, applied: { isActive: false }, existingSessionsRevoked: false },
+    } })
+    const issued = pgMocks.query.mock.calls.map(([sql]) => String(sql))
+    expect(issued.some((sql) => sql.includes('UPDATE users') && sql.includes('is_active'))).toBe(true)
+    expect(issued.filter((sql) => sql.includes('INSERT INTO user_session_revocations'))).toHaveLength(1)
+    // The audit entry of the change says that the sessions were not revoked.
+    expect(auditMocks.auditLog).toHaveBeenCalledTimes(1)
+    expect(auditMocks.auditLog.mock.calls[0][0].meta).toMatchObject({ after: { is_active: false }, revokedAfter: null, sessionRevocationFailed: true })
+  })
+
+  it('a replaced password whose watermark is not written is answered as not done and does not hand out the password', async () => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    bcryptMocks.hash.mockResolvedValue('hashed-temp-password')
+    pgMocks.query
+      .mockResolvedValueOnce({ rows: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, is_admin: false, last_login_at: null, created_at: '2026-03-12T00:00:00.000Z', updated_at: '2026-03-12T00:00:00.000Z' }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockRejectedValueOnce(Object.assign(new Error('relation "user_session_revocations" does not exist'), { code: '42P01' }))
+
+    const response = await invokeRoute('post', '/api/admin/users/:userId/reset-password', { params: { userId: 'user-1' }, body: { password: 'TempPass9A' } })
+
+    expect(response.statusCode).toBe(409)
+    expect(response.body).toEqual({ ok: false, error: {
+      code: 'SESSION_REVOCATION_FAILED',
+      message: 'The change took effect, but existing sessions were not revoked; retry this change.',
+      details: { retryable: true, applied: { passwordReset: true }, existingSessionsRevoked: false },
+    } })
+    expect(JSON.stringify(response.body)).not.toContain('TempPass9A')
+    expect(auditMocks.auditLog).toHaveBeenCalledTimes(1)
+    expect(auditMocks.auditLog.mock.calls[0][0].meta).toMatchObject({ revokedAfter: null, sessionRevocationFailed: true })
+  })
+
+  it('a forced sign-out whose watermark is not written is answered as not done, with nothing in effect', async () => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    pgMocks.query
+      .mockResolvedValueOnce({ rows: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, is_admin: false, last_login_at: null, created_at: '2026-03-12T00:00:00.000Z', updated_at: '2026-03-12T00:00:00.000Z' }] })
+      .mockRejectedValueOnce(lockWaitRanOut())
+
+    const response = await invokeRoute('post', '/api/admin/users/:userId/revoke-sessions', { params: { userId: 'user-1' }, body: { reason: 'admin-force-logout' } })
+
+    expect(response.statusCode).toBe(409)
+    expect(response.body).toEqual({ ok: false, error: {
+      code: 'SESSION_REVOCATION_FAILED',
+      message: 'The change took effect, but existing sessions were not revoked; retry this change.',
+      details: { retryable: true, applied: {}, existingSessionsRevoked: false },
+    } })
+    expect(auditMocks.auditLog).toHaveBeenCalledTimes(1)
+    expect(auditMocks.auditLog.mock.calls[0][0].meta).toMatchObject({ revokedAfter: null, sessionRevocationFailed: true })
+  })
+
+  it('reports an unconfirmed password commit without advancing to the session watermark', async () => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    bcryptMocks.hash.mockResolvedValue('hashed-temp-password')
+    pgMocks.query
+      .mockResolvedValueOnce({ rows: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true }] })
+      .mockResolvedValueOnce({ rows: [] })
+    pgMocks.commit.mockClear().mockRejectedValueOnce(new UserAccessOutcomeUnknownError())
+
+    const response = await invokeRoute('post', '/api/admin/users/:userId/reset-password', { params: { userId: 'user-1' }, body: { password: 'TempPass9A' } })
+
+    expect(response.statusCode).toBe(503)
+    expect(response.body).toEqual({ ok: false, error: {
+      code: 'USER_ACCESS_OUTCOME_UNKNOWN',
+      message: 'The change may have taken effect; check the current state before trying again.',
+      details: { retryable: false },
+    } })
+    const statements = pgMocks.query.mock.calls.map(([sql]) => String(sql))
+    expect(statements.some((sql) => sql.includes('SET password_hash'))).toBe(true)
+    expect(statements.some((sql) => sql.includes('INSERT INTO user_session_revocations'))).toBe(false)
+    expect(pgMocks.commit).toHaveBeenCalledTimes(1)
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+  })
+
+  it('keeps a read failure out of the write-outcome contract', async () => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    pgMocks.query.mockRejectedValueOnce(new UserAccessOutcomeUnknownError())
+
+    const response = await invokeRoute('get', '/api/admin/users')
+
+    expect(response.statusCode).toBe(500)
+    expect(response.body).toEqual({ ok: false, error: { code: 'USER_LIST_FAILED', message: 'Failed to list users' } })
+  })
+
+  it('reports an unconfirmed session watermark without handing out a replacement password', async () => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    bcryptMocks.hash.mockResolvedValue('hashed-temp-password')
+    pgMocks.query
+      .mockResolvedValueOnce({ rows: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ revoked_after: '2026-11-24T00:00:00.000Z' }] })
+    pgMocks.commit.mockClear().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new UserAccessOutcomeUnknownError())
+
+    const response = await invokeRoute('post', '/api/admin/users/:userId/reset-password', { params: { userId: 'user-1' }, body: { password: 'TempPass9A' } })
+
+    expect(response.statusCode).toBe(503)
+    expect(response.body).toEqual({ ok: false, error: {
+      code: 'USER_ACCESS_OUTCOME_UNKNOWN',
+      message: 'The change may have taken effect; check the current state before trying again.',
+      details: { retryable: false, applied: { passwordReset: true } },
+    } })
+    expect(auditMocks.auditLog).toHaveBeenCalledTimes(1)
+    expect(auditMocks.auditLog.mock.calls[0][0].meta).toMatchObject({ revokedAfter: null, sessionRevocationOutcomeUnknown: true })
+    expect(auditMocks.auditLog.mock.calls[0][0].meta).not.toHaveProperty('sessionRevocationFailed')
+    expect(pgMocks.commit).toHaveBeenCalledTimes(2)
   })
 
   it('refuses to disable the last sign-in platform admin', async () => {
@@ -5620,6 +5863,8 @@ describe('admin-users routes', () => {
           updated_at: '2026-03-12T00:00:00.000Z',
         }],
       })
+      // The password write, then the watermark write: the watermark insert returns its row.
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
           revoked_after: '2026-03-12T00:02:00.000Z',
@@ -5628,7 +5873,6 @@ describe('admin-users routes', () => {
           reason: 'password-reset',
         }],
       })
-      .mockResolvedValueOnce({ rows: [] })
 
     const response = await invokeRoute('post', '/api/admin/users/:userId/reset-password', {
       params: { userId: 'user-1' },
@@ -5641,6 +5885,18 @@ describe('admin-users routes', () => {
     expect((response.body as Record<string, any>).data.temporaryPassword).toBe('TempPass9A')
     expect(bcryptMocks.hash).toHaveBeenCalledWith('TempPass9A', 10)
     expect(auditMocks.auditLog).toHaveBeenCalled()
+    // The password write and the watermark write each run in a transaction that declares the user first.
+    expect(declared.map(({ sql, params }) => ({ sql, params }))).toEqual([
+      ...expectedExclusiveDeclaration(['user-1']),
+      ...expectedExclusiveDeclaration(['user-1']),
+    ])
+    expect(declarationsCameFirst(declared)).toBe(true)
+    // The password write runs on the client of the transaction that declared the user, right after
+    // the declaration, and that transaction issues nothing else.
+    const declaration = expectedExclusiveDeclaration(['user-1']).map(({ sql }) => sql)
+    const writing = transactionStatements.filter((statements) => statements.some((sql) => sql.startsWith('UPDATE users SET password_hash = $1,')))
+    expect(writing).toHaveLength(1)
+    expect(writing[0]).toEqual([...declaration, expect.stringMatching(/^UPDATE users SET password_hash = \$1, must_change_password = TRUE, local_password_set = TRUE, updated_at = NOW\(\) WHERE id = \$2$/)])
   })
 
   it('does not reset a password for a recycled profile', async () => {
@@ -6248,13 +6504,57 @@ describe('admin-users routes', () => {
     expect(body.error?.message).toBe('Failed to claim login alias during activation')
     const serialized = JSON.stringify(body)
     expect(serialized).not.toMatch(/duplicate key|DETAIL|connection refused|5432|user_login_aliases/i)
+    // One account for one request: the activation gets the write budget of that request.
     expect(activateMocks.activatePendingUser).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'pending-user-1',
         mode: 'temp_password',
         adminUserId: 'admin-1',
       }),
+      undefined,
+      { deadlineAt: expect.any(Number) },
     )
+  })
+
+  it('activation: a wait for the account that runs out is a retryable busy answer, for one account and for an item of a bulk request', async () => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    activateMocks.activatePendingUser.mockRejectedValueOnce(new UserAccessDeadlineError())
+
+    const single = await invokeRoute('post', '/api/admin/users/:id/activate', {
+      params: { id: 'pending-user-1' },
+      body: { mode: 'temp_password', temporaryPassword: 'TempPass9A!' },
+    })
+
+    expect(single.statusCode).toBe(409)
+    expect(single.body).toEqual({ ok: false, error: { code: 'USER_ACCESS_BUSY', message: 'The account is busy; retry this change.', details: { retryable: true } } })
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+
+    // The same refusal on one item of a bulk request does not stop the next item.
+    activateMocks.activatePendingUser
+      .mockRejectedValueOnce(Object.assign(lockWaitRanOut(), { [Symbol.for('metasheet2.user-access.declaration-busy')]: true }))
+      .mockResolvedValueOnce({ userId: 'pending-user-3', activated: true })
+    const bulk = await invokeRoute('post', '/api/admin/users/activate/bulk', {
+      body: { items: [
+        { userId: 'pending-user-2', mode: 'temp_password', temporaryPassword: 'TempPass9A!' },
+        { userId: 'pending-user-3', mode: 'temp_password', temporaryPassword: 'TempPass9B!' },
+      ] },
+    })
+    const results = (bulk.body as { data: { items: Array<Record<string, unknown>> } }).data.items
+    expect(results[0]).toEqual({ userId: 'pending-user-2', ok: false, error: { status: 409, code: 'USER_ACCESS_BUSY', message: 'The account is busy; retry this change.', retryable: true } })
+    expect(results[1]).toMatchObject({ userId: 'pending-user-3', ok: true })
+  })
+
+  it('activation: the same database code without the busy mark stays the activation fallback', async () => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    activateMocks.activatePendingUser.mockRejectedValueOnce(lockWaitRanOut())
+
+    const response = await invokeRoute('post', '/api/admin/users/:id/activate', {
+      params: { id: 'pending-user-1' },
+      body: { mode: 'temp_password', temporaryPassword: 'TempPass9A!' },
+    })
+
+    expect(response.statusCode).toBe(500)
+    expect((response.body as { error: { code: string } }).error.code).toBe('ACTIVATE_FAILED')
   })
 
   it('POST activate maps ACTIVATE_ALIAS_CONFLICT to 409 (positive control)', async () => {
@@ -6441,6 +6741,31 @@ describe('admin-users routes', () => {
       },
     })
     expect(JSON.stringify(response.body)).not.toMatch(/secret|org drift detail/i)
+  })
+
+  it('POST bulk activate retains other item results when a commit could not be confirmed', async () => {
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    activateMocks.activatePendingUser
+      .mockRejectedValueOnce(new UserAccessOutcomeUnknownError())
+      .mockResolvedValueOnce({ userId: 'pending-user-2', activationStatus: 'activated', isActive: true, localPasswordSet: false })
+
+    const response = await invokeRoute('post', '/api/admin/users/activate/bulk', {
+      body: { items: [
+        { userId: 'pending-user-1', mode: 'sso', directoryAccountId: 'account-1' },
+        { userId: 'pending-user-2', mode: 'sso', directoryAccountId: 'account-2' },
+      ] },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.body).toMatchObject({ ok: true, data: { successCount: 1, failureCount: 1, items: [
+      { userId: 'pending-user-1', ok: false, error: {
+        status: 503, code: 'USER_ACCESS_OUTCOME_UNKNOWN',
+        message: 'The change may have taken effect; check the current state before trying again.',
+        retryable: false,
+      } },
+      { userId: 'pending-user-2', ok: true },
+    ] } })
+    expect(activateMocks.activatePendingUser).toHaveBeenCalledTimes(2)
   })
 
   it('POST bulk activate keeps item transactions independent and returns only safe failures', async () => {

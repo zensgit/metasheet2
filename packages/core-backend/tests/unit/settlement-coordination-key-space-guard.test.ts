@@ -17,7 +17,7 @@ import { describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { USER_ACCESS_LOCK_NAMESPACE } from '../../src/auth/user-access-lock'
+import { USER_ACCESS_LOCK_NAMESPACE, USER_BATCH_NAMESPACE, USER_BATCH_SYNC_LEASE_NAMESPACE } from '../../src/auth/user-access-lock'
 import {
   ADVISORY_FIXED_KEY1_REGISTRY,
   SETTLEMENT_COORDINATION_KEY1,
@@ -48,16 +48,28 @@ const USER_ACCESS_RESERVED = new RegExp([
   `0o${USER_ACCESS_LOCK_NAMESPACE.toString(8)}`,
   `0b${USER_ACCESS_LOCK_NAMESPACE.toString(2)}`,
   'USER_ACCESS_LOCK_NAMESPACE',
+  String(USER_BATCH_NAMESPACE),
+  `0x${USER_BATCH_NAMESPACE.toString(16)}`,
+  `0o${USER_BATCH_NAMESPACE.toString(8)}`,
+  `0b${USER_BATCH_NAMESPACE.toString(2)}`,
+  'USER_BATCH_NAMESPACE',
+  String(USER_BATCH_SYNC_LEASE_NAMESPACE),
+  `0x${USER_BATCH_SYNC_LEASE_NAMESPACE.toString(16)}`,
+  `0o${USER_BATCH_SYNC_LEASE_NAMESPACE.toString(8)}`,
+  `0b${USER_BATCH_SYNC_LEASE_NAMESPACE.toString(2)}`,
+  'USER_BATCH_SYNC_LEASE_NAMESPACE',
 ].join('|'), 'i')
 
 function userAccessNamespaceProblems(file: string, source: string): string[] {
   if (file === USER_ACCESS_MODULE || /(?:^|\/)(?:tests|__tests__)\//.test(file) || /\.(?:test|spec)\.[cm]?[jt]s$/.test(file)) return []
   let text = withoutDigitSeparators(source)
   if (file === DEFINING_MODULE) {
-    // Only these two metadata references are allowed; moving a lock call here must still fail.
+    // Only these metadata references are allowed; moving a lock call here must still fail.
     text = text
-      .replace("import { USER_ACCESS_LOCK_NAMESPACE } from '../../auth/user-access-lock'", '')
+      .replace("import { USER_ACCESS_LOCK_NAMESPACE, USER_BATCH_NAMESPACE, USER_BATCH_SYNC_LEASE_NAMESPACE } from '../../auth/user-access-lock'", '')
       .replace("fixedKey1('user-access', { literal: USER_ACCESS_LOCK_NAMESPACE }, 'packages/core-backend/src/auth/user-access-lock.ts (bind parameter)')", '')
+      .replace("fixedKey1('user-batch-gate', { literal: USER_BATCH_NAMESPACE }, 'packages/core-backend/src/auth/user-access-lock.ts (bind parameter)')", '')
+      .replace("fixedKey1('user-batch-sync-lease', { literal: USER_BATCH_SYNC_LEASE_NAMESPACE }, 'packages/core-backend/src/auth/user-access-lock.ts (bind parameter)')", '')
   }
   return USER_ACCESS_RESERVED.test(text) ? [file] : []
 }
@@ -121,6 +133,8 @@ describe('settlement coordination key space — guard ①', () => {
     expect(definingModuleMatched).toBe(true)
     expect(offenders).toEqual([])
     expect(USER_ACCESS_LOCK_NAMESPACE).toBe(0x4d533241)
+    expect(USER_BATCH_NAMESPACE).toBe(0x4d534247)
+    expect(USER_BATCH_SYNC_LEASE_NAMESPACE).toBe(0x4d53424c)
     expect(userAccessOffenders).toEqual([])
   })
 
@@ -129,6 +143,12 @@ describe('settlement coordination key space — guard ①', () => {
       'USER_ACCESS_LOCK_NAMESPACE', String(USER_ACCESS_LOCK_NAMESPACE),
       `0x${USER_ACCESS_LOCK_NAMESPACE.toString(16)}`, `0o${USER_ACCESS_LOCK_NAMESPACE.toString(8)}`,
       `0b${USER_ACCESS_LOCK_NAMESPACE.toString(2)}`, '1_297_297_985',
+      'USER_BATCH_NAMESPACE', String(USER_BATCH_NAMESPACE),
+      `0x${USER_BATCH_NAMESPACE.toString(16)}`, `0o${USER_BATCH_NAMESPACE.toString(8)}`,
+      `0b${USER_BATCH_NAMESPACE.toString(2)}`, '1_297_302_087',
+      'USER_BATCH_SYNC_LEASE_NAMESPACE', String(USER_BATCH_SYNC_LEASE_NAMESPACE),
+      `0x${USER_BATCH_SYNC_LEASE_NAMESPACE.toString(16)}`, `0o${USER_BATCH_SYNC_LEASE_NAMESPACE.toString(8)}`,
+      `0b${USER_BATCH_SYNC_LEASE_NAMESPACE.toString(2)}`, '1_297_302_092',
     ]
     for (const key of spellings) {
       const source = `await client.query('SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)', [${key}, userKey])`

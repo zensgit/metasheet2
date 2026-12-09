@@ -14,6 +14,7 @@ import * as Y from 'yjs'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { YjsSyncService } from '../../src/collab/yjs-sync-service'
+import { seededMemoryStore } from '../helpers/yjs-memory-document-store'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 const q = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
@@ -50,9 +51,9 @@ describeIfDatabase('Yjs scalar seed (real DB) — atomic fields seed as native p
       const res = await q('SELECT data FROM meta_records WHERE id = $1', [recordId])
       return (res.rows[0]?.data as Record<string, unknown>) ?? null
     }
-    // No persisted Yjs state → fresh seed. (loadDoc returns null for an unseen record.)
-    const persistence = { loadDoc: async () => null, storeUpdate: async () => {}, storeSnapshot: async () => {}, destroy: async () => {} }
-    const svc = new YjsSyncService(persistence as never, recordSeed)
+    // No stored document state → the first state is built from the record. The store is the one kept
+    // in memory; it reads the committed record through recordSeed.
+    const svc = new YjsSyncService(seededMemoryStore(recordSeed).store)
     try {
       const doc = await svc.getOrCreateDoc(REC_ID)
       const fields = doc.getMap('fields')

@@ -50,16 +50,16 @@ export async function assertPlatformActorAuthority(
   actor: LockedAccessGraphUser | undefined,
   options?: { requireLiveRbacAdmin?: boolean },
 ): Promise<void> {
-  if (!actor || actor.deletedAt || actor.purgedAt || actor.isActive !== true || actor.activationStatus !== 'activated') {
-    throw new PlatformActorAuthorityLost()
-  }
+  // No membership makes up for an account that cannot act: nothing is read for it.
+  if (!actor || !platformActorAuthorityHolds(actor, true, options)) throw new PlatformActorAuthorityLost()
   if (options?.requireLiveRbacAdmin === true) {
-    if (actor.role === 'disabled') throw new PlatformActorAuthorityLost()
     const membership = await client.query(
       "SELECT role_id FROM user_roles WHERE user_id = $1 AND role_id = 'admin' FOR SHARE",
       [actor.id],
     )
-    if (membership.rows[0]?.role_id !== PLATFORM_ADMIN_ROLE_ID) throw new PlatformActorAuthorityLost()
+    if (!platformActorAuthorityHolds(actor, membership.rows[0]?.role_id === PLATFORM_ADMIN_ROLE_ID, options)) {
+      throw new PlatformActorAuthorityLost()
+    }
     return
   }
   const roles = await client.query(
@@ -73,7 +73,60 @@ export async function assertPlatformActorAuthority(
     .map((row) => row.role_id)
     .filter((roleId): roleId is string => typeof roleId === 'string' && roleId.length > 0)
   const hasLiveRbacAdmin = roleIds.includes(PLATFORM_ADMIN_ROLE_ID)
-  if (actor.role !== 'admin' && !hasLiveRbacAdmin) {
+  if (!platformActorAuthorityHolds(actor, hasLiveRbacAdmin, options)) {
     throw new PlatformActorAuthorityLost()
   }
+}
+
+/**
+ * The decision itself, from an account as it was read and from whether it holds the RBAC `admin`
+ * role. The check under the row lock and the read without a lock both end here, so they cannot
+ * come to different answers for the same facts.
+ */
+export function platformActorAuthorityHolds(
+  actor: Pick<LockedAccessGraphUser, 'role' | 'isActive' | 'activationStatus' | 'deletedAt' | 'purgedAt'> | undefined,
+  holdsRbacAdminRole: boolean,
+  options?: { requireLiveRbacAdmin?: boolean },
+): boolean {
+  if (!actor || actor.deletedAt || actor.purgedAt || actor.isActive !== true || actor.activationStatus !== 'activated') return false
+  if (options?.requireLiveRbacAdmin === true) return actor.role !== 'disabled' && holdsRbacAdminRole
+  return actor.role === 'admin' || holdsRbacAdminRole
+}
+
+/**
+ * The question `assertPlatformActorAuthority` answers, asked without any lock: the account and
+ * its membership are read as they are at this moment and judged by the same decision. For a
+ * refusal that has to come before the caller is held against a limit or made to wait. Nothing
+ * that is written may rest on it: the caller asks again under its locks.
+ */
+export async function readsAsPlatformActorAuthority(
+  reader: AccessGraphTransactionClient,
+  actorId: string | null | undefined,
+  options?: { requireLiveRbacAdmin?: boolean },
+): Promise<boolean> {
+  const id = String(actorId || '').trim()
+  if (!id) return false
+  const account = await reader.query(
+    `SELECT activation_status,
+            COALESCE(is_active, TRUE) AS is_active,
+            role,
+            (to_jsonb(users) ->> 'deleted_at') AS deleted_at,
+            (to_jsonb(users) ->> 'purged_at') AS purged_at
+       FROM users
+      WHERE id = $1::text`,
+    [id],
+  )
+  const row = account.rows[0]
+  if (!row) return false
+  const text = (value: unknown): string | null => (value === null || value === undefined || String(value).length === 0 ? null : String(value))
+  const actor = {
+    role: text(row.role),
+    isActive: row.is_active === true,
+    activationStatus: text(row.activation_status),
+    deletedAt: text(row.deleted_at),
+    purgedAt: text(row.purged_at),
+  }
+  if (!platformActorAuthorityHolds(actor, true, options)) return false
+  const membership = await reader.query("SELECT role_id FROM user_roles WHERE user_id = $1 AND role_id = 'admin'", [id])
+  return platformActorAuthorityHolds(actor, membership.rows[0]?.role_id === PLATFORM_ADMIN_ROLE_ID, options)
 }

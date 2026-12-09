@@ -32,6 +32,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { expectedDeclaration, isUserAccessDeclaration } from '../helpers/user-access-declaration'
 
 // attendance-admin.ts pulls a real module graph at import time; the registry and the route
 // handlers are what this file needs, not the database.
@@ -652,7 +653,7 @@ describe('attendance role routes are bounded by the router scope', () => {
         .toEqual([[[BATCH_USER_ID], 'attendance_employee', 'manual']])
       const roleLocks = calls.flatMap(([sql, params], index) => /FROM roles WHERE id = \$1 FOR SHARE/.test(sql) ? [{ index, roleId: params?.[0] }] : [])
       expect(roleLocks.map(({ roleId }) => roleId)).toEqual(['attendance_admin', 'attendance_approver', 'attendance_employee', 'attendance_importer'])
-      const admissionLocks = calls.flatMap(([sql, params], index) => /pg_advisory_xact_lock/.test(sql) ? [{ index, key: params?.[0] }] : [])
+      const admissionLocks = calls.flatMap(([sql, params], index) => /pg_advisory_xact_lock\(hashtextextended/.test(sql) ? [{ index, key: params?.[0] }] : [])
       const subjects = [BATCH_USER_ID, 'admin-1'].sort()
       expect(admissionLocks.map(({ key }) => key)).toEqual(subjects.map((id) => `namespace-admission:${id}`))
       const userLocks = calls.flatMap(([sql, params], index) => /FROM users/.test(sql) && /FOR UPDATE/.test(sql) ? [{ index, id: params?.[0] }] : [])
@@ -665,6 +666,11 @@ describe('attendance role routes are bounded by the router scope', () => {
       expect(membershipWrite).toBeGreaterThan(-1)
       expect(roleLocks[3].index).toBeLessThan(admissionLocks[0].index)
       expect(admissionLocks[1].index).toBeLessThan(userLocks[0].index)
+      // Both subjects are declared, gate first, before the first role row is locked: the written
+      // user exclusive, the operator, which is only read, shared.
+      const declaration = calls.flatMap(([sql, params], index) => isUserAccessDeclaration(sql) ? [{ index, sql, params }] : [])
+      expect(declaration.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedDeclaration({ exclusive: [BATCH_USER_ID], shared: ['admin-1'] }))
+      expect(declaration[declaration.length - 1].index).toBeLessThan(roleLocks[0].index)
       expect(userLocks[1].index).toBeLessThan(actorRead)
       expect(actorRead).toBeLessThan(lockedResolve)
       expect(lockedResolve).toBeLessThan(membershipWrite)
