@@ -3023,6 +3023,113 @@ describe('MultitableWorkbench view wiring', () => {
     expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:normal:recent')
   })
 
+  // 最近 / Recent (top bar): the workbench records the base it landed on and each base picked inside it, in the
+  // signed-in person's own list (utils/shellRecentOpens.ts), ids only, alongside the browser-wide list above.
+  describe('the top bar 最近 list', () => {
+    const SHELL_RECENT_KEY = 'metasheet:shell:recent-opens:v1:user:user-wb-001'
+    const b64url = (value: unknown): string => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const readShellRecent = (): Array<Record<string, unknown>> => JSON.parse(localStorage.getItem(SHELL_RECENT_KEY) ?? '[]') as Array<Record<string, unknown>>
+
+    beforeEach(() => {
+      localStorage.setItem('auth_token', `${b64url({ alg: 'HS256' })}.${b64url({ userId: 'user-wb-001', exp: 4102444800 })}.sig`)
+    })
+
+    afterEach(() => {
+      localStorage.removeItem('auth_token')
+      localStorage.removeItem(SHELL_RECENT_KEY)
+    })
+
+    it('records the base an open landed on, with its sheet and view, and nothing that names it', async () => {
+      mountWorkbench()
+      await flushUi()
+
+      expect(readShellRecent()).toEqual([
+        { kind: 'base', id: 'base_ops', openedAt: expect.any(String), sheetId: 'sheet_orders', viewId: 'view_grid' },
+      ])
+    })
+
+    it('records a base picked inside the workbench, newest first', async () => {
+      mountWorkbench()
+      await flushUi()
+      workbenchMock.switchBase.mockImplementation(async (baseId: string) => {
+        workbenchMock.activeBaseId.value = baseId
+        workbenchMock.activeSheetId.value = 'sheet_deals'
+        workbenchMock.activeViewId.value = 'view_board'
+        return true
+      })
+
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      await flushUi()
+
+      expect(readShellRecent().map((entry) => [entry.id, entry.sheetId, entry.viewId])).toEqual([
+        ['base_sales', 'sheet_deals', 'view_board'],
+        ['base_ops', 'sheet_orders', 'view_grid'],
+      ])
+    })
+
+    it('records a sheet link followed while the workbench stays mounted, and not one that failed', async () => {
+      const hostState = mountWorkbench()
+      await flushUi()
+      workbenchMock.syncExternalContext.mockImplementation(async (context: { baseId: string; sheetId: string; viewId: string }) => {
+        workbenchMock.activeBaseId.value = context.baseId
+        workbenchMock.activeSheetId.value = context.sheetId
+        workbenchMock.activeViewId.value = context.viewId
+        return true
+      })
+
+      Object.assign(hostState, { baseId: 'base_sales', sheetId: 'sheet_deals', viewId: 'view_board' })
+      await flushUi()
+      await flushUi()
+      expect(workbenchMock.syncExternalContext).toHaveBeenCalled()
+      expect(readShellRecent().map((entry) => [entry.id, entry.sheetId, entry.viewId])).toEqual([
+        ['base_sales', 'sheet_deals', 'view_board'],
+        ['base_ops', 'sheet_orders', 'view_grid'],
+      ])
+
+      // A sync that fails part-way (state already moved) is still not an open.
+      workbenchMock.syncExternalContext.mockImplementation(async (context: { baseId: string; sheetId: string; viewId: string }) => {
+        workbenchMock.activeBaseId.value = context.baseId
+        workbenchMock.activeSheetId.value = context.sheetId
+        workbenchMock.activeViewId.value = context.viewId
+        workbenchMock.error.value = 'context failed'
+        return false
+      })
+      Object.assign(hostState, { baseId: 'base_hr', sheetId: 'sheet_people', viewId: 'view_grid' })
+      await flushUi()
+      await flushUi()
+      expect(readShellRecent().map((entry) => entry.id)).toEqual(['base_sales', 'base_ops'])
+    })
+
+    it('records neither a failed open nor a failed switch', async () => {
+      workbenchMock.loadBaseContext.mockImplementation(async () => {
+        workbenchMock.error.value = 'context failed'
+        return false
+      })
+      mountWorkbench()
+      await flushUi()
+      expect(readShellRecent()).toEqual([])
+
+      workbenchMock.switchBase.mockImplementation(async () => {
+        workbenchMock.error.value = 'base switch failed'
+        return false
+      })
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      await flushUi()
+      expect(readShellRecent()).toEqual([])
+    })
+
+    it('records nothing for a session without a known user', async () => {
+      localStorage.removeItem('auth_token')
+      mountWorkbench()
+      await flushUi()
+      let keys = 0
+      for (let index = 0; index < localStorage.length; index += 1) {
+        if (localStorage.key(index)?.startsWith('metasheet:shell:recent-opens:')) keys += 1
+      }
+      expect(keys).toBe(0)
+    })
+  })
+
   it('sorts workbench base picker favorites and toggles them without switching base', async () => {
     localStorage.setItem(FAVORITE_BASES_KEY, JSON.stringify(['base_sales']))
 

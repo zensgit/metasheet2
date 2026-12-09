@@ -498,6 +498,18 @@ describe('list page — context and page states', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('list page — items', () => {
+  it('shows the returned subtask counts on the matching list item without reading the task', async () => {
+    items.tl_1 = [
+      item('p', 'Parent', { subtask_progress: { done: 0, total: 2 } }),
+      item('leaf', 'Leaf', { subtask_progress: { done: 0, total: 0 } }),
+      item('legacy', 'Legacy'),
+    ]
+    const el = await mountAt('/task-lists/tl_1')
+    const rows = shownAll(el, 'tasks-list-detail-item')
+    expect(rows.map((row) => shown(row, 'task-subtask-progress')?.textContent?.trim() ?? null)).toEqual(['子任务已完成 0/2', null, null])
+    expect(requests('GET', '/api/tasks/p')).toHaveLength(0)
+  })
+
   it('rows link to the task page and show status and the due instant', async () => {
     const el = await mountAt('/task-lists/tl_1')
     expect(itemRows(el)).toEqual([
@@ -508,6 +520,26 @@ describe('list page — items', () => {
     expect(shownAll(el, 'tasks-list-detail-item-status').map((node) => node.textContent?.trim())).toEqual(['进行中', '已完成'])
     expect(text(el, 'tasks-list-detail-item-due')).toBe(formatViewerInstant('2031-03-15T02:00:00.000Z', undefined, 'zh-CN'))
     expect(shownAll(el, 'tasks-list-detail-item-due')).toHaveLength(1)
+  })
+
+  it('a late list-items response cannot reveal the old reader’s subtask count', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'old-progress-reader')
+    try {
+      const response = deferred<Response>()
+      h_.itemsReply.mockReturnValueOnce(response.promise)
+        .mockReturnValueOnce(jsonResponse(200, { items: [item('new', 'New parent', { subtask_progress: { done: 0, total: 2 } })], total: 1 }))
+      const el = await mountAt('/task-lists/tl_1')
+      localStorage.setItem('auth_token', 'new-progress-reader')
+      response.resolve(jsonResponse(200, {
+        items: [item('p', 'Parent', { subtask_progress: { done: 1, total: 3 } })], total: 1,
+      }))
+      await vi.waitFor(() => expect(itemRows(el)).toEqual([['new', 'New parent']]))
+      expect(shownAll(el, 'task-subtask-progress').map((node) => node.textContent?.trim())).toEqual(['子任务已完成 0/2'])
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
   })
 
   it('opening a task from a row sends no list read for the task id (the list page does not take it as a list id)', async () => {
