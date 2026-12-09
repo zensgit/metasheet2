@@ -435,15 +435,14 @@ const addErrorMessage = computed<string | null>(() => {
 /** The roster (one page: the member cap fits in it). `quiet` keeps the rows until the answer
  *  lands. A 404 has the page re-read the list unless `reloadListOnNotFound` is false. */
 async function loadMembers(options: { quiet?: boolean; reloadListOnNotFound?: boolean } = {}): Promise<void> {
-  readGeneration += 1
-  const mine = readGeneration
-  memberNames.identityHolds()
+  if (!memberNames.identityHolds()) return
+  const mine = ++readGeneration
   const switches = memberNames.identitySwitches()
   if (!options.quiet) readState.value = { kind: 'loading' }
-  const result = await listTaskListMembers(props.listId, {
-    isSuperseded: () => mine !== readGeneration || !memberNames.identityHolds() || memberNames.identitySwitches() !== switches,
-  })
-  if (mine !== readGeneration) return
+  const isSuperseded = () => mine !== readGeneration
+    || !memberNames.identityHolds() || memberNames.identitySwitches() !== switches
+  const result = await listTaskListMembers(props.listId, { isSuperseded })
+  if (isSuperseded()) return
   switch (result.kind) {
     case 'ok':
       readState.value = { kind: 'ok', members: result.items.map(({ userId, role }) => ({ userId, role })) }

@@ -96,7 +96,7 @@
             type="button"
             data-testid="tasks-list-detail-members"
             aria-haspopup="dialog"
-            @click="membersOpen = true"
+            @click="onOpenMembers"
           >{{ t.listMembers }}</button>
         </div>
 
@@ -1025,6 +1025,12 @@ function closeMembers(): void {
   void nextTick(() => membersButton.value?.focus())
 }
 
+/** The first click that discovers a different reader refreshes the page instead of opening the old list. */
+function onOpenMembers(): void {
+  if (!actorNames.identityHolds()) return
+  membersOpen.value = true
+}
+
 /** The viewer left the list (the dialog has told the lists bus): the list is no longer theirs to
  *  read, so the page goes to `/tasks`. */
 function onLeftList(): void {
@@ -1040,18 +1046,16 @@ function reloadListQuietly(): Promise<void> {
 // ---- lifecycle -------------------------------------------------------------------------------
 
 /** Everything that belongs to the list that was showing. */
-function resetPage(keepPanels = false): void {
+function resetPage(): void {
   listGeneration += 1
   itemsGeneration += 1
   groupsGeneration += 1
   placementsGeneration += 1
   eventsGeneration += 1
   writeToken += 1
-  if (!keepPanels) {
-    eventsOpen.value = false
-    membersOpen.value = false
-    taskPickerOpen.value = false
-  }
+  eventsOpen.value = false
+  membersOpen.value = false
+  taskPickerOpen.value = false
   pending.value = false
   banner.value = null
   closeRename()
@@ -1076,9 +1080,8 @@ let left = false
 
 function reloadForAccount(): void {
   if (left) return
-  // Only the open panels carry across accounts. Their contents and edit controls come from fresh reads.
   createForm.value?.reset()
-  resetPage(true)
+  resetPage()
   contextState.value = null
   orgMissing.value = false
   listResult.value = { kind: 'loading' }
