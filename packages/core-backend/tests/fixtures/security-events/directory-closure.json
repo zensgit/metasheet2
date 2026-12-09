@@ -5327,6 +5327,14 @@
     },
     {
       "file": "packages/core-backend/src/routes/admin-directory.ts",
+      "symbol": "handleDirectoryWebLogin",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "093fcfb5bf9eafb263431a289b4c1d7540b9bafa234d70db588700f94f327d85",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-directory.ts",
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 1,

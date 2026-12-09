@@ -448,8 +448,13 @@ export function adminDirectoryRouter(): Router {
       }
       jsonOk(res, await webLoginSelection(id))
     } catch (error) {
-      jsonError(res, error instanceof DirectoryWebLoginError ? error.status : 503, 'DIRECTORY_WEB_LOGIN',
-        error instanceof DirectoryWebLoginError ? error.message : '无法读取或保存网页登录配置。')
+      if (error instanceof DirectoryWebLoginError && error.status === 400) {
+        jsonError(res, 400, 'DIRECTORY_WEB_LOGIN', error.message)
+      } else if (error instanceof DirectoryWebLoginError && error.status === 409) {
+        jsonError(res, 409, 'DIRECTORY_WEB_LOGIN', error.message)
+      } else {
+        jsonError(res, 503, 'DIRECTORY_WEB_LOGIN', '无法读取或保存网页登录配置。')
+      }
     }
   }
 
