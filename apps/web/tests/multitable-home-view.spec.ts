@@ -262,6 +262,8 @@ describe('MultitableHomeView', () => {
 
     expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
     expect(JSON.parse(localStorage.getItem(FAVORITE_BASES_KEY) ?? '[]')).toEqual(['base_sales'])
+    expect(root.querySelector('.multitable-home__card .multitable-home__badges')).toBeNull()
+    expect(findCardButton(root, 'Sales Pipeline', '打开').classList.contains('mt-button--ghost')).toBe(true)
     findButton(root, '我的收藏 (1)').click()
     await flushUi()
     expect(readBaseCardNames(root)).toEqual(['Sales Pipeline'])

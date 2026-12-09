@@ -171,12 +171,11 @@
             </template>
             <code v-show="shownIds.has(base.id)" :id="`home-base-id-${base.id}`" class="multitable-home__base-id">{{ base.id }}</code>
             <div
-              v-if="base.isFavorite || base.lastOpenedAt"
+              v-if="base.lastOpenedAt"
               class="multitable-home__badges"
               aria-label="Base quick access state"
             >
-              <span v-if="base.isFavorite">收藏</span>
-              <span v-if="base.lastOpenedAt">最近打开</span>
+              <span>最近打开</span>
             </div>
           </div>
           <div class="multitable-home__card-actions">
@@ -201,7 +200,6 @@
             <template #icon><component :is="base.isFavorite ? StarFilled : Star" aria-hidden="true" /></template>
           </MtButton>
           <MtButton
-            variant="primary"
             class="multitable-home__open"
             :aria-label="`打开 ${base.name}`"
             :title="`打开 ${base.name}`"
