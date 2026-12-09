@@ -110,6 +110,7 @@ async function createHarness(
   commitSyncImportPlan?: CommitSyncImportPlan,
   attendanceW4SegmentCalculation?: Record<string, unknown>,
   queue?: { add: ReturnType<typeof vi.fn> },
+  cancelRoundEntry?: Record<string, unknown>,
 ) {
   process.env.RBAC_BYPASS = rbacBypass
   process.env.ATTENDANCE_IMPORT_ASYNC_ENABLED = 'false'
@@ -166,6 +167,7 @@ async function createHarness(
         listSeatedPendingRounds: vi.fn(async () => {
           throw new Error('cancel-round entry port must not be reached in the unit harness')
         }),
+        ...(cancelRoundEntry ?? {}),
       },
       attendanceW4SegmentCalculation: {
         validateIanaTimezone: validateAttendanceIanaTimezoneV1,
@@ -2164,6 +2166,35 @@ describe('attendance UUID route validation', () => {
     expect(lockSnapshot).toHaveBeenCalledTimes(1)
     expect(bindSnapshot).not.toHaveBeenCalled()
     expect(db.query.mock.calls.map(([sql]) => String(sql)).some(sql => sql.includes('UPDATE attendance_requests'))).toBe(false)
+  })
+
+  it.each(['approve', 'reject'])('does not let the requester %s the cancel round of their own leave', async action => {
+    const decide = vi.fn(async () => ({ ok: true, round: { roundId: 'apr_round-1', outcome: 'pending', status: 'pending' } }))
+    const { db, routes } = await createHarness('true', undefined, undefined, undefined, { decide })
+    db.query.mockImplementation(async (sql: string) => {
+      if (sql === "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'") return []
+      if (sql.includes('SELECT id, user_id, status, request_type, approval_instance_id FROM attendance_requests')) {
+        return [{ id: attendanceRequestId, user_id: 'worker-1', status: 'approved', request_type: 'leave', approval_instance_id: approvalInstanceId }]
+      }
+      throw new Error(`unexpected query: ${sql}`)
+    })
+    const body = { action, comment: 'Decision' }
+    const refused = await invokeRoute(routes, 'POST /api/attendance/requests/:id/cancel-round/actions', {
+      params: { id: attendanceRequestId }, body, user: { id: 'worker-1', orgId: 'default' },
+    })
+    expect(refused.statusCode, JSON.stringify(refused.body)).toBe(403)
+    expect(refused.body).toEqual({
+      ok: false,
+      error: { code: 'APPROVAL_ASSIGNMENT_REQUIRED', message: 'Approval assignment not found for actor' },
+    })
+    expect(decide).not.toHaveBeenCalled()
+
+    const decided = await invokeRoute(routes, 'POST /api/attendance/requests/:id/cancel-round/actions', {
+      params: { id: attendanceRequestId }, body, user: { id: 'approver-2', orgId: 'default' },
+    })
+    expect(decided.statusCode, JSON.stringify(decided.body)).toBe(200)
+    expect(decide).toHaveBeenCalledTimes(1)
+    expect(decide.mock.calls[0][0]).toBe(approvalInstanceId)
   })
 
   it('blocks a non-assignee attendance:approve holder from resolving a request under S7-0', async () => {

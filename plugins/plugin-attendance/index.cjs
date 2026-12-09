@@ -38428,6 +38428,16 @@ module.exports = {
               respondCancelRoundRequestNotFound(res)
               return
             }
+            // Only the requester starts a cancel round, and the requester cannot approve or reject
+            // it; answered like any other actor without a seat.
+            if (request.userId === viewerId) {
+              respondCancelRoundPortRefusal(res, {
+                status: 403,
+                code: 'APPROVAL_ASSIGNMENT_REQUIRED',
+                message: 'Approval assignment not found for actor',
+              }, 'Failed to act on cancellation')
+              return
+            }
             const result = await cancelRoundEntryPort.decide(
               request.documentInstanceId,
               {
