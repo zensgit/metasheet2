@@ -169,10 +169,7 @@
                 >&#x270E;</button>
               </div>
             </template>
-            <details class="multitable-home__base-id">
-              <summary><span class="when-closed">显示 ID</span><span class="when-open">隐藏 ID</span></summary>
-              <code>{{ base.id }}</code>
-            </details>
+            <code v-show="shownIds.has(base.id)" :id="`home-base-id-${base.id}`" class="multitable-home__base-id">{{ base.id }}</code>
             <div
               v-if="base.isFavorite || base.lastOpenedAt"
               class="multitable-home__badges"
@@ -183,6 +180,17 @@
             </div>
           </div>
           <div class="multitable-home__card-actions">
+            <MtButton class="multitable-home__id-toggle" :aria-expanded="shownIds.has(base.id)"
+              :aria-controls="`home-base-id-${base.id}`"
+              :aria-label="`${shownIds.has(base.id) ? '隐藏' : '显示'} ${base.name} 的 ID`"
+              :title="shownIds.has(base.id) ? '隐藏 ID' : '显示 ID'" @click="toggleBaseId(base.id)">
+              <template #icon>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" aria-hidden="true" focusable="false">
+                  <path d="m10 4-3 16m10-16-3 16M5 9h15M4 15h15" />
+                </svg>
+              </template>
+            </MtButton>
           <MtButton
             class="multitable-home__favorite"
             :aria-pressed="base.isFavorite"
@@ -255,6 +263,11 @@ const errorMessage = ref('')
 const templateError = ref('')
 const newBaseName = ref('')
 const baseSearch = ref('')
+const shownIds = ref(new Set<string>())
+function toggleBaseId(id: string) {
+  if (shownIds.value.has(id)) shownIds.value.delete(id)
+  else shownIds.value.add(id)
+}
 
 const { installingTemplateId, errorMessage: installError, installAndOpen } = useTemplateInstall()
 
@@ -710,11 +723,8 @@ onMounted(loadHomeData)
   font-size: 15px;
 }
 
-.multitable-home__base-id { margin-top: 4px; color: #475569; font-size: 12px; }
-.multitable-home__base-id summary { width: fit-content; cursor: pointer; padding: 3px 0; }
-.multitable-home__base-id code { display: block; overflow-wrap: anywhere; user-select: all; }
-.multitable-home__base-id:not([open]) .when-open,
-.multitable-home__base-id[open] .when-closed { display: none; }
+.multitable-home__base-id { display: block; margin-top: 4px; color: #475569; font-size: 12px; overflow-wrap: anywhere; user-select: all; }
+.multitable-home__id-toggle[aria-expanded="true"] { background: #eff6ff; color: #1d4ed8; }
 
 .multitable-home__card-title {
   display: flex;
