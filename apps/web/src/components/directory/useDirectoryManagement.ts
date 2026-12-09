@@ -36,6 +36,7 @@ type DirectoryIntegration = {
   lastSuccessAt: string | null
   lastError: string | null
   config: {
+    connectionDisabled?: true
     corpName?: string | null
     appName?: string | null
     identityStatus?: 'unverified' | 'verified' | 'mismatch'

@@ -3399,10 +3399,10 @@ describe('adminDirectoryRouter', () => {
       return called
     }
 
-    it('is not vacuous: 23 routes carry scoped ids, including 17 integration paths', () => {
+    it('is not vacuous: 25 routes carry scoped ids, including 19 integration paths', () => {
       const routes = paramRoutes()
-      expect(routes).toHaveLength(23)
-      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(17)
+      expect(routes).toHaveLength(25)
+      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(19)
       expect(routes.filter((r) => r.params.includes('accountId'))).toHaveLength(5)
       expect(routes.filter((r) => r.params.includes('alertId'))).toHaveLength(1)
     })
