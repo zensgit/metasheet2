@@ -7,6 +7,7 @@ import pg from 'pg'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { createTask } from '../../src/services/task-records'
 import { newTaskListId } from '../../src/services/task-ids-runtime'
+import { TASK_ROLES, can, type TaskRole } from '../../src/tasks/task-access'
 import { TASK_LISTS_PER_TASK_SOFT_LIMIT, type TaskListMemberRole } from '../../src/tasks/task-lists'
 import {
   dropTaskM4Fixtures,
@@ -777,7 +778,7 @@ describe('read', () => {
     expect(seen).toEqual(expected)
     const all = await app().get(`/api/task-lists/${listId}/items`).set(auth(reader.bearer))
     const first = all.body.items.find((item: { id: string }) => item.id === tasks[0])
-    expect(first).toEqual({ id: tasks[0], title: '备料0', status: 'open', completion_mode: 'all', created_by: owner.userId, due_at: null })
+    expect(first).toEqual({ id: tasks[0], title: '备料0', status: 'open', completion_mode: 'all', created_by: owner.userId, due_at: null, subtask_progress: { done: 0, total: 0 } })
     const past = await app().get(`/api/task-lists/${listId}/items`).query({ offset: '4' }).set(auth(reader.bearer))
     expect(past.body).toEqual({ items: [], total: 4 })
     const otherPage = await app().get(`/api/task-lists/${other}/items`).set(auth(owner.bearer))
@@ -788,6 +789,130 @@ describe('read', () => {
     expect(gone.status).toBe(404)
     expect(gone.text).toBe(NOT_FOUND_TEXT)
     expect(await itemRows(listId)).toContain(tasks[4])
+  })
+
+  it('both task pages count the same visible direct children as detail for each reader', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('progress', stamp)
+    const otherOrg = orgOf('progress_foreign', stamp)
+    const owner = await actor('owner', stamp, orgId)
+    const reader = await actor('reader', stamp, orgId)
+    const third = await actor('third', stamp, orgId)
+    const db = poolManager.get()
+    const root = await newTask(orgId, owner.userId, [owner.userId, reader.userId], 'Progress parent A')
+    const empty = await newTask(orgId, owner.userId, [owner.userId, reader.userId], 'Progress parent B')
+    const hiddenOnly = await newTask(orgId, owner.userId, [owner.userId, reader.userId], 'Progress parent C')
+    const listId = await seedList(orgId, owner.userId, [[owner.userId, 'owner'], [reader.userId, 'read']], {
+      taskIds: [root, empty, hiddenOnly],
+    })
+    const shared = await newTask(orgId, owner.userId, [owner.userId])
+    const ownerOnly = await newTask(orgId, owner.userId, [])
+    const assignedOnly = await newTask(orgId, third.userId, [reader.userId])
+    const listOnly = await newTask(orgId, third.userId, [])
+    const hidden = await newTask(orgId, third.userId, [])
+    const deleted = await newTask(orgId, reader.userId, [])
+    const foreign = await newTask(otherOrg, reader.userId, [])
+    const grandchild = await newTask(orgId, reader.userId, [])
+    const otherHidden = await newTask(orgId, third.userId, [])
+    await db.query('UPDATE tasks SET parent_id = $1, depth = 1 WHERE id = ANY($2::text[])', [
+      root, [shared, ownerOnly, assignedOnly, listOnly, hidden, deleted, foreign],
+    ])
+    await db.query('UPDATE tasks SET parent_id = $1, depth = 2 WHERE id = $2', [shared, grandchild])
+    await db.query('UPDATE tasks SET parent_id = $1, depth = 1 WHERE id = $2', [hiddenOnly, otherHidden])
+    await db.query('UPDATE tasks SET deleted_at = now() WHERE id = $1', [deleted])
+    await db.query('INSERT INTO task_followers (task_id, user_id) VALUES ($1, $2)', [shared, reader.userId])
+    // The two lists grant access to the same completed child. Archived list membership counts.
+    await seedList(orgId, third.userId, [[third.userId, 'owner'], [reader.userId, 'read']], { taskIds: [listOnly], archived: true })
+    await seedList(orgId, third.userId, [[third.userId, 'owner'], [reader.userId, 'edit']], { taskIds: [listOnly], archived: true })
+    await db.query("UPDATE tasks SET status = 'done', completed_at = now() WHERE id = ANY($1::text[])", [
+      [listOnly, hidden, grandchild, otherHidden, foreign, deleted],
+    ])
+
+    const paths = [
+      '/api/tasks?view=assigned&status=open&q=Progress',
+      `/api/task-lists/${listId}/items`,
+    ]
+    async function checkPages(who: SeededTaskActor, done: number, total: number): Promise<void> {
+      for (const path of paths) {
+        const rows: Array<{ id: string; subtask_progress: { done: number; total: number } }> = []
+        for (const offset of [0, 2]) {
+          const page = await app().get(path).query({ limit: '2', offset: String(offset) }).set(auth(who.bearer))
+          expect(page.status).toBe(200)
+          expect(page.body.total).toBe(3)
+          expect(page.body.items).toHaveLength(offset === 0 ? 2 : 1)
+          rows.push(...page.body.items)
+        }
+        expect(Object.fromEntries(rows.map((row) => [row.id, row.subtask_progress]))).toEqual({
+          [root]: { done, total },
+          [empty]: { done: 0, total: 0 },
+          [hiddenOnly]: { done: 0, total: 0 },
+        })
+      }
+    }
+    async function detailStatuses(who: SeededTaskActor): Promise<Record<string, string>> {
+      const detail = await app().get(`/api/tasks/${root}`).set(auth(who.bearer))
+      expect(detail.status).toBe(200)
+      return Object.fromEntries(detail.body.children.map((child: { id: string; status: string }) => [child.id, child.status]))
+    }
+
+    expect(await detailStatuses(owner)).toEqual({ [shared]: 'open', [ownerOnly]: 'open' })
+    expect(await detailStatuses(reader)).toEqual({ [shared]: 'open', [assignedOnly]: 'open', [listOnly]: 'done' })
+    await checkPages(owner, 0, 2)
+    await checkPages(reader, 1, 3)
+    const completed = await app().post(`/api/tasks/${shared}/complete`).set(auth(owner.bearer)).send({})
+    expect(completed.status).toBe(200)
+    expect(await detailStatuses(reader)).toEqual({ [shared]: 'done', [assignedOnly]: 'open', [listOnly]: 'done' })
+    await checkPages(reader, 2, 3)
+  })
+
+  it('task detail returns the direct children visible to each task role', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('roles', stamp)
+    const viewer = await actor('viewer', stamp, orgId)
+    const other = await actor('other', stamp, orgId)
+    const parent = await newTask(orgId, viewer.userId, [])
+    const db = poolManager.get()
+
+    async function listChild(membership: TaskListMemberRole): Promise<string> {
+      const child = await newTask(orgId, other.userId, [])
+      const members: Array<[string, TaskListMemberRole]> = [[viewer.userId, membership]]
+      if (membership !== 'owner') members.push([other.userId, 'owner'])
+      await seedList(orgId, membership === 'owner' ? viewer.userId : other.userId, members, { taskIds: [child] })
+      return child
+    }
+
+    // Separate children keep each grant independent, including the two paths to list-editor.
+    const children: Record<TaskRole, string[]> = {
+      creator: [await newTask(orgId, viewer.userId, [])],
+      assignee: [await newTask(orgId, other.userId, [viewer.userId])],
+      follower: [await newTask(orgId, other.userId, [])],
+      'list-editor': [await listChild('owner'), await listChild('edit')],
+      'list-reader': [await listChild('read')],
+      none: [await newTask(orgId, other.userId, [other.userId])],
+    }
+    const [otherOnly] = children.none
+    await seedList(orgId, other.userId, [[other.userId, 'owner']], { taskIds: [otherOnly] })
+    await db.query('INSERT INTO task_followers (task_id, user_id) VALUES ($1, $2), ($3, $4)', [
+      children.follower[0], viewer.userId, otherOnly, other.userId,
+    ])
+    await db.query('UPDATE tasks SET parent_id = $1, depth = 1 WHERE id = ANY($2::text[])', [
+      parent, Object.values(children).flat(),
+    ])
+
+    const detail = await app().get(`/api/tasks/${parent}`).set(auth(viewer.bearer))
+    expect(detail.status).toBe(200)
+    const expected = TASK_ROLES.filter((role) => can([role], 'view')).flatMap((role) => children[role])
+    const visibleIds = detail.body.children.map((child: { id: string }) => child.id)
+    expect([...visibleIds].sort()).toEqual(expected.sort())
+
+    for (const childId of Object.values(children).flat()) {
+      const child = await app().get(`/api/tasks/${childId}`).set(auth(viewer.bearer))
+      expect(child.status).toBe(visibleIds.includes(childId) ? 200 : 404)
+    }
+    const page = await app().get('/api/tasks?view=created').set(auth(viewer.bearer))
+    expect(page.status).toBe(200)
+    const row = page.body.items.find((item: { id: string }) => item.id === parent)
+    expect(row?.subtask_progress).toEqual({ done: 0, total: expected.length })
   })
 
   it('m4list|list: a non-member gets the 404 of a missing list, also with an invalid page; a member with an invalid page gets 422; no org claim is 404', async () => {

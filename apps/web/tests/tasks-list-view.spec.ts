@@ -240,6 +240,40 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
     }
   })
 
+  it('shows the returned subtask progress in both the assigned board and the flat view', async () => {
+    const legacy = taskItem({ id: 'legacy' })
+    const leaf = { ...taskItem({ id: 'leaf' }), subtask_progress: { done: 0, total: 0 } }
+    const parent = taskItem({ id: 'parent' })
+    h.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [legacy, leaf, { ...parent, subtask_progress: { done: 1, total: 2 } }] })
+    const el = await mountReady()
+    const progress = () => Array.from(el.querySelectorAll('[data-testid="task-subtask-progress"]'), (node) => node.textContent?.trim())
+    expect(progress()).toEqual(['子任务已完成 1/2'])
+    h.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [{ ...parent, subtask_progress: { done: 2, total: 2 } }] })
+    ;(shown(el, 'tasks-view-switch-following') as HTMLButtonElement).click()
+    await flush()
+    expect(progress()).toEqual(['子任务已完成 2/2'])
+    expect(h.getTask).not.toHaveBeenCalled()
+  })
+
+  it('removes the previous reader’s progress as soon as a storage change is observed', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'first-progress-reader')
+    try {
+      h.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [{ ...taskItem(), subtask_progress: { done: 1, total: 2 } }] })
+        .mockResolvedValueOnce({ kind: 'ok', items: [{ ...taskItem(), subtask_progress: { done: 0, total: 3 } }] })
+      const el = await mountReady()
+      expect(shown(el, 'task-subtask-progress')?.textContent?.trim()).toBe('子任务已完成 1/2')
+      localStorage.setItem('auth_token', 'next-progress-reader')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flush(16)
+      expect(shown(el, 'task-subtask-progress')?.textContent?.trim()).toBe('子任务已完成 0/3')
+      expect(h.getTask).not.toHaveBeenCalled()
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   // `due_at` used to render as the raw ISO instant. It now goes through the SAME viewer-local
   // formatter the detail page already uses (`tasksDateDisplay.ts`) — mirrored here for the list
   // row, comparing against a live call to the same function (not a hardcoded string) so this

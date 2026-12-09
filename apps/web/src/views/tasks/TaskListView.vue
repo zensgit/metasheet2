@@ -137,6 +137,7 @@
               <template #row="{ item }">
                 <router-link :to="`/tasks/${encodeURIComponent(item.id)}`" data-testid="tasks-list-detail-item-link">{{ item.title }}</router-link>
                 <span data-testid="tasks-list-detail-item-status">{{ item.status === 'done' ? t.statusDone : t.statusOpen }}</span>
+                <TaskSubtaskProgress :progress="item.subtask_progress" />
                 <span v-if="item.due_at" data-testid="tasks-list-detail-item-due">{{ formatViewerInstant(item.due_at, undefined, viewerLocale) }}</span>
                 <template v-if="canManage">
                   <button
@@ -383,6 +384,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TaskGroupBoard from './TaskGroupBoard.vue'
+import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import TaskListCreateForm from './TaskListCreateForm.vue'
 import TaskListMembersDialog from './TaskListMembersDialog.vue'
 import TaskPicker, { type TaskPicked } from '../../tasks/TaskPicker.vue'

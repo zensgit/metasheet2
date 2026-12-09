@@ -75,8 +75,10 @@ function snapshotReads() {
 }
 
 function whereOf(sql: string): string {
-  const at = sql.indexOf(' WHERE ')
-  const tail = sql.slice(at + ' WHERE '.length)
+  const outerFrom = ' FROM tasks WHERE '
+  const at = sql.indexOf(outerFrom)
+  expect(at).toBeGreaterThanOrEqual(0)
+  const tail = sql.slice(at + outerFrom.length)
   const order = tail.indexOf(' ORDER BY ')
   return order >= 0 ? tail.slice(0, order) : tail
 }
@@ -93,6 +95,8 @@ describe('G2-core service: list and total share one status condition', () => {
       expect(snapshotReads()).toHaveLength(2)
       const base = buildTaskScopeCondition({ view, actorParam: ME, orgParam: ORG })
       const [list, count] = snapshotReads()
+      expect(list.sql).toContain('AS subtask_progress FROM tasks WHERE')
+      expect(list.sql).toContain('child.created_by = $1')
       expect(whereOf(list.sql)).toBe(`${base.sql}${CLAUSE[status]}`)
       expect(whereOf(count.sql)).toBe(`${base.sql}${CLAUSE[status]}`)
       // The bind slots stay $1/$2; the page binds follow them on the list only.
@@ -220,8 +224,9 @@ describe('search service: list and total share one title clause', () => {
     expect(list.sql).toContain('LIMIT $4 OFFSET $5')
     expect(list.params).toEqual([ME, ORG, '%alpha%', 10, 20])
     expect(count.params).toEqual([ME, ORG, '%alpha%'])
-    // The org clause is still emitted once, by the scope builder.
-    expect(list.sql.split('org_id').length).toBe(base.sql.split('org_id').length)
+    // The scope builder emits the parent predicate once. The child read scopes its own rows.
+    expect(whereOf(list.sql).split('org_id')).toHaveLength(base.sql.split('org_id').length)
+    expect(list.sql).toContain('child.org_id = $2')
   })
 
   it.each(['open', 'done'] as const)('search|svc|%s: the clause comes after the status clause', async (status) => {
