@@ -103,6 +103,7 @@
         <span v-else class="approval-template-groups-panel__rename">
           <input
             v-model="renameValue"
+            :disabled="sessionOrgSwitching"
             type="text"
             data-testid="approval-template-groups-rename-input"
             @keyup.enter="submitRename(group)"
@@ -110,12 +111,13 @@
           />
           <button
             type="button"
-            :disabled="actionBusyId === group.id || !renameValue.trim()"
+            :disabled="sessionOrgSwitching || actionBusyId === group.id || !renameValue.trim()"
             data-testid="approval-template-groups-rename-save"
             @click="submitRename(group)"
           >{{ tr('Save', '保存') }}</button>
           <button
             type="button"
+            :disabled="sessionOrgSwitching"
             data-testid="approval-template-groups-rename-cancel"
             @click="cancelRename"
           >{{ tr('Cancel', '取消') }}</button>
@@ -124,21 +126,21 @@
           <button
             v-if="!group.archivedAt && renamingId !== group.id"
             type="button"
-            :disabled="actionBusyId === group.id"
+            :disabled="sessionOrgSwitching || actionBusyId === group.id"
             data-testid="approval-template-groups-rename-button"
             @click="startRename(group)"
           >{{ tr('Rename', '重命名') }}</button>
           <button
             v-if="!group.archivedAt"
             type="button"
-            :disabled="actionBusyId === group.id"
+            :disabled="sessionOrgSwitching || actionBusyId === group.id"
             data-testid="approval-template-groups-archive-button"
             @click="onArchive(group)"
           >{{ tr('Archive', '归档') }}</button>
           <button
             v-else
             type="button"
-            :disabled="actionBusyId === group.id"
+            :disabled="sessionOrgSwitching || actionBusyId === group.id"
             data-testid="approval-template-groups-unarchive-button"
             @click="onUnarchive(group)"
           >{{ tr('Unarchive', '取消归档') }}</button>
@@ -152,13 +154,14 @@
     <form class="approval-template-groups-panel__create" @submit.prevent="onCreate">
       <input
         v-model="newGroupName"
+        :disabled="sessionOrgSwitching"
         type="text"
         :placeholder="tr('New group name', '新分组名称')"
         data-testid="approval-template-groups-create-input"
       />
       <button
         type="submit"
-        :disabled="creating || !newGroupName.trim()"
+        :disabled="sessionOrgSwitching || creating || !newGroupName.trim()"
         data-testid="approval-template-groups-create-button"
       >
         {{ tr('Create group', '新建分组') }}
@@ -170,7 +173,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onScopeDispose, ref, type Ref } from 'vue'
 import SessionOrgSwitcher, { SessionOrgHostKey } from '../../components/SessionOrgSwitcher.vue'
-import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onAuthSessionSwitch, readAuthSessionSignature, readStoredToken } from '../../composables/authPrincipal'
 import { useSessionOrg } from '../../composables/useSessionOrg'
 import {
   ApprovalApiError,
@@ -180,6 +183,7 @@ import {
   listApprovalTemplateGroups,
   renameApprovalTemplateGroup,
   unarchiveApprovalTemplateGroup,
+  type ApprovalGroupSessionCheck,
   type ApprovalTemplateGroupDTO,
 } from '../../approvals/api'
 
@@ -253,6 +257,16 @@ function isCurrentSession(generation: number): boolean {
     && panelSession === readAuthSessionSignature()
 }
 
+function checkGroupSession(generation: number): ApprovalGroupSessionCheck {
+  const token = readStoredToken()?.trim()
+  const authorization = token ? `Bearer ${token}` : null
+  return headers => {
+    if (!isCurrentSession(generation) || headers.get('authorization') !== authorization) {
+      throw new Error('Organization session changed')
+    }
+  }
+}
+
 function handleSessionOrgRequired(run: () => Promise<void>, draft?: Ref<string>): void {
   sessionOrgBlocked.value = true
   if (sessionOrgHost) {
@@ -288,7 +302,7 @@ async function loadGroups(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const result = await listApprovalTemplateGroups()
+    const result = await listApprovalTemplateGroups(checkGroupSession(session))
     if (!isCurrent()) return // a newer loadGroups() has since been issued — this answer is stale.
     groups.value = result
     sessionOrgBlocked.value = false
@@ -345,10 +359,10 @@ onScopeDispose(() => {
 async function onCreate(): Promise<void> {
   const name = newGroupName.value.trim()
   const session = sessionGeneration
-  if (!name || creating.value || !isCurrentSession(session)) return
+  if (!name || creating.value || sessionOrgSwitching.value || !isCurrentSession(session)) return
   creating.value = true
   try {
-    const group = await createApprovalTemplateGroup(name)
+    const group = await createApprovalTemplateGroup(name, checkGroupSession(session))
     if (!isCurrentSession(session)) return
     groups.value = [...groups.value, group]
     newGroupName.value = ''
@@ -367,7 +381,7 @@ async function onCreate(): Promise<void> {
 }
 
 function startRename(group: ApprovalTemplateGroupDTO): void {
-  if (actionBusyId.value) return
+  if (actionBusyId.value || sessionOrgSwitching.value) return
   renamingId.value = group.id
   renameValue.value = group.name
 }
@@ -399,15 +413,15 @@ function replaceGroup(updated: ApprovalTemplateGroupDTO): void {
 async function updateRow(
   group: ApprovalTemplateGroupDTO,
   operation: 'rename' | 'archive' | 'unarchive',
-  request: () => Promise<ApprovalTemplateGroupDTO>,
+  request: (assertSession: ApprovalGroupSessionCheck) => Promise<ApprovalTemplateGroupDTO>,
   retry: () => Promise<void>,
 ): Promise<void> {
   const session = sessionGeneration
-  if (actionBusyId.value || !isCurrentSession(session)) return
+  if (actionBusyId.value || sessionOrgSwitching.value || !isCurrentSession(session)) return
   actionBusyId.value = group.id
   loadError.value = ''
   try {
-    const updated = await request()
+    const updated = await request(checkGroupSession(session))
     if (!isCurrentSession(session)) return
     replaceGroup(updated)
     if (operation === 'rename') cancelRename()
@@ -429,22 +443,22 @@ async function updateRow(
 async function submitRename(group: ApprovalTemplateGroupDTO): Promise<void> {
   const name = renameValue.value.trim()
   if (!name) return
-  await updateRow(group, 'rename', () => renameApprovalTemplateGroup(group.id, name), () => {
+  await updateRow(group, 'rename', check => renameApprovalTemplateGroup(group.id, name, check), () => {
     renamingId.value = group.id
     return submitRename(group)
   })
 }
 
 async function onArchive(group: ApprovalTemplateGroupDTO): Promise<void> {
-  if (actionBusyId.value) return
+  if (actionBusyId.value || sessionOrgSwitching.value) return
   // Q4 (design lock v2.13, ratified): archiving unlinks every member of the group.
   const confirmed = window.confirm(props.tr('Archiving this group will remove it from every template currently linked to it. Continue?', '归档该分组会解除其下所有模板与该分组的关联。是否继续？'))
   if (!confirmed) return
-  await updateRow(group, 'archive', () => archiveApprovalTemplateGroup(group.id), () => onArchive(group))
+  await updateRow(group, 'archive', check => archiveApprovalTemplateGroup(group.id, check), () => onArchive(group))
 }
 
 async function onUnarchive(group: ApprovalTemplateGroupDTO): Promise<void> {
-  await updateRow(group, 'unarchive', () => unarchiveApprovalTemplateGroup(group.id), () => onUnarchive(group))
+  await updateRow(group, 'unarchive', check => unarchiveApprovalTemplateGroup(group.id, check), () => onUnarchive(group))
 }
 
 async function onSessionOrgChange(orgId: string): Promise<void> {
