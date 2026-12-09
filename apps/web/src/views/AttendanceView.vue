@@ -24367,6 +24367,26 @@ async function submitRequest() {
   }
 }
 
+// Organizations on the canonical write boundary require an operation id with the version they
+// last read. The request detail supplies that version: the approval cursor for a decision, the
+// request snapshot for a cancellation. Without a readable detail the request is sent as before.
+async function readAttendanceRequestDetail(id: string): Promise<Record<string, any> | null> {
+  try {
+    const suffix = '?' + buildQuery({ orgId: normalizedOrgId() }).toString()
+    const read = await apiFetch('/api/attendance/requests/' + encodeURIComponent(id) + suffix)
+    const detail = await read.json().catch(() => null)
+    return read.ok && detail?.ok && detail.data && typeof detail.data === 'object' ? detail.data : null
+  } catch {
+    return null
+  }
+}
+
+async function readCancellationPreconditions(id: string) {
+  const detail = await readAttendanceRequestDetail(id)
+  const snapshot = detail ? parseWithdrawalSnapshot(detail.requestSnapshot) : null
+  return snapshot ? { expectedSnapshotVersion: snapshot.version, expectedSnapshotFingerprint: snapshot.fingerprint } : null
+}
+
 async function resolveRequest(id: string, action: 'approve' | 'reject') {
   const payload: { comment?: string } = {}
   if (action === 'reject') {
@@ -24387,10 +24407,12 @@ async function resolveRequest(id: string, action: 'approve' | 'reject') {
   }
 
   try {
-    const response = await apiFetch(`/api/attendance/requests/${id}/${action}`, {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    })
+    const detail = await readAttendanceRequestDetail(id)
+    const cursor = detail?.approvalCursor
+    const preconditions = cursor && Number.isSafeInteger(cursor.version) && typeof cursor.node === 'string'
+      ? { expectedApprovalVersion: cursor.version, expectedApprovalNode: cursor.node }
+      : null
+    const response = await submitAttendanceOperation(apiFetch, `/api/attendance/requests/${id}/${action}`, payload, preconditions)
     const data = await response.json()
     if (!response.ok || !data.ok) {
       throw createApiError(response, data, tr('Request update failed', '申请处理失败'))
@@ -24453,10 +24475,8 @@ async function respondShiftSwap(id: string, action: 'accept' | 'reject') {
 
 async function cancelShiftSwapRequest(id: string) {
   try {
-    const response = await apiFetch(`/api/attendance/shift-swap-requests/${encodeURIComponent(id)}/cancel`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    })
+    const preconditions = await readCancellationPreconditions(id)
+    const response = await submitAttendanceOperation(apiFetch, `/api/attendance/shift-swap-requests/${encodeURIComponent(id)}/cancel`, {}, preconditions)
     const data = await response.json().catch(() => null)
     if (!response.ok || !data?.ok) {
       throw createApiError(response, data, tr('Shift-swap cancel failed', '取消换班失败'))
@@ -24500,10 +24520,8 @@ async function cancelRequest(id: string, requestType = '') {
     return
   }
   try {
-    const response = await apiFetch(`/api/attendance/requests/${id}/cancel`, {
-      method: 'POST',
-      body: JSON.stringify({})
-    })
+    const preconditions = await readCancellationPreconditions(id)
+    const response = await submitAttendanceOperation(apiFetch, `/api/attendance/requests/${id}/cancel`, {}, preconditions)
     const data = await response.json()
     if (!response.ok || !data.ok) {
       throw createApiError(response, data, tr('Request cancel failed', '申请取消失败'))

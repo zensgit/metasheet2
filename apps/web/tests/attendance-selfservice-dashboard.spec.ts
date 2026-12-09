@@ -2149,6 +2149,145 @@ describe('Attendance self-service dashboard', () => {
     expect(container!.querySelector('[data-attendance-request-focused="true"]')).toBeNull()
   })
 
+  // The approval center is off by default; the workbench keeps its own approve / reject / cancel
+  // actions. Organizations on the canonical write boundary refuse an unidentified command with
+  // 422 W4C0_OPERATION_ID_REQUIRED; the workbench then resends it with an operation id and the
+  // version read from the request detail.
+  function negotiatedWrites(pathPart: string, base: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) {
+    const bodies: Array<Record<string, unknown>> = []
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      if (url.includes(pathPart) && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+        bodies.push(body)
+        if (!body.operationId) {
+          return jsonResponse(422, { ok: false, error: { code: 'W4C0_OPERATION_ID_REQUIRED', message: 'W4C0_OPERATION_ID_REQUIRED' } })
+        }
+      }
+      return base(input as RequestInfo, init)
+    })
+    return bodies
+  }
+
+  it('shows approve/reject for a pending request owned by someone else in the workbench while the approval center is off', async () => {
+    const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      if (url.includes('/api/attendance/requests?')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            items: [{
+              id: 'request-foreign-pending',
+              work_date: '2026-04-15',
+              request_type: 'leave',
+              requested_in_at: '2026-04-15T09:00:00+08:00',
+              requested_out_at: '2026-04-15T18:00:00+08:00',
+              reason: 'Foreign owner pending request',
+              status: 'pending',
+              user_id: 'other-admin-x',
+              metadata: {},
+            }],
+          },
+        })
+      }
+      if (url.includes('/api/attendance/requests/request-foreign-pending?')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            request: { id: 'request-foreign-pending', user_id: 'other-admin-x', status: 'pending' },
+            approvalCursor: { version: 2, node: 'attendance_request_step_0' },
+          },
+        })
+      }
+      if (url.includes('/api/attendance/requests/request-foreign-pending/approve')) {
+        return jsonResponse(200, { ok: true, data: { requestId: 'request-foreign-pending', status: 'approved' } })
+      }
+      return baseImpl(input, init)
+    })
+    const bodies = negotiatedWrites('/api/attendance/requests/request-foreign-pending/approve', vi.mocked(apiFetch).getMockImplementation()!)
+
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-foreign-pending"]')
+    expect(row).toBeTruthy()
+    expect(row?.textContent).toContain('Approve')
+    expect(row?.textContent).toContain('Reject')
+    expect(row?.textContent).not.toContain('Open in approval center')
+
+    const approveButton = Array.from(row!.querySelectorAll<HTMLButtonElement>('button'))
+      .find(candidate => candidate.textContent?.trim() === 'Approve')
+    expect(approveButton).toBeTruthy()
+    approveButton!.click()
+    await flushUi(12)
+
+    expect(bodies).toEqual([
+      {},
+      {
+        expectedApprovalVersion: 2,
+        expectedApprovalNode: 'attendance_request_step_0',
+        operationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      },
+    ])
+  })
+
+  it('opens a focused approval request in the workbench while the approval center is off and exposes review actions', async () => {
+    app = createApp(AttendanceView, {
+      mode: 'overview',
+      initialSectionId: 'attendance-overview-requests',
+      initialRequestId: 'request-focused',
+    })
+    app.mount(container!)
+    await flushUi(12)
+
+    expect(vi.mocked(apiFetch).mock.calls.some(call =>
+      String(call[0]).endsWith(`/api/attendance/requests/request-focused?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`),
+    )).toBe(true)
+
+    const focusedItem = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-focused"]')
+    expect(focusedItem).toBeTruthy()
+    expect(focusedItem?.dataset.attendanceRequestFocused).toBe('true')
+    expect(focusedItem?.textContent).toContain('Opened from Approval Center')
+    expect(focusedItem?.textContent).toContain('Time correction')
+    expect(focusedItem?.textContent).toContain('Approval-center pending item')
+    expect(focusedItem?.textContent).toContain('Approve')
+    expect(focusedItem?.textContent).toContain('Reject')
+
+    findButton(container!, 'Approve').click()
+    await flushUi(12)
+
+    const approveCalls = vi.mocked(apiFetch).mock.calls.filter(call =>
+      String(call[0]).includes('/api/attendance/requests/request-focused/approve'))
+    expect(approveCalls).toHaveLength(1)
+    expect(approveCalls[0][1]?.method).toBe('POST')
+  })
+
+  it('cancels an own pending request in the workbench with an operation id when required', async () => {
+    const bodies = negotiatedWrites('/api/attendance/requests/request-pending/cancel', vi.mocked(apiFetch).getMockImplementation()!)
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-pending"]')
+    expect(row).toBeTruthy()
+    const cancel = Array.from(row!.querySelectorAll<HTMLButtonElement>('button'))
+      .find(candidate => candidate.textContent?.trim() === 'Cancel')
+    expect(cancel).toBeTruthy()
+    cancel!.click()
+    await flushUi(12)
+
+    expect(bodies).toEqual([
+      {},
+      {
+        expectedSnapshotVersion: 0,
+        expectedSnapshotFingerprint: '0'.repeat(64),
+        operationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      },
+    ])
+  })
+
   // 撤销锁增补 P-11 (a): a cancel round's todo item links to the ORIGINAL leave with the same deep link
   // the approval center uses (`?section=attendance-overview-requests&requestId=<id>`). The page must
   // locate that leave (loaded, first, focused), open the collapsed request tools, and mount the
@@ -2610,6 +2749,47 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(4)
 
     expect(rejectCalls).toEqual(['/api/attendance/shift-swap-requests/swap-request-1/reject'])
+  })
+
+  it('lets the requester cancel a pending shift-swap request through the dedicated route while the approval center is off', async () => {
+    authMockState.currentUserId = 'swap-user-a'
+    const { cancelCalls } = installShiftSwapSelfServiceMock({ actorUserId: 'swap-user-a' })
+    const bodies: Array<Record<string, unknown>> = []
+    const swapImpl = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      if (url.endsWith('/api/attendance/shift-swap-requests/swap-request-1/cancel') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+        bodies.push(body)
+        if (!body.operationId) {
+          return jsonResponse(422, { ok: false, error: { code: 'W4C0_OPERATION_ID_REQUIRED', message: 'W4C0_OPERATION_ID_REQUIRED' } })
+        }
+      }
+      return swapImpl(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const shiftSwapSection = container!.querySelector<HTMLElement>('[data-shift-swap-requests]')
+    expect(shiftSwapSection).toBeTruthy()
+    expect(shiftSwapSection!.textContent).toContain('Cancel')
+    expect(shiftSwapSection!.textContent).not.toContain('Open in approval center')
+    expect(shiftSwapSection!.textContent).not.toContain('Accept swap')
+    expect(shiftSwapSection!.textContent).not.toContain('Reject swap')
+
+    const cancel = Array.from(shiftSwapSection!.querySelectorAll<HTMLButtonElement>('button'))
+      .find(button => button.textContent?.trim() === 'Cancel')
+    expect(cancel).toBeTruthy()
+    cancel!.click()
+    await flushUi(12)
+
+    expect(cancelCalls).toEqual(['/api/attendance/shift-swap-requests/swap-request-1/cancel'])
+    expect(bodies).toEqual([
+      {},
+      expect.objectContaining({ operationId: expect.stringMatching(/^[0-9a-f-]{36}$/) }),
+    ])
+    expect(Object.keys(bodies[1]).sort()).toEqual(['expectedSnapshotFingerprint', 'expectedSnapshotVersion', 'operationId'])
   })
 
   it('links the requester to the center to withdraw a pending shift swap', async () => {
