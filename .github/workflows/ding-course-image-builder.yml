@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      IMAGE_TAG: 67cc015725d9b3d5bd5547e0d82ae521b34777b3
+      IMAGE_TAG: a1d665884918c5b1ecfb9b943d610c1c50b86a1c
       STAGING_DEPLOY_SCOPE: full
       VITE_ENABLE_YJS_COLLAB: 'true'
       VITE_MULTITABLE_RANGE_FILL_ENABLED: 'false'
