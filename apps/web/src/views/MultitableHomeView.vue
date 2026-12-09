@@ -170,7 +170,11 @@
             </template>
             <template v-else>
               <div class="multitable-home__card-title">
-                <h3>{{ base.name }}</h3>
+                <h3>
+                  <button type="button" class="multitable-home__open" :aria-label="`打开 ${base.name}`"
+                    :disabled="openingBaseId !== null" :aria-busy="openingBaseId === base.id"
+                    @click="openBase(base)">{{ base.name }}</button>
+                </h3>
                 <button
                   v-if="canRenameBase"
                   type="button"
@@ -211,21 +215,6 @@
             @click="toggleFavoriteBase(base.id)"
           >
             <template #icon><component :is="base.isFavorite ? StarFilled : Star" aria-hidden="true" /></template>
-          </MtButton>
-          <MtButton
-            class="multitable-home__open"
-            :aria-label="`打开 ${base.name}`"
-            :title="`打开 ${base.name}`"
-            :loading="openingBaseId === base.id"
-            @click="openBase(base)"
-          >
-            <template #icon>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                <path d="M12 20H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5M3 9h16M8 9v11M3 14h8" />
-                <path d="M13 16h8m-3.5-3.5L21 16l-3.5 3.5" />
-              </svg>
-            </template>
           </MtButton>
           </div>
         </article>
@@ -546,13 +535,6 @@ onMounted(loadHomeData)
   line-height: 1.7;
 }
 
-/* .multitable-home__refresh / .multitable-home__open: their only sharers (hero refresh + card open)
-   are now <MtButton> (refresh = default ghost, sanctioned surface drop as in batch-1; open =
-   variant="primary" — the bespoke #2563eb fill equals --ms-color-primary exactly). Their bespoke CSS
-   was removed from the selectors below to avoid double-styling the MtButton root; the classes are
-   kept on the elements only for selector stability. `.multitable-home__primary` (create-and-open) is
-   NOT migrated — it lives inside <form @submit.prevent> with implicit type="submit" (Enter-to-submit
-   semantics; MtButton hardcodes type="button", not byte-equivalent) — so its CSS stays. */
 .multitable-home__primary {
   border: 0;
   border-radius: 999px;
@@ -690,9 +672,12 @@ onMounted(loadHomeData)
 
 .multitable-home__card {
   display: grid;
+  position: relative;
+  isolation: isolate;
+  grid-template-areas: "icon actions" "body body";
   grid-template-columns: auto minmax(0, 1fr);
-  align-content: space-between;
-  gap: 12px;
+  align-content: start;
+  gap: 8px;
   align-items: center;
   border: 1px solid #e2e8f0;
   border-radius: 18px;
@@ -728,19 +713,34 @@ onMounted(loadHomeData)
 .multitable-home__toolbar .multitable-home__direction { display: inline-grid; place-items: center; padding-inline: 8px; }
 .multitable-home__toolbar button + button { margin-left: 4px; }
 .multitable-home__toolbar button[aria-pressed=true] { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
-.multitable-home__card-body { min-width: 0; overflow-wrap: anywhere; }
-.multitable-home__card-actions { grid-column: 1 / -1; justify-content: flex-end; }
-.multitable-home__card-actions .mt-button { width: 40px; height: 40px; padding: 0; }
-.multitable-home__card-actions svg { width: 20px; height: 20px; }
+.multitable-home__card-body { grid-area: body; min-width: 0; overflow-wrap: anywhere; }
+.multitable-home__card-actions { grid-area: actions; justify-self: end; gap: 2px; }
+.multitable-home__card-actions .mt-button { position: relative; z-index: 1; width: 30px; height: 30px; padding: 0; }
+.multitable-home__card-actions :deep(svg) { width: 15px; height: 15px; }
 .multitable-home__favorite[aria-pressed="true"] { color: #946200; background: #fff4ca; }
 .multitable-home__grid--list { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-@media (min-width: 650px) {
-  .multitable-home__grid--list .multitable-home__card { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .multitable-home__grid--list .multitable-home__card-actions { grid-column: auto; }
+.multitable-home__grid--list .multitable-home__card {
+  grid-template-areas: "icon body actions";
+  grid-template-columns: auto minmax(0, 1fr) auto;
 }
+.multitable-home__open {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.multitable-home__open::after { content: ''; position: absolute; inset: 0; border-radius: 18px; }
+.multitable-home__open:focus-visible::after { outline: 2px solid #2563eb; outline-offset: 2px; }
+.multitable-home__open:hover { color: #1d4ed8; }
+.multitable-home__rename, .multitable-home__base-id { position: relative; z-index: 1; }
 .multitable-home__card-icon {
-  width: 42px;
-  height: 42px;
+  grid-area: icon;
+  width: 36px;
+  height: 36px;
   border-radius: 14px;
   display: grid;
   place-items: center;
@@ -867,10 +867,6 @@ onMounted(loadHomeData)
   padding: 12px 14px;
   background: #fffbeb;
   color: #92400e;
-}
-
-.multitable-home__open--wide {
-  justify-self: start;
 }
 
 button:disabled {
