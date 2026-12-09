@@ -183,11 +183,15 @@ function shown(el: HTMLElement, testid: string): HTMLElement | null {
   return el.querySelector(`[data-testid="${testid}"]`)
 }
 
+let viewerTimeZoneSpy: ReturnType<typeof pinViewerTimeZone> | undefined
+
 function pinViewerTimeZone(timeZone: string) {
   const DateTimeFormat = Intl.DateTimeFormat
-  return vi.spyOn(Intl, 'DateTimeFormat').mockImplementation((locale, options) => (
-    new DateTimeFormat(locale, { ...options, timeZone })
+  const spy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation((locale, options) => (
+    new DateTimeFormat(locale, { timeZone, ...options })
   ))
+  viewerTimeZoneSpy = spy
+  return spy
 }
 
 beforeEach(() => {
@@ -216,12 +220,13 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  viewerTimeZoneSpy?.mockRestore()
+  viewerTimeZoneSpy = undefined
   app?.unmount()
   container?.remove()
   app = null
   container = null
   router = null
-  vi.restoreAllMocks()
 })
 
 describe('TasksView detail — render states', () => {
@@ -408,9 +413,7 @@ describe('TasksView detail — due display (all-day vs timed)', () => {
   })
 })
 
-// P3-3: `formatViewerInstant`/`formatDueDisplay` unit-tested directly against a FIXED instant
-// under a FIXED, explicitly-passed `timeZone` — deterministic regardless of the host machine's own
-// zone (production call sites never pass `timeZone`; it exists on the function only for this).
+// Explicit or spy-pinned time zones keep fixed-instant formatting independent of the host's zone.
 describe('tasksDateDisplay — viewer-local formatting for a fixed instant under a fixed TZ (P3-3)', () => {
   it('formats an absolute instant zh-CN medium/short, 24h, for an explicit timeZone', () => {
     expect(formatViewerInstant('2026-10-01T09:30:00Z', 'Asia/Shanghai')).toBe('2026年10月1日 17:30')

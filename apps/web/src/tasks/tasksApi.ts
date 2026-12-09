@@ -69,11 +69,13 @@ export interface TaskDetail {
   status: TaskStatus
   completionMode: CompletionMode
   createdBy: string
-  /** Non-null for a TIMED task; null for an all-day task (use `dueDate`/`timeZone` instead). */
+  /** Absolute due instant, including the derived end of the day for all-day tasks.
+   *  Only timed tasks and older bodies without a stored date display this viewer-local. */
   dueAt: string | null
-  /** `'YYYY-MM-DD'`, set for an all-day task. */
+  /** `'YYYY-MM-DD'`, set for all-day and timed tasks. A wall-clock date, never round-tripped
+   *  through `Date`/`Intl`, which would reinterpret it in the host's zone. */
   dueDate: string | null
-  /** `'HH:MM:SS'`, set alongside `dueDate` when the backend also tracked a time-of-day. */
+  /** `'HH:MM:SS'`, optionally set alongside `dueDate`. Same wall-clock caveat as `dueDate`. */
   dueTime: string | null
   timeZone: string | null
   assignees: TaskAssignee[]
