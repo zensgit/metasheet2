@@ -66,6 +66,7 @@ export const TASKS_ZH = {
   loading: '加载中…',
   statusOpen: '进行中',
   statusDone: '已完成',
+  rowOverdue: '已逾期',
   complete: '完成',
   reopen: '重启',
   // the detail page's complete / reopen buttons when the click would change nothing ("all" mode)
@@ -467,6 +468,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   loading: 'Loading…',
   statusOpen: 'In progress',
   statusDone: 'Completed',
+  rowOverdue: 'Overdue',
   complete: 'Complete',
   reopen: 'Reopen',
   completeNoopNotAssignee: 'You are not an assignee: in "All assignees complete" mode each assignee completes their own part',

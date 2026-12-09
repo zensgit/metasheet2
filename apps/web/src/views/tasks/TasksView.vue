@@ -743,7 +743,7 @@
                 >{{ task.title }}</router-link>
                 <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
                 <TaskSubtaskProgress :progress="task.subtask_progress" />
-                <span v-if="task.due_at" class="tasks-view__item-due" data-testid="tasks-list-item-due">{{ formatViewerInstant(task.due_at, undefined, viewerLocale) }}</span>
+                <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
                 <router-link
                   v-if="task.completion_mode === 'all'"
                   :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -772,7 +772,7 @@
                 >{{ task.title }}</router-link>
                 <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
                 <TaskSubtaskProgress :progress="task.subtask_progress" />
-                <span v-if="task.due_at" class="tasks-view__item-due" data-testid="tasks-list-item-due">{{ formatViewerInstant(task.due_at, undefined, viewerLocale) }}</span>
+                <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
                 <router-link
                   v-if="task.completion_mode === 'all'"
                   :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -895,6 +895,8 @@ import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
 import { formatDueDisplay, formatStartDisplay, formatViewerInstant } from '../../tasks/tasksDateDisplay'
+import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
+import TaskRowDue from './TaskRowDue.vue'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
 import { onListsChanged } from '../../tasks/tasksListsBus'
 import {
@@ -995,6 +997,7 @@ type ListRenderState =
   | { kind: 'error'; invalidSearch?: boolean }
 
 const listResult = ref<ListRenderState>({ kind: 'loading' })
+const overdueIds = useOverdueTaskRows(() => listResult.value.kind === 'ok' ? listResult.value.items : [])
 const loadingMore = ref(false)
 const loadMoreFailed = ref(false)
 const refreshingList = ref(false)

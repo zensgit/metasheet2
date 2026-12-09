@@ -753,6 +753,11 @@ describe('read', () => {
     for (let i = 0; i < 6; i += 1) tasks.push(await newTask(orgId, owner.userId, [owner.userId], `备料${i}`))
     // The four live listed tasks, taken in id order: their updated_at values run the other way (the
     // smallest id is the newest) with one tie in the middle, so neither key alone gives the order.
+    // The same rows are visible to the creator on /api/tasks and the list-only reader here.
+    // Deliberately keep due_at null on one legacy all-day row.
+    await db.query(`UPDATE tasks SET due_date = '2032-03-04', time_zone = 'Pacific/Kiritimati' WHERE id = $1`, [tasks[1]])
+    await db.query(`UPDATE tasks SET due_date = '2032-03-04', due_time = '12:34:56',
+      due_at = '2032-03-04T12:34:56Z', time_zone = 'UTC' WHERE id = $1`, [tasks[2]])
     const byId = tasks.slice(0, 4).sort()
     const stampsById = ['2021-01-05', '2021-01-03', '2021-01-03', '2021-01-01']
     for (let i = 0; i < byId.length; i += 1) {
@@ -778,7 +783,19 @@ describe('read', () => {
     expect(seen).toEqual(expected)
     const all = await app().get(`/api/task-lists/${listId}/items`).set(auth(reader.bearer))
     const first = all.body.items.find((item: { id: string }) => item.id === tasks[0])
-    expect(first).toEqual({ id: tasks[0], title: '备料0', status: 'open', completion_mode: 'all', created_by: owner.userId, due_at: null, subtask_progress: { done: 0, total: 0 } })
+    const base = { status: 'open', completion_mode: 'all', created_by: owner.userId, subtask_progress: { done: 0, total: 0 } }
+    const expectedRows = [
+      { ...base, id: tasks[0], title: '备料0', due_at: null, due_date: null, due_time: null, time_zone: null },
+      { ...base, id: tasks[1], title: '备料1', due_at: null, due_date: '2032-03-04', due_time: null, time_zone: 'Pacific/Kiritimati' },
+      { ...base, id: tasks[2], title: '备料2', due_at: '2032-03-04T12:34:56.000Z', due_date: '2032-03-04', due_time: '12:34:56', time_zone: 'UTC' },
+    ]
+    expect(first).toEqual(expectedRows[0])
+    const personal = await app().get('/api/tasks').query({ view: 'created' }).set(auth(owner.bearer))
+    expect(personal.status).toBe(200)
+    for (const row of expectedRows) {
+      expect(all.body.items.find((item: { id: string }) => item.id === row.id)).toEqual(row)
+      expect(personal.body.items.find((item: { id: string }) => item.id === row.id)).toEqual(row)
+    }
     const past = await app().get(`/api/task-lists/${listId}/items`).query({ offset: '4' }).set(auth(reader.bearer))
     expect(past.body).toEqual({ items: [], total: 4 })
     const otherPage = await app().get(`/api/task-lists/${other}/items`).set(auth(owner.bearer))

@@ -59,6 +59,11 @@ import { loadBadgeScope, loadRemindPolicy } from './task-user-settings'
 
 export type Row = Record<string, unknown>
 
+// The personal and named list endpoints expose the same row. Keep wall-clock dates as SQL text
+// so the PostgreSQL driver cannot reinterpret a calendar date in the server's time zone.
+export const TASK_LIST_ROW_COLUMNS = `id, title, status, completion_mode, created_by, due_at,
+       due_date::text AS due_date, due_time::text AS due_time, time_zone`
+
 export interface Db {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: Row[] }>
 }
@@ -406,7 +411,7 @@ function taskViewCondition(input: TaskViewInput): TaskScopeCondition {
 async function readTaskRows(db: Db, cond: TaskScopeCondition, page?: TaskPageParams): Promise<Row[]> {
   const paged = pageClause(cond.params, pageOrDefault(page))
   const result = await db.query(
-    `SELECT id, title, status, completion_mode, created_by, due_at, ${subtaskProgressSql('$1')} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
+    `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$1')} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
     paged.params,
   )
   return result.rows
