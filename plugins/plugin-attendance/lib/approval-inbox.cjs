@@ -9,6 +9,21 @@ const delegateJoin = `LEFT JOIN attendance_request_calculation_snapshots creatio
     SELECT 1 FROM user_orgs membership WHERE membership.org_id = ar.org_id AND membership.user_id = delegate_user.id)`
 const delegateFields = `NULLIF(COALESCE(creation.created_by, receipt.actor_id), ar.user_id) AS delegate_id, NULLIF(BTRIM(delegate_user.name), '') AS delegate_name`
 
+// True when the actor is a party to the request: its employee, the shift-swap counterparty, or the
+// person who filed it (first calculation snapshot or completed creation receipt).
+function attendanceRequestPartySql(alias, actorParam) {
+  return `(${alias}.user_id = ${actorParam}
+    OR EXISTS (SELECT 1 FROM attendance_shift_swap_requests party_swap
+      WHERE party_swap.request_id = ${alias}.id AND party_swap.counterparty_user_id = ${actorParam})
+    OR EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots party_creation
+      WHERE party_creation.org_id = ${alias}.org_id AND party_creation.request_id = ${alias}.id
+        AND party_creation.version = 1 AND party_creation.created_by = ${actorParam})
+    OR EXISTS (SELECT 1 FROM attendance_result_operations party_receipt
+      WHERE party_receipt.org_id = ${alias}.org_id AND party_receipt.entrypoint = 'request_create'
+        AND party_receipt.state = 'completed' AND party_receipt.resolved_request_id = ${alias}.id
+        AND party_receipt.actor_id = ${actorParam}))`
+}
+
 // Only inputs derived from the authenticated principal enter the assignment predicate.
 async function listApprovalInbox(db, { orgId, actorId, roles, permissions, tab, pageSize, offset, dispatchScopeSql, fullAdmin }) {
   const params = [orgId, actorId]
@@ -64,4 +79,4 @@ async function listApprovalInbox(db, { orgId, actorId, roles, permissions, tab, 
   return page
 }
 
-module.exports = { listApprovalInbox, delegateJoin, delegateFields }
+module.exports = { listApprovalInbox, delegateJoin, delegateFields, attendanceRequestPartySql }

@@ -679,6 +679,60 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
     }
   })
 
+  it.each([
+    ['files the swap for a colleague and names themselves as the counterparty', true],
+    ['is the counterparty of a swap the colleague filed', false],
+  ] as const)('lets an approver who %s accept the swap but not decide it', async (_label, counterpartyFiles) => {
+    const prefix = `swap-party-${counterpartyFiles ? 'filer' : 'peer'}-${Date.now().toString(36)}`
+    try {
+      const pair = await seedSwapPair(prefix)
+      const approverPerms = 'attendance:read,attendance:write,attendance:approve,attendance:admin'
+      const counterpartyToken = await mintToken(pair.counterparty, approverPerms)
+      const otherApproverToken = await mintToken(`${prefix}-approver`, approverPerms)
+      const requesterToken = await mintToken(pair.requester, 'attendance:read,attendance:write')
+      const requestId = await createShiftSwap(pair, counterpartyFiles ? counterpartyToken : requesterToken)
+      await acceptShiftSwap(requestId, counterpartyToken)
+      const swapState = async () => (await pool.query(
+        `SELECT r.status, d.counterparty_status, d.requester_replacement_assignment_id, d.counterparty_replacement_assignment_id
+           FROM attendance_requests r
+           JOIN attendance_shift_swap_requests d ON d.request_id = r.id
+          WHERE r.id = $1`,
+        [requestId],
+      )).rows
+
+      for (const [action, comment] of [['approve', 'approved swap'], ['reject', 'rejected swap']] as const) {
+        const refused = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/${action}`, {
+          method: 'POST',
+          headers: authHeaders(counterpartyToken),
+          body: JSON.stringify({ comment }),
+        })
+        expect(refused.status, refused.raw).toBe(403)
+        expect((refused.body as { error?: unknown } | undefined)?.error)
+          .toEqual({ code: 'FORBIDDEN', message: 'Not authorized for this approval step' })
+        expect(await swapState()).toEqual([{
+          status: 'pending',
+          counterparty_status: 'accepted',
+          requester_replacement_assignment_id: null,
+          counterparty_replacement_assignment_id: null,
+        }])
+      }
+
+      const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
+        method: 'POST',
+        headers: authHeaders(otherApproverToken),
+        body: JSON.stringify({ comment: 'approved swap' }),
+      })
+      expect(approve.status, approve.raw).toBe(200)
+      expect((approve.body as { data?: { status?: string } } | undefined)?.data?.status).toBe('approved')
+      const [finalState] = await swapState()
+      expect(finalState.status).toBe('approved')
+      expect(finalState.requester_replacement_assignment_id).toBeTruthy()
+      expect(finalState.counterparty_replacement_assignment_id).toBeTruthy()
+    } finally {
+      await cleanupPrefix(prefix)
+    }
+  })
+
   it('requires counterparty acceptance before final approval can write schedule rows', async () => {
     const prefix = `swap-consent-${Date.now().toString(36)}`
     try {

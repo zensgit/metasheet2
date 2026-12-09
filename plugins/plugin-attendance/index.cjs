@@ -71,6 +71,7 @@ const { authorizeAttendanceTimezoneManage } = require('./lib/attendance-timezone
 const { createBusinessTripService, getBusinessTripServerInstant } = require('./lib/attendance-business-trip.cjs')
 const { lockAttendanceTimezoneOrg, AttendanceTimezonePolicyError } = require('./lib/attendance-timezone-policy-store.cjs')
 const { createBusinessTripRequestAdapter } = require('./lib/attendance-business-trip-request-adapter.cjs')
+const { attendanceRequestPartySql } = require('./lib/approval-inbox.cjs')
 const {
   parseAttendanceOrgResolutionShadowModeV1,
   recordShadowOrgResolutionV1,
@@ -36448,8 +36449,19 @@ module.exports = {
       return posture?.effectiveState === 'legacy'
     }
 
-    function assertAttendanceDecisionActor(actorId, requestRow) {
+    // Request parties (the employee, the shift-swap counterparty and the person who filed the
+    // request) cannot approve or reject it.
+    async function assertAttendanceDecisionActor(trx, actorId, requestRow) {
       if (requestRow.user_id === actorId) {
+        throw new HttpError(403, 'FORBIDDEN', 'Not authorized for this approval step')
+      }
+      const rows = await trx.query(
+        `SELECT ${attendanceRequestPartySql('party_request', '$2')} AS request_party
+           FROM attendance_requests party_request
+          WHERE party_request.id = $1::uuid`,
+        [requestRow.id, actorId],
+      )
+      if (rows[0]?.request_party === true) {
         throw new HttpError(403, 'FORBIDDEN', 'Not authorized for this approval step')
       }
     }
@@ -36458,7 +36470,7 @@ module.exports = {
       if (route.tokenSubjectUserId !== route.actorId) {
         throw new HttpError(403, 'FORBIDDEN', 'Authenticated subject does not match the decision actor')
       }
-      assertAttendanceDecisionActor(route.actorId, requestRow)
+      await assertAttendanceDecisionActor(trx, route.actorId, requestRow)
       const orgId = requestRow.org_id ?? DEFAULT_ORG_ID
       const assertSchedulerScopeAllowed = async () => {
         const actorContext = await loadAttendanceScopeContextForUser(trx, orgId, route.actorId)
@@ -36613,7 +36625,7 @@ module.exports = {
         }
       }
 
-      assertAttendanceDecisionActor(route.actorId, identityRow)
+      await assertAttendanceDecisionActor(trx, route.actorId, identityRow)
       const expectedApprovalVersion = resolveRequestDecisionExpectedValue(
         route.requestBody,
         'expectedApprovalVersion',

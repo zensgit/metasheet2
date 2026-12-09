@@ -693,11 +693,17 @@ function requestDecisionIdentityQueryResult(
     platformAdmin?: boolean
     activeMembership?: boolean
     permissions?: string[]
+    // Actors the request-party query reports as a party (counterparty or filer) of the request.
+    requestParties?: string[]
   } = {},
+  params?: unknown[],
 ) {
   if (sql === "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'") return []
   if (sql.includes('SELECT id, org_id, user_id, approval_instance_id, request_type')) {
     return [attendanceRequestRow()]
+  }
+  if (sql.includes('AS request_party')) {
+    return [{ request_party: (options.requestParties ?? []).includes(String(params?.[1])) }]
   }
   if (sql.includes('AS platform_admin') && sql.includes('FROM users u')) {
     return [{ platform_admin: options.platformAdmin ?? false }]
@@ -2070,6 +2076,43 @@ describe('attendance UUID route validation', () => {
     expect(result.statusCode, JSON.stringify(result.body)).toBe(403)
     expect(result.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'Not authorized for this approval step' } })
     expect(db.query.mock.calls.some(([sql]) => /^\s*(INSERT|UPDATE|DELETE) /i.test(String(sql)))).toBe(false)
+  })
+
+  it.each(['approve', 'reject'])('does not let the shift-swap counterparty or the filer %s the attendance request', async action => {
+    const { db, routes } = await createHarness('true', undefined, {
+      lockRequestSnapshotBeforeTerminalDecision: async () => ({ kind: 'missing_shadow_allowed', writePosture: 'shadow' }),
+      bindRequestSnapshotOnTerminalDecision: async () => undefined,
+    })
+    db.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      const identity = requestDecisionIdentityQueryResult(sql, { platformAdmin: true, requestParties: ['party-1'] }, params)
+      if (identity !== undefined) return identity
+      if (sql.includes('SELECT * FROM attendance_requests')) return [attendanceRequestRow()]
+      if (sql.includes('SELECT * FROM approval_instances')) return [approvalInstanceRow()]
+      if (sql.includes('FROM user_roles') || sql.includes('FROM approval_assignments')) return [{ ok: 1 }]
+      if (sql.includes('RETURNING id')) return [{ id: approvalInstanceId }]
+      return []
+    })
+    const partyQueryParams = () => db.query.mock.calls
+      .filter(([sql]) => String(sql).includes('AS request_party'))
+      .map(([, params]) => params)
+    const writes = () => db.query.mock.calls.filter(([sql]) => /^\s*(INSERT|UPDATE|DELETE) /i.test(String(sql)))
+
+    const refused = await invokeRoute(routes, 'POST /api/attendance/requests/:id/' + action, {
+      params: { id: attendanceRequestId }, body: { comment: 'Decision' }, user: { id: 'party-1', orgId: 'default' },
+    })
+    expect(refused.statusCode, JSON.stringify(refused.body)).toBe(403)
+    expect(refused.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'Not authorized for this approval step' } })
+    expect(partyQueryParams()[0]).toEqual([attendanceRequestId, 'party-1'])
+    expect(writes()).toEqual([])
+
+    db.query.mockClear()
+    const decided = await invokeRoute(routes, 'POST /api/attendance/requests/:id/' + action, {
+      params: { id: attendanceRequestId }, body: { comment: 'Decision' }, user: { id: 'approver-2', orgId: 'default' },
+    })
+    expect(decided.statusCode, JSON.stringify(decided.body)).toBe(200)
+    expect(partyQueryParams().length).toBeGreaterThan(0)
+    expect(partyQueryParams().every(params => params?.[1] === 'approver-2')).toBe(true)
+    expect(writes().length).toBeGreaterThan(0)
   })
 
   it('fails a terminal request decision when approval_records RETURNING id is absent', async () => {

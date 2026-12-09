@@ -769,6 +769,62 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     }
   })
 
+  it.each(['legacy', 'shadow'] as const)('requires another approver to decide a business trip the administrator filed for an employee in %s', async posture => {
+    const admin = await seedOrg(posture)
+    const employee = await seedOrgActor(admin.orgId, 'attendance:write')
+    const other = await seedOrgActor(admin.orgId, 'attendance:write')
+    const handler = await seedOrgActor(admin.orgId, 'attendance:approve')
+    const headers = (token: string) => ({ Authorization: 'Bearer ' + token })
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_admin')", [admin.userId])
+    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true)", [admin.userId])
+    const flow = await requestJson(baseUrl + '/api/attendance/approval-flows', {
+      method: 'POST', headers: headers(admin.token),
+      body: { name: 'Trip filer', requestType: 'business_trip', steps: [{ approverUserIds: [handler.userId] }] },
+    })
+    expect(flow.status, flow.raw).toBe(201)
+    const start = new Date(Date.now() + 1728000000)
+    const fileTrip = async (actor: { token: string }, subjectId: string, offsetDays: number) => {
+      const begin = new Date(start.getTime() + offsetDays * 86400000)
+      const trip = await requestJson(baseUrl + '/api/attendance/business-trip-requests', {
+        method: 'POST', headers: headers(actor.token), body: { operationId: randomUUID(), userId: subjectId,
+          startAt: begin.toISOString(), endAt: new Date(begin.getTime() + 86400000).toISOString(),
+          destinationTimezone: 'Asia/Tokyo', approvalFlowId: flow.body?.data.id },
+      })
+      expect(trip.status, trip.raw).toBe(201)
+      return trip.body?.data.request.id as string
+    }
+    const commandFor = async (requestId: string, operationId: string) => {
+      const cursor = await loadApprovalCursor(requestId)
+      return { operationId, expectedApprovalVersion: cursor.version, expectedApprovalNode: cursor.node, comment: 'Decision' }
+    }
+    for (const [index, action] of (['approve', 'reject'] as const).entries()) {
+      const filedByAdmin = await fileTrip(admin, employee.userId, index * 3)
+      const path = baseUrl + '/api/attendance/requests/' + filedByAdmin + '/' + action
+      const cursor = await loadApprovalCursor(filedByAdmin)
+      const operationId = randomUUID()
+      const command = await commandFor(filedByAdmin, operationId)
+      for (const body of [{ comment: 'Decision' }, command]) {
+        const refused = await requestJson(path, { method: 'POST', headers: headers(admin.token), body })
+        expect(refused.status, refused.raw).toBe(403)
+        expect(refused.body?.error).toEqual({ code: 'FORBIDDEN', message: 'Not authorized for this approval step' })
+        expect(await requestDecisionResidue(admin.orgId, filedByAdmin, operationId)).toEqual({ operations: 0, outbox: 0, approval_records: 0 })
+        expect(await loadApprovalCursor(filedByAdmin)).toEqual(cursor)
+      }
+      const handled = await requestJson(path, { method: 'POST', headers: headers(handler.token),
+        body: posture === 'shadow' ? command : { comment: 'Decision' } })
+      expect(handled.status, handled.raw).toBe(200)
+      expect(handled.body?.data.status).toBe(action === 'approve' ? 'approved' : 'rejected')
+    }
+    // The same administrator still decides a trip that the employee filed.
+    const filedByOther = await fileTrip(other, other.userId, 9)
+    const adminDecision = await requestJson(baseUrl + '/api/attendance/requests/' + filedByOther + '/approve', {
+      method: 'POST', headers: headers(admin.token),
+      body: posture === 'shadow' ? await commandFor(filedByOther, randomUUID()) : { comment: 'Decision' },
+    })
+    expect(adminDecision.status, adminDecision.raw).toBe(200)
+    expect(adminDecision.body?.data.status).toBe('approved')
+  })
+
   it('replays a shadow reject with exact approval OCC and no duplicate decision residue', async () => {
     const fixture = await seedOrg('shadow', 'attendance:approve')
     await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_approver')", [fixture.userId])
