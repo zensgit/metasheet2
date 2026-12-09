@@ -16,6 +16,7 @@ import {
 import { SimpleCronExpression } from '../../src/services/SchedulerService'
 // NOT mocked below — the admit-user route discriminates these REAL classes with `instanceof` (#6259).
 import { LOGIN_NAME_RULE_MESSAGE, LoginNameRuleError } from '../../src/auth/login-name-rule'
+import { DirectoryWebLoginError } from '../../src/auth/directory-web-login'
 import { PasswordPolicyError } from '../../src/auth/password-policy-error'
 // NOT mocked below — the admission routes discriminate this REAL class with `instanceof`.
 import { LoginAliasClaimError } from '../../src/auth/login-alias-service'
@@ -337,6 +338,19 @@ describe('adminDirectoryRouter', () => {
     expect(result.statusCode).toBe(200)
     expect(webSelection.saveWebLoginSelection).toHaveBeenCalledWith(DEPROVISION_INTEGRATION_ID, redirectUri, 'admin-1')
     expect(result.body).toMatchObject({ ok: true, data: { enabled: true, redirectUri } })
+  })
+
+  it.each([
+    [400, 'validation message'],
+    [409, 'validation message'],
+    [503, '无法读取或保存网页登录配置。'],
+  ] as const)('returns the expected public response for web login error %d', async (status, message) => {
+    webSelection.webLoginSelection.mockRejectedValueOnce(new DirectoryWebLoginError(status, 'validation message'))
+    const result = await invokeRoute('get', '/integrations/:integrationId/web-login', {
+      params: { integrationId: DEPROVISION_INTEGRATION_ID }, user: { id: 'admin-1', role: 'admin' },
+    })
+    expect(result.statusCode).toBe(status)
+    expect(result.body).toEqual({ ok: false, error: { code: 'DIRECTORY_WEB_LOGIN', message } })
   })
 
   it('maps a superseded or already-restored deprovision event to 409 without auditing success', async () => {
