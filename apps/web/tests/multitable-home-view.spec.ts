@@ -96,6 +96,7 @@ describe('MultitableHomeView', () => {
     container = null
     localStorage.removeItem(FAVORITE_BASES_KEY)
     localStorage.removeItem(RECENT_BASES_KEY)
+    for (const key of ['layout', 'sort', 'templates']) localStorage.removeItem('metasheet:multitable:home:' + key)
     localStorage.removeItem(USER_PERMISSIONS_KEY)
     useLocale().setLocale('en')
     vi.clearAllMocks()
@@ -115,6 +116,31 @@ describe('MultitableHomeView', () => {
     app.mount(container)
     return container
   }
+
+  it('remembers the template disclosure, list layout and natural name ordering', async () => {
+    mocks.listBases.mockResolvedValue({ bases: [{ id: 'b', name: '项目10' }, { id: 'a', name: '项目2' }] })
+    mocks.listTemplates.mockResolvedValue({ templates: [] })
+    let root = mountView()
+    await flushUi()
+    expect(root.querySelector('[aria-controls="home-templates"]')?.getAttribute('aria-expanded')).toBe('false')
+    findButton(root, '模板快速开始').click()
+    findButton(root, '列表').click()
+    const sort = root.querySelector('select')!
+    sort.value = 'asc'
+    sort.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['项目2', '项目10'])
+    sort.value = 'desc'
+    sort.dispatchEvent(new Event('change'))
+    await flushUi()
+    app!.unmount()
+    root.remove()
+    root = mountView()
+    await flushUi()
+    expect(readBaseCardNames(root)).toEqual(['项目10', '项目2'])
+    expect(root.querySelector('.multitable-home__grid--list')).not.toBeNull()
+    expect(root.querySelector('[aria-controls="home-templates"]')?.getAttribute('aria-expanded')).toBe('true')
+  })
 
   it('lists bases and opens the first sheet/view for a base', async () => {
     mocks.listBases.mockResolvedValue({

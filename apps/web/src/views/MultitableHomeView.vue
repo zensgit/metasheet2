@@ -38,7 +38,10 @@
     <section class="multitable-home__panel" aria-label="Template quick start">
       <div class="multitable-home__panel-head">
         <div class="multitable-home__panel-title">
-          <h2>模板快速开始</h2>
+          <h2><button type="button" class="multitable-home__disclosure"
+            :aria-expanded="templatesOpen" aria-controls="home-templates" @click="templatesOpen = !templatesOpen">
+            <span aria-hidden="true">{{ templatesOpen ? '▾' : '▸' }}</span> 模板快速开始
+          </button></h2>
           <span class="multitable-home__panel-subtitle">{{ templates.length }} 个</span>
         </div>
         <router-link
@@ -52,6 +55,7 @@
 
       <p v-if="installError" class="multitable-home__error" role="alert">{{ installError }}</p>
 
+      <div id="home-templates" v-show="templatesOpen">
       <div v-if="templateLoading" class="multitable-home__state">正在加载模板...</div>
       <div v-else-if="!templates.length" class="multitable-home__empty">
         暂无可用模板。你仍可直接新建空白 Base。
@@ -64,6 +68,7 @@
           :installing="installingTemplateId === template.id"
           @install="installAndRemember"
         />
+      </div>
       </div>
     </section>
 
@@ -86,6 +91,19 @@
         </label>
       </div>
 
+      <div v-if="bases.length" class="multitable-home__toolbar">
+        <div role="group" aria-label="显示方式">
+          <button v-for="view in layouts" :key="view.id" type="button"
+            :aria-pressed="layout === view.id" @click="layout = view.id">{{ view.label }}</button>
+        </div>
+        <label>排序
+          <select v-model="order">
+            <option value="default">收藏与最近打开优先</option>
+            <option value="asc">名称升序</option>
+            <option value="desc">名称降序</option>
+          </select>
+        </label>
+      </div>
       <div v-if="loading" class="multitable-home__state">正在加载多维表...</div>
       <div v-else-if="!bases.length" class="multitable-home__empty">
         暂无可访问的 Base。你可以新建一个，或从数据工厂/考勤等业务入口生成多维表。
@@ -93,10 +111,10 @@
       <div v-else-if="!visibleBases.length" class="multitable-home__empty">
         没有匹配的 Base。请调整搜索关键词。
       </div>
-      <div v-else class="multitable-home__grid">
+      <div v-else class="multitable-home__grid" :class="{ 'multitable-home__grid--list': layout === 'list' }">
         <article v-for="base in visibleBases" :key="base.id" class="multitable-home__card">
           <div class="multitable-home__card-icon" :style="{ background: base.color || '#2563eb' }">
-            {{ base.icon || base.name.slice(0, 1).toUpperCase() }}
+            {{ base.icon === 'table' ? '▦' : base.icon || base.name.slice(0, 1).toUpperCase() }}
           </div>
           <div class="multitable-home__card-body">
             <!--
@@ -157,6 +175,7 @@
               <span v-if="base.lastOpenedAt">最近打开</span>
             </div>
           </div>
+          <div class="multitable-home__card-actions">
           <MtButton
             class="multitable-home__favorite"
             :aria-pressed="base.isFavorite"
@@ -173,6 +192,7 @@
           >
             {{ openingBaseId === base.id ? '打开中...' : '打开' }}
           </MtButton>
+          </div>
         </article>
       </div>
     </section>
@@ -180,7 +200,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { multitableClient } from '../multitable/api/client'
 import { useAuth } from '../composables/useAuth'
@@ -246,7 +266,27 @@ const searchedBases = computed<DecoratedBase[]>(() => {
   })
 })
 
-const visibleBases = computed(() => searchedBases.value)
+const layouts = [{ id: 'grid', label: '网格' }, { id: 'list', label: '列表' }] as const
+function preference<T extends string>(key: string, choices: readonly T[], fallback: T) {
+  const storageKey = 'metasheet:multitable:home:' + key
+  let initial = fallback
+  try {
+    initial = choices.find(choice => choice === localStorage.getItem(storageKey)) ?? fallback
+  } catch { /* Storage may be unavailable in private browsing. */ }
+  const value = ref<T>(initial)
+  watch(value, next => { try { localStorage.setItem(storageKey, String(next)) } catch { /* session only */ } })
+  return value
+}
+const layout = preference('layout', ['grid', 'list'] as const, 'grid')
+const order = preference('sort', ['default', 'asc', 'desc'] as const, 'default')
+const disclosure = preference('templates', ['open', 'closed'] as const, 'closed')
+const templatesOpen = computed({
+  get: () => disclosure.value === 'open',
+  set: (open: boolean) => { disclosure.value = open ? 'open' : 'closed' },
+})
+const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+const visibleBases = computed(() => order.value === 'default' ? searchedBases.value :
+  [...searchedBases.value].sort((a, b) => collator.compare(a.name, b.name) * (order.value === 'asc' ? 1 : -1)))
 
 function toggleFavoriteBase(baseId: string): void {
   favoriteBaseIds.value = toggleFavoriteBaseId(baseId)
@@ -558,14 +598,14 @@ onMounted(loadHomeData)
 
 .multitable-home__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 14px;
   padding: 18px;
 }
 
 .multitable-home__template-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: 16px;
   padding: 18px;
 }
@@ -589,7 +629,8 @@ onMounted(loadHomeData)
 
 .multitable-home__card {
   display: grid;
-  grid-template-columns: auto 1fr auto auto;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: space-between;
   gap: 12px;
   align-items: center;
   border: 1px solid #e2e8f0;
@@ -598,6 +639,39 @@ onMounted(loadHomeData)
   background: #fff;
 }
 
+.multitable-home__disclosure {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 4px 0;
+}
+.multitable-home__toolbar, .multitable-home__card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.multitable-home__toolbar { justify-content: space-between; padding: 14px 18px 0; }
+.multitable-home__toolbar button, .multitable-home__toolbar select {
+  background: white;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+.multitable-home__toolbar button + button { margin-left: 4px; }
+.multitable-home__toolbar button[aria-pressed=true] { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
+.multitable-home__card-body { min-width: 0; overflow-wrap: anywhere; }
+.multitable-home__card-actions { grid-column: 1 / -1; justify-content: flex-end; }
+.multitable-home__grid--list { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+@media (min-width: 650px) {
+  .multitable-home__grid--list .multitable-home__card { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .multitable-home__grid--list .multitable-home__card-actions { grid-column: auto; }
+}
 .multitable-home__card-icon {
   width: 42px;
   height: 42px;
