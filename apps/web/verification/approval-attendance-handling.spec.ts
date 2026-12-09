@@ -63,7 +63,7 @@ for (const outcome of ['approve', 'reject', 'forbidden', 'conflict', 'withdraw-s
     if (outcome !== 'withdraw-swap') await expect(reject).toBeDisabled()
     if (outcome === 'withdraw-swap') {
       await expect(page.getByRole('article').locator('form')).toHaveCount(0)
-      await expect(page.getByText('不能办理本人提交的考勤单', { exact: true })).toBeVisible()
+      await expect(page.getByText('不能办理与本人有关的考勤单', { exact: true })).toBeVisible()
       page.once('dialog', dialog => dialog.accept())
       await page.getByRole('button', { name: '撤回申请' }).click()
     } else if (outcome === 'reject') {

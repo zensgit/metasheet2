@@ -939,7 +939,7 @@
                       {{ tr('Reject', '驳回') }}
                     </button>
                   </template>
-                  <span v-else-if="currentUserId && item.user_id === currentUserId">{{ tr('You cannot review your own attendance request.', '不能办理本人提交的考勤单') }}</span>
+                  <span v-else-if="attendanceDeciderVisible && currentUserId && item.user_id === currentUserId">{{ tr('You cannot review attendance requests that involve you.', '不能办理与本人有关的考勤单') }}</span>
                 </div>
                 <!-- 请假撤销入口(撤销锁 P-1):only on LEAVE rows of this list — never the shift-swap list below. -->
                 <AttendanceCancelRoundPanel
@@ -13030,6 +13030,9 @@ const centerEnabled = computed(() => hasFeature('attendanceApprovalCenter'))
 const cancelRoundApproverVisible = computed(() => (
   typeof auth.getAccessSnapshot === 'function' && canDecideCancelRoundWith(auth.getAccessSnapshot())
 ))
+// Only viewers who can decide attendance requests are told why their own pending request has no
+// approve/reject actions.
+const attendanceDeciderVisible = cancelRoundApproverVisible
 // The deep-linked request id whose row the approver list brought into view (P-11 (a): a cancel round's todo
 // item links here). That row is where this viewer decides, so the deep-link section scroll leaves it in view.
 const cancelRoundApproverLandedFor = ref('')

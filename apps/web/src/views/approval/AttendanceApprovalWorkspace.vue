@@ -27,7 +27,7 @@
         <p v-if="item.requested_in_at || item.requested_out_at">{{ item.requested_in_at }} – {{ item.requested_out_at }}</p>
         <AttendanceApprovalRequestDetails :request="item" @ready="detailsReady = $event" />
         <button v-if="confirmNextStep" type="button" @click="confirmNextStep = false">{{ tr('Review this step', '核对并办理当前步骤') }}</button>
-        <p v-if="item.status === 'pending' && item.user_id === actor">{{ tr('You cannot review your own attendance request.', '不能办理本人提交的考勤单') }}</p>
+        <p v-if="item.status === 'pending' && canDecide && isRequestParty">{{ tr('You cannot review attendance requests that involve you.', '不能办理与本人有关的考勤单') }}</p>
         <form v-if="item.status === 'pending' && canReview && !confirmNextStep" @submit.prevent>
           <label>{{ tr('Decision comment', '办理意见') }} <textarea v-model="comment" maxlength="2000" /></label>
           <button type="button" :disabled="busy || !detailsReady" @click="decide('approve')">{{ tr('Approve', '批准') }}</button>
@@ -136,7 +136,11 @@ const approvalCursor = ref<{ version: number, node: string } | null>(null)
 const requestSnapshot = ref<RequestSnapshot | null>(null)
 const decisionNote = computed(() => item.value?.metadata?.resolution?.comment?.trim())
 const actor = ref<string | null>(null)
-const canReview = computed(() => !!item.value && !!actor.value && item.value.user_id !== actor.value && (
+// The employee and the person who filed the request cannot decide it (the server also refuses the
+// shift-swap counterparty).
+const isRequestParty = computed(() => !!item.value && !!actor.value
+  && (item.value.user_id === actor.value || item.value.delegate_id === actor.value))
+const canReview = computed(() => !!item.value && !!actor.value && !isRequestParty.value && (
   canDecide.value || (activeTab.value !== 'dispatch' && canReviewAttendanceRequestRow(item.value, actor.value, false))
 ))
 const dispatchWithdrawalAllowed = ref(false)

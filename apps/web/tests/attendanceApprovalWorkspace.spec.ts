@@ -111,10 +111,33 @@ it.each(['attendance:approve', 'attendance:admin'])('shows an own pending reques
   send.mockImplementation(async () => reply({ request: first }))
   mount()
   await rendered()
-  expect(root.querySelector('article')?.textContent).toContain('不能办理本人提交的考勤单')
+  expect(root.querySelector('article')?.textContent).toContain('不能办理与本人有关的考勤单')
   expect(root.querySelector('article form')).toBeNull()
   expect(button('批准')).toBeUndefined()
   expect(button('驳回')).toBeUndefined()
+})
+
+it('does not show the involvement notice to an employee who cannot decide attendance requests', async () => {
+  actor = first.user_id
+  route.query = { requestId: first.id }
+  send.mockImplementation(async () => reply({ request: first }))
+  mount()
+  await rendered()
+  expect(root.querySelector('article')?.textContent).toContain('员工 · 林宁 (employee-a)')
+  expect(root.querySelector('article')?.textContent).not.toContain('不能办理与本人有关的考勤单')
+  expect(root.querySelector('article form')).toBeNull()
+})
+
+it('shows the involvement notice instead of a decision form to the approver who filed the request', async () => {
+  permissions = ['attendance:approve']
+  route.query = { requestId: second.id }
+  send.mockImplementation(async () => reply({ request: second }))
+  mount()
+  await rendered()
+  expect(root.querySelector('article')?.textContent).toContain('代办人：沈舟 (scheduler)')
+  expect(root.querySelector('article')?.textContent).toContain('不能办理与本人有关的考勤单')
+  expect(root.querySelector('article form')).toBeNull()
+  expect(button('批准')).toBeUndefined()
 })
 
 it.each([false, true])('offers dispatch withdrawal according to server scope (%s)', async allowed => {
@@ -140,6 +163,7 @@ it.each([false, true])('offers dispatch withdrawal according to server scope (%s
 })
 
 it.each([200, 409])('sends the detail cursor with a W4 operation and handles HTTP %i', async status => {
+  actor = 'approver-c'
   route.query = { requestId: 'b' }
   const writes: Record<string, unknown>[] = []
   send.mockImplementation(async (_path, options) => {
@@ -159,6 +183,7 @@ it.each([200, 409])('sends the detail cursor with a W4 operation and handles HTT
 })
 
 it('blocks decisions while the authoritative swap detail is unavailable', async () => {
+  actor = 'approver-c'
   route.query = { requestId: 'b' }
   send.mockImplementation(async path => String(path).includes('shift-swap-requests')
     ? reply({ code: 'FORBIDDEN' }, 403) : reply({ request: { ...second, request_type: 'shift_swap' } }))
@@ -168,6 +193,7 @@ it('blocks decisions while the authoritative swap detail is unavailable', async 
 })
 
 it('requires a fresh review before a second approval step', async () => {
+  actor = 'approver-c'
   route.query = { requestId: 'b' }
   let step = 1
   send.mockImplementation(async (_path, options) => {
