@@ -105,7 +105,7 @@
                 alt=""
                 draggable="false"
               >
-              <bdi>{{ orgChipFullName(item) }}</bdi>
+              <bdi>{{ menuItemLabel(item) }}</bdi>
             </button>
           </template>
 
@@ -181,6 +181,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } fro
 import { orgChipDisplayName, orgChipFullName, resolveShellOrgChipState } from './shellOrgChipState'
 import type { OrgChipItem } from './shellOrgChipState'
 import type { AppLocale } from '../../composables/useLocale'
+import { useOrgOptionLabelMap } from '../../composables/useOrgOptionLabel'
 
 interface ShellOrgChipCopy {
   selectEnterprise: string
@@ -261,7 +262,13 @@ const selectedOrgId = computed(() => state.value.currentOrg?.orgId ?? null)
 const currentLabel = computed(() => state.value.currentOrg ? orgChipDisplayName(state.value.currentOrg) : '')
 const currentTitle = computed(() => state.value.currentOrg ? orgChipFullName(state.value.currentOrg) : '')
 const currentLogo = computed(() => displayOrgLogo(state.value.currentOrg?.logo))
-const pendingSwitchName = computed(() => pendingSwitch.value ? orgChipFullName(pendingSwitch.value) : '')
+const optionLabels = useOrgOptionLabelMap(() => props.items)
+
+function menuItemLabel(item: OrgChipItem): string {
+  return optionLabels.value.get(item.orgId) ?? orgChipFullName(item)
+}
+
+const pendingSwitchName = computed(() => pendingSwitch.value ? menuItemLabel(pendingSwitch.value) : '')
 const canConfirmPending = computed(() => pendingSwitch.value !== null && latestSwitchTarget(pendingSwitch.value) !== null)
 
 function menuItems(): HTMLButtonElement[] {

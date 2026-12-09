@@ -674,4 +674,40 @@ describe('ShellOrgChip', () => {
       fetchSpy.mockRestore()
     }
   })
+
+  it('distinguishes same-name keyboard choices in the menu and in each confirmation', async () => {
+    const items = [alpha, beta].map(item => ({ ...item, name: '同名企业' }))
+    const { container, requestSwitch } = mountChip({ items, currentOrgId: null })
+    const trigger = q<HTMLButtonElement>(container, '[data-testid="org-chip-trigger"]')!
+    const labels = ['同名企业 (alpha-id)', '同名企业 (beta-id)']
+    await keydown(trigger, 'ArrowDown')
+    const buttons = orgButtons(container)
+    expect(buttons.map(b => b.querySelector('bdi')?.textContent)).toEqual(labels)
+    await keydown(buttons[0]!, 'Enter')
+    expect(q(document.body, '[data-testid="org-chip-confirm"] bdi')?.textContent).toBe(labels[0])
+    await keydown(document, 'Escape')
+    expect(requestSwitch).not.toHaveBeenCalled()
+    await keydown(trigger, 'ArrowDown')
+    await keydown(orgButtons(container)[0]!, 'ArrowDown')
+    expect(document.activeElement).toBe(orgButtons(container)[1])
+    await keydown(orgButtons(container)[1]!, 'Enter')
+    expect(q(document.body, '[data-testid="org-chip-confirm"] bdi')?.textContent).toBe(labels[1])
+    await click(q(document.body, '[data-testid="org-chip-confirm-switch"]'))
+    expect(requestSwitch.mock.calls).toEqual([[beta.orgId]])
+  })
+
+  it('distinguishes a name matching a raw ID and refreshes a pending label after a rename', async () => {
+    const items = [{ ...alpha, name: beta.orgId }, { ...beta, name: null, shortName: null }]
+    const { container, requestSwitch, setProps } = mountChip({ items, currentOrgId: null })
+    await click(q(container, '[data-testid="org-chip-trigger"]'))
+    const buttons = orgButtons(container)
+    expect(buttons.map(b => b.querySelector('bdi')?.textContent)).toEqual(['beta-id (alpha-id)', 'beta-id'])
+    await click(buttons[0]!)
+    const label = () => q(document.body, '[data-testid="org-chip-confirm"] bdi')?.textContent
+    expect(label()).toBe('beta-id (alpha-id)')
+    await setProps({ items: [alpha, beta] })
+    expect(label()).toBe(alpha.name)
+    await click(q(document.body, '[data-testid="org-chip-confirm-switch"]'))
+    expect(requestSwitch.mock.calls).toEqual([[alpha.orgId]])
+  })
 })
