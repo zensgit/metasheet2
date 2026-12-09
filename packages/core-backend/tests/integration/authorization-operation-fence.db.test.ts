@@ -173,6 +173,10 @@ suite('authorization operation table fence on a migrated synthetic database', ()
   })
 
   for (const { name, ddl } of [
+    { name: 'deferrable directory web login integration foreign key', ddl: `ALTER TABLE public.directory_web_login
+        ALTER CONSTRAINT directory_web_login_integration_id_fkey DEFERRABLE INITIALLY DEFERRED` },
+    { name: 'additional directory web login integration foreign key', ddl: `ALTER TABLE public.directory_web_login
+        ADD CONSTRAINT extra_web_login_fk FOREIGN KEY (integration_id) REFERENCES public.directory_integrations(id)` },
     { name: 'additional project cleanup function', ddl: "CREATE FUNCTION public.sp_delete_business_unregistered() RETURNS integer LANGUAGE sql AS 'SELECT 1'" },
     { name: 'changed project cleanup helper body', ddl: `CREATE OR REPLACE FUNCTION public.stock_prep_project_delete_fence(keys text[], shared boolean) RETURNS void
         LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN; END $$` },
