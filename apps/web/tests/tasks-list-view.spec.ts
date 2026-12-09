@@ -183,6 +183,8 @@ afterEach(() => {
   host?.remove()
   app = null
   host = null
+  // The status switch remembers its choice in this browser's storage; no cell may leak one.
+  localStorage.removeItem('metasheet.tasks.statusFilter')
 })
 
 describe('TasksView ready-state list rendering (gate: empty vs error must never look the same)', () => {
