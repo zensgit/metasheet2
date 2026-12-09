@@ -22,7 +22,7 @@
       </select>
       <input v-model="from" type="date" aria-label="开始日期">
       <input v-model="to" type="date" aria-label="结束日期">
-      <button type="button" :disabled="loading" @click="load(1)">查询权限审计</button>
+      <button type="button" :disabled="loading" @click="load(1, readDraftFilters())">查询权限审计</button>
       <button type="button" :disabled="loading" @click="exportCsv">导出权限审计 CSV</button>
     </div>
     <p>安全动作验证和管理员登录许可命令需在资源类型中单独选择。结果为空不代表没有发生。</p>
@@ -65,35 +65,49 @@ function onResourceTypeChange(event: Event): void {
   resourceType.value = next
   if (action.value && !actionsFor(next).includes(action.value)) action.value = ''
 }
+type AuditFilters = { q: string; resourceType: string; action: string; from: string; to: string }
+
+function readDraftFilters(): AuditFilters {
+  return { q: query.value, resourceType: resourceType.value, action: action.value, from: from.value, to: to.value }
+}
+let appliedFilters = readDraftFilters()
+let latestRead = 0
 let opened = false
-function params(extra: Record<string, string> = {}): URLSearchParams {
+
+function params(filters: AuditFilters, extra: Record<string, string>): URLSearchParams {
   const result = new URLSearchParams()
-  for (const [key, value] of Object.entries({ q: query.value, resourceType: resourceType.value, action: action.value, from: from.value, to: to.value, ...extra })) if (value) result.set(key, value)
+  for (const [key, value] of Object.entries({ ...filters, ...extra })) if (value) result.set(key, value)
   return result
 }
-async function load(nextPage: number): Promise<void> {
+async function load(nextPage: number, filters = appliedFilters): Promise<void> {
+  const read = ++latestRead
   loading.value = true; error.value = ''
   try {
-    const response = await apiFetch(`/api/admin/audit-activity?${params({ page: String(nextPage), pageSize: '20' })}`)
+    const response = await apiFetch(`/api/admin/audit-activity?${params(filters, { page: String(nextPage), pageSize: '20' })}`)
+    if (read !== latestRead) return
     const payload = await response.json()
+    if (read !== latestRead) return
     if (!response.ok || payload.ok !== true) throw new Error(payload.error?.message || '加载权限审计失败')
+    appliedFilters = filters
     items.value = Array.isArray(payload.data?.items) ? payload.data.items : []
     total.value = Number(payload.data?.total || 0); page.value = Number(payload.data?.page || nextPage)
     loaded.value = true
   } catch (reason) {
+    if (read !== latestRead) return
     items.value = []
     loaded.value = false
     error.value = reason instanceof Error ? reason.message : '加载权限审计失败'
+  } finally {
+    if (read === latestRead) loading.value = false
   }
-  finally { loading.value = false }
 }
 function onToggle(event: Event): void {
-  if ((event.target as HTMLDetailsElement).open && !opened) { opened = true; void load(1) }
+  if ((event.target as HTMLDetailsElement).open && !opened) { opened = true; void load(1, readDraftFilters()) }
 }
 async function exportCsv(): Promise<void> {
   loading.value = true; exportError.value = ''
   try {
-    const response = await apiFetch(`/api/admin/audit-activity/export.csv?${params({ limit: '5000' })}`)
+    const response = await apiFetch(`/api/admin/audit-activity/export.csv?${params(appliedFilters, { limit: '5000' })}`)
     if (!response.ok) throw new Error('导出权限审计失败')
     const url = URL.createObjectURL(await response.blob())
     const link = document.createElement('a'); link.href = url; link.download = 'admin-authorization-audit.csv'; document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url)
