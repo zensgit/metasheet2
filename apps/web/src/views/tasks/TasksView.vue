@@ -626,8 +626,7 @@
               </fieldset>
               <!-- The optional due date: with one, the create request carries the date (and the time
                    when set) with the browser's zone, the same zone the detail editor fills in, and
-                   no reminder key, so the server sets the default reminder on create. A later
-                   PATCH never derives one. -->
+                   no reminder key, so the server sets the default reminder on create. -->
               <label class="tasks-view__create-due">
                 {{ t.createDueDateLabel }}
                 <input

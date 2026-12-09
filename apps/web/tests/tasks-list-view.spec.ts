@@ -821,11 +821,9 @@ describe('TasksView /tasks/:id boundary', () => {
   })
 })
 
-// The create form's optional due date. The server sets a task's default reminder (30 minutes
-// before a timed due, 18:00 on an all-day due, per the creator's own setting) only on a create
-// that carries a due date and no `remindAt` key; a later PATCH never derives one. So the form
-// sends the date, the time when set, and the zone the detail editor would use, and never a
-// reminder key; with the date left empty the body stays `{ title, completionMode }`.
+// The create form omits `remindAt` so the server can apply the creator's reminder setting
+// to the supplied deadline. A subsequent deadline edit reschedules a matching default.
+// With the date left empty the create body stays `{ title, completionMode }`.
 describe('TasksView create form — optional due date', () => {
   async function fillTitle(el: HTMLElement, title = 'New task'): Promise<void> {
     const titleInput = shown(el, 'tasks-create-title') as HTMLInputElement

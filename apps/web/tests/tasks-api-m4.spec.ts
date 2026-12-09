@@ -206,6 +206,11 @@ const page = <T extends { id: string }>(template: T, from: number, count: number
 // ---------------------------------------------------------------------------------------------
 
 describe('patchTask', () => {
+  it.each([null, '2031-03-15T09:30:00.000Z'])('returns the saved reminder (%s)', async (remindAt) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { id: 't1', version: 4, remindAt }))
+    await expect(patchTask('t1', { expectedVersion: 3, timeZone: 'UTC' })).resolves.toEqual({ kind: 'ok', id: 't1', version: 4, remindAt })
+  })
+
   it('PATCHes /api/tasks/:id with expectedVersion and the given keys, and resolves ok with id and version', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { id: 't1', version: 4 }))
     const result = await patchTask('t1', { expectedVersion: 3, title: 'New' })
@@ -257,6 +262,7 @@ describe('patchTask', () => {
   })
 
   it.each([
+    ['numeric reminder', { id: 't1', version: 2, remindAt: 42 }],
     ['missing version', { id: 't1' }],
     ['version 0', { id: 't1', version: 0 }],
     ['negative version', { id: 't1', version: -1 }],

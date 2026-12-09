@@ -6,6 +6,7 @@ import {
   planTaskDates,
   planTaskPatch,
   resolveCreateRemindAt,
+  rescheduleDefaultTaskReminder,
   TASK_DESCRIPTION_MAX_CODEPOINTS,
   TASK_EMPTY_DATE_FIELDS,
   type TaskDateFields,
@@ -14,7 +15,8 @@ import {
 
 /**
  * M4 PR-3a S4 (design task-m4-pr3a-backend-design-20260930.md §5.1–§5.3, §10.6, §10.8).
- * RULED(2026-10-07): [R03] field rules for create and PATCH. ASSUMPTION(task-m4): [own-06] [own-07]
+ * The PATCH reminder rule replacing [own-06] is in task-default-reminder-rescheduling-design-20261207.md.
+ * RULED(2026-10-07): [R03] field rules for create and PATCH. ASSUMPTION(task-m4): [own-07]
  * [own-08] [own-18] [own-29] [own-30] [own-31] [own-38] are the values pinned below.
  */
 
@@ -371,6 +373,21 @@ describe('create-time remind_at (lock §4.4 default)', () => {
       .toEqual(new Date('2026-09-30T01:30:00.000Z'))
   })
 
+  it.each([
+    ['2026-03-08', '02:10', '2026-03-08T07:10:00Z', '2026-03-08T06:40:00Z'],
+    ['2026-11-01', '01:10', '2026-11-01T06:10:00Z', '2026-11-01T05:40:00Z'],
+  ])('New York %s %s: the default reminder is thirty elapsed minutes before the resolved deadline', (dueDate, dueTime, dueIso, reminderIso) => {
+    const dates = planTaskDates(TASK_EMPTY_DATE_FIELDS, { dueDate, dueTime, timeZone: 'America/New_York' })
+    if (dates.ok === false) throw new Error(`unexpected date error: ${dates.reason}`)
+    expect(dates.dueAt).toEqual(new Date(dueIso))
+    expect(resolveCreateRemindAt({
+      remindAt: undefined,
+      dates: dates.next,
+      dueAt: dates.dueAt,
+      policy: { mode: 'default' },
+    })).toEqual(new Date(reminderIso))
+  })
+
   it('all-day: 18:00 in the task zone', () => {
     expect(resolveCreateRemindAt({ remindAt: undefined, dates: allDay.next, dueAt: allDay.dueAt, policy: { mode: 'default' } }))
       .toEqual(new Date('2026-09-30T10:00:00.000Z'))
@@ -502,18 +519,38 @@ describe('planTaskPatch', () => {
     expect(plan.ok && plan.next.dueAt).toEqual(new Date('2026-09-30T15:59:59.999Z'))
   })
 
-  it('moving the due date without remindAt leaves the reminder where it was ([own-06])', () => {
-    const plan = planTaskPatch(DATED_STATE, { dueDate: '2026-10-08', timeZone: SHANGHAI })
-    expect(plan.ok && plan.next.remindAt).toEqual(DATED_STATE.remindAt)
-    expect(plan.ok && plan.next.dueAt).toEqual(new Date('2026-10-08T02:00:00.000Z'))
-    expect(plan.ok && plan.events).toEqual(['due_changed'])
+  it.each([
+    ['move', { dueDate: '2026-10-08', timeZone: SHANGHAI }, '2026-10-08T01:30:00.000Z'],
+    ['clear', { dueDate: null, dueTime: null }, null],
+  ] as const)('reschedules a matching default on a %s', (_label, input, expected) => {
+    const plan = planTaskPatch(DATED_STATE, input)
+    if (!plan.ok) throw new Error(plan.reason)
+    expect(rescheduleDefaultTaskReminder(DATED_STATE, plan.next, { mode: 'default' }))
+      .toEqual(expected === null ? null : new Date(expected))
   })
 
-  it('clearing the due date does not clear the reminder either', () => {
-    const plan = planTaskPatch(DATED_STATE, { dueDate: null, dueTime: null })
-    expect(plan.ok && plan.next.remindAt).toEqual(DATED_STATE.remindAt)
-    expect(plan.ok && plan.next.dueAt).toBeNull()
-    expect(plan.ok && plan.events).toEqual(['due_changed'])
+  it('keeps a manual reminder and skips a reminder event when two zones give the same instant', () => {
+    const manual = { ...DATED_STATE, remindAt: new Date('2026-09-29T00:00:00.000Z') }
+    const later = planTaskPatch(manual, { dueDate: '2026-10-08', timeZone: SHANGHAI })
+    const sameOffset = planTaskPatch(DATED_STATE, { timeZone: 'Asia/Singapore' })
+    if (!later.ok || !sameOffset.ok) throw new Error('invalid fixture')
+    expect(rescheduleDefaultTaskReminder(manual, later.next, { mode: 'default' })).toBeUndefined()
+    expect(rescheduleDefaultTaskReminder(DATED_STATE, sameOffset.next, { mode: 'default' })).toBeUndefined()
+  })
+
+  it('explicit reminders distinguish both occurrences of the same wall time when moving a deadline', () => {
+    const reschedule = { dueDate: '2026-11-01', dueTime: '01:10', timeZone: 'America/New_York' }
+    for (const [input, expected] of [
+      ['2026-11-01T01:05:00-04:00', '2026-11-01T05:05:00Z'],
+      ['2026-11-01T01:05:00-05:00', '2026-11-01T06:05:00Z'],
+      [null, null],
+    ] as const) {
+      const patch = planTaskPatch(DATED_STATE, { ...reschedule, remindAt: input })
+      if (patch.ok === false) throw new Error(`unexpected patch error: ${patch.reason}`)
+      expect(patch.next.dueAt).toEqual(new Date('2026-11-01T06:10:00Z'))
+      expect(patch.next.remindAt).toEqual(expected === null ? null : new Date(expected))
+      expect(patch.events).toEqual(['due_changed', 'remind_changed'])
+    }
   })
 
   it('remindAt: null clears, an instant sets, the same instant is not a change', () => {
