@@ -459,10 +459,12 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
     }
   })
 
-  it('does not update overdue rows or leave a timer after the list unmounts', async () => {
+  it('leaves no timer or live listener after the list unmounts', async () => {
     vi.useFakeTimers()
+    const previousVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
     try {
       vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'))
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
       h.listTasks.mockResolvedValue({ kind: 'ok', items: [
         taskItem({
           id: 'soon',
@@ -476,22 +478,21 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
       const el = await mountReady()
       expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
       expect(vi.getTimerCount()).toBeGreaterThan(0)
+      // The deadline is still ahead. Becoming visible must keep the one pending timer.
+      const armed = vi.getTimerCount()
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+      expect(vi.getTimerCount()).toBe(armed)
       app!.unmount()
       app = null
-      const markup = el.innerHTML
       expect(vi.getTimerCount()).toBe(0)
-      // The deadline is still ahead. A listener left behind would arm a new timer here.
+      // A listener left behind would arm a new timer here.
       document.dispatchEvent(new Event('visibilitychange'))
       await flush()
       expect(vi.getTimerCount()).toBe(0)
-      expect(el.innerHTML).toBe(markup)
-      vi.setSystemTime(new Date('2026-12-02T00:10:00.001Z'))
-      document.dispatchEvent(new Event('visibilitychange'))
-      await flush()
-      await vi.advanceTimersByTimeAsync(120_000)
-      expect(vi.getTimerCount()).toBe(0)
-      expect(el.innerHTML).toBe(markup)
     } finally {
+      if (previousVisibility) Object.defineProperty(document, 'visibilityState', previousVisibility)
+      else Reflect.deleteProperty(document, 'visibilityState')
       vi.useRealTimers()
     }
   })

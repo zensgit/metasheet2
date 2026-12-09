@@ -13,7 +13,8 @@ function calendarDay(now: number, timeZone: string): string | null {
   }
 }
 
-/** A longer timer can stay frozen while the computer sleeps or this tab is in the background. */
+/** Timers can be paused while the computer sleeps or the tab is in the background, and the cap
+ * limits how late a marker can be after the page wakes. */
 const MAX_OVERDUE_TIMER_MS = 60_000
 
 /** One timer for the visible list. Timed deadlines turn overdue one millisecond after equality.
@@ -65,12 +66,13 @@ export function useOverdueTaskRows(rows: () => readonly TaskListItem[]) {
     function onPageVisible() {
       if (document.visibilityState === 'visible') update()
     }
-    document.addEventListener('visibilitychange', onPageVisible)
-    update()
+    // Registered before the listener and the first check, so a throw still removes the listener.
     onCleanup(() => {
       if (timer !== undefined) clearTimeout(timer)
       document.removeEventListener('visibilitychange', onPageVisible)
     })
+    document.addEventListener('visibilitychange', onPageVisible)
+    update()
   })
   return overdue
 }
