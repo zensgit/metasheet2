@@ -152,6 +152,7 @@
               type="text"
               :placeholder="tr('Current user', '当前用户')"
             />
+            <small class="attendance__field-hint">{{ tr('Enter the account ID (usually a UUID). Leave blank for your own records.', '请输入账号 ID（通常为 UUID），留空查看本人记录。') }}</small>
           </label>
           <p class="attendance__field-hint">
             {{
@@ -433,6 +434,7 @@
             :class="{ 'attendance__kpi--active': recordStatusFilter === 'flagged' }"
             type="button"
             data-report-kpi="flagged"
+            :title="tr('Counts records on this page whose status is neither normal nor off, including adjusted records.', '统计本页除正常和休息外的记录，包含已调整记录。')"
             :aria-pressed="recordStatusFilter === 'flagged'"
             @click="applyReportRecordKpi('flagged')"
           >
@@ -444,6 +446,7 @@
             :class="{ 'attendance__kpi--active': recordStatusFilter === 'early_leave' }"
             type="button"
             data-report-kpi="early-leave"
+            :title="tr('Counts records on this page with a final status of early leave.', '仅统计本页最终状态为早退的记录。')"
             :aria-pressed="recordStatusFilter === 'early_leave'"
             @click="applyReportRecordKpi('early_leave')"
           >
@@ -1330,7 +1333,12 @@
           </span>
         </div>
         </details>
-        <div v-if="records.length === 0" class="attendance__empty">{{ tr('No records.', '暂无记录。') }}</div>
+        <div v-if="records.length === 0" class="attendance__empty">
+          {{ tr('No records.', '暂无记录。') }}
+          <span v-if="targetUserId.trim() && !reportsUnavailable && !reportsDataStale && !loading && !reportLoading">
+            {{ tr('Check the date range and enter the account ID in the user filter. Display names are not searched.', '请核对日期范围和用户筛选中的账号 ID。此筛选不按显示名搜索。') }}
+          </span>
+        </div>
         <div v-else-if="filteredRecords.length === 0" class="attendance__empty">
           {{ tr('No records match the current filters on this page.', '当前页筛选条件下没有匹配的记录。') }}
         </div>
@@ -1430,7 +1438,10 @@
                         </small>
                       </li>
                     </ul>
-                    <template v-if="recordTimelineItems(record.id).length > 0">
+                    <p v-if="recordTimelineItems(record.id).length && hasApprovedTimelineRequest(record)" class="attendance__field-hint">
+                      {{ tr('This request type is already approved for this day. Compare the effective punches above with the raw events.', '当天已有同类型的已批准申请。可对照上方有效打卡与原始事件。') }}
+                    </p>
+                    <template v-else-if="recordTimelineItems(record.id).length > 0">
                       <p class="attendance__field-hint attendance__field-hint--strong">
                         {{ tr('Suggested request', '建议申请') }}: {{ formatRequestType(suggestedRequestTypeForRecord(record)) }}
                       </p>
@@ -18216,6 +18227,11 @@ function inferRequestTypeFromRecordTimeline(items: AttendancePunchEvent[]): stri
 
 function suggestedRequestTypeForRecord(record: AttendanceRecord): string {
   return inferRequestTypeFromRecordTimeline(recordTimelineItems(record.id))
+}
+
+function hasApprovedTimelineRequest(record: AttendanceRecord): boolean {
+  const type = suggestedRequestTypeForRecord(record)
+  return record.approvedPunchCorrections?.some(item => item.requestType === type) ?? false
 }
 
 function resolveRecordTimelineRequestDraft(record: AttendanceRecord): {
