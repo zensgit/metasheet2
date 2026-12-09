@@ -169,6 +169,8 @@ vi.mock('../../src/rbac/service', async (importOriginal) => {
 
 vi.mock('../../src/audit/audit', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'audit'))
+vi.mock('../../src/auth/directory-web-login', async (importOriginal) =>
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-web-login'))
 vi.mock('../../src/directory/directory-sync', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-sync'))
 vi.mock('../../src/directory/directory-sync-scheduler', async (importOriginal) =>
@@ -564,12 +566,13 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-users', method: 'post', path: '/api/admin/users/:id/activate', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/login-aliases/backfill', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
 
-  // --- routes/admin-directory.ts（22 条） ---
+  // --- routes/admin-directory.ts（23 条） ---
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/dingtalk/work-notification', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/verify', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/integrations/:integrationId', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'put', path: '/integrations/:integrationId/web-login', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts handleDirectoryWebLogin -> ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/integrations/:integrationId/identity', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/approval-card-config/secret/generate', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/integrations/:integrationId/approval-card-config', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
@@ -903,12 +906,12 @@ describe('/api/admin 挂载点写路由守卫 — fixture 自检', () => {
     }
   })
 
-  it('登记表条数与分族口径固定：82 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
-    expect(REGISTRY).toHaveLength(82)
+  it('登记表条数与分族口径固定：83 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
+    expect(REGISTRY).toHaveLength(83)
     expect(REGISTRY.filter((e) => e.family === 'delegation')).toHaveLength(2)
     expect(REGISTRY.filter((e) => e.family === 'middleware')).toHaveLength(4)
     expect(REGISTRY.filter((e) => e.family === 'inline')).toHaveLength(1)
-    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(73)
+    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(74)
     expect(REGISTRY.filter((e) => e.family === 'operation')).toHaveLength(2)
     // 每条都必须带来源：reg = 该挂载点的注册文件；gate 可解析，且每条分支链的最后一环是本族的门函数
     for (const entry of REGISTRY) {
@@ -1184,6 +1187,7 @@ describe('(A) 控制组：同一请求、只改门的输入，结论必须翻面
     { mount: 'admin-users', path: '/api/admin/users/recycle/restore' },
     { mount: 'admin-users', path: '/api/admin/users/recycle/purge' },
     { mount: 'admin-directory', path: '/integrations/test', expectDownstream: 'directory-sync.testDirectoryIntegration' },
+    { mount: 'admin-directory', path: '/integrations/:integrationId/web-login', expectDownstream: 'directory-web-login.saveWebLoginSelection' },
     { mount: 'admin-directory-local', path: '/departments' },
     { mount: 'admin-directory-department-bindings', path: '/sweep' },
     { mount: 'admin-directory-routing-policy', path: '/:purpose' },
