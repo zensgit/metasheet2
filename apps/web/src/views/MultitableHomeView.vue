@@ -674,10 +674,10 @@ onMounted(loadHomeData)
   display: grid;
   position: relative;
   isolation: isolate;
-  grid-template-areas: "icon actions" "body body";
+  grid-template-areas: "icon body" "actions actions";
+  grid-template-rows: 1fr auto;
   grid-template-columns: auto minmax(0, 1fr);
-  align-content: start;
-  gap: 8px;
+  gap: 4px 8px;
   align-items: center;
   border: 1px solid #e2e8f0;
   border-radius: 18px;
@@ -714,13 +714,14 @@ onMounted(loadHomeData)
 .multitable-home__toolbar button + button { margin-left: 4px; }
 .multitable-home__toolbar button[aria-pressed=true] { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
 .multitable-home__card-body { grid-area: body; min-width: 0; overflow-wrap: anywhere; }
-.multitable-home__card-actions { grid-area: actions; justify-self: end; gap: 2px; }
+.multitable-home__card-actions { grid-area: actions; place-self: end; gap: 2px; }
 .multitable-home__card-actions .mt-button { position: relative; z-index: 1; width: 30px; height: 30px; padding: 0; }
 .multitable-home__card-actions :deep(svg) { width: 15px; height: 15px; }
 .multitable-home__favorite[aria-pressed="true"] { color: #946200; background: #fff4ca; }
 .multitable-home__grid--list { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .multitable-home__grid--list .multitable-home__card {
   grid-template-areas: "icon body actions";
+  grid-template-rows: auto;
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
 .multitable-home__open {
