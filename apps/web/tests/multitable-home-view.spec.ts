@@ -152,11 +152,14 @@ describe('MultitableHomeView', () => {
     const [first, second] = root.querySelectorAll<HTMLButtonElement>('.multitable-home__id-toggle')
     const id = root.querySelector<HTMLElement>('#home-base-id-base_a')!
     expect(first.textContent?.trim()).toBe('')
+    expect(first.classList.contains('mt-button--ghost')).toBe(true)
     expect(id.style.display).toBe('none')
     first.click()
     await flushUi()
     expect(first.getAttribute('aria-expanded')).toBe('true')
     expect(id.style.display).not.toBe('none')
+    expect(first.classList.contains('mt-button--primary')).toBe(true)
+    expect(second.classList.contains('mt-button--ghost')).toBe(true)
     expect(id.textContent).toBe('base_a')
     expect(second.getAttribute('aria-expanded')).toBe('false')
     findButton(root, '列表').click()
@@ -164,6 +167,7 @@ describe('MultitableHomeView', () => {
     expect(first.getAttribute('aria-expanded')).toBe('true')
     first.click()
     await flushUi()
+    expect(first.classList.contains('mt-button--ghost')).toBe(true)
     expect(id.style.display).toBe('none')
   })
 

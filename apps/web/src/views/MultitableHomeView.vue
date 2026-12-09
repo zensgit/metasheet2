@@ -179,7 +179,8 @@
             </div>
           </div>
           <div class="multitable-home__card-actions">
-            <MtButton class="multitable-home__id-toggle" :aria-expanded="shownIds.has(base.id)"
+            <MtButton class="multitable-home__id-toggle" :variant="shownIds.has(base.id) ? 'primary' : 'ghost'"
+              :aria-expanded="shownIds.has(base.id)"
               :aria-controls="`home-base-id-${base.id}`"
               :aria-label="`${shownIds.has(base.id) ? '隐藏' : '显示'} ${base.name} 的 ID`"
               :title="shownIds.has(base.id) ? '隐藏 ID' : '显示 ID'" @click="toggleBaseId(base.id)">
@@ -722,7 +723,6 @@ onMounted(loadHomeData)
 }
 
 .multitable-home__base-id { display: block; margin-top: 4px; color: #475569; font-size: 12px; overflow-wrap: anywhere; user-select: all; }
-.multitable-home__id-toggle[aria-expanded="true"] { background: #eff6ff; color: #1d4ed8; }
 
 .multitable-home__card-title {
   display: flex;
