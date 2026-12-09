@@ -223,6 +223,7 @@ export const TASKS_ZH = {
   editorKeepOriginalReminder: '保留原提醒',
   editorReminderKept: '保存时将保留原提醒时刻。',
   editorReminderKeptNone: '保存后仍不提醒。',
+  editorReminderReloaded: '提醒已被他人修改，如需保留请再点一次「保留原提醒」。',
   editorDiscard: '放弃我的修改',
   editorServerUpdated: '服务端已更新；你未保存的修改仍保留',
   // `VERSION_CONFLICT` without a usable `currentVersion` in the 409 body; with one, the
@@ -603,7 +604,8 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   editorReminderFollowsDefault: 'A reminder that matches the default follows the deadline. Adding a deadline to a task with no deadline or reminder can create a reminder, depending on the creator\'s settings.',
   editorKeepOriginalReminder: 'Keep original reminder',
   editorReminderKept: 'Saving will keep the original reminder time.',
-  editorReminderKeptNone: 'Reminders will stay off when you save.',
+  editorReminderKeptNone: 'No reminder will be set when you save.',
+  editorReminderReloaded: 'The reminder was modified by another person. Select Keep original reminder again to keep it.',
   editorDiscard: 'Discard my changes',
   editorServerUpdated: 'The task was updated on the server; your unsaved changes are kept',
   versionConflictUnknown: 'This task was changed by someone else. The latest content has been loaded; please review it before saving.',

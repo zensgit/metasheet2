@@ -670,8 +670,10 @@ describe('FE-4 editor — request bodies', () => {
     const el = await mountAt('/tasks/t1')
     const action = 'tasks-detail-editor-keep-reminder'
     expect(shown(el, action)).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
     await changeTo(el, 'due-date', '2031-03-20')
     expect(text(el, action)).toBe('保留原提醒')
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
     await click(el, action)
     expect(patchBodies()).toEqual([])
     expect(text(el, 'tasks-detail-editor-keep-reminder-status')).toBe(
@@ -690,8 +692,35 @@ describe('FE-4 editor — request bodies', () => {
     await click(el, 'tasks-detail-editor-keep-reminder')
     await changeTo(el, 'due-date', previous)
     expect(shown(el, 'tasks-detail-editor-keep-reminder')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
     expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
     expect(patchBodies()).toEqual([])
+  })
+
+  it('a start-date edit on a dated task does not show reminder keep controls or notes', async () => {
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'start-date', '2031-03-10')
+    expect(shown(el, 'tasks-detail-editor-keep-reminder')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 3, startDate: '2031-03-10', timeZone: 'Asia/Shanghai' }])
+  })
+
+  it('disables keeping the reminder while the deadline save is pending', async () => {
+    const pending = deferred<Response>()
+    h_.patchReply.mockImplementationOnce(() => pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await save(el)
+    expect(disabled(el, 'tasks-detail-editor-keep-reminder')).toBe(true)
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 3, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai' },
+    ])
+    pending.resolve(jsonResponse(200, { id: 't1', version: 4 }))
+    await flush()
   })
 
   it('can keep the saved reminder after editing its time, then choose a different reminder', async () => {
@@ -1076,7 +1105,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     ['same instant', '2031-03-15T01:30:00.000Z', true],
     ['explicit null', null, true],
     ['untouched default', '2031-03-15T01:30:00.000Z', false],
-  ] as const)('retries a deadline edit after 409 with the original reminder intent: %s', async (selection, original, explicit) => {
+  ] as const)('adopts a concurrently changed reminder when retrying a deadline edit after 409: %s', async (selection, original, explicit) => {
     conflictOnce(4)
     const concurrentReminder = '2031-03-16T01:30:00.000Z'
     let reads = 0
@@ -1099,10 +1128,21 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     await save(el)
     must(el, 'tasks-detail-editor-conflict')
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 3, ...fields }])
+    if (explicit) {
+      expect(text(el, 'tasks-detail-editor-reminder-reloaded')).toBe('提醒已被他人修改，如需保留请再点一次「保留原提醒」。')
+      expect(must(el, 'tasks-detail-editor-keep-reminder').getAttribute('aria-describedby')?.split(' ')).toContain('tasks-detail-editor-reminder-reloaded')
+    } else {
+      expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    }
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).not.toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    expect(control(el, 'remind-at').checked).toBe(true)
+    expect(control(el, 'remind-none').checked).toBe(false)
+    expect(control(el, 'remind-at-input').value).toBe(localInput(concurrentReminder))
     await save(el)
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
       { expectedVersion: 3, ...fields },
-      { expectedVersion: 4, ...fields },
+      { expectedVersion: 4, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai' },
     ])
   })
 
@@ -1249,6 +1289,90 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
     await flush()
     await click(el, 'tasks-detail-add-assignee-submit')
   }
+
+  it.each([
+    ['time becomes none', '2031-03-15T01:30:47.123Z', null, false],
+    ['none becomes time', null, '2031-03-16T01:30:49.456Z', false],
+    ['keep latest none again', '2031-03-15T01:30:47.123Z', null, true],
+    ['keep latest milliseconds again', null, '2031-03-16T01:30:49.456Z', true],
+  ] as const)('refreshes a kept reminder after completing the task without a conflict: %s', async (_label, original, latest, keepAgain) => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: original }
+      : { version: 4, status: 'done', remindAt: latest })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).not.toBeNull()
+    await click(el, 'tasks-detail-complete-button')
+    expect(requests('POST', '/api/tasks/t1/complete')).toHaveLength(1)
+    expect(detailReads()).toBe(2)
+    expect(shown(el, 'tasks-detail-editor-conflict')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).not.toBeNull()
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).not.toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    expect(control(el, 'remind-none').checked).toBe(latest === null)
+    expect(control(el, 'remind-at').checked).toBe(latest !== null)
+    if (latest === null) expect(shown(el, 'tasks-detail-editor-remind-at-input')).toBeNull()
+    else expect(control(el, 'remind-at-input').value).toBe(localInput(latest))
+    if (keepAgain) {
+      await click(el, 'tasks-detail-editor-keep-reminder')
+      expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+      expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+      expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).not.toBeNull()
+    }
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 4, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', ...(keepAgain ? { remindAt: latest } : {}) },
+    ])
+  })
+
+  it.each(['conflict', 'complete'] as const)('keeps a genuinely changed manual reminder across a %s reload', async (reload) => {
+    const manual = new Date(2031, 2, 20, 8, 0).toISOString()
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? {}
+      : { version: 4, remindAt: '2031-03-16T01:30:49.456Z' })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await changeTo(el, 'remind-at-input', localInput(manual))
+    const fields = { dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: manual }
+    if (reload === 'conflict') {
+      h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
+      await save(el)
+    } else await click(el, 'tasks-detail-complete-button')
+    expect(detailReads()).toBe(2)
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    expect(control(el, 'remind-at').checked).toBe(true)
+    expect(control(el, 'remind-at-input').value).toBe(localInput(manual))
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      ...(reload === 'conflict' ? [{ expectedVersion: 3, ...fields }] : []),
+      { expectedVersion: 4, ...fields },
+    ])
+  })
+
+  it.each(['2031-03-15T01:30:47.123Z', null] as const)('retains the keep selection when a conflict reload has the same saved reminder: %j', async (original) => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ version: ++reads === 1 ? 3 : 4, remindAt: original })))
+    h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await save(el)
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).not.toBeNull()
+    expect(control(el, 'remind-none').checked).toBe(original === null)
+    expect(control(el, 'remind-at').checked).toBe(original !== null)
+    await save(el)
+    const fields = { dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: original }
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 3, ...fields }, { expectedVersion: 4, ...fields },
+    ])
+  })
 
   it('an unsaved draft survives an M3 action\'s reload, and the viewer is told the server changed', async () => {
     const el = await mountAt('/tasks/t1')

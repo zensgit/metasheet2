@@ -464,7 +464,7 @@ dialog: TaskListMembersDialog（role="dialog"，Esc 关闭，焦点回到触发�
 | 截止日期 / 时间 | `input[type=date]` + `input[type=time]`（`step=60`，只到分钟） | `dueDate` `'YYYY-MM-DD'` / `dueTime` `'HH:MM'`（现值 `'HH:MM:SS'` 由 `initDraft` 截成 `'HH:MM'` 再比较，未改动不入列）；清日期时同体 `dueTime: null` | `INVALID_DATE` |
 | 开始日期 / 时间 | 同上 | `startDate` / `startTime` | `INVALID_DATE` |
 | 时区 | 与设置页相同的输入 + 浏览器时区按钮；任务已有时区时显示现值；没有时区且用户填了日期时预填浏览器时区 | `timeZone`：四个日期键任一入列且合并后仍有日期时**总是**同体带上（草稿值或现值）；单独改时区只发它；任务没有日期时可清空（发 `timeZone: null`） | `TIME_ZONE_REQUIRED` / `INVALID_TIME_ZONE` |
-| 提醒 | 「不提醒 / 指定时刻」单选 + `input[type=datetime-local]`（按浏览器本地时间输入，提交前转 `Date#toISOString()`）；只读显示用 `formatViewerInstant`（既有） | `remindAt`：ISO 瞬时或 `null`；**只在用户碰过提醒时发**。改动截止日期、时间或任务时区时，提示默认提醒会随之调整，以及如何保留原设置。见[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md) | `INVALID_REMIND_AT` |
+| 提醒 | 「不提醒 / 指定时刻」单选 + `input[type=datetime-local]`（按浏览器本地时间输入，提交前转 `Date#toISOString()`）；只读显示用 `formatViewerInstant`（既有） | `remindAt`：ISO 瞬时或 `null`；**只在用户碰过提醒时发**。改动截止日期、时间或有截止日期任务的时区时，可点「保留原提醒」。重新载入时若原提醒已变，显示最新设置并提示重新选择，详见 `[fe-19]`。见[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md) | `INVALID_REMIND_AT` |
 | `expectedVersion` | 隐藏，取 `task.version` | 必带 | 缺 `version` 或缺 S4 四键组时整个编辑区不渲染 |
 
 - 显示层（只读行）：截止沿用 `formatDueDisplay`；新增开始日期行（同样的墙上时间显示规则：不经 `Date` 往返）、描述行（`white-space: pre-wrap`）、提醒行（`formatViewerInstant`）。
@@ -680,7 +680,7 @@ diff <(D) <(T) && diff <(T) <(G) && echo D=T=G
 | `[D14]` | 名称 100 码点、分组 50、单任务 10 清单、成员 100 的本地预检与禁用阈值 | `tasksDraft.ts`、分组板（`tasksGroupBoard.ts` 的 50 组上限，`TaskGroupBoard.vue` 的组名预检与 `LIMIT` 文案）、成员对话框、`TaskListsSidebar.vue` / `TaskListView.vue`（名称预检、`LIMIT` 文案） |
 | `[own-25]`（PR-3a） | **ruled 2026-10-07**（R12 的收窄版）。加入清单 404 的解释文案按「需要创建人或负责人」写；创建人移出支路按钮对所有 `listIds` 行显示 | `TaskDetailLists.vue`、`TaskListView.vue`（加入任务 404 的合写文案）、`labels.ts` |
 | `[own-24]`（PR-3a） | 个人默认组落行前 `id === null`、不可改名 | `TaskGroupBoard.vue`、`TaskPersonalGroups.vue`、`labels.ts`（改名提示）、`tasksApi.ts`（`Group` 解析） |
-| `[own-06]`（PR-3a） | 改期时省略 `remindAt`，与旧默认值相等的提醒会重算，界面提示用户如何保留原设置。见[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md) | `TaskDetailEditor.vue` |
+| `[own-06]`（PR-3a） | 改期时省略 `remindAt`，与旧默认值相等的提醒会重算，点「保留原提醒」可明确提交当前时刻或不提醒。重载发现他人已改原提醒时，需再次选择才会明确提交新值。见[提醒改期设计](task-default-reminder-rescheduling-design-20261207.md) | `TaskDetailEditor.vue` |
 | `[own-07]`（PR-3a） | 碰日期必带时区；清日期带时间 `null` | `buildTaskPatch` |
 | `[own-11]`（PR-3a，§12-Q12 待裁） | `badgeScope` 键只在 `off` 时出现。前端按容忍解析（`[fe-14]`），owner 的任一答案都不需要改前端 | `fetchPendingCount`、`useTasksBadge.ts` |
 | `[own-14]`（PR-3a） | 成员经同一条 `DELETE` 退出清单；§5.1「本人退出」行与 §5.2 退出按钮 | `TaskListMembersDialog.vue` |

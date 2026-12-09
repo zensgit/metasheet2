@@ -189,9 +189,17 @@
           type="button"
           data-testid="tasks-detail-editor-keep-reminder"
           :disabled="pending"
+          :aria-pressed="reminderKept"
           :aria-describedby="keepReminderDescribedBy"
           @click="onKeepOriginalReminder"
         >{{ t.editorKeepOriginalReminder }}</button>
+        <p
+          v-if="showReminderReloaded"
+          id="tasks-detail-editor-reminder-reloaded"
+          class="tasks-detail-editor__note"
+          data-testid="tasks-detail-editor-reminder-reloaded"
+          role="status"
+        >{{ t.editorReminderReloaded }}</p>
         <p
           v-if="reminderKept"
           id="tasks-detail-editor-keep-reminder-status"
@@ -267,6 +275,8 @@ function zoneOptionsFor(browserZone: string): TimezoneOption[] {
  *   - after that deadline change, "keep original reminder" marks the saved reminder touched and
  *     puts the server instant back, including null and any seconds. A later manual edit still wins.
  *     Putting the deadline back leaves an unchanged reminder out of the patch;
+ *   - if a reload replaces the reminder the viewer chose to keep, the editor shows the
+ *     new value and asks the viewer to choose again;
  *   - the reminder time is entered in the browser's local time and kept as `Date#toISOString()`;
  *     choosing "at a set time" without a time leaves `''`, which the pre-check reports;
  *   - the submit button is disabled while an action is pending or nothing differs;
@@ -296,6 +306,8 @@ const props = defineProps<{
   fieldErrors: Partial<Record<EditorErrorSlot, string>>
   serverUpdated: boolean
   pending: boolean
+  /** A reload replaced an explicit keep with the server reminder. The parent clears it. */
+  reminderReloaded: boolean
 }>()
 
 const emit = defineEmits<{
@@ -366,8 +378,12 @@ const reminderKept = computed(() =>
   && props.draft.remindAt === originalRemindAt.value,
 )
 
+/** The server reminder replaced an explicit keep, and the deadline edit is still open. */
+const showReminderReloaded = computed(() => props.reminderReloaded && deadlineChanged.value && !reminderKept.value)
+
 const keepReminderDescribedBy = computed(() => describedBy(
   showDefaultReminderHint.value ? 'tasks-detail-editor-remind-hint' : null,
+  showReminderReloaded.value ? 'tasks-detail-editor-reminder-reloaded' : null,
   reminderKept.value ? 'tasks-detail-editor-keep-reminder-status' : null,
 ))
 
