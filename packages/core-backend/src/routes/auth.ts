@@ -5,6 +5,7 @@
 
 import type { Request, Response, NextFunction } from 'express';
 import { Router } from 'express'
+import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { randomUUID } from 'node:crypto'
 import * as bcrypt from 'bcryptjs'
 import jwt, { type SignOptions } from 'jsonwebtoken'
@@ -517,7 +518,7 @@ async function fetchCurrentUserDingTalkAccessSnapshot(userId: string): Promise<D
     ),
   ])
 
-  const runtime = getDingTalkRuntimeStatus()
+  const runtime = webLoginStatus(getDingTalkRuntimeStatus(), await readDirectoryWebLogin())
   const grant = grantResult.rows[0] ?? null
   const identity = identityResult.rows[0] ?? null
   const linkedCount = Number(linkedDirectoryResult.rows[0]?.linked_count || 0)
@@ -1737,7 +1738,9 @@ authRouter.post('/dingtalk/unbind', async (req: Request, res: Response) => {
 
 authRouter.get('/dingtalk/launch', async (req: Request, res: Response) => {
   try {
-    const runtimeStatus = getDingTalkRuntimeStatus()
+    const intent = String(req.query.intent || 'login').trim().toLowerCase()
+    const selected = intent === 'login' ? await readDirectoryWebLogin() : null
+    const runtimeStatus = webLoginStatus(getDingTalkRuntimeStatus(), selected)
 
     if (isTruthyQueryFlag(req.query.probe)) {
       return res.json({
@@ -1746,7 +1749,7 @@ authRouter.get('/dingtalk/launch', async (req: Request, res: Response) => {
       })
     }
 
-    if (!runtimeStatus.available || !isDingTalkConfigured()) {
+    if (!runtimeStatus.available || (!selected && !isDingTalkConfigured())) {
       return res.status(503).json({
         success: false,
         error: 'DingTalk login is not configured on this server',
@@ -1825,9 +1828,9 @@ authRouter.get('/dingtalk/launch', async (req: Request, res: Response) => {
             activateUserId,
             activateAdminUserId,
           }
-        : { redirectPath },
+        : { redirectPath, ...(selected ? { webLoginRevision: selected.revision } : {}) },
     )
-    const url = buildAuthUrl(state)
+    const url = selected ? buildAuthUrl(state, selected.config) : buildAuthUrl(state)
 
     return res.json({
       success: true,
@@ -1866,7 +1869,12 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
       })
     }
 
-    if ((!localStrict || stateCheck.intent === 'bind' || stateCheck.intent === 'activate') && !isDingTalkConfigured()) {
+    const ordinary = stateCheck.intent !== 'bind' && stateCheck.intent !== 'activate'
+    const selected = ordinary ? await readDirectoryWebLogin(true) : null
+    if ((selected?.revision ?? undefined) !== stateCheck.webLoginRevision) {
+      return res.status(409).json({ success: false, error: '登录配置已更改，请重新扫码。' })
+    }
+    if (!selected && (!localStrict || stateCheck.intent === 'bind' || stateCheck.intent === 'activate') && !isDingTalkConfigured()) {
       return res.status(503).json({
         success: false,
         error: 'DingTalk login is not configured on this server',
@@ -1988,9 +1996,11 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
       })
     }
 
-    const loginSource = await resolveDingTalkLoginSource({
+    const resolved = await resolveDingTalkLoginSource({
       connectionId: req.body?.connectionId, corpId: req.body?.corpId,
-    }, localStrict?.loginSourceEnv)
+    }, selected ? { DINGTALK_CLIENT_ID: selected.config.clientId, DINGTALK_CORP_ID: selected.config.corpId } : localStrict?.loginSourceEnv)
+    if (selected && (resolved.connectionId !== selected.id || resolved.strict)) refuseDingTalkSource()
+    const loginSource = selected ? { ...resolved, webLoginRevision: selected.revision } : resolved
 
     if (loginSource.strict) {
       if (!localStrict) refuseDingTalkSource()
@@ -2022,7 +2032,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
       refuseDingTalkSource()
     }
 
-    const result = await exchangeCodeForUser(code, loginSource)
+    const result = await exchangeCodeForUser(code, loginSource, selected?.config)
     const permissions = await loadAuthPermissions(result.localUserId)
     const user: User = {
       id: result.localUserId,

@@ -9,6 +9,7 @@ export type DingTalkLoginSource = Readonly<{
   configuredCorp: string | null
   explicit: boolean
   strict: boolean
+  webLoginRevision?: string
 }>
 
 type Selector = { connectionId?: unknown; corpId?: unknown }
@@ -87,6 +88,13 @@ export function resolveDingTalkLoginSource(
 
 export async function checkOrdinaryDingTalkSource(client: StrictLoginGrantCaller, source: DingTalkLoginSource): Promise<void> {
   if (source.strict) refuseDingTalkSource()
+  if (source.webLoginRevision) {
+    const active = await client.query(
+      'SELECT singleton FROM directory_web_login WHERE integration_id=$1 AND revision=$2 FOR SHARE',
+      [source.connectionId, source.webLoginRevision],
+    )
+    if (!active.rows.length) refuseDingTalkSource()
+  }
   if (source.connectionId === null) return readSource(async () => {
     const result = await client.query(
       `SELECT id::text, org_id, corp_id, status FROM directory_integrations
