@@ -4,6 +4,50 @@
  */
 
 export interface paths {
+    "/api/admin/directory/integration-capabilities/{integrationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show the capability state of one directory integration
+         * @description Platform administrators only. Answers 404 DIRECTORY_CAPABILITIES_DISABLED while DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED is not the exact string true. Read-only and display only: the response carries no scope value, corp id, application key, environment value or configuration value. `effective` is null where the stored state does not govern the capability (legacy path, unsupported capability, unregistered provider); null does not mean the capability is off. DingTalk notification is gated and its response never includes a legacy block.
+         */
+        get: operations["getDirectoryIntegrationCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Turn capabilities of one directory integration on or off
+         * @description Platform administrators only. Answers 404 DIRECTORY_CAPABILITIES_DISABLED while DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED is not the exact string true. Answers are given in this order: administrator check, switch, path, integration, body, revision, and then each named capability in the order directory, login, notification. `expectedRevision` is the revision the caller last read (0 while the integration has no capability row); any other stored revision is answered 409 DIRECTORY_CAPABILITIES_STALE whatever the request asks for. A capability that is not named keeps its state. False is always allowed. True is allowed only where the provider registry governs the capability as gated and every check passes; several capabilities in one request are applied together or not at all, and a refusal names the first capability that failed. A request that changes nothing answers 200 without advancing the revision. Every change advances the revision by one and is recorded with the administrator who made it. The response has the shape of the GET response and carries no scope value, corp id, application key or configuration value.
+         */
+        patch: operations["patchDirectoryIntegrationCapabilities"];
+        trace?: never;
+    };
+    "/api/admin/directory/notification-verification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify one connection and record its notification readiness
+         * @description Platform administrators only. A token check does not send a notification. A send check requires delivery to be enabled and sends one test to the explicit DingTalk recipient. This is the sole notification endpoint that accepts a recipient value; the response never echoes it. A report answers 200 even when a check fails: read result.passed and result.reachedLevel. Evidence reports its level, expiry and current validity. A new check can replace or invalidate earlier evidence. Provider acceptance does not prove receipt or reading.
+         */
+        post: operations["verifyDirectoryNotificationConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/plugins": {
         parameters: {
             query?: never;
@@ -8686,6 +8730,141 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/security-actions/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Re-verify the signed-in user for one security action
+         * @description Mounted only when SECURITY_ACTION_PROOF_ENABLED is exactly 'true'. Returns a 300-second single-use proof bound to the session, the authenticated organization, the purpose and the target. A purpose whose prerequisites are not delivered is refused before any data is read. Before authentication the route gives no answer of its own. Responses are not cacheable.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        purpose: "external_identity_bind" | "external_identity_unbind" | "login_grant_enable" | "login_grant_disable";
+                        /** Format: uuid */
+                        connectionId: string;
+                        /**
+                         * Format: uuid
+                         * @description Required for every purpose except external_identity_bind, and refused for it.
+                         */
+                        targetIdentityId?: string;
+                        /** @description Present exactly when targetIdentityId is present. */
+                        expectedBindingRevision?: number;
+                        /** @enum {string} */
+                        method: "local_password";
+                        /** Format: password */
+                        password: string;
+                        clientBindingDigest?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description A single-use proof was issued */
+                200: {
+                    headers: {
+                        "Cache-Control"?: "no-store";
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok?: true;
+                            data?: {
+                                /** @description Opaque; present only in this response body. */
+                                proof?: string;
+                                /** @enum {string} */
+                                purpose?: "external_identity_bind" | "external_identity_unbind" | "login_grant_enable" | "login_grant_disable";
+                                /** Format: uuid */
+                                connectionId?: string;
+                                /** @enum {string} */
+                                method?: "local_password";
+                                /** @enum {string} */
+                                assurance?: "local_password";
+                                /** Format: date-time */
+                                expiresAt?: string;
+                                /** @enum {integer} */
+                                ttlSeconds?: 300;
+                            };
+                        };
+                    };
+                };
+                /** @description No usable session */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description Refused (purpose unavailable, method unavailable, policy refusal or rejected credential) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description Organization context, target or state conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description Request does not satisfy the closed schema; details.fields names schema fields or the fixed entry _unknown */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description Per-user failure limit reached; Retry-After carries details.retryAfter */
+                429: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description Verification unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/comments": {
         parameters: {
             query?: never;
@@ -11831,6 +12010,104 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/project-delete/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check the current tenant's project cleanup permission */
+        get: operations["getStockPreparationProjectDeleteAccess"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/delete/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview local cleanup of one project and issue a five-minute verification code
+         * @description Requires a verified tenant on the authenticated principal, active membership in that tenant, and live platform administrator authority. The preview includes both trial and production rows.
+         */
+        post: operations["previewStockPreparationProjectDelete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/delete/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm permanent cleanup of all stock-preparation data for one project
+         * @description Rechecks the verified tenant, membership and live administrator authority before applying the one-time challenge.
+         */
+        post: operations["confirmStockPreparationProjectDelete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/delete/receipt/{challengeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the original counts for a committed project cleanup */
+        get: operations["readStockPreparationProjectDeleteReceipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/shared-recreation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check whether a deleted shared-table project can be recreated
+         * @description Requires pull permission in the authenticated tenant. A deleted result identifies the specific deletion the operator can confirm.
+         */
+        get: operations["getStockPreparationSharedProjectRecreation"];
+        put?: never;
+        /**
+         * Recreate the shared-table project for a confirmed deletion
+         * @description Requires pull permission in the authenticated tenant. Repeating the same confirmation is idempotent. A subsequent deletion requires a new confirmation. The operator can preview a fresh pull after recreation.
+         */
+        post: operations["recreateStockPreparationSharedProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/stock-preparation/snapshot-batches": {
         parameters: {
             query?: never;
@@ -12107,6 +12384,94 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/me/notification-endpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's notification endpoints and the connections that could become one
+         * @description Answers 404 while USER_NOTIFICATION_PREFERENCES_ENABLED is not the exact string true (and when the session token carries no organization). The caller and the organization come from the session only. The response carries no recipient identifier, digest or proof id. `capability` is a display state and is not authoritative. `delivery` reports whether delivery is enabled, whether a test can be sent now, and a fixed reason when it cannot. Test controls use `delivery.testSendAvailable`.
+         */
+        get: operations["listMyNotificationEndpoints"];
+        put?: never;
+        /**
+         * Make or refresh an endpoint from a proof the caller already holds
+         * @description The request names a connection and a proof kind and nothing else; any other field, including every recipient-identifier name, is a 422. The address is derived from the proof and never stored or returned. Repeating the request changes nothing; a revoked endpoint is re-enabled as the same row. A request that finds the proof of the caller's own endpoint on that connection gone answers 409 and marks that endpoint stale.
+         */
+        post: operations["createMyNotificationEndpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/notification-endpoints/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of the caller's endpoints
+         * @description Idempotent. The preferences that refer to the endpoint are cleared in the same transaction: a revoked primary is replaced by the backup when there is one. The preference's `enabled` is never changed. An endpoint of another user, of another organization and an unknown id are the same 404.
+         */
+        delete: operations["revokeMyNotificationEndpoint"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/notification-endpoints/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send one fixed test notification to the caller's endpoint
+         * @description Requires confirm=true and an idempotency key of 8-64 letters, digits, underscores or hyphens. Unknown fields, including recipient identifiers, are refused. A disabled notification surface answers 404; disabled delivery answers 409. The endpoint must belong to the caller and be usable, and its connection must be ready. Repeating a key returns the stored outcome without sending again or consuming another rate-limit slot. An unfinished request answers TEST_SEND_IN_PROGRESS; after 90 seconds it answers outcome_unknown with code test_send_interrupted and is never resent under that key. Accepted means provider acceptance, not receipt or reading. The message is fixed and contains no caller-supplied content or links.
+         */
+        post: operations["testMyNotificationEndpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/notification-preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show the caller's preference for each topic and whether it takes effect now
+         * @description One entry per topic. `applies` says whether the preference is in force at this moment and why not; a topic that is not connected to sending shows topic_not_integrated. Answers 404 while USER_NOTIFICATION_PREFERENCES_ENABLED is not the exact string true.
+         */
+        get: operations["listMyNotificationPreferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the caller's preference for one topic
+         * @description Applied only if the stored revision equals expectedRevision. The endpoints must be the caller's own, active, of a provider the topic routes; an endpoint of another user, of another organization and an unknown id are the same 409 ENDPOINT_NOT_USABLE. A backup of the primary's provider is refused (FALLBACK_PROVIDER_NOT_ALLOWED). Quiet hours suppress a reminder that falls due inside the window; they do not delay it. Nothing is sent.
+         */
+        patch: operations["patchMyNotificationPreference"];
         trace?: never;
     };
     "/api/multitable/bases": {
@@ -14512,6 +14877,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/org-profiles/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the enterprise names of the caller's own organizations
+         * @description Any signed-in user. Takes no parameter: any query key is answered 400 ORG_PROFILE_UNKNOWN_PARAMETERS. One item per active membership of the caller (the same set as /api/auth/session-orgs), in organization id order; an organization without a profile has a null name and short name. `currentOrgId` is the organization of the verified session token, and only when the caller is still an active member of it; no header, query or body can set it. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
+         */
+        get: operations["listMyOrgProfiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/org-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show the enterprise profile of the session organization
+         * @description Platform administrators only. The organization is the one of the verified session token and nothing else; a session without one is answered 409 SESSION_ORG_REQUIRED (there is no default organization), and a session organization the caller is no longer an active member of is answered 403 SESSION_ORG_NOT_MEMBER. Takes no parameter. `version` is 0 while the organization has no profile. `suggestedName` is the enterprise name stored in this same organization's active DingTalk directory integration, offered only when those integrations agree on one name and it passes the name rule; it is a suggestion and is never stored by this call. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
+         */
+        get: operations["getAdminOrgProfile"];
+        /**
+         * Set the enterprise profile of the session organization
+         * @description Platform administrators only. The organization is the one of the verified session token and nothing else; the body may not name one. Answers are given in this order: administrator check, query (any key is 400 ORG_PROFILE_UNKNOWN_PARAMETERS), body (a key other than name, shortName and expectedVersion is 400 ORG_PROFILE_UNKNOWN_FIELDS; a missing or invalid value is 400 ORG_PROFILE_INVALID), session organization (409 SESSION_ORG_REQUIRED), and then, inside one transaction that holds the rows it reads until it commits, the caller's active account and active membership of that organization (403 SESSION_ORG_NOT_MEMBER) and the version (409 ORG_PROFILE_VERSION_CONFLICT). Texts are trimmed and NFC-normalized; line breaks, other control characters, direction controls, zero-width or other invisible characters and characters that show as blank (such as the Braille blank and the Hangul fillers) are refused, not removed. A text must also contain a letter or a number, may not begin with a combining mark or carry more than two nonspacing or enclosing marks in a row, and may not mix Latin, Greek and Cyrillic letters (any one of the three beside Han, Kana or Hangul is accepted). Letters of right-to-left scripts are accepted; a client shows a name isolated from its surroundings (for example in a bdi element or with dir="auto"). `expectedVersion` is the version the caller last read, 0 while there is no profile. A request that changes nothing answers 200 without advancing the version. Every change advances the version by one and is recorded with the administrator and the names of the changed fields, never their values; that record is written after the change is committed, and a change whose record cannot be written is still saved and answered 200. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
+         */
+        put: operations["putAdminOrgProfile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/permissions": {
         parameters: {
             query?: never;
@@ -14651,7 +15060,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Grant permission (admin only) */
+        /**
+         * Grant permission (admin only)
+         * @description Target userId follows the strict canonical-string rule; permission handling and catalogue semantics remain unchanged.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -14662,6 +15074,10 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /**
+                         * @description Existing user id, identical to its runtime trimmed spelling. No coercion, implicit trimming or UUID restriction. Internal whitespace is allowed. No target active, activation or recycle state restriction is added.
+                         * @example synthetic user
+                         */
                         userId: string;
                         permission: string;
                     };
@@ -14675,9 +15091,65 @@ export interface paths {
                     };
                     content?: never;
                 };
-                400: components["responses"]["ValidationError"];
+                /** @description Existing required-field and permission-code errors remain unchanged. After the administrator precheck, invalid target shape returns exactly { error: 'userId must be a non-empty canonical string' }. Existing absent/falsy required-field errors may precede it. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: string;
+                        } | {
+                            /** @enum {string} */
+                            error: "userId must be a non-empty canonical string";
+                        };
+                    };
+                };
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
+                /** @description Missing target is disclosed only after locked administrator authority is accepted and performs no permission DML. Historical orphan rows are not cleaned. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            error: "User not found";
+                        };
+                    };
+                };
+                /** @description AUTHORIZATION_INPUT_BUSY and RECOVERY_AUTHORITY_BUSY indicate contention. STALE requires reloading the permission sources. USER_IN_RECYCLE_BIN requires restoring the account before a permission change. Fixed bodies contain no internal causes or user values. This is not an automatic replay instruction or proof of rollback after an ambiguous commit or response. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            code: "AUTHORIZATION_INPUT_BUSY";
+                            /** @enum {string} */
+                            error: "Authorization inputs are busy; retry this change.";
+                        } | {
+                            /** @enum {string} */
+                            code: "STALE" | "USER_IN_RECYCLE_BIN";
+                            error: string;
+                        } | {
+                            /** @enum {boolean} */
+                            ok: false;
+                            error: {
+                                /** @enum {string} */
+                                code: "RECOVERY_AUTHORITY_BUSY";
+                                /** @enum {string} */
+                                message: "Recovery is stabilizing permissions; retry this change.";
+                                details: {
+                                    /** @enum {boolean} */
+                                    retryable: true;
+                                };
+                            };
+                        };
+                    };
+                };
             };
         };
         delete?: never;
@@ -14695,7 +15167,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Revoke permission (admin only) */
+        /**
+         * Revoke permission (admin only)
+         * @description Target userId follows the strict canonical-string rule; permission handling and catalogue semantics remain unchanged.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -14706,6 +15181,10 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
+                        /**
+                         * @description Existing user id, identical to its runtime trimmed spelling. No coercion, implicit trimming or UUID restriction. Internal whitespace is allowed. No target active, activation or recycle state restriction is added.
+                         * @example synthetic user
+                         */
                         userId: string;
                         permission: string;
                     };
@@ -14719,9 +15198,189 @@ export interface paths {
                     };
                     content?: never;
                 };
-                400: components["responses"]["ValidationError"];
+                /** @description Existing required-field and permission-code errors remain unchanged. After the administrator precheck, invalid target shape returns exactly { error: 'userId must be a non-empty canonical string' }. Existing absent/falsy required-field errors may precede it. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: string;
+                        } | {
+                            /** @enum {string} */
+                            error: "userId must be a non-empty canonical string";
+                        };
+                    };
+                };
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
+                /** @description Missing target is disclosed only after locked administrator authority is accepted and performs no permission DML. For an existing target, the unchanged no-match revoke also returns 404. Historical orphan rows are not cleaned. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            error: "User not found" | "Permission not found for user";
+                        };
+                    };
+                };
+                /** @description AUTHORIZATION_INPUT_BUSY and RECOVERY_AUTHORITY_BUSY indicate contention. STALE requires reloading the permission sources. USER_IN_RECYCLE_BIN requires restoring the account before a permission change. Fixed bodies contain no internal causes or user values. This is not an automatic replay instruction or proof of rollback after an ambiguous commit or response. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            code: "AUTHORIZATION_INPUT_BUSY";
+                            /** @enum {string} */
+                            error: "Authorization inputs are busy; retry this change.";
+                        } | {
+                            /** @enum {string} */
+                            code: "STALE" | "USER_IN_RECYCLE_BIN";
+                            error: string;
+                        } | {
+                            /** @enum {boolean} */
+                            ok: false;
+                            error: {
+                                /** @enum {string} */
+                                code: "RECOVERY_AUTHORITY_BUSY";
+                                /** @enum {string} */
+                                message: "Recovery is stabilizing permissions; retry this change.";
+                                details: {
+                                    /** @enum {boolean} */
+                                    retryable: true;
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/permission-templates/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply permission template (admin only)
+         * @description Applies the existing template's permission list, not its metadata role. Target userId follows the strict canonical-string rule; templateId keeps its existing string, trimming and lookup behavior. Does not add runtime capabilities or change template contents.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /**
+                         * @description Existing user id, identical to its runtime trimmed spelling. No coercion, implicit trimming or UUID restriction. Internal whitespace is allowed. No target active, activation or recycle state restriction is added.
+                         * @example synthetic user
+                         */
+                        userId: string;
+                        templateId: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Existing successful readback, or existing optional-schema degradation */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            success: true;
+                            userId: string;
+                            /** @description The complete existing template definition object, not just its id. Its metadata role is not granted. */
+                            template: {
+                                [key: string]: unknown;
+                            };
+                            permissions: string[];
+                            isAdmin: boolean;
+                        } | {
+                            /** @enum {boolean} */
+                            success: true;
+                            /** @enum {boolean} */
+                            degraded: true;
+                        };
+                    };
+                };
+                /** @description Existing required-field errors remain unchanged. After the administrator precheck, invalid target shape returns exactly { error: 'userId must be a non-empty canonical string' }. Existing absent/falsy required-field errors may precede it. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: string;
+                        } | {
+                            /** @enum {string} */
+                            error: "userId must be a non-empty canonical string";
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Missing target is disclosed only after locked administrator authority is accepted and performs no permission DML. The unchanged missing-template response also returns 404. Historical orphan rows are not cleaned. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            error: "User not found" | "Permission template not found";
+                        };
+                    };
+                };
+                /** @description AUTHORIZATION_INPUT_BUSY and RECOVERY_AUTHORITY_BUSY indicate contention. STALE requires reloading the permission sources. USER_IN_RECYCLE_BIN requires restoring the account before a permission change. Fixed bodies contain no internal causes or user values. This is not an automatic replay instruction or proof of rollback after an ambiguous commit or response. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            code: "AUTHORIZATION_INPUT_BUSY";
+                            /** @enum {string} */
+                            error: "Authorization inputs are busy; retry this change.";
+                        } | {
+                            /** @enum {string} */
+                            code: "STALE" | "USER_IN_RECYCLE_BIN";
+                            error: string;
+                        } | {
+                            /** @enum {boolean} */
+                            ok: false;
+                            error: {
+                                /** @enum {string} */
+                                code: "RECOVERY_AUTHORITY_BUSY";
+                                /** @enum {string} */
+                                message: "Recovery is stabilizing permissions; retry this change.";
+                                details: {
+                                    /** @enum {boolean} */
+                                    retryable: true;
+                                };
+                            };
+                        };
+                    };
+                };
             };
         };
         delete?: never;
@@ -18949,6 +19608,428 @@ export interface components {
                 message?: string;
             };
         };
+        SecurityActionError: {
+            /** @enum {boolean} */
+            ok?: false;
+            error?: {
+                /** @enum {string} */
+                code?: "UNAUTHORIZED" | "PASSWORD_CHANGE_REQUIRED" | "SECURITY_ACTION_SESSION_REQUIRED" | "SECURITY_ACTION_PURPOSE_UNAVAILABLE" | "SECURITY_ACTION_METHOD_UNAVAILABLE" | "SECURITY_ACTION_HIGH_PRIVILEGE_SELF_SERVICE_DENIED" | "SECURITY_ACTION_ASSURANCE_INSUFFICIENT" | "SECURITY_ACTION_CONNECTION_NOT_PERMITTED" | "SECURITY_ACTION_CREDENTIAL_REJECTED" | "SECURITY_ACTION_ORG_CONTEXT_REQUIRED" | "SECURITY_ACTION_TARGET_CONFLICT" | "SECURITY_ACTION_STATE_CHANGED" | "SECURITY_ACTION_INVALID_REQUEST" | "SECURITY_ACTION_RATE_LIMITED" | "SECURITY_ACTION_UNAVAILABLE" | "SECURITY_ACTION_PROOF_UNAVAILABLE";
+                message?: string;
+                /** @description Closed-set values only; never a request value. */
+                details?: {
+                    /** @enum {string} */
+                    nextStep?: "admin_assisted_local_credential";
+                    retryAfter?: number;
+                    fields?: string[];
+                };
+            };
+        };
+        DirectoryIntegrationCapability: {
+            enabled: boolean;
+            /**
+             * @description Null when the provider is not registered
+             * @enum {string|null}
+             */
+            governance: "legacy" | "gated" | "unsupported" | null;
+            /** @description Set only where governance is gated; null means the stored state does not govern the capability */
+            effective: boolean | null;
+            /** @enum {string|null} */
+            reason: "switch_off" | "schema_unavailable" | "org_mismatch" | "state_mismatch" | "provider_not_registered" | "governed_by_legacy_path" | "unsupported" | "implementation_missing" | "not_enabled" | "integration_inactive" | "scope_changed" | null;
+            anchor: {
+                bound: boolean;
+                matchesCurrent: boolean | null;
+            };
+            /** @description Present only for a legacy-governed capability of a registered provider; absent for gated DingTalk notification. Booleans and fixed strings only */
+            legacy?: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description DingTalk notification is gated and never includes legacy details */
+        DirectoryIntegrationNotificationCapability: {
+            enabled: boolean;
+            /**
+             * @description Null when the provider is not registered
+             * @enum {string|null}
+             */
+            governance: "gated" | "unsupported" | null;
+            /** @description Set only where governance is gated; null means the stored state does not govern the capability */
+            effective: boolean | null;
+            /** @enum {string|null} */
+            reason: "switch_off" | "schema_unavailable" | "org_mismatch" | "state_mismatch" | "provider_not_registered" | "unsupported" | "implementation_missing" | "not_enabled" | "integration_inactive" | "scope_changed" | null;
+            anchor: {
+                bound: boolean;
+                matchesCurrent: boolean | null;
+            };
+        };
+        DirectoryIntegrationCapabilities: {
+            /** Format: uuid */
+            integrationId: string;
+            provider: string;
+            integrationStatus: string;
+            /** @description Zero while the integration has no capability row */
+            revision: number;
+            /** Format: date-time */
+            updatedAt: string | null;
+            capabilities: {
+                directory: components["schemas"]["DirectoryIntegrationCapability"];
+                login: components["schemas"]["DirectoryIntegrationCapability"];
+                notification: components["schemas"]["DirectoryIntegrationNotificationCapability"];
+            };
+        };
+        DirectoryIntegrationCapabilitiesPatch: {
+            /** @description The revision the caller last read; zero while the integration has no capability row */
+            expectedRevision: number;
+            /** @description Only the capabilities named here are changed */
+            capabilities: {
+                directory?: boolean;
+                login?: boolean;
+                notification?: boolean;
+            };
+        };
+        /** @description Values-free refusal of a capability change; fixed codes and capability names only. */
+        DirectoryIntegrationCapabilitiesPatchRefusal: {
+            /** @enum {boolean} */
+            ok: false;
+            error: {
+                /** @enum {string} */
+                code: "DIRECTORY_CAPABILITIES_STALE" | "CAPABILITY_PROVIDER_NOT_REGISTERED" | "CAPABILITY_GOVERNED_BY_LEGACY_PATH" | "CAPABILITY_UNSUPPORTED" | "CAPABILITY_IMPLEMENTATION_MISSING" | "CAPABILITY_INTEGRATION_INACTIVE" | "CAPABILITY_SCOPE_INCOMPLETE" | "CAPABILITY_PRECONDITION_FAILED" | "CAPABILITY_LOGIN_SCOPE_TAKEN";
+                message: string;
+                /** @description Absent for DIRECTORY_CAPABILITIES_STALE */
+                details?: {
+                    /** @enum {string} */
+                    capability: "directory" | "login" | "notification";
+                    /** @description Fixed code of the failed precondition or gate; present only for CAPABILITY_PRECONDITION_FAILED */
+                    reason?: string;
+                };
+            };
+        };
+        /** @description Values-free rejection of a capability change body; field tokens only. */
+        DirectoryIntegrationCapabilitiesPatchInvalid: {
+            /** @enum {boolean} */
+            ok: false;
+            error: {
+                /** @enum {string} */
+                code: "DIRECTORY_CAPABILITIES_INVALID_INPUT";
+                message: string;
+                details: {
+                    fields: ("body" | "expectedRevision" | "capabilities" | "capabilities.directory" | "capabilities.login" | "capabilities.notification" | "unknown_field")[];
+                };
+            };
+        };
+        OrgProfileMineItem: {
+            orgId: string;
+            /** @description Null while the organization has no profile */
+            name: string | null;
+            shortName: string | null;
+        };
+        OrgProfileMine: {
+            /** @description The organization of the verified session token while the caller is an active member of it; otherwise null */
+            currentOrgId: string | null;
+            items: components["schemas"]["OrgProfileMineItem"][];
+        };
+        AdminOrgProfile: {
+            /** @description The session organization */
+            orgId: string;
+            name: string | null;
+            shortName: string | null;
+            /** @description Zero while the organization has no profile */
+            version: number;
+            /** @description The enterprise name of this organization's active DingTalk directory integration, when there is exactly one valid one */
+            suggestedName: string | null;
+        };
+        AdminOrgProfileWrite: {
+            /** @description 1 to 60 characters (code points) after trimming and NFC */
+            name: string;
+            /** @description 1 to 12 characters (code points) after trimming and NFC */
+            shortName: string | null;
+            /** @description The version the caller last read; zero while there is no profile */
+            expectedVersion: number;
+        };
+        AdminOrgProfileSaved: {
+            orgId: string;
+            name: string;
+            shortName: string | null;
+            version: number;
+        };
+        /** @description Values-free rejection of a profile request; fixed codes and tokens only. */
+        AdminOrgProfileInvalid: {
+            /** @enum {boolean} */
+            ok: false;
+            error: {
+                /** @enum {string} */
+                code: "ORG_PROFILE_UNKNOWN_PARAMETERS" | "ORG_PROFILE_UNKNOWN_FIELDS" | "ORG_PROFILE_INVALID";
+                message: string;
+                /** @description Present for ORG_PROFILE_INVALID only */
+                details?: {
+                    /** @enum {string} */
+                    field: "body" | "name" | "shortName" | "expectedVersion";
+                    /** @enum {string} */
+                    reason: "not_object" | "required" | "not_string" | "invalid_unicode" | "newline" | "control_character" | "bidi_control" | "zero_width" | "blank_character" | "empty" | "too_long" | "combining_marks" | "no_letter_or_number" | "mixed_script" | "not_version";
+                };
+            };
+        };
+        /** @description Values-free error body of the user notification routes. Details are field names, a fixed reason code or a revision number; never an identifier, a digest or provider text. */
+        NotificationError: {
+            error: {
+                code: string;
+                /** @description Names of the request fields that failed validation (422 INVALID_REQUEST) */
+                fields?: string[];
+                /** @description Fixed reason code (409 ENDPOINT_NOT_USABLE) */
+                reason?: string;
+                /** @description Stored revision of the preference (409 PREFERENCE_STALE); 0 when there is no row */
+                currentRevision?: number;
+            };
+        };
+        NotificationConnectionRef: {
+            /** Format: uuid */
+            id: string;
+            /** @example dingtalk */
+            provider: string;
+            /** @description Provider name and integration name; never an identifier */
+            label: string;
+        };
+        /** @enum {string} */
+        NotificationResolveFailureCode: "connection_not_found" | "connection_inactive" | "provider_not_registered" | "proof_kind_unavailable" | "proof_missing" | "proof_not_linked" | "proof_wrong_user" | "proof_ambiguous" | "proof_account_inactive" | "proof_changed" | "proof_assurance_insufficient" | "address_missing" | "address_unusable" | "address_kind_not_derivable" | "address_bound_on_other_connection" | "scope_unproven" | "scope_changed" | "user_not_active_member" | "endpoint_not_found";
+        NotificationEndpoint: {
+            /** Format: uuid */
+            id: string;
+            connection: components["schemas"]["NotificationConnectionRef"];
+            /** @example dingtalk_userid */
+            addressKind: string;
+            /** @enum {string} */
+            proofKind: "directory_link" | "external_identity";
+            /** @enum {string} */
+            status: "active" | "stale";
+            revision: number;
+            /** @description The proof was derived again now and the endpoint is active */
+            usable: boolean;
+            /** @description Why the endpoint is not usable; endpoint_stale when it is stale although its proof holds again */
+            unusableReason: (components["schemas"]["NotificationResolveFailureCode"] | "endpoint_stale") | null;
+            /** @description Display state of the connection notification capability; not an authorization input */
+            capability: {
+                effective: boolean;
+                reason: string | null;
+            };
+            /** @description Whether current connection verification evidence is valid */
+            verified: boolean;
+            /** Format: date-time */
+            lastVerifiedAt: string;
+        };
+        NotificationEndpointCandidate: {
+            connection: components["schemas"]["NotificationConnectionRef"];
+            /** @enum {string} */
+            proofKind: "directory_link" | "external_identity";
+            addressable: boolean;
+            reasonCode: components["schemas"]["NotificationResolveFailureCode"] | null;
+            /**
+             * Format: uuid
+             * @description The caller own endpoint that is not revoked
+             */
+            endpointId: string | null;
+        };
+        NotificationEndpointListing: {
+            /** @description Whether delivery is enabled and a usable endpoint is ready for a test send */
+            delivery: {
+                enabled: boolean;
+                testSendAvailable: boolean;
+                /** @enum {string|null} */
+                reason: "delivery_disabled" | "capability_off" | "not_verified" | "endpoint_unusable" | null;
+            };
+            endpoints: components["schemas"]["NotificationEndpoint"][];
+            candidates: components["schemas"]["NotificationEndpointCandidate"][];
+        };
+        NotificationEndpointResult: {
+            endpoint: components["schemas"]["NotificationEndpoint"];
+        };
+        NotificationEndpointRevoked: {
+            endpoint: {
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                status: "revoked";
+                revision: number;
+            };
+        };
+        NotificationEndpointCreate: {
+            /** Format: uuid */
+            connectionId: string;
+            /** @enum {string} */
+            proofKind: "directory_link" | "external_identity";
+        };
+        NotificationTestSendRequest: {
+            /** @enum {boolean} */
+            confirm: true;
+            idempotencyKey: string;
+        };
+        NotificationTestSendResult: {
+            /**
+             * @description Accepted means the provider accepted the request; receipt or reading is not observed
+             * @enum {string}
+             */
+            outcome: "accepted" | "failed" | "outcome_unknown";
+            /** @description Fixed outcome code without provider text or recipient values */
+            code: string;
+            /** Format: uuid */
+            testSendId: string;
+        };
+        NotificationVerificationRequest: {
+            /** Format: uuid */
+            integrationId: string;
+            /** @enum {string} */
+            level: "token" | "send";
+            /** @description One DingTalk user id, required for send; ignored for token and never returned */
+            recipientUserId?: string;
+        };
+        NotificationVerificationSummary: {
+            /** @enum {string|null} */
+            level: "token" | "send" | null;
+            /** Format: date-time */
+            verifiedUntil: string | null;
+            valid: boolean;
+        };
+        NotificationVerificationResult: {
+            result: components["schemas"]["NotificationVerificationReport"];
+            evidence: components["schemas"]["NotificationVerificationSummary"];
+        };
+        /** @description A verification report, including failed checks; no credentials, recipient values or credential fingerprints */
+        NotificationVerificationReport: {
+            /** Format: uuid */
+            integrationId: string;
+            integration: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                status: string;
+                /** Format: date-time */
+                updatedAt: string;
+            } | null;
+            /** @enum {string} */
+            requestedLevel: "token" | "send";
+            /** @enum {string} */
+            reachedLevel: "none" | "config" | "token" | "send";
+            passed: boolean;
+            scope: {
+                /** @description Fixed sentence describing the level reached */
+                proves: string;
+                /** @description Fixed sentence describing the limits of the check */
+                doesNotProve: string;
+            };
+            resolution: {
+                /** @enum {string} */
+                source: "env_override" | "integration";
+                appKey: {
+                    /** @enum {boolean} */
+                    configured: true;
+                    length: number;
+                    /** @enum {boolean} */
+                    valuePrinted: false;
+                };
+                appSecret: {
+                    /** @enum {boolean} */
+                    configured: true;
+                    /** @enum {boolean} */
+                    valuePrinted: false;
+                };
+                agentId: {
+                    /** @enum {boolean} */
+                    configured: true;
+                    length: number;
+                    /** @enum {boolean} */
+                    valuePrinted: false;
+                };
+                baseUrl: {
+                    configured: boolean;
+                    parseable: boolean | null;
+                };
+                environment: {
+                    appKey: boolean;
+                    appSecret: boolean;
+                    agentId: boolean;
+                    baseUrl: boolean;
+                };
+            } | null;
+            accessToken: {
+                verified: boolean;
+                /** @enum {boolean|null} */
+                cacheBypassed: true | null;
+                /** @enum {boolean} */
+                valuePrinted: false;
+            };
+            notification: {
+                attempted: boolean;
+                accepted: boolean | "unknown";
+                recipientUserIdLength: number | null;
+                verificationRunId: string | null;
+                taskId?: string;
+                requestId?: string;
+            };
+            failure: {
+                /** @enum {string} */
+                level: "config" | "token" | "send";
+                /** @description Fixed verification failure code */
+                code: string;
+                /** @description Fixed failure sentence */
+                message: string;
+                providerCode?: number;
+                /** @enum {string} */
+                providerCodeKind?: "errcode" | "http_status";
+            } | null;
+        };
+        /** @description A daily window; a reminder that falls due inside it is skipped, not delayed */
+        NotificationQuietHours: {
+            /** @description Local time */
+            start: string;
+            /** @description Local time */
+            end: string;
+            /** @description IANA zone name */
+            timeZone: string;
+        };
+        NotificationPreference: {
+            enabled: boolean;
+            /** Format: uuid */
+            primaryEndpointId: string | null;
+            /** Format: uuid */
+            fallbackEndpointId: string | null;
+            quietHours: components["schemas"]["NotificationQuietHours"] | null;
+            revision: number;
+        };
+        NotificationTopicView: {
+            /** @enum {string} */
+            topic: "task_reminder";
+            integrated: boolean;
+            applies: {
+                now: boolean;
+                /** @enum {string|null} */
+                reason: "topic_not_integrated" | "org_not_taken_over" | "org_paused" | "delivery_disabled" | "capability_off" | null;
+            };
+            preference: components["schemas"]["NotificationPreference"] | null;
+            effective: {
+                /** @enum {string} */
+                source: "user_primary" | "org_default" | "none";
+                connection: components["schemas"]["NotificationConnectionRef"] | null;
+                usable: boolean;
+                /** @description The stored backup; never usable when it is of the primary's provider */
+                fallback: {
+                    connection: components["schemas"]["NotificationConnectionRef"];
+                    usable: boolean;
+                } | null;
+            };
+        };
+        NotificationPreferenceList: {
+            topics: components["schemas"]["NotificationTopicView"][];
+        };
+        /** @description Keys that are present are set, null clears a nullable key, absent keys are unchanged. expectedRevision 0 means no row is expected yet. A body that changes nothing answers 200 and changes no revision. */
+        NotificationPreferencePatch: {
+            /** @enum {string} */
+            topic: "task_reminder";
+            expectedRevision: number;
+            enabled?: boolean;
+            /** Format: uuid */
+            primaryEndpointId?: string | null;
+            /** Format: uuid */
+            fallbackEndpointId?: string | null;
+            quietHours?: components["schemas"]["NotificationQuietHours"] | null;
+        };
         DirectErrorResponse: {
             error?: {
                 code?: string;
@@ -19239,6 +20320,22 @@ export interface components {
             frozen: boolean;
         };
         AttendanceRecord: {
+            /** @description Approved punch requests for this employee and work date in the records and calendar views. Requested times are historical and may differ from the current effective punches. */
+            approvedPunchCorrections?: {
+                /** Format: uuid */
+                requestId: string;
+                /** @enum {string} */
+                requestType: "missed_check_in" | "missed_check_out" | "time_correction";
+                /** Format: date-time */
+                requestedInAt: string | null;
+                /** Format: date-time */
+                requestedOutAt: string | null;
+            }[];
+            /**
+             * Format: uuid
+             * @description ID of the most recent administrator result edit for this record, when available in the records and calendar views.
+             */
+            latestManualResultEditId?: string | null;
             attendanceTimeContext?: components["schemas"]["AttendanceStoredTimeContext"];
             /** @enum {string} */
             timezone_source?: "system_default" | "trip" | "employee_override" | "calculation_group" | "legacy_record";
@@ -22988,6 +24085,234 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getDirectoryIntegrationCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integrationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Capability state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: components["schemas"]["DirectoryIntegrationCapabilities"];
+                    };
+                };
+            };
+            /** @description integrationId is not a UUID (DIRECTORY_INTEGRATION_ID_INVALID) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The surface is switched off (DIRECTORY_CAPABILITIES_DISABLED) or the integration does not exist (DIRECTORY_NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Fixed-sentence failure (DIRECTORY_CAPABILITIES_INTERNAL) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The capability tables are not present (DIRECTORY_CAPABILITIES_SCHEMA_UNAVAILABLE) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    patchDirectoryIntegrationCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integrationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectoryIntegrationCapabilitiesPatch"];
+            };
+        };
+        responses: {
+            /** @description Capability state after the request, also when the request changed nothing */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: components["schemas"]["DirectoryIntegrationCapabilities"];
+                    };
+                };
+            };
+            /** @description integrationId is not a UUID (DIRECTORY_INTEGRATION_ID_INVALID) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The surface is switched off (DIRECTORY_CAPABILITIES_DISABLED) or the integration does not exist (DIRECTORY_NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The stored revision is not the expected one (DIRECTORY_CAPABILITIES_STALE), or a capability may not be turned on (one of the CAPABILITY_ codes; `details.capability` names the capability and, for CAPABILITY_PRECONDITION_FAILED, `details.reason` is the fixed code of the precondition). Notification verification failures use verification_missing, verification_stale, verification_invalidated, verification_anchor_changed or verification_fingerprint_changed. Nothing was written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryIntegrationCapabilitiesPatchRefusal"];
+                };
+            };
+            /** @description The body is not valid (DIRECTORY_CAPABILITIES_INVALID_INPUT). `details.fields` lists fixed tokens only: `body`, `expectedRevision`, `capabilities`, `capabilities.<name>` for one of the three capabilities, and `unknown_field` for any other field, whose name is not repeated. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryIntegrationCapabilitiesPatchInvalid"];
+                };
+            };
+            /** @description Fixed-sentence failure (DIRECTORY_CAPABILITIES_INTERNAL). Nothing was written. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The capability tables are not present (DIRECTORY_CAPABILITIES_SCHEMA_UNAVAILABLE), or the write lost a lock race or ran out of time (DIRECTORY_CAPABILITIES_BUSY; nothing was written and the request may be retried). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    verifyDirectoryNotificationConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationVerificationRequest"];
+            };
+        };
+        responses: {
+            /** @description The verification report and the current evidence summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationVerificationResult"];
+                };
+            };
+            /** @description The integration id is not a UUID (DIRECTORY_INTEGRATION_ID_INVALID), or the verification input is invalid (INVALID_REQUEST) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The notification surface is switched off, or no such connection belongs to the managed organization (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description A send check was requested while delivery is disabled (NOTIFICATION_DELIVERY_DISABLED), or the connection cannot support notification verification (VERIFICATION_TUPLE_UNSUPPORTED). An unsupported connection is refused before any token request or send. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description Unknown fields or invalid request shape (INVALID_REQUEST) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description Verification completed but its evidence could not be recorded (VERIFICATION_EVIDENCE_WRITE_FAILED), or a fixed-sentence failure (INTERNAL). A test message may already have been sent when evidence recording fails; retrying a send check can send another message. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description NOTIFICATION_BUSY (retry), or NOTIFICATION_SCHEMA_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+        };
+    };
     listApprovals: {
         parameters: {
             query?: {
@@ -26631,6 +27956,953 @@ export interface operations {
             409: components["responses"]["ElearningError"];
             410: components["responses"]["ElearningError"];
             503: components["responses"]["ElearningError"];
+        };
+    };
+    getStockPreparationProjectDeleteAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether the current administrator may request a cleanup preview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            mayDelete: boolean;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Cleanup authority is busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tenant membership verification unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cleanup authority unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    previewStockPreparationProjectDelete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Project impact and one-time challenge */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            tables: {
+                                sheetId: string;
+                                name: string;
+                                /** @enum {string} */
+                                kind: "dedicated" | "shared";
+                                rowCount: number;
+                            }[];
+                            counts: {
+                                [key: string]: number;
+                            };
+                            /** Format: uuid */
+                            challengeId: string;
+                            verificationCode: string;
+                            /** Format: date-time */
+                            expiresAt: string;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Feature disabled or project absent */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Concurrent work or ambiguous ownership */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cleanup authority unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    confirmStockPreparationProjectDelete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    challengeId: string;
+                    code: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Committed cleanup and audit reference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            counts: {
+                                [key: string]: number;
+                            };
+                            auditId: string;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Feature disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid or expired verification */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cleanup authority unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readStockPreparationProjectDeleteReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+                challengeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Committed cleanup and audit reference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            counts: {
+                                [key: string]: number;
+                            };
+                            auditId: string;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No receipt for this administrator and operation */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cleanup authority is busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cleanup authority unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getStockPreparationSharedProjectRecreation: {
+        parameters: {
+            query?: {
+                /** @description When supplied, must match the authenticated tenant. */
+                tenantId?: string;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current state for this project number */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            /** @enum {string} */
+                            status: "ready" | "deleted";
+                            /** Format: uuid */
+                            deletionId: string | null;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The deployment uses per-project sheets or the project is busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid project or request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tenant membership verification unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project state unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    recreateStockPreparationSharedProject: {
+        parameters: {
+            query?: {
+                /** @description When supplied, must match the authenticated tenant. */
+                tenantId?: string;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    deletionId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The shared-table project is ready for a new pull */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            /** @enum {string} */
+                            status: "ready";
+                            /** Format: uuid */
+                            deletionId: string;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Stale deletion */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid project or deletion reference */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tenant membership verification unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project recreation unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listMyNotificationEndpoints: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's endpoints and candidates */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationEndpointListing"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The surface is switched off, or the session has no organization (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description Fixed-sentence failure (INTERNAL) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description NOTIFICATION_BUSY (a lock wait, deadlock or cancelled statement; retry), or NOTIFICATION_SCHEMA_UNAVAILABLE (the tables of this surface are not provisioned yet) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+        };
+    };
+    createMyNotificationEndpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationEndpointCreate"];
+            };
+        };
+        responses: {
+            /** @description The endpoint already existed (or was refreshed) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationEndpointResult"];
+                };
+            };
+            /** @description The endpoint was created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationEndpointResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The surface is switched off (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description PROOF_KIND_UNAVAILABLE, ADDRESS_KIND_NOT_DERIVABLE, PROOF_NOT_FOUND, PROOF_AMBIGUOUS, SCOPE_UNPROVEN, ADDRESS_UNUSABLE, NOT_ACTIVE_MEMBER, ADDRESS_ALREADY_BOUND (an endpoint of another organization and user holds this address in this tenant) or ADDRESS_BOUND_ON_OTHER_CONNECTION (the caller's own endpoint on another connection of the tenant holds it) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description INVALID_REQUEST with the names of the offending fields, or ORG_MISSING */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description Fixed-sentence failure (INTERNAL) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description NOTIFICATION_BUSY (a lock wait, deadlock or cancelled statement; retry), or NOTIFICATION_SCHEMA_UNAVAILABLE (the tables of this surface are not provisioned yet) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+        };
+    };
+    revokeMyNotificationEndpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The endpoint is revoked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationEndpointRevoked"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The surface is switched off, or no such endpoint of the caller (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description ORG_MISSING */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description Fixed-sentence failure (INTERNAL) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description NOTIFICATION_BUSY (a lock wait, deadlock or cancelled statement; retry), or NOTIFICATION_SCHEMA_UNAVAILABLE (the tables of this surface are not provisioned yet) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+        };
+    };
+    testMyNotificationEndpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationTestSendRequest"];
+            };
+        };
+        responses: {
+            /** @description The test outcome, including a previously stored outcome for this key */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationTestSendResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The surface is switched off, or no such endpoint belongs to the caller (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description NOTIFICATION_DELIVERY_DISABLED, ENDPOINT_NOT_USABLE or CONNECTION_NOT_READY (with a fixed reason), or TEST_SEND_IN_PROGRESS. Nothing new was sent. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description CONFIRM_REQUIRED, INVALID_REQUEST (invalid key or unknown fields), or ORG_MISSING */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description TEST_SEND_RATE_LIMITED; wait the number of seconds in Retry-After */
+            429: {
+                headers: {
+                    /** @description Seconds until a test may be attempted again */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description Fixed-sentence failure (INTERNAL) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description NOTIFICATION_BUSY (retry), or NOTIFICATION_SCHEMA_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+        };
+    };
+    listMyNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The preference of each topic */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPreferenceList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The surface is switched off, or the session has no organization (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description Fixed-sentence failure (INTERNAL) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description NOTIFICATION_BUSY (a lock wait, deadlock or cancelled statement; retry), or NOTIFICATION_SCHEMA_UNAVAILABLE (the tables of this surface are not provisioned yet) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+        };
+    };
+    patchMyNotificationPreference: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationPreferencePatch"];
+            };
+        };
+        responses: {
+            /** @description The topic view after the change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationTopicView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The surface is switched off (NOT_FOUND) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description PREFERENCE_STALE (with currentRevision), ENDPOINT_NOT_USABLE (with reason), ENDPOINT_NOT_ALLOWED_FOR_TOPIC or FALLBACK_PROVIDER_NOT_ALLOWED */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description INVALID_REQUEST with the names of the offending fields (a topic outside the closed set is one), or ORG_MISSING */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description Fixed-sentence failure (INTERNAL) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+            /** @description NOTIFICATION_BUSY (a lock wait, deadlock or cancelled statement; retry), or NOTIFICATION_SCHEMA_UNAVAILABLE (the tables of this surface are not provisioned yet) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+        };
+    };
+    listMyOrgProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's organizations with their enterprise names */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: components["schemas"]["OrgProfileMine"];
+                    };
+                };
+            };
+            /** @description A query parameter was sent (ORG_PROFILE_UNKNOWN_PARAMETERS) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Fixed-sentence failure (ORG_PROFILE_UNAVAILABLE) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getAdminOrgProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The session organization's profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: components["schemas"]["AdminOrgProfile"];
+                    };
+                };
+            };
+            /** @description A query parameter was sent (ORG_PROFILE_UNKNOWN_PARAMETERS) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Not a platform administrator (FORBIDDEN), or the account or its membership of the session organization is not active (SESSION_ORG_NOT_MEMBER) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The session has no organization (SESSION_ORG_REQUIRED) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Fixed-sentence failure (ORG_PROFILE_UNAVAILABLE) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putAdminOrgProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminOrgProfileWrite"];
+            };
+        };
+        responses: {
+            /** @description The profile after the request, also when the request changed nothing */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: components["schemas"]["AdminOrgProfileSaved"];
+                    };
+                };
+            };
+            /** @description A query parameter was sent (ORG_PROFILE_UNKNOWN_PARAMETERS), the body has a field this endpoint does not accept (ORG_PROFILE_UNKNOWN_FIELDS), or a value is missing or invalid (ORG_PROFILE_INVALID, with fixed field and reason tokens). These three answers never repeat the submitted text. A body that is not valid JSON is answered by the global parser in the platform error shape, and its message quotes a fragment of the body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrgProfileInvalid"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Not a platform administrator (FORBIDDEN), or the account or its membership of the session organization is not active (SESSION_ORG_NOT_MEMBER). Nothing was written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The session has no organization (SESSION_ORG_REQUIRED), or the stored version is not the expected one (ORG_PROFILE_VERSION_CONFLICT). Nothing was written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Fixed-sentence failure (ORG_PROFILE_UNAVAILABLE). Usually nothing was written. When the failure comes while the commit is being acknowledged, the change may have been saved: read the profile again before retrying. If it was saved, a retry that carries the old expectedVersion is answered 409 (ORG_PROFILE_VERSION_CONFLICT). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     listAdminRoleMembers: {

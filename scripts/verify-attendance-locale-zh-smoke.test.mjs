@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
 
-import { expandHistoryFilters } from './verify-attendance-locale-zh-smoke.mjs'
+import { expandHistoryFilters, verifyZhShellTabs } from './verify-attendance-locale-zh-smoke.mjs'
 import { AcceptanceTenantError, verifyAcceptanceTokenTenant } from './ops/attendance-acceptance-preflight.mjs'
 
 // GATE-5097 P2-2(b): the pre-existing coverage for expandHistoryFilters() (in
@@ -124,6 +124,127 @@ test('expandHistoryFilters throws on an empty summary label', async () => {
   const { page } = createStubPage(node)
 
   await assert.rejects(() => expandHistoryFilters(page, 1000))
+})
+
+// verifyZhShellTabs() (2026-12-05): the attendance sections are entries of the application top bar on new builds
+// (members of a menu that stays closed during this probe) and buttons of the page's own row on earlier ones. The
+// probe reads the labels from whichever the deployment has. Before this, a new build made the probe report
+// "tabs not available" - a silent loss of the zh check, or a red run with REQUIRE_SHELL_TAB_CHECKS=true.
+//
+// A stub `page` answering the three selectors the shared helper uses. The top-bar entries are hidden (closed
+// menu), so waiting for one of them to become visible would never resolve on a real page; the stub refuses it.
+function createSectionsPage({ chrome, labels = [], legacyTabAppears = true } = {}) {
+  const waits = []
+  const page = {
+    locator(selector) {
+      if (selector === 'nav.app-nav a[data-attendance-section]') {
+        const hiddenEntry = {
+          waitFor: async () => {
+            throw new Error('a hidden top-bar entry must not be waited for')
+          },
+        }
+        return {
+          count: async () => (chrome === 'top-bar' ? labels.length : 0),
+          allTextContents: async () => (chrome === 'top-bar' ? labels : []),
+          first: () => hiddenEntry,
+        }
+      }
+      if (selector === 'nav.attendance-shell__tabs') {
+        return { count: async () => (chrome === 'legacy-tabs' ? 1 : 0) }
+      }
+      if (selector === 'nav.attendance-shell__tabs .attendance-shell__tab') {
+        const firstTab = {
+          waitFor: async ({ timeout }) => {
+            waits.push(timeout)
+            if (!legacyTabAppears) throw new Error('SYNTHETIC_TAB_TIMEOUT')
+          },
+        }
+        return {
+          first: () => firstTab,
+          allTextContents: async () => (chrome === 'legacy-tabs' ? labels : []),
+        }
+      }
+      throw new Error('unexpected selector: ' + selector)
+    },
+  }
+  return { page, waits }
+}
+
+const ADMIN_ZH_SECTIONS = ['总览', '报表', '管理中心', '流程设计']
+// The page's own row of an earlier build also had an import button, and its text carried template whitespace.
+const ADMIN_ZH_LEGACY_TABS = ['\n  总览\n', '\n  报表\n', '\n  管理中心\n', '\n  导入\n', '\n  流程设计\n']
+
+test('zh shell labels are read from the top bar of a new build, with its menu left closed', async () => {
+  const { page, waits } = createSectionsPage({ chrome: 'top-bar', labels: ADMIN_ZH_SECTIONS })
+  const result = await verifyZhShellTabs(page, { requireShellTabChecks: true, timeout: 1000 })
+  // The exact shape: scripts/ops/attendance-daily-gate-report.mjs reads these fields.
+  assert.deepEqual(result, {
+    checked: true,
+    overviewTab: true,
+    adminTab: true,
+    workflowTab: true,
+    reason: null,
+    tabTexts: ADMIN_ZH_SECTIONS,
+  })
+  assert.deepEqual(waits, [])
+})
+
+test('zh shell labels are still read from the page row of an earlier build', async () => {
+  const { page, waits } = createSectionsPage({ chrome: 'legacy-tabs', labels: ADMIN_ZH_LEGACY_TABS })
+  const result = await verifyZhShellTabs(page, { requireShellTabChecks: true, timeout: 1000 })
+  assert.deepEqual(result, {
+    checked: true,
+    overviewTab: true,
+    adminTab: true,
+    workflowTab: true,
+    reason: null,
+    tabTexts: ['总览', '报表', '管理中心', '导入', '流程设计'],
+  })
+  // The row is drawn visibly, so the probe waits for its first button as it always did.
+  assert.deepEqual(waits, [1000])
+})
+
+for (const chrome of ['top-bar', 'legacy-tabs']) {
+  test('an account without the admin and workflow sections is reported as such (' + chrome + ')', async () => {
+    const { page } = createSectionsPage({ chrome, labels: ['总览', '报表'] })
+    const result = await verifyZhShellTabs(page, { timeout: 1000 })
+    assert.equal(result.checked, true)
+    assert.equal(result.overviewTab, true)
+    assert.equal(result.adminTab, false)
+    assert.equal(result.workflowTab, false)
+    assert.deepEqual(result.tabTexts, ['总览', '报表'])
+  })
+
+  test('an English section label in a zh run fails the probe (' + chrome + ')', async () => {
+    const { page } = createSectionsPage({ chrome, labels: ['总览', '报表', 'Admin Center'] })
+    await assert.rejects(verifyZhShellTabs(page, { timeout: 1000 }), /found English label/)
+  })
+
+  test('a missing zh overview label fails the probe (' + chrome + ')', async () => {
+    const { page } = createSectionsPage({ chrome, labels: ['Overview', 'Reports'] })
+    await assert.rejects(verifyZhShellTabs(page, { timeout: 1000 }), /Expected zh overview tab label/)
+  })
+}
+
+test('a deployment that draws the sections nowhere is reported, and refused when the check is required', async () => {
+  const { page } = createSectionsPage({ chrome: null })
+  assert.deepEqual(await verifyZhShellTabs(page, { timeout: 1000 }), {
+    checked: false,
+    overviewTab: false,
+    adminTab: false,
+    workflowTab: false,
+    reason: 'attendance shell tabs not available in this deployment',
+    tabTexts: [],
+  })
+  await assert.rejects(
+    verifyZhShellTabs(page, { requireShellTabChecks: true, timeout: 1000 }),
+    /Attendance shell tabs are required but not available in this deployment/,
+  )
+})
+
+test('a page row that never draws its buttons propagates the wait failure', async () => {
+  const { page } = createSectionsPage({ chrome: 'legacy-tabs', labels: ADMIN_ZH_LEGACY_TABS, legacyTabAppears: false })
+  await assert.rejects(verifyZhShellTabs(page, { timeout: 1000 }), /SYNTHETIC_TAB_TIMEOUT/)
 })
 
 const localeSource = readFileSync(new URL('./verify-attendance-locale-zh-smoke.mjs', import.meta.url), 'utf8')

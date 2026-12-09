@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import { query } from '../db/pg'
 import { isDatabaseSchemaError } from '../utils/database-errors'
+import type { RevocationWatermark } from './session-revocation'
 
 type UserSessionRow = {
   id: string
@@ -81,13 +82,26 @@ export async function createUserSession(
     expiresAt: string
     ipAddress?: string | null
     userAgent?: string | null
+    expectedAccessGeneration?: number
+    expectedRevocation?: RevocationWatermark
   },
+  executor?: { query: typeof query },
 ): Promise<UserSessionRecord | null> {
   const sessionId = options.sessionId?.trim() || crypto.randomUUID()
+  // Only a generation-fenced issuance locks the users row: FOR SHARE makes it wait for a concurrent generation
+  // bump to commit and then compares the committed value. Without a generation nothing is compared, so an
+  // unfenced issuance (password login, activation, dev token) reads the row without a lock, as before the fence.
+  const fenced = options.expectedAccessGeneration !== undefined
+  const watermark = options.expectedRevocation
+  const execute: typeof query = executor === undefined ? query : executor.query.bind(executor)
 
   try {
-    const result = await query<UserSessionRow>(
-      `INSERT INTO user_sessions (
+    const result = await execute<UserSessionRow>(
+      `WITH subject AS (
+         SELECT id FROM users WHERE id=$2
+           AND ($6::bigint IS NULL OR COALESCE(access_generation,0)=$6::bigint)${fenced ? ' FOR SHARE' : ''}
+       )
+       INSERT INTO user_sessions (
          id,
          user_id,
          issued_at,
@@ -101,24 +115,37 @@ export async function createUserSession(
          created_at,
          updated_at
        )
-       VALUES ($1, $2, NOW(), $3::timestamptz, NOW(), NULL, NULL, NULL, $4, $5, NOW(), NOW())
+       SELECT $1, $2, NOW(), $3::timestamptz, NOW(), NULL, NULL, NULL, $4, $5, NOW(), NOW()
+       WHERE (EXISTS (SELECT 1 FROM subject)
+          OR ($6::bigint IS NULL AND $7::boolean AND NOT EXISTS (SELECT 1 FROM users WHERE id=$2)))
+       ${watermark ? `AND EXISTS (
+         SELECT 1 FROM user_session_revocations WHERE user_id=(SELECT id FROM subject)
+           AND floor(extract(epoch FROM revoked_after) * 1000000)::text=$8
+           AND xmin::text=$9
+           AND revoked_after < date_trunc('second', clock_timestamp())
+         FOR SHARE
+       )` : ''}
        ON CONFLICT (id) DO UPDATE
        SET user_id = EXCLUDED.user_id,
            expires_at = EXCLUDED.expires_at,
            last_seen_at = NOW(),
-           revoked_at = NULL,
-           revoked_by = NULL,
-           revoke_reason = NULL,
            ip_address = COALESCE(EXCLUDED.ip_address, user_sessions.ip_address),
            user_agent = COALESCE(EXCLUDED.user_agent, user_sessions.user_agent),
            updated_at = NOW()
+       WHERE user_sessions.revoked_at IS NULL AND user_sessions.user_id=EXCLUDED.user_id
        RETURNING id, user_id, issued_at, expires_at, last_seen_at, revoked_at, revoked_by, revoke_reason, ip_address, user_agent, created_at, updated_at`,
-      [sessionId, userId, options.expiresAt, options.ipAddress ?? null, options.userAgent ?? null],
+      [
+        sessionId, userId, options.expiresAt, options.ipAddress ?? null, options.userAgent ?? null,
+        options.expectedAccessGeneration ?? null, executor === undefined && process.env.NODE_ENV !== 'production',
+        ...(watermark ? [watermark.timestampUs, watermark.rowVersion] : []),
+      ],
     )
     const row = result.rows[0]
-    return row ? mapRow(row) : buildSyntheticSession(userId, sessionId, options.expiresAt)
+    return row ? mapRow(row) : null
   } catch (error) {
+    if (executor !== undefined) throw error
     if (isDatabaseSchemaError(error)) {
+      if (fenced || watermark) return null
       return buildSyntheticSession(userId, sessionId, options.expiresAt)
     }
     throw error

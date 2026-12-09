@@ -149,10 +149,25 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'Two call sites, same statement. Not a permission write.',
   ],
   [
+    'integration/automation-synthetic-preview.ts :: SELECT id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL FOR SHARE',
+    'C1/S2 synthetic integration preview admission (L2) — FOR SHARE (a read-side pin) on the rule\'s sheet, taken in '
+    + 'each checkpoint transaction after the rule row and before the actor authority rows; liveness is read IN the '
+    + 'locking statement (`deleted_at IS NULL`, no row → NOT_FOUND). It writes no permission, record or sheet row; '
+    + 'not a permission write.',
+  ],
+  [
     'multitable/exact-anchor-recovery-execute.ts :: SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) ORDER BY id FOR NO KEY UPDATE NOWAIT',
     'exact-anchor recovery apply — pins every AUTHORITY sheet for a RECORD recovery, sorted and NOWAIT '
     + '(it refuses rather than queues). Multi-sheet, so the single-id helper cannot express it; not a '
     + 'permission write.',
+  ],
+  [
+    'multitable/authz-version-protocol.ts :: SELECT id FROM meta_sheets WHERE id = $1 FOR KEY SHARE',
+    'D21 field-row writer rule (`bumpSheetPermissionVersionBehindSheetRow`, Y5a) — FOR KEY SHARE, exactly the lock an FK '
+    + 'child insert (a new meta_fields row, an auto-number sequence row) takes on the sheet row by itself, taken BEFORE the '
+    + 'sheet version row so an ensureFields overwrite and a bumping PATCH /fields keep the sheet-layer order meta_sheets → '
+    + 'version row. A lock-ORDER pin on field-definition writers, not a permission write and not a liveness gate (their '
+    + 'callers gate liveness on their own paths; it does not read `deleted_at`).',
   ],
   [
     'services/elearning-stats-multitable-projection.ts :: SELECT id, base_id, system_kind FROM meta_sheets WHERE id = $1 FOR UPDATE',

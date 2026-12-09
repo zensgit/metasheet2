@@ -12,9 +12,8 @@
 //   POST /api/integration/stock-preparation/project-overview/ensure                     PULL (S3 fix round 1)
 //
 // All nine answer 404 STOCK_PREPARATION_PROJECT_SHEETS_DISABLED while the server's default-OFF
-// switch is off. That answer is how this module knows the switch is off — and with it off, the pull
-// panel walks EXACTLY the flow it walked before S2 (`kind: 'legacy'` below): no confirmation, no
-// create, no extra sentence.
+// switch is off. The shared-sheet path uses the original four-step pull. A 409 PROJECT_ABSENT
+// before the PLM read lets a puller check whether this particular number was deleted and recreate it.
 //
 // THE FLOW (`runStockPreparationProjectPull`), and the one ordering rule it exists to keep:
 //
@@ -62,6 +61,7 @@ import {
   type StockPreparationProjectSyncHooks,
   type StockPreparationProjectSyncReport,
 } from './projectSync'
+import type { StockPrepPullBatchPreview } from './pullBatch'
 
 // ---------------------------------------------------------------------------
 // vocabulary
@@ -636,10 +636,13 @@ export function isStockPrepProjectSheetsDisabled(error: unknown): boolean {
   return projectTargetErrorStatus(error) === 404 && projectTargetErrorCode(error) === STOCK_PREP_PROJECT_SHEETS_DISABLED_CODE
 }
 
+type SharedRecreationState = { status: 'ready'; deletionId: string | null } | { status: 'deleted'; deletionId: string }
+
 export interface StockPreparationProjectTargetApi {
   get(projectNo: string): Promise<StockPrepProjectTargetState>
   create(projectNo: string): Promise<StockPrepProjectTargetCreated>
   list(): Promise<StockPrepProjectTargetList>
+  sharedRecreation?(projectNo: string, deletionId?: string): Promise<SharedRecreationState>
   /** S4 (R-38). Optional so an older test double still type-checks; the real client has both. */
   archive?(projectNo: string, confirmProjectNo: string): Promise<StockPrepProjectTargetLifecycleResult>
   restore?(projectNo: string, confirmProjectNo: string): Promise<StockPrepProjectTargetLifecycleResult>
@@ -687,6 +690,27 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
   const query = buildQueryString({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
   const suffix = query ? `?${query}` : ''
   return {
+    async sharedRecreation(projectNo, deletionId) {
+      const tenant = scope.tenantId
+      const route = `${TARGET_BASE}/projects/${encodeURIComponent(projectNo)}/shared-recreation`
+      const url = tenant ? `${route}?tenantId=${encodeURIComponent(tenant)}` : route
+      const response = await apiFetch(url, {
+        cache: 'no-store',
+        suppressUnauthorizedRedirect: true,
+        ...(deletionId === undefined ? {} : {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deletionId }),
+        }),
+      })
+      return readEnvelope<SharedRecreationState>(response, '…/projects/:projectNo/shared-recreation', (raw) => {
+        if (!isRecord(raw) || raw.projectNo !== projectNo || typeof raw.tenantId !== 'string' || !raw.tenantId ||
+          (tenant && raw.tenantId !== tenant)) return null
+        const id = raw.deletionId
+        if (id !== null && !(typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))) return null
+        if (deletionId !== undefined && (raw.status !== 'ready' || id !== deletionId)) return null
+        if (raw.status === 'ready') return { status: 'ready', deletionId: id }
+        return raw.status === 'deleted' && id !== null ? { status: 'deleted', deletionId: id } : null
+      })
+    },
     async get(projectNo: string) {
       const route = 'GET …/projects/:projectNo/target'
       const response = await apiFetch(`${TARGET_BASE}/projects/${encodeURIComponent(projectNo)}/target${suffix}`)
@@ -825,20 +849,23 @@ export async function probeStockPreparationProjectTarget(
 /** What the page must ask the operator, in the order the flow asks it. */
 export type StockPrepProjectTargetConfirmRequest =
   | { kind: 'create' }
+  | { kind: 'recreate_shared' }
   | { kind: 'repull'; rowCount: number | null; activeRowCount: number | null; rowCountBounded: boolean | null }
-  | { kind: 'write'; planned: NonNullable<StockPreparationProjectSyncReport['planned']> }
+  // 批次标识 BI-3 (P-4): the dry run's pull-batch preview, for the write prompt's one batch line (`null` / absent: none).
+  | { kind: 'write'; planned: NonNullable<StockPreparationProjectSyncReport['planned']>; pullBatch?: StockPrepPullBatchPreview | null }
 
 export type StockPrepProjectPullOutcome =
   /** The four-step run happened. `mode` says on which path; `after` is the re-read sheet (counts). */
   | {
     kind: 'synced'
-    mode: 'legacy' | 'created' | 'existing' | 'repaired'
+    mode: 'legacy' | 'shared_recreated' | 'created' | 'existing' | 'repaired'
     createdSheet: boolean
     report: StockPreparationProjectSyncReport
     after: StockPrepProjectTargetState | null
   }
   /** The operator said no before anything was created or pulled. */
-  | { kind: 'cancelled'; stage: 'create' | 'repull' }
+  | { kind: 'cancelled'; stage: 'create' | 'repull' | 'recreate_shared' }
+  | { kind: 'shared_recreation_unavailable'; code: string | null }
   /** No sheet yet, and this caller cannot create one. */
   | { kind: 'contact_puller' }
   /** Archived: no pull (nor decisions / handoff) until a puller restores it — the grid itself stays fillable (S4: 「恢复并重新拉取」 when `mayRestore`). */
@@ -857,6 +884,10 @@ export interface StockPrepProjectPullDeps {
   confirm: (request: StockPrepProjectTargetConfirmRequest) => Promise<boolean>
   /** May this caller pull (and so create)? The PULL-tier mirror; the server re-checks. */
   canPull: boolean
+  /** Check again before starting a fresh preview after the asynchronous recreation. */
+  isCurrent?: () => boolean
+  /** A previously confirmed recreation whose manual import has not finished on this panel. */
+  sharedRetry?: { deletionId: string | null; remember: (deletionId: string | null) => void }
 }
 
 async function rereadCounts(api: StockPreparationProjectTargetApi, projectNo: string): Promise<StockPrepProjectTargetState | null> {
@@ -871,7 +902,7 @@ export async function runStockPreparationProjectPull(
   deps: StockPrepProjectPullDeps,
   projectNo: string,
 ): Promise<StockPrepProjectPullOutcome> {
-  const legacy = async (): Promise<StockPrepProjectPullOutcome> => ({
+  const legacy = async (): Promise<Extract<StockPrepProjectPullOutcome, { kind: 'synced' }>> => ({
     kind: 'synced',
     mode: 'legacy',
     createdSheet: false,
@@ -882,8 +913,51 @@ export async function runStockPreparationProjectPull(
   if (!api) return legacy()
 
   const probe = await probeStockPreparationProjectTarget(api, projectNo)
-  // Switch off → the old flow, byte for byte. Unreadable → STOP: nothing is pulled on a guess.
-  if (probe.kind === 'disabled') return legacy()
+  // Switch off → the old flow unless the deletion fence actually refuses this project's preview.
+  if (probe.kind === 'disabled') {
+    if (!deps.canPull) return { kind: 'contact_puller' }
+    if (!api.sharedRecreation) return legacy()
+    const pendingId = deps.sharedRetry?.deletionId
+    if (!pendingId) {
+      const original = await legacy()
+      const first = original.report.steps[0]
+      if (first?.id !== 'dry-run' || first.status !== 'fail' || first.detail.status !== 409
+        || first.detail.code !== 'STOCK_PREPARATION_PROJECT_ABSENT') return original
+    }
+    const unavailable = (error?: unknown): StockPrepProjectPullOutcome => ({
+      kind: 'shared_recreation_unavailable', code: projectTargetErrorCode(error),
+    })
+    try {
+      if (deps.isCurrent?.() === false) return unavailable()
+      const state = await api.sharedRecreation(projectNo)
+      if (pendingId && state.deletionId !== pendingId) {
+        deps.sharedRetry?.remember(null)
+        return unavailable()
+      }
+      if (state.status === 'deleted') {
+        if (await deps.confirm({ kind: 'recreate_shared' }) !== true || deps.isCurrent?.() === false) {
+          return { kind: 'cancelled', stage: 'recreate_shared' }
+        }
+        deps.sharedRetry?.remember(state.deletionId)
+        let reopened: SharedRecreationState
+        try {
+          reopened = await api.sharedRecreation(projectNo, state.deletionId)
+        } catch (error) {
+          // A lost POST response may already have committed. Re-read once, never resubmit it.
+          const status = projectTargetErrorStatus(error)
+          if ((status > 0 && status < 500) || deps.isCurrent?.() === false) return unavailable(error)
+          reopened = await api.sharedRecreation(projectNo)
+        }
+        if (reopened.status !== 'ready' || reopened.deletionId !== state.deletionId) return unavailable()
+      } else if (!pendingId) return unavailable()
+    } catch (error) {
+      return unavailable(error)
+    }
+    if (deps.isCurrent?.() === false) return unavailable()
+    const report = await deps.runSync({ confirmWrite: (planned, ctx) => deps.confirm({ kind: 'write', planned, pullBatch: ctx?.pullBatch }) })
+    if (report.imported || report.verdict === 'already_up_to_date') deps.sharedRetry?.remember(null)
+    return { kind: 'synced', mode: 'shared_recreated', createdSheet: false, report, after: null }
+  }
   if (probe.kind === 'unreadable') return { kind: 'probe_failed', status: probe.status, code: probe.code }
   const state = probe.state
 
@@ -906,7 +980,7 @@ export async function runStockPreparationProjectPull(
       }
       // EXISTS: a colleague's create won the race — it is this project's one sheet; carry on.
     }
-    const report = await deps.runSync({ projectSheet: true, confirmWrite: (planned) => deps.confirm({ kind: 'write', planned }) })
+    const report = await deps.runSync({ projectSheet: true, confirmWrite: (planned, ctx) => deps.confirm({ kind: 'write', planned, pullBatch: ctx?.pullBatch ?? null }) })
     return { kind: 'synced', mode: 'created', createdSheet, report, after: await rereadCounts(api, projectNo) }
   }
 

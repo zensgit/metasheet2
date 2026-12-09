@@ -595,6 +595,18 @@ function noProductionConsumerExists() {
       'plugins/plugin-integration-core/scripts',
       'run-gip-sqlserver-snapshot-page-sequence-executor.cjs',
     ),
+    // Writer registry: names the runner script path as data; no import, no run.
+    path.join(
+      repoRoot,
+      'packages/core-backend/src/rbac',
+      'authorization-input-writers.ts',
+    ),
+    // A1 test manifest lists the runner path as data and never imports or runs it.
+    path.join(
+      repoRoot,
+      'packages/core-backend/tests/unit/lib',
+      'dingtalk-login-authority-manifest.ts',
+    ),
     __filename,
   ])
   const consumers = files.filter((file) => {

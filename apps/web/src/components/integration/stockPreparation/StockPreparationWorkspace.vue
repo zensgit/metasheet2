@@ -106,6 +106,7 @@
         @navigate-stage="handleNavigateStage"
         @open-multitable="handleOpenFillTarget"
         @select-project-no="handleProjectNoSelect"
+        @project-deleted="onProjectDeleted"
         @refresh-changed="onRefreshChanged"
       />
       <!-- 项目查询 (P2-1) — 「怎么查询」。A SIBLING BRANCH of 今天要处理 / 项目备料, not a passenger
@@ -261,7 +262,7 @@
 // Boundary (mutation-tested gates): READONLY-FIRST — this shell has no write path, calls no service,
 // and only renders values-free copy. NAMING — the snapshot surface uses 快照批次 / "snapshot batch"
 // to avoid colliding with PLM view-state "snapshot" and k3WiseSetup "mapping" vocabularies.
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useLocale } from '../../../composables/useLocale'
 import { getDefaultIntegrationScope } from '../../../services/integration/workbench'
@@ -301,6 +302,7 @@ import { readStockPrepMembers, type StockPrepMembersReadOutcome } from '../../..
 import { createStockPreparationInstallApi } from '../../../services/integration/stockPreparation/installRun'
 import { createStockPreparationProjectSyncApi } from '../../../services/integration/stockPreparation/projectSync'
 import { readStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
+import { onStockPrepProjectDeleteCommitted } from '../../../services/integration/stockPreparation/projectDelete'
 import type { StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import {
   stockPrepAdminActionPlain,
@@ -470,14 +472,15 @@ const views: StockPreparationViewTab[] = [
   // 拉取待确认 — 备料分批拉取第一期 step 4 PR-7 (design §13; R-62 ①). The puller's page for a GOVERNED project's
   // holds: a whole pull is suspended until a 拉取人员 has looked at each held item (old vs new, the demand evidence)
   // and confirmed the relationship, kept it for now, or ended it. PULL tier only; a distinct label so a platform
-  // admin never sees two 「异常队列」 (the legacy one stays in 深度工具). Never `legacyMvp` (F-06 counts 7).
+  // admin never sees two 「异常队列」 (the legacy one stays in 深度工具). Never `legacyMvp` (F-06 counts 4).
+  // PR-9 (R-77 ①): the change plan (变更计划) and the review (变更复核) are sections of this page, not a new rail item.
   {
     key: 'refresh-queue',
     pullQueue: true,
     zh: '拉取待确认',
     en: 'Pull Holds',
-    zhDesc: '异常队列(分批拉取):整次挂起的拉取在这里逐项看清新旧对照和需求依据,由拉取人员确认沿用、暂不处理或结束沿用关系;处理完要重新试算。',
-    enDesc: 'Batch-refresh holds: a suspended pull lists each held item here with its old-versus-new comparison and demand evidence; the puller confirms the relationship, keeps it for now, or ends it — then previews again.',
+    zhDesc: '分批拉取:整次挂起的拉取在这里逐项看清新旧对照和需求依据,由拉取人员确认沿用、确认内容变更计划、完成变更复核、暂不处理或结束沿用关系;处理完要重新试算。',
+    enDesc: 'Batch refresh: a suspended pull lists each held item here with its old-versus-new comparison and demand evidence; the puller confirms a relationship, confirms the content change plan, completes the change review, keeps an item for now, or ends a relationship — then previews again.',
     endpoint: '/api/integration/stock-preparation/projects/:projectNo/refresh/holds',
     confirmWrites: true,
   },
@@ -1143,12 +1146,36 @@ function handleNavigateStage(viewKey: string, projectNo?: string): void {
  */
 const workspaceFillTarget = ref<StockPreparationFillTarget | null>(null)
 let workspaceFillTargetRequested = false
+let workspaceFillTargetGeneration = 0
+
+function onProjectDeleted(): void {
+  activeKey.value = 'home'
+}
+
+const stopProjectDelete = onStockPrepProjectDeleteCommitted((commit) => {
+  if (commit.scope.tenantId !== scope.tenantId) return
+  workspaceFillTargetGeneration += 1
+  workspaceFillTargetRequested = false
+  workspaceFillTarget.value = null
+  if (selectedProjectNo.value !== commit.projectNo) {
+    if (effectiveKey.value === 'project-workspace') void loadWorkspaceFillTarget()
+    return
+  }
+  currentRefresh.value = null
+  if (effectiveKey.value !== 'project-board') {
+    onProjectDeleted()
+    handleProjectNoSelect('')
+  }
+})
+onBeforeUnmount(stopProjectDelete)
 
 async function loadWorkspaceFillTarget(): Promise<void> {
   if (workspaceFillTargetRequested) return
   workspaceFillTargetRequested = true
+  const mine = ++workspaceFillTargetGeneration
   try {
     const directory = await readStockPreparationOperatorHomeDirectory(scope)
+    if (mine !== workspaceFillTargetGeneration) return
     const target = directory.fillTarget
     workspaceFillTarget.value = target
       && typeof target.sheetId === 'string' && target.sheetId.length > 0
@@ -1156,7 +1183,7 @@ async function loadWorkspaceFillTarget(): Promise<void> {
       ? target
       : null
   } catch {
-    workspaceFillTarget.value = null
+    if (mine === workspaceFillTargetGeneration) workspaceFillTarget.value = null
   }
 }
 

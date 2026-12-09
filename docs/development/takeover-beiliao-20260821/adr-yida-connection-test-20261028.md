@@ -46,7 +46,7 @@
 
 ① **第三个宿主私有运行时** `createYidaConnectionTestRuntime`（新文件 `packages/core-backend/src/integration/yida-connection-test-runtime.ts`）。不改前两个运行时：`yida-initialization-runtime.ts`、`yida-owner-runtime.ts`、`yida-send-approval-service.ts`、令牌客户端、换令牌模块、表单传输模块全部逐字节不动。
 
-② **新路由** `POST /api/integration/yida-owner-send/initialization/connection-test`。PR A 只收 `{commandId, mode: 'candidate', material: {appKey, appSecret}}`；`mode: 'stored'`（PR B）在 PR A 里是 400。appKey/appSecret 与初始化同规则：字符串、1..4096 字符、不能全是空白、**不修剪**、合计 ≤16 KiB。
+② **新路由** `POST /api/integration/yida-owner-send/initialization/connection-test`。PR A 只收 `{commandId, mode: 'candidate', material: {appKey, appSecret}}`；`mode: 'stored'`（PR B）在 PR A 里是 400。appKey/appSecret 与初始化同规则：字符串、1..4096 字符、不能全是空白、**不修剪**、合计 ≤16 KiB。（2026-10-31 补充，onprem-r78 发现 F9；2026-11-01 按 #6675 终审修订：路由与两个宿主运行时对 appKey/appSecret/systemToken/userId（连接测试只收前两项）一律拒收首尾空白（含 NBSP、CR、LF、TAB、U+3000），以及出现在任何位置的控制字符（Cc：C0、DEL、C1）、不可见格式字符（Cf：零宽、双向控制、BOM、软连字符等）和孤立代理项（Cs），发生在任何事务、换令牌、加密和写入之前；服务器仍不修剪。答复码按层：路由 400 `YIDA_OWNER_HTTP_INPUT`；宿主运行时 `YIDA_CONNECTION_TEST_INPUT` / `YIDA_INITIALIZATION_INPUT`（直接调用宿主的一方看到；经 HTTP 时只有路由检查缺失才会看到，也是 400）。面板在测试连接和 L4 前去掉这三个密钥的首尾空白，所以 L4 封存的就是测试过的那一对，两种情况除外：owner 勾选了「不重新测试，仍按当前输入初始化」，或者没有得到 ok 的测试就直接做 L4（L4 不要求先测试）。去掉首尾空白后，中间仍有空白、控制字符、不可见格式字符或孤立代理项的，面板不发送并提示。残留：服务器接受值中间的普通空白（空格、NBSP、U+3000 等，以及 U+2028/U+2029），只有面板会拦，直接调用 API 的一方可以把它封存；reviewRef 与 organizationId 沿用旧规则（只拒首尾空白和 C0/DEL），带 C1 或不可见格式字符时照样随 L4 封存。）
 
 ③ **响应**：200 `{commandId, mode: 'candidate', outcome, tokenIssued, tokenRetained: false, externalWriteAttempted: false, canSend: false}`，`outcome ∈ {ok, upstream_rejected, unreachable, timeout}`，`tokenIssued` 当且仅当 `outcome === 'ok'`。路由与前端都用闭合键集校验，多一个键即 503 / RESPONSE_INVALID。
 
@@ -183,3 +183,42 @@
 3. 是否要持久证据（决定是否另立探测日志 ADR）。
 4. 是否需要重新初始化路径（决定是否另立 ADR）。
 5. T 层默认可否决：冷却 5 秒、danger high、四类分类、12 秒预算、2 秒起始窗口。
+
+## 12. 补充说明（2026-11-23）：同一次「测试连接」里读一次表单字段
+
+> **来源**：owner 2026-11-23 彩排时要求「测试连接通过后自动拉取该宜搭表单的字段列表，供映射时选择」（事项 T-13；登记册 R-107）。本节把 §9 第 5 条「systemToken / userId / appType / formUuid 的验证」中的**只读表单定义**一项收进来；表单实例的读、任何写，仍不在本 ADR。
+> **基线**：PR 分支 `feat/yida-panel-four-step-20261123` 的 `83caa822d`（叠在 #6812 `ed1cc1869` 上）。下文 `path:line` 在该提交上核过。
+
+**做了什么**
+
+- **新开关** `INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED`：默认关，只认字面量 `'true'`，`danger: 'high'`，登记在 `scripts/ops/global-history-flag-manifest.mjs`。它**只**放开读字段这一步；测试本身仍要 `INTEGRATION_YIDA_CONNECTION_TEST_ENABLED`；不读、不隐含发送开关。
+- **请求**：测试连接的请求体在开关开时可多一个 `form`：`{ appType, formUuid, systemToken, userId }`（路由 `packages/core-backend/src/routes/integration-yida-owner.ts:266`；开关关时请求体还是原来那几个键，带 `form` 直接 400）。appType / formUuid 会成为 URL 路径段，只收 `[A-Za-z0-9_-]{1,128}`；systemToken 用初始化材料的同一条规则（不裁剪、不收首尾空白和不可见字符）；userId 用执行身份的规则。
+- **顺序不变、多一步**：授权（锚点 owner + 实时集成管理员，RC 事务）→ 提交 → 进程内限流（同时 1 次、5 秒冷却）→ 开关再读一次（两个开关都读，`yida-connection-test-runtime.ts:257`、`:306`）→ 起始窗口 → **一次**换令牌。换到令牌后，插件用这一个令牌对固定端点 `https://api.dingtalk.com/v1.0/yida/forms/definitions/{appType}/{formUuid}`（钉钉「获取表单组件定义列表」，权限「宜搭表单数据读权限」）发**一次** GET，然后丢掉令牌（`plugins/plugin-integration-core/lib/yida-connection-probe.cjs:67`、`:227`）。两次出网共用原来的 12 秒预算，没有重试。
+- **回复**：多一个 `formRead: { outcome, fields }`。`outcome` 五类：`ok`、`upstream_rejected`（非 2xx、重定向、格式不符、过大——权限没开、systemToken/userId 不对、表单号写错都在这一类，系统无法区分）、`unreachable`、`timeout`、`not_attempted`（换令牌没过就不读表单）。`fields` 至多 256 个，每个只有 `fieldId`、`label`、`componentName`、`parentId` 四个键；宿主和路由各自再校验一遍形状（`yida-connection-test-runtime.ts:175`、路由 `formReadView`）。
+- **显示位**：初始化状态回复在开关开时多一个 `formFieldsReadEnabled: true`，关时这个键不出现（与 `connectionTestEnabled`、`multiTargetEnabled` 同一规则），所以旧前端包读新后端不受影响。
+- **插件缺 `probeForm`**（旧插件 + 新宿主）：带 `form` 的请求答 INACTIVE，不出网。
+
+**不变的**
+
+- 不写宜搭、不读表单实例、不落库、不加迁移、不写审计行；令牌不出插件；回复里没有凭据。
+- 凭据仍然只在「保存启用」（初始化）时由服务器封存；测试连接通过不等于有写权限——写入权限要到首次真实发送才验证。
+- 开关切换仍是一次后端重启；在任何已部署机器上打开它、用真实凭据读客户表单，都是 owner 逐项另批（AGENTS.md owner 层第 ① 条）。
+
+**测试**：插件 `__tests__/yida-connection-probe-form.test.cjs`（8 项，端点写死字面量）；宿主与路由 `packages/core-backend/tests/unit/yida-connection-test-form-fields.test.ts`（30 项：两个开关的每个非字面量值都在任何事务和出网之前 DISABLED、授权后开关被关也在出网前停、畸形插件回执一律 UNAVAILABLE、路由在开关关时 400）；前端客户端 `apps/web/tests/yidaInitializationClient.spec.ts` 的读字段一组。
+
+**待确认（彩排时实测）**：官方文档只列出 `label / componentName / fieldId / parentId`，没说返回不返回下拉选项和必填标记；本实现不依赖它们（选项、必填由操作人在映射里确认）。真实应答若多带键，探针只取这四个键，其余丢弃。
+
+## 13. 补充说明（2026-12-03）：读字段被拒时给出拒绝类别与钉钉错误码（issue #7062）
+
+> **基线**：`main` `0cb66ddfb`。现场在 R86（`cdd1f7bcc`）上换令牌成功、读字段 `upstream_rejected`，界面与日志都分不出原因。
+
+**做了什么**
+
+- **只改读字段这一步**：插件对非 2xx 应答在 16 KiB 内读一次应答体，只取钉钉错误码标识（`code` / `errorCode` / `errcode`，以及 `subcode` / `sub_code` / `subCode`，形状 `[A-Za-z0-9][A-Za-z0-9._:-]{0,95}`），不取 `message`、`requestid` 或其它文字；码里若含本次的 appKey、appSecret、systemToken、userId、appType、formUuid 或令牌，丢弃该码（`plugins/plugin-integration-core/lib/yida-connection-probe.cjs` `rejection()`）。
+- **回复**：`formRead.outcome === 'upstream_rejected'` 时可多一个闭合的 `rejection: { category, httpStatus, code, subcode }`。`category` 七类：`permission_denied`、`auth_failed`、`invalid_request`、`not_found`、`throttled`、`server_error`、`unexpected_response`（2xx 但格式不符 / 过大）。宿主（`yida-connection-test-runtime.ts` `rejectionReceipt`）、路由（`formReadRejection`）、前端客户端各自再校验一遍闭合形状；其它结果带 `rejection` 一律 UNAVAILABLE / 503 / RESPONSE_INVALID。旧插件不带 `rejection` 时照旧解析，页面退回原来的通用说明。
+- **界面**：按类别给出下一步该查哪一项，并附「HTTP 状态，错误码，子错误码」（`StockPreparationYidaPreviewPanel.vue` `formReadRejectionCopy`）。
+- **日志**：每次真正出网的测试结束写一行固定消息 `YIDA_CONNECTION_TEST_RESULT`（成功 info、其它 warn），只带服务器关联 id（UUID 形状）和闭合字段 `outcome`、`formReadOutcome`、`rejectionCategory`、`upstreamHttpStatus`、`upstreamCode`、`upstreamSubcode`。该行在请求 / 日志 / 追踪上下文之外写出（与 `warnShortSealMaterial` 同法），所以不会被改写成 `YIDA_OWNER_HTTP_{LEVEL}`，也不会带上用户、租户或请求里的任何值。
+
+**不变的**：仍是一次换令牌、一次读字段、不写宜搭、不落库；换令牌那一步仍只给四类（封存模块不动，§9 仍成立）；HTTP 仍是 200 + `outcome`；开关、权限、限流、预算都不变。
+
+**现场排查**：`docs/operations/yida-form-read-rejection-troubleshooting.md`（含不升级时的只读手工调用与错误码对照表）。

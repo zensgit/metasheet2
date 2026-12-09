@@ -1205,6 +1205,9 @@ const COVERED: Record<string, CoveredFile> = {
   // canRead 403 → sendSheetNotLive pair inline, before any gate or read, so the scan proves them GUARDED.
   'routes/multitable-copy-sheet.ts': { minHandlers: 2, minInScope: 2, exempt: {} },
   'routes/multitable-record-approvals.ts': { minHandlers: 2, minInScope: 2, exempt: {} },
+  // The record's list of tasks: its one handler runs requireRecordReadable first and answers its
+  // refusal before anything else is read.
+  'routes/multitable-record-tasks.ts': { minHandlers: 1, minInScope: 1, exempt: {} },
   'routes/recovery-archive-restore-owner.ts': { minHandlers: 11, minInScope: 11, exempt: {} },
   // #5829 CLOSED: all three legacy grant-table routes now run the same capability/liveness PAIR as
   // the forward routes — resolveSheetCapabilities → 403 on !canManageSheetAccess →
@@ -1217,6 +1220,9 @@ const COVERED: Record<string, CoveredFile> = {
   // #5828 closed: all three `:sheetId` handlers now gate on loadLiveSpreadsheetSheet — see
   // "LEGACY SPREADSHEET SHEETS" for the parent-liveness AND the :sheetId → :id binding half.
   'routes/spreadsheets.ts': { minHandlers: 9, minInScope: 3, exempt: {} },
+  // POST /api/tasks with a `source` (a dispatch from a record) runs requireRecordReadable inline and
+  // throws on its refusal before any other read; the other handlers of the file address no sheet.
+  'routes/tasks.ts': { minHandlers: 22, minInScope: 1, exempt: {} },
 }
 
 /** Files whose closed world lives in a sibling guard. */
@@ -1237,8 +1243,35 @@ const pluginBridgeStillTrue = (o: OpaqueRegistration) => /\bawait handler\(req, 
 /** Callees that mount an APIGateway endpoint. */
 const GATEWAY_REGISTRARS = new Set(['registerEndpoint', 'registerEndpoints', 'registerVersionedEndpoint', 'registerBulkEndpoints'])
 
+/** The checker returns decisions only, after caller visibility and live-sheet checks. */
+function businessCheckSheetFact(route: string, module: string, handler: string, context: string): boolean {
+  handler = handler.replace(/\s+/g, ' ')
+  context = context.replace(/\s+/g, ' ')
+  const call = handler.indexOf('await checkSheetContext(')
+  const send = handler.indexOf('output = resourceResponse(body.policyId, result.visibility, result.context)')
+  const liveRow = context.indexOf('s.deleted_at IS NULL AND b.deleted_at IS NULL')
+  const noSheet = context.indexOf('if (!sheet || isHiddenSystemSheet(sheet)) return unknown')
+  const resolve = context.indexOf('await resolveSheetCapabilitiesForAccess(query, resource.sheetId, access)')
+  const notLive = context.indexOf("if (resolved.sheetLiveness !== 'live') return false")
+  const visible = context.indexOf('if (!caller.userId || !await visible(caller)) return unknown')
+  const allow = context.indexOf("if (subject.kind === 'self') return { visibility: 'allow', context: 'allow' }")
+  return route.includes("import { businessCheck } from '../rbac/business-check'")
+    && module.includes("import { checkSheetContext, ResourceCheckUnavailable } from '../multitable/context-check'")
+    && handler.includes('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    && call >= 0 && send > call
+    && liveRow >= 0 && noSheet > liveRow && resolve > noSheet && notLive > resolve
+    && visible > notLive && allow > visible
+}
+
 /** Registrations whose handler cannot be read, each named with the fact that makes it harmless. */
 const OPAQUE_REGISTRATIONS: Record<string, Record<string, { handler: string; reason: string; stillTrue: (o: OpaqueRegistration) => boolean }>> = {
+  'routes/permissions.ts': {
+    'POST /api/permissions/v2/business-check': {
+      handler: 'businessCheck',
+      reason: 'READ-ONLY CHECKER — businessCheck returns decisions only, through checkSheetContext; the caller must see a live sheet and its live parent before an allow. The checker fails closed on unavailable context and never returns sheet rows. Its cross-file liveness and visibility facts are asserted and the PostgreSQL suite exercises deleted and hidden sheets.',
+      stillTrue: () => businessCheckSheetFact(readSource('routes/permissions.ts'), readSource('rbac/business-check.ts'), functionCode('rbac/business-check.ts', 'businessCheck'), functionCode('multitable/context-check.ts', 'checkSheetContext')),
+    },
+  },
   'gateway/APIGateway.ts': {
     '<dynamic method> <path endpoint.path> in registerEndpoint': {
       handler: '...middlewares',
@@ -1296,8 +1329,8 @@ const OPAQUE_REGISTRATIONS: Record<string, Record<string, { handler: string; rea
  * The vetted record gate is held to the SAME rule 3 as a route (#5830): the capability lookup runs
  * first, its 401/403 precede the liveness 404, nothing — no record read — runs between, and the
  * liveness it refuses is the one of the sheet it was given. Routes that rely on it alone (AI shortcut
- * preview/run, button run, record approvals POST/GET) are GUARDED on the strength of that proof; their
- * behaviour is pinned in multitable-record-gate-capability-before-liveness.test.ts.
+ * preview/run, button run, record approvals POST/GET, the record's list of tasks) are GUARDED on the
+ * strength of that proof; their behaviour is pinned in multitable-record-gate-capability-before-liveness.test.ts.
  */
 const VETTED_RECORD_GATE_OPTIONS: AnalyzeOptions = {
   vetted: new Map(),
@@ -1327,6 +1360,7 @@ const CHECKER_REFUSALS: Record<string, { refusal: string; why: string }> = {
     refusal: '{ canRead: false, canWrite: false }',
     why: 'null means "record not found" (NOT_FOUND) to the adapter; a caller without read gets this object (FORBIDDEN)',
   },
+  'index.ts yjsWsAdapter.setFieldWriteChecker': { refusal: 'false', why: 'boolean: false = this realtime change is not written' },
 }
 
 function checkerFindings(rel: string, sf: ScannedRouteFile['sourceFile'], refusals = CHECKER_REFUSALS): { found: string[]; keys: string[]; problems: string[] } {
@@ -1454,6 +1488,21 @@ const GATE_HELPER = [
 ]
 
 describe('sheet-liveness closure over EVERY route file', () => {
+  it('checker classification detects removed liveness and caller visibility checks', () => {
+    const route = readSource('routes/permissions.ts')
+    const module = readSource('rbac/business-check.ts')
+    const handler = functionCode('rbac/business-check.ts', 'businessCheck')
+    const context = functionCode('multitable/context-check.ts', 'checkSheetContext')
+    expect(businessCheckSheetFact(route, module, handler, context)).toBe(true)
+    for (const required of ["s.deleted_at IS NULL", "b.deleted_at IS NULL", "resolved.sheetLiveness !== 'live'", '!caller.userId || !await visible(caller)']) {
+      expect(context).toContain(required)
+      expect(businessCheckSheetFact(route, module, handler, context.replace(required, ''))).toBe(false)
+    }
+    expect(businessCheckSheetFact(route, module, handler.replace('await checkSheetContext(', 'await otherCheck('), context)).toBe(false)
+    expect(businessCheckSheetFact(route.replace("from '../rbac/business-check'", "from '../rbac/other'"), module, handler, context)).toBe(false)
+    expect(businessCheckSheetFact(route, module.replace("from '../multitable/context-check'", "from '../multitable/other'"), handler, context)).toBe(false)
+  })
+
   it('scanner self-test: registrations of every shape, lexical helpers, opaque handlers, comments never count, CRLF', () => {
     const fixture = [
       "import { requireRecordReadable } from './univer-meta'",
@@ -3034,12 +3083,13 @@ describe('sheet-liveness closure over EVERY route file', () => {
       if (!keys.has(key)) problems.push(`CHECKER_REFUSALS ${key}: no such checker (dead entry)`)
     }
     expect(problems, problems.join('\n')).toEqual([])
-    // Population: the four index.ts seams (sheet room, comment room, comment-mention notify, Yjs subscribe).
+    // Population: the five index.ts seams (sheet room, comment room, comment-mention notify, Yjs subscribe, Yjs field write).
     expect(found.filter((f) => f.startsWith('src/index.ts:')).map((f) => f.replace(/^src\/index\.ts:\d+ /, ''))).toEqual([
       'collabService.setSheetRoomAuthChecker',
       'collabService.setCommentRoomAuthChecker',
       'commentService.setCommentTargetReadChecker',
       'yjsWsAdapter.setAuthChecker',
+      'yjsWsAdapter.setFieldWriteChecker',
     ])
   })
 })

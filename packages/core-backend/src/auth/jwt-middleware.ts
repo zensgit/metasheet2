@@ -1,8 +1,12 @@
 import type { Request, Response, NextFunction } from 'express'
+import { Logger } from '../core/logger'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
 import { metrics } from '../metrics/metrics'
 import { apiPathEquals, isGateException } from './api-path-policy'
 import { authService } from './AuthService'
+import { pool } from '../db/pg'
+import { validateStrictSession } from '../rbac/strict-principal'
+import { strictSelectorMismatch, strictSessionOrgIdOf } from './strict-dingtalk-entry'
 
 const PASSWORD_CHANGE_WHITELIST = [
   '/api/auth/me',
@@ -63,18 +67,43 @@ function resolveBearerToken(req: Request): string | undefined {
   return auth.startsWith('Bearer ') ? auth.slice(7) : undefined
 }
 
-async function hydrateAuthenticatedUser(req: Request, token: string): Promise<
+async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPermissionCheck = false): Promise<
   | { ok: true }
   | { ok: false; statusCode: number; body: { ok: false; error: { code: string; message: string } }; metricReason?: string }
 > {
   try {
-    const user = await authService.verifyToken(token)
+    const user = readOnlyPermissionCheck
+      ? await authService.verifyToken(token, { readOnlyPermissionCheck: true })
+      : await authService.verifyToken(token)
     if (!user) {
       return {
         ok: false,
         statusCode: 401,
         body: { ok: false, error: { code: 'UNAUTHORIZED', message: 'Invalid token' } },
         metricReason: 'invalid_token',
+      }
+    }
+
+    const strictOrgId = strictSessionOrgIdOf(user)
+    if (
+      strictOrgId
+      && strictSelectorMismatch({
+        orgId: strictOrgId,
+        headers: req.headers,
+        query: req.query,
+        body: req.body,
+      })
+    ) {
+      return {
+        ok: false,
+        statusCode: 403,
+        body: {
+          ok: false,
+          error: {
+            code: 'SESSION_ORG_NOT_MEMBER',
+            message: 'Not a member of the requested organization',
+          },
+        },
       }
     }
 
@@ -103,14 +132,19 @@ async function hydrateAuthenticatedUser(req: Request, token: string): Promise<
       req.authenticatedTenantId = authenticatedTenantId
     }
 
-    const headerTenantId = extractTenantFromHeaders(req.headers as Record<string, unknown> | undefined)
-    if (!user.tenantId && headerTenantId) {
-      user.tenantId = headerTenantId
+    if (!strictOrgId) {
+      const headerTenantId = extractTenantFromHeaders(req.headers as Record<string, unknown> | undefined)
+      if (!user.tenantId && headerTenantId) {
+        user.tenantId = headerTenantId
+      }
     }
 
     req.user = user as Express.Request['user']
     return { ok: true }
   } catch (err: unknown) {
+    if (readOnlyPermissionCheck) {
+      return { ok: false, statusCode: 503, body: { ok: false, error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' } } }
+    }
     const errorMessage = err instanceof Error && err.name === 'TokenExpiredError' ? 'expired_token' : 'invalid_token'
     return {
       ok: false,
@@ -122,9 +156,33 @@ async function hydrateAuthenticatedUser(req: Request, token: string): Promise<
 }
 
 type HydratedAuthResult = Awaited<ReturnType<typeof hydrateAuthenticatedUser>>
+type JwtAuthRefusal = Extract<HydratedAuthResult, { ok: false }>
 
-function isHydrateFailure(result: HydratedAuthResult): result is Extract<HydratedAuthResult, { ok: false }> {
+function isHydrateFailure(result: HydratedAuthResult): result is JwtAuthRefusal {
   return result.ok === false
+}
+
+const STOCK_PREP_ARCHIVE_PATH = /^\/api\/integration\/table-actions\/[^/]+\/mvp-persist\/?$/i
+const STOCK_PREP_ARCHIVE_AUTH_CODES = new Set(['UNAUTHORIZED', 'SESSION_ORG_NOT_MEMBER', 'PASSWORD_CHANGE_REQUIRED'])
+let archiveAuthLogger: Logger | undefined
+
+function sendJwtAuthRefusal(req: Request, res: Response, status: number, body: JwtAuthRefusal['body']) {
+  const response = res.status(status).json(body)
+  if (req.method !== 'POST' || !STOCK_PREP_ARCHIVE_PATH.test(req.path) || (status !== 401 && status !== 403)) {
+    return response
+  }
+  const code = STOCK_PREP_ARCHIVE_AUTH_CODES.has(body.error.code) ? body.error.code : 'UNLISTED'
+  try {
+    archiveAuthLogger ??= new Logger('StockPrepArchiveAuth')
+    archiveAuthLogger.logWithoutRequestContext(
+      'info',
+      '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist',
+      { outcome: 'skip', status, code },
+    )
+  } catch {
+    // The JWT response stands if the diagnostic logger fails.
+  }
+  return response
 }
 
 export async function optionalJwtAuthMiddleware(req: Request, res: Response, next: NextFunction) {
@@ -133,6 +191,9 @@ export async function optionalJwtAuthMiddleware(req: Request, res: Response, nex
 
   const result = await hydrateAuthenticatedUser(req, token)
   if (isHydrateFailure(result)) {
+    if (result.body.error.code === 'SESSION_ORG_NOT_MEMBER') {
+      return res.status(result.statusCode).json(result.body)
+    }
     if (isPublicFormAuthBypass(req)) {
       // Public-form auth is optional. A stale local browser token should not
       // block anonymous or DingTalk re-authenticated form access.
@@ -153,7 +214,7 @@ export async function jwtAuthMiddleware(req: Request, res: Response, next: NextF
   if (!token) {
     metrics.jwtAuthFail.inc({ reason: 'missing_token' })
     metrics.authFailures.inc()
-    return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Missing Bearer token' } })
+    return sendJwtAuthRefusal(req, res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: 'Missing Bearer token' } })
   }
 
   const result = await hydrateAuthenticatedUser(req, token)
@@ -162,7 +223,59 @@ export async function jwtAuthMiddleware(req: Request, res: Response, next: NextF
       metrics.jwtAuthFail.inc({ reason: result.metricReason })
       metrics.authFailures.inc()
     }
-    return res.status(result.statusCode).json(result.body)
+    return sendJwtAuthRefusal(req, res, result.statusCode, result.body)
   }
   return next()
+}
+
+/** Exact checker route that uses the no-bootstrap authentication profile. */
+export function isReadOnlyPermissionCheckRequest(method: string, path: string): boolean {
+  return method.toUpperCase() === 'POST' && apiPathEquals(path, '/api/permissions/v2/business-check')
+}
+
+/** Same JWT context as the normal gate, without development fallback or attendance bootstrap writes. */
+export async function readOnlyAuthorizationJwtAuth(req: Request, res: Response, next: NextFunction) {
+  const token = resolveBearerToken(req)
+  if (!token) {
+    metrics.jwtAuthFail.inc({ reason: 'missing_token' })
+    metrics.authFailures.inc()
+    return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Missing Bearer token' } })
+  }
+  const result = await hydrateAuthenticatedUser(req, token, true)
+  if (isHydrateFailure(result)) {
+    if (result.metricReason) {
+      metrics.jwtAuthFail.inc({ reason: result.metricReason })
+      metrics.authFailures.inc()
+    }
+    return res.status(result.statusCode).json(result.body)
+  }
+  const userId = req.user?.id?.toString()
+  if (!userId || !pool) return res.status(503).json({ ok: false, error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' } })
+  try {
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      await client.query("SET LOCAL statement_timeout = '2000ms'")
+      const valid = await validateStrictSession((sql, params) => client.query(sql, params), token, userId)
+      await client.query('COMMIT')
+      if (!valid) return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Invalid token' } })
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined)
+      throw error
+    } finally {
+      client.release()
+    }
+  } catch {
+    return res.status(503).json({ ok: false, error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' } })
+  }
+  return next()
+}
+
+/** Selects authentication mode only; every selected path still requires a valid JWT and live session. */
+export function isReadOnlyAuthorizationRequest(method: string, path: string): boolean {
+  if (isReadOnlyPermissionCheckRequest(method, path)) return true
+  const verb = method.toUpperCase()
+  if (verb === 'POST' && (apiPathEquals(path, '/api/admin/authorization-operations')
+    || apiPathEquals(path, '/api/admin/authorization-operations/preview'))) return true
+  return (verb === 'GET' || verb === 'HEAD') && /^\/api\/admin\/authorization-operations\/[^/]+\/?$/i.test(path)
 }

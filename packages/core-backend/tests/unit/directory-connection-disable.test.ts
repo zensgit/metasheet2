@@ -65,7 +65,7 @@ describe('directory connection stop boundary', () => {
     q.mockImplementation(async (sql: string) => {
       if (sql.includes('AS disabled')) return { rows: [{ disabled: true }] }
       if (sql.includes('FROM directory_sync_runs')) return { rows: [] }
-      return { rows: [{ id, config: { appSecret: 'enc:invalid' } }] }
+      return { rows: [{ id, provider: 'dingtalk', config: { appSecret: 'enc:invalid' } }] }
     })
     const io = vi.spyOn(globalThis, 'fetch')
     try {

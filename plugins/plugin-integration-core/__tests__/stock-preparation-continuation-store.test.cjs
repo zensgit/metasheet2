@@ -76,6 +76,7 @@ const path = require('node:path')
 
 const LIB = path.join(__dirname, '..', 'lib')
 const kit = require(path.join(__dirname, 'support', 'stock-preparation-refresh-store-kit.cjs'))
+const { emptyIntentFor } = kit
 const storeModule = require(path.join(LIB, 'stock-preparation-continuation-store.cjs'))
 const pairing = require(path.join(LIB, 'stock-preparation-continuation-pairing.cjs'))
 const { readProjectRefreshState } = require(path.join(LIB, 'stock-preparation-refresh-state.cjs'))
@@ -168,7 +169,7 @@ async function confirmHold(w, hold, options = {}) {
     confirmedBy: PULLER,
     sourceIdentity,
     ...(options.input || {}),
-  }, { bumpWithin: bump.bumpWithin, ...(options.hooks || {}) })
+  }, { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin, ...(options.hooks || {}) })
 }
 
 // The kit's (shared with the real-DB cases): a relationship_reconfirm hold about one continuation.
@@ -202,9 +203,13 @@ function derivedState(w, { pilot = { enabled: true }, lock = FREE_LOCK } = {}) {
 test('ST-01 migrations 102 / 103: tables, vocabularies set-equal to the pure core, unique indexes, claim mirror, no DROP, no audit re-listing, the G10 / Q-B notes', () => {
   const sql102 = kit.readMigrationText(kit.MIGRATION_FILES.continuation)
   const sql103 = kit.readMigrationText(kit.MIGRATION_FILES.refreshState)
-  const both = `${sql102}\n${sql103}`
+  // Step 5 PR-8: REFRESH_STORE_TABLES names the change-plan table too (migration 104; its own suite pins it).
+  const sql104 = kit.readMigrationText(kit.MIGRATION_FILES.changePlan)
+  // Step 6a-1 (S6-1): REFRESH_STORE_TABLES names the intent journal too (migration 106; KIT-01 pins its shape).
+  const sql106 = kit.readMigrationText(kit.MIGRATION_FILES.recovery)
+  const both = `${sql102}\n${sql103}\n${sql104}\n${sql106}`
   for (const table of Object.values(T)) assert.ok(both.includes(`CREATE TABLE IF NOT EXISTS ${table} (`), table)
-  for (const sql of [sql102, sql103]) {
+  for (const sql of [sql102, sql103, sql104]) {
     assert.doesNotMatch(sql, /\bDROP\s+TABLE\b/i, 'forward migration must not drop tables')
     assert.match(sql, /up-only/, 'the header states the migration is up-only (no down())')
     assert.doesNotMatch(sql, /ADD CONSTRAINT integration_stock_prep_audit_action_check CHECK \(action IN \(/, 'D9: no audit vocabulary re-listing (the audit-migration test would elect this file)')
@@ -328,6 +333,7 @@ test('ST-04 confirm: statement order, rows, the read-back feeds the pure core, d
     ...scope, holdId: holdRow.id, echo: kit.echoOf(hold), basis: { kind: 'puller_confirmed_same_demand', note: '  same demand  ' }, confirmedBy: PULLER, sourceIdentity,
   }, {
     bumpWithin: bump.bumpWithin,
+    pilotWithin: kit.seedPilotWithin,
     auditWithin: async (trx, event) => { events.push({ trxIsHandle: typeof trx.selectOneForUpdate === 'function', event }) },
   })
   assert.equal(confirmed.revision, 1)
@@ -442,7 +448,7 @@ test('ST-05 confirm refusals: no bumpWithin, absent / resolved / foreign hold, k
   await expectError(store.confirmContinuation(base, {}), { status: 501, code: CODES.STORE_UNAVAILABLE, reason: 'bump_within_missing' })
   assert.equal(db.log.length, 0)
   const bump = kit.createFakeBumpWithin()
-  const hooks = { bumpWithin: bump.bumpWithin }
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
   // Absent hold -> STALE; another tenant's scope -> no state row -> STALE; a hold read under another tenant -> TENANT_MISMATCH.
   await expectError(store.confirmContinuation({ ...base, holdId: 'hold_nope' }, hooks), { status: 409, code: CODES.CONFIRM_STALE, reason: 'hold_absent' })
   await expectError(store.confirmContinuation({ ...base, tenantId: OTHER_TENANT }, hooks), { status: 409, code: CODES.TENANT_MISMATCH })
@@ -633,7 +639,7 @@ test('ST-08 end: escalate keeps the hold open runbook-only (a clean computation 
   // A reconfirm hold about it (structure_changed: not reconfirmable).
   await store.reconcileHolds({ ...scope, decisionVersionObserved: 1, holds: [reconfirmHoldFor(cont.id, { confirmable: false, verdict: 'structure_changed' })], verdicts: { [cont.id]: 'structure_changed' }, computation: computation() })
   const endBase = { ...scope, continuationId: cont.id, revision: 1, endedBy: PULLER }
-  const hooks = { bumpWithin: bump.bumpWithin }
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
   // superseded_by_new_confirmation is confirm-only; release is not admissible here (last verdict structure_changed).
   db.log.length = 0
   await expectError(store.endContinuation({ ...endBase, outcome: 'superseded_by_new_confirmation' }, hooks), { status: 409, code: CODES.END_OUTCOME_NOT_ADMISSIBLE, reason: 'outcome_confirm_only' })
@@ -765,7 +771,7 @@ test('ST-09 re-confirm: UPDATE in place (same id, revision + 1, active, reason c
   const holdRow = db.rows(T.hold).find((row) => row.fingerprint === reconfirmHold.fingerprint)
   const newIdentity = { ...sourceIdentity, readPlanDigest: 'c'.repeat(64) }
   const base = { ...scope, continuationId: cont.id, revision: 1, holdId: holdRow.id, echo: kit.echoOf(reconfirmHold), confirmedBy: PULLER, sourceIdentity: newIdentity }
-  const hooks = { bumpWithin: bump.bumpWithin }
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
   await expectError(store.reconfirmContinuation({ ...base, revision: 3 }, hooks), { status: 409, code: CODES.CONFIRM_STALE, reason: 'continuation_revision' })
   await expectError(store.reconfirmContinuation({ ...base, echo: { ...base.echo, evidenceFingerprint: 'z'.repeat(64) } }, hooks), { status: 409, code: CODES.CONFIRM_STALE, reason: 'evidence_fingerprint' })
   await expectError(store.reconfirmContinuation(base, {}), { status: 501, code: CODES.STORE_UNAVAILABLE })
@@ -799,7 +805,7 @@ test('ST-10 executions: begin -> running; finish succeeded stamps the bound cont
   await seedHolds(w, [hold])
   const confirmed = await confirmHold(w, hold)
   const guard = { leaseRunId: 'run_1', leaseId: 'lease_1', fencingEpoch: 3, generation: 9, generationToken: 'tok_9' }
-  const begin = { ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_1', planDigest: 'plan_1', plannedCounts: { add: 2, update: 0, inactive: 0 }, refreshBinding: { continuations: [{ id: confirmed.continuationId, revision: 1 }], holdSetFingerprint: null }, startedBy: PULLER }
+  const begin = { ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_1', planDigest: 'plan_1', plannedCounts: { add: 2, update: 0, inactive: 0 }, refreshBinding: { continuations: [{ id: confirmed.continuationId, revision: 1 }], holdSetFingerprint: null }, startedBy: PULLER, intent: emptyIntentFor('plan_1') }
   await expectError(store.beginExecution({ ...begin, lane: 'large_apply_chunk' }), { status: 500, code: CODES.INPUT_INVALID })
   await expectError(store.beginExecution({ ...begin, guard: { ...guard, leaseId: '' } }), { status: 500, code: CODES.INPUT_INVALID })
   const execution = await store.beginExecution(begin)
@@ -861,7 +867,7 @@ test('ST1-a lock order (TD-23, PR-3a ST-1): a SETTLING finish locks the refresh-
   await seedHolds(w, [w.hold])
   const confirmed = await confirmHold(w, w.hold)
   const guard = { leaseRunId: 'run_1', leaseId: 'lease_1', fencingEpoch: 3, generation: 9, generationToken: 'tok_9' }
-  const begin = { ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_1', planDigest: 'plan_1', plannedCounts: { add: 0, update: 0, inactive: 0 }, refreshBinding: { continuations: [{ id: confirmed.continuationId, revision: 1 }], holdSetFingerprint: null }, startedBy: PULLER }
+  const begin = { ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_1', planDigest: 'plan_1', plannedCounts: { add: 0, update: 0, inactive: 0 }, refreshBinding: { continuations: [{ id: confirmed.continuationId, revision: 1 }], holdSetFingerprint: null }, startedBy: PULLER, intent: emptyIntentFor('plan_1') }
   const settling = await store.beginExecution(begin)
   db.log.length = 0
   await store.finishExecution({ ...scope, executionId: settling.id, status: 'succeeded', written: 0, attemptedWrites: 0, counts: { add: 0, update: 0, inactive: 0, failed: 0 }, settlement: { executionId: settling.id, generationToken: 'tok_9', sourceContentDigest: 'src_1', sheetMachineDigest: 'machine_1' } })
@@ -1003,7 +1009,7 @@ test('ST-14 one consult snapshot (review X-1): every read in ONE transaction pin
   assert.deepEqual(log[1], ['trx.setTransactionIsolationLevel', 'repeatable read'], 'the pin is the transaction\'s FIRST statement')
   assert.deepEqual(log[log.length - 1], ['commit', null])
   const reads = log.slice(2, -1)
-  assert.equal(reads.length, 18, 'continuations x2, members x2, holds x2, states x2, executions (2 newest + 8 unfinished)')
+  assert.equal(reads.length, 24, 'continuations x2, members x2, holds x2, states x2, executions (2 newest + 2 newest settlement subjects (step 6a-1) + 8 unfinished), change plans (PR-8: 2 pending statuses x 2; the latest reviewed plan only once a review wrote its digest — review fix N3)')
   assert.ok(reads.every(([method]) => method === 'trx.select'), `every read on the transaction handle, none in autocommit: ${JSON.stringify(reads)}`)
   // readFirst: once, on THE transaction handle, after BEGIN + the pin, before any step-4 read.
   assert.equal(seen.length, 1)
@@ -1052,7 +1058,7 @@ test('ST-15 end admissibility (review X-2, design §9.3 / §8.4): an ACTIVE cont
   await seedHolds(w, [hold])
   const confirmed = await confirmHold(w, hold)
   const id = confirmed.continuationId
-  const hooks = { bumpWithin: bump.bumpWithin }
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
   const endBase = { ...scope, continuationId: id, revision: 1, endedBy: PULLER }
   // (a) ACTIVE with an OPEN hold naming it: a content_changed verdict keeps the relationship active and raises a
   //     relationship_content_change hold. Only the status check stands between an escalation and ending an ACTIVE
@@ -1306,7 +1312,7 @@ test('ST-18 (M2) a release decides ONLY from the continuation\'s OWN open relati
   assert.equal(db.rows(T.hold).filter((row) => row.status === 'open' && row.continuation_id === idA).length, 0, 'A has NO open row of its own')
   const rowB = db.rows(T.hold).find((row) => row.status === 'open' && row.continuation_id === idB)
   assert.ok(rowB, 'B has its admissible open row')
-  const hooks = { bumpWithin: bump.bumpWithin }
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
   const endA = (facts) => store.endContinuation({ ...scope, continuationId: idA, revision: 1, endedBy: PULLER, outcome: 'release_to_normal_refresh', facts }, hooks)
   const before = tablesSnapshot(db)
   const bumpsBefore = bump.calls.length
@@ -1326,7 +1332,7 @@ test('ST-19 (M3c) S25 on the RELEASE: while A\'s escalated hold is open runbook-
   const w = await world()
   const { store, db, scope, bump } = w
   const { idA, idB } = await twoRelationships(w)
-  const hooks = { bumpWithin: bump.bumpWithin }
+  const hooks = { bumpWithin: bump.bumpWithin, pilotWithin: kit.seedPilotWithin }
   // A: a structure_changed reconfirm row, then escalated (its row stays OPEN, runbook-only).
   await store.reconcileHolds({ ...scope, decisionVersionObserved: decisionVersionOf(w), holds: [reconfirmHoldFor(idA, { confirmable: false, verdict: 'structure_changed' })], verdicts: { [idA]: 'structure_changed' }, computation: computation() })
   await store.endContinuation({ ...scope, continuationId: idA, revision: 1, endedBy: PULLER, outcome: 'escalate_special_repair' }, hooks)
@@ -1350,7 +1356,7 @@ test('ST-20 (M4) the confirm re-reads the executions AFTER the bump: (i) a runni
     const { store, db, scope, bump } = w
     await seedHolds(w, [w.hold])
     const guard = { leaseRunId: 'run_st20', leaseId: 'lease_st20', fencingEpoch: 3, generation: 9, generationToken: 'tok_9' }
-    await store.beginExecution({ ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_st20', planDigest: 'plan_st20', plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [] }, startedBy: PULLER })
+    await store.beginExecution({ ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_st20', planDigest: 'plan_st20', plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [] }, startedBy: PULLER, intent: emptyIntentFor('plan_st20') })
     const before = tablesSnapshot(db)
     bump.refuseWith(kit.writeLockedError())
     db.log.length = 0
@@ -1365,7 +1371,7 @@ test('ST-20 (M4) the confirm re-reads the executions AFTER the bump: (i) a runni
     const { store, db, scope, bump } = w
     await seedHolds(w, [w.hold])
     const guard = { leaseRunId: 'run_st20b', leaseId: 'lease_st20b', fencingEpoch: 3, generation: 9, generationToken: 'tok_9' }
-    const execution = await store.beginExecution({ ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_st20b', planDigest: 'plan_st20b', plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [] }, startedBy: PULLER })
+    const execution = await store.beginExecution({ ...scope, lane: 'small_apply', guard, tokenRevision: 'rev_st20b', planDigest: 'plan_st20b', plannedCounts: { add: 1, update: 0, inactive: 0 }, refreshBinding: { continuations: [] }, startedBy: PULLER, intent: emptyIntentFor('plan_st20b') })
     await store.finishExecution({ ...scope, executionId: execution.id, status: 'failed', written: 0, attemptedWrites: 1 })
     const before = tablesSnapshot(db)
     const bumpsBefore = bump.calls.length

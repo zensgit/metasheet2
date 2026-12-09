@@ -12,6 +12,8 @@
 import { createHash } from 'node:crypto'
 
 import { carryHumanWriteLock, humanWriteLockKindOfProperty } from './human-write-lock'
+import { carryManualRowPolicy, manualRowsPolicyValueOf } from './stock-preparation-manual-rows'
+import { carryPullBatchBandMarker, hasPullBatchBandMarkerKey } from './stock-preparation-pull-batch-band'
 
 type QueryFn = (text: string, params: unknown[]) => Promise<{ rows: unknown[] }>
 
@@ -23,13 +25,23 @@ type QueryFn = (text: string, params: unknown[]) => Promise<{ rows: unknown[] }>
  * the preview's `target` (what the actor is shown) and the write (`applyConfigRevert`) go through this, so the
  * disclosed target and the stored result stay identical. An unlocked field on both sides is returned untouched
  * (byte-identical to the pre-lock behaviour).
+ *
+ * The manual-rows switch (`stockPreparationManualRows` on a project sheet's key column, stock-preparation-manual-rows.ts;
+ * ADR adr-stock-prep-manual-rows-20261030 §4) follows the same rule: the STORED value wins, so a revert can neither
+ * turn manual rows off nor back on. The pull-batch band marker (`stockPreparationPullBatch`, stock-preparation-pull-batch-band.ts;
+ * R-65) too: a revert can neither drop a band nor forge one. A field with none of the keys on either side is still
+ * returned untouched.
  */
 export function fieldRevertPropertyKeepingLock(storedProperty: unknown, revertProperty: unknown): unknown {
-  if (!humanWriteLockKindOfProperty(storedProperty) && !humanWriteLockKindOfProperty(revertProperty)) return revertProperty
+  if (
+    !humanWriteLockKindOfProperty(storedProperty) && !humanWriteLockKindOfProperty(revertProperty)
+    && manualRowsPolicyValueOf(storedProperty) === null && manualRowsPolicyValueOf(revertProperty) === null
+    && !hasPullBatchBandMarkerKey(storedProperty) && !hasPullBatchBandMarkerKey(revertProperty)
+  ) return revertProperty
   const base = revertProperty && typeof revertProperty === 'object' && !Array.isArray(revertProperty)
     ? (revertProperty as Record<string, unknown>)
     : {}
-  return carryHumanWriteLock(storedProperty, base)
+  return carryPullBatchBandMarker(storedProperty, carryManualRowPolicy(storedProperty, carryHumanWriteLock(storedProperty, base)))
 }
 
 export interface ConfigRevisionRow {
@@ -273,8 +285,19 @@ export function computeRevertPreview(rev: ConfigRevisionRow, currentSnapshot: Re
 
 // --- entity config snapshot loaders (current live config) ---
 
-export async function loadFieldConfigSnapshot(query: QueryFn, fieldId: string): Promise<Record<string, unknown> | null> {
-  const res = await query('SELECT name, type, property, "order" FROM meta_fields WHERE id = $1', [fieldId])
+/** The field config snapshot (current live config). Exported so the real-DB race cases hold on the production text. */
+export const FIELD_CONFIG_SNAPSHOT_SQL = 'SELECT name, type, property, "order" FROM meta_fields WHERE id = $1'
+/** The same snapshot under the row lock — the config-restore EXECUTE transaction only (never the preview). */
+export const FIELD_CONFIG_SNAPSHOT_LOCKED_SQL = `${FIELD_CONFIG_SNAPSHOT_SQL} FOR NO KEY UPDATE`
+
+/**
+ * `lock` (the config-restore EXECUTE transaction only): the snapshot is what the drift check and the baseline hash
+ * compare, and what the revert then writes over — so it is read under the row lock, and a concurrent field write waits
+ * until the revert commits instead of being overwritten without CONFIG_DRIFT. The preview never locks (it runs on the
+ * pool, outside any transaction, and must stay lock-free and write-free).
+ */
+export async function loadFieldConfigSnapshot(query: QueryFn, fieldId: string, lock = false): Promise<Record<string, unknown> | null> {
+  const res = await query(lock ? FIELD_CONFIG_SNAPSHOT_LOCKED_SQL : FIELD_CONFIG_SNAPSHOT_SQL, [fieldId])
   const row = res.rows[0] as { name: string; type: string; property: unknown; order: number } | undefined
   if (!row) return null
   return { name: row.name, type: row.type, property: row.property, order: row.order }
@@ -309,8 +332,13 @@ export async function loadSheetConfigSnapshot(query: QueryFn, sheetId: string): 
   }
 }
 
-export async function loadEntityConfigSnapshot(query: QueryFn, rev: ConfigRevisionRow): Promise<Record<string, unknown> | null> {
-  if (rev.entity_type === 'field') return loadFieldConfigSnapshot(query, rev.entity_id)
+/** `lockField`: lock a FIELD snapshot (see loadFieldConfigSnapshot). Views and sheet_config are not locked here. */
+export async function loadEntityConfigSnapshot(
+  query: QueryFn,
+  rev: ConfigRevisionRow,
+  opts: { lockField?: boolean } = {},
+): Promise<Record<string, unknown> | null> {
+  if (rev.entity_type === 'field') return loadFieldConfigSnapshot(query, rev.entity_id, opts.lockField === true)
   if (rev.entity_type === 'view') return loadViewConfigSnapshot(query, rev.entity_id)
   if (rev.entity_type === 'sheet_config') return loadSheetConfigSnapshot(query, rev.entity_id)
   return null
@@ -333,6 +361,21 @@ const SHEET_CONFIG_COLUMN: Record<string, ColumnMap> = {
   rowLevelReadPermissionsEnabled: { col: 'row_level_read_permissions_enabled' },
 }
 
+/**
+ * D21 field-row writer rule (`authz-version-protocol.ts`): a FIELD revert that writes `property` can trip the
+ * `meta_fields` visibility trigger, and whether it does depends on the stored row, which the execute route reads only
+ * under the row lock. Such a revert therefore takes the sheet version row (explicit bump) BEFORE that lock — the
+ * snapshot lock of the generic branch, the `FOR UPDATE` field read of the lossy-retype branch — so the trigger never
+ * takes it after the field row. A name / order / type-only field revert, a view revert and a sheet_config revert
+ * (meta_sheets row → version row through its own trigger, the sheet-layer order) take no explicit bump.
+ */
+export function configRevertCanTripFieldVisibility(rev: Pick<ConfigRevisionRow, 'entity_type' | 'changed_keys'>): boolean {
+  return rev.entity_type === 'field' && Array.isArray(rev.changed_keys) && rev.changed_keys.includes('property')
+}
+
+/** `applyConfigRevert`'s re-read of the stored property (the lock and switch carry). Exported for the real-DB race cases. */
+export const FIELD_REVERT_STORED_PROPERTY_SQL = 'SELECT property FROM meta_fields WHERE id = $1'
+
 /** Apply the revert: UPDATE the entity's changed columns to the revision's `before` values. Safe-op only (caller gates). */
 export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow): Promise<void> {
   const map = rev.entity_type === 'field' ? FIELD_COLUMN : rev.entity_type === 'view' ? VIEW_COLUMN : rev.entity_type === 'sheet_config' ? SHEET_CONFIG_COLUMN : null
@@ -344,7 +387,7 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   let storedFieldProperty: unknown = null
   const revertsFieldProperty = rev.entity_type === 'field' && rev.changed_keys.includes('property')
   if (revertsFieldProperty) {
-    const stored = await query('SELECT property FROM meta_fields WHERE id = $1', [rev.entity_id])
+    const stored = await query(FIELD_REVERT_STORED_PROPERTY_SQL, [rev.entity_id])
     storedFieldProperty = (stored.rows[0] as { property?: unknown } | undefined)?.property ?? null
   }
   const sets: string[] = []

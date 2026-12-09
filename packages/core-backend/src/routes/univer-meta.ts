@@ -1,3 +1,4 @@
+import { legacyGrantAllowsPublicForm } from '../auth/dingtalk-legacy-resource-scope'
 import type { Request, Response } from 'express'
 import { randomUUID, createHash } from 'crypto'
 import * as path from 'path'
@@ -18,6 +19,7 @@ import {
   carryHumanWriteLock,
   hasHumanWriteLockedRequiredField,
   humanWriteLockRefusalBody,
+  isFieldHumanWriteLocked,
   listHumanWriteLockedFieldIds,
   stripHumanWriteLockKey,
   withHumanWriteLockKey,
@@ -161,14 +163,75 @@ import {
   RECORD_DUPLICATE_REFUSED_PLUGIN_MAINTAINED_SHEET_STATUS,
 } from '../multitable/record-duplicate-guard'
 import {
+  applyManualSupplementMarks,
   applyPlmRowDeleteBlocks,
   PlmRowDeleteRefusedError,
   plmRowDeleteRefusedBody,
   PlmRowRestoreRefusedError,
   plmRowRestoreRefusedBody,
   resolvePlmRowDeleteBlockedIds,
+  resolvePlmRowDisplay,
+  withManualSupplementMark,
   withPlmRowDeleteBlock,
+  fieldsCarryExactStockPreparationStanza,
+  type PlmRowDisplay,
 } from '../multitable/plm-row-delete-guard'
+import {
+  carryManualRowPolicy,
+  comparableManualRowCode,
+  isClearingManualRowValue,
+  isManualSupplementRow,
+  stripManualRowPolicyKey,
+  withManualRowPolicyKey,
+} from '../multitable/stock-preparation-manual-rows'
+import { carryPullBatchBandMarker, stripPullBatchBandMarker } from '../multitable/stock-preparation-pull-batch-band'
+import {
+  assertManualRowEditInTransaction,
+  assertManualRowParentPairForCreate,
+  assertManualRowsAllowed,
+  liftManualRowExemptLocks,
+  loadManualRowParentPairVerdict,
+  loadManualRowsVerdict,
+  manualRowCopyParentPair,
+  manualRowCopyRule,
+  manualRowEditFieldIdsComparedWithUnreadableCell,
+  manualRowParentPairProblemOf,
+  mintManualRowCreateExtension,
+  namesManualRowParentPair,
+  resolveGenericCreateRefusal,
+  resolveManualRowsContextBlock,
+  STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_CODE,
+  STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_MESSAGE,
+  StockPrepManualRowParentRefusedError,
+  StockPrepManualRowsRefusedError,
+  stockPrepProjectSheetsEnabledForManualRows,
+  type ManualRowCreateOrigin,
+  type ManualRowsContextBlock,
+  type ManualRowsSheet,
+} from '../multitable/stock-preparation-manual-rows-gate'
+import {
+  MANUAL_ROW_PARENT_DEPENDENTS_SQL,
+  MANUAL_ROW_PARENT_OPTIONS_SQL,
+  manualRowParentDependentsCountOf,
+  manualRowParentDependentsParams,
+  manualRowParentOptionKindOf,
+  manualRowParentOptionOf,
+  manualRowParentOptionsPage,
+  manualRowParentOptionsParams,
+  parseManualRowParentOptionsQuery,
+  type ManualRowParentOption,
+  type ManualRowParentOptionRow,
+} from '../multitable/stock-preparation-manual-row-parent-options'
+import { resolveBomRelationsContextBlock, type BomRelationsContextBlock } from '../multitable/stock-preparation-bom-relations-context'
+import {
+  VIEWER_FILTER_FIELD_NOT_PERMITTED_MESSAGE,
+  VIEWER_FILTER_INVALID_MESSAGE,
+  VIEWER_FILTER_QUERY_PARAM,
+  composeViewerFilter,
+  parseViewerFilterParam,
+  viewerFilterFieldsPermitted,
+} from '../multitable/viewer-filter'
+import { isApiTokenBearer } from '../multitable/oapi-read-allowlist'
 import { managedFieldDeleteRefusalBody, resolveManagedFieldDeleteRefusal } from '../multitable/managed-field-delete-guard'
 import {
   isElearningProjectionBaseIdCandidate,
@@ -247,6 +310,7 @@ import {
   type SheetLiveness,
 } from '../multitable/sheet-liveness'
 import { sendForbidden, sendSheetNotLive } from '../multitable/sheet-refusals'
+import { bumpSheetPermissionVersionBehindSheetRow, bumpSheetPermissionVersions, fieldVisibilityTriggerWouldFire } from '../multitable/authz-version-protocol'
 import {
   isTombstoneCaptureEnabled,
   countFieldDeleteCaptureRows,
@@ -284,7 +348,17 @@ import {
   computeRevertPreview,
   loadEntityConfigSnapshot,
   applyConfigRevert,
+  configRevertCanTripFieldVisibility,
 } from '../multitable/config-restore'
+import {
+  FIELD_CHANGED_CONCURRENTLY_CODE,
+  FieldChangedConcurrentlyError,
+  PATCH_FIELD_LOCKED_REREAD_SQL,
+  PATCH_FIELD_READ_SQL,
+  fieldRowChangedSince,
+  snapshotFieldRowForRecheck,
+  withFieldRowRecheckRetry,
+} from '../multitable/field-row-write-guard'
 import { computeRecordRestoreDiff } from '../multitable/record-restore-diff'
 import {
   HISTORY_FIELD_AUDIT_GRANT_PERMISSION,
@@ -300,6 +374,7 @@ import {
   tryResolveView as tryResolveViewShared,
   type MultitableViewConfig as SharedMultitableViewConfig,
 } from '../multitable/loaders'
+import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metadata-cache'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
 import {
@@ -338,6 +413,7 @@ import {
   type LoadedMultitableRecord,
 } from '../multitable/records'
 import {
+  bindOwnDraftAttachments,
   buildAttachmentSummaries as buildAttachmentSummariesShared,
   deleteAttachmentBinary as deleteAttachmentBinaryShared,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
@@ -412,6 +488,7 @@ import {
   parseUpdateRuleInput,
   preflightAutomationConditionFields,
   preflightAutomationRuleUpdate,
+  preflightAutomationWebhookTargets,
   preflightDingTalkAutomationCreate,
   serializeAutomationRule,
 } from '../multitable/automation-service'
@@ -483,6 +560,7 @@ import { activateCheckpoint, CheckpointUnattributableTrashError } from '../multi
 import type { QueryFn as TrustCheckpointQueryFn } from '../multitable/permission-service'
 import { applyFencedDerivedDataMerge, type DerivedMergeQueryFn } from '../multitable/derived-write-fence'
 import { normalizeAutoNumberProperty } from '../multitable/auto-number-property'
+import { readYjsRecordOwners, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
   createYjsInvalidationPostCommitHook,
   type YjsInvalidator,
@@ -823,7 +901,7 @@ type PeopleSheetPreset = {
    * UPDATE (rows it inserted are not listed — a fresh id has no Yjs state). The prepare route purges
    * their Yjs state after the transaction commits.
    */
-  rewrittenRecordIds: string[]
+  rewrittenOwners: YjsRecordIncarnation[]
 }
 
 type PeopleSheetProvisionPlan = {
@@ -1132,6 +1210,17 @@ async function loadDingTalkPublicFormAccessState(query: QueryFn, userId: string)
   }
 }
 
+class PublicFormGrantRefused extends Error {}
+
+async function recheckPublicFormGrant(query: QueryFn, req: Request, accessMode: PublicFormAccessMode | undefined, lock: boolean): Promise<void> {
+  if (accessMode !== 'dingtalk_granted') return
+  const userId = String(req.user?.id ?? req.user?.sub ?? req.user?.userId ?? '')
+  if (!await legacyGrantAllowsPublicForm(query, userId, typeof req.user?.strictSessionOrgId === 'string', lock)) {
+    throw new PublicFormGrantRefused()
+  }
+}
+
+
 async function evaluateProtectedPublicFormAccess(
   query: QueryFn,
   req: Request,
@@ -1165,7 +1254,9 @@ async function evaluateProtectedPublicFormAccess(
     }
   }
 
-  if (accessMode === 'dingtalk_granted' && !dingtalkAccess.grantEnabled) {
+  if (accessMode === 'dingtalk_granted' && (!dingtalkAccess.grantEnabled || !await legacyGrantAllowsPublicForm(
+    query, userId, typeof req.user?.strictSessionOrgId === 'string', false,
+  ))) {
     return {
       allowed: false,
       statusCode: 403,
@@ -2624,10 +2715,16 @@ function sanitizeFieldProperty(type: UniverMetaField['type'], property: unknown)
   // The human write lock joins the same cross-cutting chain (shared `withHumanWriteLockKey`): this is the
   // READ serializer too, and a dropped lock fails open. The person field-WRITE entry strips it again
   // (`normalizeFieldWriteInput`), so keeping it here never lets a person set it.
-  return withHumanWriteLockKey(
-    withLayer2VisibilityKeys(
-      withFieldRequiredWhenRule(
-        withFieldVisibilityRule(sanitizeFieldPropertyByType(type, property), property),
+  //
+  // The manual-rows switch (shared `withManualRowPolicyKey`, stock-preparation-manual-rows.ts) likewise: a present
+  // value that is not 'allowed' reads as 'disabled' here too, and the person field-write entry strips / carries it.
+  return withManualRowPolicyKey(
+    withHumanWriteLockKey(
+      withLayer2VisibilityKeys(
+        withFieldRequiredWhenRule(
+          withFieldVisibilityRule(sanitizeFieldPropertyByType(type, property), property),
+          property,
+        ),
         property,
       ),
       property,
@@ -4104,6 +4201,7 @@ function extractLookupRollupData(fields: UniverMetaField[], rowData: Record<stri
 }
 
 type RelatedComputedRecord = {
+  owner?: YjsRecordIncarnation
   sheetId: string
   recordId: string
   data: Record<string, unknown>
@@ -4169,17 +4267,18 @@ async function computeDependentLookupRollupRecords(
   if (recordIds.length === 0) return []
 
   const recordRes = await query(
-    'SELECT id, sheet_id, data FROM meta_records WHERE id = ANY($1::text[])',
+    'SELECT id, sheet_id, data, yjs_incarnation FROM meta_records WHERE id = ANY($1::text[])',
     [recordIds],
   )
   if (recordRes.rows.length === 0) return []
 
-  const rowsBySheet = new Map<string, UniverMetaRecord[]>()
+  const rowsBySheet = new Map<string, Array<UniverMetaRecord & { incarnation: string | null }>>()
   for (const row of recordRes.rows as any[]) {
     const sheetId = String(row.sheet_id)
     const list = rowsBySheet.get(sheetId) ?? []
     list.push({
       id: String(row.id),
+      incarnation: row.yjs_incarnation,
       version: 0,
       data: normalizeJson(row.data),
     })
@@ -4391,6 +4490,7 @@ async function computeDependentLookupRollupRecords(
       results.push({
         sheetId,
         recordId: row.id,
+        owner: { recordId: row.id, incarnation: row.incarnation },
         data: filterRecordDataByFieldIds(
           { ...extractLookupRollupData(fields, row.data), ...(recomputedFormulaData ?? {}) },
           allowedFieldIds,
@@ -4808,8 +4908,8 @@ async function loadSheetSummary(
   pool: { query: QueryFn },
   sheetId: string,
 ): Promise<{ id: string; name: string } | null> {
-  const cached = metaSheetSummaryCache.get(sheetId)
-  if (cached) return cached
+  const entry = await currentSheetMetadataEntry(pool.query.bind(pool), sheetId, metaSheetSummaryCache, sheetId)
+  if (entry.cached) return entry.cached
 
   const result = await pool.query(
     'SELECT id, name FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL',
@@ -4822,7 +4922,7 @@ async function loadSheetSummary(
     id: String(row.id),
     name: String(row.name),
   }
-  metaSheetSummaryCache.set(sheetId, sheet)
+  entry.store(sheet)
   return sheet
 }
 
@@ -4830,15 +4930,15 @@ async function loadSheetFields(
   pool: { query: QueryFn },
   sheetId: string,
 ): Promise<UniverMetaField[]> {
-  const cached = metaFieldCache.get(sheetId)
-  if (cached) return cached
+  const entry = await currentSheetMetadataEntry(pool.query.bind(pool), sheetId, metaFieldCache, sheetId)
+  if (entry.cached) return entry.cached
 
   const fieldRes = await pool.query(
     'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC',
     [sheetId],
   )
   const fields = fieldRes.rows.map((f: any) => serializeFieldRow(f))
-  metaFieldCache.set(sheetId, fields)
+  entry.store(fields)
   return fields
 }
 
@@ -6198,7 +6298,7 @@ async function ensurePeopleSheetPreset(
     }
   }
 
-  const rewrittenRecordIds: string[] = []
+  const rewrittenOwners: YjsRecordIncarnation[] = []
   if (userRows.length > 0) {
     const existingRecords = await query(
       'SELECT id, data FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC',
@@ -6255,16 +6355,17 @@ async function ensurePeopleSheetPreset(
         // above still parses) cannot take `-`, so it is replaced wholesale, as every rewrite used to be.
         // lock-exempt: internal people-directory sync — system sheet, not a user-facing record edit path.
         // revision-exempt: internal people-directory sync (UPDATE) — system sheet, not a user-content edit.
-        await query(
+        const rewritten = await query(
           `UPDATE meta_records
            SET data = (CASE WHEN jsonb_typeof(data) = 'object' THEN data - $3::text[] ELSE '{}'::jsonb END) || $1::jsonb,
                version = version + 1, updated_at = now()
-           WHERE id = $2`,
+           WHERE id = $2 RETURNING yjs_incarnation`,
           [JSON.stringify(nextData), existing.id, retiredFieldIds],
         )
         // A persisted Y.Doc of this row would still hold the old Email / Avatar / Name and win over the
         // rewritten `data` on the next open; the route purges it after COMMIT (never from in here).
-        rewrittenRecordIds.push(existing.id)
+        const row = rewritten.rows[0] as { yjs_incarnation: string | null } | undefined
+        if (row) rewrittenOwners.push({ recordId: existing.id, incarnation: row.yjs_incarnation })
       }
     }
   }
@@ -6281,7 +6382,7 @@ async function ensurePeopleSheetPreset(
       limitSingleRecord: true,
       refKind: 'user',
     },
-    rewrittenRecordIds,
+    rewrittenOwners,
   }
 }
 
@@ -6308,8 +6409,10 @@ async function normalizeFieldWriteInput(
     type: requestedType as UniverMetaField['type'],
     // The PERSON field-write entry (POST /fields, PATCH /fields/:fieldId): a person can never set the human
     // write lock (human-write-lock.ts). PATCH re-applies the STORED lock afterwards (`carryHumanWriteLock`),
-    // so a person can never clear it either. Only plugin provisioning writes it.
-    property: stripHumanWriteLockKey(sanitizeFieldProperty(requestedType as UniverMetaField['type'], rawProperty)),
+    // so a person can never clear it either. Only plugin provisioning writes it. The manual-rows switch
+    // (stock-preparation-manual-rows.ts) follows the same rule: stripped here, the STORED value carried by PATCH.
+    // The pull-batch band marker (stock-preparation-pull-batch-band.ts, R-65) too: a person can never forge a band.
+    property: stripPullBatchBandMarker(stripManualRowPolicyKey(stripHumanWriteLockKey(sanitizeFieldProperty(requestedType as UniverMetaField['type'], rawProperty)))),
   }
 }
 
@@ -7706,7 +7809,7 @@ type AppliedRevertFact = { recordId: string; version: number; fieldIds: string[]
  * (derived values are NOT restored history — they are recomputed AFTER the source commit), then
  * source-sheet true-delta realtime (+ recomputed formula keys; the shared publisher strips patch values
  * before broadcast), subscriber notifications, and related-sheet PURE-INVALIDATION fan-out (fieldIds +
- * recordIds only, no recordPatches). Returns the Yjs record-id set to invalidate.
+ * recordIds only, no recordPatches). Returns the observed owners of the recomputed related records.
  */
 const runRecoveryPostCommitSideEffects = async (
   query: QueryFn,
@@ -7715,7 +7818,7 @@ const runRecoveryPostCommitSideEffects = async (
   appliedReverts: AppliedRevertFact[],
   linkInvalidations: ExactAnchorLinkInvalidation[],
   helpers: Pick<RecordWriteHelpers, 'applyLookupRollup' | 'computeDependentLookupRollupRecords' | 'recalculateFormulaFields' | 'loadLinkValuesByRecord'>,
-): Promise<{ yjsRecordIds: string[] }> => {
+): Promise<YjsRecordIncarnation[]> => {
   const formulaByRecord = new Map<string, Record<string, unknown>>()
   let relatedRecords: RelatedComputedRecord[] = []
   try {
@@ -7831,11 +7934,7 @@ const runRecoveryPostCommitSideEffects = async (
     console.warn('[univer-meta] recovery related-sheet invalidation publish failed (non-fatal):', err)
   }
 
-  const yjsRecordIds = [
-    ...appliedReverts.map((r) => r.recordId),
-    ...[...affectedRelatedBySheet.values()].flatMap((g) => g.recordIds),
-  ]
-  return { yjsRecordIds: [...new Set(yjsRecordIds)] }
+  return relatedRecords.flatMap(record => record.affectedFieldIds.length && record.owner ? [record.owner] : [])
 }
 
 /** Internal reservation admission uses canonical fresh authority; no capture route is exposed. */
@@ -7906,6 +8005,7 @@ export function createRecoveryArchiveDerivedProcessor(database: Pick<RecoveryArc
   const authorization = createRecoveryArchiveWorkerAuthorization()
   return async (work: RecoveryArchiveDerivedWork): Promise<boolean> => {
     let notifications: Array<{ sheetId: string; recordIds: string[]; fieldIds: string[] }> = []
+    let owners: YjsRecordIncarnation[] = []
     const completed = await runRecoveryArchiveDerivedTransaction(database.transaction, work, query =>
       bindRecoveryArchiveDerivedProcessor({
         query,
@@ -7927,7 +8027,10 @@ export function createRecoveryArchiveDerivedProcessor(database: Pick<RecoveryArc
           ...createRecoveryComputedHelpers(authority.access, true),
           loadLinkValuesByRecord, parseLinkFieldConfig, normalizeJson,
         }),
-        invalidate: async groups => { notifications = groups },
+        invalidate: async groups => {
+          notifications = groups
+          if (yjsInvalidator) owners = await readYjsRecordOwners(query, groups.flatMap(group => group.recordIds))
+        },
       })(work))
     if (completed) {
       for (const group of notifications) publishMultitableSheetRealtime({
@@ -7935,7 +8038,7 @@ export function createRecoveryArchiveDerivedProcessor(database: Pick<RecoveryArc
         recordIds: group.recordIds, fieldIds: group.fieldIds,
       })
       const ids = [...new Set(notifications.flatMap(group => group.recordIds))]
-      if (yjsInvalidator && ids.length) await yjsInvalidator(ids)
+      if (yjsInvalidator && ids.length) await yjsInvalidator(ids, owners)
     }
     return completed
   }
@@ -7953,7 +8056,8 @@ export function createRecoveryArchiveWorkerCallbacks(database: Pick<RecoveryArch
       const reverted = mutations.filter((m): m is Extract<ExactAnchorAppliedMutation, { kind: 'revert' }> => m.kind === 'revert')
       const deleted = mutations.filter(m => m.kind === 'delete').map(m => m.recordId)
       const invalidations = mutations.flatMap(m => m.linkInvalidations)
-      let yjsIds = [...mutations.map(m => m.recordId), ...invalidations.flatMap(i => i.recordIds)]
+      const owners = mutations.flatMap(mutation => mutation.yjsOwners ?? [])
+      const ids = new Set([...mutations.map(m => m.recordId), ...invalidations.flatMap(link => link.recordIds)])
       if (await authorization.recheckAuthority(database.query, identity)) {
         const authority = await resolveDatabaseRecoverySheetAuthority(database.query, identity.sheetId, identity.actorId)
         const side = await runRecoveryPostCommitSideEffects(
@@ -7962,7 +8066,10 @@ export function createRecoveryArchiveWorkerCallbacks(database: Pick<RecoveryArch
           invalidations,
           { ...createRecoveryComputedHelpers(authority.access), loadLinkValuesByRecord },
         )
-        yjsIds = [...yjsIds, ...side.yjsRecordIds]
+        for (const owner of side) {
+          owners.push(owner)
+          ids.add(owner.recordId)
+        }
       } else {
         // The write committed before revocation. Invalidate IDs without reading or computing values.
         for (const target of [{ sheetId: identity.sheetId, recordIds: reverted.map(m => m.recordId), fieldIds: [] as string[] }, ...invalidations]) {
@@ -7970,7 +8077,7 @@ export function createRecoveryArchiveWorkerCallbacks(database: Pick<RecoveryArch
         }
       }
       if (deleted.length) publishMultitableSheetRealtime({ spreadsheetId: identity.sheetId, actorId: identity.actorId, source: 'multitable', kind: 'record-deleted', recordIds: deleted })
-      if (yjsInvalidator && yjsIds.length) await yjsInvalidator([...new Set(yjsIds)])
+      if (yjsInvalidator && ids.size) await yjsInvalidator([...ids], owners)
     },
   }
   return { recheckAuthority: authorization.recheckAuthority, apply, processDerivedWork: createRecoveryArchiveDerivedProcessor(database) }
@@ -8309,6 +8416,282 @@ async function applyPermissionDeEscalation(query: TxnQuery, opts: { scope: Permi
   if (diff) await recordConfigRevision(query, { sheetId, entityType: 'permission', entityId, action: live && target ? 'update' : live ? 'delete' : 'create', before: diff.before, after: diff.after, changedKeys: diff.changedKeys, batchId: randomUUID(), actorId, source: 'restore', restoredFromId })
 }
 
+// ── 人工补充行 (manual supplementary rows; ADR adr-stock-prep-manual-rows-20261030 §3.2–§3.4, slice B2) ─────────
+//
+// Three session-only routes: POST /sheets/:sheetId/manual-rows (新增), POST /records/:recordId/manual-copy (复制为新行)
+// and PATCH /records/:recordId/manual-fields (修改 the six fillable columns and — ADR §12 — the parent pair). ADR §12
+// adds two session-only READS behind the parent picker: GET /sheets/:sheetId/manual-rows/parent-options and
+// GET /records/:recordId/manual-parent-dependents. The gate, the registry reads and the create extension live in
+// multitable/stock-preparation-manual-rows-gate.ts; these helpers are the route half.
+
+/** A field-level refusal of a manual-row route, mapped to its HTTP body by `sendManualRowWriteError`. */
+class ManualRowFieldRefusalError extends Error {
+  constructor(readonly kind: 'plm_system' | 'not_writable', readonly fieldIds: string[]) {
+    super(kind === 'plm_system' ? 'Field(s) written by the server on a manual row' : 'Field(s) not writable for this user')
+    this.name = 'ManualRowFieldRefusalError'
+  }
+}
+
+/**
+ * The tail of the per-subject field gate's 403 sentence: the forbidden ids the CALLER SUBMITTED, and nothing when the
+ * only forbidden column is the parent pair's other half, which the caller did not name (no existence oracle).
+ */
+function manualRowSubmittedIdSuffix(forbiddenFieldIds: readonly string[], submittedFieldIds: readonly string[]): string {
+  const named = forbiddenFieldIds.filter((fid) => submittedFieldIds.includes(fid))
+  return named.length > 0 ? `: ${named.join(', ')}` : ''
+}
+
+/**
+ * The field ids the per-subject WRITE gate of a manual-row route judges (ADR §12.3 rule P7): the submitted ids, and —
+ * when the request names 父组件图号 or 父组件名称 — BOTH pair columns, so an actor who may write only one of the two cannot
+ * change the pair at all (the answer is 403 whichever half they sent).
+ */
+function manualRowWriteGatedFieldIds(sheet: ManualRowsSheet, submittedFieldIds: readonly string[]): string[] {
+  const gated = new Set(submittedFieldIds)
+  if (namesManualRowParentPair(sheet.derived, submittedFieldIds)) {
+    gated.add(sheet.derived.parent.code)
+    gated.add(sheet.derived.parent.name)
+  }
+  return [...gated]
+}
+
+/**
+ * The layer-3 per-subject field-WRITE gate of the manual-row create (ADR §3.2 「逐人字段权限照常生效」), on the fields
+ * with the lock lifted from the eight lock-exempt columns ONLY (the six fillable ones and the parent pair). Before it,
+ * the closed-code refusal: a submitted column the server writes on a manual row (stamps, identity / RUN) or that keeps
+ * its PLM lock answers FIELD_READONLY_PLM_SYSTEM — for visible fields only, caller-submitted ids only (no existence
+ * oracle). Then the per-subject gate (`isFieldWriteForbidden`, the shared W1-3 predicate), over both pair columns when
+ * either is submitted (rule P7). Throws; writes nothing.
+ */
+function assertManualRowCreateFieldsWritable(
+  fields: UniverMetaField[],
+  sheet: ManualRowsSheet,
+  capabilities: MultitableCapabilities,
+  fieldScopeMap: Map<string, FieldPermissionScope>,
+  submittedFieldIds: string[],
+): void {
+  const lifted = liftManualRowExemptLocks(fields, sheet)
+  const liftedById = new Map(lifted.map((field) => [field.id, field]))
+  const manualCreateFieldPermissions = deriveFieldPermissions(filterVisiblePropertyFields(lifted), capabilities, {
+    allowCreateOnly: true,
+    fieldScopeMap,
+  })
+  const submitted = [...new Set(submittedFieldIds)]
+  const serverWrittenFieldIds = submitted.filter((fid) => manualCreateFieldPermissions[fid]?.visible === true
+    && (sheet.derived.neverWritten.has(fid) || isFieldHumanWriteLocked(liftedById.get(fid))))
+  if (serverWrittenFieldIds.length > 0) throw new ManualRowFieldRefusalError('plm_system', serverWrittenFieldIds)
+  const forbiddenWriteFieldIds = manualRowWriteGatedFieldIds(sheet, submitted).filter((fid) => isFieldWriteForbidden(manualCreateFieldPermissions[fid]))
+  if (forbiddenWriteFieldIds.length > 0) {
+    throw new ManualRowFieldRefusalError('not_writable', forbiddenWriteFieldIds.filter((fid) => submitted.includes(fid)))
+  }
+}
+
+/**
+ * ADR §12.6 / rule P7, for /context: may THIS actor write both parent columns through a manual-row route — as a
+ * create (canCreateRecord) or as an edit (canEditRecord)? The per-subject rule is the same in both; the lock is lifted
+ * from the eight exempt columns exactly as the routes lift it. Pure over what /context already loaded.
+ */
+function actorCanWriteManualRowParentPair(
+  fields: UniverMetaField[],
+  sheet: ManualRowsSheet,
+  capabilities: MultitableCapabilities,
+  fieldScopeMap: Map<string, FieldPermissionScope>,
+): boolean {
+  const lifted = filterVisiblePropertyFields(liftManualRowExemptLocks(fields, sheet))
+  const pair = [sheet.derived.parent.code, sheet.derived.parent.name]
+  const writable = (permissions: Record<string, MultitableFieldPermission>) => pair.every((fid) => !isFieldWriteForbidden(permissions[fid]))
+  return writable(deriveFieldPermissions(lifted, capabilities, { allowCreateOnly: true, fieldScopeMap }))
+    || writable(deriveFieldPermissions(lifted, capabilities, { hiddenFieldIds: [], fieldScopeMap }))
+}
+
+/**
+ * THE one RecordService.createRecord call of the two manual-row create routes (GW7 census: one site). Gate (§3.2
+ * conditions 2–6 on the loaded fields), field gate, then the create with the actor's OWN capabilities and a minted
+ * manual-row extension (conditions 3, 4, 6 run again inside the create transaction), then the create echo through the
+ * layer-2 ∧ layer-3 read mask, as POST /records does.
+ */
+async function createManualSupplementRow(
+  req: Request,
+  pool: ReturnType<typeof poolManager.get>,
+  input: {
+    sheetId: string
+    access: ResolvedRequestAccess
+    capabilities: MultitableCapabilities
+    data: Record<string, unknown>
+    origin: ManualRowCreateOrigin
+    fields?: UniverMetaField[]
+    sheet?: ManualRowsSheet
+    fieldScopeMap?: Map<string, FieldPermissionScope>
+  },
+): Promise<{ id: string; version: number; data: Record<string, unknown> }> {
+  const query = pool.query.bind(pool)
+  const fields = input.fields ?? await loadFieldsForSheet(query, input.sheetId)
+  const submittedFieldIds = Object.keys(input.data)
+  // The gate sees the submitted ids: a create that names the parent pair also needs the pair's two columns present and
+  // locked (ADR §12.3) — `lock_missing` / `contract_mismatch` otherwise, before any write. (The copy route resolved its
+  // sheet before it built the payload, and carries the pair only on a sheet that passes that same condition.)
+  const sheet = input.sheet
+    ?? assertManualRowsAllowed(await loadManualRowsVerdict(query, input.sheetId, fields, 'create', stockPrepProjectSheetsEnabledForManualRows(), submittedFieldIds))
+  const fieldScopeMap = input.fieldScopeMap ?? await loadFieldPermissionScopeMap(query, input.sheetId, input.access.userId)
+  assertManualRowCreateFieldsWritable(fields, sheet, input.capabilities, fieldScopeMap, submittedFieldIds)
+  // Rules P3 – P5 on the submitted pair (400 / 422), after the 403s; the create transaction checks them again.
+  assertManualRowParentPairForCreate(sheet, input.data)
+
+  const recordService = new RecordService(pool, eventBus)
+  // A-min-create (#2255): the new row's same-record formula-over-lookup, as on POST /records.
+  recordService.setFormulaRecalcHook((q, sid, ids) => recalcNewRecordFormulas(req, q, sid, ids))
+  const result = await recordService.createRecord({
+    sheetId: input.sheetId,
+    capabilities: input.capabilities,
+    actorId: getRequestActorId(req),
+    data: input.data,
+    manualRow: mintManualRowCreateExtension(sheet, input.origin),
+  })
+
+  // Create echo — the layer-2 ∧ layer-3 READ mask of POST /records (F4), over the same fields.
+  const visiblePropertyFields = filterVisiblePropertyFields(fields)
+  const echoFieldPermissions = deriveFieldPermissions(visiblePropertyFields, input.capabilities, { hiddenFieldIds: [], fieldScopeMap })
+  const allowedFieldIds = await maskStoredRecordFieldIds(
+    req,
+    query,
+    input.sheetId,
+    visiblePropertyFields,
+    new Set(visiblePropertyFields.filter((field) => echoFieldPermissions[field.id]?.visible !== false).map((field) => field.id)),
+  )
+  return { id: result.recordId, version: result.version, data: filterRecordDataByFieldIds(result.data, allowedFieldIds) }
+}
+
+/**
+ * 「复制为新行」's payload (ADR §3.3): the whitelist (`manualRowCopyRule`) and, for every copied column, READ on the
+ * source column (layer-2 ∧ layer-3 visibility, formula taint through the read chokepoint) AND the create-time WRITE bit
+ * with the lock lifted from the eight lock-exempt columns only. 进度与回复, identity / RUN and the stamps are never
+ * copied; the server stamps the new row's own 项目号, key and 有效. Forward-link values come from meta_links (the
+ * duplicate route's overlay). An empty source cell is not copied.
+ *
+ * THE PARENT PAIR (ADR §12.5, owner ruling OQ-P1 「带上」) is not decided column by column: the source row's 父组件图号 and
+ * 父组件名称 are carried TOGETHER when the pair may be written on this sheet, the actor can read and write BOTH columns
+ * and the pair satisfies P4 and — against the new row's own 图号 — P5; otherwise NEITHER is carried and the copy still
+ * succeeds (`manualRowCopyParentPair`).
+ */
+async function buildManualRowCopyData(
+  req: Request,
+  query: QueryFn,
+  input: {
+    sheetId: string
+    recordId: string
+    sourceData: Record<string, unknown>
+    fields: UniverMetaField[]
+    sheet: ManualRowsSheet
+    capabilities: MultitableCapabilities
+    fieldScopeMap: Map<string, FieldPermissionScope>
+  },
+): Promise<Record<string, unknown>> {
+  const visible = filterVisiblePropertyFields(liftManualRowExemptLocks(input.fields, input.sheet))
+  const readPermissions = deriveFieldPermissions(visible, input.capabilities, { hiddenFieldIds: [], fieldScopeMap: input.fieldScopeMap })
+  const copyWritePermissions = deriveFieldPermissions(visible, input.capabilities, { allowCreateOnly: true, fieldScopeMap: input.fieldScopeMap })
+  const readableFieldIds = await maskStoredRecordFieldIds(
+    req,
+    query,
+    input.sheetId,
+    visible,
+    new Set(visible.filter((field) => readPermissions[field.id]?.visible !== false).map((field) => field.id)),
+  )
+  const sourceData: Record<string, unknown> = { ...input.sourceData }
+  const relationalLinkFields = input.fields
+    .map((field) => (field.type === 'link' ? { fieldId: field.id, cfg: parseLinkFieldConfig(field.property) } : null))
+    .filter((value): value is RelationalLinkField => !!value && !!value.cfg)
+  if (relationalLinkFields.length > 0) {
+    const linkValuesByRecord = await loadLinkValuesByRecord(query, [input.recordId], relationalLinkFields)
+    for (const { fieldId } of relationalLinkFields) sourceData[fieldId] = linkValuesByRecord.get(input.recordId)?.get(fieldId) ?? []
+  }
+  const copyData: Record<string, unknown> = {}
+  for (const field of visible) {
+    // 'pair' (the two parent columns) is decided below for both columns at once; 'never' is never copied.
+    if (manualRowCopyRule(field, input.sheet) !== 'read_write') continue
+    if (!readableFieldIds.has(field.id) || isFieldWriteForbidden(copyWritePermissions[field.id])) continue
+    const value = sourceData[field.id]
+    if (value === null || value === undefined) continue
+    copyData[field.id] = value
+  }
+  // The parent pair: both columns or neither. `input.fields` (not the lock-lifted copies) answers whether the pair's
+  // columns carry their lock; the copy's own 图号 is what the loop above decided to write.
+  Object.assign(copyData, manualRowCopyParentPair({
+    fields: input.fields,
+    sheet: input.sheet,
+    sourceData,
+    copyComponentCode: copyData[input.sheet.derived.componentCode],
+    canRead: (fieldId) => readableFieldIds.has(fieldId),
+    canWrite: (fieldId) => !isFieldWriteForbidden(copyWritePermissions[fieldId]),
+  }))
+  return copyData
+}
+
+/**
+ * What the two parent-picker reads may see for THIS actor (ADR §12.6): the readable field ids — layer-2 ∧ layer-3
+ * (`computeAllowedFieldIds`) through the stored-data chokepoint (`maskStoredRecordFieldIds`), the set every stored-record
+ * read masks with — and the record ids the row policy denies the actor (`loadDeniedRecordIds`, only when the sheet's
+ * row-level read flag is on and the actor is not an admin: the list / count read surfaces' own rule).
+ */
+async function loadManualRowParentReadScope(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
+  fields: UniverMetaField[],
+  access: ResolvedRequestAccess,
+  capabilities: MultitableCapabilities,
+): Promise<{ readableFieldIds: Set<string>; deniedRecordIds: string[] }> {
+  const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId)
+  const readableFieldIds = await maskStoredRecordFieldIds(req, query, sheetId, fields, computeAllowedFieldIds(fields, capabilities, fieldScopeMap))
+  const deniedRecordIds = !access.isAdminRole && (await loadRowLevelReadDenyEnabled(query, sheetId))
+    ? [...await loadDeniedRecordIds(query, sheetId, access.userId)]
+    : []
+  return { readableFieldIds, deniedRecordIds }
+}
+
+/** The manual-row routes' refusal mapping (null = not one of theirs; the route answers 500). */
+function sendManualRowWriteError(res: Response, err: unknown): Response | null {
+  if (err instanceof StockPrepManualRowsRefusedError) return res.status(err.status).json(err.body())
+  // ADR §12.3 rules P3 – P5 on the parent pair: 400 (a half pair, a value that is not text) or 422 (a name without a
+  // 图号, the row as its own parent). Also thrown from inside the create / edit transaction, which it rolls back.
+  if (err instanceof StockPrepManualRowParentRefusedError) return res.status(err.status).json(err.body())
+  if (err instanceof ManualRowFieldRefusalError) {
+    return err.kind === 'plm_system'
+      ? res.status(403).json(humanWriteLockRefusalBody(err.fieldIds))
+      : sendForbidden(res, `Field(s) not writable for this user${manualRowSubmittedIdSuffix(err.fieldIds, err.fieldIds)}`)
+  }
+  if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
+  const writerFenceResponse = sendWriterFenceConflict(res, err)
+  if (writerFenceResponse) return writerFenceResponse
+  if (isRecordCreateValidationError(err)) {
+    return res.status(422).json({
+      ok: false,
+      error: { code: 'VALIDATION_ERROR', message: 'Record validation failed', fieldErrors: normalizeRecordCreateFieldErrors(err.fieldErrors) },
+    })
+  }
+  if (err instanceof RecordServiceFieldForbiddenError || err instanceof ServiceFieldForbiddenError) {
+    return res.status(403).json({ ok: false, error: { code: err.code, message: err.message } })
+  }
+  if (err instanceof RecordServiceVersionConflictError || err instanceof ServiceVersionConflictError) {
+    return res.status(409).json({ ok: false, error: { code: 'VERSION_CONFLICT', message: err.message, serverVersion: err.serverVersion } })
+  }
+  if (err instanceof RecordServiceValidationError || err instanceof ServiceValidationError) {
+    return res.status(400).json({ ok: false, error: { code: err.code || 'VALIDATION_ERROR', message: err.message } })
+  }
+  if (err instanceof ValidationError) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
+  if (err instanceof RecordServiceNotFoundError || err instanceof ServiceNotFoundError || err instanceof NotFoundError) {
+    return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
+  }
+  if (err instanceof RecordServicePermissionError || err instanceof PermissionError) return sendForbidden(res, err.message)
+  const hint = getDbNotReadyMessage(err)
+  if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
+  return null
+}
+
+/** The manual-row routes accept session requests only (ADR §3.2); an `mst_` token never reaches them. */
+function sendManualRowsSessionOnly(res: Response): Response {
+  return res.status(401).json({ ok: false, error: { code: 'SESSION_REQUIRED', message: 'This route accepts session requests only' } })
+}
+
 export interface UniverMetaRouterOptions {
   readonly recoveryArchiveRuntime?: RecoveryArchivePreviewRuntime
   readonly recoveryArchiveDatabaseRuntime?: RecoveryArchiveRouterDatabaseRuntime
@@ -8345,34 +8728,66 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      const result = await pool.query(
-        `SELECT id, name, icon, color, owner_id, workspace_id
-         FROM meta_bases
-         WHERE deleted_at IS NULL
-         ORDER BY created_at ASC
-         LIMIT 200`,
-      )
-      const visibleSheetRows = filterVisibleSheetRows((
-        await pool.query(
-          `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind FROM meta_sheets WHERE deleted_at IS NULL ORDER BY created_at ASC LIMIT 200`,
+      const userId = access.userId
+      const counts = req.query.includeRecordCounts === 'true'
+      const list = async (query: QueryFn) => {
+        const result = await query(
+          `SELECT id, name, icon, color, owner_id, workspace_id, created_at,
+             (SELECT name FROM users WHERE users.id = meta_bases.created_by) AS creator_name
+           FROM meta_bases
+           WHERE deleted_at IS NULL
+           ORDER BY created_at ASC
+           LIMIT 200`,
         )
-      ).rows as any[])
-      const readableSheetRows = await filterReadableSheetRowsForAccess(
-        pool.query.bind(pool),
-        visibleSheetRows.map((row: any) => ({
-          id: String(row.id),
-          base_id: typeof row.base_id === 'string' ? row.base_id : null,
-        })),
-        access,
-      )
-      const readableBaseIds = new Set(
-        readableSheetRows
-          .map((row) => row.base_id)
-          .filter((baseId): baseId is string => typeof baseId === 'string' && baseId.length > 0),
-      )
-      const bases = result.rows
-        .filter((row: any) => readableBaseIds.has(String(row.id)))
-        .map((row: any) => serializeBaseRow(row))
+        const visibleSheetRows = filterVisibleSheetRows((
+          await query(
+            `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
+               (to_jsonb(meta_sheets) ->> 'row_level_read_permissions_enabled')::boolean AS row_level_read_permissions_enabled
+             FROM meta_sheets WHERE deleted_at IS NULL AND base_id = ANY($1::text[])`,
+            [result.rows.map((row: any) => row.id)],
+          )
+        ).rows as any[])
+        const readableSheetRows = await filterReadableSheetRowsForAccess(
+          query,
+          visibleSheetRows.map((row: any) => ({
+            id: String(row.id),
+            denyEnabled: row.row_level_read_permissions_enabled === true || row.base_id === APPROVAL_PROJECTION_BASE_ID,
+            base_id: typeof row.base_id === 'string' ? row.base_id : null,
+          })),
+          access,
+        )
+        const readableBaseIds = new Set(
+          readableSheetRows
+            .map((row) => row.base_id)
+            .filter((baseId): baseId is string => typeof baseId === 'string' && baseId.length > 0),
+        )
+        const totals = new Map<string, number>()
+        if (counts && readableSheetRows.length) {
+          const denied = new Set<string>()
+          for (const sheet of readableSheetRows) {
+            if (!access.isAdminRole && sheet.denyEnabled) {
+              for (const id of await loadDeniedRecordIds(query, sheet.id, userId)) denied.add(id)
+            }
+          }
+          const records = await query(
+            `SELECT sheet_id, count(*) AS total FROM meta_records
+             WHERE sheet_id = ANY($1::text[]) AND NOT (id = ANY($2::text[])) GROUP BY sheet_id`,
+            [readableSheetRows.map(sheet => sheet.id), [...denied]],
+          )
+          const perSheet = new Map(records.rows.map((row: any) => [String(row.sheet_id), Number(row.total)]))
+          for (const sheet of readableSheetRows) {
+            if (sheet.base_id) totals.set(sheet.base_id, (totals.get(sheet.base_id) ?? 0) + (perSheet.get(sheet.id) ?? 0))
+          }
+        }
+        return result.rows
+          .filter((row: any) => readableBaseIds.has(String(row.id)))
+          .map((row: any) => ({ ...serializeBaseRow(row), createdAt: row.created_at, creatorName: row.creator_name,
+            ...(counts ? { recordCount: totals.get(String(row.id)) ?? 0 } : {}) }))
+      }
+      const bases = counts ? await pool.transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        return list(query)
+      }) : await list(pool.query.bind(pool))
       return res.json({ ok: true, data: { bases } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -8514,8 +8929,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const insert = await pool.query(
-        `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING id, name, icon, color, owner_id, workspace_id`,
         [
           baseId,
@@ -8524,6 +8939,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           parsed.data.color ?? null,
           ownerId,
           parsed.data.workspaceId ?? null,
+          req.user?.id?.toString() ?? null,
         ],
       )
       return res.status(201).json({ ok: true, data: { base: serializeBaseRow((insert as any).rows[0]) } })
@@ -8927,6 +9343,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         template: resolvedTemplate,
         baseName: parsed.data.baseName,
         ownerId: access.userId,
+        createdBy: access.userId,
         workspaceId: parsed.data.workspaceId ?? null,
         idGenerator: (prefix) => buildId(prefix).slice(0, 50),
       })
@@ -9523,6 +9940,53 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           canCopySheet = false
         }
       }
+      // 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.7): on a P_reg sheet (registered project sheet with a
+      // plugin registry row), for an actor who can create, edit or delete records, the manual-row block — its state
+      // (allowed / disabled / unavailable + reason), the six fillable column ids and the create's required ids. Every
+      // other sheet and actor gets no key (the body is byte-identical); a sheet without the exact stanza issues no
+      // statement. Never 500s the load: a registry that cannot be read is `unavailable/registry_unreadable` (fail
+      // closed — the web hides its generic create entries); a thrown lookup fails closed the same way.
+      // ADR §12.6: the block also names the parent pair (`parentFieldIds`) — only where a manual-row route accepts the
+      // pair on this sheet, and only to an actor who may write BOTH columns (rule P7; `fieldScopeMap` above is this
+      // actor's). No extra statement; the two ids never join `editableFieldIds`. Beside the pair, and never without
+      // it, the id of the row's own 图号 column (`componentCodeFieldId`) when this actor may read that column
+      // (`allowedFieldIds` above, the layer-2 ∧ layer-3 read set): the web's self-parent pre-check compares with it.
+      let manualRowsBlock: ManualRowsContextBlock | null = null
+      if (effectiveSheetId && (capabilities.canCreateRecord === true || capabilities.canEditRecord === true || capabilities.canDeleteRecord === true)) {
+        try {
+          manualRowsBlock = await resolveManualRowsContextBlock(
+            pool.query.bind(pool),
+            effectiveSheetId,
+            activeFields,
+            undefined, // the deployment switch is read from the process environment, as before
+            (manualSheet) => actorCanWriteManualRowParentPair(activeFields, manualSheet, capabilities, fieldScopeMap),
+            (fieldId) => allowedFieldIds.has(fieldId),
+          )
+        } catch (err) {
+          console.error(
+            '[univer-meta] load context: manual-rows probe failed; failing closed to unavailable',
+            { reason: 'manual_rows_probe_failed', ...describeLivenessLookupError(err) },
+          )
+          manualRowsBlock = { state: 'unavailable', reason: 'registry_unreadable', editableFieldIds: [], requiredFieldIds: [], dialogFieldIds: [] }
+        }
+      }
+      // 备料 「查看子件」 / 「查看所有使用位置」 (owner question 2026-11-07): on a stock-preparation main-template sheet,
+      // the physical ids of the five columns the drawer's two viewer-only filters use — for EVERY reader (these are
+      // read-only buttons), and only when each column exists with the plugin's stanza and this actor may read it
+      // (multitable/stock-preparation-bom-relations-context.ts). Every other sheet gets no key and issues no extra
+      // query (the stanza pre-check is in memory). A thrown registry read fails closed to no block, values-free log.
+      let bomRelationsBlock: BomRelationsContextBlock | null = null
+      if (effectiveSheetId && capabilities.canRead === true && fieldsCarryExactStockPreparationStanza(activeFields)) {
+        try {
+          bomRelationsBlock = await resolveBomRelationsContextBlock(pool.query.bind(pool), effectiveSheetId, activeFields, allowedFieldIds)
+        } catch (err) {
+          console.error(
+            '[univer-meta] load context: bom-relations probe failed; failing closed to no block',
+            { reason: 'bom_relations_probe_failed', ...describeLivenessLookupError(err) },
+          )
+          bomRelationsBlock = null
+        }
+      }
       // Customer feedback 2026-10-27: the duplicate route refuses a sheet whose rows the stock-preparation
       // plugin maintains (multitable/record-duplicate-guard.ts); tell the web so the drawer's duplicate entry is
       // shown disabled with the reason. Only for an actor who could otherwise create. The namespace half runs
@@ -9617,6 +10081,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             canDeleteSheet,
             // Copy-sheet S1 (ADR §3 / CS-5 / CS-3): shows the「复制数据表」entries; POST …/copy re-gates.
             canCopySheet,
+            // 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.7): sent ONLY on a P_reg sheet to an actor who can
+            // create, edit or delete (see `manualRowsBlock` above); the manual-row routes re-gate on their own.
+            ...(manualRowsBlock ? { stockPreparationManualRows: manualRowsBlock } : {}),
+            // 备料 「查看子件」 / 「查看所有使用位置」: sent ONLY on a stock-preparation main-template sheet (see
+            // `bomRelationsBlock` above). Field ids only; the buttons narrow GET /view with `viewerFilter`, never a write.
+            ...(bomRelationsBlock ? { stockPreparationBomRelations: bomRelationsBlock } : {}),
             // Customer feedback 2026-10-27: sent ONLY when true (see `recordDuplicateBlocked` above); the
             // duplicate route answers 409 RECORD_DUPLICATE_REFUSED_PLUGIN_MAINTAINED_SHEET on its own.
             ...(recordDuplicateBlocked ? { recordDuplicateBlocked: true } : {}),
@@ -10017,6 +10487,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // and without seeing the pre-delete row version, and wrote grants onto a dead sheet. The throw
         // rolls back before the DELETE/INSERT below; the outer catch answers the gate's own 404 body.
         await assertSheetLiveForUpdate(query, sheetId)
+        // D21 (Y5a): the sheet permission version row, write-locked before the grant rows change.
+        await bumpSheetPermissionVersions(query, [sheetId])
         const configBatchId = randomUUID()
         const beforeResult = await query(
           `SELECT perm_code FROM spreadsheet_permissions
@@ -10151,6 +10623,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // first, so the UPDATE below cannot land on a sheet that is dead at write time. Taken AFTER
         // the fence, so the lock order (fence → sheet row) is the one every fenced writer uses.
         await assertSheetLiveForUpdate(query, sheetId)
+        // D21 (Y5a): row-level read-deny is check-4 configuration; bump the sheet version row first.
+        await bumpSheetPermissionVersions(query, [sheetId])
         const beforeResult = await query('SELECT row_level_read_permissions_enabled AS enabled FROM meta_sheets WHERE id = $1', [sheetId])
         const before = {
           rowLevelReadPermissionsEnabled: ((beforeResult as any).rows?.[0] as { enabled?: boolean } | undefined)?.enabled === true,
@@ -10244,6 +10718,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // which carries no `deleted_at` predicate of its own and would otherwise overwrite the
         // read-deny rules of a sheet soft-deleted inside the window.
         await assertSheetLiveForUpdate(query, sheetId)
+        // D21 (Y5a): conditional-read rules are check-4 configuration; bump the sheet version row first.
+        await bumpSheetPermissionVersions(query, [sheetId])
         const beforeResult = await query('SELECT conditional_read_rules AS rules FROM meta_sheets WHERE id = $1', [sheetId])
         const before = {
           conditionalReadRules: parseConditionalRules(((beforeResult as any).rows?.[0] as { rules?: unknown } | undefined)?.rules).rules,
@@ -10680,6 +11156,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // pre-transaction gate read liveness on the pool; a soft delete committing between that read and
         // this lock leaves the lock free, so `field_permissions` writes would land on a dead sheet.
         await assertSheetLiveForUpdate(query, sheetId)
+        // D21 (Y5a): the sheet permission version row, write-locked before the field grants change.
+        await bumpSheetPermissionVersions(query, [sheetId])
         const configBatchId = randomUUID()
         const beforeResult = await query(
           `SELECT visible, read_only
@@ -11812,6 +12290,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             if (revertWritesFieldTypeOrProperty(rev) && (await isFieldRetypeConversionRevision(query as unknown as FieldRetypeConvertQuery, String(rev.id)))) {
               return fieldRetypeConversionRestoreRefusal()
             }
+            // D21 field-row writer rule (authz-version-protocol.ts): this branch always writes the property, and it locks
+            // the field row and then every cell of the field FOR UPDATE before that write. The sheet version row is taken
+            // first: an admission holds it FOR SHARE and then wants the bound record FOR SHARE, so the trigger-only order
+            // (field row → cells → version row) was a cycle with it.
+            if (configRevertCanTripFieldVisibility(rev)) await bumpSheetPermissionVersions(query, [sheetId])
             const fieldRow = await loadLossyRetypeFieldRow(query, rev.entity_id, true)
             if (!fieldRow) return { status: 409, code: 'ENTITY_GONE', message: 'The field no longer exists; cannot restore.' }
             if (fieldRow.sheetId !== sheetId) return { status: 400, code: 'INVALID_REVISION', message: 'field revision entity does not belong to this sheet.' }
@@ -11890,7 +12373,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (revertWritesFieldTypeOrProperty(rev) && (await isFieldRetypeConversionRevision(query as unknown as FieldRetypeConvertQuery, String(rev.id)))) {
           return fieldRetypeConversionRestoreRefusal()
         }
-        const snapshot = await loadEntityConfigSnapshot(query, rev)
+        // D21 field-row writer rule (authz-version-protocol.ts): a revert that writes the field property can trip the
+        // meta_fields visibility trigger, so the sheet version row is taken HERE, before the snapshot's field-row lock
+        // below — never by the trigger after it (configRevertCanTripFieldVisibility).
+        if (configRevertCanTripFieldVisibility(rev)) await bumpSheetPermissionVersions(query, [sheetId])
+        // A field snapshot is read under the row lock (FOR NO KEY UPDATE) and held until commit: the identity/drift
+        // checks below compare it, and applyConfigRevert writes over it, so a field write committed in between would be
+        // overwritten without CONFIG_DRIFT. Fence → (sheet version row) → this one row → UPDATE → revision: no wait on
+        // another field row.
+        const snapshot = await loadEntityConfigSnapshot(query, rev, { lockField: true })
         if (!snapshot) return { status: 409, code: 'ENTITY_GONE', message: 'The config entity no longer exists; cannot restore.' }
         const preview = computeRevertPreview(rev, snapshot)
         // T9-W-L4/D5: REQUIRE + verify the server-minted preview identity. It binds revision/entity/actor, and its
@@ -13175,10 +13666,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   }
 
   /** Post-commit only. `context` labels the log line (recovery keeps its original wording). */
-  const bestEffortYjsInvalidate = async (recordIds: string[], context = 'recovery') => {
-    if (!yjsInvalidator || recordIds.length === 0) return
+  const bestEffortYjsInvalidate = async (owners: YjsRecordIncarnation[], context = 'recovery') => {
+    if (!yjsInvalidator || owners.length === 0) return
     try {
-      await yjsInvalidator(recordIds)
+      await yjsInvalidator([...new Set(owners.map(owner => owner.recordId))], owners)
     } catch (err) {
       console.warn(`[univer-meta] yjs invalidation after ${context} failed (non-fatal):`, err)
     }
@@ -13214,6 +13705,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   ) => {
     const appliedReverts: AppliedRevertFact[] = []
     const appliedDeleteIds: string[] = []
+    const owners: YjsRecordIncarnation[] = []
     const appliedLinkInvalidations: ExactAnchorLinkInvalidation[] = []
     const updatedEventPayloads: Array<Record<string, unknown> & { _eventId: string }> = []
     const deletedEventPayloads: Array<Record<string, unknown> & { _eventId: string }> = []
@@ -13222,6 +13714,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       query: QueryFn,
       mutation: ExactAnchorAppliedMutation,
     ): Promise<void> => {
+      owners.push(...(mutation.yjsOwners ?? []))
       appliedLinkInvalidations.push(...mutation.linkInvalidations)
       const { payload } = await enqueueRecoveryMutationEvent(query, sheetId, actorId, mutation)
       if (mutation.kind === 'revert') {
@@ -13264,7 +13757,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             emitRecordEventIfLegacy(eventBus, 'multitable.record.deleted', payload)
           }
         }
-        await bestEffortYjsInvalidate([...new Set([...side.yjsRecordIds, ...appliedDeleteIds])])
+        await bestEffortYjsInvalidate([...owners, ...side])
         void bestEffortPruneRecoveryBurns(database.transaction)
       } catch (error) {
         console.warn('[univer-meta] exact-anchor recovery post-commit side effects failed (non-fatal):', error)
@@ -13902,6 +14395,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           baseId: '',
           sheetId,
         })
+        // D21 (Y5a): the sheet permission version row — AFTER the shared authority locks (phase 2 is
+        // `meta_sheets FOR SHARE`; every sheet-layer writer takes its meta_sheets row lock BEFORE the
+        // version row, so this route cannot cycle with a grant route that locks meta_sheets FOR
+        // UPDATE first) and BEFORE phase 5's exclusive locks (`record_permissions` / `meta_records`
+        // FOR UPDATE): an admission holds the version row FOR SHARE and then the bound record FOR
+        // SHARE, so taking the version row after the record would form a cycle with it.
+        await bumpSheetPermissionVersions(query, [sheetId])
         await acquireRecordLinkRowAuthLockOnQuery(query, sheetId, recordId)
 
         // ORDER (#5839): AUTHORITY FIRST, then existence. The sheet-row probe used to sit here, ahead
@@ -14015,6 +14515,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           baseId: '',
           sheetId,
         })
+        // D21 (Y5a): sheet permission version row after the shared phases 1–4 and before phase 5's
+        // exclusive record locks (same reason as PUT above).
+        await bumpSheetPermissionVersions(query, [sheetId])
         await acquireRecordLinkRowAuthLockOnQuery(query, sheetId, recordId)
 
         // ORDER (#5839): same as PUT — authority first, then existence. The pre-403 sheet-row probe
@@ -14397,7 +14900,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // re-sync rewrote, so a persisted Y.Doc cannot re-serve their old Email / Avatar / Name. Nothing on
       // first provisioning (inserts only) or on a re-sync that rewrote nothing; a failure is logged, never
       // fails the request (same contract as the record post-commit hook).
-      await bestEffortYjsInvalidate(preset.rewrittenRecordIds, 'people-sheet sync')
+      await bestEffortYjsInvalidate(preset.rewrittenOwners, 'people-sheet sync')
 
       return res.json({ ok: true, data: { targetSheet: preset.sheet, fieldProperty: preset.fieldProperty } })
     } catch (err) {
@@ -14505,17 +15008,25 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // for BOTH the pre-commit cap check and the post-commit chunked recompute (B3) so the
       // response counts are internally consistent (no re-query drift between the two).
       let bulkRecomputeRecordIds: string[] | null = null
-      const updated = await pool.transaction(async ({ query }) => {
+      // Lost-update guard (multitable/field-row-write-guard.ts): the UPDATE below writes every column from the read
+      // just below, so the row is re-read under the row lock right before it and compared. A concurrent change of
+      // name, type or property rolls the attempt back and the whole transaction runs once more on fresh data
+      // (validation included); a second conflict answers 409 FIELD_CHANGED_CONCURRENTLY.
+      const updated = await withFieldRowRecheckRetry(() => pool.transaction(async ({ query }) => {
+        // Per-attempt state: a rolled-back attempt must not leak its recompute snapshot into the next one.
+        sheetId = ''
+        bulkRecomputeRecordIds = null
         // Fence before re-reading the field: recovery hashes and applies against one schema
         // generation, while field retype/property/order writes serialize outside that window.
         await fenceWriterEntry(query, preflightSheetId)
-        const existing = await query(
-          'SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1',
-          [fieldId],
-        )
+        // Unlocked on purpose: locking here would hold the row through validation and the sibling shift below, and the
+        // web client's shared column drag (one PATCH per field, all at once) would deadlock on it.
+        const existing = await query(PATCH_FIELD_READ_SQL, [fieldId])
         if ((existing as any).rows.length === 0) throw new NotFoundError(`Field not found: ${fieldId}`)
 
         const row = (existing as any).rows[0]
+        // What this attempt validates, deep-copied before any validation code can touch it (compared under the lock).
+        const validated = snapshotFieldRowForRecheck(row)
         sheetId = String(row.sheet_id)
         const currentOrder = Number(row.order ?? 0)
         const currentType = mapFieldType(String(row.type))
@@ -14530,8 +15041,22 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           typeof parsed.data.property !== 'undefined' ? parsed.data.property : row.property,
         )
         // Human write lock: the STORED value wins over the body, whatever the body said (set, cleared,
-        // changed or omitted). No administrator override — only plugin provisioning changes it.
-        const nextProperty = carryHumanWriteLock(row.property, normalizedNextProperty)
+        // changed or omitted). No administrator override — only plugin provisioning changes it. The manual-rows
+        // switch is carried the same way (ADR adr-stock-prep-manual-rows-20261030 §4: only the plugin's switch route
+        // writes it).
+        // The pull-batch band marker likewise (R-65): a body without it can never drop it, a body with it never sets it.
+        const nextProperty = carryPullBatchBandMarker(row.property, carryManualRowPolicy(row.property, carryHumanWriteLock(row.property, normalizedNextProperty)))
+        // D21 field-row writer rule (authz-version-protocol.ts): when this write can trip the meta_fields visibility
+        // trigger — the trigger's own test, on the property this attempt validates against vs the one it will write —
+        // the sheet version row is taken HERE: after the fence, before the sibling order shift and the locked re-read
+        // below (the first field-row locks of this transaction), never by the trigger after them. Exact for the attempt
+        // that writes: the locked re-read must equal `validated` or the attempt retries on fresh data, and
+        // `writeProperty` differs from `nextProperty` only in the human write lock, manual-rows and pull-batch band keys. A PATCH that
+        // cannot trip it (order, name, options) takes no version row, so the shared column drag never queues on it.
+        // The bump goes BEHIND the sheet row (meta_sheets FOR KEY SHARE first): a conversion to autoNumber inserts the
+        // auto-number sequence row below, an FK child of meta_sheets, and that implicit KEY SHARE taken after the version
+        // row would wait on a grant route holding meta_sheets FOR UPDATE that wants the version row next (40P01).
+        if (fieldVisibilityTriggerWouldFire(validated.property, nextProperty)) await bumpSheetPermissionVersionBehindSheetRow(query, sheetId)
         const desiredOrder = parsed.data.order
         const configBatchId = randomUUID() // T9-R1: one batchId per request — the updated field + any shifted fields share it
 
@@ -14708,14 +15233,26 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
         }
 
-        const nextOrder = typeof desiredOrder === 'number' ? desiredOrder : currentOrder
+        // Lost-update guard: the locked re-read, one statement before the UPDATE. It sits after the sibling shift, so
+        // the row is first locked where the UPDATE used to lock it (no new lock-order edge); FOR NO KEY UPDATE is the
+        // lock the UPDATE itself takes, so FK child inserts (links, attachments, auto-number) are never blocked by it.
+        const lockedRes = await query(PATCH_FIELD_LOCKED_REREAD_SQL, [fieldId])
+        const locked = (lockedRes as any).rows?.[0]
+        if (!locked) throw new NotFoundError(`Field not found: ${fieldId}`)
+        if (fieldRowChangedSince(validated, locked)) throw new FieldChangedConcurrentlyError()
+        // Equal to `nextProperty` after the compare; carried from the locked row so the stored lock and switch can never
+        // be dropped by a stale read even if the compare were weakened.
+        const writeProperty = carryPullBatchBandMarker(locked.property, carryManualRowPolicy(locked.property, carryHumanWriteLock(locked.property, nextProperty)))
+        // `order` is not compared (a sibling's shift moves this row during a shared drag): a PATCH without `order`
+        // keeps the row's CURRENT order instead of writing back the one it read.
+        const nextOrder = typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0)
 
         const update = await query(
           `UPDATE meta_fields
            SET name = $2, type = $3, property = $4::jsonb, "order" = $5, updated_at = now()
            WHERE id = $1
            RETURNING id, name, type, property, "order"`,
-          [fieldId, nextName, nextType, JSON.stringify(nextProperty), nextOrder],
+          [fieldId, nextName, nextType, JSON.stringify(writeProperty), nextOrder],
         )
         const updatedRow = (update as any).rows?.[0]
         if (!updatedRow) throw new Error('Update returned no rows')
@@ -14737,8 +15274,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
 
         // T9-R1: record the field update — only the CHANGED config keys; a no-op (nothing changed) records nothing.
+        // `before` is the LOCKED row: a sibling's shift that moved this row between the two reads is already recorded
+        // by recordFieldOrderShifts and is not this PATCH's change (reverting it must not restore the stale order).
         const updateDiff = fieldUpdateDiff(
-          { name: String(row.name), type: String(row.type), property: row.property, order: Number(row.order) },
+          { name: String(locked.name), type: String(locked.type), property: locked.property, order: Number(locked.order) },
           { name: String(updatedRow.name), type: String(updatedRow.type), property: updatedRow.property, order: Number(updatedRow.order) },
         )
         if (updateDiff) {
@@ -14750,7 +15289,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
 
         return serializeFieldRow(updatedRow)
-      })
+      }))
 
       invalidateFieldCache(sheetId)
 
@@ -14812,6 +15351,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // fence-then-block-checked; a durable recovery block surfaces here → 409 RECOVERY_IN_PROGRESS.
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
+      }
+      // Lost-update guard: the field changed under BOTH attempts (field-row-write-guard.ts). Values-free; nothing written.
+      if (err instanceof FieldChangedConcurrentlyError) {
+        return res.status(409).json({ ok: false, error: { code: FIELD_CHANGED_CONCURRENTLY_CODE, message: err.message } })
       }
       if (err instanceof NotFoundError) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
@@ -15125,7 +15668,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       invalidateFieldCache(sheetId)
       // every live record of the sheet, not only the rewritten ones: the column changed type for all of them, and an
       // open collaborative document still holds the cell in its old representation
-      await bestEffortYjsInvalidate(result.liveRecordIds, 'field retype convert')
+      await bestEffortYjsInvalidate(result.liveRecordOwners, 'field retype convert')
       return res.json({
         ok: true,
         data: {
@@ -15193,7 +15736,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       const { result } = outcome
       invalidateFieldCache(sheetId)
-      await bestEffortYjsInvalidate(result.liveRecordIds, 'field retype undo')
+      await bestEffortYjsInvalidate(result.liveRecordOwners, 'field retype undo')
       return res.json({
         ok: true,
         data: {
@@ -16751,6 +17294,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
 
         const fields = await loadFieldsForSheetShared(pool.query.bind(pool), sheetId)
+        // 人工补充行 B3 (ADR §3.1): the xlsx import is a generic create too — on a registered project sheet it is refused
+        // here, by state, before any row reaches createRecord (the same verdict POST /records and /context use).
+        const genericCreateRefusal = await resolveGenericCreateRefusal(pool.query.bind(pool), sheetId, fields)
+        if (genericCreateRefusal) return res.status(genericCreateRefusal.status).json(genericCreateRefusal.body())
         const rawMapping = parseJsonFormField(req.body.mapping, 'mapping')
         const columnMapping = normalizeXlsxColumnMapping(rawMapping, parsed.headers, fields)
         if (Object.keys(columnMapping.mapping).length === 0) {
@@ -17215,6 +17762,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     const sheetId = typeof req.params.sheetId === 'string' ? req.params.sheetId.trim() : ''
     const viewId = typeof req.query.viewId === 'string' ? req.query.viewId.trim() : ''
     const search = normalizeSearchTerm(req.query.search) // same normalization as /view (trim+lowercase) → search parity
+    // Viewer filter parity with GET /view (multitable/viewer-filter.ts): the footer must total the rows the grid shows.
+    const viewerFilter = parseViewerFilterParam(req.query[VIEWER_FILTER_QUERY_PARAM])
     // A5 full-column scale stats: optional CSV of field ids the caller wants numeric min/max/count for
     // (conditional-formatting scale endpoints — data-bar denominator + color-scale gradient bounds, computed
     // over the WHOLE filtered column, not the client page). ABSENT (or empty) → `stats` is OMITTED from the
@@ -17281,11 +17830,22 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const viewHiddenFieldIds = view?.hiddenFieldIds ?? []
       const visibleFields = filterVisiblePropertyFields(await loadFieldsForSheetShared(pool.query.bind(pool), sheetId))
       const filterFieldTypeById = new Map(visibleFields.map((field) => [field.id, resolveEffectiveFieldType(field)]))
-      const filterInfo = view ? parseMetaFilterInfo(view.filterInfo) : null
+      const storedFilterInfo = view ? parseMetaFilterInfo(view.filterInfo) : null
 
       const fieldScopeMap = await loadFieldPermissionScopeMap(pool.query.bind(pool), sheetId, access.userId)
       const selectionFieldPermissions = deriveFieldPermissions(visibleFields, capabilities, { hiddenFieldIds: [], fieldScopeMap })
       const selectableFieldIds = new Set(visibleFields.filter((field) => selectionFieldPermissions[field.id]?.visible !== false).map((field) => field.id))
+      // Viewer filter: same refusals as GET /view, gated by the same selection set this route prunes its stored
+      // filter with; composed for this read only.
+      if (viewerFilter.kind === 'invalid') {
+        return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_INVALID_MESSAGE } })
+      }
+      if (viewerFilter.kind === 'present' && !viewerFilterFieldsPermitted(viewerFilter.conditions, selectableFieldIds, filterFieldTypeById)) {
+        return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_FIELD_NOT_PERMITTED_MESSAGE } })
+      }
+      const filterInfo = viewerFilter.kind === 'present'
+        ? (composeViewerFilter(storedFilterInfo, viewerFilter.conditions) as MetaFilterInfo)
+        : storedFilterInfo
       const selectableFields = visibleFields.filter((field) => selectableFieldIds.has(field.id))
 
       // Computed (lookup/rollup/formula) filter conditions can't be evaluated here (no applyLookupRollup),
@@ -17593,6 +18153,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     const seed = req.query.seed === 'true'
     const includeLinkSummaries = req.query.includeLinkSummaries === 'true'
     const search = normalizeSearchTerm(req.query.search)
+    // Viewer filter (multitable/viewer-filter.ts): a per-request AND onto the stored filter, never stored. Parsed
+    // here, refused with a fixed message after the read gate, field-gated once allowedFieldIds is known below.
+    const viewerFilter = parseViewerFilterParam(req.query[VIEWER_FILTER_QUERY_PARAM])
     const limitParam = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : undefined
     const offsetParam = typeof req.query.offset === 'string' ? Number.parseInt(req.query.offset, 10) : undefined
     // #5807: `let`, not `const` — a bounded (People) sheet re-clamps both to its window right after the
@@ -17700,9 +18263,23 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const ignoredFilterFieldIds = collectLeafConditions(rawFilterInfo)
         .filter((condition) => !fieldTypeById.has(condition.fieldId))
         .map((c) => c.fieldId)
-      const filterInfo = rawFilterInfo
+      const storedFilterInfo = rawFilterInfo
         ? pruneFilterNode(rawFilterInfo, (condition) => fieldTypeById.has(condition.fieldId) && allowedFieldIds.has(condition.fieldId))
         : null
+      // Viewer filter: refused (one fixed message, no field named) when malformed or when a condition names a field
+      // the caller may not filter on — the SAME allowedFieldIds the stored filter is pruned by (layer-2 ∧ layer-3;
+      // view-hidden columns ARE filterable, layer-1 is display-only here). Composed for the row selection only:
+      // the response's `view` below is still serialised from `viewConfig`, so the narrowing is never echoed back
+      // as the view's own filter and nothing is written.
+      if (viewerFilter.kind === 'invalid') {
+        return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_INVALID_MESSAGE } })
+      }
+      if (viewerFilter.kind === 'present' && !viewerFilterFieldsPermitted(viewerFilter.conditions, allowedFieldIds, fieldTypeById)) {
+        return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_FIELD_NOT_PERMITTED_MESSAGE } })
+      }
+      const filterInfo = viewerFilter.kind === 'present'
+        ? (composeViewerFilter(storedFilterInfo, viewerFilter.conditions) as MetaFilterInfo)
+        : storedFilterInfo
 
       if (ignoredSortFieldIds.length > 0) {
         warnings.push(`排序字段不存在，已忽略: ${ignoredSortFieldIds.join(', ')}`)
@@ -17993,18 +18570,24 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         relationalLinkFields,
         linkValuesByRecord,
       )
-      // R-66 ① (plm-row-delete-guard.ts): which page rows are PLM rows the delete routes refuse for everyone. From
-      // the rows' UNFILTERED data (a field-permission-hidden key column still identifies the row; the route refuses
-      // regardless), in memory over `fields`; one registry statement on an exact-stanza sheet only, and none at all
-      // for an actor who cannot delete. A failed probe fails CLOSED to "blocked" (display only — the route decides).
-      const plmDeleteBlockedIds = capabilities.canDeleteRecord
-        ? await resolvePlmRowDeleteBlockedIds(pool.query.bind(pool), sheetId, fields, rows, (err) => {
-            console.error(
-              '[univer-meta] view: PLM-row probe failed for rowActionOverrides; failing closed to blocked',
-              { reason: 'plm_row_probe_failed', ...describeLivenessLookupError(err) },
-            )
-          })
-        : new Set<string>()
+      // R-66 ① (plm-row-delete-guard.ts): which page rows are PLM rows the delete routes refuse for everyone, and —
+      // 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.5 / §3.7, OQ3) — which are manual rows (E exempts them; M
+      // marks them `manualSupplement` for EVERY actor who can read them). From the rows' UNFILTERED data (a
+      // field-permission-hidden key column still identifies the row; the route refuses regardless), in memory over
+      // `fields`; one registry statement on an exact-stanza sheet only and a creator statement only for the page's
+      // `manual:`-keyed rows. An actor who cannot delete needs the marks only: no statement at all unless the page holds
+      // such a row. A failed probe fails CLOSED to "blocked, not manual" (display only).
+      const plmRowDisplay: PlmRowDisplay = await resolvePlmRowDisplay(pool.query.bind(pool), sheetId, fields, rows, {
+        loadCreators: (recordIds) => loadRecordCreatorMap(pool.query.bind(pool), sheetId, recordIds),
+        onProbeError: (err) => {
+          console.error(
+            '[univer-meta] view: PLM-row probe failed for rowActionOverrides; failing closed to blocked',
+            { reason: 'plm_row_probe_failed', ...describeLivenessLookupError(err) },
+          )
+        },
+        onlyManualMarks: !capabilities.canDeleteRecord,
+      })
+      const plmDeleteBlockedIds = capabilities.canDeleteRecord ? plmRowDisplay.blockedIds : new Set<string>()
       for (const row of rows) {
         row.data = filterRecordDataByFieldIds(row.data, allowedFieldIds)
       }
@@ -18076,19 +18659,25 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         : undefined
       const defaultRowActions = deriveDefaultRowActions(capabilities, sheetScope, access.isAdminRole)
       // R-66 ①: a PLM row the actor could otherwise delete gets `canDelete: false` + `deleteBlockedReason` through
-      // the existing per-row channel (no /context key; every other row / sheet stays byte-identical).
-      const rowActionOverrides = applyPlmRowDeleteBlocks(
-        buildRowActionOverrides(
+      // the existing per-row channel (no /context key; every other row / sheet stays byte-identical). A manual row
+      // additionally carries `manualSupplement: true` (ADR §3.7) through the same channel.
+      const rowActionOverrides = applyManualSupplementMarks(
+        applyPlmRowDeleteBlocks(
+          buildRowActionOverrides(
+            rows,
+            requiresOwnWriteRowPolicy(sheetScope, access.isAdminRole)
+              ? await loadRecordCreatorMap(pool.query.bind(pool), sheetId, rows.map((row) => row.id))
+              : new Map(),
+            capabilities,
+            sheetScope,
+            access,
+          ),
           rows,
-          requiresOwnWriteRowPolicy(sheetScope, access.isAdminRole)
-            ? await loadRecordCreatorMap(pool.query.bind(pool), sheetId, rows.map((row) => row.id))
-            : new Map(),
-          capabilities,
-          sheetScope,
-          access,
+          plmDeleteBlockedIds,
+          defaultRowActions,
         ),
         rows,
-        plmDeleteBlockedIds,
+        plmRowDisplay.manualIds,
         defaultRowActions,
       )
       // Per-row unlock gate (decision b): compute `canUnlock` server-side for the LOCKED rows so the
@@ -18275,7 +18864,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const viewPermissions = resolved.view ? deriveViewPermissions([resolved.view], effectiveCapabilities, viewScopeMap) : {}
       // R-66 ① (plm-row-delete-guard.ts): an existing PLM row the actor could otherwise delete answers canDelete=false
-      // + deleteBlockedReason, like GET /view. `record.data` is still unfiltered here. Public forms never delete.
+      // + deleteBlockedReason, like GET /view. `record.data` is still unfiltered here. Public forms never delete. The
+      // record carries its row identity (`id` and `createdBy`, read above), which lets the amended ① exempt a
+      // `manual:`-keyed row with a creator (ADR adr-stock-prep-manual-rows-20261030 §3.5). The form itself is unchanged
+      // (OQ7): no mark here.
       const rowActions = record
         ? withPlmRowDeleteBlock(
             deriveRecordRowActions(effectiveCapabilities, effectiveSheetScope, effectiveAccess, record.createdBy),
@@ -18311,6 +18903,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         record.data = filterRecordDataByFieldIds(record.data, readableFieldIds)
       }
 
+      await recheckPublicFormGrant(pool.query.bind(pool), req, protectedPublicAccess?.accessMode, false)
       return res.json({
         ok: true,
         data: {
@@ -18361,6 +18954,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof PublicFormGrantRefused) return res.status(403).json({ ok: false, error: { code: 'DINGTALK_GRANT_REQUIRED', message: 'A DingTalk-authorized account is required for this form' } })
       if (err instanceof ValidationError) {
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
       }
@@ -18457,6 +19051,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const fieldErrors: Record<string, string> = {}
       const patch: Record<string, unknown> = {}
       const linkUpdates = new Map<string, { ids: string[]; cfg: LinkFieldConfig }>()
+      // Attachment fields as stored: the submitter's own draft uploads among them are bound to the record in the
+      // write's transaction (bindOwnDraftAttachments), so the draft sweep does not delete them.
+      const attachmentWrites = new Map<string, string[]>()
 
       // Native person (人员): #16 per-field allowed-assignee resolver (sheet members ∩ the field's
       // restrictToMemberGroupIds) — shared with RecordService/RecordWriteService so FORM SUBMIT
@@ -18564,6 +19161,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             continue
           }
           patch[fieldId] = ids
+          attachmentWrites.set(fieldId, ids)
           continue
         }
 
@@ -18796,6 +19394,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               await query('DELETE FROM meta_links WHERE field_id = $1 AND record_id = $2', [fieldId, recordId])
             }
           }
+          for (const [fieldId, ids] of attachmentWrites.entries()) {
+            await bindOwnDraftAttachments({
+              query, sheetId: view.sheetId, recordId, fieldId, attachmentIds: ids, actorId: getRequestActorId(req),
+            })
+          }
           // W0-1 L6-a: seal the operation LAST for the EDIT branch (no-op when inert or a no-field-change edit).
           await sealOperation(query, op)
           // P1#2d REPLACE: same-transaction durable enqueue on the EDIT branch's SUCCESS path (flag ON) —
@@ -18803,6 +19406,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           // rolls the enqueue back with the txn). After the seal: the outbox row is not a record-history event,
           // so it never enters the operation's event count. Flag OFF ⇒ no-op (legacy post-commit emit fires).
           await enqueueRecordEventIfDurable(asProducerTxnQueryable(query), 'multitable.form.submitted', formSubmittedPayload)
+          await recheckPublicFormGrant(query, req, protectedPublicAccess?.accessMode, true)
           return
         }
 
@@ -18835,6 +19439,14 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             )
           }
         }
+        // A create form uploads before the record exists, so its files are drafts (`record_id` NULL) until bound
+        // here; unbound, the draft sweep deleted them after the retention time. Anonymous: createActorId is null,
+        // nothing is bound.
+        for (const [fieldId, ids] of attachmentWrites.entries()) {
+          await bindOwnDraftAttachments({
+            query, sheetId: view.sheetId, recordId: resultRecordId, fieldId, attachmentIds: ids, actorId: createActorId,
+          })
+        }
 
         // D-1c slice ① (form-submit CREATE = A6, ratified design-lock 2026-07-13, OD-1/OD-3; audit
         // site A6): this INSERT previously created a brand-new meta_records row with NO revision —
@@ -18866,6 +19478,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // atomic with the INSERT + links + create revision. After the seal for the same reason as the EDIT
         // branch (the outbox row is not a record-history event). Flag OFF ⇒ no-op.
         await enqueueRecordEventIfDurable(asProducerTxnQueryable(query), 'multitable.form.submitted', formSubmittedPayload)
+        await recheckPublicFormGrant(query, req, protectedPublicAccess?.accessMode, true)
       })
 
       const recordRes = await pool.query(
@@ -19011,6 +19624,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof PublicFormGrantRefused) return res.status(403).json({ ok: false, error: { code: 'DINGTALK_GRANT_REQUIRED', message: 'A DingTalk-authorized account is required for this form' } })
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
       const writerFenceResponse = sendWriterFenceConflict(res, err)
       if (writerFenceResponse) return writerFenceResponse
@@ -19572,16 +20186,24 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       })
       const viewPermissions = viewConfig ? deriveViewPermissions([viewConfig], capabilities, viewScopeMap) : {}
       // R-66 ① (plm-row-delete-guard.ts): same per-row PLM block as GET /view, from the row's UNFILTERED stored data
-      // (`record.data` was field-masked above).
-      const rowActions = withPlmRowDeleteBlock(
-        deriveRecordRowActions(capabilities, sheetScope, access, record.createdBy),
-        capabilities.canDeleteRecord
-          && (await resolvePlmRowDeleteBlockedIds(pool.query.bind(pool), sheetId, fields, [{ id: record.id, data: normalizeJson(row.data) }], (err) => {
-            console.error(
-              '[univer-meta] record: PLM-row probe failed for rowActions; failing closed to blocked',
-              { reason: 'plm_row_probe_failed', ...describeLivenessLookupError(err) },
-            )
-          })).has(record.id),
+      // (`record.data` was field-masked above), with the row identity (ADR adr-stock-prep-manual-rows-20261030 §3.5);
+      // a manual row also carries `manualSupplement: true` for every actor who can read it (§3.7, OQ3). An actor who
+      // cannot delete issues no statement unless this row's key is a `manual:` prefix key.
+      const recordPlmDisplay: PlmRowDisplay = await resolvePlmRowDisplay(pool.query.bind(pool), sheetId, fields, [{ id: record.id, data: normalizeJson(row.data), createdBy: record.createdBy ?? null }], {
+        onProbeError: (err) => {
+          console.error(
+            '[univer-meta] record: PLM-row probe failed for rowActions; failing closed to blocked',
+            { reason: 'plm_row_probe_failed', ...describeLivenessLookupError(err) },
+          )
+        },
+        onlyManualMarks: !capabilities.canDeleteRecord,
+      })
+      const rowActions = withManualSupplementMark(
+        withPlmRowDeleteBlock(
+          deriveRecordRowActions(capabilities, sheetScope, access, record.createdBy),
+          capabilities.canDeleteRecord && recordPlmDisplay.blockedIds.has(record.id),
+        ),
+        recordPlmDisplay.manualIds.has(record.id),
       )
       // Per-row unlock gate (decision b) for the drawer's lock/unlock action. `created_by` is already
       // resolved on `record` here, so no extra read is needed. Only meaningful while locked.
@@ -20335,6 +20957,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(401).json({ error: 'Authentication required' })
       }
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+      // 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.1): on a registered project sheet (P_reg) a generic
+      // create is refused HERE, before createRecord, by the sheet's manual-rows state — 409 (503 when a registry cannot
+      // be read) with the §3.1 code and text; only `allowed` points at 「新增人工补充行」. Session and mst_ tokens both
+      // land here. Asked only for an actor who can create (anyone else keeps createRecord's own 403). Every other sheet
+      // keeps its old answer; a sheet id outside the plugin-derived shape issues no statement for it.
+      if (capabilities.canCreateRecord === true) {
+        const genericCreateRefusal = await resolveGenericCreateRefusal(
+          pool.query.bind(pool),
+          sheetId,
+          () => loadFieldsForSheet(pool.query.bind(pool), sheetId),
+        )
+        if (genericCreateRefusal) return res.status(genericCreateRefusal.status).json(genericCreateRefusal.body())
+      }
       const recordService = new RecordService(pool, eventBus)
       // A-min-create (#2255): compute the new record's same-record formula-over-lookup on create.
       recordService.setFormulaRecalcHook((q, sid, ids) => recalcNewRecordFormulas(req, q, sid, ids))
@@ -20584,6 +21219,434 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
       console.error('[univer-meta] duplicate record failed:', err)
       return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to duplicate meta record' } })
+    }
+  })
+
+  // 人工补充行 — 新增 (ADR adr-stock-prep-manual-rows-20261030 §3.2). Session requests only. Body `{ data: { <physical
+  // field id>: value } }`. Condition 1 (canCreateRecord) on the actor's OWN capabilities here; conditions 2–6 before any
+  // write in createManualSupplementRow, and 3, 4, 6 again inside the create transaction.
+  // ADR §12 (the parent pair): the body may name 父组件图号 and 父组件名称 — both or neither (400), text or null (400), never
+  // a name without a 图号 (422), never the new row's own 图号 (422); both columns must be writable for the actor (403) and
+  // present and locked on the sheet (409 lock_missing / contract_mismatch). The values are stored as submitted.
+  router.post('/sheets/:sheetId/manual-rows', async (req: Request, res: Response) => {
+    const sheetId = typeof req.params.sheetId === 'string' ? req.params.sheetId.trim() : ''
+    if (!sheetId) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'sheetId is required' } })
+    }
+    if (isApiTokenBearer(req.headers.authorization)) return sendManualRowsSessionOnly(res)
+    const parsed = z.object({ data: z.record(z.unknown()).optional() }).safeParse(req.body ?? {})
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
+    }
+
+    try {
+      const pool = poolManager.get()
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      if (!access.userId) {
+        return res.status(401).json({ error: 'Authentication required' })
+      }
+      if (!capabilities.canCreateRecord) return sendForbidden(res)
+      if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+      const record = await createManualSupplementRow(req, pool, {
+        sheetId,
+        access,
+        capabilities,
+        data: parsed.data.data ?? {},
+        origin: 'create',
+      })
+      return res.json({ ok: true, data: { record } })
+    } catch (err) {
+      const refusal = sendManualRowWriteError(res, err)
+      if (refusal) return refusal
+      console.error('[univer-meta] create manual row failed:', err)
+      return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to create manual row' } })
+    }
+  })
+
+  // 人工补充行 — 父组件候选 (ADR §12.6). Session requests only; a READ (nothing is written, no fence is taken).
+  //   GET …/sheets/:sheetId/manual-rows/parent-options?q=<text, optional, ≤200>&limit=<1–50, default 20>
+  //   200 { ok, data: { items: [{ code, name, kind: 'parent' | 'component', childCount? }], truncated } }
+  // Gates, in order: canRead (403) → canCreateRecord or canEditRecord (403) → the sheet is live (404) → the parent
+  // pair's gate, i.e. the EDIT gate for a request that names the pair (409 / 503: not_project_sheet, lock_missing,
+  // contract_mismatch, registry_unreadable) — so a switched-off or archived sheet still answers (rule P8: an existing
+  // manual row's parent can still be changed there). The actor's write permission on the pair is NOT a gate here: the
+  // list only ever holds what the actor may read, and /context already withholds `parentFieldIds` from an actor who
+  // cannot write the pair.
+  // What it reads is bounded by the actor's own read sets (multitable/stock-preparation-manual-row-parent-options.ts):
+  // rows the row policy denies are excluded inside the statement, and a column outside the layer-2 ∧ layer-3 read set
+  // (through the stored-data chokepoint) is passed as NULL — not projected, not matched by `q`, not counted. 「本行自己
+  // 不列」 is the picker's own filter (it knows which row it edits); rule P5 refuses a self-parent at write time.
+  router.get('/sheets/:sheetId/manual-rows/parent-options', async (req: Request, res: Response) => {
+    const sheetId = typeof req.params.sheetId === 'string' ? req.params.sheetId.trim() : ''
+    if (!sheetId) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'sheetId is required' } })
+    }
+    if (isApiTokenBearer(req.headers.authorization)) return sendManualRowsSessionOnly(res)
+    const parsedQuery = parseManualRowParentOptionsQuery(req.query)
+    if (parsedQuery.kind === 'invalid') {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsedQuery.message } })
+    }
+    const { q, limit } = parsedQuery.value
+
+    try {
+      const pool = poolManager.get()
+      const query = pool.query.bind(pool)
+      const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, query, sheetId)
+      if (!access.userId) {
+        return res.status(401).json({ error: 'Authentication required' })
+      }
+      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canCreateRecord && !capabilities.canEditRecord) return sendForbidden(res)
+      if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+
+      const fields = await loadFieldsForSheet(query, sheetId)
+      const sheet = assertManualRowsAllowed(await loadManualRowParentPairVerdict(query, sheetId, fields))
+      const { readableFieldIds, deniedRecordIds } = await loadManualRowParentReadScope(req, query, sheetId, fields, access, capabilities)
+      const { derived } = sheet
+      const readableColumn = (fieldId: string) => (readableFieldIds.has(fieldId) ? fieldId : null)
+      const columns = {
+        code: readableColumn(derived.componentCode),
+        name: readableColumn(derived.componentName),
+        parentCode: readableColumn(derived.parent.code),
+        parentName: readableColumn(derived.parent.name),
+        // 有效 the actor cannot read is not filtered on (a filter on an unreadable column would be an oracle for it).
+        active: readableColumn(derived.active),
+      }
+      // Neither 图号 column is readable for this actor: nothing can be listed, and no statement is issued.
+      if (columns.code === null && columns.parentCode === null) {
+        return res.json({ ok: true, data: { items: [], truncated: false } })
+      }
+      const result = await query(MANUAL_ROW_PARENT_OPTIONS_SQL, manualRowParentOptionsParams({ sheetId, columns, deniedRecordIds, q, limit }))
+      const page = manualRowParentOptionsPage(result.rows as ManualRowParentOptionRow[], limit)
+      const items: ManualRowParentOption[] = []
+      for (const row of page.rows) {
+        const ids = manualRowParentOptionKindOf(row) === 'parent'
+          ? derived.parent
+          : { code: derived.componentCode, name: derived.componentName }
+        // The statement projected readable columns only; the same read set masks each entry again on the way out, so
+        // a projection that ever names a column outside it yields no entry instead of a value.
+        const projected = { [ids.code]: row.code, [ids.name]: row.name }
+        const masked = filterRecordDataByFieldIds(projected, readableFieldIds)
+        const item = manualRowParentOptionOf(row, masked[ids.code], masked[ids.name])
+        if (item) items.push(item)
+      }
+      return res.json({ ok: true, data: { items, truncated: page.truncated } })
+    } catch (err) {
+      const refusal = sendManualRowWriteError(res, err)
+      if (refusal) return refusal
+      console.error('[univer-meta] manual-row parent options failed:', err)
+      return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load parent options' } })
+    }
+  })
+
+  // 人工补充行 — 复制为新行 (ADR §3.3). Session requests only. The source row must be readable at record level by the
+  // actor (the duplicate route's gate); the new row is created on the SAME sheet through the same extension as 新增,
+  // from the whitelisted columns the actor can read (and, for every copied column, write) — never 进度与回复, identity /
+  // RUN or the stamps. Its own key, 项目号 and 有效 are stamped by the server. ADR §12.5 (OQ-P1): the source row's parent
+  // pair is carried when BOTH columns can be carried, and neither otherwise — see buildManualRowCopyData.
+  router.post('/records/:recordId/manual-copy', async (req: Request, res: Response) => {
+    const recordId = typeof req.params.recordId === 'string' ? req.params.recordId.trim() : ''
+    if (!recordId) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'recordId is required' } })
+    }
+    if (isApiTokenBearer(req.headers.authorization)) return sendManualRowsSessionOnly(res)
+    const parsed = z.object({ sheetId: z.string().min(1).optional() }).safeParse(req.body ?? {})
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
+    }
+
+    try {
+      const pool = poolManager.get()
+      const query = pool.query.bind(pool)
+      const sourceLookup = parsed.data.sheetId
+        ? await pool.query('SELECT id, sheet_id, data FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, parsed.data.sheetId])
+        : await pool.query('SELECT id, sheet_id, data FROM meta_records WHERE id = $1', [recordId])
+      const sourceRow: any = sourceLookup.rows[0]
+      if (!sourceRow) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Record not found: ${recordId}` } })
+      }
+      const sheetId = String(sourceRow.sheet_id)
+      // Source-read authorization (canRead + record-level permissions + liveness); its capabilities are the ONE
+      // capability object of this request — the create gate below reads the same object.
+      const readable = await requireRecordReadable(req, query, sheetId, recordId)
+      if ('status' in readable) return res.status(readable.status).json(readable.body)
+      const { access, capabilities } = readable
+      if (!access.userId) {
+        return res.status(401).json({ error: 'Authentication required' })
+      }
+      if (!capabilities.canCreateRecord) return sendForbidden(res)
+
+      const fields = await loadFieldsForSheet(query, sheetId)
+      const sheet = assertManualRowsAllowed(await loadManualRowsVerdict(query, sheetId, fields, 'create', stockPrepProjectSheetsEnabledForManualRows()))
+      const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId)
+      const data = await buildManualRowCopyData(req, query, {
+        sheetId,
+        recordId,
+        sourceData: normalizeJson(sourceRow.data),
+        fields,
+        sheet,
+        capabilities,
+        fieldScopeMap,
+      })
+      const record = await createManualSupplementRow(req, pool, { sheetId, access, capabilities, data, origin: 'copy', fields, sheet, fieldScopeMap })
+      return res.json({ ok: true, data: { record } })
+    } catch (err) {
+      const refusal = sendManualRowWriteError(res, err)
+      if (refusal) return refusal
+      console.error('[univer-meta] copy manual row failed:', err)
+      return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to copy as a manual row' } })
+    }
+  })
+
+  // 人工补充行 — 修改 the six fillable columns of a MANUAL row (ADR §3.4). Session requests only. Every other column
+  // keeps going through /patch (which is NOT changed: no per-row exemption there). Preconditions: the actor may READ
+  // the row (the shared record gate: canRead 403, sheet live 404, record 404, row policy 403), the row satisfies M
+  // and its key column is locked (re-checked inside the write transaction), canEditRecord, the row policy and the record
+  // lock (RecordWriteService.patchRecords enforces both), every submitted column is one of the eight this route
+  // accepts, 名称 / 总用量 are not cleared, and the actor's per-subject field permissions allow the write. The write is
+  // patchRecords on this one record, with a field-guard map that drops ONLY the lock-induced read-only of those eight.
+  // An archived project, the deployment switch and the per-sheet switch do not stop an edit (§4, §6).
+  //
+  // ADR §12 — the parent pair (父组件图号 / 父组件名称) is accepted here as well as the six, under rules P3 – P8:
+  //   - the two columns are submitted together (400 `pair_incomplete`), each as text or null (400 `not_text`); both
+  //     blank removes the parent, a name without a 图号 is refused (422 `name_without_code`); values are stored as sent;
+  //   - the pair's two columns must exist and carry their lock (409 contract_mismatch / lock_missing), and the actor's
+  //     per-subject permissions must allow writing BOTH (403) — whichever half was sent;
+  //   - a row is never its own parent (422 `self_parent`), in BOTH directions — changing the pair, or changing the
+  //     row's own 图号 to the stored parent's — decided inside the write transaction on the locked, merged row
+  //     (assertManualRowEditInTransaction), never on this handler's first read of the row;
+  //   - that rule compares the request with a STORED cell of the row (the 图号 for a change of the pair, the 父组件图号 for
+  //     a change of the 图号), and its 422 says whether the two are equal. So nobody is given it about a cell they may
+  //     not read: the row must be readable for the actor (above), and so must that cell — otherwise 403, before the
+  //     transaction, whatever else the request carries (manualRowEditFieldIdsComparedWithUnreadableCell).
+  // The grid never sends one pair cell on its own: /context keeps the pair out of `editableFieldIds`.
+  router.patch('/records/:recordId/manual-fields', async (req: Request, res: Response) => {
+    const recordId = typeof req.params.recordId === 'string' ? req.params.recordId.trim() : ''
+    if (!recordId) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'recordId is required' } })
+    }
+    if (isApiTokenBearer(req.headers.authorization)) return sendManualRowsSessionOnly(res)
+    const parsed = z.object({
+      sheetId: z.string().min(1).optional(),
+      expectedVersion: z.number().int().nonnegative().optional(),
+      data: z.record(z.unknown()),
+    }).safeParse(req.body ?? {})
+    if (!parsed.success) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
+    }
+    const changes = parsed.data.data
+    const submittedFieldIds = Object.keys(changes)
+    if (submittedFieldIds.length === 0) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'data must name at least one field' } })
+    }
+
+    try {
+      const pool = poolManager.get()
+      const query = pool.query.bind(pool)
+      const recordLookup = parsed.data.sheetId
+        ? await pool.query('SELECT id, sheet_id, data, created_by FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, parsed.data.sheetId])
+        : await pool.query('SELECT id, sheet_id, data, created_by FROM meta_records WHERE id = $1', [recordId])
+      const recordRow: any = recordLookup.rows[0]
+      if (!recordRow) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Record not found: ${recordId}` } })
+      }
+      const sheetId = String(recordRow.sheet_id)
+      // Record-level READ first — the gate the copy route and every record read use (canRead 403, sheet not live 404,
+      // record 404, row policy 403). Everything below answers from this row (is it a manual row; rule P5 compares the
+      // request with its cells), so an actor the row policy denies is refused HERE, like on the read routes, and none
+      // of those answers is given about a row they may not read. Its capabilities are the ONE capability object of
+      // this request.
+      const readable = await requireRecordReadable(req, query, sheetId, recordId)
+      if ('status' in readable) return res.status(readable.status).json(readable.body)
+      const { access, capabilities, sheetScope } = readable
+      if (!access.userId) {
+        return res.status(401).json({ error: 'Authentication required' })
+      }
+      if (!capabilities.canEditRecord) return sendForbidden(res)
+
+      const fields = await loadFieldsForSheet(query, sheetId)
+      // The gate sees the submitted ids: an edit that names the parent pair also needs the pair's two columns present
+      // and locked (ADR §12.3); an edit of the six alone is gated exactly as before.
+      const sheet = assertManualRowsAllowed(await loadManualRowsVerdict(query, sheetId, fields, 'edit', undefined, submittedFieldIds))
+      if (!isManualSupplementRow({
+        objectId: sheet.hostObjectId,
+        createdBy: recordRow.created_by,
+        recordId: recordRow.id,
+        key: normalizeJson(recordRow.data)[sheet.derived.key],
+      })) {
+        throw new StockPrepManualRowsRefusedError('not_manual_row')
+      }
+      // The eight columns this route accepts: the six fillable ones and the parent pair (the lock-exempt set).
+      const acceptedFieldIds = sheet.derived.lockExempt
+      const notFillableFieldIds = [...new Set(submittedFieldIds)].filter((fid) => !acceptedFieldIds.has(fid))
+      if (notFillableFieldIds.length > 0) {
+        return res.status(400).json({
+          ok: false,
+          error: {
+            code: STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_CODE,
+            message: STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_MESSAGE,
+            fieldIds: notFillableFieldIds,
+          },
+        })
+      }
+      const fieldNameById = new Map(fields.map((field) => [field.id, field.name]))
+      const clearedFieldErrors = Object.fromEntries(sheet.derived.notClearable
+        .filter((fid) => Object.prototype.hasOwnProperty.call(changes, fid) && isClearingManualRowValue(changes[fid]))
+        .map((fid) => [fid, `${fieldNameById.get(fid) ?? fid} is required`]))
+      if (Object.keys(clearedFieldErrors).length > 0) {
+        return res.status(422).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Record validation failed', fieldErrors: clearedFieldErrors } })
+      }
+
+      const patchContext = await buildRecordPatchContext(req, query, sheetId, access, capabilities)
+      if (!patchContext) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: SHEET_NOT_FOUND_MESSAGE } })
+      }
+      // Layer-3 per-subject field-WRITE gate (parity with PATCH /records), on the fields with the lock lifted from the
+      // eight accepted columns only — every other restriction of these columns stays. A request that names either
+      // parent column is judged on BOTH (rule P7: the pair is written together or not at all).
+      const liftedFields = liftManualRowExemptLocks(patchContext.fields, sheet)
+      const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId)
+      const manualEditFieldPermissions = deriveFieldPermissions(filterVisiblePropertyFields(liftedFields), capabilities, {
+        hiddenFieldIds: [],
+        fieldScopeMap,
+      })
+      const forbiddenWriteFieldIds = manualRowWriteGatedFieldIds(sheet, submittedFieldIds).filter((fid) => isFieldWriteForbidden(manualEditFieldPermissions[fid]))
+      if (forbiddenWriteFieldIds.length > 0) {
+        return sendForbidden(res, `Field(s) not writable for this user${manualRowSubmittedIdSuffix(forbiddenWriteFieldIds, submittedFieldIds)}`)
+      }
+      // Rule P5 will compare this patch with a STORED cell of the row — the 图号 when the patch names the pair, the
+      // 父组件图号 when it names the 图号 — and say whether they are equal. An actor who may not READ that cell (the
+      // layer-2 ∧ layer-3 read set through the stored-data chokepoint, the set this request's echo is masked with) is
+      // refused here, so the comparison is never made for them. A column the sheet does not have holds no cell.
+      const cellUnreadableFieldIds = manualRowEditFieldIdsComparedWithUnreadableCell(
+        sheet.derived,
+        submittedFieldIds,
+        (fieldId) => !patchContext.fieldById.has(fieldId) || patchContext.readableEchoFieldIds.has(fieldId),
+      )
+      if (cellUnreadableFieldIds.length > 0) {
+        return sendForbidden(res, `Field(s) not writable for this user${manualRowSubmittedIdSuffix(cellUnreadableFieldIds, submittedFieldIds)}`)
+      }
+      // Rules P3 and P4 on the submitted pair (a half pair or a value that is not text: 400; a name without a 图号:
+      // 422) — facts of the request alone. P5 needs the row and is decided in the transaction (below).
+      const parentPairProblem = manualRowParentPairProblemOf(sheet, changes)
+      if (parentPairProblem) throw new StockPrepManualRowParentRefusedError(parentPairProblem)
+      // The field-guard map: the general one, with ONLY the eight accepted entries rebuilt from the lock-lifted fields.
+      const fieldById = new Map(patchContext.fieldById)
+      for (const [fieldId, guard] of buildFieldMutationGuardMap(liftedFields.filter((field) => acceptedFieldIds.has(field.id)))) {
+        fieldById.set(fieldId, guard)
+      }
+
+      const recordWriteService = new RecordWriteService(pool, eventBus, createRecordWriteHelpers(req, pool))
+      if (yjsInvalidator) {
+        recordWriteService.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
+      }
+      // In the write transaction, after the fence and under the row lock: M and the gate again, and rule P5 on the row
+      // as this patch will leave it (both directions — the patch is handed over for that).
+      const manualRowRecheck = async (txQuery: QueryFn): Promise<void> => {
+        await assertManualRowEditInTransaction(txQuery, sheet, recordId, changes)
+      }
+      const result = await recordWriteService.patchRecords({
+        sheetId,
+        changesByRecord: new Map([[recordId, submittedFieldIds.map((fieldId) => ({
+          fieldId,
+          value: changes[fieldId],
+          expectedVersion: parsed.data.expectedVersion,
+        }))]]),
+        actorId: getRequestActorId(req),
+        fields: patchContext.fields,
+        visiblePropertyFields: patchContext.readableEchoFields,
+        visiblePropertyFieldIds: patchContext.readableEchoFieldIds,
+        attachmentFields: patchContext.attachmentFields,
+        fieldById,
+        capabilities,
+        sheetScope,
+        access,
+        preWriteGuard: manualRowRecheck,
+      })
+      return res.json({
+        ok: true,
+        data: {
+          updated: result.updated,
+          ...(result.records ? { records: result.records } : {}),
+          ...(result.batchId ? { batchId: result.batchId } : {}),
+        },
+      })
+    } catch (err) {
+      const refusal = sendManualRowWriteError(res, err)
+      if (refusal) return refusal
+      console.error('[univer-meta] patch manual fields failed:', err)
+      return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update manual row fields' } })
+    }
+  })
+
+  // 人工补充行 — 「被当作父组件的行数」 (ADR §12.7 ①, §12.8). Session requests only; a READ.
+  //   GET …/records/:recordId/manual-parent-dependents  →  200 { ok, data: { count } }
+  // `count` = how many OTHER manual rows on the sheet, readable for this actor, name THIS manual row's own stored 图号 as
+  // their 父组件图号 (surrounding whitespace ignored, the P5 comparison). The web asks before it changes a manual row's 图号
+  // or deletes the row and shows 「有 N 行人工补充行以它为父组件，修改/删除后它们不会跟着变」; nothing is rewritten (rule
+  // P6). A number only — never a row, an id or a value.
+  // SHAPE: addressed by the RECORD, not by a 图号 in the query string. The server reads the row's own stored 图号, so no
+  // business value travels in a URL and the count cannot be pointed at an arbitrary text.
+  // Gates, in order: the record is readable (canRead 403, sheet live 404, record 404, row policy 403 — the shared
+  // record gate) → canEditRecord or canDeleteRecord, the two actions the hint serves (403) → the edit gate (409 / 503) →
+  // the row satisfies M (409 not_manual_row). The count is 0 when the row has no 图号, or when the actor may not read
+  // 图号 or 父组件图号 (a count over a column the actor cannot read would be an oracle for it).
+  router.get('/records/:recordId/manual-parent-dependents', async (req: Request, res: Response) => {
+    const recordId = typeof req.params.recordId === 'string' ? req.params.recordId.trim() : ''
+    if (!recordId) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'recordId is required' } })
+    }
+    if (isApiTokenBearer(req.headers.authorization)) return sendManualRowsSessionOnly(res)
+
+    try {
+      const pool = poolManager.get()
+      const query = pool.query.bind(pool)
+      const recordLookup = await pool.query('SELECT id, sheet_id, data, created_by FROM meta_records WHERE id = $1', [recordId])
+      const recordRow = recordLookup.rows[0] as { id: unknown; sheet_id: unknown; data: unknown; created_by: unknown } | undefined
+      if (!recordRow) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Record not found: ${recordId}` } })
+      }
+      const sheetId = String(recordRow.sheet_id)
+      const readable = await requireRecordReadable(req, query, sheetId, recordId)
+      if ('status' in readable) return res.status(readable.status).json(readable.body)
+      const { access, capabilities } = readable
+      if (!access.userId) {
+        return res.status(401).json({ error: 'Authentication required' })
+      }
+      if (!capabilities.canEditRecord && !capabilities.canDeleteRecord) return sendForbidden(res)
+
+      const fields = await loadFieldsForSheet(query, sheetId)
+      const sheet = assertManualRowsAllowed(await loadManualRowsVerdict(query, sheetId, fields, 'edit'))
+      const recordData = normalizeJson(recordRow.data)
+      if (!isManualSupplementRow({
+        objectId: sheet.hostObjectId,
+        createdBy: recordRow.created_by,
+        recordId: recordRow.id,
+        key: recordData[sheet.derived.key],
+      })) {
+        throw new StockPrepManualRowsRefusedError('not_manual_row')
+      }
+      const { readableFieldIds, deniedRecordIds } = await loadManualRowParentReadScope(req, query, sheetId, fields, access, capabilities)
+      const ownCode = comparableManualRowCode(recordData[sheet.derived.componentCode])
+      const countable = ownCode !== null
+        && readableFieldIds.has(sheet.derived.componentCode)
+        && readableFieldIds.has(sheet.derived.parent.code)
+      const count = countable
+        ? manualRowParentDependentsCountOf((await query(MANUAL_ROW_PARENT_DEPENDENTS_SQL, manualRowParentDependentsParams({
+          sheetId,
+          recordId,
+          parentCodeFieldId: sheet.derived.parent.code,
+          ownCode,
+          keyFieldId: sheet.derived.key,
+          deniedRecordIds,
+        }))).rows as Array<{ dependents?: unknown }>)
+        : 0
+      return res.json({ ok: true, data: { count } })
+    } catch (err) {
+      const refusal = sendManualRowWriteError(res, err)
+      if (refusal) return refusal
+      console.error('[univer-meta] manual-row parent dependents failed:', err)
+      return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to count parent dependents' } })
     }
   })
 
@@ -21507,6 +22570,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const parsed = parseCreateRuleInput(req.body as Record<string, unknown> | undefined, access.userId)
+      // S0-a: early error for a send_webhook target the send-time check would always refuse (no DNS here;
+      // the boundary is the per-send check in the executor).
+      preflightAutomationWebhookTargets(parsed)
       const input = await preflightDingTalkAutomationCreate(pool.query.bind(pool), sheetId, parsed)
       // #4b: `input` also carries the action tree, so condition_branch conditions are field-checked too.
       await preflightAutomationConditionFields(pool.query.bind(pool), sheetId, input.conditions, input)
@@ -21520,7 +22586,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       })
     } catch (err) {
       if (err instanceof AutomationRuleValidationError) {
-        return res.status(400).json({ ok: false, error: { code: err.code, message: err.message } })
+        // R-69 1b-ii (ADR §7): the run_integration_job switch refusal is a 403; every other save refusal stays 400.
+        return res.status(err.code === 'RUN_ACTION_DISABLED' ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
       }
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
@@ -21562,6 +22629,14 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Automation rule not found' } })
       }
       const input = preflight.input
+      // S0-a: early error for a send_webhook target, on the EFFECTIVE action pair (request ?? stored) — a
+      // PATCH that only re-types a rule to send_webhook would otherwise make a stored target live unchecked.
+      // A PATCH that does not touch the action tree (rename / enable / disable) is not blocked.
+      preflightAutomationWebhookTargets({
+        ...input,
+        actionType: preflight.effectiveActionType ?? input.actionType,
+        actionConfig: preflight.effectiveActionConfig ?? input.actionConfig,
+      })
       // #4b: an update that touches the action tree gets its condition_branch conditions field-checked too.
       // The action type AND config are the EFFECTIVE ones (request ?? stored), exactly what updateRule persists:
       // a PATCH that sends only `actionConfig` for a rule stored as condition_branch, or only `actionType` to
@@ -21581,7 +22656,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return res.json({ ok: true, data: { rule: serializeAutomationRule(updated) } })
     } catch (err) {
       if (err instanceof AutomationRuleValidationError) {
-        return res.status(400).json({ ok: false, error: { code: err.code, message: err.message } })
+        // R-69 1b-ii (ADR §7): the run_integration_job switch refusal is a 403; every other save refusal stays 400.
+        return res.status(err.code === 'RUN_ACTION_DISABLED' ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
       }
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })

@@ -1,6 +1,7 @@
 // SA05C1: actual runner/planner/db/store/token/exchange/form transport over an
 // isolated PostgreSQL schema. Authority and both fetches are SYNTHETIC. This is
 // neither a real customer send nor proof that a runtime authorization port exists.
+import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -282,6 +283,15 @@ describeDatabase('SA05C1 single-row delivery composition — real PG, synthetic 
     createRunner = (await nativeImport(pathToFileURL(path.join(lib, 'yida-delivery-runner.mjs')).href)).createYidaDeliveryRunner as typeof createRunner
     migrationSql = ['090_create_integration_yida_delivery_ledger.sql', '091_create_integration_yida_create_fence.sql']
       .map(file => readFileSync(path.join(root, 'packages/core-backend/migrations', file), 'utf8')).join('\n')
+    // Gate 6 (a2): the audit reason CHECK as widened by zzzz20261105033000, exactly what its up() executes.
+    const receiptUnparsed = await import(pathToFileURL(path.join(root,
+      'packages/core-backend/src/db/migrations/zzzz20261105033000_add_integration_yida_delivery_audit_receipt_unparsed.ts')).href) as
+      { YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL: string }
+    migrationSql += '\n' + receiptUnparsed.YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL
+    // Source binding (design baseline v2.3 §7.2): the ledger part of zzzz20261106110300, exactly what its up() executes.
+    migrationSql += '\n' + ((await import(pathToFileURL(path.join(root,
+      'packages/core-backend/src/db/migrations/zzzz20261106110300_add_integration_yida_source_binding.ts')).href)) as
+      { YIDA_SOURCE_BINDING_LEDGER_UP_SQL: string }).YIDA_SOURCE_BINDING_LEDGER_UP_SQL
     materialMigrationSql = readFileSync(path.join(root, 'packages/core-backend/migrations/092_create_integration_yida_credential_materials.sql'), 'utf8')
     savedEnv = envKeys.map(key => [key, process.env[key]])
     process.env.NODE_ENV = 'production'
@@ -301,7 +311,7 @@ describeDatabase('SA05C1 single-row delivery composition — real PG, synthetic 
     schema = `yida_runner_${randomUUID().replaceAll('-', '')}`
     await owner.query(`CREATE SCHEMA ${ident(schema)}`)
     await owner.query(`SET search_path TO ${ident(schema)}`)
-    await owner.query(migrationSql)
+    await owner.query(migrationSql + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
     // Real DB CHECK faults target only the named completion event. Other writes,
     // including the runner's subsequent unknown quarantine, remain real SQL.
     await owner.query(`ALTER TABLE "${AUDIT}" ADD CONSTRAINT synthetic_reject_event CHECK (
@@ -343,11 +353,14 @@ describeDatabase('SA05C1 single-row delivery composition — real PG, synthetic 
     const planned = buildPlan({ config: h.snapshot.config, rows: [h.snapshot.row] }).rows[0]
     expect(body.formDataJson === canonical(planned.payload)).toBe(true)
     const ledger = (await rows())[0]
-    expect(ledger.payload_digest === hash(canonical({ version: 1, grantRef: h.snapshot.grantRef,
+    // Execution digest version 2 (design baseline v2.3 §7.2): an unbound snapshot carries both binding digests as null.
+    expect(ledger.payload_digest === hash(canonical({ version: 2, grantRef: h.snapshot.grantRef,
       expiresAt: h.snapshot.expiresAt, actorId: h.snapshot.actorId, targetRef: h.snapshot.targetRef,
       targetRevision: h.snapshot.targetRevision, planRevision: h.snapshot.planRevision, intent: 'create', data,
-      formUuid: (h.snapshot.config as { target: { formUuid: string } }).target.formUuid }))).toBe(true)
+      formUuid: (h.snapshot.config as { target: { formUuid: string } }).target.formUuid,
+      sourceRecordDigest: null, creationIdentityDigest: null }))).toBe(true)
     expect(ledger.business_key_digest === hash(planned.localBusinessKey)).toBe(true)
+    expect([ledger.source_record_digest, ledger.creation_identity_digest]).toEqual([null, null])
     expect((await rows(AUDIT)).map((row) => row.event)).toEqual(['prepare', 'claim', 'acknowledgement'])
     for (let index = 0; index < first.statements.length; index++) {
       if (first.statements[index] === 'BEGIN') expect(first.statements[index + 1]).toBe('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
@@ -507,21 +520,24 @@ describeDatabase('SA05C1 single-row delivery composition — real PG, synthetic 
     expect(h.businessCalls.length).toBe(1)
   })
 
-  it.each(['network', 'receipt'])('%s failure stays unknown across a new runner and connection', async (mode) => {
+  it.each(['network', 'refused', 'receipt'])('%s failure stays unknown across a new runner and connection', async (mode) => {
     const h = harness()
     h.businessFetch = async () => {
       if (mode === 'network') throw new Error('synthetic-private-network-detail')
-      return new Response('{not-json')
+      // refused: a non-2xx stays receipt_invalid. receipt: a 2xx with an unusable body is receipt_unparsed (a2),
+      // which the real CHECK accepts only because the fixture applied zzzz20261105033000.
+      return new Response('{not-json', { status: mode === 'refused' ? 500 : 200 })
     }
     safe(await h.runner.run(request()), 'outcome_unknown', true)
-    expect((await rows(AUDIT)).at(-1)?.reason).toBe(mode === 'network' ? 'transport_unknown' : 'receipt_invalid')
+    expect((await rows(AUDIT)).at(-1)?.reason).toBe({ network: 'transport_unknown', refused: 'receipt_invalid', receipt: 'receipt_unparsed' }[mode])
+    expect((await rows())[0].ack_status_code).toBeNull()
     const restarted = harness(second)
     safe(await restarted.runner.run(request()), 'outcome_unknown', false)
     expect(h.businessCalls.length + restarted.businessCalls.length).toBe(1)
     expect(restarted.tokenCalls).toBe(0)
   })
 
-  it('late business response after cancellation is never acknowledged or automatically resent', async () => {
+  it('a late 2xx after cancellation is acknowledged in PostgreSQL and never automatically resent (gate 6)', async () => {
     const h = harness()
     const reached = deferred(); const release = deferred(); const controller = new AbortController()
     releases.push(release.resolve)
@@ -530,9 +546,15 @@ describeDatabase('SA05C1 single-row delivery composition — real PG, synthetic 
     await wait(reached.promise); controller.abort()
     await rejected(h.runner.run(request()), 'BUSY')
     release.resolve()
-    safe(await pending, 'outcome_unknown', true)
-    expect((await rows())[0].ack_status_code).toBeNull()
+    // The fetch ignored the abort and answered 2xx: the receipt is recorded, not folded into unknown.
+    safe(await pending, 'acknowledged', true)
+    const persisted = (await rows())[0]
+    expect(persisted.status === 'acknowledged' && persisted.ack_status_code === 200 && persisted.ack_instance_id !== null).toBe(true)
+    expect((await rows(AUDIT)).map((row) => row.event)).toEqual(['prepare', 'claim', 'acknowledgement'])
     expect(h.businessCalls.length).toBe(1)
+    const restarted = harness(second)
+    safe(await restarted.runner.run(request()), 'acknowledged', false)
+    expect(restarted.tokenCalls + restarted.businessCalls.length).toBe(0)
   })
 
   it('expired or changed-generation snapshots cannot claim the prepared row', async () => {
@@ -599,7 +621,7 @@ describeDatabase('SA05C1 single-row delivery composition — real PG, synthetic 
       expect(await evidence()).toEqual(before)
       // Replaying both migrations retains even a not_sent tombstone. Restart
       // does not erase or reissue the original CREATE business reservation.
-      await owner.query(migrationSql)
+      await owner.query(migrationSql + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
       await rejected(b.restart().run({ operationId: b.snapshot.operationId, rowKey: b.snapshot.rowKey }), 'PREPARE_FAILED')
       expect(b.tokenCalls + b.businessCalls.length).toBe(0)
       expect(await evidence()).toEqual(before)

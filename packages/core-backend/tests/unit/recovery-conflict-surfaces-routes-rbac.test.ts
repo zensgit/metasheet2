@@ -17,11 +17,14 @@
 
 import type { Request, Response, Router } from 'express'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mintAuthorizationInputBrand } from '../../src/rbac/authorization-input-brand'
 
 const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
   transaction: vi.fn(),
   poolQuery: vi.fn(),
+  attendanceRoot: false,
+  attendanceCommitted: false,
 }))
 
 const rbacServiceMocks = vi.hoisted(() => ({
@@ -30,6 +33,8 @@ const rbacServiceMocks = vi.hoisted(() => ({
   invalidateUserPerms: vi.fn(),
   userHasPermission: vi.fn(),
 }))
+
+const exceptionTransaction = vi.hoisted(() => ({ run: vi.fn() }))
 
 const auditMocks = vi.hoisted(() => ({
   auditLog: vi.fn(),
@@ -51,12 +56,41 @@ vi.mock('../../src/db/pg', () => ({
   pool: { query: pgMocks.poolQuery },
 }))
 
+vi.mock('../../src/integration/db/connection-pool', () => ({
+  poolManager: { get: () => ({
+    transaction: async (work: (client: { query: typeof pgMocks.poolQuery }) => Promise<unknown>) => pgMocks.attendanceRoot ? pgMocks.transaction(work) : work({
+      query: vi.fn(async (sql: string, params?: unknown[]) => {
+        if (/FROM users/.test(sql)) return { rows: [{
+          id: params?.[0], role: 'user', is_active: true, activation_status: 'activated',
+          deleted_at: null, purged_at: null,
+        }] }
+        if (/FROM user_roles/.test(sql)) return { rows: [{ role_id: 'admin' }] }
+        if (/current_setting|set_config|pg_advisory|SET TRANSACTION/.test(sql)) return { rows: [] }
+        return pgMocks.poolQuery(sql, params)
+      }),
+    }),
+  }) },
+}))
+
 vi.mock('../../src/rbac/service', () => ({
   isAdmin: rbacServiceMocks.isAdmin,
   listUserPermissions: rbacServiceMocks.listUserPermissions,
   invalidateUserPerms: rbacServiceMocks.invalidateUserPerms,
   userHasPermission: rbacServiceMocks.userHasPermission,
 }))
+
+// Keep the actual compatibility adapter and writeAuthorizationException; only replace its
+// transaction carrier so the real INSERT/DELETE callback reaches the injected database fault.
+vi.mock('../../src/rbac/authorization-input-lock', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/rbac/authorization-input-lock')>()
+  return {
+    ...actual,
+    withAuthorizationInputTransaction: (plan: { intent: string }, work: unknown, ...rest: unknown[]) =>
+      plan.intent === 'GRANT_DIRECT' || plan.intent === 'REVOKE_DIRECT'
+        ? exceptionTransaction.run(plan, work)
+        : (actual.withAuthorizationInputTransaction as (...args: unknown[]) => unknown)(plan, work, ...rest),
+  }
+})
 
 vi.mock('../../src/audit/audit', () => ({
   auditLog: auditMocks.auditLog,
@@ -101,6 +135,14 @@ const UNIFORM_409_BODY = {
   error: {
     code: RECOVERY_CONFLICT_HTTP_CODE,
     message: RECOVERY_CONFLICT_HTTP_MESSAGE,
+    details: { retryable: true },
+  },
+}
+const AUTHORIZATION_INPUT_BUSY_BODY = {
+  ok: false,
+  error: {
+    code: 'AUTHORIZATION_INPUT_BUSY',
+    message: 'Authorization inputs are busy; retry this change.',
     details: { retryable: true },
   },
 }
@@ -163,6 +205,9 @@ function invokeHandler(
 }
 
 beforeEach(() => {
+  exceptionTransaction.run.mockReset()
+  pgMocks.attendanceRoot = false
+  pgMocks.attendanceCommitted = false
   pgMocks.query.mockReset()
   pgMocks.transaction.mockReset()
   pgMocks.poolQuery.mockReset()
@@ -186,6 +231,7 @@ beforeEach(() => {
  * matched on their whitespace-collapsed text).
  */
 function scriptRoleDeleteTransaction(options: {
+  liveRoleEditor?: boolean
   codes: string[]
   members: string[]
   failOn: (sql: string) => Error | null
@@ -199,6 +245,12 @@ function scriptRoleDeleteTransaction(options: {
     if (/^SELECT id, name FROM roles WHERE id=/.test(sql)) return { rows: [{ id: params[0], name: 'Role' }] }
     if (/^SELECT permission_code FROM role_permissions/.test(sql)) return { rows: options.codes.map((permission_code) => ({ permission_code })) }
     if (/^SELECT user_id FROM user_roles WHERE role_id=/.test(sql)) return { rows: options.members.map((user_id) => ({ user_id })) }
+    if (sql.includes('FROM users WHERE id = $1::text FOR UPDATE')) {
+      return { rows: [{ id: params[0], role: 'user', is_active: true, activation_status: 'activated' }] }
+    }
+    if (sql === "SELECT role_id FROM user_roles WHERE user_id = $1 AND role_id = 'admin' FOR SHARE") {
+      return { rows: options.liveRoleEditor && params[0] === 'admin-1' ? [{ role_id: 'admin' }] : [] }
+    }
     if (/^DELETE FROM user_roles/.test(sql)) return { rows: options.members.map((user_id) => ({ user_id })), rowCount: options.members.length }
     return { rows: [], rowCount: 0 }
   }
@@ -234,22 +286,21 @@ describe('routes/roles.ts', () => {
     expect(res.body).toEqual({ ok: false, error: { code: 'ROLE_WRITE_FAILED', message: 'Role write failed' } })
   })
 
-  it('[recovery-census:roles:delete] DELETE /api/roles/:id: marker 40001 (FK cascade into role_permissions/user_roles) → 409', async () => {
-    // The delete now runs in ONE transaction (lock, classification, member snapshot, delete).
-    // An ORDINARY role's write set is the `roles` DELETE alone; where the cascading FK exists the
-    // marker surfaces from that statement.
-    const seen = scriptRoleDeleteTransaction({
-      codes: ['p:read'],
-      members: ['user-a'],
-      failOn: (sql) => (/^DELETE FROM roles WHERE id=/.test(sql) ? markerError() : null),
-    })
-    const res = mockResponse()
-    await invokeHandler(rolesRouter(), 'delete', '/api/roles/:id', {
-      params: { id: 'role-1' },
-    }, res)
-    expect(res.statusCode).toBe(409)
-    expect(res.body).toEqual(UNIFORM_409_BODY)
-    expect(seen.filter((sql) => /user_roles/.test(sql) && /^DELETE/.test(sql))).toEqual([])
+  it('[recovery-census:roles:delete] ordinary role cleanup: marker at either child write or parent DELETE → exact uniform retryable 409', async () => {
+    for (const table of ['user_roles', 'role_permissions', 'roles']) {
+      const seen = scriptRoleDeleteTransaction({
+        codes: ['p:read'],
+        members: ['user-a'],
+        failOn: (sql) => sql.startsWith(`DELETE FROM ${table} `) ? markerError() : null,
+      })
+      const res = mockResponse()
+      await invokeHandler(rolesRouter(), 'delete', '/api/roles/:id', {
+        params: { id: 'role-1' },
+      }, res)
+      expect(res.statusCode).toBe(409)
+      expect(res.body).toEqual(UNIFORM_409_BODY)
+      expect(seen.at(-1)).toMatch(new RegExp(`^DELETE FROM ${table} `))
+    }
     census.record('roles:delete')
   })
 
@@ -287,8 +338,8 @@ describe('routes/roles.ts', () => {
     // A platform admin deleting `<ns>_admin` also removes the role's user_roles rows through the
     // role-assignment boundary, in the same transaction. user_roles carries
     // trg_user_roles_recovery_authority_lock, so a held user lease surfaces the marker there.
-    rbacServiceMocks.isAdmin.mockResolvedValue(true)
     const seen = scriptRoleDeleteTransaction({
+      liveRoleEditor: true,
       codes: [],
       members: ['user-a'],
       failOn: (sql) => (/^DELETE FROM user_roles/.test(sql) ? markerError() : null),
@@ -306,8 +357,8 @@ describe('routes/roles.ts', () => {
   })
 
   it('DELETE of a namespace main-admin role: non-40001 error on the membership removal → values-free 500, not a hang', async () => {
-    rbacServiceMocks.isAdmin.mockResolvedValue(true)
     scriptRoleDeleteTransaction({
+      liveRoleEditor: true,
       codes: [],
       members: ['user-a'],
       failOn: (sql) => (/^DELETE FROM user_roles/.test(sql) ? otherDbError() : null),
@@ -368,80 +419,66 @@ describe('routes/spreadsheet-permissions.ts', () => {
 })
 
 describe('routes/permissions.ts', () => {
-  it('[recovery-census:permissions:grant] grant: marker 40001 on the user_permissions INSERT → exact uniform retryable 409', async () => {
-    rbacServiceMocks.isAdmin.mockResolvedValue(true)
-    pgMocks.poolQuery
-      .mockResolvedValueOnce({ rows: [{ code: 'perm:x' }] }) // permission exists
-      .mockRejectedValueOnce(markerError()) // INSERT INTO user_permissions
+  function injectWriteFailure(error: Error, revoke = false) {
+    const seen: string[] = []
+    exceptionTransaction.run.mockImplementationOnce(async (plan, work) => {
+      const actor = { id: 'admin-1', isActive: true, activationStatus: 'activated', deletedAt: null, purgedAt: null }
+      const target = { id: 'user-1', isActive: true, activationStatus: 'activated', deletedAt: null, purgedAt: null }
+      const query = async (raw: string, params: unknown[] = []) => {
+        const sql = raw.replace(/\s+/g, ' ').trim()
+        seen.push(sql)
+        if (sql.includes('set_config') || sql.includes('current_setting')) return { rows: [] }
+        if (sql.startsWith('SELECT role_id')) return { rows: [{ role_id: 'admin' }] }
+        if (sql.startsWith('SELECT permission_code FROM user_permissions')) return { rows: revoke ? [{ permission_code: 'perm:x' }] : [] }
+        if (sql.startsWith('SELECT code FROM permissions')) return { rows: (params[0] as string[]).map(code => ({ code })).sort((a, b) => a.code.localeCompare(b.code)) }
+        if (/^(INSERT INTO|DELETE FROM) user_permissions/.test(sql)) throw error
+        throw new Error(`unexpected query: ${sql}`)
+      }
+      const locked = new Map([['admin-1', actor], ['user-1', target]])
+      const tx = { plan, world:'shared', query, locked, roleRows:new Map(), born:new Set(),
+        witnessed:{ userIds:new Set(locked.keys()), admissionUserIds:new Set(locked.keys()) } }
+      const handle = mintAuthorizationInputBrand(tx, [tx])
+      try { return await work(tx) } finally { handle.close() }
+    })
+    return seen
+  }
+
+  async function assertMarker(path: string, body: Record<string, string>, verb: 'INSERT' | 'DELETE') {
+    const seen = injectWriteFailure(markerError(), verb === 'DELETE')
     const res = mockResponse()
-    await invokeHandler(permissionsRouter(), 'post', '/api/permissions/grant', {
-      body: { userId: 'user-1', permission: 'perm:x' },
-    }, res)
+    await invokeHandler(permissionsRouter(), 'post', path, { body }, res)
     expect(res.statusCode).toBe(409)
     expect(res.body).toEqual(UNIFORM_409_BODY)
+    expect(seen.some(sql => sql.startsWith(`${verb} ${verb === 'INSERT' ? 'INTO ' : 'FROM '}user_permissions`))).toBe(true)
+  }
+
+  it('[recovery-census:permissions:grant] real exception writer INSERT marker → exact uniform retryable 409', async () => {
+    await assertMarker('/api/permissions/grant', { userId: 'user-1', permission: 'perm:x' }, 'INSERT')
     census.record('permissions:grant')
   })
-
-  it('grant: non-40001 error → ORIGINAL 500 body, exactly as before', async () => {
-    rbacServiceMocks.isAdmin.mockResolvedValue(true)
-    pgMocks.poolQuery
-      .mockResolvedValueOnce({ rows: [{ code: 'perm:x' }] })
-      .mockRejectedValueOnce(otherDbError())
-    const res = mockResponse()
-    await invokeHandler(permissionsRouter(), 'post', '/api/permissions/grant', {
-      body: { userId: 'user-1', permission: 'perm:x' },
-    }, res)
-    expect(res.statusCode).toBe(500)
-    expect(res.body).toEqual({ error: 'Failed to grant permission' })
-  })
-
-  it('[recovery-census:permissions:revoke] revoke: marker 40001 on the user_permissions DELETE → exact uniform retryable 409', async () => {
-    rbacServiceMocks.isAdmin.mockResolvedValue(true)
-    pgMocks.poolQuery.mockRejectedValueOnce(markerError()) // DELETE FROM user_permissions
-    const res = mockResponse()
-    await invokeHandler(permissionsRouter(), 'post', '/api/permissions/revoke', {
-      body: { userId: 'user-1', permission: 'perm:x' },
-    }, res)
-    expect(res.statusCode).toBe(409)
-    expect(res.body).toEqual(UNIFORM_409_BODY)
+  it('[recovery-census:permissions:revoke] real exception writer DELETE marker → exact uniform retryable 409', async () => {
+    await assertMarker('/api/permissions/revoke', { userId: 'user-1', permission: 'perm:x' }, 'DELETE')
     census.record('permissions:revoke')
   })
-
-  it('revoke: non-40001 error → ORIGINAL 500 body, exactly as before', async () => {
-    rbacServiceMocks.isAdmin.mockResolvedValue(true)
-    pgMocks.poolQuery.mockRejectedValueOnce(otherDbError())
-    const res = mockResponse()
-    await invokeHandler(permissionsRouter(), 'post', '/api/permissions/revoke', {
-      body: { userId: 'user-1', permission: 'perm:x' },
-    }, res)
-    expect(res.statusCode).toBe(500)
-    expect(res.body).toEqual({ error: 'Failed to revoke permission' })
-  })
-
-  it('[recovery-census:permissions:template-apply] template apply: marker 40001 on the user_permissions INSERT → exact uniform retryable 409', async () => {
-    rbacServiceMocks.isAdmin.mockResolvedValue(true)
-    // 'attendance-employee' is a REAL preset-backed template with non-empty permissions,
-    // so the handler reaches the INSERT INTO user_permissions write.
-    pgMocks.poolQuery.mockRejectedValueOnce(markerError())
-    const res = mockResponse()
-    await invokeHandler(permissionsRouter(), 'post', '/api/admin/permission-templates/apply', {
-      body: { userId: 'user-1', templateId: 'attendance-employee' },
-    }, res)
-    expect(res.statusCode).toBe(409)
-    expect(res.body).toEqual(UNIFORM_409_BODY)
+  it('[recovery-census:permissions:template-apply] real exception writer INSERT marker → exact uniform retryable 409', async () => {
+    await assertMarker('/api/admin/permission-templates/apply', { userId: 'user-1', templateId: 'attendance-employee' }, 'INSERT')
     census.record('permissions:template-apply')
   })
 
-  it('template apply: non-40001 error → ORIGINAL 500 body, exactly as before', async () => {
-    rbacServiceMocks.isAdmin.mockResolvedValue(true)
-    pgMocks.poolQuery.mockRejectedValueOnce(otherDbError())
-    const res = mockResponse()
-    await invokeHandler(permissionsRouter(), 'post', '/api/admin/permission-templates/apply', {
-      body: { userId: 'user-1', templateId: 'attendance-employee' },
-    }, res)
-    expect(res.statusCode).toBe(500)
-    expect(res.body).toEqual({ error: 'Failed to apply permission template' })
-  })
+  for (const [id, path, body, verb] of [
+    ['permissions:grant', '/api/permissions/grant', { userId: 'user-1', permission: 'perm:x' }, 'INSERT'],
+    ['permissions:revoke', '/api/permissions/revoke', { userId: 'user-1', permission: 'perm:x' }, 'DELETE'],
+    ['permissions:template-apply', '/api/admin/permission-templates/apply', { userId: 'user-1', templateId: 'attendance-employee' }, 'INSERT'],
+  ] as const) {
+    it(`${id}: real exception writer non-marker database error → 500`, async () => {
+      const seen = injectWriteFailure(otherDbError(), verb === 'DELETE')
+      const res = mockResponse()
+      await invokeHandler(permissionsRouter(), 'post', path, { body }, res)
+      expect(res.statusCode).toBe(500)
+      expect(res.body).toEqual({ error: id === 'permissions:grant' ? 'Failed to grant permission' : id === 'permissions:revoke' ? 'Failed to revoke permission' : 'Failed to apply permission template' })
+      expect(seen.some(sql => sql.startsWith(`${verb} ${verb === 'INSERT' ? 'INTO ' : 'FROM '}user_permissions`))).toBe(true)
+    })
+  }
 })
 
 // Request bodies here name a role TEMPLATE rather than a raw role id. These cases assert
@@ -453,12 +490,51 @@ describe('routes/permissions.ts', () => {
 // titles are byte-identical so the recorded census set is untouched.
 describe('routes/attendance-admin.ts', () => {
   beforeEach(() => {
-    pgMocks.transaction.mockImplementation(async (handler) => handler({ query: pgMocks.query }))
+    pgMocks.attendanceRoot = true
+    pgMocks.transaction.mockImplementation(async (handler) => {
+      const result = await handler({ query: pgMocks.query })
+      pgMocks.attendanceCommitted = true
+      return result
+    })
   })
 
-  function installUserRolesRejection(error: unknown): void {
-    pgMocks.query.mockImplementation(async (sql: string) => {
-      if (/INSERT INTO user_roles/.test(sql)) throw error
+  function attendanceAuthorityRow(sql: string, params?: unknown[]): { rows: unknown[]; rowCount: number } | null {
+  if (/FOR UPDATE/.test(sql) && /FROM users/.test(sql)) {
+    const id = String(params?.[0] ?? '')
+    return {
+      rows: [{
+        id,
+        email: 'u@example.com',
+        name: 'U',
+        employeeNo: null,
+        department: null,
+        role: id === 'admin-1' ? 'admin' : 'user',
+        is_active: true,
+        activation_status: 'activated',
+        is_admin: id === 'admin-1',
+        access_generation: 0,
+        deleted_at: null,
+        purged_at: null,
+        last_login_at: null,
+        created_at: 'now',
+      }],
+      rowCount: 1,
+    }
+  }
+  if (/SELECT role_id/.test(sql) && /FROM user_roles/.test(sql)) {
+    const id = String(params?.[0] ?? '')
+    return id === 'admin-1'
+      ? { rows: [{ role_id: 'admin' }], rowCount: 1 }
+      : { rows: [], rowCount: 0 }
+  }
+  return null
+}
+
+function installUserRolesRejection(error: unknown): void {
+    pgMocks.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (/(?:INSERT INTO|DELETE FROM) user_roles/.test(sql)) throw error
+      const authority = attendanceAuthorityRow(sql, params)
+      if (authority) return authority
       if (/FROM users/.test(sql)) {
         return {
           rows: [{
@@ -468,7 +544,6 @@ describe('routes/attendance-admin.ts', () => {
           }],
         }
       }
-      // ensureAttendanceRoleTemplates seeds permissions / role_permissions.
       return { rows: [], rowCount: 0 }
     })
   }
@@ -495,7 +570,7 @@ describe('routes/attendance-admin.ts', () => {
     census.record('attendance-admin:assign')
   })
 
-  it('single role assign: non-40001 error → ORIGINAL 500 ROLE_ASSIGN_FAILED, exactly as before', async () => {
+  it('single role assign: membership deadlock inherits the contract busy 409', async () => {
     installUserRolesRejection(otherDbError())
     const res = mockResponse()
     await invokeHandler(
@@ -510,17 +585,19 @@ describe('routes/attendance-admin.ts', () => {
       },
       res,
     )
-    expect(res.statusCode).toBe(500)
-    expect(res.body).toEqual({
-      ok: false,
-      error: { code: 'ROLE_ASSIGN_FAILED', message: 'deadlock detected', details: undefined },
-    })
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toEqual(AUTHORIZATION_INPUT_BUSY_BODY)
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+    expect(pgMocks.attendanceCommitted).toBe(false)
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
   })
 
   it('[recovery-census:attendance-admin:batch-assign] batch role assign: marker 40001 on the user_roles INSERT → exact uniform retryable 409', async () => {
     const batchUserId = '10000000-0000-4000-8000-000000000001'
-    pgMocks.query.mockImplementation(async (sql: string) => {
+    pgMocks.query.mockImplementation(async (sql: string, params?: unknown[]) => {
       if (/INSERT INTO user_roles/.test(sql)) throw markerError()
+      const authority = attendanceAuthorityRow(sql, params)
+      if (authority) return authority
       if (/FROM users/.test(sql)) {
         return { rows: [{ id: batchUserId, email: 'u@example.com', name: 'U', is_active: true }] }
       }
@@ -544,8 +621,10 @@ describe('routes/attendance-admin.ts', () => {
   })
 
   it('[recovery-census:attendance-admin:unassign] single role unassign: marker 40001 on the user_roles DELETE → exact uniform retryable 409', async () => {
-    pgMocks.query.mockImplementation(async (sql: string) => {
+    pgMocks.query.mockImplementation(async (sql: string, params?: unknown[]) => {
       if (/DELETE FROM user_roles/.test(sql)) throw markerError()
+      const authority = attendanceAuthorityRow(sql, params)
+      if (authority) return authority
       if (/FROM users/.test(sql)) {
         return {
           rows: [{
@@ -575,9 +654,11 @@ describe('routes/attendance-admin.ts', () => {
     census.record('attendance-admin:unassign')
   })
 
-  it('single role unassign: non-40001 error → ORIGINAL 500 ROLE_UNASSIGN_FAILED, exactly as before', async () => {
-    pgMocks.query.mockImplementation(async (sql: string) => {
+  it('single role unassign: membership deadlock inherits the contract busy 409', async () => {
+    pgMocks.query.mockImplementation(async (sql: string, params?: unknown[]) => {
       if (/DELETE FROM user_roles/.test(sql)) throw otherDbError()
+      const authority = attendanceAuthorityRow(sql, params)
+      if (authority) return authority
       if (/FROM users/.test(sql)) {
         return {
           rows: [{
@@ -602,17 +683,19 @@ describe('routes/attendance-admin.ts', () => {
       },
       res,
     )
-    expect(res.statusCode).toBe(500)
-    expect(res.body).toEqual({
-      ok: false,
-      error: { code: 'ROLE_UNASSIGN_FAILED', message: 'deadlock detected', details: undefined },
-    })
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toEqual(AUTHORIZATION_INPUT_BUSY_BODY)
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+    expect(pgMocks.attendanceCommitted).toBe(false)
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
   })
 
   it('[recovery-census:attendance-admin:batch-unassign] batch role unassign: marker 40001 on the user_roles DELETE → exact uniform retryable 409', async () => {
     const batchUserId = '10000000-0000-4000-8000-000000000002'
-    pgMocks.query.mockImplementation(async (sql: string) => {
+    pgMocks.query.mockImplementation(async (sql: string, params?: unknown[]) => {
       if (/DELETE FROM user_roles/.test(sql)) throw markerError()
+      const authority = attendanceAuthorityRow(sql, params)
+      if (authority) return authority
       if (/FROM users/.test(sql)) {
         return { rows: [{ id: batchUserId, email: 'u@example.com', name: 'U', is_active: true }] }
       }
@@ -633,5 +716,38 @@ describe('routes/attendance-admin.ts', () => {
     expect(res.statusCode).toBe(409)
     expect(res.body).toEqual(UNIFORM_409_BODY)
     census.record('attendance-admin:batch-unassign')
+  })
+
+  it.each(['assign', 'unassign'] as const)('single role %s keeps genuine non-busy failures as the original 500', async action => {
+    installUserRolesRejection(Object.assign(new Error('synthetic non-busy failure'), { code: 'XX000' }))
+    const res = mockResponse()
+    await invokeHandler(attendanceAdminRouter(), 'post', `/api/attendance-admin/users/:userId/roles/${action}`, {
+      params: { userId: 'user-1' }, query: { scope: 'global' }, body: { template: 'employee' },
+      user: { id: 'admin-1', role: 'admin' },
+    }, res)
+    expect(res.statusCode).toBe(500)
+    expect(res.body).toEqual({
+      ok: false,
+      error: { code: action === 'assign' ? 'ROLE_ASSIGN_FAILED' : 'ROLE_UNASSIGN_FAILED', message: 'synthetic non-busy failure', details: undefined },
+    })
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+    expect(pgMocks.attendanceCommitted).toBe(false)
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+    expect(rbacServiceMocks.listUserPermissions).not.toHaveBeenCalled()
+  })
+
+  it.each(['assign', 'unassign'] as const)('single role %s maps a non-marker serialization failure to busy, not recovery', async action => {
+    installUserRolesRejection(Object.assign(new Error('synthetic serialization failure'), { code: '40001' }))
+    const res = mockResponse()
+    await invokeHandler(attendanceAdminRouter(), 'post', `/api/attendance-admin/users/:userId/roles/${action}`, {
+      params: { userId: 'user-1' }, query: { scope: 'global' }, body: { template: 'employee' },
+      user: { id: 'admin-1', role: 'admin' },
+    }, res)
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toEqual(AUTHORIZATION_INPUT_BUSY_BODY)
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+    expect(pgMocks.attendanceCommitted).toBe(false)
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+    expect(rbacServiceMocks.listUserPermissions).not.toHaveBeenCalled()
   })
 })

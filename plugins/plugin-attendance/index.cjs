@@ -8676,18 +8676,22 @@ function mapShiftRow(row) {
 // (HttpError, resolveShiftTiming, mapShiftRow, ...) are module-scope definitions that
 // must exist before first use; routes only call this at request time.
 let attendanceShiftService = null
+// Faults raised while the timezone source is being locked, scanned or verified answer as a
+// mapped refusal: policy errors keep their status, anything else is 503 source unavailable.
+async function guardAttendanceTimezoneSourceFault(work) {
+  try { return await work() }
+  catch (error) {
+    if (error instanceof HttpError) throw error
+    if (error instanceof AttendanceTimezonePolicyError) throw new HttpError(error.status,error.code,error.code)
+    throw new HttpError(503,'ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE','ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE')
+  }
+}
+
 async function prepareAttendanceTimezoneSourceChange(trx,input) {
   if (!attendanceTimezoneRuntime) {
     throw new HttpError(503,'ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE','ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE')
   }
-  async function guard(work) {
-    try { return await work() }
-    catch (error) {
-      if (error instanceof HttpError) throw error
-      if (error instanceof AttendanceTimezonePolicyError) throw new HttpError(error.status,error.code,error.code)
-      throw new HttpError(503,'ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE','ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE')
-    }
-  }
+  const guard = guardAttendanceTimezoneSourceFault
   const verify = await guard(() => attendanceTimezoneRuntime.prepareSourceChange(trx,input))
   return async () => guard(verify)
 }
@@ -8702,7 +8706,19 @@ async function assertAttendanceTimezoneManage(trx,{orgId,actorId}) {
 }
 
 async function withAttendanceTimezoneSourceChange(trx,input,work) {
+  if (input.actorId) {
+    // Take the organization policy prefix first, then read the actor's authority without
+    // holding membership rows across the source scan. The scan below retakes the same prefix.
+    // A fault while waiting for the prefix is mapped the same way as a fault inside the scan.
+    await guardAttendanceTimezoneSourceFault(() =>
+      lockAttendanceTimezoneOrg((sql,values) => trx.query(sql,values),input.orgId))
+    const allowed = await authorizeAttendanceTimezoneManage({
+      orgId:input.orgId,actorId:input.actorId,query:async (sql,values) => ({rows:await trx.query(sql,values)}),
+    })
+    if (!allowed) throw new HttpError(403,'ATTENDANCE_TIMEZONE_FORBIDDEN','ATTENDANCE_TIMEZONE_FORBIDDEN')
+  }
   const verify = await prepareAttendanceTimezoneSourceChange(trx,input)
+  // Recheck authority and lock membership here, just before the write.
   if (input.actorId) await assertAttendanceTimezoneManage(trx,input)
   const result = await work()
   await verify()
@@ -31527,7 +31543,25 @@ module.exports = {
           const rows = await db.query(
             `SELECT ar.*, u.name AS user_name, u.username AS username,
                     u.employee_no AS employee_no, u.department AS department,
-                    u.position AS position, u.hire_date AS hire_date
+                    u.position AS position, u.hire_date AS hire_date,
+                    COALESCE((
+                      SELECT jsonb_agg(jsonb_build_object(
+                        'requestId', req.id,
+                        'requestType', req.request_type,
+                        'requestedInAt', req.requested_in_at,
+                        'requestedOutAt', req.requested_out_at
+                      ) ORDER BY req.resolved_at NULLS LAST, req.created_at, req.id)
+                      FROM attendance_requests req
+                      WHERE req.org_id = ar.org_id AND req.user_id = ar.user_id
+                        AND req.work_date = ar.work_date AND req.status = 'approved'
+                        AND req.request_type IN ('missed_check_in', 'missed_check_out', 'time_correction')
+                    ), '[]'::jsonb) AS "approvedPunchCorrections",
+                    (SELECT edit.id
+                     FROM attendance_record_result_edits edit
+                     WHERE edit.org_id = ar.org_id AND edit.record_id = ar.id
+                       AND edit.user_id = ar.user_id AND edit.work_date = ar.work_date
+                     ORDER BY edit.created_at DESC, edit.id DESC
+                     LIMIT 1) AS "latestManualResultEditId"
              FROM attendance_current_records ar
              LEFT JOIN users u ON u.id = ar.user_id
              WHERE ar.user_id = $1 AND ar.org_id = $2 AND ar.work_date BETWEEN $3 AND $4

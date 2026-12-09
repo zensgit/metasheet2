@@ -123,6 +123,8 @@ metasheet/
     multitable-onprem-package-upgrade.sh
     multitable-onprem-deploy-easy.sh
     multitable-onprem-healthcheck.sh
+    multitable-onprem-network-selfcheck.sh
+    multitable-onprem-network-selfcheck.ps1
   docker/app.env.multitable-onprem.template
   ops/nginx/multitable-onprem.conf.example
   docs/deployment/multitable-windows-onprem-easy-start-20260319.md
@@ -149,6 +151,26 @@ Current plugin policy:
 Before sending a package to a customer or field team, use:
 
 - `/Users/huazhou/Downloads/Github/metasheet2-multitable/docs/deployment/multitable-onprem-customer-delivery-checklist-20260319.md`
+
+## Network / gateway self-check (网络/网关自检, #6868)
+
+Two operator scripts ship under `scripts/ops/` for the on-prem gateway requirements:
+
+- `multitable-onprem-network-selfcheck.ps1` — pure Windows PowerShell 5.1 (also runs on pwsh 7),
+  uses `System.Net.Http.HttpClient` so it can read the status code and the raw response bytes even
+  for 4xx/5xx;
+- `multitable-onprem-network-selfcheck.sh` — pure bash + `curl`.
+
+Neither needs Node, a browser or a login, and both are also copied into the delivery bundle's
+`ops/` directory. They read no business data: the only request path they invent is
+`/api/__multitable_network_selfcheck__/<random>`, a reserved diagnostic namespace that answers the
+server's ordinary JSON 401 (no token) or 404 `NOT_FOUND` (with a token). Give `-BaseUrl` /
+`--base-url` (the front door people type in the browser); the optional
+`MULTITABLE_SELFCHECK_TOKEN` environment variable adds one authenticated `GET /api/auth/me`. The
+output never contains the address, host, port or token.
+
+Requirements, how to run both scripts, and how to read the result:
+`docs/deployment/multitable-windows-onprem-easy-start-20260319.md` sections 9a and 9b.
 
 ## Server-side apply helpers
 

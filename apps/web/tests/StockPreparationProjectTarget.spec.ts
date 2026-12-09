@@ -654,6 +654,102 @@ describe('PT-PANEL — the pull panel', () => {
     expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
   })
 
+  describe('shared project recreation', () => {
+    const deletionId = 'e6b82fd3-f0be-4132-9049-cb86d384f21c'
+    const state = { tenantId: SCOPE.tenantId, projectNo: PROJECT, status: 'deleted', deletionId }
+    const url = `/api/integration/stock-preparation/projects/${PROJECT}/shared-recreation?tenantId=${SCOPE.tenantId}`
+
+    function setup(get: () => Response, post: () => Response, committedOnDisconnect = false) {
+      let deleted = true
+      const sync = syncDouble([])
+      const preview = syncDouble([]).dryRun
+      vi.mocked(sync.dryRun).mockImplementation(async (projectNo, options) => {
+        if (deleted) throw new StockPreparationProjectSyncCallError(409, 'dry-run', { code: 'STOCK_PREPARATION_PROJECT_ABSENT' })
+        return preview(projectNo, options)
+      })
+      h.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+        if (path.includes('/target?')) return refused(404, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
+        expect(path).toBe(url)
+        if (init?.method !== 'POST') return get()
+        expect(JSON.parse(String(init.body))).toEqual({ deletionId })
+        if (committedOnDisconnect) deleted = false
+        const result = post()
+        deleted = !result.ok
+        return result
+      })
+      const onTarget = vi.fn()
+      const root = mount(StockPreparationProjectSyncPanel as Component, {
+        scope: SCOPE, api: sync, targetApi: createStockPreparationProjectTargetApi(SCOPE), onProjectTargetChanged: onTarget,
+      })
+      return { root, sync, onTarget }
+    }
+
+    it.each([true, false])('requires both the recreation and fresh row preview decisions (write=%s)', async write => {
+      const post = vi.fn(() => ok({ ...state, status: 'ready' }))
+      const { root, sync, onTarget } = setup(() => ok(state), post)
+      await typeAndRun(root)
+      expect(testid(root, 'stock-prep-project-sync-target-prompt')?.textContent).toContain('现有定时策略')
+      await press(root, 'stock-prep-project-sync-target-prompt-cancel')
+      expect(post).not.toHaveBeenCalled()
+      expect(sync.dryRun).toHaveBeenCalledTimes(1)
+      await typeAndRun(root)
+      await press(root, 'stock-prep-shared-recreate')
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(testid(root, 'stock-prep-project-sync-target-prompt-preview')?.textContent).toContain('5')
+      expect(sync.apply).not.toHaveBeenCalled()
+      await press(root, write ? 'stock-prep-project-sync-target-prompt-confirm' : 'stock-prep-project-sync-target-prompt-cancel')
+      expect(sync.dryRun).toHaveBeenCalledTimes(3)
+      expect(sync.apply).toHaveBeenCalledTimes(write ? 1 : 0)
+      expect(testid(root, 'stock-prep-project-recreated')).not.toBeNull()
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe(write ? 'imported' : 'not_written')
+      expect(root.textContent).not.toContain('不会再建第二张表')
+      expect(onTarget).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      () => ok({ ...state, status: 'ready', deletionId: null }),
+      () => ok({ ...state, projectNo: 'other' }),
+      () => ok({ ...state, tenantId: 'other' }),
+      () => ok({ ...state, deletionId: null }),
+      () => refused(403, 'FORBIDDEN'),
+    ])('requires a current deletion in the same tenant and project', async get => {
+      const post = vi.fn()
+      const { root, sync } = setup(get, post)
+      await typeAndRun(root)
+      expect(testid(root, 'stock-prep-shared-recreate')).toBeNull()
+      expect(testid(root, 'stock-prep-project-sync-target-notice')?.dataset.notice).toBe('shared_recreation_unavailable')
+      expect(post).not.toHaveBeenCalled()
+      expect(sync.dryRun).toHaveBeenCalledTimes(1)
+      expect(sync.apply).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      () => refused(409, 'STOCK_PREPARATION_PROJECT_RECREATE_STALE'),
+      () => ok({ ...state, status: 'ready', deletionId: 'f4ca545f-f29e-44ba-b7eb-81f092c4c8ac' }),
+    ])('stops before pulling when the acknowledgement does not confirm this deletion', async post => {
+      const { root, sync } = setup(() => ok(state), post)
+      await typeAndRun(root)
+      await press(root, 'stock-prep-shared-recreate')
+      expect(testid(root, 'stock-prep-project-sync-target-notice')?.dataset.notice).toBe('shared_recreation_unavailable')
+      expect(sync.dryRun).toHaveBeenCalledTimes(1)
+      expect(sync.apply).not.toHaveBeenCalled()
+    })
+
+    it('recovers a lost acknowledgement by rereading the same deletion before a manual write', async () => {
+      const get = vi.fn().mockImplementationOnce(() => ok(state)).mockImplementation(() => ok({ ...state, status: 'ready' }))
+      const post = vi.fn(() => { throw new TypeError('connection lost after commit') })
+      const { root, sync } = setup(get, post, true)
+      await typeAndRun(root)
+      await press(root, 'stock-prep-shared-recreate')
+      expect(get).toHaveBeenCalledTimes(2)
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(sync.apply).not.toHaveBeenCalled()
+      expect(testid(root, 'stock-prep-project-sync-target-prompt')?.dataset.prompt).toBe('write')
+      await press(root, 'stock-prep-project-sync-target-prompt-confirm')
+      expect(sync.apply).toHaveBeenCalledWith(PROJECT, 'tok_syn')
+    })
+  })
+
   it('UNREADABLE state (fix round 1): the panel stops with a plain line and 重试; the retry reads again', async () => {
     const log: string[] = []
     const { root } = mountPanel(log, [new StockPreparationProjectTargetCallError(503, 'GET', { code: 'UPSTREAM_DOWN' }), disabledError()])
@@ -956,3 +1052,81 @@ describe('PT-ALIGN — rendered project-sheet controls equal granted capabilitie
 
 // Keep the report type import used (the run's own shape is what the flow returns).
 export type _Report = StockPreparationProjectSyncReport
+
+// ---------------------------------------------------------------------------
+// 批次标识 BI-3 (R-65; P-4): the create path's write prompt says whether the write will be recorded as a pull batch
+// ---------------------------------------------------------------------------
+
+describe('PT-PB — the write prompt carries the pull-batch preview (BI-3)', () => {
+  function syncWithPreview(log: string[], pullBatch: unknown, add = 5): Partial<StockPreparationProjectSyncApi> {
+    return {
+      dryRun: vi.fn(async () => {
+        log.push('dryRun')
+        return {
+          status: 'ready',
+          canApply: true,
+          dryRunToken: 'tok_syn',
+          counts: { add, update: 1, skip: 3, inactive: 0, manual_confirm: 0 },
+          ...(pullBatch === undefined ? {} : { pullBatch }),
+        }
+      }),
+    }
+  }
+
+  it('PT-PB-WRITE: the write request carries the clamped preview; without one, null', async () => {
+    for (const [pullBatch, expected] of [
+      [{ preview: true, wouldStamp: true, reason: null }, { wouldStamp: true, reason: null, gapRows: null }],
+      [undefined, null],
+    ] as const) {
+      const log: string[] = []
+      const asked: StockPrepProjectTargetConfirmRequest[] = []
+      const sync = { ...syncDouble(log), ...syncWithPreview(log, pullBatch) } as StockPreparationProjectSyncApi
+      const outcome = await runStockPreparationProjectPull({
+        targetApi: targetDouble(log, [ABSENT(), targetState({ rowCount: 5, activeRowCount: 5 })]),
+        canPull: true,
+        confirm: async (request) => { asked.push(request); return true },
+        runSync: (hooks) => runStockPreparationProjectSync(sync, PROJECT, undefined, hooks),
+      }, PROJECT)
+      expect(outcome.kind).toBe('synced')
+      const write = asked.find((request) => request.kind === 'write')
+      expect(write && write.kind === 'write' ? write.pullBatch : 'missing').toEqual(expected)
+    }
+  })
+
+  function mountPanel(log: string[], pullBatch: unknown, add = 5) {
+    return mount(StockPreparationProjectSyncPanel as Component, {
+      scope: SCOPE,
+      api: syncDouble(log, syncWithPreview(log, pullBatch, add)),
+      targetApi: targetDouble(log, [ABSENT(), targetState({ rowCount: 6, activeRowCount: 6 })]),
+    })
+  }
+
+  async function reachWritePrompt(root: HTMLElement): Promise<void> {
+    await typeAndRun(root)
+    await press(root, 'stock-prep-project-target-create')
+    expect(testid(root, 'stock-prep-project-sync-target-prompt')?.dataset.prompt).toBe('write')
+  }
+
+  it('PANEL-PB-PROMPT: would stamp / installing / ledger_unreadable / history_gap say their line; absent, not_installed and add = 0 say nothing', async () => {
+    const cases: Array<[unknown, number, string | null]> = [
+      [{ preview: true, wouldStamp: true, reason: null }, 5, '将新增 5 行（记入新的拉取批次）'],
+      [{ preview: true, wouldStamp: false, reason: 'installing' }, 5, '将新增 5 行；但这张表正在安装批次列，现在写入会被拒绝，请等安装完成。'],
+      [{ preview: true, wouldStamp: false, reason: 'ledger_unreadable' }, 5, '将新增 5 行；但批次记录暂时读不到，现在写入会被拒绝，请稍后再试。'],
+      [{ preview: true, wouldStamp: false, reason: 'history_gap', gapRows: 2 }, 5, '将新增 5 行（这次不记批次：有 2 行未登记批次，需要管理员补登记）'],
+      [{ preview: true, wouldStamp: false, reason: 'not_installed' }, 5, null],
+      [{ preview: true, wouldStamp: true, reason: null }, 0, null],
+      [undefined, 5, null],
+    ]
+    for (const [pullBatch, add, expected] of cases) {
+      const log: string[] = []
+      const root = mountPanel(log, pullBatch, add)
+      await reachWritePrompt(root)
+      const line = testid(root, 'stock-prep-project-sync-target-prompt-pull-batch')
+      if (expected === null) expect(line, JSON.stringify(pullBatch)).toBeNull()
+      else expect(line?.textContent).toBe(expected)
+      // The existing preview sentence is untouched either way.
+      expect(testid(root, 'stock-prep-project-sync-target-prompt-preview')?.textContent).toContain('预览')
+      unmountAll()
+    }
+  })
+})

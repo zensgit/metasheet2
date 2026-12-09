@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { createOnlinePunchDbFixture, punchClock } from '../utils/attendance-online-punch-db'
+import { SUBJECT_AUTHORIZATION_VERSIONS_BUMP_SQL } from '../../src/multitable/authz-version-protocol'
 if (!process.env.ATTENDANCE_TEST_DATABASE_URL) throw new Error('ATTENDANCE_TIMEZONE_READ_CONTEXT_REAL_DATABASE_REQUIRED')
 const require = createRequire(import.meta.url)
 const { setBusinessTripInstantForTests } = require('../../../../plugins/plugin-attendance/lib/attendance-business-trip.cjs')
@@ -13,13 +14,18 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
   let admin: Awaited<ReturnType<typeof live.user>>
   let employee: Awaited<ReturnType<typeof live.user>>
   let authRoleStatements = 0
+  let authzVersionStatements = 0
   let existingAuditStatements = 0
+  // D21 (Y5a): assignUserRoles bumps the subject authorization version row as its first protocol
+  // statement (zzzz20261106110500) — the companion of the exempted role materialization, not a
+  // business write. Exempted by its exact statement text, like the materialization itself.
+  const authzVersionBump = SUBJECT_AUTHORIZATION_VERSIONS_BUMP_SQL.trim().replace(/\s+/g, ' ')
   async function readWithoutBusinessDml<T>(work: () => Promise<T>): Promise<T> {
     const clientPrototype = require('pg').Client.prototype as { query: (...args: unknown[]) => unknown }
     const original = clientPrototype.query
     const writes: string[] = []
     clientPrototype.query = function (this: unknown, ...args: unknown[]) {
-      const arg = args[0] as string | { text?: string }
+      const arg = args[0] as string | { text?: string; values?: unknown[] }
       const sql = typeof arg === 'string' ? arg : arg?.text || ''
       const verb = sql.trimStart().split(/\s+/, 1)[0].toUpperCase()
       if (['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'TRUNCATE', 'CREATE', 'ALTER', 'DROP'].includes(verb)) {
@@ -27,9 +33,12 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         // read semantics. Exempt only the exact assignUserRoles statement;
         // pg-pool defers the client call and does not retain the caller's stack.
         const normalized = sql.trim().replace(/\s+/g, ' ')
-        const roleMaterialization = normalized === 'INSERT INTO user_roles (user_id, role_id) SELECT unnest($1::text[]), $2 ON CONFLICT DO NOTHING RETURNING user_id'
+        const values = typeof arg === 'string' ? args[1] : arg?.values
+        const roleMaterialization = normalized === 'INSERT INTO user_roles (user_id, role_id, assignment_source) SELECT unnest($1::text[]), $2, $3::text ON CONFLICT DO NOTHING RETURNING user_id'
+          && Array.isArray(values) && values[1] === 'attendance_employee' && values[2] === null
         const existingAttendanceAudit = normalized === 'INSERT INTO operation_audit_logs ( actor_id, actor_type, action, resource_type, resource_id, request_id, ip, user_agent, route, status_code, latency_ms, meta, occurred_at, created_at ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb, now(), now())'
         if (roleMaterialization) authRoleStatements += 1
+        else if (normalized === authzVersionBump) authzVersionStatements += 1
         else if (existingAttendanceAudit) existingAuditStatements += 1
         else writes.push(verb + ':' + (sql.match(/(?:INTO|UPDATE|FROM|TABLE)\s+([a-zA-Z_][a-zA-Z_0-9]*)/i)?.[1] ?? 'unknown'))
       }
@@ -71,7 +80,111 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     admin = await live.start(); employee = await live.user(false)
   }, 180000)
   beforeEach(() => punchClock.setOnlinePunchInstantForTests(instant(0, 0.5)))
-  afterAll(async () => { console.info('readonly-existing-infrastructure-statements', { authRoleStatements, existingAuditStatements }); setBusinessTripInstantForTests(null); await live.stop() }, 60000)
+  afterAll(async () => { console.info('readonly-existing-infrastructure-statements', { authRoleStatements, authzVersionStatements, existingAuditStatements }); setBusinessTripInstantForTests(null); await live.stop() }, 60000)
+
+  describe('record correction history on the employee report and calendar', () => {
+    // Use the last Wednesday so the fixture stays inside the result edit window on a known workday.
+    const now = new Date()
+    const day = new Date(now.getTime() - ((now.getUTCDay() + 4) % 7 || 7) * 86_400_000).toISOString().slice(0, 10)
+    const at = (time: string) => `${day}T${time}:00.000Z`
+
+    async function readDay(token: string, view = 'records') {
+      const response = await live.request(`/api/attendance/${view}?orgId=${live.orgId}&from=${day}&to=${day}`, token, undefined, 'GET')
+      expect(response.status, response.body.error?.code).toBe(200)
+      expect(response.body.data.items).toHaveLength(1)
+      return response.body.data.items[0]
+    }
+
+    async function correctionEmployee() {
+      const employee = await live.user(false)
+      await live.pool.query("UPDATE users SET activation_status='activated' WHERE id=$1", [employee.userId])
+      await live.pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'attendance:write')", [employee.userId])
+      return employee
+    }
+
+    it('retains the approved times after an ineffective repeat punch and a later effective punch', async () => {
+      const employee = await correctionEmployee()
+      await live.pool.query("UPDATE users SET activation_status='activated' WHERE id=$1", [admin.userId])
+      async function punch(eventType: 'check_in' | 'check_out', time: string) {
+        punchClock.setOnlinePunchInstantForTests(at(time))
+        const response = await live.request('/api/attendance/punch', employee.token, { orgId: live.orgId, eventType, operationId: randomUUID() })
+        expect(response.status, response.body.error?.code).toBe(200)
+      }
+      await punch('check_in', '09:00')
+      await punch('check_out', '17:15')
+      const request = await live.request('/api/attendance/requests', employee.token, {
+        orgId: live.orgId, workDate: day, requestType: 'time_correction', requestedOutAt: at('16:00'),
+        reason: 'synthetic report correction', operationId: randomUUID(),
+      })
+      expect(request.status, request.body.error?.code).toBe(201)
+      const requestId = request.body.data.request.id
+      const approved = await live.request(`/api/attendance/requests/${requestId}/approve`, admin.token, { orgId: live.orgId })
+      expect(approved.status, approved.body.error?.code).toBe(200)
+      const baseline = await readDay(employee.token)
+      expect(baseline).toMatchObject({ status: 'adjusted', last_out_at: at('16:00'), work_minutes: 420, latestManualResultEditId: null })
+      expect(baseline.approvedPunchCorrections).toEqual([{
+        requestId, requestType: 'time_correction', requestedInAt: null, requestedOutAt: expect.any(String),
+      }])
+      expect(new Date(baseline.approvedPunchCorrections[0].requestedOutAt).toISOString()).toBe(at('16:00'))
+
+      await punch('check_in', '17:30')
+      expect(await readDay(employee.token)).toMatchObject({
+        first_in_at: baseline.first_in_at, last_out_at: baseline.last_out_at, work_minutes: baseline.work_minutes,
+        early_leave_minutes: baseline.early_leave_minutes, status: 'early_leave', approvedPunchCorrections: baseline.approvedPunchCorrections,
+      })
+      await punch('check_out', '17:45')
+      const changed = await readDay(employee.token, 'calendar')
+      expect(changed).toMatchObject({ last_out_at: at('17:45'), work_minutes: 525, approvedPunchCorrections: baseline.approvedPunchCorrections })
+      expect(changed.early_leave_minutes).toBeLessThan(baseline.early_leave_minutes)
+      const events = await live.pool.query(
+        'SELECT event_type FROM attendance_events WHERE org_id=$1 AND user_id=$2 AND work_date=$3',
+        [live.orgId, employee.userId, day],
+      )
+      expect(events.rows.map(row => row.event_type).sort()).toEqual(['adjustment', 'check_in', 'check_in', 'check_out', 'check_out'])
+
+      const manual = await live.request('/api/attendance/anomaly-result-edits', admin.token, {
+        orgId: live.orgId, recordId: changed.id, targetStatus: 'normal',
+        reason: 'synthetic manual review', idempotencyKey: randomUUID(),
+      })
+      expect(manual.status, manual.body.error?.code).toBe(200)
+      expect(await readDay(employee.token)).toMatchObject({
+        status: 'normal', approvedPunchCorrections: baseline.approvedPunchCorrections, latestManualResultEditId: manual.body.data.edit.id,
+        meta: { manual_result_edit: { auditId: manual.body.data.edit.id, targetStatus: 'normal' } },
+      })
+      // A superseded override or a pre-marker edit has only its immutable audit row.
+      await live.pool.query("UPDATE attendance_records SET meta=meta-'manual_result_edit' WHERE org_id=$1 AND id=$2", [live.orgId, changed.id])
+      expect((await readDay(employee.token)).latestManualResultEditId).toBe(manual.body.data.edit.id)
+    })
+
+    it('reads historical approved missed punches only for this organization, employee and workday', async () => {
+      const employee = await correctionEmployee()
+      punchClock.setOnlinePunchInstantForTests(at('09:00'))
+      const posted = await live.request('/api/attendance/punch', employee.token, { orgId: live.orgId, eventType: 'check_in', operationId: randomUUID() })
+      expect(posted.status, posted.body.error?.code).toBe(200)
+      expect((await readDay(employee.token)).approvedPunchCorrections).toEqual([])
+      const checkIn = randomUUID()
+      const checkOut = randomUUID()
+      await live.pool.query(`
+        INSERT INTO attendance_requests(id, org_id, user_id, work_date, request_type, status, requested_in_at, requested_out_at, resolved_at)
+        VALUES ($4, $1, $2, $3::date, 'missed_check_in', 'approved', $6, NULL, $6),
+               ($5, $1, $2, $3::date, 'missed_check_out', 'approved', NULL, $7, $7),
+               (gen_random_uuid(), $1, $2, $3::date, 'time_correction', 'pending', NULL, $7, NULL),
+               (gen_random_uuid(), $1, $2, $3::date, 'time_correction', 'rejected', NULL, $7, NULL),
+               (gen_random_uuid(), $1, $2, $3::date, 'leave', 'approved', NULL, NULL, $6),
+               (gen_random_uuid(), $1, $8, $3::date, 'time_correction', 'approved', NULL, $7, $7),
+               (gen_random_uuid(), $9, $2, $3::date, 'time_correction', 'approved', NULL, $7, $7),
+               (gen_random_uuid(), $1, $2, $3::date - 1, 'time_correction', 'approved', NULL, $7, $7)
+      `, [live.orgId, employee.userId, day, checkIn, checkOut, at('09:00'), at('17:00'), admin.userId, randomUUID()])
+      expect((await readDay(employee.token)).approvedPunchCorrections).toEqual([
+        { requestId: checkIn, requestType: 'missed_check_in', requestedInAt: expect.any(String), requestedOutAt: null },
+        { requestId: checkOut, requestType: 'missed_check_out', requestedInAt: null, requestedOutAt: expect.any(String) },
+      ])
+      const other = await live.user(false)
+      const forbidden = await live.request(`/api/attendance/records?orgId=${live.orgId}&userId=${employee.userId}&from=${day}&to=${day}`, other.token, undefined, 'GET')
+      expect(forbidden.status).toBe(403)
+      expect(forbidden.body.error.code).toBe('FORBIDDEN')
+    })
+  })
 
   it('missing organization default produces explicit 422 on all three reads with policy OFF; saving the default restores them', async () => {
     expect((await live.pool.query('SELECT enabled FROM attendance_timezone_policies WHERE org_id=$1', [live.orgId])).rows).toEqual([])
@@ -375,6 +488,12 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         affected = result.rowCount ?? 0
       })).rejects.toThrow()
       expect(affected).toBe(1)
+      await expect(readWithoutBusinessDml(async () => {
+        await client.query(
+          'INSERT INTO user_roles (user_id, role_id, assignment_source) SELECT unnest($1::text[]), $2, $3::text ON CONFLICT DO NOTHING RETURNING user_id',
+          [[employee.userId], 'attendance_employee', 'manual'],
+        )
+      })).rejects.toThrow(/INSERT:user_roles/)
     } finally {
       await client.query('ROLLBACK')
       client.release()
@@ -382,8 +501,11 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
   })
 
   it('fresh published calendar metadata follows same-TX holiday and policy inputs while stored history stays unchanged', async () => {
+    // Keep the history, policy change and future shift on a fixed timeline away from DST transitions.
+    const historyDate = '2026-08-18'
+    punchClock.setOnlinePunchInstantForTests('2026-08-20T00:30:00Z')
     const subject = await live.user()
-    const workDate = day(20)
+    const workDate = '2026-09-09'
     const shiftId = randomUUID()
     const assignmentId = randomUUID()
     await live.pool.query(`INSERT INTO attendance_shifts(id,org_id,name,timezone,work_start_time,work_end_time,working_days)
@@ -398,8 +520,8 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     await assertCalendarTargetParity(original, subject.token)
     await live.pool.query(`INSERT INTO attendance_records(id,org_id,user_id,work_date,timezone,first_in_at,last_out_at,status,is_workday,work_minutes)
       VALUES($1,$2,$3,$4,'America/New_York',$5,$6,'normal',true,480)`,
-    [randomUUID(),live.orgId,subject.userId,day(-2),instant(-2,14),instant(-2,22)])
-    const historical = await get(calendar(day(-2), day(-2), subject.userId), subject.token)
+    [randomUUID(),live.orgId,subject.userId,historyDate,historyDate+'T14:00:00Z',historyDate+'T22:00:00Z'])
+    const historical = await get(calendar(historyDate, historyDate, subject.userId), subject.token)
     expect(historical.status, historical.body.error?.code).toBe(200)
     expect(historical.body.data.items[0].attendanceTimeContext).toMatchObject({
       effectiveTimezone:'America/New_York',timezoneSource:'legacy_record',frozen:true,
@@ -456,7 +578,7 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         isWorkingDay:false,source:'user',label:'Synthetic external rest',policyId:override.id,
       })
       await assertCalendarTargetParity(refreshed, subject.token)
-      const old = await get(calendar(day(-2), day(-2), subject.userId), subject.token)
+      const old = await get(calendar(historyDate, historyDate, subject.userId), subject.token)
       expect(old.status, old.body.error?.code).toBe(200)
       expect(old.body.data).toEqual(historical.body.data)
     } finally {

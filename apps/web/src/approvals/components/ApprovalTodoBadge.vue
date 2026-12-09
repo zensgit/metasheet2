@@ -285,7 +285,8 @@ async function refresh(): Promise<void> {
   generation += 1
   const mine = generation
   try {
-    const result = await getTodoCount()
+    // This badge counts approvals only, whatever other sources the viewer's todo center lists.
+    const result = await getTodoCount({ sources: ['approval'] })
     // Superseded by a later refresh — either a fresh call, or the transition listener's own bump
     // — says nothing about the principal this badge now represents.
     if (mine !== generation) return
@@ -337,17 +338,20 @@ defineExpose({ refresh })
 </script>
 
 <style scoped>
+/* Compact and tabular (2026-12-05 top-bar refresh): 16px tall, 11px figures of equal width, so a
+   changing count does not make the entry next to it shift sideways. */
 .approval-todo-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 5px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--el-color-danger);
   color: var(--el-color-white);
-  font-size: 12px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
   font-weight: 600;
 }

@@ -151,3 +151,14 @@ apps/web/scripts/run-required-web-tests.sh text eol=lf merge=union
 # "no duplicate tokens" shape assertion already hard-fails on independently — so in practice this
 # manifest-side duplicate rarely arrives alone.)
 apps/web/scripts/run-required-web-tests.tokens text eol=lf merge=union
+
+# Y1 dispatching recovery runbook: the operator copies these two psql scripts and compares their
+# SHA-256 with the values the runbook prints (section 6). Those are of the LF bytes, so every
+# checkout, including a core.autocrlf=true one, must hand out the LF bytes.
+docs/development/takeover-beiliao-20260821/runbook-yida-dispatching-recovery-20261106-*.sql text eol=lf
+
+# On-prem network/gateway self-check (#6868). The .sh runs on the Linux/WSL side of an on-prem
+# install and from Git Bash, where a CRLF checkout fails as `bad interpreter`; its test
+# asserts LF bytes, so every checkout (core.autocrlf=true included) must hand out LF.
+scripts/ops/multitable-onprem-network-selfcheck.sh text eol=lf
+scripts/ops/__tests__/multitable-onprem-network-selfcheck.test.mjs text eol=lf

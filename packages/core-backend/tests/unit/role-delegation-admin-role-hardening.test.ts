@@ -71,6 +71,12 @@ const pgMocks = vi.hoisted(() => {
         && (!namespaces || namespaces.includes(scope.namespace)))
 
     if (/WITH RECURSIVE/i.test(s)) return { rows: [{ allowed: true }], rowCount: 1 }
+    if (/SELECT EXISTS \(/i.test(s) && /AS configured/i.test(s)) {
+      const adminUserId = String(params[0] ?? '')
+      const namespaces = Array.isArray(params[1]) ? (params[1] as unknown[]).map((namespace) => String(namespace)) : []
+      const configured = db.scopes.some((scope) => scope.adminUserId === adminUserId && namespaces.includes(scope.namespace))
+      return { rows: [{ configured }], rowCount: 1 }
+    }
     if (/^SELECT id FROM roles WHERE id = \$1 FOR SHARE$/i.test(s)) {
       const roleId = String(params[0])
       return db.roles.has(roleId) ? { rows: [{ id: roleId }], rowCount: 1 } : { rows: [], rowCount: 0 }
@@ -127,7 +133,7 @@ const pgMocks = vi.hoisted(() => {
       }))
       return { rows, rowCount: rows.length }
     }
-    if (/^SELECT role_id FROM user_roles WHERE user_id = \$1/i.test(s)) {
+    if (/^SELECT role_id(?:, assignment_source)? FROM user_roles WHERE user_id = \$1/i.test(s)) {
       const rows = Array.from(rolesOf(String(params[0]))).sort().map((role_id) => ({ role_id }))
       return { rows, rowCount: rows.length }
     }
@@ -159,6 +165,26 @@ const pgMocks = vi.hoisted(() => {
   }
 })
 
+vi.mock('../../src/integration/db/connection-pool', async () => {
+  const db = await import('../../src/db/pg')
+  return { poolManager: { get: () => ({
+    getInternalPool: () => null,
+    query: db.query,
+    transaction: async (work: (client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<unknown>) => db.transaction(async client => {
+      let parent: Awaited<ReturnType<typeof client.query>> | undefined
+      return work({ query: async (sql, params) => {
+        if (/SET TRANSACTION|current_setting|set_config|pg_advisory/.test(sql)) return { rows: [] }
+        if (sql === 'SELECT id::text AS id FROM roles WHERE id = $1::text FOR SHARE') {
+          parent = await client.query('SELECT id FROM roles WHERE id = $1 FOR SHARE', params)
+          return parent
+        }
+        if (sql === 'SELECT id FROM roles WHERE id = $1 FOR SHARE' && parent) return parent
+        return client.query(sql, params)
+      } })
+    }),
+  }) } }
+})
+
 vi.mock('../../src/db/pg', () => ({
   query: pgMocks.query,
   transaction: pgMocks.transaction,
@@ -187,10 +213,11 @@ const PLATFORM_ASSIGN_ROUTE = '/api/admin/users/:userId/roles/assign'
 const PLATFORM_ADMIN = 'platform-admin-1'
 const TARGET = 'target-user-1'
 
-function profile(id: string) {
+function profile(id: string, role = 'user') {
   return {
     id, email: `${id}@example.test`, username: null, name: id, mobile: null, employeeNo: null, department: null,
-    position: null, hireDate: null, role: 'user', is_active: true, is_admin: false, last_login_at: null,
+    position: null, hireDate: null, role, is_active: true, is_admin: false, last_login_at: null,
+    activation_status: 'activated', deleted_at: null, purged_at: null,
     created_at: 'now', updated_at: 'now',
   }
 }
@@ -244,7 +271,7 @@ const userRoleWrites = () => db.seen.filter((entry) => /(INSERT INTO|DELETE FROM
 const auditCalls = () => auditMocks.auditLog.mock.calls.map(([entry]) => entry as Record<string, any>)
 
 beforeEach(() => {
-  db.users = new Map([[TARGET, profile(TARGET)], [PLATFORM_ADMIN, profile(PLATFORM_ADMIN)]])
+  db.users = new Map([[TARGET, profile(TARGET)], [PLATFORM_ADMIN, profile(PLATFORM_ADMIN, 'admin')]])
   db.userRoles = new Map()
   db.roles = new Map([
     ['attendance_admin', ['attendance:admin', 'attendance:read']],
@@ -972,7 +999,8 @@ describe('R8 — the write boundary refuses by itself under the delegated `names
     const exec = executor()
     const result = await assignUserRoles({ userIds: [TARGET], roleId: 'attendance_employee', scope: delegated, executor: exec })
     expect(result.affectedUserIds).toEqual([TARGET])
-    expect(exec.seen.map((sql) => sql.split(' ').slice(0, 3).join(' '))).toEqual(['SELECT id FROM', 'SELECT permission_code FROM', 'INSERT INTO user_roles'])
+    // D21 (Y5a): the subject authorization version bump sits between the code read and the write.
+    expect(exec.seen.map((sql) => sql.split(' ').slice(0, 3).join(' '))).toEqual(['SELECT id FROM', 'SELECT permission_code FROM', 'INSERT INTO subject_authorization_versions', 'INSERT INTO user_roles'])
   })
 
   it('POSITIVE CONTROL — the platform arms skip the code review: a platform admin through the attendance router appoints attendance_admin', async () => {

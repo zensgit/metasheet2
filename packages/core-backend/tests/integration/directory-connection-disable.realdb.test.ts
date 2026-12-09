@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { Pool } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { assertDirectoryConnectionEnabled, disableDirectoryConnection, withDingTalkConnectionOperation, withDirectoryEnterpriseRegistration } from '../../src/directory/connection-disable'
-import { updateDirectoryIntegration } from '../../src/directory/directory-sync'
+import { DirectoryConflictError, updateDirectoryIntegration } from '../../src/directory/directory-sync'
 import { acquireSourceSyncFreezeLock, sourceSyncFreezeLockKey } from '../../src/directory/source-sync-freeze-lock'
 
 let afterRead: (() => Promise<void>) | undefined
@@ -119,7 +119,7 @@ describe('connection disable with real PostgreSQL and synthetic data', () => {
     update.catch(() => {})
     await read.promise
     try { await disableDirectoryConnection(a,'integration') } finally { release.resolve() }
-    await expect(update).rejects.toMatchObject({ code: 'DIRECTORY_CONNECTION_CHANGED' })
+    await expect(update).rejects.toBeInstanceOf(DirectoryConflictError)
     expect((await pool.query('SELECT config FROM directory_integrations WHERE id = $1',[a])).rows[0].config).toMatchObject({ appKey: 'app-a', connectionDisabled: true })
   })
   it('retains the stop and enterprise marker across ordinary config saves', async () => {
@@ -153,7 +153,7 @@ describe('connection disable with real PostgreSQL and synthetic data', () => {
       await updateDirectoryIntegration(b,{ name: 'Current', corpId: 'corp-a', appKey: 'app-b', appSecret: 'synthetic-secret' })
       await disableDirectoryConnection(a,'integration')
     } finally { release.resolve() }
-    await expect(stale).rejects.toMatchObject({ code: 'DIRECTORY_CONNECTION_CHANGED' })
+    await expect(stale).rejects.toBeInstanceOf(DirectoryConflictError)
     const saved = (await pool.query('SELECT config FROM directory_integrations WHERE id = $1',[b])).rows[0].config
     expect(saved.appKey).toBe('app-b')
     expect(await withDingTalkConnectionOperation('app-b',async () => 'peer-still-enabled')).toBe('peer-still-enabled')

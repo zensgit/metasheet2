@@ -36,7 +36,7 @@ beforeEach(() => {
     ] }
     if (sql.includes('AS disabled')) return { rows: [{ disabled: params[0] === source && state.stopped }] }
     if (sql.includes('SELECT 1 FROM directory_integrations')) return { rows: state.stopped ? [{ one: 1 }] : [] }
-    if (sql.includes('SELECT id, name, status, config')) return { rows: [{ id: source, name: 'Synthetic', status: 'active', config: { appKey: 'source-app', appSecret: 'synthetic-secret', workNotificationAgentId: '42' } }] }
+    if (sql.includes('SELECT id, name, status, corp_id, org_id, config')) return { rows: [{ id: source, name: 'Synthetic', status: 'active', config: { appKey: 'source-app', appSecret: 'synthetic-secret', workNotificationAgentId: '42' } }] }
     if (sql.includes('SELECT corp_id')) return { rows: state.stopped ? [] : [{ corp_id: 'synthetic-corp' }] }
     if (sql.includes('FROM approval_instances')) return { rows: [{ id: 'synthetic-instance', status: 'revoked', policy_snapshot: {} }] }
     if (sql.includes('FROM dingtalk_approval_card_deliveries')) return { rows: [{ id: delivery, integration_id: source, delivery_kind: 'interactive_card' }] }

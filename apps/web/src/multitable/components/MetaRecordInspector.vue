@@ -31,7 +31,9 @@
     header's x button already uses (lock §3.3: "Esc 从 panel 回到关闭/grid"). Guarded by
     `event.defaultPrevented` so it does NOT fire when a descendant already consumed Escape for its own
     purpose (e.g. MetaRichLongTextEditor's mention-popover-dismiss / edit-cancel, which calls
-    `preventDefault()` on its own `onEscape` -- confirmed by reading that handler). Only bare Escape
+    `preventDefault()` on its own `onEscape` -- confirmed by reading that handler), and it does NOT fire
+    for an Escape an input method may be using (utils/ime-keys.ts), which no control marks
+    defaultPrevented. Only bare Escape
     (no modifier key) is handled, and no other key is inspected here at all, so mod+z / mod+y / `?`
     always bubble untouched to MultitableWorkbench's own `onGlobalKeydown` exactly as they do today --
     this component adds no listener that could intercept them (lock §3.3's non-negotiable).
@@ -228,10 +230,10 @@
           <!-- 派发任务 (R-45 step 1): creates a real task in the task centre from this record. Shown only
                where the top bar's 任务 entry is (same rule, `canDispatchTasks` in tasks/tasksAccess.ts)
                and the viewer holds tasks:write, only when the page hands a dispatch binding, and only
-               with the ids the source link needs (sheetId + viewId + record). Otherwise the menu is
-               unchanged. -->
+               with the ids the source link needs (sheetId + viewId + record), each one an id the task
+               service takes as a source (`dispatchSourceUsable`). Otherwise the menu is unchanged. -->
           <MtMenuItem
-            v-if="canDispatchTask && dispatchBinding && sheetId && viewId && record"
+            v-if="canDispatchTask && dispatchBinding && sheetId && viewId && record && dispatchSourceUsable"
             class="meta-record-drawer__btn"
             data-testid="record-inspector-dispatch-task"
             :title="l('record.dispatchTaskTitle')"
@@ -251,6 +253,16 @@
             class="meta-record-drawer__menu-reason"
             data-testid="record-inspector-duplicate-blocked-reason"
           >{{ duplicateBlockedReason }}</span></MtMenuItem>
+          <!-- 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.3, §8 B3.3): 「复制为新行」 — offered only when the
+               workbench says so (/context's manual-rows block in state `allowed`, for an actor who can create); any row of
+               the sheet can be the source. The workbench asks first and calls POST /records/:recordId/manual-copy. -->
+          <MtMenuItem
+            v-if="record && manualCopyAvailable"
+            class="meta-record-drawer__btn"
+            data-testid="record-inspector-manual-copy"
+            :title="manualRowLabel('entry.copyTitle', isZh)"
+            @select="emit('manual-copy')"
+          >{{ manualRowLabel('entry.copy', isZh) }}</MtMenuItem>
           <!-- gate P2 (kept verbatim): the danger class anchor stays a stable spec/test anchor even
                though the bespoke `--danger` background rule it once fought is gone in this MtMenuItem
                host — see this class's own style rule below for the current (menu-row) styling. -->
@@ -276,20 +288,62 @@
            graft from P3 §2) — primary-field value sits below it, editable when the primary field is
            an editable `string`. -->
       <div class="meta-record-drawer__titleblock">
-        <p class="meta-record-drawer__eyebrow">{{ l('record.title') }}</p>
+        <p class="meta-record-drawer__eyebrow">{{ l('record.title') }}<span
+          v-if="rowActions?.manualSupplement === true"
+          class="meta-record-drawer__manual-row-tag"
+          data-testid="record-inspector-manual-supplement-tag"
+          :title="manualRowLabel('tag.manualTitle', isZh)"
+        >{{ manualRowLabel('tag.manual', isZh) }}</span></p>
         <input
           v-if="canEditPrimaryTitle"
           ref="titleInputRef"
           class="meta-record-drawer__title-input"
           type="text"
-          :value="primaryFieldTextValue"
+          v-field-value="[primaryFieldTextValue, record?.id]"
           :aria-label="l('record.titleFieldAria')"
           @change="onTitleChange"
-          @keydown.enter.prevent="onTitleEnter"
-          @keydown.esc.prevent="onTitleEscape"
+          @keydown.enter="onTitleEnter"
+          @keydown.esc="onTitleEscape"
         />
         <div v-else ref="titleTextRef" class="meta-record-drawer__title-text" tabindex="-1">{{ primaryFieldDisplayText }}</div>
       </div>
+      <!-- 备料 「查看子件」 / 「查看所有使用位置」 (owner question 2026-11-07): shown only when the workbench passes
+           `bomRelations` (from /context's stockPreparationBomRelations block — a stock-preparation main-template sheet).
+           The buttons only EMIT; the workbench sets a viewer-only filter on the grid (never a view write). Disabled with
+           the reason inline when the row has no PLM material id. -->
+      <div v-if="record && bomRelations" class="meta-record-drawer__bom-relations" data-testid="record-inspector-bom-relations">
+        <div class="meta-record-drawer__bom-relations-actions">
+          <MtButton
+            size="sm"
+            data-testid="record-inspector-bom-children"
+            :disabled="!!bomRelations.disabledReason"
+            :title="bomRelations.disabledReason || bomRelationsLabel('action.childrenTitle', isZh)"
+            @click="emit('bom-relations', 'children')"
+          >{{ bomRelationsLabel('action.children', isZh) }}</MtButton>
+          <MtButton
+            size="sm"
+            data-testid="record-inspector-bom-where-used"
+            :disabled="!!bomRelations.disabledReason"
+            :title="bomRelations.disabledReason || bomRelationsLabel('action.whereUsedTitle', isZh)"
+            @click="emit('bom-relations', 'whereUsed')"
+          >{{ bomRelationsLabel('action.whereUsed', isZh) }}</MtButton>
+        </div>
+        <p class="meta-record-drawer__bom-relations-hint" data-testid="record-inspector-bom-relations-hint">{{
+          bomRelations.disabledReason || bomRelationsLabel('action.hint', isZh)
+        }}</p>
+      </div>
+      <!-- 人工补充行的父组件 (ADR §12.2 「加错了能改」): the pair as stored, with 「修改父组件」 beside 父组件图号. Only when the
+           workbench passes `manualParent` (a manual row, /context's `parentFieldIds`); the two cells are never edited
+           one at a time — the link opens the workbench's dialog, which saves both. -->
+      <dl v-if="record && manualParent" class="meta-record-drawer__manual-parent" data-testid="record-inspector-manual-parent">
+        <dt>{{ manualRowLabel('parent.code', isZh) }}</dt>
+        <dd>
+          <span class="meta-record-drawer__manual-parent-code" data-testid="record-inspector-manual-parent-code">{{ manualParent.code ?? '—' }}</span>
+          <MtLink data-testid="record-inspector-manual-parent-edit" @click="emit('edit-manual-parent')">{{ manualRowLabel('parent.edit.entry', isZh) }}</MtLink>
+        </dd>
+        <dt>{{ manualRowLabel('parent.name', isZh) }}</dt>
+        <dd data-testid="record-inspector-manual-parent-name">{{ manualParent.name ?? '—' }}</dd>
+      </dl>
     </div>
     <div
       v-if="record"
@@ -396,7 +450,7 @@
           :mention-suggestions="mentionSuggestions"
           :mention-search="mentionSearch"
           :field-errors="fieldErrors"
-          @patch="(fieldId, value) => emit('patch', fieldId, value)"
+          @patch="relayPatch"
           @ai-preview="(field) => emit('ai-preview', field)"
           @ai-run="(field) => emit('ai-run', field)"
           @comment-field="(field) => emit('comment-field', field)"
@@ -422,6 +476,15 @@
           :sheet-id="sheetId"
           :api-client="apiClient"
           :refresh-token="approvalRefreshToken"
+        />
+        <!-- 关联任务 / Linked tasks (package 2): same self-gating lazy discipline as 审批 above, plus the top
+             bar's 任务 rule (tasks feature on, tasks:read). It lists only the tasks dispatched from this
+             record that the viewer can open, and re-reads after a dispatch from this drawer (the dialog's
+             task-change signal). See the component's file header. -->
+        <MetaRecordTasksPanel
+          :record="record"
+          :sheet-id="sheetId"
+          :api-client="apiClient"
         />
       </div>
       <div
@@ -507,7 +570,7 @@
           :attachment-summaries-by-field="attachmentSummariesByField"
           :upload-fn="uploadFn"
           :delete-attachment-fn="deleteAttachmentFn"
-          @patch="(fieldId, value) => emit('patch', fieldId, value)"
+          @patch="relayPatch"
         />
       </div>
     </div>
@@ -537,18 +600,22 @@
          record id so each record gets a fresh form. The state of a dispatch that is out or done
          (in flight / created) is NOT in the child: it is kept per identity and record under `run-key`
          (tasks/recordTaskDispatchRuns.ts), so closing the dialog or moving between records cannot
-         lose a result or allow a second create, and the dialog captures the record link at submit.
-         `binding` is the page's dispatch binding (the signed-in user and org the page was set up
-         under, changed for good once another is seen); the dialog sends nothing under any other
-         (tasks/recordTaskDispatchIdentity.ts). -->
+         lose a result or allow a second create, and the dialog captures the record's ids at submit
+         (the create's source, and the scope of the record's retry key). `api-client` is for the read
+         of the record's own task under that key. `binding` is the page's dispatch binding (the
+         signed-in user and org the page was set up under, changed for good once another is seen); the
+         dialog sends nothing under any other (tasks/recordTaskDispatchIdentity.ts). -->
     <MetaRecordTaskDispatchDialog
-      v-if="canDispatchTask && dispatchBinding && sheetId && viewId && record"
+      v-if="canDispatchTask && dispatchBinding && sheetId && viewId && record && dispatchSourceUsable"
       :key="record.id"
       :visible="showTaskDispatch"
       :default-title="dispatchDefaultTitle"
       :person-fields="dispatchPersonFields"
       :person-summaries="personSummariesByField"
-      :record-link="dispatchRecordLink"
+      :sheet-id="sheetId"
+      :record-id="record.id"
+      :view-id="viewId"
+      :api-client="apiClient ?? null"
       :binding="dispatchBinding"
       :run-key="dispatchRunKey(dispatchBinding.identity, sheetId, record.id)"
       @close="showTaskDispatch = false"
@@ -584,6 +651,7 @@ import type {
   MetaAttachment,
   MetaAttachmentDeleteFn,
   MetaAttachmentUploadFn,
+  MetaDrawerPatchArgs,
   MetaCommentMentionSearch,
   MetaCommentMentionSuggestion,
   MultitableComment,
@@ -598,13 +666,14 @@ import type {
 } from '../types'
 import type { MultitableApiClient } from '../api/client'
 import type { MetaCommentMentionSelection } from '../../shared/comments/types'
-import { MtButton, MtIconButton, MtMenu, MtMenuItem } from '../ui'
+import { MtButton, MtIconButton, MtLink, MtMenu, MtMenuItem } from '../ui'
 import MetaCommentActionChip from './MetaCommentActionChip.vue'
 import MetaRecordPermissionManager from './MetaRecordPermissionManager.vue'
 import MetaRecordFieldsPanel from './MetaRecordFieldsPanel.vue'
 import MetaRecordProvenancePanel from './MetaRecordProvenancePanel.vue'
 import MetaRecordApprovalPanel from './MetaRecordApprovalPanel.vue'
 import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue'
+import MetaRecordTasksPanel from './MetaRecordTasksPanel.vue'
 import MetaRecordTaskDispatchDialog, { type DispatchPersonField } from './MetaRecordTaskDispatchDialog.vue'
 import MetaRecordHistoryPanel from './MetaRecordHistoryPanel.vue'
 // S3a: MetaCommentsPanel's real implementation now lives in shared/comments/components/ —
@@ -622,9 +691,9 @@ import { useFeatureFlags } from '../../stores/featureFlags'
 import { canDispatchTasks } from '../../tasks/tasksAccess'
 import { personValueAssigneeIds } from '../../tasks/recordTaskDispatch'
 import { dispatchRunKey } from '../../tasks/recordTaskDispatchRuns'
+import { isPlainSourceSegment } from '../../tasks/taskSourceLink'
 import type { DispatchBinding } from '../../tasks/recordTaskDispatchIdentity'
 import { filterPropertyVisibleFields } from '../utils/field-permissions'
-import { AppRouteNames } from '../../router/types'
 import { isNativePersonField } from '../utils/link-fields'
 import {
   recordLabel,
@@ -633,6 +702,10 @@ import {
 } from '../utils/meta-record-labels'
 import { commentLabel } from '../utils/meta-comment-labels'
 import { workbenchLabel } from '../utils/workbench-labels'
+import { manualRowLabel } from '../utils/manual-row-labels'
+import { bomRelationsLabel, type BomRelationKind } from '../utils/bom-relations'
+import { isImeKeyEvent } from '../utils/ime-keys'
+import { revertFieldValue, vFieldValue } from '../utils/field-value-directive'
 import type { AiShortcutState } from '../composables/useAiShortcut'
 import {
   canEditField,
@@ -657,6 +730,18 @@ const props = withDefaults(defineProps<{
   /** Customer feedback 2026-10-27: set when /context reports `recordDuplicateBlocked` — the duplicate entry is
    *  rendered disabled with this text as its reason. null/absent ⇒ unchanged. */
   duplicateBlockedReason?: string | null
+  /** 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.3): show 「复制为新行」. The workbench decides it from
+   *  /context's `stockPreparationManualRows` block (state `allowed`, an actor who can create) — never from the row's
+   *  `manualSupplement` mark. Default false: no entry. */
+  manualCopyAvailable?: boolean
+  /** 备料 「查看子件」 / 「查看所有使用位置」: the workbench passes this only on a stock-preparation main-template sheet
+   *  (/context's stockPreparationBomRelations block). `disabledReason` set ⇒ both buttons disabled with it shown.
+   *  null/absent ⇒ no buttons (every other sheet). */
+  bomRelations?: { disabledReason: string | null } | null
+  /** 人工补充行的父组件 (ADR §12.2 「加错了能改」): the row's 父组件图号 / 父组件名称 as stored (null = empty). The workbench
+   *  passes it only for a manual row on a sheet whose /context names the pair for this actor; null/absent ⇒ no
+   *  「修改父组件」 (every PLM row, every other sheet). */
+  manualParent?: { code: string | null; name: string | null } | null
   canManageAutomation?: boolean
   /** 记录级送审 (阶段二 §5): server-derived `multitable:submit-approval`. Default false — an older
    *  backend, the deprecated MetaRecordDrawer shell's own caller, or any harness that omits it gets NO
@@ -673,10 +758,11 @@ const props = withDefaults(defineProps<{
   deleteAttachmentFn?: MetaAttachmentDeleteFn
   canManageRecordPermissions?: boolean
   sheetId?: string
-  /** 派发任务 (R-45 step 1): the ids of the record's deep link written into the task description.
-   *  Without `viewId` there is no link to write, so the 派发任务 entry stays hidden. The deprecated
-   *  MetaRecordDrawer shell does not declare it (a caller of that shell that passes `view-id` still
-   *  reaches this prop through attribute fallthrough). `baseId` is added to the link when known. */
+  /** 派发任务 (R-45 step 1): the view the record is open in, sent with the dispatched task's source
+   *  (the task page links back to the record through it). Without `viewId` the 派发任务 entry stays
+   *  hidden. The deprecated MetaRecordDrawer shell does not declare it (a caller of that shell that
+   *  passes `view-id` still reaches this prop through attribute fallthrough). `baseId` is not sent
+   *  with the source. */
   viewId?: string
   baseId?: string
   /** 派发任务: the binding of the page holding this drawer (`createDispatchBinding()`, made by the
@@ -788,17 +874,29 @@ const props = withDefaults(defineProps<{
   fetchRecord: undefined,
   fieldErrors: null,
   canSubmitApproval: false,
+  manualCopyAvailable: false,
+  bomRelations: null,
+  manualParent: null,
 })
 
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'delete'): void
   (e: 'duplicate'): void
+  /** 人工补充行 B3: 「复制为新行」 of this record (the workbench confirms and calls the manual-copy route). */
+  (e: 'manual-copy'): void
+  /** 备料: 「查看子件」 (`children`) / 「查看所有使用位置」 (`whereUsed`) for this record — the workbench sets the viewer filter. */
+  (e: 'bom-relations', kind: BomRelationKind): void
+  /** 人工补充行: 「修改父组件」 of this record (the workbench opens the dialog and saves the pair). */
+  (e: 'edit-manual-parent'): void
   /** Record inspector v3 (2026-09-05, PR-A §1.2 Row A): copy-link icon. PR-A scope is this emit
    *  only — the clipboard write + copied/failed live-region text are PR-B1 (see the button's own
    *  template comment); WB has no listener for it yet. */
   (e: 'copy-link'): void
-  (e: 'patch', fieldId: string, value: unknown): void
+  /** `recordId` (and `removed`): the record an attachment write was made on, from the panels (it can end after the
+   *  drawer moved to another record; see MetaRecordFieldsPanel.vue). Absent for every other edit: those are the
+   *  shown record's. */
+  (e: 'patch', ...args: MetaDrawerPatchArgs): void
   (e: 'toggle-lock', payload: { recordId: string; locked: boolean }): void
   (e: 'toggle-comments'): void
   (e: 'comment-field', field: MetaField): void
@@ -1073,7 +1171,8 @@ async function moveTabFocusTo(tab: InspectorTab) {
 //      never `[role="separator"]`), so there is no ordering ambiguity between the two branches.
 //   3. Escape -- closes the inspector (same `close` emit the header's × button already uses; lock
 //      §3.3 "Esc 从 panel 回到关闭/grid"), guarded so it never fires when a descendant already
-//      consumed Escape (defaultPrevented) and never inspects any other key -- mod+z / mod+y / `?`
+//      consumed Escape (defaultPrevented) or for an Escape an input method may be using
+//      (isImeKeyEvent), and never inspects any other key -- mod+z / mod+y / `?`
 //      are untouched here and bubble to MultitableWorkbench's own `onGlobalKeydown` unmodified.
 // Record inspector v3 (2026-09-05, PR-A §1.5): dispatch order is (1) Escape, (2) splitter, (3)
 // prev/next chord, (4) tablist — the design's own numbering. Escape's own first clause (kebab open
@@ -1084,6 +1183,10 @@ async function moveTabFocusTo(tab: InspectorTab) {
 // never reaches this listener via bubbling at all).
 function onInspectorKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    // An Escape that cancels an input-method composition in any control of the panel closes nothing.
+    // Checked here as well as in the controls: a control that leaves such an Escape alone does not
+    // mark it `defaultPrevented`, so the check below would not stop it.
+    if (isImeKeyEvent(event)) return
     if (kebabMenuRef.value?.isOpen) {
       event.preventDefault()
       kebabMenuRef.value.close()
@@ -1106,10 +1209,12 @@ function onInspectorKeydown(event: KeyboardEvent) {
   // — `event.code` (the physical key), not `event.key` (which shift already remaps to `<`/`>` on a
   // US layout), and layout-independent; works with the caret inside a text control since it never
   // collides with a printable character or a native caret-movement chord. Alt+Arrow was rejected
-  // (macOS Option+Arrow has caret/word-jump semantics); `j`/`k` was rejected (IME hazard, no
-  // `isComposing` handling exists in this file or the workbench).
+  // (macOS Option+Arrow has caret/word-jump semantics); `j`/`k` was rejected (IME hazard: a bare letter
+  // is what an input method composes with, and no letter shortcut here checks for that).
   const mod = event.metaKey || event.ctrlKey
   if (mod && event.shiftKey && (event.code === 'Comma' || event.code === 'Period')) {
+    // Not while an input method composes: moving on would commit the unconverted text.
+    if (isImeKeyEvent(event)) return
     event.preventDefault()
     if (event.code === 'Comma') navigatePrev()
     else navigateNext()
@@ -1568,6 +1673,13 @@ const canDispatchTask = computed(() => {
 // identity it holds, and not at all once another identity has been seen on the page. No binding, no
 // 派发任务 (see the prop).
 const dispatchBinding = computed(() => props.dispatchBinding ?? null)
+// The record's ids as the dispatched task's source: each must be an id the task service takes (its
+// source-id rule, mirrored by `isPlainSourceSegment`), checked here before any of them can go into a
+// create body. One that is not hides 派发任务, as a missing view id does, instead of offering a
+// dispatch the service would refuse.
+const dispatchSourceUsable = computed(() => isPlainSourceSegment(props.sheetId)
+  && isPlainSourceSegment(props.viewId)
+  && isPlainSourceSegment(props.record?.id))
 // The title the dispatcher confirms: the header's own display text of the primary field, or nothing
 // when that value is empty (the header's '—' placeholder is not a title).
 const dispatchDefaultTitle = computed(() => {
@@ -1587,26 +1699,11 @@ const dispatchPersonFields = computed<DispatchPersonField[]>(() => {
     .filter((field) => isNativePersonField(field))
     .map((field) => ({ id: field.id, name: field.name, ids: personValueAssigneeIds(record.data[field.id]) }))
 })
-// The record's deep link, ids only: the same route + `?recordId=` query the comment inbox opens a
-// record with. Resolved through the router when there is one (the app may be served under a base
-// path), built by hand otherwise.
-const dispatchRecordLink = computed(() => {
-  const sheetId = props.sheetId
-  const viewId = props.viewId
-  const recordId = props.record?.id
-  if (!sheetId || !viewId || !recordId) return ''
-  const query: Record<string, string> = {}
-  if (props.baseId) query.baseId = props.baseId
-  query.recordId = recordId
-  if (injectedRouter) {
-    try {
-      return injectedRouter.resolve({ name: AppRouteNames.MULTITABLE, params: { sheetId, viewId }, query }).href
-    } catch {
-      // A router without the multitable route (a test harness): fall through to the plain path.
-    }
-  }
-  return `/multitable/${encodeURIComponent(sheetId)}/${encodeURIComponent(viewId)}?${new URLSearchParams(query).toString()}`
-})
+
+/** A panel's patch, passed on with exactly the arguments it came with. */
+function relayPatch(...args: MetaDrawerPatchArgs) {
+  emit('patch', ...args)
+}
 
 function onTitleChange(event: Event) {
   const field = primaryField.value
@@ -1614,16 +1711,24 @@ function onTitleChange(event: Event) {
   emit('patch', field.id, (event.target as HTMLInputElement).value)
 }
 function onTitleEnter(event: KeyboardEvent) {
+  // An Enter that commits an input-method composition commits the composition only: the title stays
+  // in edit (no blur, no commit). That is why `preventDefault` is called here, after the check, and
+  // not by a `.prevent` modifier in the template, which would run first.
+  if (isImeKeyEvent(event)) return
+  event.preventDefault()
   // Mirrors `flushActiveFieldEdit`'s discipline elsewhere in this line: blurring a text-like control
   // fires its native `change`, which is this input's own commit path — no second code path needed.
   ;(event.target as HTMLInputElement).blur()
 }
 function onTitleEscape(event: KeyboardEvent) {
-  // Revert the DISPLAYED value only (no `patch` emitted) — `.prevent` (bound in the template) stops
-  // this Escape from also reaching `onInspectorKeydown` (its own Escape branch already returns early
-  // on `event.defaultPrevented`), so a title-edit Escape never closes the whole panel.
-  const input = event.target as HTMLInputElement
-  input.value = primaryFieldTextValue.value
+  // An Escape that cancels an input-method composition leaves the typed draft as it is; the drawer
+  // stays open too, since `onInspectorKeydown` checks the same rule.
+  if (isImeKeyEvent(event)) return
+  // Revert the DISPLAYED value only (no `patch` emitted) — `preventDefault` stops this Escape from
+  // also reaching `onInspectorKeydown` as a close (its own Escape branch returns early on
+  // `event.defaultPrevented`), so a title-edit Escape never closes the whole panel.
+  event.preventDefault()
+  revertFieldValue(event.target as HTMLInputElement)
 }
 
 function navigatePrev() {
@@ -1814,7 +1919,17 @@ function formatCommentTimestamp(iso: string): string {
   .meta-record-drawer__toolbar :deep(.meta-comment-action-chip__label) { display: none; }
 }
 .meta-record-drawer__titleblock { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* 备料 「查看子件」 / 「查看所有使用位置」 row under the title. */
+.meta-record-drawer__bom-relations { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.meta-record-drawer__bom-relations-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.meta-record-drawer__bom-relations-hint { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ms-text-3, #888); }
 .meta-record-drawer__eyebrow { margin: 0; font-size: 11px; line-height: 1.3; color: var(--ms-text-3, #999); text-transform: uppercase; letter-spacing: 0.02em; }
+/* 人工补充行 (OQ3): the same label the grid shows at the row head. */
+.meta-record-drawer__manual-parent { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 8px 0 0; font-size: 12px; }
+.meta-record-drawer__manual-parent dt { color: var(--ms-text-3, #888); }
+.meta-record-drawer__manual-parent dd { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.meta-record-drawer__manual-parent-code { font-family: ui-monospace, Consolas, monospace; }
+.meta-record-drawer__manual-row-tag { display: inline-block; margin-left: 6px; padding: 0 4px; font-size: 10px; line-height: 14px; color: #8a5a00; background: #fdf6ec; border: 1px solid #f5dab1; border-radius: 3px; text-transform: none; letter-spacing: 0; vertical-align: middle; }
 .meta-record-drawer__title-input, .meta-record-drawer__title-text {
   font-size: 18px; font-weight: 600; line-height: 1.3; min-width: 0; box-sizing: border-box;
 }
@@ -2006,7 +2121,14 @@ function formatCommentTimestamp(iso: string): string {
 /* Record inspector v3 (PR-B1 §1.3 tabs bar): the hide-empty toggle sits right-aligned beside the tab
    pill; `.meta-record-drawer__tabs-bar` is now a wrapping flex row (`space-between`) so at the 360px
    floor the toggle wraps UNDER the pill (design §1.6 mock: "wraps under pill only at 360") instead of
-   squeezing the four tabs. `margin-left: auto` keeps it on the right whenever it shares the row. */
+   squeezing the four tabs. `margin-left: auto` keeps it on the right whenever it shares the row.
+   (2026-11-06: it only actually wraps since the @container block below gave the pill a content-sized
+   flex basis -- see that block's last paragraph. It stays beside the pill whenever both fit. Measured
+   on 360-520px drawers: with the zh-CN labels, beside it at every width; with the en labels, under it,
+   except in Chromium at 443-452px and from 514px; in Safari, whose en labels are wider, under it at
+   every width measured. The 443-452px band is still the narrow rules: the 283px pill and the toggle
+   just fit the 410-419px bar there; at 453px the block ends, the pill widens to 355px and the toggle
+   wraps again.) */
 .meta-record-drawer__hide-empty { margin-left: auto; flex: 0 0 auto; }
 /* P2 (2026-09-05 follow-up, verifier P2): was `inline-flex` with no wrapping -- at the (then-320px,
    now 360px) panel minimum the 4-tab pill's un-wrapped content width (355px measured in Chromium) ran
@@ -2041,7 +2163,8 @@ function formatCommentTimestamp(iso: string): string {
    content width at the 360px floor, which is exactly what forced the `flex-wrap: wrap` fallback above
    to engage there before this query existed). The pill's `flex: 1; min-width: 0` declarations are
    deliberately LEFT IN PLACE (harmless, inert): the design brief §1.3 and the header spec's source
-   pin both name them, and removing them is a separate, visible change to that pin -- not a layout
+   pin both name them (2026-11-06: no longer -- see the correction at the end of this comment; the
+   pin now forbids them), and removing them is a separate, visible change to that pin -- not a layout
    fix. The one-row OUTCOME is unchanged by this correction (comment-only).
    PR-B1 update (record inspector v3, 2026-09-05): `.meta-record-drawer__tabs-bar` IS now a wrapping
    flex row (it hosts the hide-empty toggle beside the pill — see its own rule/comment above), so the
@@ -2065,10 +2188,34 @@ function formatCommentTimestamp(iso: string): string {
    REMAINING layout claim -- that this actually renders as one row inside the real component, not just
    in the isolated repro -- is NOT verified in this PR; same jsdom-can't-render-CSS caveat as every
    other layout claim in this file; see the PR's real-browser checklist item "four tabs on one row at
-   360". */
+   360".
+   2026-11-06 correction (real-browser measured, Safari 26.6 + Chromium, the real component): the block
+   above did NOT do what this comment says. `flex: 1` is `1 1 0%`, a ZERO flex basis, and a wrapping flex
+   row breaks lines by the items' flex-basis-derived sizes -- so the pill counted as 0px wide, always
+   "fit" beside the hide-empty toggle, and the toggle never wrapped under it. The pill was then squeezed
+   to what the toggle left (~200px at the 360px floor) and the tabs, at `min-width: 0`, shrank BELOW
+   their own labels: with the en labels the text of 4 / 3 / 2 tabs (Safari; Chromium 4 / 2 / 2) ran past
+   the tab's edge at a 360 / 400 / 440px drawer, drawing over the next label at 360 (e.g. "Attachments":
+   a 43px tab whose scrollWidth is 88 = 12px start padding + ~76px of text); zh-CN labels are short
+   enough that nothing overflowed. Now: the pill's basis is its content (`1 1 auto`), so it shares the
+   row with the toggle only when both fit and otherwise takes the row alone (the toggle wraps under --
+   the design mock's "wraps under pill only at 360"); `min-width: 0` stays on the pill so it never
+   overflows the bar. Each tab is never narrower than its label (`min-width: max-content`), so a row
+   that cannot hold all four wraps a tab onto a second pill row (the base rule's `flex-wrap: wrap`)
+   instead of overlapping; `flex: 1 1 auto` lets the tabs share any spare width. The 6px tab side
+   padding (12px once the bar is 420px wide, i.e. a drawer of about 453px) is what fits the four en
+   labels on one row in the 327px of bar content at the 360px drawer: the pill's content width is then
+   283px (Chromium) / 292px (Safari) for en and ~165px for zh-CN (the pill then grows to fill its row);
+   at 12px it is 331 / 340px and would wrap. The narrow-viewport overlay drawer can be narrower than 360
+   (min(360px, 100vw - 32px)): the en tabs stay on one row down to a 317px drawer (Chromium) / 325px
+   (Safari) and below that wrap onto a second pill row, as designed, without overlapping (measured
+   286-332px). The 16px radius is the same pill on one row and a rounded box, not a stadium, when it
+   wraps. Measured on the real component in Safari 26.6 and Chromium, en + zh-CN, 360/400/440/480px
+   drawers, Details and History tabs: one row, no tab narrower than its label, the toggle never over
+   the pill, no horizontal overflow. */
 @container (width < 420px) {
-  .meta-record-drawer__tabs { flex: 1; min-width: 0; }
-  .meta-record-drawer__tab { flex: 1; min-width: 0; }
+  .meta-record-drawer__tabs { flex: 1 1 auto; min-width: 0; border-radius: 16px; }
+  .meta-record-drawer__tab { flex: 1 1 auto; min-width: max-content; padding: 5px 6px; }
 }
 .meta-record-drawer__tab--active { background: #111827; color: #fff; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16); }
 /* W2 S3 (lock §3.3 focus ring convention, H4-2/#4281 lineage, same token as MetaSheetViewRail.vue).

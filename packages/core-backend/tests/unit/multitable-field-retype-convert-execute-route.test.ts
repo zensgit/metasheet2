@@ -13,7 +13,7 @@ import jwt from 'jsonwebtoken'
 import request from 'supertest'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { dbUser, emptyWorld, FAKE_LOCK_RE, FAKE_WRITE_RE, FieldRetypeConvertFakePg, type FakePgOptions, type FakeWorld } from '../utils/field-retype-convert-fake-pg'
+import { dbUser, emptyWorld, FAKE_LOCK_RE, FAKE_WRITE_RE, FieldRetypeConvertFakePg, isFakeSheetVersionBump, type FakePgOptions, type FakeWorld } from '../utils/field-retype-convert-fake-pg'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const SHEET = 'sheet_exec_1'
@@ -52,6 +52,7 @@ const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 const state: { pg: FieldRetypeConvertFakePg; perms: string[]; actor: string } = { pg: new FieldRetypeConvertFakePg(emptyWorld()), perms: ADMIN_PERMS, actor: ACTOR }
 const yjsInvalidated: string[][] = []
+const captureOwners = vi.fn()
 const pinned = usePinnedServer()
 let mintConfigRestorePreviewIdentity: typeof import('../../src/multitable/restore-preview-identity').mintConfigRestorePreviewIdentity
 let mintFieldRetypeConvertPreviewIdentity: typeof import('../../src/multitable/restore-preview-identity').mintFieldRetypeConvertPreviewIdentity
@@ -106,7 +107,8 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
     state.perms = ADMIN_PERMS
     state.actor = ACTOR
     yjsInvalidated.length = 0
-    setYjsInvalidatorForRoutes(async (ids) => { yjsInvalidated.push([...ids]) })
+    captureOwners.mockClear()
+    setYjsInvalidatorForRoutes(async (ids, owners) => { yjsInvalidated.push([...ids]); captureOwners(owners) })
   })
   afterEach(() => {
     vi.unstubAllEnvs()
@@ -285,10 +287,13 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
       // the token's claims are untouched — the pool-side gates PASSED, the refusal is the database's
       expect(state.perms).toEqual(ADMIN_PERMS)
       expect([label, pg.transactionStatements[0]]).toEqual([label, 'SELECT pg_advisory_xact_lock(hashtext($1))'])
-      expect([label, pg.transactionStatements.filter((sql) => /FOR UPDATE/.test(sql))]).toEqual([label, []])
+      expect([label, pg.transactionStatements.filter((sql) => /FOR (?:NO KEY )?UPDATE/.test(sql))]).toEqual([label, []])
+      // D21: the in-transaction gate precedes the sheet version bump — a refused caller never touches the version row
+      expect([label, pg.transactionStatements.filter(isFakeSheetVersionBump), pg.world.sheetVersions]).toEqual([label, [], {}])
       // (b) revoked while the request is already past its pool-side gates
       ;({ pg } = await expectRefused(world(), (token) => execute({ previewToken: token, confirm: CONFIRM }), { status, code, transactions: 1 }, { pgOptions: atTheFence(revoke) }))
-      expect([label, pg.transactionStatements.filter((sql) => /FOR UPDATE/.test(sql))]).toEqual([label, []])
+      expect([label, pg.transactionStatements.filter((sql) => /FOR (?:NO KEY )?UPDATE/.test(sql))]).toEqual([label, []])
+      expect([label, pg.transactionStatements.filter(isFakeSheetVersionBump)]).toEqual([label, []])
     }
     // control: the same request with the database unchanged converts
     const pg = use(world())
@@ -312,7 +317,8 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
     ]
     for (const [label, change, status, code] of changes) {
       const { pg } = await expectRefused(world(), (token) => execute({ previewToken: token, confirm: CONFIRM }), { status, code, transactions: 1 }, { pgOptions: atTheFence(change) })
-      expect([label, pg.transactionStatements.filter((sql) => /FOR UPDATE/.test(sql))]).toEqual([label, []])
+      expect([label, pg.transactionStatements.filter((sql) => /FOR (?:NO KEY )?UPDATE/.test(sql))]).toEqual([label, []])
+      expect([label, pg.transactionStatements.filter(isFakeSheetVersionBump)]).toEqual([label, []])
     }
   })
 
@@ -489,7 +495,7 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
       })
       expect(pg.fences).toEqual([`meta:auto-number:sheet:${SHEET}`])
       expect(pg.rolledBack).toBe(1)
-      expect(pg.transactionStatements.filter((sql) => /FOR UPDATE/.test(sql))).toEqual([])
+      expect(pg.transactionStatements.filter((sql) => /FOR (?:NO KEY )?UPDATE/.test(sql))).toEqual([])
     }
   })
 
@@ -518,7 +524,7 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
       // the plan was re-computed UNDER the fence and the row locks
       const tx = pg.transactionStatements
       expect(tx[0]).toContain('pg_advisory_xact_lock')
-      expect(tx.some((sql) => sql.includes('FROM meta_records WHERE sheet_id = $1 FOR UPDATE'))).toBe(true)
+      expect(tx.some((sql) => sql.includes('FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE'))).toBe(true)
       expect(tx.some((sql) => sql.includes('FROM meta_records_trash WHERE sheet_id = $1 FOR UPDATE'))).toBe(true)
     }
   })
@@ -575,7 +581,7 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
     const { pg } = await expectRefused(world(records, { trash: [{ record_id: 't1', sheet_id: SHEET, data: {} }] }), (token) => execute({ previewToken: token, confirm: CONFIRM }), { status: 413, code: 'SHEET_TOO_LARGE', transactions: 1 }, {
       between: (p) => { p.world.trash.push({ record_id: 't2', sheet_id: SHEET, data: {} }) },
     })
-    expect(pg.transactionStatements.filter((sql) => /FROM meta_records(_trash)? WHERE sheet_id = \$1 FOR UPDATE/.test(sql))).toEqual([])
+    expect(pg.transactionStatements.filter((sql) => /FROM meta_records(_trash)? WHERE sheet_id = \$1 FOR (?:NO KEY )?UPDATE/.test(sql))).toEqual([])
 
     const ok = use(world(records, { trash: [{ record_id: 't1', sheet_id: SHEET, data: {} }] }))
     expect((await execute({ previewToken: await tokenFor(), confirm: CONFIRM })).status).toBe(200)
@@ -623,7 +629,7 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
     const at = (needle: string) => tx.findIndex((sql) => sql.includes(needle))
     const order = [
       at('FROM meta_fields WHERE id = $1 FOR UPDATE'),
-      at('FROM meta_records WHERE sheet_id = $1 FOR UPDATE'),
+      at('FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE'),
       at('FROM meta_records_trash WHERE sheet_id = $1 FOR UPDATE'),
       at('INSERT INTO meta_field_value_tombstones'),
       at('UPDATE meta_fields SET type'),
@@ -638,6 +644,14 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b))
     // no write precedes the pre-image
     expect(tx.slice(0, order[3]).filter((sql) => FAKE_WRITE_RE.test(sql))).toEqual([])
+    // D21 field-row writer rule: the sheet version row is bumped ONCE, after the fence and before the first row lock
+    // (the field row FOR UPDATE) — never left to the visibility trigger inside the field UPDATE, after every row lock
+    const bumps = tx.flatMap((sql, i) => (isFakeSheetVersionBump(sql) ? [i] : []))
+    expect(bumps).toHaveLength(1)
+    expect(bumps[0]).toBeGreaterThan(0)
+    expect(bumps[0]).toBeLessThan(order[0])
+    expect(tx.slice(0, bumps[0]).filter((sql) => /FOR (NO KEY )?UPDATE|FOR (KEY )?SHARE/.test(sql))).toEqual([])
+    expect(pg.world.sheetVersions).toEqual({ [SHEET]: 1 })
 
     // the field: options in first-appearance order over the code-unit-sorted record ids, no color
     expect(pg.world.fields[0]).toMatchObject({ type: 'multiSelect', property: { options: [{ value: '机密-ALPHA' }, { value: '机密-BETA,含逗号' }] } })
@@ -696,6 +710,8 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
 
   test('string → select: a cell already holding its target value is not touched, not bumped, gets no revision — but IS in the pre-image', async () => {
     const pg = use(world([['r1', { [FIELD]: 'A' }], ['r2', { [FIELD]: '' }], ['r3', {}], ['r4', { [FIELD]: null }]]))
+    const incarnation = '1aa76a49-8fa9-402a-9d52-51c350694d2e'
+    pg.world.records[0].yjs_incarnation = incarnation
     const res = await execute({ previewToken: await tokenFor(), confirm: CONFIRM })
     expect(res.status).toBe(200)
     expect(res.body.data).toMatchObject({ recordCount: 4, cells: { rewritten: 2, unchanged: 2 } })
@@ -712,6 +728,9 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
     // post-commit: r1 and r2 were not rewritten, their collaborative documents are invalidated all the same — the
     // column they sit in changed type, and an open document still holds the cell as text
     expect(yjsInvalidated.map((ids) => [...ids].sort())).toEqual([['r1', 'r2', 'r3', 'r4']])
+    expect(captureOwners).toHaveBeenLastCalledWith(['r1', 'r2', 'r3', 'r4'].map(recordId => ({
+      recordId, incarnation: recordId === 'r1' ? incarnation : null,
+    })))
   })
 
   test('an empty sheet converts: job row and config revision, no pre-image, no record revision, NO endpoint', async () => {
@@ -793,7 +812,7 @@ describe('POST /fields/:fieldId/retype-execute (ADR §3)', () => {
     for (const code of ['40P01', '55P03', '40001']) {
       const pg = use(world(), {
         beforeStatement: (statement) => {
-          if (statement.inTransaction && statement.sql.includes('FROM meta_records WHERE sheet_id = $1 FOR UPDATE')) throw Object.assign(new Error('lock'), { code })
+          if (statement.inTransaction && statement.sql.includes('FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE')) throw Object.assign(new Error('lock'), { code })
         },
       })
       const token = await tokenFor()

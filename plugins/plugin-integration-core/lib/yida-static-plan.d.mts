@@ -34,10 +34,58 @@ export interface YidaProtocolBaseConfig {
   fieldMap: YidaStaticFieldMapEntry[]
   fieldCatalog: YidaProtocolCatalogEntry[]
 }
+/** D2 (R-88), a material-code-v1 preset option: 'uuid-36' (default): WLBH- + hyphenated UUIDv5, 41 characters; 'uuid-32': the UUID's hyphens removed, 37. */
+export type YidaMaterialCodeForm = 'uuid-36' | 'uuid-32'
 export type YidaProtocolConfig =
   | (YidaProtocolBaseConfig & { intent: 'create'; instanceIdField?: never })
   | (YidaProtocolBaseConfig & { intent: 'update'; instanceIdField: string })
-export type YidaStaticConfig = YidaStaticV1Config | YidaProtocolConfig
+/** One part of a generated template (closed kinds, exact keys). */
+export type YidaGeneratedTemplatePart =
+  | { literal: string }
+  /** A direct target; text verbatim, a number as String(n). */
+  | { field: string }
+  /** 1..16 string-typed direct targets covering every business-key target (rule G1); hashed as (target, value) pairs sorted by target, so the listed order is not part of the code. */
+  | { hash: string[]; form: 'uuid-36' | 'uuid-32' }
+  /** The frozen material-code-v1 generator; projectOf is a business-key target. */
+  | { preset: 'material-code-v1'; rowIdOf: string; projectOf: string; /** D2: this part's option only (no config-level form); absent = 'uuid-36'; normalized to absent unless 'uuid-32'; part of the sealed generated layout. */ form?: YidaMaterialCodeForm }
+/** v3: one direct entry per source column; copy/constant/concat/generated are derived and never key parts. */
+export type YidaTransformFieldMapEntry =
+  | { transform: 'direct'; source: string; target: string; type: 'string' | 'number'; required: boolean }
+  | { transform: 'copy'; copyOf: string; target: string; type: 'string' | 'number'; required: boolean }
+  | { transform: 'constant'; value: string | number; target: string; type: 'string' | 'number'; required: boolean }
+  | {
+    transform: 'concat'
+    parts: Array<{ source: string; literal?: never } | { literal: string; source?: never }>
+    separator: string
+    blank: 'skip' | 'refuse'
+    target: string
+    type: 'string'
+    required: boolean
+  }
+  | {
+    transform: 'generated'
+    /** 1..8 parts, at least one not a literal, exactly one hash or preset (G1), field parts on at most one side of it. */
+    template: YidaGeneratedTemplatePart[]
+    target: string
+    type: 'string'
+    required: boolean
+  }
+export type YidaTransformName = YidaTransformFieldMapEntry['transform']
+export interface YidaTransformBaseConfig {
+  version: 3
+  kind: 'yida-form-protocol-static'
+  target: YidaStaticTarget
+  /** Direct entry TARGET ids, bound by name to their primary entry. */
+  businessKey: string[]
+  /** Subset of businessKey (target ids) whose blank values share one identity. */
+  emptyKeyFields: string[]
+  fieldMap: YidaTransformFieldMapEntry[]
+  fieldCatalog: YidaProtocolCatalogEntry[]
+}
+export type YidaTransformConfig =
+  | (YidaTransformBaseConfig & { intent: 'create'; instanceIdField?: never })
+  | (YidaTransformBaseConfig & { intent: 'update'; instanceIdField: string })
+export type YidaStaticConfig = YidaStaticV1Config | YidaProtocolConfig | YidaTransformConfig
 
 export type YidaStaticConfigIssueCode =
   | 'CONFIG_SHAPE_INVALID'
@@ -79,11 +127,17 @@ export type YidaStaticRowIssueCode =
   | 'DUPLICATE_LOCAL_KEY'
   | 'FIELD_OPTION_INVALID'
   | 'FIELD_NUMBER_INVALID'
+  | 'FIELD_PART_MISSING'
+  | 'FIELD_VALUE_TOO_LONG'
+  | 'DUPLICATE_GENERATED_VALUE'
 export interface YidaStaticRowIssue {
   index: number
   code: YidaStaticRowIssueCode
-  /** Fixed metadata projected from the validated mapping; no row values or catalog options. */
-  fields?: Array<Pick<YidaStaticFieldMapEntry, 'source' | 'target' | 'type'>>
+  /**
+   * Fixed metadata projected from the validated mapping; no row values or catalog options.
+   * v3 adds the transform; constant, concat and generated fields have no single source column.
+   */
+  fields?: Array<{ source?: string; target: string; type: YidaStaticFieldType; transform?: YidaTransformName }>
 }
 export interface YidaStaticPlanRow {
   index: number
@@ -129,8 +183,44 @@ export interface YidaProtocolExample {
 }
 
 export function validateYidaStaticConfig(input: unknown): YidaStaticValidationResult
+/** The closed set of v3 transform names (R-71 ⑦.3). */
+export const YIDA_TRANSFORM_NAMES: readonly YidaTransformName[]
+/** Every row column a valid v3 config reads (direct sources and concat column parts), sorted. Throws YIDA_STATIC_CONFIG_INVALID otherwise. */
+export function yidaTransformSourceColumns(config: unknown): readonly string[]
+/**
+ * The source columns ONE normalized field-map entry depends on, sorted and de-duplicated: direct → its source;
+ * copy → its direct primary's source (needs the normalized config); concat → its column parts; constant → none;
+ * generated → the sources of its field parts, hash members and preset inputs (needs the config, see generatedTemplateDependencies).
+ * A v2 entry (no `transform`) binds exactly its `source`. Throws YIDA_STATIC_CONFIG_INVALID for an unknown kind.
+ */
+export function transformDependencies(entry: unknown, config?: unknown): readonly string[]
+/** The source columns one generated entry of a valid v3 config reads (field parts, hash members, preset inputs), sorted. Throws YIDA_STATIC_CONFIG_INVALID otherwise. */
+export function generatedTemplateDependencies(entry: unknown, config: unknown): readonly string[]
+/**
+ * P1 (2026-11-08): the canonical, values-free generated layout of a v3 config — every generated entry's target and whole
+ * template (hash members sorted), entries sorted by target — which the send authority seals once per approved target.
+ * null for a v1 / v2 config or a v3 config without a generated entry; throws YIDA_STATIC_CONFIG_INVALID otherwise.
+ */
+export interface YidaGeneratedLayout {
+  version: 1
+  kind: 'yida-generated-layout'
+  entries: ReadonlyArray<{ target: string; template: readonly YidaGeneratedTemplatePart[] }>
+}
+export function yidaGeneratedLayout(config: unknown): YidaGeneratedLayout | null
 /** Explicit configs require unique decoded JSON keys and raw decimal fidelity; v1 keeps its finite Number domain. Omitted config retains legacy parsing. */
 export function parseYidaStaticRows(text: string, config?: YidaStaticConfig): YidaStaticRow[]
 export function buildYidaStaticPlan(input: { config: unknown; rows: unknown }): YidaStaticPlan
+/** The one v2/v3 business-key string: ['yida-protocol-v2', appType, formUuid, pairs sorted by target]. Shared with the ⑦.5 reconciliation. */
+export function yidaProtocolBusinessKey(
+  locator: { appType: string; formUuid: string },
+  pairs: ReadonlyArray<readonly [string, string, unknown]>,
+): string
 export function createYidaStaticExample(variant?: 'primary' | 'renamed'): YidaStaticExample
 export function createYidaProtocolExample(variant?: 'primary' | 'renamed'): YidaProtocolExample
+export interface YidaTransformExample {
+  config: YidaTransformConfig
+  rows: YidaStaticRow[]
+  text: string
+  allocation: { mode: 'equal_integer'; projectField: string; quantityField: string }
+}
+export function createYidaTransformExample(): YidaTransformExample

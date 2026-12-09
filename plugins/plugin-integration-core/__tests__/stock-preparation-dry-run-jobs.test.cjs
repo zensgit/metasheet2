@@ -51,6 +51,8 @@ const { withoutReadPhaseClock } = require(path.join(__dirname, 'support', 'dry-r
 const dryRunJobs = require(path.join(LIB, 'stock-preparation-dry-run-jobs.cjs'))
 const { STOCK_PREP_OPERATE, STOCK_PREP_PULL, STOCK_PREP_READ } = require(path.join(LIB, 'stock-preparation-workbench-access.cjs'))
 const { PLM_STOCK_PREPARATION_ACTION_ID } = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
+// R-69 1b-i: the dry-run handler delegates to the request-free governed entry; J-03 reads both.
+const { governedEntrySourceFor } = require(path.join(__dirname, 'support', 'governed-entry-source.cjs'))
 
 const TENANT = 'tenant-r67-dry-run-job'
 const OTHER_TENANT = 'tenant-r67-dry-run-foreign'
@@ -188,7 +190,10 @@ test('J-01 202 while the PLM read is still blocked; the poll says running; the f
     assert.equal(syncApply.statusCode, 200, JSON.stringify(syncApply.body))
   } finally { a.restore() }
 
-  const b = mount()
+  const observations = []
+  const b = mount({ logger: { info() {}, warn() {}, error() {}, logWithoutRequestContext(level, message, fields) {
+    observations.push({ level, message, fields })
+  } } })
   try {
     b.seedRegistryRow(PROJECT)
     const gate = blockSource(b)
@@ -207,6 +212,7 @@ test('J-01 202 while the PLM read is still blocked; the poll says running; the f
     assert.equal(running.body.data.status, 'running')
     assert.equal(running.body.data.jobId, job.jobId)
     assert.ok(!('result' in running.body.data), 'no result while running')
+    assert.deepEqual(observations, [], 'neither enqueue nor polling counts the unfinished plan')
 
     gate.release()
     await settle(b)
@@ -217,6 +223,12 @@ test('J-01 202 while the PLM read is still blocked; the poll says running; the f
     assert.ok(typeof done.body.data.finishedAt === 'string')
     assert.ok(Number.isInteger(done.body.data.elapsedMs) && done.body.data.elapsedMs >= 0)
     const jobResult = done.body.data.result
+    await pollJob(b, PULLER)
+    assert.deepEqual(observations, [{
+      level: 'info', message: '[plugin-integration-core] stock-preparation pull counts',
+      fields: { operation: 'dry-run-jobs', status: 'ready', expansionStatus: 'expanded', rowsExpanded: 1, existingRows: 0, plannedAdd: 1, plannedSkip: 0,
+        plannedUpdate: 0, plannedInactive: 0, plannedManualConfirm: 0 },
+    }], 'one event for the completed plan even if its result is read more than once')
     // R67 ③ (#6449) added `plmReadPhase.wallMs`, a clock reading, to the dry-run payload; the job result and
     // the synchronous result are the same payload minus the token and minus that one reading.
     assert.deepEqual(withoutReadPhaseClock(withoutToken(jobResult)), withoutReadPhaseClock(withoutToken(syncResult)), 'the job result IS the synchronous dry-run payload')
@@ -348,11 +360,13 @@ test('J-03 the guard sequence, enumerated from the source, is the same list on b
     }
     return found.sort((x, y) => x[0] - y[0]).map(([, guard]) => guard)
   }
-  const dryRun = bodyOf('tableActionDryRun')
+  // R-69 1b-i: the handler builds the principal context and calls `governedStockPrepPull`, which holds
+  // the guard chain verbatim — so the chain is read from the handler AND the entry it delegates to.
+  const dryRun = bodyOf('tableActionDryRun') + governedEntrySourceFor(code, 'tableActionDryRun')
   const start = bodyOf('tableActionDryRunJobStart')
 
   // The synchronous lane: every guard before `runDryRun()` is awaited.
-  const syncSequence = sequence(dryRun, 'return sendOk(res, await runDryRun())')
+  const syncSequence = sequence(dryRun, 'return { data: await runDryRun(), background: false }')
   // The job lane: the enqueue handler's own guards (there must be none) + the dry-run handler's up to
   // the launch.
   const ownGuards = GUARDS.filter((guard) => start.includes(guard))
@@ -372,6 +386,54 @@ test('J-03 the guard sequence, enumerated from the source, is the same list on b
   assert.ok(claimAt < dryRun.indexOf('assertB2aStockPreparationReadAuthorized('), '…and before the B2a fence')
   assert.ok(dryRun.indexOf('launchTableActionDryRunJob(') > dryRun.indexOf('loadTableActionSourceAdapter('), 'the launch follows the adapter load')
   assert.ok(dryRun.indexOf('launchTableActionDryRunJob(') > dryRun.indexOf('const runDryRun = async () => {'), 'and launches the one shared closure')
+})
+
+test('project deletion sees a busy project even after the enqueue returned 202 and until the terminal record is saved', async () => {
+  const previous = process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED
+  let held = false
+  let terminalStatusAtUnlock
+  let finish
+  const released = new Promise(resolve => { finish = resolve })
+  const writerActivity = {
+    withConnection: operation => operation({ async query(sql, [namespace, key]) {
+      assert.equal(namespace, 6991)
+      assert.deepEqual(JSON.parse(key), [TENANT, PROJECT])
+      if (sql.includes('pg_try_advisory_lock_shared(')) {
+        assert.equal(held, false)
+        held = true
+        return [{ locked: true }]
+      }
+      assert.match(sql, /pg_advisory_unlock_shared\(/)
+      assert.equal(held, true)
+      const [recordKey] = jobKeysIn(h.context.storage)
+      terminalStatusAtUnlock = (await h.context.storage.get(recordKey))?.status
+      held = false
+      finish()
+      return [{ released: true }]
+    } }),
+  }
+  const h = mount({ writerActivity })
+  const gate = blockSource(h)
+  try {
+    process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED = 'true'
+    h.seedRegistryRow(PROJECT)
+    const started = await startJob(h, PULLER)
+    assert.equal(started.statusCode, 202, JSON.stringify(started.body))
+    assert.equal(held, true)
+    gate.release()
+    await released
+    assert.equal(terminalStatusAtUnlock, 'succeeded')
+    assert.equal(held, false)
+    const keys = jobKeysIn(h.context.storage)
+    const result = await h.context.storage.get(keys[0])
+    assert.equal(result.status, 'succeeded')
+    assert.equal(result.targetKey, dryRunJobs.__internals.dryRunJobTargetKey({ tenantId: TENANT, projectNo: PROJECT, actionId: ACTION_ID }))
+  } finally {
+    gate.release()
+    if (previous === undefined) delete process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED
+    else process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED = previous
+    h.restore()
+  }
 })
 
 // ── J-04 ─────────────────────────────────────────────────────────────────────────────────────────

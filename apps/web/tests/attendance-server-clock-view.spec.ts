@@ -53,6 +53,12 @@ describe('AttendanceView server clock and aligned rules', () => {
   }
   function time() { return container.querySelector('[data-testid="attendance-hero-time"]')?.textContent }
   function timezone() { return container.querySelector('[data-attendance-hero-timezone]')?.textContent }
+  function greeting() { return container.querySelector('[data-attendance-overview-greeting]')?.textContent ?? '' }
+  function clockStatus() { return container.querySelector('.attendance-ew__clock-status')?.textContent?.trim() }
+  function rulesMeCount() { return requests.filter(url => url.pathname === '/api/attendance/rules/me').length }
+  function rulesError() { return container.querySelector('[data-selfservice-rules-error]')?.textContent ?? null }
+  function rulesCard() { return container.querySelector('[data-selfservice-card="rules"]')?.textContent ?? '' }
+  function rulesRetry() { return container.querySelector<HTMLButtonElement>('[data-selfservice-rules-retry]') }
   function calendarTodayDates() {
     return [...container.querySelectorAll('.attendance__calendar-cell--today')]
       .map(cell => cell.getAttribute('title')?.split(' · ')[0])
@@ -159,6 +165,142 @@ describe('AttendanceView server clock and aligned rules', () => {
     button('Refresh').click(); await flush()
     expect(container.textContent).not.toContain('The organization has no default attendance rule.')
     expect(time()).toBe('10:00:00')
+  })
+  it.each([
+    ['en', 'Loading attendance info…', 'Loading today’s status…', /unavailable/i],
+    ['zh-CN', '正在加载考勤信息…', '正在加载今日状态…', /不可用/],
+  ] as const)('issue #7080: first load in %s shows loading, never unavailable, until the clock and rule arrive', async (locale, loadingText, todayText, unavailable) => {
+    useLocale().setLocale(locale)
+    const pending = deferred<Response>()
+    rulesReply = () => pending.promise
+    await mount()
+    expect(rulesMeCount()).toBe(1)
+    expect(timezone()).toBe(loadingText)
+    expect(time()).toBe('--:--:--')
+    expect(greeting()).toContain(loadingText)
+    expect(clockStatus()).toBe(todayText)
+    expect(container.textContent).not.toMatch(unavailable)
+    pending.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
+    await flush()
+    expect(time()).toBe('10:00:00')
+    expect(timezone()).toContain('Asia/Shanghai')
+    expect(greeting()).toContain('2026-04-15')
+    expect(clockStatus()).not.toBe(todayText)
+    expect(container.textContent).not.toContain(loadingText)
+    expect(container.textContent).not.toMatch(unavailable)
+  })
+  it('issue #7080: a failed first read shows the readable reason and Refresh, not loading; Refresh re-reads and shows the values', async () => {
+    const first = deferred<Response>()
+    rulesReply = () => first.promise
+    await mount()
+    expect(timezone()).toBe('Loading attendance info…')
+    first.resolve(response({ ok: false, error: {
+      code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL',
+    } }, 422))
+    await flush()
+    expect(container.querySelector('[data-selfservice-rules-error]')?.textContent)
+      .toContain('The organization has no default attendance rule.')
+    expect(container.textContent).not.toContain('PRIVATE_SENTINEL')
+    expect(container.textContent).not.toContain('Loading attendance info…')
+    expect(container.textContent).not.toContain('Loading today’s status…')
+    expect(time()).toBe('Server time unavailable')
+    expect(timezone()).toBe('Attendance timezone unavailable')
+    // A persistent 422 (#6395) stays readable: the 60s background resample does not flip it back to loading.
+    const resample = deferred<Response>()
+    rulesReply = () => resample.promise
+    await tick(60_000)
+    expect(rulesMeCount()).toBe(2)
+    expect(time()).toBe('Server time unavailable')
+    expect(timezone()).toBe('Attendance timezone unavailable')
+    expect(clockStatus()).not.toBe('Loading today’s status…')
+    // The reason stays readable while the post-failure resample is pending.
+    expect(rulesError()).toContain('The organization has no default attendance rule.')
+    expect(rulesCard()).not.toContain('Loading...')
+    resample.resolve(response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }, 422))
+    await flush()
+    expect(container.querySelector('[data-selfservice-rules-error]')?.textContent)
+      .toContain('The organization has no default attendance rule.')
+    const refresh = button('Refresh')
+    expect(refresh.disabled).toBe(false)
+    const retry = deferred<Response>()
+    rulesReply = () => retry.promise
+    refresh.click(); await flush()
+    expect(rulesMeCount()).toBe(3)
+    expect(timezone()).toBe('Loading attendance info…')
+    expect(container.querySelector('[data-selfservice-rules-error]')).toBeNull()
+    retry.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
+    await flush()
+    expect(time()).toBe('10:01:00')
+    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(container.textContent).not.toContain('The organization has no default attendance rule.')
+    expect(container.textContent).not.toContain('Loading attendance info…')
+  })
+  it('issue #7080: a read still pending at the 60s resample stops loading, shows the reason and Retry; a later read shows the values', async () => {
+    const hung = deferred<Response>()
+    rulesReply = () => hung.promise
+    await mount()
+    expect(timezone()).toBe('Loading attendance info…')
+    const resample = deferred<Response>()
+    rulesReply = () => resample.promise
+    await tick(60_000)
+    expect(rulesMeCount()).toBe(2)
+    expect(container.textContent).not.toContain('Loading attendance info…')
+    expect(container.textContent).not.toContain('Loading today’s status…')
+    expect(time()).toBe('Server time unavailable')
+    expect(timezone()).toBe('Attendance timezone unavailable')
+    expect(rulesError()).toContain('Server time or today’s attendance rules unavailable.')
+    expect(rulesRetry()).not.toBeNull()
+    resample.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
+    await flush()
+    expect(time()).toBe('10:01:00')
+    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(rulesError()).toBeNull()
+    expect(rulesRetry()).toBeNull()
+    hung.resolve(response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }, 422))
+    await flush()
+    expect(time()).toBe('10:01:00')
+    expect(rulesError()).toBeNull()
+  })
+  it('issue #7080: a resample shortly after a foreground Refresh keeps loading without an unavailable flash', async () => {
+    await mount()
+    await tick(50_000)
+    expect(time()).toBe('10:00:50')
+    const refreshed = deferred<Response>()
+    rulesReply = () => refreshed.promise
+    button('Refresh').click(); await flush()
+    expect(timezone()).toBe('Loading attendance info…')
+    const resample = deferred<Response>()
+    rulesReply = () => resample.promise
+    await tick(10_000)
+    expect(rulesMeCount()).toBe(3)
+    expect(timezone()).toBe('Loading attendance info…')
+    expect(time()).toBe('--:--:--')
+    expect(container.textContent).not.toMatch(/unavailable/i)
+    expect(rulesError()).toBeNull()
+    resample.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
+    await flush()
+    expect(time()).toBe('10:01:00')
+    expect(container.textContent).not.toMatch(/unavailable/i)
+  })
+  it('issue #7080: the rules-card Retry after a failed read re-reads in the foreground and shows the values', async () => {
+    rulesReply = async () => response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }, 422)
+    await mount()
+    expect(rulesError()).toContain('The organization has no default attendance rule.')
+    expect(rulesRetry()?.textContent?.trim()).toBe('Retry')
+    const retry = deferred<Response>()
+    rulesReply = () => retry.promise
+    rulesRetry()!.click(); await flush()
+    expect(rulesMeCount()).toBe(2)
+    expect(requests.filter(url => url.pathname === '/api/attendance/rules/me').at(-1)?.search).toBe('')
+    expect(timezone()).toBe('Loading attendance info…')
+    expect(rulesError()).toBeNull()
+    expect(rulesRetry()).toBeNull()
+    expect(rulesCard()).toContain('Loading...')
+    retry.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
+    await flush()
+    expect(time()).toBe('10:00:00')
+    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(rulesCard()).toContain('aligned-group')
   })
   it.each([undefined, 'invalid'])('missing/malformed server sample %s stays unavailable, ordinary punch still submits without timezone/time', async sample => {
     rulesReply = async url => response({ ok: true, data: rules(url, { resolvedAt: sample }) })
@@ -341,7 +483,9 @@ describe('AttendanceView server clock and aligned rules', () => {
     const corrective = deferred<Response>()
     rulesReply = async url => url.searchParams.has('asOf') ? corrective.promise : response({ ok: true, data: rules(url) })
     await mount()
-    expect(timezone()).toBe('Attendance timezone unavailable')
+    // Issue #7080: between the bare leg and the corrective leg nothing is published; it reads as loading.
+    expect(timezone()).toBe('Loading attendance info…')
+    expect(time()).toBe('--:--:--')
     serverEpoch = Date.parse('2026-04-15T02:00:00Z') - mono
     rulesReply = async url => response({ ok: true, data: rules(url) })
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
@@ -393,7 +537,8 @@ describe('AttendanceView server clock and aligned rules', () => {
     rulesReply = () => old.promise
     button('Refresh').click()
     await flush()
-    expect(time()).toBe('Server time unavailable')
+    expect(time()).toBe('--:--:--')
+    expect(timezone()).toBe('Loading attendance info…')
     rulesReply = async url => response({ ok: true, data: rules(url) })
     await tick(60_000)
     expect(time()).toBe('10:01:00')
@@ -438,7 +583,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     rulesReply = () => pending.promise
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
     await flush()
-    expect(time()).toBe('Server time unavailable')
+    expect(time()).toBe('--:--:--')
     expect(requests.filter(url => url.pathname === '/api/attendance/rules/me').at(-1)?.search).toBe('')
     app?.unmount(); app = null
     const count = requests.length
@@ -470,5 +615,75 @@ describe('AttendanceView server clock and aligned rules', () => {
     await mount(mode)
     await tick(60_000)
     expect(requests.filter(url => url.pathname === '/api/attendance/rules/me')).toEqual([])
+  })
+
+  // #7113 follow-up: the timezone-policy panel is mounted in admin mode and the overview calendar
+  // in overview mode, each in its own view. A save must not fetch for a calendar that is not there.
+  it('a timezone-policy save in the admin view makes no overview-calendar read', async () => {
+    let enabled = false
+    const base = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      const method = String(init?.method || 'GET').toUpperCase()
+      if (url === '/api/attendance/timezone-policy/preview' && method === 'POST') {
+        return response({ ok: true, data: {
+          currentVersion: 0, proposedEnabled: true, evaluatedUsers: 1, affectedUsers: 1, conflictingUsers: 0,
+          conflictCounts: { startedContext: 0, tripContext: 0, invalidTargetContext: 0 },
+        } })
+      }
+      if (url === '/api/attendance/timezone-policy' && method === 'PUT') {
+        enabled = true
+        return response({ ok: true, data: { enabled: true, version: 1 } })
+      }
+      if (url === '/api/attendance/timezone-policy') {
+        return response({ ok: true, data: { enabled, version: enabled ? 1 : 0,
+          systemDefault: { orgId: '', referenceId: 'rule-default', timezone: 'UTC', version: 1 } } })
+      }
+      return base(input, init)
+    })
+    await mount('admin')
+    const calendarReads = () => requests.filter(url => url.pathname === '/api/attendance/effective-calendar')
+    // The overview's own read does run in the admin view, for the signed-in user, so a forced
+    // re-read here would be a real request; the calendar it feeds is not rendered.
+    const before = calendarReads().length
+    expect(before).toBeGreaterThan(0)
+    expect(calendarReads().every(url => url.searchParams.get('userId') === 'clock-user')).toBe(true)
+    expect(container.querySelector('.attendance__calendar-grid')).toBeNull()
+
+    const panel = container.querySelector<HTMLElement>('[data-attendance-timezone-policy]')!
+    expect(panel).toBeTruthy()
+    panel.querySelector<HTMLButtonElement>('button')!.click()
+    await flush()
+    expect(panel.querySelector('[data-timezone-enabled]')?.textContent?.trim()).toBe('Disabled')
+    const proposed = panel.querySelector<HTMLInputElement>('[data-timezone-proposed]')!
+    proposed.checked = true
+    proposed.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+    panel.querySelector<HTMLButtonElement>('[data-timezone-preview]')!.click()
+    await flush()
+    panel.querySelector<HTMLButtonElement>('[data-timezone-save]')!.click()
+    await flush()
+    expect(panel.querySelector('[data-timezone-enabled]')?.textContent?.trim()).toBe('Enabled')
+
+    expect(calendarReads()).toHaveLength(before)
+  })
+
+  it('the overview view renders the calendar and has no timezone-policy panel to save from', async () => {
+    await mount()
+    expect(container.querySelector('.attendance__calendar-grid')).toBeTruthy()
+    expect(container.querySelector('[data-attendance-timezone-policy]')).toBeNull()
+  })
+
+  // #7113 renamed the request's 目标班次时区 to 考勤时区; the awaiting text follows.
+  it.each([
+    ['en', 'Request timezone context: Awaiting attendance timezone confirmation', 'Awaiting target confirmation'],
+    ['zh-CN', '申请时区上下文: 等待确认考勤时区', '等待确认目标班次'],
+  ] as const)('says the attendance timezone awaits confirmation while the request has none (%s)', async (locale, text, old) => {
+    useLocale().setLocale(locale)
+    await mount()
+    const hints = [...container.querySelectorAll('[data-attendance-request-tools] .attendance__field-hint')]
+      .map(hint => hint.textContent?.trim())
+    expect(hints).toContain(text)
+    expect(container.textContent).not.toContain(old)
   })
 })

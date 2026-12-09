@@ -13,7 +13,7 @@ import express from 'express'
 import request from 'supertest'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { dbUser, emptyWorld, FAKE_LOCK_RE, FAKE_WRITE_RE, FieldRetypeConvertFakePg, type FakePgOptions, type FakeWorld } from '../utils/field-retype-convert-fake-pg'
+import { dbUser, emptyWorld, FAKE_LOCK_RE, FAKE_WRITE_RE, FieldRetypeConvertFakePg, isFakeSheetVersionBump, type FakePgOptions, type FakeWorld } from '../utils/field-retype-convert-fake-pg'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const SHEET = 'sheet_undo_1'
@@ -58,6 +58,7 @@ const state: { pg: FieldRetypeConvertFakePg; perms: string[]; actor: string; hoo
   pg: new FieldRetypeConvertFakePg(emptyWorld()), perms: ADMIN_PERMS, actor: ACTOR, hook: undefined,
 }
 const yjsInvalidated: string[][] = []
+const captureOwners = vi.fn()
 const pinned = usePinnedServer()
 let setYjsInvalidatorForRoutes: typeof import('../../src/routes/univer-meta').setYjsInvalidatorForRoutes
 
@@ -106,7 +107,8 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
     state.actor = ACTOR
     state.hook = undefined
     yjsInvalidated.length = 0
-    setYjsInvalidatorForRoutes(async (ids) => { yjsInvalidated.push([...ids]) })
+    captureOwners.mockClear()
+    setYjsInvalidatorForRoutes(async (ids, owners) => { yjsInvalidated.push([...ids]); captureOwners(owners) })
   })
   afterEach(() => {
     vi.unstubAllEnvs()
@@ -242,7 +244,9 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
       const { issued } = await expectRefused(arranged, () => undo({ convertRevisionId: arranged.id, confirm: CONFIRM }), { status, code, newTransactions: 1 })
       expect(state.perms).toEqual(ADMIN_PERMS)
       expect([label, issued[0]]).toEqual([label, 'SELECT pg_advisory_xact_lock(hashtext($1))'])
-      expect([label, issued.filter((sql) => /FOR UPDATE/.test(sql))]).toEqual([label, []])
+      expect([label, issued.filter((sql) => /FOR (?:NO KEY )?UPDATE/.test(sql))]).toEqual([label, []])
+      // D21: the in-transaction gate precedes the sheet version bump — a refused caller never touches the version row
+      expect([label, issued.filter(isFakeSheetVersionBump)]).toEqual([label, []])
       // granted again ⇒ the same request undoes
       arranged.pg.world.dbUsers[ACTOR] = dbUser(ADMIN_PERMS)
       expect([label, (await undo({ convertRevisionId: arranged.id, confirm: CONFIRM })).status]).toEqual([label, 200])
@@ -264,7 +268,8 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
       }
       const { issued } = await expectRefused(arranged, () => undo({ convertRevisionId: arranged.id, confirm: CONFIRM }), { status, code, newTransactions: 1 })
       state.hook = undefined
-      expect([label, issued.filter((sql) => /FOR UPDATE/.test(sql))]).toEqual([label, []])
+      expect([label, issued.filter((sql) => /FOR (?:NO KEY )?UPDATE/.test(sql))]).toEqual([label, []])
+      expect([label, issued.filter(isFakeSheetVersionBump)]).toEqual([label, []])
     }
   })
 
@@ -287,7 +292,9 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
         status: 422, code: 'FIELD_RETYPE_CONVERT_NOT_SUPPORTED', details: { reason }, newTransactions: 1,
       })
       state.hook = undefined
-      expect([reason, issued.filter((sql) => /FOR UPDATE/.test(sql))]).toEqual([reason, []])
+      expect([reason, issued.filter((sql) => /FOR (?:NO KEY )?UPDATE/.test(sql))]).toEqual([reason, []])
+      // the managed-sheet re-check precedes the D21 sheet version bump as well
+      expect([reason, issued.filter(isFakeSheetVersionBump)]).toEqual([reason, []])
       expect([reason, arranged.pg.world.fields[0].type]).toEqual([reason, 'multiSelect'])
     }
   })
@@ -341,7 +348,7 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
       arranged.pg.world.sheets[0].recovery_writer_state = blocked
       const { issued } = await expectRefused(arranged, () => undo({ convertRevisionId: arranged.id, confirm: CONFIRM }), { status: 409, code: 'RECOVERY_IN_PROGRESS', newTransactions: 1 })
       expect(issued[0]).toContain('pg_advisory_xact_lock')
-      expect(issued.filter((sql) => /FOR UPDATE/.test(sql))).toEqual([])
+      expect(issued.filter((sql) => /FOR (?:NO KEY )?UPDATE/.test(sql))).toEqual([])
     }
   })
 
@@ -363,7 +370,7 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
       expect([label, res.body.error.details]).toEqual([label, undefined])
       expect(JSON.stringify(res.body)).not.toContain(id)
       // the job row is the only row lock taken
-      expect(issued.filter((sql) => /FOR UPDATE/.test(sql)).map((sql) => sql.includes('meta_field_retype_conversions'))).toEqual([true])
+      expect(issued.filter((sql) => /FOR (?:NO KEY )?UPDATE/.test(sql)).map((sql) => sql.includes('meta_field_retype_conversions'))).toEqual([true])
     }
     // each id still undoes its own column
     expect((await undo({ convertRevisionId: otherId, confirm: CONFIRM }, OTHER_FIELD)).status).toBe(200)
@@ -388,7 +395,7 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
       expect([keep, res.body.error.details]).toEqual([keep, undefined])
       // decided BEFORE the field row or any record is looked at
       expect(issued.some((sql) => sql.includes('FROM meta_fields WHERE id = $1 FOR UPDATE'))).toBe(false)
-      expect(issued.some((sql) => sql.includes('FROM meta_records WHERE sheet_id = $1 FOR UPDATE'))).toBe(false)
+      expect(issued.some((sql) => sql.includes('FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE'))).toBe(false)
       // the pre-image rows were locked (FOR UPDATE) — that is what holds the retention sweep off
       expect(issued.some((sql) => sql.includes('FROM meta_field_value_tombstones') && sql.endsWith('FOR UPDATE'))).toBe(true)
     }
@@ -413,7 +420,7 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
       change(arranged.pg.world)
       const { res, issued } = await expectRefused(arranged, () => undo({ convertRevisionId: arranged.id, confirm: CONFIRM }), { status: 409, code: 'UNDO_PRECONDITION_FAILED', details: { reason: 'field_config_changed' }, newTransactions: 1 })
       expect([label, res.body.error.message]).toEqual([label, expect.not.stringContaining(FIELD)])
-      expect(issued.some((sql) => sql.includes('FROM meta_records WHERE sheet_id = $1 FOR UPDATE'))).toBe(false)
+      expect(issued.some((sql) => sql.includes('FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE'))).toBe(false)
     }
     // jsonb equality is key-order independent
     const arranged = await converted()
@@ -528,7 +535,8 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
     vi.stubEnv('MULTITABLE_SHEET_REVERT_MAX_RECORDS', String(SEED.length))
     arranged.pg.world.trash.push({ record_id: 't1', sheet_id: SHEET, data: {} })
     const { issued } = await expectRefused(arranged, () => undo({ convertRevisionId: arranged.id, confirm: CONFIRM }), { status: 413, code: 'SHEET_TOO_LARGE', newTransactions: 1 })
-    expect(issued.filter((sql) => /FOR UPDATE/.test(sql))).toEqual([])
+    expect(issued.filter((sql) => /FOR (?:NO KEY )?UPDATE/.test(sql))).toEqual([])
+    expect(issued.filter(isFakeSheetVersionBump)).toEqual([])
   })
 
   // ── the undo itself ──────────────────────────────────────────────────────────────────────────────────
@@ -537,6 +545,7 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
     const { pg, id } = arranged
     const transactionsBefore = pg.transactions
     const statementsBefore = pg.statements.length
+    const versionBefore = pg.world.sheetVersions?.[SHEET] ?? 0
     const res = await undo({ convertRevisionId: id, confirm: CONFIRM })
     expect(res.status).toBe(200)
     const undoId = String(res.body.data.undoRevisionId)
@@ -565,7 +574,7 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
       at('FROM meta_field_retype_conversions WHERE convert_revision_id = $1::uuid AND field_id = $2 AND sheet_id = $3 FOR UPDATE'),
       at('SELECT record_id, value FROM meta_field_value_tombstones'),
       at('AS matches_target FROM meta_fields WHERE id = $1 FOR UPDATE'),
-      at('FROM meta_records WHERE sheet_id = $1 FOR UPDATE'),
+      at('FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE'),
       at('AS blocking FROM meta_records_trash WHERE sheet_id = $1 FOR UPDATE'),
       at("IS DISTINCT FROM (t.value -> 'post')"),
       at('UPDATE meta_fields SET type'),
@@ -579,6 +588,14 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
     expect(order.every((i) => i >= 0)).toBe(true)
     expect(order).toEqual([...order].sort((a, b) => a - b))
     expect(tx.slice(0, order[7]).filter((sql) => FAKE_WRITE_RE.test(sql))).toEqual([])
+    // D21 field-row writer rule: the sheet version row is bumped ONCE, after the fence and before the first row lock
+    // (the job row FOR UPDATE; the field row and every cell follow) — never left to the visibility trigger
+    const bumps = tx.flatMap((sql, i) => (isFakeSheetVersionBump(sql) ? [i] : []))
+    expect(bumps).toHaveLength(1)
+    expect(bumps[0]).toBeGreaterThan(order[0])
+    expect(bumps[0]).toBeLessThan(order[1])
+    expect(tx.slice(0, bumps[0]).filter((sql) => /FOR (NO KEY )?UPDATE|FOR (KEY )?SHARE/.test(sql))).toEqual([])
+    expect(pg.world.sheetVersions?.[SHEET]).toBe(versionBefore + 1)
 
     // record revisions of the undo: key removed ⇒ null sentinel + no key in the snapshot; JSON null ⇒ null + key present
     const revisions = pg.world.recordRevisions.filter((r) => r.batch_id === undoId)
@@ -615,6 +632,8 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
   test('select → text: rows the conversion did not touch are not touched by the undo either', async () => {
     const arranged = await converted('select', world([['r1', { [FIELD]: 'A' }], ['r2', { [FIELD]: '' }], ['r3', {}], ['r4', { [FIELD]: null }]]))
     expect(arranged.pg.world.records.map((r) => r.version)).toEqual([1, 1, 2, 2])
+    const incarnation = '66662cd0-5712-4859-b5f7-fb4c9fe73aa7'
+    arranged.pg.world.records[0].yjs_incarnation = incarnation
     const res = await undo({ convertRevisionId: arranged.id, confirm: CONFIRM })
     expect(res.status).toBe(200)
     expect(res.body.data).toMatchObject({ recordCount: 4, cells: { restored: 2, unchanged: 2 } })
@@ -623,6 +642,9 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
     // post-commit: the collaborative document of EVERY live record is invalidated — r1 and r2 were not rewritten,
     // but the column they sit in changed type, and an open document still holds the cell as a select
     expect(yjsInvalidated.map((ids) => [...ids].sort())).toEqual([['r1', 'r2', 'r3', 'r4']])
+    expect(captureOwners).toHaveBeenLastCalledWith(['r1', 'r2', 'r3', 'r4'].map(recordId => ({
+      recordId, incarnation: recordId === 'r1' ? incarnation : null,
+    })))
   })
 
   test('an empty-sheet conversion can be undone: the field comes back, no record revision, no endpoint', async () => {

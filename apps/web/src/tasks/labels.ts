@@ -37,23 +37,36 @@ export const TASKS_ZH = {
   statusFilterDone: '已完成',
   statusFilterAll: '全部',
   createTitlePlaceholder: '新建任务标题',
+  createAssigneesLabel: '负责人',
+  createAssignSelf: '我',
+  createPeopleUnavailable: '暂时无法确认当前用户，不能选择其他负责人。请刷新后重试。',
   create: '创建',
   createInvalidTitle: '标题为空或包含无法保存的字符',
   createFailed: '创建任务失败，请稍后重试',
   // after a create while 已完成 is on: the new task is not completed, so this filter hides it
   createdHiddenByFilter: '任务已创建。新任务尚未完成，当前筛选为「已完成」，所以列表中不显示它。',
-  // the same, in a view that leaves the new task out under any status (关注中 / 我委派的)
+  // The chosen view and an active filter both leave the new task out.
   createdHiddenByViewAndFilter: '任务已创建。当前视图和筛选下，列表中不显示它。',
+  createdHiddenByView: '任务已创建。当前视图下，列表中不显示它。',
   createdHiddenShowOpen: '查看未完成任务',
   createdHiddenOpenTask: '打开新任务',
+  // the same, when the new task's title does not hold the search text
+  createdHiddenBySearch: '任务已创建。当前搜索条件下，列表中不显示它。',
+  // the list page's title search
+  searchLabel: '按标题搜索任务',
+  searchPlaceholder: '搜索任务标题',
+  searchInvalid: '搜索内容无效，请修改后重试',
+  listEmptySearch: '当前筛选下没有标题匹配的任务',
   listEmpty: '暂无任务',
   // G2-core: the empty line names the status filter it was read under.
   listEmptyOpen: '暂无未完成任务',
   listEmptyDone: '暂无已完成任务',
   listLoadFailed: '加载任务失败，请稍后重试',
+  listLoadMoreFailed: '未能加载更多任务，已加载的任务仍保留。请重试「加载更多」。',
   loading: '加载中…',
   statusOpen: '进行中',
   statusDone: '已完成',
+  rowOverdue: '已逾期',
   complete: '完成',
   reopen: '重启',
   // the detail page's complete / reopen buttons when the click would change nothing ("all" mode)
@@ -105,10 +118,36 @@ export const TASKS_ZH = {
   setParentPlaceholder: '设为子任务（填写父任务ID）',
   setParent: '设置父任务',
   makeIndependent: '取消父任务',
+  // The task picker (TaskPicker.vue): the parent picked by title on the task page, a task picked by
+  // title on the list page.
+  pickParent: '选择父任务',
+  setParentByIdToggle: '按任务 ID 设置',
+  taskPickerSearchLabel: '搜索任务',
+  taskPickerSearchPlaceholder: '输入任务标题',
+  taskPickerTypeToSearch: '输入标题开始搜索',
+  taskPickerNoMatch: '没有匹配的任务',
+  taskPickerRefineSearch: '匹配的任务较多，请输入更完整的标题',
+  taskPickerLoadFailed: '加载任务失败，请稍后重试',
   followersHeading: '关注人',
   followersUnknown: '关注人列表在有变更后才会显示',
   addFollowerPlaceholder: '添加关注人（用户ID）',
   addFollower: '添加关注人',
+  // Package 1b — the people picker (TaskPeoplePicker.vue) and the names on the detail page.
+  pickAssignee: '选择负责人',
+  pickFollower: '选择关注人',
+  addByIdToggle: '按用户 ID 添加',
+  peopleSearchLabel: '搜索人员',
+  peopleSearchPlaceholder: '输入姓名或用户 ID',
+  peopleTypeToSearch: '输入姓名开始搜索',
+  peopleRefineSearch: '匹配的人员较多，请输入更完整的姓名',
+  peopleNoMatch: '没有匹配的人员',
+  peopleCannotUseTasks: '还不能使用任务',
+  peopleCannotUseTasksHint: '需管理员为其开通任务权限后才能被指派',
+  peopleLoadFailed: '加载人员失败，请稍后重试',
+  peopleRateLimited: '搜索过于频繁，请稍后再试',
+  peopleSelectedLabel: '已选人数：',
+  peopleConfirm: '确定',
+  memberInactiveMark: '已停用',
   leave: '退出关注',
   commentsHeading: '评论',
   commentsLoadFailed: '加载评论失败，请稍后重试',
@@ -161,6 +200,9 @@ export const TASKS_ZH = {
   noDescription: '无描述',
   detailRemindLabel: '提醒：',
   noReminder: '不提醒',
+  // /tasks/:id — package 2: the record a dispatched task came from (a link when one can be built)
+  detailSourceLabel: '来源：',
+  detailSourceRecord: '多维表记录',
 
   // /tasks/:id — the editor (design §4.3, §7.2, §7.3). The submit button reads `save`.
   // RULED(2026-10-07): [R03] — editing through one PATCH, with a review prompt after a 409.
@@ -178,8 +220,7 @@ export const TASKS_ZH = {
   editorReminderNone: '不提醒',
   editorReminderAt: '指定时刻',
   editorReminderTimeLabel: '提醒时刻',
-  // ASSUMPTION(task-m4-fe): [own-06] (PR-3a) — a PATCH never derives the reminder from the due date.
-  editorReminderNotFollowing: '提醒时刻不会自动跟随截止日期',
+  editorReminderFollowsDefault: '与默认时间一致的提醒会随截止日期调整。给原本没有截止日期和提醒的任务添加截止日期时，会按创建人的设置添加提醒。要保留原设置，请先切换提醒选项，再选回原选项。如有提醒时刻，请重新填入原时间。',
   editorDiscard: '放弃我的修改',
   editorServerUpdated: '服务端已更新；你未保存的修改仍保留',
   // `VERSION_CONFLICT` without a usable `currentVersion` in the 409 body; with one, the
@@ -247,6 +288,11 @@ export const TASKS_ZH = {
   listAddTaskLabel: '加入任务（任务 ID）',
   listAddTaskPlaceholder: '任务 ID',
   listAddTask: '加入任务',
+  listPickTask: '选择任务',
+  listCreateAndAdd: '创建并加入清单',
+  listCreatedAddFailed: '任务已创建，但没有加入这个清单。',
+  listRetryAdd: '重试加入',
+  listAddTaskByIdToggle: '按任务 ID 加入',
   // RULED(2026-10-07): [own-25] (PR-3a, R12 (a1)) — adding needs a direct role on the task
   // (creator or assignee; an edit right that comes only from a list does not count), and the 404
   // folds that with a missing task and an unavailable list.
@@ -365,6 +411,13 @@ export const TASKS_ZH = {
   codeInvalidMember: '无效的用户',
   codeInvalidRole: '无效的角色',
   codeInactiveOrgMember: '该用户不在当前组织或已停用',
+  // Task create and assignee adds: the named person cannot use the task feature yet.
+  codeAssigneeTaskAccessRequired: '对方还不能使用任务功能，请管理员先为其开通任务权限。',
+  // Package 2, a create sent from a multitable record (the task page never sends a source). Each says
+  // only that this request created nothing.
+  codeInvalidSource: '来源记录信息无效，这次没有创建任务',
+  codeInvalidDispatchKey: '派发标识无效，这次没有创建任务',
+  codeSourceNotReadable: '无法确认来源记录，这次没有创建任务',
   codeOwnerMustTransfer: '请先转让所有权',
   codeCreatedByImmutable: '清单创建人不能被移除',
   codeTargetNotMember: '对方不是清单成员',
@@ -391,20 +444,31 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   statusFilterDone: 'Completed',
   statusFilterAll: 'All',
   createTitlePlaceholder: 'New task title',
+  createAssigneesLabel: 'Assignees',
+  createAssignSelf: 'Me',
+  createPeopleUnavailable: 'Could not identify the current user to choose other assignees. Please refresh and try again.',
   create: 'Create',
   createInvalidTitle: 'The title is empty or contains characters that cannot be saved',
   createFailed: 'Could not create the task. Please try again later.',
   createdHiddenByFilter: 'Task created. It is not completed yet, so the current "Completed" filter does not show it.',
   createdHiddenByViewAndFilter: 'Task created. The current view and filter do not show it.',
+  createdHiddenByView: 'Task created. The current view does not show it.',
   createdHiddenShowOpen: 'Show tasks not completed',
   createdHiddenOpenTask: 'Open the new task',
+  createdHiddenBySearch: 'Task created. The current search does not show it.',
+  searchLabel: 'Search tasks by title',
+  searchPlaceholder: 'Search task titles',
+  searchInvalid: 'This search cannot be used. Please change it and try again.',
+  listEmptySearch: 'No task titles match under the current filter',
   listEmpty: 'No tasks yet',
   listEmptyOpen: 'No incomplete tasks',
   listEmptyDone: 'No completed tasks',
   listLoadFailed: 'Could not load tasks. Please try again later.',
+  listLoadMoreFailed: 'Could not load more tasks. Your loaded tasks are still here. Try Load more again.',
   loading: 'Loading…',
   statusOpen: 'In progress',
   statusDone: 'Completed',
+  rowOverdue: 'Overdue',
   complete: 'Complete',
   reopen: 'Reopen',
   completeNoopNotAssignee: 'You are not an assignee: in "All assignees complete" mode each assignee completes their own part',
@@ -447,10 +511,33 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   setParentPlaceholder: 'Make this a subtask (parent task ID)',
   setParent: 'Set parent task',
   makeIndependent: 'Remove parent task',
+  pickParent: 'Choose a parent task',
+  setParentByIdToggle: 'Set by task ID',
+  taskPickerSearchLabel: 'Search tasks',
+  taskPickerSearchPlaceholder: 'Task title',
+  taskPickerTypeToSearch: 'Type a title to search',
+  taskPickerNoMatch: 'No task matches',
+  taskPickerRefineSearch: 'Many tasks match. Type more of the title.',
+  taskPickerLoadFailed: 'Could not load tasks. Try again later.',
   followersHeading: 'Followers',
   followersUnknown: 'The follower list appears after a change is made',
   addFollowerPlaceholder: 'Add follower (user ID)',
   addFollower: 'Add follower',
+  pickAssignee: 'Choose assignees',
+  pickFollower: 'Choose followers',
+  addByIdToggle: 'Add by user ID',
+  peopleSearchLabel: 'Search people',
+  peopleSearchPlaceholder: 'Name or user ID',
+  peopleTypeToSearch: 'Type a name to search',
+  peopleRefineSearch: 'Many people match. Type more of the name.',
+  peopleNoMatch: 'No one matches',
+  peopleCannotUseTasks: "Can't use tasks yet",
+  peopleCannotUseTasksHint: 'An administrator must give them task access before they can be assigned',
+  peopleLoadFailed: 'Could not load people. Try again later.',
+  peopleRateLimited: 'Too many searches. Try again in a moment.',
+  peopleSelectedLabel: 'Selected: ',
+  peopleConfirm: 'Confirm',
+  memberInactiveMark: 'deactivated',
   leave: 'Unfollow',
   commentsHeading: 'Comments',
   commentsLoadFailed: 'Could not load comments. Please try again later.',
@@ -495,6 +582,8 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   noDescription: 'No description',
   detailRemindLabel: 'Reminder: ',
   noReminder: 'No reminder',
+  detailSourceLabel: 'Source: ',
+  detailSourceRecord: 'Multitable record',
 
   editorHeading: 'Edit task',
   editorTitleLabel: 'Title',
@@ -510,7 +599,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   editorReminderNone: 'No reminder',
   editorReminderAt: 'At a set time',
   editorReminderTimeLabel: 'Reminder time',
-  editorReminderNotFollowing: 'The reminder time does not follow the due date automatically',
+  editorReminderFollowsDefault: 'A reminder that matches the default follows the deadline. Adding a deadline to a task with no deadline or reminder can create a reminder, depending on the creator’s settings. To keep the original setting, switch reminder options and then switch back. If you had a reminder time, enter it again.',
   editorDiscard: 'Discard my changes',
   editorServerUpdated: 'The task was updated on the server; your unsaved changes are kept',
   versionConflictUnknown: 'This task was changed by someone else. The latest content has been loaded; please review it before saving.',
@@ -565,6 +654,11 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   listAddTaskLabel: 'Add a task (task ID)',
   listAddTaskPlaceholder: 'Task ID',
   listAddTask: 'Add task',
+  listPickTask: 'Choose a task',
+  listCreateAndAdd: 'Create and add to list',
+  listCreatedAddFailed: 'The task was created, but it was not added to this list.',
+  listRetryAdd: 'Retry adding to list',
+  listAddTaskByIdToggle: 'Add by task ID',
   listAddTaskNotFound: 'The task does not exist, you are not its creator or an assignee, or the list is not available',
   listRemoveTask: 'Remove from list',
   listRemoveTaskConfirmPrompt: 'Remove this task from the list?',
@@ -657,6 +751,10 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   codeInvalidMember: 'Invalid user',
   codeInvalidRole: 'Invalid role',
   codeInactiveOrgMember: 'This user is not in the current organization or has been deactivated',
+  codeAssigneeTaskAccessRequired: "This person can't use tasks yet. Ask an administrator to give them task access.",
+  codeInvalidSource: 'The source record details are not valid, so no task was created this time',
+  codeInvalidDispatchKey: 'The dispatch identifier is not valid, so no task was created this time',
+  codeSourceNotReadable: 'The source record could not be confirmed, so no task was created this time',
   codeOwnerMustTransfer: 'Transfer ownership first',
   codeCreatedByImmutable: 'The list creator cannot be removed',
   codeTargetNotMember: 'That user is not a member of the list',
@@ -668,6 +766,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 // Sentences with an interpolated value. The badge's `aria-label` for the 'ready' state
 // (`${label}${count}`) is not here: it is a prop and a number with no copy of its own.
 export const TASKS_FMT_ZH = {
+  subtaskProgress: (done: number, total: number): string => `子任务已完成 ${done}/${total}`,
   /** Detail page assignee row — `when` is the already-formatted viewer-local instant. */
   completedAt: (when: string): string => `已完成于 ${when}`,
   /** The nav badge's `aria-label` / `title` — `label` is the nav entry's own label. */
@@ -685,7 +784,8 @@ export const TASKS_FMT_ZH = {
   /** Accessible name of a task row's remove button on the list page (design §4.2). */
   listRemoveTaskNamed: (title: string): string => `将「${title}」移出清单`,
   /** Members dialog (design §5.2): accessible names of a row's role select, remove and transfer
-   *  buttons, and the transfer's confirmation prompt — `userId` is the row's member. */
+   *  buttons, and the transfer's confirmation prompt — `userId` is the row's member as the dialog
+   *  shows it: the name, the id when there is none, or both when two rows share the name. */
   membersRoleFor: (userId: string): string => `「${userId}」的角色`,
   membersRemoveNamed: (userId: string): string => `移除成员「${userId}」`,
   membersTransferNamed: (userId: string): string => `将所有权转让给「${userId}」`,
@@ -704,11 +804,15 @@ export const TASKS_FMT_ZH = {
   groupsDeletePrompt: (name: string): string => `确认删除分组「${name}」？其中的任务将回到默认分组`,
   /** G2-core (design §4.1): placed tasks the status filter leaves out; moves still count them. */
   groupsHiddenByFilter: (count: number): string => `另有 ${count} 项已分组任务不在当前状态筛选中，未显示`,
+  groupsHiddenBySearch: (count: number): string => `另有 ${count} 项已分组任务不在当前搜索结果中，未显示`,
+  /** Progress through the task list under the current filters. */
+  listTruncated: (shown: number, total: number): string => `共 ${total} 条任务，已加载 ${shown} 条；可加载更多或按标题搜索`,
 }
 
 export type TasksFmt = typeof TASKS_FMT_ZH
 
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
+  subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
   completedAt: (when) => `Completed at ${when}`,
   badgeUnavailable: (label) => `${label} (data unavailable)`,
   badgeLoading: (label) => `${label} loading`,
@@ -732,10 +836,13 @@ export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFm
   groupsRenameNamed: (name) => `Rename group "${name}"`,
   groupsDeleteNamed: (name) => `Delete group "${name}"`,
   groupsDeletePrompt: (name) => `Delete group "${name}"? Its tasks go back to the default group.`,
+  groupsHiddenBySearch: (count) =>
+    count === 1 ? '1 more grouped task is not in the current search results and is not shown' : `${count} more grouped tasks are not in the current search results and are not shown`,
   groupsHiddenByFilter: (count) =>
     count === 1
       ? '1 grouped task is outside the status filter and not shown'
       : `${count} grouped tasks are outside the status filter and not shown`,
+  listTruncated: (shown, total) => `Loaded ${shown} of ${total} tasks. Load more or search by title.`,
 }
 
 /** Contract error code -> key of the plain-string table. Codes the M4 surfaces read with a
@@ -773,6 +880,10 @@ export const TASKS_CODE_KEYS = {
   INVALID_MEMBER: 'codeInvalidMember',
   INVALID_ROLE: 'codeInvalidRole',
   INACTIVE_ORG_MEMBER: 'codeInactiveOrgMember',
+  ASSIGNEE_TASK_ACCESS_REQUIRED: 'codeAssigneeTaskAccessRequired',
+  INVALID_SOURCE: 'codeInvalidSource',
+  INVALID_DISPATCH_KEY: 'codeInvalidDispatchKey',
+  SOURCE_NOT_READABLE: 'codeSourceNotReadable',
   OWNER_MUST_TRANSFER: 'codeOwnerMustTransfer',
   CREATED_BY_IMMUTABLE: 'codeCreatedByImmutable',
   TARGET_NOT_MEMBER: 'codeTargetNotMember',
