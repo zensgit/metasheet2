@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import pg from 'pg'
@@ -102,7 +103,7 @@ export async function observeTaskPage(kind: PageKind, { changeMembership = false
     }
 
     // Pause after PostgreSQL returned the membership result, before the service receives it.
-    // The out-of-transaction control keeps membership stable and only adds a synthetic list item.
+    // The out-of-transaction control keeps membership stable while the writer adds one synthetic row.
     const poolQuery: ConnectionPool['query'] = reader.query.bind(reader)
     reader.query = async <T extends pg.QueryResultRow>(...args: Parameters<typeof poolQuery>) => {
       const result = await poolQuery<T>(...args)
@@ -208,5 +209,19 @@ export async function observeTaskPage(kind: PageKind, { changeMembership = false
     } finally {
       await writer.end()
     }
+  }
+}
+
+/** Both controls expose the second committed row to an already-authorized reader. */
+export async function assertChangedGroupPages(membershipInTransaction: boolean) {
+  for (const kind of ['groups', 'placements'] as const) {
+    assert.deepEqual(await observeTaskPage(kind), {
+      rows: 2,
+      total: 2,
+      currentCount: 2,
+      containsOriginal: true,
+      membershipInTransaction,
+      unavailableAfterRemoval: false,
+    }, kind)
   }
 }

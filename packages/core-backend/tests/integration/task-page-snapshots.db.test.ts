@@ -41,10 +41,10 @@ describe('task page snapshots across two PostgreSQL sessions', () => {
     })
   })
 
-  it('detects statement-level snapshots on both pages', () => {
+  it('detects statement-level snapshots on list, personal, group and placement pages', () => {
     runSourceMutant(records, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY',
       'SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY', `
-        const { observeTaskPage } = await import(${JSON.stringify(probe)})
+        const { assertChangedGroupPages, observeTaskPage } = await import(${JSON.stringify(probe)})
         const named = await observeTaskPage('named')
         const personal = await observeTaskPage('personal')
         // The blocked SELECT may already have its statement snapshot. Its following count starts after commit.
@@ -52,6 +52,7 @@ describe('task page snapshots across two PostgreSQL sessions', () => {
             personal.rows !== 100 || personal.total !== 100 || !personal.containsOriginal) {
           throw Error('SNAPSHOT_ISOLATION_CONTROL_INCONCLUSIVE')
         }
+        await assertChangedGroupPages(true)
         process.exit(0)
       `, {}, { unique: true })
   }, 120000)
@@ -68,11 +69,12 @@ describe('task page snapshots across two PostgreSQL sessions', () => {
       '  return withTaskReadSnapshot(operation, async (db) => {',
     ].join('\n')
     runSourceMutant(lists, original, outside, `
-      const { observeTaskPage } = await import(${JSON.stringify(probe)})
+      const { assertChangedGroupPages, observeTaskPage } = await import(${JSON.stringify(probe)})
       const named = await observeTaskPage('named', { afterMembership: true })
       if (named.rows !== 2 || named.total !== 2 || !named.containsOriginal || named.currentCount !== 2) {
         throw Error('SNAPSHOT_MEMBERSHIP_CONTROL_INCONCLUSIVE')
       }
+      await assertChangedGroupPages(false)
       process.exit(0)
     `, {}, { unique: true })
   }, 120000)

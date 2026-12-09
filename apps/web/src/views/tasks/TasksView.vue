@@ -1625,15 +1625,14 @@ async function onCreate(): Promise<void> {
     // its own states). A late success still notifies the badge bus because the task was created.
     if (!peopleIdentityHolds() || reader !== peopleIdentitySwitches) {
       if (result.kind === 'ok') {
-        // A previous account can clear only the unchanged, unsubmitted draft it left behind.
+        // A previous account can clear its unchanged draft only while no newer create is pending.
+        // Account switches reset people to defaults; even a failed newer submission may leave this draft.
         if (!disposed && !creating.value
           && newTitle.value.trim() === title
           && newDueDate.value === dueDate
           && newDueTime.value === dueTime
           && newCompletionMode.value === completionMode
-          && newCreatorAssigned.value === creatorAssigned
-          && newAssignees.value.size === otherAssignees.length
-          && otherAssignees.every((id) => newAssignees.value.has(id))) {
+          && newCreatorAssigned.value && newAssignees.value.size === 0) {
           clearCreateForm()
         }
         notifyTasksChanged()
