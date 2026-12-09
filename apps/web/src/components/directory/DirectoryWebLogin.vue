@@ -3,7 +3,8 @@
     <summary>设置网页扫码登录</summary>
     <p>此设置对本站网页登录生效，使用当前已保存的钉钉应用。已绑定的员工可以继续使用原账号，个人扫码权限保持不变。</p>
     <p v-if="otherSelected">当前由另一个目录应用提供网页登录。请先在原应用关闭。</p>
-    <label>钉钉开放平台登记的 HTTPS 回调地址
+    <label class="directory-admin__field">
+      <span>钉钉开放平台登记的 HTTPS 回调地址</span>
       <input v-model.trim="uri" class="directory-admin__input" type="url" :disabled="busy || otherSelected" />
     </label>
     <p>请确认员工可访问该地址，并将完整地址登记到同一钉钉应用。保存后可使用上方的登录配置检查。</p>
