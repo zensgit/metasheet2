@@ -43,8 +43,9 @@ describe('attendance approval reads with verified database memberships', () => {
     const reader = await fixture.user(false)
     const attendanceAdmin = await fixture.user(false)
     await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_approver'),($2,'attendance_admin')", [approver.userId, attendanceAdmin.userId])
-    async function create(workDate: string) {
-      const response = await fixture.request('/api/attendance/requests', admin.token, {
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_employee')", [approver.userId])
+    async function create(workDate: string, token = admin.token) {
+      const response = await fixture.request('/api/attendance/requests', token, {
         orgId, workDate, requestType: 'missed_check_in', requestedInAt: workDate + 'T09:00:00Z', reason: 'Attendance correction',
       })
       expect(response.status, response.raw).toBe(201)
@@ -53,6 +54,8 @@ describe('attendance approval reads with verified database memberships', () => {
     const queued = await create('2049-07-18')
     const role = await create('2049-07-19')
     const unassigned = await create('2049-07-20')
+    const own = await create('2049-07-21', approver.token)
+    const adminOwn = await create('2049-07-22', attendanceAdmin.token)
     const seats = await pool.query('SELECT assignment_type,assignee_id FROM approval_assignments WHERE instance_id=$1 AND is_active', [queued.approval_instance_id])
     expect(seats.rows).toContainEqual({ assignment_type: 'source_queue', assignee_id: 'attendance:approve' })
     await pool.query('DELETE FROM approval_assignments WHERE instance_id=ANY($1::text[])', [[role.approval_instance_id, unassigned.approval_instance_id]])
@@ -62,11 +65,30 @@ describe('attendance approval reads with verified database memberships', () => {
     async function ids(token: string) {
       const page = await get(inbox + 'pending', token)
       expect(page.status, page.raw).toBe(200)
+      expect(page.body.data.total).toBe(page.body.data.items.length)
       return page.body.data.items.map((row: { id: string }) => row.id).sort()
     }
-    expect(await ids(approver.token)).toEqual([queued.id, role.id].sort())
+    expect(await ids(approver.token)).toEqual([queued.id, role.id, adminOwn.id].sort())
     expect((await get(inbox + 'pending', reader.token)).status).toBe(403)
-    expect(await ids(attendanceAdmin.token)).toEqual([queued.id, role.id, unassigned.id].sort())
+    expect(await ids(attendanceAdmin.token)).toEqual([queued.id, role.id, unassigned.id, own.id, adminOwn.id].sort())
+    const detail = await get('/api/attendance/requests/' + adminOwn.id, attendanceAdmin.token)
+    expect(detail.status, detail.raw).toBe(200)
+    expect(detail.body.data.request.user_id).toBe(attendanceAdmin.userId)
+    for (const action of ['approve', 'reject']) {
+      const denied = await fixture.request('/api/attendance/requests/' + adminOwn.id + '/' + action,
+        attendanceAdmin.token, { comment: 'Decision' })
+      expect(denied.status, denied.raw).toBe(403)
+      expect(denied.body.error.code).toBe('FORBIDDEN')
+    }
+    await pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'approvals:read')", [approver.userId])
+    await pool.query(`INSERT INTO approval_assignments(instance_id,assignment_type,assignee_id,node_key,source_step,is_active)
+      VALUES($1,'user',$3,'attendance_request_step_0',0,true),($2,'user',$3,'attendance_request_step_0',0,true)`,
+    [own.approval_instance_id, queued.approval_instance_id, approver.userId])
+    const platform = await get('/api/approvals?workflowKey=attendance.request&tab=pending', approver.token)
+    expect(platform.status, platform.raw).toBe(200)
+    const instances = platform.body.data.map((row: { id: string }) => row.id)
+    expect(instances).toContain(queued.approval_instance_id)
+    expect(instances).not.toContain(own.approval_instance_id)
   })
 
   it('identifies two same-day dispatch employees and the scoped scheduler across both feeds and detail', async () => {

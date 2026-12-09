@@ -734,9 +734,46 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     expect(persisted.rows).toEqual([{ status: 'approved', resolved_by: null, resolved_at: null }])
   })
 
+  it.each(['legacy', 'shadow'] as const)('requires another approver to decide a pending leave request in %s', async posture => {
+    const applicant = await seedOrg(posture, 'attendance:approve')
+    const handler = await seedOrgActor(applicant.orgId, 'attendance:approve')
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_approver'),($2,'attendance_approver')", [applicant.userId, handler.userId])
+    const leaveTypeId = randomUUID()
+    await pool.query("INSERT INTO attendance_leave_types(id,org_id,code,name) VALUES($1,$2,'personal_leave','Personal leave')",
+      [leaveTypeId, applicant.orgId])
+    for (const [index, action] of (['approve', 'reject'] as const).entries()) {
+      const created = await requestJson(baseUrl + '/api/attendance/requests', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + applicant.token },
+        body: { orgId: applicant.orgId, operationId: randomUUID(), workDate: '2049-08-' + (21 + index),
+          requestType: 'leave', leaveTypeId, minutes: 60, reason: 'Personal leave' },
+      })
+      expect(created.status, created.raw).toBe(201)
+      const requestId = created.body?.data.request.id as string
+      const path = baseUrl + '/api/attendance/requests/' + requestId + '/' + action
+      const cursor = await loadApprovalCursor(requestId)
+      const operationId = randomUUID()
+      const command = { operationId, expectedApprovalVersion: cursor.version, expectedApprovalNode: cursor.node, comment: 'Decision' }
+      for (const body of [{ comment: 'Decision' }, command]) {
+        const refused = await requestJson(path, { method: 'POST', headers: { Authorization: 'Bearer ' + applicant.token }, body })
+        expect(refused.status, refused.raw).toBe(403)
+        expect(refused.body?.error).toEqual({ code: 'FORBIDDEN', message: 'Not authorized for this approval step' })
+        expect(await requestDecisionResidue(applicant.orgId, requestId, operationId)).toEqual({ operations: 0, outbox: 0, approval_records: 0 })
+        expect(await loadApprovalCursor(requestId)).toEqual(cursor)
+        expect((await pool.query('SELECT status, resolved_at, resolved_by FROM attendance_requests WHERE id=$1', [requestId])).rows)
+          .toEqual([{ status: 'pending', resolved_at: null, resolved_by: null }])
+      }
+      const handled = await requestJson(path, { method: 'POST', headers: { Authorization: 'Bearer ' + handler.token },
+        body: posture === 'shadow' ? command : { comment: 'Decision' } })
+      expect(handled.status, handled.raw).toBe(200)
+      expect(handled.body?.data.status).toBe(action === 'approve' ? 'approved' : 'rejected')
+    }
+  })
+
   it('replays a shadow reject with exact approval OCC and no duplicate decision residue', async () => {
     const fixture = await seedOrg('shadow', 'attendance:approve')
-    const requestId = await createRequest(fixture, '2049-08-06')
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_approver')", [fixture.userId])
+    const employee = await seedOrgActor(fixture.orgId, 'attendance:write')
+    const requestId = await createRequest({ ...employee, orgId: fixture.orgId }, '2049-08-06')
     const approval = await loadApprovalCursor(requestId)
     await assignApprovalUser(approval, fixture.userId)
     const detail = await requestJson(baseUrl + '/api/attendance/requests/' + requestId, {
@@ -776,7 +813,8 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
 
   it('fails closed on missing OCC, incongruent replay, and a new operation after resolution', async () => {
     const fixture = await seedOrg('shadow')
-    const requestId = await createRequest(fixture, '2049-08-07')
+    const employee = await seedOrgActor(fixture.orgId, 'attendance:write')
+    const requestId = await createRequest({ ...employee, orgId: fixture.orgId }, '2049-08-07')
     const approval = await loadApprovalCursor(requestId)
     const headers = { Authorization: `Bearer ${fixture.token}` }
 
@@ -965,7 +1003,8 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
 
   it('fails closed when frozen flow metadata disagrees with the locked approval step', async () => {
     const fixture = await seedOrg('shadow', 'attendance:approve')
-    const requestId = await createRequest(fixture, '2049-08-12')
+    const employee = await seedOrgActor(fixture.orgId, 'attendance:write')
+    const requestId = await createRequest({ ...employee, orgId: fixture.orgId }, '2049-08-12')
     const approval = await loadApprovalCursor(requestId)
     await pool.query(
       `UPDATE attendance_requests
@@ -1122,8 +1161,9 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     for (const action of ['approve', 'reject'] as const) {
       for (const order of ['central-first', 'plugin-first'] as const) {
       const fixture = await seedOrg('shadow', 'attendance:approve')
+      const employee = await seedOrgActor(fixture.orgId, 'attendance:write')
       const requestId = await createRequest(
-        fixture,
+        { ...employee, orgId: fixture.orgId },
         `2049-08-${dateOffset++}`,
       )
       const approval = await loadApprovalCursor(requestId)

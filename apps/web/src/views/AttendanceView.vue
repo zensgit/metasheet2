@@ -939,6 +939,7 @@
                       {{ tr('Reject', '驳回') }}
                     </button>
                   </template>
+                  <span v-else-if="currentUserId && item.user_id === currentUserId">{{ tr('You cannot review your own attendance request.', '不能办理本人提交的考勤单') }}</span>
                 </div>
                 <!-- 请假撤销入口(撤销锁 P-1):only on LEAVE rows of this list — never the shift-swap list below. -->
                 <AttendanceCancelRoundPanel

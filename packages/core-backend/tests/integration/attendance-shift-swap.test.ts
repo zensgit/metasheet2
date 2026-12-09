@@ -505,6 +505,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
     const prefix = `swap-api-${Date.now().toString(36)}`
     try {
       const pair = await seedSwapPair(prefix)
+      const approverToken = await mintToken(`${prefix}-approver`, 'attendance:approve,attendance:admin')
       const requesterToken = await mintToken(pair.requester, 'attendance:read,attendance:write,attendance:approve')
       const counterpartyToken = await mintToken(pair.counterparty, 'attendance:read,attendance:write')
       const otherToken = await mintToken(`${prefix}-other`, 'attendance:read,attendance:write')
@@ -573,7 +574,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
       )).rows[0].n)
       const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(requesterToken),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: 'approved swap' }),
       })
       expect(approve.status, approve.raw).toBe(200)
@@ -661,7 +662,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
 
       const replay = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(requesterToken),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: 'again' }),
       })
       expect(replay.status).toBe(400)
@@ -682,12 +683,13 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
     const prefix = `swap-consent-${Date.now().toString(36)}`
     try {
       const pair = await seedSwapPair(prefix)
+      const approverToken = await mintToken(`${prefix}-approver`, 'attendance:approve,attendance:admin')
       const requesterToken = await mintToken(pair.requester, 'attendance:read,attendance:write,attendance:approve')
       const requestId = await createShiftSwap(pair, requesterToken)
 
       const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(requesterToken),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: 'too early' }),
       })
       expect(approve.status).toBe(422)
@@ -720,6 +722,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
     const prefix = `swap-drift-${Date.now().toString(36)}`
     try {
       const pair = await seedSwapPair(prefix)
+      const approverToken = await mintToken(`${prefix}-approver`, 'attendance:approve,attendance:admin')
       const requesterToken = await mintToken(pair.requester, 'attendance:read,attendance:write,attendance:approve')
       const counterpartyToken = await mintToken(pair.counterparty, 'attendance:read,attendance:write')
       const requestId = await createShiftSwap(pair, requesterToken)
@@ -734,7 +737,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
 
       const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(requesterToken),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: 'drift' }),
       })
       expect(approve.status).toBe(409)
@@ -773,6 +776,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
     const prefix = `swap-conflict-${Date.now().toString(36)}`
     try {
       const pair = await seedSwapPair(prefix)
+      const approverToken = await mintToken(`${prefix}-approver`, 'attendance:approve,attendance:admin')
       const requesterToken = await mintToken(pair.requester, 'attendance:read,attendance:write,attendance:approve')
       const counterpartyToken = await mintToken(pair.counterparty, 'attendance:read,attendance:write')
       const requestId = await createShiftSwap(pair, requesterToken)
@@ -794,7 +798,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
 
       const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(requesterToken),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: 'conflict' }),
       })
       expect(approve.status).toBe(409)
@@ -835,6 +839,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
     let originalSettings: Record<string, unknown> | null = null
     try {
       const pair = await seedSwapPair(prefix, { counterpartyDate: '2049-09-15' })
+      const approverToken = await mintToken(`${prefix}-approver`, 'attendance:approve,attendance:admin')
       const requesterToken = await mintToken(pair.requester, 'attendance:read,attendance:write,attendance:approve,attendance:admin')
       const counterpartyToken = await mintToken(pair.counterparty, 'attendance:read,attendance:write')
       originalSettings = await getAttendanceSettings(requesterToken)
@@ -847,7 +852,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
 
       const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(requesterToken),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: 'cap' }),
       })
       expect(approve.status).toBe(422)
@@ -894,6 +899,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
         requesterDate: dateKey(-3),
         counterpartyDate: dateKey(-2),
       })
+      const approverToken = await mintToken(`${prefix}-approver`, 'attendance:approve,attendance:admin')
       const requesterToken = await mintToken(pair.requester, 'attendance:read,attendance:write,attendance:approve,attendance:admin')
       const counterpartyToken = await mintToken(pair.counterparty, 'attendance:read,attendance:write')
       originalSettings = await getAttendanceSettings(requesterToken)
@@ -906,7 +912,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
 
       const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(requesterToken),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: 'window' }),
       })
       expect(approve.status).toBe(422)

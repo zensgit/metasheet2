@@ -9,6 +9,7 @@ const route = reactive({ query: {} as Record<string, string> })
 const select = vi.fn()
 let actor = 'scheduler'
 let platformOnly = false
+let permissions: string[] = []
 vi.mock('vue-router', async importOriginal => ({
   ...await importOriginal<typeof import('vue-router')>(), useRoute: () => route,
 }))
@@ -19,7 +20,7 @@ vi.mock('../src/approvals/api', async importOriginal => ({
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ isZh: ref(true) }) }))
 vi.mock('../src/composables/useAuth', () => ({ useAuth: () => ({
   buildAuthHeaders: () => ({}), getCurrentUserId: async () => actor,
-  getAccessSnapshot: () => ({ isAdmin: false, permissions: [] }),
+  getAccessSnapshot: () => ({ isAdmin: false, permissions }),
   hasPermission: (p: string) => platformOnly && p === 'approvals:read',
 }) }))
 vi.mock('../src/composables/useSessionOrg', () => ({ useSessionOrg: () => ({
@@ -49,6 +50,7 @@ const button = (label: string) => [...root.querySelectorAll('button')].find(b =>
 beforeEach(() => {
   actor = 'scheduler'
   platformOnly = false
+  permissions = []
   route.query = {}
   vi.clearAllMocks()
   vi.spyOn(window, 'confirm').mockReturnValue(true)
@@ -100,6 +102,19 @@ describe('delegated employee identity', () => {
     expect([...root.querySelectorAll('li strong')].map(el => el.textContent)).toEqual(['林宁 (employee-a)', '用户 employee-b'])
     expect(root.querySelectorAll('li')[1].textContent).toContain('代办人：沈舟 (scheduler)')
   })
+})
+
+it.each(['attendance:approve', 'attendance:admin'])('shows an own pending request without a decision form for %s', async permission => {
+  actor = first.user_id
+  permissions = [permission]
+  route.query = { requestId: first.id }
+  send.mockImplementation(async () => reply({ request: first }))
+  mount()
+  await rendered()
+  expect(root.querySelector('article')?.textContent).toContain('不能办理本人提交的考勤单')
+  expect(root.querySelector('article form')).toBeNull()
+  expect(button('批准')).toBeUndefined()
+  expect(button('驳回')).toBeUndefined()
 })
 
 it.each([false, true])('offers dispatch withdrawal according to server scope (%s)', async allowed => {

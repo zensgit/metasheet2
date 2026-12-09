@@ -27,7 +27,8 @@ for (const outcome of ['approve', 'reject', 'forbidden', 'conflict', 'withdraw-s
       if (path === '/api/attendance/approval-inbox') {
         const at = { request_type: requestType, work_date: '2026-12-07' }
         const items = [{ id: otherId, user_id: 'employee-a', user_name: '沈舟', ...at }, { id, ...owner, ...at }]
-        return route.fulfill({ json: { ok: true, data: { items, total: items.length } } })
+        const visible = items.filter(item => item.user_id !== user.id || url.searchParams.get('tab') === 'mine')
+        return route.fulfill({ json: { ok: true, data: { items: visible, total: visible.length } } })
       }
       if (path === '/api/attendance/requests/' + id) return route.fulfill({ json: { ok: true, data: { request: {
         id, ...owner, request_type: requestType, status: state, metadata: state === 'rejected' ? { resolution: { comment: '请核对日期' } } : {}, reason: '更正上班时间', work_date: '2026-12-07',
@@ -59,8 +60,10 @@ for (const outcome of ['approve', 'reject', 'forbidden', 'conflict', 'withdraw-s
     await expect(page.getByRole('article')).toContainText('员工 · ' + (owner.user_name ?? '用户 ' + owner.user_id))
     if (outcome === 'approve') await page.locator('main.attendance-approvals').screenshot({ path: testInfo.outputPath('applicant-detail.png') })
     const reject = page.getByRole('button', { name: '驳回', exact: true })
-    await expect(reject).toBeDisabled()
+    if (outcome !== 'withdraw-swap') await expect(reject).toBeDisabled()
     if (outcome === 'withdraw-swap') {
+      await expect(page.getByRole('article').locator('form')).toHaveCount(0)
+      await expect(page.getByText('不能办理本人提交的考勤单', { exact: true })).toBeVisible()
       page.once('dialog', dialog => dialog.accept())
       await page.getByRole('button', { name: '撤回申请' }).click()
     } else if (outcome === 'reject') {

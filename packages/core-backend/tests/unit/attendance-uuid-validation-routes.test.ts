@@ -2050,6 +2050,28 @@ describe('attendance UUID route validation', () => {
     expect(statements.some(sql => sql.includes('UPDATE attendance_requests'))).toBe(false)
   })
 
+  it.each(['approve', 'reject'])('does not let an applicant %s their own attendance request', async action => {
+    const { db, routes } = await createHarness('true', undefined, {
+      lockRequestSnapshotBeforeTerminalDecision: async () => ({ kind: 'missing_shadow_allowed', writePosture: 'shadow' }),
+      bindRequestSnapshotOnTerminalDecision: async () => undefined,
+    })
+    db.query.mockImplementation(async (sql: string) => {
+      const identity = requestDecisionIdentityQueryResult(sql, { platformAdmin: true })
+      if (identity !== undefined) return identity
+      if (sql.includes('SELECT * FROM attendance_requests')) return [attendanceRequestRow()]
+      if (sql.includes('SELECT * FROM approval_instances')) return [approvalInstanceRow()]
+      if (sql.includes('FROM user_roles') || sql.includes('FROM approval_assignments')) return [{ ok: 1 }]
+      if (sql.includes('RETURNING id')) return [{ id: approvalInstanceId }]
+      return []
+    })
+    const result = await invokeRoute(routes, 'POST /api/attendance/requests/:id/' + action, {
+      params: { id: attendanceRequestId }, body: { comment: 'Decision' }, user: { id: 'worker-1', orgId: 'default' },
+    })
+    expect(result.statusCode, JSON.stringify(result.body)).toBe(403)
+    expect(result.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'Not authorized for this approval step' } })
+    expect(db.query.mock.calls.some(([sql]) => /^\s*(INSERT|UPDATE|DELETE) /i.test(String(sql)))).toBe(false)
+  })
+
   it('fails a terminal request decision when approval_records RETURNING id is absent', async () => {
     const lockSnapshot = vi.fn(async () => ({
       kind: 'missing_shadow_allowed',
@@ -2070,7 +2092,7 @@ describe('attendance UUID route validation', () => {
       if (sql.includes('JOIN role_permissions')) return []
       if (sql.includes('SELECT * FROM attendance_requests WHERE id = $1')) {
         return [attendanceRequestRow({
-          user_id: 'approver-1',
+          user_id: 'worker-1',
           request_type: 'time_correction',
           metadata: {},
         })]

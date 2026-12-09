@@ -36448,10 +36448,17 @@ module.exports = {
       return posture?.effectiveState === 'legacy'
     }
 
+    function assertAttendanceDecisionActor(actorId, requestRow) {
+      if (requestRow.user_id === actorId) {
+        throw new HttpError(403, 'FORBIDDEN', 'Not authorized for this approval step')
+      }
+    }
+
     async function resolveRequestDecisionActorAccess(trx, route, requestRow, options = {}) {
       if (route.tokenSubjectUserId !== route.actorId) {
         throw new HttpError(403, 'FORBIDDEN', 'Authenticated subject does not match the decision actor')
       }
+      assertAttendanceDecisionActor(route.actorId, requestRow)
       const orgId = requestRow.org_id ?? DEFAULT_ORG_ID
       const assertSchedulerScopeAllowed = async () => {
         const actorContext = await loadAttendanceScopeContextForUser(trx, orgId, route.actorId)
@@ -36606,6 +36613,7 @@ module.exports = {
         }
       }
 
+      assertAttendanceDecisionActor(route.actorId, identityRow)
       const expectedApprovalVersion = resolveRequestDecisionExpectedValue(
         route.requestBody,
         'expectedApprovalVersion',
@@ -36625,20 +36633,17 @@ module.exports = {
           'expectedApprovalVersion and expectedApprovalNode are required with operationId',
         )
       }
-      const crossUser = String(identityRow.user_id) !== route.actorId
       const actorPosture = options.actorPosture
-        ?? (crossUser && identityRow.request_type === 'schedule_dispatch'
+        ?? (identityRow.request_type === 'schedule_dispatch'
           ? 'operator'
-          : await resolveStableCrossUserPosture(trx, route.actorId, crossUser ? 'operator' : 'self', identityRow.org_id))
+          : await resolveStableCrossUserPosture(trx, route.actorId, 'operator', identityRow.org_id))
       return {
         orgId: identityRow.org_id,
         actorId: route.actorId,
         actorPosture,
         tokenSubjectUserId: route.tokenSubjectUserId,
         subjectUserId: identityRow.user_id,
-        subjectScope: crossUser
-          ? { kind: 'explicit_users', userIds: [identityRow.user_id] }
-          : { kind: 'self', userId: identityRow.user_id },
+        subjectScope: { kind: 'explicit_users', userIds: [identityRow.user_id] },
         commandPayload: {
           requestId: route.requestId,
           approvalRef: identityRow.approval_instance_id,

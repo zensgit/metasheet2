@@ -1541,7 +1541,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       const operationId = randomUUID()
       const approvePromise = postJson(
         `/api/attendance/requests/${requestId}/approve`,
-        requesterToken,
+        await mintToken(randomUUID(), orgId),
         orgId,
         {
           operationId,
@@ -1709,7 +1709,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
 
     // The requester shift became multi-segment after the snapshot was taken.
     await injectSecondSegment(orgId, shiftA)
-    const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, requesterToken, orgId, { comment: 'go' })
+    const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, await mintToken(randomUUID(), orgId), orgId, { comment: 'go' })
     expect(approve.status, approve.raw).toBe(422)
     expect(codeOf(approve)).toBe(GUARD_CODE)
 
@@ -2636,7 +2636,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       await insertShadowRolloutRow(orgS)
 
       const cursor = await approvalCursor(requestId)
-      const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, requesterToken, orgS, {
+      const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, await mintToken(randomUUID(), orgS), orgS, {
         comment: 'go',
         operationId: randomUUID(),
         expectedApprovalVersion: cursor.version,

@@ -516,9 +516,15 @@ export class ApprovalBridgeService {
       params.push(options.workflowKey)
     }
     if (options?.attendanceOrgId) {
-      conditions.push(`EXISTS (SELECT 1 FROM attendance_requests ar
-        WHERE ar.approval_instance_id = approval_instances.id AND ar.org_id = $${paramIndex++})`)
+      const orgParam = paramIndex++
       params.push(options.attendanceOrgId)
+      let applicantFilter = ''
+      if (options.tab === 'pending' && options.actorId) {
+        applicantFilter = ` AND ar.user_id <> $${paramIndex++}`
+        params.push(options.actorId)
+      }
+      conditions.push(`EXISTS (SELECT 1 FROM attendance_requests ar
+        WHERE ar.approval_instance_id = approval_instances.id AND ar.org_id = $${orgParam}${applicantFilter})`)
     }
     if (options?.businessKey) {
       conditions.push(`business_key = $${paramIndex++}`)

@@ -31,7 +31,7 @@ async function listApprovalInbox(db, { orgId, actorId, roles, permissions, tab, 
           OR (a.assignment_type = 'role' AND a.assignee_id = ANY($3::text[]))
           OR (a.assignment_type = 'source_queue' AND a.assignee_id = ANY($4::text[]))))`
     // Zero-step dispatches use scheduler scope alone. A string-encoded legacy flow may contain seats.
-    predicate = `ar.status = 'pending' AND ai.status = 'pending'
+    predicate = `ar.status = 'pending' AND ai.status = 'pending' ${fullAdmin ? '' : 'AND ar.user_id <> $2'}
       AND (ar.request_type <> 'schedule_dispatch' OR EXISTS (
         SELECT 1 FROM attendance_schedule_dispatch_requests d
         WHERE d.org_id = ar.org_id AND d.request_id = ar.id ${dispatchScopeSql(params)}))

@@ -683,7 +683,7 @@ describeDb('AE-1 attendance anomaly result edit (real DB, route-level)', () => {
 
   it('AE-1b durability: approved request explicit override is intentional and clears a stale manual marker', async () => {
     await withDefaultRule({ timezone: 'Asia/Shanghai' }, async () => {
-    const userId = ADMIN_USER_ID
+    const userId = randomUUID()
     const workDate = ymd(6)
     const recordId = await seedRecord({
       currentTimezoneContext: true, userId, workDate, status: 'late', workMinutes: 480, lateMinutes: 40, earlyLeaveMinutes: 0,
@@ -699,7 +699,7 @@ describeDb('AE-1 attendance anomaly result edit (real DB, route-level)', () => {
       requestedInAt: `${workDate}T01:25:00Z`,
       requestedOutAt: `${workDate}T10:00:00Z`,
       reason: '补卡审批',
-    })
+    }, await mintToken(userId, 'attendance:read,attendance:write'))
     expect(reqRes.status).toBe(201)
     const requestId = dataOf(reqRes)?.request?.id
     expect(requestId).toEqual(expect.any(String))
