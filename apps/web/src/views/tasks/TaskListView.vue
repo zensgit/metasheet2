@@ -96,7 +96,7 @@
             type="button"
             data-testid="tasks-list-detail-members"
             aria-haspopup="dialog"
-            @click="membersOpen = true"
+            @click="onOpenMembers"
           >{{ t.listMembers }}</button>
         </div>
 
@@ -1018,6 +1018,12 @@ async function onRemoveTask(taskId: string): Promise<void> {
 function closeMembers(): void {
   membersOpen.value = false
   void nextTick(() => membersButton.value?.focus())
+}
+
+/** The first click that discovers a different reader refreshes the page instead of opening the old list. */
+function onOpenMembers(): void {
+  if (!actorNames.identityHolds()) return
+  membersOpen.value = true
 }
 
 /** The viewer left the list (the dialog has told the lists bus): the list is no longer theirs to

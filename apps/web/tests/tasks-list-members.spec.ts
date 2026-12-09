@@ -1799,6 +1799,25 @@ function expectSecondRoster(el: HTMLElement): void {
 describe('members dialog — first action after an account switch', () => {
   afterEach(() => { localStorage.removeItem('auth_token') })
 
+  it('a silent switch before opening members reloads the reader without opening or reading the old roster', async () => {
+    signIn(TOKEN_A)
+    const el = await mountAt('/task-lists/tl_1')
+    expect(listReads()).toBe(1)
+    expect(h_.membersReply).not.toHaveBeenCalled()
+    serveTwoReaders(true)
+    signIn(TOKEN_B)
+    await click(el, 'tasks-list-detail-members')
+    expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+    expect(h_.membersReply).not.toHaveBeenCalled()
+    expect(writes()).toEqual([])
+    expect(listReads()).toBe(2)
+    expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('read')
+    await click(el, 'tasks-list-detail-members')
+    expect(h_.membersReply).toHaveBeenCalledTimes(1)
+    expectSecondRoster(el)
+    expect(writes()).toEqual([])
+  })
+
   it('does not leave with the previous reader’s member id when confirmation detects a silent switch', async () => {
     const first = fakeToken({ sub: 'u2' })
     signIn(first)
