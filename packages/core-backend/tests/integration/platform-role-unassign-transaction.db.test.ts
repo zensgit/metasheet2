@@ -65,6 +65,7 @@ import { ConnectionPool } from '../../src/integration/db/connection-pool'
 import { withAuthorizationInputTransaction } from '../../src/rbac/authorization-input-lock'
 import { discoverPrivilegeRolePlan, revalidatePrivilegeRolePlan } from '../../src/rbac/authorization-privilege-witness-plan'
 import { assertPlatformActorAuthority, lockSharedAccessSubjects } from '../../src/admin/platform-actor-authority'
+import { declareUsersForAccessGraphWrite } from '../../src/directory/access-graph-mutex'
 import { isLastSignInPlatformAdmin, lockPlatformAdminInvariant } from '../../src/admin/user-recycle'
 import { lockNamespaceAdmissionWrites } from '../../src/rbac/namespace-admission'
 import { unassignUserRoles } from '../../src/rbac/role-assignment'
@@ -624,8 +625,8 @@ describeWithDatabase('unassign whole-file PostgreSQL proof; registered handler e
 
   it.each(['status-disable', 'recycle-move', 'delegated-demotion', 'protected-role-delete'] as const)('waits behind source-pinned %s lock/write fragment, not a whole HTTP competitor', async mode => {
     const source = readFileSync(new URL(mode === 'recycle-move' ? '../../src/admin/user-recycle.ts' : mode === 'protected-role-delete' ? '../../src/routes/roles.ts' : '../../src/routes/admin-users.ts', import.meta.url), 'utf8')
-    const expectedPin = mode === 'recycle-move' ? 'ee591b541b631d09161d528912ff068f4872848db9dd51fe4ca01b1509a222bf'
-      : mode === 'protected-role-delete' ? '95741ecf79647db9a43b4ff1afd8bf5ef5a4d5dc0b0d0d8cbbb04e189697d350' : undefined
+    const expectedPin = mode === 'recycle-move' ? 'a4864bc8c7a72e7d5d2e5a89dc6c37c998bf64d1a6880c982147c531aacf1a89'
+      : mode === 'protected-role-delete' ? 'b1319a10fb03a0dbdd73ef572e12c31c0ed48044c0bf8986170f0bbf171507c5' : undefined
     if (expectedPin) expect(createHash('sha256').update(source).digest('hex')).toBe(expectedPin)
     else expect(source).toContain(mode === 'status-disable' ? 'if (isActive === false) await lockPlatformAdminInvariant(client)' : "if (action === 'unassign' && roleId === PLATFORM_ADMIN_ROLE_ID)")
     const fixture = await seed('raw')
@@ -641,6 +642,8 @@ describeWithDatabase('unassign whole-file PostgreSQL proof; registered handler e
     const competitor = outcome(other.transaction(async client => {
       holder = Number((client.__rawClient as PoolClient & { processID: number }).processID)
       if (deletionActor) {
+        // The delete declares the operator and the members it planned for before any other lock.
+        await declareUsersForAccessGraphWrite(client, [fixture.userId], { shared: [deletionActor] })
         await client.query('SELECT id, name FROM roles WHERE id=$1 FOR UPDATE', [fixture.roleId])
         const membership = await client.query('SELECT user_id FROM user_roles WHERE role_id=$1', [fixture.roleId])
         const memberIds = membership.rows.map(row => String(row.user_id))
@@ -650,6 +653,8 @@ describeWithDatabase('unassign whole-file PostgreSQL proof; registered handler e
         const locked = await lockSharedAccessSubjects(client, [deletionActor, ...memberIds])
         await assertPlatformActorAuthority(client, locked.get(deletionActor), { requireLiveRbacAdmin: true })
       } else {
+        // The move to the recycle bin declares its account before any other lock.
+        if (mode === 'recycle-move') await declareUsersForAccessGraphWrite(client, [fixture.userId])
         await lockPlatformAdminInvariant(client)
         if (mode === 'delegated-demotion') {
           expect(await isLastSignInPlatformAdmin(client, fixture.userId)).toBe(false)

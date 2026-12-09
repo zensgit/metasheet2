@@ -17,6 +17,7 @@
 
 import type { Request, Response, Router } from 'express'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { answeringUserAccessDeclaration } from '../helpers/user-access-declaration'
 import { mintAuthorizationInputBrand } from '../../src/rbac/authorization-input-brand'
 
 const pgMocks = vi.hoisted(() => ({
@@ -254,7 +255,22 @@ function scriptRoleDeleteTransaction(options: {
     if (/^DELETE FROM user_roles/.test(sql)) return { rows: options.members.map((user_id) => ({ user_id })), rowCount: options.members.length }
     return { rows: [], rowCount: 0 }
   }
-  pgMocks.transaction.mockImplementationOnce(async (handler: (client: { query: typeof run }) => unknown) => handler({ query: run }))
+  // The delete is planned on the pool before its transaction: the same role and operator, read
+  // without being recorded and without the injected failure.
+  pgMocks.poolQuery.mockImplementation(async (rawSql: string) => {
+    const sql = String(rawSql).replace(/\s+/g, ' ').trim()
+    if (/^SELECT permission_code FROM role_permissions/.test(sql)) return { rows: options.codes.map((permission_code) => ({ permission_code })) }
+    if (/^SELECT user_id FROM user_roles WHERE role_id=/.test(sql)) return { rows: options.members.map((user_id) => ({ user_id })) }
+    // The authority of a protected role delete, read without a lock before the delete is planned.
+    if (/^SELECT activation_status, COALESCE\(is_active, TRUE\) AS is_active,/.test(sql)) {
+      return { rows: [{ activation_status: 'activated', is_active: true, deleted_at: null, purged_at: null }] }
+    }
+    if (sql === "SELECT role_id FROM user_roles WHERE user_id = $1 AND role_id = 'admin'") {
+      return { rows: options.liveRoleEditor ? [{ role_id: 'admin' }] : [] }
+    }
+    return { rows: [], rowCount: 0 }
+  })
+  pgMocks.transaction.mockImplementationOnce(async (handler: (client: { query: typeof run }) => unknown) => handler({ query: answeringUserAccessDeclaration(run) }))
   return seen
 }
 
@@ -436,6 +452,7 @@ describe('routes/permissions.ts', () => {
       }
       const locked = new Map([['admin-1', actor], ['user-1', target]])
       const tx = { plan, world:'shared', query, locked, roleRows:new Map(), born:new Set(),
+        requireWriteTargets: (ids: readonly string[]) => { if (ids.some(id => !(plan.userIds ?? []).includes(id) || !(plan.admissionUserIds ?? []).includes(id))) throw new Error('not a write target') },
         witnessed:{ userIds:new Set(locked.keys()), admissionUserIds:new Set(locked.keys()) } }
       const handle = mintAuthorizationInputBrand(tx, [tx])
       try { return await work(tx) } finally { handle.close() }

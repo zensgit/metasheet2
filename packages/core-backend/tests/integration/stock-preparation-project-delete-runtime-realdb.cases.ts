@@ -56,7 +56,7 @@ export async function checkProjectDeleteRuntime(scope: Scope, service: Service, 
   const historical = { ...currentAction, target: { ...currentAction.target, keyField: 'retiredKey' } }
   const sharedAction = policyAction(sharedId, 'shared-synthetic')
   const neighborAction = policyAction('neighbor-' + dedicatedId, 'neighbor-synthetic')
-  const policyKey = policies.__internals.conflictPolicyStoreKey
+  const policyKey: (action: typeof currentAction) => string = policies.__internals.conflictPolicyStoreKey
   const store = {
     get: async (key: string) => (await q('SELECT value FROM plugin_kv WHERE plugin=$1 AND key=$2', [kvPlugin, key])).rows[0]?.value,
     set: async (key: string, value: unknown) => q(`INSERT INTO plugin_kv(plugin,key,value) VALUES($1,$2,$3::jsonb)
