@@ -94,6 +94,7 @@ vi.mock('../src/composables/useLocale', () => ({
 }))
 
 import TasksView from '../src/views/tasks/TasksView.vue'
+import { TASKS_ZH } from '../src/tasks/labels'
 import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
 
 let app: App | null = null
@@ -834,9 +835,9 @@ describe('TasksView create form — optional due date', () => {
   }
 
   async function setControl(el: HTMLElement, testid: string, value: string): Promise<void> {
-    const input = shown(el, testid) as HTMLInputElement
+    const input = shown(el, testid) as HTMLInputElement | HTMLSelectElement
     input.value = value
-    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? 'change' : 'input'))
     await flush()
   }
 
@@ -849,6 +850,94 @@ describe('TasksView create form — optional due date', () => {
     expect(h.createTask).toHaveBeenCalledTimes(1)
     return h.createTask.mock.calls[0][0] as Record<string, unknown>
   }
+
+  function createDraftValues(el: HTMLElement) {
+    return {
+      title: (shown(el, 'tasks-create-title') as HTMLInputElement).value,
+      date: (shown(el, 'tasks-create-due-date') as HTMLInputElement).value,
+      time: (shown(el, 'tasks-create-due-time') as HTMLInputElement).value,
+      mode: (shown(el, 'tasks-create-completion-mode') as HTMLSelectElement).value,
+    }
+  }
+
+  describe.each(['the original list view', 'a different list view'] as const)('create succeeds on %s', (view) => {
+    it.each([
+      ['title', 'tasks-create-title', 'Revised title'],
+      ['date', 'tasks-create-due-date', '2031-03-05'],
+      ['time', 'tasks-create-due-time', '10:30'],
+      ['mode', 'tasks-create-completion-mode', 'any'],
+    ] as const)('keeps the whole draft when only its %s changed during create', async (field, testid, value) => {
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      const pending = deferred<{ kind: 'ok'; id: string }>()
+      h.createTask.mockReturnValueOnce(pending.promise)
+      const el = await mountReady()
+      await fillTitle(el, '  Shared title  ')
+      await setControl(el, 'tasks-create-due-date', '2031-03-04')
+      await setControl(el, 'tasks-create-due-time', '09:30')
+      await submit(el)
+      expect(sentBody()).toEqual({
+        title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'all',
+      })
+      const draft = createDraftValues(el)
+      expect(shown(el, testid)?.matches(':disabled')).toBe(false)
+      await setControl(el, testid, value)
+      if (view === 'a different list view') {
+        ;(shown(el, 'tasks-view-switch-following') as HTMLButtonElement).click()
+        await flush()
+      }
+      const readsBeforeSuccess = h.listTasks.mock.calls.length
+      pending.resolve({ kind: 'ok', id: 'new-task' })
+      await flush()
+      expect(createDraftValues(el)).toEqual({ ...draft, [field]: value })
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
+      expect(h.createTask).toHaveBeenCalledTimes(1)
+      expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
+      expect(h.listTasks).toHaveBeenCalledTimes(readsBeforeSuccess + (view === 'the original list view' ? 1 : 0))
+    })
+  })
+
+  it('keeps a newer reader’s identical draft and failure when the earlier create succeeds', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'creator-a')
+    try {
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      h.getCurrentUserId.mockResolvedValue('creator-a')
+      const first = deferred<{ kind: 'ok'; id: string }>()
+      h.createTask.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ kind: 'invalid_title' })
+      const el = await mountReady()
+      await fillTitle(el, 'Shared title')
+      await setControl(el, 'tasks-create-due-date', '2031-03-04')
+      await setControl(el, 'tasks-create-due-time', '09:30')
+      await setControl(el, 'tasks-create-completion-mode', 'any')
+      await submit(el)
+
+      localStorage.setItem('auth_token', 'creator-b')
+      h.getCurrentUserId.mockResolvedValue('creator-b')
+      window.dispatchEvent(new Event('storage'))
+      await flush(16)
+      await submit(el)
+      const body = {
+        title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'any',
+      }
+      expect(h.createTask.mock.calls).toEqual([[body], [body]])
+      const draft = createDraftValues(el)
+      const failure = shown(el, 'tasks-create-error')?.textContent
+      expect(failure).toBe(TASKS_ZH.createInvalidTitle)
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
+      first.resolve({ kind: 'ok', id: 'old-task' })
+      await flush(16)
+      expect(createDraftValues(el)).toEqual(draft)
+      expect(shown(el, 'tasks-create-error')?.textContent).toBe(failure)
+      expect((shown(el, 'tasks-create-assign-self') as HTMLInputElement).checked).toBe(true)
+      expect(shown(el, 'tasks-create-assignee')).toBeNull()
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
+      expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
+      expect(h.listTasks).toHaveBeenCalledTimes(2)
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
 
   it('clears missing-organization guidance from the previous personal task action and shows the new reader’s rows', async () => {
     const previous = localStorage.getItem('auth_token')
@@ -1003,6 +1092,109 @@ describe('TasksView create form — optional due date', () => {
       expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('')
       await fillTitle(el, 'Next draft')
       expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('keeps the dated draft while the title is composing and clears it on a later create after composition ends', async () => {
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+    const pending = deferred<{ kind: 'ok'; id: string }>()
+    h.createTask.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ kind: 'ok', id: 'later-task' })
+    const el = await mountReady()
+    await fillTitle(el, 'Shared title')
+    await setControl(el, 'tasks-create-due-date', '2031-03-04')
+    await setControl(el, 'tasks-create-due-time', '09:30')
+    await submit(el)
+    const title = shown(el, 'tasks-create-title') as HTMLInputElement
+    title.dispatchEvent(new Event('compositionstart'))
+    pending.resolve({ kind: 'ok', id: 'new-task' })
+    await flush()
+    expect(createDraftValues(el)).toEqual({
+      title: 'Shared title', date: '2031-03-04', time: '09:30', mode: 'all',
+    })
+    expect(h.createTask).toHaveBeenCalledTimes(1)
+    title.dispatchEvent(new Event('compositionend'))
+    await flush()
+    expect(createDraftValues(el)).toEqual({
+      title: 'Shared title', date: '2031-03-04', time: '09:30', mode: 'all',
+    })
+    await submit(el)
+    expect(createDraftValues(el)).toEqual({ title: '', date: '', time: '', mode: 'all' })
+    expect(h.createTask).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the dated draft and the zone preflight when the new reader’s submit never reaches create', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'creator-a')
+    try {
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      const first = deferred<{ kind: 'ok'; id: string }>()
+      h.createTask.mockReturnValueOnce(first.promise)
+      const el = await mountReady()
+      await fillTitle(el, 'Shared title')
+      await setControl(el, 'tasks-create-due-date', '2031-03-04')
+      await setControl(el, 'tasks-create-due-time', '09:30')
+      await submit(el)
+
+      localStorage.setItem('auth_token', 'creator-b')
+      window.dispatchEvent(new Event('storage'))
+      await flush(16)
+      h.resolveViewerTimeZone.mockReturnValue('')
+      await submit(el)
+      const body = {
+        title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'all',
+      }
+      expect(h.createTask.mock.calls).toEqual([[body]])
+      expect(shown(el, 'tasks-create-due-error')?.textContent?.trim()).toBe(TASKS_ZH.createDueZoneUnavailable)
+      expect(createDraftValues(el)).toEqual({
+        title: 'Shared title', date: '2031-03-04', time: '09:30', mode: 'all',
+      })
+
+      first.resolve({ kind: 'ok', id: 'old-task' })
+      await flush(16)
+      expect(createDraftValues(el)).toEqual({ title: '', date: '', time: '', mode: 'all' })
+      expect(shown(el, 'tasks-create-due-error')).toBeNull()
+      expect(h.createTask.mock.calls).toEqual([[body]])
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('clears an unchanged dated draft and the generic failure when a later attempt stops on the identity check', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'creator-a')
+    try {
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      const first = deferred<{ kind: 'ok'; id: string }>()
+      h.createTask.mockReturnValueOnce(first.promise)
+      const el = await mountReady()
+      await fillTitle(el, 'Shared title')
+      await setControl(el, 'tasks-create-due-date', '2031-03-04')
+      await setControl(el, 'tasks-create-due-time', '09:30')
+      await submit(el)
+
+      localStorage.setItem('auth_token', 'creator-b')
+      window.dispatchEvent(new Event('storage'))
+      await flush(16)
+      localStorage.setItem('auth_token', 'creator-c')
+      await submit(el)
+      const body = {
+        title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'all',
+      }
+      expect(h.createTask.mock.calls).toEqual([[body]])
+      expect(shown(el, 'tasks-create-error')?.textContent?.trim()).toBe(TASKS_ZH.createFailed)
+      expect(createDraftValues(el)).toEqual({
+        title: 'Shared title', date: '2031-03-04', time: '09:30', mode: 'all',
+      })
+
+      first.resolve({ kind: 'ok', id: 'old-task' })
+      await flush(16)
+      expect(createDraftValues(el)).toEqual({ title: '', date: '', time: '', mode: 'all' })
+      expect(shown(el, 'tasks-create-error')).toBeNull()
+      expect(h.createTask.mock.calls).toEqual([[body]])
     } finally {
       if (previous === null) localStorage.removeItem('auth_token')
       else localStorage.setItem('auth_token', previous)
