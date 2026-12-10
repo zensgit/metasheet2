@@ -25,6 +25,7 @@ import {
   type ApprovalCapabilityRegistry,
 } from '../src/approvals/approvalCapabilityRegistry'
 import { FIELD_PERMISSION_ROUTING_HINT } from '../src/approvals/fieldPermissionHonestyCopy'
+import { COMMENT_REQUIRED_DEFAULT } from '../src/approvals/nodeOperationPolicyEdit'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CHILD_EDITOR_SOURCE = readFileSync(
@@ -2786,6 +2787,8 @@ describe('Lock-0 P1-A — registry-driven tab membership + roster (direct mount)
     const commentSelect = section.querySelector('[data-testid="approval-node-comment-required"]') as HTMLSelectElement
     expect(commentSelect).not.toBeNull()
     expect(Array.from(commentSelect.options).map((o) => o.value)).toEqual(['never', 'reject_only', 'always'])
+    expect(Array.from(commentSelect.options).find((option) => option.value === COMMENT_REQUIRED_DEFAULT)?.textContent)
+      .toContain('（默认）')
     expect(section.textContent).toContain('审批意见')
     // NOT rendered (declared in the schema, enforcement deferred) — and `signaturePolicy` nowhere.
     expect(section.textContent).not.toContain('回退方式')
