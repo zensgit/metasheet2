@@ -1669,6 +1669,13 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `shell-topbar-groups.spec.ts` and `shellRecentOpens.spec.ts`. Each matches exactly one file under
 # apps/web/tests, and a substring check in BOTH directions over every manifest token finds none.
 # The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Enterprise logo (2026-12-10): TWO existing specs registered. Neither was selected by a required-lane
+# token before. `org-logo-editor.spec.ts` is the logo editor on the enterprise-profile page.
+# `org-logo-image.spec.ts` is the client check that decides whether a stored logo may become an
+# `<img src>`. Inserted at their case-insensitive positions, in that order, between
+# `notificationPreferences.spec.ts` and `org-profile-view.spec.ts`. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none.
+# The manifest was regenerated with the same command.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -2107,6 +2114,8 @@ exec npx vitest run \
   notificationApi.spec.ts \
   notificationLabels.spec.ts \
   notificationPreferences.spec.ts \
+  org-logo-editor.spec.ts \
+  org-logo-image.spec.ts \
   org-profile-view.spec.ts \
   orgProfileAdmin.spec.ts \
   pageShell \

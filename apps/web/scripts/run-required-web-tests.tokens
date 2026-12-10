@@ -499,6 +499,8 @@ newTodoPill
 notificationApi.spec.ts
 notificationLabels.spec.ts
 notificationPreferences.spec.ts
+org-logo-editor.spec.ts
+org-logo-image.spec.ts
 org-profile-view.spec.ts
 orgProfileAdmin.spec.ts
 pageShell
