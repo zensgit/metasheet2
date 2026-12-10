@@ -94,19 +94,28 @@ function childrenByParent(rows) {
   return index
 }
 
-// Compare the whole subtree before carrying fields on an assembly. Keep an
-// unmatched old branch available for review, including on the next preview.
-function compareSubtrees({ existingRows, expandedRows, existingByKey, expandedByKey, protectedKeys }) {
-  const oldChildren = childrenByParent(existingRows)
+// Protect removed branches by position before checking whether any candidate
+// can carry. A version or identity conflict must not let the sweep retire them.
+function protectRemovedBranches({ oldChildren, expandedByKey, protectedKeys }) {
+  const visited = new Set()
+  function visit(row, targetPath) {
+    const targetKey = targetPath && keyForPath(row.projectNo, targetPath)
+    const pair = JSON.stringify([row.idempotencyKey, targetKey])
+    if (visited.has(pair)) return
+    visited.add(pair)
+    const present = targetKey && expandedByKey.has(targetKey)
+    if (!present) protectedKeys.add(row.idempotencyKey)
+    for (const child of oldChildren.get(row.idempotencyKey) || []) {
+      visit(child.row, present ? targetPath.concat(child.path.at(-1)) : null)
+    }
+  }
+  return visit
+}
+
+// Compare the whole subtree before carrying fields on an assembly.
+function compareSubtrees({ oldChildren, expandedRows, existingByKey, expandedByKey }) {
   const newChildren = childrenByParent(expandedRows)
   const compared = new Map()
-
-  function protectOldBranch(row) {
-    const key = row.idempotencyKey
-    if (protectedKeys.has(key)) return
-    protectedKeys.add(key)
-    for (const child of oldChildren.get(key) || []) protectOldBranch(child.row)
-  }
 
   function unchanged(source, target) {
     const cacheKey = JSON.stringify([source.row.idempotencyKey, target.row.idempotencyKey])
@@ -123,7 +132,6 @@ function compareSubtrees({ existingRows, expandedRows, existingByKey, expandedBy
       // Ignore other inactive history when comparing the old assembly.
       if (child.row.active !== true && !(next && liveSuccessor?.length === 1 && liveSuccessor[0].active === true)) continue
       if (!next) {
-        protectOldBranch(child.row)
         ok = false
         continue
       }
@@ -153,17 +161,27 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
   const successors = new Map()
   const holds = new Map()
   const protectedKeys = new Set()
-  const unchangedSubtree = compareSubtrees({ existingRows, expandedRows, existingByKey, expandedByKey, protectedKeys })
+  const oldChildren = childrenByParent(existingRows)
+  const protectRemoved = protectRemovedBranches({ oldChildren, expandedByKey, protectedKeys })
+  const unchangedSubtree = compareSubtrees({ oldChildren, expandedRows, existingByKey, expandedByKey })
+  const reparentedGroups = []
 
   for (const [identity, incoming] of newByComponent) {
     const prior = oldByComponent.get(identity) || []
-    const candidates = prior.filter(({ row, path }) => !expandedByKey.has(row.idempotencyKey)
-      && !resolvedByKey.has(row.idempotencyKey)
-      && incoming.some((target) => isNestedPosition(path, target.path)))
-    if (candidates.length === 0) continue
+    const candidates = []
+    for (const source of prior) {
+      const key = source.row.idempotencyKey
+      if (expandedByKey.has(key) || resolvedByKey.has(key)) continue
+      const targets = incoming.filter((target) => isNestedPosition(source.path, target.path))
+      if (targets.length === 0) continue
+      for (const target of targets) protectRemoved(source.row, target.path)
+      candidates.push({ source, target: targets[0] })
+    }
+    if (candidates.length > 0) reparentedGroups.push({ prior, incoming, candidates })
+  }
 
-    const source = candidates[0]
-    const target = incoming.find(({ path }) => isNestedPosition(source.path, path))
+  for (const { prior, incoming, candidates } of reparentedGroups) {
+    const { source, target } = candidates[0]
     const oldKey = source.row.idempotencyKey
     const newKey = target.row.idempotencyKey
     const oldRootKey = keyForPath(source.row.projectNo, [source.path[0]])
@@ -177,6 +195,7 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
     } else if (!hasCanonicalPosition(source.row, source.path) || !hasCanonicalPosition(target.row, target.path)
       || oldRoot?.length !== 1 || expandedByKey.has(oldRootKey)
       || resolvedByKey.get(newKey)?.length !== 1 || !canCarryFrom(source.row)
+      || protectedKeys.has(oldKey)
       || !unchangedBomPath({ source, target, existingByKey, expandedByKey })
       || !unchangedSubtree(source, target)
       || Object.values(prepValues(source.row)).some((value) => typeof value !== 'string')
@@ -185,7 +204,7 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
     }
 
     if (conflict) {
-      for (const { row } of candidates) protectedKeys.add(row.idempotencyKey)
+      for (const { source } of candidates) protectedKeys.add(source.row.idempotencyKey)
       for (const { row } of incoming) holds.set(row.idempotencyKey, conflict)
       continue
     }

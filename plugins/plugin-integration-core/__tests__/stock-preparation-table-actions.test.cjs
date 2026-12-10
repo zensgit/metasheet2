@@ -1406,6 +1406,16 @@ async function fillChildAssembly(fixture) {
   return { bolts, nuts }
 }
 
+function reparentedPullFillViewRows(fixture) {
+  const view = buildStockPreparationFillViewDescriptor({
+    provisioning: { getFieldId: (_projectId, _objectId, fieldId) => fieldId },
+    projectId: 'synthetic-project',
+    objectId: 'stockPreparationMain',
+  })
+  const filters = Object.fromEntries(view.filterInfo.conditions.map(({ fieldId, value }) => [fieldId, value]))
+  return fixture.records.recordsApi.queryRecords({ sheetId: 'sheet_stock', filters })
+}
+
 async function testReparentedPullPreservesPrepValuesInFillView() {
   const fixture = createReparentedPullFixture()
   const { bolts, nuts } = await fillChildAssembly(fixture)
@@ -1421,14 +1431,7 @@ async function testReparentedPullPreservesPrepValuesInFillView() {
   assert.equal(nuts.data.active, false)
   assert.equal(nuts.data.stockPreparationStatus, null)
 
-  // Read through the provisioned fill view's actual active filter.
-  const view = buildStockPreparationFillViewDescriptor({
-    provisioning: { getFieldId: (_projectId, _objectId, fieldId) => fieldId },
-    projectId: 'synthetic-project',
-    objectId: 'stockPreparationMain',
-  })
-  const filters = Object.fromEntries(view.filterInfo.conditions.map(({ fieldId, value }) => [fieldId, value]))
-  const visible = async () => fixture.records.recordsApi.queryRecords({ sheetId: 'sheet_stock', filters })
+  const visible = () => reparentedPullFillViewRows(fixture)
   const activeRows = await visible()
   const newBolts = activeRows.find((row) => row.data.componentSourceId === 'PART-B')
   assert.notEqual(newBolts.id, bolts.id)
@@ -1579,6 +1582,36 @@ async function testReparentedPullHoldsAssemblyWhenChildrenAreAddedOrRemoved() {
   }
 }
 
+async function testReparentedPullKeepsRemovedPreparedChildWhenAssemblyVersionChanges() {
+  const fixture = createReparentedPullFixture((data) => {
+    data.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-A').SysVer = 'V2'
+    data.DN_PDM_BomHeadInfo.find((row) => row.part_id === 'PART-A').SysVer = 'V2'
+    data.DN_PDM_BomDetailsInfo = data.DN_PDM_BomDetailsInfo.filter((row) => row.part_id !== 'PART-B')
+  })
+  const { bolts } = await fillChildAssembly(fixture)
+  const assembly = fixture.records.rows.find((row) => row.data.componentSourceId === 'PART-A')
+  await fixture.records.recordsApi.patchRecord({
+    sheetId: assembly.sheetId,
+    recordId: assembly.id,
+    changes: { stockPreparationStatus: 'synthetic-assembly-ready' },
+  })
+  fixture.pullFromUpperAssembly()
+
+  for (const pull of ['first', 'retry']) {
+    const dryRun = await fixture.preview()
+    assert.equal(dryRun.status, 'manual_confirm_required', pull)
+    assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'), pull)
+    const outcome = await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+    const visible = await reparentedPullFillViewRows(fixture)
+    const visibleAssembly = visible.filter((row) => row.data.componentSourceId === 'PART-A')
+    assert.deepEqual(visibleAssembly.map((row) => [row.id, row.data.stockPreparationStatus]), [[assembly.id, 'synthetic-assembly-ready']], pull)
+    const visibleChild = visible.filter((row) => row.data.componentSourceId === 'PART-B')
+    assert.deepEqual(visibleChild.map((row) => [row.id, row.data.materialType, row.data.blankType, row.data.stockPreparationStatus]),
+      [[bolts.id, 'synthetic-metal', 'synthetic-bar', 'synthetic-ready']], pull)
+    assert.equal(outcome.apply.counts.inactive, 0, pull)
+  }
+}
+
 async function testReparentedPullPreservesFirstConcurrentEntry() {
   const fixture = createReparentedPullFixture()
   assert.equal((await fixture.apply(await fixture.preview())).apply.counts.created, 3)
@@ -1694,6 +1727,7 @@ async function main() {
   await testExistingInactiveRowsRequireSeparateRepair()
   await testReparentedPullHoldsAssemblyWhenChildContentChanges()
   await testReparentedPullHoldsAssemblyWhenChildrenAreAddedOrRemoved()
+  await testReparentedPullKeepsRemovedPreparedChildWhenAssemblyVersionChanges()
   await testReparentedPullHoldsChangedBom()
   await testReparentedPullPreservesFirstConcurrentEntry()
   await testReparentedPullRollsBackWhenRetirementFails()
