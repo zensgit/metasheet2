@@ -16877,6 +16877,207 @@
         }
       }
     },
+    "/api/admin/directory/integrations/{integrationId}/runs/{runId}/ownership-conflicts": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "integrationId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "runId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listDirectoryAccountOwnerConflicts",
+        "summary": "Inspect same-organization ownership conflicts from the latest completed sync",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current review items. Superseded or inaccessible runs have no items.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "items"
+                      ],
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "accountId",
+                              "displayName",
+                              "sourceIntegrationId",
+                              "sourceIntegrationName",
+                              "retained"
+                            ],
+                            "properties": {
+                              "accountId": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "displayName": {
+                                "type": "string"
+                              },
+                              "sourceIntegrationId": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "sourceIntegrationName": {
+                                "type": "string"
+                              },
+                              "retained": {
+                                "type": "boolean"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path identifier is malformed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "description": "The review could not be read"
+          }
+        }
+      }
+    },
+    "/api/admin/directory/integrations/{integrationId}/runs/{runId}/ownership-conflicts/{accountId}/retain": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "integrationId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "runId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "accountId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "retainDirectoryAccountOwner",
+        "summary": "Confirm that one directory member stays on its existing connection",
+        "description": "Repeating the same current decision is safe. Later syncs skip this identity on the requesting connection.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The decision is recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "retained"
+                      ],
+                      "properties": {
+                        "retained": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path identifier is malformed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "The current run has no matching reviewable ownership conflict"
+          },
+          "500": {
+            "description": "The decision could not be saved"
+          }
+        }
+      }
+    },
     "/api/admin/plugins": {
       "get": {
         "summary": "List plugins (admin)",

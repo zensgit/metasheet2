@@ -1,3 +1,4 @@
+import { listDirectoryAccountOwnerConflicts, retainDirectoryAccountOwner } from '../directory/account-owner-review'
 import { DirectoryConnectionError, previewDirectoryConnectionDisable, disableDirectoryConnection } from '../directory/connection-disable'
 import type { Request, Response } from 'express'
 import { Router } from 'express'
@@ -432,6 +433,7 @@ export function adminDirectoryRouter(): Router {
   // generic 500. It is the caller's mistake: 400, with the same shape check and wording the runId / eventId
   // routes below already use, placed AFTER the admin gate so a non-admin still sees 401 / 403 first.
   const ID_PARAM_INVALID = {
+    runId: { code: 'DIRECTORY_SYNC_RUN_ID_INVALID', message: 'runId must be a UUID' },
     integrationId: { code: 'DIRECTORY_INTEGRATION_ID_INVALID', message: 'integrationId must be a UUID' },
     accountId: { code: 'DIRECTORY_ACCOUNT_ID_INVALID', message: 'accountId must be a UUID' },
     alertId: { code: 'DIRECTORY_ALERT_ID_INVALID', message: 'alertId must be a UUID' },
@@ -1039,6 +1041,34 @@ export function adminDirectoryRouter(): Router {
       jsonOk(res, { run })
     } catch (error) {
       sendDirectoryFailure(res, error, 'DIRECTORY_RUN_FAILED', 'Failed to load sync run')
+    }
+  })
+
+  const ownershipReviewPath = '/integrations/:integrationId/runs/:runId/ownership-conflicts'
+  router.get(ownershipReviewPath, async (req: Request, res: Response) => {
+    if (!await ensurePlatformAdmin(req, res)) return
+    if (!validateIdParam(req, res, 'integrationId') || !validateIdParam(req, res, 'runId')) return
+    try {
+      const items = await listDirectoryAccountOwnerConflicts(req.params.integrationId, req.params.runId, req.authenticatedTenantId)
+      jsonOk(res, { items })
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to load directory ownership conflicts')
+    }
+  })
+
+  router.post(ownershipReviewPath + '/:accountId/retain', async (req: Request, res: Response) => {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId') || !validateIdParam(req, res, 'runId')
+      || !validateIdParam(req, res, 'accountId')) return
+    try {
+      const { integrationId, runId, accountId } = req.params
+      if (!await retainDirectoryAccountOwner(integrationId, runId, accountId, actor, req.authenticatedTenantId)) {
+        jsonError(res, 409, 'DIRECTORY_OWNER_REVIEW_STALE', 'Review the latest completed sync before confirming ownership')
+        return
+      }
+      jsonOk(res, { retained: true })
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to retain directory account ownership')
     }
   })
 

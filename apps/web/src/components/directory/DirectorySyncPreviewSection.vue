@@ -22,6 +22,9 @@
             <div class="directory-admin__chips">
               <span class="directory-admin__chip">部门 {{ previewResult.departmentsSeen }}</span>
               <span class="directory-admin__chip">账号 {{ previewResult.accountsSeen }}</span>
+              <span v-if="previewResult.existingOwnerAccountCount" class="directory-admin__chip directory-admin__chip--warning">
+                已归属其他连接 {{ previewResult.existingOwnerAccountCount }} 人
+              </span>
               <span class="directory-admin__chip">预计新增目录账号记录 {{ previewResult.wouldCreateAccounts }}</span>
               <span class="directory-admin__chip" :class="{ 'directory-admin__chip--warning': previewResult.wouldDeactivateAccounts > 0 }">
                 预计停用目录账号记录 {{ previewResult.wouldDeactivateAccounts }}
