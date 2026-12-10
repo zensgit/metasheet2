@@ -228,7 +228,7 @@ describe('user access site population', () => {
     ['shell script that writes user rows', 'scripts/ops/dingtalk-lifecycle-staging-canary-remote.sh', 'write', 1],
     ['PowerShell script that writes user rows', 'scripts/ops/multitable-onprem-bootstrap-admin.ps1', 'write', 1],
     ['script under the backend package', 'packages/core-backend/scripts/dingtalk-corp-backfill.ts', 'rowLock', 1],
-    ['builder row lock', 'packages/core-backend/src/multitable/api-token-service.ts', 'rowLock', 1],
+    ['API token issuance user-access lock helper', 'packages/core-backend/src/multitable/api-token-service.ts', 'lockHelper', 1],
     ['row lock on a template relation', 'packages/core-backend/src/auth/admin-grant-browser-context.ts', 'rowLock', 2],
     ['explicit key share', 'packages/core-backend/src/auth/security-action-proof.ts', 'rowLock', 1],
     ['row lock inside a trigger installed by a migration', 'packages/core-backend/src/db/migrations/zzzz20261102150000_dingtalk_login_repairs.ts', 'rowLock', 1],
