@@ -3120,20 +3120,23 @@ async function syncAttendanceReportRecords(context, db, orgId, logger, params) {
     : Object.fromEntries(logicalIds.map(id => [id, id]))
   const physical = logicalId => fieldIds?.[logicalId] || logicalId
 
-  const rows = await db.query(
-    `SELECT ar.id AS canonical_record_id, ar.user_id, ar.org_id, ar.work_date, ar.timezone, ar.first_in_at, ar.last_out_at,
+  const approvedMap = await loadApprovedMinutesRange(db, orgId, userId, from, to, { occurrenceDates: true })
+  const reportSource = attendanceReportReadSource(approvedMap, 5)
+  const reportRows = await db.query(
+    `SELECT ar.id AS canonical_record_id, ar.user_id, ar.org_id, ar.work_date, ${reportSource.date} AS report_work_date,
+            ar.timezone, ar.first_in_at, ar.last_out_at,
             ar.work_minutes, ar.late_minutes, ar.early_leave_minutes, ar.status, ar.is_workday,
             ar.meta, u.name AS user_name, u.username AS username,
             u.employee_no AS employee_no, u.department AS department,
             u.position AS position, u.hire_date AS hire_date
-     FROM attendance_current_records ar
-     LEFT JOIN users u ON u.id = ar.user_id
-     WHERE ar.user_id = $1 AND ar.org_id = $2 AND ar.work_date BETWEEN $3 AND $4
-     ORDER BY ar.work_date DESC
+     ${reportSource.from}
+     LEFT JOIN users u ON u.id = $1
+     ${reportSource.where}
+     ORDER BY ${reportSource.date} DESC
      LIMIT 5000`,
-    [userId, orgId, from, to]
+    [userId, orgId, from, to, ...reportSource.extraParams]
   )
-  const approvedMap = await loadApprovedMinutesRange(db, orgId, userId, from, to, { occurrenceDates: true })
+  const rows = reportRows.map(row => materializeAttendanceReportReadRow(row, orgId, userId))
 
   const result = { ...empty, synced: rows.length }
   const syncedAt = new Date().toISOString()
@@ -3179,6 +3182,20 @@ async function syncAttendanceReportRecords(context, db, orgId, logger, params) {
         overtimeSegmentation: buildAttendanceRecordOvertimeSegmentationFingerprintInput(enrichedRow),
       })
 
+      const updateProjectionAnchor = async projectionRecordId => {
+        if (!anchorAuthority) return
+        if (row.overtime_only) {
+          // The projection has no canonical attendance record to clean or edit.
+          await anchorAuthority.withhold([projectionRecordId])
+          return
+        }
+        await anchorAuthority.refresh({
+          projectionRecordId,
+          canonicalRecordId: row.canonical_record_id,
+          sourceFingerprint,
+        })
+      }
+
       const data = {}
       for (const [logicalId, value] of Object.entries(logical)) {
         data[physical(logicalId)] = value
@@ -3194,13 +3211,7 @@ async function syncAttendanceReportRecords(context, db, orgId, logger, params) {
       })
       if (!Array.isArray(existing) || existing.length === 0) {
         const created = await records.createRecord({ sheetId: ensured.sheetId, data })
-        if (anchorAuthority) {
-          await anchorAuthority.refresh({
-            projectionRecordId: created?.id,
-            canonicalRecordId: row.canonical_record_id,
-            sourceFingerprint,
-          })
-        }
+        await updateProjectionAnchor(created?.id)
         result.created += 1
         continue
       }
@@ -3222,13 +3233,7 @@ async function syncAttendanceReportRecords(context, db, orgId, logger, params) {
         fingerprintsMatch: existingSource === sourceFingerprint && existingField === fieldFingerprint,
       })
       if (plan.action === 'skip') {
-        if (anchorAuthority && !duplicateRowKey) {
-          await anchorAuthority.refresh({
-            projectionRecordId: target?.id,
-            canonicalRecordId: row.canonical_record_id,
-            sourceFingerprint,
-          })
-        }
+        await updateProjectionAnchor(target?.id)
         result.skipped += 1
         continue
       }
@@ -3242,13 +3247,7 @@ async function syncAttendanceReportRecords(context, db, orgId, logger, params) {
           changes: plan.changes,
           expectedVersion: target.version,
         })
-        if (anchorAuthority && !duplicateRowKey) {
-          await anchorAuthority.refresh({
-            projectionRecordId: patched?.id,
-            canonicalRecordId: row.canonical_record_id,
-            sourceFingerprint,
-          })
-        }
+        await updateProjectionAnchor(patched?.id)
       } catch (error) {
         if (error?.code !== 'VERSION_CONFLICT') throw error
         result.conflicts += 1

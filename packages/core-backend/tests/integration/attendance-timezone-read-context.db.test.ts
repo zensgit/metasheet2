@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { createOnlinePunchDbFixture, punchClock } from '../utils/attendance-online-punch-db'
@@ -986,10 +986,71 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     })
     expect(await recordsOnEnd()).toEqual([])
 
+    // Use the real writer with one employee and an in-memory multitable service.
+    const { syncAttendanceReportRecordsForUsers } = require('../../../../plugins/plugin-attendance/index.cjs')
+      .__attendanceReportFieldCatalogForTests
+    const reportRows = new Map<unknown, { id: string; data: Record<string, unknown>; version: number }>()
+    const db = { query: async (sql: string, params?: unknown[]) => (await live.pool.query(sql, params)).rows }
+    const refresh = vi.fn(async ({ canonicalRecordId }: { canonicalRecordId: string | null }) => {
+      if (!canonicalRecordId) throw new Error('A canonical record is required')
+    })
+    const withhold = vi.fn(async (_ids: string[]) => {})
+    const reportContext = {
+      api: {
+        database: db,
+        multitable: {
+          provisioning: { ensureObject: async () => ({ sheet: { id: 'synthetic-report-sheet' } }) },
+          records: {
+            queryRecords: async ({ filters }: { filters: Record<string, unknown> }) => {
+              const row = reportRows.get(filters.row_key)
+              return row ? [row] : []
+            },
+            createRecord: async ({ data }: { data: Record<string, unknown> }) => {
+              const row = { id: 'rec_report_' + randomUUID(), data, version: 1 }
+              reportRows.set(data.row_key, row)
+              return row
+            },
+            patchRecord: async ({ recordId, changes, expectedVersion }: {
+              recordId: string; changes: Record<string, unknown>; expectedVersion: number
+            }) => {
+              const row = [...reportRows.values()].find(candidate => candidate.id === recordId)
+              if (!row || row.version !== expectedVersion) throw new Error('Invalid report patch')
+              row.data = { ...row.data, ...changes }
+              row.version += 1
+              return row
+            },
+          },
+        },
+      },
+      services: { attendanceMultitableCleaningAuthority: { refresh, withhold } },
+    }
+    const sync = (from: string, to: string) =>
+      syncAttendanceReportRecordsForUsers(reportContext, db, orgId, { warn() {} }, { from, to, userIds: [subject.userId] })
+    expect(await sync(firstMonth + '-01', start)).toMatchObject({ synced: 1, created: 1, failed: 0 })
+    expect(await sync(end, monthEnd)).toMatchObject({ synced: 1, created: 1, failed: 0 })
+    const startRow = reportRows.get(orgId + ':' + subject.userId + ':' + start)
+    const endRow = reportRows.get(orgId + ':' + subject.userId + ':' + end)
+    expect(startRow?.data).toMatchObject({ work_date: start, overtime_approval_duration: beforeMidnight })
+    expect(endRow?.data).toMatchObject({
+      work_date: end, overtime_approval_duration: afterMidnight, holiday_overtime_duration: afterMidnight,
+      attendance_days: 0, rest_days: 0, missing_clock_in_count: 0, missing_clock_out_count: 0,
+    })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ canonicalRecordId: companion.rows[0].id }))
+    expect(withhold).toHaveBeenCalledWith([endRow?.id])
+    expect(await sync(end, monthEnd)).toMatchObject({ synced: 1, skipped: 1, failed: 0 })
+    expect(reportRows.get(orgId + ':' + subject.userId + ':' + end)?.id).toBe(endRow?.id)
+    expect(await recordsOnEnd()).toEqual([])
+
     const endRecordId = randomUUID()
     await live.pool.query(`INSERT INTO attendance_records (id,org_id,user_id,work_date,timezone,status,is_workday,work_minutes)
       VALUES ($1,$2,$3,$4,'UTC','off',false,0)`, [endRecordId, orgId, subject.userId, end])
     await verify(end, end, [end], endRecordId)
+    expect(await sync(end, monthEnd)).toMatchObject({ synced: 1, created: 0, failed: 0 })
+    expect(reportRows.get(orgId + ':' + subject.userId + ':' + end)?.id).toBe(endRow?.id)
+    expect(refresh).toHaveBeenLastCalledWith(expect.objectContaining({
+      projectionRecordId: endRow?.id, canonicalRecordId: endRecordId,
+    }))
   }, 60000)
 
 })

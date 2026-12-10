@@ -12822,6 +12822,7 @@ function selfServiceRuleTimezone(): string | null {
 }
 const reportRecordTimezoneValues = computed(() => Array.from(new Set(
   records.value
+    .filter(record => !record.overtime_only)
     .map(record => String(record.workday_context?.timezone ?? '').trim()),
 )))
 const reportRecordTimezones = computed(() => Array.from(new Set(
@@ -13827,7 +13828,7 @@ const lastRecordCsvExportDetails = computed<AttendanceRecordReportConfigDetail[]
 const recordsTableColumnCount = computed(() => Math.max(1, visibleRecordReportColumns.value.length) + 1)
 
 function isFlaggedAttendanceRecord(record: AttendanceRecord): boolean {
-  return !['normal', 'off'].includes(String(record.status || ''))
+  return !record.overtime_only && !['normal', 'off'].includes(String(record.status || ''))
 }
 
 const filteredRecords = computed(() =>
