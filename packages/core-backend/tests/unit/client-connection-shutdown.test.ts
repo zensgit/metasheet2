@@ -113,8 +113,11 @@ describe('U1 the module', () => {
     expect(IDLE_KEEP_ALIVE_MS).toBe(1)
   })
 
-  it('gives the documents their own cap before the connection cap', () => {
-    // The connection cap must not fire before the documents' own cap.
+  it('does not set the connection cap earlier than the documents\' own cut-off', () => {
+    // The documents give up (make the cut) at their own cap; the connection cap must not be
+    // earlier. This bounds the cut-off only: with transports, the document stop promise settles
+    // up to its own transport grace later, so the connection cap may still fire while that
+    // promise is pending — by then the documents have already been cut.
     expect(YJS_SHUTDOWN_LIMIT_MS).toBeLessThanOrEqual(CLIENT_CLOSE_ABSOLUTE_MS - CLIENT_CLOSE_GRACE_MS)
   })
 
