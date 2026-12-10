@@ -270,20 +270,14 @@ rehearsal_shim_sql() {
   done < "$file"
 }
 
-# Owner-ruled staging migration exclusions (owner 2026-09-29: A-3 stays off staging until the
-# owner approves applying it; "Add owner-ruled exclude"). These are the ONLY names that ever
-# reach migrate.js as MIGRATION_EXCLUDE on the staging runner; an inherited MIGRATION_EXCLUDE is
-# still a hazard that aborts. Removing an entry is a separate owner-ruled change, made together
-# with applying that migration. Each migration lists the tables it would create; the runner
-# proves they are still absent before and after every migration step.
-STAGING_OWNER_EXCLUDED_MIGRATIONS=(
-  zzzz20260919090000_create_approval_template_group_backfill_batches
-)
-STAGING_OWNER_EXCLUDED_TABLES=(
-  approval_template_group_backfill_batches
-  approval_template_group_backfill_batch_groups
-  approval_template_group_backfill_batch_links
-)
+# The staging exclusion list is currently empty: its only entry was found already applied
+# on staging, and the owner accepted it as applied. Adding or removing an entry is an
+# owner-ruled change. These are the ONLY names that reach migrate.js as MIGRATION_EXCLUDE
+# on the staging runner; an inherited MIGRATION_EXCLUDE is still a hazard that aborts.
+# Each excluded migration lists the tables it would create; the runner proves they are
+# still absent before and after every migration step.
+STAGING_OWNER_EXCLUDED_MIGRATIONS=()
+STAGING_OWNER_EXCLUDED_TABLES=()
 
 # staging_owner_excluded_names
 #   One excluded migration name per line (nothing for an empty list). Returns 1, printing
