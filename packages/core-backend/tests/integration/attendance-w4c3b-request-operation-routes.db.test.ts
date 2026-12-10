@@ -2034,6 +2034,8 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
       const fixture = await seedOrg('legacy')
       const targets = await seedScheduleDispatchTargets(fixture.orgId, fixture.userId)
       const token = await mintToken(fixture.userId, fixture.orgId)
+      // A null-ID create is the caller's own dispatch: filing for another employee needs an
+      // operation id even in a legacy org.
       const create = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
         method: 'POST',
         headers: {
@@ -2042,7 +2044,7 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
           'x-org-id': fixture.orgId,
         },
         body: {
-          userId: targets.subjectUserId,
+          userId: fixture.userId,
           targetScheduleGroupId: targets.scheduleGroupId,
           targetShiftId: targets.shiftId,
           startDate: '2049-09-15',

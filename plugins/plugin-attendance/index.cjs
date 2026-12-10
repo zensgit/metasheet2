@@ -35671,10 +35671,22 @@ module.exports = {
       isAdmin: hasAttendanceAdminAccess,
     })
 
+    // Filing a request for another employee needs an operationId in every write posture, including
+    // legacy; filing one's own request may still omit it. Clients that negotiate on this code resend
+    // the same payload with an operationId.
+    function assertRequestCreateForOtherUserHasOperationId(identity, operation) {
+      if (operation.operationId) return
+      if (String(identity.subjectUserId) === String(identity.actorId)) return
+      throw new HttpError(422, 'W4C0_OPERATION_ID_REQUIRED', 'W4C0_OPERATION_ID_REQUIRED')
+    }
+
     const requestCreateAdapter = {
       async prepareIdentity(trx, rawInput, operation) {
-        if (operation.routeVariant === 'business_trip') return businessTripCreateAdapter.prepareIdentity(trx,rawInput)
-        return prepareRequestCreateIdentity(trx, rawInput, operation)
+        const identity = operation.routeVariant === 'business_trip'
+          ? await businessTripCreateAdapter.prepareIdentity(trx,rawInput)
+          : await prepareRequestCreateIdentity(trx, rawInput, operation)
+        assertRequestCreateForOtherUserHasOperationId(identity, operation)
+        return identity
       },
       prepareFreshTimezoneContext:async (trx,identity,rawInput,operation) => {
         if (operation.routeVariant === 'generic') await prepareFreshRequestTimezoneTarget(trx,identity,rawInput)

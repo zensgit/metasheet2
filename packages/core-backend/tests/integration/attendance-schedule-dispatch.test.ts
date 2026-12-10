@@ -236,10 +236,12 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
     if (typeof targetUserId === 'string' && targetUserId) {
       await ensureSyntheticMember(targetUserId)
     }
+    // Every caller files the dispatch for another employee, which needs an operation id; each
+    // call is a new command, so each gets a fresh one.
     const create = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
       method: 'POST',
       headers: authHeaders(token),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ operationId: randomUUID(), ...payload }),
     })
     expect(create.status, create.raw).toBe(201)
     const requestId = (create.body as { data?: { request?: { id?: string } } } | undefined)?.data?.request?.id
@@ -426,10 +428,11 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
     // (payload.userId), which bypasses mintToken here (this test drives the raw HTTP call).
     await ensureSyntheticMember(userId)
     try {
+      // The admin files for another employee: each create carries its own operation id.
       const create = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
         method: 'POST',
         headers: authHeaders(token),
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, operationId: randomUUID() }),
       })
       expect(create.status, create.raw).toBe(201)
       const created = (create.body as { data?: { request?: { id?: string; user_id?: string; workDate?: string; request_type?: string }, scheduleDispatch?: Record<string, unknown> } } | undefined)?.data
@@ -481,7 +484,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       const duplicate = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
         method: 'POST',
         headers: authHeaders(token),
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, operationId: randomUUID() }),
       })
       expect(duplicate.status, duplicate.raw).toBe(409)
       expect((duplicate.body as { error?: { code?: string } } | undefined)?.error?.code).toBe('DUPLICATE_SCHEDULE_DISPATCH_REQUEST')
@@ -493,6 +496,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
           ...payload,
           startDate: '2049-08-02',
           endDate: '2049-08-02',
+          operationId: randomUUID(),
         }),
       })
       expect(overlapping.status, overlapping.raw).toBe(409)
@@ -536,7 +540,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       const recreate = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
         method: 'POST',
         headers: authHeaders(token),
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, operationId: randomUUID() }),
       })
       expect(recreate.status, recreate.raw).toBe(201)
     } finally {
@@ -547,6 +551,9 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
   it('finalizes schedule-dispatch approvals into published assignments and membership rows', async () => {
     const prefix = `dispatch-resolution-${Date.now().toString(36)}`
     const token = await mintToken(`${prefix}-admin`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
+    // The admin files the dispatch for the employee and a different admin decides it: whoever
+    // filed a request cannot approve or reject it.
+    const approverToken = await mintToken(`${prefix}-approver`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
     const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
     const approvalFlowId = await seedDispatchFlow(prefix)
     const payload = {
@@ -561,7 +568,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       const requestId = await createScheduleDispatchRequest(token, payload)
       const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(token),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: `${prefix} approve` }),
       })
       expect(approve.status, approve.raw).toBe(200)
@@ -607,7 +614,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
         slot_index: 0,
         is_active: true,
         publish_status: 'published',
-        published_by: `${prefix}-admin`,
+        published_by: `${prefix}-approver`,
         assignment_kind: 'regular',
         producer_type: 'schedule_dispatch',
         producer_key: `schedule_dispatch:${payload.userId}:${scheduleGroupId}:2049-08-04:2049-08-04:0`,
@@ -649,7 +656,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
 
       const replay = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(token),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: `${prefix} replay` }),
       })
       expect(replay.status, replay.raw).toBe(400)
@@ -669,6 +676,9 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
   it('reuses an existing target membership as the finalized schedule-dispatch context', async () => {
     const prefix = `dispatch-membership-reuse-${Date.now().toString(36)}`
     const token = await mintToken(`${prefix}-admin`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
+    // The admin files the dispatch for the employee and a different admin decides it: whoever
+    // filed a request cannot approve or reject it.
+    const approverToken = await mintToken(`${prefix}-approver`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
     const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
     const approvalFlowId = await seedDispatchFlow(prefix)
     const userId = `${prefix}-user`
@@ -692,7 +702,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       const requestId = await createScheduleDispatchRequest(token, payload)
       const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(token),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: `${prefix} approve` }),
       })
       expect(approve.status, approve.raw).toBe(200)
@@ -723,6 +733,9 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
   it('closes schedule-dispatch detail rows on reject and cancel without materializing assignments', async () => {
     const prefix = `dispatch-close-${Date.now().toString(36)}`
     const token = await mintToken(`${prefix}-admin`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
+    // The admin files the dispatch for the employee and a different admin decides it: whoever
+    // filed a request cannot approve or reject it.
+    const approverToken = await mintToken(`${prefix}-approver`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
     const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
     const approvalFlowId = await seedDispatchFlow(prefix)
     const payload = {
@@ -737,7 +750,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       const requestId = await createScheduleDispatchRequest(token, payload)
       const reject = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/reject`, {
         method: 'POST',
-        headers: authHeaders(token),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: `${prefix} reject` }),
       })
       expect(reject.status, reject.raw).toBe(200)
@@ -827,6 +840,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
             ...basePayload,
             startDate: '2049-08-06',
             endDate: '2049-08-08',
+            operationId: randomUUID(),
           }),
         }),
         requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
@@ -836,6 +850,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
             ...basePayload,
             startDate: '2049-08-07',
             endDate: '2049-08-09',
+            operationId: randomUUID(),
           }),
         }),
       ])
@@ -867,6 +882,9 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
     const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
     await seedDispatchFlow(prefix, `${prefix}-flow-a`)
     await seedDispatchFlow(prefix, `${prefix}-flow-b`)
+    // A dispatch filed for another employee carries an operation id; that request reaches the flow
+    // check only for an active member, so the target is seeded like every other dispatch target.
+    await ensureSyntheticMember(userId)
     try {
       const create = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
         method: 'POST',
@@ -877,6 +895,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
           targetShiftId: shiftId,
           startDate: '2049-08-10',
           endDate: '2049-08-10',
+          operationId: randomUUID(),
         }),
       })
       expect(create.status, create.raw).toBe(422)
@@ -886,6 +905,79 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
         [ORG, userId],
       )).rows[0].n)
       expect(rowCount).toBe(0)
+    } finally {
+      await cleanupPrefix(prefix)
+    }
+  })
+
+  it('requires an operation id when an admin files a dispatch for another employee, and keeps the filer from deciding it', async () => {
+    const prefix = `dispatch-filer-${Date.now().toString(36)}`
+    const userId = `${prefix}-user`
+    const perms = 'attendance:read,attendance:write,attendance:admin,attendance:approve'
+    const filerToken = await mintToken(`${prefix}-admin`, perms)
+    const approverToken = await mintToken(`${prefix}-approver`, perms)
+    const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
+    const approvalFlowId = await seedDispatchFlow(prefix)
+    await ensureSyntheticMember(userId)
+    const payload = {
+      userId,
+      targetScheduleGroupId: scheduleGroupId,
+      targetShiftId: shiftId,
+      startDate: '2049-08-28',
+      endDate: '2049-08-28',
+      approvalFlowId,
+    }
+    const file = (body: Record<string, unknown>) => requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
+      method: 'POST',
+      headers: authHeaders(filerToken),
+      body: JSON.stringify(body),
+    })
+    const requestStatus = async (requestId: string) => (await pool.query(
+      'SELECT status FROM attendance_requests WHERE id = $1',
+      [requestId],
+    )).rows[0]?.status
+    const pendingIds = async (token: string) => {
+      const inbox = await requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending&pageSize=100`, { headers: authHeaders(token) })
+      expect(inbox.status, inbox.raw).toBe(200)
+      return ((inbox.body as { data?: { items?: Array<{ id: string }> } } | undefined)?.data?.items ?? []).map(row => row.id)
+    }
+    try {
+      const unidentified = await file(payload)
+      expect(unidentified.status, unidentified.raw).toBe(422)
+      expect((unidentified.body as { error?: { code?: string } } | undefined)?.error?.code).toBe('W4C0_OPERATION_ID_REQUIRED')
+      expect(Number((await pool.query(
+        `SELECT count(*)::int AS n FROM attendance_requests WHERE org_id = $1 AND user_id = $2 AND request_type = 'schedule_dispatch'`,
+        [ORG, userId],
+      )).rows[0].n)).toBe(0)
+
+      const created = await file({ ...payload, operationId: randomUUID() })
+      expect(created.status, created.raw).toBe(201)
+      const requestId = (created.body as { data?: { request?: { id?: string } } } | undefined)?.data?.request?.id as string
+      expect(requestId).toBeTruthy()
+
+      // Pending work for the other admin, not for the admin who filed it.
+      expect(await pendingIds(approverToken)).toContain(requestId)
+      expect(await pendingIds(filerToken)).not.toContain(requestId)
+
+      for (const action of ['approve', 'reject'] as const) {
+        const refused = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/${action}`, {
+          method: 'POST',
+          headers: authHeaders(filerToken),
+          body: JSON.stringify({ comment: `${prefix} ${action}` }),
+        })
+        expect(refused.status, refused.raw).toBe(403)
+        expect((refused.body as { error?: unknown } | undefined)?.error)
+          .toEqual({ code: 'FORBIDDEN', message: 'Not authorized for this approval step' })
+        expect(await requestStatus(requestId)).toBe('pending')
+      }
+
+      const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
+        method: 'POST',
+        headers: authHeaders(approverToken),
+        body: JSON.stringify({ comment: `${prefix} approve` }),
+      })
+      expect(approve.status, approve.raw).toBe(200)
+      expect(await requestStatus(requestId)).toBe('approved')
     } finally {
       await cleanupPrefix(prefix)
     }
@@ -1018,7 +1110,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       const noScope = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
         method: 'POST',
         headers: authHeaders(token),
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, operationId: randomUUID() }),
       })
       expect(noScope.status, noScope.raw).toBe(403)
       expect((noScope.body as { error?: { code?: string } } | undefined)?.error?.code).toBe('SCHEDULER_SCOPE_FORBIDDEN')
@@ -1032,7 +1124,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       const missingDepartment = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
         method: 'POST',
         headers: authHeaders(token),
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, operationId: randomUUID() }),
       })
       expect(missingDepartment.status, missingDepartment.raw).toBe(403)
       expect((missingDepartment.body as { error?: { code?: string } } | undefined)?.error?.code).toBe('SCHEDULER_SCOPE_FORBIDDEN')
@@ -1046,7 +1138,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       const allowed = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
         method: 'POST',
         headers: authHeaders(token),
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, operationId: randomUUID() }),
       })
       expect(allowed.status, allowed.raw).toBe(201)
       const requestId = (allowed.body as { data?: { scheduleDispatch?: { requestId?: string; targetDepartmentRef?: string | null } } } | undefined)?.data?.scheduleDispatch?.requestId
@@ -1416,6 +1508,9 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
   it('enforces schedule-dispatch slot semantics at create and final approval', async () => {
     const prefix = `dispatch-final-slot-${Date.now().toString(36)}`
     const token = await mintToken(`${prefix}-admin`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
+    // The admin files the dispatch for the employee and a different admin decides it: whoever
+    // filed a request cannot approve or reject it.
+    const approverToken = await mintToken(`${prefix}-approver`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
     const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
     const approvalFlowId = await seedDispatchFlow(prefix)
     const userId = `${prefix}-user`
@@ -1442,6 +1537,9 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
     }
     try {
       await saveAttendanceSettings(token, { multiShiftDay: { enabled: false, maxSlots: 3 } })
+      // Filed for another employee: the request carries an operation id, and its subject is an
+      // active member (the helper below seeds the same target for the later creates).
+      await ensureSyntheticMember(userId)
       const disabledCreate = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
         method: 'POST',
         headers: authHeaders(token),
@@ -1450,6 +1548,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
           startDate: '2049-08-25',
           endDate: '2049-08-25',
           slotIndex: 1,
+          operationId: randomUUID(),
         }),
       })
       expect(disabledCreate.status, disabledCreate.raw).toBe(422)
@@ -1474,7 +1573,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       )
       const latentApprove = await requestJson(`${baseUrl}/api/attendance/requests/${latentRequestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(token),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: `${prefix} latent-slot` }),
       })
       expect(latentApprove.status, latentApprove.raw).toBe(422)
@@ -1490,7 +1589,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       })
       const slotOneApprove = await requestJson(`${baseUrl}/api/attendance/requests/${slotOneRequestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(token),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: `${prefix} enabled-slot` }),
       })
       expect(slotOneApprove.status, slotOneApprove.raw).toBe(200)
@@ -1510,6 +1609,9 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
   it('blocks final schedule-dispatch approval over protected generated rows even when multi-shift slots do not conflict', async () => {
     const prefix = `dispatch-protected-row-${Date.now().toString(36)}`
     const token = await mintToken(`${prefix}-admin`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
+    // The admin files the dispatch for the employee and a different admin decides it: whoever
+    // filed a request cannot approve or reject it.
+    const approverToken = await mintToken(`${prefix}-approver`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
     const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
     const approvalFlowId = await seedDispatchFlow(prefix)
     const userId = `${prefix}-user`
@@ -1544,7 +1646,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       })
       const approve = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(token),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: `${prefix} protected row` }),
       })
       expect(approve.status, approve.raw).toBe(409)
@@ -1576,6 +1678,9 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
   it('keeps final schedule-dispatch approval transactional across conflict, edit-window, and compliance guards', async () => {
     const prefix = `dispatch-final-guards-${Date.now().toString(36)}`
     const token = await mintToken(`${prefix}-admin`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
+    // The admin files the dispatch for the employee and a different admin decides it: whoever
+    // filed a request cannot approve or reject it.
+    const approverToken = await mintToken(`${prefix}-approver`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
     const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
     const approvalFlowId = await seedDispatchFlow(prefix)
     const userId = `${prefix}-user`
@@ -1616,7 +1721,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       )
       const conflict = await requestJson(`${baseUrl}/api/attendance/requests/${conflictRequestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(token),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: `${prefix} conflict` }),
       })
       expect(conflict.status, conflict.raw).toBe(409)
@@ -1631,7 +1736,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       await saveAttendanceSettings(token, { shiftEditPolicy: { mode: 'past_locked', windowDays: 0 } })
       const editWindow = await requestJson(`${baseUrl}/api/attendance/requests/${editWindowRequestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(token),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: `${prefix} edit-window` }),
       })
       expect(editWindow.status, editWindow.raw).toBe(422)
@@ -1649,7 +1754,7 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       })
       const compliance = await requestJson(`${baseUrl}/api/attendance/requests/${complianceRequestId}/approve`, {
         method: 'POST',
-        headers: authHeaders(token),
+        headers: authHeaders(approverToken),
         body: JSON.stringify({ comment: `${prefix} compliance` }),
       })
       expect(compliance.status, compliance.raw).toBe(422)

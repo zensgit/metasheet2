@@ -2117,6 +2117,51 @@ describe('attendance UUID route validation', () => {
     expect(writes().length).toBeGreaterThan(0)
   })
 
+  it.each([
+    {
+      route: 'POST /api/attendance/business-trip-requests',
+      forOther: { userId: 'worker-1', destinationTimezone: 'Asia/Tokyo', startAt: '2049-06-01T09:00:00.000Z', endAt: '2049-06-02T09:00:00.000Z' },
+      own: { destinationTimezone: 'Asia/Tokyo', startAt: '2049-06-01T09:00:00.000Z', endAt: '2049-06-02T09:00:00.000Z' },
+      next: 'ATTENDANCE_TRIP_APPROVAL_FLOW_REQUIRED',
+    },
+    {
+      route: 'POST /api/attendance/schedule-dispatch-requests',
+      forOther: { userId: 'worker-1', targetScheduleGroupId: attendanceGroupId, targetShiftId: shiftId, startDate: '2049-06-01', endDate: '2049-06-02' },
+      own: { userId: 'admin-1', targetScheduleGroupId: attendanceGroupId, targetShiftId: shiftId, startDate: '2049-06-01', endDate: '2049-06-02' },
+      next: 'NOT_FOUND',
+    },
+    {
+      route: 'POST /api/attendance/shift-swap-requests',
+      forOther: { requesterAssignmentId: '00000000-0000-4000-8000-000000000a01', counterpartyAssignmentId: '00000000-0000-4000-8000-000000000a02' },
+      own: { requesterAssignmentId: '00000000-0000-4000-8000-000000000a03', counterpartyAssignmentId: '00000000-0000-4000-8000-000000000a02' },
+      next: 'SHIFT_SWAP_ASSIGNMENT_NOT_FOUND',
+    },
+  ])('requires an operation id when $route files a request for another employee', async ({ route, forOther, own, next }) => {
+    const { db, routes } = await createHarness()
+    db.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('FROM attendance_shift_assignments') && sql.includes('WHERE id = $1::uuid AND org_id = $2')) {
+        return [{ user_id: params[0] === '00000000-0000-4000-8000-000000000a03' ? 'admin-1' : 'worker-1' }]
+      }
+      return []
+    })
+    const user = { id: 'admin-1', orgId: 'default' }
+    const writes = () => db.query.mock.calls.filter(([sql]) => /^\s*(INSERT|UPDATE|DELETE) /i.test(String(sql)))
+
+    const refused = await invokeRoute(routes, route, { body: forOther, user })
+    expect(refused.statusCode, JSON.stringify(refused.body)).toBe(422)
+    expect(refused.body).toMatchObject({ ok: false, error: { code: 'W4C0_OPERATION_ID_REQUIRED' } })
+    expect(writes()).toEqual([])
+
+    const identified = await invokeRoute(routes, route, {
+      body: { ...forOther, operationId: '00000000-0000-4000-8000-000000000b01' }, user,
+    })
+    // With an operation id, or for the caller's own request, the request goes on to the next check.
+    expect((identified.body as { error?: { code?: string } }).error?.code, JSON.stringify(identified.body)).toBe(next)
+    const ownRequest = await invokeRoute(routes, route, { body: own, user })
+    expect((ownRequest.body as { error?: { code?: string } }).error?.code, JSON.stringify(ownRequest.body)).toBe(next)
+    expect(writes()).toEqual([])
+  })
+
   it('fails a terminal request decision when approval_records RETURNING id is absent', async () => {
     const lockSnapshot = vi.fn(async () => ({
       kind: 'missing_shadow_allowed',
