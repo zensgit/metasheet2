@@ -131,7 +131,7 @@ describe('DingTalk session issuers, identity writers and grant consumers', () =>
       return (type as ts.TypeLiteralNode).members.map(member => member.name!.getText(file)).sort()
     }
     expect(fields('Selector')).toEqual(['connectionId', 'corpId'])
-    expect(fields('DingTalkLoginSource')).toEqual(['appKey', 'configuredCorp', 'connectionId', 'corpId', 'explicit', 'orgId', 'strict'])
+    expect(fields('DingTalkLoginSource')).toEqual(['appKey', 'configuredCorp', 'connectionId', 'corpId', 'explicit', 'orgId', 'strict', 'webLoginRevision'])
     for (const [name, parameters] of [
       ['resolveDingTalkLoginSource', ['selector: Selector', 'env: Environment']],
       ['checkOrdinaryDingTalkSource', ['client: StrictLoginGrantCaller', 'source: DingTalkLoginSource']],
@@ -145,7 +145,7 @@ describe('DingTalk session issuers, identity writers and grant consumers', () =>
   it('the backend entrypoint and TypeScript build do not load the two sync files', () => {
     const configPath = path.join(root, core, 'tsconfig.json')
     const config = ts.readConfigFile(configPath, ts.sys.readFile)
-    const sources = ts.parseJsonConfigFileContent(config.config, ts.sys, path.dirname(configPath)).fileNames
+    const sources = ts.parseJsonConfigFileContent(config.config, ts.sys, path.dirname(configPath)).fileNames.map(file => path.normalize(file))
     expect(sources).toContain(path.join(root, src, 'index.ts'))
     for (const file of Object.keys(residues)) expect(sources).not.toContain(path.join(root, file))
     expect(JSON.parse(read(core + 'package.json')).scripts.build).toBe('tsc')
@@ -169,7 +169,8 @@ describe('DingTalk session issuers, identity writers and grant consumers', () =>
     expect(authoritySites('probe.ts', 'function session(service) { const alias = service; return alias.login() }')).toContain('session > member login')
     const callback = src + 'routes/auth.ts'
     const live = read(callback)
-    const added = live.replace('await exchangeCodeForUser(code, loginSource)', 'await (true ? exchangeCodeForUser(code, loginSource) : exchangeCodeForUser(code, loginSource))')
+    const exchange = 'exchangeCodeForUser(code, loginSource, selected?.config)'
+    const added = live.replace(`await ${exchange}`, `await (true ? ${exchange} : ${exchange})`)
     expect(authoritySites(callback, added)).not.toEqual(authoritySites(callback, live))
     const fourth = src + 'routes/admin-directory.ts'
     const admin = read(fourth)

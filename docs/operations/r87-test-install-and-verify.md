@@ -2,7 +2,8 @@
 
 包内应用内容取自冻结提交 `f3e57be4b27f20ccafff336cd4596eba0ffb8e4d`（2026-12-06 23:16，当日 main）。打包期间 main 上的新合并没有进来；本包只用于测试，不是客户正式版本。
 
-- 发布标签：`onprem-r87-test-20261207`（Pre-release）
+- 发布标签：`onprem-r87-test-20261207-v2`（Pre-release，取代 `onprem-r87-test-20261207`）
+- v2 只换安装器：PM2 在线状态改以 `pm2_env.status` 为准（与 `pm2 describe` 一致，#7125）。`payload/`、`manifest.json` 与第一版逐字相同，应用内容不变
 - 适用对象：已装 R86 的备料测试机（装过 R86 宜搭修复包任一版也可以）
 - 数据库：与 R86 相比**没有新增迁移**，本包不改库、不建表
 - 依赖：与 R86 相比 `package.json` / `pnpm-lock.yaml` 无变化，不需要重装 node_modules
@@ -54,8 +55,8 @@ r87-test-install-and-verify.zh-CN.md  本说明
 PowerShell 示例：
 
 ```powershell
-Get-FileHash .\metasheet-r87-test-20261207.zip -Algorithm SHA256
-# 与 metasheet-r87-test-20261207.zip.sha256 中的值逐字比对
+Get-FileHash .\metasheet-r87-test-20261207-v2.zip -Algorithm SHA256
+# 与 metasheet-r87-test-20261207-v2.zip.sha256 中的值逐字比对
 ```
 
 ## 五、安装
@@ -76,7 +77,7 @@ node .\metasheet-r87-test-package.mjs verify
 node .\metasheet-r87-test-package.mjs check <安装根目录> 8900
 ```
 
-期望看到：`"pm2":{"id":…,"pid":…,"online":true}`、`"currentIndex"`（当前前端入口哈希）、`"packagedIndex"`（新入口哈希，两者不同说明确实会更新）、`"serverFiles"` 与 `"files"` 计数正常。这一步不写任何文件。
+期望看到：`"pm2":{"id":…,"pid":…,"online":true}`、`"currentIndex"`（当前前端入口哈希）、`"packagedIndex"`（新入口哈希，两者不同说明确实会更新）、`"serverFiles"` 与 `"files"` 计数正常。这一步不写任何文件。`online` 取自 PM2 的 `pm2_env.status`，与 `pm2 describe metasheet-backend` 里的 `status` 一致；为 `false` 时先让后端在 PM2 里恢复 `online` 再装。
 
 3）演练（不落盘）：
 

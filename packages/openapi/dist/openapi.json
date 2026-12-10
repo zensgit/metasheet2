@@ -3176,8 +3176,14 @@
               "legacy_record"
             ]
           },
+          "overtime_only": {
+            "type": "boolean",
+            "description": "Report row for approved overtime carried into a date without an attendance record."
+          },
           "id": {
-            "type": "string"
+            "type": "string",
+            "nullable": true,
+            "description": "Null for an overtime-only report row."
           },
           "user_id": {
             "type": "string"
@@ -3190,7 +3196,8 @@
             "format": "date"
           },
           "timezone": {
-            "type": "string"
+            "type": "string",
+            "nullable": true
           },
           "first_in_at": {
             "type": "string",
@@ -3215,7 +3222,8 @@
             "type": "string"
           },
           "is_workday": {
-            "type": "boolean"
+            "type": "boolean",
+            "nullable": true
           },
           "meta": {
             "type": "object"
