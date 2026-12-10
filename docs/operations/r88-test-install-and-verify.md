@@ -2,7 +2,7 @@
 
 包内应用内容取自冻结提交 `b4e7855108d9dbdb431c9992d7c4c944d2da9d92`（2026-12-11 01:36 合入的 #7165，当时的 main）。打包期间及之后 main 上的新合并**不在**本包里，本包以这个冻结提交为准。本包只用于测试，不是客户正式版本。
 
-- 发布标签：`onprem-r88-test-20261211-v5`（Pre-release）。**取代 `onprem-r88-test-20261211`、`-v2`、`-v3`、`-v4`，这四版都不要装。** 应用内容（`payload/`、`manifest.json`）五版逐字相同，只换安装器与本说明。v2–v4 修了回退、离线安装、迁移只执行批准名单、单会话执行与提交状态报告（PR #7174 第 1–3 轮审阅）；v5 不再用文件时间推断密钥未变——后端用文件型密钥时直接拒绝迁移，只认后端进程自身的环境；回执必须完整可解析、核账前先核目标库，否则一律按「提交状态未知」处理（第 4 轮）
+- 发布标签：`onprem-r88-test-20261211-v6`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v5`，这五版都不要装。** 应用内容（`payload/`、`manifest.json`）六版逐字相同，只换安装器与本说明。v2–v5 修了回退、离线安装、只执行批准名单、单会话执行、回执与核账（PR #7174 第 1–4 轮审阅）；v6 让文件型密钥也能迁移：执行时先在锁内让后端按当前密钥文件重启，确认文件内容在重启前后和执行时完全一致再迁移（第 5 轮）
 - 适用对象：222 现场当前的 R87（部署清单 `r87-396b652651`，即提交 `396b65265`）；也可以装在 R87 测试包 v2（`f3e57be4b`）的测试机上
 - 与 222 现场基线 `396b65265` 相比：116 个提交
 - 依赖：与 `396b65265`、`f3e57be4b` 相比 `package.json` / `pnpm-lock.yaml` 均无变化，不需要重装 node_modules
@@ -86,7 +86,7 @@
    - 确认安装根目录里的后端（`migrate.js`、连接与密钥相关的编译文件）就是本包铺的（没装本包会拒绝）；
    - 后端必须在 PM2 里 `online`；取 PM2 里这个运行中进程的环境（PM2 启动它时用的那份，进程运行期间不变；不用本机 PowerShell 的环境，也不另读 `app.env`），PM2 记录的两处环境值互相矛盾就停；
    - 后端的数据库连接是它启动时由自己的 `SecretManager` 读 `DATABASE_URL` 建好的。执行器用同一份进程环境、在同一目录下，通过**后端自己的编译代码**（`SecretManager` → 连接配置 → 连接池）解析连接，所以得到的就是后端进程环境里的那个库；解析不出连接就停；
-   - 后端如果用文件型密钥（`SECRET_PROVIDER=file` 且设了 `SECRET_FILE_PATH`），它连的库取决于**启动那一刻**文件里的内容，事后无法证明（文件时间可以被还原）——**直接拒绝迁移**，找研发；
+   - 输出里的 `secretSource` 说明后端的 `DATABASE_URL` 从哪来：`env`（进程环境，222 预期是这种）或 `file`（`SECRET_PROVIDER=file` 且设了 `SECRET_FILE_PATH`）。`file` 时，运行中的后端连的是它**启动那一刻**文件里的库，列出时只能按当前文件解析，所以会同时输出 `"applyRestartsBackendFirst":true`：第 3 步执行时安装器会先让后端按当前文件重启（见下）；
    - Pending 名单里出现本包 7 个以外的名字就停。
 
    输出只有 `target`（目标库指纹：由后端解析出的连接与服务端库名、地址、端口算出的 16 位摘要，不含连接值）和 `pending`（迁移名）。`pending` 应正好等于第 1 步里 `f` 的那些；对不上就停下报回来。
@@ -95,6 +95,8 @@
    ```powershell
    node .\metasheet-r88-test-package.mjs migrations <安装根目录> 8900 --target <target> --apply <名1>,<名2>,...
    ```
+
+   `secretSource` 为 `file` 时，执行前在同一把锁内多做几步：记下密钥文件内容的 SHA-256 → 再列一次，当前文件必须仍解析到批准的 `target` 和名单（否则**不重启**、直接停）→ 重启后端并确认新进程 `/health` 正常（这时后端按当前文件连库）→ 文件内容必须与重启前完全相同 → 执行器连库前、建好连接后各核一次文件内容仍是这份。任何一步不符都不写库；判断看文件内容，不看修改时间。所以文件型密钥执行一次会重启后端两次（迁移前一次、提交后一次）。
 
    不写库就停的情况：上面第 2 步的任何一项不成立；后端现在解析出的库与 `--target` 不同；当时的 Pending 与 `--apply` 名单不**完全相同**（一个不多一个不少，顺序无所谓）。都通过后，迁移执行器在**同一个数据库会话**里：开事务 → 取与 Kysely 迁移器相同的迁移锁 → 读迁移账本，Pending 必须仍与批准名单完全相同 → 按名字顺序逐个执行获批迁移并写账本 → 提交。名单外的迁移不会被执行，名单对不上整批不做；整个过程只占一条数据库连接（`DB_POOL_MAX=1` 也能执行）。
    - 迁移文件随本包的后端 `dist` 一起铺上，所以只能装完再执行；装完到执行完之间多维表首页会报错，这段时间尽量短，别安排在 06:00 任务前后。
@@ -140,8 +142,8 @@ r88-test-install-and-verify.zh-CN.md  本说明
 4. 核对 ZIP 的 SHA-256，再解压到**安装根目录之外**的新目录，例如 `D:\pkg\r88-test`。**不要**解压进安装根目录。
 
 ```powershell
-Get-FileHash .\metasheet-r88-test-20261211-v5.zip -Algorithm SHA256
-# 与 metasheet-r88-test-20261211-v5.zip.sha256 中的值逐字比对
+Get-FileHash .\metasheet-r88-test-20261211-v6.zip -Algorithm SHA256
+# 与 metasheet-r88-test-20261211-v6.zip.sha256 中的值逐字比对
 ```
 
 ### 5.2 步骤
@@ -222,7 +224,7 @@ node .\metasheet-r88-test-package.mjs rollback <安装根目录> 8900
 - `PM2 backend is not online; install refused before any write`：后端在 PM2 里不是 `online`，没有写任何文件。先恢复后端再装。
 - `Installed file changed after this package was installed; rollback refused before any write: <文件>`：装完后这个文件被改过或删掉了，回退没有写任何文件。先弄清是谁改的、要不要保留，找研发，不要手工绕过。
 - `migrations` 报 `resolves a different database than the approved listing` / `target database cannot be confirmed` / `resolves no DATABASE_URL`：后端现在用的库与批准时列出的不是同一个，或确认不了后端用哪个库，没有写库。停下找研发，重新列名单、重新批准。
-- `migrations` 报 `reads DATABASE_URL from a secret file (SECRET_PROVIDER=file)`：后端用文件型密钥，无法确认运行中的后端连的是哪个库，没有写库。找研发，不要自己改配置绕过。
+- `migrations` 报 `no longer resolves the approved target` / `secret file changed` / `not the one the backend was restarted with`（文件型密钥）：密钥文件指向的库与批准时不同，或在执行过程中被改动，没有写库。确认文件是对的之后重新列名单、重新批准。报 `restart before migrating failed; nothing was migrated`：迁移前的重启没成功，没有写库，先按 `pm2 logs metasheet-backend --lines 100` 恢复后端。
 - `migrations` 报 `outside this package scope` 或 `do not match the approved list`：库里的待执行迁移与本包或批准名单不一致，没有写库。把输出里的名字报回来，等重新批准。
 - 装完多维表首页报错：先看第六节第 3 条，多半是迁移还没执行。
 - 装完页面白屏：用 `rollback` 先回到原版本，再带上 `install` 输出与 `pm2 logs` 报回来。

@@ -257,19 +257,19 @@ test('rollback refuses an installed file changed after the install, before any w
 const target = 'a1b2c3d4e5f60718'
 const t5 = MIGRATIONS_NOT_RUN.slice(2)
 
-function migrationFixture(t, { listed = { ok: true, target, pending: [...t5] }, applied, afterApply, restartFails = false } = {}) {
+function migrationFixture(t, { listed = { ok: true, target, pending: [...t5] }, applied, afterApply, restartFails = false, onRestart = () => {}, lists } = {}) {
   const base = fixture(t)
   const calls = []
   let applies = 0
   const runner = (_bundle, root, args, env) => {
     calls.push({ args, env, root })
-    if (args[0] === 'list') return applies && afterApply ? afterApply : listed
+    if (args[0] === 'list') return applies && afterApply ? afterApply : lists ? lists.shift() ?? listed : listed
     applies++
     return applied ?? { ok: true, phase: 'committed', committed: true, target, migrated: [...t5], pendingAfter: [] }
   }
   const restarts = { count: 0 }
   const go = (options = {}) => migrations({ root: base.root, bundle: base.bundle, pm2: () => JSON.stringify([base.instance()]), runner,
-    prepareRestart: () => async () => { restarts.count++; if (restartFails) throw new Error('synthetic restart failure') }, ...options })
+    prepareRestart: () => async () => { restarts.count++; onRestart(restarts.count); if (restartFails === true || restartFails === restarts.count) throw new Error('synthetic restart failure') }, ...options })
   return { ...base, calls, go, restarts }
 }
 
@@ -353,15 +353,12 @@ test('committed migrations are reported, not called rolled back, when the restar
   assert.equal(partial.restarts.count, 0)
 })
 
-test('migrations needs the backend online and refuses a file-provider secret it cannot tie to that backend', async t => {
+test('migrations needs the backend online and reports where its DATABASE_URL comes from', async t => {
   const ctx = migrationFixture(t)
   await ctx.run('install')
   await assert.rejects(ctx.go({ pm2: () => JSON.stringify([ctx.instance({ status: 'stopped' })]) }), /must be online so the database it uses can be confirmed/)
   assert.equal(ctx.calls.length, 0)
-  // A file-provider secret cannot be tied to the running backend: refused before the runner starts.
-  await assert.rejects(ctx.go({ pm2: () => JSON.stringify([ctx.instance({ topEnv: { SECRET_PROVIDER: 'file', SECRET_FILE_PATH: 'secrets.json' } })]) }),
-    /reads DATABASE_URL from a secret file \(SECRET_PROVIDER=file\).*stopped/)
-  assert.equal(ctx.calls.length, 0)
+  assert.equal((await ctx.go()).secretSource, 'env')
 })
 
 test('a missing receipt reports the commit state as unknown with a read-only ledger check, and never restarts', async t => {
@@ -423,4 +420,43 @@ test('only a complete, well-formed receipt is trusted; truncated or malformed on
   }
   const list = { ok: true, target, pending: t5 }
   assert.deepEqual(parseRunnerReceipt(prefix + JSON.stringify(list), 0), list)
+})
+
+function fileSecretFixture(t, options = {}) {
+  const ctx = migrationFixture(t, options)
+  ctx.write(ctx.root, 'secrets.json', JSON.stringify({ DATABASE_URL: dbUrl }))
+  const pm2 = () => JSON.stringify([ctx.instance({ database: null, topEnv: { SECRET_PROVIDER: 'file', SECRET_FILE_PATH: 'secrets.json', NODE_ENV: 'production' } })])
+  const go = (more = {}) => ctx.go({ pm2, ...more })
+  const sha = () => createHash('sha256').update(fs.readFileSync(path.join(ctx.root, 'secrets.json'))).digest('hex')
+  return { ...ctx, go, sha }
+}
+
+test('a file secret is supported: apply restarts the backend on the current file, then binds the run to those exact bytes', async t => {
+  const ctx = fileSecretFixture(t)
+  await ctx.run('install')
+  const listed = await ctx.go()
+  assert.equal(listed.secretSource, 'file')
+  assert.equal(listed.applyRestartsBackendFirst, true)
+  const applied = await ctx.go({ approved: t5, target })
+  assert.equal(applied.restarted, true)
+  assert.equal(ctx.restarts.count, 2) // once on the current file before migrating, once after committing
+  assert.deepEqual(ctx.calls.map(call => call.args[0]), ['list', 'list', 'list', 'apply'])
+  assert.deepEqual(ctx.calls.at(-1).args, ['apply', target, [...t5].sort().join(','), ctx.sha()])
+  assert.equal(ctx.calls.at(-1).env.SECRET_FILE_PATH, 'secrets.json')
+})
+
+test('with a file secret nothing is migrated when the file moves away, changes across the restart, or the restart fails', async t => {
+  const moved = fileSecretFixture(t, { lists: [{ ok: true, target, pending: [...t5] }, { ok: true, target: 'ffffffffffffffff', pending: [...t5] }] })
+  await moved.run('install')
+  await assert.rejects(moved.go({ approved: t5, target }), /no longer resolves the approved target and list; nothing was migrated/)
+  assert.equal(moved.restarts.count, 0)
+
+  const changed = fileSecretFixture(t, { onRestart: count => { if (count === 1) changed.write(changed.root, 'secrets.json', JSON.stringify({ DATABASE_URL: 'postgres://other@db.invalid/x' })) } })
+  await changed.run('install')
+  await assert.rejects(changed.go({ approved: t5, target }), /changed while the backend restarted; nothing was migrated/)
+
+  const down = fileSecretFixture(t, { restartFails: 1 })
+  await down.run('install')
+  await assert.rejects(down.go({ approved: t5, target }), /restart before migrating failed; nothing was migrated: synthetic restart failure/)
+  for (const ctx of [moved, changed, down]) assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
 })
