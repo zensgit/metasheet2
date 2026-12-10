@@ -114,8 +114,14 @@ const WRITERS: readonly WriterRow[] = [
   },
 ]
 
+const triggerMigration = `${CORE}/db/migrations/zzzz20261128090000_stock_prep_project_delete_scoped_fences.ts`
+
+const dependencyInventory = 'plugins/plugin-integration-core/lib/stock-preparation-project-delete-sheet-dependencies.cjs'
+
 /** Files that name the table without writing rows. */
 const NON_WRITERS: readonly string[] = [
+  dependencyInventory,
+  triggerMigration,
   `${CORE}/db/types.ts`,
   `${CORE}/db/migrations/zzzz20260414100002_create_multitable_api_tokens_and_webhooks.ts`,
   `${CORE}/db/migrations/zzzz20260629120000_add_api_token_base_sheet_scope.ts`,
@@ -199,6 +205,16 @@ const DIRECT_REFERENCES: readonly RegExp[] = [
 
 /** Occurrences outside a direct position, each with the exact source line it stands on. */
 const OTHER_REFERENCES: ReadonlyArray<{ file: string; line: string; why: string }> = [
+  {
+    file: dependencyInventory,
+    line: "  ['multitable_api_tokens', '$1 = ANY(r.sheet_ids) AND r.revoked IS FALSE AND (r.expires_at IS NULL OR r.expires_at >= statement_timestamp())', 'external_binding'],",
+    why: 'inventory SELECT counts active token bindings that block sheet deletion',
+  },
+  {
+    file: triggerMigration,
+    line: "  token: ['multitable_api_tokens'], field: ['meta_fields'], attachment: ['multitable_attachments'],",
+    why: 'migration installs and removes the scoped locking trigger',
+  },
   { file: `${CORE}/db/types.ts`, line: '  multitable_api_tokens: MultitableApiTokensTable', why: 'the table key of the Kysely schema type' },
   {
     file: `${CORE}/db/migrations/zzzz20260414100002_create_multitable_api_tokens_and_webhooks.ts`,
