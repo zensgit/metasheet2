@@ -107,6 +107,9 @@ export type MetaCoreLabelKey =
   | 'richText.toolbarAria' | 'richText.contentAria'
   // --- Auth chrome (file-location closure tightening per #1803) ---
   | 'auth.notAuthenticated'
+  // --- Realtime record documents ---
+  | 'yjs.clientOutdated'
+  | 'yjs.recordLocked'
 
 const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'presence.collaboratingNow': { en: 'Collaborating now', zh: '正在协作' },
@@ -275,6 +278,11 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   // Used by useYjsDocument.ts:126 when local auth.getToken() returns falsy.
   // Catch-time isZh capture (event-time semantics matching Slice E composables).
   'auth.notAuthenticated': { en: 'Not authenticated', zh: '未登录' },
+
+  // Used by useYjsDocument.ts when the server refuses a subscription as CLIENT_OUTDATED: the page
+  // was loaded before the server was updated.
+  'yjs.clientOutdated': { en: 'This page is out of date. Refresh it to edit together in real time.', zh: '页面版本已过期，请刷新页面后再使用实时协作编辑。' },
+  'yjs.recordLocked': { en: 'This record is locked. Only the person who locked it and its creator can edit it.', zh: '该记录已锁定，只有加锁人和创建人可以编辑。' },
 
   // MetaCellEditor (T3A2): shallow chrome inside the grid cell editor.
   // Excludes user data (option values, format examples like https://example.com),

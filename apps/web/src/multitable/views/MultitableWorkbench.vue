@@ -963,6 +963,8 @@ import { useMultitableGrid } from '../composables/useMultitableGrid'
 import { CELL_WRITE_SUPERSEDED } from '../utils/cell-write'
 import { fieldAnchoredPatchMessage, resolvePatchFailureRoute } from '../utils/patch-failure-routing'
 import { metaCoreLabel, fieldTypeLabel } from '../utils/meta-core-labels'
+import { onYjsClientOutdated } from '../utils/yjsClientOutdatedNotice'
+import { onYjsRecordLocked } from '../utils/yjsRecordLockedNotice'
 import { viewTypeLabel } from '../utils/meta-manager-labels'
 import { useMultitableCapabilities } from '../composables/useMultitableCapabilities'
 import { usePersonalViewToggle } from '../composables/usePersonalViewToggle'
@@ -3296,7 +3298,13 @@ async function onPatchCell(recordId: string, fieldId: string, value: unknown, ve
   if (!ensureCanEditRecord(recordId)) return
   // ADR §12.7 ①: a manual row's 图号 that other manual rows name as their parent asks first (only then is this awaited).
   if (manualRowCodeChangeChecked(recordId, fieldId, value) && !(await confirmManualRowDependents([recordId]))) return
-  await grid.patchCell(recordId, fieldId, value, version)
+  const failure = await grid.patchCell(recordId, fieldId, value, version)
+  // A cell save that was not accepted is said to the user: the grid has put the stored value back,
+  // and without a word the edit would only seem to have vanished. A version conflict has its banner
+  // and needs no second notice; a save replaced by a newer one of the same cell is not a failure.
+  if (!failure || failure === CELL_WRITE_SUPERSEDED) return
+  if (resolvePatchFailureRoute(failure) === 'conflict') return
+  showError(failure.message || metaCoreLabel('grid.errorPatchCell', isZh.value))
 }
 async function onTimelinePatchDates(payload: {
   recordId: string
@@ -6233,6 +6241,8 @@ const workbenchUndo = createWorkbenchUndo({
   isGridTarget: isWorkbenchGridTarget,
 })
 let removeWorkbenchUndo: (() => void) | null = null
+let removeYjsClientOutdatedNotice: (() => void) | null = null
+let removeYjsRecordLockedNotice: (() => void) | null = null
 // The drawer's controls are reused when it shows another record (and the sheet's and view's controls
 // when those change), so a control's history must not outlive what it was typed for: with equal content
 // in both (commonly empty), an undo would bring record A's typing into record B and save it there.
@@ -6983,6 +6993,9 @@ watch(
 
 onMounted(async () => {
   removeWorkbenchUndo = installWorkbenchUndo(workbenchUndo, { undo: () => grid.undo(), redo: () => grid.redo() })
+  // Realtime record editing was refused because this page is older than the server: said once per page load.
+  removeYjsClientOutdatedNotice = onYjsClientOutdated(() => showError(metaCoreLabel('yjs.clientOutdated', isZh.value)))
+  removeYjsRecordLockedNotice = onYjsRecordLocked(() => showError(metaCoreLabel('yjs.recordLocked', isZh.value)))
   window.addEventListener('beforeunload', onBeforeUnload)
   syncRailViewportState() // UI-P2-2c: establish narrow/wide state at mount. Runs in onMounted (AFTER the
   // first paint), so a narrow viewport may show the expanded rail for one frame before auto-collapse;
@@ -7071,6 +7084,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   removeWorkbenchUndo?.()
   removeWorkbenchUndo = null
+  removeYjsClientOutdatedNotice?.()
+  removeYjsClientOutdatedNotice = null
+  removeYjsRecordLockedNotice?.()
+  removeYjsRecordLockedNotice = null
   workbenchAlive = false
   closeConfigHistory()
   window.removeEventListener('beforeunload', onBeforeUnload)

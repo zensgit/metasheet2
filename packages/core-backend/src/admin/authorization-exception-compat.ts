@@ -32,11 +32,14 @@ export async function writeLegacyAuthorizationException(input: {
     : Object.freeze({ ...input.action })
   const revoking = action.kind === 'direct.revoke' || action.kind === 'legacy.revoke'
   const subjects = Object.freeze([...new Set([actorId, userId])].sort())
+  // Targets are the users whose authorization facts this transaction writes. The operator is named
+  // only as a witness: it is read as the basis of the decision. An operator acting on itself is a target.
+  const targets = Object.freeze([userId])
   const plan = Object.freeze({
     intent: revoking ? 'REVOKE_DIRECT' as const : 'GRANT_DIRECT' as const,
     roleIds: Object.freeze([] as string[]),
-    userIds: subjects,
-    admissionUserIds: subjects,
+    userIds: targets,
+    admissionUserIds: targets,
     witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),
   })
   const result = await withAuthorizationInputTransaction(plan, async (tx) => {

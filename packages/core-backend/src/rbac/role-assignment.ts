@@ -672,6 +672,7 @@ export async function unassignUserRoles(options: {
 export async function unassignOrdinaryRoleMembers(
   executor: RoleAssignmentExecutor,
   roleId: string,
+  checkMembers?: (memberIds: string[]) => void,
 ): Promise<RoleAssignmentResult> {
   if (!roleId || roleId === 'admin' || deriveDelegatedAdminNamespace(roleId) !== null) {
     throw new Error('Invalid ordinary role deletion target')
@@ -684,7 +685,9 @@ export async function unassignOrdinaryRoleMembers(
     'SELECT user_id FROM user_roles WHERE role_id = $1',
     [roleId],
   )
-  await bumpSubjectAuthorizationVersions(executor, readAffectedUserIds(members.rows))
+  const memberIds = readAffectedUserIds(members.rows)
+  checkMembers?.(memberIds)
+  await bumpSubjectAuthorizationVersions(executor, memberIds)
   const result = await executor.query(
     'DELETE FROM user_roles WHERE role_id = $1 RETURNING user_id',
     [roleId],

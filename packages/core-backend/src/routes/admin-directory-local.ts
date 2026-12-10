@@ -36,6 +36,7 @@ import {
 } from '../directory/local-directory-org'
 import { setLocalMembershipManager } from '../directory/directory-sync'
 import { jsonError, jsonOk } from '../util/response'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 
 const logger = new Logger('AdminDirectoryLocalRoutes')
 
@@ -80,6 +81,11 @@ function readErrorMessage(error: unknown, fallback: string): string {
  * never through a local account.
  */
 function handleLocalDirectoryError(res: Response, error: unknown, fallbackMessage: string): void {
+  // The wait for the account ran out before the request wrote anything: it may be made again as it is.
+  if (isUserAccessBusyError(error)) {
+    jsonError(res, 409, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, { retryable: true })
+    return
+  }
   if (error instanceof LocalDirectoryMembershipHistoryError) {
     jsonError(res, 409, 'DIRECTORY_LOCAL_ORG_MEMBERSHIP_HISTORY', error.message)
     return

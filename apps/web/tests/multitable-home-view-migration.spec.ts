@@ -2,16 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, type App } from 'vue'
 import MultitableHomeView from '../src/views/MultitableHomeView.vue'
 
-// UI-P2-1c batch-1: MultitableHomeView's hero refresh + per-card favorite / open controls were
-// migrated from bespoke <button>s to the shared MtButton primitive (refresh/favorite = default
-// ghost, open = variant="primary" — its bespoke #2563eb fill equals --ms-color-primary exactly).
-// The create-and-open button (`.multitable-home__primary`) is deliberately NOT migrated: it sits
-// inside <form @submit.prevent> with implicit type="submit" (Enter-to-submit semantics), while
-// MtButton hardcodes type="button" — not byte-equivalent. Behavior-preservation proof: the three
-// migrated controls stay native, keyboard-operable <button>s; :disabled="loading" survives on
-// refresh; clicking still runs the SAME handlers (loadHomeData / toggleFavoriteBase / openBase)
-// with the SAME payloads.
-
+// Refresh, favorite and the clickable card title retain native button semantics.
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   listBases: vi.fn(),

@@ -593,6 +593,7 @@
                 v-model="newTitle"
                 @compositionstart="titleComposing = true"
                 @compositionend="titleComposing = false"
+                @change="titleComposing = false"
                 @vue:before-unmount="titleComposing = false"
                 type="text"
                 class="tasks-view__create-title"

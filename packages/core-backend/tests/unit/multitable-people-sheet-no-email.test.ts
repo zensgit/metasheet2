@@ -308,7 +308,9 @@ function createMockPool(store: Store) {
       if (!row) return { rows: [], rowCount: 0 }
       row.data = evaluateDataUpdate(sql, row.data, params)
       row.version += 1
-      return { rows: /RETURNING yjs_incarnation/i.test(sql) ? [{ yjs_incarnation: row.yjs_incarnation ?? null }] : [], rowCount: 1 }
+      const rows = /RETURNING yjs_incarnation,\s*version/i.test(sql)
+        ? [{ yjs_incarnation: row.yjs_incarnation ?? null, version: row.version }] : []
+      return { rows, rowCount: 1 }
     }
     if (/^\s*INSERT\s+INTO\s+meta_views\b/i.test(sql)) return { rows: [{ id: p(0) }], rowCount: 1 }
     if (/^\s*INSERT\s+INTO\s+meta_config_revisions\b/i.test(sql)) return { rows: [], rowCount: 1 }
@@ -770,9 +772,11 @@ describe('#5807 People system sheet — email and avatar are no longer stored', 
       store.records.find(row => row.id === 'rec_amy')!.yjs_incarnation = incarnation
       const first = await prepare(app)
       expect(first.status).toBe(200)
-      expect(spy.fn.mock.calls[0][1]).toEqual(expect.arrayContaining(REWRITTEN.map(recordId => ({
+      const targets = [...spy.fn.mock.calls[0][1]!].sort((a, b) => a.recordId.localeCompare(b.recordId))
+      expect(targets).toEqual(REWRITTEN.map(recordId => ({
         recordId, incarnation: recordId === 'rec_amy' ? incarnation : null,
-      }))))
+        committedVersion: recordId === 'rec_amy_dup_new' ? 3 : 4,
+      })))
       // The response carries no record ids (shape unchanged).
       expect(first.body).toEqual(PEOPLE_SHEET_BODY)
 
