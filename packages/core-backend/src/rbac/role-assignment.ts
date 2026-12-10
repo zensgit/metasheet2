@@ -668,3 +668,34 @@ export async function unassignUserRoles(options: {
     delegatedAdminScopeCleanup,
   }
 }
+
+export async function unassignOrdinaryRoleMembers(
+  executor: RoleAssignmentExecutor,
+  roleId: string,
+  checkMembers?: (memberIds: string[]) => void,
+): Promise<RoleAssignmentResult> {
+  if (!roleId || roleId === 'admin' || deriveDelegatedAdminNamespace(roleId) !== null) {
+    throw new Error('Invalid ordinary role deletion target')
+  }
+  // D21 (Y5a): the subject version rows of the role's current members, sorted, in one statement,
+  // before the membership DELETE, so the DELETE's trigger retakes rows this transaction holds. The
+  // DELETE below removes every membership of the role that it sees, including one committed after this
+  // read and before the DELETE starts.
+  const members = await executor.query(
+    'SELECT user_id FROM user_roles WHERE role_id = $1',
+    [roleId],
+  )
+  const memberIds = readAffectedUserIds(members.rows)
+  checkMembers?.(memberIds)
+  await bumpSubjectAuthorizationVersions(executor, memberIds)
+  const result = await executor.query(
+    'DELETE FROM user_roles WHERE role_id = $1 RETURNING user_id',
+    [roleId],
+  )
+  const affectedUserIds = readAffectedUserIds(result.rows)
+  return {
+    affectedUserIds,
+    rowCount: result.rowCount ?? affectedUserIds.length,
+    delegatedAdminScopeCleanup: [],
+  }
+}

@@ -96,6 +96,7 @@ interface FieldRow {
 }
 
 interface RecordRow {
+  yjs_incarnation?: string | null
   id: string
   sheet_id: string
   /** A JSON object, or (to model a JSON-encoded string stored in the jsonb column) a string. */
@@ -307,7 +308,9 @@ function createMockPool(store: Store) {
       if (!row) return { rows: [], rowCount: 0 }
       row.data = evaluateDataUpdate(sql, row.data, params)
       row.version += 1
-      return { rows: [], rowCount: 1 }
+      const rows = /RETURNING yjs_incarnation,\s*version/i.test(sql)
+        ? [{ yjs_incarnation: row.yjs_incarnation ?? null, version: row.version }] : []
+      return { rows, rowCount: 1 }
     }
     if (/^\s*INSERT\s+INTO\s+meta_views\b/i.test(sql)) return { rows: [{ id: p(0) }], rowCount: 1 }
     if (/^\s*INSERT\s+INTO\s+meta_config_revisions\b/i.test(sql)) return { rows: [], rowCount: 1 }
@@ -414,7 +417,7 @@ function prepare(app: Express) {
  */
 function invalidatorSpy(store: Store, fail?: Error) {
   const calls: Array<{ recordIds: string[]; openTransactions: number; writesSoFar: number }> = []
-  const fn = vi.fn(async (recordIds: string[]) => {
+  const fn = vi.fn(async (recordIds: string[], _owners?: Parameters<YjsInvalidator>[1]) => {
     calls.push({ recordIds: [...recordIds], openTransactions: store.openTransactions, writesSoFar: store.writes.length })
     if (fail) throw fail
   })
@@ -765,8 +768,15 @@ describe('#5807 People system sheet — email and avatar are no longer stored', 
       const spy = invalidatorSpy(store)
       const app = await buildApp(store, { yjsInvalidator: spy.fn })
 
+      const incarnation = '6c04a301-782f-4918-8059-cd27d82b4210'
+      store.records.find(row => row.id === 'rec_amy')!.yjs_incarnation = incarnation
       const first = await prepare(app)
       expect(first.status).toBe(200)
+      const targets = [...spy.fn.mock.calls[0][1]!].sort((a, b) => a.recordId.localeCompare(b.recordId))
+      expect(targets).toEqual(REWRITTEN.map(recordId => ({
+        recordId, incarnation: recordId === 'rec_amy' ? incarnation : null,
+        committedVersion: recordId === 'rec_amy_dup_new' ? 3 : 4,
+      })))
       // The response carries no record ids (shape unchanged).
       expect(first.body).toEqual(PEOPLE_SHEET_BODY)
 

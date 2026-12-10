@@ -107,10 +107,12 @@ const WORKFLOWS = { roots: ['.github/workflows'], exclude: [] }
 const ALL_ROOTS = { roots: [SRC, 'plugins', 'packages/core-backend/scripts', 'scripts', 'packages/core-backend/migrations', '.github/workflows'], exclude: [] }
 
 const productionFiles = listFiles(REPO_ROOT, PRODUCTION)
+const scriptFiles = listFiles(REPO_ROOT, SCRIPTS)
+const entryGuardFiles = [...productionFiles, ...scriptFiles]
 const production = scanFiles(REPO_ROOT, productionFiles.filter((file) => !CONTRACT_MODULES.includes(file)))
 const contractScan = scanFiles(REPO_ROOT, CONTRACT_MODULES)
 const migrations = scanFiles(REPO_ROOT, listFiles(REPO_ROOT, MIGRATIONS))
-const scripts = scanFiles(REPO_ROOT, listFiles(REPO_ROOT, SCRIPTS))
+const scripts = scanFiles(REPO_ROOT, scriptFiles)
 const workflows = scanFiles(REPO_ROOT, listFiles(REPO_ROOT, WORKFLOWS))
 
 function byFileAndForm(targets: readonly DynamicTarget[]): Map<string, number> {
@@ -1334,7 +1336,8 @@ function directPermissionProblems(files: readonly string[], sourceOf: (file: str
   for (const fragment of [
     'const subjects = Object.freeze([...new Set([actorId, userId])].sort())',
     "const plan = Object.freeze({ intent: revoking ? 'REVOKE_DIRECT' as const : 'GRANT_DIRECT' as const,",
-    'roleIds: Object.freeze([] as string[]), userIds: subjects, admissionUserIds: subjects, witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),',
+    'const targets = Object.freeze([userId])',
+    'roleIds: Object.freeze([] as string[]), userIds: targets, admissionUserIds: targets, witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),',
     'withAuthorizationInputTransaction(plan, async (tx) => { const { changedCodes } = await writeAuthorizationException(tx, Object.freeze({ actorId, userId, plan,',
   ]) if (!root.includes(fragment)) problems.push('permission root or actor witnesses')
   return problems
@@ -1355,7 +1358,8 @@ describe('direct permission closed commands', () => {
       [DIRECT_COMPAT, 'const { actorId, userId, reason }', "const load = () => import('./authorization-exception-write'); const { actorId, userId, reason }"],
       [DIRECT_COMPAT, 'const profile =', 'await hook(tx); const profile ='],
       [DIRECT_COMPAT, "revoking ? 'REVOKE_DIRECT'", "revoking ? 'GRANT_DIRECT'"],
-      [DIRECT_COMPAT, 'userIds: subjects,', 'userIds: [actorId],'],
+      [DIRECT_COMPAT, 'userIds: targets,', 'userIds: [actorId],'],
+      [DIRECT_COMPAT, 'const targets = Object.freeze([userId])', 'const targets = subjects'],
       [DIRECT_COMPAT, 'action: CompatibilityAction', 'action: CompatibilityAction; runner: Function'],
       [DIRECT_COMPAT, 'await writeAuthorizationException(tx,', 'await writeAuthorizationException(client,'],
       [DIRECT_COMPAT, 'const { changedCodes }', 'const alias = writeAuthorizationException; const { changedCodes }'],
@@ -1442,8 +1446,8 @@ const PLATFORM_ROLE_IMPORTS: Record<string, readonly string[]> = {
     "import { AuthorizationInputBusyError } from '../rbac/authorization-input-lock'"
   ]
 }
-const PLATFORM_ROLE_FUNCTION = "export async function assignPlatformUserRoleCommand(input: PlatformRoleAssignInput): Promise<RoleAssignmentResult> {\n  const { actorId, userId, roleId, expectedUpdatedAt } = input\n  const subjects = Object.freeze([...new Set([actorId, userId])].sort())\n  const plan: AuthorizationInputPlan = Object.freeze({\n    intent: 'GRANT_ROLE',\n    roleIds: Object.freeze([roleId]),\n    userIds: subjects,\n    admissionUserIds: subjects,\n    witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),\n  })\n  const context = Object.freeze({ actorId, userId, roleId, expectedUpdatedAt, action: 'platform-role-assign' as const, plan })\n  return withAuthorizationInputTransaction(context.plan, async (tx) => {\n    assertContext(tx, context)\n    const roleState = tx.roleRows.get(context.roleId)\n    if (roleState === 'missing') throw new RoleRowMissingError()\n    if (roleState !== 'held') invalidContext()\n    if (!await lockRoleRowForShare(tx, context.roleId, context.expectedUpdatedAt)) throw new RoleRowMissingError()\n    const target = tx.locked.get(context.userId)\n    if (!target) throw new AccessGraphUserUnavailableError('NOT_FOUND')\n    if (target.deletedAt || target.purgedAt) throw new AccessGraphUserUnavailableError('USER_IN_RECYCLE_BIN')\n    const actor = tx.locked.get(context.actorId)\n    await assertPlatformActorAuthority(tx, actor)\n    if (actor!.role !== 'admin') await stabilizeMembership(tx, context)\n    assertContext(tx, context)\n    if (tx.roleRows.get(context.roleId) !== 'held'\n      || !tx.locked.has(context.actorId) || !tx.locked.has(context.userId)\n      || !tx.witnessed.userIds.has(context.actorId) || !tx.witnessed.userIds.has(context.userId)) invalidContext()\n    const assigned = await assignUserRoles({\n      userIds: [context.userId],\n      roleId: context.roleId,\n      assignmentSource: 'manual',\n      scope: { kind: 'platform-admin' },\n      executor: tx,\n    })\n    if (context.roleId === 'admin') {\n      await syncLegacyAdminProfile(context.userId, true, (sql, params) => tx.query(sql, params))\n    }\n    return assigned\n  })\n}"
-const PLATFORM_ROLE_UNASSIGN_FUNCTION = "export async function unassignPlatformUserRoleCommand(input: PlatformRoleUnassignInput): Promise<PlatformRoleUnassignResult> {\n  const { actorId, userId, roleId } = input\n  const subjects = Object.freeze([...new Set([actorId, userId])].sort())\n  const plan: AuthorizationInputPlan = Object.freeze({\n    intent: 'REVOKE_ROLE',\n    roleIds: Object.freeze([roleId]),\n    userIds: subjects,\n    admissionUserIds: subjects,\n    witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),\n    ...(roleId === 'admin' ? { platformAdminInvariant: true } : {}),\n  })\n  const context = Object.freeze({ actorId, userId, roleId, action: 'platform-role-unassign' as const, plan })\n  return withAuthorizationInputTransaction(context.plan, async (tx) => {\n    assertContext(tx, context)\n    if (context.roleId === 'admin' && await isLastSignInPlatformAdmin(tx, context.userId)) return { blocked: true }\n    const target = tx.locked.get(context.userId)\n    if (!target) throw new AccessGraphUserUnavailableError('NOT_FOUND')\n    if (target.deletedAt || target.purgedAt) throw new AccessGraphUserUnavailableError('USER_IN_RECYCLE_BIN')\n    const actor = tx.locked.get(context.actorId)\n    await assertPlatformActorAuthority(tx, actor)\n    if (actor!.role !== 'admin') await stabilizeMembership(tx, context)\n    assertContext(tx, context)\n    if (!tx.locked.has(context.actorId) || !tx.locked.has(context.userId)\n      || !tx.witnessed.userIds.has(context.actorId) || !tx.witnessed.userIds.has(context.userId)) invalidContext()\n    const membership = await unassignUserRoles({\n      userIds: [context.userId],\n      roleId: context.roleId,\n      scope: { kind: 'platform-admin' },\n      executor: tx,\n    })\n    const disabledNamespaces = await disableNamespaceAdmissionsWithoutRoles({\n      userId: context.userId,\n      namespaces: await listRoleNamespaces(context.roleId, tx.query),\n      actorId: context.actorId,\n      source: 'role_unassigned',\n      revokedRoleId: context.roleId,\n    }, tx.query)\n    if (context.roleId === 'admin') {\n      await syncLegacyAdminProfile(context.userId, false, (sql, params) => tx.query(sql, params))\n    }\n    return { blocked: false, membership, disabledNamespaces }\n  })\n}"
+const PLATFORM_ROLE_FUNCTION = "export async function assignPlatformUserRoleCommand(input: PlatformRoleAssignInput): Promise<RoleAssignmentResult> {\n  const { actorId, userId, roleId, expectedUpdatedAt } = input\n  const subjects = Object.freeze([...new Set([actorId, userId])].sort())\n  // The user whose membership is written is the target of the plan; the operator is named only as a\n  // witness: it is read as the basis of the decision. An operator acting on itself is a target.\n  const targets = Object.freeze([userId])\n  const plan: AuthorizationInputPlan = Object.freeze({\n    intent: 'GRANT_ROLE',\n    roleIds: Object.freeze([roleId]),\n    userIds: targets,\n    admissionUserIds: targets,\n    witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),\n  })\n  const context = Object.freeze({ actorId, userId, roleId, expectedUpdatedAt, action: 'platform-role-assign' as const, plan })\n  return withAuthorizationInputTransaction(context.plan, async (tx) => {\n    assertContext(tx, context)\n    const roleState = tx.roleRows.get(context.roleId)\n    if (roleState === 'missing') throw new RoleRowMissingError()\n    if (roleState !== 'held') invalidContext()\n    if (!await lockRoleRowForShare(tx, context.roleId, context.expectedUpdatedAt)) throw new RoleRowMissingError()\n    const target = tx.locked.get(context.userId)\n    if (!target) throw new AccessGraphUserUnavailableError('NOT_FOUND')\n    if (target.deletedAt || target.purgedAt) throw new AccessGraphUserUnavailableError('USER_IN_RECYCLE_BIN')\n    const actor = tx.locked.get(context.actorId)\n    await assertPlatformActorAuthority(tx, actor)\n    if (actor!.role !== 'admin') await stabilizeMembership(tx, context)\n    assertContext(tx, context)\n    if (tx.roleRows.get(context.roleId) !== 'held'\n      || !tx.locked.has(context.actorId) || !tx.locked.has(context.userId)\n      || !tx.witnessed.userIds.has(context.actorId) || !tx.witnessed.userIds.has(context.userId)) invalidContext()\n    // A written user must be a target of the plan: a user named only as a witness is never written.\n    tx.requireWriteTargets([context.userId])\n    const assigned = await assignUserRoles({\n      userIds: [context.userId],\n      roleId: context.roleId,\n      assignmentSource: 'manual',\n      scope: { kind: 'platform-admin' },\n      executor: tx,\n    })\n    if (context.roleId === 'admin') {\n      await syncLegacyAdminProfile(context.userId, true, (sql, params) => tx.query(sql, params))\n    }\n    return assigned\n  })\n}"
+const PLATFORM_ROLE_UNASSIGN_FUNCTION = "export async function unassignPlatformUserRoleCommand(input: PlatformRoleUnassignInput): Promise<PlatformRoleUnassignResult> {\n  const { actorId, userId, roleId } = input\n  const subjects = Object.freeze([...new Set([actorId, userId])].sort())\n  // The user whose membership is written is the target of the plan; the operator is named only as a\n  // witness: it is read as the basis of the decision. An operator acting on itself is a target.\n  const targets = Object.freeze([userId])\n  const plan: AuthorizationInputPlan = Object.freeze({\n    intent: 'REVOKE_ROLE',\n    roleIds: Object.freeze([roleId]),\n    userIds: targets,\n    admissionUserIds: targets,\n    witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),\n    ...(roleId === 'admin' ? { platformAdminInvariant: true } : {}),\n  })\n  const context = Object.freeze({ actorId, userId, roleId, action: 'platform-role-unassign' as const, plan })\n  return withAuthorizationInputTransaction(context.plan, async (tx) => {\n    assertContext(tx, context)\n    if (context.roleId === 'admin' && await isLastSignInPlatformAdmin(tx, context.userId)) return { blocked: true }\n    const target = tx.locked.get(context.userId)\n    if (!target) throw new AccessGraphUserUnavailableError('NOT_FOUND')\n    if (target.deletedAt || target.purgedAt) throw new AccessGraphUserUnavailableError('USER_IN_RECYCLE_BIN')\n    const actor = tx.locked.get(context.actorId)\n    await assertPlatformActorAuthority(tx, actor)\n    if (actor!.role !== 'admin') await stabilizeMembership(tx, context)\n    assertContext(tx, context)\n    if (!tx.locked.has(context.actorId) || !tx.locked.has(context.userId)\n      || !tx.witnessed.userIds.has(context.actorId) || !tx.witnessed.userIds.has(context.userId)) invalidContext()\n    // A written user must be a target of the plan: a user named only as a witness is never written.\n    tx.requireWriteTargets([context.userId])\n    const membership = await unassignUserRoles({\n      userIds: [context.userId],\n      roleId: context.roleId,\n      scope: { kind: 'platform-admin' },\n      executor: tx,\n    })\n    const disabledNamespaces = await disableNamespaceAdmissionsWithoutRoles({\n      userId: context.userId,\n      namespaces: await listRoleNamespaces(context.roleId, tx.query),\n      actorId: context.actorId,\n      source: 'role_unassigned',\n      revokedRoleId: context.roleId,\n    }, tx.query)\n    if (context.roleId === 'admin') {\n      await syncLegacyAdminProfile(context.userId, false, (sql, params) => tx.query(sql, params))\n    }\n    return { blocked: false, membership, disabledNamespaces }\n  })\n}"
 const PLATFORM_ROLE_MODULE = /platform-role-|role-row-contract|legacy-admin-profile/
 
 function platformRoleAssignProblems(files: readonly string[], sourceOf: (file: string) => string): string[] {
@@ -1518,7 +1522,8 @@ describe('single platform role assign producer boundary', () => {
     const mutations = [
       baseline.replace('input: PlatformRoleUnassignInput', 'input: PlatformRoleUnassignInput, runner: Function'),
       baseline.replace("intent: 'REVOKE_ROLE'", "intent: 'GRANT_ROLE'"),
-      baseline.replace('userIds: subjects,', 'userIds: [actorId],'),
+      // The written user is the only target of the plan: naming the operator as the target instead must be refused.
+      baseline.replace('userIds: targets,', 'userIds: [actorId],'),
       baseline.replace('roleIds: Object.freeze([roleId])', 'roleIds: Object.freeze([])'),
       baseline.replace("...(roleId === 'admin' ? { platformAdminInvariant: true } : {}),", ''),
       baseline.replace('executor: tx', 'executor: pool'),
@@ -1551,7 +1556,8 @@ describe('single platform role assign producer boundary', () => {
     const mutations = [
       baseline.replace('input: PlatformRoleAssignInput', 'input: PlatformRoleAssignInput, runner: Function'),
       baseline.replace("intent: 'GRANT_ROLE'", "intent: 'REVOKE_ROLE'"),
-      baseline.replace('userIds: subjects,', 'userIds: [actorId],'),
+      // The written user is the only target of the plan: naming the operator as the target instead must be refused.
+      baseline.replace('userIds: targets,', 'userIds: [actorId],'),
       baseline.replace('roleIds: Object.freeze([roleId])', 'roleIds: Object.freeze([])'),
       baseline.replace('executor: tx', 'executor: pool'),
       baseline.replace('async (tx) => {', 'async (tx) => { await hook(tx);'),
@@ -1616,7 +1622,7 @@ function preparedReaderIdentityProblems(tree: ts.SourceFile, uses: readonly ts.N
   }
   visitBindings(owner.body)
   if (normalizedBindings !== 1) problems.push('prepared reader shadowed normalization')
-  const forbidden = new Set([...FORBIDDEN_IN_WORK, 'withAuthorizationInputTransaction', 'enterAuthorizationInputTransaction', 'acquireSourceSyncFreezeLock', 'lockUsersForAccessGraphWrite', 'lockNamespaceAdmissionWrites'])
+  const forbidden = new Set([...FORBIDDEN_IN_WORK, ...ENTRY_POINTS, 'acquireSourceSyncFreezeLock', 'lockUsersForAccessGraphWrite', 'lockNamespaceAdmissionWrites'])
   const visitAcquisitions = (node: ts.Node) => {
     if (ts.isIdentifier(node) && forbidden.has(node.text)) problems.push('prepared reader forbidden acquisition or side effect')
     if (ts.isStringLiteralLike(node) && (node.text === 'MAINTENANCE' || /\bpg_(?:try_)?advisory_(?:xact_)?lock(?:_shared)?\b|\bLOCK\s+TABLE\b|\b(?:INSERT\s+INTO|UPDATE\s+\w|DELETE\s+FROM)\b/i.test(blankSqlComments(node.text)))) problems.push('prepared reader direct lock or write')
@@ -1766,6 +1772,9 @@ function identitySlotProblems(file: string, source: string): string[] {
   visit(tree)
   const helperSites: Record<string, number> = {
     [LOCK_MODULE]: 1,
+    // Administrator confirmation uses the target integration's sync lock before retaining an owner.
+    [`${SRC}/directory/account-owner-review.ts`]: 1,
+    [`${SRC}/directory/connection-disable.ts`]: 2,
     [`${SRC}/directory/controlled-handover.ts`]: 1,
     [`${SRC}/directory/org-transfer-service.ts`]: 2,
     [`${SRC}/directory/directory-sync.ts`]: 1,
@@ -1794,6 +1803,16 @@ describe('identity slot acquisition is central and closed', () => {
     for (const file of productionFiles) expect(identitySlotProblems(file, read(file)), file).toEqual([])
   })
 
+  it('requires exactly one source sync lock in account ownership review', () => {
+    const file = `${SRC}/directory/account-owner-review.ts`
+    const source = read(file)
+    const lock = 'await acquireSourceSyncFreezeLock(client, targetId.toLowerCase())'
+    expect(source).toContain(lock)
+    for (const mutation of [source.replace(lock, ''), source.replace(lock, lock + '\n    ' + lock)]) {
+      expect(identitySlotProblems(file, mutation)).toEqual(['source helper sites'])
+    }
+  })
+
   it('admits only the named dormant reader metadata assertion and rejects its altered bindings or acquisitions', () => {
     const baseline = 'export async function resolveAdminGrantTargetSet(tx, context, intent, phase) { const normalized = normalizeIntent(intent); tx.requireIdentityRead([normalized.connectionId]); }'
     expect(identitySlotProblems(ADMIN_GRANT_RECEIVING_READER_MODULE, baseline)).toEqual([])
@@ -1816,6 +1835,7 @@ describe('identity slot acquisition is central and closed', () => {
       baseline.replace('resolveAdminGrantTargetSet', 'differentOwner'),
       `${baseline}\nconst plan = { identityRead: { sourceIntegrationIds: [] } }`,
       `${baseline}\nwithAuthorizationInputTransaction(plan, work)`,
+      `${baseline}\nwithAuthorizationInputDeadlineTransaction(plan, work, { deadlineAt })`,
       `${baseline}\nenterAuthorizationInputTransaction(client, plan)`,
       `${baseline}\ntx.acquire({ userIds: [] })`,
       `${baseline}\nrunGatedPullSourceWrite()`,
@@ -3126,11 +3146,82 @@ function exportedFunctionNames(source: string): string[] {
   return names
 }
 
+/**
+ * Every entry point of the lock module that runs a `work` closure under the planned locks. A caller of
+ * any of them is read by the checks below; one that is added to the module is added here.
+ */
+const ENTRY_POINTS = ['withAuthorizationInputTransaction', 'withAuthorizationInputDeadlineTransaction', 'enterAuthorizationInputTransaction']
+const LOCK_RUNTIME_EXPORTS = [
+  'AUTHORIZATION_INPUT_BUSY_HTTP_CODE',
+  'AUTHORIZATION_INPUT_BUSY_HTTP_STATUS',
+  'AUTHORIZATION_INPUT_BUSY_MESSAGE',
+  'AUTHORIZATION_INPUT_DEADLINE_MAX_AHEAD_MS',
+  'AUTHORIZATION_INPUT_EXCLUSIVE_BUDGET',
+  'AUTHORIZATION_INPUT_INTENTS',
+  'AUTHORIZATION_INPUT_INTENT_CATALOG',
+  'AUTHORIZATION_INPUT_LATE_USER_LIMIT',
+  'AUTHORIZATION_INPUT_LATE_USER_READ',
+  'AUTHORIZATION_INPUT_LOCK_RANKS',
+  'AUTHORIZATION_INPUT_LOCK_RANK_ORDER',
+  'AUTHORIZATION_INPUT_LOCK_TIMEOUT_MS',
+  'AUTHORIZATION_INPUT_MAINTENANCE_BUDGET',
+  'AUTHORIZATION_INPUT_MAX_CONCURRENT_EXCLUSIVE',
+  'AUTHORIZATION_INPUT_STATEMENTS',
+  'AUTHORIZATION_INPUT_STATEMENT_TIMEOUT_MS',
+  'AUTHORIZATION_INPUT_TAKEOVER_CALLERS',
+  'AUTHORIZATION_INPUT_WORLD_LOCK_KEY1',
+  'AUTHORIZATION_INPUT_WORLD_LOCK_KEY2',
+  'AUTHORIZATION_OPERATION_DEADLINE_MS',
+  'AUTHORIZATION_OPERATION_LOCK_TIMEOUT_MS',
+  'AUTHORIZATION_OPERATION_STATEMENT_TIMEOUT_MS',
+  'AUTHORIZATION_SCHEMA_MUTATION_CALLERS',
+  'AuthorizationInputBusyError',
+  'AuthorizationInputUpgradeRequired',
+  'REGISTERED_TAKEOVER_PREFIXES',
+  'classifyAuthorizationInputBusyCause',
+  'normalizeAuthorizationInputIdentityRead',
+  'readClassRaisingRoleIds',
+  'runAuthorizationSchemaMutation',
+  ...ENTRY_POINTS,
+]
+
+function lockRuntimeExports(source: string): string[] {
+  const tree = ts.createSourceFile(LOCK_MODULE, source, ts.ScriptTarget.Latest, true)
+  const names: string[] = []
+  for (const statement of tree.statements) {
+    if (ts.isExportDeclaration(statement)) {
+      if (statement.isTypeOnly || (statement.exportClause && ts.isNamedExports(statement.exportClause)
+        && statement.exportClause.elements.every((element) => element.isTypeOnly))) continue
+      throw new Error('unreviewed lock-module runtime re-export')
+    }
+    if (ts.isExportAssignment(statement)) throw new Error('unreviewed lock-module export assignment')
+    const modifiers = ts.canHaveModifiers(statement) ? ts.getModifiers(statement) ?? [] : []
+    if (!modifiers.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) continue
+    if (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)
+      || modifiers.some((modifier) => modifier.kind === ts.SyntaxKind.DeclareKeyword)) continue
+    if (modifiers.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)) throw new Error('unreviewed lock-module default export')
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name)) throw new Error('unreviewed lock-module export binding')
+        names.push(declaration.name.text)
+      }
+    } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name) {
+      names.push(statement.name.text)
+    } else {
+      throw new Error('unreviewed lock-module export declaration')
+    }
+  }
+  return names.sort()
+}
+/** The entry that hands `work` the connection of its transaction. Its callers are a reviewed list. */
+const DEADLINE_ENTRY = 'withAuthorizationInputDeadlineTransaction'
+const usesAnEntryPoint = (source: string): boolean => ENTRY_POINTS.some((name) => source.includes(name))
+
 function workClosureProblems(file: string, source: string): string[] {
   const problems: string[] = []
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
   const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && /^(?:with|enter)AuthorizationInputTransaction$/.test(node.expression.getText(tree))) {
+    if (ts.isCallExpression(node) && ENTRY_POINTS.includes(node.expression.getText(tree))) {
       const work = node.arguments.find((argument) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))
       if (work) {
         const identifiers = new Set<string>()
@@ -3149,7 +3240,9 @@ function workClosureProblems(file: string, source: string): string[] {
 }
 
 /** Entry options a production caller may not supply, except one reviewed transaction runner at three ports. */
-const TEST_ONLY_ENTRY_OPTIONS = ['transaction', 'afterAcquire']
+// `lateUsers` sets how the entry reads ahead the users a plan may add and how many it accepts: in
+// production the entry reads them itself and accepts the signed number.
+const TEST_ONLY_ENTRY_OPTIONS = ['transaction', 'afterAcquire', 'lateUsers']
 const ENTRY_OPTION_PORTS = [
   { file: `${SRC}/auth/admin-grant-target-ceremony.ts`, owner: 'runRoot' },
   { file: `${SRC}/auth/security-action-attempt-admission.ts`, owner: 'runOwnedAttempt.runAis' },
@@ -3665,14 +3758,19 @@ function entryOptionProblems(file: string, source: string): string[] {
   return problems
 }
 
+/** The production files, of any kind, that name the deadline entry; the lock module defines it. */
+function deadlineEntryUsers(files: readonly string[], sourceOf: (file: string) => string): string[] {
+  return files.filter((file) => file !== LOCK_MODULE && sourceOf(file).includes(DEADLINE_ENTRY))
+}
+
 function productionEntryProblems(files: readonly string[], sourceOf: (file: string) => string): string[] {
   const problems: string[] = []
   const ports = new Set<string>(ENTRY_OPTION_PORTS.map(port => port.file))
   const checked = new Set<string>()
   for (const file of files) {
-    if (!file.endsWith('.ts') || file === LOCK_MODULE) continue
+    if (!SOURCE_EXTENSIONS.has(path.extname(file)) || file === LOCK_MODULE) continue
     const source = sourceOf(file)
-    if (!ports.has(file) && !source.includes('AuthorizationInputTransaction')) continue
+    if (!ports.has(file) && !usesAnEntryPoint(source)) continue
     checked.add(file)
     problems.push(...workClosureProblems(file, source), ...entryOptionProblems(file, source))
   }
@@ -3689,7 +3787,59 @@ function productionEntryProblems(files: readonly string[], sourceOf: (file: stri
 
 describe('work closures make no external call, and production callers pass no test-only entry option', () => {
   it('no production work closure references a forbidden identifier; no production caller supplies a transaction runner or a post-acquire hook', () => {
-    expect(productionEntryProblems(productionFiles, read)).toEqual([])
+    expect(productionEntryProblems(entryGuardFiles, read)).toEqual([])
+  })
+
+  it('the entry points read here are the ones the lock module exports, and no production file names the deadline entry yet', () => {
+    expect(lockRuntimeExports(read(LOCK_MODULE))).toEqual([...LOCK_RUNTIME_EXPORTS].sort())
+    // Every exported function of the lock module that takes a `work` closure is on the list.
+    const lock = ts.createSourceFile(LOCK_MODULE, read(LOCK_MODULE), ts.ScriptTarget.Latest, true)
+    const taking = lock.statements
+      .filter((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && !!node.name && (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword))
+      .filter((node) => node.parameters.some((parameter) => parameter.name.getText(lock) === 'work' && /^AuthorizationInput(?:Owned)?Work</.test(parameter.type?.getText(lock) ?? '')))
+      .map((node) => node.name?.text ?? '')
+    expect(taking.sort()).toEqual([...ENTRY_POINTS].sort())
+    // The entry that hands out the connection of its transaction has no production caller. A caller
+    // is added to this list by name, with its own review.
+    expect(deadlineEntryUsers(entryGuardFiles, read)).toEqual([])
+  })
+
+  it('POSITIVE CONTROL — the lock export inventory detects arrows, wrappers and re-exports without treating types as runtime exports', () => {
+    const source = read(LOCK_MODULE)
+    const expected = [...LOCK_RUNTIME_EXPORTS].sort()
+    const arrow = 'export const alternateEntry = async <T>(plan: AuthorizationInputPlan, callback: AuthorizationInputOwnedWork<T>, options: AuthorizationInputDeadlineOptions) => withAuthorizationInputDeadlineTransaction(plan, callback, options)'
+    expect(lockRuntimeExports(`${source}\n${arrow}`)).toEqual([...expected, 'alternateEntry'].sort())
+    expect(lockRuntimeExports(`${source}\nexport const alternateEntry = withAuthorizationInputDeadlineTransaction`)).toEqual([...expected, 'alternateEntry'].sort())
+    expect(() => lockRuntimeExports(`${source}\nexport { withAuthorizationInputDeadlineTransaction as alternateEntry }`)).toThrow('runtime re-export')
+    expect(() => lockRuntimeExports(`${source}\nexport * from './new-entry'`)).toThrow('runtime re-export')
+    expect(lockRuntimeExports(`${source}\nexport type { Example } from './example'\nexport { type Another } from './example'\nexport default interface ShapeOnly {}\nexport declare const Ambient: number`)).toEqual(expected)
+  })
+
+  it('POSITIVE CONTROL — both real script roots participate in the deadline census and work-closure checks', () => {
+    const sites = ['packages/core-backend/scripts/config-tier-acceptance.mjs', 'scripts/attendance-ui-verify.mjs']
+    const body = 'withAuthorizationInputDeadlineTransaction(plan, async () => { await fetch("synthetic") }, { deadlineAt })'
+    const sourceOf = (file: string) => sites.includes(file) ? body : read(file)
+    expect(deadlineEntryUsers(entryGuardFiles, sourceOf).sort()).toEqual([...sites].sort())
+    expect(productionEntryProblems(entryGuardFiles, sourceOf).sort()).toEqual(sites.map((file) => `${file}: work closure references fetch`).sort())
+  })
+
+  it('POSITIVE CONTROL — a file that names the deadline entry in any way is found, and its work closure and its file are read like those of the other entries', () => {
+    const user = `${SRC}/auth/some-command.ts`
+    const files = [LOCK_MODULE, user, 'plugins/some-plugin/index.cjs']
+    const of = (source: string) => (file: string) => file === LOCK_MODULE ? read(LOCK_MODULE) : file === user ? source : ''
+    expect(deadlineEntryUsers(files, of("import { withAuthorizationInputDeadlineTransaction } from '../rbac/authorization-input-lock'\n"))).toEqual([user])
+    expect(deadlineEntryUsers(files, of("import { withAuthorizationInputDeadlineTransaction as run } from '../rbac/authorization-input-lock'\n"))).toEqual([user])
+    expect(deadlineEntryUsers(files, of("import * as lock from '../rbac/authorization-input-lock'\nexport const run = lock.withAuthorizationInputDeadlineTransaction\n"))).toEqual([user])
+    expect(deadlineEntryUsers(files, of("import { withAuthorizationInputTransaction } from '../rbac/authorization-input-lock'\n"))).toEqual([])
+    expect(deadlineEntryUsers(files, () => 'const { withAuthorizationInputDeadlineTransaction } = require("./lock")')).toEqual([user, 'plugins/some-plugin/index.cjs'])
+    // The work closure of the deadline entry is held to the same list.
+    expect(workClosureProblems('x.ts', 'withAuthorizationInputDeadlineTransaction(plan, async (tx, owned) => { await fetch(url); return 1 }, { deadlineAt })')).toEqual(['x.ts: work closure references fetch'])
+    expect(workClosureProblems('x.ts', 'withAuthorizationInputDeadlineTransaction(plan, async (tx, owned) => { await new Promise((r) => setTimeout(r, 10)) }, { deadlineAt })')).toHaveLength(1)
+    expect(workClosureProblems('x.ts', "withAuthorizationInputDeadlineTransaction(plan, async (tx, owned) => tx.query('SELECT 1'), { deadlineAt })")).toEqual([])
+    // A production file whose only entry is the deadline entry is among the files that are read.
+    const calling = "import { withAuthorizationInputDeadlineTransaction } from '../rbac/authorization-input-lock'\nexport const run = (plan: never, deadlineAt: number) => withAuthorizationInputDeadlineTransaction(plan, async (tx) => { await fetch('u'); return tx }, { deadlineAt })\n"
+    expect(calling.includes('AuthorizationInputTransaction')).toBe(false)
+    expect(productionEntryProblems([...productionFiles, user], (file) => file === user ? calling : read(file))).toEqual([`${user}: work closure references fetch`])
   })
 
   it('the forbidden pull-source names are the ones the organisation lock module exports, and every function the write gate exports is forbidden', () => {
@@ -3725,6 +3875,7 @@ describe('work closures make no external call, and production callers pass no te
   it('POSITIVE CONTROL — a transaction runner, a post-acquire hook, a spread or a non-literal options argument is a problem; a budget is not', () => {
     expect(entryOptionProblems('x.ts', 'withAuthorizationInputTransaction(plan, work, { transaction: runner })')).toHaveLength(1)
     expect(entryOptionProblems('x.ts', 'withAuthorizationInputTransaction(plan, work, { afterAcquire: hook })')).toHaveLength(1)
+    expect(entryOptionProblems('x.ts', 'withAuthorizationInputTransaction(plan, work, { lateUsers: { limit: 100 } })')).toEqual(['x.ts:1: entry option lateUsers is reserved for tests'])
     expect(entryOptionProblems('x.ts', 'withAuthorizationInputTransaction(plan, work, { ...options })')).toHaveLength(1)
     expect(entryOptionProblems('x.ts', 'withAuthorizationInputTransaction(plan, work, options)')).toHaveLength(1)
     expect(entryOptionProblems('x.ts', 'withAuthorizationInputTransaction(plan, work, { exclusive: { attempts: 3 } })')).toEqual([])

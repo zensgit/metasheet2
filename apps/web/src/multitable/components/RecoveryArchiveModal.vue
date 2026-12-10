@@ -183,6 +183,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RefreshRight } from '@element-plus/icons-vue'
 import ManualArchiveCapture from './ManualArchiveCapture.vue'
 import { formatBusinessTimestamp } from '../utils/business-timezone'
+import { describeGatewayInterference, isGatewayInterferenceError } from '../../utils/networkErrors'
 
 import type {
   RecoveryArchiveCatalogEntry,
@@ -365,6 +366,10 @@ function formatTime(value: string): string {
 }
 
 function messageFor(error: unknown): string {
+  // #6867: a network security device replaced the server's answer (e.g. a typed 503 became a
+  // NUL-padded HTML 500). Keep this modal's own failure sentence and add the interception notice
+  // with local time and request id, instead of a bare "request failed".
+  if (isGatewayInterferenceError(error)) return `${l('requestFailed')} ${describeGatewayInterference(error, props.isZh)}`
   const status = typeof error === 'object' && error !== null ? (error as { status?: unknown }).status : undefined
   const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
   if (status === 401) return l('unauthenticated')

@@ -2,7 +2,8 @@
  * D7 support — read models and restore execution for admin evidence UI.
  */
 
-import { query, transaction } from '../db/pg'
+import { transaction } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
 import { invalidateUserPerms } from '../rbac/service'
 import {
@@ -13,7 +14,7 @@ import {
   evaluateDeprovisionRestoreEligibility,
   type RestoreEffectView,
 } from './deprovision-restore'
-import { lockUsersForAccessGraphWrite } from './access-graph-mutex'
+import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite } from './access-graph-mutex'
 import { effectGrantProvider } from './login-grant-registry'
 import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
 
@@ -240,6 +241,21 @@ type RestoreEffectRow = {
   status: string
 }
 
+/**
+ * The account an event belongs to, read before the transaction that works on the event so that the
+ * account can be declared as the first lock of that transaction. The owner of an event never
+ * changes. Empty when there is no such event.
+ */
+async function readDeprovisionEventOwner(eventId: string): Promise<string> {
+  const result = await query<{ local_user_id: string | null }>(
+    `SELECT local_user_id
+       FROM directory_deprovision_events
+      WHERE id = $1::uuid`,
+    [eventId],
+  )
+  return String(result.rows[0]?.local_user_id ?? '')
+}
+
 function restoreError(code: string, message: string): Error {
   const error = new Error(message)
   ;(error as Error & { code?: string }).code = code
@@ -323,7 +339,10 @@ export async function compensateSupersededDenyGrant(options: {
   // mutex — a marker 40001 (recovery lease held) re-raises as the named retryable
   // RecoveryConflictError; every other error (COMPENSATION_* / DRIFT_CONFLICT / 55P03 →
   // COMPENSATION_SOURCE_BUSY included) rethrows unchanged.
+  const declaredOwner = await readDeprovisionEventOwner(options.eventId)
   const compensated = await translateRecoveryConflict(() => transaction(async (client) => {
+    // The account is declared before any other lock of the transaction.
+    if (declaredOwner) await declareUsersForAccessGraphWrite(client, [declaredOwner])
     const ownerResult = await client.query(
       `SELECT local_user_id
          FROM directory_deprovision_events
@@ -333,6 +352,11 @@ export async function compensateSupersededDenyGrant(options: {
     const eventOwner = String(ownerResult.rows[0]?.local_user_id ?? '')
     if (!eventOwner) {
       throw restoreError('EVENT_NOT_FOUND', 'Deprovision event not found')
+    }
+    // The owner was read before the transaction to be declared. An event that appeared in between
+    // has an owner that is not declared: nothing is locked for it and the request is made again.
+    if (eventOwner !== declaredOwner) {
+      throw restoreError('DRIFT_CONFLICT', 'Deprovision event changed; retry')
     }
 
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [eventOwner])
@@ -636,10 +660,13 @@ export async function restoreDeprovisionEvent(options: {
 
   // O2-S2: writes users under the access-graph mutex — marker 40001 → named retryable
   // RecoveryConflictError; every other error rethrows unchanged.
+  const declaredOwner = await readDeprovisionEventOwner(options.eventId)
   const restored = await translateRecoveryConflict(() => transaction(async (client) => {
     // Event identity is DB-immutable. Read only the owner first so the canonical
     // users-row mutex remains the first blocking lock shared with every other
     // access-graph writer.
+    // The account is declared before any other lock of the transaction.
+    if (declaredOwner) await declareUsersForAccessGraphWrite(client, [declaredOwner])
     const ownerResult = await client.query(
       `SELECT local_user_id
          FROM directory_deprovision_events
@@ -649,6 +676,11 @@ export async function restoreDeprovisionEvent(options: {
     const eventOwner = String(ownerResult.rows[0]?.local_user_id ?? '')
     if (!eventOwner) {
       throw restoreError('EVENT_NOT_FOUND', 'Deprovision event not found')
+    }
+    // The owner was read before the transaction to be declared. An event that appeared in between
+    // has an owner that is not declared: nothing is locked for it and the request is made again.
+    if (eventOwner !== declaredOwner) {
+      throw restoreError('DRIFT_CONFLICT', 'Deprovision event changed; retry')
     }
 
     // D21 (Y5a): the owner's subject authorization version row BEFORE the users-row lock (an

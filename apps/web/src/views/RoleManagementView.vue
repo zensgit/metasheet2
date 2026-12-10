@@ -14,8 +14,8 @@
       </div>
     </header>
 
-    <p v-if="status" class="admin-page__status" :class="{ 'admin-page__status--error': statusTone === 'error' }">
-      {{ status }}
+    <p v-if="status.message" class="admin-page__status" :class="{ 'admin-page__status--error': status.tone === 'error' }">
+      {{ status.message }}
     </p>
 
     <div v-if="leavePromptOpen" class="admin-page__leave-shield" data-role-leave-shield>
@@ -163,6 +163,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { matchedRouteKey, onBeforeRouteLeave, routeLocationKey } from 'vue-router'
+import { adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
 import { apiFetch } from '../utils/api'
 import { presentPermission, presentRoleTitle, roleNameForSave } from './builtinCatalogPresentation'
 import RoleMembersPanel from './RoleMembersPanel.vue'
@@ -216,8 +217,12 @@ type LoadedRoleBaseline = {
 
 const loading = ref(false)
 const busy = ref(false)
-const status = ref('')
-const statusTone = ref<'info' | 'error'>('info')
+type PageStatus = {
+  message: string
+  tone: 'info' | 'error'
+  pendingDeleteReadback?: true
+}
+const status = ref<PageStatus>({ message: '', tone: 'info' })
 const roles = ref<RoleCatalogItem[]>([])
 const permissions = ref<PermissionCatalogItem[]>([])
 const selectedRoleId = ref('')
@@ -434,19 +439,26 @@ const ROLE_WRITE_ERROR_COPY: Record<string, { zh: string; en: string }> = {
   },
 }
 
-function roleWriteErrorMessage(error: unknown, fallback: string): string {
+function roleWriteErrorMessage(error: unknown, fallback: string, status?: number): string {
   const record = (error ?? {}) as Record<string, unknown>
   const code = String(record.code || '')
   if (code === 'PERMISSION_ESCALATION_FORBIDDEN' || code === 'PROTECTED_ROLE_FORBIDDEN') {
     return '此操作要求账号当前持有平台管理员角色。请联系平台管理员处理。'
   }
   const copy = ROLE_WRITE_ERROR_COPY[code]
-  return copy ? copy.zh : String(record.message || fallback)
+  if (copy) return copy.zh
+  const shared = adminAccessRefusalMessage(record)
+  if (shared) return shared
+  // HTTP status comes from the fetch Response at the save and delete call sites.
+  // A 5xx without a known code does not prove the write failed.
+  if (typeof status === 'number' && status >= 500) {
+    return adminAccessRefusalMessage({ code: 'USER_ACCESS_OUTCOME_UNKNOWN' }) || fallback
+  }
+  return String(record.message || fallback)
 }
 
 function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
-  status.value = message
-  statusTone.value = tone
+  status.value = { message, tone }
 }
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
@@ -577,7 +589,9 @@ async function requestRefresh(): Promise<void> {
       return
     }
     const currentId = selectedRoleId.value
+    const retryDeleteReadback = status.value.pendingDeleteReadback
     const reloaded = await loadCatalog()
+    if (retryDeleteReadback) showDeleteResult(reloaded)
     if (!reloaded) return
     applyRole(currentId ? roles.value.find((role) => role.id === currentId) || null : null)
   } finally {
@@ -727,7 +741,7 @@ async function saveRole(options?: { keepDraftOnReadbackFailure?: boolean }): Pro
       return false
     }
     if (!response.ok || body.ok !== true) {
-      throw new Error(roleWriteErrorMessage(body.error, '保存角色失败'))
+      throw new Error(roleWriteErrorMessage(body.error, '保存角色失败', response.status))
     }
 
     const acknowledgedId = String((body.data as Record<string, unknown> | undefined)?.id || payload.id)
@@ -773,6 +787,18 @@ async function saveRole(options?: { keepDraftOnReadbackFailure?: boolean }): Pro
   }
 }
 
+function showDeleteResult(catalogReloaded: boolean): void {
+  if (catalogReloaded) {
+    setStatus('角色已删除')
+    return
+  }
+  status.value = {
+    message: '角色已删除，但角色目录未能刷新。请点击“刷新”重新加载目录。',
+    tone: 'error',
+    pendingDeleteReadback: true,
+  }
+}
+
 async function deleteRole(): Promise<void> {
   if (!isEditing.value || transitionBusy()) return
   if (!window.confirm(`确认删除角色 ${draftRoleName.value || draftRoleId.value}？`)) return
@@ -788,12 +814,12 @@ async function deleteRole(): Promise<void> {
     })
     const body = await readJson(response)
     if (!response.ok || body.ok !== true) {
-      throw new Error(roleWriteErrorMessage(body.error, '删除角色失败'))
+      throw new Error(roleWriteErrorMessage(body.error, '删除角色失败', response.status))
     }
 
     resetForm()
-    await loadCatalog()
-    setStatus('角色已删除')
+    roles.value = roles.value.filter((role) => role.id !== editingId)
+    showDeleteResult(await loadCatalog())
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '删除角色失败', 'error')
   } finally {

@@ -67,6 +67,8 @@ import { buildXlsxBuffer, type XlsxModule } from './multitable/xlsx-service'
 // header onto that field when the token carried no claim), and the plugin's first value-bearing
 // tenant-scoped read must not be built on a caller-supplied string.
 import { createTenantPrincipalDirectoryBoundaryV1 } from './services/tenant-principal-directory-boundary'
+import { createStockPreparationProjectWriterActivity } from './services/stock-preparation-project-writer-activity'
+import { authorizeStockPreparationProjectDeleteWithin } from './services/stock-preparation-project-delete-authority'
 // 备料按部门列写权限: the per-column WRITE-scope port, injected into plugin-integration-core ONLY,
 // same per-plugin-injected-service shape as GovernedAiService above. It writes `field_permissions`
 // — the ONE table the grid's write gate reads — and is structurally write-only (it cannot hide a
@@ -377,6 +379,7 @@ import {
 import { authenticate as authenticateElearningApp } from './middleware/auth'
 import { methodOverrideMiddleware } from './middleware/method-override'
 import { methodProbeRouter } from './routes/method-probe'
+import { applyRequestId, resolveRequestId, withApiJsonNotFound } from './middleware/request-id'
 import {
   isElearningAssignmentSurfaceEnabled,
   isElearningAnalyticsSurfaceEnabled,
@@ -421,6 +424,7 @@ import { viewsRouter } from './routes/views'
 import { initAdminRoutes } from './routes/admin-routes'
 import { adminUsersRouter } from './routes/admin-users'
 import { adminRoleMembersRouter } from './routes/admin-role-members'
+import { ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware, orgProfileRouter } from './routes/org-profile'
 import { adminDirectoryRouter } from './routes/admin-directory'
 import { adminDirectoryLocalRouter } from './routes/admin-directory-local'
 import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory-department-bindings'
@@ -433,6 +437,7 @@ import { adminNotificationVerificationsRouter } from './routes/admin-notificatio
 import './services/notification-adapter-bootstrap'
 import { meNotificationPreferencesRouter } from './routes/me-notification-preferences'
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
+import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
 import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
@@ -494,6 +499,8 @@ import { createYidaOwnerRuntime, type YidaOwnerRuntimeDependencies } from './int
 import type { TransactionalQueryable } from './multitable/pg-transaction-guard'
 import { createYidaInitializationRuntime } from './integration/yida-initialization-runtime'
 import { createYidaConnectionTestRuntime } from './integration/yida-connection-test-runtime'
+import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from './integration/yida-saved-connection-runtime'
+import { createYidaSetupDraftRuntime } from './integration/yida-setup-draft-runtime'
 import { createYidaReconciliationRuntime } from './integration/yida-reconciliation-runtime'
 import { createYidaSheetSourceHostDependencies } from './integration/yida-sheet-source-host'
 import { createYidaSourceBindingReauthorizer } from './integration/yida-source-reauthorization-host'
@@ -680,6 +687,8 @@ export class MetaSheetServer {
   private automationServiceReady = false
   private apiGateway?: APIGateway
   private yjsCleanupTimer?: NodeJS.Timeout
+  /** The orderly stop of the realtime record documents; set where they are started. */
+  private stopYjsDocuments?: () => Promise<'done' | 'out-of-time' | 'failed'>
   private realtimeProtection?: import('./realtime-authz/production').ProductionRealtimeProtection
   private yjsSyncMetricsSource?: { getMetrics(): { activeDocCount: number; docIds: string[] } }
   private yjsBridgeMetricsSource?: { getMetrics(): { pendingWriteCount: number; observedDocCount: number; flushSuccessCount: number; flushFailureCount: number } }
@@ -705,6 +714,9 @@ export class MetaSheetServer {
     reauthorizeSourceBinding: createYidaSourceBindingReauthorizer(),
     warn: yidaOwnerRuntimeWarn,
   })
+  // Issue #7066: reads one tenant's active saved connection inside the caller's already authorized transaction.
+  // The decrypted material goes to the connection-test and initialization runtimes only, never to a reply.
+  private yidaSavedConnectionResolver = createYidaSavedConnectionResolver(this.pluginRuntimeSecurityService)
   // Local initialization is an independent authority, not the send switch or
   // an existing target owner check. The immutable server anchor and live ACL
   // are enforced by this host runtime before any private plugin writer.
@@ -712,6 +724,10 @@ export class MetaSheetServer {
     database: { transaction: yidaOwnerTransaction },
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
+    hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
+    // Issue #7066: the connectionId form of initialize/register; its own default-OFF switch (exact 'true').
+    readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    resolveSavedConnection: this.yidaSavedConnectionResolver,
   })
   // Owner-run token-only 测试连接 before initialization: its own default-OFF switch, never the send
   // switch. Anchor owner + live integration admin are re-proved per call; nothing is persisted.
@@ -719,6 +735,27 @@ export class MetaSheetServer {
     database: { transaction: yidaOwnerTransaction },
     fetch: globalThis.fetch.bind(globalThis),
     readEnablement: () => process.env.INTEGRATION_YIDA_CONNECTION_TEST_ENABLED,
+    // ADR addendum 2026-11-23: the one form-definition read inside the same test click; its own default-OFF switch.
+    readFormFieldsEnablement: () => process.env.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED,
+    // Issue #7066: mode 'saved' (test one more form of an application with a saved connection); its own switch.
+    readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    resolveSavedConnection: this.yidaSavedConnectionResolver,
+  })
+  // Issue #7066: named application connections. Local table only, no network, no send authority; the material is
+  // encrypted with the host security service and every reply carries the id and masked hints only. Own default-OFF
+  // switch (exact 'true'). Saving or replacing needs this owner's just-passed candidate test with a form read.
+  private yidaSavedConnectionRuntime = createYidaSavedConnectionRuntime({
+    database: { transaction: yidaOwnerTransaction },
+    security: this.pluginRuntimeSecurityService,
+    readEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    hasVerifiedConnection: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedConnection(actor, input),
+  })
+  // Issue #7066 (refresh and continue): the setup panel's unfinished, credential-free inputs per admin and target form,
+  // encrypted by the host security service. No network, no send authority, never a slot. Own default-OFF switch (exact 'true').
+  private yidaSetupDraftRuntime = createYidaSetupDraftRuntime({
+    database: { transaction: yidaOwnerTransaction },
+    security: this.pluginRuntimeSecurityService,
+    readEnablement: () => process.env.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED,
   })
   // R-71 ⑦.5 cut-over reconciliation: read-only paginated search + local insert-only evidence. Its own
   // default-OFF switch (exact 'true'), never the send switch; anchor owner + live admin re-proved per call.
@@ -774,7 +811,9 @@ export class MetaSheetServer {
     this.injector = createContainer({ pluginDirs: options.pluginDirs })
     
     this.app = express()
-    this.httpServer = createServer(this.app)
+    // Unmatched `/api/**` routes answer the JSON error contract instead of Express's HTML 404
+    // (middleware/request-id.ts explains why this is the `done` callback and not a terminal route).
+    this.httpServer = createServer(withApiJsonNotFound(this.app))
     this.clientConnectionShutdown = createClientConnectionShutdown()
     this.eventBus = new EventEmitter()
     this.logger = new Logger('MetaSheetServer')
@@ -1926,7 +1965,7 @@ export class MetaSheetServer {
     // "the server honoured my override" from "a hop stripped the header and a same-path POST twin
     // ran instead". Same-origin fetches could read it regardless; cross-origin ones cannot.
     this.app.use(cors({
-      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After'],
+      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID'],
     }))
 
     // Once the stop has begun, a request that arrives on a connection kept open is answered 503
@@ -1941,10 +1980,15 @@ export class MetaSheetServer {
     })
 
     // 请求上下文（requestId + trace bridge）
-    this.app.use((req, _res, next) => {
-      const requestId = isYidaOwnerHttpObservationPath(req.path)
-        ? (req.correlationId ?? crypto.randomUUID())
-        : (req.headers['x-request-id'] as string) || crypto.randomUUID()
+    // The client-supplied `x-request-id` is validated before it is logged or echoed; the id is
+    // returned as `X-Request-ID` on every response so the web client can tell this server's error
+    // pages from a gateway-rewritten one (middleware/request-id.ts, #6867).
+    this.app.use((req, res, next) => {
+      if (isYidaOwnerHttpObservationPath(req.path)) {
+        setLogContext({ requestId: req.correlationId ?? crypto.randomUUID() })
+        return next()
+      }
+      const requestId = applyRequestId(req, res, resolveRequestId(req.headers['x-request-id']))
       setLogContext({ requestId })
       next()
     })
@@ -2021,6 +2065,8 @@ export class MetaSheetServer {
     // Private owner responses, including parser/JWT refusals, must not be cached.
     this.app.use(YIDA_OWNER_HTTP_PREFIX, yidaOwnerNoStoreMiddleware, yidaOwnerJsonOnlyMiddleware,
       express.json({ limit: '2mb', strict: true }))
+    // Enterprise profile responses too (routes/org-profile.ts).
+    this.app.use(ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware)
     this.app.use(express.json({ limit: '10mb' }))
     this.app.use(express.urlencoded({ extended: true }))
 
@@ -2267,7 +2313,10 @@ export class MetaSheetServer {
     // in the startup sequence than route mounting happens.
     this.app.use('/api/multitable', createAutomationRoutes(() => this.automationService))
     this.app.use(YIDA_OWNER_HTTP_PREFIX, createIntegrationYidaOwnerRouter(this.yidaOwnerRuntime, this.yidaInitializationRuntime,
-      this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(), this.yidaReconciliationRuntime))
+      this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(), this.yidaReconciliationRuntime,
+      // Issue #7066: the saved-connection port (without it the /connections paths and the connectionId bodies stay off even
+      // with the switch ON) and the setup-draft port.
+      this.yidaSavedConnectionRuntime, this.yidaSetupDraftRuntime))
     this.app.use(YIDA_OWNER_HTTP_PREFIX, yidaOwnerParseErrorHandler)
     // AI routes — internal/not-in-OpenAPI, per-route guards; platform JWT
     // comes from the global /api/** middleware above:
@@ -2351,6 +2400,8 @@ export class MetaSheetServer {
     }))
     this.app.use(adminUsersRouter())
     this.app.use(adminRoleMembersRouter())
+    // Enterprise profile: the caller's own organizations (read) and the session organization (administrator edit).
+    this.app.use(orgProfileRouter())
     // Transfer MVP T1 — mounted BEFORE the broader /api/admin/directory router so the more
     // specific path wins outright; same `ensurePlatformAdmin` RBAC gate.
     this.app.use('/api/admin/directory/org-transfers', adminDirectoryOrgTransfersRouter())
@@ -3692,6 +3743,12 @@ export class MetaSheetServer {
         stockPreparationXlsxExport: manifest.name === 'plugin-integration-core'
           ? { buildWorkbookBuffer: buildStockPreparationExportWorkbookBuffer }
           : undefined,
+        stockPreparationProjectWriterActivity: manifest.name === 'plugin-integration-core'
+          ? createStockPreparationProjectWriterActivity(() => poolManager.getStockPreparationActivityPool().getInternalPool())
+          : undefined,
+        stockPreparationProjectDeleteAuthority: manifest.name === 'plugin-integration-core'
+          ? authorizeStockPreparationProjectDeleteWithin
+          : undefined,
         // 一线看得见自己工厂的项目: the tenant PRINCIPAL DIRECTORY for plugin-integration-core ONLY.
         // The plugin's first tenant-scoped VALUE-BEARING read (the operator project directory, which
         // carries the caller's own project numbers and names) must not accept `req.user.tenantId` as
@@ -4033,10 +4090,11 @@ export class MetaSheetServer {
    * right after the listener closed, in the same synchronous step; the server is read at this time
    * because tests replace it. Without a precondition the transports are closed at once.
    */
-  private closeClientConnectionsForShutdown(): ClientConnectionStop {
+  private closeClientConnectionsForShutdown(yjsDocumentsStopping?: Promise<unknown>): ClientConnectionStop {
     return this.clientConnectionShutdown.begin({
       httpServer: this.httpServer,
       closeTransports: () => this.closeRealtimeTransportsForShutdown(),
+      precondition: yjsDocumentsStopping,
     })
   }
 
@@ -4059,6 +4117,17 @@ export class MetaSheetServer {
   private async stopOnce(signal: string): Promise<void> {
     // Latch/abort synchronously, then await below before DB teardown. PluginLoader
     // unloadAll does not await its hooks and is not an adequate draining barrier.
+    // The realtime record documents stop in the first stretch, next to the other drains and not
+    // behind them: nothing more is taken in from this statement on, and the documents that can be
+    // given up are given up while the pools are open. It has a limit of its own, shorter than the
+    // barrier below that waits for it.
+    const yjsDocumentsStopping = this.stopYjsDocuments?.()
+    const yjsDocumentsStop = this.observeShutdownTask(
+      (yjsDocumentsStopping ?? Promise.resolve('done' as const)).then((outcome) => {
+        if (outcome !== 'done') this.logger.warn(`Realtime record documents did not stop in order (${outcome}); what was not given up is taken over by the next process`)
+      }),
+    )
+    this.stopYjsDocuments = undefined
     const yidaOwnerDrain = this.observeShutdownTask(this.yidaOwnerRuntime.stop())
     const yidaInitializationDrain = this.observeShutdownTask(this.yidaInitializationRuntime.stop())
     const yidaConnectionTestDrain = this.observeShutdownTask(this.yidaConnectionTestRuntime.stop())
@@ -4069,9 +4138,9 @@ export class MetaSheetServer {
     // completion listeners remain attached, so a terminal event emitted by already-admitted work is not lost.
     const approvalProducerDrains: Array<Promise<unknown>> = []
     approvalProducerDrains.push(this.observeShutdownTask(this.closeHttpServerForShutdown()))
-    // Right after the listener closed: the client connections still open are ended, so they cannot
-    // hold the producer barrier. Its timers are cleared on every exit below.
-    const clientConnections = this.closeClientConnectionsForShutdown()
+    // Right after the listener closed: fence new requests, then end the remaining client connections
+    // once the documents have drained, within the connection cap. Clear timers on every exit.
+    const clientConnections = this.closeClientConnectionsForShutdown(yjsDocumentsStopping)
     approvalProducerDrains.push(this.observeShutdownTask(stopApprovalSlaScheduler()))
     if (this.automationService) {
       approvalProducerDrains.push(this.observeShutdownTask(this.automationService.stopProducerAdmissions()))
@@ -4153,7 +4222,7 @@ export class MetaSheetServer {
       this.logger.warn('APPROVAL_COMPLETION_SHUTDOWN_BARRIER_FAILED')
     }
 
-    const shutdownTasks: Promise<void>[] = [yidaOwnerDrain, yidaInitializationDrain, yidaConnectionTestDrain, yidaReconciliationDrain]
+    const shutdownTasks: Promise<void>[] = [yjsDocumentsStop, yidaOwnerDrain, yidaInitializationDrain, yidaConnectionTestDrain, yidaReconciliationDrain]
     // R-69 1b-ii: integration-job continuations (port call, heartbeat, Tx B) ride the FINAL barrier (T12).
     shutdownTasks.push(this.observeShutdownTask(this.drainIntegrationJobsForShutdown()))
 
@@ -4691,6 +4760,8 @@ export class MetaSheetServer {
         }
       })
 
+    // COMPOSITION ROOT of batch runs: first-stage limit approved by the owner on December 9.
+    configureUserAccessBatchCapacity(3000)
     try {
       await startDirectorySyncScheduler()
       this.logger.info('Directory sync scheduler initialized')
@@ -5193,42 +5264,48 @@ export class MetaSheetServer {
       this.logger.info('Yjs collaborative editing disabled (ENABLE_YJS_COLLAB != true)')
     }
     if (yjsEnabled) try {
-      const { YjsPersistenceAdapter } = await import('./collab/yjs-persistence-adapter')
+      const { PostgresYjsDocumentStore } = await import('./collab/yjs-document-store')
       const { YjsSyncService } = await import('./collab/yjs-sync-service')
       const { YjsWebSocketAdapter } = await import('./collab/yjs-websocket-adapter')
-      const { YjsRecordBridge } = await import('./collab/yjs-record-bridge')
-      const { createYjsInvalidator, createFieldSchemaRefusalHandler, createAuthorizationRefusalHandler, composeRefusalHandlers } = await import('./collab/yjs-invalidation')
+      const { YjsRecordBridge, YjsRecordGoneError } = await import('./collab/yjs-record-bridge')
+      const { createYjsInvalidator, createUnsuccessfulWriteHandler } = await import('./collab/yjs-invalidation')
       const { canReadEveryYjsFieldForUser } = await import('./collab/yjs-field-read-access')
+      const { isRealtimeEditingOfferedForRecord } = await import('./collab/yjs-sheet-offer')
+      const { YJS_CATCH_UP_ENABLED, createYjsCatchUp } = await import('./collab/yjs-catch-up')
+      const { setMergeableWriteProbe } = await import('./multitable/mergeable-write-probe')
       const { fieldPermissionsOfWriters } = await import('./collab/yjs-contribution-writers')
       const { RecordWriteService } = await import('./multitable/record-write-service')
       const { loadSheetMemberUserIdSet, loadFieldPermissionScopeMap } = await import('./multitable/permission-service')
       const { createYjsInvalidationPostCommitHook } = await import('./multitable/post-commit-hooks')
-      const { db: kyselyDbYjs } = await import('./db/db')
       const collabIO = this.injector.get(ICollabService).getIO()
-      if (collabIO) {
-        const yjsPersistence = new YjsPersistenceAdapter(kyselyDbYjs)
-        // Seed fresh Y.Docs from meta_records so the first opener of an
-        // existing cell sees its current value, not an empty textbox.
-        // See yjs-sync-service.ts for the seeding rule (strings only).
-        const yjsPoolRef = poolManager.get()
-        const yjsRecordSeeder = async (recordId: string) => {
-          try {
-            const result = await yjsPoolRef.query(
-              'SELECT data FROM meta_records WHERE id = $1',
-              [recordId],
-            )
-            const row = (result.rows as Array<{ data: unknown } | undefined>)[0]
-            if (!row) return null
-            if (row.data && typeof row.data === 'object' && !Array.isArray(row.data)) {
-              return row.data as Record<string, unknown>
-            }
-            return null
-          } catch (err) {
-            console.error(`[yjs] recordSeeder query failed for ${recordId}:`, err)
-            return null
-          }
-        }
-        const yjsSyncService = new YjsSyncService(yjsPersistence, yjsRecordSeeder)
+      // The pool, its time limits and the heartbeat timing have no defaults: with any of them missing
+      // or inconsistent, realtime documents are not started.
+      const { guardStorePool, readYjsStoreConfig, yjsStoreClientLimitProblems, yjsStorePoolOptions } = await import('./collab/yjs-store-config')
+      const yjsStoreConfig = readYjsStoreConfig(process.env)
+      // When the database cannot be reached, a statement of the store ends only at the limits on
+      // the side of the client. Without them realtime documents are not started either.
+      const yjsClientLimitProblems = yjsStoreClientLimitProblems(poolManager.get().getInternalPool().options)
+      if (yjsStoreConfig.ok === false) {
+        this.logger.error(`Yjs collaborative editing is NOT started, its store settings are incomplete: ${String(yjsStoreConfig.problems)}`)
+      } else if (yjsClientLimitProblems.length > 0) {
+        this.logger.error(`Yjs collaborative editing is NOT started, a statement of its store could wait without end: ${String(yjsClientLimitProblems)}`)
+      } else if (collabIO) {
+        // The stored state of every record document is written through this store, under the
+        // control row of the record. A document that has no loadable stored state is built from the
+        // committed record inside the store's open (see yjs-sync-service.ts for the seeding rule).
+        // The store and the heartbeat have connections of their own, apart from the application
+        // pool: every statement of the store runs under the session limits of its pool, and the
+        // heartbeat never waits behind another statement.
+        const { Kysely: YjsKysely, PostgresDialect: YjsPostgresDialect } = await import('kysely')
+        const yjsPoolOptions = yjsStorePoolOptions(poolManager.get().getInternalPool().options, yjsStoreConfig.config)
+        const yjsStoreDb = new YjsKysely<unknown>({ dialect: new YjsPostgresDialect({ pool: guardStorePool(poolManager.createPool('yjs-store', yjsPoolOptions.store).getInternalPool(), 'store') }) })
+        const yjsHeartbeatDb = new YjsKysely<unknown>({ dialect: new YjsPostgresDialect({ pool: guardStorePool(poolManager.createPool('yjs-heartbeat', yjsPoolOptions.heartbeat).getInternalPool(), 'heartbeat') }) })
+        const yjsDocumentStore = new PostgresYjsDocumentStore(yjsStoreDb, {
+          heartbeatDb: yjsHeartbeatDb,
+          holderExpirySeconds: yjsStoreConfig.config.holderExpiryMs / 1000,
+          sessionLimits: { statementTimeoutMs: yjsStoreConfig.config.statementTimeoutMs, lockTimeoutMs: yjsStoreConfig.config.lockTimeoutMs },
+        })
+        const yjsSyncService = new YjsSyncService(yjsDocumentStore, { heartbeatIntervalMs: yjsStoreConfig.config.heartbeatIntervalMs })
         const yjsWsAdapter = new YjsWebSocketAdapter(yjsSyncService)
 
         // JWT token verifier: verify token, extract trusted userId
@@ -5249,7 +5326,7 @@ export class MetaSheetServer {
           try {
             const pool = poolManager.get()
             const recResult = await pool.query(
-              'SELECT id, sheet_id, created_by FROM meta_records WHERE id = $1',
+              'SELECT id, sheet_id, created_by, yjs_incarnation FROM meta_records WHERE id = $1',
               [recordId],
             )
             if (recResult.rows.length === 0) return null
@@ -5277,12 +5354,19 @@ export class MetaSheetServer {
               ? await canReadEveryYjsFieldForUser(pool.query.bind(pool), sheetId, userId, capabilities)
               : false
             const canWrite = canWriteRecord(capabilities, sheetScope, isAdminRole, userId, createdBy)
-            return { canRead: capabilities.canRead, canWrite, canReadAllFields }
+            return { canRead: capabilities.canRead, canWrite, canReadAllFields, recordIncarnation: recResult.rows[0].yjs_incarnation }
           } catch {
             // The facts could not be read: neither a yes nor a no. A subscription is still answered
             // as before; a write is not refused on it and not let through on it.
             return 'unknown'
           }
+        })
+
+        // Realtime editing is not offered on the sheets the system keeps for itself. Asked when a
+        // subscription is made, after the read access of the subscriber.
+        yjsWsAdapter.setOfferChecker((recordId) => {
+          const offerPool = poolManager.get()
+          return isRealtimeEditingOfferedForRecord(offerPool.query.bind(offerPool), recordId)
         })
 
         // Bridge: Y.Text changes → RecordWriteService.patchRecords()
@@ -5340,7 +5424,8 @@ export class MetaSheetServer {
                 'SELECT sheet_id FROM meta_records WHERE id = $1',
                 [recordId],
               )
-              if (recResult.rows.length === 0) return null
+              // The record is gone: a different answer from a read that failed, and both end the document.
+              if (recResult.rows.length === 0) throw new YjsRecordGoneError()
               const sheetId = String((recResult.rows[0] as any).sheet_id)
 
               // SHEET LIVENESS (soft delete). The subscribe-time auth check runs ONCE, so a session
@@ -5348,8 +5433,8 @@ export class MetaSheetServer {
               // "deleted" sheet — and those writes fire its automations. This closure runs on EVERY
               // debounced flush, so it is the point that actually stops an open session.
               //
-              // THROWN, not null-returned: `return null` is the quiet "context unavailable" path, which
-              // would make the refusal metric-invisible. This follows the FieldWritePermissionDeniedError
+              // THROWN, not null-returned: null is the answer "nothing to write", which would make the
+              // refusal metric-invisible and leave the content of this write in the document. This follows the FieldWritePermissionDeniedError
               // precedent below — rethrown past the generic catch so it reaches flushNow's failure counter.
               await assertSheetLive(pool.query.bind(pool), sheetId)
 
@@ -5466,8 +5551,11 @@ export class MetaSheetServer {
               // Same posture for a sheet deleted underneath an open session: a LOUD, coded refusal, not
               // a silent drop that would look identical to "record went away".
               if (err instanceof SheetNotLiveError) throw err
+              // Everything else is thrown on as well: a record that is gone, or facts that could not be
+              // read. Neither is "nothing to write". The content of this write is in the document and
+              // not in the record, so the write is unsuccessful and its document ends.
               console.error(`[yjs-bridge] Failed to build write input for ${recordId}:`, err)
-              return null
+              throw err
             }
           },
           { mergeWindowMs: 200, maxDelayMs: 500 },
@@ -5518,6 +5606,11 @@ export class MetaSheetServer {
         if (this.realtimeProtection) {
           yjsWsAdapter.setRealtimeProtection(this.realtimeProtection.protection, this.realtimeProtection.connections)
         }
+        yjsSyncService.setRetiredListener((recordId) => {
+          yjsBridge.cancelPending([recordId])
+          yjsBridge.unobserve(recordId)
+          yjsWsAdapter.retireSubscriptions(recordId)
+        })
         yjsWsAdapter.setBridge(yjsBridge)
         yjsWsAdapter.register(collabIO)
 
@@ -5528,16 +5621,32 @@ export class MetaSheetServer {
         // bridge write would re-materialize the stale Yjs-cached value
         // on top of the just-committed REST change.
         const yjsInvalidate = createYjsInvalidator({ bridge: yjsBridge, syncService: yjsSyncService, adapter: yjsWsAdapter })
-        // Field retype slice 3b: a realtime edit refused because its column changed type while the flush waited
-        // (409 FIELD_SCHEMA_CHANGED) is no longer dropped in silence — the record's document is invalidated, so
-        // its editors are told with the message they already handle. Inert unless the conversion flag AND the
-        // writer fence are on; every other refusal on the bridge is left as it was.
-        // A write refused for an authorization reason (a contribution that is no longer authorized, a
-        // field the writer may not write) invalidates the document generation the same way, always.
-        yjsBridge.setRefusalHandler(composeRefusalHandlers(
-          createFieldSchemaRefusalHandler(yjsInvalidate),
-          createAuthorizationRefusalHandler(yjsInvalidate),
-        ))
+        // A document the sync service ends itself (a store write that was not stored, a stale lease)
+        // goes through the same invalidation, and a record with a record write waiting or running is
+        // not judged quiet.
+        yjsSyncService.setSelfInvalidator(yjsInvalidate)
+        // A record that somebody else wrote: whether its document may take that in instead of
+        // ending. One switch; while it is off, nothing is attached and such a document ends.
+        const yjsCatchUp = createYjsCatchUp({ sync: yjsSyncService, bridge: yjsBridge, adapter: yjsWsAdapter })
+        if (YJS_CATCH_UP_ENABLED) yjsSyncService.setCatchUp(yjsCatchUp)
+        if (YJS_CATCH_UP_ENABLED) yjsBridge.setCatchUp(yjsCatchUp)
+        // Where documents catch up with their records, the writes they catch up with first make
+        // sure they run in one transaction with what they leave behind.
+        if (YJS_CATCH_UP_ENABLED) setMergeableWriteProbe(true)
+        // A change that conflicts with a value taken in from the record ends the document for everybody.
+        yjsWsAdapter.setConflictHandler((recordId) => {
+          void yjsInvalidate([recordId]).catch((error) => {
+            console.error(`[yjs] invalidation of record ${recordId} after a conflict failed:`, error)
+          })
+        })
+        yjsSyncService.setActivityProbe((recordId) => yjsBridge.hasPendingRecord(recordId))
+        yjsSyncService.setWriteProbe((recordId) => yjsBridge.hasRunningWrite(recordId))
+        // Every record write of the bridge that does not end in a written record ends its document: a
+        // refusal of the write service (validation, record lock, recovery, a changed column, a sheet that
+        // is not live), an authorization reason, an input that could not be built, a record that is gone.
+        // The content of such a write is in the document and not in the record. The editors are told
+        // with the message they already handle, and a reopened document is built from the record.
+        yjsBridge.setRefusalHandler(createUnsuccessfulWriteHandler(yjsInvalidate))
         recordWriteService.setPostCommitHooks([
           createYjsInvalidationPostCommitHook(yjsInvalidate),
         ])
@@ -5547,12 +5656,15 @@ export class MetaSheetServer {
         this.yjsSyncMetricsSource = yjsSyncService
         this.yjsBridgeMetricsSource = yjsBridge
         this.yjsSocketMetricsSource = yjsWsAdapter
-        // Periodic cleanup: orphan states + compaction check every 10 minutes
+        const { shutdownYjs } = await import('./collab/yjs-shutdown')
+        this.stopYjsDocuments = () => shutdownYjs({ adapter: yjsWsAdapter, bridge: yjsBridge, sync: yjsSyncService, transports: collabIO.engine })
+        // Periodic sweep every 10 minutes: stored document content no control row names any more, and
+        // control rows of records that are gone.
         this.yjsCleanupTimer = setInterval(async () => {
           try {
-            const orphanCount = await yjsPersistence.cleanupOrphanStates()
-            if (orphanCount > 0) {
-              this.logger.info(`[yjs-cleanup] Removed ${orphanCount} orphan Yjs state rows`)
+            const swept = await yjsDocumentStore.sweep()
+            if (swept.contentRows > 0 || swept.controlRows > 0) {
+              this.logger.info(`[yjs-cleanup] Removed ${swept.contentRows} unreachable Yjs content rows and ${swept.controlRows} control rows of records that are gone`)
             }
           } catch (err) {
             this.logger.error('[yjs-cleanup] Orphan cleanup failed', err as Error)

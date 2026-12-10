@@ -2,7 +2,7 @@ import type { Request, Response, Router } from 'express'
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
 import { auditLog } from '../audit/audit'
-import { revokeUserSessions } from '../auth/session-revocation'
+import { sessionRevocationFailedItem, sessionRevocationFailureMeta, revokeUserSessions, sessionWatermarkOutcome } from '../auth/session-revocation'
 import { assertPendingUserCannotBeActivatedViaGenericStatusApi, PENDING_ACTIVATE_BYPASS_FORBIDDEN_CODE } from '../auth/user-activation'
 import {
   countLivePlatformAdmins,
@@ -23,12 +23,15 @@ import {
   type PlannedUpdate,
 } from '../admin/user-batch-plan'
 import { createAdminBatchUserCommand } from '../admin/admin-user-batch-birth-command'
-import { query, transaction } from '../db/pg'
+import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
 import {
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
 } from '../directory/access-graph-mutex'
 import { authenticate } from '../middleware/auth'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_WRITE_DEADLINE_MS } from '../auth/user-access-lock'
 import { hasLegacyAdminClaim } from '../rbac/platform-admin'
 import {
   disableNamespaceAdmissionsWithoutRoles,
@@ -222,15 +225,19 @@ export async function handleAdminUserBatchUpdate(req: Request, res: Response, ad
     const applied: BatchItemResult[] = []
     for (const row of plan.rows) {
       if (dryRun) {
-        applied.push({
-          index: row.index,
-          ok: true,
-          email: row.email,
-          userId: row.userId,
-          code: 'DRY_RUN',
-          message: '预览，尚未写入',
-          changes: row.changes,
-        })
+        // A row planned only for its session watermark changes nothing: it previews as unchanged.
+        const watermarkOnly = row.revokeSessions === true && row.changes.length === 0 && row.roleId === undefined
+        applied.push(watermarkOnly
+          ? { index: row.index, ok: true, email: row.email, userId: row.userId, code: 'UNCHANGED', message: '没有变化', changes: [] }
+          : {
+            index: row.index,
+            ok: true,
+            email: row.email,
+            userId: row.userId,
+            code: 'DRY_RUN',
+            message: '预览，尚未写入',
+            changes: row.changes,
+          })
         continue
       }
       applied.push(await applyUpdate(adminUserId, row))
@@ -403,7 +410,19 @@ async function applyUpdate(adminUserId: string, row: PlannedUpdate): Promise<Bat
       }
     }
     const mayDropSignInAdmin = (row.roleId !== undefined && row.roleId !== PLATFORM_ADMIN_ROLE_ID) || row.isActive === false
+    // Each item of a batch has its own budget, started when the item starts.
+    const deadlineAt = Date.now() + USER_ACCESS_WRITE_DEADLINE_MS
+    if (row.revokeSessions && row.changes.length === 0 && row.roleId === undefined) {
+      // The account is already disabled and nothing else is asked for: only the watermark is written.
+      const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(row.userId, { updatedBy: adminUserId, reason: 'user-disabled', deadlineAt }))
+      if (!watermark.written) {
+        await auditItem(adminUserId, 'update', row.userId, { changes: row.changes, ...sessionRevocationFailureMeta(watermark.outcomeUnknown) })
+        return { index: row.index, email: row.email, userId: row.userId, ...sessionRevocationFailedItem({ isActive: false }, watermark.outcomeUnknown), changes: row.changes }
+      }
+      return { index: row.index, ok: true, email: row.email, userId: row.userId, code: 'UNCHANGED', message: '没有变化', changes: [] }
+    }
     await transaction(async (client) => {
+      await declareUsersForAccessGraphWrite(client, [row.userId], { deadlineAt })
       if (mayDropSignInAdmin) await lockPlatformAdminInvariant(client)
       if (row.roleId) {
         const held = await client.query('SELECT id FROM roles WHERE id = $1 FOR SHARE', [row.roleId])
@@ -474,8 +493,13 @@ async function applyUpdate(adminUserId: string, row: PlannedUpdate): Promise<Bat
       }
     })
     if (row.roleId) invalidateUserPerms(row.userId)
-    if (row.isActive === false) {
-      await revokeUserSessions(row.userId, { updatedBy: adminUserId, reason: 'user-disabled' }).catch(() => undefined)
+    if (row.revokeSessions) {
+      const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(row.userId, { updatedBy: adminUserId, reason: 'user-disabled', deadlineAt }))
+      if (!watermark.written) {
+        // The changes of the item are committed. It is not a success until the watermark is written.
+        await auditItem(adminUserId, 'update', row.userId, { changes: row.changes, ...sessionRevocationFailureMeta(watermark.outcomeUnknown) })
+        return { index: row.index, email: row.email, userId: row.userId, ...sessionRevocationFailedItem({ isActive: false }, watermark.outcomeUnknown), changes: row.changes }
+      }
     }
     await auditItem(adminUserId, 'update', row.userId, { changes: row.changes })
     return {
@@ -488,6 +512,11 @@ async function applyUpdate(adminUserId: string, row: PlannedUpdate): Promise<Bat
       changes: row.changes,
     }
   } catch (error) {
+    if (isUserAccessBusyError(error)) return { index: row.index, ok: false, email: row.email, userId: row.userId, ...userAccessBusyItem(), changes: row.changes }
+    if (error instanceof UserAccessOutcomeUnknownError) {
+      if (row.roleId) invalidateUserPerms(row.userId)
+      return { index: row.index, email: row.email, userId: row.userId, ...userAccessOutcomeUnknownItem() }
+    }
     const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code || 'UPDATE_FAILED') : 'UPDATE_FAILED'
     const message = code === 'LAST_PLATFORM_ADMIN'
       ? '至少保留一名可登录的平台管理员'
@@ -544,8 +573,19 @@ async function applyStatus(
   return summarize(results)
 }
 
+/** The item waited too long for the account before anything was written: the same item may be submitted again. */
+function userAccessBusyItem(): Pick<BatchItemResult, 'code' | 'message' | 'retryable'> {
+  return { code: USER_ACCESS_BUSY_HTTP_CODE, message: '账号正忙，请稍后重试', retryable: true }
+}
+
+function userAccessOutcomeUnknownItem() {
+  return { ok: false, code: USER_ACCESS_OUTCOME_UNKNOWN_CODE, message: USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, retryable: false }
+}
+
 async function setActive(adminUserId: string, userId: string, isActive: boolean, index = 0): Promise<BatchItemResult> {
+  const deadlineAt = Date.now() + USER_ACCESS_WRITE_DEADLINE_MS
   const updated = await transaction(async (client) => {
+    await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
     if (!isActive) await lockPlatformAdminInvariant(client)
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [userId])
     const lockedUser = lockedUsers.get(userId)
@@ -574,9 +614,19 @@ async function setActive(adminUserId: string, userId: string, isActive: boolean,
       })
     }
     return { email: lockedUser.email }
+  }).catch((error: unknown) => {
+    if (isUserAccessBusyError(error)) return { busy: true as const }
+    if (error instanceof UserAccessOutcomeUnknownError) return { outcomeUnknown: true as const }
+    throw error
   })
   if (!updated) {
     return { index, ok: false, email: null, userId, code: 'USER_NOT_FOUND', message: '找不到该用户' }
+  }
+  if ('busy' in updated) {
+    return { index, ok: false, email: null, userId, ...userAccessBusyItem() }
+  }
+  if ('outcomeUnknown' in updated) {
+    return { index, email: null, userId, ...userAccessOutcomeUnknownItem() }
   }
   if ('recycled' in updated) {
     return { index, ok: false, email: null, userId, code: 'USER_IN_RECYCLE_BIN', message: '该用户在回收站中，请先恢复' }
@@ -588,10 +638,11 @@ async function setActive(adminUserId: string, userId: string, isActive: boolean,
     return { index, ok: false, email: updated.email, userId, code: 'LAST_PLATFORM_ADMIN', message: '至少保留一名可登录的平台管理员' }
   }
   if (!isActive) {
-    try {
-      await revokeUserSessions(userId, { updatedBy: adminUserId, reason: 'user-disabled' })
-    } catch {
-      // The account is already disabled. Session revoke is best-effort here.
+    const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(userId, { updatedBy: adminUserId, reason: 'user-disabled', deadlineAt }))
+    if (!watermark.written) {
+      // The account is disabled. The item is not a success until the watermark is written.
+      await auditItem(adminUserId, 'update', userId, { after: { is_active: isActive }, ...sessionRevocationFailureMeta(watermark.outcomeUnknown) })
+      return { index, email: updated.email, userId, ...sessionRevocationFailedItem({ isActive: false }, watermark.outcomeUnknown) }
     }
   }
   await auditItem(adminUserId, 'update', userId, { after: { is_active: isActive } })

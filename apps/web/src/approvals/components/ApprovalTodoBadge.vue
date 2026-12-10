@@ -338,17 +338,20 @@ defineExpose({ refresh })
 </script>
 
 <style scoped>
+/* Compact and tabular (2026-12-05 top-bar refresh): 16px tall, 11px figures of equal width, so a
+   changing count does not make the entry next to it shift sideways. */
 .approval-todo-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 5px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--el-color-danger);
   color: var(--el-color-white);
-  font-size: 12px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
   font-weight: 600;
 }

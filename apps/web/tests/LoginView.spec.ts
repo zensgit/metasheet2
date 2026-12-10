@@ -441,14 +441,22 @@ describe('LoginView', () => {
       return container!.querySelector('.login-hint')?.textContent
     }
 
+    it('#7073 stays silent when no login variable is configured: no hint, no button, password login only', async () => {
+      const switcher = await mountWithProbe({
+        unavailableReason: 'missing_client_id',
+        missingEnv: ['DINGTALK_CLIENT_ID|DINGTALK_APP_KEY', 'DINGTALK_CLIENT_SECRET|DINGTALK_APP_SECRET', 'DINGTALK_REDIRECT_URI'],
+      })
+      for (const locale of ['en', 'zh-CN'] as const) {
+        expect(await hintIn(switcher, locale)).toBeUndefined()
+        expect(container!.textContent).not.toContain('DINGTALK_')
+      }
+      expect(container!.querySelector('.login-dingtalk')).toBeNull()
+      expect(container!.querySelector('input[type="password"]')).not.toBeNull()
+      expect(container!.querySelector('button[type="submit"]')).not.toBeNull()
+      expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
+    })
+
     it.each([
-      [
-        'all three',
-        'missing_client_id',
-        ['DINGTALK_CLIENT_ID|DINGTALK_APP_KEY', 'DINGTALK_CLIENT_SECRET|DINGTALK_APP_SECRET', 'DINGTALK_REDIRECT_URI'],
-        '缺少服务端配置 DINGTALK_CLIENT_ID（或 DINGTALK_APP_KEY）、DINGTALK_CLIENT_SECRET（或 DINGTALK_APP_SECRET）、DINGTALK_REDIRECT_URI，请联系管理员配置钉钉登录；DINGTALK_REDIRECT_URI 须与钉钉开放平台的登录回调地址一致。',
-        'Ask an administrator to configure DINGTALK_CLIENT_ID (or DINGTALK_APP_KEY), DINGTALK_CLIENT_SECRET (or DINGTALK_APP_SECRET), DINGTALK_REDIRECT_URI for DingTalk login; DINGTALK_REDIRECT_URI must match the login callback URL in DingTalk.',
-      ],
       [
         'id + secret',
         'missing_client_id',

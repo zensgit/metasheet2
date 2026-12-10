@@ -156,6 +156,18 @@ function belongsToD21Catalog(section: number, row: CatalogRow): boolean {
 const YIDA_LAYOUT_CATALOG_ADDITIONS = 'bcd3224cc13d9701dc2da0f16b708e7ba012b4c22efc57f73d694b3b0ccf9432'
 const YIDA_LAYOUT_FUNCTIONS = new Set(['integration_yida_generated_layout_immutable_guard'])
 
+// The three project-cleanup migrations add 37 public functions and no triggers on the fenced
+// authorization tables. Pin the entire ordered pg_proc projection, including bodies and settings.
+const PROJECT_DELETE_FUNCTION_PROFILE = '2704da5fa9cf8526d653851a30faef18a7df8971524ff9fa072cd0e2045b062f'
+
+// Measured after zzzz20261209120000_directory_web_login on PostgreSQL 15, C/UTF8.
+// The only new dependency on a fenced table is the inbound RESTRICT FK to directory_integrations.
+const DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE = '58596a7e88c444ff2418a1eb63408aef2959e8157ae271a3b9e81bf05d464873'
+
+// A permission operation only reads the three directory parents. Its writes cannot trigger
+// these three DELETE CASCADE edges or the run history's DELETE SET NULL edge.
+const DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE = 'cf5084a0f2c37b2a97f633c3c2630f6a3d1ec1586853d66faa66f10c5310f375'
+
 function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
   return section === 7 && YIDA_LAYOUT_FUNCTIONS.has(String(row.proname))
 }
@@ -177,8 +189,23 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   const n78 = rows.map(() => [] as CatalogRow[])
   const d21 = rows.map(() => [] as CatalogRow[])
   const yidaLayout = rows.map(() => [] as CatalogRow[])
+  const projectDeleteFunctions: CatalogRow[] = []
+  const webLoginForeignKeys: CatalogRow[] = []
+  const ownerReviewForeignKeys: CatalogRow[] = []
   for (const [section, catalog] of rows.entries()) {
     for (const row of catalog) {
+      if (section === 2 && row.source === 'directory_account_owner_reviews') {
+        ownerReviewForeignKeys.push(row)
+        continue
+      }
+      if (section === 2 && row.source === 'directory_web_login') {
+        webLoginForeignKeys.push(row)
+        continue
+      }
+      if (section === 7 && /^(?:stock_prep_project_delete_|sp_delete_business_)/.test(String(row.proname))) {
+        projectDeleteFunctions.push(row)
+        continue
+      }
       const partition = section === 2 && N78_FOREIGN_KEY_SOURCES.has(String(row.source)) ? n78
         : belongsToB2Catalog(section, row) ? additions
           : belongsToD21Catalog(section, row) ? d21
@@ -190,6 +217,9 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   // Empty N78 preserves B2-only history. B2 remains mandatory on this path;
   // when both additions exist, each must match its own complete digest.
   if (n78[2].length > 0 && schemaDigest(n78) !== N78_CATALOG_ADDITIONS) return undefined
+  if (projectDeleteFunctions.length > 0 && schemaDigest(projectDeleteFunctions) !== PROJECT_DELETE_FUNCTION_PROFILE) return undefined
+  if (ownerReviewForeignKeys.length > 0 && schemaDigest(ownerReviewForeignKeys) !== DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE) return undefined
+  if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
     && schemaDigest(yidaLayout) === YIDA_LAYOUT_CATALOG_ADDITIONS) return schemaDigest({ database, rows: base })
 }

@@ -603,11 +603,23 @@ function sameScope(a, b) {
 }
 
 test('P-06 POST ready: bump → lease → host stamp (exact ids) → registry mark → release → ONE audit row', async () => {
-  const h = mountReady()
+  const order = []
+  const writerActivity = { withConnection: work => work({ async query(sql, [, key]) {
+    assert.equal(key, JSON.stringify([TENANT, PROJECT]))
+    if (sql.includes('pg_try_advisory_lock_shared')) {
+      order.push('activity-lock')
+      return [{ locked: true }]
+    }
+    assert.match(sql, /pg_advisory_unlock_shared/)
+    order.push('activity-release')
+    return [{ released: true }]
+  } }) }
+  const h = mountReady({ writerActivity })
   try {
     const { sheetId, objectId } = h
     const scope = swlLockLib.sheetWriteScopeKey(sheetId)
-    const order = []
+    const getPilotState = h.projectTargetStore.getPilotState
+    h.projectTargetStore.getPilotState = async (input) => { order.push('registry-read'); return getPilotState(input) }
     // Observe the lock at the moment the host stamp is requested: the lease must be held, the generation already bumped.
     const closeOriginal = h.provisioning.closeSheetGridExport
     let stateAtStamp = null
@@ -638,7 +650,7 @@ test('P-06 POST ready: bump → lease → host stamp (exact ids) → registry ma
     assert.equal(typeof data.pilot.enabledAt, 'string')
     // Order: the stamp inside the lease, after the bump; then the mark, whose transaction writes the audit row
     // after the compare-and-set and BEFORE it returns (F-4(c)); the plain append is never used.
-    assert.deepEqual(order, ['stamp', 'mark', 'audit', 'mark-committed'])
+    assert.deepEqual(order, ['activity-lock', 'registry-read', 'stamp', 'mark', 'audit', 'mark-committed', 'activity-release'])
     assert.equal(markedWhenAudited, true, 'the audit row was written after the compare-and-set, in the same transaction')
     assert.equal(stateAtStamp.leaseHeld, true, 'the stamp was requested while the lease was held')
     assert.equal(stateAtStamp.leasePurpose, 'pilot_enable')

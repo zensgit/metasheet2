@@ -3895,6 +3895,10 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     zhNext: '可以到多维表里看数据了。',
     enNext: 'You can open the multitable and look at the data.',
   }),
+  WRITE_SUCCEEDED_COUNTS_UNAVAILABLE: Object.freeze({
+    zh: '写入请求成功，服务端未完整返回行数。',
+    en: 'The write request succeeded. The server did not return complete row counts.',
+  }),
   ALREADY_UP_TO_DATE: Object.freeze({
     zh: '表里已经是最新的,这次一行都不用改',
     en: 'The table was already current — not one row needed changing',
@@ -4272,6 +4276,10 @@ export const STOCK_PREP_SYNC_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> 
     zh: '导入完成 —— 这个项目的 BOM 已经在多维表里了。',
     en: 'Imported — this project’s BOM is now in the multitable.',
   }),
+  write_counts_unavailable: Object.freeze({
+    zh: '写入请求成功，本次变更行数尚不明确。',
+    en: 'The write request succeeded. The number of changed rows is unknown.',
+  }),
   already_up_to_date: Object.freeze({
     zh: '已经是最新的 —— 表里的数据和 PLM 一致,这次没有需要改的行。',
     en: 'Already current — the table matches PLM and no row needed changing.',
@@ -4383,6 +4391,9 @@ export const STOCK_PREP_LARGE_BOM_PHASE_PLAIN: Record<string, StockPrepPlainEntr
     zh: '正在把展开出来的数据写进多维表…',
     en: 'Writing the expanded rows into the multitable…',
   }),
+  write_declined: Object.freeze({
+    zh: '已取消本次写入。需要时可以重新从 PLM 拉取。', en: 'This write was cancelled. You can pull from PLM again when ready.',
+  }),
   done: Object.freeze({
     zh: 'BOM 已经写进多维表',
     en: 'The BOM is in the multitable',
@@ -4474,7 +4485,7 @@ export function stockPrepHandoffOutcomePlain(outcome: string): StockPrepPlainEnt
 // this module) renders the `其他动作(${code})` fallback, because that fallback needs the raw code
 // interpolated and this file never receives one it did not already look up.
 //
-// THE COUNT MUST STAY AT TWENTY (14 + the six 一项目一张备料表 actions migration 088 lists). `StockPreparationOpsPanel.spec.ts` reads
+// `StockPreparationOpsPanel.spec.ts` reads
 // `STOCK_PREP_AUDIT_ACTIONS` straight out of `stock-preparation-audit-store.cjs` (the DB CHECK
 // constraint's own source of truth, same anti-vacuity discipline as
 // `StockPreparationPosturePlainLanguage.spec.ts`'s manifest read) and asserts `Object.keys(...).length`
@@ -4508,6 +4519,7 @@ export const STOCK_PREP_AUDIT_ACTION_PLAIN: Record<string, StockPrepPlainText> =
   project_overview_refresh: Object.freeze({ zh: '刷新了项目总览表', en: 'Refreshed the project overview sheet' }),
   // 备料分批拉取第一期 step 3 PR B (migration 101; register R-53 / R-54): the pilot enablement of one project sheet.
   project_pilot_enable: Object.freeze({ zh: '为一个项目的备料表启用了分批拉取试点', en: "Enabled the batch-refresh pilot on a project's 备料 sheet" }),
+  project_delete: Object.freeze({ zh: '删除了项目及全部备料数据', en: 'Deleted the project and all its stock-preparation data' }),
 })
 
 // R68 (#6414 / #6454 follow-up): ONE action, two meanings. The options-sync REPAIR leg
@@ -4521,6 +4533,9 @@ export const STOCK_PREP_AUDIT_ACTION_PLAIN: Record<string, StockPrepPlainText> =
 // the 词表 mirror (`STOCK_PREP_AUDIT_ACTION_PLAIN` keys = the store's actions) is untouched.
 export const STOCK_PREP_AUDIT_ACTION_MODE_PLAIN: Record<string, Record<string, StockPrepPlainText>> = Object.freeze({
   project_target_create: Object.freeze({
+    shared_recreated: Object.freeze({
+      zh: '在共享备料表中重建了同号项目', en: 'Recreated the project number in the shared preparation sheet',
+    }),
     contract_options_synced: Object.freeze({
       zh: '修补了一个项目的备料表（补齐选项 / 加锁 PLM 列）',
       en: "Repaired a project's stock-preparation sheet (filled in option lists / locked PLM columns)",
@@ -4617,6 +4632,15 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
   }),
   confirm_create_action: Object.freeze({ zh: '新建备料表并拉取', en: 'Create the sheet and pull' }),
   confirm_create_cancel: Object.freeze({ zh: '先不建', en: 'Not now' }),
+  cancelled_recreate_shared: Object.freeze({
+    zh: '已取消重建。项目号仍处于删除状态。', en: 'Recreation was cancelled. The project number is still deleted.',
+  }),
+  shared_recreation_unavailable: Object.freeze({
+    zh: '无法确认该项目号的重建状态。此次手动拉取已停止。',
+    en: 'The recreation status could not be verified. This manual pull has stopped.',
+    zhNext: '请核对项目号和当前租户，再从 PLM 拉取。',
+    enNext: 'Check the project number and current tenant, then pull from PLM again.',
+  }),
   cancelled_create: Object.freeze({
     zh: '没有新建,什么都没有改动。',
     en: 'Nothing was created, and nothing changed.',
@@ -5091,8 +5115,8 @@ export const STOCK_PREP_AUDIT_ACTOR_UNKNOWN_ACTOR: StockPrepPlainText = Object.f
  * branch rather than inside any one of them.
  */
 export const STOCK_PREP_AUDIT_CAVEAT_SCOPE: StockPrepPlainText = Object.freeze({
-  zh: '这份记录只涵盖四类动作:确认、对账、导出、通知下一步。试算和写入不在这份记录里 —— 它们有自己的运行记录。所以「这里没有记录」不等于「没有人动过这个项目」。',
-  en: 'This trail covers only four kinds of action: confirm, reconcile, export, and handoff. Trial runs and writes are NOT in it — they have their own run records. So "nothing here" does not mean "nobody touched this project".',
+  zh: '按项目号查关联的审计记录。确认、对账、导出、通知下一步和项目删除可以按动作筛选。查不到审计时，仍可能有过操作。试算和拉取写入请查运行记录。',
+  en: 'Look up audit entries by project number. You can filter by confirmation, reconciliation, export, handoff, and project deletion. A project may have activity even when this search returns no audit entries. For trial runs and pull writes, check the run records.',
 })
 export const STOCK_PREP_AUDIT_CAVEAT_LIMIT: StockPrepPlainText = Object.freeze({
   zh: '只看了最近 100 条(最多 500,没有翻页)。项目多的时候,更早的动作会落在范围之外。',

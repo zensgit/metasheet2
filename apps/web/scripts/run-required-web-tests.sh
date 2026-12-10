@@ -508,12 +508,19 @@ npx vitest run tests/useAuth.spec.ts tests/useSessionOrg.spec.ts tests/Attendanc
 # retry and never on an HTTP status; override mode from the start; storage-less operation). Full-path
 # token per this block's convention; no web guard covers utils/api.ts's transport layer, so this
 # always-on lane is its only point. `tests/api.spec.ts` (already here) carries the apiFetch wiring leg.
+# On-prem gateway diagnostics (#6867): `tests/gateway-diagnostics.spec.ts` is the ONLY spec
+# pinning src/utils/gatewayDiagnostics.ts -- the "a security device intercepted this request"
+# classifier, the apiFetch wiring that throws it, and the false-positive arms (maintenance 503,
+# restart 502, timeout 504, upload 413, a server-stamped HTML 404 must NOT report interception).
+# Full-path token per this block; enrolment pinned by
+# packages/core-backend/tests/unit/network-unavailable-copy-ci-wiring.test.ts (same lane).
 npx vitest run \
   tests/AttendanceReportFieldsSection.spec.ts \
   tests/api.spec.ts \
   tests/delete-fallback.spec.ts \
   tests/attendance-rules-me-contract-sync.spec.ts \
   tests/network-unavailable-copy.spec.ts \
+  tests/gateway-diagnostics.spec.ts \
   approval-canvas-commands \
   approval-form-commands \
   approval-authoring-history \
@@ -1571,9 +1578,92 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # BOTH directions over every manifest token and every attendance-web-guard targeted token finds none. The same spec is
 # registered in the domain guard (.github/workflows/attendance-web-guard.yml). The manifest was regenerated with the
 # same command.
+# Approval date filters on the viewer's day (2026-12-05): ONE token added, `approval-local-day-range` — the NEW
+# spec (apps/web/tests/approval-local-day-range.spec.ts) for the day bounds the approval center and approval
+# metrics filters now send: the picked YYYY-MM-DD day in the viewer's zone instead of the UTC day, east / west / at
+# UTC, month and year ends, a 23-hour DST day, invalid days, and the Date#getTimezoneOffset default the view specs
+# pin. Inserted at its case-insensitive alphabetical position between `approval-leave-preset-boundary-note` and
+# `approval-member-action-dialog-grammar`; it matches exactly one file under apps/web/tests, and a substring check
+# in BOTH directions over every manifest token finds none. The manifest was regenerated with
+# Approval-time display (2026-12-05): TWO tokens added, both NEW pure-helper specs. `approval-instant-display`
+# (apps/web/tests/approval-instant-display.spec.ts) pins the shared approval-time formatter: the locale text plus
+# the zone it is shown in, per-instant DST offsets, and the empty / unparsable fallbacks, with every zone pinned
+# through the helper argument so the cases hold on any host zone. `attendanceRequestDecisionTime`
+# (apps/web/tests/attendanceRequestDecisionTime.spec.ts) pins which decision time an attendance request row shows
+# (metadata.resolution.resolvedAt first, the resolved_at column only as the fallback, cancelled-after-approval
+# rows keeping both). Each is inserted at its case-insensitive alphabetical position (after
+# `approval-handler-node-config`, and between `attendanceReportCalendar.spec.ts` and
+# `attendanceRequestReviewEntitlement`); each matches exactly one file under apps/web/tests, and a substring check in
+# BOTH directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Admin refusal texts (2026-11-22): TWO tokens added. `adminAccessRefusal` is the new spec of the shared module that
+# turns the refusal codes of the admin account pages into their texts (apps/web/tests/adminAccessRefusal.spec.ts; the
+# module apps/web/src/utils/adminAccessRefusal.ts is not a spec file and is never collected).
+# `userManagementAtomicAuthorization` is an existing spec that no token of this lane matched before: the gap was there
+# on main, and the cases the same change added to it (a refusal stays with the user and the request it belongs to, a
+# preview that arrives late is left unread) would otherwise not run here at all. Inserted at their case-insensitive
+# positions: after `adminAccess.spec.ts`, and between `usePlmExportActions` and `userManagementRoleMembership`. Each
+# matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token
+# finds none (`adminAccess.spec.ts` carries its suffix and does not match the new file; `roleMembers` matches
+# roleMembersAtomicAuthorization.spec.ts, not this one). Neither is mirrored into admin-users-web-guard.yml, whose run
+# line names three files. The manifest was regenerated with the same command.
+# Outdated page notice (2026-11-24): ONE token added, `yjs-client-outdated-notice.spec.ts` — the new spec of the notice
+# that realtime record editing was refused because the page is older than the server: said once per page load, kept
+# for the first listener, and shown by the workbench through its error toast. Inserted at its case-insensitive position
+# before `yjs-document-reopen.spec.ts`; it matches exactly one file under apps/web/tests, and a substring check in BOTH
+# directions over every manifest token finds none. The manifest was regenerated with the same command.
+# Realtime record document specs (2026-11-24): TWO tokens added, `yjs-awareness-presence.spec.ts` and
+# `yjs-document-invalidation.spec.ts`. Both are existing specs that no token of this lane matched: the gap was there on
+# main. The change of the record document protocol (the subscription names a protocol version and a generation; the
+# notices are reopen, resync and refused) changed cases in both, and those would otherwise not run here. Inserted at
+# their case-insensitive positions, before `yjs-client-outdated-notice.spec.ts` and before `yjs-document-reopen.spec.ts`;
+# each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token
+# finds none. The manifest was regenerated with the same command.
+# Top-bar grouping and account menu (2026-12-05): THREE tokens added, each a new spec that no CI entry ran before.
+# `shell-nav-menu.spec.ts` is the dropdown component the shell's grouped entries and account menu use (open / close,
+# Escape and focus return, outside press, route change, active state, keyboard walk, viewport fit).
+# `shell-topbar-groups.spec.ts` mounts the real App.vue and re-derives the gate of every entry that moved into a menu
+# over all 256 gate combinations, plus which trigger a route highlights and the account menu's contents.
+# `localePreference.spec.ts` is the language decision (any Chinese tag, the browser's preference list, an explicit
+# choice winning) and that its three readers agree. Inserted at their case-insensitive positions: `localePreference`
+# between `lineDerivation` and `LoginView.spec.ts`; the two `shell-` tokens between `shared-comments-stub-client` and
+# `statusTag`. Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over
+# every manifest token finds none (`platform-shell-nav.spec.ts` neither contains nor is contained by either `shell-`
+# token). The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Top-bar refresh (2026-12-05): ONE token added, `accountAvatar.spec.ts`, the new spec of
+# src/utils/accountAvatar.ts (the account avatar's character and its colour tone), which no CI entry ran before.
+# Inserted at its case-insensitive position, before `accountCenterRead.spec.ts`. It matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The manifest was
+# regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Attendance sections in the top bar (2026-12-05): TWO tokens added, each a new spec that no CI entry ran before.
+# `attendanceShellSections.spec.ts` is the one definition of the attendance sections that the top bar and the
+# attendance page now share: which tabs a URL may open (import included, for an administrator), which of them the bar
+# offers (never import, never more than a URL may open), and that the entry the bar marks as current is the section
+# the page shows for the same location. `shell-attendance-nav.spec.ts` mounts the real App.vue on a REAL router (the
+# section entries are query-only links to one route, which the router's own active marking cannot tell apart) and
+# checks the entries per flag set on the platform bar's menu and on the attendance-focused bar's direct links, that
+# exactly one of them is marked current on every attendance location, and that the PLM-focused bar has none. Inserted
+# at their case-insensitive positions: `attendanceShellSections.spec.ts` between `AttendanceScheduledFeatureStatus`
+# and `attendanceTimezonePolicyPanel`; `shell-attendance-nav.spec.ts` between `shared-comments-stub-client` and
+# `shell-nav-menu.spec.ts`. Each matches exactly one file under apps/web/tests, and a substring check in BOTH
+# directions over every manifest token finds none. The first is also registered in the domain guard
+# (.github/workflows/attendance-web-guard.yml); the second is not (App.vue is outside that lane's path filter, and
+# this lane runs on every pull request). The manifest was regenerated with the same command.
+# 最近 / Recent menu in the top bar (2026-12-05): TWO tokens added, each a new spec that no CI entry ran before.
+# `shell-recent-menu.spec.ts` mounts the real App.vue and checks where the menu is (platform bar only, never the two
+# focused bars, signed out or on a public route), the empty state and the 查看全部 link, that nothing is fetched before
+# the first open and each list at most once after it, that rows resolve from live data with every gate applied, that
+# person B never sees person A's rows, and the width rule (stylesheet contract). `shellRecentOpens.spec.ts` is the
+# per-user, ids-only store, its route allowlist on a real router, and the row resolver. Inserted at their
+# case-insensitive positions: `shell-recent-menu.spec.ts` between `shell-nav-menu.spec.ts` and
+# `shell-topbar-groups.spec.ts`; `shellRecentOpens.spec.ts` between `shell-topbar-groups.spec.ts` and `statusTag`.
+# Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest
+# token finds none. The manifest was regenerated with the same command.
 exec npx vitest run \
+  accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
   adminAccess.spec.ts \
+  adminAccessRefusal \
   adminAuthorizationConfirm.spec.ts \
   adminPageContentSearch.spec.ts \
   adminUserBatch \
@@ -1606,7 +1696,9 @@ exec npx vitest run \
   approval-graph-topology-edit \
   approval-handler-node-authoring \
   approval-handler-node-config \
+  approval-instant-display \
   approval-leave-preset-boundary-note \
+  approval-local-day-range \
   approval-member-action-dialog-grammar \
   approval-member-identity-coverage-enumeration \
   approval-node-threshold-timeout-config \
@@ -1701,9 +1793,11 @@ exec npx vitest run \
   attendanceProvisionRoleTemplates.spec.ts \
   attendanceRecordRequestPrefill \
   attendanceReportCalendar.spec.ts \
+  attendanceRequestDecisionTime \
   attendanceRequestReviewEntitlement \
   attendanceRequestTimezoneIntegration \
   AttendanceScheduledFeatureStatus \
+  attendanceShellSections.spec.ts \
   attendanceTimezonePolicyPanel \
   attendanceTimezoneTarget \
   attendanceTodayWorkbench \
@@ -1750,6 +1844,7 @@ exec npx vitest run \
   DirectoryDeprovisionEvidencePanel.spec.ts \
   DirectoryIntegrationIdentityPanel.spec.ts \
   directoryManagementView \
+  employeeCardOAuthFlow \
   featureFlagsApprovalMobile \
   formViewValidation \
   guardPolicy.managementScope.spec.ts \
@@ -1760,6 +1855,7 @@ exec npx vitest run \
   IntegrationStockPrepPanel \
   IntegrationWorkbenchView \
   lineDerivation \
+  localePreference.spec.ts \
   LoginView.spec.ts \
   managementRouteGuardFailClosed.spec.ts \
   meta-ai-bulk-labels \
@@ -2024,6 +2120,11 @@ exec npx vitest run \
   sessionCenterView.spec.ts \
   SessionOrgSwitcher.spec.ts \
   shared-comments-stub-client \
+  shell-attendance-nav.spec.ts \
+  shell-nav-menu.spec.ts \
+  shell-recent-menu.spec.ts \
+  shell-topbar-groups.spec.ts \
+  shellRecentOpens.spec.ts \
   statusTag \
   StockPreparationCodeHelp \
   stockPreparationConfirmationQueue \
@@ -2050,6 +2151,7 @@ exec npx vitest run \
   StockPreparationPrepLineView \
   StockPreparationProjectArchive \
   StockPreparationProjectBoard \
+  StockPreparationProjectDelete \
   StockPreparationProjectOverview \
   StockPreparationProjectQuery \
   StockPreparationProjectSync.spec.ts \
@@ -2073,7 +2175,6 @@ exec npx vitest run \
   StockPreparationUnconfirmableHold \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
-  StockPreparationYidaInitialization \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   stockPrepPermissionMatrix \
@@ -2084,8 +2185,10 @@ exec npx vitest run \
   tasks-badge.spec.ts \
   tasks-context.spec.ts \
   tasks-counts-realtime.spec.ts \
+  tasks-create-assignees.spec.ts \
   tasks-detail-m3.spec.ts \
   tasks-detail-m4.spec.ts \
+  tasks-detail-people-access.spec.ts \
   tasks-detail-view.spec.ts \
   tasks-dispatch-key.spec.ts \
   tasks-groups.spec.ts \
@@ -2097,6 +2200,7 @@ exec npx vitest run \
   tasks-nav-badge.spec.ts \
   tasks-nav-feature-gate.spec.ts \
   tasks-nav-relogin.spec.ts \
+  tasks-pagination.spec.ts \
   tasks-people-picker.spec.ts \
   tasks-record-dispatch.spec.ts \
   tasks-record-panel.spec.ts \
@@ -2133,6 +2237,11 @@ exec npx vitest run \
   webhook-target-hint \
   workflowHubView \
   xlsx-mapping \
+  yidaInitializationClient \
+  yidaMappingCheck \
+  yjs-awareness-presence.spec.ts \
+  yjs-client-outdated-notice.spec.ts \
+  yjs-document-invalidation.spec.ts \
   yjs-document-reopen.spec.ts \
   yjs-document-resync.spec.ts \
   --reporter=dot

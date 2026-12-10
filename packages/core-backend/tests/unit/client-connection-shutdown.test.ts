@@ -27,6 +27,7 @@ import { join, relative, sep } from 'node:path'
 import ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { shutdownYjs, YJS_SHUTDOWN_LIMIT_MS, type YjsShutdownOutcome } from '../../src/collab/yjs-shutdown'
 import { pool as pgPool } from '../../src/db/pg'
 import { ICollabService } from '../../src/di/identifiers'
 import { MetaSheetServer } from '../../src/index'
@@ -35,6 +36,7 @@ import {
   CLIENT_CLOSE_GRACE_MS,
   IDLE_KEEP_ALIVE_MS,
   createClientConnectionShutdown,
+  type ClientConnectionShutdown,
 } from '../../src/lifecycle/client-connection-shutdown'
 import { CollabService } from '../../src/services/CollabService'
 import { MetricsStreamService } from '../../src/services/MetricsStreamService'
@@ -459,7 +461,8 @@ class HoldingHttpServer {
 type ServerInternals = {
   httpServer: unknown
   injector: { get(token: unknown): unknown }
-  clientConnectionShutdown: { arm(server: unknown): void }
+  clientConnectionShutdown: ClientConnectionShutdown
+  stopYjsDocuments?: () => Promise<YjsShutdownOutcome>
   metricsStreamService?: unknown
   stopDingTalkTodoMirrorWorker?: () => Promise<void>
   stopForSignal(signal: 'SIGTERM' | 'SIGINT'): void
@@ -475,6 +478,98 @@ describe('MetaSheetServer with connections open at the stop', () => {
     vi.useRealTimers()
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
+  })
+
+  function documentStopFixture() {
+    expect(pgPool).not.toBeNull()
+    const poolEnd = vi.spyOn(pgPool!, 'end').mockResolvedValue(undefined)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const server = new MetaSheetServer({ port: 0, host: '127.0.0.1', pluginDirs: [] })
+    const host = internals(server)
+    const httpServer = new HoldingHttpServer(['collaboration', 'metrics', 'upgraded'])
+    host.httpServer = httpServer
+    const collabClose = vi.spyOn(host.injector.get(ICollabService) as CollabService, 'closeTransportsForShutdown')
+      .mockImplementation(() => { httpServer.end('collaboration'); return 1 })
+    const metricsClose = vi.fn(() => { httpServer.end('metrics'); return 1 })
+    host.metricsStreamService = { closeTransportsForShutdown: metricsClose, shutdown: vi.fn(async () => undefined) }
+    host.clientConnectionShutdown.arm(httpServer)
+    const upgraded = new FakeSocket()
+    upgraded.once('close', () => httpServer.end('upgraded'))
+    httpServer.upgrade(upgraded)
+    const begin = vi.spyOn(host.clientConnectionShutdown, 'begin')
+    return { server, host, httpServer, collabClose, metricsClose, upgraded, begin, poolEnd }
+  }
+
+  it.each(['fulfilled', 'rejected', 'timed out'] as const)(
+    'passes the document stop promise to the connection barrier and waits before closing transports when it is %s',
+    async (outcome) => {
+      const { server, host, httpServer, collabClose, metricsClose, upgraded, begin, poolEnd } = documentStopFixture()
+      const documents = deferred<YjsShutdownOutcome>()
+      const cut = vi.fn()
+      let precondition!: Promise<YjsShutdownOutcome>
+      host.stopYjsDocuments = () => {
+        precondition = outcome === 'timed out'
+          ? shutdownYjs({
+            adapter: { beginShutdown: vi.fn(), endInbound: cut },
+            bridge: { drain: async () => undefined, destroy: vi.fn() },
+            sync: { stop: () => new Promise<void>(() => undefined) },
+          })
+          : documents.promise
+        return precondition
+      }
+      const stopping = server.stop()
+      const settled = vi.fn()
+      void stopping.then(() => settled('resolved'), () => settled('rejected'))
+      expect(begin).toHaveBeenCalledTimes(1)
+      expect(begin.mock.calls[0][0].precondition).toBe(precondition)
+      expect(httpServer.listening).toBe(false)
+      const wait = outcome === 'timed out' ? YJS_SHUTDOWN_LIMIT_MS : 5_000
+      await vi.advanceTimersByTimeAsync(wait - 1)
+      expect(collabClose).not.toHaveBeenCalled()
+      expect(metricsClose).not.toHaveBeenCalled()
+      expect(upgraded.destroy).not.toHaveBeenCalled()
+      expect(poolEnd).not.toHaveBeenCalled()
+      expect(settled).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      if (outcome === 'fulfilled') documents.resolve('done')
+      if (outcome === 'rejected') documents.reject(new Error('document stop failed'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(collabClose).toHaveBeenCalledTimes(1)
+      expect(metricsClose).toHaveBeenCalledTimes(1)
+      if (outcome === 'timed out') {
+        await expect(precondition).resolves.toBe('out-of-time')
+        expect(cut).toHaveBeenCalledTimes(1)
+      }
+      await vi.advanceTimersByTimeAsync(CLIENT_CLOSE_GRACE_MS)
+      expect(upgraded.destroy).toHaveBeenCalledTimes(1)
+      expect(collabClose).toHaveBeenCalledTimes(2)
+      expect(metricsClose).toHaveBeenCalledTimes(2)
+      expect(settled).toHaveBeenCalledWith(outcome === 'rejected' ? 'rejected' : 'resolved')
+      if (outcome === 'rejected') {
+        await expect(stopping).rejects.toThrow('SHUTDOWN_TIMEOUT')
+        expect(poolEnd).not.toHaveBeenCalled()
+      } else {
+        await expect(stopping).resolves.toBeUndefined()
+        expect(poolEnd).toHaveBeenCalledTimes(1)
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
+
+  it('closes both transports synchronously and finishes after the connection grace when documents are disabled', async () => {
+    const { server, host, httpServer, collabClose, metricsClose, upgraded, begin, poolEnd } = documentStopFixture()
+    expect(host.stopYjsDocuments).toBeUndefined()
+    const stopping = server.stop()
+    expect(begin.mock.calls[0][0].precondition).toBeUndefined()
+    expect(httpServer.listening).toBe(false)
+    expect(collabClose).toHaveBeenCalledTimes(1)
+    expect(metricsClose).toHaveBeenCalledTimes(1)
+    expect(upgraded.destroy).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(CLIENT_CLOSE_GRACE_MS)
+    await expect(stopping).resolves.toBeUndefined()
+    expect(upgraded.destroy).toHaveBeenCalledTimes(1)
+    expect(poolEnd).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('U2: stop() settles and the pool closes exactly once while a realtime connection, a taken-over socket and a keep-alive connection are open', async () => {
@@ -983,7 +1078,7 @@ const INSTANCE_STATEMENTS = [
   { file: 'src/index.ts', text: 'this.clientConnectionShutdown = createClientConnectionShutdown();' },
   { file: 'src/index.ts', text: 'this.app.use((request, response, next) => this.clientConnectionShutdown.fence(request, response, next));' },
   { file: 'src/index.ts', text: 'this.stopPromise ??= this.stopOnce(signal).finally(() => this.clientConnectionShutdown.finish());' },
-  { file: 'src/index.ts', text: 'return this.clientConnectionShutdown.begin({\n    httpServer: this.httpServer,\n    closeTransports: () => this.closeRealtimeTransportsForShutdown(),\n});' },
+  { file: 'src/index.ts', text: 'return this.clientConnectionShutdown.begin({\n    httpServer: this.httpServer,\n    closeTransports: () => this.closeRealtimeTransportsForShutdown(),\n    precondition: yjsDocumentsStopping,\n});' },
   { file: 'src/index.ts', text: 'this.clientConnectionShutdown.arm(this.httpServer);' },
 ]
 

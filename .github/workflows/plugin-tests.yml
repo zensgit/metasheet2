@@ -1003,6 +1003,7 @@ jobs:
           pnpm --filter @metasheet/core-backend exec vitest run \
             tests/unit/attendance-work-date-resolver-w2.test.ts \
             tests/unit/attendance-live-punch-work-date.test.ts \
+            tests/unit/attendance-overnight-preview.test.ts \
             --reporter=dot
 
       # #4556 W3: canonical shift segment service unit matrix (segment validation,
@@ -1135,7 +1136,10 @@ jobs:
       # stock-preparation-synth-large-bom.test.mjs (11) + attendance-window-runner-mint-token.test.mjs
       # (6) + stock-preparation-migrate-legacy-operator-role.test.mjs (46) +
       # multitable-onprem-package-range-fill.test.mjs (39) + stock-preparation-pull-batch-install.test.mjs
-      # (8; 批次标识 BI-2, register R-65) + stock-preparation-p3-counts.test.mjs (1) = 151.
+      # (8; 批次标识 BI-2, register R-65) + stock-preparation-p3-counts.test.mjs (1) +
+      # multitable-onprem-network-selfcheck.test.mjs (60; #6868 — 18 per shell runner x bash, pwsh 7,
+      # Windows PowerShell 5.1, plus 6 file-level pins; the 18 Windows PowerShell 5.1 subtests SKIP
+      # here and are executed for real by onprem-network-selfcheck-windows.yml) = 211.
       # P3 Windows suites run in stock-prep-powershell51.yml. Get each Linux file's own
       # count locally with
       # `node --test --test-reporter=tap scripts/ops/__tests__/<file>.test.mjs 2>&1 | grep '^# tests'`.
@@ -1143,7 +1147,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          EXPECTED_OPS_TESTS_COUNT=151
+          EXPECTED_OPS_TESTS_COUNT=211
           if ! ops_out="$(node --test --test-reporter=tap scripts/ops/__tests__/*.test.mjs 2>&1)"; then
             printf '%s\n' "$ops_out"
             echo "scripts/ops/__tests__ suites: node --test exited non-zero (output above)" >&2
@@ -2650,6 +2654,15 @@ jobs:
       # to the test transaction by a db/pg mock local to that file); every one of them runs inside
       # a transaction it rolls back.
       # DATABASE_URL is required (bash :? and each suite throws).
+      - name: Verify directory connection disable barriers (synthetic real DB)
+        if: matrix.node-version == '20.x'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts
+
       - name: Run approval real-DB integration (directory endpoints + P1-C field redaction + P1-B add_sign/reduce_sign + direct_manager create/start + A/E/B/D/G cross-lane acceptance + dept_head sync-plumbing carry-forward + continuous_managers chain walk + common template presets + DT-OPS-01 deprovision selection goldens + cancel-round Q-A census/creation/redemption/seat-guards/FK-migration/outlet-guards/node-timeout/seed-template-visibility/attendance-entry)
         id: approval-real-db-integration
         # Lane A (directory endpoints) + Lane B (P1-C hidden field redaction) + Lane D (add_sign/reduce_sign). Wired as WHOLE FILE runs so the
@@ -2798,6 +2811,13 @@ jobs:
             tests/integration/realtime-revalidation.db.test.ts \
             tests/integration/realtime-yjs-startup-wiring.db.test.ts \
             tests/integration/server-stop-open-connections.db.test.ts \
+            tests/integration/security-events-schema.db.test.ts \
+            tests/integration/security-events-directory.db.test.ts \
+            tests/integration/yjs-control-migration.db.test.ts \
+            tests/integration/yjs-heartbeat-migration.db.test.ts \
+            tests/integration/yjs-document-store.db.test.ts \
+            tests/integration/yjs-two-processes.db.test.ts \
+            tests/integration/user-access-protocol.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \

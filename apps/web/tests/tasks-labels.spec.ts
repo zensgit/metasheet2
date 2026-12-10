@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp } from 'vue'
+import { computed, createApp, h, nextTick, ref, type App as VueApp } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 
 /**
@@ -44,6 +44,7 @@ const h_ = vi.hoisted(() => ({
   reopenTask: vi.fn(),
   listComments: vi.fn(),
   setParent: vi.fn(),
+  getParentCandidates: vi.fn(),
   addAssignee: vi.fn(),
   removeAssignee: vi.fn(),
   setCompletionMode: vi.fn(),
@@ -110,11 +111,17 @@ vi.mock('../src/tasks/tasksApi', async () => {
     // Package 1b: the detail page reads the names on the task; a bare stub answers undefined,
     // which the page reads as "no names" and leaves the ids as they are.
     getTaskPeople: vi.fn(),
+    // The list page's activity and the members dialog look names up (a bare stub answers undefined,
+    // which leaves the ids).
+    resolvePeople: vi.fn(),
     createTask: h_.createTask,
     completeTask: h_.completeTask,
     reopenTask: h_.reopenTask,
     listComments: h_.listComments,
     setParent: h_.setParent,
+    // The parent picker's read, and the real path-segment check the task picker applies to rows.
+    getParentCandidates: h_.getParentCandidates,
+    isPathSafeSegment: actual.isPathSafeSegment,
     addAssignee: h_.addAssignee,
     removeAssignee: h_.removeAssignee,
     setCompletionMode: h_.setCompletionMode,
@@ -212,7 +219,7 @@ const { setLocale } = useLocale()
 // Same widened CJK class as templateDetailI18n.spec.ts (CJK Unified Ideographs + CJK Symbols /
 // Punctuation + Halfwidth-and-Fullwidth Forms): the fullwidth brackets count, so the EN due
 // display must use ASCII ones.
-const CJK = /[　-〿一-鿿＀-￯]/
+const CJK = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/
 
 // Same sweep as templateDetailI18n.spec.ts: the whole rendered text, plus every aria-label /
 // placeholder / title attribute a plain textContent check would miss.
@@ -306,6 +313,8 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 // Mount helpers
 // ---------------------------------------------------------------------------------------------
 
+const RootShell = { name: 'RootShell', render: () => h(RouterView) }
+
 let app: VueApp<Element> | null = null
 let container: HTMLDivElement | null = null
 let router: Router | null = null
@@ -324,10 +333,6 @@ async function mountViewAt(path: string): Promise<HTMLElement> {
       { path: '/tasks', component: TasksView },
       { path: '/tasks/:id', component: TasksView },
     ],
-  })
-  const RootShell = defineComponent({
-    name: 'RootShell',
-    render: () => h(RouterView),
   })
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -349,10 +354,6 @@ async function mountSettingsPage(): Promise<HTMLElement> {
       { path: '/tasks/settings', component: TasksSettingsView },
       { path: '/tasks/:id', component: TasksView },
     ],
-  })
-  const RootShell = defineComponent({
-    name: 'RootShell',
-    render: () => h(RouterView),
   })
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -410,6 +411,7 @@ beforeEach(() => {
   h_.reopenTask.mockReset().mockResolvedValue({ kind: 'ok' })
   h_.listComments.mockReset().mockResolvedValue({ kind: 'ok', items: [], total: 0 })
   h_.setParent.mockReset().mockResolvedValue({ kind: 'ok' })
+  h_.getParentCandidates.mockReset().mockResolvedValue({ kind: 'ok', items: [] })
   h_.addAssignee.mockReset().mockResolvedValue({ kind: 'ok' })
   h_.removeAssignee.mockReset().mockResolvedValue({ kind: 'ok' })
   h_.setCompletionMode.mockReset().mockResolvedValue({ kind: 'ok' })
@@ -502,6 +504,7 @@ describe('labels — key parity between the ZH and EN tables', () => {
 // FMT key keeps a new function from slipping past the three checks below.
 const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   completedAt: ['2026-10-01 17:30'],
+  subtaskProgress: [2, 5],
   badgeUnavailable: ['X'],
   badgeLoading: ['X'],
   badgeOff: ['X'],
@@ -581,6 +584,8 @@ describe('labels — every value is in its own language', () => {
     expect(TASKS_FMT_EN.badgeOff('X')).toMatch(/^X/)
     expect(TASKS_FMT_ZH.versionConflict(7)).toContain('7')
     expect(TASKS_FMT_EN.versionConflict(7)).toContain('7')
+    expect(TASKS_FMT_ZH.subtaskProgress(2, 5)).toBe('子任务已完成 2/5')
+    expect(TASKS_FMT_EN.subtaskProgress(2, 5)).toBe('Subtasks completed 2/5')
   })
 })
 
@@ -648,6 +653,15 @@ describe('tasksDateDisplay — locale parameters', () => {
   const allDay = { dueAt: null, dueDate: '2026-10-05', dueTime: '08:30:00', timeZone: 'Asia/Shanghai' }
   const timed = { dueAt: '2026-10-01T09:30:00Z', dueDate: null, dueTime: null, timeZone: null }
   const none = { dueAt: null, dueDate: null, dueTime: null, timeZone: null }
+
+  it('uses English label brackets for an all-day date with a derived dueAt', () => {
+    expect(formatDueDisplay({
+      dueAt: '2031-03-15T15:59:59.999Z',
+      dueDate: '2031-03-15',
+      dueTime: null,
+      timeZone: 'Asia/Shanghai',
+    }, TASKS_EN, 'en-US')).toBe('2031-03-15 (Asia/Shanghai)')
+  })
 
   it('with no locale arguments both formatters render the zh-CN forms (the M2 / M3 output)', () => {
     expect(formatViewerInstant('2026-10-01T09:30:00Z', 'Asia/Shanghai')).toBe('2026年10月1日 17:30')
@@ -937,6 +951,7 @@ describe('EN locale — TasksView detail page renders no CJK', () => {
     expect(must(el, 'tasks-detail-reopen-button').textContent).toBe('Reopen')
     expect(must(el, 'tasks-detail-followers-unknown')).toBeTruthy()
     expect(must(el, 'tasks-detail-children-empty').textContent).toBe('No subtasks yet')
+    expect(must(el, 'task-subtask-progress').textContent?.trim()).toBe('Subtasks completed 0/0')
 
     await click(el, 'tasks-detail-comment-edit')
     expect(must(el, 'tasks-detail-comment-edit-save').textContent).toBe('Save')
@@ -1726,10 +1741,6 @@ async function mountListPage(path = '/task-lists/tl_1'): Promise<HTMLElement> {
       { path: '/task-lists/:id', component: TaskListView },
     ],
   })
-  const RootShell = defineComponent({
-    name: 'RootShell',
-    render: () => h(RouterView),
-  })
   container = document.createElement('div')
   document.body.appendChild(container)
   app = createApp(RootShell)
@@ -2512,5 +2523,116 @@ describe('locale flip after mount — the grouping board', () => {
     expect(must(boardRow(el, 't2'), 'tasks-group-move-up').getAttribute('aria-label')).toBe('Move "Task Two" up one place')
     expect(must(el, 'tasks-groups-refresh').textContent?.trim()).toBe('Refresh')
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// The task pickers: the parent picked by title on the task page, a task picked by title on the
+// list page.
+// ---------------------------------------------------------------------------------------------
+
+const pickerPause = () => new Promise<void>((resolve) => setTimeout(resolve, 350))
+
+describe('EN locale — the task pickers render no CJK', () => {
+  beforeEach(() => {
+    setLocale('en')
+  })
+
+  it('the task page: the pick button, the toggle, and the open picker with its hint, rows, the refine hint, no match and each failure', async () => {
+    h_.getParentCandidates.mockResolvedValue({
+      kind: 'ok',
+      items: [...Array.from({ length: 51 }, (_, i) => ({ id: `p${i}`, title: `Parent ${i}` })), { id: 'q1', title: 'Twin' }, { id: 'q2', title: 'Twin' }],
+    })
+    const el = await mountViewAt('/tasks/t1')
+    expect(must(el, 'tasks-detail-pick-parent').textContent).toBe('Choose a parent task')
+    expect(must(el, 'tasks-detail-set-parent-by-id-toggle').textContent).toBe('Set by task ID')
+    await click(el, 'tasks-detail-pick-parent')
+    expect(must(el, 'task-picker').getAttribute('aria-label')).toBe('Choose a parent task')
+    expect(must(el, 'task-picker-type-hint').textContent).toBe('Type a title to search')
+    expect(must(el, 'task-picker-search').getAttribute('placeholder')).toBe('Task title')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    typeInto(el, 'task-picker-search', 'Parent')
+    await flush()
+    expect(must(el, 'task-picker-more').textContent).toBe('Many tasks match. Type more of the title.')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    typeInto(el, 'task-picker-search', 'Twin')
+    await flush()
+    expect(el.querySelectorAll('[data-testid="task-picker-id"]')).toHaveLength(2)
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    typeInto(el, 'task-picker-search', 'zzz')
+    await flush()
+    expect(must(el, 'task-picker-empty').textContent).toBe('No task matches')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    for (const [result, copy] of [
+      [{ kind: 'forbidden' }, 'You do not have permission to change this task'],
+      [{ kind: 'error', status: 500 }, 'Could not load tasks. Try again later.'],
+    ] as const) {
+      await click(el, 'task-picker-cancel')
+      h_.getParentCandidates.mockResolvedValue(result)
+      await click(el, 'tasks-detail-pick-parent')
+      expect(must(el, 'task-picker-error').textContent).toBe(copy)
+      expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    }
+  })
+
+  it('the list page: the pick button, the toggle, and the open picker with its hint, a done row and the failure copy', async () => {
+    h_.listTasks.mockResolvedValue({ kind: 'ok', items: [listItem({ id: 't5', title: 'Task Five', status: 'done' })] })
+    const el = await mountListPage()
+    expect(must(el, 'tasks-list-detail-pick-task').textContent).toBe('Choose a task')
+    expect(must(el, 'tasks-list-detail-add-task-by-id-toggle').textContent).toBe('Add by task ID')
+    await click(el, 'tasks-list-detail-pick-task')
+    expect(must(el, 'task-picker').getAttribute('aria-label')).toBe('Choose a task')
+    expect(must(el, 'task-picker-type-hint').textContent).toBe('Type a title to search')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    typeInto(el, 'task-picker-search', 'Task')
+    await pickerPause()
+    await flush()
+    expect(must(el, 'task-picker-done').textContent).toBe('Completed')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    h_.listTasks.mockResolvedValue({ kind: 'org_missing' })
+    typeInto(el, 'task-picker-search', 'Tasks')
+    await pickerPause()
+    await flush()
+    expect(must(el, 'task-picker-error').textContent).toBe('Select an organization to view tasks')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+})
+
+describe('ZH locale — the task pickers render CJK (positive control)', () => {
+  it('both pick buttons and both open pickers', async () => {
+    const el = await mountViewAt('/tasks/t1')
+    expect(must(el, 'tasks-detail-pick-parent').textContent).toBe('选择父任务')
+    await click(el, 'tasks-detail-pick-parent')
+    expect(must(el, 'task-picker-type-hint').textContent).toBe('输入标题开始搜索')
+    expect(renderedTextAndAttributes(must(el, 'task-picker'))).toMatch(CJK)
+    unmountCurrent()
+    const list = await mountListPage()
+    expect(must(list, 'tasks-list-detail-pick-task').textContent).toBe('选择任务')
+    await click(list, 'tasks-list-detail-pick-task')
+    expect(renderedTextAndAttributes(must(list, 'task-picker'))).toMatch(CJK)
+  })
+})
+
+describe('creating a task in a list — locale changes', () => {
+  it('shows the title, action and partial-success recovery in the current language', async () => {
+    setLocale('en')
+    h_.addTaskToList.mockResolvedValueOnce({ kind: 'not_found' })
+    const el = await mountListPage()
+    const form = must(el, 'list-create-form')
+    expect(form.querySelector('label')?.textContent).toBe('New task title')
+    expect(must(el, 'list-create-submit').textContent?.trim()).toBe('Create and add to list')
+    typeInto(el, 'list-create-title', 'One')
+    await submitForm(el, 'list-create-form')
+    expect(must(el, 'list-create-message').textContent?.trim()).toBe('The task was created, but it was not added to this list. One')
+    expect(must(el, 'list-create-task-link').getAttribute('href')).toBe('/tasks/t2')
+    expect(must(el, 'list-create-submit').textContent?.trim()).toBe('Retry adding to list')
+    expect(must(el, 'list-create-cancel').textContent?.trim()).toBe('Cancel')
+    setLocale('zh-CN')
+    await flush()
+    expect(form.querySelector('label')?.textContent).toBe('新建任务标题')
+    expect(must(el, 'list-create-message').textContent?.trim()).toBe('任务已创建，但没有加入这个清单。 One')
+    expect(must(el, 'list-create-task-link').getAttribute('href')).toBe('/tasks/t2')
+    expect(must(el, 'list-create-submit').textContent?.trim()).toBe('重试加入')
+    expect(must(el, 'list-create-cancel').textContent?.trim()).toBe('取消')
   })
 })

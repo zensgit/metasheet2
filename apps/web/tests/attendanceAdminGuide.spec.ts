@@ -197,4 +197,28 @@ describe('attendance admin guide', () => {
     app.unmount()
     container.remove()
   })
+
+  // #7072: the guide states the runtime truth: the effective attendance timezone (system default
+  // when multi-timezone is off; trip > employee > group > default when on) replaces the shift's zone.
+  it('explains that the attendance timezone, not the shift timezone, governs punch times', async () => {
+    const { container, app } = await mount()
+    const article = async (id: string) => {
+      container.querySelector<HTMLButtonElement>(`[data-attendance-guide-topic="${id}"]`)!.click()
+      await nextTick()
+      return container.querySelector(`[data-attendance-guide-article="${id}"]`)?.textContent ?? ''
+    }
+    const precedence = '启用后依次用已批准出差、员工时区配置、考勤组时区（已设置时）、系统默认时区'
+    for (const id of ['rules', 'quickstart', 'shifts']) {
+      const text = await article(id)
+      expect(text, id).not.toContain('跟随班次时区')
+      expect(text, id).not.toContain('之后的计算使用班次时区')
+      expect(text, id).not.toContain('考勤组时区只作为组策略保存')
+    }
+    expect(await article('rules')).toContain('未启用多时区时用系统默认时区，考勤组时区不起作用')
+    expect(await article('rules')).toContain(precedence)
+    expect(await article('quickstart')).toContain('班次钟点按考勤时区读取，不按班次自身时区')
+    expect(await article('shifts')).toContain('生效的考勤时区会替换班次自身的时区')
+    app.unmount()
+    container.remove()
+  })
 })

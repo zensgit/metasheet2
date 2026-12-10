@@ -206,6 +206,11 @@ const page = <T extends { id: string }>(template: T, from: number, count: number
 // ---------------------------------------------------------------------------------------------
 
 describe('patchTask', () => {
+  it.each([null, '2031-03-15T09:30:00.000Z'])('returns the saved reminder (%s)', async (remindAt) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { id: 't1', version: 4, remindAt }))
+    await expect(patchTask('t1', { expectedVersion: 3, timeZone: 'UTC' })).resolves.toEqual({ kind: 'ok', id: 't1', version: 4, remindAt })
+  })
+
   it('PATCHes /api/tasks/:id with expectedVersion and the given keys, and resolves ok with id and version', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { id: 't1', version: 4 }))
     const result = await patchTask('t1', { expectedVersion: 3, title: 'New' })
@@ -257,6 +262,7 @@ describe('patchTask', () => {
   })
 
   it.each([
+    ['numeric reminder', { id: 't1', version: 2, remindAt: 42 }],
     ['missing version', { id: 't1' }],
     ['version 0', { id: 't1', version: 0 }],
     ['negative version', { id: 't1', version: -1 }],
@@ -1302,7 +1308,18 @@ describe('member writes', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('listTaskListItems', () => {
-  it('reads /api/task-lists/:id/items and resolves ok with the six-column rows', async () => {
+  it('shares the nullable deadline projection with the personal list', async () => {
+    const dated = { ...itemBody, due_date: '2026-12-02', due_time: null, time_zone: 'Pacific/Kiritimati' }
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [dated], total: 1 }))
+    const expected = { kind: 'ok', items: [dated], total: 1 }
+    await expect(listTasks('assigned')).resolves.toStrictEqual(expected)
+    await expect(listTaskListItems('tlst_1')).resolves.toStrictEqual(expected)
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [{ ...itemBody, due_date: dated.due_date }], total: 1 }))
+    await expect(listTasks('assigned')).resolves.toEqual({ kind: 'error', status: 200 })
+    await expect(listTaskListItems('tlst_1')).resolves.toEqual({ kind: 'error', status: 200 })
+  })
+
+  it('reads /api/task-lists/:id/items and resolves ok with legacy six-column rows', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [itemBody], total: 1 }))
     const result = await listTaskListItems('tlst_1')
     expect(calledPaths()).toEqual(['/api/task-lists/tlst_1/items?limit=100&offset=0'])
@@ -2252,6 +2269,9 @@ describe('buildCreateDue', () => {
 // [fe-19] (ratified 2026-10-07): after a reload the draft keeps the fields the viewer changed and
 // takes the reloaded value for the rest; the reminder counts as changed only when it was touched
 // and differs from the value the draft was taken from.
+// Exception to [fe-19] since 2026-12-08, not part of that ruling: reselecting the saved reminder
+// during a deadline edit stays touched when the server reminder is unchanged, and takes the
+// reloaded value untouched when that reminder changes.
 describe('rebaseDraft ([fe-19])', () => {
   const REMIND = '2031-03-15T01:30:00.000Z'
   const THEIRS = '2031-03-14T01:30:00.000Z'
@@ -2271,6 +2291,31 @@ describe('rebaseDraft ([fe-19])', () => {
     expect(rebased.remindAt).toBe(THEIRS)
     expect(rebased.remindTouched).toBe(false)
     expect(buildTaskPatch(nextTask, rebased)).toStrictEqual({ title: 'Mine' })
+  })
+
+  it.each(['2031-03-15T01:30:47.123Z', null] as const)('drops an old saved reminder pin during a deadline rebase when the saved value changed: %j', (original) => {
+    const source = { ...serverTask, remindAt: original }
+    const base = initDraft(source)
+    const nextTask = { ...source, remindAt: original === null ? '2031-03-16T01:30:49.456Z' : null }
+    const rebased = rebaseDraft(base, { ...base, dueDate: '2031-03-20', remindTouched: true }, initDraft(nextTask))
+    expect(rebased).toStrictEqual({ ...initDraft(nextTask), dueDate: '2031-03-20', remindTouched: false })
+    expect(buildTaskPatch(nextTask, rebased)).toStrictEqual({ dueDate: '2031-03-20', timeZone: 'Asia/Shanghai' })
+  })
+
+  it.each(['2031-03-15T01:30:47.123Z', null] as const)('keeps a deadline reminder pin when the saved reminder has not changed: %j', (original) => {
+    const source = { ...serverTask, remindAt: original }
+    const base = initDraft(source)
+    const rebased = rebaseDraft(base, { ...base, dueDate: '2031-03-20', remindTouched: true }, initDraft(source))
+    expect(rebased).toStrictEqual({ ...base, dueDate: '2031-03-20', remindTouched: true })
+    expect(buildTaskPatch(source, rebased)).toStrictEqual({ dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: original })
+  })
+
+  it.each(['2031-03-20T01:30:49.456Z', null] as const)('keeps a genuinely changed reminder during a deadline rebase: %j', (manual) => {
+    const base = initDraft(serverTask)
+    const nextTask = { ...serverTask, remindAt: THEIRS }
+    const rebased = rebaseDraft(base, { ...base, dueDate: '2031-03-20', remindAt: manual, remindTouched: true }, initDraft(nextTask))
+    expect(rebased).toStrictEqual({ ...base, dueDate: '2031-03-20', remindAt: manual, remindTouched: true })
+    expect(buildTaskPatch(nextTask, rebased)).toStrictEqual({ dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: manual })
   })
 
   it("a reminder touched and changed keeps the viewer's value and stays touched", () => {

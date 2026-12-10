@@ -27,17 +27,23 @@
  */
 import { fail, type Db } from './task-records'
 
+const ACTIVE_ORG_MEMBERS = `FROM user_orgs uo
+     JOIN users u ON u.id = uo.user_id
+     WHERE uo.is_active = true AND u.is_active = true
+       AND (to_jsonb(u) ->> 'deleted_at') IS NULL AND (to_jsonb(u) ->> 'purged_at') IS NULL
+       AND u.activation_status = 'activated'
+       AND (u.role <> 'disabled' OR EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin'))`
+
+/** The display name for the person on a single list row in the requested organization. */
+export function listPersonNameSql(userColumn: 'task_list_members.user_id' | 'task_list_events.actor_id'): string {
+  return `(SELECT u.name ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $4 AND uo.user_id = ${userColumn})`
+}
+
 /** The subset of `userIds` that are active members of `orgId`. Runs on the caller's `db`. */
 export async function findActiveOrgMembers(db: Db, orgId: string, userIds: string[]): Promise<Set<string>> {
   if (userIds.length === 0) return new Set()
   const result = await db.query(
-    `SELECT uo.user_id
-     FROM user_orgs uo
-     JOIN users u ON u.id = uo.user_id
-     WHERE uo.org_id = $1 AND uo.user_id = ANY($2::text[]) AND uo.is_active = true AND u.is_active = true
-       AND (to_jsonb(u) ->> 'deleted_at') IS NULL AND (to_jsonb(u) ->> 'purged_at') IS NULL
-       AND u.activation_status = 'activated'
-       AND (u.role <> 'disabled' OR EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin'))`,
+    `SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $1 AND uo.user_id = ANY($2::text[])`,
     [orgId, userIds],
   )
   return new Set(result.rows.map((row) => String(row.user_id)))

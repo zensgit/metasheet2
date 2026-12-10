@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import App from '../src/App.vue'
+import { useAuth } from '../src/composables/useAuth'
 import { setMultitableApiErrorLocaleResolver } from '../src/multitable/api/client'
 import { truncateAccountIdentity } from '../src/utils/accountIdentityDisplay'
 
@@ -359,6 +360,41 @@ describe('App top-bar account identity display', () => {
 
     const el = await mountApp()
     expect(el.querySelector('.nav-user')).toBeNull()
+  })
+
+  // Account menu (2026-12-05): the trigger shows the person's NAME. These go through the real
+  // `useAuth`, so they cover the whole path: session payload -> access snapshot -> shell.
+  it('shows the display name of the signed-in session instead of the e-mail', async () => {
+    const email = 'user@example.test'
+    const auth = useAuth()
+    auth.setToken(fakeJwt({ userId: 'u-001', email }))
+    auth.primeSession({ success: true, data: { user: { id: 'u-001', email, name: '示例用户' }, features: {} } })
+
+    const el = await mountApp()
+    const navUser = el.querySelector('.nav-user') as HTMLElement | null
+
+    expect(navUser?.textContent).toBe('示例用户')
+    expect(navUser?.getAttribute('title')).toBe(`示例用户 (${email})`)
+    // The address is still there to be read, as the secondary line inside the account menu.
+    expect(el.querySelector('.nav-account__name')?.textContent).toBe('示例用户')
+    expect(el.querySelector('.nav-account__email')?.textContent).toBe(email)
+  })
+
+  it('shows the e-mail, not the previous person\'s name, once the token in storage is someone else\'s', async () => {
+    const auth = useAuth()
+    auth.setToken(fakeJwt({ userId: 'u-001', email: 'user.a@example.test' }))
+    auth.primeSession({ success: true, data: { user: { id: 'u-001', name: '示例用户甲' }, features: {} } })
+    // Another tab signed in as someone else; this tab has not loaded that session.
+    const other = fakeJwt({ userId: 'u-002', email: 'user.b@example.test' })
+    window.localStorage.setItem('auth_token', other)
+    window.localStorage.setItem('jwt', other)
+
+    const el = await mountApp()
+    const navUser = el.querySelector('.nav-user') as HTMLElement | null
+
+    expect(navUser?.textContent).toBe('user.b@example.test')
+    expect(navUser?.getAttribute('title')).toBe('user.b@example.test')
+    expect(el.querySelector('nav')?.textContent).not.toContain('示例用户甲')
   })
 })
 

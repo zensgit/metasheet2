@@ -58,6 +58,7 @@ export function useMultitableWorkbench(opts?: {
   initialSheetId?: string
   initialViewId?: string
   client?: MultitableApiClient
+  captureSession?: () => () => boolean
 }) {
   const client = opts?.client ?? multitableClient
   const { isZh } = useLocale()
@@ -86,13 +87,15 @@ export function useMultitableWorkbench(opts?: {
   const error = ref<string | null>(null)
   const suppressedSheetMetaReloads = new Set<string>()
   let contextLoadGeneration = 0
+  let pendingBaseSwitchGeneration: number | undefined
 
   // A newer load or a user selection owns the context, even if an older request finishes last.
   function currentContextRequest(generation = contextLoadGeneration): () => boolean {
+    const isCurrentSession = opts?.captureSession?.()
     const baseId = activeBaseId.value
     const sheetId = activeSheetId.value
     const viewId = activeViewId.value
-    return () => generation === contextLoadGeneration
+    return () => isCurrentSession?.() !== false && generation === contextLoadGeneration
       && baseId === activeBaseId.value && sheetId === activeSheetId.value && viewId === activeViewId.value
   }
   // #5743: the meta payload last APPLIED by loadSheetMeta, plus a fingerprint of the state that
@@ -373,6 +376,7 @@ export function useMultitableWorkbench(opts?: {
         : visibleSheets.find((sheet) => sheet.id === activeSheetId.value)?.id ?? visibleSheets[0]?.id ?? ''
       const fData = sheetId ? await client.listFields(sheetId) : { fields: [] }
       if (!isCurrent()) return false
+      activeBaseId.value = baseId
       syncContextState(ctx, opts?.viewId)
       fields.value = fData.fields ?? []
       return true
@@ -393,16 +397,24 @@ export function useMultitableWorkbench(opts?: {
       (!requestedSheetId || requestedSheetId === activeSheetId.value) &&
       (!requestedViewId || requestedViewId === activeViewId.value)
     ) {
+      // The visible base remains active until a switch commits. Selecting it again
+      // supersedes a pending switch without cancelling a refresh of the current sheet.
+      if (pendingBaseSwitchGeneration === contextLoadGeneration) {
+        contextLoadGeneration += 1
+        loading.value = false
+      }
       return true
     }
     const snapshot = snapshotState()
-    activeBaseId.value = baseId
     const pending = loadBaseContext(baseId, {
       sheetId: requestedSheetId || undefined,
       viewId: requestedViewId || undefined,
     })
-    const isCurrent = currentContextRequest()
+    const generation = contextLoadGeneration
+    pendingBaseSwitchGeneration = generation
+    const isCurrent = currentContextRequest(generation)
     const ok = await pending
+    if (pendingBaseSwitchGeneration === generation) pendingBaseSwitchGeneration = undefined
     if (ok) return true
     if (!isCurrent()) return false
     const failureMessage = error.value
@@ -434,6 +446,7 @@ export function useMultitableWorkbench(opts?: {
       return true
     }
 
+    const isCurrentSession = opts?.captureSession?.()
     const inFlight: { applied: { baseId: string; sheetId: string; viewId: string } | null } = { applied: null }
     inFlightExternalSyncs.add(inFlight)
     let ok = false
@@ -442,7 +455,7 @@ export function useMultitableWorkbench(opts?: {
     } finally {
       inFlightExternalSyncs.delete(inFlight)
     }
-    if (!ok) return false
+    if (!ok || isCurrentSession?.() === false) return false
     const applied = inFlight.applied
     // Memoize only THIS sync's own result, and only while it is still the state on screen. A null
     // `applied` means nothing was loaded (a guard in runExternalContextSync already recognised the

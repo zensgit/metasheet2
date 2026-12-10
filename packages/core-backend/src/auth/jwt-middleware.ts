@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from 'express'
+import { Logger } from '../core/logger'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
 import { metrics } from '../metrics/metrics'
 import { apiPathEquals, isGateException } from './api-path-policy'
@@ -155,9 +156,33 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
 }
 
 type HydratedAuthResult = Awaited<ReturnType<typeof hydrateAuthenticatedUser>>
+type JwtAuthRefusal = Extract<HydratedAuthResult, { ok: false }>
 
-function isHydrateFailure(result: HydratedAuthResult): result is Extract<HydratedAuthResult, { ok: false }> {
+function isHydrateFailure(result: HydratedAuthResult): result is JwtAuthRefusal {
   return result.ok === false
+}
+
+const STOCK_PREP_ARCHIVE_PATH = /^\/api\/integration\/table-actions\/[^/]+\/mvp-persist\/?$/i
+const STOCK_PREP_ARCHIVE_AUTH_CODES = new Set(['UNAUTHORIZED', 'SESSION_ORG_NOT_MEMBER', 'PASSWORD_CHANGE_REQUIRED'])
+let archiveAuthLogger: Logger | undefined
+
+function sendJwtAuthRefusal(req: Request, res: Response, status: number, body: JwtAuthRefusal['body']) {
+  const response = res.status(status).json(body)
+  if (req.method !== 'POST' || !STOCK_PREP_ARCHIVE_PATH.test(req.path) || (status !== 401 && status !== 403)) {
+    return response
+  }
+  const code = STOCK_PREP_ARCHIVE_AUTH_CODES.has(body.error.code) ? body.error.code : 'UNLISTED'
+  try {
+    archiveAuthLogger ??= new Logger('StockPrepArchiveAuth')
+    archiveAuthLogger.logWithoutRequestContext(
+      'info',
+      '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist',
+      { outcome: 'skip', status, code },
+    )
+  } catch {
+    // The JWT response stands if the diagnostic logger fails.
+  }
+  return response
 }
 
 export async function optionalJwtAuthMiddleware(req: Request, res: Response, next: NextFunction) {
@@ -189,7 +214,7 @@ export async function jwtAuthMiddleware(req: Request, res: Response, next: NextF
   if (!token) {
     metrics.jwtAuthFail.inc({ reason: 'missing_token' })
     metrics.authFailures.inc()
-    return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Missing Bearer token' } })
+    return sendJwtAuthRefusal(req, res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: 'Missing Bearer token' } })
   }
 
   const result = await hydrateAuthenticatedUser(req, token)
@@ -198,7 +223,7 @@ export async function jwtAuthMiddleware(req: Request, res: Response, next: NextF
       metrics.jwtAuthFail.inc({ reason: result.metricReason })
       metrics.authFailures.inc()
     }
-    return res.status(result.statusCode).json(result.body)
+    return sendJwtAuthRefusal(req, res, result.statusCode, result.body)
   }
   return next()
 }

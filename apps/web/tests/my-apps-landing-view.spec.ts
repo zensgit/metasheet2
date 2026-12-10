@@ -2,7 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, type App as VueApp, type Component } from 'vue'
 
 const FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
-const RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+// The browser-wide list the landing used to read. It is no longer read or written; it is deleted.
+const LEGACY_RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+const recentBasesKey = (userId: string): string => `metasheet:multitable:recent-base-opens:v2:user:${encodeURIComponent(userId)}`
+
+const b64url = (value: unknown): string => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const fakeJwt = (claims: Record<string, unknown>): string => `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url(claims)}.sig`
+const USER_A = 'user-a-001'
+const USER_B = 'user-b-002'
+
+// The person is whoever's session token is in real browser storage, as in the app.
+function signIn(userId: string): void {
+  localStorage.setItem('auth_token', fakeJwt({ userId, email: `${userId}@example.test`, exp: 4102444800 }))
+}
 
 const mocks = vi.hoisted(() => {
   // A tiny stand-in for the REAL appRoutes.ts meta these two paths carry today (`/p/:plugin/:viewId`
@@ -128,7 +140,6 @@ describe('MyAppsLandingView', () => {
     app = null
     container = null
     localStorage.removeItem(FAVORITE_BASES_KEY)
-    localStorage.removeItem(RECENT_BASES_KEY)
     localStorage.clear()
   })
 
@@ -207,9 +218,10 @@ describe('MyAppsLandingView', () => {
     expect(root.querySelector('[data-testid="my-apps-landing-app-card"]')).toBeNull()
   })
 
-  it('lists 最近打开的 Base cards from the shared recent-open local state and opens one through multitableClient', async () => {
+  it("lists 最近打开的 Base cards from the signed-in person's own recent opens and opens one through multitableClient", async () => {
+    signIn(USER_A)
     localStorage.setItem(
-      RECENT_BASES_KEY,
+      recentBasesKey(USER_A),
       JSON.stringify([{ baseId: 'base_ops', openedAt: '2026-08-30T00:00:00.000Z' }]),
     )
     mocks.apiGet.mockResolvedValue({ list: [] })
@@ -232,6 +244,7 @@ describe('MyAppsLandingView', () => {
     await flushUi()
 
     const { AppRouteNames } = await import('../src/router/types')
+    expect(mocks.listBases).toHaveBeenCalledWith({ force: true })
     expect(mocks.loadContext).toHaveBeenCalledWith({ baseId: 'base_ops' })
     expect(mocks.push).toHaveBeenCalledWith({
       name: AppRouteNames.MULTITABLE,
@@ -248,5 +261,138 @@ describe('MyAppsLandingView', () => {
 
     expect(root.querySelector('[data-testid="my-apps-landing-empty-bases"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="my-apps-landing-base-card"]')).toBeNull()
+  })
+
+  describe('最近打开的 Base is one list per person', () => {
+    const OPS_CONTEXT = {
+      base: { id: 'base_ops', name: 'Ops Base' },
+      sheet: { id: 'sheet_ops', baseId: 'base_ops', name: 'Orders' },
+      sheets: [{ id: 'sheet_ops', baseId: 'base_ops', name: 'Orders' }],
+      views: [{ id: 'view_grid', sheetId: 'sheet_ops', name: 'Grid', type: 'grid' }],
+      capabilities: {},
+    }
+
+    it("does not show person A's recent bases to person B on the same browser, even for a base B may open", async () => {
+      // Person A opens Ops Base (through the same helper every open path uses).
+      signIn(USER_A)
+      const { rememberRecentBaseOpen } = await import('../src/multitable/utils/base-local-state')
+      rememberRecentBaseOpen('base_ops')
+      signIn(USER_B)
+      mocks.apiGet.mockResolvedValue({ list: [] })
+      mocks.listBases.mockResolvedValue({ bases: [{ id: 'base_ops', name: 'Ops Base' }] })
+
+      const root = await mountView()
+
+      expect(root.querySelector('[data-testid="my-apps-landing-empty-bases"]')).not.toBeNull()
+      expect(root.querySelector('[data-testid="my-apps-landing-base-card"]')).toBeNull()
+    })
+
+    it.each(['this tab', 'another tab'])('replaces the open page’s recent bases after a switch in %s', async (tab) => {
+      signIn(USER_A)
+      localStorage.setItem(recentBasesKey(USER_A), JSON.stringify([{ baseId: 'base_ops', openedAt: '2026-08-30T00:00:00.000Z' }]))
+      localStorage.setItem(recentBasesKey(USER_B), JSON.stringify([{ baseId: 'base_b', openedAt: '2026-08-30T00:00:00.000Z' }]))
+      mocks.apiGet.mockResolvedValue({ list: [] })
+      mocks.listBases.mockResolvedValue({ bases: [
+        { id: 'base_ops', name: 'Ops Base' },
+        { id: 'base_b', name: 'Second Base' },
+      ] })
+
+      const root = await mountView()
+      const cardNames = () => Array.from(root.querySelectorAll('[data-testid="my-apps-landing-base-card"]'), (card) => card.textContent)
+      expect(cardNames()).toEqual([expect.stringContaining('Ops Base')])
+
+      if (tab === 'this tab') {
+        const { useAuth } = await import('../src/composables/useAuth')
+        useAuth().setToken(fakeJwt({ userId: USER_B, exp: 4102444800 }))
+      } else {
+        signIn(USER_B)
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      }
+      await flushUi()
+      expect(cardNames()).toEqual([expect.stringContaining('Second Base')])
+      expect(mocks.listBases).toHaveBeenLastCalledWith({ force: true })
+    })
+
+    it('does not record or navigate a base open whose response arrives for a previous account', async () => {
+      signIn(USER_A)
+      const original = JSON.stringify([{ baseId: 'base_ops', openedAt: '2026-08-30T00:00:00.000Z' }])
+      localStorage.setItem(recentBasesKey(USER_A), original)
+      mocks.apiGet.mockResolvedValue({ list: [] })
+      mocks.listBases.mockResolvedValue({ bases: [{ id: 'base_ops', name: 'Ops Base' }] })
+      let release!: (context: typeof OPS_CONTEXT) => void
+      mocks.loadContext.mockReturnValue(new Promise<typeof OPS_CONTEXT>((resolve) => { release = resolve }))
+
+      const root = await mountView()
+      findButton(root, '打开', { exact: true }).click()
+      signIn(USER_B)
+      // Let the old reply win the race against the browser's cross-tab storage event.
+      release(OPS_CONTEXT)
+      await flushUi()
+      expect(localStorage.getItem(recentBasesKey(USER_B))).toBeNull()
+      expect(localStorage.getItem(recentBasesKey(USER_A))).toBe(original)
+      expect(mocks.push).not.toHaveBeenCalled()
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(root.querySelector('[data-testid="my-apps-landing-empty-bases"]')).not.toBeNull()
+    })
+
+    it('shows person A the bases A opened, through the same helper', async () => {
+      signIn(USER_A)
+      const { rememberRecentBaseOpen } = await import('../src/multitable/utils/base-local-state')
+      rememberRecentBaseOpen('base_ops')
+      mocks.apiGet.mockResolvedValue({ list: [] })
+      mocks.listBases.mockResolvedValue({ bases: [{ id: 'base_ops', name: 'Ops Base' }] })
+
+      const root = await mountView()
+
+      expect(root.querySelector('[data-testid="my-apps-landing-base-card"]')?.textContent).toContain('Ops Base')
+      expect(root.querySelector('[data-testid="my-apps-landing-empty-bases"]')).toBeNull()
+    })
+
+    it('shows the empty state when no person is known, whatever is stored', async () => {
+      signIn(USER_A)
+      const { rememberRecentBaseOpen } = await import('../src/multitable/utils/base-local-state')
+      rememberRecentBaseOpen('base_ops')
+      localStorage.removeItem('auth_token')
+      mocks.apiGet.mockResolvedValue({ list: [] })
+      mocks.listBases.mockResolvedValue({ bases: [{ id: 'base_ops', name: 'Ops Base' }] })
+
+      const root = await mountView()
+
+      expect(root.querySelector('[data-testid="my-apps-landing-empty-bases"]')).not.toBeNull()
+      expect(root.querySelector('[data-testid="my-apps-landing-base-card"]')).toBeNull()
+    })
+
+    it("records an open from the landing in the person's own list only", async () => {
+      signIn(USER_A)
+      localStorage.setItem(recentBasesKey(USER_A), JSON.stringify([{ baseId: 'base_ops', openedAt: '2026-08-30T00:00:00.000Z' }]))
+      mocks.apiGet.mockResolvedValue({ list: [] })
+      mocks.listBases.mockResolvedValue({ bases: [{ id: 'base_ops', name: 'Ops Base' }] })
+      mocks.loadContext.mockResolvedValue(OPS_CONTEXT)
+
+      const root = await mountView()
+      findButton(root, '打开', { exact: true }).click()
+      await flushUi()
+
+      const stored = JSON.parse(localStorage.getItem(recentBasesKey(USER_A)) ?? '[]') as Array<Record<string, unknown>>
+      expect(stored.map((entry) => entry.baseId)).toEqual(['base_ops'])
+      expect(stored[0]?.openedAt).not.toBe('2026-08-30T00:00:00.000Z')
+      expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+      expect(localStorage.getItem(recentBasesKey(USER_B))).toBeNull()
+    })
+
+    it('deletes the old browser-wide list and does not show its entries', async () => {
+      localStorage.setItem(LEGACY_RECENT_BASES_KEY, JSON.stringify([{ baseId: 'base_ops', openedAt: '2026-08-30T00:00:00.000Z' }]))
+      signIn(USER_A)
+      mocks.apiGet.mockResolvedValue({ list: [] })
+      mocks.listBases.mockResolvedValue({ bases: [{ id: 'base_ops', name: 'Ops Base' }] })
+
+      const root = await mountView()
+
+      expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+      expect(localStorage.getItem(recentBasesKey(USER_A))).toBeNull()
+      expect(root.querySelector('[data-testid="my-apps-landing-empty-bases"]')).not.toBeNull()
+      expect(root.querySelector('[data-testid="my-apps-landing-base-card"]')).toBeNull()
+    })
   })
 })

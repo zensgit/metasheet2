@@ -18,7 +18,7 @@
       </div>
     </header>
 
-    <p v-if="status" class="directory-admin__status" :class="{ 'directory-admin__status--error': statusTone === 'error' }">
+    <p v-if="status" class="directory-admin__status" :class="`directory-admin__status--${statusTone}`">
       {{ status }}
     </p>
 
@@ -130,16 +130,19 @@
 
         <div id="directory-panel-sync" class="directory-admin__sync" v-show="activeDirectoryTab === 'sync'" role="tabpanel" aria-labelledby="directory-tab-sync">
           <div class="directory-admin__actions" data-testid="directory-sync-actions">
-            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || previewBusy || pollingRunId !== '' || !selectedIntegration" @click="void previewSync()">
+            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || previewBusy || previewBlockedBySync || !selectedIntegration || selectedIntegration.config.connectionDisabled === true" @click="void previewSync()">
               {{ previewBusy ? '预览中...' : '预览同步' }}
             </button>
-            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || pollingRunId !== '' || !selectedIntegration" @click="void syncIntegration()">
+            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || pollingRunId !== '' || !selectedIntegration || selectedIntegration.config.connectionDisabled === true" @click="void syncIntegration()">
               手动同步
             </button>
-            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || asyncSyncBusy || pollingRunId !== '' || !selectedIntegration" @click="void startAsyncSync()">
+            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || asyncSyncBusy || pollingRunId !== '' || !selectedIntegration || selectedIntegration.config.connectionDisabled === true" @click="void startAsyncSync()">
               {{ asyncSyncBusy ? '启动中...' : pollingRunId ? '后台同步中...' : '后台同步' }}
             </button>
           </div>
+          <p v-if="selectedIntegration" class="directory-admin__hint">
+            预览按服务端已保存配置和本次拉取估算，本页尚未保存的修改不计入。预览不保存数据，也不等于正式同步。
+          </p>
           <p v-if="pollingRunId" class="directory-admin__hint">
             后台同步进行中（运行 {{ pollingRunId }}），每 5 秒自动刷新运行记录。后台模式不返回一次性临时凭据。
           </p>
@@ -194,6 +197,7 @@ const {
   loadingAccounts,
   loadingSchedule,
   pollingRunId,
+  previewBlockedBySync,
   previewBusy,
   previewSync,
   readAdmissionModeLabel,
