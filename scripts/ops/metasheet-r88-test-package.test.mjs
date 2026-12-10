@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, applyPackage, migrations, preparePm2Restart, verifyPackage } from './metasheet-r88-test-package.mjs'
+import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, applyPackage, migrations, preparePm2Restart, verifyPackage } from './metasheet-r88-test-package.mjs'
 import { buildBundle } from './metasheet-r88-test-build.mjs'
 
 const index = 'apps/web/dist/index.html'
@@ -50,6 +50,7 @@ function fixture(t) {
         pm_cwd: root,
         pm_exec_path: path.join(root, backendEntry),
         restart_time: restarts,
+        pm_uptime: 1765400000000,
         ...(status === undefined ? {} : { status }),
         env: database === null ? {} : { DATABASE_URL: database, NODE_ENV: 'production', SECRET_PROVIDER: 'file', SECRET_FILE_PATH: 'secrets.json' },
         ...topEnv,
@@ -257,12 +258,14 @@ test('rollback refuses an installed file changed after the install, before any w
 const target = 'a1b2c3d4e5f60718'
 const t5 = MIGRATIONS_NOT_RUN.slice(2)
 
-function migrationFixture(t, { listed = { ok: true, target, pending: [...t5] }, applied, restartFails = false } = {}) {
+function migrationFixture(t, { listed = { ok: true, target, pending: [...t5] }, applied, afterApply, restartFails = false } = {}) {
   const base = fixture(t)
   const calls = []
+  let applies = 0
   const runner = (_bundle, root, args, env) => {
     calls.push({ args, env, root })
-    if (args[0] === 'list') return listed
+    if (args[0] === 'list') return applies && afterApply ? afterApply : listed
+    applies++
     return applied ?? { ok: true, phase: 'committed', committed: true, target, migrated: [...t5], pendingAfter: [] }
   }
   const restarts = { count: 0 }
@@ -290,7 +293,7 @@ test('migrations lists read-only with the running backend environment only, and 
   assert.equal(listed.target, target)
   assert.equal(listed.listed, true)
   assert.equal(JSON.stringify(listed).includes('db.invalid'), false)
-  assert.deepEqual(ctx.calls.map(call => call.args), [['list']])
+  assert.deepEqual(ctx.calls.map(call => call.args), [['list', '1765400000000']])
   const env = ctx.calls[0].env
   assert.equal(env.DATABASE_URL, dbUrl)
   assert.equal(env.SECRET_PROVIDER, 'file')
@@ -315,7 +318,7 @@ test('migrations --apply is bound to the listed target and the exact approved li
   assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
 
   const applied = await ctx.go({ approved: [...t5].reverse(), target })
-  assert.deepEqual(ctx.calls.at(-1).args, ['apply', target, [...t5].sort().join(',')])
+  assert.deepEqual(ctx.calls.at(-1).args, ['apply', '1765400000000', target, [...t5].sort().join(',')])
   assert.deepEqual(applied.migrated, t5)
   assert.equal(applied.committed, true)
   assert.equal(applied.restarted, true)
@@ -349,4 +352,39 @@ test('committed migrations are reported, not called rolled back, when the restar
   await assert.rejects(partial.go({ approved: t5, target }), error =>
     error instanceof MigrationsCommittedError && /did not match the approved list exactly; the database is NOT rolled back/.test(error.message))
   assert.equal(partial.restarts.count, 0)
+})
+
+test('migrations needs the backend online with a start time, the reference for its database', async t => {
+  const ctx = migrationFixture(t)
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ pm2: () => JSON.stringify([ctx.instance({ status: 'stopped' })]) }), /must be online with a known start time so its database can be confirmed/)
+  assert.equal(ctx.calls.length, 0)
+  const unconfirmed = migrationFixture(t, { listed: { ok: false, phase: 'target', committed: false,
+    reason: 'The backend secret file changed after the backend started, so the backend may still use another database; restart the backend, then list again; stopped' } })
+  await unconfirmed.run('install')
+  await assert.rejects(unconfirmed.go(), /secret file changed after the backend started/)
+})
+
+test('a missing receipt reports the commit state as unknown with a read-only ledger check, and never restarts', async t => {
+  for (const [applied, label] of [[{ ok: false, phase: 'receipt', committed: 'unknown', reason: 'The migration runner returned no result (exit null)' }, 'no receipt'],
+    [{ ok: false, phase: 'commit', committed: 'unknown', migrated: t5, reason: 'The COMMIT did not confirm; the commit state is unknown' }, 'commit unconfirmed']]) {
+    const ctx = migrationFixture(t, { applied, afterApply: { ok: true, target, pending: [] } })
+    await ctx.run('install')
+    await assert.rejects(ctx.go({ approved: t5, target }), error => {
+      assert.ok(error instanceof MigrationsUnknownError, label)
+      assert.match(error.message, /^Commit state unknown: .*Read-only ledger check: executed .*multitable_base_creator.*; not executed \(none\)\. Do not restart or re-run/)
+      assert.equal(error.result.committed, 'unknown')
+      assert.deepEqual(error.result.ledger.executed, t5)
+      assert.equal(error.result.restarted, false)
+      return true
+    })
+    assert.equal(ctx.restarts.count, 0)
+    assert.deepEqual(ctx.calls.map(call => call.args[0]), ['list', 'apply', 'list'])
+  }
+  const blind = migrationFixture(t, { applied: { ok: false, phase: 'receipt', committed: 'unknown', reason: 'no result' },
+    afterApply: { ok: false, phase: 'runner', committed: false, reason: 'ledger unreachable' } })
+  await blind.run('install')
+  await assert.rejects(blind.go({ approved: t5, target }), error =>
+    error instanceof MigrationsUnknownError && /Read-only ledger check: failed \(ledger unreachable\)/.test(error.message))
+  assert.equal(blind.restarts.count, 0)
 })
