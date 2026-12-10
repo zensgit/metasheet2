@@ -22,3 +22,21 @@ export function createAttendanceOperationSender() {
     return response
   }
 }
+
+// The server requires an operation id when a request is created for another employee, so creation
+// sends one with the first request. The id follows the endpoint and payload and is reused for
+// retries until the server confirms the request.
+export function createAttendanceIdentifiedCreateSender() {
+  const unconfirmed = new Map<string, string>()
+  return async (send: typeof apiFetch, path: string, payload: object) => {
+    const key = JSON.stringify([path, payload])
+    let operationId = unconfirmed.get(key)
+    if (!operationId) {
+      operationId = randomUuid()
+      unconfirmed.set(key, operationId)
+    }
+    const response = await send(path, { method: 'POST', body: JSON.stringify({ ...payload, operationId }) })
+    if (response.ok && (await response.clone().json().catch(() => null))?.ok === true) unconfirmed.delete(key)
+    return response
+  }
+}

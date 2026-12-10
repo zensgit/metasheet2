@@ -1,12 +1,14 @@
 import type { apiFetch } from '../../utils/api'
-import { createAttendanceOperationSender } from './attendanceOperation'
+import { createAttendanceIdentifiedCreateSender, createAttendanceOperationSender } from './attendanceOperation'
 
-// The sender keys unconfirmed operations by endpoint and payload.
+// Both senders key unconfirmed operations by endpoint and payload. Creation carries its
+// operation id from the first request; consent negotiates one only when the server asks.
 export function createAttendanceSchedulingOperations(send: typeof apiFetch) {
   const submit = createAttendanceOperationSender()
+  const create = createAttendanceIdentifiedCreateSender()
   return {
-    createSwap: (payload: object) => submit(send, '/api/attendance/shift-swap-requests', payload),
-    createDispatch: (query: string, payload: object) => submit(send,
+    createSwap: (payload: object) => create(send, '/api/attendance/shift-swap-requests', payload),
+    createDispatch: (query: string, payload: object) => create(send,
       '/api/attendance/schedule-dispatch-requests' + (query ? '?' + query : ''), payload),
     async respondSwap(id: string, action: 'accept' | 'reject') {
       const path = '/api/attendance/shift-swap-requests/' + encodeURIComponent(id) + '/' + action

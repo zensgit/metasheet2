@@ -2696,12 +2696,14 @@ describe('Attendance self-service dashboard', () => {
     findButton(container!, 'Submit request').click()
     await flushUi()
 
+    // The first and only create request already carries the operation id.
     expect(createBodies).toEqual([
       {
         requesterAssignmentId: 'assignment-a',
         orgId: 'default',
         counterpartyAssignmentId: 'assignment-b',
         reason: 'Need to swap with evening shift',
+        operationId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
       },
     ])
     const genericRequestPosts = vi.mocked(apiFetch).mock.calls.filter(([url, init]) =>
@@ -4021,12 +4023,14 @@ describe('Attendance self-service dashboard', () => {
     card!.querySelector<HTMLButtonElement>('[data-shift-swap-card-submit]')!.click()
     await flushUi(4)
 
+    // The first and only create request already carries the operation id.
     expect(createBodies).toEqual([
       {
         requesterAssignmentId: 'assignment-a',
         orgId: 'default',
         counterpartyAssignmentId: 'assignment-b',
         reason: 'Need to swap with evening shift',
+        operationId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
       },
     ])
     const genericRequestPosts = vi.mocked(apiFetch).mock.calls.filter(([url, init]) =>
