@@ -1407,6 +1407,52 @@ describe('TasksView create form — optional due date', () => {
     expect(h.createTask).toHaveBeenCalledTimes(2)
   })
 
+  it('clears an unchanged draft when change ends title composition', async () => {
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+    h.createTask.mockResolvedValue({ kind: 'ok', id: 'new-task' })
+    const el = await mountReady()
+    await fillTitle(el, 'Shared title')
+    const title = shown(el, 'tasks-create-title') as HTMLInputElement
+    title.dispatchEvent(new Event('compositionstart'))
+    title.dispatchEvent(new Event('change'))
+
+    await submit(el)
+
+    expect(createDraftValues(el)).toEqual({ title: '', date: '', time: '', mode: 'all' })
+    expect(h.createTask).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears an unchanged draft after the create form unmounts during composition', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'creator-a')
+    try {
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      const created = deferred<{ kind: 'ok'; id: string }>()
+      h.createTask.mockReturnValueOnce(created.promise)
+      const el = await mountReady()
+      await fillTitle(el, 'Shared title')
+      const firstTitle = shown(el, 'tasks-create-title') as HTMLInputElement
+      firstTitle.dispatchEvent(new Event('compositionstart'))
+      await submit(el)
+
+      localStorage.setItem('auth_token', 'creator-b')
+      window.dispatchEvent(new Event('storage'))
+      await flush(16)
+      const remountedTitle = shown(el, 'tasks-create-title') as HTMLInputElement
+      expect(firstTitle.isConnected).toBe(false)
+      expect(remountedTitle).not.toBe(firstTitle)
+      expect(remountedTitle.value).toBe('Shared title')
+
+      created.resolve({ kind: 'ok', id: 'old-task' })
+      await flush(16)
+      expect(remountedTitle.value).toBe('')
+      expect(h.createTask).toHaveBeenCalledTimes(1)
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it('clears the dated draft and the zone preflight when the new reader’s submit never reaches create', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
