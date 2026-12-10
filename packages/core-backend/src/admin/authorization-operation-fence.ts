@@ -164,6 +164,10 @@ const PROJECT_DELETE_FUNCTION_PROFILE = '2704da5fa9cf8526d653851a30faef18a7df897
 // The only new dependency on a fenced table is the inbound RESTRICT FK to directory_integrations.
 const DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE = '58596a7e88c444ff2418a1eb63408aef2959e8157ae271a3b9e81bf05d464873'
 
+// A permission operation only reads the three directory parents. Its writes cannot trigger
+// these three DELETE CASCADE edges or the run history's DELETE SET NULL edge.
+const DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE = 'cf5084a0f2c37b2a97f633c3c2630f6a3d1ec1586853d66faa66f10c5310f375'
+
 function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
   return section === 7 && YIDA_LAYOUT_FUNCTIONS.has(String(row.proname))
 }
@@ -187,8 +191,13 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   const yidaLayout = rows.map(() => [] as CatalogRow[])
   const projectDeleteFunctions: CatalogRow[] = []
   const webLoginForeignKeys: CatalogRow[] = []
+  const ownerReviewForeignKeys: CatalogRow[] = []
   for (const [section, catalog] of rows.entries()) {
     for (const row of catalog) {
+      if (section === 2 && row.source === 'directory_account_owner_reviews') {
+        ownerReviewForeignKeys.push(row)
+        continue
+      }
       if (section === 2 && row.source === 'directory_web_login') {
         webLoginForeignKeys.push(row)
         continue
@@ -209,6 +218,7 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   // when both additions exist, each must match its own complete digest.
   if (n78[2].length > 0 && schemaDigest(n78) !== N78_CATALOG_ADDITIONS) return undefined
   if (projectDeleteFunctions.length > 0 && schemaDigest(projectDeleteFunctions) !== PROJECT_DELETE_FUNCTION_PROFILE) return undefined
+  if (ownerReviewForeignKeys.length > 0 && schemaDigest(ownerReviewForeignKeys) !== DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE) return undefined
   if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
     && schemaDigest(yidaLayout) === YIDA_LAYOUT_CATALOG_ADDITIONS) return schemaDigest({ database, rows: base })

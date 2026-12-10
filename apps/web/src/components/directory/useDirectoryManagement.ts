@@ -83,6 +83,7 @@ type DirectorySyncPreview = {
   departmentsSeen: number
   accountsSeen: number
   wouldCreateAccounts: number
+  existingOwnerAccountCount?: number
   wouldDeactivateAccounts: number
   wouldDeactivateLinkedAccounts: number
   autoAdmissionMode: 'manual_only' | 'auto_for_scoped_departments'
@@ -480,7 +481,7 @@ const reviewProcessingAccountId = ref('')
 const reviewBatchProcessing = ref(false)
 const reviewBatchProgress = ref<ReviewBatchProgress | null>(null)
 const status = ref('')
-const statusTone = ref<'info' | 'error'>('info')
+const statusTone = ref<'info' | 'error' | 'warning'>('info')
 // #6467: on-demand check of the DingTalk login (OAuth) probe -- the same endpoint the login page
 // uses. Click-to-check rather than on mount, so opening this page sends no extra request.
 // The probe only reads the server configuration and enterprise allowlist: it does not verify the
@@ -1033,7 +1034,7 @@ const canSave = computed(() =>
 
 let statusSource: 'runs' | undefined
 
-function setStatus(message: string, tone: 'info' | 'error' = 'info', source?: 'runs') {
+function setStatus(message: string, tone: 'info' | 'error' | 'warning' = 'info', source?: 'runs') {
   statusSource = source
   status.value = message
   statusTone.value = tone
@@ -3031,6 +3032,8 @@ async function syncIntegration() {
       readAutoAdmissionOnboardingPackets(body?.data as Record<string, unknown> | undefined),
       integrationName,
     )
+    const runStats = body?.data?.run?.stats ?? {}
+    const conflictSummary = describeOwnershipConflicts(runStats)
     const autoAdmittedCount = Number(body?.data?.run?.stats?.autoAdmittedCount ?? 0)
     const autoAdmittedNoEmailCount = Number(body?.data?.run?.stats?.autoAdmittedNoEmailCount ?? 0)
     const autoAdmissionSkippedMissingEmailCount = Number(body?.data?.run?.stats?.autoAdmissionSkippedMissingEmailCount ?? 0)
@@ -3041,14 +3044,15 @@ async function syncIntegration() {
     const memberGroupDefaultRoleAssignmentsCount = Number(body?.data?.run?.stats?.memberGroupDefaultRoleAssignmentsCount ?? 0)
     const memberGroupDefaultNamespaceAdmissionsCount = Number(body?.data?.run?.stats?.memberGroupDefaultNamespaceAdmissionsCount ?? 0)
     if (
-      autoAdmittedCount > 0
+      conflictSummary
+      || autoAdmittedCount > 0
       || autoAdmittedNoEmailCount > 0
       || autoAdmissionSkippedMissingEmailCount > 0
       || autoAdmissionExcludedCount > 0
       || memberGroupsSyncedCount > 0
       || memberGroupGovernedUserCount > 0
     ) {
-      const parts = ['目录同步已完成']
+      const parts = [conflictSummary || '目录同步已完成']
       if (autoAdmittedCount > 0) parts.push(`自动准入 ${autoAdmittedCount} 位成员`)
       if (autoAdmittedNoEmailCount > 0) parts.push(`其中 ${autoAdmittedNoEmailCount} 位成员无邮箱，已生成平台登录账号和临时密码`)
       if (autoAdmissionSkippedMissingEmailCount > 0) parts.push(`${autoAdmissionSkippedMissingEmailCount} 位成员因缺少邮箱未自动创建`)
@@ -3070,7 +3074,7 @@ async function syncIntegration() {
             : `为 ${memberGroupGovernedUserCount} 位成员补齐默认治理`,
         )
       }
-      setStatus(parts.join('，'))
+      setStatus(parts.join('，'), conflictSummary ? 'warning' : 'info')
     } else {
       setStatus('目录同步已完成')
     }
@@ -3243,7 +3247,7 @@ async function pollAsyncRun(integrationId: string, runId: string, token: number)
         'error',
       )
     } else if (run.status === 'completed') {
-      setStatus(buildAsyncRunSummary(run))
+      setStatus(buildAsyncRunSummary(run), readNumericStat(run.stats, 'ownershipConflictCount') > 0 ? 'warning' : 'info')
     } else {
       setStatus(
         `后台同步以未识别的终态结束（运行 ${runId}，状态 ${run.status}），无法确认是否成功，请前往下方运行记录核对后再决定是否重试。`,
@@ -3266,9 +3270,14 @@ async function pollAsyncRun(integrationId: string, runId: string, token: number)
   }, DIRECTORY_RUN_POLL_INTERVAL_MS)
 }
 
+function describeOwnershipConflicts(stats: Record<string, unknown>): string {
+  const count = readNumericStat(stats, 'ownershipConflictCount')
+  return count > 0 ? `本次已同步 ${readNumericStat(stats, 'accountsSynced')} 人，归属待核验 ${count} 人。请在运行记录中核验成员归属` : ''
+}
+
 function buildAsyncRunSummary(run: DirectoryRun): string {
   const stats = run.stats ?? {}
-  const parts = [`后台同步已完成（运行 ${run.id}）`]
+  const parts = [describeOwnershipConflicts(stats) || `后台同步已完成（运行 ${run.id}）`]
   parts.push(
     `目录账号 ${readNumericStat(stats, 'accountsSynced')} / 目录部门 ${readNumericStat(stats, 'departmentsSynced')} / 待确认 ${readNumericStat(stats, 'pendingCount')} / 已链接 ${readNumericStat(stats, 'linkedCount')}`,
     ...formatDirectoryRunChanges(stats),
