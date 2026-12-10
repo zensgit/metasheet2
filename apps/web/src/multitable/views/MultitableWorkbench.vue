@@ -4361,7 +4361,7 @@ function openLinkPicker(field: MetaField) {
   linkPickerVisible.value = true
 }
 function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) {
-  pickerSessions.openGrid('link')
+  if (!pickerSessions.openGrid('link')) return
   const row = grid.rows.value.find((r) => r.id === ctx.recordId)
   linkPickerField.value = ctx.field
   linkPickerRecordId.value = ctx.recordId
@@ -4417,7 +4417,7 @@ function openPersonPicker(field: MetaField) {
   personPickerVisible.value = true
 }
 function onGridPersonPicker(ctx: { recordId: string; field: MetaField }) {
-  pickerSessions.openGrid('person')
+  if (!pickerSessions.openGrid('person')) return
   const row = grid.rows.value.find((r) => r.id === ctx.recordId)
   personPickerField.value = ctx.field
   personPickerRecordId.value = ctx.recordId
