@@ -6,6 +6,6 @@ A platform administrator selects one external member from the selected connectio
 | --- | --- |
 | Ownership | A stale selection, a different tenant or an ambiguous identity cannot move a member. |
 | Write scope | Only the selected directory member, its required department mapping and its audit record may change. Repeating the command cannot duplicate the member. |
-| Login | The existing admission and login-grant operations handle the new ordinary user. No account inherits access from a matching display name. |
-| Administrator UI | Confirm the selected member in the selected connection and show the command result before offering the next step. |
+| Login | The administrator binds an existing account or creates an ordinary user, then explicitly grants sign-in. Directory-selected web sign-in requires a valid personal grant through token issuance. |
+| Administrator UI | Show the selected member’s department, binding status and verified local account before confirmation. Open the exact directory account returned by a new or repeated intake. |
 | Staging pilot | Verify ordinary-account binding, membership and course visibility. The learner scans on their own device and opens a lesson. |
