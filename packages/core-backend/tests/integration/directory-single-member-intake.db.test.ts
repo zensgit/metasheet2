@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { listDirectoryIntegrationAccounts, previewDirectorySyncIntegration } from '../../src/directory/directory-sync'
 import { resolveDirectoryAdapter } from '../../src/directory/directory-adapter-registry'
-import { query } from '../../src/db/pg'
+import { pool, query } from '../../src/db/pg'
 import { claimDingTalkDirectoryMember } from '../../src/directory/single-member-intake'
+import { waitForAdvisoryLockWaiterPid } from '../utils/permission-lifecycle-fault'
 
 const provider = vi.hoisted(() => ({ departments: vi.fn(), detail: vi.fn(), page: vi.fn() }))
 vi.mock('../../src/directory/adapters/dingtalk-directory-adapter', async (original) => ({
@@ -261,6 +262,29 @@ db('DingTalk single member intake', () => {
         )
       ).rows,
     ).toEqual([{ action: 'claim' }])
+  })
+  it('waits for identity maintenance and preserves the old binding decision committed by its holder', async () => {
+    const f = await fixture()
+    const before = await f.rows()
+    const holder = await pool!.connect()
+    let claim: ReturnType<typeof f.claim> | undefined
+    try {
+      await holder.query('BEGIN')
+      const { rows } = await holder.query("SELECT pg_backend_pid() AS pid, pg_advisory_xact_lock(hashtext('directory:identity-maintenance'))")
+      claim = f.claim()
+      void claim.catch(() => {}) // Observe early rejections while inspecting the second connection.
+      expect(await waitForAdvisoryLockWaiterPid(rows[0].pid, { timeoutMs: 1800 })).not.toBeNull()
+      await holder.query("UPDATE directory_account_links SET match_strategy='manual_unbound' WHERE directory_account_id=$1", [f.id])
+      await holder.query('COMMIT')
+      await expect(claim).rejects.toThrow('dependencies')
+      expect(await f.rows()).toEqual(before)
+      expect((await query('SELECT match_strategy FROM directory_account_links WHERE directory_account_id=$1', [f.id])).rows)
+        .toEqual([{ match_strategy: 'manual_unbound' }])
+    } finally {
+      await holder.query('ROLLBACK')
+      holder.release()
+      await claim?.catch(() => {})
+    }
   })
   it.each([
     { instanceStatus: 'pending', recipient: 'employee', blocked: true },

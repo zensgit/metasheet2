@@ -753,7 +753,7 @@ describe('W — writers bump FIRST', () => {
     const lockPair = source.slice(source.indexOf('async function lockPair('), source.indexOf('async function snapshot('))
     // Code only: the comments that explain the order name the locks.
     const code = lockPair.replace(/\/\/[^\n]*/g, '')
-    const maintenanceAt = code.indexOf("hashtext('directory:identity-maintenance')")
+    const maintenanceAt = code.indexOf('await lockDirectoryIdentitySources(c, [p.sourceIntegrationId, p.targetIntegrationId])')
     const bumpAt = code.indexOf('await bumpSubjectAuthorizationVersions(c, versionedUserIds)')
     const fenceAt = code.indexOf('IN SHARE MODE NOWAIT')
     const linksHeldAt = code.indexOf('userIds.every((id) => versionedUserIds.includes(id))')

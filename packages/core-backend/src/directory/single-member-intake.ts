@@ -15,7 +15,7 @@ import {
   parseIntegrationConfig,
   upsertDirectoryAccountDepartments,
 } from './directory-sync'
-import { acquireSourceSyncFreezeLock } from './source-sync-freeze-lock'
+import { lockDirectoryIdentitySources } from './identity-source-lock'
 
 interface ClaimInput {
   integrationId: string
@@ -154,8 +154,7 @@ export async function claimDingTalkDirectoryMember({
   return transaction(async (client) => {
     await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
     await client.query("SET LOCAL lock_timeout='3s'")
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('directory:identity-maintenance'))")
-    for (const id of pair) await acquireSourceSyncFreezeLock(client, id)
+    await lockDirectoryIdentitySources(client, pair)
     // A concurrent alias insertion otherwise has no row to lock. Keep this fence local to the short commit, after the provider read.
     await client.query('LOCK TABLE directory_accounts IN SHARE ROW EXCLUSIVE MODE NOWAIT')
     const connections = await client.query(
