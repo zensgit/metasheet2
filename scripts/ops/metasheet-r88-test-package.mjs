@@ -1,0 +1,436 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { createConnection, createServer } from 'node:net'
+import { get } from 'node:http'
+import { once } from 'node:events'
+import { createHash, randomUUID } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { validateWebDist } from './web-dist-retain-assets.mjs'
+
+// App content is frozen at FROZEN_COMMIT (main on 2026-12-11). The installer ships
+// beside that payload and only ever moves files inside an existing on-prem install.
+export const FROZEN_COMMIT = 'b4e7855108d9dbdb431c9992d7c4c944d2da9d92'
+// The installer never runs migrate.js. These are the migrations the frozen backend reads that the
+// 222 baseline (396b65265) may not have applied yet; check and install print them so the operator
+// compares them with kysely_migration before and after an approved migration run.
+export const MIGRATIONS_NOT_RUN = [
+  'zzzz20261205100000_allow_integration_yida_saved_connection_without_organization',
+  'zzzz20261205140000_create_org_profiles',
+  'zzzz20261122190000_create_meta_record_yjs_control',
+  'zzzz20261122210000_create_yjs_instance_heartbeats',
+  'zzzz20261209100000_multitable_base_creator',
+  'zzzz20261209120000_directory_web_login',
+  'zzzz20261210120000_directory_account_owner_reviews',
+]
+export const webDist = 'apps/web/dist'
+export const index = webDist + '/index.html'
+const assetsPrefix = webDist + '/assets/'
+const backendName = 'metasheet-backend'
+const backendEntry = 'packages/core-backend/dist/src/index.js'
+// The install layout the package is allowed to touch. Anything else is left alone.
+export const payloadRoots = [
+  webDist,
+  'packages/core-backend/dist',
+  'packages/openapi/dist-sdk/index.d.ts',
+  'plugins/plugin-integration-core/index.cjs',
+  'plugins/plugin-integration-core/package.json',
+  'plugins/plugin-integration-core/plugin.json',
+  'plugins/plugin-integration-core/app.manifest.json',
+  'plugins/plugin-integration-core/lib',
+  'plugins/plugin-attendance/index.cjs',
+  'plugins/plugin-attendance/package.json',
+  'plugins/plugin-attendance/plugin.json',
+  'plugins/plugin-attendance/app.manifest.json',
+  'plugins/plugin-attendance/lib',
+  'scripts/ops/multitable-onprem-network-selfcheck.ps1',
+  'scripts/ops/multitable-onprem-network-selfcheck.sh',
+  'scripts/ops/multitable-onprem-delivery-bundle.mjs',
+  'scripts/ops/global-history-flag-manifest.mjs',
+  'scripts/ops/integration-guard-guarded-paths.mjs',
+]
+const script = fileURLToPath(import.meta.url)
+const windows = process.platform === 'win32'
+const comparable = file => windows ? file.toLowerCase() : file
+const healthHost = '127.0.0.1'
+
+function regularFile(file) {
+  if (!fs.lstatSync(file).isFile() || comparable(fs.realpathSync.native(file)) !== comparable(path.resolve(file))) {
+    throw new Error('Expected a regular file without a linked parent: ' + file)
+  }
+  return file
+}
+
+export function hashFile(file) {
+  return createHash('sha256').update(fs.readFileSync(regularFile(file))).digest('hex')
+}
+
+function expectedHash(file, expected) {
+  if (hashFile(file) !== expected) throw new Error('File hash mismatch: ' + file)
+}
+
+function collect(root, rel, out = []) {
+  const absolute = path.join(root, rel)
+  const info = fs.lstatSync(absolute)
+  if (info.isSymbolicLink()) throw new Error('Symbolic link/reparse entry refused: ' + rel)
+  if (info.isFile()) {
+    regularFile(absolute)
+    out.push(rel)
+    return out
+  }
+  if (!info.isDirectory()) throw new Error('Non-regular payload entry: ' + rel)
+  for (const entry of fs.readdirSync(absolute, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    collect(root, rel + '/' + entry.name, out)
+  }
+  return out
+}
+
+// Sorted so the manifest and the archive are reproducible from the same tree.
+export function payloadPaths(root) {
+  const paths = []
+  for (const rel of payloadRoots) {
+    try {
+      collect(root, rel, paths)
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      // An optional root that the frozen tree does not carry is simply skipped.
+    }
+  }
+  return [...new Set(paths)].sort()
+}
+
+export function copyNew(from, to) {
+  fs.mkdirSync(path.dirname(to), { recursive: true })
+  fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL)
+}
+
+// A crash cannot expose a partially copied file at a public or required Node path.
+function publish(from, to, hash, createOnly = false) {
+  const tmp = to + '.' + randomUUID() + '.tmp'
+  fs.mkdirSync(path.dirname(to), { recursive: true })
+  try {
+    fs.copyFileSync(from, tmp, fs.constants.COPYFILE_EXCL)
+    expectedHash(tmp, hash)
+    if (createOnly) fs.linkSync(tmp, to)
+    else fs.renameSync(tmp, to)
+  } finally {
+    if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
+  }
+}
+
+function readPackage(bundle) {
+  const payload = path.join(bundle, 'payload')
+  const manifest = JSON.parse(fs.readFileSync(regularFile(path.join(bundle, 'manifest.json')), 'utf8'))
+  const { version, frozenCommit, files } = manifest
+  const { paths, assets } = payloadFiles(payload)
+  if (version !== 1 || frozenCommit !== FROZEN_COMMIT) throw new Error('Invalid package manifest')
+  if (!files || Object.keys(files).length !== paths.length) throw new Error('Package manifest does not match the payload')
+  for (const rel of paths) {
+    if (!Object.hasOwn(files, rel) || !/^[0-9a-f]{64}$/.test(files[rel])) throw new Error('Invalid manifest entry: ' + rel)
+    expectedHash(path.join(payload, rel), files[rel])
+  }
+  if (!assets.length) throw new Error('Missing packaged web assets')
+  if (!files[index]) throw new Error('Missing packaged index.html')
+  const html = fs.readFileSync(path.join(payload, index), 'utf8')
+  const entry = /<script\b[^>]*\bsrc=["'](?:\.?\/)?assets\/([^"'?#]+)["']/i.exec(html)
+  if (!entry || !assets.includes(assetsPrefix + entry[1])) throw new Error('Missing packaged entry script referenced by index.html')
+  return { files, payload, assets, id: createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 12) }
+}
+
+export function payloadFiles(payload) {
+  const paths = payloadPaths(payload)
+  return {
+    paths,
+    assets: paths.filter(rel => rel.startsWith(assetsPrefix)),
+  }
+}
+
+function runPm2(...args) {
+  const options = { encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }
+  const result = windows
+    ? spawnSync('cmd.exe', ['/d', '/c', 'pm2 ' + args.join(' ')], options)
+    : spawnSync('pm2', args, options)
+  if (result.status !== 0) throw new Error('PM2 ' + args[0] + ' failed for ' + backendName)
+  return result.stdout
+}
+
+function matchesPath(actual, expected) {
+  if (typeof actual !== 'string' || !path.isAbsolute(actual)) return false
+  try {
+    return comparable(fs.realpathSync.native(actual)) === comparable(expected)
+  } catch {
+    return false
+  }
+}
+
+export function readPm2Instance(root, pm2 = runPm2) {
+  let apps
+  try {
+    apps = JSON.parse(pm2('jlist'))
+  } catch {
+    throw new Error('Unable to read PM2 process metadata')
+  }
+  if (!Array.isArray(apps)) throw new Error('Invalid PM2 process metadata')
+  const matches = apps.filter(app => app?.name === backendName)
+  const [app] = matches
+  if (matches.length !== 1 || !Number.isInteger(app.pm_id) || app.pm_id < 0) {
+    throw new Error('Expected exactly one PM2 ' + backendName + ' instance')
+  }
+  const env = app.pm2_env
+  if (!matchesPath(env?.pm_cwd, root) || !matchesPath(env?.pm_exec_path, path.join(root, backendEntry))) {
+    throw new Error('PM2 backend does not match the installation directory and entry script')
+  }
+  if (!Number.isSafeInteger(env.restart_time) || env.restart_time < 0) {
+    throw new Error('Unable to verify the PM2 backend restart count')
+  }
+  return { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: pm2Status(app) === 'online' }
+}
+
+// `pm2 jlist` reports the process state as pm2_env.status (what `pm2 describe` shows).
+// Once pm2_env carries a status key it is authoritative: null, numbers or objects there
+// read as not online. A top-level status is consulted only when that key is absent.
+function pm2Status(app) {
+  const env = app.pm2_env
+  return Object.hasOwn(env, 'status') ? env.status : app.status
+}
+
+function healthPeerPid(port, localPort) {
+  const options = { encoding: 'utf8', timeout: 8000, windowsHide: true }
+  if (windows) {
+    const command = [
+      "$ErrorActionPreference = 'Stop'",
+      'function IsLoopback([string]$address) {',
+      '  $ip = [Net.IPAddress]::Parse($address)',
+      '  if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }',
+      "  return $ip.Equals([Net.IPAddress]::Loopback)",
+      '}',
+      '$peers = @(Get-NetTCPConnection -State Established -LocalPort ' + port + ' -RemotePort ' + localPort + ' |',
+      '  Where-Object { (IsLoopback $_.LocalAddress) -and (IsLoopback $_.RemoteAddress) })',
+      'if ($peers.Count -eq 1) { $peers[0].OwningProcess }',
+    ].join('\n')
+    const query = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+      Buffer.from(command, 'utf16le').toString('base64')], options)
+    return query.status === 0 && /^\d+$/.test(query.stdout.trim()) ? Number(query.stdout.trim()) : null
+  }
+
+  const query = spawnSync('ss', ['-Htnp', 'state', 'established', 'sport', '=', ':' + port,
+    'dport', '=', ':' + localPort], options)
+  if (query.status !== 0) return null
+  const rows = query.stdout.trim().split('\n')
+  const pids = [...rows[0].matchAll(/\bpid=(\d+)\b/g)]
+  const loopback = /(?:^|\s)(?:127\.0\.0\.1|\[(?:::ffff:)?127\.0\.0\.1\]):\d+(?=\s|$)/g
+  return rows.length === 1 && rows[0].match(loopback)?.length === 2 && pids.length === 1 ? Number(pids[0][1]) : null
+}
+
+async function boundHealth(port, expectedPid) {
+  const signal = AbortSignal.timeout(12000)
+  const socket = createConnection({ host: healthHost, port, signal })
+  try {
+    await once(socket, 'connect')
+    // Identify the process at the other end of this exact connection before sending HTTP.
+    if (healthPeerPid(port, socket.localPort) !== expectedPid) return false
+    return await new Promise(resolve => {
+      const request = get({ host: healthHost, port, path: '/health', signal, createConnection: () => socket }, response => {
+        resolve(response.statusCode >= 200 && response.statusCode < 300)
+        response.destroy()
+      })
+      request.on('error', () => resolve(false))
+    })
+  } catch {
+    return false
+  } finally {
+    socket.destroy()
+  }
+}
+
+export function preparePm2Restart(root, port, {
+  pm2 = runPm2,
+  health = boundHealth,
+  wait = () => new Promise(resolve => setTimeout(resolve, 2000)),
+} = {}) {
+  const { id } = readPm2Instance(root, pm2)
+  function current() {
+    const app = readPm2Instance(root, pm2)
+    if (app.id !== id) throw new Error('PM2 backend instance changed during the update')
+    return app
+  }
+  return async () => {
+    const previous = current()
+    pm2('restart', String(id))
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const app = current()
+      if (app.online && Number.isSafeInteger(app.pid) && app.pid > 0 &&
+        app.pid !== previous.pid && app.restarts > previous.restarts && await health(port, app.pid)) {
+        const after = current()
+        if (after.online && after.pid === app.pid && after.restarts === app.restarts) return
+      }
+      if (attempt < 29) await wait()
+    }
+    throw new Error('Could not confirm /health from the restarted PM2 backend')
+  }
+}
+
+// Windows releases the named pipe even if an interrupted installer never reaches its finally block.
+async function acquireLock(root) {
+  const name = 'metasheet-r88-' + createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 24)
+  const address = process.platform === 'win32' ? '\\\\.\\pipe\\' + name : path.join(os.tmpdir(), name + '.sock')
+  const server = createServer(socket => socket.destroy())
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(address, resolve)
+  })
+  return server
+}
+
+function readBackup(backup) {
+  const file = path.join(backup, 'backup.json')
+  const { version, id, files } = JSON.parse(fs.readFileSync(regularFile(file), 'utf8'))
+  if (version !== 1 || typeof id !== 'string' || !files || typeof files !== 'object') {
+    throw new Error('Invalid backup metadata: ' + file)
+  }
+  for (const [rel, hash] of Object.entries(files)) {
+    if (hash === null) continue
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error('Invalid backup entry: ' + rel)
+    if (!fs.existsSync(path.join(backup, rel))) throw new Error('Missing backup file: ' + rel)
+    expectedHash(path.join(backup, rel), hash)
+  }
+  return { id, files }
+}
+
+export function verifyPackage(bundle) {
+  const { files, id } = readPackage(bundle)
+  return { verified: true, frozenCommit: FROZEN_COMMIT, files: Object.keys(files).length, digest: id }
+}
+
+export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = false, prepareRestart = preparePm2Restart, pm2 = runPm2 }) {
+  if (!['check', 'install', 'rollback'].includes(mode)) throw new Error('Unknown package operation')
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
+  root = fs.realpathSync.native(root)
+  for (const rel of [webDist, 'packages/core-backend/dist']) {
+    if (!fs.statSync(path.join(root, rel)).isDirectory()) throw new Error('Not an on-prem installation root: ' + rel)
+  }
+  const { files, payload, assets, id } = readPackage(bundle)
+  const backups = path.join(root, 'output', 'r88-test-backup')
+  const backup = path.join(backups, id)
+  const touched = [...Object.keys(files).filter(rel => !rel.startsWith(assetsPrefix))].sort()
+
+  function guard(rollback) {
+    if (rollback) {
+      if (!fs.existsSync(backup)) throw new Error('Missing backup for rollback: ' + backup)
+      return readBackup(backup)
+    }
+    validateWebDist(path.join(payload, webDist), path.join(root, webDist))
+    return null
+  }
+
+  const recorded = guard(mode === 'rollback')
+  const instance = readPm2Instance(root, pm2)
+  if (dryRun || mode === 'check') {
+    return {
+      checked: true,
+      root,
+      backup,
+      pm2: { id: instance.id, pid: instance.pid, online: instance.online },
+      frozenCommit: FROZEN_COMMIT,
+      files: Object.keys(files).length,
+      serverFiles: touched.length,
+      currentIndex: fs.existsSync(path.join(root, index)) ? hashFile(path.join(root, index)) : null,
+      packagedIndex: files[index],
+      previousBackup: fs.existsSync(backup),
+      migrationsNotRunByInstaller: MIGRATIONS_NOT_RUN,
+    }
+  }
+
+  const lock = await acquireLock(root)
+  try {
+    const restart = prepareRestart(root, port)
+
+    async function restore() {
+      const snapshot = guard(true) ?? readBackup(backup)
+      for (const rel of Object.keys(snapshot.files)) {
+        const live = path.join(root, rel)
+        const previous = snapshot.files[rel]
+        if (previous === null) {
+          if (fs.existsSync(live)) fs.unlinkSync(live)
+        } else {
+          publish(path.join(backup, rel), live, previous)
+        }
+      }
+      await restart()
+    }
+
+    if (mode === 'rollback') {
+      await restore()
+      return { mode, backup }
+    }
+
+    // Publish a complete backup before touching the live tree. Keep it across rollback/re-install.
+    if (!fs.existsSync(backup)) {
+      fs.mkdirSync(backups, { recursive: true })
+      if (comparable(fs.realpathSync.native(backups)) !== comparable(backups)) throw new Error('Linked backup directory refused')
+      const temp = backup + '.' + randomUUID()
+      fs.mkdirSync(temp)
+      const previous = {}
+      for (const rel of touched) {
+        const live = path.join(root, rel)
+        if (fs.existsSync(live)) {
+          copyNew(live, path.join(temp, rel))
+          previous[rel] = hashFile(live)
+          expectedHash(path.join(temp, rel), previous[rel])
+        } else {
+          previous[rel] = null
+        }
+      }
+      fs.writeFileSync(path.join(temp, 'backup.json'), JSON.stringify({ version: 1, id, files: previous }, null, 2) + '\n')
+      fs.renameSync(temp, backup)
+    } else {
+      const existing = readBackup(backup)
+      if (existing.id !== id) throw new Error('Backup directory holds a different package digest')
+    }
+    for (const rel of assets) {
+      const to = path.join(root, rel)
+      if (fs.existsSync(to)) {
+        if (hashFile(to) !== files[rel]) throw new Error('Existing web asset collides with the package: ' + rel)
+      } else {
+        publish(path.join(payload, rel), to, files[rel], true)
+      }
+    }
+    try {
+      // Everything except the web entry and the immutable assets; the entry moves after /health.
+      for (const rel of Object.keys(files).filter(rel => rel !== index && !rel.startsWith(assetsPrefix))) {
+        publish(path.join(payload, rel), path.join(root, rel), files[rel])
+      }
+      await restart()
+      // The frontend entry moves last, only after the restarted backend answers /health.
+      expectedHash(path.join(payload, index), files[index])
+      publish(path.join(payload, index), path.join(root, index), files[index])
+    } catch (error) {
+      try { await restore() } catch (recovery) { throw new Error(error.message + '; rollback needs attention: ' + recovery.message) }
+      throw new Error(error.message + '; restored the previous release')
+    }
+    return { mode, backup, pm2: { id: instance.id }, migrationsNotRunByInstaller: MIGRATIONS_NOT_RUN }
+  } finally {
+    await new Promise(resolve => lock.close(resolve))
+  }
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) {
+  try {
+    const [mode, ...args] = process.argv.slice(2)
+    const dryRun = args.at(-1) === '--dry-run'
+    if (dryRun) args.pop()
+    if (mode === 'verify') {
+      if (args.length !== 0) throw new Error('Usage: verify (no arguments)')
+      console.log(JSON.stringify(verifyPackage(path.dirname(script))))
+    } else if (!['install', 'check', 'rollback'].includes(mode) || args.length < 1 || args.length > 2) {
+      throw new Error('Usage: verify | check|install|rollback <installation> [health-port] [--dry-run]')
+    } else {
+      const result = await applyPackage({ mode, root: args[0], port: Number(args[1] ?? 8900), dryRun, bundle: path.dirname(script) })
+      console.log(JSON.stringify(result))
+    }
+  } catch (error) {
+    console.error('[metasheet-r88-test-package] ' + error.message)
+    process.exitCode = 1
+  }
+}
