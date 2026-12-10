@@ -15,6 +15,7 @@ import {
   parseIntegrationConfig,
   upsertDirectoryAccountDepartments,
 } from './directory-sync'
+import { directoryAccountHasOwnerReview } from './account-owner-review'
 import { lockDirectoryIdentitySources } from './identity-source-lock'
 
 interface ClaimInput {
@@ -128,17 +129,18 @@ async function ensureDepartmentPaths(
 
 /** Intake moves a directory row only. Admission, personal identity binding and login grants remain explicit operations. */
 export async function claimDingTalkDirectoryMember({
-  integrationId,
+  integrationId: requestedIntegrationId,
   externalUserId,
   orgId,
   actorId,
 }: ClaimInput): Promise<{ accountId: string; status: 'claimed' | 'already_present' }> {
   const initial = await query<Connection>(
     `${CONNECTION} WHERE id=$1 AND org_id=$2 AND provider='dingtalk' AND status='active'`,
-    [integrationId, orgId],
+    [requestedIntegrationId, orgId],
   )
   const target = initial.rows[0]
   if (!target) throw new DirectoryNotFoundError('Active DingTalk directory not found')
+  const integrationId = target.id
   requireEligible(target.config?.connectionDisabled !== true, 'Connection disabled')
   requireEligible(
     target.corp_id && readDirectoryIdentityStatus({ corpId: target.corp_id, config: target.config }) === 'verified',
@@ -197,6 +199,8 @@ export async function claimDingTalkDirectoryMember({
         (local_user_id IS NOT NULL OR link_status <> 'unmatched' OR COALESCE(match_strategy,'none') <> 'none' OR reviewed_by IS NOT NULL)
       UNION ALL SELECT 1 FROM user_external_identities WHERE provider='dingtalk' AND (corp_id=$2 OR NULLIF(corp_id,'') IS NULL) AND
         (provider_union_id=$3 OR provider_open_id=ANY($4::text[]) OR external_key=ANY($5::text[]))
+      UNION ALL SELECT 1 FROM directory_accounts a JOIN directory_integrations i ON i.id=a.integration_id
+        WHERE a.id=$1 AND ${directoryAccountHasOwnerReview}
       UNION ALL SELECT 1 FROM directory_deprovision_events WHERE directory_account_id=$1
       UNION ALL SELECT 1 FROM dingtalk_login_repairs WHERE $1::uuid=ANY(source_account_ids)
       UNION ALL SELECT 1 FROM directory_sync_runs WHERE integration_id=ANY($6::uuid[]) AND status='running'

@@ -1,3 +1,4 @@
+import { directoryAccountHasOwnerReview } from './account-owner-review'
 import { query } from '../db/pg'
 import type { DirectoryDepartmentRecord, DirectoryMemberRecord } from './directory-adapter'
 import { isAdminUnboundDirectoryLink, type DirectoryLinkIntentRow } from './directory-link-intent'
@@ -85,6 +86,7 @@ export async function previewAddedMembers(
                 AND i.provider = 'dingtalk' AND a.external_user_id = s.member AND a.union_id = s.uid
                 AND (s.oid IS NULL OR NULLIF(a.open_id, '') IS NULL OR a.open_id = s.oid) AS trusted,
               i.status = 'paused' AND NOT a.is_active AND a.deprovision_policy_override IS NULL
+                AND NOT ${directoryAccountHasOwnerReview}
                 AND i.config->'connectionDisabled' IS DISTINCT FROM 'true'::jsonb AS inactive_source,
               l.link_status, l.match_strategy, l.local_user_id, l.reviewed_by IS NOT NULL AS reviewed
        FROM sample s JOIN directory_accounts a ON a.provider = 'dingtalk'

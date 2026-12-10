@@ -18,7 +18,7 @@
       </div>
     </header>
 
-    <p v-if="status" class="directory-admin__status" :class="{ 'directory-admin__status--error': statusTone === 'error' }">
+    <p v-if="status" class="directory-admin__status" :class="`directory-admin__status--${statusTone}`">
       {{ status }}
     </p>
 

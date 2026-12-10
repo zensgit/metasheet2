@@ -222,6 +222,7 @@
               :field-errors="editorState.fieldErrors"
               :server-updated="editorState.serverUpdated"
               :pending="detailActionPending"
+              :reminder-reloaded="editorState.reminderReloaded"
               @update:draft="onEditorDraftUpdate"
               @submit="onPatchTask"
               @discard="onEditorDiscard"
@@ -917,7 +918,7 @@ import {
   checkTaskTitle,
   createEditorState,
   initDraft,
-  rebaseDraft,
+  rebaseDraftWithReminderStatus,
   usableViewerTimeZone,
   type CreateDueCode,
   type EditorErrorSlot,
@@ -2345,15 +2346,17 @@ async function onDeleteConfirm(): Promise<void> {
 // ---------------------------------------------------------------------------------------------
 
 /** The editor state: `EditorState` plus the canonical values the draft was taken from (`base`,
- *  what `rebaseDraft` and `dirty` compare against) and a `form` slot for a code that names no
+ *  what `rebaseDraftWithReminderStatus` and `dirty` compare against) and a `form` slot for a code that names no
  *  field. */
 interface DetailEditorState extends EditorState {
   fieldErrors: Partial<Record<EditorErrorSlot, string>>
   base: TaskDraft | null
+  /** A reload replaced an explicit keep of the previous reminder. Cleared on discard, a new task, save, a clean draft, or a fresh reminder choice. */
+  reminderReloaded: boolean
 }
 
 function createDetailEditorState(): DetailEditorState {
-  return { ...createEditorState(), base: null }
+  return { ...createEditorState(), base: null, reminderReloaded: false }
 }
 
 const editorState = ref<DetailEditorState>(createDetailEditorState())
@@ -2371,7 +2374,7 @@ const editorAvailable = computed(() => {
 // any code after an `await loadDetail(...)` runs — and the editor's own handlers below see the
 // state this produced.
 // - a clean draft (or none yet) takes the reloaded values;
-// - a dirty draft is carried across (`rebaseDraft`, `[fe-19]`); after the editor's own 409 reload
+// - a dirty draft is carried across (`rebaseDraftWithReminderStatus`, `[fe-19]`); after the editor's own 409 reload
 //   the phase becomes `conflict`, after any other reload the viewer is told the server changed;
 // - `pending` / `reloading` are the editor's own phases; the PATCH-ok path resets the state to a
 //   clean one before it reloads, so that reload just re-initializes the draft.
@@ -2389,16 +2392,19 @@ watch(
         dirty: false,
         serverUpdated: false,
         phase: state.phase === 'reloading' ? 'conflict' : state.phase,
+        reminderReloaded: false,
       }
       return
     }
-    const draft = rebaseDraft(state.base, state.draft, fresh)
+    const { draft, reminderSuperseded } = rebaseDraftWithReminderStatus(state.base, state.draft, fresh)
     const dirty = buildTaskPatch(next.task, draft) !== null
+    // The note stays across later reloads until the draft is clean or the viewer chooses again.
+    const reminderReloaded = dirty && (reminderSuperseded || state.reminderReloaded)
     if (state.phase === 'reloading') {
-      editorState.value = { ...state, draft, base: fresh, dirty, phase: 'conflict', serverUpdated: false }
+      editorState.value = { ...state, draft, base: fresh, dirty, phase: 'conflict', serverUpdated: false, reminderReloaded }
       return
     }
-    editorState.value = { ...state, draft, base: fresh, dirty, serverUpdated: dirty }
+    editorState.value = { ...state, draft, base: fresh, dirty, serverUpdated: dirty, reminderReloaded }
   },
   { flush: 'sync' },
 )
@@ -2406,7 +2412,14 @@ watch(
 function onEditorDraftUpdate(next: TaskDraft): void {
   const state = editorState.value
   if (state.base === null) return
-  editorState.value = { ...state, draft: next, dirty: buildTaskPatch(state.base, next) !== null, fieldErrors: {} }
+  const dirty = buildTaskPatch(state.base, next) !== null
+  editorState.value = {
+    ...state,
+    draft: next,
+    dirty,
+    fieldErrors: {},
+    reminderReloaded: state.reminderReloaded && dirty && !next.remindTouched,
+  }
 }
 
 /** "Discard my changes": the draft goes back to the task's current values. */

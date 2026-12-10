@@ -1,6 +1,6 @@
 # DingTalk single-member intake
 
-A platform administrator selects one external member from the selected connection's sync preview. The server reads that connection's live visible directory before committing a change. Source and target must belong to the same application organisation and DingTalk enterprise. An eligible legacy record keeps its directory account ID. A linked, explicitly unbound or protected legacy identity requires separate reconciliation.
+A platform administrator selects one external member from the selected connection's sync preview. The server reads that connection's live visible directory before committing a change. Source and target must belong to the same application organisation and DingTalk enterprise. An eligible legacy record keeps its directory account ID. A linked, explicitly unbound or protected legacy identity requires separate reconciliation. An ownership review recorded by directory sync protects its matching source row through and after confirmation. The preview shows same-organization historical candidates separately from the records that a batch sync would create.
 
 | Gate | Acceptance |
 | --- | --- |

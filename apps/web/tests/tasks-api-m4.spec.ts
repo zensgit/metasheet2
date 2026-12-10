@@ -2269,6 +2269,9 @@ describe('buildCreateDue', () => {
 // [fe-19] (ratified 2026-10-07): after a reload the draft keeps the fields the viewer changed and
 // takes the reloaded value for the rest; the reminder counts as changed only when it was touched
 // and differs from the value the draft was taken from.
+// Exception to [fe-19] since 2026-12-08, not part of that ruling: reselecting the saved reminder
+// during a deadline edit stays touched when the server reminder is unchanged, and takes the
+// reloaded value untouched when that reminder changes.
 describe('rebaseDraft ([fe-19])', () => {
   const REMIND = '2031-03-15T01:30:00.000Z'
   const THEIRS = '2031-03-14T01:30:00.000Z'
@@ -2288,6 +2291,31 @@ describe('rebaseDraft ([fe-19])', () => {
     expect(rebased.remindAt).toBe(THEIRS)
     expect(rebased.remindTouched).toBe(false)
     expect(buildTaskPatch(nextTask, rebased)).toStrictEqual({ title: 'Mine' })
+  })
+
+  it.each(['2031-03-15T01:30:47.123Z', null] as const)('drops an old saved reminder pin during a deadline rebase when the saved value changed: %j', (original) => {
+    const source = { ...serverTask, remindAt: original }
+    const base = initDraft(source)
+    const nextTask = { ...source, remindAt: original === null ? '2031-03-16T01:30:49.456Z' : null }
+    const rebased = rebaseDraft(base, { ...base, dueDate: '2031-03-20', remindTouched: true }, initDraft(nextTask))
+    expect(rebased).toStrictEqual({ ...initDraft(nextTask), dueDate: '2031-03-20', remindTouched: false })
+    expect(buildTaskPatch(nextTask, rebased)).toStrictEqual({ dueDate: '2031-03-20', timeZone: 'Asia/Shanghai' })
+  })
+
+  it.each(['2031-03-15T01:30:47.123Z', null] as const)('keeps a deadline reminder pin when the saved reminder has not changed: %j', (original) => {
+    const source = { ...serverTask, remindAt: original }
+    const base = initDraft(source)
+    const rebased = rebaseDraft(base, { ...base, dueDate: '2031-03-20', remindTouched: true }, initDraft(source))
+    expect(rebased).toStrictEqual({ ...base, dueDate: '2031-03-20', remindTouched: true })
+    expect(buildTaskPatch(source, rebased)).toStrictEqual({ dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: original })
+  })
+
+  it.each(['2031-03-20T01:30:49.456Z', null] as const)('keeps a genuinely changed reminder during a deadline rebase: %j', (manual) => {
+    const base = initDraft(serverTask)
+    const nextTask = { ...serverTask, remindAt: THEIRS }
+    const rebased = rebaseDraft(base, { ...base, dueDate: '2031-03-20', remindAt: manual, remindTouched: true }, initDraft(nextTask))
+    expect(rebased).toStrictEqual({ ...base, dueDate: '2031-03-20', remindAt: manual, remindTouched: true })
+    expect(buildTaskPatch(nextTask, rebased)).toStrictEqual({ dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: manual })
   })
 
   it("a reminder touched and changed keeps the viewer's value and stays touched", () => {

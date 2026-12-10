@@ -22,7 +22,10 @@
             <div class="directory-admin__chips">
               <span class="directory-admin__chip">部门 {{ previewResult.departmentsSeen }}</span>
               <span class="directory-admin__chip">账号 {{ previewResult.accountsSeen }}</span>
-              <span class="directory-admin__chip">当前连接尚未收录 {{ previewResult.wouldCreateAccounts }}</span>
+              <span v-if="previewResult.existingOwnerAccountCount" class="directory-admin__chip directory-admin__chip--warning">
+                已归属其他连接 {{ previewResult.existingOwnerAccountCount }} 人
+              </span>
+              <span class="directory-admin__chip">预计新增目录账号记录 {{ previewResult.wouldCreateAccounts }}</span>
               <span class="directory-admin__chip" :class="{ 'directory-admin__chip--warning': previewResult.wouldDeactivateAccounts > 0 }">
                 预计停用目录账号记录 {{ previewResult.wouldDeactivateAccounts }}
               </span>
@@ -36,13 +39,14 @@
                 : '已关闭' }}
             </p>
             <div class="directory-admin__hint">
-              当前连接尚未收录：{{ previewResult.wouldCreateAccounts === 0 ? '无' : `共 ${previewResult.wouldCreateAccounts} 人，显示 ${previewResult.sampledNewAccounts.length} 人` }}
-              <p v-if="selectedIntegration.provider === 'dingtalk' && selectedIntegration.config.identityStatus !== 'verified' && previewResult.sampledNewAccounts.length">
+              可核对成员：{{ intakeMembers.length ? `显示 ${intakeMembers.length} 人` : '无' }}
+              <p v-if="selectedIntegration.provider === 'dingtalk' && selectedIntegration.config.identityStatus !== 'verified' && intakeMembers.length">
                 接入成员前，请先在「设置」中完成企业与应用归属核验。
               </p>
-              <ul v-if="previewResult.sampledNewAccounts.length" class="intake-members">
-                <li v-for="member in previewResult.sampledNewAccounts" :key="member.externalUserId">
+              <ul v-if="intakeMembers.length" class="intake-members">
+                <li v-for="member in intakeMembers" :key="member.externalUserId">
                   <strong>{{ member.name }}</strong> ({{ member.externalUserId }})
+                  <span v-if="previewResult.sampledOwnedAccounts?.includes(member)" class="intake-details">已归属其他连接</span>
                   <template v-if="selectedIntegration.provider === 'dingtalk'">
                     <span class="intake-details">部门：{{ departmentLabel(member) }} · {{ bindingLabel(member) }}</span>
                     <span v-if="member.bindingState === 'linked' && member.localAccountLabel" class="intake-details">
@@ -88,6 +92,10 @@ const {
 } = inject(directoryManagementKey)!
 let active = true
 onBeforeUnmount(() => { active = false })
+const intakeMembers = computed(() => [
+  ...(previewResult.value?.sampledNewAccounts ?? []),
+  ...(previewResult.value?.sampledOwnedAccounts ?? []),
+])
 const intakePending = ref(false)
 const intakeBlocked = computed(() => busy.value || previewBusy.value || previewBlockedBySync.value
   || selectedIntegration.value?.status !== 'active' || selectedIntegration.value.config.connectionDisabled === true

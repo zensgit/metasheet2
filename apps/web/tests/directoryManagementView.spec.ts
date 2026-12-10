@@ -12793,9 +12793,119 @@ describe('DirectoryManagementView', () => {
       expect(container!.textContent).not.toContain('成员已接入')
     })
 
+    it('distinguishes an existing owner from a new account and disables intake for a protected member', async () => {
+      mockInitialLoad(createIntegration({ config: { ...createIntegration().config, identityStatus: 'verified' } }))
+      mountView()
+      await flushUi()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({
+        wouldCreateAccounts: 1,
+        existingOwnerAccountCount: 1,
+        sampledOwnedAccounts: [{ externalUserId: 'held', name: '需核验的成员', bindingState: 'needs_review', departmentNames: ['测试部'] }],
+        sampledNewAccounts: [{ externalUserId: 'new', name: '可接入的成员', bindingState: 'unbound', departmentNames: ['测试部'] }],
+      })))
+      findButton('预览同步')!.click()
+      await flushUi()
+      const card = syncPreviewSection()
+      expect(card.textContent).toContain('预计新增目录账号记录 1')
+      const [added, owned] = card.querySelectorAll('li')
+      expect(added.textContent).toContain('可接入的成员')
+      expect(added.querySelector('button')!.disabled).toBe(false)
+      expect(owned.textContent).toContain('已归属其他连接')
+      expect(owned.querySelector('button')!.disabled).toBe(true)
+    })
+
+    it('reports partial success and keeps a reviewed member in its original connection only after confirmation', async () => {
+      const run = createBackgroundRun('completed', { stats: { accountsSynced: 1, ownershipConflictCount: 1 } })
+      const conflictsPath = '/api/admin/directory/integrations/dir-1/runs/run-bg-1/ownership-conflicts'
+      const member = {
+        accountId: 'account-a', displayName: '测试成员甲', sourceIntegrationId: 'old-dir',
+        sourceIntegrationName: '旧测试连接', retained: false,
+      }
+      mockInitialLoad(createIntegration(), createRunsPayload([run]))
+      mountView()
+      await flushUi()
+      expect(container!.textContent).toContain('本次已同步 1 人，归属待核验 1 人')
+      expect(container!.textContent).not.toContain('测试成员甲')
+      expect(apiFetchMock).not.toHaveBeenCalledWith(conflictsPath)
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [member] } }))
+      findButton('核验成员归属')!.click()
+      await flushUi()
+      expect(apiFetchMock).toHaveBeenCalledWith(conflictsPath)
+      expect(container!.textContent).toContain('测试成员甲')
+      expect(container!.textContent).toContain('旧测试连接')
+
+      vi.mocked(ElMessageBox.confirm).mockRejectedValueOnce('cancel')
+      const retainPath = conflictsPath + '/account-a/retain'
+      findButton('保留原连接')!.click()
+      await flushUi()
+      expect(apiFetchMock.mock.calls.some(([url]) => url === retainPath)).toBe(false)
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { retained: true } }))
+      findButton('保留原连接')!.click()
+      await flushUi()
+      expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+        expect.stringMatching(/测试成员甲.*旧测试连接.*今后/), '确认保留原连接', expect.any(Object),
+      )
+      expect(apiFetchMock.mock.calls.filter(([url]) => url === retainPath)).toEqual([[retainPath, { method: 'POST' }]])
+      expect(findButton('保留原连接')).toBeUndefined()
+      expect(container!.textContent).toContain('已确认保留原连接')
+    })
+
+    it('keeps uninspectable conflicts anonymous and distinguishes already retained members on later runs', async () => {
+      const stats = { accountsSynced: 2, ownershipConflictCount: 1, ownershipRetainedCount: 3 }
+      mockInitialLoad(createIntegration(), createRunsPayload([createBackgroundRun('completed', { stats })]))
+      mountView()
+      await flushUi()
+      expect(container!.textContent).toContain('按已确认的归属跳过 3 人')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [] } }))
+      findButton('核验成员归属')!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('仅可查看当前组织内的成员')
+      expect(findButton('保留原连接')).toBeUndefined()
+    })
+
+    it('requires a current run and refuses a stale retention decision', async () => {
+      const stats = { accountsSynced: 1, ownershipConflictCount: 1 }
+      mockInitialLoad(createIntegration(), createRunsPayload([createBackgroundRun('completed', { stats })]))
+      mountView()
+      await flushUi()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [{
+        accountId: 'account-a', displayName: '测试成员甲', sourceIntegrationId: 'old-dir',
+        sourceIntegrationName: '旧测试连接', retained: false,
+      }] } }))
+      findButton('核验成员归属')!.click()
+      await flushUi()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false, error: { code: 'DIRECTORY_OWNER_REVIEW_STALE' } }, 409))
+      findButton('保留原连接')!.click()
+      await flushUi()
+      expect(findButton('保留原连接')).toBeUndefined()
+      expect(container!.textContent).toContain('该核验记录已过期，请刷新运行记录')
+      expect(container!.textContent).not.toContain('已确认保留原连接')
+    })
+
+    it.each(['手动同步', '后台同步'])('shows the pending ownership count in the %s result banner', async (label) => {
+      const stats = { accountsSynced: 2, ownershipConflictCount: 3 }
+      const run = createBackgroundRun('completed', { stats })
+      mockInitialLoad(createIntegration())
+      if (label === '后台同步') {
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { accepted: true, runId: run.id } }, 202))
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse(createRunsPayload([run])))
+      } else {
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { run } }))
+      }
+      mockPostSyncRefresh(createRunsPayload([run]))
+      mountView()
+      await flushUi()
+      findButton(label)!.click()
+      await flushUi(12)
+      const banner = container!.querySelector('.directory-admin > .directory-admin__status--warning')
+      expect(banner?.textContent).toContain('本次已同步 2 人，归属待核验 3 人。请在运行记录中核验成员归属')
+    })
+
     it('预览同步 POSTs the exact preview path and renders counts + sampled lists in the card', async () => {
       mockInitialLoad(createIntegration())
-      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ existingOwnerAccountCount: 1 })))
 
       mountView()
       await flushUi()
@@ -12811,11 +12921,12 @@ describe('DirectoryManagementView', () => {
       )
       expect(container?.textContent).toContain('同步预览（dry-run）')
       expect(container?.textContent).toContain('预览会读取钉钉当前可见的部门和成员。尚未收录的成员可能已有旧连接记录，接入时将核对归属。')
-      expect(container?.textContent).toContain('当前连接尚未收录 3')
+      expect(container?.textContent).toContain('已归属其他连接 1 人')
+      expect(container?.textContent).toContain('预计新增目录账号记录 3')
       expect(container?.textContent).toContain('预计停用目录账号记录 2')
       expect(container?.textContent).toContain('预计停用记录中，已绑定本地用户：1 条')
       expect(container?.textContent).toContain('自动准入候选（不是新增目录记录的子集）：2 人（不保证新建本地用户或开通扫码）· 缺少邮箱跳过 1 人 · 命中排除部门 1 人')
-      expect(container?.textContent).toContain('共 3 人，显示 1 人')
+      expect(container?.textContent).toContain('可核对成员：显示 1 人')
       expect(container?.textContent).toContain('新成员甲 (ext-new-1)')
       expect(container?.textContent).toContain('离职乙 (ext-gone-1，已绑定本地用户) 等 2 人')
       expect(container?.textContent).toContain('同步预览已生成（未写入任何数据）')
@@ -12847,14 +12958,14 @@ describe('DirectoryManagementView', () => {
       expect(Array.from(section.querySelectorAll('.directory-admin__chip')).map(normalizedText)).toEqual([
         '部门 13',
         '账号 99',
-        '当前连接尚未收录 4',
+        '预计新增目录账号记录 4',
         '预计停用目录账号记录 3',
         '预计停用记录中，已绑定本地用户：1 条',
       ])
       const hints = Array.from(section.querySelectorAll('article .directory-admin__hint')).map(normalizedText)
       expect(hints).toHaveLength(3)
       expect(hints[0]).toBe('自动准入候选（不是新增目录记录的子集）：已关闭')
-      expect(hints[1]?.startsWith('当前连接尚未收录：')).toBe(true)
+      expect(hints[1]?.startsWith('可核对成员：')).toBe(true)
       expect(hints[1]).toContain('新成员甲')
       expect(hints[2]?.startsWith('预计停用目录账号记录：')).toBe(true)
       expect(hints[2]).toContain('离职乙')
@@ -12885,14 +12996,14 @@ describe('DirectoryManagementView', () => {
       expect(Array.from(section.querySelectorAll('.directory-admin__chip')).map(normalizedText)).toEqual([
         '部门 13',
         '账号 99',
-        '当前连接尚未收录 5',
+        '预计新增目录账号记录 5',
         '预计停用目录账号记录 2',
         '预计停用记录中，已绑定本地用户：0 条',
       ])
       const hints = Array.from(section.querySelectorAll('article .directory-admin__hint')).map(normalizedText)
       expect(hints).toHaveLength(3)
       expect(hints[0]).toBe('自动准入候选（不是新增目录记录的子集）：1 人（不保证新建本地用户或开通扫码）· 缺少邮箱跳过 0 人 · 命中排除部门 3 人')
-      expect(hints[1]?.startsWith('当前连接尚未收录：')).toBe(true)
+      expect(hints[1]?.startsWith('可核对成员：')).toBe(true)
       expect(hints[1]).toContain('新成员甲')
       expect(hints[2]?.startsWith('预计停用目录账号记录：')).toBe(true)
       expect(hints[2]).toContain('离职乙')
@@ -12908,7 +13019,7 @@ describe('DirectoryManagementView', () => {
       apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
       findButton('预览同步')!.click()
       await flushUi()
-      expect(container!.textContent).toContain('当前连接尚未收录 3')
+      expect(container!.textContent).toContain('预计新增目录账号记录 3')
 
       let finishRetry!: (response: ReturnType<typeof createJsonResponse>) => void
       apiFetchMock.mockReturnValueOnce(new Promise(resolve => { finishRetry = resolve }))
@@ -12919,12 +13030,12 @@ describe('DirectoryManagementView', () => {
       finishRetry(createSyncInProgressResponse('run-retry'))
       await flushUi()
       expect(container!.textContent).toContain('已有同步在进行中（运行 run-retry）')
-      expect(container!.textContent).not.toContain('当前连接尚未收录 3')
+      expect(container!.textContent).not.toContain('预计新增目录账号记录 3')
 
       apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ wouldCreateAccounts: 7 })))
       findButton('预览同步')!.click()
       await flushUi()
-      expect(container!.textContent).toContain('当前连接尚未收录 7')
+      expect(container!.textContent).toContain('预计新增目录账号记录 7')
       expect(container!.textContent).not.toContain('run-retry')
     })
 
@@ -12979,7 +13090,7 @@ describe('DirectoryManagementView', () => {
       await flushUi()
       expect(apiFetchMock.mock.calls.slice(firstPreviewIndex)).toEqual([previewRequest])
       const oldCard = syncPreviewSection()
-      expect(oldCard.textContent).toContain('当前连接尚未收录 3')
+      expect(oldCard.textContent).toContain('预计新增目录账号记录 3')
       expect(oldCard.textContent).toContain('预览使用服务端已保存配置')
       expect(oldCard.textContent).toContain(savedScopeHint)
       expect(oldCard.textContent).toContain('不等于正式同步')
@@ -13013,7 +13124,7 @@ describe('DirectoryManagementView', () => {
       findButton('预览同步')!.click()
       await flushUi()
       expect(apiFetchMock.mock.calls.slice(callCount)).toEqual([previewRequest])
-      expect(syncPreviewSection().textContent).toContain('当前连接尚未收录 7')
+      expect(syncPreviewSection().textContent).toContain('预计新增目录账号记录 7')
       expect(newerDraft.value).toBe('12')
     })
 
@@ -13026,7 +13137,7 @@ describe('DirectoryManagementView', () => {
       findButton('预览同步')!.click()
       await flushUi()
       const oldCard = syncPreviewSection()
-      expect(oldCard.textContent).toContain('当前连接尚未收录 3')
+      expect(oldCard.textContent).toContain('预计新增目录账号记录 3')
 
       await openSavedScopeTab('settings')
       const root = editPreviewRoot('9')
@@ -13038,7 +13149,7 @@ describe('DirectoryManagementView', () => {
       expect(container!.textContent).not.toContain('目录集成已更新')
       expect(root.value).toBe('9')
       expect(syncPreviewSection()).toBe(oldCard)
-      expect(oldCard.textContent).toContain('当前连接尚未收录 3')
+      expect(oldCard.textContent).toContain('预计新增目录账号记录 3')
       expect(findButton('重新预览')?.disabled).toBe(false)
       expect(apiFetchMock.mock.calls.slice(saveIndex)).toEqual([
         [savedScopeIntegrationPath, expect.objectContaining({ method: 'PUT' })],
@@ -13090,7 +13201,7 @@ describe('DirectoryManagementView', () => {
       apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ wouldCreateAccounts: 7 })))
       findButton('预览同步')!.click()
       await flushUi()
-      expect(syncPreviewSection().textContent).toContain('当前连接尚未收录 7')
+      expect(syncPreviewSection().textContent).toContain('预计新增目录账号记录 7')
       expect(apiFetchMock.mock.calls.slice(callCount)).toEqual([[savedScopePreviewPath, { method: 'POST' }]])
     })
 
@@ -13134,14 +13245,14 @@ describe('DirectoryManagementView', () => {
       await flushUi()
       expect(apiFetchMock).toHaveBeenLastCalledWith(`${savedScopeListPath}/${current.id}/sync/preview`, { method: 'POST' })
       const card = syncPreviewSection()
-      expect(card.textContent).toContain('当前连接尚未收录 8')
+      expect(card.textContent).toContain('预计新增目录账号记录 8')
 
       const callCount = apiFetchMock.mock.calls.length
       apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [saved, other] } }))
       put.resolve(createJsonResponse({ ok: true, data: { integration: saved } }))
       await flushUi(16)
       expect(card.isConnected).toBe(!returnToSaved)
-      expect(sync.textContent?.includes('当前连接尚未收录 8')).toBe(!returnToSaved)
+      expect(sync.textContent?.includes('预计新增目录账号记录 8')).toBe(!returnToSaved)
       expect(findIntegrationButton(current.name)?.classList.contains('directory-admin__item--active')).toBe(true)
       expect(newerDraft.value).toBe('12')
       expect(container!.textContent).not.toContain('目录集成已更新')
@@ -13193,7 +13304,7 @@ describe('DirectoryManagementView', () => {
       expect(container!.textContent).not.toContain('同步预览已生成')
       finishCurrent(createJsonResponse(createPreviewPayload({ integrationId: next.id, integrationName: next.name, wouldCreateAccounts: 8 })))
       await flushUi()
-      expect(container!.textContent).toContain('当前连接尚未收录 8')
+      expect(container!.textContent).toContain('预计新增目录账号记录 8')
     })
 
     it('preview 409 (DIRECTORY_SYNC_IN_PROGRESS, #4049) shows 已有同步在进行中 with the active runId, not the raw error', async () => {
@@ -13810,7 +13921,7 @@ describe('DirectoryManagementView', () => {
         apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ wouldCreateAccounts: 3 })))
         findButton('预览同步')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
         await flushUi(8)
-        expect(container?.textContent).toContain('当前连接尚未收录 3')
+        expect(container?.textContent).toContain('预计新增目录账号记录 3')
 
         // Start a background poll for A too (independent of the preview).
         apiFetchMock.mockResolvedValueOnce(createJsonResponse(
@@ -13833,7 +13944,7 @@ describe('DirectoryManagementView', () => {
         await flushUi(8)
 
         // Preview hygiene: A's stale preview card must not render under B's header.
-        expect(container?.textContent).not.toContain('当前连接尚未收录 3')
+        expect(container?.textContent).not.toContain('预计新增目录账号记录 3')
         expect(container?.textContent).not.toContain('同步预览（dry-run）')
 
         // Poll hygiene: the OLD poll must not keep firing against A after the switch.

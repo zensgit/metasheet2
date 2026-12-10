@@ -1777,6 +1777,8 @@ function identitySlotProblems(file: string, source: string): string[] {
   visit(tree)
   const helperSites: Record<string, number> = {
     [LOCK_MODULE]: 1,
+    // Administrator confirmation uses the target integration's sync lock before retaining an owner.
+    [`${SRC}/directory/account-owner-review.ts`]: 1,
     [`${SRC}/directory/connection-disable.ts`]: 2,
     [identitySourceHelper]: 1,
     [`${SRC}/directory/org-transfer-service.ts`]: 2,
@@ -1825,6 +1827,16 @@ describe('identity slot acquisition is central and closed', () => {
     expect(identitySlotProblems(helper, read(helper).replace('[...new Set(sourceIds)].sort()', 'sourceIds'))).toContain('identity source lock order')
     expect(identitySlotProblems(intake, read(intake).replace('lockDirectoryIdentitySources(client, pair)', 'lockDirectoryIdentitySources(client, [integrationId])'))).toContain('identity source lock callers')
     expect(identitySlotProblems('other.ts', 'const alias = lockDirectoryIdentitySources')).toContain('identity source lock callers')
+  })
+
+  it('requires exactly one source sync lock in account ownership review', () => {
+    const file = `${SRC}/directory/account-owner-review.ts`
+    const source = read(file)
+    const lock = 'await acquireSourceSyncFreezeLock(client, targetId.toLowerCase())'
+    expect(source).toContain(lock)
+    for (const mutation of [source.replace(lock, ''), source.replace(lock, lock + '\n    ' + lock)]) {
+      expect(identitySlotProblems(file, mutation)).toEqual(['source helper sites'])
+    }
   })
 
   it('admits only the named dormant reader metadata assertion and rejects its altered bindings or acquisitions', () => {

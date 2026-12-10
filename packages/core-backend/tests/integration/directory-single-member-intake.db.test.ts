@@ -82,7 +82,7 @@ async function fixture(oldMember = true) {
     hasMore: false,
     nextCursor: null,
   })
-  const claim = () => claimDingTalkDirectoryMember({ integrationId: target, orgId, externalUserId, actorId })
+  const claim = (integrationId = target) => claimDingTalkDirectoryMember({ integrationId, orgId, externalUserId, actorId })
   const rows = async () =>
     (
       await query(
@@ -159,9 +159,11 @@ db('DingTalk single member intake', () => {
     const adapter = resolveDirectoryAdapter('dingtalk')
     const dept = vi.spyOn(adapter, 'fetchDepartments').mockResolvedValue(departments)
     const members = vi.spyOn(adapter, 'fetchMembers').mockResolvedValue(new Map([[member.userId, member]]))
-    const preview = async (bindingState: string, localAccountLabel: string | null = null) => {
+    const preview = async (bindingState: string | null, localAccountLabel: string | null = null) => {
       const result = await previewDirectorySyncIntegration(f.target)
-      expect(result.sampledNewAccounts).toEqual([{
+      expect(result.sampledNewAccounts).toEqual([])
+      expect(result.wouldCreateAccounts).toBe(0)
+      expect(result.sampledOwnedAccounts ?? []).toEqual(bindingState === null ? [] : [{
         externalUserId: member.userId, name: member.name, departmentNames: ['Visible team'], bindingState, localAccountLabel,
       }])
     }
@@ -170,13 +172,19 @@ db('DingTalk single member intake', () => {
       await query("INSERT INTO users(id,name,username,password_hash) VALUES($1,'current',$2,'fixture')", [local, 'member-' + local])
       await query('INSERT INTO user_orgs(user_id,org_id,is_active) VALUES($1,$2,true)', [local, f.orgId])
       await preview('unbound') // the local account has the same display name
+      await query(`INSERT INTO directory_account_owner_reviews
+        (target_integration_id, source_integration_id, account_id, corp_id, org_id, key_digest, retained_by)
+        VALUES ($1, $2, $3, $4, $5, sha256(convert_to($6, 'UTF8')), 'test-admin')`,
+        [f.target, f.source, f.id, f.corp, f.orgId, f.union])
+      await preview('needs_review')
+      await query('DELETE FROM directory_account_owner_reviews WHERE target_integration_id=$1 AND account_id=$2', [f.target, f.id])
       await query("UPDATE directory_account_links SET local_user_id=$1,link_status='linked',match_strategy='manual_admin' WHERE directory_account_id=$2", [local, f.id])
       await preview('linked', 'member-' + local)
       await query('UPDATE user_orgs SET is_active=false WHERE user_id=$1', [local])
       await preview('needs_review')
       await query('UPDATE user_orgs SET is_active=true WHERE user_id=$1', [local])
       await query("UPDATE directory_integrations SET org_id='other-preview-org' WHERE id=$1", [f.source])
-      await preview('needs_review')
+      await preview(null)
       await query('UPDATE directory_integrations SET org_id=$1 WHERE id=$2', [f.orgId, f.source])
       await query("UPDATE directory_account_links SET local_user_id=NULL,link_status='unmatched',match_strategy='manual_unbound' WHERE directory_account_id=$1", [f.id])
       await query("INSERT INTO user_external_identities(provider,external_key,local_user_id,corp_id,provider_union_id) VALUES('dingtalk',$1,$2,$3,$4)",
@@ -185,7 +193,7 @@ db('DingTalk single member intake', () => {
       await query("UPDATE directory_account_links SET match_strategy='none' WHERE directory_account_id=$1", [f.id])
       await preview('linked', 'member-' + local)
       await query("UPDATE directory_integrations SET corp_id = 'other-preview-corp' WHERE id=$1", [f.source])
-      await preview('needs_review')
+      await preview(null)
       await query('UPDATE directory_integrations SET corp_id=$1 WHERE id=$2', [f.corp, f.source])
       await query('UPDATE directory_accounts SET union_id=$1 WHERE id=$2', [f.union, f.other])
       await preview('needs_review')
@@ -198,9 +206,10 @@ db('DingTalk single member intake', () => {
       }
       members.mockResolvedValueOnce(tree)
       const capped = await previewDirectorySyncIntegration(f.target)
-      expect(capped.wouldCreateAccounts).toBe(11)
-      expect(capped.sampledNewAccounts).toHaveLength(10)
-      expect(capped.sampledNewAccounts[0]).toMatchObject({ bindingState: 'needs_review', localAccountLabel: null })
+      expect(capped.wouldCreateAccounts).toBe(9)
+      expect(capped.sampledNewAccounts).toHaveLength(9)
+      expect(capped.sampledOwnedAccounts).toHaveLength(1)
+      expect(capped.sampledOwnedAccounts![0]).toMatchObject({ bindingState: 'needs_review', localAccountLabel: null })
       expect(capped.sampledNewAccounts.map(item => item.externalUserId)).not.toContain('other-10')
       // A scope change during the remote pull must not disclose the account from the old org.
       members.mockImplementationOnce(async () => {
@@ -342,6 +351,8 @@ db('DingTalk single member intake', () => {
     'active',
     'allowed-source',
     'manual-unbound',
+    'pending-owner-review',
+    'retained-owner-review',
     'ambiguous',
     'union',
     'hidden',
@@ -364,6 +375,12 @@ db('DingTalk single member intake', () => {
       await query("UPDATE directory_account_links SET match_strategy='manual_unbound' WHERE directory_account_id=$1", [
         f.id,
       ])
+    if (reason === 'pending-owner-review' || reason === 'retained-owner-review') {
+      await query(`INSERT INTO directory_account_owner_reviews
+        (target_integration_id, source_integration_id, account_id, corp_id, org_id, key_digest, retained_by)
+        VALUES ($1, $2, $3, $4, $5, sha256(convert_to($6, 'UTF8')), $7)`,
+        [f.target, f.source, f.id, f.corp, f.orgId, f.union, reason === 'retained-owner-review' ? 'test-admin' : null])
+    }
     if (reason === 'pending-link')
       await query("UPDATE directory_account_links SET link_status='pending' WHERE directory_account_id=$1", [f.id])
     if (reason === 'ambiguous') await query('UPDATE directory_accounts SET union_id=$1 WHERE id=$2', [f.union, f.other])
@@ -391,7 +408,7 @@ db('DingTalk single member intake', () => {
         [f.target],
       )
     const before = await f.rows()
-    await expect(f.claim()).rejects.toThrow()
+    await expect(f.claim(reason === 'retained-owner-review' ? f.target.toUpperCase() : f.target)).rejects.toThrow()
     expect(await f.rows()).toEqual(before)
     expect(
       (await query('SELECT count(*)::int AS n FROM directory_departments WHERE integration_id=$1', [f.target])).rows,
