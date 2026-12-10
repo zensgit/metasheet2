@@ -5038,12 +5038,12 @@ export async function syncDirectoryIntegration(
           defaultRoleIds: config.memberGroupDefaultRoleIds,
           defaultNamespaces: config.memberGroupDefaultNamespaces,
           heldUserIds: new Set([...syncAccess.lockedUserIds, ...newlyAdmittedUserIds]),
-          preserveMembershipFor: new Set(Array.from(blockedUserIds).flatMap((id) => {
-            const prior = syncAccess.priorAccessByExternalUserId.get(id)
-            return prior?.link_status === 'linked' && prior.local_user_id ? [prior.local_user_id] : []
-          })),
         },
         triggeredBy,
+        new Set(Array.from(blockedUserIds).flatMap((id) => {
+          const prior = syncAccess.priorAccessByExternalUserId.get(id)
+          return prior?.link_status === 'linked' && prior.local_user_id ? [prior.local_user_id] : []
+        })),
       )
       for (const userId of memberGroupProjection.governedUserIds) {
         const normalizedUserId = normalizeText(userId)
@@ -7065,9 +7065,9 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
      * holding that row and waiting on an inventory row).
      */
     heldUserIds: ReadonlySet<string>
-    preserveMembershipFor: ReadonlySet<string>
   },
   adminUserId: string,
+  preserveMembershipFor: ReadonlySet<string> = new Set(),
 ): Promise<{
   memberGroupsCreatedCount: number
   memberGroupsSyncedCount: number
@@ -7152,7 +7152,7 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
     // yet carry an identity owned by another connection. Keep the older account's existing
     // group memberships until that ambiguity clears, without projecting any new ones.
     const membersToDelete = Array.from(currentMembers).filter((value) =>
-      !desiredMembers.has(value) && !options.preserveMembershipFor.has(value),
+      !desiredMembers.has(value) && !preserveMembershipFor.has(value),
     )
     const membersToInsert = Array.from(desiredMembers).filter((value) => !currentMembers.has(value))
 
