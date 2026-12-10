@@ -306,6 +306,12 @@ function itemRows(el: HTMLElement): Array<[string, string]> {
   ])
 }
 
+/** The activity panel is open only while its body is mounted and the toggle says so. */
+function eventsPanelOpen(el: HTMLElement): boolean {
+  return shown(el, 'tasks-list-detail-events') !== null
+    && shown(el, 'tasks-list-detail-events-toggle')?.getAttribute('aria-expanded') === 'true'
+}
+
 /** Which write controls the page shows. */
 function controls(el: HTMLElement): Record<string, boolean> {
   return {
@@ -376,6 +382,44 @@ afterEach(() => {
 // ---------------------------------------------------------------------------------------------
 
 describe('list page — context and page states', () => {
+  it.each(['notified', 'silent'] as const)('a %s account change discards late list details and items and reads the new role', async (change) => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'list-reader-a')
+    try {
+      const oldList = deferred<Response>()
+      const oldItems = deferred<Response>()
+      const oldUser = deferred<string>()
+      h_.getCurrentUserId.mockReturnValueOnce(oldUser.promise).mockResolvedValue('new-reader')
+      h_.listReply.mockReturnValueOnce(oldList.promise)
+      h_.itemsReply.mockReturnValueOnce(oldItems.promise)
+      const el = await mountAt('/task-lists/tl_1')
+      lists.tl_1 = listBody('tl_1', { name: 'New account list', myRole: 'read' })
+      items.tl_1 = [item('new-task', 'New account task')]
+      localStorage.setItem('auth_token', 'list-reader-b')
+      if (change === 'notified') window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      oldItems.resolve(jsonResponse(200, { items: [item('old-task', 'Private old task', { due_date: '2000-01-01', due_time: null, time_zone: 'UTC' })], total: 1 }))
+      await flush()
+      oldList.resolve(jsonResponse(200, listBody('tl_1', { name: 'Private old list', myRole: 'owner' })))
+      oldUser.resolve('u1')
+      await flush()
+
+      expect(listReads()).toBe(2)
+      expect(itemReads()).toBe(2)
+      expect(text(el, 'tasks-list-detail-title')).toBe('New account list')
+      expect(itemRows(el)).toEqual([['new-task', 'New account task']])
+      expect(shown(el, 'tasks-list-detail-role')?.dataset.role).toBe('read')
+      expect(shown(el, 'tasks-list-detail-rename')).toBeNull()
+      expect(shown(el, 'tasks-list-detail-archive')).toBeNull()
+      expect(h_.getCurrentUserId).toHaveBeenLastCalledWith(false, { revalidate: true })
+      expect(el.textContent).not.toContain('Private old')
+      expect(shown(el, 'tasks-list-detail-item-due')).toBeNull()
+      expect(shown(el, 'tasks-list-detail-item-overdue')).toBeNull()
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it('shows loading while the context read is in flight, and reads nothing else yet', async () => {
     const context = deferred<unknown>()
     h_.loadTasksContext.mockReturnValue(context.promise)
@@ -462,6 +506,87 @@ describe('list page — context and page states', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('list page — items', () => {
+  it('marks a timed row overdue when its deadline passes while the named list stays open', async () => {
+    vi.useFakeTimers()
+    const timeout = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'))
+      items.tl_1 = [item('t1', 'Soon', {
+        due_date: '2026-12-02',
+        due_time: '00:01:30',
+        due_at: '2026-12-02T00:01:30.000Z',
+        time_zone: 'UTC',
+      })]
+      const el = await mountAt('/task-lists/tl_1')
+      expect(shown(el, 'tasks-list-detail-item-overdue')).toBeNull()
+      expect(timeout).toHaveBeenCalledWith(expect.any(Function), 60_000)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(shown(el, 'tasks-list-detail-item-overdue')).toBeNull()
+      expect(timeout).toHaveBeenCalledWith(expect.any(Function), 30_001)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(shown(el, 'tasks-list-detail-item-overdue')).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(shown(el, 'tasks-list-detail-item-overdue')?.textContent).toBe('已逾期')
+    } finally {
+      timeout.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows an overdue floating date only on the open named-list item', async () => {
+    const date = { due_date: '2000-01-01', due_time: null, due_at: null, time_zone: 'Pacific/Kiritimati' }
+    items.tl_1 = [item('t1', 'Old', date), item('t2', 'Done', { ...date, status: 'done' }), item('t3', 'Undated')]
+    const el = await mountAt('/task-lists/tl_1')
+    const rows = shownAll(el, 'tasks-list-detail-item')
+    expect(rows.map((row) => row.querySelector('[data-testid="tasks-list-detail-item-overdue"]')?.textContent ?? null)).toEqual(['已逾期', null, null])
+    expect(rows.map((row) => row.querySelector('[data-testid="tasks-list-detail-item-due"]')?.textContent ?? null)).toEqual(['2000-01-01', '2000-01-01', null])
+  })
+
+  it('swaps which open named-list row is overdue on quiet refresh and keeps both rows when the overdue set stays the same size', async () => {
+    const overdue = { due_date: '2000-01-01', due_time: null, due_at: null, time_zone: 'UTC' }
+    const scheduled = { due_date: '2099-01-01', due_time: null, due_at: null, time_zone: 'UTC' }
+    items.tl_1 = [item('t1', 'Alpha', overdue), item('t2', 'Beta', scheduled)]
+    const el = await mountAt('/task-lists/tl_1')
+    const overdueByTask = () => shownAll(el, 'tasks-list-detail-item').map((row) => [
+      row.getAttribute('data-task-id'),
+      row.querySelector('[data-testid="tasks-list-detail-item-overdue"]')?.textContent ?? null,
+    ])
+    expect(itemRows(el)).toEqual([['t1', 'Alpha'], ['t2', 'Beta']])
+    expect(overdueByTask()).toEqual([['t1', '已逾期'], ['t2', null]])
+    const itemsReply = deferred<Response>()
+    const listReply = deferred<Response>()
+    h_.itemsReply.mockImplementationOnce(() => itemsReply.promise)
+    h_.listReply.mockImplementationOnce(() => listReply.promise)
+    items.tl_1 = [item('t1', 'Alpha', scheduled), item('t2', 'Beta', overdue)]
+    must(el, 'tasks-groups-refresh').click()
+    await flush()
+    expect(itemRows(el)).toEqual([['t1', 'Alpha'], ['t2', 'Beta']])
+    expect(overdueByTask()).toEqual([['t1', '已逾期'], ['t2', null]])
+    expect(shown(el, 'tasks-list-detail-loading')).toBeNull()
+    expect(shown(el, 'tasks-list-detail-items-loading')).toBeNull()
+    itemsReply.resolve(page(items.tl_1, 'offset=0'))
+    listReply.resolve(jsonResponse(200, lists.tl_1))
+    await flush()
+    expect(itemRows(el)).toEqual([['t1', 'Alpha'], ['t2', 'Beta']])
+    expect(overdueByTask()).toEqual([['t1', null], ['t2', '已逾期']])
+    expect(shown(el, 'tasks-list-detail-items-loading')).toBeNull()
+  })
+
+  it('shows the returned subtask counts on the matching list item without reading the task', async () => {
+    items.tl_1 = [
+      item('p', 'Parent', { due_date: '2000-01-01', due_time: null, due_at: '2000-01-01T23:59:59.999Z', time_zone: 'UTC', subtask_progress: { done: 0, total: 2 } }),
+      item('leaf', 'Leaf', { subtask_progress: { done: 0, total: 0 } }),
+      item('legacy', 'Legacy'),
+    ]
+    const el = await mountAt('/task-lists/tl_1')
+    const rows = shownAll(el, 'tasks-list-detail-item')
+    expect(rows.map((row) => shown(row, 'task-subtask-progress')?.textContent?.trim() ?? null)).toEqual(['子任务已完成 0/2', null, null])
+    expect(requests('GET', '/api/tasks/p')).toHaveLength(0)
+    expect(rows[0].querySelectorAll('[data-testid="tasks-list-detail-item-due"]')).toHaveLength(1)
+    expect(shown(rows[0], 'tasks-list-detail-item-due')?.textContent).toBe('2000-01-01')
+    expect(shown(rows[0], 'tasks-list-detail-item-overdue')?.textContent).toBe('已逾期')
+  })
+
   it('rows link to the task page and show status and the due instant', async () => {
     const el = await mountAt('/task-lists/tl_1')
     expect(itemRows(el)).toEqual([
@@ -472,6 +597,26 @@ describe('list page — items', () => {
     expect(shownAll(el, 'tasks-list-detail-item-status').map((node) => node.textContent?.trim())).toEqual(['进行中', '已完成'])
     expect(text(el, 'tasks-list-detail-item-due')).toBe(formatViewerInstant('2031-03-15T02:00:00.000Z', undefined, 'zh-CN'))
     expect(shownAll(el, 'tasks-list-detail-item-due')).toHaveLength(1)
+  })
+
+  it('a late list-items response cannot reveal the old reader’s subtask count', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'old-progress-reader')
+    try {
+      const response = deferred<Response>()
+      h_.itemsReply.mockReturnValueOnce(response.promise)
+        .mockReturnValueOnce(jsonResponse(200, { items: [item('new', 'New parent', { subtask_progress: { done: 0, total: 2 } })], total: 1 }))
+      const el = await mountAt('/task-lists/tl_1')
+      localStorage.setItem('auth_token', 'new-progress-reader')
+      response.resolve(jsonResponse(200, {
+        items: [item('p', 'Parent', { subtask_progress: { done: 1, total: 3 } })], total: 1,
+      }))
+      await vi.waitFor(() => expect(itemRows(el)).toEqual([['new', 'New parent']]))
+      expect(shownAll(el, 'task-subtask-progress').map((node) => node.textContent?.trim())).toEqual(['子任务已完成 0/2'])
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
   })
 
   it('opening a task from a row sends no list read for the task id (the list page does not take it as a list id)', async () => {
@@ -1600,7 +1745,7 @@ describe('list page — activity — names', () => {
       localStorage.removeItem('auth_token')
       signIn(TOKEN_A)
       events.tl_1 = [event('ev1', 'renamed', { actorId: 'u2' })]
-      h_.peopleReply.mockImplementation(() => named([['u2', 'Bo']]))
+      h_.peopleReply.mockImplementation(() => named(localStorage.getItem('auth_token') === TOKEN_A ? [['u2', 'Bo']] : []))
     })
 
     afterEach(() => {
@@ -1611,13 +1756,15 @@ describe('list page — activity — names', () => {
       ['another tab (a storage change)', signInElsewhereWithEvent],
       ['this tab (a session switch)', signInHere],
     ] as Array<[string, (token: string) => void]>) {
-      it(`a switch to another account from ${how} drops the names`, async () => {
+      it(`a switch to another account from ${how} closes the activity and drops the previous name`, async () => {
         const el = await mountAt('/task-lists/tl_1')
         await click(el, 'tasks-list-detail-events-toggle')
         await flush()
         expect(actorTexts(el)).toEqual(['Bo'])
         switchTo(TOKEN_B)
         await flush()
+        expect(eventsPanelOpen(el)).toBe(false)
+        await click(el, 'tasks-list-detail-events-toggle')
         expect(actorTexts(el)).toEqual(['u2'])
       })
 
@@ -1631,6 +1778,9 @@ describe('list page — activity — names', () => {
         await flush()
         late.resolve(named([['u2', 'Bo']]))
         await flush()
+        expect(eventsPanelOpen(el)).toBe(false)
+        expect(actorTexts(el)).toEqual([])
+        await click(el, 'tasks-list-detail-events-toggle')
         expect(actorTexts(el)).toEqual(['u2'])
       })
     }
@@ -1644,10 +1794,13 @@ describe('list page — activity — names', () => {
       signIn(TOKEN_B)
       late.resolve(named([['u2', 'Bo']]))
       await flush()
+      await vi.waitFor(() => expect(eventsPanelOpen(el)).toBe(false))
+      expect(actorTexts(el)).toEqual([])
+      await click(el, 'tasks-list-detail-events-toggle')
       expect(actorTexts(el)).toEqual(['u2'])
     })
 
-    it('negative control: a token refresh for the same person keeps the names', async () => {
+    it('negative control: a token refresh for the same person keeps the names and the open activity', async () => {
       const el = await mountAt('/task-lists/tl_1')
       await click(el, 'tasks-list-detail-events-toggle')
       await flush()
@@ -1655,6 +1808,7 @@ describe('list page — activity — names', () => {
       signInElsewhereWithEvent(TOKEN_A_REFRESHED)
       notifyAuthPrincipalChange()
       await flush()
+      expect(eventsPanelOpen(el)).toBe(true)
       expect(actorTexts(el)).toEqual(['Bo'])
     })
   })
@@ -1811,44 +1965,54 @@ describe('list page — activity — scoped names', () => {
       ['another tab (a storage change)', signInElsewhereWithEvent],
       ['this tab (a session switch)', signInHere],
     ] as Array<[string, (token: string) => void]>) {
-      it(`a switch to another account from ${how} drops the list actor name and does not look anyone up`, async () => {
+      it(`a switch to another account from ${how} closes the activity and does not look anyone up`, async () => {
         const el = await mountAt('/task-lists/tl_1')
         await click(el, 'tasks-list-detail-events-toggle')
         expect(actorTexts(el)).toEqual(['Ann'])
+        events.tl_1 = [event('new-event', 'renamed', { actorId: 'new-actor', actorName: 'New actor' })]
         switchTo(TOKEN_B)
         await flush()
-        expect(actorTexts(el)).toEqual(['u2'])
+        expect(eventsPanelOpen(el)).toBe(false)
+        expect(lookups()).toEqual([])
+        await click(el, 'tasks-list-detail-events-toggle')
+        expect(actorTexts(el)).toEqual(['New actor'])
         expect(lookups()).toEqual([])
       })
     }
 
-    it('a token refresh for the same person keeps the list actor name', async () => {
+    it('a token refresh for the same person keeps the list actor name and the open activity', async () => {
       const el = await mountAt('/task-lists/tl_1')
       await click(el, 'tasks-list-detail-events-toggle')
       expect(actorTexts(el)).toEqual(['Ann'])
       signInElsewhereWithEvent(TOKEN_A_REFRESHED)
       notifyAuthPrincipalChange()
       await flush()
+      expect(eventsPanelOpen(el)).toBe(true)
       expect(actorTexts(el)).toEqual(['Ann'])
       expect(lookups()).toEqual([])
     })
 
-    it('an activity read that lands after an account switch shows the id and does not look anyone up', async () => {
+    it('an old activity page landing after a notified switch stays closed and does not supply names', async () => {
       const late = deferred<Response>()
       h_.eventsReply.mockImplementationOnce(() => late.promise)
       const el = await mountAt('/task-lists/tl_1')
       await click(el, 'tasks-list-detail-events-toggle')
+      events.tl_1 = [event('new-event', 'renamed', { actorId: 'new-actor', actorName: 'New actor' })]
       signInHere(TOKEN_B)
       late.resolve(jsonResponse(200, { items: [
         event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' }),
         event('ev2', 'renamed', { actorId: 'u3' }),
       ], total: 2 }))
       await flush()
-      expect(actorTexts(el)).toEqual(['u2', 'u3'])
+      expect(eventsPanelOpen(el)).toBe(false)
+      expect(actorTexts(el)).toEqual([])
+      expect(lookups()).toEqual([])
+      await click(el, 'tasks-list-detail-events-toggle')
+      expect(actorTexts(el)).toEqual(['New actor'])
       expect(lookups()).toEqual([])
     })
 
-    it('shows the current actor name on a new activity read after a silent switch', async () => {
+    it('a silent switch discovered by opening the activity closes it; the next open shows the new name', async () => {
       const el = await mountAt('/task-lists/tl_1')
       await click(el, 'tasks-list-detail-events-toggle')
       expect(actorTexts(el)).toEqual(['Ann'])
@@ -1856,20 +2020,64 @@ describe('list page — activity — scoped names', () => {
       signIn(TOKEN_B)
       events.tl_1 = [event('ev1', 'renamed', { actorId: 'u2', actorName: 'Bo' })]
       await click(el, 'tasks-list-detail-events-toggle')
+      expect(eventsPanelOpen(el)).toBe(false)
+      await click(el, 'tasks-list-detail-events-toggle')
       expect(actorTexts(el)).toEqual(['Bo'])
       expect(lookups()).toEqual([])
     })
 
-    it('an activity read that lands after a silent account switch shows the id and does not look anyone up', async () => {
+    it('an old activity page landing after a silent switch stays closed until the new account opens it', async () => {
       const late = deferred<Response>()
       h_.eventsReply.mockImplementationOnce(() => late.promise)
       const el = await mountAt('/task-lists/tl_1')
       await click(el, 'tasks-list-detail-events-toggle')
+      events.tl_1 = [event('new-event', 'renamed', { actorId: 'new-actor', actorName: 'New actor' })]
       signIn(TOKEN_B)
       late.resolve(jsonResponse(200, { items: [event('ev1', 'renamed', { actorId: 'u2', actorName: 'Ann' })], total: 1 }))
       await flush()
-      expect(actorTexts(el)).toEqual(['u2'])
+      await vi.waitFor(() => expect(eventsPanelOpen(el)).toBe(false))
+      expect(actorTexts(el)).toEqual([])
       expect(lookups()).toEqual([])
+      await click(el, 'tasks-list-detail-events-toggle')
+      expect(actorTexts(el)).toEqual(['New actor'])
+      expect(lookups()).toEqual([])
+    })
+
+    it('a same-account refresh keeps every open named-list panel and an account reset closes them', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      await typeInto(el, 'list-create-title', 'Draft title')
+      await click(el, 'tasks-list-detail-events-toggle')
+      await click(el, 'tasks-list-detail-rename')
+      await click(el, 'tasks-list-detail-add-task-by-id-toggle')
+      await click(el, 'tasks-list-detail-item-remove')
+      await click(el, 'tasks-list-detail-pick-task')
+      expect(eventsPanelOpen(el)).toBe(true)
+      expect((must(el, 'list-create-title') as HTMLInputElement).value).toBe('Draft title')
+      expect((must(el, 'tasks-list-detail-rename-input') as HTMLInputElement).value).toBe('Groceries')
+      expect(must(el, 'tasks-list-detail-add-task-form').style.display).toBe('')
+      must(el, 'tasks-list-detail-item-remove-confirm')
+      must(el, 'task-picker')
+
+      signInElsewhereWithEvent(TOKEN_A_REFRESHED)
+      notifyAuthPrincipalChange()
+      await flush()
+      expect(eventsPanelOpen(el)).toBe(true)
+      expect(actorTexts(el)).toEqual(['Ann'])
+      expect((must(el, 'list-create-title') as HTMLInputElement).value).toBe('Draft title')
+      expect((must(el, 'tasks-list-detail-rename-input') as HTMLInputElement).value).toBe('Groceries')
+      expect(must(el, 'tasks-list-detail-add-task-form').style.display).toBe('')
+      must(el, 'tasks-list-detail-item-remove-confirm')
+      must(el, 'task-picker')
+
+      signInHere(TOKEN_B)
+      await flush()
+      expect(eventsPanelOpen(el)).toBe(false)
+      expect((must(el, 'list-create-title') as HTMLInputElement).value).toBe('')
+      expect(shown(el, 'tasks-list-detail-rename-form')).toBeNull()
+      expect(must(el, 'tasks-list-detail-add-task-form').style.display).toBe('none')
+      expect(shown(el, 'tasks-list-detail-item-remove-confirm')).toBeNull()
+      expect(shown(el, 'task-picker')).toBeNull()
+      expect(text(el, 'tasks-list-detail-title')).toBe('Groceries')
     })
   })
 })
@@ -1913,6 +2121,20 @@ describe('list page — a task picked by title', () => {
 
   function choose(el: HTMLElement, id: string): void {
     el.querySelector<HTMLInputElement>(`[data-testid="task-picker-row"][data-task-id="${id}"] input[type="radio"]`)!.click()
+  }
+
+  /** A new reader opens a fresh picker; forcing its disabled confirm still sends no write. */
+  async function expectFreshPickerWithoutAdd(el: HTMLElement): Promise<void> {
+    expect(shown(el, 'task-picker')).toBeNull()
+    expect(requests('POST', '/api/task-lists/tl_1/items')).toEqual([])
+    await openTaskPicker(el)
+    expect(pickerRowIds(el)).toEqual([])
+    expect(text(el, 'task-picker-type-hint')).toBe('输入标题开始搜索')
+    expect((must(el, 'task-picker-search') as HTMLInputElement).value).toBe('')
+    expect(disabled(el, 'task-picker-confirm')).toBe(true)
+    ;(must(el, 'task-picker-confirm') as HTMLButtonElement).disabled = false
+    await click(el, 'task-picker-confirm')
+    expect(requests('POST', '/api/task-lists/tl_1/items')).toEqual([])
   }
 
   it('the pick button sits next to a task-id form folded under its toggle; nothing is read on mount or for a blank term', async () => {
@@ -2129,7 +2351,7 @@ describe('list page — a task picked by title', () => {
       localStorage.removeItem('auth_token')
     })
 
-    it('a search answer received after a silent account switch leaves the list picker empty', async () => {
+    it('a search answer received after a silent account switch closes the list picker', async () => {
       localStorage.setItem('auth_token', fakeToken({ sub: 'u1' }))
       const late = deferred<Response>()
       h_.tasksReply.mockImplementation((view: string) => view === 'created' ? late.promise : found([]))
@@ -2140,12 +2362,10 @@ describe('list page — a task picked by title', () => {
       localStorage.setItem('auth_token', fakeToken({ sub: 'u9' }))
       late.resolve(found([item('t9', 'Plan Nine')]))
       await flush()
-      expect(pickerRowIds(el)).toEqual([])
-      must(el, 'task-picker-type-hint')
-      expect((must(el, 'task-picker-search') as HTMLInputElement).value).toBe('')
+      await expectFreshPickerWithoutAdd(el)
     })
 
-    it('a silent account switch after choosing a task prevents the add on confirm', async () => {
+    it('a silent account switch after choosing a task closes the picker and sends no add', async () => {
       localStorage.setItem('auth_token', fakeToken({ sub: 'u1' }))
       h_.tasksReply.mockImplementation((view: string) => view === 'created' ? found([item('t9', 'Plan Nine')]) : found([]))
       const el = await mountAt('/task-lists/tl_1')
@@ -2156,12 +2376,10 @@ describe('list page — a task picked by title', () => {
       expect(disabled(el, 'task-picker-confirm')).toBe(false)
       localStorage.setItem('auth_token', fakeToken({ sub: 'u9' }))
       await click(el, 'task-picker-confirm')
-      expect(requests('POST', '/api/task-lists/tl_1/items')).toEqual([])
-      expect(pickerRowIds(el)).toEqual([])
-      expect(disabled(el, 'task-picker-confirm')).toBe(true)
+      await expectFreshPickerWithoutAdd(el)
     })
 
-    it('another account signing in elsewhere clears the rows and the choice; confirm then sends nothing', async () => {
+    it('another account signing in elsewhere closes the picker and confirm sends nothing', async () => {
       localStorage.setItem('auth_token', fakeToken({ sub: 'u1', exp: 4102444800 }))
       h_.tasksReply.mockImplementation((view: string) => (view === 'created' ? found([item('t9', 'Plan Nine')]) : found([])))
       const el = await mountAt('/task-lists/tl_1')
@@ -2174,13 +2392,26 @@ describe('list page — a task picked by title', () => {
       localStorage.setItem('auth_token', other)
       window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token', newValue: other }))
       await flush()
-      expect(pickerRowIds(el)).toEqual([])
-      expect(text(el, 'task-picker-type-hint')).toBe('输入标题开始搜索')
-      expect((must(el, 'task-picker-search') as HTMLInputElement).value).toBe('')
-      expect(disabled(el, 'task-picker-confirm')).toBe(true)
-      ;(must(el, 'task-picker-confirm') as HTMLButtonElement).disabled = false
-      await click(el, 'task-picker-confirm')
-      expect(requests('POST', '/api/task-lists/tl_1/items')).toEqual([])
+      await expectFreshPickerWithoutAdd(el)
+    })
+
+    it('a token refresh for the same account keeps the picker rows and the choice', async () => {
+      const current = fakeToken({ sub: 'u1', exp: 4102444800 })
+      localStorage.setItem('auth_token', current)
+      h_.tasksReply.mockImplementation((view: string) => (view === 'created' ? found([item('t9', 'Plan Nine')]) : found([])))
+      const el = await mountAt('/task-lists/tl_1')
+      await openTaskPicker(el)
+      await searchTasks(el, 'Plan')
+      choose(el, 't9')
+      await flush()
+      const refreshed = fakeToken({ sub: 'u1', exp: 4102448400 })
+      localStorage.setItem('auth_token', refreshed)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token', newValue: refreshed }))
+      notifyAuthPrincipalChange()
+      await flush()
+      expect(pickerRowIds(el)).toEqual(['t9'])
+      expect((must(el, 'task-picker-search') as HTMLInputElement).value).toBe('Plan')
+      expect(disabled(el, 'task-picker-confirm')).toBe(false)
     })
   })
 })
@@ -2278,6 +2509,26 @@ describe('creating a task in the current list', () => {
       expectRetryOffer(el)
       expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
     }
+    expect(writeBodies()).toEqual([createWrite, addWrite])
+  })
+
+  it('removes a same-account add retry on quiet downgrade and leaves a fresh form when edit access returns', async () => {
+    lists.tl_1.myRole = 'edit'
+    h_.addItemReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    expectRetryOffer(el)
+    expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+    lists.tl_1.myRole = 'read'
+    await click(el, 'tasks-groups-refresh')
+    expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('read')
+    expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+    expect(shown(el, 'list-create-form')).toBeNull()
+    lists.tl_1.myRole = 'edit'
+    await click(el, 'tasks-groups-refresh')
+    expect(titleInput(el).readOnly).toBe(false)
+    expect(titleInput(el).value).toBe('')
+    expect(shown(el, 'list-create-message')).toBeNull()
     expect(writeBodies()).toEqual([createWrite, addWrite])
   })
 
@@ -2550,6 +2801,70 @@ describe('creating a task in the current list', () => {
     beforeEach(() => { signIn('viewer') })
     afterEach(() => { localStorage.removeItem('auth_token') })
 
+    it('discards a late quiet rename read before applying the old role and reloads every board resource for the new reader', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      const late = deferred<Response>()
+      const newList = deferred<Response>()
+      h_.listReply.mockReturnValueOnce(late.promise).mockReturnValueOnce(newList.promise)
+      await rename(el, 'Renamed by A')
+      expect(listReads()).toBe(2)
+      const callsBeforeSwitch = fetchCalls().length
+      items.tl_1 = [item('new-task', 'Visible to B')]
+      signIn('other')
+      late.resolve(jsonResponse(200, listBody('tl_1', { name: 'Late A name', myRole: 'read' })))
+      await flush()
+      expect(el.textContent).not.toContain('Late A name')
+      expect(shown(el, 'tasks-list-detail-role')).toBeNull()
+      expect(fetchCalls().slice(callsBeforeSwitch).map(([path]) => path.split('?')[0]).sort()).toEqual([
+        '/api/task-lists/tl_1', '/api/task-lists/tl_1/group-items', '/api/task-lists/tl_1/groups', '/api/task-lists/tl_1/items',
+      ])
+      newList.resolve(jsonResponse(200, listBody('tl_1', { name: 'B list', myRole: 'edit' })))
+      await flush()
+      expect(text(el, 'tasks-list-detail-title')).toBe('B list')
+      expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('edit')
+      expect(itemRows(el)).toEqual([['new-task', 'Visible to B']])
+      expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+      expect(shown(el, 'list-create-message')).toBeNull()
+      expect(titleInput(el).readOnly).toBe(false)
+    })
+
+    it('keeps the new creator’s add retry and banner when a late read-only refresh returns for the old account', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      const late = deferred<Response>()
+      h_.listReply.mockReturnValueOnce(late.promise)
+      await click(el, 'tasks-groups-refresh')
+      expect(listReads()).toBe(2)
+      lists.tl_1 = listBody('tl_1', { name: 'B list', myRole: 'edit' })
+      signIn('other')
+      notifyAuthPrincipalChange()
+      await flush()
+      expect(listReads()).toBe(3)
+      h_.addItemReply.mockResolvedValueOnce(jsonResponse(403, {}))
+      await start(el)
+      expectRetryOffer(el)
+      expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+      late.resolve(jsonResponse(200, listBody('tl_1', { name: 'Late A name', myRole: 'read' })))
+      await flush()
+      expect(text(el, 'tasks-list-detail-title')).toBe('B list')
+      expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('edit')
+      expect(text(el, 'tasks-list-detail-banner')).toBe('您没有权限修改此清单')
+      expectRetryOffer(el)
+      expect(writeBodies()).toEqual([createWrite, addWrite])
+    })
+
+    it('clears the previous account’s missing organization after a switch to a ready list reader', async () => {
+      h_.itemsReply.mockResolvedValueOnce(jsonResponse(200, { items: [], degraded: true, reason: 'org_missing' }))
+      const el = await mountAt('/task-lists/tl_1')
+      must(el, 'tasks-view-org-missing')
+      lists.tl_1 = listBody('tl_1', { name: 'B list', myRole: 'read' })
+      signIn('other')
+      notifyAuthPrincipalChange()
+      await flush()
+      expect(shown(el, 'tasks-view-org-missing')).toBeNull()
+      expect(text(el, 'tasks-list-detail-title')).toBe('B list')
+      expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('read')
+    })
+
     it('drops an in-flight creation after switching away and back before the answer', async () => {
       const create = deferred<Response>()
       h_.createReply.mockReturnValueOnce(create.promise)
@@ -2578,6 +2893,67 @@ describe('creating a task in the current list', () => {
       expect(writeBodies()).toEqual([createWrite, addWrite])
       expect(titleInput(el).value).toBe('')
       expect(shown(el, 'list-create-message')).toBeNull()
+      expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+    })
+
+    it('a rename that finishes after an account switch keeps the new reader’s title and notifies once', async () => {
+      const pending = deferred<Response>()
+      h_.renameReply.mockImplementation(() => pending.promise)
+      const bus = watchBus()
+      const el = await mountAt('/task-lists/tl_1')
+      await rename(el, 'Renamed by A')
+      const reads = listReads()
+      lists.tl_1 = listBody('tl_1', { name: 'B list', myRole: 'read' })
+      signIn('other')
+      notifyAuthPrincipalChange()
+      pending.resolve(jsonResponse(200, listBody('tl_1', { name: 'Renamed by A' })))
+      await flush()
+      expect(text(el, 'tasks-list-detail-title')).toBe('B list')
+      expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('read')
+      expect(shown(el, 'tasks-list-detail-rename-form')).toBeNull()
+      expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+      expect(listReads()).toBe(reads + 1)
+      expect(bus).toHaveBeenCalledTimes(1)
+    })
+
+    it('an archive that finishes after an account switch does not mark the new reader and notifies once', async () => {
+      const pending = deferred<Response>()
+      h_.archiveReply.mockImplementation(() => pending.promise)
+      const bus = watchBus()
+      const el = await mountAt('/task-lists/tl_1')
+      await click(el, 'tasks-list-detail-archive')
+      const reads = listReads()
+      lists.tl_1 = listBody('tl_1', { name: 'B list', myRole: 'read' })
+      signIn('other')
+      notifyAuthPrincipalChange()
+      pending.resolve(jsonResponse(200, { ...lists.tl_1, archivedAt: '2031-02-01T00:00:00.000Z' }))
+      await flush()
+      expect(shown(el, 'tasks-list-detail-archived')).toBeNull()
+      expect(text(el, 'tasks-list-detail-title')).toBe('B list')
+      expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('read')
+      expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+      expect(listReads()).toBe(reads + 1)
+      expect(bus).toHaveBeenCalledTimes(1)
+    })
+    it.each(['rename', 'archive'] as const)('a failed stale %s neither notifies nor changes the new reader', async (operation) => {
+      const pending = deferred<Response>()
+      if (operation === 'rename') h_.renameReply.mockImplementation(() => pending.promise)
+      else h_.archiveReply.mockImplementation(() => pending.promise)
+      const bus = watchBus()
+      const el = await mountAt('/task-lists/tl_1')
+      if (operation === 'rename') await rename(el, 'Renamed by A')
+      else await click(el, 'tasks-list-detail-archive')
+      lists.tl_1 = listBody('tl_1', { name: 'B list', myRole: 'read' })
+      signIn('other')
+      notifyAuthPrincipalChange()
+      await flush()
+      pending.resolve(jsonResponse(503, {}))
+      await flush()
+      expect(text(el, 'tasks-list-detail-title')).toBe('B list')
+      expect(must(el, 'tasks-list-detail-role').getAttribute('data-role')).toBe('read')
+      expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
+      expect(shown(el, 'tasks-list-detail-archived')).toBeNull()
+      expect(bus).not.toHaveBeenCalled()
     })
   })
 })

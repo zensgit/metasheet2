@@ -220,10 +220,21 @@
       </div>
 
       <div class="nav-actions">
+        <!-- 最近 / Recent (2026-12-05): what this person opened recently — apps, multitable bases
+             and the plugin pages of 更多 — first in the account area. Platform bar only: the two
+             focused bars keep their own short lists. The menu stores ids per user and resolves
+             names and access when it opens (components/layout/ShellRecentMenu.vue). -->
+        <ShellRecentMenu
+          v-if="showRecentMenu"
+          :is-zh="isZh"
+          :close-key="route.fullPath"
+          :pages="recentPageSources"
+          :is-app-visible="isRecentAppVisible"
+        />
         <!-- Enterprise chip mount point (not built here): an enterprise logo / short name /
-             switcher goes HERE, as the first child of `.nav-actions`, to the left of the account
-             trigger. `.nav-actions` is a flex row with a gap, so a sibling placed here needs no
-             layout change. Nothing renders in this position today. -->
+             switcher goes HERE, between the 最近 menu and the account trigger. `.nav-actions` is a
+             flex row with a gap, so a sibling placed here needs no layout change. Nothing renders
+             in this position today. -->
         <!-- Account menu (2026-12-05). The top-right used to be five separate things in a row: a
              language select, the account e-mail, 我的委托, 我的会话 and 退出登录. They are now one
              trigger showing the person's NAME, with those entries inside. The language select is
@@ -320,13 +331,22 @@ import TasksTodoBadge from './tasks/TasksTodoBadge.vue'
 import { canSeeTasksEntry } from './tasks/tasksAccess'
 import ShellChromeBoundary from './components/ShellChromeBoundary.vue'
 import ShellNavMenu from './components/layout/ShellNavMenu.vue'
+import ShellRecentMenu from './components/layout/ShellRecentMenu.vue'
+import { isPlatformAppAccessible, isPlatformAppFeatureEnabled, type PlatformAppSummary } from './composables/usePlatformApps'
 import { setMultitableApiErrorLocaleResolver } from './multitable/api/client'
+import { purgeLegacyRecentBaseOpens } from './multitable/utils/base-local-state'
 import { resolveRouteDocumentTitle } from './router/routeTitles'
 import { canReachStockPrepWorkbench } from './services/integration/stockPreparation/workbenchAccess'
 import { useFeatureFlags } from './stores/featureFlags'
 import { clearStoredAuthState, getApiBase } from './utils/api'
 import { resolveAccountAvatarTone, resolveAccountInitial } from './utils/accountAvatar'
 import { truncateAccountIdentity } from './utils/accountIdentityDisplay'
+import type { ShellRecentPageSource } from './utils/shellRecentItems'
+import {
+  SHELL_RECENT_DATA_FACTORY_PAGE_ID,
+  SHELL_RECENT_PLM_PAGE_ID,
+  shellRecentPageIdFromPluginPath,
+} from './utils/shellRecentOpens'
 import {
   attendanceSectionHref,
   attendanceSectionLabel,
@@ -336,6 +356,10 @@ import {
 import type { AttendanceSectionFeatureCheck } from './views/attendance/attendanceShellSections'
 
 const route = useRoute()
+// The multitable's old recent-bases list was one key for the whole browser, shared by everyone who
+// signed in here. Delete it once per document load, signed in or not, without moving its entries
+// into anyone's list (recent bases are per person now; multitable/utils/base-local-state.ts).
+purgeLegacyRecentBaseOpens()
 const { navItems: pluginNavItems, fetchPlugins } = usePlugins()
 const { isAttendanceFocused, isPlmWorkbenchFocused, hasFeature, loadProductFeatures, resolveHomePath } = useFeatureFlags()
 const { clearToken, getAccessSnapshot, getToken, hasPermission } = useAuth()
@@ -447,6 +471,39 @@ const moreMenuActive = computed(() => isCurrentRouteUnder([
   ...pluginNavItems.value.map((item) => item.path),
 ]))
 const accountMenuActive = computed(() => isCurrentRouteUnder(ACCOUNT_MENU_PATHS))
+
+// 最近 / Recent: the platform bar only, for a signed-in person, never on a public route (the shell
+// makes no requests there, and the menu reads two lists when it opens).
+const showRecentMenu = computed(() => (
+  isLoggedIn.value && !attendanceFocused.value && !plmWorkbenchFocused.value && !isPublicRoute.value
+))
+
+// The plugin pages of 更多 that 最近 may list: the plugin entries of 业务, 数据工厂 and PLM. Built
+// from the SAME gates and labels as those entries in the template, so a page is listed in 最近 only
+// while 更多 would offer it, and under the same name. (PLM 审计 and the 系统管理 group are not
+// recorded; see utils/shellRecentOpens.ts.)
+const recentPageSources = computed<ShellRecentPageSource[]>(() => {
+  const pages: ShellRecentPageSource[] = []
+  for (const item of pluginNavItems.value) {
+    const id = shellRecentPageIdFromPluginPath(item.path)
+    if (id) pages.push({ id, label: item.label, path: item.path })
+  }
+  if (canUseIntegration.value) {
+    pages.push({ id: SHELL_RECENT_DATA_FACTORY_PAGE_ID, label: navLabels.value.systemIntegration, path: '/integrations/workbench' })
+  }
+  if (canUsePlm.value) {
+    pages.push({ id: SHELL_RECENT_PLM_PAGE_ID, label: navLabels.value.plm, path: '/plm' })
+  }
+  return pages
+})
+
+// The catalog's own two gates (usePlatformApps.ts), given this shell's answers: the live
+// platform-administrator capability (what `hasAdminAccess` reads) and the session's permissions
+// and product features.
+function isRecentAppVisible(app: PlatformAppSummary): boolean {
+  return isPlatformAppAccessible(app, { hasAdminAccess: () => canManageUsers.value, hasPermission })
+    && isPlatformAppFeatureEnabled(app, { hasFeature })
+}
 
 // The attendance sections the bar offers, and which of them is the current one. Both come from
 // attendanceShellSections.ts, the same definition the attendance page decides its tab from, so
@@ -1146,6 +1203,18 @@ html, body {
        cut off at any width.
    Adding an entry to the always-visible row, or lengthening an en label, spends this budget:
    measure it in a browser before doing so. */
+/* 最近 / Recent (2026-12-05). Below 1600px the 最近 trigger is a 36px clock (ShellRecentMenu.vue,
+   NAV_RECENT_ICON_ONLY), and the account name gives way further to make room for it: its floor
+   drops from 14ch to 10ch. Measured in Chromium with the stress set (full administrator, English,
+   a name too long for the trigger, 99+ badges): at 14ch the English row took a second line at
+   1440, 1366 and 1280px once the clock was added; at 10ch it is one line again at all three. A
+   name (or e-mail) cut shorter by this keeps its full value in `title` and at the top of the menu. */
+@media (max-width: 1599px) {
+  .nav-actions > .nav-account {
+    width: calc(10ch + 70px);
+  }
+}
+
 @media (max-width: 1439px) {
   .nav-link {
     padding: 8px 12px;
@@ -1163,6 +1232,10 @@ html, body {
   .app-nav {
     padding: 0 16px;
     gap: 0 12px;
+  }
+
+  .nav-actions {
+    gap: 8px;
   }
 
   .nav-link {

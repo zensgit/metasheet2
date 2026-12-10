@@ -1,5 +1,8 @@
 import type { Request, Response } from 'express'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { expectedExclusiveDeclaration, isUserAccessTimeoutStatement } from '../helpers/user-access-declaration'
+import { UserAccessDeadlineError } from '../../src/auth/user-access-lock'
+import { USER_ACCESS_OUTCOME_UNKNOWN_CODE, UserAccessOutcomeUnknownError } from '../../src/auth/user-access-transaction'
 
 const authServiceMocks = vi.hoisted(() => ({
   login: vi.fn(),
@@ -22,14 +25,29 @@ const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
 }))
 
+const readWebSelection = vi.hoisted(() => vi.fn(async (): Promise<null | {
+  id: string; revision: string; config: { corpId: string; clientId: string; clientSecret: string; redirectUri: string }
+}> => null))
+vi.mock('../../src/auth/directory-web-login', async (original) => ({
+  ...await original<typeof import('../../src/auth/directory-web-login')>(), readDirectoryWebLogin: readWebSelection,
+}))
+
 const ordinarySource = vi.hoisted(() => ({
   connectionId: null, orgId: null, corpId: null, configuredCorp: null, appKey: 'test-app', explicit: false, strict: false,
 }))
 const issuerClient = vi.hoisted(() => ({
+  afterWork: vi.fn(),
   query: vi.fn(async (sql: string) => {
-    if (sql.includes('floor(extract(epoch')) return { rows: [{ issued_at: 1800000000 }] }
+    if (sql.trimStart().startsWith('SELECT') && sql.includes('floor(extract(epoch')) return { rows: [{ issued_at: 1800000000 }] }
     if (sql.includes('FROM users')) return { rows: [{ id: 'test-user' }] }
     if (sql.startsWith('SET TRANSACTION')) return { rows: [] }
+    // The forced password change declares the user, then writes the password, on this client.
+    if (/^SELECT pg_advisory_xact_lock(_shared)?\(\$1::int4, \$2::int4\)$/.test(sql)) return { rows: [] }
+    // The declaration bounds its wait before the locks and the timeouts of the transaction after them.
+    if (/^SELECT (?:setting AS previous,\s+)?set_config\((?:'lock_timeout'|name),/.test(sql)) return { rows: [{ previous: '0' }] }
+    if (sql.includes('must_change_password = FALSE')) return { rows: [] }
+    // The session watermark of the forced password change is written on the same transaction.
+    if (sql.includes('INSERT INTO user_session_revocations')) return { rows: [{ revoked_after: '2026-03-13T00:10:00.000Z', updated_at: '2026-03-13T00:10:00.000Z', updated_by: 'user-1', reason: 'password-change-required-cleared', watermark_us: passwordChangeWatermark.timestampUs, row_version: passwordChangeWatermark.rowVersion }] }
     throw new Error('Unexpected issuer query')
   }),
 }))
@@ -109,12 +127,18 @@ vi.mock('../../src/auth/invite-tokens', () => ({
 
 vi.mock('../../src/db/pg', () => ({
   query: pgMocks.query,
-  transaction: (work: (client: typeof issuerClient) => Promise<unknown>) => work(issuerClient),
+  transaction: async (work: (client: typeof issuerClient) => Promise<unknown>) => {
+    const result = await work(issuerClient)
+    await issuerClient.afterWork()
+    return result
+  },
 }))
 
 vi.mock('bcryptjs', () => bcryptMocks)
 
-vi.mock('../../src/auth/session-revocation', () => ({
+// Only the watermark write is replaced: how its outcome is answered is the code under test.
+vi.mock('../../src/auth/session-revocation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/auth/session-revocation')>()),
   revokeUserSessions: sessionMocks.revokeUserSessions,
   passwordChangeSessionIssuedAt: sessionMocks.passwordChangeSessionIssuedAt,
 }))
@@ -840,7 +864,7 @@ describe('auth login routes', () => {
     pgMocks.query
       .mockResolvedValueOnce({ rows: [actorInputsAbsent] })
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [] })
+    issuerClient.query.mockClear()
 
     const response = await invokeRoute('post', '/password/change', {
       headers: {
@@ -853,16 +877,25 @@ describe('auth login routes', () => {
     })
 
     expect(response.statusCode).toBe(200)
-    expect(pgMocks.query).toHaveBeenNthCalledWith(
-      2,
-      expect.stringContaining('must_change_password = FALSE'),
-      ['hashed-password', 'user-1'],
-    )
-    expect(String(pgMocks.query.mock.calls[1]?.[0] || '')).toContain('local_password_set = TRUE')
-    expect(sessionMocks.revokeUserSessions).toHaveBeenCalledWith('user-1', expect.objectContaining({
-      updatedBy: 'user-1',
-      reason: 'password-change-required-cleared',
-    }))
+    // One transaction: the user is declared (gate, then the user key) before the password write.
+    const onTransaction = issuerClient.query.mock.calls.filter(([sql]) => !isUserAccessTimeoutStatement(sql))
+    const written = onTransaction.findIndex(([sql]) => String(sql).includes('must_change_password = FALSE'))
+    expect(onTransaction.slice(0, written)).toEqual(expectedExclusiveDeclaration(['user-1']).map(({ sql, params }) => [sql, params]))
+    // The wait of the declaration is bounded by what is left of the request, and so is the rest of the transaction.
+    const timeouts = issuerClient.query.mock.calls.filter(([sql]) => isUserAccessTimeoutStatement(sql))
+    expect(timeouts).toHaveLength(2)
+    for (const [, params] of timeouts) {
+      expect((params as number[])[0]).toBeGreaterThan(0)
+      expect((params as number[])[0]).toBeLessThanOrEqual(5000)
+    }
+    expect(String(timeouts[1][0])).toContain("'statement_timeout'")
+    expect(onTransaction[written]).toEqual([expect.stringContaining('local_password_set = TRUE'), ['hashed-password', 'user-1']])
+    expect(pgMocks.query.mock.calls.some(([sql]) => String(sql).includes('must_change_password = FALSE'))).toBe(false)
+    // The session watermark is the next and last statement of the same transaction: it commits with
+    // the password. No second transaction is opened for it.
+    expect(onTransaction.slice(written + 1)).toEqual([[expect.stringContaining('INSERT INTO user_session_revocations'), ['user-1', 'user-1', 'password-change-required-cleared']]])
+    expect(String(onTransaction[written + 1][0])).toContain('clock_timestamp()')
+    expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
     expect(sessionMocks.passwordChangeSessionIssuedAt).toHaveBeenCalledWith('user-1', passwordChangeWatermark)
     expect(authServiceMocks.createToken).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -887,6 +920,81 @@ describe('auth login routes', () => {
     )
     expect((response.body as Record<string, any>).data.passwordChangeRequired).toBe(false)
     expect((response.body as Record<string, any>).data.token).toBe('fresh-token')
+  })
+
+  it('forced password change: a wait for the account that runs out is a retryable busy answer and the password is not written', async () => {
+    authServiceMocks.verifyToken.mockResolvedValue({ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', permissions: [], must_change_password: true, access_generation: 4 })
+    bcryptMocks.hash.mockResolvedValue('hashed-password')
+    pgMocks.query.mockResolvedValueOnce({ rows: [actorInputsAbsent] }).mockResolvedValue({ rows: [] })
+    issuerClient.query.mockClear()
+    issuerClient.query.mockImplementationOnce(async () => ({ rows: [{ previous: '0' }] }))
+      .mockImplementationOnce(async () => ({ rows: [] }))
+      .mockImplementationOnce(async () => { throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }) })
+
+    const response = await invokeRoute('post', '/password/change', {
+      headers: { authorization: 'Bearer live-token', 'user-agent': 'Vitest' },
+      body: { password: 'WelcomePass9A' },
+    })
+
+    expect(response.statusCode).toBe(409)
+    expect(response.body).toEqual({ success: false, error: 'The account is busy; retry this change.', code: 'USER_ACCESS_BUSY', details: { retryable: true } })
+    expect(issuerClient.query.mock.calls.some(([sql]) => String(sql).includes('must_change_password = FALSE'))).toBe(false)
+    expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
+    expect(authServiceMocks.createToken).not.toHaveBeenCalled()
+  })
+
+  it('forced password change: a watermark that cannot be written fails the change with it, and no session is issued', async () => {
+    authServiceMocks.verifyToken.mockResolvedValue({ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', permissions: [], must_change_password: true, access_generation: 4 })
+    bcryptMocks.hash.mockResolvedValue('hashed-password')
+    pgMocks.query.mockResolvedValueOnce({ rows: [actorInputsAbsent] }).mockResolvedValue({ rows: [] })
+    issuerClient.query.mockClear()
+    const answer = issuerClient.query.getMockImplementation()!
+    issuerClient.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('INSERT INTO user_session_revocations')) throw Object.assign(new Error('relation "user_session_revocations" does not exist'), { code: '42P01' })
+      return answer(sql)
+    })
+    let response: Awaited<ReturnType<typeof invokeRoute>>
+    try {
+      response = await invokeRoute('post', '/password/change', {
+        headers: { authorization: 'Bearer live-token', 'user-agent': 'Vitest' },
+        body: { password: 'WelcomePass9A' },
+      })
+    } finally {
+      issuerClient.query.mockImplementation(answer)
+    }
+
+    // The failure is raised inside the transaction that wrote the password: both go together.
+    const statements = issuerClient.query.mock.calls.map(([sql]) => String(sql))
+    const written = statements.findIndex((sql) => sql.includes('must_change_password = FALSE'))
+    expect(written).toBeGreaterThan(-1)
+    expect(statements.slice(written + 1).filter((sql) => !isUserAccessTimeoutStatement(sql))).toEqual([expect.stringContaining('INSERT INTO user_session_revocations')])
+    expect(response.statusCode).toBe(500)
+    expect(JSON.stringify(response.body)).not.toContain('user_session_revocations')
+    expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
+    expect(authServiceMocks.createToken).not.toHaveBeenCalled()
+    expect(sessionRegistryMocks.createUserSession).not.toHaveBeenCalled()
+  })
+
+  it('does not issue a session when the forced password change commit is unconfirmed', async () => {
+    authServiceMocks.verifyToken.mockResolvedValue({ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', permissions: [], must_change_password: true, access_generation: 4 })
+    bcryptMocks.hash.mockResolvedValue('hashed-password')
+    pgMocks.query.mockResolvedValueOnce({ rows: [actorInputsAbsent] }).mockResolvedValue({ rows: [] })
+    issuerClient.afterWork.mockRejectedValueOnce(new UserAccessOutcomeUnknownError())
+
+    const response = await invokeRoute('post', '/password/change', {
+      headers: { authorization: 'Bearer live-token', 'user-agent': 'Vitest' },
+      body: { password: 'WelcomePass9A' },
+    })
+
+    expect(response.statusCode).toBe(503)
+    expect(response.body).toEqual({
+      success: false,
+      error: 'The change may have taken effect; check the current state before trying again.',
+      code: 'USER_ACCESS_OUTCOME_UNKNOWN',
+      details: { retryable: false },
+    })
+    expect(authServiceMocks.createToken).not.toHaveBeenCalled()
+    expect(sessionRegistryMocks.createUserSession).not.toHaveBeenCalled()
   })
 
   it('fences the forced password change session with the access generation read at authentication', async () => {
@@ -960,14 +1068,16 @@ describe('auth login routes', () => {
       code: 'authentication_changed',
     })
     // The password write and the session revocation stay committed; only the re-issued session is refused.
-    expect(pgMocks.query).toHaveBeenCalledTimes(2)
-    expect(pgMocks.query).toHaveBeenCalledWith(
+    expect(pgMocks.query).toHaveBeenCalledTimes(1)
+    expect(issuerClient.query).toHaveBeenCalledWith(
       expect.stringContaining('must_change_password = FALSE'),
       ['hashed-password', 'user-1'],
     )
-    expect(sessionMocks.revokeUserSessions).toHaveBeenCalledWith('user-1', expect.objectContaining({
-      reason: 'password-change-required-cleared',
-    }))
+    expect(issuerClient.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO user_session_revocations'),
+      ['user-1', 'user-1', 'password-change-required-cleared'],
+    )
+    expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
     expect(sessionRegistryMocks.createUserSession).toHaveBeenCalledWith(
       'user-1',
       expect.objectContaining({ sessionId: expect.any(String), expectedAccessGeneration: 3 }),
@@ -1197,6 +1307,18 @@ describe('auth login routes', () => {
     })
     expect((response.body as Record<string, any>).data.sessionId).toBe('session-current')
     expect((response.body as Record<string, any>).data.lastSeenAt).toBe('2026-03-13T09:00:00.000Z')
+  })
+
+  it('falls back from a missing session row and reports failure if the all-session watermark is unconfirmed', async () => {
+    authServiceMocks.verifyToken.mockResolvedValue({ id: 'user-1' })
+    authServiceMocks.readTokenPayload.mockReturnValue({ sub: 'user-1', sid: 'gone' })
+    sessionRegistryMocks.revokeUserSession.mockResolvedValue(null)
+    sessionMocks.revokeUserSessions.mockRejectedValueOnce(new Error('session watermark write returned no row'))
+    const response = await invokeRoute('post', '/logout', { headers: { authorization: 'Bearer token' } })
+    expect(sessionRegistryMocks.revokeUserSession).toHaveBeenCalledWith('gone', { revokedBy: 'user-1', reason: 'self-logout' })
+    expect(sessionMocks.revokeUserSessions).toHaveBeenCalledWith('user-1', { updatedBy: 'user-1', reason: 'self-logout' })
+    expect(response.statusCode).toBe(500)
+    expect(response.body).toEqual({ success: false, error: 'Internal server error' })
   })
 
   it('prefers current-session revocation on logout when sid is present', async () => {
@@ -1836,6 +1958,48 @@ describe('auth login routes', () => {
     expect(sessionRegistryMocks.createUserSession).not.toHaveBeenCalled()
   })
 
+  it('DingTalk activation: a wait for the account that runs out is answered 409 busy and retryable, and issues no session', async () => {
+    dingtalkOauthMocks.validateState.mockResolvedValue({ valid: true, intent: 'activate', activateUserId: 'pending-user', activateAdminUserId: 'platform-admin' })
+    dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+    dingtalkOauthMocks.exchangeCodeForDingTalkProfile.mockResolvedValue({ openId: 'open-1', unionId: 'union-1', nick: 'Pending Person' })
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    pgMocks.query
+      .mockResolvedValueOnce({ rows: [{ is_active: true, activation_status: 'activated' }] })
+      .mockResolvedValueOnce({ rows: [{ directory_account_id: 'account-1' }] })
+    activationMocks.activatePendingUser.mockRejectedValue(new UserAccessDeadlineError())
+
+    const response = await invokeRoute('post', '/dingtalk/callback', { body: { code: 'auth-code', state: 'state-activate-1' } })
+
+    expect(response.statusCode).toBe(409)
+    expect(response.body).toEqual({ success: false, error: 'The account is busy; start the sign-in again.', code: 'user_access_busy', details: { retryable: true } })
+    expect(authServiceMocks.createToken).not.toHaveBeenCalled()
+  })
+
+  it('DingTalk activation: does not issue a session or invite a retry when the commit is unconfirmed', async () => {
+    dingtalkOauthMocks.validateState.mockResolvedValue({ valid: true, intent: 'activate', activateUserId: 'pending-user', activateAdminUserId: 'platform-admin' })
+    dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+    dingtalkOauthMocks.exchangeCodeForDingTalkProfile.mockResolvedValue({ openId: 'open-1', unionId: 'union-1', nick: 'Pending Person' })
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    pgMocks.query
+      .mockResolvedValueOnce({ rows: [{ is_active: true, activation_status: 'activated' }] })
+      .mockResolvedValueOnce({ rows: [{ directory_account_id: 'account-1' }] })
+    activationMocks.activatePendingUser.mockRejectedValue(new UserAccessOutcomeUnknownError())
+
+    const response = await invokeRoute('post', '/dingtalk/callback', { body: { code: 'auth-code', state: 'state-activate-1' } })
+
+    expect(response.statusCode).toBe(503)
+    expect(response.body).toEqual({
+      success: false,
+      error: 'The change may have taken effect; check the current state before trying again.',
+      code: 'USER_ACCESS_OUTCOME_UNKNOWN',
+      details: { retryable: false },
+    })
+    expect(activationMocks.activatePendingUser).toHaveBeenCalledTimes(1)
+    expect(authServiceMocks.createToken).not.toHaveBeenCalled()
+    expect(sessionRegistryMocks.createUserSession).not.toHaveBeenCalled()
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+  })
+
   it('issues no session and hides internal details when activate commit fails', async () => {
     dingtalkOauthMocks.validateState.mockResolvedValue({
       valid: true,
@@ -2110,6 +2274,24 @@ describe('auth login routes', () => {
     expect((response.body as Record<string, any>).data.url).toBe('https://login.dingtalk.test/oauth')
   })
 
+  it('launches directory web login without server credentials and pins the selection to state', async () => {
+    const config = { corpId: 'corp', clientId: 'key', clientSecret: '', redirectUri: 'https://example.org/login/dingtalk/callback' }
+    readWebSelection.mockResolvedValueOnce({ id: 'directory-1', revision: 'revision-1', config })
+    dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(false)
+    dingtalkOauthMocks.generateState.mockResolvedValue('state-1')
+    const response = await invokeRoute('get', '/dingtalk/launch', { query: {} })
+    expect(response.statusCode).toBe(200)
+    expect(dingtalkOauthMocks.generateState).toHaveBeenCalledWith(expect.objectContaining({ webLoginRevision: 'revision-1' }))
+    expect(dingtalkOauthMocks.buildAuthUrl).toHaveBeenCalledWith('state-1', config)
+  })
+
+  it('rejects an outstanding QR code when its directory selection has been removed', async () => {
+    dingtalkOauthMocks.validateState.mockResolvedValue({ valid: true, webLoginRevision: 'old' })
+    const response = await invokeRoute('post', '/dingtalk/callback', { body: { code: 'code', state: 'state' } })
+    expect(response.statusCode).toBe(409)
+    expect(dingtalkOauthMocks.exchangeCodeForUser).not.toHaveBeenCalled()
+  })
+
   it('supports probing DingTalk availability without generating OAuth state', async () => {
     dingtalkOauthMocks.getDingTalkRuntimeStatus.mockReturnValue({
       configured: true,
@@ -2200,16 +2382,24 @@ describe('auth login routes', () => {
     })
   })
 
-  it('exchanges a DingTalk callback into a local session token', async () => {
+  it.each([false, true])('exchanges a DingTalk callback into the original local session (selected directory app: %s)', async (directory) => {
+    const config = { corpId: 'corp', clientId: 'app', clientSecret: 'test-secret', redirectUri: 'https://example.org/login/dingtalk/callback' }
+    const dirSource = { ...ordinarySource, connectionId: 'directory-1', corpId: 'corp', configuredCorp: 'corp', appKey: 'app' }
+    if (directory) {
+      readWebSelection.mockResolvedValueOnce({ id: 'directory-1', revision: 'r1', config })
+      const sources = await import('../../src/auth/dingtalk-login-source')
+      vi.mocked(sources.resolveDingTalkLoginSource).mockResolvedValueOnce(dirSource)
+    }
     const expSeconds = Math.floor(new Date('2026-04-08T10:00:00.000Z').getTime() / 1000)
 
     dingtalkOauthMocks.validateState.mockResolvedValue({
       valid: true,
       redirectPath: '/attendance',
+      ...(directory ? { webLoginRevision: 'r1' } : {}),
     })
-    dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+    dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(!directory)
     dingtalkOauthMocks.exchangeCodeForUser.mockResolvedValue({
-        externalOrigin: null,
+      externalOrigin: directory ? { kind: 'dingtalk', connectionId: dirSource.connectionId } : null,
       dingtalkUser: {
         openId: 'open-id-1',
         unionId: 'union-id-1',
@@ -2245,7 +2435,11 @@ describe('auth login routes', () => {
 
     expect(response.statusCode).toBe(200)
     expect(dingtalkOauthMocks.validateState).toHaveBeenCalledWith('state-1')
-    expect(dingtalkOauthMocks.exchangeCodeForUser).toHaveBeenCalledWith('auth-code', ordinarySource)
+    if (directory) {
+      expect(dingtalkOauthMocks.exchangeCodeForUser).toHaveBeenCalledWith('auth-code', { ...dirSource, webLoginRevision: 'r1' }, config)
+    } else {
+      expect(dingtalkOauthMocks.exchangeCodeForUser).toHaveBeenCalledWith('auth-code', ordinarySource, undefined)
+    }
     expect(rbacMocks.listUserPermissions).toHaveBeenCalledWith('user-1')
     expect(authServiceMocks.createToken).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2572,6 +2766,7 @@ describe('auth login routes', () => {
     const CALLBACK_TOP_LEVEL_CODES = [
       'ACCOUNT_ACTIVATION_INVALID',
       'ACCOUNT_PENDING_ACTIVATION',
+      'USER_ACCESS_OUTCOME_UNKNOWN',
       'activate_admin_required',
       'activate_commit_incomplete',
       'activate_connection_ambiguous',
@@ -2599,6 +2794,7 @@ describe('auth login routes', () => {
       'strict_connection_ambiguous',
       'unlinked_enabled_local_user',
       'unlinked_local_user',
+      'user_access_busy',
     ]
     /** Policy codes no callback branch reaches: the container login's identity-key refusal. */
     const OTHER_ROUTE_ONLY_CODES = ['identity_key_unavailable']
@@ -2627,6 +2823,7 @@ describe('auth login routes', () => {
         ...literals(routes, /new DingTalkActivationIntentError\(\s*\d+,\s*'([a-z_]+)'/g),
         ...literals(routes, /new DingTalkLoginPolicyError\([^)]*?code:\s*'([a-z_]+)'/g),
         ...literals(callbackBlock, /\bcode:\s*'([a-z_]+)'/g),
+        ...(/\breturn sendAuthWriteOutcomeUnknown\(res\)/.test(callbackBlock) ? [USER_ACCESS_OUTCOME_UNKNOWN_CODE] : []),
       ])
       for (const code of OTHER_ROUTE_ONLY_CODES) derived.delete(code)
       expect([...derived].sort()).toEqual([...CALLBACK_TOP_LEVEL_CODES].sort())

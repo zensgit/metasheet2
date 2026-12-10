@@ -269,6 +269,7 @@ const emit = defineEmits<{
   close: []
   left: []
   'org-missing': []
+  'identity-change': []
 }>()
 
 const { isZh } = useLocale()
@@ -306,7 +307,12 @@ function clearScopedMemberNames(): void {
   scopedMemberNames.value = new Map()
 }
 
-const memberNames = createTaskPeopleNames({ onSwitch: clearScopedMemberNames })
+const memberNames = createTaskPeopleNames({
+  onSwitch() {
+    clearScopedMemberNames()
+    emit('identity-change')
+  },
+})
 
 function acceptMemberNames(items: readonly TaskListMember[], switches: number): void {
   if (!memberNames.identityHolds() || memberNames.identitySwitches() !== switches) return
@@ -429,15 +435,14 @@ const addErrorMessage = computed<string | null>(() => {
 /** The roster (one page: the member cap fits in it). `quiet` keeps the rows until the answer
  *  lands. A 404 has the page re-read the list unless `reloadListOnNotFound` is false. */
 async function loadMembers(options: { quiet?: boolean; reloadListOnNotFound?: boolean } = {}): Promise<void> {
-  readGeneration += 1
-  const mine = readGeneration
-  memberNames.identityHolds()
+  if (!memberNames.identityHolds()) return
+  const mine = ++readGeneration
   const switches = memberNames.identitySwitches()
   if (!options.quiet) readState.value = { kind: 'loading' }
-  const result = await listTaskListMembers(props.listId, {
-    isSuperseded: () => mine !== readGeneration || !memberNames.identityHolds() || memberNames.identitySwitches() !== switches,
-  })
-  if (mine !== readGeneration) return
+  const isSuperseded = () => mine !== readGeneration
+    || !memberNames.identityHolds() || memberNames.identitySwitches() !== switches
+  const result = await listTaskListMembers(props.listId, { isSuperseded })
+  if (isSuperseded()) return
   switch (result.kind) {
     case 'ok':
       readState.value = { kind: 'ok', members: result.items.map(({ userId, role }) => ({ userId, role })) }
@@ -469,7 +474,7 @@ function writeAccountHolds(): boolean {
 /** The token of a write allowed to start now, or `null` while another write is in flight. */
 function beginWrite(): number | null {
   if (props.pending || writing) return null
-  memberNames.identityHolds()
+  if (!memberNames.identityHolds()) return null
   writeIdentitySwitches = memberNames.identitySwitches()
   writing = true
   const active = document.activeElement

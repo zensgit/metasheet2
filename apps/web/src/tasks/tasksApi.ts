@@ -23,6 +23,11 @@ export type CompletionMode = 'all' | 'any'
 export type TaskView = 'assigned' | 'following' | 'created' | 'delegated' | 'any_role'
 export type ReopenScope = 'self' | 'all'
 
+export interface SubtaskProgress {
+  done: number
+  total: number
+}
+
 export interface TaskListItem {
   id: string
   title: string
@@ -30,6 +35,11 @@ export interface TaskListItem {
   completion_mode: CompletionMode
   created_by: string
   due_at: string | null
+  // Absent together when an older server still returns its original six columns.
+  due_date?: string | null
+  due_time?: string | null
+  time_zone?: string | null
+  subtask_progress?: SubtaskProgress
 }
 
 /** One row of `TaskDetail.assignees`. */
@@ -59,11 +69,13 @@ export interface TaskDetail {
   status: TaskStatus
   completionMode: CompletionMode
   createdBy: string
-  /** Non-null for a TIMED task; null for an all-day task (use `dueDate`/`timeZone` instead). */
+  /** Absolute due instant, including the derived end of the day for all-day tasks.
+   *  Only timed tasks and older bodies without a stored date display this viewer-local. */
   dueAt: string | null
-  /** `'YYYY-MM-DD'`, set for an all-day task. */
+  /** `'YYYY-MM-DD'`, set for all-day and timed tasks. A wall-clock date, never round-tripped
+   *  through `Date`/`Intl`, which would reinterpret it in the host's zone. */
   dueDate: string | null
-  /** `'HH:MM:SS'`, set alongside `dueDate` when the backend also tracked a time-of-day. */
+  /** `'HH:MM:SS'`, optionally set alongside `dueDate`. Same wall-clock caveat as `dueDate`. */
   dueTime: string | null
   timeZone: string | null
   assignees: TaskAssignee[]
@@ -310,8 +322,8 @@ export async function listTasks(view: TaskView, page?: { offset: number }, statu
     return { kind: 'error', status: response.status }
   }
 
-  if (!Array.isArray(record.items)) return { kind: 'error', status: response.status }
-  const items = record.items as TaskListItem[]
+  if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
+  const items = record.items
   if (record.total === undefined) return { kind: 'ok', items }
   if (!isNonNegativeInteger(record.total)) return { kind: 'error', status: response.status }
   return { kind: 'ok', items, total: record.total }
@@ -1703,7 +1715,14 @@ export async function transferTaskListOwner(id: string, userId: string): Promise
 
 // ---- 3.2 list items (S7) ---------------------------------------------------------------------
 
-/** The strict form of a `TaskListItem` row (the list endpoints' snake_case six columns). */
+function validSubtaskProgress(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object') return false
+  const { done, total } = value as Record<string, unknown>
+  return isNonNegativeInteger(done) && isNonNegativeInteger(total) && done <= total
+}
+
+/** Both list endpoints use this shape. The deadline fields arrive together on newer servers. */
 function isTaskListItem(value: unknown): value is TaskListItem {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
@@ -1713,7 +1732,9 @@ function isTaskListItem(value: unknown): value is TaskListItem {
   if (record.completion_mode !== 'all' && record.completion_mode !== 'any') return false
   if (typeof record.created_by !== 'string') return false
   if (!isNullableString(record.due_at)) return false
-  return true
+  if (!validSubtaskProgress(record.subtask_progress)) return false
+  if (!('due_date' in record || 'due_time' in record || 'time_zone' in record)) return true
+  return isNullableString(record.due_date) && isNullableString(record.due_time) && isNullableString(record.time_zone)
 }
 
 /** `GET /api/task-lists/:id/items`, every page. Past `TASK_MAX_PAGES` the result has

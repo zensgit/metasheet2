@@ -16,6 +16,7 @@ import {
 import { SimpleCronExpression } from '../../src/services/SchedulerService'
 // NOT mocked below — the admit-user route discriminates these REAL classes with `instanceof` (#6259).
 import { LOGIN_NAME_RULE_MESSAGE, LoginNameRuleError } from '../../src/auth/login-name-rule'
+import { DirectoryWebLoginError } from '../../src/auth/directory-web-login'
 import { PasswordPolicyError } from '../../src/auth/password-policy-error'
 // NOT mocked below — the admission routes discriminate this REAL class with `instanceof`.
 import { LoginAliasClaimError } from '../../src/auth/login-alias-service'
@@ -24,6 +25,8 @@ import { LoginAliasClaimError } from '../../src/auth/login-alias-service'
 import { DingTalkConfigValidationError } from '../../src/integrations/dingtalk/config-validation-error'
 import { DingTalkBusinessError } from '../../src/integrations/dingtalk/transport'
 import { StrictLoginGrantError } from '../../src/auth/strict-login-grant-store'
+import { UserAccessBatchCapacityExceededError, UserAccessBatchCapacityNotConfiguredError } from '../../src/auth/user-access-capacity'
+import { UserAccessDeadlineError } from '../../src/auth/user-access-lock'
 
 const COMPENSATION_EVENT_ID = '11111111-1111-4111-8111-111111111111'
 const DEPROVISION_EVENT_ID = '22222222-2222-4222-8222-222222222222'
@@ -32,6 +35,11 @@ const DEPROVISION_INTEGRATION_ID = '44444444-4444-4444-8444-444444444444'
 
 const rbacMocks = vi.hoisted(() => ({
   isRbacAdmin: vi.fn(),
+}))
+
+const webSelection = vi.hoisted(() => ({ saveWebLoginSelection: vi.fn(), webLoginSelection: vi.fn() }))
+vi.mock('../../src/auth/directory-web-login', async (original) => ({
+  ...await original<typeof import('../../src/auth/directory-web-login')>(), ...webSelection,
 }))
 
 const auditMocks = vi.hoisted(() => ({
@@ -310,6 +318,39 @@ describe('adminDirectoryRouter', () => {
     deprovisionMocks.previewDeprovisionForUser.mockReset()
     deprovisionMocks.readDeprovisionRuntimeFlags.mockReset()
     deprovisionMocks.restoreDeprovisionEvent.mockReset()
+  })
+
+  it.each(['get', 'put'] as const)('limits web login settings to platform admins (%s)', async method => {
+    const result = await invokeRoute(method, '/integrations/:integrationId/web-login', {
+      params: { integrationId: DEPROVISION_INTEGRATION_ID }, user: { id: 'member-1', role: 'user' },
+    })
+    expect(result.statusCode).toBe(403)
+    expect(webSelection.saveWebLoginSelection).not.toHaveBeenCalled()
+    expect(webSelection.webLoginSelection).not.toHaveBeenCalled()
+  })
+
+  it('lets the admin enable a saved directory app without returning its credentials', async () => {
+    const redirectUri = 'https://staff.example.org/login/dingtalk/callback'
+    webSelection.webLoginSelection.mockResolvedValue({ enabled: true, otherSelected: false, redirectUri })
+    const result = await invokeRoute('put', '/integrations/:integrationId/web-login', {
+      params: { integrationId: DEPROVISION_INTEGRATION_ID }, user: { id: 'admin-1', role: 'admin' }, body: { redirectUri },
+    })
+    expect(result.statusCode).toBe(200)
+    expect(webSelection.saveWebLoginSelection).toHaveBeenCalledWith(DEPROVISION_INTEGRATION_ID, redirectUri, 'admin-1')
+    expect(result.body).toMatchObject({ ok: true, data: { enabled: true, redirectUri } })
+  })
+
+  it.each([
+    [400, 'validation message'],
+    [409, 'validation message'],
+    [503, '无法读取或保存网页登录配置。'],
+  ] as const)('returns the expected public response for web login error %d', async (status, message) => {
+    webSelection.webLoginSelection.mockRejectedValueOnce(new DirectoryWebLoginError(status, 'validation message'))
+    const result = await invokeRoute('get', '/integrations/:integrationId/web-login', {
+      params: { integrationId: DEPROVISION_INTEGRATION_ID }, user: { id: 'admin-1', role: 'admin' },
+    })
+    expect(result.statusCode).toBe(status)
+    expect(result.body).toEqual({ ok: false, error: { code: 'DIRECTORY_WEB_LOGIN', message } })
   })
 
   it('maps a superseded or already-restored deprovision event to 409 without auditing success', async () => {
@@ -856,6 +897,62 @@ describe('adminDirectoryRouter', () => {
       effectsResponse.body,
       restoreResponse.body,
     ])).not.toMatch(/23505|duplicate key|localhost|5432|private_table/i)
+  })
+
+  describe('an account that is busy', () => {
+    const ACCOUNT = 'ac000000-0000-4000-8000-000000000001'
+    const admin = { id: 'admin-1', role: 'admin' }
+    const BUSY = {
+      ok: false,
+      error: { code: 'USER_ACCESS_BUSY', message: 'The account is busy; retry this change.', details: { retryable: true } },
+    }
+    // A batch that committed nothing is answered like the single route: by what its first item was refused with.
+    const nothingDone = () => ({ succeeded: [], failed: [{ accountId: ACCOUNT, error: 'x' }], failedErrors: [new UserAccessDeadlineError()] })
+
+    it.each([
+      ['bind', () => directoryMocks.bindDirectoryAccount.mockRejectedValue(new UserAccessDeadlineError()),
+        '/accounts/:accountId/bind', { params: { accountId: ACCOUNT }, body: { localUserRef: 'alpha@example.com' } }],
+      ['admission', () => directoryMocks.admitDirectoryAccountUser.mockRejectedValue(new UserAccessDeadlineError()),
+        '/accounts/:accountId/admit-user', { params: { accountId: ACCOUNT }, body: { name: '李青', email: 'liqing@example.com', mobile: '13900001234' } }],
+      ['unbind', () => directoryMocks.unbindDirectoryAccount.mockRejectedValue(new UserAccessDeadlineError()),
+        '/accounts/:accountId/unbind', { params: { accountId: ACCOUNT }, body: {} }],
+      ['batch bind with nothing done', () => directoryMocks.batchBindDirectoryAccounts.mockResolvedValue(nothingDone()),
+        '/accounts/batch-bind', { body: { bindings: [{ accountId: ACCOUNT, localUserRef: 'alpha@example.com' }] } }],
+      ['batch admission with nothing done', () => directoryMocks.batchAdmitDirectoryAccountUsers.mockResolvedValue(nothingDone()),
+        '/accounts/batch-admit-users', { body: { accountIds: [ACCOUNT] } }],
+      ['batch unbind with nothing done', () => directoryMocks.batchUnbindDirectoryAccounts.mockResolvedValue(nothingDone()),
+        '/accounts/batch-unbind', { body: { accountIds: [ACCOUNT] } }],
+      ['restore of a deprovision event', () => deprovisionMocks.restoreDeprovisionEvent.mockRejectedValue(new UserAccessDeadlineError()),
+        '/deprovision-events/:eventId/reactivate', { params: { eventId: DEPROVISION_EVENT_ID } }],
+      ['compensation of a deprovision event', () => deprovisionMocks.compensateSupersededDenyGrant.mockRejectedValue(new UserAccessDeadlineError()),
+        '/deprovision-events/:eventId/compensate-orphan-deny', { params: { eventId: COMPENSATION_EVENT_ID }, body: { confirm: true, note: 'owner verified cleanup' } }],
+    ] as const)('%s is answered 409, busy and retryable, and is not audited', async (_what, arrange, path, request) => {
+      arrange()
+
+      const response = await invokeRoute('post', path, { ...request, user: admin })
+
+      expect(response.statusCode).toBe(409)
+      expect(response.body).toEqual(BUSY)
+      expect(auditMocks.auditLog).not.toHaveBeenCalled()
+    })
+
+    it('a batch that did part of its items answers 200 and passes the busy item on with its code and its retry mark', async () => {
+      directoryMocks.batchUnbindDirectoryAccounts.mockResolvedValue({
+        succeeded: [{ account: { id: ACCOUNT, integrationId: 'd1000000-0000-4000-8000-000000000001', localUser: null }, previousLocalUser: null }],
+        failed: [{ accountId: 'ac000000-0000-4000-8000-000000000002', error: 'The account is busy; retry this change.', code: 'USER_ACCESS_BUSY', retryable: true }],
+        failedErrors: [new UserAccessDeadlineError()],
+      })
+
+      const response = await invokeRoute('post', '/accounts/batch-unbind', {
+        body: { accountIds: [ACCOUNT, 'ac000000-0000-4000-8000-000000000002'] },
+        user: admin,
+      })
+
+      expect(response.statusCode).toBe(200)
+      expect((response.body as { data: { failed: unknown[] } }).data.failed).toEqual([
+        { accountId: 'ac000000-0000-4000-8000-000000000002', error: 'The account is busy; retry this change.', code: 'USER_ACCESS_BUSY', retryable: true },
+      ])
+    })
   })
 
   describe('approval-card config (CFG-2)', () => {
@@ -1794,6 +1891,32 @@ describe('adminDirectoryRouter', () => {
         replayed: true,
       },
     })
+  })
+
+  it('a manual sync refused for the capacity limit of batch runs answers the refusal with its own code: over the limit 409, limit not configured 503', async () => {
+    const sync = () => invokeRoute('post', '/integrations/:integrationId/sync', {
+      params: { integrationId: 'd1000000-0000-4000-8000-000000000001' },
+      body: {},
+      user: { id: 'admin-1', role: 'admin' },
+    })
+
+    directoryMocks.syncDirectoryIntegration.mockRejectedValue(new UserAccessBatchCapacityExceededError('directory-sync', 1201, 1000))
+    const over = await sync()
+    expect(over.statusCode).toBe(409)
+    expect(over.body).toEqual({
+      ok: false,
+      error: { code: 'USER_ACCESS_BATCH_CAPACITY_EXCEEDED', message: 'The batch covers more accounts than one run may change.', details: { retryable: false } },
+    })
+
+    directoryMocks.syncDirectoryIntegration.mockRejectedValue(new UserAccessBatchCapacityNotConfiguredError('directory-sync'))
+    const missing = await sync()
+    expect(missing.statusCode).toBe(503)
+    expect(missing.body).toEqual({
+      ok: false,
+      error: { code: 'USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED', message: 'The capacity limit of batch runs is not configured.' },
+    })
+    // Neither answer carries a count.
+    expect(JSON.stringify([over.body, missing.body])).not.toMatch(/1201|1000/)
   })
 
   it('surfaces an error when an async sync fails before the run row exists', async () => {
@@ -3315,10 +3438,10 @@ describe('adminDirectoryRouter', () => {
       return called
     }
 
-    it('is not vacuous: 23 routes carry scoped ids, including 17 integration paths', () => {
+    it('is not vacuous: 27 routes carry scoped ids, including 21 integration paths', () => {
       const routes = paramRoutes()
-      expect(routes).toHaveLength(23)
-      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(17)
+      expect(routes).toHaveLength(27)
+      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(21)
       expect(routes.filter((r) => r.params.includes('accountId'))).toHaveLength(5)
       expect(routes.filter((r) => r.params.includes('alertId'))).toHaveLength(1)
     })

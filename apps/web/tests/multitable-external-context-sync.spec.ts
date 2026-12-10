@@ -333,6 +333,30 @@ describe('#5750 external context sync converges on identical host re-sends', () 
     expect(counters.context).toBe(contextBefore + 1)
   })
 
+  it('does not apply a base open whose fields arrive after its session changed', async () => {
+    const { client, releaseFields } = makeRaceClient()
+    let account = 'a'
+    const wb = useMultitableWorkbench({
+      client,
+      captureSession: () => {
+        const startedAs = account
+        return () => account === startedAs
+      },
+    })
+    const target = { baseId: 'base_ops', sheetId: 'sheet_orders', viewId: 'view_grid' }
+    const oldOpen = wb.syncExternalContext(target)
+    await vi.waitFor(() => expect(releaseFields.pending()).toBe(true))
+    account = 'b'
+    releaseFields.flush()
+
+    expect(await oldOpen).toBe(false)
+    expect(wb.activeBaseId.value).toBe('')
+    expect(wb.activeSheetId.value).toBe('')
+    expect(wb.fields.value).toEqual([])
+    expect(await wb.syncExternalContext(target)).toBe(true)
+    expect(wb.activeSheetId.value).toBe('sheet_orders')
+  })
+
   it('does not memoize a state a second overlapping sync produced', async () => {
     const { client, counters, releaseFields } = makeRaceClient()
     const wb = useMultitableWorkbench({ client })

@@ -167,6 +167,11 @@ const grantDbFiles = [
   'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
   'tests/integration/security-events-schema.db.test.ts',
   'tests/integration/security-events-directory.db.test.ts',
+  'tests/integration/yjs-control-migration.db.test.ts',
+  'tests/integration/yjs-heartbeat-migration.db.test.ts',
+  'tests/integration/yjs-document-store.db.test.ts',
+  'tests/integration/yjs-two-processes.db.test.ts',
+  'tests/integration/user-access-protocol.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
@@ -211,6 +216,16 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(sourceLockIndex + 1, 1), [approvalRoutingWiringContractStep],
         'Keep the approval routing CI-wiring contract immediately after the directory CI-wiring contracts')
     }
+    if (suite === 'approval-db') {
+      const anchor = actual.findIndex(step => step.id === 'approval-real-db-integration')
+      assert.ok(anchor > 0, 'Keep the connection disable barriers before the approval real-DB suite')
+      assert.deepEqual(actual.splice(anchor - 1, 1), [{
+        name: 'Verify directory connection disable barriers (synthetic real DB)',
+        if: "matrix.node-version == '20.x'",
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' },
+        run: ': "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"\npnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts\n',
+      }])
+    }
     if (suite === 'permissions') assert.deepEqual(actual.splice(-1), [permissionStep])
     if (suite === 'runtime-db') {
       const laneIndex = actual.findIndex(step => step.id === 'external-system-delete-bind-lock-protocol-real-db')
@@ -242,6 +257,13 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(-1), [resultUpload(suite)])
     }
     for (const step of actual) {
+      if (suite === 'unit' && step.name === 'Run attendance work-date resolver W2 unit') {
+        const addition = '  tests/unit/attendance-overnight-preview.test.ts \\\n'
+        const predecessor = '  tests/unit/attendance-live-punch-work-date.test.ts \\\n'
+        assert.equal(step.run.split(addition).length - 1, 1, 'Overnight preview suite must run exactly once')
+        assert.ok(step.run.includes(predecessor + addition), 'Keep the overnight preview suite in the required work-date step')
+        step.run = step.run.replace(addition, '')
+      }
       if (suite === 'unit' && step.name === 'Run scripts/ops/__tests__ node:test suites') {
         // Batch-refresh step 5 PR-9 (register R-77 ⑧): the two scheduled-pull subtests for `review_pending` move the
         // EXACT ops subtest count 138 -> 140. Only that number changed; the frozen original command is otherwise

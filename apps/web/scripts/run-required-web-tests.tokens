@@ -8,6 +8,7 @@ accountAvatar.spec.ts
 accountCenterRead.spec.ts
 accountIdentityDisplay
 adminAccess.spec.ts
+adminAccessRefusal
 adminAuthorizationConfirm.spec.ts
 adminPageContentSearch.spec.ts
 adminUserBatch
@@ -528,7 +529,9 @@ SessionOrgSwitcher.spec.ts
 shared-comments-stub-client
 shell-attendance-nav.spec.ts
 shell-nav-menu.spec.ts
+shell-recent-menu.spec.ts
 shell-topbar-groups.spec.ts
+shellRecentOpens.spec.ts
 statusTag
 StockPreparationCodeHelp
 stockPreparationConfirmationQueue
@@ -685,5 +688,8 @@ workflowHubView
 xlsx-mapping
 yidaInitializationClient
 yidaMappingCheck
+yjs-awareness-presence.spec.ts
+yjs-client-outdated-notice.spec.ts
+yjs-document-invalidation.spec.ts
 yjs-document-reopen.spec.ts
 yjs-document-resync.spec.ts

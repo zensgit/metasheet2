@@ -554,7 +554,9 @@ describe('phase A last-admin and legacy profile regressions', () => {
         unassignAdmin('platform', firstId, secondId),
         unassignAdmin('delegated', secondId, firstId),
       )
-      await waitForBlockedBy(pid, 2)
+      // Each demotion declares its target and reads its operator, and here each is the other's
+      // operator: one of them waits for the invariant lock, and the other waits for that one.
+      await waitForBlockedChain(pid, 2)
       await blocker.query('COMMIT')
       const responses = await Promise.all(pending)
       const statuses = responses.map((response) => response.status).sort()

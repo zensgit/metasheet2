@@ -11,12 +11,15 @@ import { Server } from 'socket.io'
 import type { Socket as ClientSocket } from 'socket.io-client'
 import * as syncProtocol from 'y-protocols/sync'
 import * as Y from 'yjs'
-import { composeRefusalHandlers, createAuthorizationRefusalHandler, createYjsInvalidator, type YjsInvalidate } from '../../src/collab/yjs-invalidation'
+import { YJS_CATCH_UP_ENABLED, createYjsCatchUp } from '../../src/collab/yjs-catch-up'
+import { createUnsuccessfulWriteHandler, createYjsInvalidator, type YjsInvalidate } from '../../src/collab/yjs-invalidation'
 import { YjsRecordBridge, type YjsContribution } from '../../src/collab/yjs-record-bridge'
 import type { YjsRecordIncarnation } from '../../src/collab/yjs-record-incarnation'
 import { YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { YjsWebSocketAdapter } from '../../src/collab/yjs-websocket-adapter'
 import { FieldWritePermissionDeniedError } from '../../src/multitable/permission-derivation'
+import { VersionConflictError } from '../../src/multitable/record-write-service'
+import { createMemoryDocumentWorld, MemoryYjsDocumentStore, type MemoryDocumentWorld } from './yjs-memory-document-store'
 import {
   REVALIDATION,
   connectClient,
@@ -31,16 +34,22 @@ import {
 export const RECORD = 'rec-1'
 
 export interface World {
+  incarnation?: string | null
   /** The committed record data: what a reopened document is built from. */
   records: Map<string, Record<string, unknown>>
-  /** Persisted document updates per record. */
-  updates: Map<string, Uint8Array[]>
+  /** The version of each committed record; a record without an entry is at version 1. */
+  versions: Map<string, number>
+  /** The stored document state: control rows, snapshots and updates, as the document store keeps them. */
+  documents: MemoryDocumentWorld
+  /** The stored updates of a record that an open would load: those of its current generation. */
+  updates: { get(recordId: string): Uint8Array[] | undefined }
   readOnlyUsers: Set<string>
   noReadUsers: Set<string>
   /** Users that may read the record but not every field of it. */
   maskedUsers: Set<string>
   /** userId -> fields that user may not write. */
   forbiddenFields: Map<string, Set<string>>
+  /** When true the store cannot write a control row: no generation is retired and no document is opened. */
   purgeFails: boolean
   /** When true every permission read fails: the answer is neither yes nor no. */
   readFails: boolean
@@ -66,6 +75,18 @@ export interface World {
   storeDelay: Promise<void> | null
   loadDelay: Promise<void> | null
   patches: Array<{ actorId: string; fields: Record<string, unknown> }>
+  /** For every record write that reached the writer: whether the bridge supplied what such a write does inside the transaction. */
+  documentWriteHooks: Array<'supplied' | 'missing'>
+  /** For every record write that reached the writer: the version it expected the record to have, or null. */
+  expectedVersions: Array<number | null>
+  /** What advanced the version of the record outside the bridge, for a write that finds another version. */
+  revisions: Array<{ version: number; action: string; source: string; changedFieldIds: string[] }>
+  markers: Array<{ version: number; kind: string }>
+  lock: { locked: boolean; lockedBy: string | null; createdBy: string | null }
+  /** Called after every record write of the bridge has been applied to the record, before it returns. */
+  afterPatch: ((recordId: string) => void) | null
+  /** When set: the record the writer names when it asks whether a write may go on over another version. */
+  mismatchAskedAbout: string | null
   persistenceLog: string[]
 }
 
@@ -83,9 +104,19 @@ export interface Stage {
 }
 
 export function createWorld(): World {
-  return {
+  const documents = createMemoryDocumentWorld()
+  const world: World = {
     records: new Map([[RECORD, { f1: 'one', f2: 'two' }]]),
-    updates: new Map(),
+    versions: new Map(),
+    documents,
+    incarnation: null,
+    updates: {
+      get(recordId: string): Uint8Array[] | undefined {
+        const epoch = documents.control.get(recordId)?.epoch
+        const rows = documents.updates.filter((row) => row.recordId === recordId && row.epoch === epoch)
+        return rows.length > 0 ? rows.map((row) => row.update) : undefined
+      },
+    },
     readOnlyUsers: new Set(),
     noReadUsers: new Set(),
     maskedUsers: new Set(),
@@ -103,41 +134,46 @@ export function createWorld(): World {
     storeDelay: null,
     loadDelay: null,
     patches: [],
+    documentWriteHooks: [],
+    expectedVersions: [],
+    revisions: [],
+    markers: [],
+    lock: { locked: false, lockedBy: null, createdBy: null },
+    afterPatch: null,
+    mismatchAskedAbout: null,
     persistenceLog: [],
   }
+  // The committed records of the stage are the records the document store reads.
+  // What advanced the version of the record outside the bridge is read from the stage world.
+  documents.movements.set(RECORD, { revisions: world.revisions, markers: world.markers })
+  documents.readRecord = (recordId) => {
+    const data = world.records.get(recordId)
+    return data ? { data, version: world.versions.get(recordId) ?? 1, lock: { ...world.lock }, incarnation: world.incarnation } : null
+  }
+  // The switches of the stage, applied where the store is reached. The log names an operation once
+  // it has taken effect: `store` for a stored update, `purge` for a retired generation.
+  documents.before = async (operation) => {
+    if (operation === 'open' && world.loadDelay) await world.loadDelay
+    if (operation === 'appendUpdate' && world.storeDelay) await world.storeDelay
+    if ((operation === 'invalidate' || operation === 'open') && world.purgeFails) throw new Error('purge failed')
+  }
+  documents.after = (operation, recordId, result) => {
+    if (operation === 'appendUpdate' && result !== null) world.persistenceLog.push(`store:${recordId}`)
+    if (operation === 'invalidate' && result === true) world.persistenceLog.push(`purge:${recordId}`)
+  }
+  return world
 }
 
-export function persistenceOf(world: World) {
-  return {
-    async loadDoc(recordId: string): Promise<Uint8Array | null> {
-      if (world.loadDelay) await world.loadDelay
-      const stored = world.updates.get(recordId) ?? []
-      if (stored.length === 0) return null
-      const doc = new Y.Doc()
-      for (const update of stored) Y.applyUpdate(doc, update)
-      const state = Y.encodeStateAsUpdate(doc)
-      doc.destroy()
-      return state
-    },
-    async storeUpdate(recordId: string, update: Uint8Array): Promise<void> {
-      if (world.storeDelay) await world.storeDelay
-      world.persistenceLog.push(`store:${recordId}`)
-      world.updates.set(recordId, [...(world.updates.get(recordId) ?? []), update])
-    },
-    async storeSnapshot(): Promise<void> {},
-    async purgeRecords(recordIds: string[]): Promise<void> {
-      if (world.purgeFails) throw new Error('purge failed')
-      for (const recordId of recordIds) {
-        world.persistenceLog.push(`purge:${recordId}`)
-        world.updates.delete(recordId)
-      }
-    },
-  }
+/** The document store of a stage world. */
+export function persistenceOf(world: World): MemoryYjsDocumentStore {
+  return new MemoryYjsDocumentStore(world.documents)
 }
 
 export interface StageOptions {
   protectedMode?: boolean
   owner?: YjsRecordIncarnation
+  /** Passed to the protection harness of this stage: its authority reader and its credential binding. */
+  harness?: Pick<NonNullable<Parameters<typeof createProtectionHarness>[0]>, 'authority' | 'bindCredential'>
   mergeWindowMs?: number
   /** Passed to the adapter as its second constructor argument. */
   adapterOptions?: Record<string, number>
@@ -170,29 +206,52 @@ async function permissionRead(world: World, userId: string): Promise<void> {
 
 export async function stage(options: StageOptions = {}): Promise<Stage> {
   const world = createWorld()
-  const persistence = persistenceOf(world)
-  const owner = options.owner
-  const adapterWithOwners = owner && {
-    ...persistence,
-    getRecordIncarnation: async () => owner,
-    getRecordIncarnations: async () => [owner],
-    purgeRecords: async (ids: string[], owners: YjsRecordIncarnation[]) => {
-      if (owners.some(row => row.recordId === owner.recordId && row.incarnation === owner.incarnation)) {
-        await persistence.purgeRecords(ids)
-      }
-    },
-  }
-  const sync = new YjsSyncService((adapterWithOwners ?? persistence) as never, async (recordId) => world.records.get(recordId) ?? null)
+  world.incarnation = options.owner?.incarnation ?? null
+  const sync = new YjsSyncService(persistenceOf(world))
   const adapter = new (YjsWebSocketAdapter as unknown as new (sync: YjsSyncService, options?: Record<string, number>) => YjsWebSocketAdapter)(sync, options.adapterOptions)
   const recordWriter = {
-    async patchRecords(input: { actorId: string; changesByRecord: Map<string, Array<{ fieldId: string; value: unknown }>> }) {
+    async patchRecords(input: {
+      actorId: string
+      changesByRecord: Map<string, Array<{ fieldId: string; value: unknown; expectedVersion?: number }>>
+      documentWrite?: { beforeRecordLocks(query: unknown): Promise<void>; onVersionMismatch?(facts: unknown): 'merge' | 'refuse' }
+    }) {
       if (world.patchFails) throw new Error('record write failed')
-      const updated: string[] = []
+      // As the write service does: what a write made from a record document does inside the write
+      // transaction comes before anything of the record is touched, and a throw gives the write up.
+      world.documentWriteHooks.push(input.documentWrite ? 'supplied' : 'missing')
+      if (input.documentWrite) await input.documentWrite.beforeRecordLocks(async (statement: string, args: unknown[]) => ({
+        rows: statement.includes('yjs_incarnation') && typeof args[0] === 'string' && input.changesByRecord.has(args[0]) && args[1] === world.incarnation ? [{}] : [],
+      }))
+      const updated: Array<{ recordId: string; version: number }> = []
       for (const [recordId, changes] of input.changesByRecord) {
+        // As the write service does under the row lock of the record: a write that expects another
+        // version than the record has is given up, unless whoever supplied the write says, on what
+        // advanced the version in between, that it may go on.
+        const current = world.versions.get(recordId) ?? 1
+        const expected = changes.map((change) => change.expectedVersion).find((version) => typeof version === 'number')
+        world.expectedVersions.push(expected ?? null)
+        if (expected !== undefined && expected !== current) {
+          const verdict = input.documentWrite?.onVersionMismatch?.({
+            recordId: world.mismatchAskedAbout ?? recordId,
+            expectedVersion: expected,
+            currentVersion: current,
+            currentData: { ...(world.records.get(recordId) ?? {}) },
+            locked: world.lock.locked,
+            lockedBy: world.lock.lockedBy,
+            createdBy: world.lock.createdBy,
+            revisions: world.revisions.filter((revision) => revision.version > expected && revision.version <= current),
+            markers: world.markers.filter((marker) => marker.version > expected && marker.version <= current),
+          })
+          if (verdict !== 'merge') throw new VersionConflictError(recordId, current)
+        }
         const fields = Object.fromEntries(changes.map((change) => [change.fieldId, change.value]))
         world.patches.push({ actorId: input.actorId, fields })
         world.records.set(recordId, { ...(world.records.get(recordId) ?? {}), ...fields })
-        updated.push(recordId)
+        const version = (world.versions.get(recordId) ?? 1) + 1
+        world.versions.set(recordId, version)
+        updated.push({ recordId, version })
+        // What a record write sets off in the same stretch: an automation that fires on it.
+        world.afterPatch?.(recordId)
       }
       return { updated }
     },
@@ -238,12 +297,21 @@ export async function stage(options: StageOptions = {}): Promise<Stage> {
   }
   bridge.setContributionChecker((recordId, contribution) => adapter.checkContribution(recordId, contribution))
   const invalidate = createYjsInvalidator({ bridge, syncService: sync, adapter })
-  bridge.setRefusalHandler(composeRefusalHandlers(createAuthorizationRefusalHandler(invalidate)))
+  sync.setSelfInvalidator(invalidate)
+  adapter.setConflictHandler((recordId) => { void invalidate([recordId]).catch(() => undefined) })
+  // As the start-up code does: the catch-up is built, and attached to both of its entries only
+  // when the switch is on.
+  const catchUp = createYjsCatchUp({ sync, bridge, adapter })
+  if (YJS_CATCH_UP_ENABLED) sync.setCatchUp(catchUp)
+  if (YJS_CATCH_UP_ENABLED) bridge.setCatchUp(catchUp)
+  sync.setActivityProbe((recordId) => bridge.hasPendingRecord(recordId))
+  sync.setWriteProbe((recordId) => bridge.hasRunningWrite(recordId))
+  bridge.setRefusalHandler(createUnsuccessfulWriteHandler(invalidate))
   adapter.setBridge(bridge)
 
   let harness: ProtectionHarness | null = null
   if (options.protectedMode !== undefined) {
-    harness = createProtectionHarness({ env: options.protectedMode ? { [REVALIDATION]: 'true' } : {} })
+    harness = createProtectionHarness({ env: options.protectedMode ? { [REVALIDATION]: 'true' } : {}, ...(options.harness ?? {}) })
     adapter.setRealtimeProtection(harness.protection, harness.connections)
     await harness.protection.start()
   }
@@ -269,6 +337,10 @@ export interface Editor {
   doc: Y.Doc
   errors: Array<{ code: string; message: string }>
   invalidated: unknown[]
+  /** Every answer to a subscription that was taken, in the order it arrived. */
+  subscribed: Array<{ recordId: string; generation: string; readOnly?: boolean }>
+  /** The names of the events that arrived, in order: the answer to a subscription, sync messages, errors, notices. */
+  order: string[]
   received: number[][]
   fields(): Record<string, unknown>
 }
@@ -280,32 +352,50 @@ export function fieldsOf(doc: Y.Doc): Record<string, unknown> {
 }
 
 /** Connects, subscribes and completes the initial sync; local changes are NOT sent automatically. */
-export async function editor(s: Stage, userId: string, options: { expectSubscribed?: boolean } = {}): Promise<Editor> {
+export interface EditorOptions {
+  expectSubscribed?: boolean
+  /** The copy this client already holds; a new, empty one when left out. */
+  doc?: Y.Doc
+  /** What the subscription carries next to the record. Left out: this protocol version, and a client that holds nothing. */
+  subscribe?: Record<string, unknown>
+  /** Subscribe only: the sync steps of this client are left to the test. */
+  subscribeOnly?: boolean
+}
+
+export async function editor(s: Stage, userId: string, options: EditorOptions = {}): Promise<Editor> {
   const socket = connectClient(`${s.url}/yjs`, `token:${userId}`)
   s.clients.push(socket)
   await once(socket, 'connect')
-  const doc = new Y.Doc()
-  const self: Editor = { socket, doc, errors: [], invalidated: [], received: [], fields: () => fieldsOf(doc) }
-  socket.on('yjs:error', (error: { code: string; message: string }) => self.errors.push(error))
-  socket.on('yjs:invalidated', (payload: unknown) => self.invalidated.push(payload))
+  const doc = options.doc ?? new Y.Doc()
+  const self: Editor = { socket, doc, errors: [], invalidated: [], subscribed: [], order: [], received: [], fields: () => fieldsOf(doc) }
+  socket.on('yjs:error', (error: { code: string; message: string }) => { self.order.push('yjs:error'); self.errors.push(error) })
+  socket.on('yjs:invalidated', (payload: unknown) => { self.order.push('yjs:invalidated'); self.invalidated.push(payload) })
+  socket.on('yjs:subscribed', (payload: { recordId: string; generation: string }) => { self.order.push('yjs:subscribed'); self.subscribed.push(payload) })
   socket.on('yjs:update', ({ data }: { data: number[] }) => {
     self.received.push(data)
     Y.applyUpdate(doc, new Uint8Array(data), 'remote')
   })
   let synced = false
   socket.on('yjs:message', ({ data }: { data: number[] }) => {
+    self.order.push('yjs:message')
+    if (options.subscribeOnly) return
     const decoder = decoding.createDecoder(new Uint8Array(data))
     decoding.readVarUint(decoder)
     const reply = encoding.createEncoder()
     encoding.writeVarUint(reply, 0)
     const type = syncProtocol.readSyncMessage(decoder, reply, doc, 'remote')
     if (type === syncProtocol.messageYjsSyncStep2) synced = true
-    // The reply to the first sync step of the server is the (empty) second step of this client.
+    // The reply to the first sync step of the server is the second step of this client: empty for a
+    // client that holds nothing, and what the server does not have for one that holds a copy.
     if (encoding.length(reply) > 1) socket.emit('yjs:message', { recordId: RECORD, data: Array.from(encoding.toUint8Array(reply)) })
   })
-  socket.emit('yjs:subscribe', { recordId: RECORD })
+  socket.emit('yjs:subscribe', { recordId: RECORD, ...(options.subscribe ?? { protocol: 1, generation: null }) })
   if (options.expectSubscribed === false) {
-    await until(() => self.errors.length > 0)
+    await until(() => self.errors.length > 0 || self.invalidated.length > 0)
+    return self
+  }
+  if (options.subscribeOnly) {
+    await until(() => self.subscribed.length > 0 && self.order.includes('yjs:message'))
     return self
   }
   // Ask for the document state with the first sync step of this client.

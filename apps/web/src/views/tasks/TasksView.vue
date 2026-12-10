@@ -246,6 +246,7 @@
                  both fields; this fallback only protects rendering against a caller that skips it. -->
             <section class="tasks-view__subtasks" data-testid="tasks-detail-subtasks-section">
               <h3>{{ t.subtasksHeading }}</h3>
+              <TaskSubtaskProgress :progress="detailSubtaskProgress" show-empty />
               <p data-testid="tasks-detail-depth">{{ t.depthLabel }}{{ detailResult.task.depth ?? 0 }}</p>
               <p v-if="detailResult.task.parentId" data-testid="tasks-detail-parent">
                 {{ t.parentLabel }}
@@ -312,6 +313,7 @@
                 mode="parent"
                 :task-id="taskId ?? ''"
                 :before-request="peopleIdentityHolds"
+                @identity-change="peopleIdentityHolds"
                 @confirm="onParentPicked"
                 @close="closeParentPicker"
               />
@@ -391,6 +393,7 @@
               :visible="pickerMode !== null"
               :mode="pickerMode ?? 'assignee'"
               :before-request="peopleIdentityHolds"
+              @identity-change="peopleIdentityHolds"
               @confirm="onPickerConfirm"
               @close="pickerMode = null"
             />
@@ -542,7 +545,7 @@
              branch, so it sits behind the same gate as the page; a lists read that reports no org
              switches this page to the guidance block above. -->
         <div class="tasks-view__columns">
-          <TaskListsSidebar class="tasks-view__sidebar" @org-missing="onListsOrgMissing" />
+          <TaskListsSidebar class="tasks-view__sidebar" :capture-reader="captureListsReader" @org-missing="onListsOrgMissing" />
           <div class="tasks-view__main">
             <nav class="tasks-view__switcher" :aria-label="t.viewSwitcherLabel">
               <button
@@ -589,6 +592,10 @@
             <form class="tasks-view__create" data-testid="tasks-create-form" @submit.prevent="onCreate">
               <input
                 v-model="newTitle"
+                @compositionstart="titleComposing = true"
+                @compositionend="titleComposing = false"
+                @change="titleComposing = false"
+                @vue:before-unmount="titleComposing = false"
                 type="text"
                 class="tasks-view__create-title"
                 data-testid="tasks-create-title"
@@ -651,6 +658,7 @@
               :visible="createPeoplePickerOpen"
               mode="assignee"
               :before-request="canPickCreatePeople"
+              @identity-change="peopleIdentityHolds"
               @confirm="onCreatePeoplePicked"
               @close="createPeoplePickerOpen = false"
             />
@@ -725,6 +733,7 @@
               :rows-filtered="currentStatus !== 'all' || activeSearch !== ''"
               :rows-searched="activeSearch !== ''"
               :rows-truncated="listResult.truncated"
+              :identity-holds="peopleIdentityHolds"
               :reload-items="reloadListQuietly"
               @org-missing="onListsOrgMissing"
             >
@@ -735,7 +744,8 @@
                   data-testid="tasks-list-item-link"
                 >{{ task.title }}</router-link>
                 <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
-                <span v-if="task.due_at" class="tasks-view__item-due" data-testid="tasks-list-item-due">{{ formatViewerInstant(task.due_at, undefined, viewerLocale) }}</span>
+                <TaskSubtaskProgress :progress="task.subtask_progress" />
+                <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
                 <router-link
                   v-if="task.completion_mode === 'all'"
                   :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -763,7 +773,8 @@
                   data-testid="tasks-list-item-link"
                 >{{ task.title }}</router-link>
                 <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
-                <span v-if="task.due_at" class="tasks-view__item-due" data-testid="tasks-list-item-due">{{ formatViewerInstant(task.due_at, undefined, viewerLocale) }}</span>
+                <TaskSubtaskProgress :progress="task.subtask_progress" />
+                <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
                 <router-link
                   v-if="task.completion_mode === 'all'"
                   :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -881,11 +892,13 @@ import {
   type TaskView,
   type WriteFailure,
 } from '../../tasks/tasksApi'
-import { readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
+import { isSameDispatchIdentity, readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
 import { formatDueDisplay, formatStartDisplay, formatViewerInstant } from '../../tasks/tasksDateDisplay'
+import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
+import TaskRowDue from './TaskRowDue.vue'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
 import { onListsChanged } from '../../tasks/tasksListsBus'
 import {
@@ -918,6 +931,7 @@ import TaskDetailEditor from './TaskDetailEditor.vue'
 import TaskDetailLists, { type DetailListsError, type MyListsState } from './TaskDetailLists.vue'
 import TaskListsSidebar from './TaskListsSidebar.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
+import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -985,6 +999,7 @@ type ListRenderState =
   | { kind: 'error'; invalidSearch?: boolean }
 
 const listResult = ref<ListRenderState>({ kind: 'loading' })
+const overdueIds = useOverdueTaskRows(() => listResult.value.kind === 'ok' ? listResult.value.items : [])
 const loadingMore = ref(false)
 const loadMoreFailed = ref(false)
 const refreshingList = ref(false)
@@ -997,6 +1012,11 @@ type DetailRenderState =
   | { kind: 'error' }
 
 const detailResult = ref<DetailRenderState>({ kind: 'loading' })
+const detailSubtaskProgress = computed(() => {
+  if (detailResult.value.kind !== 'ok') return undefined
+  const children = detailResult.value.task.children ?? []
+  return { done: children.filter((child) => child.status === 'done').length, total: children.length }
+})
 // Package 2 (S-G2): the app path of the source record, or `null` (no source, or no link can be built).
 const detailSourceLink = computed<string | null>(() => {
   const state = detailResult.value
@@ -1006,6 +1026,7 @@ const detailSourceLink = computed<string | null>(() => {
 const orgMissingFromAction = ref(false)
 
 const newTitle = ref('')
+const titleComposing = ref(false)
 const newCompletionMode = ref<CompletionMode>('all')
 const newCreatorAssigned = ref(true)
 const newAssignees = ref(new Map<string, string>())
@@ -1024,6 +1045,7 @@ watch([newDueDate, newDueTime], () => {
   createDueError.value = null
 })
 const creating = ref(false)
+let createSubmission = 0
 const createErrorVisible = ref(false)
 const createErrorInvalidTitle = ref(false)
 // Creation errors follow the current locale, including errors about the chosen people.
@@ -1087,42 +1109,44 @@ const taskPeople = shallowRef<Map<string, TaskPerson> | null>(null)
 let taskPeopleGeneration = 0
 /** The scoped-people read for the task on screen has finished, including a failed read. */
 const taskPeopleReady = ref(false)
-// The identity (`readDispatchIdentity`: the user and org a request would carry, read the way the
-// record dispatch dialog reads it) the names and the picker's rows on screen belong to. When another
-// one is seen — a storage change from another tab, a session switch in this tab, right before a
-// picker search, or when a names answer lands — the names are dropped, a names read still out is
-// dropped with them, the picker closes, and the page holds the new identity from then on (the next
-// detail read loads that account's names). A token refresh for the same user and org is not a
-// change. Client-side and compared for equality only; the server checks every request.
+// The page and its in-flight requests belong to one user and organization. A refresh of the
+// same principal's token keeps the page. An observed switch away and back still invalidates it.
 let peopleIdentity = readDispatchIdentity()
-// How many times another identity has been seen (each time `peopleIdentityHolds` takes a new one). A
-// batch of picked people is bound to the count it started under, so a switch away and back during
-// the batch still ends it: coming back to the starting identity does not resume the writes.
 let peopleIdentitySwitches = 0
+let disposed = false
 /** Comment authors may be looked up only for the task and account this visit loaded them under. */
 let authorScope: { taskId: string; switches: number } | undefined
 
-/** `true` while the identity a request would carry is the one the names belong to; otherwise drops
- *  the names and closes the picker (see above), takes the new identity and answers `false`. */
 function peopleIdentityHolds(): boolean {
+  if (disposed) return false
   const current = readDispatchIdentity()
   if (current === peopleIdentity) return true
   peopleIdentity = current
   peopleIdentitySwitches += 1
   memberPeople.identityHolds()
-  taskPeopleReady.value = false
-  authorScope = undefined
-  taskPeople.value = null
-  taskPeopleGeneration += 1
-  pickerMode.value = null
-  parentPickerOpen.value = false
-  setParentByIdOpen.value = false
+  contextState.value = null
+  resetPageState()
+  listResult.value = { kind: 'loading' }
+  detailResult.value = { kind: 'loading' }
+  orgMissingFromAction.value = false
+  searchInput.value = ''
+  activeSearch.value = ''
   resetCreatePeople()
+  creating.value = false
+  createErrorVisible.value = false
+  createErrorInvalidTitle.value = false
+  createErrorCode.value = null
   currentUserId.value = null
   currentUserStatus.value = 'pending'
   currentUserFetchStarted = false
-  void ensureCurrentUser()
+  void loadPageForReader()
   return false
+}
+
+function captureListsReader(): (() => boolean) | null {
+  if (!peopleIdentityHolds()) return null
+  const switches = peopleIdentitySwitches
+  return () => peopleIdentityHolds() && switches === peopleIdentitySwitches
 }
 
 // Row-level abilities from the detail body (contract §3.2). `false` hides the controls the server
@@ -1206,7 +1230,7 @@ const currentUserStatus = ref<'pending' | 'known' | 'unavailable'>('pending')
 let currentUserFetchStarted = false
 
 async function ensureCurrentUser(): Promise<void> {
-  if (currentUserFetchStarted) return
+  if (disposed || currentUserFetchStarted) return
   currentUserFetchStarted = true
   const switches = peopleIdentitySwitches
   let id: string | null = null
@@ -1284,12 +1308,6 @@ const actionErrorMessage = computed(() => {
 // Guards against a slow response for a superseded view (or a superseded reload) painting over a
 // newer one's result — the same shape as this codebase's other transition-safe reads.
 let listGeneration = 0
-let listIdentitySwitches = peopleIdentitySwitches
-
-function listIdentityHolds(): boolean {
-  return peopleIdentityHolds() && listIdentitySwitches === peopleIdentitySwitches
-}
-
 // Identifies "the list page" a row action (complete/reopen) — or the create form — started from,
 // mirroring the detail page's own `taskId.value !== id` guard (see `onDetailComplete`/
 // `onDetailReopen` below). Bumped whenever the viewer leaves the list for a reason an in-flight
@@ -1311,16 +1329,14 @@ function failedListState(result: { kind: string; status?: number }): ListRenderS
 }
 
 async function loadList(): Promise<void> {
-  listGeneration += 1
-  const mine = listGeneration
-  peopleIdentityHolds()
-  listIdentitySwitches = peopleIdentitySwitches
+  if (!peopleIdentityHolds()) return
+  const mine = ++listGeneration
   loadingMore.value = false
   loadMoreFailed.value = false
   refreshingList.value = false
   listResult.value = { kind: 'loading' }
   const result = await readList()
-  if (mine !== listGeneration) return
+  if (mine !== listGeneration || !peopleIdentityHolds()) return
 
   if (result.kind === 'ok') {
     listResult.value =
@@ -1344,15 +1360,13 @@ async function loadList(): Promise<void> {
  *  the answer lands, so the board keeps its state. The answer reads like `loadList`'s, under the
  *  same generation. */
 async function reloadListQuietly(): Promise<void> {
-  listGeneration += 1
-  const mine = listGeneration
-  peopleIdentityHolds()
-  listIdentitySwitches = peopleIdentitySwitches
+  if (!peopleIdentityHolds()) return
+  const mine = ++listGeneration
   loadingMore.value = false
   loadMoreFailed.value = false
   refreshingList.value = true
   const result = await readList()
-  if (mine !== listGeneration) return
+  if (mine !== listGeneration || !peopleIdentityHolds()) return
   refreshingList.value = false
   if (result.kind === 'ok') {
     listResult.value =
@@ -1375,16 +1389,9 @@ async function loadMoreTasks(): Promise<void> {
   loadingMore.value = true
   loadMoreFailed.value = false
   try {
-    if (!listIdentityHolds()) {
-      await loadList()
-      return
-    }
+    if (!peopleIdentityHolds()) return
     const result = await readList({ offset: state.nextOffset })
-    if (mine !== listGeneration) return
-    if (!listIdentityHolds()) {
-      await loadList()
-      return
-    }
+    if (mine !== listGeneration || !peopleIdentityHolds()) return
     if (result.kind === 'org_missing') {
       orgMissingFromAction.value = true
       return
@@ -1410,11 +1417,7 @@ async function loadMoreTasks(): Promise<void> {
       nextOffset: state.nextOffset + result.items.length,
     }
   } catch {
-    if (mine !== listGeneration) return
-    if (!listIdentityHolds()) {
-      await loadList()
-      return
-    }
+    if (mine !== listGeneration || !peopleIdentityHolds()) return
     loadMoreFailed.value = true
   } finally {
     if (mine === listGeneration) loadingMore.value = false
@@ -1427,11 +1430,11 @@ async function loadMoreTasks(): Promise<void> {
 let detailGeneration = 0
 
 async function loadDetail(id: string): Promise<void> {
-  detailGeneration += 1
-  const mine = detailGeneration
+  if (!peopleIdentityHolds()) return
+  const mine = ++detailGeneration
   detailResult.value = { kind: 'loading' }
   const result = await getTask(id)
-  if (mine !== detailGeneration) return
+  if (mine !== detailGeneration || !peopleIdentityHolds()) return
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
   if (result.kind === 'ok' && result.task.followers !== undefined) followersState.value = result.task.followers
   if (result.kind === 'ok') void loadTaskPeople(id)
@@ -1441,8 +1444,7 @@ async function loadDetail(id: string): Promise<void> {
  *  task still on screen is kept. A failure, a thrown call or any other answer writes no names,
  *  but the read still finishes so authors missing here can be looked up. */
 async function loadTaskPeople(id: string): Promise<void> {
-  // Asked under the identity held from here on: one seen to differ now is taken first.
-  peopleIdentityHolds()
+  if (!peopleIdentityHolds()) return
   taskPeopleGeneration += 1
   const mine = taskPeopleGeneration
   taskPeopleReady.value = false
@@ -1473,18 +1475,16 @@ function isDeactivatedPerson(userId: string): boolean {
  *  anywhere else), so a fresh call — whether from a real navigation or a fast re-entry to the
  *  SAME id — always wins over anything still in flight from before it. */
 async function loadComments(id: string): Promise<void> {
-  commentsGeneration += 1
-  const mine = commentsGeneration
-  peopleIdentityHolds()
+  if (!peopleIdentityHolds()) return
+  const mine = ++commentsGeneration
   const switches = peopleIdentitySwitches
   commentsResult.value = { kind: 'loading' }
   commentsTruncated.value = false
   authorScope = undefined
-  const result = await listComments(id, { isSuperseded: () => mine !== commentsGeneration })
-  if (mine !== commentsGeneration) return
+  const result = await listComments(id, { isSuperseded: () => mine !== commentsGeneration || !peopleIdentityHolds() })
+  if (mine !== commentsGeneration || !peopleIdentityHolds()) return
   commentsResult.value = result.kind === 'ok' ? { kind: 'ok', items: result.items } : { kind: 'error' }
   commentsTruncated.value = result.kind === 'ok' && result.items.length < result.total
-  if (switches !== peopleIdentitySwitches) return
   authorScope = { taskId: id, switches }
 }
 
@@ -1502,9 +1502,9 @@ watch([taskId, commentsResult, taskPeople, taskPeopleReady], ([id, comments, peo
 async function enterDetail(id: string): Promise<void> {
   // M4: the "my lists" read runs on its own (own generation), outside the two reads this entry
   // waits for — it names the lists of the lists section and nothing else waits on it.
+  void ensureCurrentUser()
   void loadMyLists()
   await Promise.all([loadDetail(id), loadComments(id)])
-  void ensureCurrentUser()
 }
 
 function switchView(view: TaskView): void {
@@ -1590,12 +1590,14 @@ function onCreatePeoplePicked(picked: TaskPeoplePicked): void {
   createPeoplePickerOpen.value = false
 }
 
-/** A successful create resets the draft, keeping the completion mode. */
+/** Clear an unchanged draft after creation, keeping the completion mode. */
 function clearCreateForm(): void {
+  createErrorVisible.value = false
+  createErrorInvalidTitle.value = false
+  createErrorCode.value = null
   newTitle.value = ''
   newDueDate.value = ''
   newDueTime.value = ''
-  resetCreatePeople()
 }
 
 async function onCreate(): Promise<void> {
@@ -1610,42 +1612,64 @@ async function onCreate(): Promise<void> {
     createErrorVisible.value = true
     return
   }
+  const dueDate = newDueDate.value
+  const dueTime = newDueTime.value
+  const completionMode = newCompletionMode.value
+  const creatorAssigned = newCreatorAssigned.value
   // The zone is read only when a date is set: no date, no zone key and no zone read.
-  const due = buildCreateDue(newDueDate.value, newDueTime.value, newDueDate.value === '' ? '' : usableViewerTimeZone())
+  const due = buildCreateDue(dueDate, dueTime, dueDate === '' ? '' : usableViewerTimeZone())
   if (!due.ok) {
     createDueError.value = due.code
     return
   }
   creating.value = true
+  const submission = ++createSubmission
+  const submittingIdentity = peopleIdentity
   const page = listPageToken
+  const reader = peopleIdentitySwitches
   const otherAssignees = [...newAssignees.value.keys()]
-  const viewLists = viewListsNewTask(currentView.value, newCreatorAssigned.value, otherAssignees.length > 0)
-  const assignees = newCreatorAssigned.value
+  const viewLists = viewListsNewTask(currentView.value, creatorAssigned, otherAssignees.length > 0)
+  const assignees = creatorAssigned
     ? otherAssignees.length === 0 ? undefined : [currentUserId.value!, ...otherAssignees]
     : otherAssignees
   try {
     const result = await createTask({
       title,
-      completionMode: newCompletionMode.value,
+      completionMode,
       ...(assignees === undefined ? {} : { assignees }),
       ...due.keys,
     })
     // Same page-moved-on guard as `onComplete`/`onReopen` below — a late org_missing here would
     // otherwise flip `orgMissingFromAction`, which the detail-page template checks FIRST (before
-    // its own states), painting the guidance block over whatever the viewer navigated to. A late
-    // 'ok' still clears the typed title (the task really was created — leaving stale text sitting
-    // in the input invites a duplicate submit next time the viewer is back on the list) and still
-    // notifies the badge bus; it just has no current list to reload.
-    if (page !== listPageToken) {
-      if (result.kind === 'ok') {
-        clearCreateForm()
-        notifyTasksChanged()
-      }
-      return
-    }
+    // its own states). A late success still notifies the badge bus because the task was created.
+    const sameReader = peopleIdentityHolds() && reader === peopleIdentitySwitches
+    const samePage = sameReader && page === listPageToken
     if (result.kind === 'ok') {
-      clearCreateForm()
+      // Account switches reset the people fields. A newer submission owns the draft even if it fails.
+      // People controls are locked during a request. Cover same-reader edits if that lock is lifted.
+      const peopleMatch = sameReader
+        ? newCreatorAssigned.value === creatorAssigned
+          && newAssignees.value.size === otherAssignees.length
+          && otherAssignees.every((id) => newAssignees.value.has(id))
+        : newCreatorAssigned.value && newAssignees.value.size === 0
+      if (!disposed && !titleComposing.value && submission === createSubmission
+        && newTitle.value.trim() === title
+        && newDueDate.value === dueDate
+        && newDueTime.value === dueTime
+        && newCompletionMode.value === completionMode
+        && peopleMatch) {
+        clearCreateForm()
+        // Switching readers already reset the people fields. Preserve the current picker.
+        if (sameReader) resetCreatePeople()
+      }
       notifyTasksChanged()
+      if (!disposed && !sameReader && !taskId.value && contextState.value?.state === 'ready'
+        && isSameDispatchIdentity(submittingIdentity, peopleIdentity)) {
+        await reloadListQuietly()
+      }
+    }
+    if (!samePage) return
+    if (result.kind === 'ok') {
       // Use the submitted people, status and search, even when the new row is outside the loaded page.
       const bySearch = activeSearch.value !== '' && !titleHoldsTaskSearch(title, activeSearch.value)
       const byStatus = statusFilterHidesNewTask(currentStatus.value)
@@ -1661,7 +1685,7 @@ async function onCreate(): Promise<void> {
       createErrorVisible.value = true
     }
   } finally {
-    creating.value = false
+    if (reader === peopleIdentitySwitches) creating.value = false
   }
 }
 
@@ -1692,6 +1716,7 @@ function applyActionOutcome(kind: 'ok' | 'org_missing' | 'forbidden' | 'not_foun
 }
 
 async function onComplete(id: string): Promise<void> {
+  if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
   const result = await completeTask(id)
@@ -1701,7 +1726,7 @@ async function onComplete(id: string): Promise<void> {
   // banner/guidance over wherever the viewer is looking now, and a late 'ok' has no list left to
   // reload here (wherever they moved to already loaded its own data) — but it really did happen
   // server-side, so the shared badge bus still needs to hear about it.
-  if (page !== listPageToken) {
+  if (!peopleIdentityHolds() || page !== listPageToken) {
     if (result.kind === 'ok') notifyTasksChanged()
     return
   }
@@ -1709,10 +1734,11 @@ async function onComplete(id: string): Promise<void> {
 }
 
 async function onReopen(id: string): Promise<void> {
+  if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
   const result = await reopenTask(id, 'self')
-  if (page !== listPageToken) {
+  if (!peopleIdentityHolds() || page !== listPageToken) {
     if (result.kind === 'ok') notifyTasksChanged()
     return
   }
@@ -1726,8 +1752,17 @@ async function onReopen(id: string): Promise<void> {
 const detailActionPending = ref(false)
 let detailActionToken = 0
 
+function currentActionTask(): string | undefined {
+  if (!peopleIdentityHolds() || detailResult.value.kind !== 'ok') return undefined
+  return taskId.value
+}
+
+function detailActionHolds(token: number): boolean {
+  return token === detailActionToken && peopleIdentityHolds()
+}
+
 async function onDetailComplete(): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value || detailCompleteNoop.value !== null) return
   actionErrorKind.value = null
   const token = ++detailActionToken
@@ -1742,7 +1777,7 @@ async function onDetailComplete(): Promise<void> {
     // `loadDetail`/`loadList` for wherever the viewer navigated to, so this action has nothing
     // left to do there — except a late 'ok' really did happen server-side, so the shared badge
     // still needs to hear about it.
-    if (taskId.value !== id) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -1756,7 +1791,7 @@ async function onDetailComplete(): Promise<void> {
  *  way); `'all'` every assignee's part of a done "all" mode task, offered by `detailOffersReopenAll`
  *  and sent only from its open confirmation. */
 async function onDetailReopen(scope: ReopenScope): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   if (scope === 'self' ? detailReopenSelfNoop.value : !detailOffersReopenAll.value || !reopenAllConfirmVisible.value) return
   actionErrorKind.value = null
@@ -1764,7 +1799,7 @@ async function onDetailReopen(scope: ReopenScope): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await reopenTask(id, scope)
-    if (taskId.value !== id) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -1832,7 +1867,7 @@ async function onSetParent(): Promise<void> {
 /** Sets the parent to `parentId`: from the task-id form (which is emptied on success) or from the
  *  parent picker (which leaves the form as it is). */
 async function setParentTo(parentId: string, options: { clearInput: boolean }): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   parentError.value = null
   actionErrorKind.value = null
@@ -1840,7 +1875,7 @@ async function setParentTo(parentId: string, options: { clearInput: boolean }): 
   detailActionPending.value = true
   try {
     const result = await setParent(id, parentId)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -1875,7 +1910,7 @@ function onParentPicked(picked: TaskPicked): void {
 }
 
 async function onMakeIndependent(): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   parentError.value = null
   actionErrorKind.value = null
@@ -1883,7 +1918,7 @@ async function onMakeIndependent(): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await setParent(id, null)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -1900,7 +1935,7 @@ async function onMakeIndependent(): Promise<void> {
 }
 
 async function onAddAssignee(): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   const userId = newAssigneeId.value.trim()
   if (!id || !userId || detailActionPending.value) return
   membershipError.value = null
@@ -1909,7 +1944,7 @@ async function onAddAssignee(): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await addAssignee(id, userId)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -1932,7 +1967,7 @@ async function onAddAssignee(): Promise<void> {
  *  one seen to differ right before a write (the first included) or when an answer lands, or a switch
  *  away and back in between, ends it there: the rest is not sent and that answer is not applied. */
 async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || userIds.length === 0 || detailActionPending.value) return
   const switchesAtStart = peopleIdentitySwitches
   const batchIdentityHolds = () => peopleIdentityHolds() && peopleIdentitySwitches === switchesAtStart
@@ -1953,7 +1988,7 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): 
         return
       }
       const result = kind === 'assignee' ? await addAssignee(id, userId) : await addFollower(id, userId)
-      if (token !== detailActionToken) {
+      if (!detailActionHolds(token)) {
         if (added || result.kind === 'ok') notifyTasksChanged()
         return
       }
@@ -1994,7 +2029,7 @@ function onPickerConfirm(picked: TaskPeoplePicked): void {
 }
 
 async function onRemoveAssignee(userId: string): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   membershipError.value = null
   actionErrorKind.value = null
@@ -2002,7 +2037,7 @@ async function onRemoveAssignee(userId: string): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await removeAssignee(id, userId)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -2024,7 +2059,7 @@ function onCompletionModeChange(event: Event): void {
 }
 
 async function onSetCompletionMode(mode: CompletionMode): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   if (detailResult.value.kind === 'ok' && detailResult.value.task.completionMode === mode) return
   membershipError.value = null
@@ -2033,7 +2068,7 @@ async function onSetCompletionMode(mode: CompletionMode): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await setCompletionMode(id, mode)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -2053,14 +2088,15 @@ async function onSetCompletionMode(mode: CompletionMode): Promise<void> {
  *  it. Leaving can end the viewer's access altogether: a follower-only viewer's re-read is a 404,
  *  and the page then returns to the list instead of showing "task not found". */
 async function refreshAfterFollowerWrite(id: string, options: { leaving?: boolean } = {}): Promise<void> {
+  const token = detailActionToken
   await loadDetail(id)
-  if (options.leaving && taskId.value === id && detailResult.value.kind === 'not_found') {
+  if (options.leaving && detailActionHolds(token) && taskId.value === id && detailResult.value.kind === 'not_found') {
     await router.push('/tasks')
   }
 }
 
 async function onAddFollower(): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   const userId = newFollowerId.value.trim()
   if (!id || !userId || detailActionPending.value) return
   followerError.value = null
@@ -2069,7 +2105,7 @@ async function onAddFollower(): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await addFollower(id, userId)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -2088,7 +2124,7 @@ async function onAddFollower(): Promise<void> {
 }
 
 async function onRemoveFollower(userId: string): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   followerError.value = null
   actionErrorKind.value = null
@@ -2096,7 +2132,7 @@ async function onRemoveFollower(userId: string): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await removeFollower(id, userId)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -2114,7 +2150,7 @@ async function onRemoveFollower(userId: string): Promise<void> {
 }
 
 async function onLeave(): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   followerError.value = null
   actionErrorKind.value = null
@@ -2122,7 +2158,7 @@ async function onLeave(): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await leaveTask(id)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -2140,7 +2176,7 @@ async function onLeave(): Promise<void> {
 }
 
 async function onCreateComment(): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   const body = newCommentBody.value
   const check = checkCommentBody(body)
@@ -2154,7 +2190,7 @@ async function onCreateComment(): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await createComment(id, body)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -2190,7 +2226,7 @@ function onCancelEditComment(): void {
 }
 
 async function onSaveEditComment(commentId: string): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   const body = editingCommentBody.value
   const check = checkCommentBody(body)
@@ -2204,7 +2240,7 @@ async function onSaveEditComment(commentId: string): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await editComment(id, commentId, body)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -2228,7 +2264,7 @@ async function onSaveEditComment(commentId: string): Promise<void> {
 }
 
 async function onDeleteComment(commentId: string): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   commentError.value = null
   actionErrorKind.value = null
@@ -2236,7 +2272,7 @@ async function onDeleteComment(commentId: string): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await deleteComment(id, commentId)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -2274,7 +2310,7 @@ function onDeleteCancel(): void {
  *  itself, so this action's own `finally` (token already stale by then) correctly does nothing
  *  further instead of re-touching `detailActionPending`. */
 async function onDeleteConfirm(): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   deleteError.value = null
   actionErrorKind.value = null
@@ -2282,7 +2318,7 @@ async function onDeleteConfirm(): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await deleteTask(id)
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -2389,7 +2425,7 @@ function onEditorDraftUpdate(next: TaskDraft): void {
 /** "Discard my changes": the draft goes back to the task's current values. */
 function onEditorDiscard(): void {
   const state = detailResult.value
-  if (state.kind !== 'ok' || detailActionPending.value) return
+  if (state.kind !== 'ok' || detailActionPending.value || !peopleIdentityHolds()) return
   const fresh = initDraft(state.task)
   editorState.value = { ...createDetailEditorState(), draft: fresh, base: fresh }
 }
@@ -2464,7 +2500,7 @@ function setEditorError(slot: EditorErrorSlot, code: string): void {
  *     draft kept; anything else: the shared detail failure handling.
  */
 async function onPatchTask(patch: TaskPatch): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   const detail = detailResult.value
   const state = editorState.value
@@ -2481,7 +2517,7 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await patchTask(id, { expectedVersion: detail.task.version, ...patch })
-    if (token !== detailActionToken) {
+    if (!detailActionHolds(token)) {
       if (result.kind === 'ok' && touchesBadge) notifyTasksChanged()
       return
     }
@@ -2498,7 +2534,7 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
       // A reload that landed moved the phase on already (the `detailResult` watch). A failed one
       // leaves the detail's own error state on screen, and the phase still ends here. A route edge
       // during the reload reset the editor to `idle`, which this leaves alone.
-      if (editorState.value.phase === 'reloading') editorState.value = { ...editorState.value, phase: 'conflict' }
+      if (detailActionHolds(token) && editorState.value.phase === 'reloading') editorState.value = { ...editorState.value, phase: 'conflict' }
       return
     }
     editorState.value = { ...editorState.value, phase: 'idle' }
@@ -2519,11 +2555,11 @@ let myListsGeneration = 0
 const listsError = ref<DetailListsError | null>(null)
 
 async function loadMyLists(): Promise<void> {
-  myListsGeneration += 1
-  const mine = myListsGeneration
+  if (!peopleIdentityHolds()) return
+  const mine = ++myListsGeneration
   myListsResult.value = { kind: 'loading' }
-  const result = await listAllTaskLists({ includeArchived: true }, { isSuperseded: () => mine !== myListsGeneration })
-  if (mine !== myListsGeneration) return
+  const result = await listAllTaskLists({ includeArchived: true }, { isSuperseded: () => mine !== myListsGeneration || !peopleIdentityHolds() })
+  if (mine !== myListsGeneration || !peopleIdentityHolds()) return
   // Any failure (the degraded `org_missing` body included) only leaves the names unknown: the
   // section still lists the ids; it never takes over the detail page.
   myListsResult.value = result.kind === 'ok'
@@ -2546,6 +2582,7 @@ const onPeopleStorage = () => { peopleIdentityHolds() }
 if (typeof window !== 'undefined') window.addEventListener('storage', onPeopleStorage)
 
 onBeforeUnmount(() => {
+  disposed = true
   listGeneration += 1
   memberPeople.dispose()
   unsubscribeLists()
@@ -2566,7 +2603,7 @@ function onListsOrgMissing(): void {
 /** Add the task to one of my lists (design §4.3). ok reloads the detail (its `listIds`); the
  *  badge does not count lists, so nothing is notified, late or not. */
 async function onAddTaskToList(listId: string): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   listsError.value = null
   actionErrorKind.value = null
@@ -2574,7 +2611,7 @@ async function onAddTaskToList(listId: string): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await addTaskToList(listId, id)
-    if (token !== detailActionToken) return
+    if (!detailActionHolds(token)) return
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
       await loadDetail(id)
@@ -2596,7 +2633,7 @@ async function onAddTaskToList(listId: string): Promise<void> {
 /** Remove the task from a list (design §4.3), after the section's inline confirmation. ok
  *  reloads the detail; a 404 takes the page banner. */
 async function onRemoveTaskFromList(listId: string): Promise<void> {
-  const id = taskId.value
+  const id = currentActionTask()
   if (!id || detailActionPending.value) return
   listsError.value = null
   actionErrorKind.value = null
@@ -2604,7 +2641,7 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
   detailActionPending.value = true
   try {
     const result = await removeTaskFromList(listId, id)
-    if (token !== detailActionToken) return
+    if (!detailActionHolds(token)) return
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
       await loadDetail(id)
@@ -2624,8 +2661,7 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 // fires on every edge: list -> detail and detail -> detail load the new id's detail; detail -> list
 // reloads the list. Also clears any action-error state left over from whatever the viewer was
 // looking at before — it belongs to that stale id, not the one now showing.
-watch(taskId, (id) => {
-  if (contextState.value?.state !== 'ready') return
+function resetPageState(): void {
   createPeoplePickerOpen.value = false
   actionErrorKind.value = null
   // A navigation away invalidates whatever detail action was in flight for the PREVIOUS id — bump
@@ -2647,6 +2683,8 @@ watch(taskId, (id) => {
   // A list READ still in flight from before this navigation is stale too: bump the generation so
   // its late result (including a late org_missing) cannot paint over the page now showing.
   listGeneration += 1
+  detailGeneration += 1
+  commentsGeneration += 1
   // M3: every section's per-task local state belongs to whichever id was showing before this
   // navigation — reset it here, the same reasoning as `actionErrorKind` above. `followersState`
   // resets to `null` ("never learned it yet") rather than `[]`: the new id's follower list is
@@ -2688,6 +2726,11 @@ watch(taskId, (id) => {
   myListsGeneration += 1
   myListsResult.value = { kind: 'loading' }
   listsError.value = null
+}
+
+watch(taskId, (id) => {
+  if (contextState.value?.state !== 'ready' || !peopleIdentityHolds()) return
+  resetPageState()
   if (id) {
     void enterDetail(id)
   } else {
@@ -2695,16 +2738,21 @@ watch(taskId, (id) => {
   }
 })
 
-onMounted(async () => {
-  contextState.value = await loadTasksContext()
-  if (contextState.value.state !== 'ready') return
+async function loadPageForReader(): Promise<void> {
+  const reader = peopleIdentitySwitches
+  const context = await loadTasksContext()
+  if (reader !== peopleIdentitySwitches || !peopleIdentityHolds()) return
+  contextState.value = context
+  if (context.state !== 'ready') return
   void ensureCurrentUser()
   if (taskId.value) {
     await enterDetail(taskId.value)
   } else {
     await loadList()
   }
-})
+}
+
+onMounted(loadPageForReader)
 </script>
 
 <style scoped>

@@ -1176,8 +1176,8 @@ describe('tasks auth gate', () => {
       '(${ORG_PLACEHOLDER}::text IS NOT NULL) AND ',
     ))
     writeFileSync(script, `
-      const { listTasks, listPending } = await import(${JSON.stringify(recordsFile)})
-      const listed = await listTasks({ orgId: ${JSON.stringify(orgA)}, actorId: ${JSON.stringify(user)}, view: 'any_role' })
+      const { listTasksPage, listPending } = await import(${JSON.stringify(recordsFile)})
+      const { items: listed } = await listTasksPage({ orgId: ${JSON.stringify(orgA)}, actorId: ${JSON.stringify(user)}, view: 'any_role' })
       const pending = await listPending({ orgId: ${JSON.stringify(orgA)}, actorId: ${JSON.stringify(user)}, viewerTz: null })
       const listedIds = listed.map((row) => row.id)
       const pendingIds = pending.map((row) => row.id)

@@ -66,6 +66,7 @@ export const TASKS_ZH = {
   loading: '加载中…',
   statusOpen: '进行中',
   statusDone: '已完成',
+  rowOverdue: '已逾期',
   complete: '完成',
   reopen: '重启',
   // the detail page's complete / reopen buttons when the click would change nothing ("all" mode)
@@ -471,6 +472,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   loading: 'Loading…',
   statusOpen: 'In progress',
   statusDone: 'Completed',
+  rowOverdue: 'Overdue',
   complete: 'Complete',
   reopen: 'Reopen',
   completeNoopNotAssignee: 'You are not an assignee: in "All assignees complete" mode each assignee completes their own part',
@@ -772,6 +774,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 // Sentences with an interpolated value. The badge's `aria-label` for the 'ready' state
 // (`${label}${count}`) is not here: it is a prop and a number with no copy of its own.
 export const TASKS_FMT_ZH = {
+  subtaskProgress: (done: number, total: number): string => `子任务已完成 ${done}/${total}`,
   /** Detail page assignee row — `when` is the already-formatted viewer-local instant. */
   completedAt: (when: string): string => `已完成于 ${when}`,
   /** The nav badge's `aria-label` / `title` — `label` is the nav entry's own label. */
@@ -817,6 +820,7 @@ export const TASKS_FMT_ZH = {
 export type TasksFmt = typeof TASKS_FMT_ZH
 
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
+  subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
   completedAt: (when) => `Completed at ${when}`,
   badgeUnavailable: (label) => `${label} (data unavailable)`,
   badgeLoading: (label) => `${label} loading`,

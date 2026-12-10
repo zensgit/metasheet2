@@ -504,6 +504,7 @@ describe('labels — key parity between the ZH and EN tables', () => {
 // FMT key keeps a new function from slipping past the three checks below.
 const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   completedAt: ['2026-10-01 17:30'],
+  subtaskProgress: [2, 5],
   badgeUnavailable: ['X'],
   badgeLoading: ['X'],
   badgeOff: ['X'],
@@ -583,6 +584,8 @@ describe('labels — every value is in its own language', () => {
     expect(TASKS_FMT_EN.badgeOff('X')).toMatch(/^X/)
     expect(TASKS_FMT_ZH.versionConflict(7)).toContain('7')
     expect(TASKS_FMT_EN.versionConflict(7)).toContain('7')
+    expect(TASKS_FMT_ZH.subtaskProgress(2, 5)).toBe('子任务已完成 2/5')
+    expect(TASKS_FMT_EN.subtaskProgress(2, 5)).toBe('Subtasks completed 2/5')
   })
 })
 
@@ -650,6 +653,15 @@ describe('tasksDateDisplay — locale parameters', () => {
   const allDay = { dueAt: null, dueDate: '2026-10-05', dueTime: '08:30:00', timeZone: 'Asia/Shanghai' }
   const timed = { dueAt: '2026-10-01T09:30:00Z', dueDate: null, dueTime: null, timeZone: null }
   const none = { dueAt: null, dueDate: null, dueTime: null, timeZone: null }
+
+  it('uses English label brackets for an all-day date with a derived dueAt', () => {
+    expect(formatDueDisplay({
+      dueAt: '2031-03-15T15:59:59.999Z',
+      dueDate: '2031-03-15',
+      dueTime: null,
+      timeZone: 'Asia/Shanghai',
+    }, TASKS_EN, 'en-US')).toBe('2031-03-15 (Asia/Shanghai)')
+  })
 
   it('with no locale arguments both formatters render the zh-CN forms (the M2 / M3 output)', () => {
     expect(formatViewerInstant('2026-10-01T09:30:00Z', 'Asia/Shanghai')).toBe('2026年10月1日 17:30')
@@ -939,6 +951,7 @@ describe('EN locale — TasksView detail page renders no CJK', () => {
     expect(must(el, 'tasks-detail-reopen-button').textContent).toBe('Reopen')
     expect(must(el, 'tasks-detail-followers-unknown')).toBeTruthy()
     expect(must(el, 'tasks-detail-children-empty').textContent).toBe('No subtasks yet')
+    expect(must(el, 'task-subtask-progress').textContent?.trim()).toBe('Subtasks completed 0/0')
 
     await click(el, 'tasks-detail-comment-edit')
     expect(must(el, 'tasks-detail-comment-edit-save').textContent).toBe('Save')

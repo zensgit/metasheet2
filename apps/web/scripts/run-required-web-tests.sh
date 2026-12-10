@@ -1596,6 +1596,29 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `attendanceRequestReviewEntitlement`); each matches exactly one file under apps/web/tests, and a substring check in
 # BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Admin refusal texts (2026-11-22): TWO tokens added. `adminAccessRefusal` is the new spec of the shared module that
+# turns the refusal codes of the admin account pages into their texts (apps/web/tests/adminAccessRefusal.spec.ts; the
+# module apps/web/src/utils/adminAccessRefusal.ts is not a spec file and is never collected).
+# `userManagementAtomicAuthorization` is an existing spec that no token of this lane matched before: the gap was there
+# on main, and the cases the same change added to it (a refusal stays with the user and the request it belongs to, a
+# preview that arrives late is left unread) would otherwise not run here at all. Inserted at their case-insensitive
+# positions: after `adminAccess.spec.ts`, and between `usePlmExportActions` and `userManagementRoleMembership`. Each
+# matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token
+# finds none (`adminAccess.spec.ts` carries its suffix and does not match the new file; `roleMembers` matches
+# roleMembersAtomicAuthorization.spec.ts, not this one). Neither is mirrored into admin-users-web-guard.yml, whose run
+# line names three files. The manifest was regenerated with the same command.
+# Outdated page notice (2026-11-24): ONE token added, `yjs-client-outdated-notice.spec.ts` — the new spec of the notice
+# that realtime record editing was refused because the page is older than the server: said once per page load, kept
+# for the first listener, and shown by the workbench through its error toast. Inserted at its case-insensitive position
+# before `yjs-document-reopen.spec.ts`; it matches exactly one file under apps/web/tests, and a substring check in BOTH
+# directions over every manifest token finds none. The manifest was regenerated with the same command.
+# Realtime record document specs (2026-11-24): TWO tokens added, `yjs-awareness-presence.spec.ts` and
+# `yjs-document-invalidation.spec.ts`. Both are existing specs that no token of this lane matched: the gap was there on
+# main. The change of the record document protocol (the subscription names a protocol version and a generation; the
+# notices are reopen, resync and refused) changed cases in both, and those would otherwise not run here. Inserted at
+# their case-insensitive positions, before `yjs-client-outdated-notice.spec.ts` and before `yjs-document-reopen.spec.ts`;
+# each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token
+# finds none. The manifest was regenerated with the same command.
 # Top-bar grouping and account menu (2026-12-05): THREE tokens added, each a new spec that no CI entry ran before.
 # `shell-nav-menu.spec.ts` is the dropdown component the shell's grouped entries and account menu use (open / close,
 # Escape and focus return, outside press, route change, active state, keyboard walk, viewport fit).
@@ -1626,10 +1649,21 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # directions over every manifest token finds none. The first is also registered in the domain guard
 # (.github/workflows/attendance-web-guard.yml); the second is not (App.vue is outside that lane's path filter, and
 # this lane runs on every pull request). The manifest was regenerated with the same command.
+# 最近 / Recent menu in the top bar (2026-12-05): TWO tokens added, each a new spec that no CI entry ran before.
+# `shell-recent-menu.spec.ts` mounts the real App.vue and checks where the menu is (platform bar only, never the two
+# focused bars, signed out or on a public route), the empty state and the 查看全部 link, that nothing is fetched before
+# the first open and each list at most once after it, that rows resolve from live data with every gate applied, that
+# person B never sees person A's rows, and the width rule (stylesheet contract). `shellRecentOpens.spec.ts` is the
+# per-user, ids-only store, its route allowlist on a real router, and the row resolver. Inserted at their
+# case-insensitive positions: `shell-recent-menu.spec.ts` between `shell-nav-menu.spec.ts` and
+# `shell-topbar-groups.spec.ts`; `shellRecentOpens.spec.ts` between `shell-topbar-groups.spec.ts` and `statusTag`.
+# Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest
+# token finds none. The manifest was regenerated with the same command.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
   adminAccess.spec.ts \
+  adminAccessRefusal \
   adminAuthorizationConfirm.spec.ts \
   adminPageContentSearch.spec.ts \
   adminUserBatch \
@@ -2088,7 +2122,9 @@ exec npx vitest run \
   shared-comments-stub-client \
   shell-attendance-nav.spec.ts \
   shell-nav-menu.spec.ts \
+  shell-recent-menu.spec.ts \
   shell-topbar-groups.spec.ts \
+  shellRecentOpens.spec.ts \
   statusTag \
   StockPreparationCodeHelp \
   stockPreparationConfirmationQueue \
@@ -2203,6 +2239,9 @@ exec npx vitest run \
   xlsx-mapping \
   yidaInitializationClient \
   yidaMappingCheck \
+  yjs-awareness-presence.spec.ts \
+  yjs-client-outdated-notice.spec.ts \
+  yjs-document-invalidation.spec.ts \
   yjs-document-reopen.spec.ts \
   yjs-document-resync.spec.ts \
   --reporter=dot

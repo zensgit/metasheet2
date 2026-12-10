@@ -183,6 +183,17 @@ function shown(el: HTMLElement, testid: string): HTMLElement | null {
   return el.querySelector(`[data-testid="${testid}"]`)
 }
 
+let viewerTimeZoneSpy: ReturnType<typeof pinViewerTimeZone> | undefined
+
+function pinViewerTimeZone(timeZone: string) {
+  const DateTimeFormat = Intl.DateTimeFormat
+  const spy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation((locale, options) => (
+    new DateTimeFormat(locale, { timeZone, ...options })
+  ))
+  viewerTimeZoneSpy = spy
+  return spy
+}
+
 beforeEach(() => {
   h_.loadTasksContext.mockReset().mockResolvedValue({ state: 'ready', orgId: 'org1' })
   h_.getTask.mockReset().mockResolvedValue({ kind: 'ok', task: taskDetail() })
@@ -209,6 +220,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  viewerTimeZoneSpy?.mockRestore()
+  viewerTimeZoneSpy = undefined
   app?.unmount()
   container?.remove()
   app = null
@@ -335,6 +348,21 @@ describe('TasksView detail — complete/reopen buttons are STATUS-gated, not jus
 })
 
 describe('TasksView detail — due display (all-day vs timed)', () => {
+  it('shows the stored all-day date when the detail body includes a derived dueAt', async () => {
+    pinViewerTimeZone('Asia/Tokyo')
+    h_.getTask.mockResolvedValue({
+      kind: 'ok',
+      task: taskDetail({
+        dueAt: '2031-03-15T15:59:59.999Z',
+        dueDate: '2031-03-15',
+        dueTime: null,
+        timeZone: 'Asia/Shanghai',
+      }),
+    })
+    const el = await mountAt('/tasks/t1')
+    expect(shown(el, 'tasks-detail-due')?.textContent).toBe('2031-03-15（Asia/Shanghai）')
+  })
+
   it('shows dueAt viewer-local (not the raw ISO instant) for a TIMED task, even when dueDate/dueTime are also present (P3-3)', async () => {
     h_.getTask.mockResolvedValue({
       kind: 'ok',
@@ -385,19 +413,36 @@ describe('TasksView detail — due display (all-day vs timed)', () => {
   })
 })
 
-// P3-3: `formatViewerInstant`/`formatDueDisplay` unit-tested directly against a FIXED instant
-// under a FIXED, explicitly-passed `timeZone` — deterministic regardless of the host machine's own
-// zone (production call sites never pass `timeZone`; it exists on the function only for this).
+// Explicit or spy-pinned time zones keep fixed-instant formatting independent of the host's zone.
 describe('tasksDateDisplay — viewer-local formatting for a fixed instant under a fixed TZ (P3-3)', () => {
   it('formats an absolute instant zh-CN medium/short, 24h, for an explicit timeZone', () => {
     expect(formatViewerInstant('2026-10-01T09:30:00Z', 'Asia/Shanghai')).toBe('2026年10月1日 17:30')
     expect(formatViewerInstant('2026-10-01T09:30:00Z', 'America/New_York')).toBe('2026年10月1日 05:30')
   })
 
-  it('formatDueDisplay uses the viewer-local instant for a TIMED task (dueAt present), ignoring dueDate/dueTime', () => {
+  it('formats timed tasks from dueAt in the viewer zone even when stored date and time are present', () => {
+    pinViewerTimeZone('America/New_York')
     expect(
       formatDueDisplay({ dueAt: '2026-10-01T09:30:00Z', dueDate: '2026-09-30', dueTime: '08:00:00', timeZone: null }),
-    ).toBe(formatViewerInstant('2026-10-01T09:30:00Z'))
+    ).toBe('2026年10月1日 05:30')
+  })
+
+  it.each([
+    ['Asia/Tokyo', null, 'Asia/Shanghai', '2031-03-15（Asia/Shanghai）'],
+    ['America/New_York', null, 'Asia/Shanghai', '2031-03-15（Asia/Shanghai）'],
+    ['Asia/Tokyo', null, null, '2031-03-15'],
+    ['America/New_York', null, null, '2031-03-15'],
+    ['Asia/Tokyo', '', 'Asia/Shanghai', '2031-03-15（Asia/Shanghai）'],
+    ['America/New_York', '', 'Asia/Shanghai', '2031-03-15（Asia/Shanghai）'],
+  ] as const)('keeps the stored all-day date for viewer %s, dueTime %j and task zone %j', (viewerZone, dueTime, timeZone, expected) => {
+    const formatter = pinViewerTimeZone(viewerZone)
+    expect(formatDueDisplay({
+      dueAt: '2031-03-15T15:59:59.999Z',
+      dueDate: '2031-03-15',
+      dueTime,
+      timeZone,
+    })).toBe(expected)
+    expect(formatter).not.toHaveBeenCalled()
   })
 
   it('formatDueDisplay joins dueDate + dueTime (HH:MM) + timeZone for an ALL-DAY task with a time (dueAt null)', () => {

@@ -7,6 +7,7 @@ import { buildYidaSetupConfig, defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS
 // 宜搭表单配置（四步，T-13）. Mocked HTTP/jsdom only: synthetic identifiers and credentials, no real JWT,
 // deployment anchor, DingTalk call or database. The server guards are covered by the backend suites.
 const endpoint = '/api/integration/yida-owner-send/initialization'
+const connections = '/api/integration/yida-owner-send/connections'
 const ids = { command: '11111111-1111-4111-8111-111111111111', target: '33333333-3333-4333-8333-333333333333',
   operation: '44444444-4444-4444-8444-444444444444', row: '55555555-5555-4555-8555-555555555555' }
 const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJTWU4tT1dORVIiLCJ0ZW5hbnRJZCI6IlNZTi1PUkcifQ.c3ludGhldGlj'
@@ -490,7 +491,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   }
   it('lists saved connections, and picking one fills appType/organization and hides the credential inputs', async () => {
     await mountWithConnections()
-    expect(fetchSpy.mock.calls[1][0]).toBe(`${endpoint}/connections`)
+    expect(fetchSpy.mock.calls[1][0]).toBe(connections)
     expect(q('connection-select').textContent).toContain('备料测试应用 · APP_SYN01 · SY**01')
     await choose('connection-select', connectionId)
     expect(q('connection-summary').textContent).toContain('SYN-ORG')
@@ -524,7 +525,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     await type('connection-name', '备料测试应用')
     fetchSpy.mockResolvedValueOnce(json(connection, 201))
     await click('connection-save-submit')
-    expect(fetchSpy.mock.calls[3][0]).toBe(`${endpoint}/connections`)
+    expect(fetchSpy.mock.calls[3][0]).toBe(connections)
     expect(sentBody(3)).toEqual({ name: '备料测试应用', appType: 'APP_SYN01', organizationId: 'SYN-ORG',
       material: { appKey: 'SYN-KEY', appSecret: 'SYN-SECRET', systemToken: 'SYN-SYSTEM-TOKEN', userId: 'SYN-USER' } })
     expect(q('connection-notice').textContent).toContain('已保存连接「备料测试应用」')
@@ -576,7 +577,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     fetchSpy.mockResolvedValueOnce(json({ connectionId, revoked: true }))
     fetchSpy.mockResolvedValueOnce(json({ connections: [] }))
     await click('connection-revoke-confirm')
-    expect(fetchSpy.mock.calls[2][0]).toBe(`${endpoint}/connections/${connectionId}/revoke`)
+    expect(fetchSpy.mock.calls[2][0]).toBe(`${connections}/${connectionId}/revoke`)
     expect(sentBody(2)).toEqual({ expectedVersion: 1 })
     expect(q('connection-notice').textContent).toContain('已撤销 备料测试应用')
     expect(q<HTMLSelectElement>('connection-select').textContent).not.toContain('备料测试应用')

@@ -1308,7 +1308,18 @@ describe('member writes', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('listTaskListItems', () => {
-  it('reads /api/task-lists/:id/items and resolves ok with the six-column rows', async () => {
+  it('shares the nullable deadline projection with the personal list', async () => {
+    const dated = { ...itemBody, due_date: '2026-12-02', due_time: null, time_zone: 'Pacific/Kiritimati' }
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [dated], total: 1 }))
+    const expected = { kind: 'ok', items: [dated], total: 1 }
+    await expect(listTasks('assigned')).resolves.toStrictEqual(expected)
+    await expect(listTaskListItems('tlst_1')).resolves.toStrictEqual(expected)
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [{ ...itemBody, due_date: dated.due_date }], total: 1 }))
+    await expect(listTasks('assigned')).resolves.toEqual({ kind: 'error', status: 200 })
+    await expect(listTaskListItems('tlst_1')).resolves.toEqual({ kind: 'error', status: 200 })
+  })
+
+  it('reads /api/task-lists/:id/items and resolves ok with legacy six-column rows', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [itemBody], total: 1 }))
     const result = await listTaskListItems('tlst_1')
     expect(calledPaths()).toEqual(['/api/task-lists/tlst_1/items?limit=100&offset=0'])

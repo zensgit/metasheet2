@@ -382,6 +382,7 @@ import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { routeLocationKey } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { useAdminAuthorizationOperation, type AdminAuthorizationOperationPhase } from '../composables/useAdminAuthorizationOperation'
+import { ADMIN_ACCESS_REFUSAL_TEXT, adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
 import { apiFetch } from '../utils/api'
 import {
   type AdminAuthorizationAction,
@@ -677,7 +678,7 @@ async function loadUsers(targetPage?: number): Promise<void> {
     const payload = await readJson(response)
     if (generation !== userListGeneration.value) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户失败'))
+      throw new Error(adminAccessRefusalMessage(payload) || String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户失败'))
     }
     const data = payload.data as { items?: ManagedUser[]; total?: number } | undefined
     items = Array.isArray(data?.items) ? data.items : []
@@ -1221,6 +1222,10 @@ async function runPreview(request: AdminAuthorizationRequest, epoch: number, sig
     if (epoch !== operationEpoch || signal.aborted) return
     if (selectedUserId.value !== request.targetUserId || currentPrincipalId() === '') return
     if (authorizationOperation.phase.value !== 'awaiting_confirmation') {
+      if (transportSharedRefusal() === ADMIN_ACCESS_REFUSAL_TEXT.USER_ACCESS_OUTCOME_UNKNOWN) {
+        unconfirmedReadbackUserId.value = request.targetUserId
+        markUnread(request.targetUserId, userAccessReadGeneration.value)
+      }
       const outcome = previewFailureMessage(request)
       permissionActionFeedback.value = { tone: 'error', message: outcome }
       setStatus(outcome, 'error')
@@ -1237,7 +1242,14 @@ async function runPreview(request: AdminAuthorizationRequest, epoch: number, sig
   }
 }
 
+function transportSharedRefusal(): string | null {
+  if (lastTransportThrew) return null
+  return adminAccessRefusalMessage(lastTransportBody)
+}
+
 function previewFailureMessage(request: AdminAuthorizationRequest): string {
+  const shared = transportSharedRefusal()
+  if (shared) return shared
   if (authorizationOperation.detail.value === 'no_access' || authorizationOperation.phase.value === 'forbidden') {
     return `没有预览用户 ${request.targetUserId} 的这次授权。`
   }
@@ -1333,6 +1345,17 @@ function rejectedAcknowledgementMessage(request: AdminAuthorizationRequest): str
 }
 
 function showTransportFailure(request: AdminAuthorizationRequest, generation: number): void {
+  const shared = transportSharedRefusal()
+  if (shared === ADMIN_ACCESS_REFUSAL_TEXT.USER_ACCESS_OUTCOME_UNKNOWN) {
+    unconfirmedReadbackUserId.value = request.targetUserId
+    markUnread(request.targetUserId, generation)
+    showFeedback(shared, 'error', request.action.kind === 'template.apply')
+    return
+  }
+  if (shared) {
+    showFeedback(shared, 'error', request.action.kind === 'template.apply')
+    return
+  }
   const status = lastTransportThrew ? undefined : lastTransportStatus
   const errorMessage = typeof lastTransportBody?.error === 'string' ? lastTransportBody.error : undefined
   if (request.action.kind === 'legacy.revoke') {
@@ -1369,6 +1392,17 @@ function showTransportFailure(request: AdminAuthorizationRequest, generation: nu
 }
 
 function showPendingResult(request: AdminAuthorizationRequest, generation: number): void {
+  const shared = transportSharedRefusal()
+  if (shared && shared !== ADMIN_ACCESS_REFUSAL_TEXT.USER_ACCESS_OUTCOME_UNKNOWN) {
+    showFeedback(shared, 'error', request.action.kind === 'template.apply')
+    return
+  }
+  if (shared === ADMIN_ACCESS_REFUSAL_TEXT.USER_ACCESS_OUTCOME_UNKNOWN) {
+    unconfirmedReadbackUserId.value = request.targetUserId
+    markUnread(request.targetUserId, generation)
+    showFeedback(shared, 'error', request.action.kind === 'template.apply')
+    return
+  }
   const unknown = lastTransportThrew || lastTransportStatus === 0 || lastTransportStatus >= 500
   if (unknown) {
     if (request.action.kind === 'legacy.revoke') {
@@ -1573,7 +1607,12 @@ async function presentRecoveredOperation(): Promise<void> {
   const receipt = authorizationOperation.receipt.value
   if (receipt && receipt.targetUserId !== userId) return
   if (phase === 'pending' || phase === 'unverified_no_read' || !receipt) {
-    recoveredOperationNote.value = describeUnconfirmedPermissionWrite(userId).message
+    const shared = transportSharedRefusal()
+    if (shared && shared !== ADMIN_ACCESS_REFUSAL_TEXT.USER_ACCESS_OUTCOME_UNKNOWN) {
+      recoveredOperationNote.value = ''
+      return
+    }
+    recoveredOperationNote.value = shared || describeUnconfirmedPermissionWrite(userId).message
     return
   }
   const request = supportedRecoveryReceipt(receipt)
