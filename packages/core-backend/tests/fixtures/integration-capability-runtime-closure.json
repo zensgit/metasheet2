@@ -954,7 +954,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "0001abacd66e9dab53aa122c7a77e082b417e20c8c503eb389806315c6eb78a2",
+      "sourceHash": "b1333887491b6cd4ace03316987351b112a92259a0d90a22ecfddd5f9da270a1",
       "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
     },
     {
@@ -962,7 +962,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "0001abacd66e9dab53aa122c7a77e082b417e20c8c503eb389806315c6eb78a2",
+      "sourceHash": "b1333887491b6cd4ace03316987351b112a92259a0d90a22ecfddd5f9da270a1",
       "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
     },
     {
@@ -970,7 +970,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "0001abacd66e9dab53aa122c7a77e082b417e20c8c503eb389806315c6eb78a2",
+      "sourceHash": "b1333887491b6cd4ace03316987351b112a92259a0d90a22ecfddd5f9da270a1",
       "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
     },
     {
@@ -978,7 +978,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "0001abacd66e9dab53aa122c7a77e082b417e20c8c503eb389806315c6eb78a2",
+      "sourceHash": "b1333887491b6cd4ace03316987351b112a92259a0d90a22ecfddd5f9da270a1",
       "review": "R88 migration runner: loads the installed backend compiled db, connection pool, migration provider and its kysely from the on-prem installation root (cwd). The targets are outside this repo by design; metasheet-r88-test-package.mjs hash-checks them against the package manifest before starting the runner."
     },
     {

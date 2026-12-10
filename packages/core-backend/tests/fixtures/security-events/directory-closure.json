@@ -1035,14 +1035,6 @@
       "<non-literal>",
       "require",
       "false",
-      "{ Migrator }",
-      "0c7f88d101eed9338c16cc2c261bf563433ae6ef842a3f3316757c4a943630ab"
-    ],
-    [
-      "scripts/ops/metasheet-r88-migration-runner.cjs",
-      "<non-literal>",
-      "require",
-      "false",
       "{ createCoreBackendMigrationProvider }",
       "e5158e48e82b8a584d19c3ed7f8e8953dc70fc65ce41363d2d039ff1d8672e7a"
     ],
@@ -1064,9 +1056,17 @@
     ],
     [
       "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ sql }",
+      "0c7f88d101eed9338c16cc2c261bf563433ae6ef842a3f3316757c4a943630ab"
+    ],
+    [
+      "scripts/ops/metasheet-r88-migration-runner.cjs",
       "require",
       "loader-reference",
-      "{ Migrator }",
+      "{ sql }",
       "7e62694915f0ac0260d03b2ab2ce19f0efc3270c8a2ce7bf0941b0258dae38b3"
     ],
     [
