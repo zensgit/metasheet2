@@ -2,6 +2,7 @@
  * P0-A task persistence. SQL text and completion transitions come from task B.
  * This module only executes them.
  */
+import type { PendingItem } from './pending-source-registry'
 import { Logger } from '../core/logger'
 import { query, transaction } from '../db/pg'
 import { coreMetrics } from '../integration/metrics/metrics'
@@ -521,10 +522,10 @@ function clockTime(value: unknown): string | null {
   return match ? match[1] : null
 }
 
-export function toTaskPendingItem(row: Row): Record<string, string> {
+export function toTaskPendingItem(row: Row): PendingItem {
   const id = String(row.id)
   const updatedAt = row.updated_at instanceof Date ? row.updated_at : new Date(String(row.updated_at))
-  const item: Record<string, string> = {
+  const item: PendingItem = {
     source: 'task',
     id,
     title: String(row.title),
@@ -533,6 +534,10 @@ export function toTaskPendingItem(row: Row): Record<string, string> {
   }
   const storedDue = row.due_at instanceof Date ? row.due_at : row.due_at ? new Date(String(row.due_at)) : null
   const dueDate = calendarDate(row.due_date)
+  if (dueDate) {
+    item.dueDate = dueDate
+    item.dueTime = clockTime(row.due_time)
+  }
   const dueAt = storedDue && !Number.isNaN(storedDue.getTime())
     ? storedDue
     : dueDate && typeof row.time_zone === 'string'
@@ -547,7 +552,7 @@ export async function listPending(input: {
   actorId: string
   viewerTz: string | null
   page?: TaskPageParams
-}): Promise<Record<string, string>[]> {
+}): Promise<PendingItem[]> {
   const cond = buildTaskPendingCondition({
     actorParam: input.actorId,
     orgParam: input.orgId,
