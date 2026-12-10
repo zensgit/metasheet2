@@ -1203,6 +1203,22 @@ test('EXECUTABLE (P1-1 layer 3): target_migrate_exec forces the three hazard var
   const runLog = join(mkdtempSync(join(tmpdir(), 'window-runner-runlog-')), 'run.log')
   const r = runMigrationEnvHarness(
     script,
+    'STAGING_OWNER_EXCLUDED_MIGRATIONS=(syn_excluded)\ntarget_migrate_exec "MIGRATION_EXCLUDE=should-be-overridden" -- node "$MIGRATE_JS" --confirm somename',
+    { FAKE_DOCKER_RUN_LOG: runLog, FAKE_CONFIRM_APPLIED: 'somename' },
+  )
+  assert.equal(r.status, 0, `stderr=${r.stderr}`)
+  const logged = readFileSync(runLog, 'utf8')
+  assert.match(logged, /-e MIGRATION_EXCLUDE=should-be-overridden.*-e MIGRATION_EXCLUDE=(?!should)/, 'the forced override must come AFTER the caller-supplied value (docker: last -e for a name wins)')
+  assert.match(logged, /-e MIGRATION_EXCLUDE=should-be-overridden.*-e MIGRATION_EXCLUDE=syn_excluded(?:\s|$)/, 'the forced value must come from the owner list')
+  assert.match(logged, /-e MIGRATION_INCLUDE_SUPERSEDED_LEGACY_SQL=false/)
+  assert.match(logged, /-e ALLOW_DB_RESET=false/)
+})
+
+test('EXECUTABLE: target_migrate_exec overrides the caller with the committed empty exclusion list', () => {
+  const script = buildMigrationEnvHarness()
+  const runLog = join(mkdtempSync(join(tmpdir(), 'window-runner-runlog-empty-')), 'run.log')
+  const r = runMigrationEnvHarness(
+    script,
     'target_migrate_exec "MIGRATION_EXCLUDE=should-be-overridden" -- node "$MIGRATE_JS" --confirm somename',
     { FAKE_DOCKER_RUN_LOG: runLog, FAKE_CONFIRM_APPLIED: 'somename' },
   )
