@@ -158,7 +158,7 @@
 // anchor is the nearest of these around the token node (round-3 follow-up, Fix 2):
 //   - a route registration: a call with a route path literal (a string starting with `/`) either as
 //     its first argument, the callee being an HTTP method (`router.get('/p', ...)`), or as its second
-//     argument after an HTTP method literal (`addRoute('POST', '/p', ...)`); keyed `METHOD /path`;
+//     argument after an HTTP method literal (`addRoute` given `'POST', '/p', ...`); keyed `METHOD /path`;
 //   - a named function declaration or expression (its `fn`).
 // A stays entry names the anchor of its lines: `route` (its lines are those with its text inside that
 // route registration, so moving the registration keeps it anchored and renaming its method or path
@@ -216,7 +216,7 @@ export const ORG_HEADERS = ['x-org-id', 'x-tenant-id']
 export const REQUEST_ROOTS = ['req', 'request']
 export const REQUEST_SEGMENTS = ['body', 'query', 'params', 'headers', 'data']
 export const HEADER_METHODS = ['get', 'header', 'getHeader']
-// HTTP methods of a route registration (SEAL anchors): `router.get('/p', ...)` or `addRoute('GET', '/p', ...)`.
+// HTTP methods of a route registration (SEAL anchors): `router.get('/p', ...)` or `addRoute` given `'GET', '/p', ...`.
 export const ROUTE_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all']
 const ORG_WORDS_LC = new Set(ORG_WORDS.map((word) => word.toLowerCase()))
 const SCRIPT_EXTENSION = /\.(?:c|m)?js$/
@@ -604,7 +604,7 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
   }
   // Fix 2: `METHOD /path` when a call registers a route, else null. The path is a string literal that
   // starts with `/`: the first argument when the callee is an HTTP method (`router.get('/p', h)`), or
-  // the second after an HTTP method literal (`context.api.http.addRoute('POST', '/p', h)`).
+  // the second after an HTTP method literal (`context.api.http.addRoute` given `'POST', '/p', h`).
   const stringValue = (node) => {
     const literal = node ? skipOuter(ts, node) : null
     return literal && (ts.isStringLiteral(literal) || ts.isNoSubstitutionTemplateLiteral(literal)) ? literal.text : null
