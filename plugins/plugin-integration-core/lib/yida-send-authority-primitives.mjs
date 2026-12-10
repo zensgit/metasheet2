@@ -5,10 +5,12 @@ import database from './db.cjs'
 import credentialMaterials from './yida-credential-material-store.cjs'
 import delivery from './yida-delivery-store.cjs'
 import executionDigest from './yida-execution-digest.cjs'
+import sendBudgetModule from './yida-send-budget.cjs'
 import { createInternalYidaApprovedTargetTransactionReader } from './yida-approved-target-store.mjs'
 import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransactionWriter } from './yida-draft-plan-store.mjs'
-import { compileYidaDraft } from './yida-draft-plan.mjs'
-import { buildYidaStaticPlan } from './yida-static-plan.mjs'
+import { compileYidaSendDraft, yidaDraftPlanErrorKind } from './yida-draft-plan.mjs'
+import { buildYidaStaticPlan, parseYidaStaticRows, yidaGeneratedLayout, yidaTransformSourceColumns } from './yida-static-plan.mjs'
+import { expandYidaProjectAllocationRows } from './stock-preparation-yida-allocation.mjs'
 
 // Host-private composition, never a plugin API/route/authority callback. The
 // host establishes its real actor permission, owns one transaction/isolation,
@@ -17,6 +19,24 @@ import { buildYidaStaticPlan } from './yida-static-plan.mjs'
 const CONTEXT = ['tenantId', 'workspaceId', 'ownerId']
 const PREPARE = [...CONTEXT, 'operationId', 'rowKey', 'targetRef', 'targetRevision', 'planRevision',
   'payloadDigest', 'businessKeyDigest', 'credentialRef', 'credentialGeneration', 'intent']
+// Source binding (design baseline v2.3 §7.2): a bound selection names its two digests and its per-row
+// binding; the host hands all three to the admission together. Absent = the original unbound shape.
+const BINDING = ['sourceRecordDigest', 'creationIdentityDigest', 'sourceBinding']
+const ROW_BINDING = ['sheetId', 'recordId', 'keyFieldId', 'keyValue', 'projectNo', 'fieldBindings', 'fieldDependencies']
+const DRAFT_INPUT = ['config', 'rowsText', 'allocation']
+// The project-sheet registry (migration 087): one active row per (tenant, project number) names the sheet.
+const PROJECT_REGISTRY = 'integration_stock_prep_project_target'
+// P1 (external review 2026-11-08; migration zzzz20261108120000): one sealed generated layout per approved target.
+const GENERATED_LAYOUT = 'integration_yida_generated_layout'
+const GENERATED_LAYOUT_EVENTS = new Set(['approve', 'admit'])
+const GENERATED_LAYOUT_PKEY = 'integration_yida_generated_layout_pkey'
+const LAYOUT_CONFLICT = Object.freeze({ admissible: false, code: 'GENERATED_LAYOUT_CONFLICT' })
+const layoutAdmissible = sealed => Object.freeze({ admissible: true, sealed })
+// Slice YE (external review recommendation 2, 2026-11-08): the compiler's four deterministic source-validation kinds.
+// validateDraftSource answers exactly these as a verdict; every other compile failure keeps its closed UNAVAILABLE.
+const SOURCE_PROBLEMS = new Set(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH'])
+const SOURCE_VALID = Object.freeze({ valid: true })
+const DIGEST_RE = /^[0-9a-f]{64}$/
 const ERROR_CODES = new Set(['INPUT', 'UNAVAILABLE', 'NOT_FOUND', 'CONFLICT'])
 const ownErrors = new WeakMap()
 const { stableCanonicalStringify, deepCloneFrozenCanonical } = canonical
@@ -63,10 +83,45 @@ function crud(trx) {
   return database.createDb({ database: { query: async (sql, params) => rows(await trx.query(sql, params)) } })
 }
 const same = (left, right) => stableCanonicalStringify(left) === stableCanonicalStringify(right)
+// The seal's digest: sha256 of the planner's canonical generated layout (null without a generated entry).
+function generatedLayoutDigest(config) {
+  const layout = yidaGeneratedLayout(config)
+  return layout === null ? null : createHash('sha256').update(stableCanonicalStringify(layout), 'utf8').digest('hex')
+}
+function layoutRace(error) {
+  if (!error || typeof error !== 'object' || types.isProxy(error)) return false
+  // PG's own data fields identify the one INSERT race on the seal's primary key (two first uses without the
+  // approved-target row lock the host transaction always holds); nothing else of the rejection is inspected.
+  return Object.getOwnPropertyDescriptor(error, 'code')?.value === '23505'
+    && Object.getOwnPropertyDescriptor(error, 'constraint')?.value === GENERATED_LAYOUT_PKEY
+}
+// Y2 multi-target: the host passes `targetRef` ONLY while its multi-target switch reads exact 'true'.
+// Absent, every primitive keeps the original closed input and the permanent slot-1 read unchanged.
+const hasTarget = input => Boolean(input) && typeof input === 'object' && !types.isProxy(input)
+  && Object.hasOwn(input, 'targetRef')
+const hasKey = (input, key) => Boolean(input) && typeof input === 'object' && !types.isProxy(input) && Object.hasOwn(input, key)
+// A draft input is the closed triple, plus the host's optional sourceBinding (never a request-body field).
+const draftKeys = input => (hasKey(input, 'sourceBinding') ? [...DRAFT_INPUT, 'sourceBinding'] : DRAFT_INPUT)
+function digest(value) {
+  if (typeof value !== 'string' || !DIGEST_RE.test(value)) fail('INPUT')
+  return value
+}
+function targeted(input, keys) {
+  if (hasTarget(input)) {
+    const parsed = record(input, [...keys, 'targetRef'])
+    const targetRef = opaque(parsed.targetRef)
+    const rest = {}
+    for (const key of keys) Object.defineProperty(rest, key, { value: parsed[key], enumerable: true })
+    return { parsed: rest, targetRef }
+  }
+  return { parsed: record(input, keys), targetRef: undefined }
+}
 
 function reconstructRows(compiled) {
   const config = compiled.source.config
   if (config.intent !== 'create') fail('CONFLICT')
+  if (config.version === 3) return projectTransformRows(compiled)
+  if (config.version !== 2) fail('UNAVAILABLE')
   // Allocation is already performed by the real full draft compiler. Recover
   // source field names from its executed payloads, never rowsText[ordinal] and
   // never a second implementation of equal_integer/equal_decimal_exact.
@@ -86,6 +141,43 @@ function reconstructRows(compiled) {
   return { sourceRows, verified }
 }
 
+// R-71 ⑦.3: a v3 payload cannot be reversed into its row (copy / constant / concat entries have no
+// single source column, and a concat-only column never reaches the payload). The selected rows are
+// re-derived from the persisted source instead: the original rows, or the ONE shared allocation
+// expansion (never a second equal_integer / equal_decimal_exact implementation). Each row is then
+// projected onto the columns the mapping reads, so unmapped source columns never enter a grant, an
+// execution snapshot or a budget input; an absent column stays absent and null stays null. The
+// projected rows are planned again and must reproduce the compiled plan exactly, row by row.
+function projectTransformRows(compiled) {
+  const { config, rowsText, allocation } = compiled.source
+  const expanded = allocation.mode === 'original'
+    ? parseYidaStaticRows(rowsText, config)
+    : expandYidaProjectAllocationRows({ config, rowsText, allocation })
+  const columns = yidaTransformSourceColumns(config)
+  const sourceRows = expanded.map(row => Object.fromEntries(columns
+    .filter(column => Object.hasOwn(row, column)).map(column => [column, row[column]])))
+  const verified = buildYidaStaticPlan({ config, rows: sourceRows })
+  if (verified.rows.length !== compiled.plan.rows.length || verified.evidence.invalid !== 0
+    || verified.evidence.duplicateKeyCount !== 0 || verified.canApply !== false
+    || verified.tokenIssued !== false || verified.lookupExecuted !== false || verified.externalWriteAttempted !== false) fail('UNAVAILABLE')
+  for (let index = 0; index < verified.rows.length; index++) {
+    const row = verified.rows[index], original = compiled.plan.rows[index]
+    if (row.status !== 'planned_create' || row.issues.length !== 0
+      || row.localBusinessKey !== original.localBusinessKey || !same(row.payload, original.payload)
+      || !same(row.protocolPreview, original.protocolPreview)) fail('UNAVAILABLE')
+  }
+  return { sourceRows, verified }
+}
+
+// R-71 ⑦.3 decision C1 worst-case placeholders for the draft-time budget. Every opaque id the
+// draft does not know yet (operation, row, grant, target, credential) is at most 128 UTF-16 units;
+// a control character costs the most bytes a unit can cost once serialized (6), and serialized
+// bytes bound raw bytes. expiresAt and the generation take their largest accepted values.
+const WORST_OPAQUE = '\u0001'.repeat(128)
+const WORST_EXPIRES_AT = Number.MAX_SAFE_INTEGER
+const WORST_GENERATION = 2147483647
+const WORST_DIGEST = 'f'.repeat(64)
+
 function createPrimitives(options) {
   const parsed = record(options, ['security', 'context'])
   const fixed = record(parsed.context, CONTEXT)
@@ -101,10 +193,13 @@ function createPrimitives(options) {
   async function prepareDraftInTransaction(trx, input) {
     try {
       const db = crud(trx)
-      // The permanent slot, current authenticated 090, and original 091 all
-      // pass before a candidate may reach the existing local draft writer.
-      const approved = await readTarget(db)
-      const compiled = compileYidaDraft(input)
+      const { parsed: source, targetRef } = hasTarget(input)
+        ? targeted(input, draftKeys(input)) : { parsed: input, targetRef: undefined }
+      // The permanent slot (or, multi-target ON, the named owned target), current
+      // authenticated 090, and original 091 all pass before a candidate may reach
+      // the existing local draft writer.
+      const approved = await readTarget(db, targetRef)
+      const compiled = compileYidaSendDraft(source)
       if (compiled.source.config.intent !== 'create') fail('CONFLICT')
       if (approved.target.locator_digest !== compiled.locatorDigest
         || approved.target.key_definition_digest !== compiled.keyDefinitionDigest
@@ -116,12 +211,13 @@ function createPrimitives(options) {
 
   async function resolveSelectionInTransaction(trx, input) {
     try {
-      const requested = record(input, ['operationId', 'rowKey'])
+      const { parsed: requested, targetRef } = targeted(input, ['operationId', 'rowKey'])
       opaque(requested.operationId); opaque(requested.rowKey)
       const db = crud(trx)
       // This reader owns actual slot -> 090 -> original 091 locks and full
       // target/material authentication; then lock/replay the selected 091.
-      const approved = await readTarget(db)
+      // An operation compiled for another target's locator fails CONFLICT below.
+      const approved = await readTarget(db, targetRef)
       const selected = await readDraft(db, { operationId: requested.operationId })
       const compiled = selected.compiled
       if (approved.target.locator_digest !== compiled.locatorDigest
@@ -133,6 +229,9 @@ function createPrimitives(options) {
       const { sourceRows, verified } = reconstructRows(compiled)
       const planned = verified.rows[member.ordinal]
       if (!planned || createHash('sha256').update(planned.localBusinessKey).digest('hex') !== member.business_key_digest) fail('UNAVAILABLE')
+      // The draft reader already compared the durable binding digests with the recompiled row spec; the
+      // selection carries the recompiled values (null for an unbound row) and the per-row binding.
+      const spec = compiled.rowSpecs[member.ordinal]
       const data = deepCloneFrozenCanonical({ ...planned.protocolPreview.data,
         formDataJson: stableCanonicalStringify(planned.payload) })
       const selection = deepCloneFrozenCanonical({ ...fixed, operationId: selected.operation.operation_id,
@@ -140,6 +239,8 @@ function createPrimitives(options) {
         planRevision: compiled.planDigest, credentialRef: approved.target.credential_ref,
         credentialGeneration: approved.target.credential_generation, businessKeyDigest: member.business_key_digest,
         rowPayloadDigest: member.payload_digest, planDigest: compiled.planDigest,
+        sourceRecordDigest: spec.sourceRecordDigest ?? null, creationIdentityDigest: spec.creationIdentityDigest ?? null,
+        sourceBinding: spec.sourceBinding ?? null,
         config: compiled.source.config, selectedRow: sourceRows[member.ordinal], source: compiled.source, plan: compiled.plan })
       selections.set(selection, data)
       return selection
@@ -156,24 +257,186 @@ function createPrimitives(options) {
       return executionDigest.buildYidaExecutionPayloadDigest({ snapshot: { ...selection, ...grant }, intent: 'create', data })
     } catch (error) { closed(error) }
   }
+  // Gate 4 (R-71 ⑦.2): would the runner snapshot bound and the form transport request-body bound
+  // accept this selection once a grant names it? Same branded selection, same grant fields and
+  // owner rule as executionPayloadDigest; the snapshot has the exact shape the host execution
+  // handle resolves (resolveExecutionSnapshot), with the two credential fields left to the
+  // shared worst-case placeholders. No material is read or decrypted. One boolean, values-free.
+  function sendBudget(selection, input) {
+    try {
+      const data = selections.get(selection)
+      if (!data) fail('INPUT')
+      const grant = record(input, ['grantRef', 'expiresAt', 'actorId'])
+      opaque(grant.grantRef); opaque(grant.actorId)
+      if (!Number.isSafeInteger(grant.expiresAt) || grant.expiresAt < 1) fail('INPUT')
+      if (grant.actorId !== fixed.ownerId) fail('CONFLICT')
+      const snapshot = { tenantId: selection.tenantId, workspaceId: selection.workspaceId, ownerId: selection.ownerId,
+        actorId: grant.actorId, operationId: selection.operationId, rowKey: selection.rowKey, grantRef: grant.grantRef,
+        expiresAt: grant.expiresAt, targetRef: selection.targetRef, targetRevision: selection.targetRevision,
+        planRevision: selection.planRevision, credentialRef: selection.credentialRef,
+        credentialGeneration: selection.credentialGeneration, config: selection.config, row: selection.selectedRow,
+        sourceRecordDigest: selection.sourceRecordDigest, creationIdentityDigest: selection.creationIdentityDigest }
+      const verdict = sendBudgetModule.assessYidaSendBudget({ snapshot, data })
+      return Object.freeze({ withinBudget: verdict.withinBudget === true })
+    } catch (error) { closed(error) }
+  }
+  // R-71 ⑦.3 decision C1: a v3 mapping's constants and copies are not bounded by the 128 KiB row
+  // text, so a v3 draft must pass the gate-4 send budget when it is created, not first at approval.
+  // Pure: no transaction, no target, no material. Every row of the draft is assessed with the exact
+  // snapshot shape sendBudget builds, the unknown fields taken at their worst case (which dominates
+  // every real value), so a draft that passes here passes sendBudget at approval and admission.
+  // v2 is unchanged: { withinBudget: true } without assessing (its payload is bounded by its rows).
+  function draftSendBudget(input) {
+    try {
+      const source = record(input, draftKeys(input))
+      const compiled = compileYidaSendDraft(source)
+      if (compiled.source.config.version !== 3) return Object.freeze({ withinBudget: true })
+      // create only: reconstructRows refuses any other intent (CONFLICT), as prepareDraft does.
+      const { sourceRows, verified } = reconstructRows(compiled)
+      const within = verified.rows.every((planned, index) => {
+        // The two binding digests at their worst case (a 64-hex string dominates null).
+        const snapshot = { tenantId: fixed.tenantId, workspaceId: fixed.workspaceId, ownerId: fixed.ownerId,
+          actorId: fixed.ownerId, operationId: WORST_OPAQUE, rowKey: WORST_OPAQUE, grantRef: WORST_OPAQUE,
+          expiresAt: WORST_EXPIRES_AT, targetRef: WORST_OPAQUE, targetRevision: 'evidence-1',
+          planRevision: compiled.planDigest, credentialRef: WORST_OPAQUE,
+          credentialGeneration: WORST_GENERATION, config: compiled.source.config, row: sourceRows[index],
+          sourceRecordDigest: WORST_DIGEST, creationIdentityDigest: WORST_DIGEST }
+        const data = { ...planned.protocolPreview.data, formDataJson: stableCanonicalStringify(planned.payload) }
+        return sendBudgetModule.assessYidaSendBudget({ snapshot, data }).withinBudget === true
+      })
+      return Object.freeze({ withinBudget: within })
+    } catch (error) { closed(error) }
+  }
+  // Slice YE (external review recommendation 2, 2026-11-08): the deterministic source-validation refusals of the persisted
+  // compile, answered BEFORE draftSendBudget (which compiles too and would close them to UNAVAILABLE). Pure and synchronous,
+  // like draftSendBudget: one frozen verdict, { valid: true } or { valid: false, code } with code one of the compiler's four
+  // SOURCE_* kinds (read through its own WeakMap reader, never a message or code property). Any other compile failure, and
+  // any malformed input, stays the closed UNAVAILABLE / INPUT it was; the host maps the verdict to its own fixed codes.
+  function validateDraftSource(input) {
+    try {
+      const source = record(input, draftKeys(input))
+      try { compileYidaSendDraft(source) } catch (error) {
+        const kind = yidaDraftPlanErrorKind(error)
+        if (SOURCE_PROBLEMS.has(kind)) return Object.freeze({ valid: false, code: kind })
+        throw error
+      }
+      return SOURCE_VALID
+    } catch (error) { closed(error) }
+  }
+  // Slice YE (coordinator, Y6 P1 addendum): a draft whose generated layout signature differs from its target's SEALED
+  // layout is refused already at draft creation, not first at approval. Read-only: the same signature rule as
+  // sealGeneratedLayoutInTransaction (a selection without a generated entry has the null signature, which never matches a
+  // seal), but no FOR UPDATE and no INSERT: an unsealed target stays unsealed until the first approval / admission seals it.
+  // The host's draft transaction already holds the approved-target row FOR UPDATE (the same slot lock the sealer's
+  // transaction holds), so a concurrent first seal is serialized there and this read sees it committed. The draft must
+  // first be one this target can take (create intent, its locator and key definition), exactly as prepareDraftInTransaction
+  // checks: otherwise the closed CONFLICT it always was. Answers { admissible: true, sealed: false } or
+  // { admissible: false, code: 'GENERATED_LAYOUT_CONFLICT' }, the sealer's verdict shape (sealed is always false here).
+  async function checkGeneratedLayoutInTransaction(trx, input) {
+    try {
+      const db = crud(trx)
+      const { parsed: source, targetRef } = targeted(input, draftKeys(input))
+      const approved = await readTarget(db, targetRef)
+      const compiled = compileYidaSendDraft(source)
+      if (compiled.source.config.intent !== 'create') fail('CONFLICT')
+      if (approved.target.locator_digest !== compiled.locatorDigest
+        || approved.target.key_definition_digest !== compiled.keyDefinitionDigest
+        || !same(approved.envelope.locator, compiled.locator)
+        || !same(approved.envelope.keyDefinition, compiled.keyDefinition)) fail('CONFLICT')
+      const target = approved.target.target_ref
+      const existing = await db.selectOne(GENERATED_LAYOUT, { target_ref: target })
+      if (!existing) return layoutAdmissible(false)
+      if (existing.target_ref !== target || existing.tenant_id !== fixed.tenantId || existing.workspace_id !== null
+        || existing.owner_id !== fixed.ownerId || typeof existing.layout_digest !== 'string' || !DIGEST_RE.test(existing.layout_digest)) fail('UNAVAILABLE')
+      const layoutDigest = generatedLayoutDigest(compiled.source.config)
+      return layoutDigest !== null && existing.layout_digest === layoutDigest ? layoutAdmissible(false) : LAYOUT_CONFLICT
+    } catch (error) { closed(error) }
+  }
+  // Admission of a bound row (design baseline v2.3 §7.2): the project-sheet registry must still name the
+  // bound sheet for the row's project, active, inside the SAME admission transaction; the two digests then
+  // enter the ledger row, where the identity fence (D16) is the final guarantee. The three binding keys come
+  // together or not at all; absent, the admission is the original unbound shape.
   async function prepareInTransaction(trx, input) {
     try {
-      const requested = record(input, PREPARE)
+      const bound = BINDING.some(key => hasKey(input, key))
+      const requested = record(input, bound ? [...PREPARE, ...BINDING] : PREPARE)
       if (!CONTEXT.every(key => requested[key] === fixed[key]) || requested.intent !== 'create') fail('CONFLICT')
-      const prepared = await delivery.prepareYidaDeliveryInTransaction(crud(trx), requested)
+      const db = crud(trx)
+      const prepareInput = {}
+      for (const key of PREPARE) Object.defineProperty(prepareInput, key, { value: requested[key], enumerable: true })
+      if (bound) {
+        const unbound = requested.sourceRecordDigest === null && requested.creationIdentityDigest === null && requested.sourceBinding === null
+        if (!unbound) {
+          digest(requested.sourceRecordDigest); digest(requested.creationIdentityDigest)
+          const binding = record(requested.sourceBinding, ROW_BINDING)
+          opaque(binding.sheetId); opaque(binding.projectNo)
+          const registered = await db.selectOne(PROJECT_REGISTRY, { tenant_id: fixed.tenantId, project_no: binding.projectNo })
+          if (!registered || registered.status !== 'active' || registered.sheet_id !== binding.sheetId) fail('CONFLICT')
+          Object.defineProperty(prepareInput, 'sourceRecordDigest', { value: requested.sourceRecordDigest, enumerable: true })
+          Object.defineProperty(prepareInput, 'creationIdentityDigest', { value: requested.creationIdentityDigest, enumerable: true })
+        }
+      }
+      const prepared = await delivery.prepareYidaDeliveryInTransaction(db, prepareInput)
       return Object.freeze({ record: Object.freeze(prepared.record), reused: prepared.reused })
+    } catch (error) { closed(error) }
+  }
+  // P1 (external review 2026-11-08): seal-or-match the target's GENERATED LAYOUT inside the host's approval or admission
+  // transaction, after its own checks and before its first write. Rule G1 holds per template, so two legal templates of
+  // one target ([identity, field] with the field cell P_B and [field, identity] with the field cell P_A) give two
+  // identities one code P_A + P_B, and neither ledger fence compares a code. The first selection with a generated entry
+  // therefore seals the target's canonical layout signature (yidaGeneratedLayout: targets, part kinds and order,
+  // literals, field / hash member targets, hash form, preset id and options) in integration_yida_generated_layout;
+  // every later selection of that target with another signature is refused. Under one sealed layout the identity part
+  // sits at one fixed offset for every code of the target, so equal codes carry equal identity parts, which the two
+  // fences refuse. Race-safe: the host transaction already holds the approved-target row FOR UPDATE (the slot lock), so
+  // two concurrent first uses serialize there and the second sees the committed seal; the seal row's primary key is the
+  // belt behind it. A selection WITHOUT a generated entry (a v2 layout, or a v3 config with none: its signature is null)
+  // reads the seal row too (verifier r1 of the P1 fix, 2026-11-08): on a SEALED target it is refused — null is another
+  // signature, and a cell mapped directly onto the sealed code target could otherwise carry another identity's generated
+  // code (same code, two identities, one target; the guarantee would hold for generated codes only) — while on an
+  // unsealed target it is admissible and writes nothing: a target is sealed by generated entries only, so sends before
+  // the first generated approval stay invisible to the seal (the guarantee holds from that approval onward). Every
+  // selection here is intent 'create' (reconstructRows refuses any other intent). Answers a frozen verdict the host maps
+  // to its own code: { admissible: true, sealed } or { admissible: false, code: 'GENERATED_LAYOUT_CONFLICT' }. The host's
+  // transaction rolls back a refused verdict, so a seal written here never outlives a refused approval or admission.
+  async function sealGeneratedLayoutInTransaction(trx, selection, input) {
+    try {
+      if (!selections.has(selection)) fail('INPUT')
+      const { event } = record(input, ['event'])
+      if (!GENERATED_LAYOUT_EVENTS.has(event)) fail('INPUT')
+      const layoutDigest = generatedLayoutDigest(selection.config)
+      const db = crud(trx)
+      const existing = await db.selectOneForUpdate(GENERATED_LAYOUT, { target_ref: selection.targetRef })
+      if (existing) {
+        if (existing.target_ref !== selection.targetRef || existing.tenant_id !== fixed.tenantId || existing.workspace_id !== null
+          || existing.owner_id !== fixed.ownerId || typeof existing.layout_digest !== 'string' || !DIGEST_RE.test(existing.layout_digest)) fail('UNAVAILABLE')
+        // The null signature never matches a seal: a selection without a generated entry is refused on a sealed target.
+        return layoutDigest !== null && existing.layout_digest === layoutDigest ? layoutAdmissible(false) : LAYOUT_CONFLICT
+      }
+      // Unsealed target, no generated entry: admissible, nothing written (the seal is for generated layouts only).
+      if (layoutDigest === null) return layoutAdmissible(false)
+      const row = { target_ref: selection.targetRef, tenant_id: fixed.tenantId, workspace_id: null, owner_id: fixed.ownerId,
+        layout_digest: layoutDigest, operation_id: selection.operationId, event, actor_id: fixed.ownerId }
+      let inserted
+      try { inserted = rows(await db.insertOne(GENERATED_LAYOUT, row))[0] ?? null }
+      catch (error) {
+        if (layoutRace(error)) return LAYOUT_CONFLICT
+        throw error
+      }
+      if (!inserted || Object.entries(row).some(([key, value]) => inserted[key] !== value)) fail('UNAVAILABLE')
+      return layoutAdmissible(true)
     } catch (error) { closed(error) }
   }
   async function loadExecutionMaterialInTransaction(trx, input) {
     try {
-      const requested = record(input, ['credentialRef', 'credentialGeneration'])
+      const { parsed: requested, targetRef } = targeted(input, ['credentialRef', 'credentialGeneration'])
       opaque(requested.credentialRef)
       if (!Number.isInteger(requested.credentialGeneration) || requested.credentialGeneration < 1
         || requested.credentialGeneration > 2147483647) fail('INPUT')
       const db = crud(trx)
       // Preserve slot -> 090 -> original 091 lock order. These are reentrant
       // reads inside the host's existing authority transaction, never new ones.
-      const approved = await readTarget(db)
+      const approved = await readTarget(db, targetRef)
       if (approved.target.credential_ref !== requested.credentialRef
         || approved.target.credential_generation !== requested.credentialGeneration) fail('CONFLICT')
       const material = await readExecutionMaterial(db, requested)
@@ -186,9 +449,10 @@ function createPrimitives(options) {
   }
   async function previewInTransaction(trx, input) {
     try {
+      const { targetRef } = targeted(input, ['operationId', 'rowKey'])
       const selection = await resolveSelectionInTransaction(trx, input)
-      const approved = await readTarget(crud(trx))
-      const compiled = compileYidaDraft(selection.source)
+      const approved = await readTarget(crud(trx), targetRef)
+      const compiled = compileYidaSendDraft(selection.source)
       if (approved.target.target_ref !== selection.targetRef
         || approved.target.credential_ref !== selection.credentialRef
         || approved.target.credential_generation !== selection.credentialGeneration
@@ -198,20 +462,29 @@ function createPrimitives(options) {
         || !same(approved.envelope.keyDefinition, compiled.keyDefinition)) fail('CONFLICT')
       // Full material validation also compares userId with the authenticated
       // attestation through the existing loader. Discard its private result.
+      // Legacy statement kept verbatim (its mutation probe); Y2 names the same locked target.
+      if (targetRef === undefined) {
       await loadExecutionMaterialInTransaction(trx, { credentialRef: selection.credentialRef,
         credentialGeneration: selection.credentialGeneration })
+      } else {
+        await loadExecutionMaterialInTransaction(trx, { credentialRef: selection.credentialRef,
+          credentialGeneration: selection.credentialGeneration, targetRef })
+      }
       const payload = JSON.parse(selections.get(selection).formDataJson)
       return deepCloneFrozenCanonical({ operationId: selection.operationId, rowKey: selection.rowKey,
         planDigest: selection.planDigest, rowPayloadDigest: selection.rowPayloadDigest,
         target: { targetRef: approved.target.target_ref, identityKind: 'owner-attested-single-target', evidenceVersion: 1,
-          reviewRef: approved.envelope.attestation.reviewRef, organizationId: approved.envelope.attestation.organizationId,
+          reviewRef: approved.envelope.attestation.reviewRef,
+          ...(Object.hasOwn(approved.envelope.attestation, 'organizationId') ? { organizationId: approved.envelope.attestation.organizationId } : {}),
           appType: approved.envelope.locator.appType, formUuid: approved.envelope.locator.formUuid },
         payload, policy: { intent: 'create', maxAttempts: 1, maxTtlMs: 900000,
           requiresExplicitConfirmation: true, unknownMustNotRetry: true }, canSend: false, externalWriteAttempted: false })
     } catch (error) { closed(error) }
   }
   return Object.freeze({ prepareDraftInTransaction, previewInTransaction, resolveSelectionInTransaction,
-    executionPayloadDigest, prepareInTransaction, loadExecutionMaterialInTransaction })
+    executionPayloadDigest, sendBudget, draftSendBudget, validateDraftSource, checkGeneratedLayoutInTransaction,
+    sealGeneratedLayoutInTransaction, prepareInTransaction,
+    loadExecutionMaterialInTransaction })
 }
 
 export function createYidaSendAuthorityPrimitives(options) {

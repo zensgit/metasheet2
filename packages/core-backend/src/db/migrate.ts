@@ -144,7 +144,32 @@ Notes:
   drop the three batch-bookkeeping tables while any of them still holds a
   row; otherwise --rollback/--reset fails closed on this step and, for
   --reset, no earlier migration is rolled back either (the whole reset is
-  one transaction).`)
+  one transaction).
+- Some migrations refuse their down() outright while their table holds a
+  row, and no env var unlocks it. Known example:
+  zzzz20261104150000_create_task_source_links.ts refuses while
+  task_source_links holds any row; roll back the application build and
+  leave the table in place. Likewise
+  zzzz20261106120000_create_security_action_challenges.ts refuses while
+  security_action_challenges holds any row, and
+  zzzz20261106130000_create_directory_integration_capabilities.ts refuses
+  while directory_integration_capabilities or
+  directory_integration_capability_history holds any row, and
+  zzzz20261108120000_create_integration_yida_generated_layout.ts refuses
+  while integration_yida_generated_layout holds any row (a sealed
+  generated-code layout is evidence for every GENERATED code sent under
+  that target from the seal onward), and
+  zzzz20261111093417_create_user_notification_endpoints_preferences.ts
+  refuses while user_notification_endpoints or
+  user_notification_preferences holds any row, and
+  zzzz20261121130000_create_notification_verifications_test_sends.ts
+  refuses while notification_connection_verifications or
+  notification_test_sends holds any row.
+- One down() deletes rows instead of refusing:
+  zzzz20261122190000_create_meta_record_yjs_control.ts deletes every row
+  of meta_record_yjs_states and meta_record_yjs_updates before it drops
+  the columns it added. Realtime documents are rebuilt from their records
+  on the next open; content that had not reached its record is lost.`)
 }
 
 async function main(): Promise<void> {

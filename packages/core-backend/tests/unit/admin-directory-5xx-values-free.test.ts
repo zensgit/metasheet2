@@ -1,3 +1,4 @@
+import { DirectoryConnectionError } from '../../src/directory/connection-disable'
 /**
  * #6163 S6 — routes/admin-directory.ts (mounted at /api/admin/directory): no 5xx body carries caught error
  * text, and the status of a directory-sync failure comes from the error's TYPE, not from a regex over its text.
@@ -53,6 +54,12 @@ const syncMocks = vi.hoisted(() => ({
   testDirectoryIntegration: vi.fn(),
   unbindDirectoryAccount: vi.fn(),
   updateDirectoryIntegration: vi.fn(),
+  updateDirectoryIntegrationIdentity: vi.fn(),
+}))
+
+const webLoginMocks = vi.hoisted(() => ({
+  saveWebLoginSelection: vi.fn(),
+  webLoginSelection: vi.fn(),
 }))
 
 const alertDeliveryMocks = vi.hoisted(() => ({
@@ -64,6 +71,11 @@ const workNotificationMocks = vi.hoisted(() => ({
   getDingTalkWorkNotificationRuntimeStatusFromStore: vi.fn(),
   saveDingTalkWorkNotificationAgentId: vi.fn(),
   testDingTalkWorkNotificationAgentId: vi.fn(),
+}))
+
+const workNotificationVerifyMocks = vi.hoisted(() => ({
+  buildDingTalkWorkNotificationVerifyAuditMeta: vi.fn(() => ({})),
+  verifyDingTalkWorkNotificationIntegration: vi.fn(),
 }))
 
 const approvalCardMocks = vi.hoisted(() => ({
@@ -94,14 +106,30 @@ const pgMocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }))
 
+const ownerReviewMocks = vi.hoisted(() => ({
+  listDirectoryAccountOwnerConflicts: vi.fn(),
+  retainDirectoryAccountOwner: vi.fn(),
+}))
+vi.mock('../../src/directory/account-owner-review', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/directory/account-owner-review')>(), ...ownerReviewMocks,
+}))
+const connectionMocks = vi.hoisted(() => ({ previewDirectoryConnectionDisable: vi.fn(), disableDirectoryConnection: vi.fn() }))
+vi.mock('../../src/directory/connection-disable', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/directory/connection-disable')>(), ...connectionMocks,
+}))
+
 vi.mock('../../src/directory/directory-sync', async (importOriginal) => {
   // The REAL module, so the error classes the route checks with `instanceof` are the production ones;
   // only the service functions the router awaits are replaced.
   const actual = await importOriginal<typeof import('../../src/directory/directory-sync')>()
   return { ...actual, ...syncMocks }
 })
+vi.mock('../../src/auth/directory-web-login', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/auth/directory-web-login')>(), ...webLoginMocks,
+}))
 vi.mock('../../src/directory/directory-sync-alert-delivery', () => alertDeliveryMocks)
 vi.mock('../../src/integrations/dingtalk/work-notification-settings', () => workNotificationMocks)
+vi.mock('../../src/integrations/dingtalk/work-notification-verify', () => workNotificationVerifyMocks)
 vi.mock('../../src/integrations/dingtalk/approval-card-config', () => approvalCardMocks)
 vi.mock('../../src/directory/deprovision-evidence-api', () => evidenceMocks)
 vi.mock('../../src/directory/directory-sync-scheduler', () => schedulerMocks)
@@ -128,6 +156,8 @@ import {
 } from '../../src/db/recovery-conflict'
 import { RECOVERY_AUTHORITY_BUSY_MARKER } from '../../src/multitable/recovery-authorization-stability'
 import { DingTalkCorpNotAllowedError } from '../../src/integrations/dingtalk/runtime-policy'
+import { DirectoryRoutingPolicyRequiredError, PullSourceCountUnavailableError } from '../../src/directory/pull-source-rule'
+import { DirectoryRoutingGateBusyError, DirectoryRoutingGateUnavailableError } from '../../src/directory/pull-source-write-gate'
 // NOT mocked: the R-41 typed validation sentence lives in its own module, so the route's `instanceof` sees the
 // real class even though work-notification-settings / approval-card-config are replaced by factories above.
 import { DingTalkConfigValidationError } from '../../src/integrations/dingtalk/config-validation-error'
@@ -202,6 +232,18 @@ const ACCOUNT = { accountId: 'ac000000-0000-4000-8000-000000000001' }
 /** Every `catch (x)` clause of routes/admin-directory.ts, in source order. */
 const CATCH_SITES: Site[] = [
   {
+    owner: 'fn:handleDirectoryWebLogin',
+    calls: [
+      { method: 'get', path: '/integrations/:integrationId/web-login', params: INTEGRATION },
+      { method: 'put', path: '/integrations/:integrationId/web-login', params: INTEGRATION, body: { redirectUri: null } },
+    ],
+    fail: (error) => {
+      webLoginMocks.webLoginSelection.mockRejectedValue(error)
+      webLoginMocks.saveWebLoginSelection.mockRejectedValue(error)
+    },
+    outcome: { kind: 'fixed', status: 503, code: 'DIRECTORY_WEB_LOGIN', message: '无法读取或保存网页登录配置。', logged: false },
+  },
+  {
     owner: 'GET /dingtalk/work-notification',
     calls: [{ method: 'get', path: '/dingtalk/work-notification' }],
     fail: rejectWith(workNotificationMocks.getDingTalkWorkNotificationRuntimeStatusFromStore),
@@ -227,6 +269,31 @@ const CATCH_SITES: Site[] = [
       code: 'DINGTALK_WORK_NOTIFICATION_SAVE_FAILED',
       fallback: 'Failed to save DingTalk work notification Agent ID',
       typed: [configTyped('integrationId is required'), configTyped('DingTalk appSecret is required'), encryptionMaterialTyped],
+    },
+  },
+  {
+    owner: 'GET /integrations/:integrationId/disable-preview',
+    calls: [{ method: 'get', path: '/integrations/:integrationId/disable-preview', params: INTEGRATION, query: { scope: 'integration' } }],
+    fail: rejectWith(connectionMocks.previewDirectoryConnectionDisable),
+    outcome: helper('DIRECTORY_DISABLE_PREVIEW_FAILED', 'Failed to preview connection disable'),
+  },
+  {
+    owner: 'POST /integrations/:integrationId/disable',
+    calls: [{ method: 'post', path: '/integrations/:integrationId/disable', params: INTEGRATION, body: { scope: 'integration' } }],
+    fail: rejectWith(connectionMocks.disableDirectoryConnection),
+    outcome: helper('DIRECTORY_DISABLE_FAILED', 'Failed to disable connection'),
+  },
+  {
+    owner: 'POST /dingtalk/work-notification/verify',
+    // The uuid check runs before the try: the body must carry a uuid-shaped integrationId for a probe to
+    // reach the clause at all.
+    calls: [{ method: 'post', path: '/dingtalk/work-notification/verify', body: { integrationId: INTEGRATION_UUID, level: 'config' } }],
+    fail: rejectWith(workNotificationVerifyMocks.verifyDingTalkWorkNotificationIntegration),
+    outcome: {
+      kind: 'config400',
+      code: 'DINGTALK_WORK_NOTIFICATION_VERIFY_FAILED',
+      fallback: 'Failed to verify DingTalk work notification integration',
+      typed: [configTyped('level must be one of config, token, send'), configTyped('recipientUserId is required for level send'), encryptionMaterialTyped],
     },
   },
   {
@@ -261,6 +328,12 @@ const CATCH_SITES: Site[] = [
     calls: [{ method: 'put', path: '/integrations/:integrationId', params: INTEGRATION, body: {} }],
     fail: rejectWith(syncMocks.updateDirectoryIntegration),
     outcome: helper('DIRECTORY_UPDATE_FAILED', 'Failed to update directory integration'),
+  },
+  {
+    owner: 'PUT /integrations/:integrationId/identity',
+    calls: [{ method: 'put', path: '/integrations/:integrationId/identity', params: INTEGRATION, body: {} }],
+    fail: rejectWith(syncMocks.updateDirectoryIntegrationIdentity),
+    outcome: helper('DIRECTORY_IDENTITY_UPDATE_FAILED', 'Failed to save directory identity metadata'),
   },
   {
     owner: 'GET /integrations/:integrationId/approval-card-config',
@@ -341,6 +414,18 @@ const CATCH_SITES: Site[] = [
     calls: [{ method: 'get', path: '/integrations/:integrationId/runs/:runId', params: { ...INTEGRATION, runId: RUN_ID } }],
     fail: rejectWith(syncMocks.getDirectorySyncRun),
     outcome: helper('DIRECTORY_RUN_FAILED', 'Failed to load sync run'),
+  },
+  {
+    owner: 'GET /integrations/:integrationId/runs/:runId/ownership-conflicts',
+    calls: [{ method: 'get', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts', params: { ...INTEGRATION, runId: RUN_ID } }],
+    fail: rejectWith(ownerReviewMocks.listDirectoryAccountOwnerConflicts),
+    outcome: helper('DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to load directory ownership conflicts'),
+  },
+  {
+    owner: 'POST /integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain',
+    calls: [{ method: 'post', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', params: { ...INTEGRATION, ...ACCOUNT, runId: RUN_ID } }],
+    fail: rejectWith(ownerReviewMocks.retainDirectoryAccountOwner),
+    outcome: helper('DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to retain directory account ownership'),
   },
   {
     owner: 'GET /integrations/:integrationId/schedule',
@@ -641,9 +726,10 @@ function collectStrings(value: unknown, out: string[] = []): string[] {
 const loggedTexts = (): string => collectStrings(warnSpy.mock.calls).join('\n')
 
 beforeEach(() => {
-  for (const group of [syncMocks, alertDeliveryMocks, workNotificationMocks, approvalCardMocks, evidenceMocks, schedulerMocks, auditMocks]) {
+  for (const group of [ownerReviewMocks, connectionMocks, syncMocks, webLoginMocks, alertDeliveryMocks, workNotificationMocks, workNotificationVerifyMocks, approvalCardMocks, evidenceMocks, schedulerMocks, auditMocks]) {
     for (const fn of Object.values(group)) fn.mockReset()
   }
+  workNotificationVerifyMocks.buildDingTalkWorkNotificationVerifyAuditMeta.mockReturnValue({})
   evidenceMocks.readDeprovisionRuntimeFlags.mockReturnValue({})
   auditMocks.auditLog.mockResolvedValue(undefined)
   // Silences the route's warn logs and lets a probe check that the caught text reached the log.
@@ -691,7 +777,7 @@ describe('routes/admin-directory.ts — every catch clause is enumerated (#6163 
     expect(clauses.filter((c) => !c.binding).map((c) => c.owner)).toEqual(BARE_CATCH_SITES.map((s) => s.owner))
     // The plain-text count, so a clause the AST walk could misread still has to be listed.
     expect(ROUTE_SOURCE.split('catch (').length - 1).toBe(CATCH_SITES.length)
-    expect(CATCH_SITES.length).toBe(35)
+    expect(CATCH_SITES.length).toBe(42)
   })
 
   it('every sendDirectoryFailure call in the route is a helper site of the table, with its code and literal fallback', () => {
@@ -703,10 +789,11 @@ describe('routes/admin-directory.ts — every catch clause is enumerated (#6163 
     expect(calls).toEqual(listed)
   })
 
-  it('R-41: the five literal-400 sites that used to echo are the config sites, and no body reads a caught text any more', () => {
+  it('R-41: the five literal-400 sites that used to echo, plus the verification route, are the config sites, and no body reads a caught text any more', () => {
     expect(CONFIG_400_SITES.map((s) => s.outcome.kind === 'config400' && s.outcome.code)).toEqual([
       'DINGTALK_WORK_NOTIFICATION_TEST_FAILED',
       'DINGTALK_WORK_NOTIFICATION_SAVE_FAILED',
+      'DINGTALK_WORK_NOTIFICATION_VERIFY_FAILED',
       'APPROVAL_CARD_SECRET_GENERATE_FAILED',
       'APPROVAL_CARD_CONFIG_SAVE_FAILED',
       'DIRECTORY_TEST_FAILED',
@@ -730,7 +817,7 @@ const EXPECTED_MARKER_PROBES =
   RESPONDING_SITES.filter((s) => s.outcome.kind !== 'config400').reduce((n, s) => n + s.calls.length, 0)
   + NOTHING_COMMITTED.length
   + 1 // the test-send outcome-unknown 502
-  + CONFIG_400_SITES.length * 7 // R-41: untyped, five typed DingTalk shapes and a raw network error at every config site
+  + CONFIG_400_SITES.length * 7 // R-41: untyped, five typed DingTalk shapes and a raw network error at every config site (the verification route included)
 
 describe('an untyped failure at every catch clause answers a fixed 5xx sentence — never the caught text', () => {
   RESPONDING_SITES.forEach((site, index) => {
@@ -994,6 +1081,63 @@ describe('the specific branches in front of sendDirectoryFailure still win', () 
       expect(res.body).toEqual({ ok: false, error: { code, message: sentence, details: undefined } })
     })
   }
+
+  // The pull-source write gate's refusals, typed by their own classes, on the two routes that write an
+  // integration row: a fixed status, code and sentence each, one values-free log line, and no audit row.
+  const gateRefusals: Array<{ label: string; make: () => Error; status: number; code: string; message: string; log: Record<string, unknown> }> = [
+    {
+      label: 'a routing policy is required',
+      make: () => new DirectoryRoutingPolicyRequiredError(),
+      status: 409,
+      code: 'DIRECTORY_ROUTING_POLICY_REQUIRED',
+      message: 'A routing policy is required before another directory source can be added',
+      log: { code: 'DIRECTORY_ROUTING_POLICY_REQUIRED' },
+    },
+    ...['40P01', '55P03', '57014'].map((sqlState) => ({
+      label: `the gate transaction ended with ${sqlState}`,
+      make: () => new DirectoryRoutingGateBusyError(sqlState),
+      status: 503,
+      code: 'DIRECTORY_ROUTING_GATE_BUSY',
+      message: 'The directory source check is busy with a concurrent change; nothing was changed. Retry.',
+      log: { code: 'DIRECTORY_ROUTING_GATE_BUSY', sqlState },
+    })),
+    {
+      label: 'the source count could not be read',
+      make: () => new DirectoryRoutingGateUnavailableError(),
+      status: 503,
+      code: 'DIRECTORY_ROUTING_GATE_UNAVAILABLE',
+      message: 'The directory source check could not be completed; nothing was changed. Retry.',
+      log: { code: 'DIRECTORY_ROUTING_GATE_UNAVAILABLE' },
+    },
+  ]
+  for (const { call, fn } of corpCalls) {
+    const context = call.params ? { actorId: 'admin-1', integrationId: call.params.integrationId } : { actorId: 'admin-1' }
+    for (const refusal of gateRefusals) {
+      it(`${describeCall(call)}: ${refusal.label} → ${refusal.status} ${refusal.code} with the fixed sentence, logged values-free, not audited`, async () => {
+        fn.mockRejectedValue(refusal.make())
+        const res = await invoke(call)
+        expect(res.statusCode).toBe(refusal.status)
+        expect(res.body).toEqual({ ok: false, error: { code: refusal.code, message: refusal.message, details: undefined } })
+        expect(warnSpy.mock.calls.map((args) => args[1])).toEqual([{ ...refusal.log, ...context }])
+        expect(auditMocks.auditLog).not.toHaveBeenCalled()
+        expect(schedulerMocks.refreshDirectoryIntegrationSchedule).not.toHaveBeenCalled()
+      })
+    }
+    it(`${describeCall(call)}: the operator is handed to the service for its audit row`, async () => {
+      fn.mockResolvedValue({ id: INTEGRATION.integrationId })
+      const res = await invoke(call)
+      expect(res.statusCode).toBe(200)
+      expect(fn.mock.calls[0].at(-1)).toEqual({ actorId: 'admin-1' })
+    })
+    it(`${describeCall(call)}: an unreadable count that is not the gate's own error stays the fixed 500, and the same sentence untyped does too`, async () => {
+      for (const error of [new PullSourceCountUnavailableError('org-secret-1'), new Error('A routing policy is required before another directory source can be added')]) {
+        fn.mockRejectedValue(error)
+        const res = await invoke(call)
+        expect(res.statusCode).toBe(500)
+        expect(bodyAndHeaders(res)).not.toContain('org-secret-1')
+      }
+    })
+  }
 })
 
 // ── deprovision coded refusals: same mapping, literal statuses ──────────────────────────────────────
@@ -1050,5 +1194,32 @@ describe('non-vacuity', () => {
   it('the marker probes ran, one per responding call plus the 502 and the nothing-committed batches', () => {
     expect(markerProbesRun).toBeGreaterThan(0)
     expect(markerProbesRun).toBe(EXPECTED_MARKER_PROBES)
+  })
+})
+
+
+describe('connection disable API results', () => {
+  it('returns exact counts on a read-only preview', async () => {
+    connectionMocks.previewDirectoryConnectionDisable.mockResolvedValue({ integrationCount: 2, disabledCount: 0 })
+    const res = await invoke({ method: 'get', path: '/integrations/:integrationId/disable-preview', params: INTEGRATION, query: { scope: 'enterprise' } })
+    expect(res.body).toEqual({ ok: true, data: { integrationCount: 2, disabledCount: 0 } })
+    expect(connectionMocks.disableDirectoryConnection).not.toHaveBeenCalled()
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
+  })
+  it('refreshes only committed target schedules and emits a counts-only audit', async () => {
+    connectionMocks.disableDirectoryConnection.mockResolvedValue({ integrationIds: [INTEGRATION.integrationId], disabled: true })
+    const res = await invoke({ method: 'post', path: '/integrations/:integrationId/disable', params: INTEGRATION, body: { scope: 'enterprise' } })
+    expect(res.body).toEqual({ ok: true, data: { integrationIds: [INTEGRATION.integrationId], disabled: true } })
+    expect(schedulerMocks.refreshDirectoryIntegrationSchedule).toHaveBeenCalledWith(INTEGRATION.integrationId)
+    expect(auditMocks.auditLog.mock.calls[0][0].meta).toEqual({ scope: 'enterprise', integrationCount: 1 })
+  })
+  it.each([400, 404, 409])('maps a connection refusal to %s with a fixed code', async (status) => {
+    const code = status === 400 ? 'DIRECTORY_DISABLE_SCOPE_INVALID' : status === 404 ? 'DIRECTORY_CONNECTION_NOT_FOUND' : 'DIRECTORY_CONNECTION_BUSY'
+    connectionMocks.disableDirectoryConnection.mockRejectedValue(new DirectoryConnectionError(code, status))
+    const res = await invoke({ method: 'post', path: '/integrations/:integrationId/disable', params: INTEGRATION, body: { scope: 'integration' } })
+    expect(res.statusCode).toBe(status)
+    expect(res.body.error.code).toBe(code)
+    expect(schedulerMocks.refreshDirectoryIntegrationSchedule).not.toHaveBeenCalled()
+    expect(auditMocks.auditLog).not.toHaveBeenCalled()
   })
 })

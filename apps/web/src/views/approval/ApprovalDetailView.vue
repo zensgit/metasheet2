@@ -1220,6 +1220,7 @@ import {
 import { fetchApprovalAttachmentBlob } from '../../approvals/attachmentDownload'
 import { phrasesForAction, recentPhrases, rememberPhrase } from '../../approvals/quickPhrases'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
+import { formatApprovalInstant } from '../../approvals/instantDisplay'
 import { buildUpcomingNodes, type UpcomingApprovalNode } from '../../approvals/upcomingNodes'
 import {
   addSignModeHint,
@@ -1575,6 +1576,15 @@ const detailTables = computed<Record<string, DetailDisplayTable>>(() => {
 // `buildDisplayFields` for the full contract. `detail` fields are excluded; they render via
 // `detailTables` above. Attachment fields are included ONLY while the pipeline flag is OFF
 // (legacy string/object values); flag ON excludes them so the refs block owns rendering.
+// Attendance-sourced instances carry no template schema; their snapshot's requested punch times are
+// UTC ISO strings (plugin-attendance `buildAttendanceApprovalInstancePayload`). Name exactly those
+// two keys so they render as zone-labelled local times instead of the raw `...Z` text, mirroring the
+// approval center's own attendance detection (`isAttendanceApproval` in ApprovalCenterView.vue).
+const ATTENDANCE_SNAPSHOT_INSTANT_KEYS = ['requestedInAt', 'requestedOutAt'] as const
+const isAttendanceSourcedApproval = computed(() =>
+  approval.value?.workflowKey === 'attendance.request'
+  || approval.value?.formSnapshot?.attendanceRequestId !== undefined,
+)
 const displayFields = computed<DisplayField[]>(() =>
   buildDisplayFields(approval.value?.formSchema ?? null, approval.value?.formSnapshot ?? null, {
     attachmentPipelineEnabled: attachmentPipelineEnabled.value,
@@ -1582,6 +1592,7 @@ const displayFields = computed<DisplayField[]>(() =>
     // Test report 2026-10-08 T4b: `user` (人员) values render the directory-resolved name (ensured
     // by the form-user watch below), never the stored id.
     resolveUserName: getResolvedUserName,
+    schemaLessInstantKeys: isAttendanceSourcedApproval.value ? ATTENDANCE_SNAPSHOT_INSTANT_KEYS : undefined,
   }),
 )
 
@@ -2511,7 +2522,8 @@ function nodeLabel(nodeKey: string): string {
 
 function formatDate(dateStr: string) {
   if (!dateStr) return '-'
-  return new Date(dateStr).toLocaleString(isZh.value ? 'zh-CN' : 'en-US')
+  // Shared approval-time formatter: same text as before plus the zone it is shown in.
+  return formatApprovalInstant(dateStr, isZh.value ? 'zh-CN' : 'en-US') ?? dateStr
 }
 
 // P7-R2 candidate #1 fix (values-free doctrine, confirmed member-facing raw-JSON exposure):

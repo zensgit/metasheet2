@@ -20,6 +20,7 @@ const path = require('node:path')
 
 const LIB = path.join(__dirname, '..', '..', 'lib')
 const refreshKit = require('./stock-preparation-refresh-store-kit.cjs')
+const { emptyIntentFor } = refreshKit
 const { createStockPreparationContinuationStore, REFRESH_STORE_TABLES } = require(path.join(LIB, 'stock-preparation-continuation-store.cjs'))
 const { createStockPreparationRefreshGovernance } = require(path.join(LIB, 'stock-preparation-refresh-governance.cjs'))
 const { createStockPreparationProjectTargetStore } = require(path.join(LIB, 'stock-preparation-project-target-store.cjs'))
@@ -175,6 +176,12 @@ function createRefreshGovernanceEnv(options = {}) {
   const packInstallStore = options.packInstallStore === undefined ? createPackInstallStoreFake() : options.packInstallStore
   const sourceBindingStore = options.sourceBindingStore === undefined ? null : options.sourceBindingStore
   const bump = refreshKit.createFakeBumpWithin()
+  // Step 5 PR-8: the audit row a reconciliation appends when it invalidates a confirmed change plan — recorded here
+  // (with the handle it rode, so a suite can assert it is the reconciliation's own transaction handle).
+  const invalidationAudits = []
+  async function recordInvalidationAudit(trx, event) {
+    invalidationAudits.push({ trx, event: refreshKit.clone(event) })
+  }
 
   function handleFor(tenantId = DEFAULT_TENANT, overrides = {}) {
     const pick = (name, fallback) => (Object.prototype.hasOwnProperty.call(overrides, name) ? overrides[name] : fallback)
@@ -187,6 +194,7 @@ function createRefreshGovernanceEnv(options = {}) {
       projectId: pick('projectId', `${tenantId}:integration-core`),
       defaultObjectId: STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.objectId,
       extFieldMapping: pick('extFieldMapping', options.extFieldMapping || null),
+      auditWithin: pick('auditWithin', recordInvalidationAudit),
     })
   }
 
@@ -213,6 +221,7 @@ function createRefreshGovernanceEnv(options = {}) {
     packInstallStore,
     sourceBindingStore,
     bump,
+    invalidationAudits,
     lock: currentLock,
     handleFor,
     chunkGateFor,
@@ -245,7 +254,7 @@ function createRefreshGovernanceEnv(options = {}) {
       if (!row) throw new Error('wiring: the candidate hold was not persisted')
       return store.confirmContinuation({
         ...scope, holdId: row.id, echo: refreshKit.echoOf(hold), basis: { kind: 'puller_confirmed_same_demand' }, confirmedBy, sourceIdentity,
-      }, { bumpWithin: bump.bumpWithin })
+      }, { bumpWithin: bump.bumpWithin, pilotWithin: refreshKit.seedPilotWithin })
     },
     // R-6's corrected recipe: confirm -> reconcile a reconfirm hold WITH a status-reason verdict -> escalate.
     async seedEscalatedContinuation(input, hold, { sourceIdentity, verdict = 'source_scope_changed' } = {}) {
@@ -267,8 +276,9 @@ function createRefreshGovernanceEnv(options = {}) {
         plannedCounts: { add: 0, update: 0, inactive: 0 },
         refreshBinding,
         startedBy: 'u_rgw_puller',
+        intent: emptyIntentFor('plan_rgw_dead'),
       })
-      if (status !== 'running') await store.finishExecution({ ...scope, executionId: execution.id, status, written: 0, attemptedWrites: 0 })
+      if (status !== 'running') await store.finishExecution({ ...scope, executionId: execution.id, status, written: 0, attemptedWrites: status === 'succeeded' ? 0 : 1 })
       return execution
     },
   }

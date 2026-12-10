@@ -3120,20 +3120,23 @@ async function syncAttendanceReportRecords(context, db, orgId, logger, params) {
     : Object.fromEntries(logicalIds.map(id => [id, id]))
   const physical = logicalId => fieldIds?.[logicalId] || logicalId
 
-  const rows = await db.query(
-    `SELECT ar.id AS canonical_record_id, ar.user_id, ar.org_id, ar.work_date, ar.timezone, ar.first_in_at, ar.last_out_at,
+  const approvedMap = await loadApprovedMinutesRange(db, orgId, userId, from, to, { occurrenceDates: true })
+  const reportSource = attendanceReportReadSource(approvedMap, 5)
+  const reportRows = await db.query(
+    `SELECT ar.id AS canonical_record_id, ar.user_id, ar.org_id, ar.work_date, ${reportSource.date} AS report_work_date,
+            ar.timezone, ar.first_in_at, ar.last_out_at,
             ar.work_minutes, ar.late_minutes, ar.early_leave_minutes, ar.status, ar.is_workday,
             ar.meta, u.name AS user_name, u.username AS username,
             u.employee_no AS employee_no, u.department AS department,
             u.position AS position, u.hire_date AS hire_date
-     FROM attendance_current_records ar
-     LEFT JOIN users u ON u.id = ar.user_id
-     WHERE ar.user_id = $1 AND ar.org_id = $2 AND ar.work_date BETWEEN $3 AND $4
-     ORDER BY ar.work_date DESC
+     ${reportSource.from}
+     LEFT JOIN users u ON u.id = $1
+     ${reportSource.where}
+     ORDER BY ${reportSource.date} DESC
      LIMIT 5000`,
-    [userId, orgId, from, to]
+    [userId, orgId, from, to, ...reportSource.extraParams]
   )
-  const approvedMap = await loadApprovedMinutesRange(db, orgId, userId, from, to)
+  const rows = reportRows.map(row => materializeAttendanceReportReadRow(row, orgId, userId))
 
   const result = { ...empty, synced: rows.length }
   const syncedAt = new Date().toISOString()
@@ -3179,6 +3182,20 @@ async function syncAttendanceReportRecords(context, db, orgId, logger, params) {
         overtimeSegmentation: buildAttendanceRecordOvertimeSegmentationFingerprintInput(enrichedRow),
       })
 
+      const updateProjectionAnchor = async projectionRecordId => {
+        if (!anchorAuthority) return
+        if (row.overtime_only) {
+          // The projection has no canonical attendance record to clean or edit.
+          await anchorAuthority.withhold([projectionRecordId])
+          return
+        }
+        await anchorAuthority.refresh({
+          projectionRecordId,
+          canonicalRecordId: row.canonical_record_id,
+          sourceFingerprint,
+        })
+      }
+
       const data = {}
       for (const [logicalId, value] of Object.entries(logical)) {
         data[physical(logicalId)] = value
@@ -3194,13 +3211,7 @@ async function syncAttendanceReportRecords(context, db, orgId, logger, params) {
       })
       if (!Array.isArray(existing) || existing.length === 0) {
         const created = await records.createRecord({ sheetId: ensured.sheetId, data })
-        if (anchorAuthority) {
-          await anchorAuthority.refresh({
-            projectionRecordId: created?.id,
-            canonicalRecordId: row.canonical_record_id,
-            sourceFingerprint,
-          })
-        }
+        await updateProjectionAnchor(created?.id)
         result.created += 1
         continue
       }
@@ -3222,13 +3233,7 @@ async function syncAttendanceReportRecords(context, db, orgId, logger, params) {
         fingerprintsMatch: existingSource === sourceFingerprint && existingField === fieldFingerprint,
       })
       if (plan.action === 'skip') {
-        if (anchorAuthority && !duplicateRowKey) {
-          await anchorAuthority.refresh({
-            projectionRecordId: target?.id,
-            canonicalRecordId: row.canonical_record_id,
-            sourceFingerprint,
-          })
-        }
+        await updateProjectionAnchor(target?.id)
         result.skipped += 1
         continue
       }
@@ -3242,13 +3247,7 @@ async function syncAttendanceReportRecords(context, db, orgId, logger, params) {
           changes: plan.changes,
           expectedVersion: target.version,
         })
-        if (anchorAuthority && !duplicateRowKey) {
-          await anchorAuthority.refresh({
-            projectionRecordId: patched?.id,
-            canonicalRecordId: row.canonical_record_id,
-            sourceFingerprint,
-          })
-        }
+        await updateProjectionAnchor(patched?.id)
       } catch (error) {
         if (error?.code !== 'VERSION_CONFLICT') throw error
         result.conflicts += 1
@@ -4461,8 +4460,11 @@ async function syncAttendanceReportPeriodSummary(context, db, orgId, logger, par
   const result = { ...empty, synced: 1 }
   const syncedAt = new Date().toISOString()
   try {
-    const summary = await loadAttendanceSummary(db, orgId, userId, period.from, period.to)
-    const approvedMap = await loadApprovedMinutesRange(db, orgId, userId, period.from, period.to)
+    // Match the corresponding read surface: personal date-range reporting uses
+    // occurrence dates; payroll-cycle reports keep their settlement basis.
+    const attribution = { occurrenceDates: period.periodType === 'date_range' }
+    const summary = await loadAttendanceSummary(db, orgId, userId, period.from, period.to, attribution)
+    const approvedMap = await loadApprovedMinutesRange(db, orgId, userId, period.from, period.to, attribution)
     const reportSubtypeMinutes = buildAttendancePeriodSummarySubtypeTotals(approvedMap)
     const summaryWithSubtype = {
       ...summary,
@@ -5232,7 +5234,8 @@ function getAttendanceRecordReportFieldValue(row, fieldCode) {
   const timezone = row?.timezone
   const workDate = normalizeDateOnly(row?.work_date) ?? String(row?.work_date ?? '').slice(0, 10)
   const status = String(row?.status ?? '')
-  const isWorkday = row?.is_workday !== false
+  const overtimeOnly = row?.overtime_only === true
+  const isWorkday = !overtimeOnly && row?.is_workday !== false
   const workMinutes = Number(row?.work_minutes ?? 0)
   const lateMinutes = Number(row?.late_minutes ?? 0)
   const earlyLeaveMinutes = Number(row?.early_leave_minutes ?? 0)
@@ -5250,7 +5253,7 @@ function getAttendanceRecordReportFieldValue(row, fieldCode) {
     case 'timezone':
       return row?.timezone ?? null
     case 'timezone_source':
-      return row?.timezone_source ?? 'legacy_record'
+      return overtimeOnly ? null : row?.timezone_source ?? 'legacy_record'
     case 'first_in_at':
     case 'last_out_at': {
       const value = row?.[fieldCode]
@@ -5339,7 +5342,7 @@ function getAttendanceRecordReportFieldValue(row, fieldCode) {
     case 'attendance_days':
       return isWorkday && !['absent', 'off'].includes(status) ? 1 : 0
     case 'rest_days':
-      return isWorkday ? 0 : 1
+      return isWorkday || overtimeOnly ? 0 : 1
     case 'work_duration':
       return workMinutes
     case 'business_trip_duration':
@@ -7036,7 +7039,7 @@ function parseImportedDateTime(value, workDate, timeZone) {
   return parseDateInput(text)
 }
 
-function parseImportedPunchDateTime(value, workDate, rule) {
+function parseImportedPunchDateTime(value, workDate, rule, { isFirstIn, firstInAt } = {}) {
   const timezone = rule?.timezone
   const workStartTime = normalizeTimeString(rule?.workStartTime ?? rule?.work_start_time)
   const workEndTime = normalizeTimeString(rule?.workEndTime ?? rule?.work_end_time)
@@ -7058,14 +7061,24 @@ function parseImportedPunchDateTime(value, workDate, rule) {
   const timeMatch = text.match(/\d{1,2}:\d{2}(?::\d{2})?/)
   const clockTime = normalizeTimeString(timeMatch?.[0])
   if (!clockTime || clockTime >= workStartTime) return parsed
+  // A first punch in the gap between the morning end and evening start is
+  // an early arrival on D, not an almost-24h late arrival on D+1. Keep
+  // post-midnight arrivals inside the shift, and the existing checkout rollover.
+  if (clockTime > workEndTime && (isFirstIn ||
+      (firstInAt && parsed >= firstInAt && toWorkDate(firstInAt, timezone) === workDate))) {
+    // A checkout that already follows an early arrival before start is on D
+    // too; rolling it would turn a short same-evening interval into >24 hours.
+    return parsed
+  }
   const nextDate = addDaysToDateKey(workDate, 1)
   return nextDate ? buildZonedDate(nextDate, timeMatch[0], timezone) : parsed
 }
 
 function parseImportedPunchDateTimes({ firstInValue, lastOutValue, workDate, rule }) {
+  const firstInAt = parseImportedPunchDateTime(firstInValue, workDate, rule, { isFirstIn: true })
   return {
-    firstInAt: parseImportedPunchDateTime(firstInValue, workDate, rule),
-    lastOutAt: parseImportedPunchDateTime(lastOutValue, workDate, rule),
+    firstInAt,
+    lastOutAt: parseImportedPunchDateTime(lastOutValue, workDate, rule, { firstInAt }),
   }
 }
 
@@ -8676,18 +8689,22 @@ function mapShiftRow(row) {
 // (HttpError, resolveShiftTiming, mapShiftRow, ...) are module-scope definitions that
 // must exist before first use; routes only call this at request time.
 let attendanceShiftService = null
+// Faults raised while the timezone source is being locked, scanned or verified answer as a
+// mapped refusal: policy errors keep their status, anything else is 503 source unavailable.
+async function guardAttendanceTimezoneSourceFault(work) {
+  try { return await work() }
+  catch (error) {
+    if (error instanceof HttpError) throw error
+    if (error instanceof AttendanceTimezonePolicyError) throw new HttpError(error.status,error.code,error.code)
+    throw new HttpError(503,'ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE','ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE')
+  }
+}
+
 async function prepareAttendanceTimezoneSourceChange(trx,input) {
   if (!attendanceTimezoneRuntime) {
     throw new HttpError(503,'ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE','ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE')
   }
-  async function guard(work) {
-    try { return await work() }
-    catch (error) {
-      if (error instanceof HttpError) throw error
-      if (error instanceof AttendanceTimezonePolicyError) throw new HttpError(error.status,error.code,error.code)
-      throw new HttpError(503,'ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE','ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE')
-    }
-  }
+  const guard = guardAttendanceTimezoneSourceFault
   const verify = await guard(() => attendanceTimezoneRuntime.prepareSourceChange(trx,input))
   return async () => guard(verify)
 }
@@ -8702,7 +8719,19 @@ async function assertAttendanceTimezoneManage(trx,{orgId,actorId}) {
 }
 
 async function withAttendanceTimezoneSourceChange(trx,input,work) {
+  if (input.actorId) {
+    // Take the organization policy prefix first, then read the actor's authority without
+    // holding membership rows across the source scan. The scan below retakes the same prefix.
+    // A fault while waiting for the prefix is mapped the same way as a fault inside the scan.
+    await guardAttendanceTimezoneSourceFault(() =>
+      lockAttendanceTimezoneOrg((sql,values) => trx.query(sql,values),input.orgId))
+    const allowed = await authorizeAttendanceTimezoneManage({
+      orgId:input.orgId,actorId:input.actorId,query:async (sql,values) => ({rows:await trx.query(sql,values)}),
+    })
+    if (!allowed) throw new HttpError(403,'ATTENDANCE_TIMEZONE_FORBIDDEN','ATTENDANCE_TIMEZONE_FORBIDDEN')
+  }
   const verify = await prepareAttendanceTimezoneSourceChange(trx,input)
+  // Recheck authority and lock membership here, just before the write.
   if (input.actorId) await assertAttendanceTimezoneManage(trx,input)
   const result = await work()
   await verify()
@@ -13664,7 +13693,7 @@ async function snapshotCycleSettlementOnClose(trx, cycle) {
   }
 }
 
-async function loadAttendanceSummary(db, orgId, userId, from, to) {
+async function loadAttendanceSummary(db, orgId, userId, from, to, attribution) {
   const countedDaySql = buildAttendanceSummaryCountedDaySql()
   const rows = await db.query(
     `SELECT
@@ -13685,39 +13714,13 @@ async function loadAttendanceSummary(db, orgId, userId, from, to) {
     [userId, orgId, from, to]
   )
 
-  const requestRows = await db.query(
-    `SELECT request_type,
-            COALESCE(SUM(CASE WHEN (metadata->>'minutes') ~ '^[0-9]+' THEN (metadata->>'minutes')::int ELSE 0 END), 0)::int AS total_minutes
-     FROM attendance_requests
-     WHERE user_id = $1
-       AND org_id = $2
-       AND work_date BETWEEN $3 AND $4
-       AND status = 'approved'
-       AND request_type IN ('leave', 'overtime')
-     GROUP BY request_type`,
-    [userId, orgId, from, to]
-  )
-
-  const leaveMinutes = Number(requestRows.find(row => row.request_type === 'leave')?.total_minutes ?? 0)
-  const overtimeMinutes = Number(requestRows.find(row => row.request_type === 'overtime')?.total_minutes ?? 0)
-  const overtimeSegmentation = createApprovedMinutesEntry()
-  if (requestRows.some(row => row.request_type === 'overtime')) {
-    const overtimeSegmentationRows = await db.query(
-      `SELECT metadata
-       FROM attendance_requests
-       WHERE user_id = $1
-         AND org_id = $2
-         AND work_date BETWEEN $3 AND $4
-         AND status = 'approved'
-         AND request_type = 'overtime'
-         AND metadata ? 'overtimeSegmentation'`,
-      [userId, orgId, from, to]
-    )
-    for (const row of overtimeSegmentationRows) {
-      applyOvertimeSegmentationSnapshotToApprovedEntry(
-        overtimeSegmentation,
-        readOvertimeSegmentationSnapshot(row.metadata),
-      )
+  const approvedByDate = await loadApprovedReportDays(db, orgId, userId, from, to, attribution)
+  const approved = createApprovedMinutesEntry()
+  for (const day of approvedByDate.values()) {
+    approved.leaveMinutes += day.leaveMinutes
+    approved.overtimeMinutes += day.overtimeMinutes
+    if (day.hasOvertimeSegmentation) {
+      applyOvertimeSegmentationSnapshotToApprovedEntry(approved, { ...day, version: day.overtimeSegmentationVersion })
     }
   }
 
@@ -13735,13 +13738,13 @@ async function loadAttendanceSummary(db, orgId, userId, from, to) {
     absent_days: Number(row.absent_days ?? 0),
     adjusted_days: Number(row.adjusted_days ?? 0),
     off_days: Number(row.off_days ?? 0),
-    leave_minutes: leaveMinutes,
-    overtime_minutes: overtimeMinutes,
-    workday_overtime_minutes: overtimeSegmentation.workdayOvertimeMinutes,
-    restday_overtime_minutes: overtimeSegmentation.restdayOvertimeMinutes,
-    holiday_overtime_minutes: overtimeSegmentation.holidayOvertimeMinutes,
-    comp_time_grant_minutes: overtimeSegmentation.compTimeGrantMinutes,
-    overtime_segmentation_version: overtimeSegmentation.overtimeSegmentationVersion,
+    leave_minutes: approved.leaveMinutes,
+    overtime_minutes: approved.overtimeMinutes,
+    workday_overtime_minutes: approved.workdayOvertimeMinutes,
+    restday_overtime_minutes: approved.restdayOvertimeMinutes,
+    holiday_overtime_minutes: approved.holidayOvertimeMinutes,
+    comp_time_grant_minutes: approved.compTimeGrantMinutes,
+    overtime_segmentation_version: approved.overtimeSegmentationVersion,
   }
 }
 
@@ -15985,6 +15988,64 @@ function getPunchShiftWindow(context, workDate, fallbackTimezone) {
   const endAt = buildZonedDate(endDate, workEndTime, timezone)
   if (!startAt || !endAt || endAt.getTime() <= startAt.getTime()) return null
   return { startAt, endAt, timezone, isOvernight }
+}
+
+// A what-if preview may have only a simulated rule (no published shift or open
+// record). Use the same rotation > assignment > rule precedence as resolveWorkContext.
+function createRulePreviewDateResolver(db, orgId, defaultRule) {
+  const byUser = new Map()
+  async function profileFor(userId, date) {
+    if (!byUser.has(userId)) byUser.set(userId, new Map())
+    const dates = byUser.get(userId)
+    if (!dates.has(date)) {
+      const rotation = await loadRotationAssignment(db, orgId, userId, date)
+      const assignment = rotation ? null : await loadShiftAssignment(db, orgId, userId, date)
+      const published = rotation
+        ? { source: 'rotation', rule: rotation.shift, assignmentId: rotation.assignment.id, rotationRuleId: rotation.rotation.id }
+        : assignment ? { source: 'shift', rule: assignment.shift, assignmentId: assignment.assignment.id } : null
+      const rule = published?.rule ?? defaultRule
+      dates.set(date, { published, timezone: rule.timezone, window: getPunchShiftWindow({ rule }, date, defaultRule.timezone) })
+    }
+    return dates.get(date)
+  }
+  return {
+    async infer(userId, occurred, eventType) {
+      const utcDate = occurred.toISOString().slice(0, 10)
+      const matchingWindows = []
+      const localDates = []
+      let afterNight = false
+      // The local calendar day can be UTC ±1 and an overnight shift can
+      // start one day before that. Inspect profiles only, not payroll metrics
+      // or segment gates for irrelevant neighboring dates.
+      for (const offset of [-2, -1, 0, 1]) {
+        const date = addDaysToDateKey(utcDate, offset)
+        const profile = await profileFor(userId, date)
+        const localDate = toWorkDate(occurred, profile.timezone)
+        const window = profile.window
+        if (localDate === date) localDates.push({ date, ...profile })
+        if (localDate !== date && !(window?.isOvernight && addDaysToDateKey(date, 1) === localDate)) continue
+        if (window && occurred >= window.startAt && occurred <= window.endAt) matchingWindows.push(date)
+        else if (window?.isOvernight && date < localDate && occurred > window.endAt) afterNight = true
+      }
+      if (matchingWindows.length) return matchingWindows.length === 1 ? matchingWindows[0] : null
+
+      // An off-window early arrival still belongs to its local working date.
+      // Prefer a published local calendar over the fallback rule; ask for an
+      // explicit date if competing profiles or a late night checkout are viable.
+      const published = localDates.filter(candidate => candidate.published)
+      const candidates = published.length ? published : localDates
+      if (candidates.length !== 1) return null
+      const [candidate] = candidates
+      if (eventType === 'check_out' && afterNight && candidate.window && occurred < candidate.window.startAt) return null
+      return candidate.date
+    },
+    async contextFor(userId, workDate) {
+      const cached = byUser.get(userId)?.get(workDate)
+      // The selected date still takes the ordinary calculation/segment gates.
+      return resolveWorkContext({ db, orgId, userId, workDate, defaultRule,
+        publishedProfile: cached?.published, publishedSourcesAbsent: cached?.published === null })
+    },
+  }
 }
 
 function isPunchWithinShiftWindow(occurredAt, context, workDate, fallbackTimezone) {
@@ -20669,87 +20730,128 @@ async function loadApprovedMinutes(db, orgId, userId, workDate) {
   return { leaveMinutes, overtimeMinutes }
 }
 
-async function loadApprovedMinutesRange(db, orgId, userId, fromDate, toDate) {
-  const rows = await db.query(
-    `SELECT work_date,
-            request_type,
-            COALESCE(SUM(CASE WHEN (metadata->>'minutes') ~ '^[0-9]+' THEN (metadata->>'minutes')::int ELSE 0 END), 0)::int AS total_minutes
-     FROM attendance_requests
-     WHERE user_id = $1
-       AND org_id = $2
-       AND work_date BETWEEN $3 AND $4
-       AND status = 'approved'
-       AND request_type IN ('leave', 'overtime')
-     GROUP BY work_date, request_type
-     ORDER BY work_date`,
-    [userId, orgId, fromDate, toDate]
-  )
+// Report from the APPROVED snapshot, not today's calendar, the server timezone or a
+// fresh application of the overtime rule. v1 only accepts workDate -> next local date.
+// Older snapshots without a usable partition keep their original work-date attribution.
+function getApprovedOvertimeReportParts(workDate, minutes, snapshot) {
+  const projection = readOvertimeSegmentationSnapshot({ overtimeSegmentation: snapshot })
+  const parts = snapshot?.perDate
+  if (projection && snapshot.crossesMidnight === true && Array.isArray(parts) && parts.length === 2
+    && snapshot.workDate === workDate && parts[0]?.date === workDate && parts[1]?.date === addDaysToDateKey(workDate, 1)
+    && parts.every(part => OVERTIME_DAY_TYPES.has(part.dayType) && Number.isSafeInteger(part.minutes) && part.minutes >= 0)
+    && parts[0].minutes + parts[1].minutes === snapshot.totalMinutes
+    && projection.compTimeGrantMinutes === snapshot.totalMinutes) {
+    return parts.map(({ date, minutes: portion, dayType }) => ({
+      date, minutes: portion,
+      projection: {
+        version: projection.version,
+        workdayOvertimeMinutes: dayType === 'workday' ? portion : 0,
+        restdayOvertimeMinutes: dayType === 'restday' ? portion : 0,
+        holidayOvertimeMinutes: dayType === 'holiday' ? portion : 0,
+        compTimeGrantMinutes: portion,
+      },
+    }))
+  }
+  return [{ date: workDate, minutes, projection }]
+}
 
+async function loadApprovedReportDays(db, orgId, userId, fromDate, toDate, { occurrenceDates = false, subtypes = {} } = {}) {
+  // Opt in only for attendance reports. Payroll/close snapshots, request
+  // workflows and other existing consumers retain their request-date basis.
+  // One bounded read, including the preceding date only for occurrence-date reports. Do not
+  // gate this on an overtime request STARTING in the selected period.
+  const rows = await db.query(
+    `SELECT work_date::text AS work_date, request_type,
+            CASE WHEN (metadata->>'minutes') ~ '^[0-9]+$' THEN (metadata->>'minutes')::int ELSE 0 END AS total_minutes,
+            CASE WHEN request_type = 'leave' THEN metadata->'leaveType'->>'code'
+                 ELSE metadata->'overtimeRule'->>'id' END AS subtype_key,
+            metadata->'overtimeSegmentation' AS segmentation
+     FROM attendance_requests
+     WHERE user_id = $1 AND org_id = $2 AND status = 'approved'
+       AND request_type IN ('leave', 'overtime')
+       AND work_date BETWEEN ($3::date - $5::int) AND $4::date
+       AND (work_date >= $3::date OR (request_type = 'overtime' AND metadata ? 'overtimeSegmentation'))`,
+    [userId, orgId, fromDate, toDate, occurrenceDates ? 1 : 0],
+  )
   const map = new Map()
   for (const row of rows) {
-    const entry = getApprovedMinutesEntry(map, row.work_date)
-    if (row.request_type === 'leave') {
-      entry.leaveMinutes = Number(row.total_minutes ?? 0)
-    } else if (row.request_type === 'overtime') {
-      entry.overtimeMinutes = Number(row.total_minutes ?? 0)
-    }
-  }
-
-  if (rows.some(row => row.request_type === 'overtime')) {
-    const segmentationRows = await db.query(
-      `SELECT work_date, metadata
-       FROM attendance_requests
-       WHERE user_id = $1
-         AND org_id = $2
-         AND work_date BETWEEN $3 AND $4
-         AND status = 'approved'
-         AND request_type = 'overtime'
-         AND metadata ? 'overtimeSegmentation'
-       ORDER BY work_date`,
-      [userId, orgId, fromDate, toDate],
-    )
-    for (const row of segmentationRows) {
-      applyOvertimeSegmentationSnapshotToApprovedEntry(
-        getApprovedMinutesEntry(map, row.work_date),
-        readOvertimeSegmentationSnapshot(row.metadata),
-      )
-    }
-  }
-
-  const dynamicSubtype = await loadAttendanceReportDynamicSubtypeContext(db, orgId)
-  const leaveMap = dynamicSubtype.leaveTypeCodeToFieldCode || {}
-  const overtimeMap = dynamicSubtype.overtimeRuleIdToFieldCode || {}
-  if (Object.keys(leaveMap).length > 0 || Object.keys(overtimeMap).length > 0) {
-    const subtypeRows = await db.query(
-      `SELECT work_date,
-              request_type,
-              CASE WHEN request_type = 'leave' THEN metadata->'leaveType'->>'code'
-                   WHEN request_type = 'overtime' THEN metadata->'overtimeRule'->>'id'
-              END AS subtype_key,
-              COALESCE(SUM(CASE WHEN (metadata->>'minutes') ~ '^[0-9]+' THEN (metadata->>'minutes')::int ELSE 0 END), 0)::int AS total_minutes
-       FROM attendance_requests
-       WHERE user_id = $1
-         AND org_id = $2
-         AND work_date BETWEEN $3 AND $4
-         AND status = 'approved'
-         AND request_type IN ('leave', 'overtime')
-       GROUP BY work_date, request_type, subtype_key
-       ORDER BY work_date`,
-      [userId, orgId, fromDate, toDate],
-    )
-    for (const row of subtypeRows) {
-      const subtypeKey = row.subtype_key
-      if (!subtypeKey) continue
-      const fieldCode = row.request_type === 'leave'
-        ? leaveMap[subtypeKey]
-        : overtimeMap[subtypeKey]
-      if (!fieldCode) continue
-      const entry = getApprovedMinutesEntry(map, row.work_date)
-      if (!entry.reportSubtypeMinutes) entry.reportSubtypeMinutes = {}
-      entry.reportSubtypeMinutes[fieldCode] = (entry.reportSubtypeMinutes[fieldCode] ?? 0) + Number(row.total_minutes ?? 0)
+    const minutes = Number(row.total_minutes)
+    const isLeave = row.request_type === 'leave'
+    const parts = !isLeave && occurrenceDates
+      ? getApprovedOvertimeReportParts(row.work_date, minutes, row.segmentation)
+      : [{
+          date: row.work_date, minutes,
+          projection: isLeave ? null : readOvertimeSegmentationSnapshot({ overtimeSegmentation: row.segmentation }),
+        }]
+    const subtype = isLeave ? subtypes.leaveTypeCodeToFieldCode?.[row.subtype_key]
+      : subtypes.overtimeRuleIdToFieldCode?.[row.subtype_key]
+    for (const part of parts) {
+      if (occurrenceDates && (part.date < fromDate || part.date > toDate)) continue
+      const entry = getApprovedMinutesEntry(map, part.date)
+      if (isLeave) entry.leaveMinutes += part.minutes
+      else {
+        entry.overtimeMinutes += part.minutes
+        if (occurrenceDates && part.date !== row.work_date && part.minutes > 0) entry.hasCarriedOvertime = true
+        applyOvertimeSegmentationSnapshotToApprovedEntry(entry, part.projection)
+      }
+      if (subtype) entry.reportSubtypeMinutes[subtype] = (entry.reportSubtypeMinutes[subtype] ?? 0) + part.minutes
     }
   }
   return map
+}
+
+async function loadApprovedMinutesRange(db, orgId, userId, fromDate, toDate, attribution) {
+  const subtypes = await loadAttendanceReportDynamicSubtypeContext(db, orgId)
+  return loadApprovedReportDays(db, orgId, userId, fromDate, toDate, { ...attribution, subtypes })
+}
+
+function attendanceReportReadSource(approvedMap, dateParam) {
+  const carryDates = [...approvedMap].filter(([, approved]) => approved.hasCarriedOvertime).map(([date]) => date)
+  if (carryDates.length === 0) {
+    return {
+      from: 'FROM attendance_current_records ar',
+      where: 'WHERE ar.user_id = $1 AND ar.org_id = $2 AND ar.work_date BETWEEN $3 AND $4',
+      date: 'ar.work_date',
+      extraParams: [],
+    }
+  }
+
+  // Include approved carryover dates in the same ordering and pagination as stored rows.
+  return {
+    from: `FROM (SELECT * FROM attendance_current_records
+                 WHERE user_id = $1 AND org_id = $2 AND work_date BETWEEN $3 AND $4) ar
+           FULL JOIN unnest($${dateParam}::date[]) AS carry(work_date) ON carry.work_date = ar.work_date`,
+    where: '',
+    date: 'COALESCE(ar.work_date, carry.work_date)',
+    extraParams: [carryDates],
+  }
+}
+
+function materializeAttendanceReportReadRow(row, orgId, userId) {
+  const { report_work_date: workDate, ...record } = row
+  if (record.work_date != null || workDate == null) return record
+  // A carryover row represents approved minutes only. It has no stored record or timezone.
+  return {
+    id: null,
+    user_name: record.user_name,
+    username: record.username,
+    employee_no: record.employee_no,
+    department: record.department,
+    position: record.position,
+    hire_date: record.hire_date,
+    org_id: orgId,
+    user_id: userId,
+    work_date: workDate,
+    overtime_only: true,
+    timezone: null,
+    first_in_at: null,
+    last_out_at: null,
+    status: '',
+    is_workday: null,
+    work_minutes: 0,
+    late_minutes: 0,
+    early_leave_minutes: 0,
+  }
 }
 
 function buildImportHeavyQueryConfig(sql, params) {
@@ -31516,31 +31618,51 @@ module.exports = {
 		        const { from, to } = dateRange
 
         try {
+          const params = [targetUserId, orgId, from, to]
+          const approvedMap = await loadApprovedMinutesRange(db, orgId, targetUserId, from, to, { occurrenceDates: true })
+          const countSource = attendanceReportReadSource(approvedMap, 5)
           const countRows = await db.query(
-            `SELECT COUNT(*)::int AS total
-             FROM attendance_current_records
-             WHERE user_id = $1 AND org_id = $2 AND work_date BETWEEN $3 AND $4`,
-            [targetUserId, orgId, from, to]
+            `SELECT COUNT(*)::int AS total ${countSource.from} ${countSource.where}`,
+            [...params, ...countSource.extraParams]
           )
           const total = Number(countRows[0]?.total ?? 0)
 
-          const rows = await db.query(
-            `SELECT ar.*, u.name AS user_name, u.username AS username,
+          const reportSource = attendanceReportReadSource(approvedMap, 7)
+          const reportRows = await db.query(
+            `SELECT ar.*, ${reportSource.date} AS report_work_date, u.name AS user_name, u.username AS username,
                     u.employee_no AS employee_no, u.department AS department,
-                    u.position AS position, u.hire_date AS hire_date
-             FROM attendance_current_records ar
-             LEFT JOIN users u ON u.id = ar.user_id
-             WHERE ar.user_id = $1 AND ar.org_id = $2 AND ar.work_date BETWEEN $3 AND $4
-             ORDER BY ar.work_date DESC
+                    u.position AS position, u.hire_date AS hire_date,
+                    COALESCE((
+                      SELECT jsonb_agg(jsonb_build_object(
+                        'requestId', req.id,
+                        'requestType', req.request_type,
+                        'requestedInAt', req.requested_in_at,
+                        'requestedOutAt', req.requested_out_at
+                      ) ORDER BY req.resolved_at NULLS LAST, req.created_at, req.id)
+                      FROM attendance_requests req
+                      WHERE req.org_id = ar.org_id AND req.user_id = ar.user_id
+                        AND req.work_date = ar.work_date AND req.status = 'approved'
+                        AND req.request_type IN ('missed_check_in', 'missed_check_out', 'time_correction')
+                    ), '[]'::jsonb) AS "approvedPunchCorrections",
+                    (SELECT edit.id
+                     FROM attendance_record_result_edits edit
+                     WHERE edit.org_id = ar.org_id AND edit.record_id = ar.id
+                       AND edit.user_id = ar.user_id AND edit.work_date = ar.work_date
+                     ORDER BY edit.created_at DESC, edit.id DESC
+                     LIMIT 1) AS "latestManualResultEditId"
+             ${reportSource.from}
+             LEFT JOIN users u ON u.id = $1
+             ${reportSource.where}
+             ORDER BY ${reportSource.date} DESC
              LIMIT $5 OFFSET $6`,
-            [targetUserId, orgId, from, to, pageSize, offset]
+            [...params, pageSize, offset, ...reportSource.extraParams]
           )
-
+          const rows = reportRows.map(row => materializeAttendanceReportReadRow(row, orgId, targetUserId))
           const storedContexts = await db.transaction(trx => attendanceTimezoneReadContext.readStoredContexts(trx, {
             orgId, userId: targetUserId, actorId: requesterId,
-            records: rows.map(row => ({ ...row, work_date: normalizeDateOnly(row.work_date) })),
+            records: rows.filter(row => !row.overtime_only)
+              .map(row => ({ ...row, work_date: normalizeDateOnly(row.work_date) })),
           }))
-          const approvedMap = await loadApprovedMinutesRange(db, orgId, targetUserId, from, to)
           const formulaOptions = await getAttendanceFormulaRuntimeOptions(db)
           const reportFields = await loadAttendanceRecordReportFields(context, orgId, logger, formulaOptions)
           const records = await Promise.all(rows.map(async (row) => {
@@ -31552,8 +31674,8 @@ module.exports = {
               ...row,
               work_date: workDate,
               attendanceTimeContext: storedContext,
-              timezone_source: storedContext.timezoneSource,
-              workday_context: {
+              timezone_source: storedContext?.timezoneSource,
+              workday_context: storedContext && {
                 storedIsWorkday: typeof row.is_workday === 'boolean' ? row.is_workday : null,
                 resolvedIsWorkday: null, matchesStored: null, source: storedContext.timezoneSource,
                 sourceName: null, timezone: storedContext.effectiveTimezone,
@@ -32662,7 +32784,7 @@ module.exports = {
 	        const { from, to } = dateRange
 
 	        try {
-	          const summary = await loadAttendanceSummary(db, orgId, targetUserId, from, to)
+	          const summary = await loadAttendanceSummary(db, orgId, targetUserId, from, to, { occurrenceDates: true })
           const formulaOptions = await getAttendanceFormulaRuntimeOptions(db)
           const summaryFormulaFields = await loadAttendanceSummaryFormulaFields(context, orgId, logger, formulaOptions)
           const data = await enrichAttendanceSummaryWithFormulaValues(context, summary, summaryFormulaFields)
@@ -43022,12 +43144,18 @@ module.exports = {
             : baseRule
 
           const events = Array.isArray(parsed.data.events) ? parsed.data.events : []
+          const previewDates = createRulePreviewDateResolver(db, orgId, ruleOverride)
           const buckets = new Map()
-          for (const event of events) {
+          for (const [index, event] of events.entries()) {
             const occurred = parseDateInput(event.occurredAt)
             if (!occurred) continue
             const userId = event.userId ?? 'unknown'
-            const workDate = event.workDate ?? toWorkDate(occurred, ruleOverride.timezone)
+            const workDate = event.workDate ?? await previewDates.infer(userId, occurred, event.eventType)
+            if (workDate == null) {
+              res.status(422).json({ ok: false, error: { code: 'WORK_DATE_ATTRIBUTION_AMBIGUOUS',
+                message: `Specify events[${index}].workDate to disambiguate the shift.` } })
+              return
+            }
             const key = `${userId}::${workDate}`
             const entry = buckets.get(key) ?? {
               userId,
@@ -43046,13 +43174,7 @@ module.exports = {
 
           const preview = []
           for (const entry of buckets.values()) {
-            const context = await resolveWorkContext({
-              db,
-              orgId,
-              userId: entry.userId,
-              workDate: entry.workDate,
-              defaultRule: ruleOverride,
-            })
+            const context = await previewDates.contextFor(entry.userId, entry.workDate)
             const metrics = computeMetrics({
               rule: context.rule,
               firstInAt: entry.firstInAt,
@@ -52817,25 +52939,28 @@ module.exports = {
         const limit = Math.min(Math.max(requestedLimit, 1), 5000)
 
         try {
-          const rows = await db.query(
-            `SELECT ar.user_id, ar.org_id, ar.work_date, ar.timezone, ar.first_in_at, ar.last_out_at,
+          const approvedMap = await loadApprovedMinutesRange(db, orgId, targetUserId, from, to, { occurrenceDates: true })
+          const reportSource = attendanceReportReadSource(approvedMap, 6)
+          const reportRows = await db.query(
+            `SELECT ar.id, ar.user_id, ar.org_id, ar.work_date, ${reportSource.date} AS report_work_date,
+                    ar.timezone, ar.first_in_at, ar.last_out_at,
                     ar.work_minutes, ar.late_minutes, ar.early_leave_minutes, ar.status, ar.is_workday,
                     ar.meta, u.name AS user_name, u.username AS username,
                     u.employee_no AS employee_no, u.department AS department,
                     u.position AS position, u.hire_date AS hire_date
-             FROM attendance_current_records ar
-             LEFT JOIN users u ON u.id = ar.user_id
-             WHERE ar.user_id = $1 AND ar.org_id = $2 AND ar.work_date BETWEEN $3 AND $4
-             ORDER BY ar.work_date DESC
+             ${reportSource.from}
+             LEFT JOIN users u ON u.id = $1
+             ${reportSource.where}
+             ORDER BY ${reportSource.date} DESC
              LIMIT $5`,
-            [targetUserId, orgId, from, to, limit]
+            [targetUserId, orgId, from, to, limit, ...reportSource.extraParams]
           )
-
+          const rows = reportRows.map(row => materializeAttendanceReportReadRow(row, orgId, targetUserId))
           const storedContexts = await db.transaction(trx => attendanceTimezoneReadContext.readStoredContexts(trx, {
             orgId, userId: targetUserId, actorId: requesterId,
-            records: rows.map(row => ({ ...row, work_date: normalizeDateOnly(row.work_date) })),
+            records: rows.filter(row => !row.overtime_only)
+              .map(row => ({ ...row, work_date: normalizeDateOnly(row.work_date) })),
           }))
-          const approvedMap = await loadApprovedMinutesRange(db, orgId, targetUserId, from, to)
           const formulaOptions = await getAttendanceFormulaRuntimeOptions(db)
           const reportFields = await loadAttendanceRecordReportFields(context, orgId, logger, formulaOptions)
           reportFields.fields = withTimezoneExportColumns(reportFields.fields)
@@ -52845,7 +52970,7 @@ module.exports = {
             return {
               ...row,
               work_date: workDate,
-              timezone_source: storedContexts.get(workDate).timezoneSource,
+              timezone_source: storedContexts.get(workDate)?.timezoneSource ?? null,
               meta: {
                 ...normalizeMetadata(row.meta),
                 leave_minutes: approved.leaveMinutes,

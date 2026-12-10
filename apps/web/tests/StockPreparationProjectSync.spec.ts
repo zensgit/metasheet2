@@ -40,6 +40,7 @@ import {
   clampErrorDetailToken,
   classifyPlanReadFailureReason,
   classifyPlanStep,
+  classifyRefreshApplyFailure,
   classifyWriteLockFailure,
   clampErrorCode,
   createStockPreparationProjectSyncApi,
@@ -52,7 +53,7 @@ import {
   type StockPreparationProjectSyncApi,
   type StockPreparationProjectSyncReport,
 } from '../src/services/integration/stockPreparation/projectSync'
-import { STOCK_PREP_SYNC_REASON_PLAIN, stockPrepErrorPlain } from '../src/services/integration/stockPreparation/plainLanguage'
+import { STOCK_PREP_SYNC_REASON_PLAIN, STOCK_PREP_SYNC_VERDICT_PLAIN, stockPrepErrorPlain } from '../src/services/integration/stockPreparation/plainLanguage'
 
 const PROJECT_NO = 'P2026-001'
 
@@ -74,7 +75,7 @@ function plan(overrides: Record<string, unknown> = {}): Record<string, unknown> 
     canApply: true,
     dryRunToken: 'tok_abc',
     counts: { add: 3, update: 2, skip: 7, inactive: 1, manual_confirm: 0 },
-    // Planted: the real route returns a large `evidence` object; nothing from it may be carried.
+    // Only the two reported row counts may leave the dry-run evidence.
     evidence: { plan: { note: PLANTED_DRAWING }, source: PLANTED_SECRET },
     projectName: PLANTED_NAME,
     ...overrides,
@@ -122,6 +123,29 @@ function assertValuesFree(report: StockPreparationProjectSyncReport): void {
 }
 
 describe('項目接入 — the four-step import run', () => {
+  it.each([undefined, null, '4', -1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])('does not report an invalid or missing pull count as zero (%s)', async (value) => {
+    const api = makeApi({
+      dryRun: vi.fn().mockResolvedValue(plan({ counts: { add: value }, evidence: {
+        expansion: { rowsExpanded: value }, plan: { existingRows: value, note: PLANTED_DRAWING },
+      } })),
+      apply: vi.fn().mockResolvedValue(applied({ apply: { counts: { created: value, updated: 1 } } })),
+    })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    const preview = stepOf(report, 'dry-run').detail
+    for (const key of ['add', 'existingRows', 'rowsExpanded']) expect(preview).not.toHaveProperty(key)
+    expect(stepOf(report, 'apply').detail).not.toHaveProperty('created')
+    expect(JSON.stringify(report.steps)).not.toContain(PLANTED_DRAWING)
+  })
+
+  it('does not report the unread target or an empty planner placeholder when the source project is missing', () => {
+    const step = classifyPlanStep(1, { status: 'not_found', counts: { add: 0 }, evidence: {
+      expansion: { rowsExpanded: 0, status: 'not_found' }, plan: { existingRows: 0 },
+    } })
+    expect(step.detail.rowsExpanded).toBe(0)
+    expect(step.detail).not.toHaveProperty('existingRows')
+    expect(step.detail).not.toHaveProperty('add')
+  })
+
   it('the happy path plans, skips the confirm step, writes, and archives', async () => {
     const api = makeApi()
     const report = await runStockPreparationProjectSync(api, PROJECT_NO)
@@ -1336,6 +1360,73 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
 })
 
 // ---------------------------------------------------------------------------------------------------
+// Batch-refresh step 5 PR-8 review fix B1 — register R-63 ①: the generic version fence stops ANY project's apply with
+// 409 STOCK_PREP_CHANGE_PLAN_STALE, possibly AFTER rows were written (`details.partial: true`). The panel reads it by the
+// tri-state `partial` exactly as WL-6 reads LEASE_LOST — never 「这一步没有写成,数据没有变化」 / 「这次没有导入成功,数据没有
+// 变化」 over rows that landed, and never 变更计划 advice for a project that has no change plan.
+// ---------------------------------------------------------------------------------------------------
+describe('PR-8 review fix B1 — the version-fence stop (STOCK_PREP_CHANGE_PLAN_STALE) at the apply', () => {
+  const stop = (detailPartial: boolean | undefined, detailReason: string) => new StockPreparationProjectSyncCallError(409, '/apply', { code: 'STOCK_PREP_CHANGE_PLAN_STALE', detailReason, detailPartial })
+
+  it('WL-12: partial true ⇒ rows may have landed (verdict interrupted, archive incomplete); partial false ⇒ the neutral preview-again reason', async () => {
+    const some = await runStockPreparationProjectSync(makeApi({ apply: vi.fn().mockRejectedValue(stop(true, 'machine_columns_moved')) }), PROJECT_NO)
+    expect(stepOf(some, 'apply')).toMatchObject({ status: 'fail', reason: 'WRITE_ROW_CHANGED_MIDWAY', detail: { status: 409, code: 'STOCK_PREP_CHANGE_PLAN_STALE', reason: 'machine_columns_moved', partial: 1 } })
+    expect(some.verdict).toBe('interrupted')
+    expect(stepOf(some, 'archive')).toMatchObject({ status: 'skip', reason: 'BATCH_ARCHIVE_WRITE_INCOMPLETE' })
+    const midway = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_ROW_CHANGED_MIDWAY
+    expect(midway.zh).toContain('可能已写进一部分')
+    expect(`${midway.zh}${midway.zhNext}`).not.toMatch(/没有写入|没有变化|变更计划/)
+    const interrupted = STOCK_PREP_SYNC_VERDICT_PLAIN[some.verdict]
+    expect(interrupted.zh).toContain('可能已经写进了一部分行')
+    expect(`${interrupted.zh}${interrupted.zhNext}`).not.toMatch(/没有变化|没有导入成功/)
+
+    const none = await runStockPreparationProjectSync(makeApi({ apply: vi.fn().mockRejectedValue(stop(false, 'record_missing')) }), PROJECT_NO)
+    expect(stepOf(none, 'apply')).toMatchObject({ status: 'fail', reason: 'WRITE_ROW_CHANGED', detail: { reason: 'record_missing', partial: 0 } })
+    // The server POSITIVELY reported no host write: `blocked` (「数据没有变化」) is truthful here, and the archive was not attempted.
+    expect(none.verdict).toBe('blocked')
+    expect(stepOf(none, 'archive')).toMatchObject({ status: 'skip', reason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' })
+    const neutral = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_ROW_CHANGED
+    expect(`${neutral.zh}${neutral.zhNext}`).not.toMatch(/没有写入|没有变化|可能已写进一部分|变更计划/)
+    expect(neutral.zhNext).toContain('重新试算')
+    for (const reading of [midway, neutral]) expect(reading.zh).not.toBe(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_FAILED.zh)
+    assertValuesFree(some)
+    assertValuesFree(none)
+  })
+
+  it('WL-12b: partial NOT reported reads neutral at the step and is never `blocked`; only a plan-bound reason names the change plan', async () => {
+    const unknown = await runStockPreparationProjectSync(makeApi({ apply: vi.fn().mockRejectedValue(stop(undefined, 'machine_columns_moved')) }), PROJECT_NO)
+    expect(stepOf(unknown, 'apply')).toMatchObject({ status: 'fail', reason: 'WRITE_ROW_CHANGED' })
+    expect(stepOf(unknown, 'apply').detail.partial).toBeUndefined()
+    expect(unknown.verdict).toBe('interrupted')
+    const bound = await runStockPreparationProjectSync(makeApi({ apply: vi.fn().mockRejectedValue(stop(false, 'plan_invalidated')) }), PROJECT_NO)
+    expect(stepOf(bound, 'apply')).toMatchObject({ status: 'fail', reason: 'WRITE_CHANGE_PLAN_STALE', detail: { reason: 'plan_invalidated', partial: 0 } })
+    expect(bound.verdict).toBe('blocked')
+    expect(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_CHANGE_PLAN_STALE.zhNext).toContain('变更计划')
+    // The classifier, tri-state first: `true` wins over every reason token.
+    expect(classifyRefreshApplyFailure('STOCK_PREP_CHANGE_PLAN_STALE', { partial: true, detailReason: 'plan_invalidated' })).toBe('WRITE_ROW_CHANGED_MIDWAY')
+    expect(classifyRefreshApplyFailure('STOCK_PREP_CHANGE_PLAN_STALE', { partial: false, detailReason: 'version_conflict_repeated' })).toBe('WRITE_ROW_CHANGED')
+    expect(classifyRefreshApplyFailure('STOCK_PREP_CHANGE_PLAN_STALE')).toBe('WRITE_ROW_CHANGED')
+    expect(classifyRefreshApplyFailure('STOCK_PREP_CHANGE_PLAN_STALE', { partial: null, detailReason: 'plan_replaced' })).toBe('WRITE_CHANGE_PLAN_STALE')
+  })
+
+  it('WL-13: the code-level sentence claims neither "nothing written" nor a change plan; every version-fence reason has its own reading', () => {
+    const generic = stockPrepErrorPlain('STOCK_PREP_CHANGE_PLAN_STALE')
+    expect(`${generic.zh}${generic.zhNext}${generic.en}${generic.enNext}`).not.toMatch(/没有写入|没有确认|变更计划|nothing was|change plan/)
+    for (const reason of ['machine_columns_moved', 'version_conflict_repeated', 'record_missing', 'record_replaced', 'duplicate_target_key']) {
+      const plain = stockPrepErrorPlain('STOCK_PREP_CHANGE_PLAN_STALE', reason)
+      expect(plain, reason).not.toBe(generic)
+      expect(`${plain.zh}${plain.zhNext}`, reason).not.toMatch(/没有写入|没有变化|变更计划/)
+      expect(String(plain.zhNext ?? '').length, reason).toBeGreaterThan(0)
+    }
+    for (const reason of ['plan_replaced', 'plan_written']) {
+      const plain = stockPrepErrorPlain('STOCK_PREP_CHANGE_PLAN_STALE', reason)
+      expect(plain, reason).not.toBe(generic)
+      expect(plain.zh, reason).not.toContain('没有确认')
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------
 // 备料分批拉取第一期 step 3 PR B (plan §5.1 / §9.4 L03): a PILOT project over the small-lane cap is a
 // FAILURE with its own sentence — never the `large_bom_bounded` SKIP that auto-starts the large lane.
 // ---------------------------------------------------------------------------------------------------
@@ -1369,5 +1460,105 @@ describe('PR B — the pilot refusals of the dry run', () => {
     for (const code of ['STOCK_PREP_PILOT_LARGE_LANE_REFUSED', 'STOCK_PREP_PILOT_SMALL_LANE_LIMIT_EXCEEDED', 'STOCK_PREP_PILOT_STATE_UNREADABLE', 'STOCK_PREP_PILOT_NOT_READY']) {
       expect(stockPrepErrorPlain(code).zh).not.toBe(stockPrepErrorPlain('NO_SUCH_CODE').zh)
     }
+  })
+})
+
+// ---- 批次标识 BI-3 (R-65): the run's pull-batch preview / outcome and the run-stop partial ------------------------
+//
+//   SYNC-PB-REPORT  `report.pullBatch` comes from the plan and the apply; the KEY IS ABSENT when both are (switch off).
+//   SYNC-PB-PARTIAL a STOCK_PREP_PULL_BATCH_* run stop records the tri-state `partial` and the reason token (P-5).
+//   SYNC-PB-HOOK    `confirmWrite` receives `{ pullBatch }` as its second argument (P-4).
+//   SYNC-PB-JOB     the background dry-run job hands the plan back as-is, `pullBatch` included.
+describe('批次标识 BI-3 — the run carries the pull-batch answers', () => {
+  const PREVIEW = { preview: true, wouldStamp: true, reason: null }
+  const STAMPED = { stamped: true, label: '第2批（2026-11-08）', batchNo: 2, joined: false, createdRowCount: 3 }
+
+  it('SYNC-PB-REPORT: preview + outcome land on the report; absent on both sides ⇒ no key at all', async () => {
+    const on = await runStockPreparationProjectSync(makeApi({
+      dryRun: vi.fn().mockResolvedValue(plan({ pullBatch: PREVIEW })),
+      apply: vi.fn().mockResolvedValue(applied({ pullBatch: STAMPED })),
+    }), PROJECT_NO)
+    expect(on.verdict).toBe('imported')
+    expect(on.pullBatch).toEqual({
+      preview: { wouldStamp: true, reason: null, gapRows: null },
+      outcome: { kind: 'stamped', label: '第2批（2026-11-08）', batchNo: 2, joined: false, createdRowCount: 3 },
+    })
+    assertValuesFree(on)
+
+    const off = await runStockPreparationProjectSync(makeApi(), PROJECT_NO)
+    expect('pullBatch' in off, 'switch off: the report is the one it was').toBe(false)
+    expect(Object.keys(off).sort()).toEqual(Object.keys(summarizeProjectSync([], {
+      pendingConfirmCount: 0, queuedDecisionCount: 0, planned: null, written: null, missingComponents: null, missingComponentsUnavailableReason: null,
+    })).sort())
+
+    // Only the preview (the write was not reached): the outcome is null, the key is there.
+    const held = await runStockPreparationProjectSync(makeApi({
+      dryRun: vi.fn().mockResolvedValue(plan({ pullBatch: { preview: true, wouldStamp: false, reason: 'history_gap', gapRows: 4 }, counts: { add: 1, update: 0, skip: 0, inactive: 0, manual_confirm: 2 } })),
+    }), PROJECT_NO)
+    expect(held.pullBatch).toEqual({ preview: { wouldStamp: false, reason: 'history_gap', gapRows: 4 }, outcome: null })
+
+    // Malformed answers are clamped away, never carried.
+    const malformed = await runStockPreparationProjectSync(makeApi({
+      dryRun: vi.fn().mockResolvedValue(plan({ pullBatch: { preview: false } })),
+      apply: vi.fn().mockResolvedValue(applied({ pullBatch: { stamped: true } })),
+    }), PROJECT_NO)
+    expect('pullBatch' in malformed).toBe(false)
+  })
+
+  it('SYNC-PB-PARTIAL: a pull-batch run stop after rows landed reads interrupted; before any write, blocked', async () => {
+    const stop = (status: number, code: string, detailPartial: boolean, detailReason?: string) => makeApi({
+      apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(status, '/apply', { code, detailPartial, ...(detailReason ? { detailReason } : {}) })),
+    })
+    const landed = await runStockPreparationProjectSync(stop(503, 'STOCK_PREP_PULL_BATCH_STORE_FAILED', true), PROJECT_NO)
+    expect(stepOf(landed, 'apply').reason, 'no new reason token').toBe('WRITE_FAILED')
+    expect(stepOf(landed, 'apply').detail).toMatchObject({ code: 'STOCK_PREP_PULL_BATCH_STORE_FAILED', partial: 1 })
+    expect(landed.verdict).toBe('interrupted')
+    expect(stepOf(landed, 'archive').reason).toBe('BATCH_ARCHIVE_WRITE_INCOMPLETE')
+
+    const none = await runStockPreparationProjectSync(stop(503, 'STOCK_PREP_PULL_BATCH_STORE_FAILED', false), PROJECT_NO)
+    expect(stepOf(none, 'apply').detail.partial).toBe(0)
+    expect(none.verdict).toBe('blocked')
+
+    const installing = await runStockPreparationProjectSync(stop(409, 'STOCK_PREP_PULL_BATCH_INSTALL_IN_PROGRESS', false), PROJECT_NO)
+    expect(stepOf(installing, 'apply').detail.partial).toBe(0)
+    expect(installing.verdict).toBe('blocked')
+    // An install that began after the allocation's first step is a RUN STOP: rows may have landed.
+    const installingMidway = await runStockPreparationProjectSync(stop(409, 'STOCK_PREP_PULL_BATCH_INSTALL_IN_PROGRESS', true), PROJECT_NO)
+    expect(installingMidway.verdict).toBe('interrupted')
+
+    const conflict = await runStockPreparationProjectSync(stop(409, 'STOCK_PREP_PULL_BATCH_CONFLICT', true, 'settings_changed'), PROJECT_NO)
+    expect(stepOf(conflict, 'apply').detail).toMatchObject({ code: 'STOCK_PREP_PULL_BATCH_CONFLICT', reason: 'settings_changed', partial: 1 })
+    expect(clampErrorDetailToken('settings_changed'), 'the reason token survives the clamp').toBe('settings_changed')
+
+    // Control: a code outside the family keeps the old detail (no partial recorded for it).
+    const other = await runStockPreparationProjectSync(stop(500, 'SOME_OTHER_FAILURE', true), PROJECT_NO)
+    expect('partial' in stepOf(other, 'apply').detail).toBe(false)
+  })
+
+  it('SYNC-PB-HOOK: confirmWrite receives the preview as its second argument (null without one)', async () => {
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    await runStockPreparationProjectSync(makeApi({ dryRun: vi.fn().mockResolvedValue(plan({ pullBatch: PREVIEW })) }), PROJECT_NO, undefined, { confirmWrite })
+    expect(confirmWrite).toHaveBeenCalledTimes(1)
+    expect(confirmWrite.mock.calls[0][1]).toEqual({ pullBatch: { wouldStamp: true, reason: null, gapRows: null } })
+    const offHook = vi.fn().mockResolvedValue(true)
+    await runStockPreparationProjectSync(makeApi(), PROJECT_NO, undefined, { confirmWrite: offHook })
+    expect(offHook.mock.calls[0][1]).toEqual({ pullBatch: null })
+  })
+
+  it('SYNC-PB-JOB: the background dry-run job hands the plan back as-is, pullBatch included', async () => {
+    const JOB_ID = 'dry-run-00000000-0000-4000-8000-0000000000b3'
+    const envelope = (data: unknown) => new Response(JSON.stringify({ ok: true, data }), { status: 200 })
+    const job = (status: string, result?: unknown) => envelope({ jobId: JOB_ID, status, startedAt: '2026-11-08T00:00:00.000Z', finishedAt: status === 'running' ? null : '2026-11-08T00:00:05.000Z', elapsedMs: 5_000, ...(result ? { result } : {}) })
+    const answers = [job('running'), job('succeeded', plan({ pullBatch: { preview: true, wouldStamp: false, reason: 'installing' } }))]
+    wireFetch.mockReset()
+    wireFetch.mockImplementation(async (url: string) => {
+      if (!String(url).includes('/dry-run-jobs')) throw new Error(`unrouted ${url}`)
+      const next = answers.shift()
+      if (!next) throw new Error('no more answers')
+      return next
+    })
+    const result = await createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' }).dryRun(PROJECT_NO, { wait: async () => {} })
+    expect(result.pullBatch).toEqual({ preview: true, wouldStamp: false, reason: 'installing' })
+    wireFetch.mockReset()
   })
 })

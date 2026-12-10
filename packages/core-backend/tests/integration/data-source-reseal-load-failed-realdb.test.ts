@@ -554,8 +554,9 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
     const TABLES = [
       'data_sources', 'directory_integrations', 'dingtalk_group_destinations', 'integration_external_systems',
       'attendance_integrations', 'system_configs', 'integration_yida_credential_materials',
+      'integration_yida_saved_connections', 'integration_yida_setup_drafts',
       'integration_yida_draft_targets', 'integration_yida_draft_operations', 'integration_yida_approved_target',
-      'integration_yida_send_approvals',
+      'integration_yida_send_approvals', 'dingtalk_login_repairs',
     ]
     try {
       // data_sources: the same real migrations beforeAll runs (tenant_id / scope_kind come from the
@@ -587,6 +588,10 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
       // permanent single-slot primary key / CHECK, so its two material variants cannot coexist.
       await setupPool.query(`CREATE TABLE integration_yida_credential_materials (
         credential_ref TEXT PRIMARY KEY, material_encrypted TEXT)`)
+      await setupPool.query(`CREATE TABLE integration_yida_saved_connections (
+        connection_id TEXT PRIMARY KEY, material_encrypted TEXT)`)
+      await setupPool.query(`CREATE TABLE integration_yida_setup_drafts (
+        command_id TEXT PRIMARY KEY, payload_encrypted TEXT NOT NULL)`)
       await setupPool.query(`CREATE TABLE integration_yida_draft_targets (
         target_ref TEXT PRIMARY KEY, target_encrypted TEXT NOT NULL)`)
       await setupPool.query(`CREATE TABLE integration_yida_draft_operations (
@@ -595,6 +600,10 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         slot INTEGER PRIMARY KEY CHECK (slot = 1), evidence_encrypted TEXT NOT NULL)`)
       await setupPool.query(`CREATE TABLE integration_yida_send_approvals (
         grant_id TEXT PRIMARY KEY, snapshot_encrypted TEXT NOT NULL)`)
+      //   dingtalk_login_repairs       src/db/migrations/zzzz20261102150000_dingtalk_login_repairs.ts
+      //   (probe-only column subset; before_identity keeps its real name, TEXT type and NOT NULL)
+      await setupPool.query(`CREATE TABLE dingtalk_login_repairs (
+        id uuid PRIMARY KEY, before_identity text NOT NULL)`)
 
       const seedDataSource = async (id: string, credentials: Record<string, string>, active = true, deleted = false) => {
         await setupPool.query(
@@ -603,8 +612,8 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
           [id, `name-${id}`, JSON.stringify({ connection: CONNECTION, credentials: { username: SECRET.username, ...credentials } }), OWNER_ID, active, deleted ? '2026-01-02T00:00:00Z' : null],
         )
       }
-      await seedDataSource('probe-current', { password: cur('ds-password'), apiKey: cur('ds-apikey'), token: cur('ds-token') })
-      await seedDataSource('probe-previous', { password: prev('ds-password'), apiKey: prev('ds-apikey'), token: prev('ds-token') })
+      await seedDataSource('probe-current', { password: cur('ds-password'), apiKey: cur('ds-apikey'), token: cur('ds-token'), bearerToken: cur('ds-bearer') })
+      await seedDataSource('probe-previous', { password: prev('ds-password'), apiKey: prev('ds-apikey'), token: prev('ds-token'), bearerToken: prev('ds-bearer') })
       await seedDataSource('probe-plaintext', { password: SECRET.secondPassword })
       // Rows the data-source loader never reads are not counted either.
       await seedDataSource('probe-inactive', { password: prev('ds-inactive') }, false)
@@ -654,6 +663,16 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         [cur('yida-material'), prev('yida-material')],
       )
       await setupPool.query(
+        `INSERT INTO integration_yida_saved_connections (connection_id, material_encrypted) VALUES
+           ('probe-yida-connection-a', $1), ('probe-yida-connection-b', $2)`,
+        [cur('yida-connection'), prev('yida-connection')],
+      )
+      await setupPool.query(
+        `INSERT INTO integration_yida_setup_drafts (command_id, payload_encrypted) VALUES
+           ('probe-yida-draft-a', $1), ('probe-yida-draft-b', $2)`,
+        [cur('yida-setup-draft'), prev('yida-setup-draft')],
+      )
+      await setupPool.query(
         `INSERT INTO integration_yida_draft_targets (target_ref, target_encrypted) VALUES
            ('probe-yida-target-a', $1), ('probe-yida-target-b', $2)`,
         [cur('yida-target'), prev('yida-target')],
@@ -671,6 +690,11 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         `INSERT INTO integration_yida_send_approvals (grant_id, snapshot_encrypted) VALUES
            ('probe-yida-approval-a', $1), ('probe-yida-approval-b', $2)`,
         [cur('yida-approval'), prev('yida-approval')],
+      )
+      await setupPool.query(
+        `INSERT INTO dingtalk_login_repairs (id, before_identity) VALUES
+           ('00000000-0000-4000-8000-000000000118', $1), ('00000000-0000-4000-8000-000000000129', $2)`,
+        [cur('login-repair-before'), prev('login-repair-before')],
       )
 
       const fingerprint = async () => {
@@ -703,6 +727,7 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         ['data_sources.config.credentials.password', 'ok', 3, 2, 1, 1, null],
         ['data_sources.config.credentials.apiKey', 'ok', 2, 2, 1, 0, null],
         ['data_sources.config.credentials.token', 'ok', 2, 2, 1, 0, null],
+        ['data_sources.config.credentials.bearerToken', 'ok', 2, 2, 1, 0, null],
         ['directory_integrations.config.appSecret', 'ok', 2, 2, 1, 0, null],
         ['directory_integrations.config.workNotificationAgentId|agentId', 'ok', 2, 2, 1, 0, null],
         ['directory_integrations.config.approvalCardLinkSecret', 'ok', 2, 2, 1, 0, null],
@@ -712,13 +737,16 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         ['attendance_integrations.config.appSecret|appsecret|app_secret', 'ok', 2, 2, 1, 0, null],
         ['system_configs.value (is_encrypted)', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_credential_materials.material_encrypted', 'ok', 2, 2, 1, 0, null],
+        ['integration_yida_saved_connections.material_encrypted', 'ok', 2, 2, 1, 0, null],
+        ['integration_yida_setup_drafts.payload_encrypted', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_draft_targets.target_encrypted', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_draft_operations.snapshot_encrypted', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_approved_target.evidence_encrypted', 'ok', 1, 1, approvedTargetUndecryptable, 0, null],
         ['integration_yida_send_approvals.snapshot_encrypted', 'ok', 2, 2, 1, 0, null],
+        ['dingtalk_login_repairs.before_identity', 'ok', 2, 2, 1, 0, null],
       ])
       expect(report.material.status).toBe('ok')
-      expect(report.totals).toMatchObject({ encrypted: 31, undecryptable: 15 + approvedTargetUndecryptable, plaintext: 1, legacyNotChecked: 1, unreadable: 0, missing: 0 })
+      expect(report.totals).toMatchObject({ encrypted: 39, undecryptable: 19 + approvedTargetUndecryptable, plaintext: 1, legacyNotChecked: 1, unreadable: 0, missing: 0 })
       // one existence precheck per table + one SELECT per field, every one a SELECT, none rejected
       expect(statements).toHaveLength(TABLES.length + report.stores.length)
       expect(statements.every((sql) => /^SELECT\s/.test(sql))).toBe(true)
@@ -738,7 +766,7 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
       expect(rejected).toEqual([])
       expect(statements).toHaveLength(TABLES.length + report.stores.length - 2)
       expect(by['dingtalk_group_destinations.webhook_url']).toMatchObject({ status: 'ok', encrypted: 2, undecryptable: 1 })
-      expect(degraded.totals).toMatchObject({ encrypted: 27, undecryptable: 13 + approvedTargetUndecryptable, missing: 2, unreadable: 0 })
+      expect(degraded.totals).toMatchObject({ encrypted: 35, undecryptable: 17 + approvedTargetUndecryptable, missing: 2, unreadable: 0 })
 
       const serialized = JSON.stringify([report, degraded])
       for (const secret of [...sealed, SECRET.secondPassword, SECRET.username, 'MARKER', CURRENT.key, PREVIOUS.key]) {

@@ -81,6 +81,161 @@ test('approval new-outcome badge switch (test report 2026-10-08): boolean, exact
   assert.equal(isActivated(spec, 'True'), false)
 })
 
+// 备料存档 switch (table-action MVP persist): gates the one route that writes the MVP snapshot tables, and predates the
+// manifest. Registered with the comparison its only reader performs (trim + lowercase), so flag status reports
+// ' TRUE ' as on rather than as a footgun.
+test('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED manifest entry: case-insensitive true, danger high, single reader cited', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, true)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTableActionMvpPersistEnabled')
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const reader = readFileSync(path.join(root, 'plugins/plugin-integration-core/lib/http-routes.cjs'), 'utf8')
+  assert.ok(reader.includes('function stockPreparationTableActionMvpPersistEnabled() {'))
+  assert.ok(reader.includes("return String(process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED ?? '').trim().toLowerCase() === 'true'"))
+  // The single gated route, and the purpose text names it.
+  assert.ok(reader.includes("['POST', '/api/integration/table-actions/:actionId/mvp-persist', 'tableActionMvpPersist'],"))
+  assert.ok(spec.purpose.includes('POST /api/integration/table-actions/:actionId/mvp-persist'))
+  for (const value of ['true', 'TRUE', ' true ', 'True']) assert.equal(isActivated(spec, value), true, value)
+  for (const value of ['1', 'yes', 'on', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
+})
+
+// YiDa owner-run 测试连接 (ADR adr-yida-connection-test-20261028, R-64): its own default-OFF switch,
+// danger high like the send switch, exact literal only, independent of the send switch, every cited file real.
+test('INTEGRATION_YIDA_CONNECTION_TEST_ENABLED manifest entry: exact true, danger high, independent, sources exist', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_CONNECTION_TEST_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.ok(spec.purpose.includes('Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED'))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  const host = readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8')
+  assert.ok(host.includes('readEnablement: () => process.env.INTEGRATION_YIDA_CONNECTION_TEST_ENABLED,'))
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
+})
+
+// YiDa saved connections (issue #7066): its own default-OFF switch, danger high, exact literal only, independent of
+// the send switch, every cited file real, the migration on disk exactly once.
+test('INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED manifest entry: exact true, danger high, independent, sources exist', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.ok(spec.purpose.includes('Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED'))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  const host = readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8')
+  assert.ok(host.includes('readEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,'))
+  assert.equal(readdirSync(path.join(root, 'packages/core-backend/src/db/migrations'))
+    .filter((name) => name.startsWith('zzzz20261204100000_create_integration_yida_saved_connections')).length, 1)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
+})
+
+// YiDa setup drafts (issue #7066, refresh and continue): its own default-OFF switch, danger high, exact literal only,
+// independent of the send switch, every cited file real, the migration on disk exactly once.
+test('INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED manifest entry: exact true, danger high, independent, sources exist', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.ok(spec.purpose.includes('Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED'))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  const host = readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8')
+  assert.ok(host.includes('readEnablement: () => process.env.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED,'))
+  assert.equal(readdirSync(path.join(root, 'packages/core-backend/src/db/migrations'))
+    .filter((name) => name.startsWith('zzzz20261204180000_create_integration_yida_setup_drafts')).length, 1)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
+})
+
+// YiDa 测试连接 form-definition read (ADR adr-yida-connection-test-20261028, addendum 2026-11-23): its own
+// default-OFF switch, danger high, exact literal only, independent of the send switch, every cited file real.
+test('INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED manifest entry: exact true, danger high, independent, sources exist', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.ok(spec.purpose.includes('Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED'))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  const host = readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8')
+  assert.ok(host.includes('readFormFieldsEnablement: () => process.env.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED,'))
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
+})
+
+// YiDa 发料确认日期回写 (slice Y9a): the switch is danger high, exact literal only, read by the plugin module through
+// the exported predicate; the target list is a list (never a dependsOn). Both are read in the plugin lib, so the
+// completeness scan below covers the INTEGRATION_YIDA_ISSUE_CONFIRM_ family there (a phantom otherwise).
+test('INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED + _TARGET_REFS: exact true, danger high, plugin predicate and list parser', async () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'plugins/plugin-integration-core/lib/yida-issue-confirm-writeback.cjs#issueConfirmWritebackEnabled')
+  assert.match(spec.purpose, /O-level/)
+  // D14: the write-back also reads the project-sheets switch, and off is a counted skip (never a trace).
+  assert.match(spec.purpose, /MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED[^;]*project_sheets_disabled[^;]*no trace row/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', 'True', ' true', 'true ', '1', 'yes', 'on', '', undefined]) {
+    assert.equal(isActivated(spec, value), false, JSON.stringify(value))
+  }
+  // The manifest semantics are the reader semantics: the exported predicate gives the same answer on the same matrix.
+  const { createRequire } = await import('node:module')
+  const plugin = createRequire(import.meta.url)('../../plugins/plugin-integration-core/lib/yida-issue-confirm-writeback.cjs')
+  for (const value of ['true', 'TRUE', 'True', ' true', 'true ', '1', 'yes', 'on', '', undefined]) {
+    assert.equal(plugin.issueConfirmWritebackEnabled({ INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED: value }), isActivated(spec, value), JSON.stringify(value))
+  }
+  const source = readFileSync(path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib/yida-issue-confirm-writeback.cjs'), 'utf8')
+  assert.ok(source.includes("ISSUE_CONFIRM_WRITEBACK_ENABLED_ENV = 'INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED'"))
+  assert.ok(source.includes("env[ISSUE_CONFIRM_WRITEBACK_ENABLED_ENV] === 'true'"))
+  const list = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS
+  assert.ok(list)
+  assert.equal(list.type, 'list')
+  assert.equal(list.danger, 'high')
+  assert.deepEqual(list.dependsOn, [])
+  assert.equal(list.source, 'plugins/plugin-integration-core/lib/yida-issue-confirm-writeback.cjs#parseIssueConfirmTargetRefs')
+  assert.equal(isActivated(list, 'true'), false)
+  assert.ok(source.includes("ISSUE_CONFIRM_TARGET_REFS_ENV = 'INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS'"))
+})
+
 // ASSUMPTION(task-m4): [own-28] the TASKS_ENABLED entry: danger medium, both read points, and the
 // M4 migration the task routes depend on (named as it is on disk, so a rename is followed here).
 test('TASKS_ENABLED manifest entry: danger medium, both read points, and the M4 migration on disk', () => {
@@ -162,6 +317,11 @@ const ELEARNING_NON_BOOLEAN_FLAGS = new Set(['ELEARNING_AUDIENCE_SCAN_TIMEOUT_MS
 // Non-boolean task-line env reads that belong in the manifest, by exact name (same reason as
 // above: a suffix rule would also catch source constants). M4 PR-3b: the scheduler tick interval.
 const TASKS_NON_BOOLEAN_FLAGS = new Set(['TASKS_SCHEDULER_INTERVAL_MS'])
+
+// Non-boolean YiDa env reads that belong in the manifest, by exact name (same reason as above: the
+// `_ENABLED` rule keeps constant names and refusal codes out). Design baseline v2.3 D20: the exact
+// list of test-copy target refs that may still take unbound rows, read in index.ts as process.env.
+const YIDA_NON_BOOLEAN_FLAGS = new Set(['INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS'])
 
 test('audience scan timeout (#6175): numeric, default 5000, sourced from the resolver parser', () => {
   const spec = GLOBAL_HISTORY_FLAG_BY_KEY.ELEARNING_AUDIENCE_SCAN_TIMEOUT_MS
@@ -252,6 +412,9 @@ const NON_GH_EXACT = new Set([
   'MULTITABLE_BASE_ADOPTION_REFUSED',
   'MULTITABLE_BASE_SCOPE_FORBIDDEN',
   'MULTITABLE_SYSTEM_BASE_INPUT_INVALID',
+  // 批次标识 BI-5: the input refusal code of the view landing primitives (multitable/view-landing.ts) — an error
+  // code, not a flag; nobody reads it from process.env.
+  'MULTITABLE_VIEW_LANDING_INPUT_INVALID',
   'MULTITABLE_AGGREGATE_MAX_ROWS', // read-aggregation row cap
   // 自定义模板表名常量(#5617)，不是环境开关：它是 migration 与 custom-template-store 共用的表名字面量，
   // 被这条 `MULTITABLE_[A-Z_0-9]+` grep 当成 flag 抓到。列在这里等于声明「不得要求它出现在
@@ -391,24 +554,186 @@ function globalHistoryFlagsInSource() {
   // registry that are read by plugin-integration-core rather than by core-backend (AGENTS.md: every
   // new env flag is registered here; the ADR §8 names this manifest explicitly). One family by name
   // shape, scanned in the plugin's lib — the two keys are the switch and the G1 role list. Every
-  // other MULTITABLE_STOCK_PREP_* the plugin reads predates this registry and stays out of scope.
-  const stockPrepProjectSheets = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_PROJECT_SHEET[A-Z_0-9]*')
-    .filter((t) => !t.endsWith('_'))
+  // other MULTITABLE_STOCK_PREP_* the plugin reads predates this registry and stays out of scope, with one exception:
+  // MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED (备料存档, registered 2026-12-06 by exact name, see
+  // stockPrepMvpPersist below). The remaining pre-registry MULTITABLE_STOCK_PREP_* switches are still unregistered.
+  // 人工补充行 B2 (ADR adr-stock-prep-manual-rows-20261030 §3.2 condition 5, §8 「B2 主机」 7): the HOST now reads the
+  // switch too (multitable/stock-preparation-manual-rows-gate.ts), so both trees are scanned — the members-page precedent.
+  const stockPrepProjectDelete = grepPluginFlagTokens('STOCK_PREPARATION_PROJECT_DELETE_[A-Z_0-9]*ENABLED')
+  const stockPrepProjectSheets = [
+    ...grepPluginFlagTokens('MULTITABLE_STOCK_PREP_PROJECT_SHEET[A-Z_0-9]*'),
+    ...grepFlagTokens('MULTITABLE_STOCK_PREP_PROJECT_SHEET[A-Z_0-9]*'),
+  ].filter((t) => !t.endsWith('_'))
   // 备料「成员与权限」(S5b, R-39): read by the plugin routes AND the host port, so both trees are scanned;
   // `_ENABLED` only, so the refusal code STOCK_PREP_MEMBERS_PAGE_DISABLED is not mistaken for a flag.
   const stockPrepMembersPage = [
     ...grepPluginFlagTokens('STOCK_PREP_MEMBERS_PAGE_[A-Z_0-9]*'),
     ...grepFlagTokens('STOCK_PREP_MEMBERS_PAGE_[A-Z_0-9]*'),
   ].filter((t) => t.endsWith('_ENABLED') && !t.endsWith('_ENABLED_ENV'))
-  // Derive the reviewed owner-send switch from actual core reads, including phantom detection.
-  const yidaOwner = grepFlagTokens('INTEGRATION_YIDA_[A-Z_0-9]+').filter((t) => t.endsWith('_ENABLED'))
+  // 批次标识 BI-1b (R-65): the pull-batch switch, read by the plugin lanes helper only. PLUGIN LIB ONLY (planner
+  // decision P-9): the host never reads it (ruling C10) and its band module names it in a comment, which would defeat
+  // the phantom half if packages/core-backend/src were scanned. `_ENABLED` only, so the pull-batch error codes
+  // (…_DISABLED, …_STORE_FAILED, …) and the `_ENV` constant are not mistaken for flags.
+  const stockPrepPullBatch = grepPluginFlagTokens('STOCK_PREP_PULL_BATCH_[A-Z_0-9]*')
+    .filter((t) => t.endsWith('_ENABLED') && !t.endsWith('_ENABLED_ENV'))
+  // Batch-refresh step 6d-2a (R-91): the doubled-sheet repair switch, read by the plugin's repair library only (the host
+  // never reads it). One family by name shape, PLUGIN LIB ONLY; `_ENABLED` only, so the `_ENV` constant and the
+  // STOCK_PREP_SHEET_REPAIR_* refusal codes (which carry no MULTITABLE_ prefix) are not mistaken for flags.
+  const stockPrepSheetRepair = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_SHEET_REPAIR_[A-Z_0-9]*')
+    .filter((t) => t.endsWith('_ENABLED') && !t.endsWith('_ENABLED_ENV'))
+  // Pre-pilot fix batch 8(f) (R-91): the pilot declarations' DEPLOY-FILE key, read by the host's plugin runtime config.
+  // Only this one _PATH key is scanned: its four sibling deploy-file keys predate this registry and stay out of scope.
+  const stockPrepPilotPath = grepFlagTokens('INTEGRATION_CORE_STOCK_PREPARATION_PILOT_PATH')
+  // Owner ruling 2026-11-11 (R-91, option A): the W4 tenant-claim door, a pilot-enable precondition since readiness v6.
+  // PLUGIN LIB, this one exact name (grep -o answers only the literal): the error codes that share its suffix
+  // (…PROJECT_TARGET_TENANT_CLAIM_REQUIRED, the bare TENANT_CLAIM_REQUIRED) are not flags and never match it.
+  const stockPrepTenantClaim = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED')
+  // 备料表格动作落表 (a production-write switch that predates this registry, registered 2026-12-06): PLUGIN LIB, this one
+  // exact name, read by http-routes.cjs only. The refusal code STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED has
+  // a different prefix and suffix, so grep -o never answers it.
+  const stockPrepMvpPersist = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED')
+  // Derive the reviewed owner-send switches from actual core reads, including phantom detection; the one
+  // non-boolean YiDa knob (the D20 unbound test-target list) is named exactly, as the e-learning and task
+  // families do, so a list flag that source stops reading is still reported as a phantom.
+  const yidaOwner = grepFlagTokens('INTEGRATION_YIDA_[A-Z_0-9]+').filter((t) => t.endsWith('_ENABLED') || YIDA_NON_BOOLEAN_FLAGS.has(t))
+  // YiDa 发料确认日期回写 (slice Y9a): the switch and the target list are read by the PLUGIN module
+  // (lib/yida-issue-confirm-writeback.cjs), so this one family is scanned in the plugin lib, the members-page precedent.
+  const yidaIssueConfirm = grepPluginFlagTokens('INTEGRATION_YIDA_ISSUE_CONFIRM_[A-Z_0-9]+').filter((t) => !t.endsWith('_'))
+  const userRecycle = grepFlagTokens('USER_RECYCLE_[A-Z_0-9]+_ENABLED')
+  const strictSessionLifetime = grepFlagTokens('EXTERNAL_LOGIN_STRICT_SESSION_MAX_AGE_SECONDS')
+  const externalNotifications = grepFlagTokens('EXTERNAL_NOTIFICATION_[A-Z_0-9]+_ENABLED')
+  const directoryDeprovision = grepFlagTokens('DIRECTORY_DEPROVISION_[A-Z_0-9]+_ENABLED')
+  // Continuous authorization of established realtime connections: one family by name shape.
+  const realtimeRevalidation = grepFlagTokens('EXTERNAL_LOGIN_REALTIME_[A-Z_0-9]+_ENABLED')
+  // #4196 Class-B outbound two-phase ledger switch (S0-c, AGENTS.md: every new env flag is registered
+  // here). One family by name shape, scanned where the executor and retry-eligibility read it.
+  const automationClassB = grepFlagTokens('AUTOMATION_CLASSB_[A-Z_0-9]+_ENABLED')
+  // R-69 1b-ii (ADR §7): the four run_integration_job switches, one family by name shape. Three of them are
+  // registered names with NO read point yet (their own test below pins that); the family scan sees the names
+  // where automation-run-integration-job.ts declares them, so the registration is deliberate, not phantom.
+  const integrationAutomationRun = grepFlagTokens('INTEGRATION_AUTOMATION_RUN_[A-Z_0-9]+_ENABLED')
   // The leave cancel-round launch flag (AGENTS.md: every new env flag; reviewer finding F3, 2026-10-08) is
   // read by the attendance PLUGIN, not under packages/core-backend/src. Only this one family is scanned
   // there: the plugin's older env flags go through its lenient parseBoolean and are NOT registered here.
   const attendanceCancelRound = grepFlagTokens('ATTENDANCE_CANCEL_ROUND_[A-Z_0-9]+', { file: ATTENDANCE_PLUGIN_SOURCE })
     .filter((t) => t.endsWith('_ENABLED'))
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepMembersPage, ...yidaOwner, ...attendanceCancelRound])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
 }
+
+test('realtime revalidation flag: source-derived discovery requires registration', () => {
+  const key = 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED'
+  assert.deepEqual(grepFlagTokens('EXTERNAL_LOGIN_REALTIME_[A-Z_0-9]+_ENABLED'), [key])
+  const discovered = globalHistoryFlagsInSource()
+  assert.ok(discovered.includes(key))
+  assert.ok(GLOBAL_HISTORY_FLAG_BY_KEY[key])
+  const without = new Set(GLOBAL_HISTORY_FLAG_KEYS.filter((name) => name !== key))
+  assert.deepEqual(discovered.filter((name) => !without.has(name)), [key])
+})
+
+test('realtime revalidation flag: manifest agrees with the actual exact-literal reader', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/realtime-authz/revalidation-flag.ts#isRealtimeRevalidationEnabled')
+  assert.match(spec.purpose, /Default OFF/)
+  const source = readRepoSource(spec.source.split('#')[0])
+  const key = source.match(/export const REALTIME_REVALIDATION_FLAG = '([^']+)' as const/)?.[1]
+  assert.equal(key, spec.key)
+  const expression = source.match(/export function isRealtimeRevalidationEnabled\([^)]*\): boolean \{\s*return ([^\n]+)\n\}/)?.[1]
+  assert.equal(expression, "env.EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED === 'true'")
+  const runtime = new Function('env', `return ${expression}`)
+  const matrix = ['true', undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', '1', 'yes', 'on']
+  assert.deepEqual(matrix.map((value) => runtime({ [key]: value })), [true, ...Array(11).fill(false)])
+  for (const value of matrix) assert.equal(isActivated(spec, value), runtime({ [key]: value }))
+})
+
+test('credential-chain flag requires realtime revalidation to be exactly true', () => {
+  const chain = 'DIRECTORY_DEPROVISION_REVOKE_CREDENTIALS_ENABLED'
+  const realtime = 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED'
+  const violationIds = (flags) => evaluateFlagRules(flags).map((violation) => violation.id)
+  const id = 'credential-chain-without-realtime-revalidation'
+  assert.deepEqual(GLOBAL_HISTORY_FLAG_BY_KEY[chain].dependsOn, [realtime])
+  assert.ok(violationIds({ [chain]: 'true' }).includes(id))
+  for (const value of ['', 'false', 'TRUE', ' true', 'true ', '1', 'yes']) {
+    assert.ok(violationIds({ [chain]: 'true', [realtime]: value }).includes(id), `realtime=${JSON.stringify(value)}`)
+  }
+  assert.ok(!violationIds({ [chain]: 'true', [realtime]: 'true' }).includes(id))
+  assert.ok(!violationIds({ [realtime]: 'true' }).includes(id))
+  assert.ok(!violationIds({ [chain]: 'TRUE' }).includes(id))
+  assert.ok(!violationIds({}).includes(id))
+})
+
+test('directory deprovision credential flag: source-derived discovery requires registration', () => {
+  const key = 'DIRECTORY_DEPROVISION_REVOKE_CREDENTIALS_ENABLED'
+  assert.deepEqual(grepFlagTokens('DIRECTORY_DEPROVISION_[A-Z_0-9]+_ENABLED'), [key])
+  const discovered = globalHistoryFlagsInSource()
+  assert.ok(discovered.includes(key))
+  assert.ok(GLOBAL_HISTORY_FLAG_BY_KEY[key])
+  const without = new Set(GLOBAL_HISTORY_FLAG_KEYS.filter((name) => name !== key))
+  assert.deepEqual(discovered.filter((name) => !without.has(name)), [key])
+})
+
+test('directory deprovision credential flag: manifest agrees with the actual exact-literal reader', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.DIRECTORY_DEPROVISION_REVOKE_CREDENTIALS_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, ['EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED'])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/auth/strict-credential-chain.ts#credentialRevocationFlagOn')
+  assert.match(spec.purpose, /Default OFF/)
+  const source = readRepoSource(spec.source.split('#')[0])
+  const key = source.match(/export const CREDENTIAL_REVOCATION_FLAG = '([^']+)'/)?.[1]
+  assert.equal(key, spec.key)
+  const expression = source.match(/export function credentialRevocationFlagOn\([^)]*\): boolean \{\s*return ([^\n]+)\n\}/)?.[1]
+  assert.equal(expression, "env[CREDENTIAL_REVOCATION_FLAG] === 'true'")
+  const runtime = new Function('env', 'CREDENTIAL_REVOCATION_FLAG', `return ${expression}`)
+  const matrix = ['true', undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', '1', 'yes', 'on']
+  assert.deepEqual(matrix.map((value) => runtime({ [key]: value }, key)), [true, ...Array(11).fill(false)])
+  for (const value of matrix) assert.equal(isActivated(spec, value), runtime({ [key]: value }, key))
+})
+
+// #4196 Class-B outbound ledger switch (S0-c): default OFF, exact literal only, danger high, sourced from its
+// exported predicate; the purpose names both migrations the ON path depends on, as they are on disk.
+test('AUTOMATION_CLASSB_OUTBOUND_ENABLED manifest entry: exact true, danger high, predicate source, migrations on disk', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_CLASSB_OUTBOUND_ENABLED
+  assert.ok(spec, 'AUTOMATION_CLASSB_OUTBOUND_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/multitable/automation-outbound-intent.ts#isClassBOutboundEnabled')
+  const module = readFileSync(path.join(REPO_ROOT, spec.source.split('#')[0]), 'utf8')
+  assert.match(module, /export function isClassBOutboundEnabled\(/)
+  assert.ok(module.includes("env.AUTOMATION_CLASSB_OUTBOUND_ENABLED === 'true'"), 'the reader compares the exact literal')
+  const migrationsDir = path.join(REPO_ROOT, 'packages/core-backend/src/db/migrations')
+  for (const pattern of [/^zzzz\d{14}_create_automation_outbound_intent\.ts$/, /^zzzz\d{14}_outbound_intent_attempt_lease_target_key\.ts$/]) {
+    const onDisk = readdirSync(migrationsDir).filter((name) => pattern.test(name))
+    assert.equal(onDisk.length, 1, `${pattern} on disk exactly once`)
+    assert.ok(spec.purpose.includes(onDisk[0].slice(0, 'zzzz00000000000000'.length)), `purpose names ${onDisk[0]}`)
+  }
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
+})
+
+test('recycle sweeper manifest requires exact true and matches the runtime source', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.USER_RECYCLE_SWEEPER_ENABLED
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.danger, 'high')
+  assert.equal(spec.source, 'packages/core-backend/src/admin/user-recycle-scheduler.ts#startUserRecycleSweeper')
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'false', '1', 'TRUE', ' true', 'true ']) assert.equal(isActivated(spec, value), false)
+})
 
 function grepPluginFlagTokens(pattern) {
   const libDir = path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib')
@@ -446,8 +771,87 @@ test('leave cancel-round launch flag: registered against the plugin reader, exac
   for (const value of [undefined, '', 'false']) assert.equal(isActivated(spec, value), false)
 })
 
+// Delegation rollouts. `_ENABLED` keeps the refusal code
+// DELEGATED_SCOPE_EXACT_DEPARTMENT_DISABLED and the include_children migration
+// constants out of the flag population.
+function delegatedScopeTokensInSource() {
+  return grepFlagTokens('DELEGATED_SCOPE_[A-Z_0-9]+').sort()
+}
+
+function delegatedScopeFlagsInSource() {
+  return delegatedScopeTokensInSource().filter((t) => t.endsWith('_ENABLED')).sort()
+}
+
+test('delegated scope flags: the read-site scan finds both registered keys and excludes refusal codes', () => {
+  assert.deepEqual(delegatedScopeFlagsInSource(), ['DELEGATED_SCOPE_ACTIVATION_ENABLED', 'DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED'])
+  const all = delegatedScopeTokensInSource()
+  assert.ok(all.includes('DELEGATED_SCOPE_EXACT_DEPARTMENT_DISABLED'), 'the refusal code shares the prefix and must be scanned')
+  assert.ok(all.some((t) => !t.endsWith('_ENABLED')), 'the suffix filter is what excludes non-flags')
+  assert.ok(delegatedScopeFlagsInSource().every((t) => GLOBAL_HISTORY_FLAG_KEYS.includes(t)))
+})
+
+
+test('DELEGATED_SCOPE_ACTIVATION_ENABLED: exact true and independent from department precision', () => {
+  const key = 'DELEGATED_SCOPE_ACTIVATION_ENABLED'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.equal(spec.source, 'packages/core-backend/src/admin/delegated-scope-activation.ts#isDelegatedScopeActivationEnabled')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  const source = readRepoSource(spec.source.split('#')[0])
+  assert.match(source, /return process\.env\.DELEGATED_SCOPE_ACTIVATION_ENABLED === 'true'/)
+  assert.match(spec.purpose, /still enforces all stored stops/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'false', 'TRUE', ' true', 'true ', '1', 'yes']) {
+    assert.equal(isActivated(spec, value), false)
+  }
+})
+
+test('DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED: exact true, danger high, independent, predicate compares the literal', () => {
+  const key = 'DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec, `${key} must be registered in the manifest`)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'byte-exact: the reader neither trims nor lowercases')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/admin/delegated-scope-rollout.ts#isDelegatedScopeExactDepartmentEnabled')
+  const module = readRepoSource(spec.source.split('#')[0])
+  assert.match(module, /export function isDelegatedScopeExactDepartmentEnabled\(/)
+  assert.ok(module.includes(`env.${key} === 'true'`), 'the reader compares the exact literal (no trim, no lowercase)')
+  assert.doesNotMatch(module, /toLowerCase\(\)|\.trim\(\)/, 'the reader must not fold case or trim')
+  assert.match(spec.purpose, /Default OFF/)
+  assert.match(spec.purpose, /byte-exact/)
+  assert.match(spec.purpose, /no trim/)
+  assert.match(spec.purpose, /three write sinks/)
+  assert.match(spec.purpose, /DELEGATED_SCOPE_EXACT_DEPARTMENT_DISABLED/)
+  assert.match(spec.purpose, /no audit/)
+  assert.match(spec.purpose, /replace does not delete/)
+  assert.match(spec.purpose, /Readers are not gated/)
+  assert.match(spec.purpose, /does not rewrite a stored false/)
+  assert.match(spec.purpose, /explicit true and unassign remain/)
+  assert.match(spec.purpose, /existing false is preserved/)
+  assert.match(spec.purpose, /still defaults to true/)
+  assert.match(spec.purpose, /separate owner decision/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', ' true ', '1', 'yes', 'on']) {
+    assert.equal(isActivated(spec, value), false, String(value))
+  }
+  for (const value of ['TRUE', '1', 'yes', 'on']) {
+    assert.equal(isMisconfiguredTruthy(spec, value), true, `${value} looks on but is not the exact literal`)
+  }
+  assert.equal(isMisconfiguredTruthy(spec, 'true'), false)
+  assert.equal(isMisconfiguredTruthy(spec, ''), false)
+  assert.equal(isMisconfiguredTruthy(spec, undefined), false)
+})
+
 test('completeness (source-derived, non-tautological): manifest covers every Global-History flag read in packages/core-backend/src, plus plugins/plugin-attendance/index.cjs for the ATTENDANCE_CANCEL_ROUND_ family', () => {
-  const sourceGH = globalHistoryFlagsInSource()
+  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED')])].sort()
   assert.ok(
     sourceGH.length >= 20,
     `expected >=20 Global-History flags derived from source, got ${sourceGH.length} — the denylist is too broad or grep broke`,
@@ -783,7 +1187,7 @@ test('mutation guard: every FlagSpec.rules[] entry is reachable by evaluateFlagR
   const allRuleIds = GLOBAL_HISTORY_FLAG_MANIFEST.flatMap((spec) => (spec.rules || []).map((r) => r.id))
   assert.deepEqual(
     [...allRuleIds].sort(),
-    ['archive-without-exact-writer-fence', 'field-retype-convert-with-legacy-manage-schema', 'lossy-without-base', 'pit-reset-intent-with-retention-on', 'sheet-revert-intent-with-retention-on', 'side-door-without-capture', 'undelete-without-revert-gate'].sort(),
+    ['archive-without-exact-writer-fence', 'credential-chain-without-realtime-revalidation', 'field-retype-convert-with-legacy-manage-schema', 'lossy-without-base', 'pit-reset-intent-with-retention-on', 'sheet-revert-intent-with-retention-on', 'side-door-without-capture', 'undelete-without-revert-gate'].sort(),
     'manifest rule set changed — update this test deliberately if a rule was intentionally added/removed',
   )
 })
@@ -806,6 +1210,15 @@ test('stock-prep project-sheets switch (ADR adr-stock-prep-project-sheets-202610
   assert.equal(isActivated(spec, ' true'), false)
   assert.equal(isActivated(spec, '1'), false)
   assert.equal(isActivated(spec, undefined), false)
+  // 人工补充行 B2: the host reads the same switch for the manual-row create routes and /context. Both readers spell the
+  // exact-literal comparison against the same env name, and the purpose names the host reader.
+  const plugin = readFileSync(path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib/stock-preparation-project-targets.cjs'), 'utf8')
+  assert.match(plugin, /PROJECT_SHEETS_ENABLED_ENV = 'MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED'/)
+  assert.match(plugin, /env\[PROJECT_SHEETS_ENABLED_ENV\] === 'true'/)
+  const host = readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src/multitable/stock-preparation-manual-rows-gate.ts'), 'utf8')
+  assert.match(host, /STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV = 'MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED'/)
+  assert.match(host, /env\[STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV\] === 'true'/)
+  assert.match(spec.purpose, /stock-preparation-manual-rows-gate\.ts#stockPrepProjectSheetsEnabledForManualRows/)
 })
 
 test('stock-prep project-sheet G1 grant role list (R-35): a list, danger high, sourced from its exported parser, not a dependsOn of the switch', () => {
@@ -818,6 +1231,72 @@ test('stock-prep project-sheet G1 grant role list (R-35): a list, danger high, s
     spec.source,
     'plugins/plugin-integration-core/lib/stock-preparation-project-targets.cjs#resolveProjectSheetGrantRoleIds',
   )
+})
+
+// R-71 ⑦.5 cut-over reconciliation: its own default-OFF switch, danger high, exact literal only, independent of
+// the send switch, every cited file real and the host reading exactly this env name.
+test('INTEGRATION_YIDA_RECONCILE_READ_ENABLED manifest entry: exact true, danger high, independent of the send switch, sources exist', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_RECONCILE_READ_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.ok(spec.purpose.includes('Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED'))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  const host = readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8')
+  assert.ok(host.includes('readEnablement: () => process.env.INTEGRATION_YIDA_RECONCILE_READ_ENABLED,'))
+  const runtime = readFileSync(path.join(root, 'packages/core-backend/src/integration/yida-reconciliation-runtime.ts'), 'utf8')
+  assert.equal(runtime.includes('INTEGRATION_YIDA_OWNER_SEND_ENABLED'), false)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
+})
+
+test('YiDa unbound test-target list (design baseline v2.3 D20): a list, danger high, no dependsOn, every cited file real and naming the exact-list reader', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS
+  assert.ok(spec)
+  assert.equal(spec.type, 'list')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  // A list is never "activated": it cannot enter a dependsOn/conflicts rule by construction.
+  assert.equal(isActivated(spec, 'true'), false)
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  // The runtime reads this exact env name and the host index wires it; slot 1 stays the only implicit unbound target.
+  const runtime = readFileSync(path.join(root, 'packages/core-backend/src/integration/yida-owner-runtime.ts'), 'utf8')
+  assert.match(runtime, /readUnboundTestTargetRefs/)
+  assert.match(readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8'), /process\.env\.INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS/)
+  assert.match(readFileSync(path.join(root, 'packages/core-backend/src/integration/yida-send-approval-service.ts'), 'utf8'),
+    /if \(slot === 1 \|\| unboundTargets\.has\(targetRef\)\) return/)
+})
+
+test('YiDa sheet-source switch (design baseline v2.3 D17 b, R-88): boolean, exact true, danger high, no dependsOn, every cited file real, the host index reads this exact env name', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_SHEET_SOURCE_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const near of ['TRUE', ' true', 'true ', '1', 'yes', '']) assert.equal(isActivated(spec, near), false, JSON.stringify(near))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  assert.match(readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8'),
+    /readSheetSourceEnablement: \(\) => process\.env\.INTEGRATION_YIDA_SHEET_SOURCE_ENABLED,/)
+  const runtime = readFileSync(path.join(root, 'packages/core-backend/src/integration/yida-owner-runtime.ts'), 'utf8')
+  assert.match(runtime, /function sheetSourceOn\(\): boolean \{/)
+  assert.match(runtime, /const on = flag === 'true'/)
 })
 
 test('stock-prep members page switch (ADR §11.4-11.6 S5b, R-39): boolean, exact true, danger high, sourced from the plugin predicate, same literal in the host port', () => {
@@ -877,4 +1356,837 @@ test('stock-prep members page switch (ADR §11.4-11.6 S5b, R-39): boolean, exact
   assert.doesNotMatch(host, /lands \(nothing is granted after it\)/)
   assert.doesNotMatch(host, /so none of them can be revoked between the decision/)
   assert.doesNotMatch(host, /no revoke of the grantor's write can land/)
+})
+
+test('stock-prep pull-batch switch (批次标识 BI-1b, R-65): boolean, exact true, danger high, sourced from the plugin lanes reader; the host never reads it', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.STOCK_PREP_PULL_BATCH_ENABLED
+  assert.ok(spec, 'STOCK_PREP_PULL_BATCH_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'the reader neither trims nor folds case')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'plugins/plugin-integration-core/lib/stock-preparation-pull-batch-lanes.cjs#stockPrepPullBatchEnabled')
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', 'True', ' true', 'true ', '1', 'yes']) {
+    assert.equal(isActivated(spec, value), false, `${JSON.stringify(value)} must not activate`)
+    assert.equal(isMisconfiguredTruthy(spec, value), true, `${JSON.stringify(value)} is reported as a misconfigured truthy value`)
+  }
+  for (const value of [undefined, '', 'false']) assert.equal(isActivated(spec, value), false)
+  // The reader spells the exact-literal comparison against the same env name (M-1B-5: a trim / case fold reds here).
+  const plugin = readFileSync(path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib/stock-preparation-pull-batch-lanes.cjs'), 'utf8')
+  assert.match(plugin, /STOCK_PREP_PULL_BATCH_ENABLED_ENV = 'STOCK_PREP_PULL_BATCH_ENABLED'/)
+  assert.match(plugin, /env\[STOCK_PREP_PULL_BATCH_ENABLED_ENV\] === 'true'/)
+  assert.doesNotMatch(plugin, /STOCK_PREP_PULL_BATCH_ENABLED_ENV\]\.(trim|toLowerCase)/)
+  // Ruling C10: the host's band module (the 人工补充 stamp) never reads the switch.
+  const host = readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src/multitable/stock-preparation-pull-batch-band.ts'), 'utf8')
+  assert.doesNotMatch(host, /STOCK_PREP_PULL_BATCH_ENABLED[^\n]*===/)
+  // The off contract is stated in the record: zero ledger IO, no pullBatch key, the status read still answers.
+  assert.match(spec.purpose, /OFF: zero ledger IO/)
+  assert.match(spec.purpose, /no pull answer carries a pullBatch key/)
+  assert.match(spec.purpose, /owner gate O-BI-7/)
+  // BI-2 (R-65): the per-sheet install and the born-ready create leg ride the same switch.
+  assert.match(spec.purpose, /per-sheet install/)
+  assert.match(spec.purpose, /born ready/)
+  assert.match(spec.purpose, /409 STOCK_PREP_PULL_BATCH_DISABLED before any IO/)
+})
+
+// Batch-refresh step 6d-2a (S6-6, register R-91; design §6.6, acceptance MF-01): the doubled-sheet repair switch.
+test('stock-prep sheet-repair switch (batch-refresh step 6d-2a, R-91): boolean, exact true, default OFF, danger medium, sourced from the plugin repair library; the host never reads it', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.MULTITABLE_STOCK_PREP_SHEET_REPAIR_WRITE_ENABLED
+  assert.ok(spec, 'MULTITABLE_STOCK_PREP_SHEET_REPAIR_WRITE_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'the reader neither trims nor folds case')
+  assert.equal(spec.danger, 'medium')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.rules, undefined, 'no rule: the switch with the project-sheets switch off is inert, not illegal')
+  assert.equal(spec.source, 'plugins/plugin-integration-core/lib/stock-preparation-sheet-repair.cjs#stockPrepSheetRepairWriteEnabled')
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', 'True', ' true', 'true ', '1', 'yes']) {
+    assert.equal(isActivated(spec, value), false, `${JSON.stringify(value)} must not activate`)
+    assert.equal(isMisconfiguredTruthy(spec, value), true, `${JSON.stringify(value)} is reported as a misconfigured truthy value`)
+  }
+  for (const value of [undefined, '', 'false']) assert.equal(isActivated(spec, value), false)
+  // The reader spells the exact-literal comparison against the same env name (a trim / case fold reds here).
+  const plugin = readFileSync(path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib/stock-preparation-sheet-repair.cjs'), 'utf8')
+  assert.match(plugin, /STOCK_PREP_SHEET_REPAIR_WRITE_ENABLED_ENV = 'MULTITABLE_STOCK_PREP_SHEET_REPAIR_WRITE_ENABLED'/)
+  assert.match(plugin, /env\[STOCK_PREP_SHEET_REPAIR_WRITE_ENABLED_ENV\] === 'true'/)
+  assert.doesNotMatch(plugin, /STOCK_PREP_SHEET_REPAIR_WRITE_ENABLED_ENV\]\.(trim|toLowerCase)/)
+  // ONE reader in the plugin: every other runtime file reaches the switch through that function.
+  const libDir = path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib')
+  const readers = readdirSync(libDir).filter((name) => name.endsWith('.cjs') && /process\.env[^\n]*SHEET_REPAIR|SHEET_REPAIR_WRITE_ENABLED_ENV\]/.test(readFileSync(path.join(libDir, name), 'utf8')))
+  assert.deepEqual(readers, ['stock-preparation-sheet-repair.cjs'], 'the repair library is the switch\'s one reader')
+  const routes = readFileSync(path.join(libDir, 'http-routes.cjs'), 'utf8')
+  assert.match(routes, /stockPreparationSheetRepair\.stockPrepSheetRepairWriteEnabled\(\)/, 'the routes read it per request through the library')
+  // The host never reads it (grep exits 1 on "no match": that IS the expected answer; any other failure rethrows).
+  let hostHits = ''
+  try {
+    hostHits = execSync(`grep -rlE 'MULTITABLE_STOCK_PREP_SHEET_REPAIR' ${path.join(REPO_ROOT, 'packages/core-backend/src')} --include='*.ts'`, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  } catch (error) {
+    if (error.status !== 1) throw error
+  }
+  assert.equal(hostHits.trim(), '', 'no host source names the switch')
+  // The off contract and the gates are stated in the record.
+  assert.match(spec.purpose, /Default OFF; exact literal 'true' only/)
+  assert.match(spec.purpose, /404 STOCK_PREP_SHEET_REPAIR_DISABLED after their gate and before any IO/)
+  assert.match(spec.purpose, /preview, fills report and run list included/)
+  // S6-5b (readiness v7): OFF keeps the repair ROUTES away from 108, but readiness and the enable's in-lease re-read read
+  // the run table whatever the switch says — the record must say so, never the old "never read" sentence.
+  assert.match(spec.purpose, /the repair routes never read or write migration 108's two tables/)
+  assert.match(spec.purpose, /Pilot readiness v7 \(no_open_sheet_repair_run, S6-5b\) and the pilot enable's in-lease re-read READ integration_stock_prep_sheet_repair_run whatever this switch says/)
+  assert.match(spec.purpose, /a run left open while the switch was on still refuses the enable after it is off, and without 108 readiness fails for every project/)
+  assert.doesNotMatch(spec.purpose, /migration 108's two tables are never read or written, and no existing route, answer or readiness check changes/)
+  assert.match(spec.purpose, /409 STOCK_PREP_SHEET_REPAIR_ALREADY_CONSUMED/)
+  assert.match(spec.purpose, /409 STOCK_PREP_SHEET_REPAIR_INSTALL_IN_PROGRESS/)
+  // Round 2 (coordinator rulings C-2 / C-3): the install gate does not depend on the pull-batch switch, and the
+  // continuation writes no row.
+  assert.match(spec.purpose, /whatever the pull-batch switch says/)
+  assert.match(spec.purpose, /whose aborted install still holds its persisted plan or its settings lock, is refused/)
+  assert.doesNotMatch(spec.purpose, /While the pull-batch switch is on/)
+  assert.match(spec.purpose, /verify_and_close_run, which verifies every planned row against the run's own backup and writes NO row/)
+  assert.match(spec.purpose, /owner gate ② per sheet/)
+  assert.match(spec.purpose, /register R-91/)
+  // Migration 108 is on disk exactly once.
+  const plugin108 = readdirSync(path.join(REPO_ROOT, 'packages/core-backend/migrations')).filter((name) => /^108_/.test(name))
+  assert.deepEqual(plugin108, ['108_create_integration_stock_prep_sheet_repair.sql'])
+})
+
+// Owner ruling 2026-11-11 (R-91, option A): the W4 tenant-claim door is registered (it gates access, default off) and is a
+// pilot-enable precondition through readiness v6's tenant_claim_required — the readiness module never reads it itself.
+test('stock-prep tenant-claim door (W4; owner ruling 2026-11-11, R-91 option A): boolean, trimmed case-folded true, danger high, ONE plugin reader, wired into pilot readiness v6', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED
+  assert.ok(spec, 'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, true, 'the reader trims and folds case')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTenantClaimRequired')
+  for (const value of ['true', 'TRUE', ' True ']) assert.equal(isActivated(spec, value), true, `${JSON.stringify(value)} activates`)
+  for (const value of [undefined, '', 'false', '1', 'yes']) assert.equal(isActivated(spec, value), false, `${JSON.stringify(value)} does not activate`)
+  // The ONE reader, spelled with the trim / case fold the manifest records; the env name appears in no other plugin lib.
+  const routes = readFileSync(path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib/http-routes.cjs'), 'utf8')
+  assert.match(routes, /function stockPreparationTenantClaimRequired\(\) \{\s*return String\(process\.env\.MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED \?\? ''\)\.trim\(\)\.toLowerCase\(\) === 'true'/)
+  assert.equal(routes.split('process.env.MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED').length - 1, 1, 'exactly one env read')
+  // Readiness v6: the route hands the reader's answer in; the readiness module never parses the env itself.
+  assert.match(routes, /tenantClaimRequired: stockPreparationTenantClaimRequired\(\),/)
+  const readiness = readFileSync(path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib/stock-preparation-pilot-readiness.cjs'), 'utf8')
+  // Readiness v7 (S6-5b, R-91) inserted no_open_sheet_repair_run (with its comment line) between it and the D-22 marker,
+  // which stays last.
+  assert.match(readiness, /'tenant_claim_required',\s*(?:\/\/[^\n]*\n\s*)*'no_open_sheet_repair_run',\s*'continuation_support_version',\s*\]\)/)
+  assert.match(readiness, /return deps\.tenantClaimRequired === true/)
+  assert.doesNotMatch(readiness.replace(/\/\/[^\n]*/g, ''), /process\.env/)
+  // The record states the ruling and the residual.
+  assert.match(spec.purpose, /Default OFF/)
+  assert.match(spec.purpose, /PILOT-ENABLE PRECONDITION/)
+  assert.match(spec.purpose, /tenant_claim_required/)
+  assert.match(spec.purpose, /gates the enable only/)
+  assert.match(spec.purpose, /separate owner gate at install time/)
+})
+
+// Pre-pilot fix batch 8(f) (R-91): the pilot declarations' DEPLOY-FILE key. Not a boolean — it names a file — so it is
+// registered as an enum-shaped value (isActivated() is false for it by construction) with the reader as its source.
+test('stock-prep pilot declarations deploy-file key (pre-pilot fix batch 8(f), R-91): enum-shaped path key, danger medium, sourced from the host reader that names it', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_CORE_STOCK_PREPARATION_PILOT_PATH
+  assert.ok(spec, 'INTEGRATION_CORE_STOCK_PREPARATION_PILOT_PATH must be registered in the manifest')
+  assert.equal(spec.type, 'enum')
+  assert.equal(spec.danger, 'medium')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/plugin-runtime-config.ts#resolvePluginRuntimeConfig')
+  for (const value of ['true', '/srv/pilot.json', '']) assert.equal(isActivated(spec, value), false, 'a path key is never a boolean switch')
+  const host = readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src/plugin-runtime-config.ts'), 'utf8')
+  assert.match(host, /INTEGRATION_CORE_STOCK_PREPARATION_PILOT_PATH_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_PILOT_PATH'/)
+  assert.match(host, /readDeployJsonObjectFile\(\s*env,\s*INTEGRATION_CORE_STOCK_PREPARATION_PILOT_PATH_ENV,/)
+  assert.match(host, /\.\.\.\(stockPreparationPilot !== undefined \? \{ stockPreparationPilot \} : \{\}\)/)
+  // The plugin side of the contract: the key it reads and the exact literal it honours.
+  const plugin = readFileSync(path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib/http-routes.cjs'), 'utf8')
+  assert.match(plugin, /context\.config\.stockPreparationPilot/)
+  const readiness = readFileSync(path.join(REPO_ROOT, 'plugins/plugin-integration-core/lib/stock-preparation-pilot-readiness.cjs'), 'utf8')
+  assert.match(readiness, /const SPEC_READ_PLAN_SLOT_NOT_APPLICABLE = 'not_applicable'/)
+  assert.match(readiness, /const CUSTOMER_PACK_NOT_APPLICABLE = 'not_applicable'/)
+  assert.match(spec.purpose, /Default OFF/)
+  assert.match(spec.purpose, /EXACT literal 'not_applicable'/)
+  assert.match(spec.purpose, /enables nothing by itself/)
+})
+
+// ── Automation runtime flags (AGENTS.md: every env flag is registered; iPaaS follow-up 2026-11-03) ──
+// Derived from READ SITES, not from name shape: every `env.AUTOMATION_*` read under packages/core-backend/src
+// joins the population as soon as source reads it, so a new automation env read fails completeness until it
+// is registered. AUTOMATION_CLASSB_OUTBOUND_ENABLED is excluded here only because #6715 registers it with its
+// own family scan in globalHistoryFlagsInSource(); this scan therefore does not depend on merge order.
+// The scheduler leader-lock pair is read in automation-service.ts as `process.env.<KEY>`; the read-site
+// shape keeps ATTENDANCE_SCHEDULER_LEADER_LOCK_TTL_MS (attendance scheduler, not registered) out.
+const AUTOMATION_FLAGS_REGISTERED_ELSEWHERE = new Set(['AUTOMATION_CLASSB_OUTBOUND_ENABLED'])
+
+function automationFlagsInSource() {
+  const reads = [
+    ...grepFlagTokens('env[.]AUTOMATION_[A-Z_0-9]+'),
+    ...grepFlagTokens('process[.]env[.]ENABLE_SCHEDULER_LEADER_LOCK[A-Z_0-9]*'),
+    ...grepFlagTokens('process[.]env[.]SCHEDULER_LEADER_LOCK_[A-Z_0-9]+'),
+  ].map((read) => read.replace(/^.*env\./, ''))
+  return [...new Set(reads)].filter((key) => !AUTOMATION_FLAGS_REGISTERED_ELSEWHERE.has(key)).sort()
+}
+
+test('automation flags: the read-site scan finds every registered automation key (non-vacuous)', () => {
+  assert.deepEqual(automationFlagsInSource(), [
+    'AUTOMATION_CLASSA_CLAIM_ENABLED',
+    'AUTOMATION_DURABLE_DELIVERY_ENABLED',
+    'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED',
+    'AUTOMATION_WEBHOOK_MAX_RETRIES',
+    'AUTOMATION_WEBHOOK_TIMEOUT_MS',
+    'ENABLE_SCHEDULER_LEADER_LOCK',
+    'SCHEDULER_LEADER_LOCK_TTL_MS',
+  ])
+})
+
+function readRepoSource(relative) {
+  return readFileSync(path.join(REPO_ROOT, relative), 'utf8').replace(/\r\n/g, '\n')
+}
+
+function migrationOnDisk(pattern) {
+  const onDisk = readdirSync(path.join(REPO_ROOT, 'packages/core-backend/src/db/migrations')).filter((name) => pattern.test(name))
+  assert.equal(onDisk.length, 1, `${pattern} on disk exactly once`)
+  return onDisk[0].replace(/\.ts$/, '')
+}
+
+test('AUTOMATION_DURABLE_DELIVERY_ENABLED: trim + lowercase true, danger high, predicate source, outbox migration on disk', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_DURABLE_DELIVERY_ENABLED
+  assert.ok(spec, 'AUTOMATION_DURABLE_DELIVERY_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, true)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/multitable/automation-durable-delivery.ts#isDurableDeliveryEnabled')
+  const module = readRepoSource(spec.source.split('#')[0])
+  assert.match(module, /export function isDurableDeliveryEnabled\(/)
+  assert.ok(module.includes("String(env.AUTOMATION_DURABLE_DELIVERY_ENABLED ?? '').trim().toLowerCase() === 'true'"), 'the reader trims and lowercases')
+  assert.ok(spec.purpose.includes(migrationOnDisk(/^zzzz\d{14}_create_automation_outbox\.ts$/)), 'purpose names the outbox migration on disk')
+  for (const value of ['true', 'TRUE', ' true ', 'True']) assert.equal(isActivated(spec, value), true, value)
+  for (const value of [undefined, '', 'false', '1', 'yes', 'on']) assert.equal(isActivated(spec, value), false, String(value))
+})
+
+test('AUTOMATION_CLASSA_CLAIM_ENABLED: exact true, danger high, predicate source, claim-table migration on disk', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_CLASSA_CLAIM_ENABLED
+  assert.ok(spec, 'AUTOMATION_CLASSA_CLAIM_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/multitable/automation-execution-ledger.ts#isClassAExecutionClaimEnabled')
+  const module = readRepoSource(spec.source.split('#')[0])
+  assert.match(module, /export function isClassAExecutionClaimEnabled\(/)
+  assert.ok(module.includes("env.AUTOMATION_CLASSA_CLAIM_ENABLED === 'true'"), 'the reader compares the exact literal')
+  assert.ok(spec.purpose.includes(migrationOnDisk(/^zzzz\d{14}_create_automation_action_applied\.ts$/)), 'purpose names the claim-table migration on disk')
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'TRUE', ' true', 'true ', '1', 'yes']) assert.equal(isActivated(spec, value), false, String(value))
+})
+
+test('AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED: exact true, danger low, single predicate, no coupling to any other flag', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED
+  assert.ok(spec, 'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'low')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/integration/automation-synthetic-preview.ts#isSyntheticIntegrationPreviewEnabled')
+  const module = readRepoSource(spec.source.split('#')[0])
+  const reader = /\nexport function isSyntheticIntegrationPreviewEnabled\([^)]*\): boolean \{\n([\s\S]*?)\n\}\n/.exec(module)
+  assert.ok(reader, 'the predicate is found')
+  assert.equal(reader[1].trim(), "return env.AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED === 'true'", 'exact literal, its own key only')
+  // The host wires the runtime through this predicate only; no other flag is read on that line.
+  const service = readRepoSource('packages/core-backend/src/multitable/automation-service.ts')
+  const wiring = service.split('\n').filter((line) => line.includes('readEnablement:') && line.includes('SyntheticIntegrationPreview'))
+  assert.deepEqual(wiring, ["    readEnablement: () => (isSyntheticIntegrationPreviewEnabled() ? 'true' : 'false'),"])
+  // No other module reads the key, and no reader matches it by prefix.
+  const reads = grepFlagTokens('AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED')
+  assert.ok(reads.length >= 1)
+  const code = module.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  assert.equal(/startsWith\(|AUTOMATION_\[|RegExp\(|\/\^AUTOMATION_/.test(code), false, 'no prefix-based flag matching in the preview runtime')
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'TRUE', ' true', 'true ', '1', 'yes']) assert.equal(isActivated(spec, value), false, String(value))
+  // .env.example documents it as OFF.
+  assert.match(readRepoSource('.env.example'), /\n# AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED=false\n/)
+})
+
+// ── R-69 1b-ii: the four run_integration_job switches (ADR adr-automation-pipeline-bridge-20261103 §7) ────────────
+// grepFlagTokens throws on a zero-match grep; for a NEGATIVE read-site claim that is the answer we want.
+function hasReadSite(pattern, options) {
+  try {
+    return grepFlagTokens(pattern, options).length > 0
+  } catch {
+    return false
+  }
+}
+const RUN_INTEGRATION_JOB_MODULE = 'packages/core-backend/src/multitable/automation-run-integration-job.ts'
+
+test('INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED: exact true, danger high, predicate source, save + trigger read points, both migrations on disk, .env.example OFF', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED
+  assert.ok(spec, 'INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, `${RUN_INTEGRATION_JOB_MODULE}#isIntegrationAutomationRunActionEnabled`)
+  const module = readRepoSource(RUN_INTEGRATION_JOB_MODULE)
+  const reader = /\nexport function isIntegrationAutomationRunActionEnabled\([^)]*\): boolean \{\n([\s\S]*?)\n\}\n/.exec(module)
+  assert.ok(reader, 'the predicate is found')
+  assert.equal(reader[1].trim(), "return env.INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED === 'true'", 'exact literal, its own key only')
+  // The two read points: the save gate (403 RUN_ACTION_DISABLED) and the executor on every trigger (skipped action_disabled).
+  const service = readRepoSource('packages/core-backend/src/multitable/automation-service.ts')
+  assert.ok(service.includes("if (!isIntegrationAutomationRunActionEnabled()) {"), 'save gate reads the predicate')
+  assert.ok(service.includes("'RUN_ACTION_DISABLED',"), 'save gate refuses with RUN_ACTION_DISABLED')
+  const executor = readRepoSource('packages/core-backend/src/multitable/automation-executor.ts')
+  assert.ok(
+    executor.includes("if (!isIntegrationAutomationRunActionEnabled()) return this.runIntegrationJobStep('skipped', 'skipped', 'action_disabled')"),
+    'the executor reads the predicate on every trigger and records skipped(action_disabled)',
+  )
+  // No other module reads the key, and no reader matches it by prefix.
+  const code = module.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  assert.equal(/startsWith\(|INTEGRATION_AUTOMATION_RUN_\[|RegExp\(|\/\^INTEGRATION_AUTOMATION/.test(code), false, 'no prefix-based flag matching')
+  assert.equal(hasReadSite('env[.]INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED'), true)
+  // The purpose names the two migrations the ON path depends on, as they are on disk.
+  for (const pattern of [/^zzzz\d{14}_create_automation_job_leases\.ts$/, /^zzzz\d{14}_add_run_integration_job_automation_action\.ts$/]) {
+    const onDisk = migrationOnDisk(pattern)
+    assert.ok(spec.purpose.includes(onDisk.slice(0, 'zzzz00000000000000'.length)), `purpose names ${onDisk}`)
+  }
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
+  assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED=false\n/)
+})
+
+// R-69 1c: Bridge 2's switch is READ now, at exactly the three points the ADR names (§7): the action layer before
+// it emits, core on receipt (publish + dispatch), and the plugin before it publishes.
+const RUN_EVENTS_MODULE = 'packages/core-backend/src/core/integration-run-events.ts'
+const PLUGIN_RUN_EVENTS_MODULE = 'plugins/plugin-integration-core/lib/integration-run-events.cjs'
+test('INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED: exact true, danger medium, predicate source, the three read points (action layer, core receipt, plugin publish), .env.example OFF', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED
+  assert.ok(spec, 'INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'medium')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, `${RUN_EVENTS_MODULE}#isIntegrationAutomationRunEventEnabled`)
+  const module = readRepoSource(RUN_EVENTS_MODULE)
+  const reader = /\nexport function isIntegrationAutomationRunEventEnabled\([^)]*\): boolean \{\n([\s\S]*?)\n\}\n/.exec(module)
+  assert.ok(reader, 'the core predicate is found')
+  assert.equal(reader[1].trim(), "return env.INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED === 'true'", 'exact literal, its own key only')
+  // core on receipt: the publish port reads the predicate before anything else.
+  assert.ok(module.includes("if (!isIntegrationAutomationRunEventEnabled(env)) return { published: false, code: 'EVENT_DISABLED' }"), 'publish reads the predicate first')
+  // core dispatch reads it again (the switch may have been turned off since publish).
+  const service = readRepoSource('packages/core-backend/src/multitable/automation-service.ts')
+  assert.ok(service.includes('if (!isIntegrationAutomationRunEventEnabled(env)) return'), 'dispatch re-reads the predicate')
+  // the action layer reads it before it builds any summary.
+  const executor = readRepoSource('packages/core-backend/src/multitable/automation-executor.ts')
+  assert.ok(executor.includes('if (!isIntegrationAutomationRunEventEnabled()) return'), 'the executor reads the predicate before it emits')
+  // the plugin reads the exact literal before it publishes.
+  const plugin = readRepoSource(PLUGIN_RUN_EVENTS_MODULE)
+  const pluginReader = /\nfunction isRunEventPublishEnabled\([^)]*\) \{\n([\s\S]*?)\n\}\n/.exec(plugin)
+  assert.ok(pluginReader, 'the plugin predicate is found')
+  assert.equal(pluginReader[1].trim(), "return env.INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED === 'true'", 'plugin: exact literal, its own key only')
+  assert.ok(plugin.includes('if (!port || !isRunEventPublishEnabled(env)) return null'), 'the plugin reads the predicate before it builds the summary')
+  // No prefix matching anywhere a reader lives.
+  for (const source of [module, plugin]) {
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    assert.equal(/startsWith\(|INTEGRATION_AUTOMATION_RUN_\[|RegExp\(|\/\^INTEGRATION_AUTOMATION/.test(code), false, 'no prefix-based flag matching')
+  }
+  assert.equal(hasReadSite('env[.]INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED'), true)
+  assert.equal(hasReadSite('env[.]INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED', { file: PLUGIN_RUN_EVENTS_MODULE }), true)
+  // The purpose names the trigger CHECK migration as it is on disk.
+  const onDisk = migrationOnDisk(/^zzzz\d{14}_add_integration_run_finished_trigger_type\.ts$/)
+  assert.ok(spec.purpose.includes(onDisk.slice(0, 'zzzz00000000000000'.length)), `purpose names ${onDisk}`)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
+  assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED=false\n/)
+})
+
+test('INTEGRATION_AUTOMATION_RUN_{APPLY,PIPELINE_WRITE}_ENABLED: registered, exact true, default OFF, and NOT READ anywhere in 1b-ii / 1c (the refusals they would gate are flag-independent)', () => {
+  const module = readRepoSource(RUN_INTEGRATION_JOB_MODULE)
+  assert.equal(module.includes("'INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED',"), false, 'the EVENT switch left the NOT-READ list (1c reads it)')
+  for (const [key, danger] of [
+    ['INTEGRATION_AUTOMATION_RUN_APPLY_ENABLED', 'high'],
+    ['INTEGRATION_AUTOMATION_RUN_PIPELINE_WRITE_ENABLED', 'high'],
+  ]) {
+    const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+    assert.ok(spec, `${key} must be registered in the manifest`)
+    assert.equal(spec.type, 'boolean', key)
+    assert.equal(spec.activationValue, 'true', key)
+    assert.equal(spec.caseInsensitive, undefined, key)
+    assert.equal(spec.danger, danger, key)
+    assert.deepEqual(spec.dependsOn, [], key)
+    assert.deepEqual(spec.conflictsWith, [], key)
+    assert.equal(spec.source, `${RUN_INTEGRATION_JOB_MODULE}#INTEGRATION_AUTOMATION_RUN_FLAGS_NOT_READ_IN_1B_II`, key)
+    assert.ok(spec.purpose.includes('NOT READ in 1b-ii'), `${key} purpose says it is not read`)
+    assert.ok(module.includes(`'${key}',`), `${key} is listed in INTEGRATION_AUTOMATION_RUN_FLAGS_NOT_READ_IN_1B_II`)
+    assert.equal(hasReadSite(`env[.]${key}`), false, `${key} must have no read site under packages/core-backend/src`)
+    assert.equal(hasReadSite(`env[.]${key}`, { file: 'plugins/plugin-integration-core/index.cjs' }), false, `${key} must have no read site in the plugin entry`)
+    assert.equal(hasReadSite(`env[.]${key}`, { file: 'plugins/plugin-integration-core/lib/integration-run-port.cjs' }), false, `${key} must have no read site in the plugin port`)
+    assert.equal(isActivated(spec, 'true'), true, key)
+    for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false, `${key} ${String(value)}`)
+    assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`), `${key} documented OFF in .env.example`)
+  }
+  // The two refusals these switches would one day relax are flag-independent today (ADR §3.1: an early flip
+  // must never create a saveable-but-unimplemented rule).
+  assert.ok(module.includes("'apply_when_ready' is not accepted"), 'apply_when_ready refused at save, no switch read')
+  assert.ok(module.includes("'pipeline' is not deliverable in this slice"), 'pipeline kind refused at save, no switch read')
+})
+
+test('automation webhook knobs: numeric, defaults and bounds match the executor parsers', () => {
+  const executor = readRepoSource('packages/core-backend/src/multitable/automation-executor.ts')
+  assert.match(executor, /\nconst DEFAULT_WEBHOOK_TIMEOUT_MS = 5_000\n/)
+  assert.match(executor, /\nconst DEFAULT_MAX_WEBHOOK_RETRIES = 2\n/)
+  const timeout = /\nfunction webhookTimeoutMs\(\): number \{\n([\s\S]*?)\n\}\n/.exec(executor)
+  assert.ok(timeout, 'webhookTimeoutMs reader found')
+  assert.ok(timeout[1].includes('process.env.AUTOMATION_WEBHOOK_TIMEOUT_MS'))
+  assert.ok(timeout[1].includes('Number.parseInt(raw, 10)'))
+  assert.ok(timeout[1].includes('Math.min(Math.max(parsed, 1_000), 30_000)'))
+  const retries = /\nfunction maxWebhookRetries\(\): number \{\n([\s\S]*?)\n\}\n/.exec(executor)
+  assert.ok(retries, 'maxWebhookRetries reader found')
+  assert.ok(retries[1].includes('process.env.AUTOMATION_WEBHOOK_MAX_RETRIES'))
+  assert.ok(retries[1].includes('Number.parseInt(raw, 10)'))
+  assert.ok(retries[1].includes('parsed < 0) return DEFAULT_MAX_WEBHOOK_RETRIES'))
+  assert.ok(retries[1].includes('Math.min(parsed, 5)'))
+  const timeoutSpec = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_WEBHOOK_TIMEOUT_MS
+  assert.ok(timeoutSpec, 'AUTOMATION_WEBHOOK_TIMEOUT_MS must be registered in the manifest')
+  assert.equal(timeoutSpec.type, 'numeric')
+  assert.equal(timeoutSpec.source, 'packages/core-backend/src/multitable/automation-executor.ts#webhookTimeoutMs')
+  assert.match(timeoutSpec.activationValue, /default 5000; clamped to \[1000, 30000\]/)
+  const retrySpec = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_WEBHOOK_MAX_RETRIES
+  assert.ok(retrySpec, 'AUTOMATION_WEBHOOK_MAX_RETRIES must be registered in the manifest')
+  assert.equal(retrySpec.type, 'numeric')
+  assert.equal(retrySpec.source, 'packages/core-backend/src/multitable/automation-executor.ts#maxWebhookRetries')
+  assert.match(retrySpec.activationValue, /default 2; capped at 5/)
+  for (const spec of [timeoutSpec, retrySpec]) {
+    assert.deepEqual(spec.dependsOn, [])
+    assert.equal(isActivated(spec, '5000'), false)
+    assert.equal(isMisconfiguredTruthy(spec, 'true'), false)
+  }
+})
+
+test('automation scheduler leader lock: exact true switch plus a numeric TTL that depends on it', () => {
+  const service = readRepoSource('packages/core-backend/src/multitable/automation-service.ts')
+  assert.match(service, /export async function resolveAutomationSchedulerLeaderOptions\(/)
+  assert.ok(service.includes("if (process.env.ENABLE_SCHEDULER_LEADER_LOCK !== 'true') return null"), 'the switch compares the exact literal')
+  assert.ok(service.includes('const ttlMs = Number(process.env.SCHEDULER_LEADER_LOCK_TTL_MS) > 0'), 'the TTL uses Number(raw) > 0')
+  assert.match(service, /\n {4}: 30_000\n/)
+  const lock = GLOBAL_HISTORY_FLAG_BY_KEY.ENABLE_SCHEDULER_LEADER_LOCK
+  assert.ok(lock, 'ENABLE_SCHEDULER_LEADER_LOCK must be registered in the manifest')
+  assert.equal(lock.type, 'boolean')
+  assert.equal(lock.activationValue, 'true')
+  assert.equal(lock.caseInsensitive, undefined)
+  assert.equal(lock.source, 'packages/core-backend/src/multitable/automation-service.ts#resolveAutomationSchedulerLeaderOptions')
+  assert.equal(isActivated(lock, 'true'), true)
+  for (const value of [undefined, '', 'TRUE', ' true', '1']) assert.equal(isActivated(lock, value), false, String(value))
+  const ttl = GLOBAL_HISTORY_FLAG_BY_KEY.SCHEDULER_LEADER_LOCK_TTL_MS
+  assert.ok(ttl, 'SCHEDULER_LEADER_LOCK_TTL_MS must be registered in the manifest')
+  assert.equal(ttl.type, 'numeric')
+  assert.deepEqual(ttl.dependsOn, ['ENABLE_SCHEDULER_LEADER_LOCK'])
+  assert.equal(ttl.source, lock.source)
+  assert.match(ttl.activationValue, /default 30000/)
+  assert.equal(isActivated(ttl, '30000'), false)
+})
+
+// ── DingTalk integration-scoped work-notification credentials (AGENTS.md: every env flag is registered) ──
+// Derived from READ SITES, not from name shape alone: every `DINGTALK_INTEGRATION_SCOPED_*_ENABLED` token
+// under packages/core-backend/src joins the population as soon as source reads it, so a sibling switch
+// added to this family later fails completeness until it is registered. The family prefix is chosen so it
+// is not a substring of any other registered key (TASKS_NOTIFICATION_DINGTALK_WORK_NOTIFICATION_ENABLED
+// would be caught by a DINGTALK_WORK_NOTIFICATION_ prefix; this one is not).
+function dingtalkIntegrationScopedFlagsInSource() {
+  return grepFlagTokens('DINGTALK_INTEGRATION_SCOPED_[A-Z_0-9]+')
+    .filter((t) => t.endsWith('_ENABLED'))
+    .sort()
+}
+
+test('DingTalk integration-scoped credentials: the read-site scan finds the registered key (non-vacuous)', () => {
+  assert.deepEqual(dingtalkIntegrationScopedFlagsInSource(), ['DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED'])
+})
+
+test('DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED: exact true (no case folding), danger high, independent, predicate source compares the literal', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED
+  assert.ok(spec, 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'byte-exact family: the reader neither trims nor lowercases')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(
+    spec.source,
+    'packages/core-backend/src/integrations/dingtalk/integration-scoped-credentials-flag.ts#isDingTalkIntegrationScopedCredentialsEnabled',
+  )
+  const module = readRepoSource(spec.source.split('#')[0])
+  assert.match(module, /export function isDingTalkIntegrationScopedCredentialsEnabled\(/)
+  assert.ok(
+    module.includes("env.DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED === 'true'"),
+    'the reader compares the exact literal (no trim, no lowercase)',
+  )
+  assert.doesNotMatch(module, /toLowerCase\(\)|\.trim\(\)/, 'the reader must not fold case or trim')
+  assert.match(spec.purpose, /Default OFF/)
+  assert.match(spec.purpose, /byte-identical/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', '1', 'yes', 'on']) {
+    assert.equal(isActivated(spec, value), false, String(value))
+  }
+  for (const value of ['TRUE', '1', 'yes', 'on']) {
+    assert.equal(isMisconfiguredTruthy(spec, value), true, `${value} looks on but is not the exact literal`)
+  }
+  assert.equal(isMisconfiguredTruthy(spec, 'true'), false)
+  assert.equal(isMisconfiguredTruthy(spec, ''), false)
+})
+
+// ── Directory integration capabilities (AGENTS.md: every env flag is registered) ──
+// Derived from READ SITES: every `DIRECTORY_INTEGRATION_CAPABILITIES_*_ENABLED` token under
+// packages/core-backend/src joins the population as soon as source reads it, so a sibling switch added
+// to this family later fails completeness until it is registered.
+function directoryIntegrationCapabilitiesFlagsInSource() {
+  return grepFlagTokens('DIRECTORY_INTEGRATION_CAPABILITIES_[A-Z_0-9]+')
+    .filter((t) => t.endsWith('_ENABLED'))
+    .sort()
+}
+
+test('directory integration capabilities: the read-site scan finds the registered key (non-vacuous)', () => {
+  assert.deepEqual(directoryIntegrationCapabilitiesFlagsInSource(), ['DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'])
+})
+
+test('directory integration capabilities: a key absent from the manifest is reported by the completeness comparison', () => {
+  const manifestKeys = new Set(GLOBAL_HISTORY_FLAG_KEYS.filter((key) => key !== 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'))
+  const missing = directoryIntegrationCapabilitiesFlagsInSource().filter((flag) => !manifestKeys.has(flag))
+  assert.deepEqual(missing, ['DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'])
+})
+
+test('DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED: exact true (no case folding), danger low, independent, predicate source compares the literal', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED
+  assert.ok(spec, 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'byte-exact family: the reader neither trims nor lowercases')
+  assert.equal(spec.danger, 'low')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(
+    spec.source,
+    'packages/core-backend/src/integrations/directory-integration-capabilities-flag.ts#isDirectoryIntegrationCapabilitiesEnabled',
+  )
+  const module = readRepoSource(spec.source.split('#')[0])
+  assert.match(module, /export function isDirectoryIntegrationCapabilitiesEnabled\(/)
+  assert.ok(
+    module.includes("env.DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED === 'true'"),
+    'the reader compares the exact literal (no trim, no lowercase)',
+  )
+  assert.doesNotMatch(module.replace(/\/\*[\s\S]*?\*\//g, ''), /toLowerCase\(\)|\.trim\(\)/, 'the reader must not fold case or trim')
+  assert.match(spec.purpose, /Default OFF/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', '1', 'yes', 'on']) {
+    assert.equal(isActivated(spec, value), false, String(value))
+  }
+  for (const value of ['TRUE', '1', 'yes', 'on']) {
+    assert.equal(isMisconfiguredTruthy(spec, value), true, `${value} looks on but is not the exact literal`)
+  }
+  assert.equal(isMisconfiguredTruthy(spec, 'true'), false)
+  assert.equal(isMisconfiguredTruthy(spec, ''), false)
+})
+
+// ── User notification preferences (AGENTS.md: every env flag is registered) ──
+// Derived from READ SITES: every `USER_NOTIFICATION_*_ENABLED` token under packages/core-backend/src
+// joins the population as soon as source reads it, so a sibling switch added to this family later
+// fails completeness until it is registered.
+function userNotificationFlagsInSource() {
+  return grepFlagTokens('USER_NOTIFICATION_[A-Z_0-9]+')
+    .filter((t) => t.endsWith('_ENABLED'))
+    .sort()
+}
+
+test('user notification preferences: the read-site scan finds the registered key (non-vacuous)', () => {
+  assert.deepEqual(userNotificationFlagsInSource(), ['USER_NOTIFICATION_PREFERENCES_ENABLED'])
+})
+
+test('user notification preferences: a key absent from the manifest is reported by the completeness comparison', () => {
+  const manifestKeys = new Set(GLOBAL_HISTORY_FLAG_KEYS.filter((key) => key !== 'USER_NOTIFICATION_PREFERENCES_ENABLED'))
+  const missing = userNotificationFlagsInSource().filter((flag) => !manifestKeys.has(flag))
+  assert.deepEqual(missing, ['USER_NOTIFICATION_PREFERENCES_ENABLED'])
+})
+
+test('USER_NOTIFICATION_PREFERENCES_ENABLED: exact true (no case folding), danger medium, independent, predicate source compares the literal', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.USER_NOTIFICATION_PREFERENCES_ENABLED
+  assert.ok(spec, 'USER_NOTIFICATION_PREFERENCES_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'byte-exact family: the reader neither trims nor lowercases')
+  assert.equal(spec.danger, 'medium')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(
+    spec.source,
+    'packages/core-backend/src/notifications/notification-flags.ts#isUserNotificationPreferencesEnabled',
+  )
+  const module = readRepoSource(spec.source.split('#')[0])
+  assert.match(module, /export function isUserNotificationPreferencesEnabled\(/)
+  assert.ok(
+    module.includes("env.USER_NOTIFICATION_PREFERENCES_ENABLED === 'true'"),
+    'the reader compares the exact literal (no trim, no lowercase)',
+  )
+  assert.doesNotMatch(module.replace(/\/\*[\s\S]*?\*\//g, ''), /toLowerCase\(\)|\.trim\(\)/, 'the reader must not fold case or trim')
+  assert.match(spec.purpose, /Default OFF/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', ' true ', '1', 'yes', 'on']) {
+    assert.equal(isActivated(spec, value), false, String(value))
+  }
+  for (const value of ['TRUE', '1', 'yes', 'on']) {
+    assert.equal(isMisconfiguredTruthy(spec, value), true, `${value} looks on but is not the exact literal`)
+  }
+  assert.equal(isMisconfiguredTruthy(spec, 'true'), false)
+  assert.equal(isMisconfiguredTruthy(spec, ''), false)
+})
+
+test('DINGTALK_TODO_MIRROR_ENABLED: the registry evaluates the same input matrix exactly like the runtime reader', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.DINGTALK_TODO_MIRROR_ENABLED
+  assert.ok(spec, 'DINGTALK_TODO_MIRROR_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, true, 'the runtime reader trims and lowercases, so the registry must too')
+  assert.equal(spec.danger, 'medium')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.doesNotMatch(spec.purpose, /exact literal/i, 'the purpose must not claim exact-literal behaviour')
+  // The runtime reader is a TypeScript module; it is read as text (Node 20 has no type stripping) and its
+  // single return expression is evaluated as-is, so this compares against what the runtime really runs.
+  const runtimePath = 'packages/core-backend/src/integrations/dingtalk/todo-mirror-flag.ts'
+  assert.ok(spec.source.startsWith(`${runtimePath}:`), 'the source cites the runtime reader first')
+  const module = readRepoSource(runtimePath)
+  const match = module.match(/export function isDingTalkTodoMirrorEnabled\([^)]*\)[^{]*\{\n\s*return ([^\n]+)\n\}/)
+  assert.ok(match, 'isDingTalkTodoMirrorEnabled is a single return expression')
+  const expression = match[1]
+  assert.equal(expression, "String(env[DINGTALK_TODO_MIRROR_ENABLED] ?? '').trim().toLowerCase() === 'true'")
+  // The env key comes from the runtime module's own constant, so a renamed key cannot pass silently.
+  const keyMatch = module.match(/export const DINGTALK_TODO_MIRROR_ENABLED = '([^']+)'/)
+  assert.ok(keyMatch, 'the runtime module declares its env key as a constant')
+  assert.equal(keyMatch[1], spec.key, 'the runtime reads the same env key the registry describes')
+  const runtimeExpression = new Function('env', 'DINGTALK_TODO_MIRROR_ENABLED', `return ${expression}`)
+  const runtimeReader = (raw) => runtimeExpression(raw === undefined ? {} : { [keyMatch[1]]: raw }, keyMatch[1])
+  const matrix = ['true', 'TRUE', ' true ', 'True', undefined, '', 'false', '1', 'yes']
+  for (const value of matrix) {
+    assert.equal(isActivated(spec, value), runtimeReader(value), `registry and runtime disagree on ${JSON.stringify(value)}`)
+  }
+  // Positive control: the matrix really has both outcomes, so agreement is not vacuous.
+  assert.deepEqual(matrix.map(runtimeReader), [true, true, true, true, false, false, false, false, false])
+  // isMisconfiguredTruthy follows isActivated: a value the runtime honours is not flagged as a footgun.
+  for (const value of ['TRUE', 'True', ' true ']) assert.equal(isMisconfiguredTruthy(spec, value), false, value)
+  for (const value of ['1', 'yes']) assert.equal(isMisconfiguredTruthy(spec, value), true, value)
+})
+
+// ── Security action proofs (AGENTS.md: every env flag is registered) ─────────────────────────────────
+// Derived from READ SITES: every `SECURITY_ACTION_*_ENABLED` token under packages/core-backend/src joins
+// the population as soon as source reads it. The `_ENABLED` suffix keeps the policy constants and error
+// codes of the same family (SECURITY_ACTION_PURPOSES, SECURITY_ACTION_UNAVAILABLE, ...) out of it.
+function securityActionFlagsInSource() {
+  return grepFlagTokens('SECURITY_ACTION_[A-Z_0-9]+')
+    .filter((t) => t.endsWith('_ENABLED'))
+    .sort()
+}
+
+test('security action flags: the read-site scan finds the registered key (non-vacuous)', () => {
+  assert.deepEqual(securityActionFlagsInSource(), ['SECURITY_ACTION_PROOF_ENABLED'])
+})
+
+test('SECURITY_ACTION_PROOF_ENABLED: exact true, danger high, independent, predicate source compares the literal, migration on disk', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.SECURITY_ACTION_PROOF_ENABLED
+  assert.ok(spec, 'SECURITY_ACTION_PROOF_ENABLED must be registered in the manifest')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'byte-exact family: the reader neither trims nor lowercases')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(
+    spec.source,
+    'packages/core-backend/src/auth/security-action-proof-flag.ts#isSecurityActionProofEnabled; packages/core-backend/src/routes/security-actions.ts#securityActionsRouter',
+  )
+  const [flagSource, routeSource] = spec.source.split('; ').map((entry) => readRepoSource(entry.split('#')[0]))
+  assert.match(flagSource, /export function isSecurityActionProofEnabled\(/)
+  assert.ok(flagSource.includes("env.SECURITY_ACTION_PROOF_ENABLED === 'true'"), 'the reader compares the exact literal (no trim, no lowercase)')
+  assert.doesNotMatch(flagSource, /toLowerCase\(\)|\.trim\(\)/, 'the reader must not fold case or trim')
+  assert.match(routeSource, /export function securityActionsRouter\(\): Router \| null/)
+  assert.ok(routeSource.includes('if (!isSecurityActionProofEnabled()) return null'), 'the router factory returns null while OFF')
+  const migrations = readdirSync(path.join(REPO_ROOT, 'packages/core-backend/src/db/migrations'))
+    .filter((name) => name.startsWith('zzzz20261106120000_create_security_action_challenges'))
+  assert.deepEqual(migrations, ['zzzz20261106120000_create_security_action_challenges.ts'])
+  assert.match(spec.purpose, /Default OFF/)
+  assert.match(spec.purpose, /byte-identical/)
+  assert.match(spec.purpose, /zzzz20261106120000_create_security_action_challenges/)
+  assert.match(spec.purpose, /Not a grant/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', ' true ', '1', 'yes', 'on']) {
+    assert.equal(isActivated(spec, value), false, String(value))
+  }
+  for (const value of ['TRUE', '1', 'yes', 'on']) {
+    assert.equal(isMisconfiguredTruthy(spec, value), true, `${value} looks on but is not the exact literal`)
+  }
+  assert.equal(isMisconfiguredTruthy(spec, 'true'), false)
+  assert.equal(isMisconfiguredTruthy(spec, ''), false)
+})
+
+// ── Approval-routing source requirement (AGENTS.md: every env flag is registered) ──
+// Derived from READ SITES: every `APPROVAL_ROUTING_*_ENABLED` token under packages/core-backend/src joins the
+// population, so a sibling switch added to this family later fails completeness until it is registered.
+// The same prefix is also used by error codes (APPROVAL_ROUTING_POLICY_REQUIRED, ..._MISCONFIGURED), which
+// are not flags: the `_ENABLED` suffix filter is what tells them apart.
+function approvalRoutingTokensInSource() {
+  return grepFlagTokens('APPROVAL_ROUTING_[A-Z_0-9]+').sort()
+}
+
+function approvalRoutingFlagsInSource() {
+  return approvalRoutingTokensInSource().filter((t) => t.endsWith('_ENABLED')).sort()
+}
+
+test('approval-routing family: the read-site scan finds exactly the registered key (non-vacuous), error codes are filtered out', () => {
+  assert.deepEqual(approvalRoutingFlagsInSource(), ['APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED'])
+  const all = approvalRoutingTokensInSource()
+  assert.ok(
+    all.some((t) => !t.endsWith('_ENABLED')),
+    'the family prefix also matches error-code tokens; the suffix filter must be what excludes them',
+  )
+  assert.ok(approvalRoutingFlagsInSource().every((t) => GLOBAL_HISTORY_FLAG_KEYS.includes(t)))
+})
+
+test('APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED: exact true (no case folding), danger high, independent, predicate source compares the literal', () => {
+  const key = 'APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec, `${key} must be registered in the manifest`)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'byte-exact: the reader neither trims nor lowercases')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(
+    spec.source,
+    'packages/core-backend/src/directory/pull-source-rule.ts#isApprovalRoutingRequirePolicyEnabled',
+  )
+  const module = readRepoSource(spec.source.split('#')[0])
+  assert.match(module, /export function isApprovalRoutingRequirePolicyEnabled\(/)
+  assert.ok(
+    module.includes(`env.${key} === 'true'`),
+    'the reader compares the exact literal (no trim, no lowercase)',
+  )
+  assert.doesNotMatch(module, /toLowerCase\(\)|\.trim\(\)/, 'the reader must not fold case or trim')
+  assert.match(spec.purpose, /Default OFF/)
+  assert.match(spec.purpose, /byte-identical/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', ' true ', '1', 'yes', 'on']) {
+    assert.equal(isActivated(spec, value), false, String(value))
+  }
+  for (const value of ['TRUE', '1', 'yes', 'on']) {
+    assert.equal(isMisconfiguredTruthy(spec, value), true, `${value} looks on but is not the exact literal`)
+  }
+  assert.equal(isMisconfiguredTruthy(spec, 'true'), false)
+  assert.equal(isMisconfiguredTruthy(spec, ''), false)
+  assert.equal(isMisconfiguredTruthy(spec, undefined), false)
+})
+
+test('APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED: both environment templates list it as a commented sample that is OFF', () => {
+  for (const template of ['docker/app.env.example', 'docker/app.staging.env.example']) {
+    const text = readRepoSource(template)
+    const lines = text.split('\n').filter((line) => line.includes('APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED='))
+    assert.deepEqual(lines, ['# APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED=false'], template)
+    assert.match(text, /already in the multi-source, no-policy state/, template)
+  }
+})
+
+// Turning the switch off does not undo everything the package introduces. The registry entry and both
+// environment templates state the two rules that hold whatever the switch says, in the same words, so an
+// operator who reads either one before a rollback finds them.
+test('APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED: the registry entry and both environment templates state the two rules that do not depend on the switch', () => {
+  const sentence =
+    'Two rules do not depend on this switch: an approval_routing policy cannot be cleared while the organisation has two or more active pull sources, and an entry that adds a pull source of a further provider is always checked. Turning the switch off again leaves both in force.'
+  const purpose = GLOBAL_HISTORY_FLAG_BY_KEY.APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED.purpose
+  assert.equal(purpose.split(sentence).length - 1, 1, 'the registry entry states the sentence exactly once')
+  // The "Off:" clause names what is byte-identical and is followed directly by the sentence.
+  assert.match(purpose, /Off: routing resolution and the legacy integration write paths \(creating an integration, the generic integration save\) are byte-identical to before the switch existed\. Two rules do not depend on this switch:/)
+  for (const template of ['docker/app.env.example', 'docker/app.staging.env.example']) {
+    // Comment lines, re-flowed: strip the leading "# " of each line and join.
+    const comment = readRepoSource(template)
+      .split('\n')
+      .filter((line) => line.startsWith('#'))
+      .map((line) => line.replace(/^#\s?/, ''))
+      .join(' ')
+    assert.equal(comment.split(sentence).length - 1, 1, `${template} states the sentence exactly once`)
+  }
+})
+
+// What an operator checks before turning the switch on, and when to check again, is stated in the same
+// words in the registry entry and in both environment templates: the rule counts active sources only and
+// treats rows of one enterprise as one source, so these two counts are what the switch does not cover.
+test('APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED: the registry entry and both environment templates state the two counts to read before turning the switch on, and when to read them again', () => {
+  const sentence =
+    'Before turning it on, two read-only counts must be zero in the environment: linked active accounts under pull-type sources that are not active, and groups of rows of one external enterprise in which a row is unverified or the applications differ. Take both again right after turning it on, and after every manual sync, link or admission on a pull-type source that is not active, every second row created for one enterprise, and every policy clear.'
+  const purpose = GLOBAL_HISTORY_FLAG_BY_KEY.APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED.purpose
+  assert.equal(purpose.split(sentence).length - 1, 1, 'the registry entry states the sentence exactly once')
+  assert.ok(purpose.endsWith(sentence), 'the sentence closes the registry entry')
+  for (const template of ['docker/app.env.example', 'docker/app.staging.env.example']) {
+    const comment = readRepoSource(template)
+      .split('\n')
+      .filter((line) => line.startsWith('#'))
+      .map((line) => line.replace(/^#\s?/, ''))
+      .join(' ')
+    assert.equal(comment.split(sentence).length - 1, 1, `${template} states the sentence exactly once`)
+    // It follows the advice to set policies first and precedes the note on the exact literal.
+    assert.ok(comment.includes(`set their policies before turning it on. ${sentence} Exact literal 'true' only.`), template)
+  }
+})
+
+
+test('external notification delivery: read-site registration is complete and non-vacuous', () => {
+  const keys = grepFlagTokens('EXTERNAL_NOTIFICATION_[A-Z_0-9]+').filter((key) => key.endsWith('_ENABLED')).sort()
+  assert.deepEqual(keys, ['EXTERNAL_NOTIFICATION_DELIVERY_ENABLED'])
+  assert.deepEqual(keys.filter((key) => !GLOBAL_HISTORY_FLAG_KEYS.includes(key)), [])
+  const withoutDelivery = GLOBAL_HISTORY_FLAG_KEYS.filter((key) => key !== 'EXTERNAL_NOTIFICATION_DELIVERY_ENABLED')
+  assert.deepEqual(keys.filter((key) => !withoutDelivery.includes(key)), ['EXTERNAL_NOTIFICATION_DELIVERY_ENABLED'])
+})
+
+test('EXTERNAL_NOTIFICATION_DELIVERY_ENABLED: exact literal, high danger and both prerequisites', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.EXTERNAL_NOTIFICATION_DELIVERY_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, ['USER_NOTIFICATION_PREFERENCES_ENABLED', 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/notifications/notification-flags.ts#isExternalNotificationDeliveryEnabled')
+  assert.ok(readRepoSource(spec.source.split('#')[0]).includes("env.EXTERNAL_NOTIFICATION_DELIVERY_ENABLED === 'true'"))
+  assert.match(spec.purpose, /Default OFF/)
+  assert.match(spec.purpose, /409 NOTIFICATION_DELIVERY_DISABLED/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of [undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', ' true ', '1', 'yes', 'on']) {
+    assert.equal(isActivated(spec, value), false, String(value))
+  }
+})
+
+test('account center read flag is independent and exact true', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.ACCOUNT_CENTER_READ_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.danger, 'low')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/account-center/read-flag.ts#isAccountCenterReadEnabled')
+  assert.match(readFileSync(path.join(REPO_ROOT, spec.source.split('#')[0]), 'utf8'), /export function isAccountCenterReadEnabled\(/)
+  for (const value of [undefined, '', 'false', 'TRUE', ' true', 'true ', '1', 'yes']) assert.equal(isActivated(spec, value), false)
+  assert.equal(isActivated(spec, 'true'), true)
 })

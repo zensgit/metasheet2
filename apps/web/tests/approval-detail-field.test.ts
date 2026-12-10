@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FormField, FormSchema } from '../src/types/approval'
+import { formatApprovalInstant } from '../src/approvals/instantDisplay'
 import {
   buildDetailColumns,
   buildDetailRowsForDisplay,
@@ -47,6 +48,13 @@ const detailField: FormField = {
     { id: 'qty', type: 'number', label: '数量' },
     { id: 'tags', type: 'multi-select', label: '标签', options: [{ label: 'A', value: 'a' }] },
   ],
+}
+
+// Instants render as the locale's `toLocaleString` text plus the zone they are shown in
+// (`formatApprovalInstant`, whose own pinned-zone cases live in approval-instant-display.spec.ts).
+// The expectations below follow the host zone the same way the old bare `toLocaleString` did.
+function hostInstant(value: string): string {
+  return formatApprovalInstant(value, 'zh-CN') ?? value
 }
 
 describe('detailField — leaf-type guard', () => {
@@ -398,14 +406,14 @@ describe('detailField — buildDisplayFields (B1-02 humanized scalar snapshot)',
 
   it('formats a parsable date value and passes an unparsable one through unchanged', () => {
     const parsable = buildDisplayFields(displaySchema, { fld_date: '2026-01-02T03:04:05Z' })
-    expect(parsable[0].value).toBe(new Date('2026-01-02T03:04:05Z').toLocaleString('zh-CN'))
+    expect(parsable[0].value).toBe(hostInstant('2026-01-02T03:04:05Z'))
 
     // datetime fields format through the same branch (review fix: the spec's list named only `date`)
     const dt = buildDisplayFields(
       { fields: [{ id: 'fld_dt', label: '会议时间', type: 'datetime' }] } as never,
       { fld_dt: '2026-01-02T03:04:05Z' },
     )
-    expect(dt[0].value).toBe(new Date('2026-01-02T03:04:05Z').toLocaleString('zh-CN'))
+    expect(dt[0].value).toBe(hostInstant('2026-01-02T03:04:05Z'))
 
     const unparsable = buildDisplayFields(displaySchema, { fld_date: 'not-a-date' })
     expect(unparsable[0].value).toBe('not-a-date')
@@ -423,7 +431,7 @@ describe('detailField — buildDisplayFields (B1-02 humanized scalar snapshot)',
       fld_trip: { start: '2026-01-02T03:04:05Z', end: '2026-01-05T03:04:05Z' },
     })
     expect(fields[0].value).toBe(
-      `${new Date('2026-01-02T03:04:05Z').toLocaleString('zh-CN')} ~ ${new Date('2026-01-05T03:04:05Z').toLocaleString('zh-CN')}`,
+      `${hostInstant('2026-01-02T03:04:05Z')} ~ ${hostInstant('2026-01-05T03:04:05Z')}`,
     )
     expect(fields[0].value).not.toBe('[object Object]')
 
@@ -456,7 +464,7 @@ describe('detailField — buildDisplayFields (B1-02 humanized scalar snapshot)',
     it('only a real strict calendar string takes the civil path; anything else keeps the instant path', () => {
       // A legacy instant stored in a date field keeps the pre-existing rendering.
       expect(buildDisplayFields(civilSchema, { fld_day: '2026-01-02T03:04:05Z' })[0].value)
-        .toBe(new Date('2026-01-02T03:04:05Z').toLocaleString('zh-CN'))
+        .toBe(hostInstant('2026-01-02T03:04:05Z'))
       // Unparsable text still passes through unchanged.
       expect(buildDisplayFields(civilSchema, { fld_day: 'not-a-date' })[0].value).toBe('not-a-date')
       // Gate r1 P3-1: a string of the civil SHAPE that is not a real calendar day is not a civil date
@@ -464,12 +472,12 @@ describe('detailField — buildDisplayFields (B1-02 humanized scalar snapshot)',
       // renders a rolled-over day (2026/3/2, 2027/1/1). V8 reads '2026-02-30' leniently as an instant
       // (so it shows a time of day) and cannot read '2026-13-01' at all (so it passes through as is).
       expect(buildDisplayFields(civilSchema, { fld_day: '2026-02-30' })[0].value)
-        .toBe(new Date('2026-02-30').toLocaleString('zh-CN'))
+        .toBe(hostInstant('2026-02-30'))
       expect(buildDisplayFields(civilSchema, { fld_day: '2026-02-30' })[0].value).not.toBe('2026/3/2')
       expect(buildDisplayFields(civilSchema, { fld_day: '2026-13-01' })[0].value).toBe('2026-13-01')
       // A datetime field is an instant (Lock-8 D-2): even a bare date string stays on the instant path.
       expect(buildDisplayFields(civilSchema, { fld_dt: '2026-10-08' })[0].value)
-        .toBe(new Date('2026-10-08').toLocaleString('zh-CN'))
+        .toBe(hostInstant('2026-10-08'))
     })
 
     it('a date_range with dateType "date" renders both civil endpoints date-only; other granularities are unchanged', () => {
@@ -482,8 +490,10 @@ describe('detailField — buildDisplayFields (B1-02 humanized scalar snapshot)',
       const minuteRange: FormSchema = {
         fields: [{ id: 'fld_trip', type: 'date_range', label: '行程', props: { dateType: 'date_minute' } } as FormField],
       }
+      // A minute range is stored without a zone: both endpoints keep the entered wall time and carry
+      // no zone label (it would be the viewer's zone, not the submitter's). Host-independent literal.
       expect(buildDisplayFields(minuteRange, { fld_trip: { start: '2026-10-08T09:30:00', end: '2026-10-09T18:00:00' } })[0].value)
-        .toBe(`${new Date('2026-10-08T09:30:00').toLocaleString('zh-CN')} ~ ${new Date('2026-10-09T18:00:00').toLocaleString('zh-CN')}`)
+        .toBe('2026/10/8 09:30:00 ~ 2026/10/9 18:00:00')
     })
   })
 
@@ -897,5 +907,43 @@ describe('validateDetailRows — en (O-8 / F8-1)', () => {
     const violations = validateDetailRows(schema, { items: [{ amount: 1 }, { amount: undefined }] }, false)
     expect(violations).toEqual(['"Expenses" row 2 is missing "Amount"'])
     expect(violations.join(' ')).not.toMatch(/[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/)
+  })
+})
+
+// Attendance-sourced approval instances have no template schema; their snapshot's requested punch
+// times are UTC ISO strings. The detail view names exactly those keys so they render as local,
+// zone-labelled times instead of the raw `...Z` text; every other schema-less key is unchanged.
+describe('detailField — schemaLessInstantKeys (attendance snapshot punch times)', () => {
+  const attendanceSnapshot = {
+    attendanceRequestId: 'req_1',
+    workDate: '2026-12-05',
+    requestType: 'missed_check_in',
+    requestedInAt: '2026-12-05T01:00:00.000Z',
+    requestedOutAt: null,
+    reason: 'forgot',
+  }
+  const byKey = (fields: { key: string; value: string }[]) => new Map(fields.map((field) => [field.key, field.value]))
+
+  it('formats the named keys as zone-labelled instants and shows an empty one as "-"', () => {
+    const values = byKey(buildDisplayFields(null, attendanceSnapshot, {
+      schemaLessInstantKeys: ['requestedInAt', 'requestedOutAt'],
+    }))
+    expect(values.get('requestedInAt')).toBe(hostInstant('2026-12-05T01:00:00.000Z'))
+    expect(values.get('requestedInAt')).not.toContain('T01:00')
+    expect(values.get('requestedOutAt')).toBe('-')
+    // Keys that were not named keep the pre-existing raw rendering.
+    expect(values.get('workDate')).toBe('2026-12-05')
+    expect(values.get('reason')).toBe('forgot')
+  })
+
+  it('without the option every schema-less key keeps rendering String(value)', () => {
+    const values = byKey(buildDisplayFields(null, attendanceSnapshot))
+    expect(values.get('requestedInAt')).toBe('2026-12-05T01:00:00.000Z')
+    expect(values.get('requestedOutAt')).toBe('null')
+  })
+
+  it('a named key holding unparsable text passes through unchanged', () => {
+    const values = byKey(buildDisplayFields(null, { requestedInAt: 'n/a' }, { schemaLessInstantKeys: ['requestedInAt'] }))
+    expect(values.get('requestedInAt')).toBe('n/a')
   })
 })

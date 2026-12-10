@@ -1,7 +1,8 @@
 import '../helpers/assert-rbac-optional-off'
 import { randomUUID } from 'node:crypto'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import jwt from 'jsonwebtoken'
+import type { QueryResultRow } from 'pg'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { createTask } from '../../src/services/task-records'
 import { newTaskListId } from '../../src/services/task-ids-runtime'
@@ -226,7 +227,13 @@ describe('roster', () => {
     expect(response.body.total).toBe(expected.length)
     expect(response.body.items.map((item: { userId: string }) => item.userId)).toEqual(expected)
     const rows = await memberRows(listId)
-    expect(response.body.items).toEqual(rows.map((row) => ({ userId: row.user_id, role: row.role, createdAt: row.created_at.toISOString() })))
+    const names = new Map([[owner.userId, 'rosowner'], [reader.userId, 'rosread']])
+    expect(response.body.items).toEqual(rows.map((row) => ({
+      userId: row.user_id,
+      displayName: names.get(row.user_id) ?? null,
+      role: row.role,
+      createdAt: row.created_at.toISOString(),
+    })))
     const seen: string[] = []
     for (const offset of ['0', '2', '4']) {
       const page = await app().get(`/api/task-lists/${listId}/members`).query({ limit: '2', offset }).set(auth(owner.bearer))
@@ -237,6 +244,87 @@ describe('roster', () => {
     expect(seen).toEqual(expected)
     const past = await app().get(`/api/task-lists/${listId}/members`).query({ offset: '6' }).set(auth(owner.bearer))
     expect(past.body).toEqual({ items: [], total: 6 })
+  })
+
+  it('membership, names and totals share a read-only snapshot for both list pages', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('snapshot', stamp)
+    const reader = await actor('reader', stamp, orgId, ['tasks:read'])
+    const listId = await seedList(orgId, reader.userId, [[reader.userId, 'read']])
+    const pool = poolManager.get()
+    const transaction = pool.transaction.bind(pool)
+    const observations: Array<{ columns: string[]; isolation: string; readOnly: string; snapshot: string }> = []
+    // Observe each real list SELECT on the connection that answered it.
+    const observer = vi.spyOn(pool, 'transaction').mockImplementation((work) => transaction(async (client) => {
+      const query = client.query
+      client.query = async <R extends QueryResultRow>(...args: Parameters<typeof query>) => {
+        const result = await query<R>(...args)
+        if (args[1]?.includes(listId)) {
+          const state = await query<{ isolation: string; read_only: string; snapshot: string }>(
+            `SELECT current_setting('transaction_isolation') AS isolation,
+                    current_setting('transaction_read_only') AS read_only, pg_current_snapshot()::text AS snapshot`,
+          )
+          const { isolation, read_only: readOnly, snapshot } = state.rows[0]
+          observations.push({ columns: result.fields.map((field) => field.name), isolation, readOnly, snapshot })
+        }
+        return result
+      }
+      return work(client)
+    }))
+    try {
+      for (const [resource, field] of [['members', 'display_name'], ['events', 'actor_name']]) {
+        observations.length = 0
+        const res = await app().get(`/api/task-lists/${listId}/${resource}`).set(auth(reader.bearer))
+        expect(res.status).toBe(200)
+        expect(observations.map((row) => row.columns)).toEqual([
+          expect.arrayContaining(['my_role']), expect.arrayContaining([field]), ['n'],
+        ])
+        expect(observations.map((row) => [row.isolation, row.readOnly])).toEqual([
+          ['repeatable read', 'on'], ['repeatable read', 'on'], ['repeatable read', 'on'],
+        ])
+        expect(new Set(observations.map((row) => row.snapshot)).size).toBe(1)
+      }
+    } finally {
+      observer.mockRestore()
+    }
+  })
+
+  it('read-only names on the member roster follow the current org and page', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('names', stamp)
+    const owner = await actor('owner', stamp, orgId)
+    const reader = await actor('reader', stamp, orgId, ['tasks:read'])
+    const elsewhere = await orgUser('elsewhere', stamp, orgOf('other', stamp))
+    const former = await orgUser('former', stamp, orgId, { active: false })
+    const recycled = await orgUser('recycled', stamp, orgId)
+    const blank = await orgUser('blank', stamp, orgId)
+    const db = poolManager.get()
+    await db.query('UPDATE users SET name = $2 WHERE id = $1', [owner.userId, '  清单负责人  '])
+    await db.query('UPDATE users SET name = $2 WHERE id = $1', [blank, '   '])
+    await db.query('UPDATE users SET deleted_at = now() WHERE id = $1', [recycled])
+    const listId = await listVia(owner, [
+      [reader.userId, 'read'], [elsewhere, 'edit'], [former, 'edit'], [recycled, 'edit'], [blank, 'read'],
+    ])
+    const otherList = await seedList(orgId, owner.userId, [[owner.userId, 'owner']])
+    const names = new Map([[owner.userId, '清单负责人'], [reader.userId, 'reader']])
+    const expected = (await memberRows(listId)).map((row) => ({
+      userId: row.user_id,
+      displayName: names.get(row.user_id) ?? null,
+      role: row.role,
+      createdAt: row.created_at.toISOString(),
+    }))
+    expect(expected).toHaveLength(6)
+    for (const offset of [0, 2, 4, 6]) {
+      const page = await app().get(`/api/task-lists/${listId}/members`)
+        .query({ limit: '2', offset: String(offset) }).set(auth(reader.bearer))
+      expect(page.status).toBe(200)
+      expect(page.body).toEqual({ items: expected.slice(offset, offset + 2), total: 6 })
+    }
+    const hidden = await app().get(`/api/task-lists/${otherList}/members`).set(auth(reader.bearer))
+    expect(hidden.status).toBe(404)
+    expect(hidden.text).toBe(NOT_FOUND_TEXT)
+    const directory = await app().get('/api/tasks/people').query({ ids: owner.userId }).set(auth(reader.bearer))
+    expect(directory.status).toBe(403)
   })
 
   it('m4list|roster: a non-member gets the 404 of a missing id, also with an invalid page; a member with an invalid page gets 422; no org claim is 404', async () => {

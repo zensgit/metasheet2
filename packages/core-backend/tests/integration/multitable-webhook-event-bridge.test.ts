@@ -28,17 +28,28 @@
  */
 import express, { type Express } from 'express'
 import request from 'supertest'
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { db } from '../../src/db/db'
 import { eventBus as integrationEventBus } from '../../src/integration/events/event-bus'
 import { WebhookService } from '../../src/multitable/webhook-service'
+import type { SsrfLookupFn } from '../../src/multitable/webhook-ssrf-guard'
 import {
   initWebhookEventBridge,
   resetWebhookEventBridgeForTests,
 } from '../../src/multitable/webhook-event-bridge'
+
+/**
+ * F-3 SSRF gate (`webhook-service.ts` -> `checkWebhookTargetUrl`): delivery now resolves the target and
+ * refuses anything internal, and an UNRESOLVABLE name is refused fail-closed. The sink names below are
+ * reserved TLDs that never resolve, so the specs inject this deterministic resolver through the service's
+ * third constructor argument: a RESOLVER seam only (the guard still judges the address it returns), which
+ * keeps these specs off real DNS instead of weakening the gate. TEST-NET-3 (RFC 5737) is public as far as
+ * the guard is concerned and is not routable.
+ */
+const publicLookup: SsrfLookupFn = async () => [{ address: '203.0.113.10', family: 4 }]
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -131,7 +142,7 @@ describeIfDatabase('webhook event bridge real chain (real DB)', () => {
     resetWebhookEventBridgeForTests(integrationEventBus)
     initWebhookEventBridge({
       eventBus: integrationEventBus,
-      webhookService: new WebhookService(db, loopbackFetch),
+      webhookService: new WebhookService(db, loopbackFetch, publicLookup),
     })
   })
 
@@ -173,13 +184,14 @@ describeIfDatabase('webhook event bridge real chain (real DB)', () => {
 
     // The loopback sink received the POST with the HMAC X-Webhook-Signature header
     // computed over the body with the webhook secret.
-    expect(captured.length).toBeGreaterThanOrEqual(1)
-    const sentToSubscribed = captured.find((c) => c.url === 'https://sink.test/subscribed')
-    expect(sentToSubscribed).toBeDefined()
-    expect(sentToSubscribed!.headers['X-Webhook-Id']).toBe(WH_SUBSCRIBED)
-    expect(sentToSubscribed!.headers['X-Webhook-Event']).toBe('record.updated')
-    const expectedSig = WebhookService.signPayload(sentToSubscribed!.body, WH_SECRET)
-    expect(sentToSubscribed!.headers['X-Webhook-Signature']).toBe(expectedSig)
+    const sentToSubscribed = await vi.waitUntil(
+      () => captured.find((request) => request.url === 'https://sink.test/subscribed'),
+      { timeout: 5000 },
+    )
+    expect(sentToSubscribed.headers['X-Webhook-Id']).toBe(WH_SUBSCRIBED)
+    expect(sentToSubscribed.headers['X-Webhook-Event']).toBe('record.updated')
+    const expectedSig = WebhookService.signPayload(sentToSubscribed.body, WH_SECRET)
+    expect(sentToSubscribed.headers['X-Webhook-Signature']).toBe(expectedSig)
   })
 
   test('negative: an unsubscribed webhook (comment.created only) receives no delivery for record.updated', async () => {

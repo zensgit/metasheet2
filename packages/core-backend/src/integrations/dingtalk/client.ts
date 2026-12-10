@@ -1,4 +1,6 @@
+import { withDingTalkConnectionOperation } from '../../directory/connection-disable'
 import { assertDingTalkCorpAllowed } from './runtime-policy'
+import { parseDingTalkDepartmentIds } from './directory-response-ids'
 import {
   DingTalkBusinessError,
   DingTalkIncompleteResponseError,
@@ -51,6 +53,7 @@ export interface DingTalkDirectoryConfig {
 }
 
 export interface DingTalkMessageConfig extends DingTalkDirectoryConfig {
+  integrationId?: string
   agentId: string
 }
 
@@ -91,6 +94,8 @@ export interface DingTalkWorkNotificationResult {
 }
 
 interface DingTalkRequestOptions {
+  connectionAppKey?: string
+  connectionIntegrationId?: string
   fetchFn?: typeof fetch
   /** Override the default per-request timeout (DT-HARDEN-06); applies PER ATTEMPT. */
   timeoutMs?: number
@@ -197,7 +202,7 @@ async function requestDingTalkJson(
   kind: DingTalkCallKind,
   options?: DingTalkRequestOptions,
 ): Promise<Record<string, unknown>> {
-  return requestDingTalkTransportJson({
+  const perform = () => requestDingTalkTransportJson({
     input,
     init,
     fallbackError,
@@ -208,6 +213,9 @@ async function requestDingTalkJson(
     signal: options?.signal,
     logUpstreamMessage: options?.logUpstreamMessage,
   })
+  return kind === 'send' || options?.connectionAppKey !== undefined
+    ? withDingTalkConnectionOperation(options?.connectionAppKey, perform, options?.connectionIntegrationId)
+    : perform()
 }
 
 /**
@@ -223,7 +231,7 @@ async function requestDingTalkDirectoryJson(
   baseUrl?: string,
   options?: DingTalkRequestOptions,
 ): Promise<Record<string, unknown>> {
-  return requestDingTalkTransportJson({
+  const perform = () => requestDingTalkTransportJson({
     input: `${normalizeDirectoryBaseUrl(baseUrl)}${path}`,
     init,
     fallbackError,
@@ -234,6 +242,9 @@ async function requestDingTalkDirectoryJson(
     signal: options?.signal,
     logUpstreamMessage: options?.logUpstreamMessage,
   })
+  return kind === 'send' || options?.connectionAppKey !== undefined
+    ? withDingTalkConnectionOperation(options?.connectionAppKey, perform, options?.connectionIntegrationId)
+    : perform()
 }
 
 export function readDingTalkOauthConfig(): DingTalkOauthConfig {
@@ -319,6 +330,7 @@ export function isDingTalkConfigured(): boolean {
 export async function exchangeCodeForUserAccessToken(
   code: string,
   config: DingTalkOauthConfig = readDingTalkOauthConfig(),
+  options?: DingTalkRequestOptions,
 ): Promise<DingTalkUserAccessToken> {
   const payload = await requestDingTalkJson(
     'https://api.dingtalk.com/v1.0/oauth2/userAccessToken',
@@ -336,6 +348,7 @@ export async function exchangeCodeForUserAccessToken(
     // One-shot authorization-code exchange: a retry after ANY ambiguous failure
     // burns or double-redeems the single-use code — never retried.
     'exchange',
+    options,
   )
 
   const accessToken = typeof payload.accessToken === 'string'
@@ -365,7 +378,10 @@ export async function exchangeCodeForUserAccessToken(
   }
 }
 
-export async function fetchDingTalkCurrentUser(accessToken: string): Promise<DingTalkCurrentUserProfile> {
+export async function fetchDingTalkCurrentUser(
+  accessToken: string,
+  options?: DingTalkRequestOptions,
+): Promise<DingTalkCurrentUserProfile> {
   const payload = await requestDingTalkJson(
     'https://api.dingtalk.com/v1.0/contact/users/me',
     {
@@ -376,6 +392,7 @@ export async function fetchDingTalkCurrentUser(accessToken: string): Promise<Din
     },
     'Failed to get current user info from DingTalk',
     'read',
+    options,
   )
 
   const openId = typeof payload.openId === 'string'
@@ -473,6 +490,22 @@ async function fetchDingTalkAppAccessTokenUncached(
   return { token, expiresInSeconds: Number.isFinite(expiresRaw) && expiresRaw > 0 ? expiresRaw : null }
 }
 
+/**
+ * A token minted NOW for exactly this config, with the shared cache left alone: the cache is not read (a
+ * hit would say nothing about the secret in `config`), not written, not evicted, and an in-flight request
+ * of another caller for the same appKey|baseUrl is not joined (it may have been minted from another
+ * source of the secret). The request itself is the same gettoken call fetchDingTalkAppAccessToken makes on
+ * a miss. For the admin verification route (work-notification-verify.ts), whose evidence must be about the
+ * resolved secret and must not change what the delivery paths see in the cache; those keep the cached
+ * function above. Costs one gettoken on the shared quota per call.
+ */
+export async function fetchDingTalkAppAccessTokenFresh(
+  config: DingTalkDirectoryConfig,
+  options?: DingTalkRequestOptions,
+): Promise<string> {
+  return (await fetchDingTalkAppAccessTokenUncached(config, options)).token
+}
+
 export async function fetchDingTalkAppAccessToken(
   config: DingTalkDirectoryConfig,
   options?: DingTalkRequestOptions,
@@ -528,21 +561,43 @@ export async function listDingTalkDepartments(
     ? nestedResult
     : nestedResult && typeof nestedResult === 'object' && Array.isArray((nestedResult as Record<string, unknown>).list)
       ? (nestedResult as Record<string, unknown>).list as unknown[]
-      : []
+      : null
+  if (!rawList) {
+    throw new DingTalkIncompleteResponseError('Failed to read complete DingTalk departments', payload)
+  }
   return rawList
-    .map((entry) => (entry && typeof entry === 'object' ? entry as Record<string, unknown> : null))
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry))
-    .map((entry) => ({
-      id: String(entry.dept_id ?? entry.id ?? '').trim(),
-      parentId:
-        entry.parent_id === null || entry.parent_id === undefined
-          ? null
-          : String(entry.parent_id).trim() || null,
-      name: String(entry.name ?? '').trim(),
-      order: readNumericField(entry, 'order', 'order_index') ?? 0,
-      source: entry,
-    }))
-    .filter((entry) => entry.id.length > 0 && entry.name.length > 0)
+    .map((value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new DingTalkIncompleteResponseError('Failed to read complete DingTalk departments', payload)
+      }
+      const entry = value as Record<string, unknown>
+      const rawId = entry.dept_id ?? entry.id
+      const id = typeof rawId === 'string'
+        ? rawId.trim()
+        : typeof rawId === 'number' && Number.isSafeInteger(rawId) && rawId >= 0 ? String(rawId) : ''
+      const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+      if (!id || !name) {
+        throw new DingTalkIncompleteResponseError('Failed to read complete DingTalk departments', payload)
+      }
+      const rawParent = entry.parent_id
+      let parentId: string | null
+      if (rawParent === null || rawParent === undefined) {
+        parentId = null
+      } else if (typeof rawParent === 'string') {
+        parentId = rawParent.trim() || null
+      } else if (typeof rawParent === 'number' && Number.isSafeInteger(rawParent) && rawParent >= 0) {
+        parentId = String(rawParent)
+      } else {
+        throw new DingTalkIncompleteResponseError('Failed to read complete DingTalk departments', payload)
+      }
+      return {
+        id,
+        parentId,
+        name,
+        order: readNumericField(entry, 'order', 'order_index') ?? 0,
+        source: entry,
+      }
+    })
 }
 
 export async function getDingTalkDepartmentDetail(
@@ -550,13 +605,14 @@ export async function getDingTalkDepartmentDetail(
   departmentId: string,
   config?: { baseUrl?: string },
 ): Promise<{ deptManagerUserIdList: string[] }> {
+  const requestedDepartmentId = Number.isNaN(Number(departmentId)) ? departmentId : Number(departmentId)
   const payload = await requestDingTalkDirectoryJson(
     `/topapi/v2/department/get?access_token=${encodeURIComponent(accessToken)}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        dept_id: Number.isNaN(Number(departmentId)) ? departmentId : Number(departmentId),
+        dept_id: requestedDepartmentId,
       }),
     },
     'Failed to read DingTalk department detail',
@@ -565,6 +621,17 @@ export async function getDingTalkDepartmentDetail(
   )
 
   const result = readNestedPayload(payload)
+  const returnedIds = parseDingTalkDepartmentIds(
+    [result.dept_id, result.id].filter((id) => id !== undefined && id !== null),
+    [],
+  )
+  if (
+    (typeof requestedDepartmentId === 'number' && !Number.isFinite(requestedDepartmentId))
+    || returnedIds === null
+    || returnedIds.some((id) => id !== String(requestedDepartmentId).trim())
+  ) {
+    throw new DingTalkIncompleteResponseError('Failed to read DingTalk department detail', {})
+  }
   // DingTalk `/topapi/v2/department/get` returns `dept_manager_userid_list` as a
   // comma-separated string of userids; tolerate an array too for forward-compat.
   const rawManagers = result.dept_manager_userid_list ?? result.deptManagerUseridList
@@ -619,38 +686,50 @@ export async function listDingTalkDepartmentUsers(
   )
 
   const result = readNestedPayload(payload)
-  const rawList = Array.isArray(result.list) ? result.list : []
-  const users = rawList
-    .map((entry) => (entry && typeof entry === 'object' ? entry as Record<string, unknown> : null))
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry))
-    .map((entry) => {
-      const departmentIds = Array.isArray(entry.dept_id_list)
-        ? entry.dept_id_list.map((item) => String(item ?? '').trim()).filter(Boolean)
-        : [departmentId]
+  const hasMore = result.has_more
+  if (!Array.isArray(result.list) || typeof hasMore !== 'boolean') {
+    throw new DingTalkIncompleteResponseError('Failed to read complete DingTalk department users', payload)
+  }
+  const users = result.list.map((value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new DingTalkIncompleteResponseError('Failed to read complete DingTalk department users', payload)
+    }
+    const entry = value as Record<string, unknown>
+    const rawUserId = entry.userid ?? entry.userId
+    const userId = typeof rawUserId === 'string'
+      ? rawUserId.trim()
+      : typeof rawUserId === 'number' && Number.isSafeInteger(rawUserId) && rawUserId >= 0 ? String(rawUserId) : ''
+    const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+    if (!userId || !name) {
+      throw new DingTalkIncompleteResponseError('Failed to read complete DingTalk department users', payload)
+    }
+    const departmentIds = parseDingTalkDepartmentIds(entry.dept_id_list, [departmentId])
+    if (departmentIds === null) {
+      throw new DingTalkIncompleteResponseError('Failed to read complete DingTalk department users', payload)
+    }
 
-      return {
-        userId: String(entry.userid ?? entry.userId ?? '').trim(),
-        name: String(entry.name ?? '').trim(),
-        unionId: typeof entry.unionid === 'string' ? entry.unionid : typeof entry.unionId === 'string' ? entry.unionId : undefined,
-        mobile: typeof entry.mobile === 'string' ? entry.mobile : undefined,
-        email: pickDingTalkUserEmail(entry),
-        title: typeof entry.title === 'string' ? entry.title : undefined,
-        avatarUrl:
-          typeof entry.avatar === 'string'
-            ? entry.avatar
-            : typeof entry.avatarUrl === 'string'
-              ? entry.avatarUrl
-              : undefined,
-        departmentIds,
-        source: entry,
-      }
-    })
-    .filter((entry) => entry.userId.length > 0 && entry.name.length > 0)
+    return {
+      userId,
+      name,
+      unionId: typeof entry.unionid === 'string' ? entry.unionid : typeof entry.unionId === 'string' ? entry.unionId : undefined,
+      mobile: typeof entry.mobile === 'string' ? entry.mobile : undefined,
+      email: pickDingTalkUserEmail(entry),
+      title: typeof entry.title === 'string' ? entry.title : undefined,
+      avatarUrl:
+        typeof entry.avatar === 'string'
+          ? entry.avatar
+          : typeof entry.avatarUrl === 'string'
+            ? entry.avatarUrl
+            : undefined,
+      departmentIds,
+      source: entry,
+    }
+  })
 
   return {
     users,
     nextCursor: readNumericField(result, 'next_cursor', 'nextCursor'),
-    hasMore: Boolean(result.has_more),
+    hasMore,
   }
 }
 
@@ -658,6 +737,7 @@ export async function getDingTalkUserDetail(
   accessToken: string,
   userId: string,
   config?: { baseUrl?: string },
+  options?: DingTalkRequestOptions,
 ): Promise<DingTalkDirectoryUser> {
   const payload = await requestDingTalkDirectoryJson(
     `/topapi/v2/user/get?access_token=${encodeURIComponent(accessToken)}`,
@@ -672,17 +752,22 @@ export async function getDingTalkUserDetail(
     'Failed to read DingTalk user detail',
     'read',
     config?.baseUrl,
+    options,
   )
 
   const result = readNestedPayload(payload)
-  const departmentIds = Array.isArray(result.dept_id_list)
-    ? result.dept_id_list.map((item) => String(item ?? '').trim()).filter(Boolean)
-    : []
+  const departmentIds = parseDingTalkDepartmentIds(result.dept_id_list, [])
+  if (departmentIds === null) {
+    throw new DingTalkIncompleteResponseError('Failed to resolve DingTalk user detail', payload)
+  }
 
-  const resolvedUserId = String(result.userid ?? result.userId ?? userId).trim()
-  const name = String(result.name ?? '').trim()
-  if (!resolvedUserId || !name) {
-    throw new Error('Failed to resolve DingTalk user detail')
+  const rawUserId = result.userid ?? result.userId ?? userId
+  const resolvedUserId = typeof rawUserId === 'string'
+    ? rawUserId.trim()
+    : typeof rawUserId === 'number' && Number.isSafeInteger(rawUserId) && rawUserId >= 0 ? String(rawUserId) : ''
+  const name = typeof result.name === 'string' ? result.name.trim() : ''
+  if (!resolvedUserId || resolvedUserId !== userId.trim() || !name) {
+    throw new DingTalkIncompleteResponseError('Failed to resolve DingTalk user detail', payload)
   }
 
   return {
@@ -723,6 +808,7 @@ export async function getDingTalkUserInfoByAuthCode(
   accessToken: string,
   authCode: string,
   config?: { baseUrl?: string },
+  options?: DingTalkRequestOptions,
 ): Promise<DingTalkContainerUserInfo> {
   const payload = await requestDingTalkDirectoryJson(
     `/topapi/v2/user/getuserinfo?access_token=${encodeURIComponent(accessToken)}`,
@@ -736,6 +822,7 @@ export async function getDingTalkUserInfoByAuthCode(
     // double-redeems the single-use code — never retried.
     'exchange',
     config?.baseUrl,
+    options,
   )
 
   const result = readNestedPayload(payload)
@@ -790,6 +877,8 @@ export interface DingTalkInteractiveApprovalCardInput {
 }
 
 export interface DingTalkInteractiveCardConfig {
+  integrationId?: string
+  appKey?: string
   openApiBaseUrl?: string
 }
 
@@ -867,6 +956,7 @@ export async function sendDingTalkInteractiveApprovalCard(
   config: DingTalkInteractiveCardConfig = {},
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkWorkNotificationResult> {
+  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
   const userId = input.userId.trim()
   const robotCode = input.robotCode.trim()
   const cardTemplateId = input.cardTemplateId.trim()
@@ -975,6 +1065,7 @@ export async function updateDingTalkInteractiveApprovalCard(
   config: DingTalkInteractiveCardConfig = {},
   options?: DingTalkRequestOptions,
 ): Promise<{ requestId?: string; raw: Record<string, unknown> }> {
+  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
   const outTrackId = input.outTrackId.trim()
   const statusText = input.statusText.trim()
   const cardParamMap: Record<string, string> = { statusText }
@@ -1029,6 +1120,7 @@ export async function sendDingTalkWorkNotificationActionCard(
   config: DingTalkMessageConfig = readDingTalkMessageConfig(),
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkWorkNotificationResult> {
+  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
   const userIds = Array.from(new Set(
     input.userIds
       .map((userId) => String(userId ?? '').trim())
@@ -1097,6 +1189,7 @@ export async function sendDingTalkWorkNotification(
   config: DingTalkMessageConfig = readDingTalkMessageConfig(),
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkWorkNotificationResult> {
+  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
   const userIds = Array.from(new Set(
     input.userIds
       .map((userId) => String(userId ?? '').trim())
@@ -1214,6 +1307,7 @@ export async function createDingTalkTodoTask(
   config: DingTalkInteractiveCardConfig = {},
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkTodoTaskResult> {
+  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
   const operator = operatorUnionId.trim()
   const sourceId = input.sourceId.trim()
   const subject = input.subject.trim()
@@ -1273,6 +1367,7 @@ export async function completeDingTalkTodoTask(
   config: DingTalkInteractiveCardConfig = {},
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkTodoTaskResult> {
+  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
   const operator = operatorUnionId.trim()
   const task = taskId.trim()
   if (!accessToken.trim()) throw new Error('DingTalk access token is required')
@@ -1309,6 +1404,7 @@ export async function deleteDingTalkTodoTask(
   config: DingTalkInteractiveCardConfig = {},
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkTodoTaskResult> {
+  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
   const operator = operatorUnionId.trim()
   const task = taskId.trim()
   if (!accessToken.trim()) throw new Error('DingTalk access token is required')

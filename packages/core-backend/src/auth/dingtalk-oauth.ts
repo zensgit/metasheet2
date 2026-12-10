@@ -2,7 +2,9 @@ import crypto from 'node:crypto'
 import * as bcrypt from 'bcryptjs'
 import Redis from 'ioredis'
 import { Logger } from '../core/logger'
-import { query, transaction } from '../db/pg'
+import { isUserAccessBusyError } from './user-access-lock'
+import { transaction } from './user-access-transaction'
+import { query } from '../db/pg'
 import {
   exchangeCodeForUserAccessToken,
   fetchDingTalkAppAccessToken,
@@ -10,6 +12,7 @@ import {
   getDingTalkUserDetail,
   getDingTalkUserInfoByAuthCode,
   readDingTalkOauthConfig,
+  type DingTalkOauthConfig,
 } from '../integrations/dingtalk/client'
 import {
   assertDingTalkCorpAllowed,
@@ -25,8 +28,25 @@ import {
 } from './login-alias-service'
 import { recordDingTalkOAuthStateFallback, recordDingTalkOAuthStateOperation } from '../metrics/metrics'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
+import {
+  closedDingTalkOrigin,
+  refuseStrictLegacyDingTalkWrite,
+  refuseStrictLiveEvidence,
+  StrictCredentialChainError,
+  type ClosedExternalOrigin,
+} from './strict-credential-chain'
+import {
+  DingTalkSourceError,
+  checkEmptyDingTalkScope,
+  checkOrdinaryDingTalkSource,
+  refuseDingTalkSource,
+  resolveDingTalkLoginSource,
+  type DingTalkLoginSource,
+} from './dingtalk-login-source'
+import { StrictLoginGrantError } from './strict-login-grant-store'
 import type { AccessGraphTransactionClient } from '../directory/access-graph-mutex'
 import {
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
 } from '../directory/access-graph-mutex'
@@ -61,10 +81,15 @@ export interface DingTalkUserInfo {
 export interface DingTalkExchangeResult {
   dingtalkUser: DingTalkUserInfo
   localUserId: string
+  sessionGeneration: number
   localUserEmail: string
   localUserName: string
   localUserRole: string
   isNewUser: boolean
+  /** Closed stored connection for this exchange. Null is not a body-selected origin. */
+  externalOrigin: ClosedExternalOrigin | null
+  /** The matched legacy row had no independent connection evidence. */
+  requiresEmptyScope?: true
 }
 
 interface LocalUserRow {
@@ -74,11 +99,14 @@ interface LocalUserRow {
   role: string
   is_active: boolean
   activation_status?: string | null
+  deleted_at?: string | null
+  purged_at?: string | null
 }
 
 export type DingTalkOAuthIntent = 'login' | 'bind' | 'activate'
 
 interface StateRecord {
+  webLoginRevision?: string
   expiresAt: number
   redirectPath?: string
   intent?: DingTalkOAuthIntent
@@ -88,6 +116,7 @@ interface StateRecord {
 }
 
 export interface StateValidationResult {
+  webLoginRevision?: string
   valid: boolean
   error?: string
   redirectPath?: string
@@ -202,6 +231,70 @@ function createPolicyError(
   options: { statusCode?: number; code?: string } = {},
 ): DingTalkLoginPolicyError {
   return new DingTalkLoginPolicyError(message, options)
+}
+
+/**
+ * The wait for the account ran out before the sign-in wrote anything: the sign-in is started again.
+ * The authorization code of this attempt is spent either way.
+ */
+function rethrowBusyAccount(error: unknown): never {
+  if (isUserAccessBusyError(error)) {
+    throw createPolicyError('The account is busy; start the sign-in again.', {
+      statusCode: 409,
+      code: 'user_access_busy',
+    })
+  }
+  throw error
+}
+
+function rethrowStrictPolicy(error: unknown): never {
+  if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {
+    throw createPolicyError('DingTalk legacy login is closed for this connection', {
+      statusCode: 403,
+      code: 'strict_connection',
+    })
+  }
+  if (error instanceof StrictCredentialChainError && error.code === 'strict_connection_ambiguous') {
+    throw createPolicyError('DingTalk legacy login cannot choose among strict connections', {
+      statusCode: 503,
+      code: 'strict_connection_ambiguous',
+    })
+  }
+  if (
+    error instanceof StrictLoginGrantError
+    && (
+      error.code === 'STRICT_LOGIN_GRANT_INSTALLATION_REFUSED'
+      || error.code === 'STRICT_LOGIN_GRANT_INPUT_REFUSED'
+    )
+  ) {
+    throw createPolicyError('Unable to verify DingTalk login authorization; please retry', {
+      statusCode: 503,
+      code: 'grant_state_unavailable',
+    })
+  }
+  throw error
+}
+
+async function fenceLegacyDingTalkWrite(
+  client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> },
+  corpId: string | null | undefined,
+): Promise<ClosedExternalOrigin | null> {
+  try {
+    return await refuseStrictLegacyDingTalkWrite(client, corpId)
+  } catch (error) {
+    rethrowStrictPolicy(error)
+  }
+}
+
+async function fenceStrictEvidence(
+  client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> },
+  userId: string,
+): Promise<void> {
+  try {
+    await refuseStrictLiveEvidence(client, userId)
+  } catch (error) {
+    rethrowStrictPolicy(error)
+  }
 }
 
 function parseBooleanEnv(name: string, fallback: boolean): boolean {
@@ -423,6 +516,7 @@ async function validateStateFromRedis(state: string): Promise<StateValidationRes
 
     return {
       valid: true,
+      ...(parsed.webLoginRevision ? { webLoginRevision: parsed.webLoginRevision } : {}),
       redirectPath: parsed.redirectPath,
       intent: parsed.intent,
       bindUserId: parsed.bindUserId,
@@ -460,6 +554,7 @@ function validateStateFromMemory(state: string): StateValidationResult {
 
   return {
     valid: true,
+    ...(record.webLoginRevision ? { webLoginRevision: record.webLoginRevision } : {}),
     redirectPath: record.redirectPath,
     intent: record.intent,
     bindUserId: record.bindUserId,
@@ -547,8 +642,10 @@ async function readGrantState(
  * genuinely NEW grant (row created, RETURNING non-empty) IS an access-graph write, so it takes
  * the mutex and supersedes open deprovision evidence (§5.4 both legs) below.
  */
-async function ensureGrant(localUserId: string): Promise<void> {
+async function ensureGrant(localUserId: string, corpId = readStringEnv('DINGTALK_CORP_ID') || null): Promise<void> {
   await transaction(async (client) => {
+    // The account is declared before any lock of the transaction.
+    await declareUsersForAccessGraphWrite(client, [localUserId])
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
     if (!lockedUsers.has(localUserId)) {
       throw createPolicyError('Local user no longer exists', {
@@ -556,6 +653,7 @@ async function ensureGrant(localUserId: string): Promise<void> {
         code: 'local_user_disabled',
       })
     }
+    await fenceLegacyDingTalkWrite(client, corpId)
     if (await insertGrantIfAbsent(client, localUserId, localUserId)) {
       await supersedeDeprovisionEvidenceForAccessGraphWrite(client, {
         userIds: [localUserId],
@@ -592,7 +690,9 @@ async function recheckLocalUserAuthorization(
   const result = await client.query(
     `SELECT COALESCE(role, 'user') AS role,
             COALESCE(is_active, TRUE) AS is_active,
-            activation_status
+            activation_status,
+            (to_jsonb(users) ->> 'deleted_at') AS deleted_at,
+            (to_jsonb(users) ->> 'purged_at') AS purged_at
        FROM users
       WHERE id = $1::text
       LIMIT 1`,
@@ -612,6 +712,8 @@ async function recheckLocalUserAuthorization(
       row.activation_status === null || row.activation_status === undefined
         ? null
         : String(row.activation_status),
+    deleted_at: row.deleted_at === null || row.deleted_at === undefined ? null : String(row.deleted_at),
+    purged_at: row.purged_at === null || row.purged_at === undefined ? null : String(row.purged_at),
   })
   const grantState = await readGrantState(localUserId, client)
   if (requireGrant && grantState !== 'enabled') {
@@ -676,7 +778,7 @@ function describesSameDingTalkPerson(
   if (unionId && existingUnionId) return unionId === existingUnionId
   const openId = String(dtUser.openId ?? '').trim()
   if (openId && existingOpenId) return openId === existingOpenId
-  return existingKey === buildExternalKey(dtUser)
+  return existingKey === buildExternalKey(dtUser, corpId)
 }
 
 /** Keep legacy key scope when corp_id is absent; only strip a proven stored ID suffix. */
@@ -684,14 +786,112 @@ function buildEnrichmentExternalKey(
   existing: Record<string, unknown>,
   dtUser: DingTalkUserInfo,
   corpId: string | null | undefined,
+  source: DingTalkLoginSource,
 ): string {
   if (corpId) return buildExternalKey(dtUser, corpId)
+  // A verified corporate UnionID key is usable on both login surfaces. The web
+  // OpenID can be enriched separately without removing that proof for container login.
+  if (source.connectionId && source.corpId && dtUser.unionId && existing.provider_union_id === dtUser.unionId
+    && existing.external_key === `${source.corpId}:${dtUser.unionId}`) return existing.external_key
   const existingKey = String(existing.external_key ?? '').trim()
   const previousId = [existing.provider_open_id, existing.provider_union_id]
     .map(value => String(value ?? '').trim())
     .find(id => id && existingKey.length > id.length + 1 && existingKey.endsWith(`:${id}`))
   if (previousId) return `${existingKey.slice(0, -previousId.length)}${dtUser.openId || dtUser.unionId}`
   return existingKey || buildExternalKey(dtUser, corpId)
+}
+
+type OAuthLoginContext = {
+  config: DingTalkOauthConfig
+  source: DingTalkLoginSource
+}
+
+export async function readDingTalkLoginContext(source?: DingTalkLoginSource, current = readDingTalkOauthConfig()): Promise<OAuthLoginContext> {
+  const config = { ...current, corpId: current.corpId || null }
+  const selected = source ?? await resolveDingTalkLoginSource({}, {
+    DINGTALK_CLIENT_ID: config.clientId,
+    DINGTALK_CORP_ID: config.corpId ?? undefined,
+  })
+  if (selected.strict || selected.appKey !== config.clientId || selected.configuredCorp !== config.corpId) {
+    refuseDingTalkSource()
+  }
+  return { config, source: selected }
+}
+
+async function identityCorpRequiresEmptyScope(client: AccessGraphTransactionClient, source: DingTalkLoginSource): Promise<boolean> {
+  const origins = await client.query(
+    'SELECT id::text FROM directory_integrations WHERE provider = $1 AND corp_id = $2 LIMIT 2',
+    [PROVIDER, source.corpId],
+  ).catch(() => { throw new DingTalkSourceError(503) })
+  // A handover can leave two applications in the same corporate namespace. An
+  // implicit login may use that old identity only while all connection scopes are empty.
+  if (origins.rows.length > 1 && !source.explicit) return true
+  if (origins.rows.length !== 1 || origins.rows[0].id !== source.connectionId) refuseDingTalkSource()
+  return false
+}
+
+/** Return true only for the unscoped compatibility case that must finish under the empty-scope lock. */
+async function identityRequiresEmptyScope(
+  client: AccessGraphTransactionClient,
+  userId: string,
+  identity: Record<string, unknown>,
+  profile: DingTalkUserInfo,
+  source: DingTalkLoginSource,
+  allowEmailAssociation = false,
+): Promise<boolean> {
+  if (!source.connectionId) return true
+  const storedCorp = String(identity.corp_id ?? '').trim()
+  if (storedCorp) {
+    if (storedCorp !== source.corpId) refuseDingTalkSource()
+    // An independently attributed identity does not derive its origin from the user's
+    // other directory accounts. Require the stored corporate namespace to identify X alone.
+    return identityCorpRequiresEmptyScope(client, source)
+  }
+
+  const links = await client.query(
+    `SELECT account.integration_id::text, account.corp_id, account.union_id, account.is_active
+       FROM directory_account_links link
+       JOIN directory_accounts account ON account.id = link.directory_account_id
+      WHERE link.local_user_id = $1 AND link.link_status = 'linked' AND account.provider = $2
+      ORDER BY (NULLIF(account.corp_id, '') IS NOT NULL AND account.corp_id <> $3) DESC, account.id
+      LIMIT 2 FOR SHARE OF link, account NOWAIT`,
+    [userId, PROVIDER, source.corpId],
+  ).catch(() => { throw new DingTalkSourceError(503) })
+  // Read a foreign affiliation first so the bounded lookup cannot hide one
+  // behind two same-enterprise accounts. A null enterprise proves no origin.
+  const linked = links.rows[0]
+  if (linked?.corp_id && linked.corp_id !== source.corpId) refuseDingTalkSource()
+  const key = String(identity.external_key ?? '')
+  const pairs = [
+    [identity.provider_open_id, profile.openId],
+    [identity.provider_union_id, profile.unionId],
+  ]
+  const canonicalHere = pairs.some(([stored, verified]) => typeof stored === 'string' && stored && stored === verified && key === `${source.corpId}:${stored}`)
+  const foreignKey = pairs.some(([id]) => typeof id === 'string' && id && key.endsWith(`:${id}`) && key !== `${source.corpId}:${id}`)
+  if (foreignKey) refuseDingTalkSource()
+  const directoryConflict = linked && (
+    links.rows.length > 1 || linked.integration_id !== source.connectionId || linked.corp_id !== source.corpId
+    || (linked.is_active === true && linked.union_id && linked.union_id !== profile.unionId)
+  )
+  if (!directoryConflict) {
+    if (linked?.is_active === true && profile.unionId && linked.union_id === profile.unionId) return false
+    if (canonicalHere) return identityCorpRequiresEmptyScope(client, source)
+  }
+  // Ambiguous same-enterprise affiliations cannot identify a connection. Only an implicit
+  // login with the same established identity may proceed under the global empty-scope lock.
+  if (source.explicit || !describesSameDingTalkPerson(identity, profile, null)) refuseDingTalkSource()
+  const bare = pairs.some(([stored]) => stored && key === stored)
+  const storedCorporateKey = pairs.some(([stored]) => typeof stored === 'string' && stored && key === `${source.corpId}:${stored}`)
+  if (canonicalHere || bare || (!source.configuredCorp && storedCorporateKey)) return true
+
+  // A configured enterprise could also recover this same person's old OpenID key by
+  // the existing opt-in email association. Never turn that branch into identity proof.
+  if (allowEmailAssociation && source.configuredCorp && storedCorporateKey && profile.unionId
+    && profile.unionId === identity.provider_union_id && profile.email && shouldAutoLinkEmail()) {
+    const owners = await client.query('SELECT id::text FROM users WHERE LOWER(email) = LOWER($1) LIMIT 2', [profile.email])
+    if (owners.rows.length === 1 && owners.rows[0].id === userId) return true
+  }
+  return refuseDingTalkSource()
 }
 
 type BackfillTransactionClient = AccessGraphTransactionClient
@@ -718,9 +918,9 @@ async function resolveLinkedDirectoryCorpIdForOpenIdBackfill(
   client: BackfillTransactionClient,
   localUserId: string,
   unionId: string,
-): Promise<string | null> {
+): Promise<{ corpId: string; connectionId: string | null } | null> {
   const linked = await client.query(
-    `SELECT account.corp_id, account.union_id, account.is_active
+    `SELECT account.corp_id, account.union_id, account.is_active, account.integration_id
        FROM directory_account_links link
        JOIN directory_accounts account
          ON account.id = link.directory_account_id
@@ -734,7 +934,8 @@ async function resolveLinkedDirectoryCorpIdForOpenIdBackfill(
   const account = linked.rows[0]
   if (account.is_active !== true) return null
   if (String(account.union_id ?? '').trim() !== unionId) return null
-  return String(account.corp_id ?? '').trim() || null
+  const corpId = String(account.corp_id ?? '').trim()
+  return corpId ? { corpId, connectionId: String(account.integration_id ?? '').trim() || null } : null
 }
 
 /**
@@ -761,6 +962,7 @@ async function backfillDirectoryAccountOpenIdInTransaction(
   dtUser: DingTalkUserInfo,
   corpId: string | null | undefined,
   localUserId: string,
+  source?: DingTalkLoginSource,
 ): Promise<void> {
   const openId = String(dtUser.openId ?? '').trim()
   const unionId = String(dtUser.unionId ?? '').trim()
@@ -772,8 +974,11 @@ async function backfillDirectoryAccountOpenIdInTransaction(
   await client.query(`SAVEPOINT ${DIRECTORY_OPEN_ID_BACKFILL_SAVEPOINT}`)
   try {
     // Inside the savepoint on purpose: the corp lookup must not be able to fail the login either.
-    const backfillCorpId = normalizedCorpId
-      || await resolveLinkedDirectoryCorpIdForOpenIdBackfill(client, localUserId, unionId)
+    const linked = !source?.connectionId && !normalizedCorpId
+      ? await resolveLinkedDirectoryCorpIdForOpenIdBackfill(client, localUserId, unionId)
+      : null
+    const backfillCorpId = source?.connectionId ? source.corpId : normalizedCorpId || linked?.corpId
+    const connectionId = source?.connectionId ?? linked?.connectionId
     if (!backfillCorpId) {
       await client.query(`RELEASE SAVEPOINT ${DIRECTORY_OPEN_ID_BACKFILL_SAVEPOINT}`)
       return
@@ -787,13 +992,18 @@ async function backfillDirectoryAccountOpenIdInTransaction(
          WHERE candidate.provider = $1
            AND candidate.corp_id = $2
            AND candidate.union_id = $3
+           ${connectionId ? 'AND candidate.integration_id = $5::uuid' : `AND NOT EXISTS (
+             SELECT 1 FROM directory_accounts other
+              WHERE other.provider = candidate.provider AND other.corp_id = candidate.corp_id
+                AND other.union_id = candidate.union_id AND other.integration_id <> candidate.integration_id
+           )`}
            AND COALESCE(candidate.open_id, '') = ''
          FOR UPDATE SKIP LOCKED
        )`,
       // The candidate filter is the ONLY "never replace a known openId" guard: under READ COMMITTED
       // a row locked by FOR UPDATE is re-checked against it on its latest version, so a row that
       // gained an openId meanwhile is dropped. (A duplicate outer re-check would mask its removal.)
-      [PROVIDER, backfillCorpId, unionId, openId],
+      connectionId ? [PROVIDER, backfillCorpId, unionId, openId, connectionId] : [PROVIDER, backfillCorpId, unionId, openId],
     )
     await client.query(`RELEASE SAVEPOINT ${DIRECTORY_OPEN_ID_BACKFILL_SAVEPOINT}`)
   } catch (error) {
@@ -820,10 +1030,10 @@ async function recheckUnscopedIdentity(
   client: AccessGraphTransactionClient,
   localUserId: string,
   dtUser: DingTalkUserInfo,
-  corpId: string | null | undefined,
+  context: OAuthLoginContext,
 ): Promise<void> {
-  if (corpId) return
-  const current = await findIdentityUser(dtUser, client)
+  if (context.config.corpId && !context.source.connectionId) return
+  const current = await findIdentityUser(dtUser, client, context)
   if (current && current.id !== localUserId) {
     throw createPolicyError('DingTalk identity is already bound to another local user', {
       statusCode: 409,
@@ -840,17 +1050,32 @@ type ImplicitIdentityWriteOptions = {
 }
 
 /** Recheck lookup results after acquiring the users mutex before any implicit identity write. */
+/** Only a fresh provider-authenticated OAuth profile may advance an active repair's OpenID pin. */
+async function advanceRepairPinForVerifiedOAuth(client: AccessGraphTransactionClient, userId: string, profile: DingTalkUserInfo, corpId: string | null | undefined, clientId: string): Promise<void> {
+  if (!profile.openId) return // Enterprise container login never rewrites the web OpenID.
+  const table = await client.query("SELECT to_regclass('dingtalk_login_repairs')::text AS reg")
+  if (!table.rows[0]?.reg) return // Schema before this optional operator feature has no pin.
+  const pin = (await client.query("SELECT id,expected_identity,login_client_id FROM dingtalk_login_repairs WHERE user_id=$1 AND state='applied'", [userId])).rows[0]
+  if (!pin) return
+  const expected = pin.expected_identity as Record<string, unknown>
+  if (pin.login_client_id !== clientId || expected.corp_id !== corpId || !profile.unionId || expected.provider_union_id !== profile.unionId) {
+    throw createPolicyError('Verified profile does not match the active identity repair', { statusCode: 409, code: 'repair_identity_mismatch' })
+  }
+  await client.query(`UPDATE dingtalk_login_repairs SET expected_identity=expected_identity || $2::jsonb WHERE id=$1`, [pin.id, {provider_open_id:profile.openId, external_key:`${corpId}:${profile.openId}`}])
+}
+
 async function upsertExternalIdentity(
   localUserId: string,
   dtUser: DingTalkUserInfo,
   options: ImplicitIdentityWriteOptions,
-): Promise<void> {
-  const config = readDingTalkOauthConfig()
-  const externalKey = buildExternalKey(dtUser)
+  context: OAuthLoginContext,
+  inTransaction?: AccessGraphTransactionClient,
+): Promise<{ sessionGeneration: number; externalOrigin: ClosedExternalOrigin | null; requiresEmptyScope?: true }> {
+  const { config, source } = context
+  const externalKey = buildExternalKey(dtUser, source.corpId)
   const profile = JSON.stringify(dtUser)
 
-  await transaction(async (client) => {
-    if (!config.corpId) await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+  const write = async (client: AccessGraphTransactionClient) => {
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
     if (!lockedUsers.has(localUserId)) {
       throw createPolicyError('Local user no longer exists', {
@@ -858,8 +1083,11 @@ async function upsertExternalIdentity(
         code: 'local_user_disabled',
       })
     }
+    if (source.connectionId) await checkOrdinaryDingTalkSource(client, source)
+    let emptyScope = !source.connectionId
+    await fenceStrictEvidence(client, localUserId)
     await lockUnscopedIdentityNamespace(client, config.corpId)
-    await recheckUnscopedIdentity(client, localUserId, dtUser, config.corpId)
+    await recheckUnscopedIdentity(client, localUserId, dtUser, context)
     const grantState = await recheckLocalUserAuthorization(client, localUserId, options.requireGrant)
     const existingByUser = await client.query(
       `SELECT id,
@@ -874,10 +1102,14 @@ async function upsertExternalIdentity(
       [PROVIDER, localUserId],
     )
 
-    let identityCorpId = config.corpId
+    let identityCorpId = source.corpId
     let accessGraphChanged = false
     if (existingByUser.rows.length > 0) {
-      if (!describesSameDingTalkPerson(existingByUser.rows[0], dtUser, config.corpId)) {
+      const existing = existingByUser.rows[0]
+      emptyScope = await identityRequiresEmptyScope(client, localUserId, existing, dtUser, source, true)
+      // The optional environment corp remains the legacy key namespace, including null.
+      const matchCorp = !existing.corp_id && source.connectionId && !emptyScope ? null : config.corpId
+      if (!describesSameDingTalkPerson(existing, dtUser, matchCorp)) {
         throw createPolicyError('Local user is bound to a different DingTalk identity', {
           statusCode: 409,
           code: 'identity_mismatch',
@@ -889,10 +1121,9 @@ async function upsertExternalIdentity(
       // move when the incoming profile actually has an openId (one-way
       // enrichment; alternating logins stay stable).
       const hasOpenId = Boolean(dtUser.openId)
-      const existing = existingByUser.rows[0]
       // An optional OAuth corp must not erase the established identity namespace.
-      identityCorpId = config.corpId || String(existing.corp_id ?? '').trim() || null
-      const identityExternalKey = buildEnrichmentExternalKey(existing, dtUser, identityCorpId)
+      identityCorpId = existing.corp_id ? String(existing.corp_id) : null
+      const identityExternalKey = buildEnrichmentExternalKey(existing, dtUser, identityCorpId, source)
       const nextExternalKey = hasOpenId
         ? identityExternalKey
         : String(existing.external_key ?? '').trim() || identityExternalKey
@@ -903,12 +1134,13 @@ async function upsertExternalIdentity(
         : existing.provider_open_id || null
       const nextCorpId = hasOpenId
         ? identityCorpId
-        : existing.corp_id ?? config.corpId ?? null
+        : existing.corp_id ?? identityCorpId
       accessGraphChanged =
         (existing.external_key || '') !== nextExternalKey
         || (existing.provider_union_id ?? null) !== nextUnionId
         || (existing.provider_open_id ?? null) !== nextOpenId
         || (existing.corp_id ?? null) !== nextCorpId
+      await advanceRepairPinForVerifiedOAuth(client, localUserId, dtUser, identityCorpId, config.clientId)
       await client.query(
         `UPDATE user_external_identities
          SET external_key = CASE WHEN $8::boolean THEN $3 ELSE COALESCE(NULLIF(external_key, ''), $3) END,
@@ -948,7 +1180,7 @@ async function upsertExternalIdentity(
          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $6, NOW(), NOW(), NOW())
          ON CONFLICT (provider, external_key) DO NOTHING
          RETURNING id`,
-        [PROVIDER, externalKey, dtUser.unionId || null, dtUser.openId ?? null, config.corpId, localUserId, profile],
+        [PROVIDER, externalKey, dtUser.unionId || null, dtUser.openId ?? null, identityCorpId, localUserId, profile],
       )
       if (inserted.rows.length === 0) {
         throw createPolicyError('DingTalk identity is already bound to another local user', {
@@ -970,26 +1202,44 @@ async function upsertExternalIdentity(
       })
     }
 
-    await backfillDirectoryAccountOpenIdInTransaction(client, dtUser, identityCorpId, localUserId)
+    await backfillDirectoryAccountOpenIdInTransaction(client, dtUser, identityCorpId ?? config.corpId, localUserId, emptyScope ? undefined : source)
+    // This lock is last: account, identity, grant and evidence writers above complete on this client.
+    if (emptyScope) await checkEmptyDingTalkScope(client)
+    return {
+      sessionGeneration: lockedUsers.get(localUserId)!.accessGeneration + (accessGraphChanged ? 1 : 0),
+      externalOrigin: !emptyScope && source.connectionId ? closedDingTalkOrigin(source.connectionId) : null,
+      ...(emptyScope && source.connectionId ? { requiresEmptyScope: true as const } : {}),
+    }
+  }
+  if (inTransaction) return write(inTransaction)
+  return transaction(async (client) => {
+    await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    // The account is declared before any lock of the transaction.
+    await declareUsersForAccessGraphWrite(client, [localUserId])
+    return write(client)
   })
 }
 
 // Directory-managed users can be found by unionId before their web-OAuth openId
 // is known. Enrich that missing openId without granting a rejected login.
-async function enrichMissingOpenIdForRejectedLogin(localUserId: string, dtUser: DingTalkUserInfo): Promise<void> {
+async function enrichMissingOpenIdForRejectedLogin(localUserId: string, dtUser: DingTalkUserInfo, context: OAuthLoginContext): Promise<void> {
   if (!dtUser.openId) return
 
-  const config = readDingTalkOauthConfig()
+  const { config, source } = context
   const openId = dtUser.openId
   const unionId = dtUser.unionId || ''
   const profile = JSON.stringify(dtUser)
 
   await transaction(async (client) => {
-    if (!config.corpId) await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    // The account is declared before any lock of the transaction.
+    await declareUsersForAccessGraphWrite(client, [localUserId])
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
     if (!lockedUsers.has(localUserId)) return
+    if (source.connectionId) await checkOrdinaryDingTalkSource(client, source)
+    await fenceStrictEvidence(client, localUserId)
     await lockUnscopedIdentityNamespace(client, config.corpId)
-    await recheckUnscopedIdentity(client, localUserId, dtUser, config.corpId)
+    await recheckUnscopedIdentity(client, localUserId, dtUser, context)
     const currentIdentity = await client.query(
       `SELECT id, external_key, provider_union_id, provider_open_id, corp_id
        FROM user_external_identities
@@ -1000,9 +1250,12 @@ async function enrichMissingOpenIdForRejectedLogin(localUserId: string, dtUser: 
     )
     const existing = currentIdentity.rows[0]
     // Rejected logins may enrich the same person, but cannot undo a concurrent admin rebind.
-    if (!existing || !describesSameDingTalkPerson(existing, dtUser, config.corpId)) return
-    const identityCorpId = config.corpId || String(existing.corp_id ?? '').trim() || null
-    const externalKey = buildEnrichmentExternalKey(existing, dtUser, identityCorpId)
+    if (!existing) return
+    const emptyScope = await identityRequiresEmptyScope(client, localUserId, existing, dtUser, source)
+    const matchCorp = !existing.corp_id && source.connectionId && !emptyScope ? null : config.corpId
+    if (!describesSameDingTalkPerson(existing, dtUser, matchCorp)) return
+    const identityCorpId = existing.corp_id ? String(existing.corp_id) : null
+    const externalKey = buildEnrichmentExternalKey(existing, dtUser, identityCorpId, source)
     const conflictResult = await client.query(
       `SELECT local_user_id
        FROM user_external_identities
@@ -1039,7 +1292,12 @@ async function enrichMissingOpenIdForRejectedLogin(localUserId: string, dtUser: 
 
     // The login is still rejected (no grant yet) — but the openId is now proven, which is exactly
     // what the directory page needs before an admin can turn the grant on.
-    await backfillDirectoryAccountOpenIdInTransaction(client, dtUser, identityCorpId, localUserId)
+    await backfillDirectoryAccountOpenIdInTransaction(client, dtUser, identityCorpId ?? config.corpId, localUserId, emptyScope ? undefined : source)
+    if (emptyScope) await checkEmptyDingTalkScope(client)
+  }).catch((error: unknown) => {
+    // The sign-in is refused whatever happens here. An account that is busy is left as it is: the
+    // identifier is added at a later attempt, and the refusal is answered, not the wait.
+    if (!isUserAccessBusyError(error)) throw error
   })
 }
 
@@ -1050,7 +1308,9 @@ async function findUserByEmail(email: string): Promise<LocalUserRow | null> {
             COALESCE(name, '') AS name,
             COALESCE(role, 'user') AS role,
             COALESCE(is_active, TRUE) AS is_active,
-            activation_status
+            activation_status,
+            (to_jsonb(users) ->> 'deleted_at') AS deleted_at,
+            (to_jsonb(users) ->> 'purged_at') AS purged_at
      FROM users
      WHERE LOWER(email) = LOWER($1)
      LIMIT 1`,
@@ -1061,24 +1321,28 @@ async function findUserByEmail(email: string): Promise<LocalUserRow | null> {
 
 async function findIdentityUser(
   dtUser: DingTalkUserInfo,
-  runner: AccessGraphTransactionClient = { query },
+  runner: AccessGraphTransactionClient,
+  context: OAuthLoginContext,
 ): Promise<LocalUserRow | null> {
   try {
-    const config = readDingTalkOauthConfig()
+    const { config, source } = context
     const result = await runner.query(
       `SELECT u.id,
               u.email,
               COALESCE(u.name, '') AS name,
               COALESCE(u.role, 'user') AS role,
               COALESCE(u.is_active, TRUE) AS is_active,
-              u.activation_status
+              u.activation_status,
+              (to_jsonb(u) ->> 'deleted_at') AS deleted_at,
+              (to_jsonb(u) ->> 'purged_at') AS purged_at,
+              identity.corp_id AS matched_corp_id
        FROM user_external_identities identity
        JOIN users u ON u.id = identity.local_user_id
        WHERE identity.provider = $1
          AND (
            identity.external_key = $2
            OR (
-             $5 = ''
+             ($5 = '' OR $6::boolean)
              AND (
                identity.provider_open_id = $3
                OR ($4 <> '' AND identity.provider_union_id = $4)
@@ -1093,20 +1357,27 @@ async function findIdentityUser(
              )
            )
          )
+       ORDER BY CASE WHEN identity.corp_id = $5 THEN 0 WHEN identity.corp_id IS NULL THEN 1 ELSE 2 END
        LIMIT 2`,
-      [PROVIDER, buildExternalKey(dtUser), dtUser.openId, dtUser.unionId || '', config.corpId || ''],
+      [PROVIDER, buildExternalKey(dtUser, config.corpId), dtUser.openId, dtUser.unionId || '', config.corpId || '', Boolean(source.connectionId)],
     )
     // Never choose a local account (and its privileges) by update order. The schema permits
     // the same provider identifier in different corps, including legacy NULL-corp rows.
-    if (result.rows.length > 1) {
+    // A scoped lookup may discard foreign rows only when the old contract already selected
+    // the matching corporate namespace. Foreign-only hits never enter association or JIT.
+    const preferred = source.connectionId && config.corpId
+      ? result.rows.filter(row => !row.matched_corp_id || row.matched_corp_id === config.corpId)
+      : result.rows
+    if (result.rows.length && !preferred.length) refuseDingTalkSource()
+    if (preferred.length > 1) {
       throw createPolicyError('DingTalk identity matches multiple accounts; configure the intended enterprise', {
         statusCode: 409,
         code: 'identity_ambiguous',
       })
     }
-    return (result.rows[0] as unknown as LocalUserRow | undefined) ?? null
+    return (preferred[0] as unknown as LocalUserRow | undefined) ?? null
   } catch (error) {
-    if (error instanceof DingTalkLoginPolicyError) throw error
+    if (error instanceof DingTalkLoginPolicyError || error instanceof DingTalkSourceError) throw error
     // Fail CLOSED (post-merge review P2-2): the same collapse readGrantState fixes lived here
     // too — a swallowed read error returned null, indistinguishable from "no linked identity",
     // so a failed identity read let the login fall through to the email-link / auto-provision
@@ -1123,13 +1394,15 @@ async function findIdentityUser(
 }
 
 function assertLocalUserLoginAllowed(
-  localUser: Pick<LocalUserRow, 'is_active' | 'role' | 'activation_status'>,
+  localUser: Pick<LocalUserRow, 'is_active' | 'role' | 'activation_status' | 'deleted_at' | 'purged_at'>,
 ): void {
   // Shared closed-set gate (PR #4559): only exact pending_activation | activated.
   const denial = evaluateUserAuthenticationGate({
     is_active: localUser.is_active,
     role: localUser.role,
     activation_status: localUser.activation_status,
+    deleted_at: localUser.deleted_at,
+    purged_at: localUser.purged_at,
   })
   if (!denial) return
   if (denial.code === 'ACCOUNT_PENDING_ACTIVATION' || denial.code === 'ACCOUNT_ACTIVATION_INVALID') {
@@ -1156,7 +1429,11 @@ function assertLocalUserLoginAllowed(
 // guess. Deliberately: this function does NOT write user_orgs. Verified by
 // tests/integration/attendance-w4pre1-user-orgs-policy.db.test.ts (zero user_orgs rows for a
 // user created via this path).
-async function createProvisionedUser(dtUser: DingTalkUserInfo): Promise<LocalUserRow> {
+async function createProvisionedUser<T>(
+  dtUser: DingTalkUserInfo,
+  corpId: string | null,
+  finish: (client: AccessGraphTransactionClient, created: LocalUserRow) => Promise<T>,
+): Promise<T> {
   const userId = crypto.randomUUID()
   // unionId first (review #3771 P2-1): the container surface has no openId, and
   // `dingtalk_undefined@…` collides on the users.email UNIQUE index from the
@@ -1195,6 +1472,10 @@ async function createProvisionedUser(dtUser: DingTalkUserInfo): Promise<LocalUse
     // lease fails with the marker 40001 → named retryable RecoveryConflictError. Strictly
     // additive: every other error falls through the fail-closed mappings below unchanged.
     const row = await translateRecoveryConflict(() => transaction(async (client) => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      // The account is created in this transaction under an id chosen before it: its key is
+      // declared before the first write.
+      await declareUsersForAccessGraphWrite(client, [userId])
       // Persist real mobile on users.mobile in the same transaction as the alias claim.
       // Claiming a mobile login alias without storing users.mobile left profile/login
       // mirrors inconsistent under T2a OR-column reads.
@@ -1218,7 +1499,6 @@ async function createProvisionedUser(dtUser: DingTalkUserInfo): Promise<LocalUse
       if (!created) {
         throw new Error('Failed to create local user for DingTalk login')
       }
-
       if (realEmail || realMobile) {
         await claimNonEmptyLoginAliasesOrThrow({
           userId,
@@ -1229,7 +1509,7 @@ async function createProvisionedUser(dtUser: DingTalkUserInfo): Promise<LocalUse
         })
       }
 
-      return created
+      return finish(client, created)
     }))
     return row
   } catch (error) {
@@ -1261,34 +1541,50 @@ async function createProvisionedUser(dtUser: DingTalkUserInfo): Promise<LocalUse
   }
 }
 
-async function resolveLocalUser(dtUser: DingTalkUserInfo): Promise<{ localUser: LocalUserRow; isNewUser: boolean }> {
+async function resolveLocalUser(dtUser: DingTalkUserInfo, context: OAuthLoginContext): Promise<{
+  localUser: LocalUserRow
+  isNewUser: boolean
+  sessionGeneration: number
+  externalOrigin: ClosedExternalOrigin | null
+  requiresEmptyScope?: true
+}> {
   const requireGrant = shouldRequireGrant()
-  const identityUser = await findIdentityUser(dtUser)
+  const identityUser = await findIdentityUser(dtUser, { query }, context)
   if (identityUser) {
     assertLocalUserLoginAllowed(identityUser)
     const grantState = await readGrantState(identityUser.id)
     if (requireGrant && grantState !== 'enabled') {
-      await enrichMissingOpenIdForRejectedLogin(identityUser.id, dtUser)
+      await enrichMissingOpenIdForRejectedLogin(identityUser.id, dtUser, context)
       throw createPolicyError('DingTalk login is not enabled for this user', {
         statusCode: 403,
         code: 'grant_required',
       })
     }
     if (grantState === 'disabled') {
-      await enrichMissingOpenIdForRejectedLogin(identityUser.id, dtUser)
+      await enrichMissingOpenIdForRejectedLogin(identityUser.id, dtUser, context)
       throw createPolicyError(DINGTALK_LOGIN_DISABLED_ERROR, {
         statusCode: 403,
         code: 'grant_disabled',
       })
     }
-    await upsertExternalIdentity(identityUser.id, dtUser, {
+    const identityWrite = await upsertExternalIdentity(identityUser.id, dtUser, {
       resolvedBy: 'identity',
       requireGrant,
       createGrantIfAbsent: false,
-    })
-    return { localUser: identityUser, isNewUser: false }
+    }, context)
+    return {
+      localUser: identityUser,
+      isNewUser: false,
+      ...identityWrite,
+    }
   }
 
+  // Enabling a directory app authorizes no new identities.
+  if (context.source.webLoginRevision) {
+    throw createPolicyError('DingTalk account is not linked to a local user', {
+      statusCode: 403, code: 'unlinked_local_user',
+    })
+  }
   if (dtUser.email && shouldAutoLinkEmail()) {
     const emailUser = await findUserByEmail(dtUser.email)
     if (emailUser) {
@@ -1308,20 +1604,22 @@ async function resolveLocalUser(dtUser: DingTalkUserInfo): Promise<{ localUser: 
       }
       // The non-strict creation-only grant is written inside the identity transaction, after its
       // authorization and association rechecks — never ahead of them in a separate transaction.
-      await upsertExternalIdentity(emailUser.id, dtUser, {
+      const emailWrite = await upsertExternalIdentity(emailUser.id, dtUser, {
         resolvedBy: 'association',
         requireGrant,
         createGrantIfAbsent: !requireGrant,
-      })
-      return { localUser: emailUser, isNewUser: false }
+      }, context)
+      return {
+        localUser: emailUser,
+        isNewUser: false,
+        ...emailWrite,
+      }
     }
   }
 
   if (requireGrant) {
     throw createPolicyError(
-      dtUser.email
-        ? `DingTalk account ${dtUser.email} is not linked to an enabled local user`
-        : 'DingTalk account is not linked to an enabled local user',
+      'DingTalk account is not linked to an enabled local user',
       {
         statusCode: 403,
         code: 'unlinked_enabled_local_user',
@@ -1331,9 +1629,7 @@ async function resolveLocalUser(dtUser: DingTalkUserInfo): Promise<{ localUser: 
 
   if (!shouldAutoProvision()) {
     throw createPolicyError(
-      dtUser.email
-        ? `DingTalk account ${dtUser.email} is not linked to a local user`
-        : 'DingTalk account is not linked to a local user',
+      'DingTalk account is not linked to a local user',
       {
         statusCode: 403,
         code: 'unlinked_local_user',
@@ -1356,9 +1652,7 @@ async function resolveLocalUser(dtUser: DingTalkUserInfo): Promise<{ localUser: 
       { email: dtUser.email || null, unionId: dtUser.unionId || null },
     )
     throw createPolicyError(
-      dtUser.email
-        ? `DingTalk account ${dtUser.email} is not linked to a local user`
-        : 'DingTalk account is not linked to a local user',
+      'DingTalk account is not linked to a local user',
       {
         statusCode: 403,
         code: 'unlinked_local_user',
@@ -1368,21 +1662,30 @@ async function resolveLocalUser(dtUser: DingTalkUserInfo): Promise<{ localUser: 
 
   // An allowlist alone cannot authorize a new account when there is no enterprise to
   // compare with it. Unique pre-existing associations remain usable without configuration.
-  if (!readDingTalkOauthConfig().corpId) {
+  const corpId = context.config.corpId
+  if (!corpId) {
     throw createPolicyError('An enterprise must be configured before DingTalk auto-provisioning', {
       statusCode: 409,
       code: 'auto_provision_corp_required',
     })
   }
 
-  const provisionedUser = await createProvisionedUser(dtUser)
-  await ensureGrant(provisionedUser.id)
-  await upsertExternalIdentity(provisionedUser.id, dtUser, {
-    resolvedBy: 'association',
-    requireGrant,
-    createGrantIfAbsent: false,
+  return createProvisionedUser(dtUser, corpId, async (client, localUser) => {
+    // Grant, identity, aliases and the new account share the source fence and rollback boundary.
+    if (await insertGrantIfAbsent(client, localUser.id, localUser.id)) {
+      await supersedeDeprovisionEvidenceForAccessGraphWrite(client, {
+        userIds: [localUser.id],
+        actorId: localUser.id,
+        reason: 'DingTalk OAuth enabled the user grant',
+      })
+    }
+    const write = await upsertExternalIdentity(localUser.id, dtUser, {
+      resolvedBy: 'association',
+      requireGrant,
+      createGrantIfAbsent: false,
+    }, context, client)
+    return { localUser, isNewUser: true, ...write }
   })
-  return { localUser: provisionedUser, isNewUser: true }
 }
 
 export function isDingTalkConfigured(): boolean {
@@ -1436,6 +1739,7 @@ export function getDingTalkRuntimeStatus(): DingTalkRuntimeStatus {
 }
 
 export async function generateState(options: {
+  webLoginRevision?: string
   redirectPath?: string | null
   intent?: DingTalkOAuthIntent | null
   bindUserId?: string | null
@@ -1465,6 +1769,7 @@ export async function generateState(options: {
     throw new Error('DingTalk activation state requires target and administrator')
   }
   const record: StateRecord = {
+    ...(options.webLoginRevision ? { webLoginRevision: options.webLoginRevision } : {}),
     expiresAt: Date.now() + STATE_TTL_MS,
     ...(typeof options.redirectPath === 'string' && options.redirectPath.trim().length > 0
       ? { redirectPath: options.redirectPath.trim() }
@@ -1554,8 +1859,7 @@ export async function __resetDingTalkOAuthStateStoreForTests(): Promise<void> {
   await invalidateRedisStateClient(client)
 }
 
-export function buildAuthUrl(state: string): string {
-  const config = readDingTalkOauthConfig()
+export function buildAuthUrl(state: string, config = readDingTalkOauthConfig()): string {
   const params = new URLSearchParams({
     client_id: config.clientId,
     redirect_uri: config.redirectUri,
@@ -1567,8 +1871,8 @@ export function buildAuthUrl(state: string): string {
   return `https://login.dingtalk.com/oauth2/auth?${params.toString()}`
 }
 
-export async function exchangeCodeForDingTalkProfile(code: string): Promise<DingTalkUserInfo> {
-  const token = await exchangeCodeForUserAccessToken(code)
+export async function exchangeCodeForDingTalkProfile(code: string, config?: DingTalkOauthConfig): Promise<DingTalkUserInfo> {
+  const token = await exchangeCodeForUserAccessToken(code, config)
   const profile = await fetchDingTalkCurrentUser(token.accessToken)
   return {
     openId: profile.openId,
@@ -1586,12 +1890,13 @@ export async function exchangeCodeForDingTalkProfile(code: string): Promise<Ding
  * resolveLocalUser — require-grant / corp allowlist / auto-link /
  * auto-provision / disabled-user gates apply with identical semantics.
  */
-export async function exchangeEnterpriseAuthCodeForUser(authCode: string): Promise<DingTalkExchangeResult> {
+export async function exchangeEnterpriseAuthCodeForUser(authCode: string, source?: DingTalkLoginSource): Promise<DingTalkExchangeResult> {
   // Same config/corp gate as web-OAuth (assertDingTalkCorpAllowed fires inside);
   // the client-id/secret aliases double as appKey/appSecret for the app token.
   // E1 therefore shares web-OAuth's env prerequisites — the embed direction
   // lock's premise is that web SSO is already configured.
-  const oauthConfig = readDingTalkOauthConfig()
+  const context = await readDingTalkLoginContext(source)
+  const oauthConfig = context.config
   const appConfig = {
     appKey: oauthConfig.clientId,
     appSecret: oauthConfig.clientSecret,
@@ -1609,13 +1914,14 @@ export async function exchangeEnterpriseAuthCodeForUser(authCode: string): Promi
   let detailAvatar: string | undefined
   try {
     const detail = await getDingTalkUserDetail(accessToken, info.userId, appConfig)
+    if (unionId && detail.unionId && detail.unionId !== unionId) refuseDingTalkSource()
     unionId = unionId || detail.unionId
     detailName = detail.name
     detailEmail = detail.email
     detailMobile = detail.mobile
     detailAvatar = detail.avatarUrl
   } catch (error) {
-    if (!unionId) throw error
+    if (!unionId || error instanceof DingTalkSourceError) throw error
     logger.warn('DingTalk container login: user detail lookup failed; proceeding with getuserinfo fields', error)
   }
   if (!unionId) {
@@ -1632,29 +1938,36 @@ export async function exchangeEnterpriseAuthCodeForUser(authCode: string): Promi
     mobile: detailMobile,
     avatarUrl: detailAvatar,
   }
-  const { localUser, isNewUser } = await resolveLocalUser(dingtalkUser)
+  const { localUser, isNewUser, sessionGeneration, externalOrigin, requiresEmptyScope } = await resolveLocalUser(dingtalkUser, context).catch(rethrowBusyAccount)
 
   return {
     dingtalkUser,
     localUserId: localUser.id,
+    sessionGeneration,
     localUserEmail: localUser.email,
     localUserName: localUser.name,
     localUserRole: localUser.role,
     isNewUser,
+    externalOrigin,
+    ...(requiresEmptyScope ? { requiresEmptyScope } : {}),
   }
 }
 
-export async function exchangeCodeForUser(code: string): Promise<DingTalkExchangeResult> {
-  const dingtalkUser = await exchangeCodeForDingTalkProfile(code)
-  const { localUser, isNewUser } = await resolveLocalUser(dingtalkUser)
+export async function exchangeCodeForUser(code: string, source?: DingTalkLoginSource, config?: DingTalkOauthConfig): Promise<DingTalkExchangeResult> {
+  const context = await readDingTalkLoginContext(source, config)
+  const dingtalkUser = await exchangeCodeForDingTalkProfile(code, context.config)
+  const { localUser, isNewUser, sessionGeneration, externalOrigin, requiresEmptyScope } = await resolveLocalUser(dingtalkUser, context).catch(rethrowBusyAccount)
 
   return {
     dingtalkUser,
     localUserId: localUser.id,
+    sessionGeneration,
     localUserEmail: localUser.email,
     localUserName: localUser.name,
     localUserRole: localUser.role,
     isNewUser,
+    externalOrigin,
+    ...(requiresEmptyScope ? { requiresEmptyScope } : {}),
   }
 }
 
@@ -1686,6 +1999,8 @@ export async function bindDingTalkIdentityToUser(input: {
   // fail-closed path below rethrows unchanged.
   await translateRecoveryConflict(() => transaction(async (client) => {
     if (!config.corpId) await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    // The account is declared before any lock of the transaction.
+    await declareUsersForAccessGraphWrite(client, [localUserId])
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
     if (!lockedUsers.has(localUserId)) {
       throw createPolicyError('Local user no longer exists', {
@@ -1693,6 +2008,8 @@ export async function bindDingTalkIdentityToUser(input: {
         code: 'local_user_disabled',
       })
     }
+    await fenceLegacyDingTalkWrite(client, config.corpId)
+    await fenceStrictEvidence(client, localUserId)
     await lockUnscopedIdentityNamespace(client, config.corpId)
     // Self-bind never requires a grant row (first binding creates it), but an explicit
     // disabled row rejects regardless of DINGTALK_AUTH_REQUIRE_GRANT.
@@ -1804,6 +2121,8 @@ export async function unbindSelfManagedDingTalkIdentity(input: {
   // O2-S2: unbind runs under the access-graph users mutex — marker 40001 → named
   // retryable RecoveryConflictError; every other error rethrows unchanged.
   return translateRecoveryConflict(() => transaction(async (client) => {
+    // The account is declared before any lock of the transaction.
+    await declareUsersForAccessGraphWrite(client, [localUserId])
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
     if (!lockedUsers.has(localUserId)) {
       throw createPolicyError('Local user no longer exists', {
@@ -1832,6 +2151,20 @@ export async function unbindSelfManagedDingTalkIdentity(input: {
       )
     }
 
+    const currentIdentity = await client.query(
+      `SELECT corp_id
+         FROM user_external_identities
+        WHERE provider = $1 AND local_user_id = $2
+        FOR UPDATE`,
+      [PROVIDER, localUserId],
+    )
+    if (currentIdentity.rows.length === 0) return false
+    const corps = [...new Set(currentIdentity.rows.map((row) => String(row.corp_id || '').trim()))]
+    for (const corpId of corps) {
+      await fenceLegacyDingTalkWrite(client, corpId)
+    }
+    await fenceStrictEvidence(client, localUserId)
+
     const removed = await client.query(
       `DELETE FROM user_external_identities
         WHERE provider = $1 AND local_user_id = $2
@@ -1856,6 +2189,10 @@ export async function unbindSelfManagedDingTalkIdentity(input: {
  * pattern in directory-sync.ts — not a new production surface.
  */
 export const __dingtalkOAuthInternalsForTests = {
-  createProvisionedUser,
+  createProvisionedUser: (profile: DingTalkUserInfo, corpId = readStringEnv('DINGTALK_CORP_ID') || null) =>
+    createProvisionedUser(profile, corpId, async (client, row) => {
+      await fenceLegacyDingTalkWrite(client, corpId)
+      return row
+    }),
   ensureGrant,
 }

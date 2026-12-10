@@ -76,6 +76,7 @@ export type MetaCoreLabelKey =
   | 'grid.errorLockRow' | 'grid.errorUnlockRow'
   | 'grid.prev' | 'grid.next' | 'grid.loading'
   | 'grid.pageSize' | 'grid.pageSizeAria'
+  | 'grid.jumpToRow' | 'grid.jumpToRowAria' | 'grid.jumpToRowGo'
   | 'grid.errorLoadViewData'
   | 'grid.errorEditRowBlocked' | 'grid.errorDeleteRowBlocked'
   | 'grid.errorContextRequired'
@@ -106,6 +107,9 @@ export type MetaCoreLabelKey =
   | 'richText.toolbarAria' | 'richText.contentAria'
   // --- Auth chrome (file-location closure tightening per #1803) ---
   | 'auth.notAuthenticated'
+  // --- Realtime record documents ---
+  | 'yjs.clientOutdated'
+  | 'yjs.recordLocked'
 
 const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'presence.collaboratingNow': { en: 'Collaborating now', zh: '正在协作' },
@@ -240,6 +244,10 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.next': { en: 'Next', zh: '下一页' },
   'grid.pageSize': { en: 'Rows per page', zh: '每页行数' },
   'grid.pageSizeAria': { en: 'Rows per page', zh: '每页显示的行数' },
+  // 客户反馈 2026-10-27 (R74): footer 「跳转到第 [ ] 行」. The zh unit after the box comes from jumpToRowSuffix (en has none).
+  'grid.jumpToRow': { en: 'Go to row', zh: '跳转到第' },
+  'grid.jumpToRowAria': { en: 'Row number to go to', zh: '要跳转到的行号' },
+  'grid.jumpToRowGo': { en: 'Go', zh: '前往' },
   'grid.loading': { en: 'Loading data', zh: '正在加载数据' },
   // Frontend-owned composable fallbacks. Backend/user messages still win via `e.message ?? fallback`.
   'grid.errorLoadViewData': { en: 'Failed to load view data', zh: '加载视图数据失败' },
@@ -270,6 +278,11 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   // Used by useYjsDocument.ts:126 when local auth.getToken() returns falsy.
   // Catch-time isZh capture (event-time semantics matching Slice E composables).
   'auth.notAuthenticated': { en: 'Not authenticated', zh: '未登录' },
+
+  // Used by useYjsDocument.ts when the server refuses a subscription as CLIENT_OUTDATED: the page
+  // was loaded before the server was updated.
+  'yjs.clientOutdated': { en: 'This page is out of date. Refresh it to edit together in real time.', zh: '页面版本已过期，请刷新页面后再使用实时协作编辑。' },
+  'yjs.recordLocked': { en: 'This record is locked. Only the person who locked it and its creator can edit it.', zh: '该记录已锁定，只有加锁人和创建人可以编辑。' },
 
   // MetaCellEditor (T3A2): shallow chrome inside the grid cell editor.
   // Excludes user data (option values, format examples like https://example.com),
@@ -329,6 +342,16 @@ export function metaCoreLabel(key: MetaCoreLabelKey, isZh: boolean): string {
 export function rowCount(n: number, isZh: boolean): string {
   if (isZh) return `${n} 行`
   return `${n} row${n === 1 ? '' : 's'}`
+}
+
+// jumpToRowSuffix / jumpToRowTotal: the footer row jump (客户反馈 2026-10-27). zh reads 「跳转到第 [ ] 行」, so the
+// unit sits after the box; en reads "Go to row [ ]" and has none. The total shows when the typed row was clamped.
+export function jumpToRowSuffix(isZh: boolean): string {
+  return isZh ? '行' : ''
+}
+export function jumpToRowTotal(n: number, isZh: boolean): string {
+  if (isZh) return `共 ${n} 行`
+  return `${n} row${n === 1 ? '' : 's'} in total`
 }
 
 // selectedCount: bulk-bar count. en "selected" does not inflect; zh uses 条.

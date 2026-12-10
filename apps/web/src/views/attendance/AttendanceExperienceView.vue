@@ -1,18 +1,8 @@
 <template>
   <div class="attendance-shell">
-    <nav class="attendance-shell__tabs" :aria-label="t.attendanceSections">
-      <button
-        v-for="tab in availableTabs"
-        :key="tab.id"
-        class="attendance-shell__tab"
-        :class="{ 'attendance-shell__tab--active': activeTab === tab.id }"
-        type="button"
-        @click="selectTab(tab.id)"
-      >
-        {{ tab.label }}
-      </button>
-    </nav>
-
+    <!-- This page has no row of section buttons of its own: 总览 / 报表 / 管理中心 / 流程设计 are
+         entries of the top bar (App.vue), each a link to `/attendance?tab=<id>`. What this page
+         shows is decided from the route alone; see attendanceShellSections.ts. -->
     <section v-if="!featuresReady" class="attendance-shell__loading">
       <p>{{ t.loadingAttendance }}</p>
     </section>
@@ -116,11 +106,17 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import type { LocationQueryRaw } from 'vue-router'
 import { useLocale } from '../../composables/useLocale'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { confirmAttendanceSetupPrefillLeave } from './attendanceSetupPrefillLeaveGuard'
+import {
+  normalizeAttendanceTab,
+  resolveAllowedAttendanceTabs,
+  resolveAttendanceTabForLocation,
+} from './attendanceShellSections'
+import type { AttendanceSectionFeatureCheck, AttendanceTab } from './attendanceShellSections'
 import {
   buildAttendanceCapabilityUnavailableCopy,
   resolveAttendanceCapabilityInfo,
@@ -136,8 +132,6 @@ import AttendanceReportsView from './AttendanceReportsView.vue'
 import AttendanceAdminCenter from './AttendanceAdminCenter.vue'
 import AttendanceGroupContextHost from './AttendanceGroupContextHost.vue'
 import AttendanceWorkflowDesigner from './AttendanceWorkflowDesigner.vue'
-
-type AttendanceTab = 'overview' | 'reports' | 'admin' | 'import' | 'workflow'
 
 // vNext charter §7 Wave 3 (issue #4353, reclaimed from stacked draft #4414):
 // the admin task home's Anomalies entry deep-links here, so every known
@@ -159,6 +153,12 @@ const router = useRouter()
 const { hasFeature, loadProductFeatures, isFeatureOverrideAllowed, setLocalFeatureOverride } = useFeatureFlags()
 const { isZh } = useLocale()
 
+const canAccessAdmin = computed(() => hasFeature('attendanceAdmin'))
+const canAccessWorkflow = computed(() => hasFeature('workflow'))
+const hasSectionFeature: AttendanceSectionFeatureCheck = (feature) => (
+  feature === 'attendanceAdmin' ? canAccessAdmin.value : canAccessWorkflow.value
+)
+
 // W4-2 OD-W4-7② (切区确认 leg): an applied-but-unsaved template prefill lives in the admin
 // host's in-memory forms (AttendanceView). Leaving the /attendance route unmounts everything —
 // beforeunload never fires on SPA navigation, so ask here before vue-router proceeds.
@@ -168,6 +168,19 @@ onBeforeRouteLeave(() => confirmAttendanceSetupPrefillLeave(setupPrefillLeaveTr)
 const activeTab = ref<AttendanceTab>('overview')
 const featuresReady = ref(false)
 const isMobile = ref(false)
+
+// The same question at a third seam (W4-2 OD-W4-7② 切区确认). The sections are entries of the top
+// bar now, each a plain link to `/attendance?tab=<id>`: following one keeps this component mounted
+// and only changes the query, so neither the route-leave guard above nor selectTab()'s own
+// confirmation runs for it — and the tab swap that follows unmounts the admin host just the same.
+// Asked only when the navigation would show a DIFFERENT tab than the one on screen:
+//   - a change inside the same tab (another `section`, another group) keeps the host mounted;
+//   - selectTab() has already asked, and already moved `activeTab`, before it touches the router,
+//     and syncFromRoute()'s own URL corrections do the same, so neither is asked a second time.
+onBeforeRouteUpdate((to) => {
+  if (resolveAttendanceTabForLocation(to, hasSectionFeature) === activeTab.value) return true
+  return confirmAttendanceSetupPrefillLeave(setupPrefillLeaveTr)
+})
 
 function routeStepFromMetadata(): unknown {
   const step = route.params?.step
@@ -194,17 +207,9 @@ const groupRouteHostKey = computed(() => routeGroupContext.value
   ? `${routeGroupContext.value.groupId}:${routeGroupContext.value.step}:${routeGroupContext.value.surface ?? ''}`
   : route.path)
 
-const canAccessAdmin = computed(() => hasFeature('attendanceAdmin'))
-const canAccessWorkflow = computed(() => hasFeature('workflow'))
 const desktopOnlyTabs: AttendanceTab[] = ['admin', 'import', 'workflow']
 const t = computed(() => isZh.value
   ? {
-      attendanceSections: '考勤模块',
-      overview: '总览',
-      reports: '报表',
-      adminCenter: '管理中心',
-      importCenter: '导入',
-      workflowDesigner: '流程设计',
       loadingAttendance: '加载考勤模块...',
       desktopRecommended: '建议使用桌面端',
       backToOverview: '返回总览',
@@ -218,12 +223,6 @@ const t = computed(() => isZh.value
       contactAdministrator: '请联系管理员为您的账号启用此功能。',
     }
   : {
-      attendanceSections: 'Attendance sections',
-      overview: 'Overview',
-      reports: 'Reports',
-      adminCenter: 'Admin Center',
-      importCenter: 'Import',
-      workflowDesigner: 'Workflow Designer',
       loadingAttendance: 'Loading attendance module...',
       desktopRecommended: 'Desktop recommended',
       backToOverview: 'Back to Overview',
@@ -237,23 +236,10 @@ const t = computed(() => isZh.value
       contactAdministrator: 'Ask your administrator to enable this for your account.',
     })
 
-const availableTabs = computed<Array<{ id: AttendanceTab; label: string }>>(() => {
-  const tabs: Array<{ id: AttendanceTab; label: string }> = [
-    { id: 'overview', label: t.value.overview },
-    { id: 'reports', label: t.value.reports },
-  ]
-
-  if (canAccessAdmin.value) {
-    tabs.push({ id: 'admin', label: t.value.adminCenter })
-    tabs.push({ id: 'import', label: t.value.importCenter })
-  }
-
-  if (canAccessWorkflow.value) {
-    tabs.push({ id: 'workflow', label: t.value.workflowDesigner })
-  }
-
-  return tabs
-})
+// Every tab a URL may open for this account. This is NOT the list the top bar offers: `import` has
+// no entry there any more, and `?tab=import` must still open the admin center on its import section
+// instead of being treated as a capability this account lacks (attendanceShellSections.ts).
+const allowedTabs = computed<AttendanceTab[]>(() => resolveAllowedAttendanceTabs(hasSectionFeature))
 
 const desktopOnlyMessage = computed(() => {
   if (activeTab.value === 'workflow') {
@@ -433,14 +419,8 @@ function updateMobileState(): void {
   isMobile.value = narrowViewport && hasMobileRuntimeSignals()
 }
 
-function normalizeTab(value: unknown): AttendanceTab {
-  if (value === 'admin' || value === 'workflow' || value === 'overview' || value === 'reports' || value === 'import') return value
-  return 'overview'
-}
-
 function ensureTabAllowed(nextTab: AttendanceTab): AttendanceTab {
-  const candidates = availableTabs.value.map((tab) => tab.id)
-  if (candidates.includes(nextTab)) return nextTab
+  if (allowedTabs.value.includes(nextTab)) return nextTab
   return 'overview'
 }
 
@@ -471,11 +451,11 @@ function syncFromRoute(): void {
     activeTab.value = ensureTabAllowed('admin')
     return
   }
-  const queryTab = normalizeTab(route.query.tab)
+  const queryTab = normalizeAttendanceTab(route.query.tab)
   const allowedTab = ensureTabAllowed(queryTab)
   if (allowedTab !== queryTab) {
     // Navigability audit fix 1 (retargeted per GATE-5086): the deep link named a real capability
-    // (`queryTab` is only ever admin/import/workflow here — `normalizeTab()` already maps any
+    // (`queryTab` is only ever admin/import/workflow here — `normalizeAttendanceTab()` already maps any
     // other string to 'overview', and 'overview'/'reports' are never gated, so `allowedTab` can
     // only diverge from `queryTab` when the account cannot currently reach it) this account
     // cannot currently reach. Correct the URL so it stops silently claiming a tab the user isn't
@@ -505,9 +485,11 @@ function syncFromRoute(): void {
 
 async function selectTab(tab: AttendanceTab): Promise<void> {
   const nextTab = ensureTabAllowed(tab)
-  // W4-2 OD-W4-7② (切区确认 leg): switching top tabs swaps `component :is` and unmounts the
+  // W4-2 OD-W4-7② (切区确认 leg): switching tabs swaps `component :is` and unmounts the
   // admin host — an applied-but-unsaved template prefill would be discarded silently (no
-  // beforeunload, no route leave). Same confirm as the route-leave guard above.
+  // beforeunload, no route leave). Same confirm as the route-leave guard above. The callers left
+  // are this page's own buttons (the desktop hint, the capability banner, the safety net); the
+  // top bar's entries are links, and the route-update guard above asks for those.
   if (nextTab !== activeTab.value && !confirmAttendanceSetupPrefillLeave(setupPrefillLeaveTr)) {
     return
   }
@@ -572,14 +554,14 @@ watch(() => [route.path, route.name, route.query.tab, route.query.surface, route
 // watcher only re-CLAMPS `activeTab` when it stops being allowed; it never un-clamps back toward
 // a tab that just became newly available. If `attendanceAdmin`/`workflow` flips ON sometime AFTER
 // the denial banner appeared (e.g. some other in-app trigger calls `loadProductFeatures(true)`,
-// not the banner's own Retry button, which DOES resync explicitly), the tab strip gains the entry
+// not the banner's own Retry button, which DOES resync explicitly), the top bar's attendance entries gain it
 // back but `deniedCapabilityTab` is untouched by this watcher — the banner can keep claiming a
 // capability "is not available" after it has, in fact, become available, until the user clicks
-// Retry, dismiss, or any tab. Not fixed here: doing so would require this watcher to know about
+// Retry or dismiss, or follows any attendance entry of the top bar. Not fixed here: doing so would require this watcher to know about
 // `deniedCapabilityTab` (a reactive dependency this otherwise-simple watcher does not have today)
 // and re-run the same URL-correction/selectTab dance syncFromRoute() does on its own trigger —
 // scope creep beyond the reachable bounce this fix targets.
-watch(availableTabs, () => {
+watch(allowedTabs, () => {
   if (!featuresReady.value) return
   activeTab.value = ensureTabAllowed(activeTab.value)
 })
@@ -602,27 +584,6 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-
-.attendance-shell__tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.attendance-shell__tab {
-  border: 1px solid #d1d5db;
-  background: #fff;
-  color: #374151;
-  border-radius: 8px;
-  padding: 8px 14px;
-  cursor: pointer;
-}
-
-.attendance-shell__tab--active {
-  border-color: #2563eb;
-  color: #2563eb;
-  background: #eff6ff;
 }
 
 .attendance-shell__desktop-hint {

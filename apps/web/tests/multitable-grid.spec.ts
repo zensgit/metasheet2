@@ -523,6 +523,56 @@ describe('useMultitableGrid', () => {
     expect(grid.error.value).toBe('需要 sheetId 或 viewId')
   })
 
+  // 客户反馈 2026-10-27 (R74): the workbench opens the record it just created, so createRecord hands back its id
+  // (after the reload, as before). Failure and a missing context hand back null with `error` set.
+  it('createRecord returns the new record id after reloading the page', async () => {
+    const fetchFn = vi.fn(async (input: string) => {
+      if (input === '/api/multitable/records') {
+        return new Response(JSON.stringify({ ok: true, data: { record: { id: 'rec_new', version: 1, data: {} } } }), { status: 200 })
+      }
+      if (input.startsWith('/api/multitable/view')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: { fields: [], rows: [], page: { offset: 0, limit: 50, total: 0, hasMore: false } },
+        }), { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${input}`)
+    })
+    const grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId: ref('view_1'), client: new MultitableApiClient({ fetchFn }) })
+    await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+    const viewLoadsBefore = fetchFn.mock.calls.filter(([url]) => String(url).startsWith('/api/multitable/view')).length
+
+    const id = await grid.createRecord()
+
+    expect(id).toBe('rec_new')
+    expect(grid.error.value).toBeNull()
+    expect(fetchFn.mock.calls.filter(([url]) => String(url).startsWith('/api/multitable/view')).length).toBe(viewLoadsBefore + 1)
+  })
+
+  it('createRecord returns null and sets error when the server rejects the record, or when there is no context', async () => {
+    const fetchFn = vi.fn(async (input: string) => {
+      if (input === '/api/multitable/records') {
+        return new Response(JSON.stringify({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Title is required' } }), { status: 422 })
+      }
+      if (input.startsWith('/api/multitable/view')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: { fields: [], rows: [], page: { offset: 0, limit: 50, total: 0, hasMore: false } },
+        }), { status: 200 })
+      }
+      throw new Error(`Unexpected request: ${input}`)
+    })
+    const grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId: ref('view_1'), client: new MultitableApiClient({ fetchFn }) })
+    await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+
+    await expect(grid.createRecord()).resolves.toBeNull()
+    expect(grid.error.value).toBe('Title is required')
+
+    const noContext = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client: new MultitableApiClient({ fetchFn: vi.fn() }) })
+    await expect(noContext.createRecord()).resolves.toBeNull()
+    expect(noContext.error.value).toBe('sheetId or viewId is required')
+  })
+
   it('falls back to the last non-empty page when a load lands beyond the new total', async () => {
     const fetchFn = vi.fn(async (input: string) => {
       if (!input.startsWith('/api/multitable/view')) throw new Error(`Unexpected request: ${input}`)
@@ -845,6 +895,59 @@ describe('useMultitableGrid', () => {
     expect(fetchFn).toHaveBeenCalledTimes(1)
     expect(grid.rows.value[0].data.f1).toBe('patched')
     expect(grid.error.value).toBeNull()
+  })
+
+  // What follows a record document that stopped carrying an edit (the server said so, or it is
+  // stopping): the text is saved the ordinary way, with the version the row has. That version may be
+  // behind, because the last write made from the document moved the record on, and the server may
+  // not be there. Either way the user has to see that the text was not saved.
+  it('a cell save that carries a version the record has left behind is shown as a conflict, with the version the server has, and the cell shows its stored value again', async () => {
+    const sent: Array<Record<string, unknown>> = []
+    const fetchFn = vi.fn(async (input: string, init?: RequestInit) => {
+      if (!input.startsWith('/api/multitable/patch')) throw new Error(`Unexpected request: ${input}`)
+      sent.push(JSON.parse(String(init?.body ?? '{}')))
+      return new Response(JSON.stringify({
+        ok: false,
+        error: { code: 'VERSION_CONFLICT', message: 'Row changed elsewhere', serverVersion: 8 },
+      }), { status: 409 })
+    })
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client: new MultitableApiClient({ fetchFn }) })
+    grid.fields.value = [{ id: 'fld_title', name: 'Title', type: 'string' }]
+    grid.rows.value = [{ id: 'rec_1', version: 7, data: { fld_title: 'before' } }]
+
+    const failure = await grid.patchCell('rec_1', 'fld_title', 'typed before the refusal', 7)
+
+    expect(sent).toHaveLength(1)
+    expect((sent[0].changes as Array<Record<string, unknown>>)[0]).toMatchObject({ recordId: 'rec_1', fieldId: 'fld_title', value: 'typed before the refusal', expectedVersion: 7 })
+    expect(failure).toMatchObject({ recordId: 'rec_1', fieldId: 'fld_title', attemptedValue: 'typed before the refusal', code: 'VERSION_CONFLICT' })
+    expect(grid.error.value).toBe('Row changed elsewhere')
+    expect(grid.conflict.value).toMatchObject({ recordId: 'rec_1', fieldId: 'fld_title', attemptedValue: 'typed before the refusal', serverVersion: 8 })
+    expect(grid.rows.value[0].data.fld_title).toBe('before')
+    expect(grid.rows.value[0].version).toBe(7)
+  })
+
+  it.each([
+    ['the server answers that it is not available', async () => new Response(JSON.stringify({ ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Server is shutting down' } }), { status: 503 })],
+    ['nothing answers at all', async () => { throw new TypeError('Failed to fetch') }],
+  ])('a cell save made while the server is stopping (%s) is shown as failed, and the cell shows its stored value again', async (_label, answer) => {
+    const fetchFn = vi.fn(async (input: string) => {
+      if (!input.startsWith('/api/multitable/patch')) throw new Error(`Unexpected request: ${input}`)
+      return answer()
+    })
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client: new MultitableApiClient({ fetchFn }) })
+    grid.fields.value = [{ id: 'fld_title', name: 'Title', type: 'string' }]
+    grid.rows.value = [{ id: 'rec_1', version: 7, data: { fld_title: 'before' } }]
+
+    const failure = await grid.patchCell('rec_1', 'fld_title', 'typed before the stop', 7)
+
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(failure).not.toBeNull()
+    expect(failure).toMatchObject({ recordId: 'rec_1', fieldId: 'fld_title', attemptedValue: 'typed before the stop' })
+    expect(typeof grid.error.value).toBe('string')
+    expect(String(grid.error.value).length).toBeGreaterThan(0)
+    expect(grid.conflict.value).toBeNull()
+    expect(grid.rows.value[0].data.fld_title).toBe('before')
+    expect(grid.rows.value[0].version).toBe(7)
   })
 
   it('captures VERSION_CONFLICT state and preserves optimistic rollback', async () => {

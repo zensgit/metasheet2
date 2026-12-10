@@ -103,11 +103,19 @@ function stubPoolForAuthReads(options: {
   userRow: Record<string, unknown>
   admissionRows?: unknown[]
   admissionError?: Error
+  renewalEligible?: boolean
+  renewalError?: Error
+  /** The default role row already exists, so the backfill's ON CONFLICT DO NOTHING insert inserts nothing. */
+  roleAlreadyHeld?: boolean
 }) {
   const roleInsertParams: unknown[][] = []
   const admissionParams: unknown[][] = []
   poolMocks.query.mockImplementation(async (sql: string, params?: unknown[]) => {
     const text = String(sql)
+    if (text.includes('FROM user_session_revocations')) {
+      if (options.renewalError) throw options.renewalError
+      return { rows: [{ eligible: options.renewalEligible ?? true }] }
+    }
     if (text.includes('user_namespace_admissions')) {
       admissionParams.push(params ?? [])
       if (options.admissionError) throw options.admissionError
@@ -115,7 +123,10 @@ function stubPoolForAuthReads(options: {
     }
     if (text.includes('INSERT INTO user_roles')) {
       roleInsertParams.push(params ?? [])
-      return { rows: [] }
+      // `INSERT ... ON CONFLICT DO NOTHING RETURNING user_id`: a fresh insert returns its row, a held role none.
+      const userIds = Array.isArray(params?.[0]) ? (params[0] as unknown[]) : []
+      const rows = options.roleAlreadyHeld ? [] : userIds.map((userId) => ({ user_id: userId }))
+      return { rows, rowCount: rows.length }
     }
     if (text.includes('FROM users')) {
       return { rows: [options.userRow] }
@@ -123,6 +134,30 @@ function stubPoolForAuthReads(options: {
     return { rows: [] }
   })
   return { roleInsertParams, admissionParams }
+}
+
+/**
+ * Records the backfill's commit boundary. The NEXT `pool.transaction` call logs `transaction:start`, runs
+ * the handler on the same query mock, and logs `transaction:committed` only after the handler's promise
+ * resolved, which is where the real pool issues COMMIT (integration/db/connection-pool.ts `transaction`).
+ * Every `invalidateUserPerms` call logs `invalidate:<userId>`, so the order shows whether the permission
+ * cache was invalidated after the commit or while the transaction was still open.
+ */
+function recordBackfillCommitOrder(): { order: string[]; transactionsStarted: () => number } {
+  const order: string[] = []
+  const callsBefore = poolMocks.transaction.mock.calls.length
+  poolMocks.transaction.mockImplementationOnce(
+    async (handler: (client: { query: typeof poolMocks.query }) => Promise<unknown>) => {
+      order.push('transaction:start')
+      const result = await handler({ query: poolMocks.query })
+      order.push('transaction:committed')
+      return result
+    },
+  )
+  rbacMocks.invalidateUserPerms.mockImplementation((userId: string) => {
+    order.push(`invalidate:${userId}`)
+  })
+  return { order, transactionsStarted: () => poolMocks.transaction.mock.calls.length - callsBefore }
 }
 
 describe('AuthService.verifyToken', () => {
@@ -394,8 +429,14 @@ describe('AuthService.verifyToken', () => {
         }]
       })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      // D21 (Y5a): assignUserRoles bumps the subject authorization version row before the insert.
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 })
+      // The user held no attendance role: ON CONFLICT DO NOTHING ... RETURNING returns the inserted row.
+      .mockResolvedValueOnce({ rows: [{ user_id: 'u5' }], rowCount: 1 })
     rbacMocks.isAdmin.mockResolvedValue(false)
     rbacMocks.listUserPermissions.mockResolvedValue([])
+    const commit = recordBackfillCommitOrder()
 
     const auth = new AuthService()
     const user = await auth.verifyToken('platform-user-token')
@@ -417,10 +458,21 @@ describe('AuthService.verifyToken', () => {
     )
     expect(poolMocks.query).toHaveBeenNthCalledWith(
       4,
+      expect.stringContaining('INSERT INTO subject_authorization_versions'),
+      [['u5']],
+    )
+    expect(poolMocks.query).toHaveBeenNthCalledWith(
+      5,
       expect.stringContaining('INSERT INTO user_roles'),
-      [['u5'], 'attendance_employee'],
+      [['u5'], 'attendance_employee', null],
     )
     expect(rbacMocks.invalidateUserPerms).toHaveBeenCalledWith('u5')
+    expect(rbacMocks.invalidateUserPerms).toHaveBeenCalledTimes(1)
+    // One transaction (the backfill), and the cache is invalidated only after it committed: never while
+    // its handler was still running, where a concurrent read could refill the cache from a state the
+    // commit then supersedes.
+    expect(commit.transactionsStarted()).toBe(1)
+    expect(commit.order).toEqual(['transaction:start', 'transaction:committed', 'invalidate:u5'])
   })
 
   it('does not merge attendance permissions when a non-recovery INSERT fails', async () => {
@@ -517,6 +569,61 @@ describe('AuthService.verifyToken', () => {
     }
   })
 
+  // Steady state of a user with no attendance admission row: the admission filter drops the held
+  // default role's attendance codes, so every authenticated request re-runs the backfill and its
+  // insert is an ON CONFLICT no-op. The codes must still be merged (they are reachable only this way),
+  // but the permission cache must not be invalidated: nothing changed, and invalidating on every
+  // request made concurrent permission reads of the same user fail closed to [].
+  it('a no-op re-insert (default role already held) still merges attendance permissions but does not invalidate the permission cache', async () => {
+    const previousMode = process.env.PRODUCT_MODE
+    process.env.PRODUCT_MODE = 'platform'
+    try {
+      jwtMocks.verify.mockReturnValue({ userId: 'u-steady', email: 'steady@x', role: 'user', iat: 0, exp: 0 })
+      const tracked = stubPoolForAuthReads({
+        userRow: platformAuthUserRow({ id: 'u-steady', email: 'steady@x', name: 'Steady' }),
+        admissionRows: [],
+        roleAlreadyHeld: true,
+      })
+      rbacMocks.isAdmin.mockResolvedValue(false)
+      rbacMocks.listUserPermissions.mockResolvedValue(['stock-prep:admin'])
+
+      const user = await new AuthService().verifyToken('steady-state-token')
+
+      expect(user?.permissions).toEqual(['stock-prep:admin', 'attendance:read', 'attendance:write'])
+      expect(tracked.admissionParams).toEqual([['u-steady', 'attendance']])
+      expect(tracked.roleInsertParams).toEqual([[['u-steady'], 'attendance_employee', null]])
+      expect(rbacMocks.invalidateUserPerms).not.toHaveBeenCalled()
+    } finally {
+      if (previousMode === undefined) delete process.env.PRODUCT_MODE
+      else process.env.PRODUCT_MODE = previousMode
+    }
+  })
+
+  it('skips the backfill transaction entirely when RBAC already yields attendance codes (enabled admission)', async () => {
+    const previousMode = process.env.PRODUCT_MODE
+    process.env.PRODUCT_MODE = 'platform'
+    try {
+      jwtMocks.verify.mockReturnValue({ userId: 'u-enabled', email: 'enabled@x', role: 'user', iat: 0, exp: 0 })
+      const tracked = stubPoolForAuthReads({
+        userRow: platformAuthUserRow({ id: 'u-enabled', email: 'enabled@x', name: 'Enabled' }),
+        admissionRows: [{ enabled: true, source: 'platform_admin' }],
+      })
+      rbacMocks.isAdmin.mockResolvedValue(false)
+      rbacMocks.listUserPermissions.mockResolvedValue(['attendance:read', 'attendance:write', 'stock-prep:admin'])
+
+      const user = await new AuthService().verifyToken('enabled-admission-token')
+
+      expect(user?.permissions).toEqual(['attendance:read', 'attendance:write', 'stock-prep:admin'])
+      expect(poolMocks.query.mock.calls.some(([sql]) => String(sql).includes('pg_advisory_xact_lock'))).toBe(false)
+      expect(tracked.admissionParams).toEqual([])
+      expect(tracked.roleInsertParams).toEqual([])
+      expect(rbacMocks.invalidateUserPerms).not.toHaveBeenCalled()
+    } finally {
+      if (previousMode === undefined) delete process.env.PRODUCT_MODE
+      else process.env.PRODUCT_MODE = previousMode
+    }
+  })
+
   it('trusts token claims and skips DB lookup when RBAC_TOKEN_TRUST is enabled', async () => {
     process.env.RBAC_TOKEN_TRUST = 'true'
     jwtMocks.verify.mockReturnValue({
@@ -584,6 +691,69 @@ describe('AuthService.verifyToken', () => {
     expect(sessionMocks.isUserSessionActive).toHaveBeenCalledWith('prod-admin', 'prod-session')
   })
 
+  // Session verification accepts only session tokens: a claim set with a payload `type` claim is not one.
+  it.each([
+    ['a string type with userId', { type: 'invite', userId: 'u-typed', email: 'typed@x', iat: 1, exp: 9_999_999_999 }],
+    ['another string type with id', { type: 'restore-preview', id: 'u-typed', iat: 1, exp: 9_999_999_999 }],
+    ['a type naming a session with sub', { type: 'session', sub: 'u-typed', sid: 'sid-1', iat: 1, exp: 9_999_999_999 }],
+    ['a numeric type', { type: 7, userId: 'u-typed', iat: 1, exp: 9_999_999_999 }],
+    ['a null type', { type: null, userId: 'u-typed', iat: 1, exp: 9_999_999_999 }],
+    ['an empty-string type', { type: '', userId: 'u-typed', iat: 1, exp: 9_999_999_999 }],
+  ])('verifyToken returns null for a claim set that carries a payload type claim (%s), before any lookup', async (_label, payload) => {
+    jwtMocks.verify.mockReturnValue(payload)
+    poolMocks.query.mockResolvedValue({ rows: [platformAuthUserRow({ id: 'u-typed' })] })
+
+    expect(await new AuthService().verifyToken('typed-token')).toBeNull()
+
+    expect(poolMocks.query).not.toHaveBeenCalled()
+    expect(sessionMocks.isUserSessionRevoked).not.toHaveBeenCalled()
+    expect(sessionMocks.isUserSessionActive).not.toHaveBeenCalled()
+  })
+
+  it('verifyToken gives a typed claim set and a token that fails verification the same answer', async () => {
+    jwtMocks.verify.mockReturnValueOnce({ type: 'invite', userId: 'u-typed', iat: 1, exp: 9_999_999_999 })
+    const typed = await new AuthService().verifyToken('typed-token')
+    jwtMocks.verify.mockImplementationOnce(() => { throw new Error('invalid signature') })
+    const invalid = await new AuthService().verifyToken('invalid-token')
+
+    expect(typed).toBeNull()
+    expect(invalid).toBeNull()
+    expect(poolMocks.query).not.toHaveBeenCalled()
+  })
+
+  it('verifyToken returns null for a typed claim set even when token claims are trusted', async () => {
+    process.env.RBAC_TOKEN_TRUST = 'true'
+    jwtMocks.verify.mockReturnValue({
+      type: 'invite',
+      id: 'dev-admin',
+      roles: ['admin'],
+      perms: ['multitable:read'],
+      iat: 1,
+      exp: 9_999_999_999,
+    })
+
+    expect(await new AuthService().verifyToken('typed-trusted-token')).toBeNull()
+    expect(poolMocks.query).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['sign-in token with a session id', { userId: 'u-shape', email: 'shape@x', role: 'user', tenantId: 'org-1', sid: 'sid-1', iat: 1, exp: 9_999_999_999 }],
+    ['token without a session id', { userId: 'u-shape', email: 'shape@x', role: 'user', iat: 1, exp: 9_999_999_999 }],
+    ['id, roles, perms and a session id', { id: 'u-shape', roles: ['user'], perms: ['spreadsheet:read'], sid: 'sid-1', iat: 1, exp: 9_999_999_999 }],
+    ['id, roles and perms', { id: 'u-shape', roles: ['user'], perms: ['spreadsheet:read'], iat: 1, exp: 9_999_999_999 }],
+    ['sub, name, roles and permissions', { sub: 'u-shape', name: 'Shape', roles: ['user'], permissions: ['spreadsheet:read'], iat: 1, exp: 9_999_999_999 }],
+    ['id, email and role', { id: 'u-shape', email: 'shape@x', role: 'user', iat: 1, exp: 9_999_999_999 }],
+  ])('verifyToken still accepts a session claim set without a type claim (%s)', async (_label, payload) => {
+    jwtMocks.verify.mockReturnValue(payload)
+    stubPoolForAuthReads({ userRow: platformAuthUserRow({ id: 'u-shape', email: 'shape@x' }) })
+    rbacMocks.isAdmin.mockResolvedValue(false)
+    rbacMocks.listUserPermissions.mockResolvedValue(['attendance:read', 'attendance:write'])
+
+    const user = await new AuthService().verifyToken('session-token')
+
+    expect(user?.id).toBe('u-shape')
+  })
+
   it('fails fast in production when JWT_SECRET is weak', () => {
     process.env.NODE_ENV = 'production'
     secretManagerMocks.get.mockReturnValueOnce('test')
@@ -600,6 +770,8 @@ describe('AuthService.refreshToken', () => {
     jwtMocks.sign.mockReset()
     poolMocks.query.mockReset()
     poolMocks.query.mockResolvedValue({ rows: [] })
+    poolMocks.transaction.mockReset()
+    poolMocks.transaction.mockImplementation(async handler => handler({ query: poolMocks.query }))
     rbacMocks.isAdmin.mockReset()
     rbacMocks.listUserPermissions.mockReset()
     rbacMocks.invalidateUserPerms.mockReset()
@@ -612,23 +784,27 @@ describe('AuthService.refreshToken', () => {
     sessionMocks.isUserSessionActive.mockResolvedValue(true)
   })
 
-  it('refreshes token when legacy id claim is present', async () => {
-    jwtMocks.verify.mockReturnValue({ id: 'u4', email: 'refresh@x', role: 'admin', iat: 0, exp: 0 })
-    poolMocks.query.mockResolvedValueOnce({
-      rows: [{
-        id: 'u4',
-        email: 'refresh@x',
-        name: 'Refresh User',
-        role: 'admin',
-        permissions: ['attendance:admin'],
-        password_hash: 'hash',
-        is_active: true,
-        activation_status: 'activated',
-        local_password_set: true,
-        created_at: new Date(),
-        updated_at: new Date(),
-      }]
+  function lockedRenewal(eligible = true, generation = 0, lockTimeout = '0') {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes("WHERE name = 'lock_timeout'")) return { rows: [{ previous: lockTimeout }] }
+      if (sql.includes('FROM users WHERE id = $1 FOR SHARE')) {
+        return { rows: [{ is_active: true, role: 'user', activation_status: 'activated', access_generation: generation }] }
+      }
+      if (sql.includes('FROM user_session_revocations')) return { rows: [{ eligible, issued_at: 1500000000 }] }
+      if (sql.includes('FROM user_orgs')) return { rows: [{ org_id: 'org-member' }] }
+      return { rows: [] }
     })
+    poolMocks.transaction.mockImplementationOnce(async handler => handler({ query }))
+    return query
+  }
+
+  it('refreshes token when legacy id claim is present', async () => {
+    jwtMocks.verify.mockImplementation((token: string) => token === 'old-token'
+      ? { id: 'u4', email: 'refresh@x', role: 'admin', iat: 0, exp: 0 }
+      : { userId: 'u4', iat: 10, exp: 2000000000 })
+    stubPoolForAuthReads({ userRow: platformAuthUserRow({ id: 'u4', email: 'refresh@x', access_generation: 0 }) })
+    lockedRenewal()
+    sessionMocks.createUserSession.mockResolvedValue({ id: 'minted' })
     rbacMocks.isAdmin.mockResolvedValue(true)
     rbacMocks.listUserPermissions.mockResolvedValue(['attendance:admin'])
     jwtMocks.sign.mockReturnValue('new-token')
@@ -639,6 +815,210 @@ describe('AuthService.refreshToken', () => {
     expect(refreshed).toBe('new-token')
     expect(jwtMocks.sign).toHaveBeenCalledTimes(1)
     expect(jwtMocks.sign.mock.calls[0]?.[0]).toMatchObject({ userId: 'u4' })
+  })
+
+  function refreshableUserRow(id: string) {
+    return platformAuthUserRow({ id, email: `${id}@x`, access_generation: 3 })
+  }
+
+  it('refreshToken issues a token and records its session for a session claim set without a session id', async () => {
+    jwtMocks.verify.mockImplementation((token: string) => (
+      token === 'old-token'
+        ? { userId: 'u-refresh', email: 'u-refresh@x', role: 'user', iat: 1, exp: 2 }
+        : { userId: 'u-refresh', sid: 'minted', iat: 10, exp: 9_999_999_999 }
+    ))
+    stubPoolForAuthReads({ userRow: refreshableUserRow('u-refresh') })
+    rbacMocks.isAdmin.mockResolvedValue(false)
+    rbacMocks.listUserPermissions.mockResolvedValue(['attendance:read', 'attendance:write'])
+    jwtMocks.sign.mockReturnValue('new-token')
+    sessionMocks.createUserSession.mockResolvedValue({ id: 'minted' })
+
+    const query = lockedRenewal(true, 3)
+    expect(await new AuthService().refreshToken('old-token')).toBe('new-token')
+    expect(query.mock.calls.map(call => call[0])).toEqual([
+      'SET TRANSACTION ISOLATION LEVEL READ COMMITTED',
+      expect.stringContaining("set_config('lock_timeout', LEAST(1000, NULLIF(setting::int, 0))::text, true)"),
+      // The shared gate, then the shared user key, then the user row.
+      'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)', 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)',
+      expect.stringContaining('FOR SHARE'),
+      "SELECT set_config('lock_timeout', $1, true)",
+      expect.stringContaining("set_config('statement_timeout', LEAST(1000, NULLIF(setting::int, 0))::text, true)"),
+      expect.stringContaining('FROM user_session_revocations'), expect.stringContaining('FOR SHARE OF uo'),
+    ])
+    expect(sessionMocks.createUserSession).toHaveBeenCalledWith('u-refresh', expect.objectContaining({ expectedAccessGeneration: 3 }), { query })
+
+    expect(jwtMocks.sign).toHaveBeenCalledTimes(1)
+    expect(jwtMocks.sign.mock.calls[0]?.[0]).not.toHaveProperty('type')
+    expect(sessionMocks.createUserSession).toHaveBeenCalledTimes(1)
+    expect(sessionMocks.createUserSession.mock.calls[0]?.[0]).toBe('u-refresh')
+  })
+
+  it.each([undefined, 'existing'])('rejects an in-lock revocation after an eligible preflight with sid %s', async sid => {
+    jwtMocks.verify.mockReturnValue({ userId: 'u-refresh', iat: 1, exp: 9_999_999_999, sid })
+    stubPoolForAuthReads({ userRow: refreshableUserRow('u-refresh') })
+    const query = lockedRenewal(false, 3)
+    expect(await new AuthService().refreshToken('old-token')).toBeNull()
+    expect(poolMocks.query).toHaveBeenCalledWith(expect.stringContaining('revoked_after >= to_timestamp'), ['u-refresh', 1, sid ?? null])
+    expect(poolMocks.transaction).toHaveBeenCalledTimes(1)
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('revoked_after >= to_timestamp'), ['u-refresh', 1, sid ?? null])
+    expect(jwtMocks.sign).not.toHaveBeenCalled()
+    expect(sessionMocks.createUserSession).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, 'revoked-session'])('rejects an unexpired token at preflight without a transaction with sid %s', async sid => {
+    const realJwt = await vi.importActual<typeof import('jsonwebtoken')>('jsonwebtoken')
+    const issuedAt = Math.floor(Date.now() / 1000) - 10
+    const token = realJwt.sign({ userId: 'u-refresh', iat: issuedAt, ...(sid ? { sid } : {}) }, secretManagerMocks.get(), { expiresIn: '1h' })
+    expect(realJwt.verify(token, secretManagerMocks.get())).toMatchObject({ userId: 'u-refresh', iat: issuedAt })
+    jwtMocks.verify.mockImplementation(realJwt.verify as never)
+    stubPoolForAuthReads({ userRow: refreshableUserRow('u-refresh'), renewalEligible: false })
+
+    expect(await new AuthService().refreshToken(token)).toBeNull()
+    expect(poolMocks.query).toHaveBeenCalledWith(expect.stringContaining('revoked_after >= to_timestamp'), ['u-refresh', issuedAt, sid ?? null])
+    expect(poolMocks.query).toHaveBeenCalledTimes(1)
+    expect(poolMocks.transaction).not.toHaveBeenCalled()
+    expect(poolMocks.query.mock.calls.some(([sql]) => /FOR SHARE|FOR UPDATE|pg_advisory/.test(sql))).toBe(false)
+    expect(rbacMocks.isAdmin).not.toHaveBeenCalled()
+    expect(rbacMocks.listUserPermissions).not.toHaveBeenCalled()
+    expect(jwtMocks.sign).not.toHaveBeenCalled()
+    expect(sessionMocks.createUserSession).not.toHaveBeenCalled()
+  })
+
+  it('rejects an inactive user before the renewal transaction', async () => {
+    jwtMocks.verify.mockReturnValue({ userId: 'u-refresh', iat: 1, exp: 9_999_999_999 })
+    stubPoolForAuthReads({ userRow: { ...refreshableUserRow('u-refresh'), is_active: false } })
+
+    expect(await new AuthService().refreshToken('old-token')).toBeNull()
+    expect(poolMocks.query.mock.calls[0]?.[0]).toContain('FROM user_session_revocations')
+    expect(poolMocks.transaction).not.toHaveBeenCalled()
+    expect(rbacMocks.isAdmin).not.toHaveBeenCalled()
+    expect(rbacMocks.listUserPermissions).not.toHaveBeenCalled()
+    expect(jwtMocks.sign).not.toHaveBeenCalled()
+    expect(sessionMocks.createUserSession).not.toHaveBeenCalled()
+  })
+
+  it.each(['0', '250'])('restores the prior lock timeout %s after shared admission', async lockTimeout => {
+    jwtMocks.verify.mockReturnValue({ userId: 'u-refresh', iat: 1, exp: 9_999_999_999 })
+    stubPoolForAuthReads({ userRow: refreshableUserRow('u-refresh') })
+    const query = lockedRenewal(false, 3, lockTimeout)
+
+    expect(await new AuthService().refreshToken('old-token')).toBeNull()
+    expect(query).toHaveBeenCalledWith("SELECT set_config('lock_timeout', $1, true)", [lockTimeout])
+    const statements = query.mock.calls.map(([sql]) => sql)
+    const restoreAt = statements.indexOf("SELECT set_config('lock_timeout', $1, true)")
+    expect(statements.findIndex(sql => sql.includes('FOR SHARE'))).toBeLessThan(restoreAt)
+    expect(restoreAt).toBeLessThan(statements.findIndex(sql => sql.includes('FROM user_session_revocations')))
+  })
+
+  it.each(['55P03', '40P01', '57014', '40001', 'Query read timeout'])('rethrows retryable database failure %s from the initial account lookup', async code => {
+    const error = code === 'Query read timeout' ? new Error(code) : Object.assign(new Error('synthetic database refusal'), { code })
+    jwtMocks.verify.mockReturnValue({ userId: 'u-refresh', iat: 1, exp: 9_999_999_999 })
+    poolMocks.query.mockResolvedValueOnce({ rows: [{ eligible: true }] }).mockRejectedValueOnce(error)
+
+    await expect(new AuthService().refreshToken('old-token')).rejects.toBe(error)
+    expect(poolMocks.query.mock.calls[1]?.[0]).toContain('FROM users WHERE id = $1')
+    expect(poolMocks.transaction).not.toHaveBeenCalled()
+    expect(jwtMocks.sign).not.toHaveBeenCalled()
+    expect(sessionMocks.createUserSession).not.toHaveBeenCalled()
+  })
+
+  it.each(['55P03', '40P01', '57014', '40001', 'Query read timeout'])('rethrows retryable database failure %s from the preflight', async code => {
+    const error = code === 'Query read timeout' ? new Error(code) : Object.assign(new Error('synthetic database refusal'), { code })
+    jwtMocks.verify.mockReturnValue({ userId: 'u-refresh', iat: 1, exp: 9_999_999_999 })
+    stubPoolForAuthReads({ userRow: refreshableUserRow('u-refresh'), renewalError: error })
+
+    await expect(new AuthService().refreshToken('old-token')).rejects.toBe(error)
+    expect(poolMocks.transaction).not.toHaveBeenCalled()
+    expect(jwtMocks.sign).not.toHaveBeenCalled()
+    expect(sessionMocks.createUserSession).not.toHaveBeenCalled()
+  })
+
+  it.each(['55P03', '40P01', '57014', '40001', 'Query read timeout'])('rethrows retryable database failure %s from shared admission', async code => {
+    const error = code === 'Query read timeout' ? new Error(code) : Object.assign(new Error('synthetic database refusal'), { code })
+    jwtMocks.verify.mockReturnValue({ userId: 'u-refresh', iat: 1, exp: 9_999_999_999 })
+    stubPoolForAuthReads({ userRow: refreshableUserRow('u-refresh') })
+    const query = lockedRenewal(true, 3)
+    const respond = query.getMockImplementation()!
+    query.mockImplementation(async sql => {
+      if (sql.includes('pg_advisory_xact_lock_shared')) throw error
+      return respond(sql)
+    })
+
+    await expect(new AuthService().refreshToken('old-token')).rejects.toBe(error)
+    expect(query.mock.calls.at(-1)?.[0]).toContain('pg_advisory_xact_lock_shared')
+    expect(jwtMocks.sign).not.toHaveBeenCalled()
+    expect(sessionMocks.createUserSession).not.toHaveBeenCalled()
+  })
+
+  it('declines a missing original issue time without registering a session', async () => {
+    jwtMocks.verify.mockReturnValue({ userId: 'u-refresh', exp: 2 })
+    stubPoolForAuthReads({ userRow: refreshableUserRow('u-refresh') })
+    expect(await new AuthService().refreshToken('old-token')).toBeNull()
+    expect(sessionMocks.createUserSession).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a string type', { type: 'invite', userId: 'u-refresh', email: 'u-refresh@x', iat: 1, exp: 2 }],
+    ['a non-string type', { type: 7, id: 'u-refresh', iat: 1, exp: 2 }],
+    ['a type naming a session', { type: 'session', sub: 'u-refresh', sid: 'sid-1', iat: 1, exp: 2 }],
+  ])('refreshToken returns null and records no session for a claim set that carries a payload type claim (%s)', async (_label, payload) => {
+    jwtMocks.verify.mockImplementation((token: string) => (
+      token === 'old-token' ? payload : { userId: 'u-refresh', sid: 'minted', iat: 10, exp: 9_999_999_999 }
+    ))
+    stubPoolForAuthReads({ userRow: refreshableUserRow('u-refresh') })
+    rbacMocks.isAdmin.mockResolvedValue(false)
+    rbacMocks.listUserPermissions.mockResolvedValue(['attendance:read', 'attendance:write'])
+    jwtMocks.sign.mockReturnValue('new-token')
+    sessionMocks.createUserSession.mockResolvedValue({ id: 'minted' })
+
+    expect(await new AuthService().refreshToken('old-token')).toBeNull()
+
+    expect(jwtMocks.sign).not.toHaveBeenCalled()
+    expect(sessionMocks.createUserSession).not.toHaveBeenCalled()
+    expect(sessionMocks.isUserSessionActive).not.toHaveBeenCalled()
+    expect(poolMocks.query).not.toHaveBeenCalled()
+  })
+
+  it('refreshToken gives a typed claim set and a token that fails verification the same answer', async () => {
+    jwtMocks.verify.mockReturnValueOnce({ type: 'invite', userId: 'u-refresh', iat: 1, exp: 2 })
+    const typed = await new AuthService().refreshToken('typed-token')
+    jwtMocks.verify.mockImplementationOnce(() => { throw new Error('invalid signature') })
+    const invalid = await new AuthService().refreshToken('invalid-token')
+
+    expect(typed).toBeNull()
+    expect(invalid).toBeNull()
+    expect(sessionMocks.createUserSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('AuthService.readTokenPayload', () => {
+  beforeEach(() => {
+    jwtMocks.verify.mockReset()
+    secretManagerMocks.get.mockReset()
+    secretManagerMocks.get.mockReturnValue('unit-test-secret-abcdefghijklmnopqrstuvwxyz123456')
+  })
+
+  it('readTokenPayload returns the claims of a session claim set', () => {
+    const claims = { userId: 'u-read', email: 'read@x', role: 'user', sid: 'sid-1', iat: 1, exp: 9_999_999_999 }
+    jwtMocks.verify.mockReturnValue(claims)
+
+    expect(new AuthService().readTokenPayload('session-token')).toEqual(claims)
+  })
+
+  it.each([
+    ['a string type', { type: 'invite', userId: 'u-read', sid: 'sid-1', iat: 1, exp: 9_999_999_999 }],
+    ['a non-string type', { type: false, id: 'u-read', sid: 'sid-1', iat: 1, exp: 9_999_999_999 }],
+  ])('readTokenPayload returns null for a claim set that carries a payload type claim (%s)', (_label, payload) => {
+    jwtMocks.verify.mockReturnValue(payload)
+
+    expect(new AuthService().readTokenPayload('typed-token')).toBeNull()
+    expect(new AuthService().readTokenPayload('typed-token', { ignoreExpiration: true })).toBeNull()
+  })
+
+  it('readTokenPayload returns null for a token that fails verification', () => {
+    jwtMocks.verify.mockImplementation(() => { throw new Error('invalid signature') })
+
+    expect(new AuthService().readTokenPayload('invalid-token')).toBeNull()
   })
 })
 
@@ -956,14 +1336,58 @@ describe('AuthService.login', () => {
         iat: Math.floor(new Date('2026-04-18T00:00:00.000Z').getTime() / 1000),
         sid: 'session-eligible',
       })
+      const commit = recordBackfillCommitOrder()
 
       const auth = new AuthService()
       const result = await auth.login('logineligible', 'WelcomePass9A')
 
       expect(result?.user.permissions).toEqual(expect.arrayContaining(['attendance:read', 'attendance:write']))
       expect(tracked.admissionParams).toEqual([['user-login-eligible', 'attendance']])
-      expect(tracked.roleInsertParams).toEqual([[['user-login-eligible'], 'attendance_employee']])
+      expect(tracked.roleInsertParams).toEqual([[['user-login-eligible'], 'attendance_employee', null]])
       expect(rbacMocks.invalidateUserPerms).toHaveBeenCalledWith('user-login-eligible')
+      expect(rbacMocks.invalidateUserPerms).toHaveBeenCalledTimes(1)
+      // Same commit-boundary witness on the fresh-login path.
+      expect(commit.transactionsStarted()).toBe(1)
+      expect(commit.order).toEqual(['transaction:start', 'transaction:committed', 'invalidate:user-login-eligible'])
+    } finally {
+      if (previousMode === undefined) delete process.env.PRODUCT_MODE
+      else process.env.PRODUCT_MODE = previousMode
+    }
+  })
+
+  it('a fresh login of a steady-state user (default role already held) merges attendance permissions without invalidating', async () => {
+    const previousMode = process.env.PRODUCT_MODE
+    process.env.PRODUCT_MODE = 'platform'
+    try {
+      const passwordHash = await bcrypt.hash('WelcomePass9A', 10)
+      rbacMocks.listUserPermissions.mockResolvedValue([])
+      const tracked = stubPoolForAuthReads({
+        userRow: platformAuthUserRow({
+          id: 'user-login-steady',
+          email: 'login-steady@x',
+          username: 'loginsteady',
+          name: 'Login Steady',
+          password_hash: passwordHash,
+        }),
+        admissionRows: [],
+        roleAlreadyHeld: true,
+      })
+      jwtMocks.verify.mockReturnValue({
+        userId: 'user-login-steady',
+        email: 'login-steady@x',
+        role: 'user',
+        exp: Math.floor(new Date('2026-04-19T00:00:00.000Z').getTime() / 1000),
+        iat: Math.floor(new Date('2026-04-18T00:00:00.000Z').getTime() / 1000),
+        sid: 'session-steady',
+      })
+
+      const auth = new AuthService()
+      const result = await auth.login('loginsteady', 'WelcomePass9A')
+
+      expect(result?.user.permissions).toEqual(expect.arrayContaining(['attendance:read', 'attendance:write']))
+      expect(tracked.admissionParams).toEqual([['user-login-steady', 'attendance']])
+      expect(tracked.roleInsertParams).toEqual([[['user-login-steady'], 'attendance_employee', null]])
+      expect(rbacMocks.invalidateUserPerms).not.toHaveBeenCalled()
     } finally {
       if (previousMode === undefined) delete process.env.PRODUCT_MODE
       else process.env.PRODUCT_MODE = previousMode
@@ -1104,6 +1528,38 @@ describe('AuthService.createToken', () => {
     jwtMocks.sign.mockReturnValue('signed-token')
     secretManagerMocks.get.mockReset()
     secretManagerMocks.get.mockReturnValue('unit-test-secret-abcdefghijklmnopqrstuvwxyz123456')
+  })
+
+  afterEach(() => vi.unstubAllEnvs())
+
+  it.each([
+    [3600, 3600], ['3600', 3], ['2h', 7200], ['7d', 604800], ['1 week', 604800],
+    ['2 MINS', 120], ['1 year', 31557600], ['1500ms', 1], ['0.5s', 0], ['-0.5s', -1],
+    [0, 0], [-1, -1],
+  ] as const)('registers the exact signed exp for expiresIn %j', async (expiry, seconds) => {
+    const realJwt = await vi.importActual<typeof import('jsonwebtoken')>('jsonwebtoken')
+    jwtMocks.sign.mockImplementation(realJwt.sign as never)
+    const issuedAt = 1700000000
+    if (typeof expiry === 'string') vi.stubEnv('JWT_EXPIRY', expiry)
+    const auth = new AuthService()
+    if (typeof expiry === 'number') auth['config'].jwtExpiry = expiry
+    const registeredExpiry = auth.sessionExpiresAt(issuedAt)
+    const user = platformAuthUserRow({ id: 'expiry-test' })
+    const token = auth.createToken(user, { issuedAt, sid: 'session' })
+    expect(realJwt.decode(token)).toMatchObject({ iat: issuedAt, exp: registeredExpiry, sid: 'session' })
+    expect(registeredExpiry).toBe(issuedAt + seconds)
+    expect(jwtMocks.sign).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects invalid issue times, invalid lifetimes and unsafe expiry timestamps', () => {
+    const auth = new AuthService()
+    for (const issuedAt of [NaN, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => auth.sessionExpiresAt(issuedAt)).toThrow('Invalid session issue time')
+    }
+    for (const expiry of ['', 'unavailable', '1 month', '1'.repeat(101), 1.5, Infinity, Number.MAX_SAFE_INTEGER]) {
+      auth['config'].jwtExpiry = expiry
+      expect(() => auth.sessionExpiresAt(100)).toThrow('Invalid session lifetime')
+    }
   })
 
   it('includes tenantId when present on the authenticated user', () => {

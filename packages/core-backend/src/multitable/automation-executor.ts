@@ -1,3 +1,4 @@
+import { DirectoryConnectionError } from '../directory/connection-disable'
 /**
  * Automation Executor — V1
  * Core execution pipeline: evaluate conditions, run actions in sequence.
@@ -5,6 +6,7 @@
 
 import { randomUUID } from 'crypto'
 import { recordRecordRevision, recordVersionMarker } from './record-history-service'
+import { assertMergeableWriteInTransaction } from './mergeable-write-probe'
 import { mintOperation, sealOperation } from './operation-ledger'
 import { branchChildStepKey, topLevelStepKey } from './automation-step-key'
 import { deriveRuleActionSetFingerprint } from './automation-rule-fingerprint'
@@ -14,16 +16,55 @@ import {
   type ExecutionLedgerKind,
 } from './automation-execution-ledger'
 import { deriveActionKey } from './automation-action-idempotency'
+// R-69 1b-ii — run_integration_job: fenced heartbeat job lease, port registry, live authority, config vocabulary.
+import {
+  DEFAULT_JOB_LEASE_TTL_MS,
+  JobLeaseLostError,
+  anyAbortSignal,
+  assertJobLeaseCurrent,
+  claimJobLease,
+  finalizeJobWithFencedOutcome,
+  jobLeaseScopeKey,
+  renewJobAndIntentLeases,
+  startJobLeaseHeartbeat,
+  type JobLeaseHeartbeatOptions,
+} from './automation-job-lease'
+import {
+  isIntegrationAutomationRunActionEnabled,
+  jobLeaseHolderId,
+  parsePersistedRunIntegrationJobConfig,
+  type NormalizedRunIntegrationJobConfig,
+} from './automation-run-integration-job'
+import { checkRunIntegrationJobRuleSheet } from './automation-run-integration-job-rule-sheet'
+import {
+  sanitizeIntegrationRunSummary,
+  type IntegrationRunJob,
+  type IntegrationRunPort,
+  type IntegrationRunPrincipalUser,
+  type IntegrationRunStatus,
+  type IntegrationRunSummary,
+} from '../core/integration-run-port'
+// R-69 1c — Bridge 2: the per-job integration.run_finished summaries and their publish port.
+import { isIntegrationAutomationRunEventEnabled, publishIntegrationRunFinished } from '../core/integration-run-events'
+import { buildAutomationRunFinishedEvents } from './automation-run-finished-events'
+import {
+  buildIntegrationRunPrincipalContext,
+  resolveIntegrationRunPrincipalOnTransaction,
+  type IntegrationRunPrincipalResolution,
+} from '../integration/automation-run-authority'
 import {
   classifyFetchError,
   classifyOutboundResult,
   claimOutboundIntent,
+  deriveOutboundTargetKey,
   isClassBOutboundEnabled,
+  outboundLeaseForTimeout,
   outboundReasonClass,
   recordOutboundOutcome,
   type OutboundAttemptResult,
   type OutboundIntentIdentity,
   type OutboundOutcome,
+  type OutboundSkipDecision,
 } from './automation-outbound-intent'
 import type { TransactionalQueryable } from './pg-transaction-guard'
 import { Logger } from '../core/logger'
@@ -65,6 +106,17 @@ import {
 } from '../services/approval-record-link-txn-auth'
 import { acquireRecordLinkRowAuthLockOnQuery } from '../services/approval-record-link-row-auth-lock'
 import { redactString, redactValue } from './automation-log-redact'
+import { checkWebhookTargetUrl, type SsrfLookupFn } from './webhook-ssrf-guard'
+import { pinnedAddressFamily, pinnedHttpsFetch, type PinnedSendFn } from './webhook-pinned-fetch'
+import {
+  classifyWebhookFailure,
+  classifyWebhookRefusal,
+  isRefusedRedirectStatus,
+  REDIRECT_NOT_ALLOWED,
+  WEBHOOK_TARGET_REJECTED,
+  webhookHostFamily,
+  type WebhookFailureInput,
+} from './webhook-refusal-class'
 import { DINGTALK_PERSON_RECIPIENT_STATUS_SQL, resolveDingTalkPersonRecipientRows } from './dingtalk-person-recipient-status'
 import { computeActionFingerprint } from './automation-suspension-service'
 import type { ConditionBranchResumeCursor } from './automation-resume-cursor'
@@ -93,6 +145,12 @@ import {
   loadStockPreparationOverviewSheetIds,
 } from './stock-preparation-overview-contract'
 import { HUMAN_WRITE_LOCK_AUTOMATION_REFUSAL, findHumanWriteLockedFieldIds } from './human-write-lock'
+import {
+  assertPlmRowDeletable,
+  loadPlmGuardFields,
+  PLM_ROW_DELETE_AUTOMATION_REFUSAL,
+  PlmRowDeleteRefusedError,
+} from './plm-row-delete-guard'
 import { publishMultitableSheetRealtime } from './realtime-publish'
 import { MemoryRateLimitStore, type RateLimitStore } from '../middleware/rate-limiter'
 import {
@@ -106,10 +164,13 @@ import {
 } from '../integrations/dingtalk/client'
 import { resolveDingTalkInteractiveCardStreamConfig } from '../integrations/dingtalk/interactive-card-stream'
 import { readDingTalkMessageConfigFromRuntime } from '../integrations/dingtalk/work-notification-settings'
+import { isDingTalkIntegrationScopedCredentialsEnabled } from '../integrations/dingtalk/integration-scoped-credentials-flag'
 import {
+  isApprovalCardAssigneeIntegrationActive,
   resolveApprovalCardLinkSecret,
   resolveApprovalCardLinkSecretForIntegration,
   resolveApprovalCardPublicAppUrl,
+  resolveApprovalCardPublicAppUrlForIntegration,
 } from '../integrations/dingtalk/approval-card-config'
 import {
   insertDingTalkApprovalCardDelivery,
@@ -146,6 +207,11 @@ import type {
 import { evaluateConditions, normalizeConditionFields } from './automation-conditions'
 import type { AutomationTrigger } from './automation-triggers'
 import type { Notification, NotificationResult, NotificationService } from '../types/plugin'
+import {
+  SEND_EMAIL_NOT_SENT_OUTCOME,
+  SEND_EMAIL_OUTCOME_REASONS,
+  mapSendEmailDeliveryOutcome,
+} from '../services/notification-delivery-outcome'
 import { WebhookService } from './webhook-service'
 
 const logger = new Logger('AutomationExecutor')
@@ -962,6 +1028,7 @@ function simulationDisposition(actionType: AutomationActionType): 'execute' | 's
     case 'wait_for_callback':
     case 'start_approval':
     case 'write_approval_form_values':
+    case 'run_integration_job': // R-69 1b-ii: a test run must never reach the integration port (no PLM read from a test run)
       return 'simulate'
   }
 
@@ -1126,6 +1193,7 @@ function simulatedGenericClassBPlan(
         recordId: context.recordId,
         actorId: context.actorId ?? '',
         record: context.recordData,
+        ...integrationRunTemplateVars(context),
       }
       target = { recipients }
       payload = {
@@ -1182,6 +1250,7 @@ function simulatedGenericClassBPlan(
         recordId: context.recordId,
         actorId: context.actorId ?? '',
         record: context.recordData,
+        ...integrationRunTemplateVars(context),
       }
       target = { destinationIds }
       payload = {
@@ -1252,6 +1321,7 @@ function simulatedGenericClassBPlan(
         recordId: context.recordId,
         actorId: context.actorId ?? '',
         record: context.recordData,
+        ...integrationRunTemplateVars(context),
       }
       target = { userIds, memberGroupIds }
       payload = {
@@ -1668,6 +1738,22 @@ export interface AutomationDeps {
     handler: (client: { query: AutomationDeps['queryFn'] }) => Promise<T>,
   ) => Promise<T>
   fetchFn?: typeof fetch
+  /**
+   * DNS seam for the `send_webhook` SSRF gate (G05). OMITTED ⇒ the real resolver, so production is
+   * gated by actual DNS; a test injects a deterministic resolver instead of reaching the network.
+   * This is a RESOLVER seam only — it cannot disable the gate: `checkWebhookTargetUrl` still judges
+   * every returned address, and a seam that returns an internal address is refused like any other.
+   */
+  ssrfLookupFn?: SsrfLookupFn
+  /**
+   * S0-a transport seam for `send_webhook`. OMITTED (production) ⇒ `pinnedHttpsFetch`: the request goes
+   * to the address the SSRF check approved for THIS attempt, never to a fresh resolution of the name, and
+   * a 3xx is returned as a status (no second request). A test passes a wrapper to observe the chosen pin
+   * or to point the real helper at a loopback server. When neither this nor `fetchFn` is injected the
+   * pinned helper is used; `fetchFn`, when injected, is the older fetch-shaped TEST seam (it still gets
+   * `redirect: 'manual'`, but a fetch-shaped call cannot be pinned — production wiring passes neither).
+   */
+  pinnedWebhookSendFn?: PinnedSendFn
   notificationService?: Pick<NotificationService, 'send'>
   /** Optional cross-base write quota override (limit/window/store). Omit → process-global default. */
   crossBaseWriteQuota?: CrossBaseWriteQuotaConfig
@@ -1686,6 +1772,32 @@ export interface AutomationDeps {
    * zero-DB executor test seams stay zero-DB. Production (`AutomationService`) binds it to `meta_fields`.
    */
   loadConditionFields?: (sheetId: string) => Promise<ReadonlyArray<AutomationConditionField>>
+  /**
+   * R-69 1b-ii — the plugin-registered IntegrationRunPort, LATE-BOUND (plugins activate after the service is
+   * built: index.ts constructs AutomationService before pluginLoader.loadPlugins()). OMITTED or returning null ⇒
+   * the run_integration_job step fails closed as `port_inactive`.
+   */
+  integrationRunPort?: () => IntegrationRunPort | null
+  /** R-69 1b-ii — aborted by AutomationService.stopProducerAdmissions() BEFORE the scheduler is destroyed (I-4). */
+  shutdownSignal?: AbortSignal
+  /**
+   * R-69 1b-ii — registers a continuation that outlives its step (a port call still running after a
+   * `timeout_unsettled` early return, its heartbeat and its eventual Tx B) with the service's lifecycle set,
+   * which the host's FINAL shutdown barrier drains. OMITTED ⇒ the continuation is merely observed.
+   */
+  trackIntegrationJobTask?: (task: Promise<void>) => void
+  /**
+   * R-69 1b-ii test seam: replaces the production live-authority read (one committed READ COMMITTED
+   * transaction over the bound principal's rows). Production wiring passes nothing here.
+   */
+  resolveIntegrationRunPrincipal?: (binding: { principalId: string; tenantId: string }) => Promise<IntegrationRunPrincipalResolution>
+  /** R-69 1b-ii test seams for the lease TTL, the settle graces and the heartbeat cadence. */
+  integrationJobRuntime?: {
+    leaseTtlMs?: number
+    settleGraceMs?: number
+    shutdownSettleGraceMs?: number
+    heartbeat?: Pick<JobLeaseHeartbeatOptions, 'intervalMs' | 'safetyMs' | 'renewTimeoutMs' | 'now'>
+  }
 }
 
 /** FWB fail-closed default: every gate denies. Production binds real checks at AutomationService
@@ -1769,6 +1881,143 @@ export function describeDingTalkUnreachableRecipients(counts: DingTalkSkippedRec
   return `No DingTalk recipient was reached: ${total} skipped `
     + `(not linked: ${counts.notLinked}, inactive: ${counts.inactive}, not found: ${counts.notFound}) `
     + '(DINGTALK_RECIPIENTS_UNREACHABLE)'
+}
+
+// ── R-69 1c: `run.*` template variables (ADR §4.3) ───────────────────────────────────────────────────────────
+
+/**
+ * Present ONLY on an integration.run_finished execution: `run` is the dispatched, closed-key, values-free event
+ * (status, reason, counts.*, job.*, durationMs, attempts, errorClass …; AutomationService.dispatchIntegrationRunFinished
+ * strips the depth). Every other trigger renders exactly what it rendered before (no `run` key at all).
+ */
+function integrationRunTemplateVars(context: ExecutionContext): Record<string, unknown> {
+  const trigger = context.triggerEvent as Record<string, unknown> | null | undefined
+  if (!trigger || trigger.eventType !== 'integration.run_finished') return {}
+  const run = trigger.run
+  return run && typeof run === 'object' && !Array.isArray(run) ? { run } : {}
+}
+
+// ── R-69 1b-ii: run_integration_job step vocabulary (module-level, values-free) ──────────────────────────────
+
+/** A unit's / the step's outcome: the ADR §4.1 status set plus the two-phase `outcome_unknown`. */
+export type RunIntegrationJobOutcome = IntegrationRunStatus | 'outcome_unknown'
+
+/** Worst-wins aggregation order across a job's project units. */
+const RUN_INTEGRATION_JOB_OUTCOME_SEVERITY: Record<RunIntegrationJobOutcome, number> = {
+  succeeded: 0,
+  held: 1,
+  partial: 2,
+  skipped: 3,
+  not_started: 4,
+  failed: 5,
+  outcome_unknown: 6,
+}
+const RUN_INTEGRATION_JOB_SUCCESS_OUTCOMES: ReadonlySet<RunIntegrationJobOutcome> = new Set(['succeeded', 'held', 'partial'])
+
+export interface RunIntegrationJobUnitResult {
+  projectNo?: string
+  scopeKey: string
+  outcome: RunIntegrationJobOutcome
+  /** closed reason / bounded error class — never a message body */
+  reason: string
+  /** true iff THIS unit's fenced Tx B landed (or the ledger already said `sent`). */
+  confirmed: boolean
+  summary?: IntegrationRunSummary
+  durationMs: number
+  cause?: 'timeout' | 'shutdown'
+}
+
+function serializeRunIntegrationJobUnit(unit: RunIntegrationJobUnitResult): Record<string, unknown> {
+  return {
+    ...(unit.projectNo !== undefined ? { projectNo: unit.projectNo } : {}),
+    scopeKey: unit.scopeKey,
+    outcome: unit.outcome,
+    reason: unit.reason,
+    confirmed: unit.confirmed,
+    durationMs: unit.durationMs,
+    ...(unit.cause ? { cause: unit.cause } : {}),
+    ...(unit.summary ? { summary: unit.summary } : {}),
+  }
+}
+
+type PortSettlement = { kind: 'resolved'; summary: IntegrationRunSummary } | { kind: 'rejected'; error: unknown }
+
+/**
+ * R-69 I6d fix round 2 (F1b): what ONE trigger established about the step's persisted binding. Written by the step
+ * when it reaches its binding checks; read — and settled, if still `unchecked` — by the summary emitter. `tenantId`
+ * is set together with `verified`, and is the only tenant a summary of that trigger may be routed to.
+ */
+interface RunIntegrationJobRouteCheck {
+  verdict: 'unchecked' | 'verified' | 'refused'
+  tenantId?: string
+}
+
+/** The reason the step's own timeout signal aborts with; `name` is AbortError so standard checks recognize it. */
+export class RunIntegrationJobAbort extends Error {
+  constructor(readonly abortCause: 'timeout' | 'shutdown') {
+    super(`run_integration_job aborted (${abortCause})`)
+    this.name = 'AbortError'
+  }
+}
+
+/**
+ * An abort-shaped rejection: the step's own signal (AbortError / TimeoutError), the lease checkpoint
+ * (JobLeaseLostError / JOB_LEASE_LOST) or the plugin's governed-entry refusal wrapping either of them
+ * (GovernedEntryAbortError / GOVERNED_ENTRY_ABORTED, lib/governed-entry-checkpoint.cjs) — never a fault class.
+ */
+function isAbortLikeError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const name = (error as { name?: unknown }).name
+  const code = (error as { code?: unknown }).code
+  return name === 'AbortError' || name === 'TimeoutError' || name === 'JobLeaseLostError' || name === 'GovernedEntryAbortError'
+    || code === 'ABORT_ERR' || code === 'JOB_LEASE_LOST' || code === 'GOVERNED_ENTRY_ABORTED'
+}
+
+/** Values-free error class: a code or a name, never a message. */
+function integrationRunErrorClass(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string' && code.trim()) return code.trim().replace(/[^A-Za-z0-9_:-]/g, '_').slice(0, 80)
+    const name = (error as { name?: unknown }).name
+    if (typeof name === 'string' && name.trim()) return name.trim().replace(/[^A-Za-z0-9_:-]/g, '_').slice(0, 80)
+  }
+  return 'error'
+}
+
+/**
+ * Map the port's settlement to the unit outcome and the intent ledger's terminal state. A dry run writes
+ * nothing, so every failure is a DEFINITE non-delivery (`failed`, re-armable by a replay); `succeeded` / `partial`
+ * / `held` are `sent` (the job ran to its own terminal state — `held` is a human to-do, not a fault).
+ */
+function classifyIntegrationRunSettlement(
+  settled: PortSettlement,
+  abortCause: 'timeout' | 'shutdown' | null,
+): { outcome: RunIntegrationJobOutcome; reason: string; intentOutcome: OutboundOutcome; summary?: IntegrationRunSummary } {
+  // Baseline §10.2.3 steps 7 / 9: once the step's timeout or the host's shutdown fired before the port settled,
+  // the unit is `failed(timeout | shutdown)` whatever the port returned late (a dry run writes nothing, so this is
+  // a definite non-delivery); the late summary stays attached for the record.
+  if (abortCause) {
+    return { outcome: 'failed', reason: abortCause, intentOutcome: 'failed', ...(settled.kind === 'resolved' ? { summary: settled.summary } : {}) }
+  }
+  if (settled.kind === 'resolved') {
+    const summary = settled.summary
+    const reason = summary.reason ?? summary.errorClass ?? summary.status
+    const intentOutcome: OutboundOutcome = RUN_INTEGRATION_JOB_SUCCESS_OUTCOMES.has(summary.status) ? 'sent' : 'failed'
+    return { outcome: summary.status, reason, intentOutcome, summary }
+  }
+  if (isAbortLikeError(settled.error)) return { outcome: 'failed', reason: 'aborted', intentOutcome: 'failed' }
+  return { outcome: 'failed', reason: integrationRunErrorClass(settled.error), intentOutcome: 'failed' }
+}
+
+function whenAborted(signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (signal.aborted) { resolve(); return }
+    signal.addEventListener('abort', () => resolve(), { once: true })
+  })
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => { setTimeout(resolve, Math.max(0, ms)) })
 }
 
 // ── Executor class ────────────────────────────────────────────────────────
@@ -2817,6 +3066,12 @@ export class AutomationExecutor {
           // SAME dispatch as every other action (no parallel path).
           result = { actionType: 'record_click', status: 'success' }
           break
+        case 'run_integration_job':
+          // R-69 1b-ii (dry-run only, default OFF): intent (Tx A) → fenced job lease → heartbeat → port with
+          // timeout | shutdown | lostSignal → settle → fenced Tx B. The identity is required (the intent row
+          // is ALWAYS written for this action, independent of AUTOMATION_CLASSB_OUTBOUND_ENABLED).
+          result = await this.executeRunIntegrationJob(action.config, context, identity)
+          break
         default:
           result = {
             actionType: action.type,
@@ -3418,6 +3673,7 @@ export class AutomationExecutor {
           ensureRecordNotLocked(context.actorId ?? null, lockRow, () => new Error('Record is locked'))
         }
 
+        await assertMergeableWriteInTransaction(query, 'automation update_record')
         // RETURNING version, data: the FULL post-merge row becomes the revision snapshot (NOT the
         // patch — D-1c §4.2's merge trap: a naive `snapshot: patch` truncates every multi-field
         // record; `reconstructRecordsAtT` reads `snapshot` as the full record, record-reconstructor.ts:63).
@@ -3630,6 +3886,17 @@ export class AutomationExecutor {
         }
         ensureRecordNotLocked(context.actorId ?? null, lockRow, () => new Error('Record is locked'))
 
+        // R-66 ① (owner 2026-10-28, plm-row-delete-guard.ts): a rule cannot delete a PLM row on a stock-preparation
+        // template sheet, whoever authored it. Checked on the row locked FOR UPDATE above, before any write. THROWS
+        // (like the cross-base missing-record branch) so this transaction — and the #4196 Class-A claim taken above —
+        // ROLLS BACK; the catch below reports the fixed failed step.
+        await assertPlmRowDeletable(
+          query,
+          effectiveSheetId,
+          await loadPlmGuardFields(query, effectiveSheetId),
+          normalizeJson(lockRow.data),
+        )
+
         // D-2 (side-door delete recoverability, #4004; default OFF ⇒ every `sideDoorTrash` branch below is
         // dead and this method behaves byte-identically to D-1, §1.9). §1.2 anchor: ONE pre-generated uuid
         // becomes the delete revision's id, the trash row's delete_revision_id and the tombstones'
@@ -3760,6 +4027,16 @@ export class AutomationExecutor {
       if (err instanceof SameBaseTargetRecordMissingSignal) {
         return this.targetRecordMissingSkippedResult('delete_record', effectiveSheetId, effectiveRecordId)
       }
+      // R-66: the PLM-row refusal — rolled back above; a failed step with the fixed code, values-free log line.
+      if (err instanceof PlmRowDeleteRefusedError) {
+        logger.warn('Automation step refused: it deletes a row the PLM pull maintains', {
+          code: err.code,
+          actionType: 'delete_record',
+          ruleId: context.ruleId,
+          reason: err.reason,
+        })
+        return { actionType: 'delete_record', status: 'failed', error: PLM_ROW_DELETE_AUTOMATION_REFUSAL }
+      }
       return { actionType: 'delete_record', status: 'failed', error: err instanceof Error ? err.message : String(err) }
     }
   }
@@ -3862,6 +4139,477 @@ export class AutomationExecutor {
    */
   private alreadyAppliedResult(actionType: AutomationActionType): AutomationStepResult {
     return { actionType, status: 'success', alreadyApplied: true, output: { alreadyApplied: true } }
+  }
+
+  /**
+   * #4196 Class-B: the step result for a claim that said "do not send". Only `skip_sent` is honestly a
+   * success (the delivery happened; alreadyApplied). `skip_unknown` is the §3 TERMINAL ambiguity: the step
+   * reports FAILED naming outcome_unknown so the executor stops the dependent steps until reconciliation —
+   * never an alreadyApplied success that lets them run as if the send were known. `skip_inflight` means
+   * another attempt holds a live lease: nothing is known yet, so the step fails closed without sending and
+   * without declaring that attempt dead.
+   */
+  private outboundSkipResult(actionType: AutomationActionType, decision: OutboundSkipDecision): AutomationStepResult {
+    if (decision === 'skip_sent') return this.alreadyAppliedResult(actionType)
+    if (decision === 'skip_inflight') {
+      return {
+        actionType,
+        status: 'failed',
+        error: `${actionType} outbound attempt in flight (another attempt holds a live lease); not resent`,
+        output: { outcome: 'pending', reason: 'inflight_lease' },
+      }
+    }
+    return {
+      actionType,
+      status: 'failed',
+      error: `${actionType} outcome_unknown (prior attempt); recorded, not auto-resent; reconcile before dependent steps run`,
+      output: { outcome: 'outcome_unknown', reason: 'prior_outcome_unknown' },
+    }
+  }
+
+  /**
+   * #4196 Class-B Tx B for the DingTalk sites (card / person / group): the terminal write is fenced by the
+   * claim's token; an unconfirmed write (lease expired and flipped by a replay, or the row terminalized
+   * elsewhere) is logged values-free. Returns whether THIS attempt's write landed — a site may report success
+   * only when it did (same rule as send_webhook / send_email: otherwise a failed-shaped step with
+   * output.reason 'terminal_write_unconfirmed', so dependent steps are skipped).
+   */
+  private async recordOutboundTerminal(
+    outboundId: OutboundIntentIdentity,
+    attemptToken: string | null,
+    outcome: OutboundOutcome,
+    reason: string,
+  ): Promise<boolean> {
+    if (!attemptToken) return false
+    const { confirmed } = await recordOutboundOutcome(this.deps.queryFn, outboundId, outcome, reason, attemptToken)
+    if (!confirmed) {
+      logger.warn(`class-B terminal write (${outcome}, ${reason}) not confirmed by its own attempt; ledger row owned elsewhere`)
+    }
+    return confirmed
+  }
+
+  // ── R-69 1b-ii: run_integration_job (design baseline v2.3 §10.2.3 "一次调用的顺序" steps 1-9) ──────────────
+  //
+  // DRY-RUN ONLY, default OFF (INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED read on EVERY trigger), R-69 OPEN.
+  // One step = one job; a stock_prep_pull job runs its projects SEQUENTIALLY, each project as one UNIT with its
+  // own intent row (per-target key), its own job lease (scope stock_prep_pull:<tenant>:<project>), its own
+  // heartbeat and its own fenced Tx B — so I-6 holds literally per scope. The step's timeout and the host's
+  // shutdown signal are shared by every unit.
+  //
+  //   0. switch; persisted config re-parsed; identity required; binding.principalId must be the rule creator;
+  //      port present; transaction seam present.
+  //   1. LIVE authority: one committed RC transaction over the bound principal (membership + canManageAutomation,
+  //      permission codes from the request-path resolver) — COMMITTED before any port call.
+  //   per unit:
+  //   2. Tx A claimOutboundIntent (skip decisions per the class-B semantics: sent ⇒ already applied; unknown /
+  //      in-flight ⇒ a failed-shaped unit, nothing runs).
+  //   3. claimJobLease — null ⇒ Tx B records `failed(busy)` on the intent row, unit `skipped(busy)`.
+  //   4. heartbeat (renewJobAndIntentLeases on the transaction seam, ttl/3) → lostSignal.
+  //   5. signal = timeout | shutdown | lostSignal; checkpoint() = pool-level assertJobLeaseCurrent.
+  //   6. port.run({ context, job, signal, checkpoint, automation }) — the plugin's governed entry.
+  //   7. settled ⇒ stop heartbeat (await its tick) ⇒ Tx B (lock → fenced outcome → release → commit).
+  //   8. aborted and not settled within the grace ⇒ `outcome_unknown(timeout_unsettled)`: the lease is NOT
+  //      released, the heartbeat keeps running, and the port call + the eventual Tx B are handed to the
+  //      service's lifecycle set (trackIntegrationJobTask) so the host's final shutdown barrier drains them.
+  //   9. lease lost ⇒ `outcome_unknown(lease_lost)`: no Tx B, no release (the row is not ours any more).
+
+  private integrationJobRuntime(): { leaseTtlMs: number; settleGraceMs: number; shutdownSettleGraceMs: number; heartbeat: NonNullable<AutomationDeps['integrationJobRuntime']>['heartbeat'] } {
+    const seams = this.deps.integrationJobRuntime ?? {}
+    return {
+      leaseTtlMs: seams.leaseTtlMs ?? DEFAULT_JOB_LEASE_TTL_MS,
+      // evidence B §12.8 T-level default: one source read (120 s) + 30 s; T-level default for the SHUTDOWN grace
+      // is short so stopProducerAdmissions() stays inside the host's 10 s producer barrier.
+      settleGraceMs: seams.settleGraceMs ?? 150_000,
+      shutdownSettleGraceMs: seams.shutdownSettleGraceMs ?? 2_000,
+      heartbeat: seams.heartbeat,
+    }
+  }
+
+  private runIntegrationJobStep(
+    status: AutomationStepResult['status'],
+    outcome: RunIntegrationJobOutcome,
+    reason: string,
+    extra: Record<string, unknown> = {},
+  ): AutomationStepResult {
+    const result: AutomationStepResult = {
+      actionType: 'run_integration_job',
+      status,
+      output: { outcome, reason, ...extra },
+    }
+    if (status !== 'success') result.error = `run_integration_job ${outcome} (${reason})`
+    return result
+  }
+
+  private async resolveIntegrationRunPrincipal(
+    binding: { principalId: string; tenantId: string },
+    transaction: NonNullable<AutomationDeps['transaction']>,
+  ): Promise<IntegrationRunPrincipalResolution> {
+    if (this.deps.resolveIntegrationRunPrincipal) return this.deps.resolveIntegrationRunPrincipal(binding)
+    try {
+      return await transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+        return resolveIntegrationRunPrincipalOnTransaction({
+          query: async (sqlText, params) => {
+            const result = await query(sqlText, params)
+            return { rows: (Array.isArray(result.rows) ? result.rows : []) as Array<Record<string, unknown>>, rowCount: result.rowCount ?? null }
+          },
+        }, binding)
+      })
+    } catch (error) {
+      // Values-free: the error's code or name only (never its message, never the binding), so the reason a
+      // trigger stopped at not_started(authority_unavailable) is readable in the log without the ledger.
+      logger.warn('run_integration_job live-authority read failed; unit not_started(authority_unavailable)', { errorClass: integrationRunErrorClass(error) })
+      return { ok: false, reason: 'authority_unavailable' }
+    }
+  }
+
+  private trackIntegrationJob(task: Promise<unknown>): void {
+    const settled = task.then(() => undefined, () => undefined)
+    if (this.deps.trackIntegrationJobTask) this.deps.trackIntegrationJobTask(settled)
+  }
+
+  /**
+   * R-69 1c (ADR §4.2): the step, then EXACTLY ONE integration.run_finished summary per project, emitted HERE —
+   * once, after the step's final result — never inside the unit loop, never from a `timeout_unsettled`
+   * continuation (its late settlement is the intent ledger's business, not a second event). The step's result
+   * is returned unchanged whatever the publish answers.
+   *
+   * R-69 I6d fix round 2 (F1b): "per project" holds for a step whose ROUTE this trigger verified — see
+   * emitRunIntegrationJobSummaries. A step that stopped because its binding could not be verified publishes nothing.
+   */
+  private async executeRunIntegrationJob(
+    config: Record<string, unknown>,
+    context: ExecutionContext,
+    identity: ClassAActionIdentity | undefined,
+  ): Promise<AutomationStepResult> {
+    let result: AutomationStepResult
+    const route: RunIntegrationJobRouteCheck = { verdict: 'unchecked' }
+    try {
+      result = await this.executeRunIntegrationJobStep(config, context, identity, route)
+    } catch (error) {
+      // R-69 1c (ADR §4.1 "exactly one per job", fix-I5): a throw OUTSIDE the unit loop (the unit loop turns its
+      // own throws into closed unit results) still ends as a closed step result, so the emitter below has one
+      // result to summarize per configured project. Whether it publishes is the route check's (F1b): a throw
+      // before the binding checks leaves the route `unchecked`, and the emitter then runs those checks itself
+      // before anything is published. Values-free: the error's code or name only — never its message.
+      result = this.runIntegrationJobStep('failed', 'failed', integrationRunErrorClass(error))
+    }
+    await this.emitRunIntegrationJobSummaries(result, config, context, identity, route)
+    return result
+  }
+
+  /**
+   * The two trigger-time checks of the PERSISTED binding, in the step's order. null = both hold; otherwise the step
+   * result of the refusal.
+   *   1. ADR §6.2 — the binding principal IS the rule's stored creator (the binding is frozen to created_by; a config
+   *      whose binding names someone else never runs).
+   *   2. R-69 I6a (ADR §3.1 + §6.5) — the rule's sheet is the ACTIVE registered project sheet (registry 087) of the
+   *      binding tenant. Archived / never registered / switch off ⇒ unregistered; another tenant's row ⇒ tenant
+   *      mismatch — both skipped(principal_unauthorized) with a closed cause (INTEGRATION_RUN_FINISHED_REASONS stays
+   *      closed). Unreadable ⇒ not_started(authority_unavailable).
+   * Together they are what makes `binding.tenantId` more than text the row happens to hold: the creator is the rule's
+   * own, and the registry — not the rule — says this sheet belongs to that tenant.
+   */
+  private async verifyRunIntegrationJobBinding(
+    parsed: NormalizedRunIntegrationJobConfig,
+    context: ExecutionContext,
+  ): Promise<AutomationStepResult | null> {
+    if (parsed.binding.principalId !== context.ruleCreatedBy) {
+      return this.runIntegrationJobStep('skipped', 'skipped', 'principal_unauthorized', { cause: 'binding_principal_mismatch' })
+    }
+    const ruleSheet = await checkRunIntegrationJobRuleSheet(this.deps.queryFn, { sheetId: context.sheetId, tenantId: parsed.binding.tenantId })
+    if (ruleSheet.ok === false) {
+      if (ruleSheet.refusal === 'unreadable') return this.runIntegrationJobStep('failed', 'not_started', 'authority_unavailable')
+      return this.runIntegrationJobStep('skipped', 'skipped', 'principal_unauthorized', {
+        cause: ruleSheet.refusal === 'tenant_mismatch' ? 'rule_sheet_tenant_mismatch' : 'rule_sheet_unregistered',
+      })
+    }
+    return null
+  }
+
+  /**
+   * R-69 1c — the action layer's summaries (automation-run-finished-events.ts). Reads
+   * INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED before building anything (the ADR's third read point); needs the
+   * persisted config (the projects and the binding tenant, which routes but never rides in the event) and the
+   * class-A identity (the deterministic event id). Never throws; a refusal is logged values-free.
+   *
+   * R-69 I6d fix round 2 (F1b) — THE ROUTE IS A TENANT THIS TRIGGER VERIFIED, OR THERE IS NO SUMMARY. The route tenant
+   * decides whose integration.run_finished rules fire, and the publish port checks its shape only. The exact rule:
+   *   - a summary is published only when verifyRunIntegrationJobBinding held ON THIS TRIGGER for this config — the
+   *     binding principal is the rule's stored creator AND the rule's sheet is the active registered project sheet of
+   *     the binding tenant — and it is routed to that tenant;
+   *   - the step's own verdict is used when it reached those checks (`verified` / `refused`);
+   *   - a step that returned BEFORE them (`unchecked`: the action switch is off, or a throw) has the same two checks
+   *     run here, once, before anything is published — so skipped(action_disabled) is still summarized for a rule
+   *     whose binding verifies, and for no other;
+   *   - refused, unreadable or throwing ⇒ nothing is published (one values-free log line). The step result is not
+   *     touched: the execution log still records why the step stopped.
+   * So a stop for an unverified binding (principal mismatch, sheet archived / unregistered / another tenant's,
+   * registry unreadable or switched off) is no longer summarized: it used to be routed to whatever tenant the stored
+   * binding named. Later stops (live authority, port, lease, units) happen after verification and are summarized.
+   */
+  private async emitRunIntegrationJobSummaries(
+    result: AutomationStepResult,
+    config: Record<string, unknown>,
+    context: ExecutionContext,
+    identity: ClassAActionIdentity | undefined,
+    route: RunIntegrationJobRouteCheck,
+  ): Promise<void> {
+    if (!isIntegrationAutomationRunEventEnabled()) return
+    try {
+      const parsed = parsePersistedRunIntegrationJobConfig(config)
+      if (!parsed || !identity) return
+      if (route.verdict === 'unchecked') {
+        route.verdict = (await this.verifyRunIntegrationJobBinding(parsed, context)) === null ? 'verified' : 'refused'
+        if (route.verdict === 'verified') route.tenantId = parsed.binding.tenantId
+      }
+      if (route.verdict !== 'verified' || typeof route.tenantId !== 'string') {
+        logger.warn('run_integration_job summary not published: the binding was not verified on this trigger', { ruleId: context.ruleId, executionId: context.executionId })
+        return
+      }
+      const routeTenantId = route.tenantId
+      const parentDepth = (context.triggerEvent as Record<string, unknown> | null | undefined)?._automationDepth
+      const events = buildAutomationRunFinishedEvents({
+        output: result.output,
+        projectNos: parsed.job.projectNos,
+        ...(parsed.job.actionId ? { actionId: parsed.job.actionId } : {}),
+        rootExecutionId: identity.rootExecutionId,
+        executionId: context.executionId,
+        actionKey: deriveActionKey({ structuralPath: identity.structuralPath, actionType: 'run_integration_job', canonicalConfig: config }),
+        automationDepth: (typeof parentDepth === 'number' && Number.isSafeInteger(parentDepth) && parentDepth >= 0 ? parentDepth : 0) + 1,
+        occurredAt: new Date().toISOString(),
+      })
+      for (const event of events) {
+        const published = await publishIntegrationRunFinished(event, { tenantId: routeTenantId }, 'automation')
+        if (published.published === false && published.code !== 'SINK_INACTIVE') {
+          logger.warn('run_integration_job summary not published', { ruleId: context.ruleId, executionId: context.executionId, code: published.code, ...(published.field ? { field: published.field } : {}) })
+        }
+      }
+    } catch (error) {
+      logger.warn('run_integration_job summary emit failed', { ruleId: context.ruleId, executionId: context.executionId, errorClass: integrationRunErrorClass(error) })
+    }
+  }
+
+  private async executeRunIntegrationJobStep(
+    config: Record<string, unknown>,
+    context: ExecutionContext,
+    identity: ClassAActionIdentity | undefined,
+    route: RunIntegrationJobRouteCheck,
+  ): Promise<AutomationStepResult> {
+    // 0. The switch is read on EVERY trigger (ADR §7): off ⇒ skipped(action_disabled), never a silent success.
+    if (!isIntegrationAutomationRunActionEnabled()) return this.runIntegrationJobStep('skipped', 'skipped', 'action_disabled')
+    const parsed = parsePersistedRunIntegrationJobConfig(config)
+    if (!parsed) return this.runIntegrationJobStep('failed', 'not_started', 'config_invalid')
+    if (!identity) return this.runIntegrationJobStep('failed', 'not_started', 'identity_required')
+    // 0.5. The persisted binding, checked on EVERY trigger (verifyRunIntegrationJobBinding): its principal is the
+    // rule's stored creator (ADR §6.2), and — R-69 I6a, ADR §3.1 + §6.5 — the rule's sheet is still the ACTIVE
+    // registered project sheet (registry 087) of the binding tenant. Before the port lookup: nothing is claimed,
+    // leased or called. The verdict is handed to the summary emitter (F1b): only a verified tenant is a route.
+    const bindingRefusal = await this.verifyRunIntegrationJobBinding(parsed, context)
+    if (bindingRefusal) {
+      route.verdict = 'refused'
+      return bindingRefusal
+    }
+    route.verdict = 'verified'
+    route.tenantId = parsed.binding.tenantId
+    const port = this.deps.integrationRunPort ? this.deps.integrationRunPort() : null
+    if (!port) return this.runIntegrationJobStep('failed', 'not_started', 'port_inactive')
+    const transaction = this.deps.transaction
+    if (!transaction) return this.runIntegrationJobStep('failed', 'not_started', 'transaction_seam_required')
+
+    // 1. Live authority, committed before the port runs (ADR §6.4).
+    const principal = await this.resolveIntegrationRunPrincipal(parsed.binding, transaction)
+    if (principal.ok === false) {
+      return principal.reason === 'principal_unauthorized'
+        ? this.runIntegrationJobStep('skipped', 'skipped', 'principal_unauthorized')
+        : this.runIntegrationJobStep('failed', 'not_started', 'authority_unavailable')
+    }
+
+    const runtime = this.integrationJobRuntime()
+    const timeoutController = new AbortController()
+    const timeoutTimer = setTimeout(() => timeoutController.abort(new RunIntegrationJobAbort('timeout')), parsed.timeoutMs)
+    const shutdownSignal = this.deps.shutdownSignal
+    const startedMs = Date.now()
+    const units: RunIntegrationJobUnitResult[] = []
+    try {
+      for (const projectNo of parsed.job.projectNos) {
+        const scopeKey = jobLeaseScopeKey({ kind: 'stock_prep_pull', tenantId: parsed.binding.tenantId, projectNo })
+        const abortedBy = shutdownSignal?.aborted ? 'shutdown' : timeoutController.signal.aborted ? 'timeout' : null
+        if (abortedBy) {
+          // The step's budget is spent: later projects never start (nothing to lease, nothing to release).
+          units.push({ projectNo, scopeKey, outcome: 'not_started', reason: abortedBy, confirmed: false, durationMs: 0 })
+          continue
+        }
+        let unit: RunIntegrationJobUnitResult
+        try {
+          unit = await this.runIntegrationJobUnit({
+            rawConfig: config,
+            context,
+            identity,
+            parsed,
+            projectNo,
+            scopeKey,
+            principal: principal.user,
+            port,
+            transaction,
+            timeoutSignal: timeoutController.signal,
+            shutdownSignal,
+            runtime,
+          })
+        } catch (error) {
+          // R-69 1c (fix-I5): a throw the unit did not classify itself (it classifies Tx A, the lease claim and the
+          // busy write) never ends the loop — the next project still runs and every project keeps its one summary.
+          // Where it threw is not known, so the job MAY have started: outcome_unknown, error class only.
+          unit = { projectNo, scopeKey, outcome: 'outcome_unknown', reason: integrationRunErrorClass(error), confirmed: false, durationMs: 0 }
+        }
+        units.push(unit)
+        if (unit.outcome === 'outcome_unknown' && unit.reason === 'timeout_unsettled') break
+      }
+    } finally {
+      clearTimeout(timeoutTimer)
+    }
+    return this.aggregateRunIntegrationJobUnits(units, Date.now() - startedMs)
+  }
+
+  private async runIntegrationJobUnit(input: {
+    rawConfig: Record<string, unknown>
+    context: ExecutionContext
+    identity: ClassAActionIdentity
+    parsed: NormalizedRunIntegrationJobConfig
+    projectNo: string
+    scopeKey: string
+    principal: IntegrationRunPrincipalUser
+    port: IntegrationRunPort
+    transaction: NonNullable<AutomationDeps['transaction']>
+    timeoutSignal: AbortSignal
+    shutdownSignal: AbortSignal | undefined
+    runtime: ReturnType<AutomationExecutor['integrationJobRuntime']>
+  }): Promise<RunIntegrationJobUnitResult> {
+    const { parsed, projectNo, scopeKey, runtime } = input
+    const startedMs = Date.now()
+    const unit = (outcome: RunIntegrationJobOutcome, reason: string, extra: Partial<RunIntegrationJobUnitResult> = {}): RunIntegrationJobUnitResult => ({
+      projectNo,
+      scopeKey,
+      outcome,
+      reason,
+      confirmed: false,
+      durationMs: Date.now() - startedMs,
+      ...extra,
+    })
+    const tenantId = parsed.binding.tenantId
+    // Per-project intent identity (T-level default recorded in the PR): one row per (action, project).
+    const intentId: OutboundIntentIdentity = {
+      kind: input.identity.kind ?? 'execution',
+      rootExecutionId: input.identity.rootExecutionId,
+      actionKey: deriveActionKey({ structuralPath: input.identity.structuralPath, actionType: 'run_integration_job', canonicalConfig: input.rawConfig }),
+      targetKey: deriveOutboundTargetKey(['stock_prep_pull', tenantId, projectNo]),
+    }
+    const intentLeaseMs = outboundLeaseForTimeout(parsed.timeoutMs)
+
+    // 2. Tx A — the intent row is ALWAYS written for this action (ADR §5), whatever the class-B switch says.
+    // R-69 1c (fix-I5): a database failure here is a closed unit result, never a throw past the loop (ADR §4.1:
+    // every project keeps its one summary). The port was not called: `failed`, the error CLASS only.
+    let claim: Awaited<ReturnType<typeof claimOutboundIntent>>
+    try {
+      claim = await claimOutboundIntent(this.deps.queryFn, intentId, { leaseMs: intentLeaseMs })
+    } catch (error) {
+      return unit('failed', integrationRunErrorClass(error))
+    }
+    if (claim.decision !== 'proceed' && claim.decision !== 'retry_failed') {
+      if (claim.decision === 'skip_sent') return unit('succeeded', 'already_applied', { confirmed: true })
+      return unit('outcome_unknown', claim.decision === 'skip_inflight' ? 'inflight_lease' : 'prior_outcome_unknown')
+    }
+    const attemptToken = claim.attemptToken
+
+    // 3. Job lease — busy ⇒ Tx B records a definite non-delivery (`failed`, busy) and the unit is skipped(busy).
+    let lease: Awaited<ReturnType<typeof claimJobLease>>
+    try {
+      lease = await claimJobLease(this.deps.queryFn, scopeKey, jobLeaseHolderId(input.context.executionId), runtime.leaseTtlMs)
+    } catch (error) {
+      // R-69 1c (fix-I5): the port was not called — a definite non-delivery, recorded best effort (a write that
+      // fails too leaves the pending row to its intent lease; a lease row that did commit is left to its TTL).
+      const errorClass = integrationRunErrorClass(error)
+      await recordOutboundOutcome(this.deps.queryFn, intentId, 'failed', errorClass, attemptToken).catch(() => undefined)
+      return unit('failed', errorClass)
+    }
+    if (!lease) {
+      const busy = await recordOutboundOutcome(this.deps.queryFn, intentId, 'failed', 'busy', attemptToken)
+        .catch((): { confirmed: boolean } => ({ confirmed: false }))
+      return unit('skipped', 'busy', { confirmed: busy.confirmed })
+    }
+
+    // 4. Heartbeat — one transaction per tick in the unified lock order; any 0 rows ⇒ lostSignal.
+    const heartbeat = startJobLeaseHeartbeat({
+      renew: () => renewJobAndIntentLeases(input.transaction, lease, { id: intentId, attemptToken, leaseMs: intentLeaseMs }, runtime.leaseTtlMs),
+      ttlMs: runtime.leaseTtlMs,
+      ...(runtime.heartbeat ?? {}),
+    })
+    // 5. The port's signal and checkpoint (I-5): checkpoint is a plain pool read, never inside a transaction.
+    const signal = anyAbortSignal([input.timeoutSignal, ...(input.shutdownSignal ? [input.shutdownSignal] : []), heartbeat.lostSignal])
+    const checkpoint = async (): Promise<void> => {
+      if (heartbeat.lost || !(await assertJobLeaseCurrent(this.deps.queryFn, lease))) throw new JobLeaseLostError('verify')
+    }
+    const job: IntegrationRunJob = { kind: 'stock_prep_pull', projectNo, ...(parsed.job.actionId ? { actionId: parsed.job.actionId } : {}) }
+    const principalContext = buildIntegrationRunPrincipalContext(input.principal, { parameters: { projectNo } })
+    const automation = { ruleId: input.context.ruleId, executionId: input.context.executionId, rootExecutionId: input.identity.rootExecutionId }
+
+    // 6. The port call — its settlement is captured, never thrown past this point.
+    const portRun: Promise<PortSettlement> = Promise.resolve()
+      .then(() => input.port.run({ context: principalContext, job, signal, checkpoint, automation }))
+      .then(
+        (summary): PortSettlement => ({ kind: 'resolved', summary: sanitizeIntegrationRunSummary(summary) }),
+        (error): PortSettlement => ({ kind: 'rejected', error }),
+      )
+
+    // The abort cause as observed at a given moment (settlement time), never re-read later: a timer that fires
+    // while Tx B is being prepared must not relabel a run that settled in time.
+    const abortCauseNow = (): 'timeout' | 'shutdown' | null =>
+      (input.shutdownSignal?.aborted ? 'shutdown' : input.timeoutSignal.aborted ? 'timeout' : null)
+
+    // 7. After the port SETTLED: stop the heartbeat (await its in-flight tick), then Tx B — or nothing, if lost.
+    const finalize = async (settled: PortSettlement, abortCause: 'timeout' | 'shutdown' | null): Promise<RunIntegrationJobUnitResult> => {
+      await heartbeat.stop()
+      if (heartbeat.lost) return unit('outcome_unknown', 'lease_lost')
+      const classified = classifyIntegrationRunSettlement(settled, abortCause)
+      const finalization = await finalizeJobWithFencedOutcome(input.transaction, lease, { id: intentId, attemptToken }, classified.intentOutcome, classified.reason)
+      if (finalization.confirmed === false) {
+        return unit('outcome_unknown', finalization.reason === 'lease_lost' ? 'lease_lost' : 'terminal_write_unconfirmed', { summary: classified.summary })
+      }
+      return unit(classified.outcome, classified.reason, { confirmed: true, summary: classified.summary })
+    }
+
+    const settledBeforeAbort = await Promise.race([portRun.then(() => true as const), whenAborted(signal).then(() => false as const)])
+    if (settledBeforeAbort) return finalize(await portRun, abortCauseNow())
+
+    // 8/9. Aborted first: wait the cause's grace for the port to settle.
+    const cause: 'lease_lost' | 'shutdown' | 'timeout' = heartbeat.lost ? 'lease_lost' : (abortCauseNow() ?? 'timeout')
+    const graceMs = cause === 'shutdown' ? runtime.shutdownSettleGraceMs : runtime.settleGraceMs
+    const settledInGrace = await Promise.race([portRun.then(() => true as const), delay(graceMs).then(() => false as const)])
+    if (settledInGrace) return finalize(await portRun, cause === 'lease_lost' ? abortCauseNow() : cause)
+    if (cause === 'lease_lost') {
+      // Not the holder any more: nothing to write, nothing to release; shutdown still waits for the dangling call.
+      this.trackIntegrationJob(portRun.then(() => heartbeat.stop()))
+      return unit('outcome_unknown', 'lease_lost')
+    }
+    // The port is still running: the lease stays held, the heartbeat keeps renewing, Tx B runs when it settles.
+    this.trackIntegrationJob(portRun.then((settled) => finalize(settled, cause)))
+    return unit('outcome_unknown', 'timeout_unsettled', { cause })
+  }
+
+  private aggregateRunIntegrationJobUnits(units: RunIntegrationJobUnitResult[], durationMs: number): AutomationStepResult {
+    const worst = units.reduce<RunIntegrationJobUnitResult | null>(
+      (acc, unit) => (acc === null || RUN_INTEGRATION_JOB_OUTCOME_SEVERITY[unit.outcome] > RUN_INTEGRATION_JOB_OUTCOME_SEVERITY[acc.outcome] ? unit : acc),
+      null,
+    )
+    const output = { units: units.map(serializeRunIntegrationJobUnit), durationMs }
+    if (!worst) return this.runIntegrationJobStep('failed', 'not_started', 'no_units', output)
+    const allConfirmed = units.every((unit) => unit.confirmed)
+    if (RUN_INTEGRATION_JOB_SUCCESS_OUTCOMES.has(worst.outcome) && allConfirmed) {
+      const alreadyApplied = units.every((unit) => unit.reason === 'already_applied')
+      return { ...this.runIntegrationJobStep('success', worst.outcome, worst.reason, output), ...(alreadyApplied ? { alreadyApplied: true } : {}) }
+    }
+    if (worst.outcome === 'skipped') return this.runIntegrationJobStep('skipped', 'skipped', worst.reason, output)
+    return this.runIntegrationJobStep('failed', worst.outcome, worst.reason, output)
   }
 
   private async executeCreateRecord(
@@ -4466,6 +5214,7 @@ export class AutomationExecutor {
 
       const seam: FwbUpdateSeam = {
         updateRecordWithRevision: async (t, sheetId, recordId, values) => {
+          await assertMergeableWriteInTransaction(t.query, 'automation update of the record bound to a form snapshot')
           // xbase-write-gated: evaluateCrossBaseWriteGate accepted the server-pinned target above.
           // lock-guarded: recordExists holds FOR UPDATE and calls ensureRecordNotLocked in this transaction.
           // revision-emitted: recordRecordRevision runs below in this transaction before commit.
@@ -4555,6 +5304,46 @@ export class AutomationExecutor {
       return { actionType: 'send_webhook', status: 'failed', error: 'Webhook URL is required' }
     }
 
+    // ── G05 SSRF gate (#5615 "刀 0") ─────────────────────────────────────────
+    // `config.url` comes from an automation rule's JSON, i.e. from anyone who can EDIT A RULE — a much
+    // wider set than the deploy operator, and the rule row also stores a long-lived `Authorization`
+    // header verbatim. Ungated, that made the server a request-forgery proxy that replays stored
+    // credentials at the internal network. The identical control has guarded the button-field egress
+    // path since B1-S2 (`routes/multitable-button.ts`); this is the same guard on the rule-driven path.
+    //
+    // PLACEMENT is load-bearing, three ways:
+    //  1. BEFORE the header/HMAC assembly below — a refused target never gets a signature computed over
+    //     the body, and the caller-supplied headers (Authorization/Cookie/…) are never even materialised.
+    //  2. BEFORE `classBOutboundIdentity` / `executeSendWebhookTwoPhase` — so BOTH the legacy retry loop
+    //     and the two-phase path are gated by this ONE call, and a refusal consumes NO outbound-intent
+    //     claim (Tx A never runs), exactly as the button route refuses before its dedup transaction.
+    //  3. BEFORE any `fetchFn` call — refusal means the request is never made, so nothing can leak by
+    //     being sent. That is the whole "strip Authorization pointed at localhost" property: we do not
+    //     scrub the header, we never dispatch it.
+    //
+    // The gate judges ONE url — the one the rule stored. It is therefore only a boundary if the dispatch
+    // stops at that url: `fetch`'s default `redirect: 'follow'` would hand the method, the body, the
+    // caller-supplied headers and the signature headers below to a `Location` this gate never saw
+    // (a 307 from a public first hop is enough; the fetch standard has no scheme-downgrade guard, so
+    // https-only would not survive a redirect either — that half is read off the spec, not measured
+    // here, and it is not what the fix rests on). So BOTH dispatch
+    // sites below pass `redirect: 'manual'` and treat a 3xx as a terminal refusal
+    // (`WEBHOOK_TARGET_REJECTED:redirect-not-allowed`) — the same posture as the button route, which
+    // dispatches through `webhook-pinned-fetch.ts` (`https.request`, which does not follow), and as
+    // `guards/egress-dispatcher.ts:201`, which follows manually and re-validates every hop.
+    //
+    // Refusal is FINAL for this attempt: no retry loop, no fallback, no env override (see the design
+    // doc — neither egress path has an internal-target allowlist, by deliberate omission).
+    const ssrf = await checkWebhookTargetUrl(url, this.deps.ssrfLookupFn)
+    if (!ssrf.ok) {
+      // `strict: false` in this package disables discriminated-union narrowing (same reason as the
+      // button route); read `reason` off the rejection variant explicitly.
+      return this.refusedWebhookTargetResult(url, (ssrf as { reason?: string }).reason, context, false)
+    }
+    // S0-a: the addresses THIS check approved. Every dispatch below connects to one of them (pinned), so a
+    // name that re-resolves somewhere else between the check and the connect cannot move the request.
+    const approvedAddresses = (ssrf as { addresses: string[] }).addresses
+
     const method = (config.method as string) ?? 'POST'
     const headers = { ...((config.headers as Record<string, string>) ?? {}) }
     if (!headers['Content-Type']) {
@@ -4581,7 +5370,6 @@ export class AutomationExecutor {
       }
     }
 
-    const fetchFn = this.deps.fetchFn ?? globalThis.fetch
     const timeoutMs = webhookTimeoutMs()
 
     // #4196 Class-B two-phase (flag ON + identity present). Intent (Tx A) commits BEFORE the send; a prior
@@ -4590,24 +5378,54 @@ export class AutomationExecutor {
     // runs BYTE-IDENTICAL to pre-slice.
     const outboundId = this.classBOutboundIdentity(identity, 'send_webhook', config)
     if (outboundId) {
-      return this.executeSendWebhookTwoPhase(outboundId, { url, method, headers, bodyStr, fetchFn, timeoutMs })
+      return this.executeSendWebhookTwoPhase(outboundId, { url, method, headers, bodyStr, approvedAddresses, timeoutMs })
     }
 
     const retries = maxWebhookRetries()
 
     let lastError: string | undefined
+    // #5619 review: the LOG below gets this structured view of the last attempt, never `lastError`. Two
+    // separate variables on purpose — the log line physically cannot be handed the free text.
+    let lastFailure: WebhookFailureInput = { kind: 'none' }
+    let attemptAddresses = approvedAddresses
     for (let attempt = 0; attempt <= retries; attempt++) {
+      if (attempt > 0) {
+        // S0-a: a retry is a NEW send, so it is checked again — the first check covered the first attempt
+        // only. A target that now resolves internally is refused here, before anything is dispatched, with
+        // the same closed-set shape as the pre-dispatch refusal (`dispatched: true`: earlier attempts went out).
+        const recheck = await checkWebhookTargetUrl(url, this.deps.ssrfLookupFn)
+        if (!recheck.ok) {
+          return this.refusedWebhookTargetResult(url, (recheck as { reason?: string }).reason, context, true)
+        }
+        attemptAddresses = (recheck as { addresses: string[] }).addresses
+      }
       try {
         const controller = new AbortController()
         const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
-        const response = await fetchFn(url, {
+        // G05: never follow — following would replay this exact method/body/headers (incl. the signature
+        // headers) at a target the gate never judged. The pinned transport does not follow; the fetch-shaped
+        // test seam gets `redirect: 'manual'`. Either way a 3xx resolves as itself, with no second request.
+        const response = await this.dispatchWebhookAttempt(url, attemptAddresses, {
           method,
           headers,
           body: bodyStr,
           signal: controller.signal,
+          timeoutMs,
         })
         clearTimeout(timeout)
+
+        if (isRefusedRedirectStatus(response)) {
+          // TERMINAL, and deliberately not `lastError` + retry: retrying re-sends the same body to the
+          // same first hop, which will answer 3xx again. Report it as the refusal it is.
+          // Identifiers listed one by one — never spread `context`, which carries `recordData` /
+          // `triggerEvent` (business values) into the log meta.
+          return this.refusedRedirectResult(url, {
+            sheetId: context.sheetId,
+            ruleId: context.ruleId,
+            executionId: context.executionId,
+          })
+        }
 
         if (response.ok) {
           return {
@@ -4618,8 +5436,18 @@ export class AutomationExecutor {
         }
 
         lastError = `HTTP ${response.status}`
+        lastFailure = { kind: 'response', status: response.status }
       } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err)
+        // The RAW error, not its message: `classifyWebhookFailure` reads only `name`/`code`/`cause.*`.
+        lastFailure = { kind: 'error', error: err }
+        // S0-a review F2: on the PINNED transport the raw `https.request` error text names the connected
+        // address and port (`connect ECONNREFUSED <ip>:<port>`, TLS alt-name messages quote the host) —
+        // the platform `fetch` only ever said `fetch failed`. So the persisted step error gets the closed
+        // failure class (same set the log line and `output.failureClass` use), never the transport's text.
+        // The fetch-shaped TEST seam keeps its message so existing assertions on it stay meaningful.
+        lastError = this.usesPinnedWebhookTransport()
+          ? classifyWebhookFailure(lastFailure)
+          : err instanceof Error ? err.message : String(err)
       }
 
       // Wait before retry (simple exponential backoff)
@@ -4630,13 +5458,149 @@ export class AutomationExecutor {
 
     // Surface the failure in the step result (never silent) — the executor lifts
     // a failed step into the execution log + marks the run failed.
-    logger.warn(
-      `send_webhook to ${redactString(url)} failed after ${retries + 1} attempts: ${lastError}`,
-    )
+    //
+    // G05 VALUES-FREE, CLOSED FAILURE CLASS (#5619 review, P2). This line was
+    // `send_webhook to ${redactString(url)} failed … ${lastError}`; the first pass replaced the URL with a
+    // host shape but kept `failure: redactString(lastError ?? 'unknown')`. That still leaked, because on
+    // the ALLOWED path the TRANSPORT'S OWN free text can BE the credential: a rule whose URL carries
+    // userinfo makes the native client throw, at request CONSTRUCTION,
+    //   `TypeError: Request cannot be constructed from a URL that includes credentials: https://u:<pw>@h/x`
+    // — i.e. `lastError` IS the whole URL — and the shared redactor has no generic userinfo rule
+    // (`automation-log-redact.ts:30-61`; `url` is not a `STRUCTURED_FIELDS` member either, :121-143), so it
+    // passes through verbatim. Measured on this runtime, not inferred (see the spec's runtime-precondition
+    // test). So NO free text goes in this line at all: host SHAPE + a closed-set failure class +
+    // identifiers — the same discipline as the refusal line, which never had this hole.
+    //
+    // SCOPE, stated exactly so the claim is not wider than the code: `lastError` reaches the
+    // operator-facing step `error` below. On the production (pinned) transport it is `HTTP <status>` or the
+    // closed failure class (S0-a review F2) — no transport text. Only the fetch-shaped test seam still puts
+    // an error message there. That string is persisted by `automation-log-service.record()` through `redactValue`,
+    // which has the same blind spot, as does the `rule_snapshot` channel, which stores `config.url`
+    // verbatim on EVERY run, refused or not. Closing that PERSISTENCE face means changing the shared
+    // redactor (four channels + a web mirror) and is deliberately not done here. What this change
+    // guarantees is the LOG, and only the log.
+    const failureClass = classifyWebhookFailure(lastFailure)
+    const hostFamily = webhookHostFamily(url)
+    logger.warn('[automation.send_webhook.failed]', {
+      hostFamily,
+      attempts: retries + 1,
+      failureClass,
+      sheetId: context.sheetId,
+      ruleId: context.ruleId,
+      executionId: context.executionId,
+    })
     return {
       actionType: 'send_webhook',
       status: 'failed',
       error: `Webhook failed after ${retries + 1} attempts: ${lastError}`,
+      // The values-free CLASSIFICATION of the same failure, for anything that triages structurally
+      // instead of grepping the `error` prose.
+      output: { failureClass, hostFamily, attempts: retries + 1 },
+    }
+  }
+
+  /**
+   * G05: the first hop answered 3xx while we asked for `redirect: 'manual'`, so nothing followed it.
+   * Shaped like a pre-dispatch refusal (same code, same closed-set fields, same `WEBHOOK_TARGET_REJECTED:`
+   * error prefix) so one alert query covers both, with one honest difference: `dispatched: true`, because
+   * the FIRST hop did go out — the gate allowed that url. The `Location` is never read, logged or
+   * followed: it is a value chosen by whoever answered, and it is the one input the gate never judged.
+   */
+  private refusedWebhookTargetResult(
+    url: string,
+    guardReason: string | undefined,
+    context: ExecutionContext,
+    dispatched: boolean,
+  ): AutomationStepResult {
+    // VALUES-FREE: the guard's `reason` is NOT logged — it is only mapped to a closed-set label. The URL
+    // (which may carry userinfo/query credentials) and every header value stay out of the log and out of
+    // the persisted step result; only the code + host SHAPE are recorded.
+    const refusal = classifyWebhookRefusal(url, guardReason)
+    logger.warn('[automation.send_webhook.refused]', {
+      code: refusal.code,
+      refusalClass: refusal.refusalClass,
+      hostFamily: refusal.hostFamily,
+      // IDENTIFIERS, not values — `sheetId` alone does not locate the rule when a sheet carries many
+      // (it only narrows to the sheet), so carry the two the context already holds. Same identifier
+      // discipline as the sibling button route (`routes/multitable-button.ts:311-314`).
+      sheetId: context.sheetId,
+      ruleId: context.ruleId,
+      executionId: context.executionId,
+    })
+    return {
+      actionType: 'send_webhook',
+      status: 'failed',
+      error: `${WEBHOOK_TARGET_REJECTED}:${refusal.refusalClass}`,
+      output: {
+        code: refusal.code,
+        refusalClass: refusal.refusalClass,
+        hostFamily: refusal.hostFamily,
+        dispatched,
+      },
+    }
+  }
+
+  /**
+   * S0-a: ONE webhook send to an address the SSRF check approved. Production (no seam) uses
+   * `pinnedHttpsFetch`: it connects to `approvedAddresses[0]` — TLS SNI and `Host` stay the URL's host —
+   * and returns a 3xx as a plain status without a second request. The returned object carries only what
+   * the callers read (`status`, `ok`, and `type` from a fetch-shaped seam).
+   */
+  private async dispatchWebhookAttempt(
+    url: string,
+    approvedAddresses: string[],
+    init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal; timeoutMs: number },
+  ): Promise<{ status: number; ok: boolean; type?: string }> {
+    if (!this.usesPinnedWebhookTransport()) {
+      // Fetch-shaped TEST seam (see `AutomationDeps.pinnedWebhookSendFn`).
+      return this.deps.fetchFn(url, {
+        method: init.method,
+        headers: init.headers,
+        body: init.body,
+        signal: init.signal,
+        redirect: 'manual',
+      })
+    }
+    const pinned = approvedAddresses[0]
+    if (typeof pinned !== 'string' || pinned.length === 0) {
+      // Unreachable for an `ok` check (the guard always returns at least one address); fail closed anyway.
+      throw new TypeError('webhook target has no approved address')
+    }
+    const send: PinnedSendFn = this.deps.pinnedWebhookSendFn ?? pinnedHttpsFetch
+    return send(url, pinned, pinnedAddressFamily(pinned), {
+      method: init.method,
+      headers: init.headers,
+      body: init.body,
+      timeoutMs: init.timeoutMs,
+    })
+  }
+
+  /** `false` only for the fetch-shaped TEST seam (`fetchFn` without `pinnedWebhookSendFn`); production is pinned. */
+  private usesPinnedWebhookTransport(): boolean {
+    return !(this.deps.fetchFn && !this.deps.pinnedWebhookSendFn)
+  }
+
+  private refusedRedirectResult(
+    url: string,
+    ids: Record<string, string | undefined>,
+  ): AutomationStepResult {
+    const hostFamily = webhookHostFamily(url)
+    logger.warn('[automation.send_webhook.refused]', {
+      code: WEBHOOK_TARGET_REJECTED,
+      refusalClass: REDIRECT_NOT_ALLOWED,
+      hostFamily,
+      ...ids,
+    })
+    return {
+      actionType: 'send_webhook',
+      status: 'failed',
+      error: `${WEBHOOK_TARGET_REJECTED}:${REDIRECT_NOT_ALLOWED}`,
+      output: {
+        code: WEBHOOK_TARGET_REJECTED,
+        refusalClass: REDIRECT_NOT_ALLOWED,
+        hostFamily,
+        dispatched: true,
+      },
     }
   }
 
@@ -4676,29 +5640,35 @@ export class AutomationExecutor {
       method: string
       headers: Record<string, string>
       bodyStr: string
-      fetchFn: typeof fetch
+      approvedAddresses: string[]
       timeoutMs: number
     },
   ): Promise<AutomationStepResult> {
-    // Tx A — intent committed BEFORE the network call. A prior sent/unknown short-circuits with no send.
-    const decision = await claimOutboundIntent(this.deps.queryFn, outboundId)
-    if (decision === 'skip_sent' || decision === 'skip_unknown') {
-      // Success-shaped, alreadyApplied — no second delivery for an already-sent or ambiguous prior attempt.
-      return this.alreadyAppliedResult('send_webhook')
+    // Tx A — intent committed BEFORE the network call; the claim mints THIS attempt's token and a lease that
+    // outlives the transport timeout. Every skip decision means no send (sent → alreadyApplied; unknown /
+    // in-flight → a failed-shaped step that stops dependents).
+    const claim = await claimOutboundIntent(this.deps.queryFn, outboundId, { leaseMs: outboundLeaseForTimeout(req.timeoutMs) })
+    if (claim.decision !== 'proceed' && claim.decision !== 'retry_failed') {
+      return this.outboundSkipResult('send_webhook', claim.decision)
     }
 
     // decision is 'proceed' | 'retry_failed' → attempt ONCE.
     let attempt: OutboundAttemptResult
+    let redirected = false
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), req.timeoutMs)
     try {
-      const response = await req.fetchFn(req.url, {
+      // G05 / S0-a: same posture as the legacy loop — connect to the approved (pinned) address and never
+      // follow a `Location` the gate did not judge.
+      const response = await this.dispatchWebhookAttempt(req.url, req.approvedAddresses, {
         method: req.method,
         headers: req.headers,
         body: req.bodyStr,
         signal: controller.signal,
+        timeoutMs: req.timeoutMs,
       })
       attempt = { kind: 'response', status: response.status }
+      redirected = isRefusedRedirectStatus(response)
     } catch (err) {
       attempt = classifyFetchError(err)
     } finally {
@@ -4707,28 +5677,62 @@ export class AutomationExecutor {
 
     const outcome = classifyOutboundResult(attempt)
     const reason = outboundReasonClass(attempt) // bounded, redacted class — never a body/URL/token
-    // Tx B — record the terminal outcome (guarded `status='pending'`, single-writer).
-    await recordOutboundOutcome(this.deps.queryFn, outboundId, outcome, reason)
+    // Tx B — the SAME attempt records the terminal outcome, fenced `status='pending' AND attempt_token=mine`.
+    // `confirmed` is whether THIS write landed on exactly one row; success may only be reported when it did.
+    const record = await recordOutboundOutcome(this.deps.queryFn, outboundId, outcome, reason, claim.attemptToken)
+    const httpStatus = attempt.kind === 'response' ? attempt.status : null
+
+    if (redirected) {
+      // A 3xx is never 2xx, so `classifyOutboundResult` already classified it as the ambiguous outcome it
+      // is (the first hop DID receive the body) and Tx B above ran — the intent row is not left pending
+      // and nothing is auto-resent. Only the step label changes: say "we refused to follow" rather than
+      // "unknown outcome", so an operator is not sent hunting for a delivery a redirect ate.
+      return this.refusedRedirectResult(req.url, {
+        rootExecutionId: outboundId.rootExecutionId,
+        actionKey: outboundId.actionKey,
+      })
+    }
 
     if (outcome === 'sent') {
+      if (!record.confirmed) {
+        // 2xx came back, but the ledger row is no longer this attempt's `pending` (its lease expired and a
+        // replay flipped it to outcome_unknown, or it was terminalized elsewhere). The ledger — what later
+        // steps and retries consult — does not say `sent`, so this step must not say success either.
+        logger.warn(`send_webhook to ${redactString(req.url)} → sent_2xx but the terminal write was not confirmed by this attempt; reported as outcome_unknown`)
+        return {
+          actionType: 'send_webhook',
+          status: 'failed',
+          error: 'send_webhook outcome_unknown (sent_2xx, terminal write not confirmed by this attempt); reconcile the intent ledger, not auto-resent',
+          output: { outcome: 'outcome_unknown', reason: 'terminal_write_unconfirmed', httpStatus },
+        }
+      }
       return {
         actionType: 'send_webhook',
         status: 'success',
-        output: { outcome: 'sent', httpStatus: attempt.kind === 'response' ? attempt.status : null },
+        output: { outcome: 'sent', httpStatus },
       }
     }
     if (outcome === 'failed') {
-      // Definite non-delivery (nothing left the client) — retryable; the run is marked failed.
+      // Definite non-delivery (nothing left the client) — retryable; the run is marked failed. An unconfirmed
+      // write here means the row was already terminalized elsewhere; the step stays failed either way.
       return {
         actionType: 'send_webhook',
         status: 'failed',
         error: `send_webhook definite non-delivery (${reason}); eligible for retry`,
-        output: { outcome: 'failed', reason },
+        output: { outcome: 'failed', reason, terminalWriteConfirmed: record.confirmed },
       }
     }
     // outcome_unknown — the send MAY have happened; surfaced as failed so the run does NOT silently succeed,
     // and NEVER auto-resent (a retry consults the intent row and skips).
-    logger.warn(`send_webhook to ${redactString(req.url)} → outcome_unknown (${reason}); recorded, not auto-resent`)
+    // G05 VALUES-FREE (same reason as the legacy failure line): `redactString(req.url)` left userinfo and
+    // non-`access_token` query credentials intact, and this line fires on the ALLOWED path where the gate
+    // has already had its say. Host SHAPE + the bounded reason class + identifiers only.
+    logger.warn('[automation.send_webhook.outcome_unknown]', {
+      hostFamily: webhookHostFamily(req.url),
+      reason, // already a bounded class (`outboundReasonClass`) — never a body/URL/token
+      rootExecutionId: outboundId.rootExecutionId,
+      actionKey: outboundId.actionKey, // structural path + action type + config HASH; no config values
+    })
     return {
       actionType: 'send_webhook',
       status: 'failed',
@@ -4925,6 +5929,7 @@ export class AutomationExecutor {
       recordId: context.recordId,
       actorId: context.actorId ?? '',
       record: context.recordData,
+      ...integrationRunTemplateVars(context),
     }
     const subject = renderAutomationTemplate(subjectTemplate, templateData).trim()
     const content = renderAutomationTemplate(bodyTemplate, templateData).trim()
@@ -4964,10 +5969,40 @@ export class AutomationExecutor {
       }
     }
 
+    // Positive match: only `sent` (provider accepted) is success. A simulated or not-attempted result is a
+    // skipped step (never success, never a transport error); a deferred / unrecognised literal fails closed.
+    const delivery = mapSendEmailDeliveryOutcome(result)
+    if (delivery.outcome === 'sent') {
+      return {
+        actionType: 'send_email',
+        status: 'success',
+        output: {
+          notificationId: result.id,
+          notificationStatus: result.status,
+          recipientCount: recipients.length,
+        },
+      }
+    }
+    if (delivery.outcome === 'failed') {
+      return {
+        actionType: 'send_email',
+        status: 'skipped',
+        output: {
+          outcome: SEND_EMAIL_NOT_SENT_OUTCOME,
+          reason: delivery.reason,
+          notificationId: result.id,
+          notificationStatus: result.status,
+          recipientCount: recipients.length,
+        },
+      }
+    }
     return {
       actionType: 'send_email',
-      status: 'success',
+      status: 'failed',
+      error: `send_email outcome_unknown (${delivery.reason}: deferred or unrecognised notification result); not auto-resent`,
       output: {
+        outcome: 'outcome_unknown',
+        reason: delivery.reason,
         notificationId: result.id,
         notificationStatus: result.status,
         recipientCount: recipients.length,
@@ -4980,15 +6015,18 @@ export class AutomationExecutor {
    * EXACTLY ONCE (at-most-once — no in-call resend on an ambiguous failure), classify, record the outcome
    * (Tx B, guarded single-writer), and map to a step result.
    *
-   * CLASSIFICATION (fail-closed, see the PR body): `NotificationService.send()` catches every transport
-   * error internally and returns `{ status:'failed', failedReason:<REDACTED string> }` (or throws, rarely).
-   * It NEVER surfaces the socket-level error code that would distinguish DEFINITE pre-dispatch non-delivery
-   * (DNS / connection-refused / TLS handshake = nothing left the client) from post-dispatch loss (timeout /
-   * reset after the DATA phase = the message MAY have been delivered). So `classifyOutboundResult` /
-   * `classifyFetchError` are INAPPLICABLE here (there is no HTTP status and no undici code to read). Because
-   * pre-dispatch non-delivery CANNOT be proven, a failed/thrown send maps to `outcome_unknown`, NEVER a plain
-   * `failed` — a plain `failed` is retryable and a resend would risk a DUPLICATE email. Only a non-failed
-   * result is `sent`. There is therefore no `failed` (retryable) terminal state on this path by construction.
+   * CLASSIFICATION (fail-closed; the single mapping is `mapSendEmailDeliveryOutcome`):
+   *   - `sent`  ⇐ ONLY a `NotificationResult.status === 'sent'` (the transport / provider accepted the
+   *     recipients). Matched positively; "not failed" is never success.
+   *   - `failed` (the ledger's retryable literal) ⇐ ONLY when the channel EXPLICITLY reported that nothing was
+   *     attempted: `simulated` (development mock, no transport call) or `cancelled` (no recipient of the
+   *     channel's type / transport disabled). Nothing left the client, so a re-attempt cannot duplicate an
+   *     email; the step is `skipped`, never success. `last_error` carries the closed-set reason token.
+   *   - `outcome_unknown` ⇐ a `failed` result, a throw, `pending` / `scheduled`, or any literal the mapping does
+   *     not know. `NotificationService.send()` catches transport errors and returns a REDACTED reason with no
+   *     socket code, so DEFINITE pre-dispatch non-delivery (DNS / connection-refused / TLS = nothing left the
+   *     client) cannot be told apart from post-dispatch loss (timeout / reset after DATA = MAY have been
+   *     delivered); `classifyOutboundResult` / `classifyFetchError` are inapplicable. Never auto-resent.
    */
   private async executeSendEmailTwoPhase(
     outboundId: OutboundIntentIdentity,
@@ -4996,10 +6034,11 @@ export class AutomationExecutor {
     notification: Notification,
     recipientCount: number,
   ): Promise<AutomationStepResult> {
-    // Tx A — intent committed BEFORE the send. A prior sent/unknown short-circuits with no send.
-    const decision = await claimOutboundIntent(this.deps.queryFn, outboundId)
-    if (decision === 'skip_sent' || decision === 'skip_unknown') {
-      return this.alreadyAppliedResult('send_email')
+    // Tx A — intent committed BEFORE the send; the claim mints THIS attempt's token. Every skip decision
+    // means no send (sent → alreadyApplied; unknown / in-flight → a failed-shaped step that stops dependents).
+    const claim = await claimOutboundIntent(this.deps.queryFn, outboundId)
+    if (claim.decision !== 'proceed' && claim.decision !== 'retry_failed') {
+      return this.outboundSkipResult('send_email', claim.decision)
     }
 
     // decision is 'proceed' | 'retry_failed' → attempt ONCE.
@@ -5008,22 +6047,57 @@ export class AutomationExecutor {
     let sendResult: NotificationResult | null = null
     try {
       sendResult = await notificationService.send(notification)
-      // Fail-closed mapping (see the method doc): only a non-failed result proves the send left the client;
-      // a 'failed' result carries a REDACTED reason with no socket code, so it is un-provable as pre-dispatch
-      // non-delivery ⇒ outcome_unknown (never a false `failed` that would permit a resend / duplicate email).
-      outcome = sendResult.status === 'failed' ? 'outcome_unknown' : 'sent'
-      reason = sendResult.status === 'failed' ? 'email_send_failed' : 'sent'
+      // The single fail-closed mapping (see the method doc): `sent` only on a positive `sent`; explicit
+      // simulated / not-attempted ⇒ `failed` (nothing left the client, retryable); everything else ⇒
+      // outcome_unknown (never a false `failed` that would permit a resend / duplicate email).
+      const delivery = mapSendEmailDeliveryOutcome(sendResult)
+      outcome = delivery.outcome
+      reason = delivery.reason
     } catch {
       // send() is not expected to throw (it catches internally), but a throw is equally un-provable as
       // pre-dispatch non-delivery ⇒ fail closed to outcome_unknown, never plain failed.
       outcome = 'outcome_unknown'
-      reason = 'email_send_threw'
+      reason = SEND_EMAIL_OUTCOME_REASONS.sendThrew
     }
 
-    // Tx B — record the terminal outcome (guarded `status='pending'`, single-writer).
-    await recordOutboundOutcome(this.deps.queryFn, outboundId, outcome, reason)
+    // Tx B — the SAME attempt records the terminal outcome (fenced `status='pending' AND attempt_token=mine`).
+    const record = await recordOutboundOutcome(this.deps.queryFn, outboundId, outcome, reason, claim.attemptToken)
+
+    if (outcome === 'failed') {
+      // The channel explicitly reported no attempt (simulated / not attempted): a skipped step, never success.
+      // The ledger row is `failed` (retryable) when this attempt's terminal write landed; when it did not
+      // (lease expired and flipped elsewhere) the step still made no send, so it stays skipped and says so.
+      return {
+        actionType: 'send_email',
+        status: 'skipped',
+        output: {
+          outcome: SEND_EMAIL_NOT_SENT_OUTCOME,
+          reason,
+          notificationId: sendResult?.id,
+          notificationStatus: sendResult?.status,
+          recipientCount,
+          ...(record.confirmed ? {} : { terminalWriteConfirmed: false }),
+        },
+      }
+    }
 
     if (outcome === 'sent') {
+      if (!record.confirmed) {
+        // The ledger row is no longer this attempt's `pending` (lease expired and flipped, or terminalized
+        // elsewhere): the ledger does not say `sent`, so this step must not report success.
+        return {
+          actionType: 'send_email',
+          status: 'failed',
+          error: 'send_email outcome_unknown (sent, terminal write not confirmed by this attempt); reconcile the intent ledger, not auto-resent',
+          output: {
+            outcome: 'outcome_unknown',
+            reason: 'terminal_write_unconfirmed',
+            notificationId: sendResult?.id,
+            notificationStatus: sendResult?.status,
+            recipientCount,
+          },
+        }
+      }
       return {
         actionType: 'send_email',
         status: 'success',
@@ -5080,11 +6154,19 @@ export class AutomationExecutor {
       return { actionType, status: 'failed', error: 'send_dingtalk_approval_card requires an approval.task_created trigger event' }
     }
 
+    // Integration-scoped credentials switch, read ONCE for this step so every decision below agrees.
+    // OFF: the public URL, the OA card credentials and their failure bookkeeping are exactly as before.
+    const integrationScoped = isDingTalkIntegrationScopedCredentialsEnabled()
+
     // CFG-1: env first, stored directory-integration config as fallback (same-source with the
     // wrapper's verify — see approval-card-config.ts). Empty still fail-closes the send.
-    const baseUrl = await resolveApprovalCardPublicAppUrl(this.deps.queryFn)
-    if (!baseUrl) {
-      return { actionType, status: 'failed', error: 'PUBLIC_APP_URL or APP_BASE_URL (or the stored approval-card public app URL) is required for the approval decision link' }
+    // Switch ON: resolved below from the ASSIGNEE's integration instead, once it is known.
+    let baseUrl = ''
+    if (!integrationScoped) {
+      baseUrl = (await resolveApprovalCardPublicAppUrl(this.deps.queryFn)) ?? ''
+      if (!baseUrl) {
+        return { actionType, status: 'failed', error: 'PUBLIC_APP_URL or APP_BASE_URL (or the stored approval-card public app URL) is required for the approval decision link' }
+      }
     }
 
     // Instance metadata for the card summary — ids/title/request_no only, NO form values.
@@ -5143,6 +6225,35 @@ export class AutomationExecutor {
       return { actionType, status: 'failed', error: 'Recipient has no linked, active DingTalk account (skipped — mappings are never guessed)' }
     }
 
+    if (integrationScoped && assigneeIntegrationId) {
+      // Switch ON: an assignee bound to an integration that is missing or not active gets no card — checked
+      // before the public URL (env set or not), the signing secret, the outbound claim, the card-delivery row
+      // and any DingTalk call, on both the interactive-card and the OA-card paths. Send side only: the
+      // verify-side secret resolver is shared with the callback and is left unchanged.
+      if (!(await isApprovalCardAssigneeIntegrationActive(assigneeIntegrationId, this.deps.queryFn))) {
+        return {
+          actionType,
+          status: 'failed',
+          error: `The assignee's DingTalk integration (${assigneeIntegrationId}) is missing or not active; the approval card was not sent`,
+        }
+      }
+    }
+
+    if (integrationScoped) {
+      // Switch ON: env URL first, else the stored URL of the assignee's own (active) integration, else
+      // fail-closed — never the URL some other integration stores.
+      baseUrl = (await resolveApprovalCardPublicAppUrlForIntegration(assigneeIntegrationId, this.deps.queryFn)) ?? ''
+      if (!baseUrl) {
+        return {
+          actionType,
+          status: 'failed',
+          error: assigneeIntegrationId
+            ? `PUBLIC_APP_URL or APP_BASE_URL (env) or a stored approval-card public app URL on the assignee's active DingTalk integration (${assigneeIntegrationId}) is required for the approval decision link`
+            : 'PUBLIC_APP_URL or APP_BASE_URL (env) is required for the approval decision link (the assignee has no DingTalk integration to read a stored URL from)',
+        }
+      }
+    }
+
     // DT-R2 same-source signing: the deep-link token is signed with the ASSIGNEE integration's
     // secret (env `APPROVAL_CARD_LINK_SECRET` still wins) and the integration is persisted on
     // the delivery row, so the wrapper's verify resolves the identical source. No cross-corp
@@ -5174,6 +6285,18 @@ export class AutomationExecutor {
       && assigneeIntegrationId.length > 0
       && assigneeIntegrationId === streamIntegrationId
 
+    // Switch ON: the OA work-notification card's credentials are resolved HERE — before the outbound claim
+    // and before the card-delivery row — so a configuration failure leaves no card row and no claim (the
+    // step fails with the typed sentence). Switch OFF: resolved inside the send below, as before.
+    let preResolvedOaMessageConfig: Awaited<ReturnType<typeof readDingTalkMessageConfigFromRuntime>> | null = null
+    if (integrationScoped && !useInteractiveCard) {
+      try {
+        preResolvedOaMessageConfig = await readDingTalkMessageConfigFromRuntime(assigneeIntegrationId || undefined)
+      } catch (error) {
+        return { actionType, status: 'failed', error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+
     // Ledger FIRST — the row is the only legitimate delivery → instance anchor.
     const entryEpochRaw = event.task?.entryEpoch
     const sourceStepRaw = event.task?.sourceStep
@@ -5193,27 +6316,40 @@ export class AutomationExecutor {
     // fail-close to unknown). Flag OFF (or the ad-hoc no-identity path) ⇒ outboundId null ⇒ everything below,
     // including the existing card-delivery ledger, is BYTE-IDENTICAL to pre-slice.
     const outboundId = this.classBOutboundIdentity(identity, 'send_dingtalk_approval_card', config)
+    let outboundAttemptToken: string | null = null
     if (outboundId) {
-      const decision = await claimOutboundIntent(this.deps.queryFn, outboundId)
-      if (decision === 'skip_sent' || decision === 'skip_unknown') {
-        return this.alreadyAppliedResult('send_dingtalk_approval_card')
+      const claim = await claimOutboundIntent(this.deps.queryFn, outboundId)
+      if (claim.decision !== 'proceed' && claim.decision !== 'retry_failed') {
+        return this.outboundSkipResult('send_dingtalk_approval_card', claim.decision)
       }
+      outboundAttemptToken = claim.attemptToken
     }
 
-    const delivery = await insertDingTalkApprovalCardDelivery(this.deps.queryFn, {
-      instanceId,
-      nodeKey,
-      recipientUserId: assigneeUserId,
-      recipientDingTalkUserId: dingtalkUserId,
-      deliveryKind: useInteractiveCard ? 'interactive_card' : 'work_notice_action_card',
-      integrationId: assigneeIntegrationId || null,
-      // P1-1: persist the node-entry epoch this card is sent for so the action wrapper + the engine's
-      // in-txn binding can bind the card to the SAME round's active assignment (closes same-node
-      // re-entry). Review P3-1: under the STRICT binding a NULL epoch is NOT actionable (fail-closed
-      // dead-on-arrival), so a null here means this card will never be clickable — warn (values-free)
-      // rather than silently ship a dead card. Expected only for pre-epoch/legacy task events.
-      entryEpoch: typeof entryEpochRaw === 'number' ? entryEpochRaw : null,
-    })
+    let delivery: Awaited<ReturnType<typeof insertDingTalkApprovalCardDelivery>>
+    try {
+      delivery = await insertDingTalkApprovalCardDelivery(this.deps.queryFn, {
+        instanceId,
+        nodeKey,
+        recipientUserId: assigneeUserId,
+        recipientDingTalkUserId: dingtalkUserId,
+        deliveryKind: useInteractiveCard ? 'interactive_card' : 'work_notice_action_card',
+        integrationId: assigneeIntegrationId || null,
+        // P1-1: persist the node-entry epoch this card is sent for so the action wrapper + the engine's
+        // in-txn binding can bind the card to the SAME round's active assignment (closes same-node
+        // re-entry). Review P3-1: under the STRICT binding a NULL epoch is NOT actionable (fail-closed
+        // dead-on-arrival), so a null here means this card will never be clickable — warn (values-free)
+        // rather than silently ship a dead card. Expected only for pre-epoch/legacy task events.
+        entryEpoch: typeof entryEpochRaw === 'number' ? entryEpochRaw : null,
+      })
+    } catch (error) {
+      // This exact database guard proves no provider call occurred. Other insert failures
+      // retain the existing fail-closed intent handling; never retry an unknown send.
+      const guard = error as { code?: string; constraint?: string }
+      if (outboundId && guard?.code === '55000' && guard.constraint === 'directory_handover_card_insert') {
+        await this.recordOutboundTerminal(outboundId, outboundAttemptToken, 'failed', 'directory_handover_blocked')
+      }
+      throw error
+    }
 
     const token = createHmac('sha256', linkSecret).update(delivery.id).digest('hex').slice(0, 32)
     const decisionUrl = buildAppLink(baseUrl, '/m/approval-decision', { d: delivery.id, t: token })
@@ -5252,12 +6388,12 @@ export class AutomationExecutor {
               statusText: '等待你处理',
               rejectUrl: decisionUrl,
             },
-            {},
+            { appKey: interactiveCardConfig.clientId, integrationId: assigneeIntegrationId || undefined },
             { fetchFn: this.deps.fetchFn },
           )
         }
 
-        const messageConfig = await readDingTalkMessageConfigFromRuntime(assigneeIntegrationId || undefined)
+        const messageConfig = preResolvedOaMessageConfig ?? await readDingTalkMessageConfigFromRuntime(assigneeIntegrationId || undefined)
         const accessToken = await fetchDingTalkAppAccessToken(messageConfig, { fetchFn: this.deps.fetchFn })
         return sendDingTalkWorkNotificationActionCard(
           accessToken,
@@ -5277,20 +6413,37 @@ export class AutomationExecutor {
       // the catch with the intent ALREADY `sent` and cannot be mis-recorded as a retryable `failed`. Guarded
       // WHERE status='pending' (single-writer); reason is a bounded, values-free class.
       sendReturned = true
-      if (outboundId) await recordOutboundOutcome(this.deps.queryFn, outboundId, 'sent', 'dingtalk_card_sent')
+      // Flag OFF / no identity ⇒ no intent row ⇒ nothing to confirm (legacy success shape, byte-identical).
+      const outboundConfirmed = outboundId
+        ? await this.recordOutboundTerminal(outboundId, outboundAttemptToken, 'sent', 'dingtalk_card_sent')
+        : true
+      // The card WAS delivered, so the card-delivery ledger is marked sent either way (it is the card's own
+      // truth, used by the action wrapper); only the step result below depends on the intent write.
       await markDingTalkApprovalCardDeliverySent(this.deps.queryFn, delivery.id, result.taskId ?? null)
+      const cardOutput = {
+        deliveryId: delivery.id,
+        instanceId,
+        nodeKey,
+        entryEpoch: typeof entryEpochRaw === 'number' ? entryEpochRaw : null,
+        recipientUserId: assigneeUserId,
+        deliveryKind: useInteractiveCard ? 'interactive_card' : 'work_notice_action_card',
+        taskId: result.taskId ?? null,
+      }
+      if (!outboundConfirmed) {
+        // Same rule as send_webhook / send_email: the intent row is no longer this attempt's `pending` (its
+        // lease expired and a replay flipped it, or it was terminalized elsewhere), so the ledger later steps
+        // consult does not say `sent` — this step must not say success either (dependents are skipped).
+        return {
+          actionType,
+          status: 'failed',
+          error: `${actionType} outcome_unknown (sent, terminal write not confirmed by this attempt); reconcile the intent ledger, not auto-resent`,
+          output: { ...cardOutput, outcome: 'outcome_unknown', reason: 'terminal_write_unconfirmed' },
+        }
+      }
       return {
         actionType,
         status: 'success',
-        output: {
-          deliveryId: delivery.id,
-          instanceId,
-          nodeKey,
-          entryEpoch: typeof entryEpochRaw === 'number' ? entryEpochRaw : null,
-          recipientUserId: assigneeUserId,
-          deliveryKind: useInteractiveCard ? 'interactive_card' : 'work_notice_action_card',
-          taskId: result.taskId ?? null,
-        },
+        output: cardOutput,
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error)
@@ -5328,9 +6481,9 @@ export class AutomationExecutor {
       //     ambiguous ⇒ outcome_unknown (the card may have reached the recipient; never auto-resent);
       //     definite (HTTP 429 / non-5xx / business error — nothing delivered) ⇒ failed (re-attemptable).
       if (outboundId) {
-        await recordOutboundOutcome(
-          this.deps.queryFn,
+        await this.recordOutboundTerminal(
           outboundId,
+          outboundAttemptToken,
           sendReturned ? 'sent' : outcomeUnknown ? 'outcome_unknown' : 'failed',
           sendReturned ? 'dingtalk_card_sent' : outcomeUnknown ? 'dingtalk_send_outcome_unknown' : 'dingtalk_send_failed',
         )
@@ -5455,6 +6608,7 @@ export class AutomationExecutor {
       recordId: context.recordId,
       actorId: context.actorId ?? '',
       record: context.recordData,
+      ...integrationRunTemplateVars(context),
     }
     const renderedTitle = truncateDingTalkMessageText(
       renderAutomationTemplate(titleTemplate, templateData).trim(),
@@ -5615,11 +6769,13 @@ export class AutomationExecutor {
     // call. A prior sent or ambiguous attempt short-circuits the whole multi-batch action: retrying
     // it could duplicate any recipient batch that DingTalk already accepted.
     const outboundId = this.classBOutboundIdentity(identity, 'send_dingtalk_person_message', config)
+    let outboundAttemptToken: string | null = null
     if (outboundId) {
-      const decision = await claimOutboundIntent(this.deps.queryFn, outboundId)
-      if (decision === 'skip_sent' || decision === 'skip_unknown') {
-        return this.alreadyAppliedResult('send_dingtalk_person_message')
+      const claim = await claimOutboundIntent(this.deps.queryFn, outboundId)
+      if (claim.decision !== 'proceed' && claim.decision !== 'retry_failed') {
+        return this.outboundSkipResult('send_dingtalk_person_message', claim.decision)
       }
+      outboundAttemptToken = claim.attemptToken
     }
 
     // DT-HARDEN-06: recipients whose batch already reached DingTalk. A later batch
@@ -5639,13 +6795,26 @@ export class AutomationExecutor {
       type ResolvedCredentials = { messageConfig: Awaited<ReturnType<typeof readDingTalkMessageConfigFromRuntime>>; accessToken: string }
       const configCache = new Map<string, ResolvedCredentials>()
 
+      // Integration-scoped credentials switch ON: resolve the configuration of EVERY recipient group
+      // before the first send, so a configuration failure in any group sends to nobody (it lands in the
+      // catch below with no batch sent: every recipient `failed`, the intent `failed`, re-attemptable).
+      // This guarantees zero sends on a configuration failure only; a token or send failure in a later
+      // group after an earlier group was sent is still a partial delivery (DT-HARDEN-06, not auto-resent).
+      // OFF: the map stays empty and each group is resolved lazily in the loop, as before.
+      const preResolvedMessageConfigs = new Map<string, ResolvedCredentials['messageConfig']>()
+      if (isDingTalkIntegrationScopedCredentialsEnabled()) {
+        for (const integrationId of recipientsByIntegration.keys()) {
+          preResolvedMessageConfigs.set(integrationId, await readDingTalkMessageConfigFromRuntime(integrationId))
+        }
+      }
+
       for (const { integrationId, batch } of batches) {
         let credentials = configCache.get(integrationId)
         if (!credentials) {
-          // Env-first resolution is preserved inside readDingTalkMessageConfigFromRuntime, so
+          // Env-first resolution is preserved inside readDingTalkMessageConfigFromRuntime (switch OFF), so
           // an env-configured deployment keeps its bootstrap behavior; only the stored-config
           // path stops falling back to "latest active integration".
-          const messageConfig = await readDingTalkMessageConfigFromRuntime(integrationId)
+          const messageConfig = preResolvedMessageConfigs.get(integrationId) ?? await readDingTalkMessageConfigFromRuntime(integrationId)
           const accessToken = await fetchDingTalkAppAccessToken(messageConfig, { fetchFn: this.deps.fetchFn })
           credentials = { messageConfig, accessToken }
           configCache.set(integrationId, credentials)
@@ -5683,37 +6852,47 @@ export class AutomationExecutor {
         for (const recipient of batch) sentRecipients.add(recipient)
       }
 
-      if (outboundId) {
-        await recordOutboundOutcome(
-          this.deps.queryFn,
-          outboundId,
-          'sent',
-          'dingtalk_person_sent',
-        )
+      // Flag OFF / no identity ⇒ no intent row ⇒ nothing to confirm (legacy success shape, byte-identical).
+      const outboundConfirmed = outboundId
+        ? await this.recordOutboundTerminal(outboundId, outboundAttemptToken, 'sent', 'dingtalk_person_sent')
+        : true
+
+      const personOutput = {
+        notifiedUsers: resolvedRecipients.length,
+        staticRecipientCount: staticUserIds.length,
+        memberGroupRecipientCount: memberGroupUserIds.length,
+        dynamicRecipientCount: recordUserIds.length,
+        dynamicMemberGroupRecipientCount: recordMemberGroupIds.length,
+        skippedRecipientCount: missingUserIds.length,
+        skippedUserIds: missingUserIds,
+        skippedReasonCounts,
+        memberGroupIds,
+        recipientFieldPath: recipientFieldPaths[0] ?? null,
+        recipientFieldPaths,
+        memberGroupRecipientFieldPath: memberGroupRecipientFieldPaths[0] ?? null,
+        memberGroupRecipientFieldPaths,
+        batchCount: batches.length,
+        integrationCount: recipientsByIntegration.size,
+        linkCount: linkLines.length,
+        responseCount,
+      }
+
+      if (!outboundConfirmed) {
+        // Same rule as send_webhook / send_email: every batch was accepted, but the intent row is no longer
+        // this attempt's `pending` (its lease expired and a replay flipped it, or it was terminalized
+        // elsewhere), so the ledger later steps consult does not say `sent` — neither may this step.
+        return {
+          actionType: 'send_dingtalk_person_message',
+          status: 'failed',
+          error: 'send_dingtalk_person_message outcome_unknown (sent, terminal write not confirmed by this attempt); reconcile the intent ledger, not auto-resent',
+          output: { ...personOutput, outcome: 'outcome_unknown', reason: 'terminal_write_unconfirmed' },
+        }
       }
 
       return {
         actionType: 'send_dingtalk_person_message',
         status: 'success',
-        output: {
-          notifiedUsers: resolvedRecipients.length,
-          staticRecipientCount: staticUserIds.length,
-          memberGroupRecipientCount: memberGroupUserIds.length,
-          dynamicRecipientCount: recordUserIds.length,
-          dynamicMemberGroupRecipientCount: recordMemberGroupIds.length,
-          skippedRecipientCount: missingUserIds.length,
-          skippedUserIds: missingUserIds,
-          skippedReasonCounts,
-          memberGroupIds,
-          recipientFieldPath: recipientFieldPaths[0] ?? null,
-          recipientFieldPaths,
-          memberGroupRecipientFieldPath: memberGroupRecipientFieldPaths[0] ?? null,
-          memberGroupRecipientFieldPaths,
-          batchCount: batches.length,
-          integrationCount: recipientsByIntegration.size,
-          linkCount: linkLines.length,
-          responseCount,
-        },
+        output: personOutput,
       }
     } catch (error) {
       const httpStatus = error instanceof DingTalkRequestError ? error.statusCode : error instanceof DingTalkBusinessError ? 200 : null
@@ -5746,12 +6925,12 @@ export class AutomationExecutor {
         // sent; only a provable pre-dispatch failure with no successful batch remains retryable.
         const outcome: OutboundOutcome = sentRecipients.size > 0
           ? 'sent'
-          : inFlightSendBatch
+          : inFlightSendBatch && !(error instanceof DirectoryConnectionError)
             ? classifyOutboundResult(classifyFetchError(error))
             : 'failed'
-        await recordOutboundOutcome(
-          this.deps.queryFn,
+        await this.recordOutboundTerminal(
           outboundId,
+          outboundAttemptToken,
           outcome,
           outcome === 'sent'
             ? 'dingtalk_person_sent'
@@ -5862,6 +7041,7 @@ export class AutomationExecutor {
           // W0-1 L6-a: withTransaction already holds the canonical fence. Mint after the Class-A claim so a
           // duplicate remains a true no-op, then tag the marker and seal LAST in this same transaction.
           const op = await mintOperation(query, effectiveSheetId)
+          await assertMergeableWriteInTransaction(query, 'automation lock_record')
           // xbase-write-gated: routes through evaluateCrossBaseWrite (gate above) — cross-base lock rejected unless claim==truth + base-write.
           // lock-mgmt: LOCK action — sets the lock columns themselves (not a data edit of a locked row).
           // revision-exempt: lock/unlock metadata-only — no `data` column touched, not a user-content edit.
@@ -5890,6 +7070,7 @@ export class AutomationExecutor {
           // W0-1 L6-a: withTransaction already holds the canonical fence. Mint after the Class-A claim so a
           // duplicate remains a true no-op, then tag the marker and seal LAST in this same transaction.
           const op = await mintOperation(query, effectiveSheetId)
+          await assertMergeableWriteInTransaction(query, 'automation unlock_record')
           // xbase-write-gated: routes through evaluateCrossBaseWrite (gate above) — cross-base unlock rejected unless claim==truth + base-write.
           // lock-mgmt: UNLOCK action — clears the lock columns (decision f: automation may unlock).
           // revision-exempt: lock/unlock metadata-only — no `data` column touched, not a user-content edit.
@@ -6101,6 +7282,7 @@ export class AutomationExecutor {
       recordId: context.recordId,
       actorId: context.actorId ?? '',
       record: context.recordData,
+      ...integrationRunTemplateVars(context),
     }
     const renderedTitle = truncateDingTalkMessageText(
       renderAutomationTemplate(titleTemplate, templateData).trim(),
@@ -6175,11 +7357,13 @@ export class AutomationExecutor {
     // ambiguous attempt must short-circuit the WHOLE action because retrying it would duplicate any
     // destination that already received the message.
     const outboundId = this.classBOutboundIdentity(identity, 'send_dingtalk_group_message', config)
+    let outboundAttemptToken: string | null = null
     if (outboundId) {
-      const decision = await claimOutboundIntent(this.deps.queryFn, outboundId)
-      if (decision === 'skip_sent' || decision === 'skip_unknown') {
-        return this.alreadyAppliedResult('send_dingtalk_group_message')
+      const claim = await claimOutboundIntent(this.deps.queryFn, outboundId)
+      if (claim.decision !== 'proceed' && claim.decision !== 'retry_failed') {
+        return this.outboundSkipResult('send_dingtalk_group_message', claim.decision)
       }
+      outboundAttemptToken = claim.attemptToken
     }
 
     let sendSucceeded = false
@@ -6307,6 +7491,8 @@ export class AutomationExecutor {
       }
     }
 
+    // Flag OFF / no identity ⇒ no intent row ⇒ nothing to confirm (legacy result shapes, byte-identical).
+    let outboundConfirmed = true
     if (outboundId) {
       // Multi-destination aggregate: any confirmed success makes the action terminal `sent`, even
       // when a later destination fails. Replaying the action would duplicate that confirmed send.
@@ -6317,9 +7503,9 @@ export class AutomationExecutor {
         : outcomeUnknownObserved
           ? 'outcome_unknown'
           : 'failed'
-      await recordOutboundOutcome(
-        this.deps.queryFn,
+      outboundConfirmed = await this.recordOutboundTerminal(
         outboundId,
+        outboundAttemptToken,
         outcome,
         outcome === 'sent'
           ? 'dingtalk_group_sent'
@@ -6348,21 +7534,80 @@ export class AutomationExecutor {
       }
     }
 
+    const groupOutput = {
+      destinationId: successfulDestinations[0]?.id,
+      destinationName: successfulDestinations[0]?.name,
+      staticDestinationCount: staticDestinationIds.length,
+      dynamicDestinationCount: recordDestinationIds.length,
+      destinationIds: successfulDestinations.map((destination) => destination.id),
+      destinationNames: successfulDestinations.map((destination) => destination.name),
+      destinationFieldPath: destinationFieldPaths[0] ?? null,
+      destinationFieldPaths,
+      sentCount: successfulDestinations.length,
+      linkCount: linkLines.length,
+    }
+
+    if (!outboundConfirmed) {
+      // Same rule as send_webhook / send_email: every destination accepted the message, but the intent row
+      // is no longer this attempt's `pending` (its lease expired and a replay flipped it, or it was
+      // terminalized elsewhere), so the ledger later steps consult does not say `sent` — neither may this step.
+      return {
+        actionType: 'send_dingtalk_group_message',
+        status: 'failed',
+        error: 'send_dingtalk_group_message outcome_unknown (sent, terminal write not confirmed by this attempt); reconcile the intent ledger, not auto-resent',
+        output: { ...groupOutput, outcome: 'outcome_unknown', reason: 'terminal_write_unconfirmed' },
+      }
+    }
+
     return {
       actionType: 'send_dingtalk_group_message',
       status: 'success',
-      output: {
-        destinationId: successfulDestinations[0]?.id,
-        destinationName: successfulDestinations[0]?.name,
-        staticDestinationCount: staticDestinationIds.length,
-        dynamicDestinationCount: recordDestinationIds.length,
-        destinationIds: successfulDestinations.map((destination) => destination.id),
-        destinationNames: successfulDestinations.map((destination) => destination.name),
-        destinationFieldPath: destinationFieldPaths[0] ?? null,
-        destinationFieldPaths,
-        sentCount: successfulDestinations.length,
-        linkCount: linkLines.length,
-      },
+      output: groupOutput,
     }
   }
+}
+
+// ── Synthetic integration preview (C1/S2 first slice, evidence D §6) ──────────────────────────────────
+//
+// A SEPARATE, typed entry: it sequences the fixed preview plan's steps and returns only values-free step
+// summaries. It never goes through executeSingleAction, never dispatches an ordinary action, never writes
+// a job/outbox row and never sees a step value (values stay in the run's RunValueStore, owned by the
+// caller). The preview step types are not members of ALL_ACTION_TYPES, so nothing here widens the
+// ordinary action enum, the rule-save allowlist or the scheduler. Every step after a failed one is
+// skipped (no successor runs after FORBIDDEN / UNAVAILABLE / LIMIT / cancel / error).
+
+export type SyntheticPreviewStepStatus = 'success' | 'failed' | 'skipped'
+
+export type SyntheticPreviewStepSummary = Readonly<{
+  stepId: string
+  type: string
+  status: SyntheticPreviewStepStatus
+  durationMs: number
+}>
+
+export type SyntheticPreviewPlanStep = Readonly<{ id: string; type: string }>
+
+export async function executeSyntheticPreviewPlan(
+  steps: readonly SyntheticPreviewPlanStep[],
+  runStep: (step: SyntheticPreviewPlanStep, index: number) => Promise<void>,
+  now: () => number = Date.now,
+): Promise<{ steps: readonly SyntheticPreviewStepSummary[]; failure?: unknown }> {
+  const summaries: SyntheticPreviewStepSummary[] = []
+  let failure: { error: unknown } | undefined
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index]
+    if (failure) {
+      summaries.push(Object.freeze({ stepId: step.id, type: step.type, status: 'skipped' as const, durationMs: 0 }))
+      continue
+    }
+    const startedAt = now()
+    try {
+      await runStep(step, index)
+      summaries.push(Object.freeze({ stepId: step.id, type: step.type, status: 'success' as const, durationMs: Math.max(0, now() - startedAt) }))
+    } catch (error) {
+      failure = { error }
+      summaries.push(Object.freeze({ stepId: step.id, type: step.type, status: 'failed' as const, durationMs: Math.max(0, now() - startedAt) }))
+    }
+  }
+  return failure ? { steps: Object.freeze(summaries), failure: failure.error } : { steps: Object.freeze(summaries) }
 }

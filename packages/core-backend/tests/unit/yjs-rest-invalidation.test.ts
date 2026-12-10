@@ -19,62 +19,21 @@ import { describe, it, expect, vi } from 'vitest'
 import * as Y from 'yjs'
 import { YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
+import { seededMemoryStore } from '../helpers/yjs-memory-document-store'
 
-/**
- * In-memory persistence stub that mirrors the real adapter's contract
- * but backs everything with JS maps. Supports the full lifecycle:
- * storeSnapshot / storeUpdate / loadDoc / purgeRecords.
- */
-function makePersistence() {
-  const snapshots = new Map<string, Uint8Array>()
-  const updates = new Map<string, Uint8Array[]>()
-  return {
-    store: { snapshots, updates },
-    loadDoc: vi.fn(async (recordId: string): Promise<Uint8Array | null> => {
-      const snap = snapshots.get(recordId)
-      const ups = updates.get(recordId) ?? []
-      if (!snap && ups.length === 0) return null
-      const doc = new Y.Doc()
-      if (snap) Y.applyUpdate(doc, snap)
-      for (const u of ups) Y.applyUpdate(doc, u)
-      const out = Y.encodeStateAsUpdate(doc)
-      doc.destroy()
-      return out
-    }),
-    storeUpdate: vi.fn(async (recordId: string, update: Uint8Array) => {
-      const list = updates.get(recordId) ?? []
-      list.push(update)
-      updates.set(recordId, list)
-    }),
-    storeSnapshot: vi.fn(async (recordId: string, doc: Y.Doc) => {
-      snapshots.set(recordId, Y.encodeStateAsUpdate(doc))
-      // Real adapter's compactDoc also clears updates; emulate that
-      // so snapshot+updates don't double-apply on next load.
-      updates.set(recordId, [])
-    }),
-    compactDoc: vi.fn(async (recordId: string, doc: Y.Doc) => {
-      snapshots.set(recordId, Y.encodeStateAsUpdate(doc))
-      updates.set(recordId, [])
-    }),
-    purgeRecords: vi.fn(async (recordIds: string[]) => {
-      for (const id of recordIds) {
-        snapshots.delete(id)
-        updates.delete(id)
-      }
-    }),
-  }
-}
+/** Lets the store writes a change has started reach the store. */
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 describe('REST → Yjs invalidation', () => {
-  it('after Yjs snapshot exists, REST update + invalidate → next open reads the REST value (not the stale snapshot)', async () => {
-    const persistence = makePersistence()
-
-    // Mutable row used by the seeder so we can simulate a REST write
-    // flipping meta_records.data between opens.
+  it('after a stored document exists, an authoritative write → next open reads the written value (not the stale document)', async () => {
+    // Mutable row and version, so we can simulate a REST write flipping
+    // meta_records.data (and advancing the version) between opens.
     let row: { fld_title: string } = { fld_title: 'v1' }
+    let version = 1
     const recordSeed = vi.fn(async () => row)
+    const { store, world } = seededMemoryStore(recordSeed, () => version)
 
-    const svc = new YjsSyncService(persistence as any, recordSeed)
+    const svc = new YjsSyncService(store)
 
     // --- Phase 1: first open seeds from meta_records.data = 'v1' -----------
     const doc1 = await svc.getOrCreateDoc('rec_1')
@@ -84,46 +43,56 @@ describe('REST → Yjs invalidation', () => {
     // --- Phase 2: a user edits via Yjs → 'v2' ------------------------------
     text1.delete(0, text1.length)
     text1.insert(0, 'v2')
+    await settle()
 
-    // Release the doc (idle cleanup path): writes the snapshot.
-    await svc.releaseDoc('rec_1')
-    // Snapshot now contains 'v2'; seeder will NOT be consulted on the
-    // next open because the persistence adapter returns non-null state.
+    // Release the doc (idle cleanup path): stores the snapshot and gives the document up.
+    expect(await svc.releaseDoc('rec_1')).toBe('released')
+    const released = world.control.get('rec_1')!.epoch
+    // The stored document now contains 'v2', clean and unheld: an opener would load it as it is.
 
     // --- Phase 3: REST write updates the DB to 'v3' and invalidates --------
     row = { fld_title: 'v3' }
+    version = 2
     await svc.invalidateDocs(['rec_1'])
-    expect(persistence.purgeRecords).toHaveBeenCalledWith(['rec_1'])
+    // No document is held here, so there is nothing to retire: the store is not touched.
+    expect(world.log.filter((entry) => entry.startsWith('invalidate'))).toEqual([])
 
     // --- Phase 4: next Yjs open must read 'v3', not 'v2' -------------------
+    // The stored document stands on version 1; the record is at 2: it is not loaded.
     const doc2 = await svc.getOrCreateDoc('rec_1')
     const text2 = doc2.getMap('fields').get('fld_title') as Y.Text
     expect(text2).toBeInstanceOf(Y.Text)
     expect(text2.toString()).toBe('v3')
     expect(text2.toString()).not.toBe('v2')
+    expect(world.control.get('rec_1')!.epoch).not.toBe(released)
 
     await svc.destroy()
   })
 
   it('invalidateDocs destroys the in-memory Y.Doc without snapshotting it (prevents stale re-materialize)', async () => {
-    const persistence = makePersistence()
     let row: { fld_title: string } = { fld_title: 'v1' }
-    const svc = new YjsSyncService(persistence as any, async () => row)
+    const { store, world } = seededMemoryStore(async () => row)
+    const svc = new YjsSyncService(store)
 
     const doc = await svc.getOrCreateDoc('rec_1')
     const text = doc.getMap('fields').get('fld_title') as Y.Text
     text.delete(0, text.length)
     text.insert(0, 'v2-in-memory-only')
+    await settle()
+    const edited = world.control.get('rec_1')!.epoch
 
-    // Before any releaseDoc — snapshot NOT written yet. invalidateDocs
-    // must NOT snapshot now (that would persist stale 'v2' after the
+    // Before any releaseDoc — no snapshot of the edit is stored yet. invalidateDocs
+    // must NOT store one now (that would persist stale 'v2' after the
     // REST write).
-    const snapshotCallsBefore = persistence.storeSnapshot.mock.calls.length
-    const compactCallsBefore = persistence.compactDoc.mock.calls.length
     row = { fld_title: 'v3' }
     await svc.invalidateDocs(['rec_1'])
-    expect(persistence.storeSnapshot.mock.calls.length).toBe(snapshotCallsBefore)
-    expect(persistence.compactDoc.mock.calls.length).toBe(compactCallsBefore)
+    expect(world.log.filter((entry) => entry.startsWith('release'))).toEqual([])
+    expect(world.log).toContain('invalidate:rec_1')
+    expect(svc.getDoc('rec_1')).toBeUndefined()
+    // The generation the edit was stored under is retired: nobody holds it and nothing is written under the new one.
+    const retired = world.control.get('rec_1')!
+    expect(retired).toMatchObject({ writtenSeq: 0, confirmedSeq: 0, owner: null, claim: null })
+    expect(retired.epoch).not.toBe(edited)
 
     // Next open reads 'v3' via fresh seed.
     const doc2 = await svc.getOrCreateDoc('rec_1')
@@ -133,48 +102,40 @@ describe('REST → Yjs invalidation', () => {
   })
 
   it('invalidateDocs tolerates records with no persisted state and no in-memory doc (no-op)', async () => {
-    const persistence = makePersistence()
-    const svc = new YjsSyncService(persistence as any, async () => null)
+    const { store, world } = seededMemoryStore(async () => null)
+    const svc = new YjsSyncService(store)
 
     await svc.invalidateDocs(['rec_never_opened'])
-    // Delete on a non-existent row is a safe no-op.
-    expect(persistence.purgeRecords).toHaveBeenCalledWith(['rec_never_opened'])
+    // Nothing is held for it: the store is not reached.
+    expect(world.log).toEqual([])
 
     await svc.destroy()
   })
 
   it('invalidateDocs with empty recordIds array does nothing', async () => {
-    const persistence = makePersistence()
-    const svc = new YjsSyncService(persistence as any, async () => null)
+    const { store, world } = seededMemoryStore(async () => null)
+    const svc = new YjsSyncService(store)
 
     await svc.invalidateDocs([])
-    expect(persistence.purgeRecords).not.toHaveBeenCalled()
+    expect(world.log).toEqual([])
 
     await svc.destroy()
   })
 
-  it('works on a service without a recordSeed — in-memory eviction still happens, next open is empty', async () => {
-    const persistence = makePersistence()
-    const svc = new YjsSyncService(persistence as any) // no seeder
+  it('an invalidated document is rebuilt from the record even when the record did not change: what was only in the document is gone', async () => {
+    const { store } = seededMemoryStore(async () => ({ fld_title: 'v1' }))
+    const svc = new YjsSyncService(store)
 
-    // Seed manually so loadDoc returns state on next open without seeder.
-    const primer = new Y.Doc()
-    const t = new Y.Text()
-    t.insert(0, 'v1')
-    primer.getMap('fields').set('fld_title', t)
-    persistence.store.snapshots.set('rec_1', Y.encodeStateAsUpdate(primer))
-    primer.destroy()
-
-    // First open — loads 'v1' from snapshot.
     const doc1 = await svc.getOrCreateDoc('rec_1')
-    expect((doc1.getMap('fields').get('fld_title') as Y.Text).toString()).toBe('v1')
+    const text = doc1.getMap('fields').get('fld_title') as Y.Text
+    text.insert(text.length, ' and an edit that never reached the record')
+    await settle()
 
-    // Invalidate — wipes snapshot.
     await svc.invalidateDocs(['rec_1'])
 
-    // Next open — no snapshot, no seeder → empty Y.Doc.
     const doc2 = await svc.getOrCreateDoc('rec_1')
-    expect(doc2.getMap('fields').size).toBe(0)
+    expect(doc2).not.toBe(doc1)
+    expect((doc2.getMap('fields').get('fld_title') as Y.Text).toString()).toBe('v1')
 
     await svc.destroy()
   })
@@ -190,8 +151,7 @@ describe('YjsRecordBridge.cancelPending', () => {
   it('cancelPending clears a scheduled flush so a debounce timer does not fire post-invalidate', async () => {
     vi.useFakeTimers()
 
-    const persistence = makePersistence()
-    const svc = new YjsSyncService(persistence as any, async () => ({ fld_title: 'seed' }))
+    const svc = new YjsSyncService(seededMemoryStore(async () => ({ fld_title: 'seed' })).store)
     const recordWriteService = {
       patchRecords: vi.fn().mockResolvedValue({ updated: [{ recordId: 'rec_1', version: 2 }] }),
     }
@@ -273,8 +233,7 @@ describe('YjsRecordBridge.cancelPending', () => {
   })
 
   it('cancelPending on records with no pending flush is a no-op', () => {
-    const persistence = makePersistence()
-    const svc = new YjsSyncService(persistence as any)
+    const svc = new YjsSyncService(seededMemoryStore().store)
     const bridge = new YjsRecordBridge(
       svc as any,
       { patchRecords: vi.fn() } as any,

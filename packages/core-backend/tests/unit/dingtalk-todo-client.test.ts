@@ -1,3 +1,5 @@
+// Transport-only tests; state/lock enforcement is covered by directory-connection-disable suites.
+vi.mock('../../src/directory/connection-disable', () => ({ withDingTalkConnectionOperation: (_key: string, perform: () => Promise<unknown>) => perform() }))
 /**
  * DingTalk TODO client (design §6/§9) — FIXTURED responses only, never the real network.
  *
@@ -61,6 +63,18 @@ describe('createDingTalkTodoTask', () => {
       notifyConfigs: { dingNotify: '1' },
       detailUrl: { appUrl: 'https://app.example.com/approvals/inst-1', pcUrl: 'https://app.example.com/approvals/inst-1' },
     })
+  })
+
+  it('a 2xx JSON object with no task id field parses to taskId undefined and does NOT throw', async () => {
+    const fetchFn = okResponse({})
+    const result = await createDingTalkTodoTask(
+      TOKEN, OPERATOR,
+      { sourceId: 's', subject: 'x', creatorUnionId: OPERATOR, executorUnionIds: ['e'] },
+      {}, { fetchFn: fetchFn as never },
+    )
+    expect(result.taskId).toBeUndefined()
+    expect(result.raw).toEqual({})
+    expect(fetchFn).toHaveBeenCalledTimes(1)
   })
 
   it('a business rejection (4xx) throws DingTalkRequestError and is NOT outcome-unknown', async () => {

@@ -4,6 +4,7 @@ import canonical from './gip-canonical-json.cjs'
 import deliveryStore from './yida-delivery-store.cjs'
 import executionDigest from './yida-execution-digest.cjs'
 import formProtocol from './yida-form-transport.cjs'
+import sendBudget from './yida-send-budget.cjs'
 import { buildYidaStaticPlan } from './yida-static-plan.mjs'
 
 // Internal mechanism only. The injected resolver is a future trusted authority
@@ -12,11 +13,18 @@ const { deepCloneFrozenCanonical, stableCanonicalStringify } = canonical
 const { createYidaDeliveryStore } = deliveryStore
 const { buildYidaExecutionPayloadDigest } = executionDigest
 const { YidaFormTransportError } = formProtocol
+const { boundYidaExecutionSnapshot, YIDA_SEND_SYSTEM_TOKEN_MAX_LENGTH, YIDA_SEND_USER_ID_MAX_LENGTH } = sendBudget
 const CONTEXT_KEYS = ['tenantId', 'workspaceId', 'ownerId', 'actorId']
+// Source binding (design baseline v2.3 §7.2): the two digests are optional snapshot members. Absent or null
+// means an unbound row (pasted rowsText); present, each is a 64-hex sha256 and both come together. They
+// enter the execution digest (version 2) and the ledger row, so the admitted grant, the snapshot and the
+// ledger all agree on the row's binding.
+const BINDING_KEYS = ['sourceRecordDigest', 'creationIdentityDigest']
+const DIGEST_RE = /^[0-9a-f]{64}$/
 const SNAPSHOT_KEYS = [
   ...CONTEXT_KEYS, 'operationId', 'rowKey', 'grantRef', 'expiresAt', 'targetRef',
   'targetRevision', 'planRevision', 'credentialRef', 'credentialGeneration',
-  'config', 'row', 'systemToken', 'userId', 'instanceId',
+  'config', 'row', 'systemToken', 'userId', 'instanceId', ...BINDING_KEYS,
 ]
 const ERROR_CODES = new Set([
   'INVALID_INPUT', 'DISABLED', 'BUSY', 'CANCELLED', 'TIMEOUT', 'CLOCK_INVALID',
@@ -24,7 +32,6 @@ const ERROR_CODES = new Set([
   'TOKEN_FAILED', 'CLAIM_UNCONFIRMED',
 ].map((code) => `YIDA_RUN_${code}`))
 const ID_RE = /^[^\u0000-\u001f\u007f]+$/u
-const MAX_BYTES = 256 * 1024
 const abortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get
 const addListener = EventTarget.prototype.addEventListener
 const removeListener = EventTarget.prototype.removeEventListener
@@ -88,69 +95,37 @@ function callerSignal(options) {
   return signal
 }
 
-// Bound the raw strict domain BEFORE canonical cloning (which normalizes -0).
+// Gate 4 (R-71 ⑦.2): the snapshot budget is defined once in yida-send-budget.cjs and shared with the
+// pre-admission assessment. Every failure there is SNAPSHOT_INVALID here, exactly as before.
 function boundedSnapshot(value) {
-  let nodes = 0
-  let bytes = 0
-  const ancestors = new Set()
-  function visit(entry, depth) {
-    if (++nodes > 4096 || depth > 12) fail('SNAPSHOT_INVALID')
-    if (entry === null || typeof entry === 'boolean') return
-    if (typeof entry === 'number') {
-      if (!Number.isFinite(entry) || Object.is(entry, -0)) fail('SNAPSHOT_INVALID')
-      return
-    }
-    if (typeof entry === 'string') {
-      bytes += Buffer.byteLength(entry, 'utf8')
-      if (bytes > MAX_BYTES) fail('SNAPSHOT_INVALID')
-      return
-    }
-    if (!entry || typeof entry !== 'object' || types.isProxy(entry) || ancestors.has(entry)) fail('SNAPSHOT_INVALID')
-    const array = Array.isArray(entry)
-    const proto = Object.getPrototypeOf(entry)
-    if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) fail('SNAPSHOT_INVALID')
-    const descriptors = Object.getOwnPropertyDescriptors(entry)
-    const keys = Reflect.ownKeys(descriptors)
-    if (keys.length > 4097) fail('SNAPSHOT_INVALID')
-    if (array && (keys.length !== entry.length + 1 || entry.length > 4096)) fail('SNAPSHOT_INVALID')
-    ancestors.add(entry)
-    for (const key of keys) {
-      if (array && key === 'length') continue
-      const property = descriptors[key]
-      if (typeof key !== 'string' || !property.enumerable || !('value' in property)
-        || (array && (!/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= entry.length))) fail('SNAPSHOT_INVALID')
-      bytes += Buffer.byteLength(key, 'utf8')
-      if (bytes > MAX_BYTES) fail('SNAPSHOT_INVALID')
-      visit(property.value, depth + 1)
-    }
-    ancestors.delete(entry)
-  }
-  visit(value, 0)
-  try {
-    const serialized = stableCanonicalStringify(value)
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_BYTES) fail('SNAPSHOT_INVALID')
-    return { snapshot: deepCloneFrozenCanonical(value), serialized }
-  } catch { fail('SNAPSHOT_INVALID') }
+  try { return boundYidaExecutionSnapshot(value) } catch { fail('SNAPSHOT_INVALID') }
 }
 
 function compileSnapshot(raw, identity) {
   const bounded = boundedSnapshot(raw)
   const snapshot = bounded.snapshot
-  const parsed = dataObject(snapshot, SNAPSHOT_KEYS, SNAPSHOT_KEYS.filter((key) => key !== 'instanceId'), 'SNAPSHOT_INVALID')
+  const parsed = dataObject(snapshot, SNAPSHOT_KEYS, SNAPSHOT_KEYS.filter((key) => key !== 'instanceId' && !BINDING_KEYS.includes(key)), 'SNAPSHOT_INVALID')
   for (const key of [...CONTEXT_KEYS, 'operationId', 'rowKey', 'grantRef', 'targetRef',
     'targetRevision', 'planRevision', 'credentialRef']) {
     if (key === 'workspaceId' && parsed[key] === null) continue
     opaque(parsed[key], 'SNAPSHOT_INVALID')
   }
+  const binding = Object.fromEntries(BINDING_KEYS.map((key) => [key, Object.hasOwn(parsed, key) ? parsed[key] : null]))
+  for (const value of Object.values(binding)) {
+    if (value !== null && (typeof value !== 'string' || !DIGEST_RE.test(value))) fail('SNAPSHOT_INVALID')
+  }
+  if ((binding.sourceRecordDigest === null) !== (binding.creationIdentityDigest === null)) fail('SNAPSHOT_INVALID')
   for (const key of Object.keys(identity)) {
     if (snapshot[key] !== identity[key]) fail('SNAPSHOT_INVALID')
   }
   if (!Number.isSafeInteger(snapshot.expiresAt) || snapshot.expiresAt < 1
     || !Number.isSafeInteger(snapshot.credentialGeneration) || snapshot.credentialGeneration < 1
     || snapshot.credentialGeneration > 2147483647) fail('SNAPSHOT_INVALID')
-  privateText(snapshot.systemToken, 4096)
-  privateText(snapshot.userId, 128)
-  if (!snapshot.config || snapshot.config.version !== 2) fail('SNAPSHOT_INVALID')
+  privateText(snapshot.systemToken, YIDA_SEND_SYSTEM_TOKEN_MAX_LENGTH)
+  privateText(snapshot.userId, YIDA_SEND_USER_ID_MAX_LENGTH)
+  // R-71 ⑦.3: a v2 or a v3 mapping (exact numbers). The single row is planned again from the
+  // snapshot's own config; the data must still equal the approved execution digest below.
+  if (!snapshot.config || ![2, 3].includes(snapshot.config.version)) fail('SNAPSHOT_INVALID')
   let plan
   try { plan = buildYidaStaticPlan({ config: snapshot.config, rows: [snapshot.row] }) } catch { fail('SNAPSHOT_INVALID') }
   const planned = plan.rows[0]
@@ -168,7 +143,7 @@ function compileSnapshot(raw, identity) {
   })
   const payloadDigest = buildYidaExecutionPayloadDigest({ snapshot, intent, data })
   const businessKeyDigest = createHash('sha256').update(planned.localBusinessKey).digest('hex')
-  return { ...bounded, intent, data, payloadDigest, businessKeyDigest }
+  return { ...bounded, intent, data, payloadDigest, businessKeyDigest, binding }
 }
 
 function validReceipt(receipt, fixed) {
@@ -181,13 +156,19 @@ function validReceipt(receipt, fixed) {
   } catch { return null }
 }
 
-function receiptFailure(error) {
+function receiptReason(error) {
   // A dependency can throw any JS value. Never let inspection of that value
   // bypass the claimed-attempt cleanup or leak an upstream exception.
   try {
-    return !types.isProxy(error) && error instanceof YidaFormTransportError
-      && (error.code === 'YIDA_FORM_RESPONSE' || error.code === 'YIDA_FORM_TOO_LARGE')
-  } catch { return false }
+    if (types.isProxy(error) || !(error instanceof YidaFormTransportError)) return 'transport_unknown'
+    // Non-2xx, redirect or not a Response at all: the remote refused or never answered properly.
+    if (error.code === 'YIDA_FORM_RESPONSE') return 'receipt_invalid'
+    // Gate 6 (R-71 ⑦.1, owner choice a2): a 2xx status line WAS received but its body could not be
+    // used (not UTF-8 / not JSON / no result / over the 16 KiB cap / errored or stalled stream).
+    // The ledger keeps that fact as its own reason; the row is still outcome_unknown, never resent.
+    if (error.code === 'YIDA_FORM_RECEIPT' || error.code === 'YIDA_FORM_TOO_LARGE') return 'receipt_unparsed'
+    return 'transport_unknown'
+  } catch { return 'transport_unknown' }
 }
 
 function result(record, externalWriteAttempted, durable = true) {
@@ -301,6 +282,7 @@ export function createYidaDeliveryRunner(options) {
           businessKeyDigest: fixed.businessKeyDigest, credentialRef: snapshot.credentialRef,
           credentialGeneration: snapshot.credentialGeneration, intent: fixed.intent,
           ...(fixed.intent === 'update' ? { instanceId: snapshot.instanceId } : {}),
+          sourceRecordDigest: fixed.binding.sourceRecordDigest, creationIdentityDigest: fixed.binding.creationIdentityDigest,
         })
       } catch { check(snapshot); fail('PREPARE_FAILED') }
       check(snapshot)
@@ -337,9 +319,12 @@ export function createYidaDeliveryRunner(options) {
         externalWriteAttempted = true
         receipt = await send(Object.freeze({ intent: fixed.intent, data: fixed.data,
           accessToken, systemToken: snapshot.systemToken, userId: snapshot.userId }), signalOptions)
-        check(snapshot)
+        // Gate 6 (R-71 ⑦.1): no check() after send. A receipt the transport returned is evidence
+        // that the remote answered 2xx; a stop code, switch flip or expiry that arrived while the
+        // body was being read cannot turn it into transport_unknown. The timer still tears the
+        // request down BEFORE the status line (the transport forwards the signal only until then).
       } catch (error) {
-        return await unknown(receiptFailure(error) ? 'receipt_invalid' : 'transport_unknown')
+        return await unknown(receiptReason(error))
       }
       const ack = validReceipt(receipt, fixed)
       if (!ack) return await unknown('receipt_invalid')

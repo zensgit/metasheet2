@@ -7,6 +7,10 @@
       ) }}
     </p>
 
+    <p v-if="showHome && projectDeleteSucceeded" class="sp-board__delete-success" role="status" data-testid="stock-prep-project-delete-success">
+      {{ bi('项目及全部备料数据已删除。', 'The project and all its stock-preparation data were deleted.') }}
+    </p>
+
     <!-- P0-2 (§2.3 寄生): `?projectNo=` empty renders the task-oriented home page, right here inside
          the SAME `project-board` tab — zero tab-structure change, zero landing-page change. Once a
          project is opened (below, or from a home card) this gives way to the existing workspace,
@@ -42,6 +46,13 @@
       >
         {{ bi('‹ 返回今天要处理', '‹ Back to what needs you today') }}
       </button>
+      <StockPreparationProjectDelete
+        :key="openedProjectNo"
+        :project-no="openedProjectNo"
+        :scope="scope"
+        :disabled="busy || refreshing"
+        @receipt-closed="returnFromDeleteReceipt"
+      />
     </div>
 
     <!-- The clamped enum code stays on screen — it is what a person quotes when they ask for help —
@@ -517,6 +528,28 @@
             <dd>{{ lastExportText }}</dd>
           </div>
         </dl>
+        <!-- 批次标识 BI-3 (design §11, §5.5; R-65): the latest pull batch, or why batches are paused — a status line, no
+             control (P-7) — and ONCE under it what 首次批次 / 本次拉取 mean on THIS sheet, following its CAPTURED rule.
+             ABSENT (no element) while the switch is off: the server sends no `pullBatch` key, so the page is the DOM it
+             was (C6). The label is the ledger's own, rendered verbatim. -->
+        <p
+          v-if="pullBatchBoard && pullBatchLine"
+          class="sp-board__pull-batch"
+          data-testid="stock-prep-project-board-pull-batch"
+          :data-pull-batch-state="pullBatchBoard.state"
+          role="status"
+        >
+          {{ bi(pullBatchLine.zh, pullBatchLine.en) }}
+          <span v-if="pullBatchLine.zhNext" class="sp-board__hint">{{ bi(pullBatchLine.zhNext, pullBatchLine.enNext ?? '') }}</span>
+        </p>
+        <p
+          v-if="pullBatchBoard && pullBatchMeaning.length > 0"
+          class="sp-board__hint"
+          data-testid="stock-prep-project-board-pull-batch-meaning"
+          :data-pull-batch-rule="pullBatchBoard.rule ?? 'none'"
+        >
+          <span v-for="(sentence, idx) in pullBatchMeaning" :key="idx" class="sp-board__pull-batch-sentence">{{ bi(sentence.zh, sentence.en) }}</span>
+        </p>
         <!-- THE ADMINISTRATOR'S ARCHIVE, said to be exactly that. These numbers come from the MVP
              snapshot tables, which mvp-persist writes and mvp-persist is platform-admin — so on an
              operator's own run they are legitimately absent, and a bare 「0 次」 above the fold read
@@ -692,7 +725,7 @@
               class="sp-board__button"
               data-testid="stock-prep-project-board-yida-preview-toggle"
               @click="toggleYidaPreview"
-            >宜搭静态预演（不发送）</button>
+            >宜搭表单配置（不发送）</button>
           </template>
           <button
             v-else
@@ -796,6 +829,7 @@ import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import StockPreparationProjectSyncPanel from './StockPreparationProjectSyncPanel.vue'
 import StockPreparationOperatorHome from './StockPreparationOperatorHome.vue'
+import StockPreparationProjectDelete from './StockPreparationProjectDelete.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
 import StockPreparationYidaPreviewPanel from './StockPreparationYidaPreviewPanel.vue'
 import {
@@ -812,6 +846,7 @@ import {
   type StockPreparationOperatorProject,
 } from '../../../services/integration/stockPreparation/confirmationQueue'
 import { readStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
+import { onStockPrepProjectDeleteCommitted } from '../../../services/integration/stockPreparation/projectDelete'
 import {
   readStockPreparationHandoff,
   readStockPreparationProjectBoard,
@@ -870,6 +905,12 @@ import {
   type StockPrepRefreshBanner,
   type StockPrepRefreshStanza,
 } from '../../../services/integration/stockPreparation/refreshState'
+import {
+  parseStockPrepPullBatchBoardStanza,
+  stockPrepPullBatchBoardLine,
+  stockPrepPullBatchMeaning,
+  type StockPrepPullBatchBoard,
+} from '../../../services/integration/stockPreparation/pullBatch'
 import { useAuth } from '../../../composables/useAuth'
 import {
   operatorNextStep,
@@ -914,6 +955,7 @@ const emit = defineEmits<{
   (e: 'open-multitable', target: { sheetId: string; viewId: string } | null): void
   /** Mirrors the opened project into the shell's `?projectNo=` query. */
   (e: 'select-project-no', projectNo: string): void
+  (e: 'project-deleted'): void
   /**
    * 备料分批拉取第一期 step 4 PR-7: the open project's refresh stanza (values-free tokens / counts / booleans — the
    * parsed board `refresh` key), or null when none is open / the backend sends none. The shell's 拉取待确认 rail
@@ -965,6 +1007,8 @@ const handoffNotice = ref<string>('')
 const exportEmptyNotice = ref(false)
 const projectNoInputEl = ref<HTMLInputElement | null>(null)
 const directory = ref<StockPreparationOperatorDirectory | null>(null)
+const projectDeleteSucceeded = ref(false)
+let directoryGeneration = 0
 /** True once the FIRST directory read has settled (success or failure) — see `directoryLoaded` below. */
 const directoryLoaded = ref(false)
 /**
@@ -1551,6 +1595,15 @@ const pendingSplit = computed(() => stockPrepPendingSplit(board.value, refreshSt
 const ledgerPending = computed<number>(() => pendingSplit.value.ledger)
 /** The banner, for EVERYONE who can open the board; `null` (no element) for absent / not_governed / complete ∧ settled. */
 const refreshBanner = computed<StockPrepRefreshBanner | null>(() => stockPrepRefreshBanner(refreshStanza.value, { canOpenQueue: canOpenRefreshQueue.value }))
+/**
+ * 批次标识 BI-3 — the board's pull-batch stanza, parsed once; `null` (nothing renders) when the server sends none, which
+ * is every board while the switch is off (C6).
+ */
+const pullBatchBoard = computed<StockPrepPullBatchBoard | null>(() => parseStockPrepPullBatchBoardStanza(board.value?.pullBatch))
+const pullBatchLine = computed<StockPrepPlainEntry | null>(() => (pullBatchBoard.value ? stockPrepPullBatchBoardLine(pullBatchBoard.value) : null))
+const pullBatchMeaning = computed<StockPrepPlainText[]>(() => (
+  pullBatchBoard.value ? stockPrepPullBatchMeaning(pullBatchBoard.value.rule, pullBatchBoard.value.state) : []
+))
 
 function openRefreshQueue(): void {
   if (!canOpenRefreshQueue.value) return
@@ -1717,20 +1770,25 @@ async function loadDirectory(): Promise<void> {
   // Read the face ONCE, up front: `showHome` can flip while the request is in flight, and a `finally`
   // that re-read it could label the response with the wrong mode.
   const home = showHome.value
+  const mine = ++directoryGeneration
   try {
     // See operatorHomeDirectory.ts for why the home call (and only it) opts in and throttles: the
     // confirmation queue's own directory read stays the plain, un-opted-in, un-throttled call too.
     if (home) void loadProjectTargetList()
-    directory.value = home
+    const next = home
       ? await readStockPreparationOperatorHomeDirectory(props.scope)
       : await readStockPreparationOperatorDirectory(props.scope)
+    if (mine === directoryGeneration) {
+      directory.value = next
+      if (home && next.deletedRecentProjectNos?.length) recentProjects.value = readStockPrepRecentProjects(props.scope)
+    }
   } catch {
-    directory.value = null
+    if (mine === directoryGeneration) directory.value = null
   } finally {
     // P0-2: lets the home page tell "the read failed" (directory stays null AFTER this settles) apart
     // from "still loading" (directory is null BEFORE it settles) — see StockPreparationOperatorHome
     // .vue's `directoryAvailable`.
-    directoryLoaded.value = true
+    if (mine === directoryGeneration) directoryLoaded.value = true
   }
 }
 
@@ -1781,6 +1839,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
       && readStockPrepRememberedPosture(target, props.scope) === 'pending_decision'
   }
   openedProjectNo.value = target
+  if (target) projectDeleteSucceeded.value = false
   if (!refresh) {
     board.value = null
     handoff.value = null
@@ -1848,6 +1907,37 @@ function goHome(): void {
   emit('select-project-no', '')
   void loadBoard('')
 }
+
+function resetProjectDirectory(): void {
+  directoryGeneration += 1
+  directory.value = null
+  directoryLoaded.value = false
+  projectTargetListGeneration += 1
+  projectTargetList.value = null
+}
+
+function returnFromDeleteReceipt(): void {
+  resetProjectDirectory()
+  goHome()
+}
+
+const stopProjectDelete = onStockPrepProjectDeleteCommitted(({ projectNo, scope }) => {
+  if (scope.tenantId !== props.scope.tenantId) return
+  recentProjects.value = readStockPrepRecentProjects(props.scope)
+  resetProjectDirectory()
+  if (projectNo !== openedProjectNo.value) {
+    void loadDirectory()
+    return
+  }
+  projectNoInput.value = ''
+  errorCode.value = null
+  errorReason.value = null
+  refreshing.value = false
+  projectDeleteSucceeded.value = true
+  emit('project-deleted')
+  goHome()
+})
+onBeforeUnmount(stopProjectDelete)
 
 async function focusProjectNoInput(): Promise<void> {
   await nextTick()
@@ -2103,6 +2193,7 @@ const projectTarget = ref<StockPrepProjectTargetState | null>(null)
 /** The tenant's registry rows, for 今天要处理; null = the switch is off or the list was unreadable. */
 const projectTargetList = ref<StockPrepProjectTargetList | null>(null)
 let projectTargetGeneration = 0
+let projectTargetListGeneration = 0
 
 function projectTargetClient(): StockPreparationProjectTargetApi {
   return props.projectTargetApi ?? createStockPreparationProjectTargetApi(props.scope)
@@ -2119,10 +2210,12 @@ async function loadProjectTarget(projectNo: string): Promise<void> {
 }
 
 async function loadProjectTargetList(): Promise<void> {
+  const mine = ++projectTargetListGeneration
   try {
-    projectTargetList.value = await projectTargetClient().list()
+    const list = await projectTargetClient().list()
+    if (mine === projectTargetListGeneration) projectTargetList.value = list
   } catch {
-    projectTargetList.value = null
+    if (mine === projectTargetListGeneration) projectTargetList.value = null
   }
 }
 
@@ -2590,6 +2683,18 @@ onMounted(async () => {
 
 .sp-board__back {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ms-space-2);
+}
+
+.sp-board__delete-success {
+  color: var(--ms-text-1);
+  background: color-mix(in srgb, var(--ms-color-success) 12%, var(--ms-bg-card));
+  border-inline-start: 3px solid var(--ms-color-success);
+  border-radius: var(--ms-radius-sm);
+  padding: var(--ms-space-3);
 }
 
 .sp-board__back-button {
@@ -2842,6 +2947,28 @@ onMounted(async () => {
 /* Subordinate by design: the archive is somebody else's numbers, not the answer to 「拉过了吗?」. */
 .sp-board__archive {
   margin: var(--ms-space-3) 0 0;
+  color: var(--ms-text-3);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* 批次标识 BI-3: one status line and, under it, the two or three meaning sentences — each on its own line. */
+.sp-board__pull-batch {
+  margin: var(--ms-space-3) 0 0;
+  color: var(--ms-text-1);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.sp-board__pull-batch .sp-board__hint {
+  margin-left: var(--ms-space-2);
+  color: var(--ms-text-3);
+  font-size: 12px;
+}
+
+.sp-board__pull-batch-sentence {
+  display: block;
+  margin: var(--ms-space-1) 0 0;
   color: var(--ms-text-3);
   font-size: 12px;
   line-height: 1.7;

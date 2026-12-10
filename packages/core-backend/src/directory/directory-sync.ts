@@ -1,3 +1,8 @@
+import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirectoryEnterpriseRegistration } from './connection-disable'
+import { findOtherDirectoryAccountOwners } from './directory-account-owners'
+import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
+import { DirectoryUserPaginationError } from './directory-user-pagination'
+import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
 import { buildOnboardingPacket } from '../auth/access-presets'
@@ -7,8 +12,18 @@ import { LoginNameRuleError, assertLoginName } from '../auth/login-name-rule'
 import { validatePassword } from '../auth/password-policy'
 import { PasswordPolicyError } from '../auth/password-policy-error'
 import { Logger } from '../core/logger'
-import { query, transaction } from '../db/pg'
+import { transaction } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
 import { RecoveryConflictError, translateRecoveryConflict } from '../db/recovery-conflict'
+import {
+  completeIdentityDeletion,
+  sealExactAndCredentialSessions,
+  connectionAdmitsLegacyGrant,
+  credentialRevocationFlagOn,
+  noRemainingLoginMethod,
+  otherDirectorySourceRemains,
+  selectCredentialLegs,
+} from '../auth/strict-credential-chain'
 import { sweepStaleDepartmentBindings } from './department-binding-reconciliation'
 import {
   buildDirectoryAccountLinkedIdentityOpenIdSql,
@@ -17,25 +32,32 @@ import {
   type DirectoryAccountGrantOpenIdSource,
 } from './dingtalk-grant-open-id'
 import {
-  fetchDingTalkAppAccessToken,
-  getDingTalkDepartmentDetail,
-  getDingTalkUserDetail,
-  listDingTalkDepartments,
-  listDingTalkDepartmentUsers,
-  type DingTalkDepartment,
-  type DingTalkDirectoryUser,
-} from '../integrations/dingtalk/client'
+  DIRECTORY_DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
+  type DirectoryDepartmentRecord,
+  type DirectoryIntegrationDiagnosticSummary,
+  type DirectoryMemberRecord,
+} from './directory-adapter'
+import { resolveDirectoryAdapter } from './directory-adapter-registry'
+import './adapters'
+import {
+  PullSourceGateRowMovedError,
+  runGatedPullSourceWrite,
+  type PullSourceGateClient,
+  type PullSourceWriteContext,
+} from './pull-source-write-gate'
 import {
   capturePriorDeptManagers,
-  enrichDepartmentsWithManagers,
   mergeDeptManagerIntoRaw,
   resolveManagerListForDept,
 } from './department-manager-enrichment'
 import {
   createDirectorySyncApiCallCounters,
   summarizeDirectorySyncApiCalls,
-  type DirectorySyncApiCallCounters,
 } from './directory-sync-api-telemetry'
+import {
+  DIRECTORY_LINK_NOT_ADMIN_UNBOUND_SQL,
+  isAdminUnboundDirectoryLink,
+} from './directory-link-intent'
 import { assertDingTalkCorpAllowed } from '../integrations/dingtalk/runtime-policy'
 import {
   deriveDelegatedAdminNamespace,
@@ -43,6 +65,7 @@ import {
   normalizeNamespace,
 } from '../rbac/namespace-admission'
 import { assignUserRoles, type RoleAssignmentScope } from '../rbac/role-assignment'
+import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
 import { invalidateUserPerms } from '../rbac/service'
 import { decryptStoredSecretValue, normalizeStoredSecretValue } from '../security/encrypted-secrets'
 import { getBcryptSaltRounds } from '../security/auth-runtime-config'
@@ -60,7 +83,11 @@ import { deliverDirectorySyncFailureAlert, getDirectoryManagerBindingCoverage } 
 import { classifyDirectoryFailureText, type FixedSentenceErrorClass } from './directory-failure-text'
 import { resolveDirectoryScheduleTimezone } from './directory-sync-timezone'
 import { acquireSourceSyncFreezeLock } from './source-sync-freeze-lock'
+import { describeUserAccessBatchRefusal, requireUserAccessBatchCapacity, UserAccessBatchCapacityExceededError, UserAccessBatchCapacityNotConfiguredError } from '../auth/user-access-capacity'
+import { isUserAccessBusyError, noteUserBornInTransaction, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, UserAccessUndeclaredError } from '../auth/user-access-lock'
+import { applyWithDeclaredUsers } from './batch-user-plan'
 import { applyDirectoryDeprovisionCandidate } from './deprovision-ledger'
+import { noProspectiveDeactivation, orgVouchExists } from './departure-vouching'
 import {
   DIRECTORY_DEPROVISION_POLICIES,
   resolveDirectoryDeprovisionPolicy,
@@ -68,16 +95,24 @@ import {
   type DirectoryDeprovisionPolicy,
 } from './deprovision-planner'
 import {
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
   type AccessGraphTransactionClient,
+  type LockedAccessGraphUser,
 } from './access-graph-mutex'
+import {
+  evaluateDirectorySyncLocalAccountGate,
+  resolveDirectorySyncMembershipWrite,
+  type DirectorySyncLocalAccountSnapshot,
+} from './directory-sync-membership-gate'
 
 const logger = new Logger('DirectorySync')
 const DEFAULT_ORG_ID = 'default'
 const DEFAULT_PROVIDER = 'dingtalk'
+// The connection test has no integration row to read a provider from.
+const DIRECTORY_TEST_PROVIDER = DEFAULT_PROVIDER
 const DEFAULT_ROOT_DEPARTMENT_ID = '1'
-const DEFAULT_PAGE_SIZE = 50
 const DEFAULT_ADMISSION_MODE = 'manual_only'
 const DEFAULT_MEMBER_GROUP_SYNC_MODE = 'disabled'
 const DINGTALK_OPEN_ID_REQUIRED_FOR_GRANT_ERROR =
@@ -87,7 +122,9 @@ type JsonRecord = Record<string, unknown>
 export type DirectoryAdmissionMode = 'manual_only' | 'auto_for_scoped_departments'
 export type DirectoryMemberGroupSyncMode = 'disabled' | 'sync_scoped_departments'
 
-type DirectoryIntegrationConfig = {
+export type DirectoryIntegrationConfig = {
+  corpName: string | null
+  appName: string | null
   appKey: string
   appSecret: string
   workNotificationAgentId: string
@@ -337,6 +374,11 @@ export type DirectoryIntegrationSummary = {
   createdAt: string
   updatedAt: string
   config: {
+    connectionDisabled?: true
+    corpName: string | null
+    appName: string | null
+    identityStatus: 'unverified' | 'verified' | 'mismatch'
+    identityVerification: DirectoryIdentityVerification | null
     appKey: string
     appSecretConfigured: boolean
     workNotificationAgentIdConfigured: boolean
@@ -380,6 +422,8 @@ export type DirectoryDepartmentSummary = {
 }
 
 export type DirectoryIntegrationInput = {
+  corpName?: string
+  appName?: string
   name: string
   corpId: string
   appKey: string
@@ -408,9 +452,11 @@ export type DirectoryIntegrationTestInput = DirectoryIntegrationInput & {
   integrationId?: string
 }
 
-type NormalizedDirectoryIntegrationInput = Omit<
+export type NormalizedDirectoryIntegrationInput = Omit<
   DirectoryIntegrationInput,
   | 'name'
+  | 'corpName'
+  | 'appName'
   | 'corpId'
   | 'appKey'
   | 'appSecret'
@@ -425,6 +471,8 @@ type NormalizedDirectoryIntegrationInput = Omit<
   | 'defaultDeprovisionPolicy'
   | 'status'
 > & {
+  corpName: string | null
+  appName: string | null
   name: string
   corpId: string
   appKey: string
@@ -463,11 +511,19 @@ export type DirectoryIntegrationTestResult = {
   warnings: string[]
 }
 
-export type DirectoryIntegrationDiagnosticSummary = {
-  code: string
-  title: string
-  nextAction: string
-}
+export type { DirectoryIntegrationDiagnosticSummary, DirectoryRootDepartmentDiagnosticSample } from './directory-adapter'
+
+/**
+ * @deprecated Provider pull code lives in `./adapters/dingtalk-directory-adapter`; these names
+ * remain exported from here for existing callers.
+ */
+export {
+  buildDirectoryIntegrationDiagnosticSummary,
+  buildDirectoryIntegrationTestWarnings,
+  fetchAllDepartments,
+  fetchAllUsers,
+  sampleRootDepartmentDiagnostics,
+} from './adapters/dingtalk-directory-adapter'
 
 export type DirectorySyncRunSummary = {
   id: string
@@ -859,7 +915,7 @@ function normalizeMemberGroupDefaultNamespaces(value: unknown, fallback: string[
 export function isDirectoryUserWithinAdmissionScope(
   userDepartmentIds: string[],
   allowedDepartmentIds: string[],
-  departments: Map<string, Pick<DingTalkDepartment, 'id' | 'parentId'>>,
+  departments: Map<string, Pick<DirectoryDepartmentRecord, 'id' | 'parentId'>>,
 ): boolean {
   if (allowedDepartmentIds.length === 0 || userDepartmentIds.length === 0) return false
   const allowed = new Set(allowedDepartmentIds.map((value) => normalizeText(value)).filter(Boolean))
@@ -884,7 +940,7 @@ export function evaluateDirectoryAutoAdmissionEligibility(options: {
   admissionDepartmentIds: string[]
   excludeDepartmentIds: string[]
   userDepartmentIds: string[]
-  departments: Map<string, Pick<DingTalkDepartment, 'id' | 'parentId'>>
+  departments: Map<string, Pick<DirectoryDepartmentRecord, 'id' | 'parentId'>>
   email: string | null
 }): DirectoryAutoAdmissionEligibility {
   if (options.admissionMode !== 'auto_for_scoped_departments') {
@@ -1299,10 +1355,16 @@ export type DirectoryIdentityMatchAccount = {
   mobile: string | null
 }
 
-/** Just enough of the existing link row to decide the already-linked short-circuit. */
+/**
+ * Just enough of the existing link row to decide the two early outcomes of the cascade: the
+ * administrator-unbound hold (`isAdminUnboundDirectoryLink`, all three columns) and the
+ * already-linked short-circuit. `match_strategy` is required rather than optional so a caller
+ * that forgets to pass it fails to type-check instead of silently losing the hold.
+ */
 export type DirectoryIdentityExistingLink = {
   local_user_id: string | null
   link_status: string
+  match_strategy: string | null
 }
 
 export type DirectoryIdentityMatchMaps = {
@@ -1319,6 +1381,7 @@ export type DirectoryIdentityMatchMaps = {
 }
 
 export type DirectoryIdentityMatchOutcome =
+  | { matched: 'admin_unbound' }
   | { matched: 'already_linked' }
   | { matched: 'external_identity'; localUserId: string }
   | { matched: 'email'; localUserId: string }
@@ -1329,20 +1392,26 @@ export type DirectoryIdentityMatchOutcome =
 /**
  * The identity-matching cascade `syncDirectoryIntegration` walks for every pulled DingTalk
  * user, extracted so `previewDirectorySyncIntegration` can walk the exact same cascade
- * instead of approximating it. Order matters and mirrors apply: ambiguous external identity
- * first (including an account that was linked before the duplicate appeared), then the
- * already-linked short-circuit, external-identity (union/open id or external_key), unique email,
- * then unique
- * mobile, then ambiguous-identifier. `{ matched: 'none' }` is the ONLY outcome under which
- * apply reaches the auto-admission branch — that is the exact condition preview must gate
- * `autoAdmissionCandidateCount` behind to avoid over-counting accounts that would actually be
- * linked (or already are) rather than newly created.
+ * instead of approximating it. Order matters and mirrors apply: the administrator-unbound hold
+ * first, then ambiguous external identity (including an account that was linked before the
+ * duplicate appeared), then the already-linked short-circuit, external-identity (union/open id
+ * or external_key), unique email, then unique mobile, then ambiguous-identifier.
+ * `{ matched: 'none' }` is the ONLY outcome under which apply reaches the auto-admission
+ * branch — that is the exact condition preview must gate `autoAdmissionCandidateCount` behind
+ * to avoid over-counting accounts that would actually be linked (or already are) rather than
+ * newly created.
+ *
+ * The hold sits before the ambiguity check on purpose: an account an administrator explicitly
+ * unbound keeps that intent even when a duplicate identity appears later. Both outcomes leave
+ * the account unlinked, but only `admin_unbound` keeps the persisted strategy untouched.
  */
 export function resolveDirectoryIdentityMatch(
   account: DirectoryIdentityMatchAccount,
   existingLink: DirectoryIdentityExistingLink | null | undefined,
   maps: DirectoryIdentityMatchMaps,
 ): DirectoryIdentityMatchOutcome {
+  if (isAdminUnboundDirectoryLink(existingLink)) return { matched: 'admin_unbound' }
+
   const scopedOpenIdentityKey = buildScopedIdentityKey(account.corpId, account.openId)
   const scopedUnionIdentityKey = buildScopedIdentityKey(account.corpId, account.unionId)
   const scopedExternalIdentityKey = buildScopedIdentityKey(account.corpId, account.externalKey)
@@ -1464,6 +1533,11 @@ export type DirectoryDeprovisionOutcome = {
    */
   membershipDeactivationAttemptedCount: number
   /**
+   * Strict-scope candidates. Not folded into `grantsDisabledCount`. Counts a
+   * candidate whose departed connection has a login-scope row, including preview.
+   */
+  strictDeprovisionCandidateCount: number
+  /**
    * Delta-review NIT-D3: per-candidate races (vanished user / concurrently-unbound source) are
    * SKIPPED rather than aborting the run — counted here so a run that silently skipped people is
    * distinguishable from one that considered them, without digging through logs.
@@ -1581,6 +1655,7 @@ export async function applyDirectoryDeprovisionPolicies(
     grantsDisabledCount: 0,
     usersDeactivatedCount: 0,
     membershipDeactivationAttemptedCount: 0,
+    strictDeprovisionCandidateCount: 0,
     skippedCandidateCount: 0,
     abortedReason: null,
     affected: [],
@@ -1617,17 +1692,8 @@ export async function applyDirectoryDeprovisionPolicies(
         AND l.local_user_id IS NOT NULL
       WHERE a.id = ANY($1::uuid[])
         AND a.is_active = FALSE
-        AND NOT EXISTS (
-          SELECT 1
-            FROM directory_account_links sibling_link
-            JOIN directory_accounts sibling ON sibling.id = sibling_link.directory_account_id
-            JOIN directory_integrations sibling_integration ON sibling_integration.id = sibling.integration_id
-           WHERE sibling_link.local_user_id = l.local_user_id
-             AND sibling_link.link_status = 'linked'
-             AND sibling.is_active = true
-             AND sibling_integration.org_id = $2::text
-        )`,
-    [options.deactivatedAccountIds, orgId],
+        AND NOT ${orgVouchExists({ user: 'l.local_user_id', prospectiveParam: 3, orgParam: 2 })}`,
+    [options.deactivatedAccountIds, orgId, noProspectiveDeactivation()],
   )
 
   // One decision per PERSON, not per account: a user reached through two departed accounts
@@ -1675,6 +1741,9 @@ export async function applyDirectoryDeprovisionPolicies(
   const orderedCandidates = [...byUser.entries()].sort(([leftUserId], [rightUserId]) =>
     leftUserId.localeCompare(rightUserId),
   )
+  // One scope per run: the ledger's effects-column probe is cached on it, so a run with several
+  // candidates probes once; a pooled client is never the cache key.
+  const ledgerScope = {}
   for (const [localUserId, { directoryAccountId, policy }] of orderedCandidates) {
     if (policy === 'manual_review') {
       outcome.manualReviewCount += 1
@@ -1701,6 +1770,7 @@ export async function applyDirectoryDeprovisionPolicies(
       triggeredBy: options.triggeredBy,
       policy,
       write: options.enabled,
+      ledgerScope,
     })
     if (result.skipReason) {
       // Per-candidate race (user vanished / source unbound mid-run): skip THIS person, never
@@ -1714,6 +1784,9 @@ export async function applyDirectoryDeprovisionPolicies(
       continue
     }
     const effectTypes = new Set(result.plan.effects.map((effect) => effect.type))
+    const strictWork = result.strictDeprovision.eligible || result.strictDeprovision.applied
+    if (effectTypes.size === 0 && !strictWork) continue
+    if (strictWork) outcome.strictDeprovisionCandidateCount += 1
     if (effectTypes.size === 0) continue
 
     outcome.affected.push({
@@ -1775,12 +1848,34 @@ function buildDirectoryProjectedMemberGroupName(
   return `钉钉同步 · ${normalizeText(integrationName)} · ${normalizedPath || normalizedDepartmentId}`
 }
 
+/**
+ * D21 (Y5a): every projected member-group marker a run of this configuration can write — a superset
+ * of the markers `buildDirectoryProjectedMemberGroupPlans` emits (which also skips departments the
+ * payload does not carry). The orchestration passes only the configured departments its payload
+ * carries, so the set it hands the inventory equals the plans' set. The mutex inventory reads the
+ * CURRENT members of these groups, so the projection's removal bump re-acquires rows the inventory
+ * already holds.
+ */
+export function buildDirectoryProjectedMemberGroupMarkers(options: {
+  integrationId: string
+  memberGroupSyncMode: DirectoryMemberGroupSyncMode
+  memberGroupDepartmentIds: string[]
+}): string[] {
+  if (options.memberGroupSyncMode !== 'sync_scoped_departments') return []
+  return Array.from(new Set(
+    options.memberGroupDepartmentIds
+      .map((externalDepartmentId) => normalizeText(externalDepartmentId))
+      .filter(Boolean)
+      .map((externalDepartmentId) => buildDirectoryProjectedMemberGroupMarker(options.integrationId, externalDepartmentId)),
+  )).sort()
+}
+
 export function buildDirectoryProjectedMemberGroupPlans(options: {
   integrationId: string
   integrationName: string
   memberGroupSyncMode: DirectoryMemberGroupSyncMode
   memberGroupDepartmentIds: string[]
-  departments: Map<string, Pick<DingTalkDepartment, 'id' | 'parentId' | 'name'>>
+  departments: Map<string, Pick<DirectoryDepartmentRecord, 'id' | 'parentId' | 'name'>>
   departmentPathMap: Map<string, string>
   userDepartmentIdsByExternalUserId: Map<string, string[]>
   linkedUserIdByExternalUserId: Map<string, string>
@@ -1884,6 +1979,8 @@ function parseIntegrationConfig(row: Pick<DirectoryIntegrationRow, 'config'>): D
   const memberGroupDefaultRoleIds = normalizeMemberGroupDefaultRoleIds(config.memberGroupDefaultRoleIds)
   const memberGroupDefaultNamespaces = normalizeMemberGroupDefaultNamespaces(config.memberGroupDefaultNamespaces)
   return {
+    corpName: normalizeOptionalText(config.corpName),
+    appName: normalizeOptionalText(config.appName),
     appKey,
     appSecret,
     workNotificationAgentId,
@@ -1904,6 +2001,9 @@ function summarizeIntegration(row: DirectoryIntegrationRow): DirectoryIntegratio
   const config = parseIntegrationConfig(row)
   // Approval-card keys are presence-only in summaries (secret never decrypted here).
   const rawConfig = parseJsonRecord(row.config)
+  const identityVerification = readDirectoryIdentityVerification(rawConfig.identityVerification, {
+    corpId: row.corp_id, appKey: config.appKey, corpName: config.corpName, appName: config.appName,
+  })
   return {
     id: row.id,
     orgId: row.org_id,
@@ -1921,6 +2021,11 @@ function summarizeIntegration(row: DirectoryIntegrationRow): DirectoryIntegratio
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     config: {
+      ...(rawConfig.connectionDisabled === true ? { connectionDisabled: true as const } : {}),
+      corpName: config.corpName,
+      appName: config.appName,
+      identityVerification,
+      identityStatus: !identityVerification ? 'unverified' : identityVerification.appCorpId === row.corp_id ? 'verified' : 'mismatch',
       appKey: config.appKey,
       appSecretConfigured: Boolean(config.appSecret),
       workNotificationAgentIdConfigured: Boolean(config.workNotificationAgentId),
@@ -2380,6 +2485,14 @@ function normalizeIntegrationInput(
   input: DirectoryIntegrationInput,
   current?: DirectoryIntegrationConfig,
 ): NormalizedDirectoryIntegrationInput {
+  if (input.corpName !== undefined && (typeof input.corpName !== 'string' || input.corpName.trim().length > 200)) {
+    throw new DirectoryValidationError('corpName must be a string of at most 200 characters')
+  }
+  const corpName = input.corpName === undefined ? current?.corpName ?? null : normalizeOptionalText(input.corpName)
+  if (input.appName !== undefined && (typeof input.appName !== 'string' || input.appName.trim().length > 200)) {
+    throw new DirectoryValidationError('appName must be a string of at most 200 characters')
+  }
+  const appName = input.appName === undefined ? current?.appName ?? null : normalizeOptionalText(input.appName)
   const name = normalizeText(input.name)
   const corpId = normalizeText(input.corpId)
   const appKey = normalizeText(input.appKey)
@@ -2407,6 +2520,8 @@ function normalizeIntegrationInput(
 
   return {
     ...input,
+    corpName,
+    appName,
     name,
     corpId,
     appKey,
@@ -2483,13 +2598,85 @@ export async function listDirectoryIntegrations(orgId = DEFAULT_ORG_ID): Promise
   return result.rows.map(summarizeIntegration)
 }
 
-export async function createDirectoryIntegration(input: DirectoryIntegrationInput): Promise<DirectoryIntegrationSummary> {
+/** Who asked for a write to an integration row. Read only for the audit row of a gated source addition. */
+export interface DirectoryIntegrationWriteOptions {
+  actorId?: string
+}
+
+/** The context of a write to an integration row that does not go through the pull-source gate. */
+const UNGATED_INTEGRATION_WRITE: PullSourceWriteContext = { gated: false, lockedStatus: null, joined: false }
+
+/**
+ * Audit row for a pull source that joined an organisation through the gate (a created active row, or a
+ * row set active). Written after the gate transaction has committed, so a refused or rolled-back write
+ * leaves none. Values-free: the integration id, organisation, provider and operator only.
+ */
+async function emitPullSourceJoinAudit(
+  event: 'create' | 'activate',
+  integration: DirectoryIntegrationSummary,
+  actorId: string | undefined,
+): Promise<void> {
+  try {
+    const { auditLog } = await import('../audit/audit')
+    await auditLog({
+      actorId,
+      actorType: actorId ? 'user' : 'system',
+      action: event === 'create' ? 'directory.integration.pull_source_create' : 'directory.integration.pull_source_activate',
+      resourceType: 'directory-integration',
+      resourceId: integration.id,
+      // The audit writer keeps only a numeric operator id in its own column; `meta.actorId` carries any id.
+      meta: { orgId: integration.orgId, provider: integration.provider, actorId: actorId ?? null },
+    })
+  } catch (error) {
+    // The write is already committed; a failure to load the audit module must not fail the caller.
+    logger.warn(`Failed to write the pull source audit row: ${readErrorMessage(error, 'unknown error')}`, {
+      integrationId: integration.id,
+    })
+  }
+}
+
+export async function createDirectoryIntegration(
+  input: DirectoryIntegrationInput,
+  options: DirectoryIntegrationWriteOptions = {},
+): Promise<DirectoryIntegrationSummary> {
   const normalized = normalizeIntegrationInput(input)
   await assertDirectoryProjectedGovernanceConfigValid({
     memberGroupDefaultRoleIds: normalized.memberGroupDefaultRoleIds,
     memberGroupDefaultNamespaces: normalized.memberGroupDefaultNamespaces,
   })
-  const result = await query<DirectoryIntegrationRow>(
+  // The parameters are computed here, before the statement is handed to the gate: the function the
+  // gate runs is the one statement and nothing else.
+  const insertParams: unknown[] = [
+    DEFAULT_ORG_ID,
+    DEFAULT_PROVIDER,
+    normalized.name,
+    normalized.status,
+    normalized.corpId,
+    JSON.stringify({
+      corpName: normalized.corpName,
+      appName: normalized.appName,
+      appKey: normalized.appKey,
+      appSecret: normalizeStoredSecretValue(normalized.appSecret),
+      workNotificationAgentId: normalized.workNotificationAgentId
+        ? normalizeStoredSecretValue(normalized.workNotificationAgentId)
+        : null,
+      rootDepartmentId: normalized.rootDepartmentId,
+      baseUrl: normalized.baseUrl ?? null,
+      pageSize: normalized.pageSize,
+      admissionMode: normalized.admissionMode,
+      admissionDepartmentIds: normalized.admissionDepartmentIds,
+      excludeDepartmentIds: normalized.excludeDepartmentIds,
+      memberGroupSyncMode: normalized.memberGroupSyncMode,
+      memberGroupDepartmentIds: normalized.memberGroupDepartmentIds,
+      memberGroupDefaultRoleIds: normalized.memberGroupDefaultRoleIds,
+      memberGroupDefaultNamespaces: normalized.memberGroupDefaultNamespaces,
+    }),
+    Boolean(normalized.syncEnabled),
+    normalized.scheduleCron,
+    normalized.scheduleTimezone,
+    normalized.defaultDeprovisionPolicy,
+  ]
+  const insert = (client: PullSourceGateClient) => client.query(
     `INSERT INTO directory_integrations (
        org_id, provider, name, status, corp_id, config, sync_enabled, schedule_cron, schedule_timezone,
        default_deprovision_policy, created_at, updated_at
@@ -2497,39 +2684,25 @@ export async function createDirectoryIntegration(input: DirectoryIntegrationInpu
      VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, NOW(), NOW())
      RETURNING id, org_id, provider, name, status, corp_id, config, sync_enabled, schedule_cron, schedule_timezone,
                default_deprovision_policy, last_sync_at, last_success_at, last_error, created_at, updated_at`,
-    [
-      DEFAULT_ORG_ID,
-      DEFAULT_PROVIDER,
-      normalized.name,
-      normalized.status,
-      normalized.corpId,
-      JSON.stringify({
-        appKey: normalized.appKey,
-        appSecret: normalizeStoredSecretValue(normalized.appSecret),
-        workNotificationAgentId: normalized.workNotificationAgentId
-          ? normalizeStoredSecretValue(normalized.workNotificationAgentId)
-          : null,
-        rootDepartmentId: normalized.rootDepartmentId,
-        baseUrl: normalized.baseUrl ?? null,
-        pageSize: normalized.pageSize,
-        admissionMode: normalized.admissionMode,
-        admissionDepartmentIds: normalized.admissionDepartmentIds,
-        excludeDepartmentIds: normalized.excludeDepartmentIds,
-        memberGroupSyncMode: normalized.memberGroupSyncMode,
-        memberGroupDepartmentIds: normalized.memberGroupDepartmentIds,
-        memberGroupDefaultRoleIds: normalized.memberGroupDefaultRoleIds,
-        memberGroupDefaultNamespaces: normalized.memberGroupDefaultNamespaces,
-      }),
-      Boolean(normalized.syncEnabled),
-      normalized.scheduleCron,
-      normalized.scheduleTimezone,
-      normalized.defaultDeprovisionPolicy,
-    ],
+    insertParams,
+  )
+  // A row created active adds a pull source: it goes through the gate, which runs the statement on the
+  // pool exactly as before while the switch is off. A row created in any other status adds none and stays
+  // the one statement it was.
+  const outcome = await withDirectoryEnterpriseRegistration(DEFAULT_ORG_ID, normalized.corpId, normalized.appKey, () =>
+    normalized.status === 'active'
+      ? runGatedPullSourceWrite(
+        { orgId: DEFAULT_ORG_ID, provider: DEFAULT_PROVIDER, corpId: normalized.corpId, enforce: 'flagged' },
+        insert,
+      )
+      : insert({ query }).then((result) => ({ result, ...UNGATED_INTEGRATION_WRITE }))
   ).catch((error: unknown) => {
     throw uniqueViolationAsConflict(error)
   })
 
-  return summarizeIntegration(result.rows[0])
+  const integration = summarizeIntegration(outcome.result.rows[0] as unknown as DirectoryIntegrationRow)
+  if (outcome.gated && outcome.joined) await emitPullSourceJoinAudit('create', integration, options.actorId)
+  return integration
 }
 
 /**
@@ -2800,13 +2973,32 @@ export class DirectoryConflictError extends Error {
   }
 }
 
+/**
+ * The two sentences with which a synchronization answers a local user it found only inside its
+ * transaction. Such a transaction is rolled back; the run reads its users again and applies once
+ * more, and answers the same sentence when the second transaction finds one too.
+ */
+const DIRECTORY_SYNC_USER_SET_CHANGED_SENTENCES: ReadonlySet<string> = new Set([
+  'Directory sync account binding changed before the user mutex was acquired; retry the run',
+  'Directory sync resolved a local user after the mutex inventory; retry the run',
+])
+
+function isDirectorySyncUserSetChanged(error: unknown): boolean {
+  return error instanceof DirectoryConflictError && DIRECTORY_SYNC_USER_SET_CHANGED_SENTENCES.has(error.message)
+}
+
 export async function updateDirectoryIntegration(
   integrationId: string,
   input: DirectoryIntegrationInput,
+  options: DirectoryIntegrationWriteOptions = {},
 ): Promise<DirectoryIntegrationSummary | null> {
   const current = await getIntegrationRow(integrationId)
   if (!current) return null
 
+  const storedConfig = parseJsonRecord(current.config)
+  if (storedConfig.connectionDisabled === true && normalizeText(input.appKey) !== normalizeText(storedConfig.appKey)) {
+    throw new DirectoryConnectionError('DIRECTORY_CONNECTION_DISABLED', 409)
+  }
   const currentConfig = parseIntegrationConfig(current)
   const normalized = normalizeIntegrationInput(input, currentConfig)
 
@@ -2846,6 +3038,11 @@ export async function updateDirectoryIntegration(
   // otherwise silently wipe them on every integration-form save. The encrypted secret is carried
   // as-is — never decrypted here.
   const rawCurrentConfig = parseJsonRecord(current.config)
+  const identityVerification = normalized.appSecret === currentConfig.appSecret && normalized.baseUrl === currentConfig.baseUrl
+    ? readDirectoryIdentityVerification(rawCurrentConfig.identityVerification, {
+      corpId: normalized.corpId, appKey: normalized.appKey, corpName: normalized.corpName, appName: normalized.appName,
+    })
+    : null
   const carriedApprovalCardLinkSecret = normalizeText(rawCurrentConfig.approvalCardLinkSecret) || null
   const carriedApprovalCardPublicAppUrl = normalizeText(rawCurrentConfig.approvalCardPublicAppUrl) || null
   // Same carry-through, same reason, for the DingTalk todo mirror's operator unionId
@@ -2863,8 +3060,52 @@ export async function updateDirectoryIntegration(
   const scheduleTimezone = input.scheduleTimezone !== undefined
     ? normalizeOptionalText(input.scheduleTimezone)
     : current.schedule_timezone
-  const result = await query<DirectoryIntegrationRow>(
-    `UPDATE directory_integrations
+  const updateParams: unknown[] = [
+    integrationId,
+    normalized.name,
+    normalized.status,
+    normalized.corpId,
+    JSON.stringify({
+      ...(storedConfig.connectionDisabled === true ? {
+        connectionDisabled: true,
+        connectionDisabledAppKey: storedConfig.connectionDisabledAppKey,
+        enterpriseConnectionDisabled: storedConfig.enterpriseConnectionDisabled,
+      } : {}),
+      corpName: normalized.corpName,
+      appName: normalized.appName,
+      identityVerification,
+      appKey: normalized.appKey,
+      appSecret: normalizeStoredSecretValue(normalized.appSecret),
+      workNotificationAgentId: normalized.workNotificationAgentId
+        ? normalizeStoredSecretValue(normalized.workNotificationAgentId)
+        : null,
+      rootDepartmentId: normalized.rootDepartmentId,
+      baseUrl: normalized.baseUrl ?? null,
+      pageSize: normalized.pageSize,
+      admissionMode: normalized.admissionMode,
+      admissionDepartmentIds: normalized.admissionDepartmentIds,
+      excludeDepartmentIds: normalized.excludeDepartmentIds,
+      memberGroupSyncMode: normalized.memberGroupSyncMode,
+      memberGroupDepartmentIds: normalized.memberGroupDepartmentIds,
+      memberGroupDefaultRoleIds: normalized.memberGroupDefaultRoleIds,
+      memberGroupDefaultNamespaces: normalized.memberGroupDefaultNamespaces,
+      approvalCardLinkSecret: carriedApprovalCardLinkSecret,
+      approvalCardPublicAppUrl: carriedApprovalCardPublicAppUrl,
+      todoOperatorUnionId: carriedTodoOperatorUnionId,
+    }),
+    storedConfig.connectionDisabled !== true && Boolean(normalized.syncEnabled),
+    normalized.scheduleCron,
+    scheduleTimezone,
+    normalized.defaultDeprovisionPolicy,
+    current.config === null ? null : JSON.stringify(rawCurrentConfig),
+    current.corp_id,
+  ]
+  // One statement, in two complete texts. Inside a gate transaction it applies only while the row still
+  // carries the status that was read under its lock, the one the gate decided from; that status is the
+  // twelfth parameter. Outside one it is the statement it was.
+  const update = (client: PullSourceGateClient, context: PullSourceWriteContext) => client.query(
+    context.gated
+      ? `UPDATE directory_integrations
      SET name = $2,
          status = $3,
          corp_id = $4,
@@ -2874,43 +3115,111 @@ export async function updateDirectoryIntegration(
          schedule_timezone = $8,
          default_deprovision_policy = $9,
          updated_at = NOW()
-     WHERE id = $1
+     WHERE id = $1 AND config IS NOT DISTINCT FROM $10::jsonb AND corp_id = $11 AND status = $12
+     RETURNING id, org_id, provider, name, status, corp_id, config, sync_enabled, schedule_cron, schedule_timezone,
+               default_deprovision_policy, last_sync_at, last_success_at, last_error, created_at, updated_at`
+      : `UPDATE directory_integrations
+     SET name = $2,
+         status = $3,
+         corp_id = $4,
+         config = $5::jsonb,
+         sync_enabled = $6,
+         schedule_cron = $7,
+         schedule_timezone = $8,
+         default_deprovision_policy = $9,
+         updated_at = NOW()
+     WHERE id = $1 AND config IS NOT DISTINCT FROM $10::jsonb AND corp_id = $11
      RETURNING id, org_id, provider, name, status, corp_id, config, sync_enabled, schedule_cron, schedule_timezone,
                default_deprovision_policy, last_sync_at, last_success_at, last_error, created_at, updated_at`,
-    [
-      integrationId,
-      normalized.name,
-      normalized.status,
-      normalized.corpId,
-      JSON.stringify({
-        appKey: normalized.appKey,
-        appSecret: normalizeStoredSecretValue(normalized.appSecret),
-        workNotificationAgentId: normalized.workNotificationAgentId
-          ? normalizeStoredSecretValue(normalized.workNotificationAgentId)
-          : null,
-        rootDepartmentId: normalized.rootDepartmentId,
-        baseUrl: normalized.baseUrl ?? null,
-        pageSize: normalized.pageSize,
-        admissionMode: normalized.admissionMode,
-        admissionDepartmentIds: normalized.admissionDepartmentIds,
-        excludeDepartmentIds: normalized.excludeDepartmentIds,
-        memberGroupSyncMode: normalized.memberGroupSyncMode,
-        memberGroupDepartmentIds: normalized.memberGroupDepartmentIds,
-        memberGroupDefaultRoleIds: normalized.memberGroupDefaultRoleIds,
-        memberGroupDefaultNamespaces: normalized.memberGroupDefaultNamespaces,
-        approvalCardLinkSecret: carriedApprovalCardLinkSecret,
-        approvalCardPublicAppUrl: carriedApprovalCardPublicAppUrl,
-        todoOperatorUnionId: carriedTodoOperatorUnionId,
-      }),
-      Boolean(normalized.syncEnabled),
-      normalized.scheduleCron,
-      scheduleTimezone,
-      normalized.defaultDeprovisionPolicy,
-    ],
+    context.gated ? [...updateParams, context.lockedStatus] : updateParams,
+  )
+  // A save whose resulting status is active may add a pull source: it goes through the gate, which runs
+  // the statement on the pool exactly as before while the switch is off. Inside the gate the row is locked
+  // first, and whether the save turns a non-active row active is decided from the status read under that
+  // lock, never from the read at the top of this function. A save to any other status adds no source and
+  // stays the one statement it was.
+  const save = () => (
+    normalized.status === 'active'
+      ? runGatedPullSourceWrite(
+        { orgId: current.org_id, provider: current.provider, corpId: normalized.corpId, enforce: 'flagged' },
+        update,
+        {
+          lockRowId: integrationId,
+          joins: (lockedStatus) => lockedStatus !== null && lockedStatus !== 'active',
+        },
+      )
+      : update({ query }, UNGATED_INTEGRATION_WRITE).then((result) => ({ result, ...UNGATED_INTEGRATION_WRITE }))
+  )
+  const outcome = await (normalized.appKey !== currentConfig.appKey
+    ? withDirectoryEnterpriseRegistration(current.org_id, normalized.corpId, normalized.appKey, save)
+    : save()
   ).catch((error: unknown) => {
+    // The gate read the row, under its lock, in another organisation than the one read above: the
+    // configuration changed under this save, the same conflict as a save that matches no row.
+    if (error instanceof PullSourceGateRowMovedError) {
+      throw new DirectoryConflictError('Directory configuration changed; reload before saving')
+    }
     throw uniqueViolationAsConflict(error)
   })
 
+  const row = outcome.result.rows[0] as unknown as DirectoryIntegrationRow | undefined
+  if (!row) throw new DirectoryConflictError('Directory configuration changed; reload before saving')
+  const integration = summarizeIntegration(row)
+  if (outcome.gated && outcome.joined) await emitPullSourceJoinAudit('activate', integration, options.actorId)
+  return integration
+}
+
+/** Metadata-only save: cannot change credentials, schedules, synchronization or access. */
+export async function updateDirectoryIntegrationIdentity(
+  integrationId: string,
+  rawInput: unknown,
+  adminUserId: string,
+): Promise<DirectoryIntegrationSummary | null> {
+  const allowed = new Set(['corpId', 'appKey', 'corpName', 'appName', 'confirm', 'appCorpId', 'appCorpName'])
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)
+    || Object.keys(rawInput).some((key) => !allowed.has(key))) {
+    throw new DirectoryValidationError('Identity metadata contains unsupported fields')
+  }
+  const input = rawInput as Record<string, unknown>
+  if (input.confirm !== undefined && typeof input.confirm !== 'boolean') {
+    throw new DirectoryValidationError('Identity confirmation must be a boolean')
+  }
+  for (const field of ['corpName', 'appName']) {
+    if (typeof input[field] !== 'string' || input[field].trim().length > 200) {
+      throw new DirectoryValidationError('Identity display names must be strings of at most 200 characters')
+    }
+  }
+  const current = await getIntegrationRow(integrationId)
+  if (!current || current.provider !== DEFAULT_PROVIDER) return null
+  const rawConfig = parseJsonRecord(current.config)
+  if (input.corpId !== current.corp_id || input.appKey !== rawConfig.appKey) {
+    throw new DirectoryConflictError('Directory identity changed; reload before confirming')
+  }
+  const binding = {
+    corpId: current.corp_id,
+    appKey: normalizeText(rawConfig.appKey),
+    corpName: normalizeOptionalText(input.corpName),
+    appName: normalizeOptionalText(input.appName),
+  }
+  const identityVerification = input.confirm === true
+    ? readDirectoryIdentityVerification({
+      ...binding, appCorpId: input.appCorpId, appCorpName: input.appCorpName,
+      source: 'admin_console', checkedAt: new Date().toISOString(), checkedBy: adminUserId,
+    }, binding)
+    : readDirectoryIdentityVerification(rawConfig.identityVerification, binding)
+  if (input.confirm === true && !identityVerification) {
+    throw new DirectoryValidationError('Confirm both names and the application owner in the DingTalk administrator console first')
+  }
+  const result = await query<DirectoryIntegrationRow>(
+    `UPDATE directory_integrations
+     SET config = COALESCE(config, '{}'::jsonb) || $2::jsonb, updated_at = NOW()
+     WHERE id = $1 AND config IS NOT DISTINCT FROM $3::jsonb AND corp_id = $4
+     RETURNING id, org_id, provider, name, status, corp_id, config, sync_enabled, schedule_cron, schedule_timezone,
+               default_deprovision_policy, last_sync_at, last_success_at, last_error, created_at, updated_at`,
+    [integrationId, JSON.stringify({ corpName: binding.corpName, appName: binding.appName, identityVerification }),
+      current.config === null ? null : JSON.stringify(rawConfig), current.corp_id],
+  )
+  if (!result.rows[0]) throw new DirectoryConflictError('Directory configuration changed; reload before confirming')
   return summarizeIntegration(result.rows[0])
 }
 
@@ -2926,336 +3235,81 @@ async function resolveDirectoryTestCurrentConfig(input: DirectoryIntegrationTest
   return parseIntegrationConfig(current)
 }
 
-export function buildDirectoryIntegrationTestWarnings(result: {
-  rootDepartmentId: string
-  departmentSampleCount: number
-  rootDepartmentDirectUserCount: number
-  rootDepartmentDirectUserHasMore: boolean
-  rootDepartmentDirectUserCountWithAccessLimit: number
-  rootDepartmentDirectUserHasMoreWithAccessLimit: boolean
-}): string[] {
-  const warnings: string[] = []
-  const hasNoChildDepartments = result.departmentSampleCount === 0
-  const hasSuspiciouslySparseRootMembers =
-    result.rootDepartmentDirectUserCount <= 1 && !result.rootDepartmentDirectUserHasMore
-
-  if (hasNoChildDepartments) {
-    warnings.push(`根部门 ${result.rootDepartmentId} 未返回任何子部门。`)
-  }
-
-  if (hasNoChildDepartments && hasSuspiciouslySparseRootMembers) {
-    warnings.push(
-      `根部门 ${result.rootDepartmentId} 当前仅返回 ${result.rootDepartmentDirectUserCount} 个直属成员；如果钉钉企业通讯录里实际成员更多，通常是应用通讯录接口范围未覆盖，或根部门 ID 配置不正确。`,
-    )
-  }
-
-  if (
-    hasNoChildDepartments
-    && hasSuspiciouslySparseRootMembers
-    && result.rootDepartmentDirectUserCountWithAccessLimit === result.rootDepartmentDirectUserCount
-    && result.rootDepartmentDirectUserHasMoreWithAccessLimit === result.rootDepartmentDirectUserHasMore
-  ) {
-    warnings.push('开启“包含访问受限成员”后返回结果没有变化，说明当前问题不是受限成员过滤导致的。')
-  }
-
-  return warnings
-}
-
-export function buildDirectoryIntegrationDiagnosticSummary(result: {
-  departmentSampleCount: number
-  rootDepartmentDirectUserCount: number
-  rootDepartmentDirectUserHasMore: boolean
-}): DirectoryIntegrationDiagnosticSummary {
-  const hasNoChildDepartments = result.departmentSampleCount === 0
-  const hasSuspiciouslySparseRootMembers =
-    result.rootDepartmentDirectUserCount <= 1 && !result.rootDepartmentDirectUserHasMore
-
-  if (hasNoChildDepartments && hasSuspiciouslySparseRootMembers) {
-    return {
-      code: 'scope_or_root_misconfigured',
-      title: '通讯录范围或根部门疑似配置不当',
-      nextAction: '请检查应用「通讯录管理」权限范围是否覆盖全员，并确认根部门 ID 是否正确。',
-    }
-  }
-
-  if (hasNoChildDepartments) {
-    return {
-      code: 'no_child_departments',
-      title: '根部门未返回子部门',
-      nextAction: '如企业通讯录确有部门层级，请检查应用通讯录可见范围配置。',
-    }
-  }
-
-  return {
-    code: 'healthy',
-    title: '通讯录连通正常',
-    nextAction: '通讯录范围正常，可执行目录同步。',
-  }
-}
-
-export type DirectoryRootDepartmentDiagnosticSample = {
-  rootDepartmentChildCount: number
-  rootDepartmentDirectUserCount: number
-  rootDepartmentDirectUserHasMore: boolean
-  rootDepartmentDirectUserCountWithAccessLimit: number
-  rootDepartmentDirectUserHasMoreWithAccessLimit: boolean
-  sampledRootDepartmentUsers: Array<{ userId: string; name: string }>
-  sampledRootDepartmentUsersWithAccessLimit: Array<{ userId: string; name: string }>
-  summary: DirectoryIntegrationDiagnosticSummary
-  warnings: string[]
-}
-
-export async function sampleRootDepartmentDiagnostics(
-  config: DirectoryIntegrationConfig,
-): Promise<DirectoryRootDepartmentDiagnosticSample> {
-  const accessToken = await fetchDingTalkAppAccessToken({
-    appKey: config.appKey,
-    appSecret: config.appSecret,
-    baseUrl: config.baseUrl,
-  })
-  const departments = await listDingTalkDepartments(accessToken, config.rootDepartmentId, {
-    baseUrl: config.baseUrl,
-  })
-  const rootUsers = await listDingTalkDepartmentUsers(
-    accessToken,
-    config.rootDepartmentId,
-    0,
-    Math.min(config.pageSize ?? DEFAULT_PAGE_SIZE, 100),
-    { baseUrl: config.baseUrl },
-  )
-  const rootUsersWithAccessLimit = await listDingTalkDepartmentUsers(
-    accessToken,
-    config.rootDepartmentId,
-    0,
-    Math.min(config.pageSize ?? DEFAULT_PAGE_SIZE, 100),
-    { baseUrl: config.baseUrl, containAccessLimit: true },
-  )
-
-  const rootDepartmentChildCount = departments.length
-  const rootDepartmentDirectUserCount = rootUsers.users.length
-  const rootDepartmentDirectUserHasMore = rootUsers.hasMore
-  const rootDepartmentDirectUserCountWithAccessLimit = rootUsersWithAccessLimit.users.length
-  const rootDepartmentDirectUserHasMoreWithAccessLimit = rootUsersWithAccessLimit.hasMore
-
-  const warnings = buildDirectoryIntegrationTestWarnings({
-    rootDepartmentId: config.rootDepartmentId,
-    departmentSampleCount: rootDepartmentChildCount,
-    rootDepartmentDirectUserCount,
-    rootDepartmentDirectUserHasMore,
-    rootDepartmentDirectUserCountWithAccessLimit,
-    rootDepartmentDirectUserHasMoreWithAccessLimit,
-  })
-  const summary = buildDirectoryIntegrationDiagnosticSummary({
-    departmentSampleCount: rootDepartmentChildCount,
-    rootDepartmentDirectUserCount,
-    rootDepartmentDirectUserHasMore,
-  })
-
-  return {
-    rootDepartmentChildCount,
-    rootDepartmentDirectUserCount,
-    rootDepartmentDirectUserHasMore,
-    rootDepartmentDirectUserCountWithAccessLimit,
-    rootDepartmentDirectUserHasMoreWithAccessLimit,
-    sampledRootDepartmentUsers: rootUsers.users.slice(0, 10).map((user) => ({ userId: user.userId, name: user.name })),
-    sampledRootDepartmentUsersWithAccessLimit: rootUsersWithAccessLimit.users
-      .slice(0, 10)
-      .map((user) => ({ userId: user.userId, name: user.name })),
-    summary,
-    warnings,
-  }
-}
-
 export async function testDirectoryIntegration(input: DirectoryIntegrationTestInput): Promise<DirectoryIntegrationTestResult> {
+  if (input.integrationId) await assertDirectoryConnectionEnabled(input.integrationId)
   const current = await resolveDirectoryTestCurrentConfig(input)
   const normalized = normalizeIntegrationInput(input, current)
-  const accessToken = await fetchDingTalkAppAccessToken({
-    appKey: normalized.appKey,
-    appSecret: normalized.appSecret,
-    baseUrl: normalized.baseUrl ?? undefined,
-  })
-
-  const departments = await listDingTalkDepartments(
-    accessToken,
-    normalized.rootDepartmentId,
-    { baseUrl: normalized.baseUrl ?? undefined },
-  )
-  const firstDepartmentId = departments[0]?.id ?? normalized.rootDepartmentId
-  const { users } = await listDingTalkDepartmentUsers(
-    accessToken,
-    firstDepartmentId,
-    0,
-    Math.min(normalized.pageSize ?? DEFAULT_PAGE_SIZE, 5),
-    { baseUrl: normalized.baseUrl ?? undefined },
-  )
-  const rootUsers = await listDingTalkDepartmentUsers(
-    accessToken,
-    normalized.rootDepartmentId,
-    0,
-    Math.min(normalized.pageSize ?? DEFAULT_PAGE_SIZE, 100),
-    { baseUrl: normalized.baseUrl ?? undefined },
-  )
-  const rootUsersWithAccessLimit = await listDingTalkDepartmentUsers(
-    accessToken,
-    normalized.rootDepartmentId,
-    0,
-    Math.min(normalized.pageSize ?? DEFAULT_PAGE_SIZE, 100),
-    {
-      baseUrl: normalized.baseUrl ?? undefined,
-      containAccessLimit: true,
-    },
-  )
-
-  const diagnostics = {
-    rootDepartmentChildCount: departments.length,
-    rootDepartmentDirectUserCount: rootUsers.users.length,
-    rootDepartmentDirectUserHasMore: rootUsers.hasMore,
-    rootDepartmentDirectUserCountWithAccessLimit: rootUsersWithAccessLimit.users.length,
-    rootDepartmentDirectUserHasMoreWithAccessLimit: rootUsersWithAccessLimit.hasMore,
-    sampledRootDepartmentUsers: rootUsers.users.slice(0, 10).map((user) => ({ userId: user.userId, name: user.name })),
-    sampledRootDepartmentUsersWithAccessLimit: rootUsersWithAccessLimit.users.slice(0, 10).map((user) => ({ userId: user.userId, name: user.name })),
+  const adapter = resolveDirectoryAdapter(DIRECTORY_TEST_PROVIDER)
+  if (!adapter.probeConnection) {
+    throw new DirectoryValidationError('Directory provider does not support connection tests')
   }
+  const probe = await adapter.probeConnection(normalized)
 
   return {
     corpId: normalized.corpId,
     rootDepartmentId: normalized.rootDepartmentId,
     appKey: normalized.appKey,
-    departmentSampleCount: departments.length,
-    sampledDepartments: departments.slice(0, 5).map((department) => ({ id: department.id, name: department.name })),
-    userSampleCount: users.length,
-    sampledUsers: users.slice(0, 5).map((user) => ({ userId: user.userId, name: user.name })),
-    diagnostics,
-    summary: buildDirectoryIntegrationDiagnosticSummary({
-      departmentSampleCount: departments.length,
-      rootDepartmentDirectUserCount: diagnostics.rootDepartmentDirectUserCount,
-      rootDepartmentDirectUserHasMore: diagnostics.rootDepartmentDirectUserHasMore,
-    }),
-    warnings: buildDirectoryIntegrationTestWarnings({
-      rootDepartmentId: normalized.rootDepartmentId,
-      departmentSampleCount: departments.length,
-      rootDepartmentDirectUserCount: diagnostics.rootDepartmentDirectUserCount,
-      rootDepartmentDirectUserHasMore: diagnostics.rootDepartmentDirectUserHasMore,
-      rootDepartmentDirectUserCountWithAccessLimit: diagnostics.rootDepartmentDirectUserCountWithAccessLimit,
-      rootDepartmentDirectUserHasMoreWithAccessLimit: diagnostics.rootDepartmentDirectUserHasMoreWithAccessLimit,
-    }),
+    ...probe,
   }
 }
 
-export async function fetchAllDepartments(
-  config: DirectoryIntegrationConfig,
-  integrationName: string,
-  // §7.7 telemetry: increment per external directory-pull call so the N+1 is ops-visible on
-  // the run record. Optional — the preview path (no run row) omits it.
-  apiCalls?: DirectorySyncApiCallCounters,
-): Promise<Map<string, DingTalkDepartment>> {
-  const accessToken = await fetchDingTalkAppAccessToken({
-    appKey: config.appKey,
-    appSecret: config.appSecret,
-    baseUrl: config.baseUrl,
-  })
-  const departments = new Map<string, DingTalkDepartment>()
-  departments.set(config.rootDepartmentId, {
-    id: config.rootDepartmentId,
-    parentId: null,
-    name: integrationName,
-    order: 0,
-    source: { syntheticRoot: true },
-  })
+/**
+ * §7.7 sync-performance telemetry: transport retries observed during THIS run's directory
+ * pull, bucketed by the transport's failure reason so an operator can tell provider flow
+ * control (HTTP-200 envelope errcode 90018 family) from HTTP 429 and from network failures.
+ * Counts RETRIES (attempts the transport decided to repeat), not failures: the exhausted final
+ * attempt of a call is not an event. The counters reach the run record only on the completion
+ * write — a failed run carries no stats at all, and where the pull tolerates an exhausted call
+ * (department detail enrichment) the run completes with no trace of that exhaustion here.
+ */
+export interface DirectoryPullRetryCounters {
+  total: number
+  flowControl: number
+  http429: number
+  network: number
+  /** Every other retryable reason (transient 5xx, malformed 2xx body). `total` is the sum of all four. */
+  other: number
+}
 
-  const queue = [config.rootDepartmentId]
-  while (queue.length > 0) {
-    const current = queue.shift()
-    if (!current) continue
-    if (apiCalls) apiCalls.departmentListCalls += 1
-    const children = await listDingTalkDepartments(accessToken, current, { baseUrl: config.baseUrl })
-    for (const child of children) {
-      const existing = departments.get(child.id)
-      departments.set(child.id, existing ? { ...existing, ...child } : child)
-      if (!existing) queue.push(child.id)
-    }
+export function createDirectoryPullRetryCounters(): DirectoryPullRetryCounters {
+  return { total: 0, flowControl: 0, http429: 0, network: 0, other: 0 }
+}
+
+/** Bucket one transport retry event by its `reason` (the string the transport's warn line carries). */
+export function recordDirectoryPullRetry(
+  counters: DirectoryPullRetryCounters,
+  event: { reason: string },
+): void {
+  counters.total += 1
+  if (event.reason.startsWith('flow_control_errcode_')) {
+    counters.flowControl += 1
+  } else if (event.reason === 'http_429') {
+    counters.http429 += 1
+  } else if (event.reason === 'network_error') {
+    counters.network += 1
+  } else {
+    counters.other += 1
   }
-
-  // dept-head plumbing: enrich each department with its manager user ids from the
-  // department-detail API (listsub does not return them). Best-effort + sequential
-  // (concurrency=1; explicit min-interval throttle deferred — no real rate limiter
-  // yet): a per-dept failure leaves managerUserIds undefined so the upsert carries
-  // the prior dept_manager_userid_list forward instead of wiping it.
-  await enrichDepartmentsWithManagers(
-    departments.values(),
-    (deptId) => {
-      if (apiCalls) apiCalls.departmentDetailCalls += 1
-      return getDingTalkDepartmentDetail(accessToken, deptId, { baseUrl: config.baseUrl })
-    },
-    (deptId, error) =>
-      logger.warn(
-        `dept-head: department/get failed for dept ${deptId} (integration ${integrationName}); carrying prior forward: ${readErrorMessage(error, 'unknown error')}`,
-      ),
-  )
-
-  return departments
 }
 
-function mergeDepartmentIds(primary: string[], secondary: string[]): string[] {
-  return Array.from(new Set([...primary, ...secondary].filter(Boolean)))
-}
-
-export async function fetchAllUsers(
-  config: DirectoryIntegrationConfig,
-  departmentMap: Map<string, DingTalkDepartment>,
-  // §7.7 telemetry: `userDetailCalls` is THE N+1 metric — one `user/get` per unique user.
-  // Optional — the preview path (no run row) omits it.
-  apiCalls?: DirectorySyncApiCallCounters,
-): Promise<Map<string, DingTalkDirectoryUser>> {
-  const accessToken = await fetchDingTalkAppAccessToken({
-    appKey: config.appKey,
-    appSecret: config.appSecret,
-    baseUrl: config.baseUrl,
-  })
-  const users = new Map<string, DingTalkDirectoryUser>()
-  const pageSize = config.pageSize ?? DEFAULT_PAGE_SIZE
-
-  for (const departmentId of departmentMap.keys()) {
-    let cursor = 0
-    let hasMore = true
-    while (hasMore) {
-      if (apiCalls) apiCalls.userListPageCalls += 1
-      const response = await listDingTalkDepartmentUsers(
-        accessToken,
-        departmentId,
-        cursor,
-        pageSize,
-        { baseUrl: config.baseUrl },
-      )
-      for (const summary of response.users) {
-        const existing = users.get(summary.userId)
-        if (!existing) {
-          // The N+1: a per-user detail fetch, issued once per UNIQUE user (this branch only
-          // runs on first sight — a user in two departments is fetched once).
-          if (apiCalls) apiCalls.userDetailCalls += 1
-          const detail = await getDingTalkUserDetail(accessToken, summary.userId, { baseUrl: config.baseUrl })
-          users.set(summary.userId, {
-            ...detail,
-            departmentIds: mergeDepartmentIds(detail.departmentIds, summary.departmentIds),
-          })
-          continue
-        }
-        users.set(summary.userId, {
-          ...existing,
-          departmentIds: mergeDepartmentIds(existing.departmentIds, summary.departmentIds),
-        })
-      }
-      if (!response.hasMore || response.nextCursor === null) {
-        hasMore = false
-      } else {
-        cursor = response.nextCursor
-      }
-    }
+/** The stats-JSONB projection of the retry counters; `external*` prefix matches the call counters. */
+export function summarizeDirectoryPullRetries(counters: DirectoryPullRetryCounters): {
+  externalPullRetryCount: number
+  externalPullRetryFlowControlCount: number
+  externalPullRetryHttp429Count: number
+  externalPullRetryNetworkCount: number
+  externalPullRetryOtherCount: number
+} {
+  return {
+    externalPullRetryCount: counters.total,
+    externalPullRetryFlowControlCount: counters.flowControl,
+    externalPullRetryHttp429Count: counters.http429,
+    externalPullRetryNetworkCount: counters.network,
+    externalPullRetryOtherCount: counters.other,
   }
-
-  return users
 }
 
-function buildDepartmentPathMap(departments: Map<string, DingTalkDepartment>): Map<string, string> {
+function buildDepartmentPathMap(departments: Map<string, DirectoryDepartmentRecord>): Map<string, string> {
   const cache = new Map<string, string>()
 
   const walk = (departmentId: string): string => {
@@ -3420,17 +3474,30 @@ export function buildUniqueLocalUserMatchMap(
   return { uniqueMap, ambiguousKeys }
 }
 
-async function lockDirectorySyncAccessGraphUsers(
+/**
+ * Every local user one synchronization of this integration may lock or write: the users linked to
+ * its accounts, the users its fetched members and its stored accounts match by identity, email or
+ * mobile. Read before the transaction, to be declared as its first lock, and again inside it.
+ */
+async function readDirectorySyncUserInventory(
   client: AccessGraphTransactionClient,
   options: {
     integrationId: string
-    users: DingTalkDirectoryUser[]
+    provider: string
+    users: DirectoryMemberRecord[]
+    /**
+     * D21 (Y5a): the projected member-group markers this run can write
+     * (`buildDirectoryProjectedMemberGroupMarkers` over the configured departments this run
+     * fetched — the plans' marker set exactly). Their current members join the inventory, so
+     * every version row the run's projection can take is in the ONE sorted bump below.
+     */
+    projectedGroupMarkers: string[]
   },
-): Promise<{
-  lockedUserIds: Set<string>
-  openRehireAccountIds: Set<string>
-  priorAccessByExternalUserId: Map<string, DirectorySyncPriorAccessRow>
-}> {
+): Promise<string[]> {
+  // A missing provider would bind NULL to the identity arm below and silently match nothing.
+  if (!normalizeText(options.provider)) {
+    throw new Error('lockDirectorySyncAccessGraphUsers requires a provider')
+  }
   const externalKeys = Array.from(new Set(
     options.users
       .map((user) => normalizeText(user.unionId || user.openId || user.userId))
@@ -3506,21 +3573,60 @@ async function lockDirectorySyncAccessGraphUsers(
                AND db_user.mobile IS NOT NULL
                AND regexp_replace(db_user.mobile, '\\s+', '', 'g') = regexp_replace(db_match.mobile, '\\s+', '', 'g')
              )
+         UNION ALL
+         -- D21 (Y5a, refute [1]): the CURRENT members of the run's projected member groups. The
+         -- projection removes a member the payload no longer places there and bumps that subject's
+         -- version row first; a member outside every arm above (any user an administrator added
+         -- to the group) was then a SECOND version-row statement in this transaction, after the
+         -- inventory's. Against #6924's exception writers and #6934's activation route (one sorted
+         -- statement over actor + target) that closed a 40P01 cycle on real PG14. With this arm
+         -- the inventory's one sorted statement holds every row the projection can take; a member
+         -- who joins after this read is refused fail-closed by the projection, not bumped late.
+         SELECT projected_member.user_id
+           FROM platform_member_group_members projected_member
+           JOIN platform_member_groups projected_group
+             ON projected_group.id = projected_member.group_id
+          WHERE projected_group.description = ANY($8::text[])
        ) candidate
       WHERE candidate.local_user_id IS NOT NULL`,
     [
       options.integrationId,
-      DEFAULT_PROVIDER,
+      options.provider,
       externalKeys,
       unionIds,
       openIds,
       emails,
       mobiles,
+      options.projectedGroupMarkers,
     ],
   )
   const candidateUserIds = candidates.rows
     .map((row) => normalizeText(row.local_user_id))
     .filter(Boolean)
+  return candidateUserIds
+}
+
+async function lockDirectorySyncAccessGraphUsers(
+  client: AccessGraphTransactionClient,
+  options: {
+    integrationId: string
+    provider: string
+    users: DirectoryMemberRecord[]
+    /** The same markers the inventory reads: see `readDirectorySyncUserInventory`. */
+    projectedGroupMarkers: string[]
+  },
+): Promise<{
+  lockedUserIds: Set<string>
+  /** The locked `users` rows themselves (post-lock state) — the membership gate reads these. */
+  lockedUsers: Map<string, LockedAccessGraphUser>
+  openRehireAccountIds: Set<string>
+  priorAccessByExternalUserId: Map<string, DirectorySyncPriorAccessRow>
+}> {
+  // A missing provider would bind NULL to the identity arm below and silently match nothing.
+  if (!normalizeText(options.provider)) {
+    throw new Error('lockDirectorySyncAccessGraphUsers requires a provider')
+  }
+  const candidateUserIds = await readDirectorySyncUserInventory(client, options)
   const lockedUsers = await lockUsersForAccessGraphWrite(client, candidateUserIds)
 
   const recheckedPrior = await client.query(
@@ -3562,6 +3668,7 @@ async function lockDirectorySyncAccessGraphUsers(
 
   return {
     lockedUserIds: new Set(lockedUsers.keys()),
+    lockedUsers,
     openRehireAccountIds: new Set(
       openRehireEvidence.rows
         .map((row) => normalizeText(row.account_id))
@@ -3573,10 +3680,15 @@ async function lockDirectorySyncAccessGraphUsers(
 
 async function loadMatchMaps(
   accounts: DirectoryAccountRow[],
+  provider: string,
   identityClient?: {
     query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>
   },
 ) {
+  // `WHERE provider = $1` with a NULL parameter matches nothing, so an empty provider must fail loudly.
+  if (!normalizeText(provider)) {
+    throw new Error('loadMatchMaps requires a provider')
+  }
   const externalKeys = Array.from(new Set(accounts.map((account) => account.external_key).filter(Boolean)))
   const unionIds = Array.from(new Set(
     accounts
@@ -3610,7 +3722,7 @@ async function loadMatchMaps(
              OR provider_union_id = ANY($3::text[])
              OR provider_open_id = ANY($4::text[])
            )`,
-        [DEFAULT_PROVIDER, externalKeys, unionIds, openIds],
+        [provider, externalKeys, unionIds, openIds],
       )
       : query<ExternalIdentityRow>(
         `SELECT external_key, provider_union_id, provider_open_id, corp_id, local_user_id
@@ -3621,7 +3733,7 @@ async function loadMatchMaps(
              OR provider_union_id = ANY($3::text[])
              OR provider_open_id = ANY($4::text[])
            )`,
-        [DEFAULT_PROVIDER, externalKeys, unionIds, openIds],
+        [provider, externalKeys, unionIds, openIds],
       )
     : Promise.resolve({ rows: [] })
 
@@ -3825,6 +3937,18 @@ async function assertDirectorySyncNotFrozenByTransfer(
 ): Promise<void> {
   // Pool `query` is a bare function; transaction clients are `{ query }`. Normalize once.
   const q: FreezeCheckClient = client ?? { query: (sql, params) => query(sql, params) }
+  const handoverTable = await q.query<{ reg: string | null }>(
+    `SELECT to_regclass('directory_handovers')::text AS reg`,
+  )
+  if (handoverTable.rows[0]?.reg) {
+    const handover = await q.query<{ id: string }>(
+      `SELECT id FROM directory_handovers WHERE
+        (source_integration_id=$1 AND state IN ('applied','finalized'))
+        OR (target_integration_id=$1 AND state='applied') LIMIT 1`,
+      [integrationId],
+    )
+    if (handover.rows.length) throw new DirectorySyncFrozenByTransferError(handover.rows[0].id)
+  }
   const tableProbe = await q.query<{ reg: string | null }>(
     `SELECT to_regclass('provider_org_transfers')::text AS reg`,
   )
@@ -3885,6 +4009,7 @@ const DIRECTORY_FAILURE_FIXED_SENTENCES: readonly FixedSentenceErrorClass[] = [
   DirectoryConflictError,
   DirectoryTenantChangeBlockedError,
   DirectorySyncLeaseLostError,
+  DirectoryUserPaginationError,
   RecoveryConflictError,
   LoginNameRuleError,
   PasswordPolicyError,
@@ -4046,7 +4171,9 @@ export async function syncDirectoryIntegration(
   // stale-run reclaim, run-lease claim, apply-txn lock, under-lock recheck, and every write.
   const integrationId = integration.id
 
+  if (integration.provider === 'dingtalk') await assertDirectoryConnectionEnabled(integrationId)
   const config = parseIntegrationConfig(integration)
+  const adapter = resolveDirectoryAdapter(integration.provider)
   const directoryDeprovisionEnabled = isDirectoryDeprovisionEnabled()
   let directoryApplyCommitted = false
   // T2 (§12.2): cheap freeze gate BEFORE the lease claim — a freeze already active at entry
@@ -4098,20 +4225,41 @@ export async function syncDirectoryIntegration(
   // §7.7 telemetry: one counter set per run, incremented at each external directory-pull call
   // site (departments + users) so the N+1 detail fan-out is measurable on the run record.
   const apiCallCounters = createDirectorySyncApiCallCounters()
+  // §7.7 per-phase timing + retry telemetry (additive stats keys; see the stats block below).
+  // The pull wall-clock is the two provider pulls only — the local DB read between them and the
+  // manual diagnostic sample are excluded, matching what `externalDirectoryPullCalls` covers.
+  // The transport retry observer is scoped to the same two calls (token refreshes inside them
+  // are observed too, although the call counters exclude the token fetch).
+  const pullRetryCounters = createDirectoryPullRetryCounters()
+  const observePullRetry = (event: { reason: string }) => recordDirectoryPullRetry(pullRetryCounters, event)
+  let fetchDurationMs = 0
 
   try {
-    const departments = await fetchAllDepartments(config, integration.name, apiCallCounters)
+    // A run declares every local user it may touch; how many one run may declare is configured
+    // where the process is assembled. Without it the run does not start.
+    const userKeyCapacity = requireUserAccessBatchCapacity('directory-sync')
+    const fetchDepartmentsStartedAtMs = Date.now()
+    const departments = await adapter.observeRetries(
+      observePullRetry,
+      () => adapter.fetchDepartments(config, integration.name, { apiCalls: apiCallCounters }),
+    )
+    fetchDurationMs += Date.now() - fetchDepartmentsStartedAtMs
     const departmentPathMap = buildDepartmentPathMap(departments)
     // dept-head plumbing: capture last-known-good dept_manager_userid_list BEFORE the
     // whole-column upsert (raw = EXCLUDED.raw) overwrites raw, so a failed department/get
     // (managerUserIds left undefined) carries the prior value forward instead of wiping it.
     const priorDeptManagers = await capturePriorDeptManagers(integrationId, query)
-    const users = await fetchAllUsers(config, departments, apiCallCounters)
+    const fetchUsersStartedAtMs = Date.now()
+    const users = await adapter.observeRetries(
+      observePullRetry,
+      () => adapter.fetchMembers(config, departments, { apiCalls: apiCallCounters }),
+    )
+    fetchDurationMs += Date.now() - fetchUsersStartedAtMs
 
     let directoryDiagnosticStats: JsonRecord = {}
-    if (triggerSource === 'manual') {
+    if (triggerSource === 'manual' && adapter.sampleDiagnostics) {
       try {
-        const diagnosticSample = await sampleRootDepartmentDiagnostics(config)
+        const diagnosticSample = await adapter.sampleDiagnostics(config)
         directoryDiagnosticStats = {
           rootDepartmentChildCount: diagnosticSample.rootDepartmentChildCount,
           rootDepartmentDirectUserCount: diagnosticSample.rootDepartmentDirectUserCount,
@@ -4142,7 +4290,40 @@ export async function syncDirectoryIntegration(
     // authority tables. A marker 40001 (recovery lease held) re-raises as the named retryable
     // RecoveryConflictError; every other error, DirectorySyncLeaseLostError included,
     // rethrows unchanged.
-    await translateRecoveryConflict(() => transaction(async (client) => {
+    //
+    // The local users of the run are read before the transaction, held against the capacity limit,
+    // and declared by the transaction as its first lock. A transaction that meets a user it did
+    // not declare is rolled back, and the run is planned and applied once more.
+    // The users declared are
+    // the users of the inventory the transaction reads again under its locks, and that inventory
+    // holds the current members of the member groups this run can project. So the read before the
+    // transaction names the same groups, by the same expression the transaction uses below.
+    const projectedGroupMarkersOfRun = (): string[] => buildDirectoryProjectedMemberGroupMarkers({
+      integrationId,
+      memberGroupSyncMode: config.memberGroupSyncMode,
+      memberGroupDepartmentIds: config.memberGroupDepartmentIds.filter((id) => departments.has(normalizeText(id))),
+    })
+    await applyWithDeclaredUsers({
+      batch: 'directory-sync',
+      capacity: userKeyCapacity,
+      plan: () => readDirectorySyncUserInventory({ query }, { integrationId, provider: integration.provider, users: Array.from(users.values()), projectedGroupMarkers: projectedGroupMarkersOfRun() }),
+      changed: isDirectorySyncUserSetChanged,
+      unstable: (error) => (isDirectorySyncUserSetChanged(error)
+        ? (error as Error)
+        : new DirectoryConflictError('Directory sync local users changed while the run was applied; retry the run')),
+    }, (declaredUserIds) => translateRecoveryConflict(() => transaction(async (client) => {
+      // Every attempt starts from nothing: what a transaction that was rolled back collected for
+      // the work after commit is dropped.
+      autoAdmissionInvites.length = 0
+      autoAdmissionOnboardingPackets.length = 0
+      governedUserIds.clear()
+      deprovisionOutcome = null
+      approvalDepartureManagerContexts = new Map<string, ApprovalDepartureManagerContext>()
+      // §7.7 per-phase timing: apply-transaction wall-clock anchor and the bcrypt time spent
+      // inside it (accumulated at the admission hash site below). Not statements — the
+      // isolation pin below is still the transaction's first statement.
+      const applyTransactionStartedAtMs = Date.now()
+      let bcryptMsInTransaction = 0
       // T2 lock-correctness P2 (PB4-3 idiom — see local-directory-org.ts's reparent guard): the
       // pool wrapper issues a bare BEGIN, so on a deployment where default_transaction_isolation
       // is 'repeatable read' this transaction's snapshot would be taken by the
@@ -4153,18 +4334,51 @@ export async function syncDirectoryIntegration(
       // snapshot. Under the production RC default this is a no-op; its mechanism is proven in
       // directory-source-freeze-lock-correctness.db.test.ts (RR-default pool harness).
       await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      // The local users of the run, declared as a complete set: the first lock of the transaction,
+      // ahead of the source freeze lock.
+      await declareUsersForAccessGraphWrite(client, declaredUserIds, { complete: true })
       // T2 P1: shared source freeze lock is the first REAL operation of the local-apply
-      // transaction (nothing but the isolation pin above may precede it).
+      // transaction (nothing but the isolation pin and the declaration above may precede it).
       // Transfer create / freeze=true refreeze take the same key before writing freeze state.
       // Re-check under the lock before ANY directory upsert, absence sweep, membership rewrite,
       // identity/link write, local-user admission, group projection, deprovision, integration
       // completion write, or run completion write. Bypass/remove either the lock or the recheck
       // → the two-connection create/refreeze-vs-sync barrier suite reds.
       await acquireSourceSyncFreezeLock(client, integrationId)
+      if (integration.provider === 'dingtalk') await assertDirectoryConnectionEnabled(integrationId, client)
       await assertDirectorySyncNotFrozenByTransfer(integrationId, client as FreezeCheckClient)
+      // D21 (Y5a): only a configured department this run fetched gets a plan (the plans skip the
+      // rest), so the inventory reads exactly the markers the projection can write. A configured
+      // department missing from this payload adds no member to the inventory and no version row.
+      const projectedGroupMarkers = buildDirectoryProjectedMemberGroupMarkers({
+        integrationId,
+        memberGroupSyncMode: config.memberGroupSyncMode,
+        memberGroupDepartmentIds: config.memberGroupDepartmentIds.filter((id) => departments.has(normalizeText(id))),
+      })
+      // D21 (Y5a), the subject-layer writer rule of authz-version-protocol.ts: locks outside the
+      // holder's set come BEFORE the version rows. The projection's governance INSERTs
+      // (member, default role) rows. On a schema that still carries the legacy 033 FK
+      // user_roles.role_id -> roles(id), that INSERT takes FOR KEY SHARE on the role row after the
+      // inventory's bump. A role delete holds the same row FOR UPDATE and then bumps the role's
+      // members, one of whom the inventory holds, and the two transactions deadlock (40P01).
+      // Taking the default roles' rows here, sorted, in one statement, makes one side wait for the
+      // other before either holds a version row the other wants. A role delete or PUT of a default
+      // role therefore waits for the run (or the run for it). No statement when nothing is
+      // projected or no default role is configured.
+      const projectedDefaultRoleIds = projectedGroupMarkers.length > 0
+        ? normalizeMemberGroupDefaultRoleIds(config.memberGroupDefaultRoleIds)
+        : []
+      if (projectedDefaultRoleIds.length > 0) {
+        await client.query(
+          'SELECT id FROM roles WHERE id = ANY($1::text[]) ORDER BY id FOR KEY SHARE',
+          [projectedDefaultRoleIds],
+        )
+      }
       const syncAccess = await lockDirectorySyncAccessGraphUsers(client, {
         integrationId,
+        provider: integration.provider,
         users: Array.from(users.values()),
+        projectedGroupMarkers,
       })
       const priorAccessByAccountId = new Map(
         Array.from(syncAccess.priorAccessByExternalUserId.values())
@@ -4173,6 +4387,12 @@ export async function syncDirectoryIntegration(
       const changedAccessGraphUserIds = new Set<string>()
       const alreadySupersededUserIds = new Set<string>()
       const newlyAdmittedUserIds = new Set<string>()
+      // Local-account snapshot of each user created in THIS transaction: those rows were not
+      // part of the mutex inventory, so the membership gate reads the creation result instead.
+      const newlyAdmittedUserSnapshots = new Map<string, DirectorySyncLocalAccountSnapshot>()
+      // Membership confirmations the local-account gate declined this run (existing users that
+      // fail the shared authentication gate, and users created in pending-activation mode).
+      let membershipWritesSkippedLocalAccountGateCount = 0
 
       // R5: created-vs-updated split for the run summary. `departmentsSynced`/`accountsSynced`
       // conflate "0 new" and "500 new"; the discriminator is `(xmax = 0)` on the upserted row —
@@ -4202,7 +4422,7 @@ export async function syncDirectoryIntegration(
            RETURNING (xmax = 0) AS created`,
           [
             integrationId,
-            DEFAULT_PROVIDER,
+            integration.provider,
             department.id,
             department.parentId,
             department.name,
@@ -4224,13 +4444,28 @@ export async function syncDirectoryIntegration(
       let accountsCreatedCount = 0
       let accountsUpdatedCount = 0
       const userList = Array.from(users.values())
+      const otherOwners = await findOtherDirectoryAccountOwners(client, integration,
+        userList.map((user) => normalizeText(user.unionId || user.openId || user.userId)), true)
+      const blockedUserIds = new Set<string>()
+      let ownershipRetainedCount = 0
       for (const user of userList) {
         const externalKey = normalizeText(user.unionId || user.openId || user.userId)
+        const owner = otherOwners.get(externalKey)
+        if (owner !== undefined) {
+          blockedUserIds.add(user.userId)
+          if (owner) {
+            const retained = await recordDirectoryAccountOwnerConflict(client, {
+              targetIntegrationId: integrationId, runId, ...owner, externalKey,
+            })
+            if (retained) ownershipRetainedCount += 1
+          }
+          continue
+        }
         const accountUpsert = await client.query(
           DIRECTORY_ACCOUNT_UPSERT_SQL,
           [
             integrationId,
-            DEFAULT_PROVIDER,
+            integration.provider,
             integration.corp_id,
             user.userId,
             normalizeOptionalText(user.unionId),
@@ -4286,8 +4521,9 @@ export async function syncDirectoryIntegration(
         `UPDATE directory_accounts
          SET is_active = false, updated_at = NOW()
          WHERE integration_id = $1 AND last_seen_at < $2 AND is_active = true
+           AND NOT (external_user_id = ANY($3::text[]))
          RETURNING id::text AS id`,
-        [integrationId, syncTimestamp],
+        [integrationId, syncTimestamp, Array.from(blockedUserIds)],
       )
       const deactivatedAccountIds = (deactivatedAccountsResult.rows as Array<{ id: string }>).map((row) => row.id)
       // F4-E: preserve only the departed account's source position before the membership rebuild
@@ -4328,6 +4564,7 @@ export async function syncDirectoryIntegration(
 
       const accountIdMap = new Map<string, DirectoryAccountRow>()
       for (const row of accountRows.rows as DirectoryAccountRow[]) {
+        if (blockedUserIds.has(row.external_user_id)) continue
         accountIdMap.set(row.external_user_id, row)
       }
 
@@ -4335,8 +4572,9 @@ export async function syncDirectoryIntegration(
         `DELETE FROM directory_account_departments
          WHERE directory_account_id IN (
            SELECT id FROM directory_accounts WHERE integration_id = $1
+             AND NOT (external_user_id = ANY($2::text[]))
          )`,
-        [integrationId],
+        [integrationId, Array.from(blockedUserIds)],
       )
 
       await upsertDirectoryAccountDepartments(client, {
@@ -4366,6 +4604,7 @@ export async function syncDirectoryIntegration(
         ambiguousMobileKeys,
       } = await loadMatchMaps(
         Array.from(accountIdMap.values()),
+        integration.provider,
         client,
       )
 
@@ -4389,6 +4628,11 @@ export async function syncDirectoryIntegration(
       let autoAdmissionSkippedMissingEmailCount = 0
       let autoAdmissionExcludedCount = 0
       let autoAdmissionFailedCount = 0
+      // Accounts pulled in THIS run whose link row carries an administrator's explicit unbind
+      // and was therefore left alone. Counted for pulled accounts only, which is the same
+      // population `previewDirectorySyncIntegration` walks, so the two keys are comparable
+      // (this loop also visits retained-but-departed accounts; preview never sees those).
+      let adminUnboundHeldCount = 0
       const linkedUserIdByExternalUserId = new Map<string, string>()
       for (const account of accountIdMap.values()) {
         const directoryUser = users.get(account.external_user_id)
@@ -4422,7 +4666,16 @@ export async function syncDirectoryIntegration(
         )
 
         if (identityMatch.matched !== 'already_linked') {
-          if (identityMatch.matched === 'external_identity') {
+          if (identityMatch.matched === 'admin_unbound') {
+            // An administrator explicitly unbound this account: keep the persisted row exactly
+            // as it is (the link write below is skipped for this outcome too). This branch must
+            // stay explicit — the chain below ends in auto-admission, and an outcome that is
+            // not named here would fall through into it.
+            localUserId = null
+            linkStatus = existing?.link_status ?? 'unmatched'
+            matchStrategy = existing?.match_strategy ?? null
+            if (directoryUser) adminUnboundHeldCount += 1
+          } else if (identityMatch.matched === 'external_identity') {
             localUserId = identityMatch.localUserId
             linkStatus = 'linked'
             matchStrategy = 'external_identity'
@@ -4438,7 +4691,7 @@ export async function syncDirectoryIntegration(
             localUserId = null
             linkStatus = 'unmatched'
             matchStrategy = 'none'
-          } else {
+          } else if (identityMatch.matched === 'none') {
             const autoAdmission = evaluateDirectoryAutoAdmissionEligibility({
               admissionMode: config.admissionMode,
               admissionDepartmentIds: config.admissionDepartmentIds,
@@ -4468,12 +4721,14 @@ export async function syncDirectoryIntegration(
                 const pendingMode = isDirectoryPendingActivationEnabled()
                 let generatedPassword: string | null = null
                 let passwordHash: string
+                const passwordHashStartedAtMs = Date.now()
                 if (pendingMode) {
                   passwordHash = await buildUnusablePasswordHash()
                 } else {
                   generatedPassword = generateDirectoryAdmissionTemporaryPassword()
                   passwordHash = await bcrypt.hash(generatedPassword, getBcryptSaltRounds())
                 }
+                bcryptMsInTransaction += Date.now() - passwordHashStartedAtMs
                 // DT-HARDEN-02: mirror assertDirectoryAccountCanEnableDingTalkGrant's
                 // condition instead of hardcoding grant=true. A corp-scoped account
                 // (corp_id set) without an openId cannot use DingTalk login and would
@@ -4491,7 +4746,7 @@ export async function syncDirectoryIntegration(
                 const admissionAccount: DirectoryBindingTargetAccountRow = {
                   id: account.id,
                   integration_id: integrationId,
-                  provider: DEFAULT_PROVIDER,
+                  provider: integration.provider,
                   corp_id: account.corp_id,
                   external_user_id: account.external_user_id,
                   union_id: account.union_id,
@@ -4556,6 +4811,13 @@ export async function syncDirectoryIntegration(
                 }
                 localUserId = created.userId
                 newlyAdmittedUserIds.add(created.userId)
+                newlyAdmittedUserSnapshots.set(created.userId, {
+                  isActive: created.isActive,
+                  role: created.role,
+                  activationStatus: created.activationStatus,
+                  deletedAt: null,
+                  purgedAt: null,
+                })
                 if (
                   existing?.local_user_id
                   && existing.local_user_id !== created.userId
@@ -4592,6 +4854,9 @@ export async function syncDirectoryIntegration(
                   created.userId,
                 )
               } catch (error) {
+                // A local user the run did not declare is not a failed admission: the whole
+                // transaction stops and the run is planned again.
+                if (error instanceof UserAccessUndeclaredError) throw error
                 autoAdmissionFailedCount += 1
                 logger.warn(`Failed to auto-admit DingTalk directory account ${account.id}: ${readErrorMessage(error, 'unknown error')}`)
                 localUserId = null
@@ -4604,6 +4869,11 @@ export async function syncDirectoryIntegration(
               linkStatus = 'unmatched'
               matchStrategy = 'none'
             }
+          } else {
+            // Exhaustiveness: a new cascade outcome must be handled above by name; it must never
+            // reach auto-admission by falling through.
+            const unhandled: never = identityMatch
+            throw new Error(`Unhandled directory identity match outcome: ${JSON.stringify(unhandled)}`)
           }
         }
 
@@ -4624,6 +4894,15 @@ export async function syncDirectoryIntegration(
             'Directory sync resolved a local user after the mutex inventory; retry the run',
           )
         }
+        // The local account this sync may act on: the row locked by the mutex inventory, or the
+        // creation snapshot of a user admitted in this transaction. Evaluated once per account
+        // and reused by the entering-side evidence rule below and the membership write.
+        const localUser: DirectorySyncLocalAccountSnapshot | undefined = localUserId
+          ? (newlyAdmittedUserSnapshots.get(localUserId) ?? syncAccess.lockedUsers.get(localUserId))
+          : undefined
+        const localAccountDenial = localUser ? evaluateDirectorySyncLocalAccountGate(localUser) : null
+        const localAccountPassesGate = localUser !== undefined && localAccountDenial === null
+
         const priorLinkedUserId =
           existing?.link_status === 'linked' ? existing.local_user_id : null
         const nextLinkedUserId = linkStatus === 'linked' ? localUserId : null
@@ -4632,7 +4911,16 @@ export async function syncDirectoryIntegration(
           || existing?.link_status !== linkStatus
         ) {
           if (priorLinkedUserId) changedAccessGraphUserIds.add(priorLinkedUserId)
-          if (nextLinkedUserId && !newlyAdmittedUserIds.has(nextLinkedUserId)) {
+          // Entering side: a link that now points at a local account counts as an access-graph
+          // change (and supersedes that user's applied deprovision evidence) only when the local
+          // account itself passes the shared authentication gate. A link confirmed for an
+          // inactive, recycled or pending account changes no access, so it keeps its evidence
+          // and its access generation. The leaving side above is unchanged.
+          if (
+            nextLinkedUserId
+            && !newlyAdmittedUserIds.has(nextLinkedUserId)
+            && localAccountPassesGate
+          ) {
             changedAccessGraphUserIds.add(nextLinkedUserId)
           }
         }
@@ -4664,12 +4952,22 @@ export async function syncDirectoryIntegration(
           && existing?.link_status === 'linked'
           && existing.local_user_id === localUserId
           && linkStatus === 'linked'
-        if (
-          linkStatus === 'linked'
-          && localUserId
-          && account.is_active
-          && !preservesOpenRehireEvidence
-        ) {
+        //
+        // Local-account gate (directory-sync-membership-gate.ts): on top of the link, account
+        // and open-rehire conditions above, the membership is confirmed only for a local account
+        // that passes the shared user authentication gate. An external directory member who is
+        // locally inactive, in the recycle bin, role-disabled or pending activation does not
+        // receive an active membership from sync; activation and restore are their own flows.
+        // A user created in pending-activation mode in this transaction is declined here for
+        // the same reason (its creation snapshot is pending), matching the admission helper.
+        const membershipDecision = resolveDirectorySyncMembershipWrite({
+          linkStatus,
+          localUserId,
+          accountActive: account.is_active,
+          preservesOpenRehireEvidence,
+          localUser,
+        })
+        if (membershipDecision.write && localUserId) {
           const membershipChanged = await upsertActiveUserOrgMembership(client, {
             userId: localUserId,
             orgId: integration.org_id,
@@ -4677,21 +4975,34 @@ export async function syncDirectoryIntegration(
           if (membershipChanged && !newlyAdmittedUserIds.has(localUserId)) {
             changedAccessGraphUserIds.add(localUserId)
           }
+        } else if (membershipDecision.write === false && membershipDecision.reason === 'local_account_gate') {
+          membershipWritesSkippedLocalAccountGateCount += 1
         }
 
-        await client.query(
-          `INSERT INTO directory_account_links (
-             directory_account_id, local_user_id, link_status, match_strategy, created_at, updated_at
-           )
-           VALUES ($1, $2, $3, $4, NOW(), NOW())
-           ON CONFLICT (directory_account_id)
-           DO UPDATE SET
-             local_user_id = EXCLUDED.local_user_id,
-             link_status = EXCLUDED.link_status,
-             match_strategy = EXCLUDED.match_strategy,
-             updated_at = NOW()`,
-          [account.id, localUserId, linkStatus, matchStrategy],
-        )
+        // A row an administrator explicitly unbound is not written at all (every column,
+        // `updated_at` included, stays as the unbind left it). For every other row the write
+        // is conditional on the row's LATEST committed version not carrying that intent: the
+        // link rows were read above without row locks, and an unbind of an account this run
+        // did not pull (and that has no local user to serialize on) can commit in between.
+        // `ON CONFLICT ... DO UPDATE ... WHERE` is evaluated after the conflicting row is
+        // locked, against its current version, so such an unbind is honoured without the
+        // sync taking link-row locks before it writes.
+        if (identityMatch.matched !== 'admin_unbound') {
+          await client.query(
+            `INSERT INTO directory_account_links (
+               directory_account_id, local_user_id, link_status, match_strategy, created_at, updated_at
+             )
+             VALUES ($1, $2, $3, $4, NOW(), NOW())
+             ON CONFLICT (directory_account_id)
+             DO UPDATE SET
+               local_user_id = EXCLUDED.local_user_id,
+               link_status = EXCLUDED.link_status,
+               match_strategy = EXCLUDED.match_strategy,
+               updated_at = NOW()
+             WHERE ${DIRECTORY_LINK_NOT_ADMIN_UNBOUND_SQL}`,
+            [account.id, localUserId, linkStatus, matchStrategy],
+          )
+        }
       }
 
       for (const userId of alreadySupersededUserIds) {
@@ -4726,8 +5037,13 @@ export async function syncDirectoryIntegration(
         {
           defaultRoleIds: config.memberGroupDefaultRoleIds,
           defaultNamespaces: config.memberGroupDefaultNamespaces,
+          heldUserIds: new Set([...syncAccess.lockedUserIds, ...newlyAdmittedUserIds]),
         },
         triggeredBy,
+        new Set(Array.from(blockedUserIds).flatMap((id) => {
+          const prior = syncAccess.priorAccessByExternalUserId.get(id)
+          return prior?.link_status === 'linked' && prior.local_user_id ? [prior.local_user_id] : []
+        })),
       )
       for (const userId of memberGroupProjection.governedUserIds) {
         const normalizedUserId = normalizeText(userId)
@@ -4760,9 +5076,16 @@ export async function syncDirectoryIntegration(
         (sql, params) => client.query(sql, params),
       )
 
+      // §7.7: snapshot the apply-transaction window BEFORE the stats literal (whose `durationMs`
+      // reads the clock first) so the per-phase values can never add up past `durationMs`.
+      const applyTransactionMs = Date.now() - applyTransactionStartedAtMs
       const stats = {
         departmentsSynced: departments.size,
-        accountsSynced: users.size,
+        accountsSynced: accountsCreatedCount + accountsUpdatedCount,
+        ...(blockedUserIds.size > 0 ? {
+          ownershipConflictCount: blockedUserIds.size - ownershipRetainedCount,
+        } : {}),
+        ...(ownershipRetainedCount > 0 ? { ownershipRetainedCount } : {}),
         // §7.7 sync-performance telemetry — external directory-pull call counts for THIS run.
         // `externalUserDetailCalls` is the N+1: compare it against `accountsSynced` (≈ equal
         // means one `user/get` per account). Makes the eventual `user/list` staging fix
@@ -4779,6 +5102,17 @@ export async function syncDirectoryIntegration(
         linkedManagerCount: managerBindingCoverage.linkedManagerCount,
         managerCoverage: managerBindingCoverage.coverage,
         durationMs: Date.now() - runStartedAtMs,
+        // §7.7 per-phase timing — additive; every pre-existing key is kept. `fetchDurationMs`:
+        // the two provider pulls (departments + users) only. `applyTransactionMs`: from the apply
+        // transaction's first line to THIS serialization point — the completion UPDATEs and the
+        // COMMIT that follow cannot be included in a value written inside the transaction.
+        // `bcryptMsInTransaction`: wall-clock spent hashing admission passwords inside that
+        // window (0 unless auto-admission candidates were hashed this run).
+        fetchDurationMs,
+        applyTransactionMs,
+        bcryptMsInTransaction,
+        // §7.7 transport retries observed during the pull, by failure reason (all 0 on a clean run).
+        ...summarizeDirectoryPullRetries(pullRetryCounters),
         deprovisionApplied: deprovisionOutcome.applied,
         // W4-PRE-1d (owner P2 item 1/3): org-membership candidates — the circuit breaker's own
         // input. See `DirectoryDeprovisionOutcome.candidateCount`'s doc-comment.
@@ -4795,6 +5129,9 @@ export async function syncDirectoryIntegration(
         // `deprovisionGrantsDisabledCount`. See `membershipDeactivationAttemptedCount`'s own
         // doc-comment for what "attempted" does and does not mean.
         deprovisionMembershipDeactivationAttemptedCount: deprovisionOutcome.membershipDeactivationAttemptedCount,
+        ...(deprovisionOutcome.strictDeprovisionCandidateCount > 0
+          ? { deprovisionStrictCandidateCount: deprovisionOutcome.strictDeprovisionCandidateCount }
+          : {}),
         deprovisionAbortedReason: deprovisionOutcome.abortedReason,
         // Identities, not just a number: an operator deciding whether to flip
         // DIRECTORY_DEPROVISION_ENABLED needs to see WHO would lose access, and there is no
@@ -4833,6 +5170,11 @@ export async function syncDirectoryIntegration(
         autoAdmissionSkippedMissingEmailCount,
         autoAdmissionExcludedCount,
         autoAdmissionFailedCount,
+        adminUnboundHeldCount,
+        // Additive: membership confirmations the local-account gate declined this run (see the
+        // write site in the link loop). Counts existing users that fail the shared
+        // authentication gate and users created in pending-activation mode.
+        membershipWritesSkippedLocalAccountGateCount,
         memberGroupsCreatedCount: memberGroupProjection.memberGroupsCreatedCount,
         memberGroupsSyncedCount: memberGroupProjection.memberGroupsSyncedCount,
         memberGroupMembershipsUpdatedCount: memberGroupProjection.memberGroupMembershipsUpdatedCount,
@@ -4869,7 +5211,7 @@ export async function syncDirectoryIntegration(
       if (completion.rows.length === 0) {
         throw new DirectorySyncLeaseLostError(runId)
       }
-    }))
+    })))
     directoryApplyCommitted = true
 
     // F4-E — consume the exact durable `user_changed` effects immediately after the directory
@@ -5040,7 +5382,17 @@ export async function syncDirectoryIntegration(
       )
       throw error
     }
-    await markSyncFailure(integrationId, runId, error)
+    // A run refused for the capacity limit is logged with the line of its refusal, and recorded
+    // and alerted with a sentence that names which of the two it was. The caller gets the refusal
+    // itself, with its own code.
+    const capacityRefusal = describeUserAccessBatchRefusal(error)
+    if (capacityRefusal) logger.error(`${capacityRefusal} integrationId=${integrationId} runId=${runId}`)
+    const recorded = error instanceof UserAccessBatchCapacityNotConfiguredError
+      ? new DirectoryConflictError('Directory sync did not run: the capacity limit of batch runs is not configured')
+      : error instanceof UserAccessBatchCapacityExceededError
+        ? new DirectoryConflictError('Directory sync did not run: it covers more accounts than one run may change')
+        : error
+    await markSyncFailure(integrationId, runId, recorded)
     throw error
   } finally {
     clearInterval(heartbeat)
@@ -5094,6 +5446,7 @@ export type DirectorySyncPreview = {
   departmentsSeen: number
   accountsSeen: number
   wouldCreateAccounts: number
+  existingOwnerAccountCount?: number
   wouldDeactivateAccounts: number
   /** Deactivations that still hold a linked local user — the offboardings (see DT-OPS-01). */
   wouldDeactivateLinkedAccounts: number
@@ -5101,6 +5454,11 @@ export type DirectorySyncPreview = {
   autoAdmissionCandidateCount: number
   autoAdmissionSkippedMissingEmailCount: number
   autoAdmissionExcludedCount: number
+  /**
+   * Pulled accounts whose link row carries an administrator's explicit unbind; apply leaves
+   * them alone and reports the same key (same definition: pulled accounts only) in run stats.
+   */
+  adminUnboundHeldCount: number
   sampledNewAccounts: Array<{ externalUserId: string; name: string }>
   sampledDeactivations: Array<{ externalUserId: string; name: string; linked: boolean }>
 }
@@ -5110,6 +5468,10 @@ type ExistingAccountPreviewRow = {
   name: string
   is_active: boolean
   linked: boolean
+  /** NULL for an account without a link row (LEFT JOIN). */
+  local_user_id: string | null
+  link_status: string | null
+  match_strategy: string | null
 }
 
 export async function previewDirectorySyncIntegration(integrationId: string): Promise<DirectorySyncPreview> {
@@ -5125,15 +5487,20 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
   const activeRunId = await findActiveDirectorySyncRunId(integrationId)
   if (activeRunId) throw new DirectorySyncInProgressError(activeRunId)
 
+  if (integration.provider === 'dingtalk') await assertDirectoryConnectionEnabled(integration.id)
   const config = parseIntegrationConfig(integration)
-  const departments = await fetchAllDepartments(config, integration.name)
-  const users = await fetchAllUsers(config, departments)
+  const adapter = resolveDirectoryAdapter(integration.provider)
+  const departments = await adapter.fetchDepartments(config, integration.name)
+  const users = await adapter.fetchMembers(config, departments)
 
   const existingResult = await query<ExistingAccountPreviewRow>(
     `SELECT a.external_user_id,
             a.name,
             a.is_active,
-            (l.local_user_id IS NOT NULL AND l.link_status = 'linked') AS linked
+            (l.local_user_id IS NOT NULL AND l.link_status = 'linked') AS linked,
+            l.local_user_id,
+            l.link_status,
+            l.match_strategy
        FROM directory_accounts a
        LEFT JOIN directory_account_links l ON l.directory_account_id = a.id
       WHERE a.integration_id = $1`,
@@ -5161,15 +5528,20 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
     // so this is a type-shape fill, not a semantic claim about persisted account state.
     is_active: true,
   }))
-  const identityMatchMaps = await loadMatchMaps(pulledAccountsForMatching)
+  const otherOwners = await findOtherDirectoryAccountOwners({ query }, integration,
+    pulledAccountsForMatching.map((account) => account.external_key), false)
+  const writableAccounts = pulledAccountsForMatching.filter((account) => !otherOwners.has(account.external_key))
+  const existingOwnerAccountCount = pulledAccountsForMatching.length - writableAccounts.length
+  const identityMatchMaps = await loadMatchMaps(writableAccounts, integration.provider)
 
   const sampledNewAccounts: DirectorySyncPreview['sampledNewAccounts'] = []
   let wouldCreateAccounts = 0
   let autoAdmissionCandidateCount = 0
   let autoAdmissionSkippedMissingEmailCount = 0
   let autoAdmissionExcludedCount = 0
+  let adminUnboundHeldCount = 0
 
-  for (const account of pulledAccountsForMatching) {
+  for (const account of writableAccounts) {
     const user = users.get(account.external_user_id)
     if (!user) continue
 
@@ -5181,7 +5553,19 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
     // Walk the exact cascade apply walks: only an account apply would reach the
     // auto-admission branch for ('none' matched — not already-linked, not identity/email/
     // mobile/ambiguous-matched) can possibly be an auto-admission candidate.
-    const existingLink = existingByExternalId.get(user.userId)
+    // Pass the real link row (apply passes `existingLinks.get(account.id)`): the cascade's
+    // early outcomes read `local_user_id`, `link_status` AND `match_strategy`, so a synthetic
+    // `linked` stand-in would hide an administrator-unbound row from preview. An account
+    // without a link row has NULL `link_status` through the LEFT JOIN; apply passes
+    // `undefined` for it, so pass `null` here — identical cascade result.
+    const existingRow = existingByExternalId.get(user.userId)
+    const existingLink = existingRow && existingRow.link_status !== null
+      ? {
+        local_user_id: existingRow.local_user_id,
+        link_status: existingRow.link_status,
+        match_strategy: existingRow.match_strategy,
+      }
+      : null
     const identityMatch = resolveDirectoryIdentityMatch(
       {
         corpId: account.corp_id,
@@ -5191,9 +5575,10 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
         email: account.email,
         mobile: account.mobile,
       },
-      existingLink?.linked ? { local_user_id: 'linked', link_status: 'linked' } : null,
+      existingLink,
       identityMatchMaps,
     )
+    if (identityMatch.matched === 'admin_unbound') adminUnboundHeldCount += 1
     if (identityMatch.matched !== 'none') continue
 
     const eligibility = evaluateDirectoryAutoAdmissionEligibility({
@@ -5278,6 +5663,7 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
     integrationName: integration.name,
     departmentsSeen: departments.size,
     accountsSeen: users.size,
+    ...(existingOwnerAccountCount > 0 ? { existingOwnerAccountCount } : {}),
     wouldCreateAccounts,
     wouldDeactivateAccounts,
     wouldDeactivateLinkedAccounts,
@@ -5285,6 +5671,7 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
     autoAdmissionCandidateCount,
     autoAdmissionSkippedMissingEmailCount,
     autoAdmissionExcludedCount,
+    adminUnboundHeldCount,
     sampledNewAccounts,
     sampledDeactivations,
   }
@@ -5750,9 +6137,23 @@ export async function getDirectoryReviewItem(
  * Partial failure is a normal batch result, so callers can audit every success and
  * report exactly which items failed and why.
  */
+/**
+ * One item of a batch that was not done. `code` and `retryable` are present only when the wait for
+ * an account ran out before the item wrote anything: that item may be submitted again as it is.
+ */
+export type DirectoryAccountBatchFailure = { accountId: string; error: string; code?: string; retryable?: true }
+
+function directoryBatchFailure(accountId: string, error: unknown, fallback: string): DirectoryAccountBatchFailure {
+  if (isUserAccessBusyError(error)) {
+    return { accountId, error: USER_ACCESS_BUSY_MESSAGE, code: USER_ACCESS_BUSY_HTTP_CODE, retryable: true }
+  }
+  // R-41: `failed[].error` is answered at 200 — a typed sentence or the fixed one, never caught text.
+  return { accountId, error: directoryFailureText(error, fallback, { accountId }) }
+}
+
 export type DirectoryAccountBatchOutcome = {
   succeeded: DirectoryAccountMutationResult[]
-  failed: Array<{ accountId: string; error: string }>
+  failed: DirectoryAccountBatchFailure[]
   /**
    * #6163 S6: what each `failed` entry was thrown as, index-aligned with `failed`. A batch that commits
    * nothing is answered like the single-item route: the route rethrows `failedErrors[0]`, so the status
@@ -5776,11 +6177,7 @@ export async function batchUnbindDirectoryAccounts(
     try {
       outcome.succeeded.push(await unbindDirectoryAccount(directoryAccountId, input))
     } catch (error) {
-      // R-41: `failed[].error` is answered at 200 — a typed sentence or the fixed one, never caught text.
-      outcome.failed.push({
-        accountId: directoryAccountId,
-        error: directoryFailureText(error, 'Failed to unbind directory account', { accountId: directoryAccountId }),
-      })
+      outcome.failed.push(directoryBatchFailure(directoryAccountId, error, 'Failed to unbind directory account'))
       outcome.failedErrors.push(error)
     }
   }
@@ -5811,11 +6208,7 @@ export async function batchBindDirectoryAccounts(
         enableDingTalkGrant: entry.enableDingTalkGrant,
       }))
     } catch (error) {
-      // R-41: see batchUnbindDirectoryAccounts.
-      outcome.failed.push({
-        accountId: entry.accountId,
-        error: directoryFailureText(error, 'Failed to bind directory account', { accountId: entry.accountId }),
-      })
+      outcome.failed.push(directoryBatchFailure(entry.accountId, error, 'Failed to bind directory account'))
       outcome.failedErrors.push(error)
     }
   }
@@ -5901,11 +6294,7 @@ export async function batchAdmitDirectoryAccountUsers(
         enableDingTalkGrant: input.enableDingTalkGrant === true,
       }))
     } catch (error) {
-      // R-41: see batchUnbindDirectoryAccounts.
-      outcome.failed.push({
-        accountId,
-        error: directoryFailureText(error, 'Failed to create and bind local user for directory account', { accountId }),
-      })
+      outcome.failed.push(directoryBatchFailure(accountId, error, 'Failed to create and bind local user for directory account'))
       outcome.failedErrors.push(error)
     }
   }
@@ -5954,6 +6343,10 @@ export async function upsertActiveUserOrgMembership(
   client: MembershipWriteClient,
   options: { userId: string; orgId: string },
 ): Promise<boolean> {
+  // D21 (Y5a): subject version row first; the conflict path updates a `user_orgs` row an admission
+  // holds FOR SHARE, and the trigger alone would bump only after that row lock (a cycle). Callers
+  // that already hold the access-graph mutex re-acquire a held row here and wait for nothing.
+  await bumpSubjectAuthorizationVersions(client, [options.userId])
   const result = await client.query(
     `INSERT INTO user_orgs (user_id, org_id, is_active)
      VALUES ($1::text, $2::text, TRUE)
@@ -6012,6 +6405,9 @@ export async function deactivateUserOrgMembershipIfNoOtherActiveBinding(
   client: MembershipWriteClient,
   options: { userId: string; orgId: string },
 ): Promise<void> {
+  // D21 (Y5a): subject version row BEFORE the `user_orgs … FOR UPDATE` below (an admission locks
+  // subject → user_orgs; a revocation of the membership is a Layer-2 authority change).
+  await bumpSubjectAuthorizationVersions(client, [options.userId])
   await client.query(
     `SELECT 1 FROM user_orgs WHERE user_id = $1::text AND org_id = $2::text FOR UPDATE`,
     [options.userId, options.orgId],
@@ -6022,17 +6418,8 @@ export async function deactivateUserOrgMembershipIfNoOtherActiveBinding(
      WHERE user_id = $1::text
        AND org_id = $2::text
        AND is_active = TRUE
-       AND NOT EXISTS (
-         SELECT 1
-         FROM directory_account_links l
-         JOIN directory_accounts a ON a.id = l.directory_account_id
-         JOIN directory_integrations i ON i.id = a.integration_id
-         WHERE l.local_user_id = $1::text
-           AND l.link_status = 'linked'
-           AND a.is_active = TRUE
-           AND i.org_id = $2::text
-       )`,
-    [options.userId, options.orgId],
+       AND NOT ${orgVouchExists({ user: '$1::text', prospectiveParam: 3, orgParam: 2 })}`,
+    [options.userId, options.orgId, noProspectiveDeactivation()],
   )
 }
 
@@ -6297,7 +6684,7 @@ async function applyDirectoryAccountBindInTransaction(
     )
   }
 
-  if (enableDingTalkGrant) {
+  if (enableDingTalkGrant && await connectionAdmitsLegacyGrant(client, account.integration_id)) {
     await client.query(
       `INSERT INTO user_external_auth_grants (provider, local_user_id, enabled, granted_by, created_at, updated_at)
        VALUES ($1::text, $2::text, TRUE, $3::text, NOW(), NOW())
@@ -6363,7 +6750,13 @@ async function createDirectoryAdmittedUserInTransaction(
     enableDingTalkGrant: boolean
     expectedPriorLocalUserId?: string | null
   },
-): Promise<{ userId: string }> {
+): Promise<{
+  userId: string
+  /** The created row's activation axis, as written — the sync loop's membership gate reads it. */
+  isActive: boolean
+  activationStatus: 'pending_activation' | 'activated'
+  role: 'user'
+}> {
   const userId = crypto.randomUUID()
   // T1: pending-create runtime is default OFF. When enabled, admit creates pending users
   // (is_active=false, no active user_orgs, grant off). When off, preserve pre-T1 behavior.
@@ -6473,6 +6866,8 @@ async function createDirectoryAdmittedUserInTransaction(
   // ('Directory integration not found for account org resolution').
   await client.query('SAVEPOINT directory_admit_user')
   try {
+    // The row inserted next is a user this transaction creates: it goes on to write its facts.
+    noteUserBornInTransaction(userId)
     await client.query(
       `INSERT INTO users (
          id, email, username, name, mobile, password_hash, must_change_password,
@@ -6538,7 +6933,7 @@ async function createDirectoryAdmittedUserInTransaction(
   }
   await client.query('RELEASE SAVEPOINT directory_admit_user')
 
-  return { userId }
+  return { userId, isActive, activationStatus, role: 'user' }
 }
 
 /** Narrow internal seams for invariants that are not independently observable at public APIs. */
@@ -6547,7 +6942,9 @@ export const __directorySyncInternalsForTests = {
   assertDirectoryAccountCanEnableDingTalkGrant,
   createDirectoryAdmittedUserInTransaction,
   doesExternalIdentityMatchAccount,
+  loadMatchMaps,
   lockDirectorySyncAccessGraphUsers,
+  syncProjectedDepartmentMemberGroupsInTransaction,
 }
 
 async function applyDirectoryProjectedMemberGroupGovernanceInTransaction(
@@ -6626,6 +7023,10 @@ async function applyDirectoryProjectedMemberGroupGovernanceInTransaction(
       }
     }
 
+    // D21 (Y5a): canonical sorted subject bump before the multi-user admission upsert, so the
+    // trigger bumps that follow (in unnest order) never acquire a subject row the admission holder
+    // or a concurrent writer takes in another order.
+    await bumpSubjectAuthorizationVersions(client, grantSet.userIds)
     await client.query(
       `INSERT INTO user_namespace_admissions (
          user_id, namespace, enabled, source, granted_by, updated_by, created_at, updated_at
@@ -6657,8 +7058,16 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
   options: {
     defaultRoleIds: string[]
     defaultNamespaces: string[]
+    /**
+     * D21 (Y5a): the subjects whose version rows this transaction already holds — the mutex
+     * inventory plus the users it admitted. A membership change for anyone else is refused before
+     * its bump: that bump would be a second version-row statement (a 40P01 cycle against a writer
+     * holding that row and waiting on an inventory row).
+     */
+    heldUserIds: ReadonlySet<string>
   },
   adminUserId: string,
+  preserveMembershipFor: ReadonlySet<string> = new Set(),
 ): Promise<{
   memberGroupsCreatedCount: number
   memberGroupsSyncedCount: number
@@ -6739,8 +7148,29 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
     )
     const desiredMembers = new Set(plan.memberUserIds.map((value) => normalizeText(value)).filter(Boolean))
 
-    const membersToDelete = Array.from(currentMembers).filter((value) => !desiredMembers.has(value))
+    // A fetched member may share its provider user id with an older target-side account,
+    // yet carry an identity owned by another connection. Keep the older account's existing
+    // group memberships until that ambiguity clears, without projecting any new ones.
+    const membersToDelete = Array.from(currentMembers).filter((value) =>
+      !desiredMembers.has(value) && !preserveMembershipFor.has(value),
+    )
     const membersToInsert = Array.from(desiredMembers).filter((value) => !currentMembers.has(value))
+
+    // D21 (Y5a, refute [1]): every subject this projection changes must already be held by the
+    // inventory's one sorted statement (its projected-group arm reads the current members; desired
+    // members are inventory or newly admitted users). A member who joined the group after the
+    // inventory read is refused here, fail-closed like 'resolved after the mutex inventory'; the
+    // next run's inventory holds that member.
+    const unheldMembers = [...membersToDelete, ...membersToInsert].filter((userId) => !options.heldUserIds.has(userId))
+    if (unheldMembers.length > 0) {
+      throw new DirectoryConflictError(
+        'Directory sync projected member group changed after the mutex inventory; retry the run',
+      )
+    }
+    // D21 (Y5a): one sorted subject bump for every member the projection removes or adds (joining a
+    // group that carries a deny row is a revocation), ahead of the multi-row DELETE whose trigger
+    // bumps would otherwise land in scan order. Every row is already held, so this waits for nothing.
+    await bumpSubjectAuthorizationVersions(client, [...membersToDelete, ...membersToInsert])
 
     if (membersToDelete.length > 0) {
       await client.query(
@@ -7091,6 +7521,11 @@ export async function bindDirectoryAccount(
   // O2-S2: binds write users-adjacent recovery-authority state under the access-graph
   // mutex — marker 40001 → named retryable RecoveryConflictError; other errors unchanged.
   await translateRecoveryConflict(() => transaction(async (client) => {
+    // The target and the prior holder, both read before the transaction, are declared before any lock.
+    await declareUsersForAccessGraphWrite(client, [
+      localUser.id,
+      ...(expectedPriorLocalUserId ? [expectedPriorLocalUserId] : []),
+    ])
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [
       localUser.id,
       ...(expectedPriorLocalUserId ? [expectedPriorLocalUserId] : []),
@@ -7187,6 +7622,9 @@ export async function admitDirectoryAccountUser(
   // O2-S2: admission INSERTs a users row — a recovery-authority table. Marker 40001 →
   // named retryable RecoveryConflictError; other errors unchanged.
   await translateRecoveryConflict(() => transaction(async (client) => {
+    // The prior holder, read before the transaction, is declared before any lock. The admitted user
+    // is created inside the transaction and has no key before it exists.
+    if (previousLinkedUser?.local_user_id) await declareUsersForAccessGraphWrite(client, [previousLinkedUser.local_user_id])
     const created = await createDirectoryAdmittedUserInTransaction(client, {
       account,
       adminUserId: normalizedAdminUserId,
@@ -7290,7 +7728,20 @@ export async function unbindDirectoryAccount(
 
   // O2-S2: unbind writes users / deprovision evidence under the access-graph mutex —
   // marker 40001 → named retryable RecoveryConflictError; other errors unchanged.
+  // The holder of the binding is read before the transaction so that it can be declared as the first
+  // lock of it. Inside the transaction the holder is read again: another holder by then stops the
+  // unbind, which is made again.
+  // The same read as inside the transaction, whatever the status of the link.
+  const declaredHolder = await query<{ local_user_id: string | null }>(
+    `SELECT l.local_user_id
+       FROM directory_account_links l
+      WHERE l.directory_account_id = $1
+      LIMIT 1`,
+    [normalizedAccountId],
+  )
+  const declaredLocalUserId = declaredHolder.rows[0]?.local_user_id ?? null
   await translateRecoveryConflict(() => transaction(async (client) => {
+    if (declaredLocalUserId) await declareUsersForAccessGraphWrite(client, [declaredLocalUserId])
     // This unlocked read is only an expected-holder snapshot. The first row lock is still the
     // canonical users row; after it is held, the account/link are locked and re-read. A mismatch
     // fails closed instead of modifying an unprotected replacement holder.
@@ -7309,6 +7760,9 @@ export async function unbindDirectoryAccount(
       (expectedLinkedUserResult.rows[0] as DirectoryAccountLinkedUserRow | undefined)
       ?? null
     const expectedLocalUserId = expectedLinkedUser?.local_user_id ?? null
+    if (expectedLocalUserId !== declaredLocalUserId) {
+      throw new DirectoryConflictError('Directory account binding changed; retry the operation')
+    }
     if (expectedLocalUserId) {
       const lockedUsers = await lockUsersForAccessGraphWrite(client, [expectedLocalUserId])
       if (!lockedUsers.has(expectedLocalUserId)) {
@@ -7340,6 +7794,7 @@ export async function unbindDirectoryAccount(
       throw new DirectoryConflictError('Directory account binding changed; retry the operation')
     }
 
+    let strictGrantIds: readonly string[] = []
     if (previousLinkedUser?.local_user_id) {
       const candidateIdentityParams: unknown[] = [
         account.provider,
@@ -7381,6 +7836,13 @@ export async function unbindDirectoryAccount(
           .map((row) => normalizeText(row.id))
           .filter(Boolean)
         if (candidateIds.length > 0) {
+          const removed = await completeIdentityDeletion(client, {
+            userId: previousLinkedUser.local_user_id,
+            identityIds: candidateIds,
+            actorId: normalizedAdminUserId,
+            reason: 'admin_unbind',
+          })
+          strictGrantIds = removed.grantIds
           await client.query(
             `DELETE FROM user_external_identities
              WHERE id = ANY($1::uuid[])`,
@@ -7398,6 +7860,28 @@ export async function unbindDirectoryAccount(
           [account.provider, previousLinkedUser.local_user_id, normalizedAdminUserId],
         )
       }
+      const revokeCredentials = credentialRevocationFlagOn()
+      const clear = revokeCredentials && !await otherDirectorySourceRemains(client, {
+        userId: previousLinkedUser.local_user_id,
+        exceptAccountId: normalizedAccountId,
+      })
+      const noMethod = revokeCredentials && !clear && await noRemainingLoginMethod(client, {
+        userId: previousLinkedUser.local_user_id,
+        departedConnectionId: account.integration_id,
+      })
+      await sealExactAndCredentialSessions(client, {
+        userId: previousLinkedUser.local_user_id,
+        actorId: normalizedAdminUserId,
+        reason: 'directory-admin-unbind',
+        grantIds: strictGrantIds,
+        legs: selectCredentialLegs({
+          surface: 'linked_admin_unbind',
+          closesAuthorization: disableDingTalkGrant,
+          strict: strictGrantIds.length > 0,
+          clear,
+          noMethod,
+        }, revokeCredentials),
+      })
     }
 
     await client.query(

@@ -138,6 +138,13 @@ export class Logger {
     }
   }
 
+  /** Write an event whose caller has already selected its approved fields. */
+  logWithoutRequestContext(level: 'info' | 'warn', message: string, meta: Record<string, unknown>): void {
+    if (this.writePrivateObservation(level)) return
+    if (level === 'warn') this.winston.warn(message, meta)
+    else this.winston.info(message, meta)
+  }
+
   error(message: string, error?: Error): void {
     if (this.writePrivateObservation('error')) return
     this.winston.error(message, mergeMeta({ error: error?.message, stack: error?.stack }))
@@ -146,6 +153,11 @@ export class Logger {
 
 export function runWithLogContext<T>(ctx: LogContext, fn: () => T): T {
   return contextStore.run(ctx, fn)
+}
+
+/** Drop an independently propagated OpenTelemetry span for the duration of a callback. */
+export function runWithRootTraceContext<T>(fn: () => T): T {
+  return otelApi ? otelApi.context.with(otelApi.ROOT_CONTEXT, fn) : fn()
 }
 
 export function setLogContext(ctx: LogContext): void {

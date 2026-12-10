@@ -21,7 +21,7 @@ import type { Request } from 'express'
 import * as Y from 'yjs'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { YjsSyncService } from '../../src/collab/yjs-sync-service'
+import { createPostgresDocumentFixture } from '../helpers/yjs-postgres-document'
 import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
 import { RecordWriteService, type RecordPatchInput } from '../../src/multitable/record-write-service'
 import { createRecordWriteHelpers } from '../../src/routes/univer-meta'
@@ -142,12 +142,7 @@ describeIfDatabase('Yjs scalar FLUSH (real DB) — rating/multiSelect round-trip
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const recordWriteService = new RecordWriteService(pool as any, eventBus, helpers)
 
-    const persistence = { loadDoc: async () => null, storeUpdate: async () => {}, storeSnapshot: async () => {}, destroy: async () => {} }
-    const recordSeed = async (recordId: string): Promise<Record<string, unknown> | null> => {
-      const res = await q('SELECT data FROM meta_records WHERE id = $1', [recordId])
-      return (res.rows[0]?.data as Record<string, unknown>) ?? null
-    }
-    const svc = new YjsSyncService(persistence as never, recordSeed)
+    const { service: svc, close: closeDocument } = await createPostgresDocumentFixture(REC_ID)
 
     const bridge = new YjsRecordBridge(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -173,8 +168,7 @@ describeIfDatabase('Yjs scalar FLUSH (real DB) — rating/multiSelect round-trip
         fields.set(F_DURATION, 5400)
       }, SOCKET)
 
-      // Wait out the debounce + the async patchRecords landing in Postgres.
-      await new Promise((r) => setTimeout(r, 500))
+      await bridge.drain()
 
       const data = await readData()
       expect(data[F_RATING]).toBe(4)
@@ -185,7 +179,7 @@ describeIfDatabase('Yjs scalar FLUSH (real DB) — rating/multiSelect round-trip
       expect(typeof data[F_DURATION]).toBe('number') // not '5400', not [object Object]
     } finally {
       bridge.unobserve(REC_ID)
-      await svc.destroy()
+      await closeDocument()
     }
   })
 })

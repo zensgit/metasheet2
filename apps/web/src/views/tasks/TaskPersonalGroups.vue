@@ -8,7 +8,9 @@
     :unavailable="groupsResult.kind === 'unavailable' || placementsResult.kind === 'unavailable'"
     :truncated="truncated"
     :rows-filtered="rowsFiltered === true && rowsTruncated !== true"
+    :rows-searched="rowsSearched"
     :can-manage="true"
+    :identity-holds="identityHolds"
     :reload="reload"
     flat-testid="tasks-list"
     row-testid="tasks-list-item"
@@ -40,6 +42,7 @@ import TaskGroupBoard from './TaskGroupBoard.vue'
 import { listUserGroupItems, listUserGroups, type TaskGroup, type TaskListItem, type TaskPlacement } from '../../tasks/tasksApi'
 
 const props = defineProps<{
+  identityHolds: () => boolean
   /** The assigned view's rows, in the server's order. */
   items: TaskListItem[]
   /** TasksView's quiet re-read of the assigned view's rows. */
@@ -47,9 +50,9 @@ const props = defineProps<{
   /** G2-core: the rows are filtered by status (未完成 / 已完成); the placements read is not, so the
    *  board keeps the placements of the hidden tasks in its index space (design §4.1). */
   rowsFiltered?: boolean
-  /** G2-core: the rows' read stopped short of its `total`. A placement whose task is not a row may
-   *  then be one the page cut off rather than one the filter left out, so the board is not told the
-   *  rows are filtered and the existing rule (`[fe-35]`: such a placement holds moves off) applies. */
+  /** Title search narrows the rows as well (the status filter may be 全部 meanwhile). */
+  rowsSearched?: boolean
+  /** More task pages remain. Keep all moves off until those rows have loaded. */
   rowsTruncated?: boolean
 }>()
 
@@ -73,6 +76,7 @@ let placementsGeneration = 0
 
 const truncated = computed(
   () =>
+    props.rowsTruncated === true ||
     (groupsResult.value.kind === 'ok' && groupsResult.value.truncated) ||
     (placementsResult.value.kind === 'ok' && placementsResult.value.truncated),
 )
@@ -88,7 +92,7 @@ async function loadGroups(options: { quiet?: boolean } = {}): Promise<void> {
   const mine = groupsGeneration
   if (!options.quiet) groupsResult.value = { kind: 'loading' }
   const result = await listUserGroups()
-  if (mine !== groupsGeneration) return
+  if (mine !== groupsGeneration || !props.identityHolds()) return
   groupsResult.value =
     result.kind === 'ok' ? { kind: 'ok', groups: result.items, truncated: result.items.length < result.total } : { kind: 'unavailable' }
 }
@@ -97,8 +101,9 @@ async function loadPlacements(options: { quiet?: boolean } = {}): Promise<void> 
   placementsGeneration += 1
   const mine = placementsGeneration
   if (!options.quiet) placementsResult.value = { kind: 'loading' }
-  const result = await listUserGroupItems({ isSuperseded: () => mine !== placementsGeneration })
-  if (mine !== placementsGeneration) return
+  const isSuperseded = () => mine !== placementsGeneration || !props.identityHolds()
+  const result = await listUserGroupItems({ isSuperseded })
+  if (isSuperseded()) return
   placementsResult.value =
     result.kind === 'ok'
       ? { kind: 'ok', placements: result.items, truncated: result.items.length < result.total }

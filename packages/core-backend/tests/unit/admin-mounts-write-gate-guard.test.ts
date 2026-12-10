@@ -3,15 +3,23 @@
  * `/api/admin/**` 切片）的写路由守卫 —— #5680 的扩面。
  *
  * Refreshed 2026-10-10 against main 1b843faee: registry unchanged (67 entries); line refs replaced
- * by self-verifying anchors.（登记表不变，仍是 67 条；文件里不再有任何源码行号，改为能对源码自证的锚点。）
+ * by self-verifying anchors. 2026-10-29: add directory disable (68 entries).
+ *
+ * 2026-10-30：新增身份元数据保存路由，当前 68 条 / platform 61 条；下述 67 条口径保留为原基线说明。
+ * 2026-11-05：新增钉钉工作通知显式验证路由（`POST /dingtalk/work-notification/verify`），当前 76 条 / platform 69 条。
+ * 2026-11-20：新增集成能力状态写路由（`PATCH /api/admin/directory/integration-capabilities/:integrationId`），
+ *   登记表 79 → 80 条 / platform 70 → 71 条（挂载点此前已登记，当时零条写路由）。
+ * 2026-12-05：新增企业档案根挂载（`this.app.use(orgProfileRouter())`，`PUT /api/admin/org-profile`），
+ *   登记表 81 → 82 条 / platform 72 → 73 条。它的处理器包在 `answering` 里：RBAC 判据抛错时答固定 503，
+ *   不是挂住，所以不进下面「拒绝传播、无响应」那张硬编码清单，另有一条专门用例。
  *
  * 为什么不能照搬 #5680 的「中间件首位必须是门」判据：
- *   本批 67 条写路由里只有 `canary-routes.ts` 的 4 条把门放在中间件位（`requireAdminRole()`）。
- *   其余 63 条的门在**处理器体内**（`ensurePlatformAdmin` / `ensureRoleDelegationAdmin` / `isAdmin` 直调）：
- *   58 条是处理器第一条语句（56 条平台门 + 2 条委派门）；reactivate / force-reactivate / compensate 3 条
+ *   本批 68 条写路由里只有 `canary-routes.ts` 的 4 条把门放在中间件位（`requireAdminRole()`）。
+ *   其余 64 条的门在**处理器体内**（`ensurePlatformAdmin` / `ensureRoleDelegationAdmin` / `isAdmin` 直调）：
+ *   59 条是处理器第一条语句（57 条平台门 + 2 条委派门）；reactivate / force-reactivate / compensate 3 条
  *   先调 helper，helper 的第一条语句是门；restore 1 条先做无副作用的 mode 解析再过门（见登记表注释）；
  *   permissions 1 条先判 pool 与身份再直调 `isAdmin`（2026-10-10 刷新时逐条实读）。
- *   用 `router.stack` 看中间件链，只会看到「首位 = `authenticate`（仅认证）」或「首位 = 唯一的处理器」。照搬结构判据会把这 63 条全判红（假红），进而逼人为了过测试去挪代码。
+ *   用 `router.stack` 看中间件链，只会看到「首位 = `authenticate`（仅认证）」或「首位 = 唯一的处理器」。照搬结构判据会把这 64 条全判红（假红），进而逼人为了过测试去挪代码。
  *   所以这里换成两条断言，缺一不可：
  *     (A) 行为：逐条写路由，非管理员 -> 该 router 既有的拒绝码，且下游 service / DB / 审计零调用；
  *     (B) 清单双向反查：从 `router.stack` 枚举出的写路由集合，必须与本文件的登记表**双向**相等。
@@ -42,7 +50,7 @@
  *    `admin-users.ts` import 的 `rbac/platform-admin.ts` `hasLegacyAdminClaim`——后者是 `admin-users.ts`
  *    原私有副本原样迁出的）认的形态并不完全一致，取并集才安全。下面的
  *    `LEGACY_CLAIM_PREDICATES` 把四种形态写成谓词并对 fixture 自检——fixture 若被改成带 claim，
- *    自检先红，而不是让 67 条 403 断言悄悄变成「门根本没跑」。
+ *    自检先红，而不是让 68 条 403 断言悄悄变成「门根本没跑」。
  *
  * 3) 下游零调用的探针是「模块级绊线」：把每个 router 直接依赖的 service 模块的函数导出换成记录调用名的
  *    桩（类导出与常量原样保留），再断言记录为空。DB（`db/pg` 的 `query`/`transaction`/`pool.query`）
@@ -95,6 +103,8 @@ const pg = vi.hoisted(() => ({
   poolQuery: vi.fn(),
 }))
 
+const operationProbe = vi.hoisted(() => ({ calls: [] as string[] }))
+
 const rbac = vi.hoisted(() => ({
   isAdmin: vi.fn(),
 }))
@@ -115,6 +125,42 @@ vi.mock('../../src/middleware/auth', () => {
   return { authenticate: passThrough, authMiddleware: passThrough, default: passThrough }
 })
 
+// Preserve actual compatibility writer + actor authority; replace only its transaction carrier.
+vi.mock('../../src/rbac/authorization-input-lock', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/rbac/authorization-input-lock')>()
+  const brand = await import('../../src/rbac/authorization-input-brand')
+  return { ...actual, withAuthorizationInputTransaction: (plan: { intent: string }, work: (tx: unknown) => Promise<unknown>, ...rest: unknown[]) => {
+    if (plan.intent !== 'GRANT_DIRECT' && plan.intent !== 'REVOKE_DIRECT') return (actual.withAuthorizationInputTransaction as (...args: unknown[]) => unknown)(plan, work, ...rest)
+    const actor = { id: 'u-non-admin', isActive: true, activationStatus: 'activated', deletedAt: null, purgedAt: null }
+    const target = { id: 'u-target', isActive: true, activationStatus: 'activated', deletedAt: null, purgedAt: null }
+    const locked = new Map([[actor.id, actor], [target.id, target]])
+    const tx = {
+      plan, locked, roleRows: new Map(), born: new Set(), world: 'shared',
+      requireWriteTargets: (ids: readonly string[]) => { if (ids.some(id => !(plan.userIds ?? []).includes(id) || !(plan.admissionUserIds ?? []).includes(id))) throw new Error('not a write target') },
+      witnessed: { userIds: new Set(locked.keys()), admissionUserIds: new Set(locked.keys()) },
+      query: (sql: string, params?: unknown[]) => sql.includes('current_setting') || sql.includes('set_config')
+        ? Promise.resolve({ rows: [] }) : pg.query(sql, params),
+    }
+    const handle = brand.mintAuthorizationInputBrand(tx, [tx])
+    return Promise.resolve(work(tx)).finally(handle.close)
+  } }
+})
+vi.mock('../../src/auth/jwt-middleware', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/auth/jwt-middleware')>()),
+  readOnlyAuthorizationJwtAuth: (_req: Request, _res: Response, next: NextFunction) => next(),
+}))
+// Drive the production authorization evaluator with an active non-admin snapshot. Database and
+// transaction behavior are separately exercised by authorization-operation-http.db.test.ts.
+vi.mock('../../src/admin/authorization-operation-service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/admin/authorization-operation-service')>()
+  const evaluate = (actorId: string, input: Parameters<typeof actual.evaluateAuthorizationOperationAccess>[2]) => {
+    operationProbe.calls.push(actorId)
+    const snapshot = { actor: { id: actorId, role: 'user', is_active: true, activation_status: 'activated' }, target: { id: input.targetUserId }, memberships: [], delegatedWitness: null }
+    return actual.evaluateAuthorizationOperationAccess(snapshot as Parameters<typeof actual.evaluateAuthorizationOperationAccess>[0], actorId, input, { admissionChanges: [] } as never)
+  }
+  return { ...actual, previewAuthorizationOperation: evaluate, commitAuthorizationOperation: evaluate }
+})
+
 // `isAdmin` 是三套判据共同的兜底（`rbac/service.ts` 的 `isAdmin` -> `user_roles`），由本文件驱动；
 // 同模块的其它导出照样上绊线。
 vi.mock('../../src/rbac/service', async (importOriginal) => {
@@ -124,8 +170,12 @@ vi.mock('../../src/rbac/service', async (importOriginal) => {
 
 vi.mock('../../src/audit/audit', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'audit'))
+vi.mock('../../src/auth/directory-web-login', async (importOriginal) =>
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-web-login'))
 vi.mock('../../src/directory/directory-sync', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-sync'))
+vi.mock('../../src/directory/account-owner-review', async (importOriginal) =>
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'account-owner-review'))
 vi.mock('../../src/directory/directory-sync-scheduler', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-sync-scheduler'))
 vi.mock('../../src/directory/directory-sync-alert-delivery', async (importOriginal) =>
@@ -142,12 +192,16 @@ vi.mock('../../src/directory/access-graph-mutex', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'access-graph-mutex'))
 vi.mock('../../src/services/ApprovalDirectoryOrg', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'approval-directory-org'))
+vi.mock('../../src/directory/pull-source-write-gate', async (importOriginal) =>
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'pull-source-write-gate'))
 vi.mock('../../src/integrations/dingtalk/work-notification-settings', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'dingtalk-work-notification-settings'))
+vi.mock('../../src/integrations/dingtalk/work-notification-verify', async (importOriginal) =>
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'dingtalk-work-notification-verify'))
 vi.mock('../../src/integrations/dingtalk/approval-card-config', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'dingtalk-approval-card-config'))
 vi.mock('../../src/auth/permission-templates', async (importOriginal) =>
-  probe.wrap(await importOriginal<Record<string, unknown>>(), 'permission-templates'))
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'permission-templates', ['getPermissionTemplate']))
 vi.mock('../../src/auth/session-revocation', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'session-revocation'))
 vi.mock('../../src/auth/session-registry', async (importOriginal) =>
@@ -176,9 +230,12 @@ import { adminDirectoryRouter } from '../../src/routes/admin-directory'
 import { adminDirectoryDepartmentBindingsRouter } from '../../src/routes/admin-directory-department-bindings'
 import { adminDirectoryLocalRouter } from '../../src/routes/admin-directory-local'
 import { adminDirectoryOrgTransfersRouter } from '../../src/routes/admin-directory-org-transfers'
+import { adminDirectoryCapabilitiesRouter } from '../../src/routes/admin-directory-capabilities'
+import { adminNotificationVerificationsRouter } from '../../src/routes/admin-notification-verifications'
 import { adminDirectoryRoutingPolicyRouter } from '../../src/routes/admin-directory-routing-policy'
 import { adminUsersRouter } from '../../src/routes/admin-users'
 import { canaryRoutes } from '../../src/routes/canary-routes'
+import { orgProfileRouter } from '../../src/routes/org-profile'
 import { permissionsRouter } from '../../src/routes/permissions'
 
 // ---------------------------------------------------------------------------
@@ -196,15 +253,17 @@ type GateFamily =
   | 'delegation'
   /** `requireAdminRole()`（`guards/audit-integration.ts`），中间件首位 */
   | 'middleware'
-  /** `routes/permissions.ts` 处理器内 `isAdmin` 直调 */
+  /** `routes/permissions.ts` delegates authority to the transactional compatibility writer */
   | 'inline'
+  | 'operation'
 
 /** 每个门族的门函数名：`REGISTRY[*].gate` 里每条分支链的**最后一环**必须是它（自检）。 */
 const FAMILY_GATE: Readonly<Record<GateFamily, string>> = {
   platform: 'ensurePlatformAdmin',
   delegation: 'ensureRoleDelegationAdmin',
   middleware: 'requireAdminRole',
-  inline: 'isAdmin',
+  inline: 'writeLegacyAuthorizationException',
+  operation: 'previewAuthorizationOperation',
 }
 
 interface MountSpec {
@@ -230,7 +289,10 @@ type MountKey =
   | 'admin-directory-local'
   | 'admin-directory-department-bindings'
   | 'admin-directory-routing-policy'
+  | 'admin-directory-integration-capabilities'
+  | 'admin-notification-verifications'
   | 'canary'
+  | 'org-profile'
   | 'permissions'
 
 /**
@@ -294,12 +356,35 @@ const MOUNTS: Record<MountKey, MountSpec> = {
     routeFile: 'routes/admin-directory-routing-policy.ts',
     build: () => adminDirectoryRoutingPolicyRouter(),
   },
+  'admin-notification-verifications': {
+    mountPath: '/api/admin/directory',
+    source: "this.app.use('/api/admin/directory', adminNotificationVerificationsRouter())",
+    factory: adminNotificationVerificationsRouter,
+    routeFile: 'routes/admin-notification-verifications.ts',
+    build: () => adminNotificationVerificationsRouter(),
+  },
+  'admin-directory-integration-capabilities': {
+    mountPath: '/api/admin/directory/integration-capabilities',
+    source: "this.app.use('/api/admin/directory/integration-capabilities', adminDirectoryCapabilitiesRouter())",
+    factory: adminDirectoryCapabilitiesRouter,
+    routeFile: 'routes/admin-directory-capabilities.ts',
+    build: () => adminDirectoryCapabilitiesRouter(),
+  },
   canary: {
     mountPath: '/api/admin/canary',
     source: "this.app.use('/api/admin/canary', canaryRoutes(canaryRouter))",
     factory: canaryRoutes,
     routeFile: 'routes/canary-routes.ts',
     build: buildCanaryRouter,
+  },
+  // 根挂载，路由自带绝对路径：写路由只有 `PUT /api/admin/org-profile`；`GET /api/org-profiles/mine`
+  // 不在 `/api/admin` 前缀下，`GET /api/admin/org-profile` 是读，二者都不在本文件范围。
+  'org-profile': {
+    mountPath: '/',
+    source: 'this.app.use(orgProfileRouter())',
+    factory: orgProfileRouter,
+    routeFile: 'routes/org-profile.ts',
+    build: () => orgProfileRouter(),
   },
   // 根挂载；只有 `/api/admin/permission-templates*` 两条属于本文件的范围（其余 `/api/permissions/**`
   // 不在 `/api/admin` 前缀下，见 W4-I §7「邻接管理面」，不在此判定）。
@@ -360,7 +445,10 @@ function indexMountOrder(): MountKey[] {
 
 /** 注册文件里 `const <name> = Router()` 的变量名——只有这些变量上的 `.post(...)` 等才算注册。 */
 function routerVariables(text: string): string[] {
-  return [...text.matchAll(/\bconst ([A-Za-z_$][\w$]*) = (?:express\.)?Router\(\)/g)].map((match) => match[1])
+  const variables = [...text.matchAll(/\bconst ([A-Za-z_$][\w$]*) = (?:express\.)?Router\(\)/g)].map((match) => match[1])
+  if (text.includes('export function registerAdminUserBatchRoutes(router: Router): void {')) variables.push('router')
+  if (text.includes('export function registerAdminUserRecycleRoutes(router: Router): void {')) variables.push('router')
+  return variables
 }
 
 /**
@@ -417,7 +505,7 @@ function parseGate(gate: string): { file: string; branches: string[][] } | null 
 }
 
 // ---------------------------------------------------------------------------
-// 登记表（67 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
+// 登记表（85 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
 // ---------------------------------------------------------------------------
 
 interface WriteRouteEntry {
@@ -440,11 +528,21 @@ const P = 'platform' as const
 const D = 'delegation' as const
 
 const REGISTRY: readonly WriteRouteEntry[] = [
-  // --- routes/admin-users.ts（27 条；门为处理器第一条语句） ---
+  { mount: 'admin-users', method: 'post', path: '/api/admin/authorization-operations/preview', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts previewAuthorizationOperation', family: 'operation' },
+  { mount: 'admin-users', method: 'post', path: '/api/admin/authorization-operations', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts commitAuthorizationOperation', family: 'operation' },
+  { mount: 'admin-users', method: 'post', path: '/api/admin/users/batch/create', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-users', method: 'post', path: '/api/admin/users/batch/update', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-users', method: 'post', path: '/api/admin/users/batch/disable', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-users', method: 'post', path: '/api/admin/users/batch/delete', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-users', method: 'post', path: '/api/admin/users/recycle/restore', reg: 'routes/admin-user-recycle.ts', gate: 'routes/admin-user-recycle.ts ensureRecycleAdmin', family: P },
+  { mount: 'admin-users', method: 'post', path: '/api/admin/users/recycle/purge', reg: 'routes/admin-user-recycle.ts', gate: 'routes/admin-user-recycle.ts ensureRecycleAdmin', family: P },
+  { mount: 'admin-users', method: 'post', path: '/api/admin/users/recycle/rescrub', reg: 'routes/admin-user-recycle.ts', gate: 'routes/admin-user-recycle.ts ensureRecycleAdmin', family: P },
+  // --- routes/admin-users.ts（28 条；门为处理器第一条语句） ---
   { mount: 'admin-users', method: 'post', path: '/api/admin/role-delegation/member-groups', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/role-delegation/scope-templates', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/role-delegation/scope-templates/:templateId/departments/:action(assign|unassign)', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/role-delegation/scope-templates/:templateId/member-groups/:action(assign|unassign)', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-users', method: 'post', path: '/api/admin/role-delegation/users/:userId/scopes/activation', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/role-delegation/users/:userId/scopes/:action(assign|unassign)', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/role-delegation/users/:userId/scope-groups/:action(assign|unassign)', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/role-delegation/users/:userId/member-groups/:action(assign|unassign)', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
@@ -471,16 +569,21 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-users', method: 'post', path: '/api/admin/users/:id/activate', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/login-aliases/backfill', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
 
-  // --- routes/admin-directory.ts（20 条） ---
+  // --- routes/admin-directory.ts（24 条） ---
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/dingtalk/work-notification', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/verify', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/integrations/:integrationId', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'put', path: '/integrations/:integrationId/web-login', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts handleDirectoryWebLogin -> ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/disable', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'put', path: '/integrations/:integrationId/identity', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/approval-card-config/secret/generate', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/integrations/:integrationId/approval-card-config', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/sync', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/sync/preview', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/:accountId/bind', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/:accountId/admit-user', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/batch-bind', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
@@ -513,6 +616,11 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   // --- routes/admin-directory-routing-policy.ts（1 条） ---
   { mount: 'admin-directory-routing-policy', method: 'patch', path: '/:purpose', reg: 'routes/admin-directory-routing-policy.ts', gate: 'routes/admin-directory-routing-policy.ts ensurePlatformAdmin', family: P },
 
+  { mount: 'admin-notification-verifications', method: 'post', path: '/notification-verification', reg: 'routes/admin-notification-verifications.ts', gate: 'routes/admin-notification-verifications.ts ensurePlatformAdmin', family: P },
+
+  // --- routes/admin-directory-capabilities.ts（1 条；门是处理器第一条语句，在 try 之外，从 ./admin-directory import） ---
+  { mount: 'admin-directory-integration-capabilities', method: 'patch', path: '/:integrationId', reg: 'routes/admin-directory-capabilities.ts', gate: 'routes/admin-directory-capabilities.ts ensurePlatformAdmin', family: P },
+
   // --- routes/admin-directory-org-transfers.ts（5 条） ---
   { mount: 'admin-directory-org-transfers', method: 'post', path: '/', reg: 'routes/admin-directory-org-transfers.ts', gate: 'routes/admin-directory-org-transfers.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory-org-transfers', method: 'post', path: '/:transferId/scan', reg: 'routes/admin-directory-org-transfers.ts', gate: 'routes/admin-directory-org-transfers.ts ensurePlatformAdmin', family: P },
@@ -526,10 +634,12 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'canary', method: 'post', path: '/promote/:topic', reg: 'routes/canary-routes.ts', gate: 'routes/canary-routes.ts requireAdminRole（中间件首位）', family: 'middleware' },
   { mount: 'canary', method: 'post', path: '/rollback/:topic', reg: 'routes/canary-routes.ts', gate: 'routes/canary-routes.ts requireAdminRole（中间件首位）', family: 'middleware' },
 
-  // --- routes/permissions.ts 的 /api/admin 切片（1 条） ---
-  // 门在处理器体内，顺序是：`if (!pool)` 503 -> 身份（`req.user` 的 id/sub/userId）缺失 401 ->
-  // `isAdmin(adminUserId)` 为假 403。W4-I §3.8 记的是行号（已漂移），本表只记函数名。
-  { mount: 'permissions', method: 'post', path: '/api/admin/permission-templates/apply', reg: 'routes/permissions.ts', gate: 'routes/permissions.ts isAdmin（处理器内直调：缺身份 401，非管理员 403）', family: 'inline' },
+  // --- routes/org-profile.ts（1 条；门是处理器第一条语句，处理器包在固定 503 的 answering 里） ---
+  { mount: 'org-profile', method: 'put', path: '/api/admin/org-profile', reg: 'routes/org-profile.ts', gate: 'routes/org-profile.ts ensurePlatformAdmin', family: P },
+
+  // --- routes/permissions.ts 的 /api/admin 切片（1 条；真实事务 writer 判权） ---
+  // 旧模板入口在事务写入器里以当前 RBAC admin membership 判定，而非请求 claim。
+  { mount: 'permissions', method: 'post', path: '/api/admin/permission-templates/apply', reg: 'routes/permissions.ts', gate: 'routes/permissions.ts writeLegacyAuthorizationException（事务内实时管理身份）', family: 'inline' },
 ]
 
 /**
@@ -577,10 +687,10 @@ const NON_ADMIN_USER: Record<string, unknown> = Object.freeze({
 })
 
 /**
- * 路径参数 fixture。`admin-directory` 的四个 id 形参用 uuid 形状：门之后的处理器会（或将会）对畸形 id
+ * 路径参数 fixture。`admin-directory` 的五个 id 形参用 uuid 形状：门之后的处理器会（或将会）对畸形 id
  * 答 400，非管理员用例不受影响（门在前），但只有 uuid 形状的值才能让管理员侧的控制组量到 400 之后的逻辑。
  */
-const UUID_SHAPED_PARAMS = ['eventId', 'integrationId', 'accountId', 'alertId'] as const
+const UUID_SHAPED_PARAMS = ['eventId', 'integrationId', 'accountId', 'alertId', 'runId'] as const
 
 const PARAM_VALUES: Readonly<Record<string, string>> = {
   templateId: 'tpl-1',
@@ -590,6 +700,7 @@ const PARAM_VALUES: Readonly<Record<string, string>> = {
   inviteId: 'inv-1',
   id: 'u-target',
   sessionId: 'sess-1',
+  runId: '55555555-5555-4555-8555-555555555555',
   integrationId: '22222222-2222-4222-8222-222222222222',
   accountId: '33333333-3333-4333-8333-333333333333',
   alertId: '44444444-4444-4444-8444-444444444444',
@@ -695,6 +806,7 @@ const pinned = usePinnedServer()
 
 function armProbes(): void {
   probe.reset()
+  operationProbe.calls.length = 0
   pg.query.mockClear()
   pg.transaction.mockClear()
   pg.poolQuery.mockClear()
@@ -707,7 +819,12 @@ async function send(
 ) {
   pinned.setApp(buildApp(entry.mount, user))
   armProbes()
-  return request(pinned.url())[entry.method](toUrl(entry)).send(body)
+  const validBody = entry.family === 'inline' && Object.keys(body).length === 0
+    ? { userId: 'u-target', templateId: 'attendance-employee' }
+    : entry.family === 'operation' && Object.keys(body).length === 0
+      ? { targetUserId: 'u-target', action: { kind: 'direct.grant', code: 'attendance:read' }, admissionChanges: [], reason: 'test', ...(entry.path.endsWith('/preview') ? {} : { clientOperationId: '12345678-1234-4234-8234-123456789abc', expectedVersion: `opaque-v1:${'a'.repeat(64)}` }) }
+      : body
+  return request(pinned.url())[entry.method](toUrl(entry)).send(validBody)
 }
 
 /** 记录式 response，用于不经 HTTP 的直调（`isAdmin` 抛错时 express 4 不接管 async 拒绝，HTTP 会挂住）。 */
@@ -795,21 +912,39 @@ describe('/api/admin 挂载点写路由守卫 — fixture 自检', () => {
     }
   })
 
-  it('登记表条数与分族口径固定：67 条 / 2 条委派例外 / 4 条中间件门 / 1 条 inline', () => {
-    expect(REGISTRY).toHaveLength(67)
+  it('登记表条数与分族口径固定：85 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
+    expect(REGISTRY).toHaveLength(85)
     expect(REGISTRY.filter((e) => e.family === 'delegation')).toHaveLength(2)
     expect(REGISTRY.filter((e) => e.family === 'middleware')).toHaveLength(4)
     expect(REGISTRY.filter((e) => e.family === 'inline')).toHaveLength(1)
-    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(60)
+    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(76)
+    expect(REGISTRY.filter((e) => e.family === 'operation')).toHaveLength(2)
     // 每条都必须带来源：reg = 该挂载点的注册文件；gate 可解析，且每条分支链的最后一环是本族的门函数
     for (const entry of REGISTRY) {
-      expect(entry.reg, label(entry)).toBe(MOUNTS[entry.mount].routeFile)
+      const delegatedRecycle = entry.mount === 'admin-users' && entry.path.startsWith('/api/admin/users/recycle/')
+      expect(entry.reg, label(entry)).toBe(delegatedRecycle ? 'routes/admin-user-recycle.ts' : MOUNTS[entry.mount].routeFile)
       const gate = parseGate(entry.gate)
       expect(gate, `${label(entry)} gate 形状不认识：${entry.gate}`).not.toBeNull()
       for (const branch of gate!.branches) {
-        expect(branch[branch.length - 1], label(entry)).toBe(FAMILY_GATE[entry.family])
+        expect(branch[branch.length - 1], label(entry)).toBe(delegatedRecycle ? 'ensureRecycleAdmin' : entry.family === 'operation' && entry.path.endsWith('/authorization-operations') ? 'commitAuthorizationOperation' : FAMILY_GATE[entry.family])
       }
     }
+  })
+
+  it('生产批量写由根平台管理员门注册，回收站注册器保持接入', () => {
+    const source = readSource('routes/admin-users.ts')
+    expect(source).not.toContain('registerAdminUserBatchRoutes(r)')
+    for (const operation of ['Create', 'Update', 'Disable', 'Delete']) {
+      const registration = `r.post('/api/admin/users/batch/${operation.toLowerCase()}', authenticate, async (req: Request, res: Response) => {`
+      const body = source.split(registration)[1]?.split('\n  })')[0]
+      expect(source.split(registration)).toHaveLength(2)
+      expect(body).toContain('const adminUserId = await ensurePlatformAdmin(req, res)')
+      expect(body).toContain('if (!adminUserId) return')
+      expect(body).toContain(`await handleAdminUserBatch${operation}(req, res, adminUserId)`)
+    }
+    expect(source).toContain("import { registerAdminUserRecycleRoutes } from './admin-user-recycle'")
+    expect(source.match(/registerAdminUserRecycleRoutes\(r\)/g)).toHaveLength(1)
+    expect(readSource('routes/admin-user-recycle.ts')).toContain('export function registerAdminUserRecycleRoutes(router: Router): void {')
   })
 
   it('挂载点锚点对 index.ts 自证：挂载语句恰好一处、字面路径 = mountPath、调用的工厂 = factory', () => {
@@ -888,10 +1023,14 @@ describe('(A) 非管理员（无任何 legacy admin claim，isAdmin 恒 false）
         })
       } else if (entry.family === 'middleware') {
         expect(response.body.code).toBe('ADMIN_REQUIRED')
+      } else if (entry.family === 'inline') {
+        expect(response.body).toEqual({ error: 'Admin access required', code: 'FORBIDDEN' })
+        expect(pg.query.mock.calls.map(call => String(call[0]))).toEqual([expect.stringContaining("role_id = 'admin' FOR SHARE")])
       } else {
-        expect(response.body.error).toBe('Only admins can apply permission templates')
+        expect(response.body.error.code).toBe('FORBIDDEN')
+        expect(operationProbe.calls).toEqual(['u-non-admin'])
       }
-      expectDeniedEffects(entry.family, effectReport())
+      if (entry.family !== 'inline') expectDeniedEffects(entry.family, effectReport())
     },
   )
 
@@ -968,14 +1107,35 @@ describe('(A) RBAC 判据不可用（isAdmin 抛错）时 fail-closed', () => {
     }
   })
 
-  it('permissions（处理器内 isAdmin 直调）-> 500，不是 2xx，模板与审计零调用', async () => {
-    rbac.isAdmin.mockRejectedValue(new Error('rbac unavailable'))
+  it('permissions transactional authority lookup failure -> 500 with no write', async () => {
+    pg.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT role_id')) throw new Error('rbac unavailable')
+      return { rows: [] }
+    })
     const entry = REGISTRY.find((candidate) => candidate.family === 'inline')!
-    const response = await send(entry, NON_ADMIN_USER, { userId: 'u-target', templateId: 'tpl-1' })
+    const response = await send(entry, NON_ADMIN_USER, { userId: 'u-target', templateId: 'attendance-employee' })
     expect(response.status).toBe(500)
     expect(response.status).not.toBeLessThan(400)
     expect(probe.calls).toEqual([])
+    expect(pg.query.mock.calls.map(call => String(call[0]))).toEqual([expect.stringContaining("role_id = 'admin' FOR SHARE")])
     expect(pg.poolQuery.mock.calls).toEqual([])
+  })
+
+  it('org-profile（ensurePlatformAdmin，处理器包在 answering 里）-> 固定 503 ORG_PROFILE_UNAVAILABLE，不回显、下游零调用', async () => {
+    rbac.isAdmin.mockRejectedValue(new Error('rbac unavailable'))
+    const entries = REGISTRY.filter((candidate) => candidate.mount === 'org-profile')
+    expect(entries.map(label)).toEqual(['PUT /api/admin/org-profile [org-profile/platform]'])
+    for (const entry of entries) {
+      const response = await send(entry, NON_ADMIN_USER, { name: 'Org Alpha', shortName: null, expectedVersion: 0 })
+      expect(response.status, label(entry)).toBe(503)
+      expect(response.body).toEqual({
+        ok: false,
+        error: { code: 'ORG_PROFILE_UNAVAILABLE', message: 'Organization profile is temporarily unavailable', details: undefined },
+      })
+      expect(JSON.stringify(response.body)).not.toContain('rbac unavailable')
+      expect(rbac.isAdmin).toHaveBeenCalledWith('u-non-admin')
+      expectDeniedEffects('platform', effectReport())
+    }
   })
 
   it.each(
@@ -987,8 +1147,19 @@ describe('(A) RBAC 判据不可用（isAdmin 抛错）时 fail-closed', () => {
         'admin-directory-department-bindings',
         'admin-directory-routing-policy',
         'admin-directory-org-transfers',
+        'admin-directory-integration-capabilities',
+        'admin-notification-verifications',
       ] as MountKey[]
-    ).map((mount) => [mount, REGISTRY.find((entry) => entry.mount === mount && entry.family === 'platform')!] as const),
+    ).flatMap((mount) => {
+      const representatives = REGISTRY.filter((entry) => entry.mount === mount && entry.family === 'platform')
+      const gates = new Set<string>()
+      return representatives.filter((entry) => {
+        const key = entry.path.startsWith('/api/admin/users/batch/') ? `${entry.gate}:${entry.path}` : entry.gate
+        if (gates.has(key)) return false
+        gates.add(key)
+        return true
+      }).map((entry) => [mount, entry] as const)
+    }),
   )(
     '%s（ensurePlatformAdmin）-> 拒绝传播、无响应、无副作用（express 4 不接管 async 拒绝：这是挂住而不是 503）',
     async (_mount, entry) => {
@@ -1015,14 +1186,24 @@ describe('(A) 控制组：同一请求、只改门的输入，结论必须翻面
     readonly expectDownstream?: string
   }
   const CONTROLS: readonly Control[] = [
+    { mount: 'admin-users', path: '/api/admin/users/batch/create' },
+    { mount: 'admin-users', path: '/api/admin/users/batch/update' },
+    { mount: 'admin-users', path: '/api/admin/users/batch/disable' },
+    { mount: 'admin-users', path: '/api/admin/users/batch/delete' },
+    { mount: 'admin-users', path: '/api/admin/users/recycle/restore' },
+    { mount: 'admin-users', path: '/api/admin/users/recycle/purge' },
     { mount: 'admin-directory', path: '/integrations/test', expectDownstream: 'directory-sync.testDirectoryIntegration' },
+    { mount: 'admin-directory', path: '/integrations/:integrationId/web-login', expectDownstream: 'directory-web-login.saveWebLoginSelection' },
     { mount: 'admin-directory-local', path: '/departments' },
     { mount: 'admin-directory-department-bindings', path: '/sweep' },
     { mount: 'admin-directory-routing-policy', path: '/:purpose' },
+    { mount: 'admin-directory-integration-capabilities', path: '/:integrationId' },
+    { mount: 'admin-notification-verifications', path: '/notification-verification' },
     { mount: 'admin-directory-org-transfers', path: '/' },
     { mount: 'admin-users', path: '/api/admin/login-aliases/backfill', expectDownstream: 'login-alias-service.backfillUserLoginAliases' },
     { mount: 'permissions', path: '/api/admin/permission-templates/apply' },
     { mount: 'canary', path: '/promote/:topic', expectDownstream: 'canary-router.promote' },
+    { mount: 'org-profile', path: '/api/admin/org-profile' },
   ]
 
   function entryOf(control: Control): WriteRouteEntry {
@@ -1032,12 +1213,17 @@ describe('(A) 控制组：同一请求、只改门的输入，结论必须翻面
   }
 
   it.each(CONTROLS.map((control) => [`${control.mount} ${control.path}`, control] as const))(
-    '%s：isAdmin=true（其余一切不变）-> 不再是 401/403',
+    '%s：对应权限判据为 admin -> 不再是 401/403',
     async (_name, control) => {
       const entry = entryOf(control)
       rbac.isAdmin.mockResolvedValue(true)
+      if (entry.family === 'inline') {
+        // The migrated template writer checks a live role row, not isAdmin().
+        pg.query.mockImplementation(async (sql: string) => ({ rows: sql.includes('SELECT role_id') ? [{ role_id: 'admin' }] : [] }))
+      }
       const response = await send(entry, NON_ADMIN_USER)
       expect([401, 403], label(entry)).not.toContain(response.status)
+      if (entry.family === 'inline') expect(pg.query.mock.calls.some(call => String(call[0]).includes('SELECT role_id'))).toBe(true)
       if (control.expectDownstream) {
         expect(probe.calls).toContain(control.expectDownstream)
       }
@@ -1161,7 +1347,9 @@ describe('(B) 清单双向反查：router.stack 枚举出的写路由集合必�
       entry.mount === 'admin-directory-org-transfers'
       || entry.mount === 'admin-directory-local'
       || entry.mount === 'admin-directory-department-bindings'
-      || entry.mount === 'admin-directory-routing-policy',
+      || entry.mount === 'admin-directory-routing-policy'
+      || entry.mount === 'admin-directory-integration-capabilities'
+      || entry.mount === 'admin-notification-verifications',
     )
     for (const entry of overlapping) {
       const response = await request(pinned.url())[entry.method](toUrl(entry)).send({})

@@ -2,13 +2,13 @@ import '../helpers/assert-rbac-optional-off'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import express from 'express'
+import type express from 'express'
 import jwt from 'jsonwebtoken'
 import request from 'supertest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { MetaSheetServer } from '../../src/index'
 import { tasksRouter } from '../../src/routes/tasks'
-import { countPending, createTask, listPending, listTasks } from '../../src/services/task-records'
+import { countPending, createTask, listPending, listTasksPage } from '../../src/services/task-records'
 import { newTaskListId } from '../../src/services/task-ids-runtime'
 import { TASK_DEFAULT_GROUP_NAME } from '../../src/tasks/task-groups'
 import type { TaskListMemberRole } from '../../src/tasks/task-lists'
@@ -751,7 +751,7 @@ describe('archive', () => {
 
     const first = await patch(1, '备料复核一')
     expect(first.status).toBe(200)
-    expect(first.body).toEqual({ id: task.id, version: 2 })
+    expect(first.body).toEqual({ id: task.id, version: 2, remindAt: null })
     expect((await comment(editor, 'editor before')).status).toBe(200)
     expect((await comment(reader, 'reader before')).status).toBe(200)
     const readerBefore = await detail(reader)
@@ -773,7 +773,7 @@ describe('archive', () => {
     expect(editorAfter.body).toEqual(editorBefore.body)
     const second = await patch(2, '备料复核二')
     expect(second.status).toBe(200)
-    expect(second.body).toEqual({ id: task.id, version: 3 })
+    expect(second.body).toEqual({ id: task.id, version: 3, remindAt: null })
     expect((await comment(editor, 'editor after')).status).toBe(200)
     expect((await comment(reader, 'reader after')).status).toBe(200)
     const comments = await server.get(`/api/tasks/${task.id}/comments`).set(auth(reader.bearer))
@@ -799,7 +799,7 @@ describe('archive', () => {
     const rows = await listPending({ orgId, actorId: me.userId, viewerTz: 'UTC' })
     expect(rows.map((row) => row.id)).toEqual([task.id])
     expect(await countPending({ orgId, actorId: me.userId, viewerTz: 'UTC' })).toBe(1)
-    expect((await listTasks({ orgId, actorId: me.userId, view: 'assigned' })).map((row) => row.id)).toEqual([task.id])
+    expect((await listTasksPage({ orgId, actorId: me.userId, view: 'assigned' })).items.map((row) => row.id)).toEqual([task.id])
     const archivedFilter =
       "tasks.status = 'open' AND NOT EXISTS (SELECT 1 FROM task_list_items nc3_tli JOIN task_lists nc3_tl " +
       'ON nc3_tl.id = nc3_tli.list_id WHERE nc3_tli.task_id = tasks.id AND nc3_tl.archived_at IS NOT NULL)'
@@ -892,10 +892,51 @@ describe('events', () => {
       id: stored.rows[0].id,
       listId,
       actorId: owner.userId,
+      actorName: 'evowner',
       eventType: 'created',
       payload: {},
       occurredAt: (stored.rows[0].occurred_at as Date).toISOString(),
     })
+  })
+
+  it('read-only names in activity belong to the actor on the current list page', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('names', stamp)
+    const owner = await actor('owner', stamp, orgId)
+    const reader = await actor('reader', stamp, orgId, ['tasks:read'])
+    const pastActor = await actor('pastactor', stamp, orgId)
+    const inactive = await actor('inactive', stamp, orgId)
+    const elsewhere = await actor('elsewhere', stamp, orgOf('other', stamp))
+    const listId = await seedList(orgId, owner.userId, [[owner.userId, 'owner'], [reader.userId, 'read']])
+    const otherList = await seedList(orgId, owner.userId, [[owner.userId, 'owner']])
+    const db = poolManager.get()
+    await db.query('UPDATE users SET name = $2 WHERE id = $1', [pastActor.userId, '  以前的经办人  '])
+    await db.query('UPDATE users SET is_active = false WHERE id = $1', [inactive.userId])
+    const occurredAt = '2031-01-01T00:00:00.000Z'
+    const payload = { targetUserId: reader.userId }
+    const entries = [
+      { listId, actorId: pastActor.userId, actorName: '以前的经办人' },
+      { listId, actorId: inactive.userId, actorName: null },
+      { listId, actorId: elsewhere.userId, actorName: null },
+      { listId: otherList, actorId: owner.userId, actorName: 'owner' },
+    ].map((entry, i) => ({ ...entry, id: `tlev_name${i}${stamp}`, eventType: 'member_removed', payload, occurredAt }))
+    for (const entry of entries) {
+      await db.query(
+        `INSERT INTO task_list_events (id, list_id, actor_id, event_type, payload, occurred_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+        [entry.id, entry.listId, entry.actorId, entry.eventType, JSON.stringify(entry.payload), entry.occurredAt],
+      )
+    }
+    const expected = [entries[2], entries[1], entries[0]]
+    for (const offset of [0, 2, 4]) {
+      const page = await app().get(`/api/task-lists/${listId}/events`)
+        .query({ limit: '2', offset: String(offset) }).set(auth(reader.bearer))
+      expect(page.status).toBe(200)
+      expect(page.body).toEqual({ items: expected.slice(offset, offset + 2), total: 3 })
+    }
+    const hidden = await app().get(`/api/task-lists/${otherList}/events`).set(auth(reader.bearer))
+    expect(hidden.status).toBe(404)
+    expect(hidden.text).toBe(NOT_FOUND_TEXT)
   })
 
   it('lists|events: pages are disjoint and ordered by occurred_at DESC, id DESC, ties included', async () => {

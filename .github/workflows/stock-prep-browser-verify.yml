@@ -59,7 +59,7 @@ concurrency:
 jobs:
   browser-verify:
     name: Stock-prep browser verify (chromium)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: Playwright 1.57 cannot install deps on ubuntu-26.04 (2026-11-16); unpin after a Playwright bump
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -93,12 +93,17 @@ jobs:
                 apps/web/src/services/integration/stockPreparation/*|\
                 apps/web/src/services/integration/workbench.ts|\
                 apps/web/src/services/integration/yidaInitialization.ts|\
+                apps/web/src/services/integration/yidaMappingCheck.ts|\
                 apps/web/src/services/integration/yidaOwner.ts|\
+                apps/web/src/services/integration/yidaSetupMapping.ts|\
+                apps/web/src/services/integration/yidaSendBudget.ts|\
                 apps/web/src/components/layout/PageShell.vue|\
                 apps/web/src/components/layout/PageHeader.vue|\
                 apps/web/src/components/status/EmptyState.vue|\
                 apps/web/src/composables/useAuth.ts|\
+                apps/web/src/composables/adminAccessCapabilities.ts|\
                 apps/web/src/composables/useLocale.ts|\
+                apps/web/src/utils/localePreference.ts|\
                 apps/web/src/composables/useMobileViewport.ts|\
                 apps/web/src/composables/authPrincipal.ts|\
                 apps/web/src/styles/tokens.css|\
@@ -106,6 +111,7 @@ jobs:
                 apps/web/src/utils/networkErrors.ts|\
                 apps/web/src/utils/api.ts|\
                 apps/web/src/utils/delete-fallback.ts|\
+                apps/web/src/utils/gatewayDiagnostics.ts|\
                 apps/web/src/utils/explicitSessionOrg.ts|\
                 apps/web/src/utils/uuid.ts|\
                 apps/web/src/utils/authRedirect.ts|\
@@ -125,6 +131,7 @@ jobs:
                 plugins/plugin-integration-core/lib/stock-preparation-yida-allocation.mjs|\
                 plugins/plugin-integration-core/lib/yida-rule-template.mjs|\
                 plugins/plugin-integration-core/lib/yida-static-plan.mjs|\
+                plugins/plugin-integration-core/lib/yida-material-code.mjs|\
                 scripts/ops/stock-prep-browser-ci-wiring.test.mjs|\
                 .github/workflows/stock-prep-browser-verify.yml)
                   relevant=true

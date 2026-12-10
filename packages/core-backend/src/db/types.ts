@@ -23,6 +23,7 @@ export interface Database {
   // Core tables
   users: UsersTable
   user_orgs: UserOrgsTable
+  org_profiles: OrgProfilesTable
   cells: CellsTable
   formulas: FormulasTable
   spreadsheets: SpreadsheetsTable
@@ -109,6 +110,18 @@ export interface Database {
   meta_field_auto_number_sequences: MetaFieldAutoNumberSequencesTable
   meta_views: MetaViewsTable
   meta_records: MetaRecordsTable
+  meta_record_yjs_states: {
+    record_id: string
+    doc_state: Buffer
+    state_vector: Buffer | null
+    updated_at: Generated<Date>
+  }
+  meta_record_yjs_updates: {
+    id: Generated<string>
+    record_id: string
+    update_data: Buffer
+    created_at: CreatedAt
+  }
   meta_links: MetaLinksTable
   meta_comments: MetaCommentsTable
   meta_comment_reads: MetaCommentReadsTable
@@ -668,6 +681,7 @@ export interface MetaViewsTable {
 }
 
 export interface MetaRecordsTable {
+  yjs_incarnation: Generated<string | null>
   id: Generated<string>
   sheet_id: string
   data: JSONColumnType<Record<string, unknown>>
@@ -769,6 +783,17 @@ export interface UserOrgsTable {
   org_id: string
   is_active: boolean
   created_at: CreatedAt
+}
+
+/** Enterprise profile of one organization; `org_id` shares the value range of `user_orgs.org_id`. */
+export interface OrgProfilesTable {
+  org_id: string
+  name: string
+  short_name: string | null
+  version: Generated<number>
+  created_at: CreatedAt
+  updated_at: UpdatedAt
+  updated_by: string | null
 }
 
 export interface TablesTable {

@@ -40,14 +40,14 @@ vi.mock('../../src/auth/login-alias-service', () => ({
 }))
 
 import { AuthService, USER_ROLE_ASSIGNMENT_RETRY_LIMIT } from '../../src/auth/AuthService'
-import { unassignUserRoles } from '../../src/rbac/role-assignment'
+import { assignUserRoles, unassignUserRoles } from '../../src/rbac/role-assignment'
 import {
   disableNamespaceAdmissionsWithoutRoles,
   filterPermissionCodesByNamespaceAdmission,
   listRoleNamespaces,
   lockNamespaceAdmissionWrites,
-  setUserNamespaceAdmission,
 } from '../../src/rbac/namespace-admission'
+import { writePlatformNamespaceAdmissionCommand } from '../../src/admin/platform-namespace-admission-command'
 import { RECOVERY_AUTHORITY_BUSY_MARKER } from '../../src/multitable/recovery-authorization-stability'
 
 function deferred() {
@@ -172,6 +172,7 @@ describe('default attendance bootstrap/revocation atomicity (real PostgreSQL)', 
       CREATE TABLE users (
         id text PRIMARY KEY, email text UNIQUE, username text, mobile text, name text,
         role text DEFAULT 'user', permissions jsonb DEFAULT '[]', password_hash text,
+        access_generation bigint NOT NULL DEFAULT 0,
         is_active boolean DEFAULT true, must_change_password boolean DEFAULT false,
         activation_status text DEFAULT 'activated', local_password_set boolean DEFAULT true,
         created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(), last_login_at timestamptz
@@ -179,12 +180,21 @@ describe('default attendance bootstrap/revocation atomicity (real PostgreSQL)', 
       CREATE TABLE user_orgs (user_id text, org_id text, is_active boolean);
       CREATE TABLE roles (id text PRIMARY KEY);
       CREATE TABLE role_permissions (role_id text, permission_code text);
-      CREATE TABLE user_roles (user_id text REFERENCES users(id), role_id text REFERENCES roles(id), PRIMARY KEY (user_id, role_id));
+      CREATE TABLE user_roles (
+        user_id text REFERENCES users(id), role_id text REFERENCES roles(id),
+        assignment_source text CHECK (assignment_source IN ('manual', 'creation')),
+        PRIMARY KEY (user_id, role_id)
+      );
       CREATE TABLE user_permissions (user_id text, permission_code text, PRIMARY KEY (user_id, permission_code));
       CREATE TABLE user_namespace_admissions (
         user_id text REFERENCES users(id), namespace text, enabled boolean NOT NULL,
         source text NOT NULL, granted_by text, updated_by text,
         created_at timestamptz, updated_at timestamptz, PRIMARY KEY (user_id, namespace)
+      );
+      -- D21 (Y5a): the subject authorization version row that assignUserRoles / unassignUserRoles
+      -- bump as their first protocol statement (zzzz20261106110500; no triggers in this private schema).
+      CREATE TABLE subject_authorization_versions (
+        subject_id text PRIMARY KEY, version bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now()
       );
       CREATE SEQUENCE busy_attempts;
       CREATE TABLE busy_control (fail_count integer NOT NULL);
@@ -250,7 +260,7 @@ describe('default attendance bootstrap/revocation atomicity (real PostgreSQL)', 
   })
 
   it('persists an absent-row revoke through token verification and fresh password login', async () => {
-    await pool.query('INSERT INTO user_roles VALUES ($1, $2)', [userId, 'attendance_employee'])
+    await pool.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [userId, 'attendance_employee'])
     expect(await persistedState()).toEqual({ roles: ['attendance_employee'], admission: [] })
     expect(await revoke()).toEqual(['attendance'])
     expect(await persistedState()).toEqual(revokedState)
@@ -265,8 +275,34 @@ describe('default attendance bootstrap/revocation atomicity (real PostgreSQL)', 
     expect(await persistedState()).toEqual({ roles: ['attendance_employee'], admission: [] })
     const registered = await auth.register('registration@r2r3.invalid', password, 'Synthetic registration')
     expect(registered).not.toBeNull()
-    const roles = await pool.query('SELECT role_id FROM user_roles WHERE user_id = $1', [registered?.id])
-    expect(roles.rows).toEqual([{ role_id: 'attendance_employee' }])
+    const roles = await pool.query('SELECT role_id, assignment_source FROM user_roles WHERE user_id = $1', [registered?.id])
+    expect(roles.rows).toEqual([{ role_id: 'attendance_employee', assignment_source: 'creation' }])
+  })
+
+  it('a steady-state user keeps the merged codes on every authentication but invalidates only on the first insert', async () => {
+    const merged = ['workflow:read', 'attendance:read', 'attendance:write']
+    expect((await verify())?.permissions).toEqual(merged)
+    expect(await persistedState()).toEqual({ roles: ['attendance_employee'], admission: [] })
+    expect(io.invalidate.mock.calls).toEqual([[userId]])
+    io.invalidate.mockClear()
+
+    // Role held, no attendance admission row: every authentication still runs the locked backfill, and its
+    // ON CONFLICT insert now commits nothing, so the permission cache generation must not move.
+    expect((await verify())?.permissions).toEqual(merged)
+    expect((await auth.login('subject@r2r3.invalid', password))?.user.permissions).toEqual(merged)
+    expect((await auth.login('subject@r2r3.invalid', password))?.user.permissions).toEqual(merged)
+    expect(insertAttempts).toBe(4)
+    expect(io.invalidate).not.toHaveBeenCalled()
+    expect(await persistedState()).toEqual({ roles: ['attendance_employee'], admission: [] })
+
+    // The driver contract the backfill relies on: the same boundary insert reports rowCount 0 for a held role.
+    const again = await assignUserRoles({
+      userIds: [userId],
+      roleId: 'attendance_employee',
+      scope: { kind: 'fixed', roleIds: ['attendance_employee'] },
+      executor: { query: (sql, params) => pool.query(sql, params) },
+    })
+    expect(again).toMatchObject({ affectedUserIds: [], rowCount: 0 })
   })
 
   it.each([false, true])('a completed revoke wins before a pending bootstrap lock (admission existed=%s)', async (existing) => {
@@ -310,13 +346,16 @@ describe('default attendance bootstrap/revocation atomicity (real PostgreSQL)', 
   })
 
   it('an explicit admission disable also serializes against a pending bootstrap', async () => {
+    const actorId = 'r2r3-platform-actor'
+    await pool.query("INSERT INTO users (id, role) VALUES ($1, 'admin')", [actorId])
     gate = pause('before-lock')
     const pending = verify()
     try {
       await gate.reached.promise
-      await setUserNamespaceAdmission({ userId, namespace: 'attendance', enabled: false })
+      await writePlatformNamespaceAdmissionCommand({ actorId, userId, namespace: 'attendance', enabled: false })
     } finally {
       gate.release.resolve()
+      await pending
     }
     expect((await pending)?.permissions).toEqual(['workflow:read'])
     expect(await persistedState()).toEqual({ roles: [], admission: [{ enabled: false, source: 'platform_admin' }] })
@@ -344,7 +383,7 @@ describe('default attendance bootstrap/revocation atomicity (real PostgreSQL)', 
   })
 
   it('rolls back the membership DELETE if the revoke witness cannot persist', async () => {
-    await pool.query('INSERT INTO user_roles VALUES ($1, $2)', [userId, 'attendance_employee'])
+    await pool.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [userId, 'attendance_employee'])
     await pool.query("ALTER TABLE user_namespace_admissions ADD CONSTRAINT reject_witness CHECK (source <> 'role_unassigned')")
     try {
       await expect(revoke()).rejects.toMatchObject({ code: '23514' })
@@ -355,7 +394,7 @@ describe('default attendance bootstrap/revocation atomicity (real PostgreSQL)', 
   })
 
   it('preserves another role and its admission, direct grants and legacy values while recording opt-out', async () => {
-    await pool.query('INSERT INTO user_roles VALUES ($1, $2), ($1, $3)', [userId, 'attendance_employee', 'attendance_reader'])
+    await pool.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2), ($1, $3)', [userId, 'attendance_employee', 'attendance_reader'])
     await pool.query("INSERT INTO user_namespace_admissions (user_id, namespace, enabled, source) VALUES ($1, 'attendance', true, 'platform_admin')", [userId])
     await pool.query("INSERT INTO user_permissions VALUES ($1, 'attendance:write')", [userId])
     await pool.query(`UPDATE users SET permissions = '["attendance:read", "workflow:read"]' WHERE id = $1`, [userId])

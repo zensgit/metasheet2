@@ -2,12 +2,15 @@
  * API Token, Webhook, and DingTalk group destination REST routes.
  */
 
-import type { Request, Response } from 'express'
+import type { NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 import { z } from 'zod'
 import { db } from '../db/db'
 import { Logger } from '../core/logger'
 import { query } from '../db/pg'
+import { authService } from '../auth/AuthService'
+import { apiTokenBearer, StrictCredentialChainError } from '../auth/strict-credential-chain'
+import { classifyVerifiedSessionPayload } from '../auth/strict-dingtalk-entry'
 import { authenticate } from '../middleware/auth'
 import { ApiTokenService } from '../multitable/api-token-service'
 import { ALL_API_TOKEN_SCOPES } from '../multitable/api-tokens'
@@ -299,6 +302,12 @@ function getUserId(req: Request): string {
   return typeof id === 'string' ? id.trim() : ''
 }
 
+function credentialGeneration(req: Request): number {
+  const generation = (req.user as Record<string, unknown> | undefined)?.access_generation
+  if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0) throw new Error('Authentication changed; please sign in again')
+  return generation
+}
+
 function zodError(res: Response, err: z.ZodError): void {
   res.status(400).json({
     ok: false,
@@ -306,12 +315,42 @@ function zodError(res: Response, err: z.ZodError): void {
   })
 }
 
+function rejectStrictApiTokenSession(req: Request, res: Response, next: NextFunction): void {
+  const token = apiTokenBearer(req.headers.authorization)
+  if (!token) {
+    next()
+    return
+  }
+  const kind = classifyVerifiedSessionPayload(authService.readTokenPayload(token))
+  if (kind === 'strict' || kind === 'conflict') {
+    res.status(403).json({
+      ok: false,
+      error: {
+        code: 'API_TOKEN_STRICT_SESSION_DENIED',
+        message: 'Strict sessions cannot create or rotate API tokens',
+      },
+    })
+    return
+  }
+  next()
+}
+
 function serviceErrorResponse(res: Response, err: unknown, action: string): void {
+  if (err instanceof StrictCredentialChainError && err.code === 'API_TOKEN_REVOKED_CONCURRENTLY') {
+    res.status(err.statusCode).json({
+      ok: false,
+      error: { code: err.code, message: err.message },
+    })
+    return
+  }
   const message = err instanceof Error ? err.message : 'Unknown error'
   let status = 500
   let code = `${action.toUpperCase()}_FAILED`
 
-  if (message === 'Destination not found' || message === 'Token not found' || message === 'Webhook not found') {
+  if (message === 'Authentication changed; please sign in again') {
+    status = 409
+    code = 'AUTHENTICATION_CHANGED'
+  } else if (message === 'Destination not found' || message === 'Token not found' || message === 'Webhook not found') {
     status = 404
   } else if (message === 'Not authorized') {
     status = 403
@@ -319,6 +358,11 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
   } else if (message === 'Webhook sheetId cannot be changed') {
     status = 400
     code = 'WEBHOOK_SHEET_IMMUTABLE'
+  } else if (message.startsWith('WEBHOOK_TARGET_REJECTED:')) {
+    // S0-a: a subscription target the delivery check would always refuse. The message is a closed-set
+    // class (`WEBHOOK_TARGET_REJECTED:<class>`), never the URL.
+    status = 400
+    code = 'WEBHOOK_TARGET_REJECTED'
   } else if (
     message.includes('required')
     || message.includes('valid URL')
@@ -338,6 +382,15 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
 
 export function apiTokensRouter(): Router {
   const router = Router()
+
+  router.use(tokenListPaths, (req, res, next) => {
+    if (req.method !== 'POST') {
+      next()
+      return
+    }
+    rejectStrictApiTokenSession(req, res, next)
+  })
+  router.use(tokenRotatePaths, rejectStrictApiTokenSession)
 
   router.use(
     [...tokenListPaths, ...tokenItemPaths, ...tokenRotatePaths, ...webhookPaths, ...dingTalkGroupPaths],
@@ -368,7 +421,7 @@ export function apiTokensRouter(): Router {
         expiresAt: input.expiresAt,
         baseIds: input.baseIds,
         sheetIds: input.sheetIds,
-      })
+      }, credentialGeneration(req))
       res.status(201).json({
         ok: true,
         data: {
@@ -408,7 +461,7 @@ export function apiTokensRouter(): Router {
       return
     }
     try {
-      const result = await apiTokenService.rotateToken(req.params.id, userId)
+      const result = await apiTokenService.rotateToken(req.params.id, userId, credentialGeneration(req))
       res.json({
         ok: true,
         data: {

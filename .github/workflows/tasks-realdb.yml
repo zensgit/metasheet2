@@ -66,6 +66,7 @@ jobs:
           --config vitest.integration.config.ts run
           tests/integration/task-p0a.db.test.ts
           tests/integration/task-read-path.db.test.ts
+          tests/integration/task-page-snapshots.db.test.ts
           tests/integration/task-completion-grid.db.test.ts
           tests/integration/task-rbac-trust.db.test.ts
           tests/integration/task-m3-tree.db.test.ts
@@ -80,10 +81,36 @@ jobs:
           tests/integration/task-m4-list-items.db.test.ts
           tests/integration/task-m4-groups.db.test.ts
           tests/integration/task-m4-org-members.db.test.ts
+          tests/integration/task-member-access.db.test.ts
+          tests/integration/task-p2-source-links.db.test.ts
+          tests/integration/task-people.db.test.ts
           tests/integration/task-m4-outbox.db.test.ts
           tests/integration/task-m4-delivery.db.test.ts
           tests/integration/task-m4-scheduler.db.test.ts
           tests/integration/task-m4-dingtalk.db.test.ts
           tests/integration/task-m4-realtime.db.test.ts
           tests/integration/task-g2-status-filter.db.test.ts
+          tests/integration/task-todo-source.db.test.ts
+          --reporter=verbose
+
+      # Draft attachments bound on write: a create form's uploads are bound to the record it saves, so the draft
+      # sweep keeps them. Multitable, not tasks; run here because this lane has the migrated database.
+      - name: Run multitable draft-attachment binding real-DB file
+        run: >-
+          pnpm --filter @metasheet/core-backend exec vitest
+          --config vitest.integration.config.ts run
+          tests/integration/multitable-form-draft-attachment-bind.db.test.ts
+          --reporter=verbose
+
+      # The enablement walk: real server, real sign-in, the page's own HTTP calls. Its own config,
+      # because tests/setup.integration.ts turns token-claim trust on before any import.
+      - name: Run tasks enablement walk (token-claim trust off)
+        env:
+          RBAC_BYPASS: 'false'
+          RBAC_TOKEN_TRUST: 'false'
+          RBAC_OPTIONAL: ''
+        run: >-
+          pnpm --filter @metasheet/core-backend exec vitest
+          --config vitest.tasks-enablement.config.ts run
+          tests/integration/task-enablement-http.db.test.ts
           --reporter=verbose

@@ -82,6 +82,11 @@ export type AutomationLabelKey =
   | 'log.reason.backwriteTargetRecordMissing'
   | 'log.reason.dingtalkLinkHint'
   | 'log.reason.dingtalkLegacyNotLinked'
+  // Delivery-result truthfulness: a send_email step that made NO send (development simulation, transport
+  // disabled, no email recipient) is a skipped step whose values-free reason token reads as a sentence.
+  | 'log.reason.emailTransportSimulated'
+  | 'log.reason.emailTransportDisabled'
+  | 'log.reason.emailNoRecipients'
   | 'support.copyPacket'
   | 'support.downloadJson'
   | 'support.clipboardUnavailable'
@@ -121,6 +126,67 @@ export type AutomationLabelKey =
   | 'editor.moveUpTitle'
   | 'editor.moveDownTitle'
   | 'editor.removeActionTitle'
+  | 'editor.modeForm'
+  | 'editor.modeFlow'
+  | 'editor.flowHint'
+  | 'editor.flowTriggerBadge'
+  | 'editor.flowTriggerEditTitle'
+  | 'editor.flowConditionsGate'
+  | 'editor.flowEmpty'
+  | 'editor.flowConfigure'
+  | 'editor.flowAddStep'
+  | 'editor.flowAddStepMaxReached'
+  | 'editor.flowAddStepIntegrationOnly'
+  | 'editor.libraryTab'
+  | 'editor.gatesTab'
+  | 'editor.libraryHint'
+  | 'editor.libraryLockedBadge'
+  | 'editor.libraryComingSoon'
+  | 'editor.libraryDescUpdateRecord'
+  | 'editor.libraryDescCreateRecord'
+  | 'editor.libraryDescDeleteRecord'
+  | 'editor.libraryDescLockRecord'
+  | 'editor.libraryDescSendWebhook'
+  | 'editor.libraryDescSendNotification'
+  | 'editor.libraryDescSendEmail'
+  | 'editor.libraryDescDingTalkGroup'
+  | 'editor.libraryDescDingTalkPerson'
+  | 'editor.libraryDescDingTalkApprovalCard'
+  | 'editor.libraryDescWaitForCallback'
+  | 'editor.libraryDescConditionBranch'
+  | 'editor.libraryDescParallelBranch'
+  | 'editor.libraryDescStartApproval'
+  | 'editor.libraryDescFwb'
+  | 'editor.libraryDescRunIntegrationJob'
+  | 'editor.libraryComingConnectionCall'
+  | 'editor.libraryComingFieldTransform'
+  | 'editor.libraryComingCode'
+  | 'editor.libraryComingK3Write'
+  | 'editor.libraryComingReasonSLine'
+  | 'editor.libraryComingReasonCode'
+  | 'editor.libraryComingReasonK3Write'
+  | 'editor.libraryLockUnsupported'
+  | 'editor.libraryLockUnavailable'
+  | 'editor.libraryLockFwbFlagOff'
+  | 'editor.libraryLockFwbTrigger'
+  | 'editor.libraryLockFwbOutcome'
+  | 'editor.libraryLockRunJobSwitchOff'
+  | 'editor.libraryLockRunJobTrigger'
+  | 'editor.libraryLockRunJobSole'
+  | 'editor.gatesHint'
+  | 'editor.gatesStateOn'
+  | 'editor.gatesStateOff'
+  | 'editor.gatesRunAction'
+  | 'editor.gatesRunActionNote'
+  | 'editor.gatesRunEvent'
+  | 'editor.gatesFwb'
+  | 'editor.gatesOutbound'
+  | 'editor.gatesOutboundNote'
+  | 'editor.gatesRuleState'
+  | 'editor.gatesRuleNew'
+  | 'editor.gatesRuleStateNote'
+  | 'editor.gatesSave'
+  | 'editor.gatesSaveNote'
   | 'editor.executionModeLabel'
   | 'editor.executionModeHint'
   | 'editor.executionModeRequiredHint'
@@ -242,6 +308,13 @@ export type AutomationLabelKey =
   | 'recipe.updatedNotifyDesc'
   | 'recipe.fieldChangedUpdateTitle'
   | 'recipe.fieldChangedUpdateDesc'
+  | 'recipe.stockPrepDailyPullTitle'
+  | 'recipe.stockPrepDailyPullDesc'
+  | 'recipe.stockPrepDailyPullLocked'
+  | 'recipe.stockPrepPullFailedAlertTitle'
+  | 'recipe.stockPrepPullFailedAlertDesc'
+  | 'recipe.stockPrepPullFailedAlertLocked'
+  | 'recipe.stockPrepPullFailedAlertMessage'
   | 'manager.enabled'
   | 'manager.disabled'
   // #6155: non-blocking notice on a rule that is on (or being switched on) with an action that can only no-op.
@@ -252,6 +325,27 @@ export type AutomationLabelKey =
   | 'manager.lastRunNone'
   | 'manager.edit'
   | 'manager.viewLogs'
+  | 'manager.viewFlow'
+  | 'manager.templatesOpen'
+  | 'manager.templatesTitle'
+  | 'manager.templatesHint'
+  | 'manager.templateLockedBadge'
+  | 'flowHistory.title'
+  | 'flowHistory.hint'
+  | 'flowHistory.loading'
+  | 'flowHistory.empty'
+  | 'flowHistory.loadFailed'
+  | 'flowHistory.retry'
+  | 'flowHistory.triggeredBy'
+  | 'flowHistory.stepTotal'
+  | 'flowHistory.stepStatus.success'
+  | 'flowHistory.stepStatus.failed'
+  | 'flowHistory.stepStatus.skipped'
+  | 'flowHistory.stepStatus.simulated'
+  | 'flowHistory.overlayShown'
+  | 'flowHistory.ruleChanged'
+  | 'flowHistory.noSteps'
+  | 'flowHistory.clear'
   | 'manager.viewDeliveries'
   | 'manager.delete'
   | 'manager.deleteConfirmTitle'
@@ -444,6 +538,12 @@ export type AutomationLabelKey =
   | 'runs.rerunError.sheetDeleted'
   // 客户反馈 2026-09-24 #3 final review F2: every step was skipped because the trigger record is gone.
   | 'runs.rerunError.targetRecordMissing'
+  // R-69 I6d r7: an integration execution whose run-time gates no longer hold, or a re-running admin without the
+  // authority in the rule's tenant (retryExecution refusals 12-15).
+  | 'runs.rerunError.integrationRunEventDisabled'
+  | 'runs.rerunError.integrationRunFinishedCreatorUnauthorized'
+  | 'runs.rerunError.integrationRunFinishedRetryUnauthorized'
+  | 'runs.rerunError.runIntegrationJobRetryUnauthorized'
   // Round-2 B5: the route's requireAdminRole() 403 body carries `code` BESIDE the string `error`,
   // so the shared normalizer keys the thrown error as `AccessDenied` and the raw English server
   // string would otherwise render verbatim in a zh session.
@@ -488,6 +588,9 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'log.reason.backwriteTargetRecordMissing',
   'log.reason.dingtalkLinkHint',
   'log.reason.dingtalkLegacyNotLinked',
+  'log.reason.emailTransportSimulated',
+  'log.reason.emailTransportDisabled',
+  'log.reason.emailNoRecipients',
   'support.copyPacket',
   'support.downloadJson',
   'support.clipboardUnavailable',
@@ -527,6 +630,67 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'editor.moveUpTitle',
   'editor.moveDownTitle',
   'editor.removeActionTitle',
+  'editor.modeForm',
+  'editor.modeFlow',
+  'editor.flowHint',
+  'editor.flowTriggerBadge',
+  'editor.flowTriggerEditTitle',
+  'editor.flowConditionsGate',
+  'editor.flowEmpty',
+  'editor.flowConfigure',
+  'editor.flowAddStep',
+  'editor.flowAddStepMaxReached',
+  'editor.flowAddStepIntegrationOnly',
+  'editor.libraryTab',
+  'editor.gatesTab',
+  'editor.libraryHint',
+  'editor.libraryLockedBadge',
+  'editor.libraryComingSoon',
+  'editor.libraryDescUpdateRecord',
+  'editor.libraryDescCreateRecord',
+  'editor.libraryDescDeleteRecord',
+  'editor.libraryDescLockRecord',
+  'editor.libraryDescSendWebhook',
+  'editor.libraryDescSendNotification',
+  'editor.libraryDescSendEmail',
+  'editor.libraryDescDingTalkGroup',
+  'editor.libraryDescDingTalkPerson',
+  'editor.libraryDescDingTalkApprovalCard',
+  'editor.libraryDescWaitForCallback',
+  'editor.libraryDescConditionBranch',
+  'editor.libraryDescParallelBranch',
+  'editor.libraryDescStartApproval',
+  'editor.libraryDescFwb',
+  'editor.libraryDescRunIntegrationJob',
+  'editor.libraryComingConnectionCall',
+  'editor.libraryComingFieldTransform',
+  'editor.libraryComingCode',
+  'editor.libraryComingK3Write',
+  'editor.libraryComingReasonSLine',
+  'editor.libraryComingReasonCode',
+  'editor.libraryComingReasonK3Write',
+  'editor.libraryLockUnsupported',
+  'editor.libraryLockUnavailable',
+  'editor.libraryLockFwbFlagOff',
+  'editor.libraryLockFwbTrigger',
+  'editor.libraryLockFwbOutcome',
+  'editor.libraryLockRunJobSwitchOff',
+  'editor.libraryLockRunJobTrigger',
+  'editor.libraryLockRunJobSole',
+  'editor.gatesHint',
+  'editor.gatesStateOn',
+  'editor.gatesStateOff',
+  'editor.gatesRunAction',
+  'editor.gatesRunActionNote',
+  'editor.gatesRunEvent',
+  'editor.gatesFwb',
+  'editor.gatesOutbound',
+  'editor.gatesOutboundNote',
+  'editor.gatesRuleState',
+  'editor.gatesRuleNew',
+  'editor.gatesRuleStateNote',
+  'editor.gatesSave',
+  'editor.gatesSaveNote',
   'editor.executionModeLabel',
   'editor.executionModeHint',
   'editor.executionModeRequiredHint',
@@ -643,6 +807,13 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'recipe.updatedNotifyDesc',
   'recipe.fieldChangedUpdateTitle',
   'recipe.fieldChangedUpdateDesc',
+  'recipe.stockPrepDailyPullTitle',
+  'recipe.stockPrepDailyPullDesc',
+  'recipe.stockPrepDailyPullLocked',
+  'recipe.stockPrepPullFailedAlertTitle',
+  'recipe.stockPrepPullFailedAlertDesc',
+  'recipe.stockPrepPullFailedAlertLocked',
+  'recipe.stockPrepPullFailedAlertMessage',
   'manager.enabled',
   'manager.disabled',
   'manager.deletedTriggerSkipNotice',
@@ -652,6 +823,27 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'manager.lastRunNone',
   'manager.edit',
   'manager.viewLogs',
+  'manager.viewFlow',
+  'manager.templatesOpen',
+  'manager.templatesTitle',
+  'manager.templatesHint',
+  'manager.templateLockedBadge',
+  'flowHistory.title',
+  'flowHistory.hint',
+  'flowHistory.loading',
+  'flowHistory.empty',
+  'flowHistory.loadFailed',
+  'flowHistory.retry',
+  'flowHistory.triggeredBy',
+  'flowHistory.stepTotal',
+  'flowHistory.stepStatus.success',
+  'flowHistory.stepStatus.failed',
+  'flowHistory.stepStatus.skipped',
+  'flowHistory.stepStatus.simulated',
+  'flowHistory.overlayShown',
+  'flowHistory.ruleChanged',
+  'flowHistory.noSteps',
+  'flowHistory.clear',
   'manager.viewDeliveries',
   'manager.delete',
   'manager.deleteConfirmTitle',
@@ -833,6 +1025,10 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'runs.rerunError.ledgerEvidenceMissing',
   'runs.rerunError.sheetDeleted',
   'runs.rerunError.targetRecordMissing',
+  'runs.rerunError.integrationRunEventDisabled',
+  'runs.rerunError.integrationRunFinishedCreatorUnauthorized',
+  'runs.rerunError.integrationRunFinishedRetryUnauthorized',
+  'runs.rerunError.runIntegrationJobRetryUnauthorized',
   'runs.rerunError.adminRequired',
   'runs.rerunError.generic',
   'resultWriteback.title',
@@ -894,6 +1090,20 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
     en: 'Some recipients were not linked to DingTalk (older record; the users are not listed).',
     zh: '有收件人未绑定钉钉（旧记录，未列出具体用户）。',
   },
+  // Delivery-result truthfulness (automation-executor send_email, reason tokens from
+  // notification-delivery-outcome.ts): the step made NO send, so it is skipped — not success, not a failure.
+  'log.reason.emailTransportSimulated': {
+    en: 'Email not sent: the email transport is in simulation mode (development); nothing was delivered.',
+    zh: '邮件未发送：邮件通道处于模拟模式（开发环境），未实际投递。',
+  },
+  'log.reason.emailTransportDisabled': {
+    en: 'Email not sent: the email transport is disabled.',
+    zh: '邮件未发送：邮件通道已禁用。',
+  },
+  'log.reason.emailNoRecipients': {
+    en: 'Email not sent: no email recipient to deliver to.',
+    zh: '邮件未发送：没有可投递的邮件收件人。',
+  },
   'support.copyPacket': { en: 'Copy redacted packet', zh: '复制脱敏包' },
   'support.downloadJson': { en: 'Download JSON', zh: '下载 JSON' },
   'support.clipboardUnavailable': { en: 'Clipboard unavailable', zh: '剪贴板不可用' },
@@ -939,6 +1149,67 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'editor.moveUpTitle': { en: 'Move up', zh: '上移' },
   'editor.moveDownTitle': { en: 'Move down', zh: '下移' },
   'editor.removeActionTitle': { en: 'Remove action', zh: '移除动作' },
+  'editor.modeForm': { en: 'Form', zh: '表单' },
+  'editor.modeFlow': { en: 'Flow', zh: '流程' },
+  'editor.flowHint': { en: 'Steps run top-down. Reorder or remove them here; use Configure to edit a step.', zh: '按执行顺序自上而下显示。可在此调整顺序或删除；点「配置」编辑步骤。' },
+  'editor.flowTriggerBadge': { en: 'Trigger', zh: '触发' },
+  'editor.flowTriggerEditTitle': { en: 'Edit the trigger in Form', zh: '在表单中编辑触发' },
+  'editor.flowConditionsGate': { en: 'Continues only when the rule conditions match', zh: '满足规则条件才继续' },
+  'editor.flowEmpty': { en: 'No steps yet', zh: '还没有步骤' },
+  'editor.flowConfigure': { en: 'Configure', zh: '配置' },
+  'editor.flowAddStep': { en: '+ Add step', zh: '+ 添加步骤' },
+  'editor.flowAddStepMaxReached': { en: 'A rule has at most 3 steps', zh: '一条规则最多 3 个步骤' },
+  'editor.flowAddStepIntegrationOnly': { en: 'Run integration job must be the rule\'s only step', zh: '「运行集成任务」必须是规则唯一的步骤' },
+  'editor.libraryTab': { en: 'Node library', zh: '节点库' },
+  'editor.gatesTab': { en: 'Go-live gates', zh: '上线门' },
+  'editor.libraryHint': { en: 'Pick a type to add a step, the same as adding an action in Form and choosing that type. Locked entries say why.', zh: '点选一个类型即添加一步，等同于在表单里「添加动作」后选这个类型。锁着的写明原因。' },
+  'editor.libraryLockedBadge': { en: 'Locked', zh: '未开放' },
+  'editor.libraryComingSoon': { en: 'Coming later', zh: '即将开放' },
+  'editor.libraryDescUpdateRecord': { en: 'Write values into record fields', zh: '把值写进记录的字段' },
+  'editor.libraryDescCreateRecord': { en: 'Create a record in a sheet', zh: '在表里新建一条记录' },
+  'editor.libraryDescDeleteRecord': { en: 'Delete the trigger record', zh: '删除触发记录' },
+  'editor.libraryDescLockRecord': { en: 'Lock the record against edits', zh: '锁定记录，禁止再编辑' },
+  'editor.libraryDescSendWebhook': { en: 'Send an HTTP request to an external address', zh: '向外部地址发 HTTP 请求' },
+  'editor.libraryDescSendNotification': { en: 'Send an in-app notification to members', zh: '给成员发站内通知' },
+  'editor.libraryDescSendEmail': { en: 'Send an email', zh: '发送邮件' },
+  'editor.libraryDescDingTalkGroup': { en: 'Post a message to a DingTalk group', zh: '发消息到钉钉群' },
+  'editor.libraryDescDingTalkPerson': { en: 'Send a DingTalk work notice to people', zh: '给个人发钉钉工作通知' },
+  'editor.libraryDescDingTalkApprovalCard': { en: 'Push the approval task as a DingTalk card', zh: '把审批待办推成钉钉卡片' },
+  'editor.libraryDescWaitForCallback': { en: 'Suspend until an external callback arrives', zh: '挂起，等外部回调后继续' },
+  'editor.libraryDescConditionBranch': { en: 'Take one branch by condition', zh: '按条件走其中一个分支' },
+  'editor.libraryDescParallelBranch': { en: 'Run several branches side by side', zh: '多个分支同时执行' },
+  'editor.libraryDescStartApproval': { en: 'Start an approval from a template', zh: '用审批模板发起审批' },
+  'editor.libraryDescFwb': { en: 'Create a record from approved form values', zh: '把审批通过的表单值写成新记录' },
+  'editor.libraryDescRunIntegrationJob': { en: 'Run an integration job (dry run only)', zh: '运行集成作业（只试算）' },
+  'editor.libraryComingConnectionCall': { en: 'Call a connection (approved named operations only)', zh: '调用连接（只调已批准的具名操作）' },
+  'editor.libraryComingFieldTransform': { en: 'Field transform', zh: '字段转换' },
+  'editor.libraryComingCode': { en: 'Code node', zh: '代码节点' },
+  'editor.libraryComingK3Write': { en: 'K3 write-back', zh: 'K3 写回' },
+  'editor.libraryComingReasonSLine': { en: 'S line (ADR #6914) not merged yet', zh: 'S 线（ADR #6914）未合入' },
+  'editor.libraryComingReasonCode': { en: 'Not in this phase (frozen baseline v2.3 :738)', zh: '不在本期（冻结基线 v2.3 :738）' },
+  'editor.libraryComingReasonK3Write': { en: 'Permanently forbidden', zh: '永久禁止' },
+  'editor.libraryLockUnsupported': { en: 'This type cannot be newly chosen', zh: '该类型当前不可新选' },
+  'editor.libraryLockUnavailable': { en: 'Not available for this rule', zh: '当前规则不可选此类型' },
+  'editor.libraryLockFwbFlagOff': { en: 'The approval writeback switch is off (approvalFwbWriteback)', zh: '审批回写开关未开（approvalFwbWriteback）' },
+  'editor.libraryLockFwbTrigger': { en: 'Only on the approval.completed trigger', zh: '只能用于「审批完成」触发' },
+  'editor.libraryLockFwbOutcome': { en: 'Supports the approved outcome only: set completion outcomes to approved only', zh: '只支持「通过」结果：把完成结果改为仅通过' },
+  'editor.libraryLockRunJobSwitchOff': { en: 'The run-integration-job switch is off (integrationAutomationRunAction)', zh: '运行集成任务开关未开（integrationAutomationRunAction）' },
+  'editor.libraryLockRunJobTrigger': { en: 'Only on a scheduled (cron) trigger', zh: '只能用于「定时（cron）」触发' },
+  'editor.libraryLockRunJobSole': { en: 'Must be the rule\'s only step: remove the other steps first', zh: '必须是规则唯一的步骤：先删除其他步骤' },
+  'editor.gatesHint': { en: 'Read only: the switches and gates this draft touches.', zh: '只读：列出当前草稿涉及的开关与门。' },
+  'editor.gatesStateOn': { en: 'On', zh: '开' },
+  'editor.gatesStateOff': { en: 'Off', zh: '关' },
+  'editor.gatesRunAction': { en: 'Run integration job switch', zh: '「运行集成任务」动作开关' },
+  'editor.gatesRunActionNote': { en: 'Dry run only; the real-write switch is approved separately (owner layer)', zh: '只试算；真写开关另批（O 层）' },
+  'editor.gatesRunEvent': { en: 'Integration run finished trigger switch', zh: '「集成运行完成」触发开关' },
+  'editor.gatesFwb': { en: 'Approval writeback switch', zh: '审批回写开关' },
+  'editor.gatesOutbound': { en: 'Outbound sends (webhook / DingTalk / email)', zh: '对外发送（Webhook / 钉钉 / 邮件）' },
+  'editor.gatesOutboundNote': { en: 'Follow the existing delivery switches; this page does not read their state', zh: '按既有的发送开关执行；本页不读取其状态' },
+  'editor.gatesRuleState': { en: 'Rule state', zh: '规则状态' },
+  'editor.gatesRuleNew': { en: 'New rule', zh: '新规则' },
+  'editor.gatesRuleStateNote': { en: 'Switched on or off in the rule list; saving here does not change it', zh: '在规则列表里开关；在这里保存不改变它' },
+  'editor.gatesSave': { en: 'Save', zh: '保存' },
+  'editor.gatesSaveNote': { en: 'Saving goes through the one save gate; this page changes no switch', zh: '保存只经同一个保存门；本页不改任何开关' },
   'editor.advancedSection': {
     en: 'Advanced',
     zh: '高级设置',
@@ -1171,6 +1442,13 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'recipe.updatedNotifyDesc': { en: 'When a record is updated, send an in-app notification.', zh: '记录更新时，发送站内通知。' },
   'recipe.fieldChangedUpdateTitle': { en: 'Update a field on change', zh: '字段变更时回填' },
   'recipe.fieldChangedUpdateDesc': { en: 'When a field changes, write a value into another field.', zh: '字段变更时，向另一字段写入值。' },
+  'recipe.stockPrepDailyPullTitle': { en: 'Stock-prep BOM daily pull', zh: '备料 BOM 每日拉取' },
+  'recipe.stockPrepDailyPullDesc': { en: 'Every day at 06:00 (Asia/Shanghai), run a stock-prep pull for one project — dry run only. You fill in the project number.', zh: '每天 06:00（Asia/Shanghai）对一个项目做备料拉取，只试算。项目号由你填写。' },
+  'recipe.stockPrepDailyPullLocked': { en: 'Not available: the run-integration-job switch (integrationAutomationRunAction) is off.', zh: '暂不可用：运行集成任务的开关（integrationAutomationRunAction）未开。' },
+  'recipe.stockPrepPullFailedAlertTitle': { en: 'Pull failure alert', zh: '拉取失败告警' },
+  'recipe.stockPrepPullFailedAlertDesc': { en: 'When a stock-prep pull job ends as failed, send an in-app notification. You pick the recipients.', zh: '备料拉取作业以「失败」结束时，发站内通知。收件人由你选择。' },
+  'recipe.stockPrepPullFailedAlertLocked': { en: 'Not available: the integration-run event switch (integrationAutomationRunEvent) is off.', zh: '暂不可用：集成作业完成事件的开关（integrationAutomationRunEvent）未开。' },
+  'recipe.stockPrepPullFailedAlertMessage': { en: 'A stock-prep BOM pull failed. See the rule\'s recent runs.', zh: '备料 BOM 拉取失败，请查看该规则的最近执行。' },
   'manager.enabled': { en: 'Enabled', zh: '已启用' },
   'manager.disabled': { en: 'Disabled', zh: '已停用' },
   // #6155: shown (never blocking) on the automation panel card of a rule that is on or being switched on while its
@@ -1189,6 +1467,27 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'manager.lastRunNone': { en: 'Not run yet', zh: '尚未运行' },
   'manager.edit': { en: 'Edit', zh: '编辑' },
   'manager.viewLogs': { en: 'View Logs', zh: '查看日志' },
+  'manager.viewFlow': { en: 'Flow view', zh: '流程视图' },
+  'manager.templatesOpen': { en: 'From a template', zh: '从模板新建' },
+  'manager.templatesTitle': { en: 'Templates', zh: '模板' },
+  'manager.templatesHint': { en: 'A template only fills a new draft in the editor. Nothing is saved or enabled until you save it yourself.', zh: '模板只在编辑器里生成一份新草稿；你自己保存之前，什么都不会保存或启用。' },
+  'manager.templateLockedBadge': { en: 'Locked', zh: '未开放' },
+  'flowHistory.title': { en: 'Recent runs', zh: '最近执行' },
+  'flowHistory.hint': { en: 'Status, source and step counts only — step output is not shown here. Pick a run to see each step\'s result on the cards.', zh: '只显示状态、触发来源与步数，不显示步骤输出。点选一次执行，可在步骤卡上看每一步的结果。' },
+  'flowHistory.loading': { en: 'Loading runs…', zh: '正在加载执行记录…' },
+  'flowHistory.empty': { en: 'This rule has not run yet.', zh: '这条规则还没有执行记录。' },
+  'flowHistory.loadFailed': { en: 'Could not load the runs.', zh: '执行记录加载失败。' },
+  'flowHistory.retry': { en: 'Retry', zh: '重试' },
+  'flowHistory.triggeredBy': { en: 'Source', zh: '来源' },
+  'flowHistory.stepTotal': { en: '{n} steps', zh: '{n} 步' },
+  'flowHistory.stepStatus.success': { en: 'succeeded', zh: '成功' },
+  'flowHistory.stepStatus.failed': { en: 'failed', zh: '失败' },
+  'flowHistory.stepStatus.skipped': { en: 'skipped', zh: '已跳过' },
+  'flowHistory.stepStatus.simulated': { en: 'simulated', zh: '模拟' },
+  'flowHistory.overlayShown': { en: 'The step cards show the selected run\'s result per step.', zh: '步骤卡上显示的是所选这次执行的逐步结果。' },
+  'flowHistory.ruleChanged': { en: 'The rule may have changed since this run (its steps no longer line up), so results cannot be matched step by step.', zh: '规则可能已改动（步骤数或类型与这次执行对不上），无法逐步对应。' },
+  'flowHistory.noSteps': { en: 'This run recorded no step results (for example, the conditions did not match).', zh: '这次执行没有逐步记录（例如条件未满足）。' },
+  'flowHistory.clear': { en: 'Clear selection', zh: '取消选择' },
   'manager.viewDeliveries': { en: 'View Deliveries', zh: '查看投递记录' },
   'manager.delete': { en: 'Delete', zh: '删除' },
   'manager.deleteConfirmTitle': { en: 'Delete rule', zh: '删除规则' },
@@ -1410,6 +1709,13 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
     en: 'Every step was skipped because the trigger record no longer exists; re-running cannot change that.',
     zh: '触发记录已不存在，该执行的所有步骤均已跳过，重新执行也不会有任何变化。',
   },
+  'runs.rerunError.integrationRunEventDisabled': { en: 'Integration run-finished triggers are turned off on this deployment; nothing was re-run.', zh: '本部署未开启集成运行完成触发，未重新执行。' },
+  'runs.rerunError.integrationRunFinishedCreatorUnauthorized': {
+    en: "The rule's creator no longer holds the integration read permission, or the rule's binding changed; nothing was re-run.",
+    zh: '规则创建人已无集成读取权限，或规则绑定已变更，未重新执行。',
+  },
+  'runs.rerunError.integrationRunFinishedRetryUnauthorized': { en: "Re-running this execution needs the integration read permission in the rule's tenant.", zh: '重新执行此执行需要你在规则所属租户内具备集成读取权限。' },
+  'runs.rerunError.runIntegrationJobRetryUnauthorized': { en: "Re-running this execution needs the job permission in the rule's tenant, or it could not be checked.", zh: '重新执行此执行需要你在规则所属租户内具备运行任务的权限，或权限无法校验。' },
   'runs.rerunError.adminRequired': { en: 'Re-running an execution requires admin privileges.', zh: '重新执行需要管理员权限。' },
   'runs.rerunError.generic': { en: 'Re-run failed.', zh: '重新执行失败。' },
   'resultWriteback.title': { en: 'Approval-result writeback (optional)', zh: '审批结果写回（可选）' },
@@ -1499,6 +1805,20 @@ export function automationStatusLabel(status: AutomationStatus | UnknownAutomati
 /** The backend's values-free "trigger record is gone" code (automation-executor.ts TARGET_RECORD_MISSING_SKIP_REASON). */
 const TARGET_RECORD_MISSING_REASON = 'target_record_missing'
 
+/**
+ * The backend's values-free send_email "nothing was sent" step output (automation-executor.ts legacy and
+ * two-phase paths, tokens from notification-delivery-outcome.ts SEND_EMAIL_OUTCOME_REASONS): the step is
+ * `skipped` and carries `{ outcome: 'not_sent', reason: <token>, notificationStatus: <channel status> }`.
+ * The three marker keys are rendered as one sentence and dropped from the JSON; ids and counts stay raw.
+ */
+const SEND_EMAIL_NOT_SENT_OUTCOME = 'not_sent'
+const SEND_EMAIL_NOT_SENT_REASON_KEYS: Readonly<Record<string, AutomationLabelKey>> = {
+  email_transport_simulated: 'log.reason.emailTransportSimulated',
+  email_transport_disabled: 'log.reason.emailTransportDisabled',
+  email_no_recipients: 'log.reason.emailNoRecipients',
+}
+const SEND_EMAIL_NOT_SENT_STRIP = ['outcome', 'reason', 'notificationStatus']
+
 export interface AutomationStepOutputView {
   /** Localised sentence for a recognised values-free reason code in the step output, else null. */
   reason: string | null
@@ -1515,6 +1835,9 @@ export interface AutomationStepOutputView {
  *   { reason: 'target_record_missing' }             → skipped same-base delete of a vanished trigger record
  *   { backwriteSkipped: 'target_record_missing' }   → same-base approval-result writeback found its record gone
  * A cross-base `backwriteSkipped` carries an error sentence, not this code, and is left raw on purpose.
+ * Delivery-result truthfulness adds the send_email "nothing was sent" markers (see SEND_EMAIL_NOT_SENT_REASON_KEYS):
+ *   { outcome: 'not_sent', reason: 'email_transport_simulated' | 'email_transport_disabled' | 'email_no_recipients',
+ *     notificationStatus } → one sentence; those three keys are dropped, notificationId / recipientCount stay raw.
  */
 export function automationStepOutputView(output: unknown, isZh: boolean): AutomationStepOutputView {
   if (!output || typeof output !== 'object' || Array.isArray(output)) return { reason: null, output }
@@ -1534,7 +1857,13 @@ export function automationStepOutputView(output: unknown, isZh: boolean): Automa
   }
   let key: AutomationLabelKey | null = null
   let strip: string[] = []
-  if (record.reason === TARGET_RECORD_MISSING_REASON) {
+  const notSentKey = record.outcome === SEND_EMAIL_NOT_SENT_OUTCOME && typeof record.reason === 'string'
+    ? SEND_EMAIL_NOT_SENT_REASON_KEYS[record.reason] ?? null
+    : null
+  if (notSentKey) {
+    key = notSentKey
+    strip = SEND_EMAIL_NOT_SENT_STRIP
+  } else if (record.reason === TARGET_RECORD_MISSING_REASON) {
     if (record.noop === true) {
       key = 'log.reason.targetRecordMissingNoop'
       strip = ['reason', 'noop']
@@ -1585,6 +1914,9 @@ export function automationActionTypeLabel(type: AutomationActionType | UnknownAu
     case 'write_approval_form_values':
       // Product copy: create-from-approval (FWB-1). Technical action id remains write_approval_form_values.
       return isZh ? '审批数据回写' : 'Write back approval data'
+    case 'run_integration_job':
+      // R-69 1b-iii: dry run only (the save refuses any apply mode).
+      return isZh ? '运行集成任务（仅预演）' : 'Run integration job (dry run)'
     case 'update_field':
       return isZh ? '更新字段值' : 'Update field value'
     default:
@@ -1616,6 +1948,8 @@ export function automationTriggerTypeLabel(type: AutomationTriggerType | Unknown
       return isZh ? '当审批完成时' : 'When approval completes'
     case 'approval.task_created':
       return isZh ? '当产生新审批待办时' : 'When an approval task is created'
+    case 'integration.run_finished':
+      return isZh ? '当集成作业运行完成时' : 'When an integration job run finishes'
     case 'field.changed':
       return isZh ? '当字段变化时' : 'When field changed'
     default:

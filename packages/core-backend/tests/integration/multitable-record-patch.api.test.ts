@@ -1,7 +1,10 @@
 import express from 'express'
 import request from 'supertest'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import type { YjsInvalidator } from '../../src/multitable/post-commit-hooks'
 import { answerSheetLiveness, isSheetLivenessQuery } from './sheet-liveness-mock'
+
+const recordIncarnation = '00000000-0000-4000-8000-000000000001'
 
 type QueryResult = {
   rows: any[]
@@ -10,22 +13,48 @@ type QueryResult = {
 
 type QueryHandler = (sql: string, params?: unknown[]) => QueryResult | Promise<QueryResult>
 
-function createMockPool(queryHandler: QueryHandler) {
+function createMockPool(queryHandler: QueryHandler, expectedIncarnation?: string | null) {
+  const lifecycle: string[] = []
   const query = vi.fn(async (sql: string, params?: unknown[]) => {
     // SHEET LIVENESS (soft delete) — see ./sheet-liveness-mock.ts for why this translates rather
     // than enumerates. Each test keeps its own notion of which sheets exist.
     if (isSheetLivenessQuery(sql)) return answerSheetLiveness(queryHandler, params)
     return queryHandler(sql, params)
   })
-  const transaction = vi.fn(async (fn: (client: { query: typeof query }) => Promise<unknown>) => fn({ query }))
-  return { query, transaction }
+  const transactionQuery = vi.fn(async (sql: string, params?: unknown[]) => {
+    if (sql.includes('SET yjs_incarnation = DEFAULT')) {
+      lifecycle.push('rotate')
+      expect(expectedIncarnation).toBeDefined()
+      expect(params).toEqual([['rec_1'], [expectedIncarnation]])
+      return { rows: [{ id: 'rec_1' }] }
+    }
+    if (sql.includes('DELETE FROM meta_record_yjs_updates')) {
+      lifecycle.push('clear-updates')
+      expect(params).toEqual([['rec_1']])
+      return { rows: [] }
+    }
+    return query(sql, params)
+  })
+  const transaction = vi.fn(async (fn: (client: { query: typeof transactionQuery }) => Promise<unknown>) => {
+    lifecycle.push('begin')
+    try {
+      const result = await fn({ query: transactionQuery })
+      lifecycle.push('commit')
+      return result
+    } catch (error) {
+      lifecycle.push('rollback')
+      throw error
+    }
+  })
+  return { query, transaction, lifecycle }
 }
 
 async function createApp(args: {
   tokenPerms?: string[]
   tokenRoles?: string[]
   queryHandler: QueryHandler
-  yjsInvalidator?: (recordIds: string[]) => Promise<void>
+  expectedIncarnation?: string | null
+  yjsInvalidator?: YjsInvalidator
 }) {
   vi.resetModules()
   const publishSpy = vi.fn()
@@ -52,7 +81,7 @@ async function createApp(args: {
 
   const { poolManager } = await import('../../src/integration/db/connection-pool')
   const univerMetaModule = await import('../../src/routes/univer-meta')
-  const mockPool = createMockPool(args.queryHandler)
+  const mockPool = createMockPool(args.queryHandler, args.expectedIncarnation)
   vi.spyOn(poolManager, 'get').mockReturnValue(mockPool as any)
 
   if (args.yjsInvalidator) {
@@ -98,6 +127,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
     const yjsInvalidatorSpy = vi.fn(async (_: string[]) => {})
     const { app, emitSpy, realtimePublishSpy } = await createApp({
       tokenPerms: ['multitable:write'],
+      expectedIncarnation: recordIncarnation,
       yjsInvalidator: yjsInvalidatorSpy,
       queryHandler: async (sql, params) => {
         if (sql.includes('FROM spreadsheet_permissions')) return { rows: [] }
@@ -119,14 +149,14 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
             rows: [{ id: 'rec_1', version: 7, data: { fld_title: 'Original title' }, created_by: 'user_patch_1', locked: false, locked_by: null }],
           }
         }
-        if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version')) {
+        if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version, yjs_incarnation')) {
           expect(params).toEqual([
             JSON.stringify({ fld_title: 'Updated title' }),
             'rec_1',
             'sheet_ops',
             'user_patch_1',
           ])
-          return { rows: [{ version: 8 }] }
+          return { rows: [{ version: 8, yjs_incarnation: recordIncarnation }] }
         }
         if (sql.includes('INSERT INTO meta_record_revisions')) {
           return { rows: [], rowCount: 1 }
@@ -169,7 +199,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
       sheetId: 'sheet_ops',
       recordId: 'rec_1',
     })
-    expect(yjsInvalidatorSpy).toHaveBeenCalledWith(['rec_1'])
+    expect(yjsInvalidatorSpy).toHaveBeenCalledWith(['rec_1'], [{ recordId: 'rec_1', incarnation: recordIncarnation, retired: true }])
     expect(realtimePublishSpy).toHaveBeenCalledWith(expect.objectContaining({
       spreadsheetId: 'sheet_ops',
       actorId: 'user_patch_1',
@@ -310,7 +340,9 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
   })
 
   test('returns 409 VERSION_CONFLICT when expectedVersion disagrees with row', async () => {
-    const { app } = await createApp({
+    const invalidate = vi.fn()
+    const { app, mockPool, emitSpy, realtimePublishSpy } = await createApp({
+      yjsInvalidator: invalidate,
       tokenPerms: ['multitable:write'],
       queryHandler: async (sql, _params) => {
         if (sql.includes('FROM spreadsheet_permissions')) return { rows: [] }
@@ -344,13 +376,18 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
 
     expect(response.body.error.code).toBe('VERSION_CONFLICT')
     expect(response.body.error.serverVersion).toBe(11)
+    expect(mockPool.lifecycle).toEqual(['begin', 'rollback'])
+    expect(invalidate).not.toHaveBeenCalled()
+    expect(emitSpy).not.toHaveBeenCalled()
+    expect(realtimePublishSpy).not.toHaveBeenCalled()
   })
 
   test('updates link targets: diff-inserts new links and removes dropped ones', async () => {
-    const yjsInvalidatorSpy = vi.fn(async (_: string[]) => {})
+    const yjsInvalidatorSpy = vi.fn(async (_: string[]) => { mockPool.lifecycle.push('invalidate') })
     const captured: Array<{ sql: string; params?: unknown[] }> = []
-    const { app, emitSpy, realtimePublishSpy } = await createApp({
+    const { app, emitSpy, realtimePublishSpy, mockPool } = await createApp({
       tokenPerms: ['multitable:write'],
+      expectedIncarnation: null,
       yjsInvalidator: yjsInvalidatorSpy,
       queryHandler: async (sql, params) => {
         captured.push({ sql, ...(params !== undefined ? { params } : {}) })
@@ -384,14 +421,14 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
             rows: [{ id: 'rec_1', version: 2, data: { fld_customer: ['rec_c1', 'rec_c2'] }, created_by: 'user_patch_1' }],
           }
         }
-        if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version')) {
+        if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version, yjs_incarnation')) {
           expect(params).toEqual([
             JSON.stringify({ fld_customer: ['rec_c2', 'rec_c3'] }),
             'rec_1',
             'sheet_ops',
             'user_patch_1',
           ])
-          return { rows: [{ version: 3 }] }
+          return { rows: [{ version: 3, yjs_incarnation: null }] }
         }
         if (sql.includes('INSERT INTO meta_record_revisions')) {
           return { rows: [], rowCount: 1 }
@@ -447,9 +484,9 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
     expect(updateIdx).toBeGreaterThanOrEqual(0)
     expect(deleteLinksIdx).toBeGreaterThan(updateIdx)
     expect(insertLinksIdx).toBeGreaterThan(deleteLinksIdx)
-    // Yjs invalidation happens AFTER the tx commits. Spy was called once.
+    expect(mockPool.lifecycle).toEqual(['begin', 'rotate', 'clear-updates', 'commit', 'invalidate'])
     expect(yjsInvalidatorSpy).toHaveBeenCalledTimes(1)
-    expect(yjsInvalidatorSpy).toHaveBeenCalledWith(['rec_1'])
+    expect(yjsInvalidatorSpy).toHaveBeenCalledWith(['rec_1'], [{ recordId: 'rec_1', incarnation: null, retired: true }])
     expect(realtimePublishSpy).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'record-updated',
       recordId: 'rec_1',
@@ -474,6 +511,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
 
     const { app } = await createApp({
       tokenPerms: ['multitable:write'],
+      expectedIncarnation: recordIncarnation,
       yjsInvalidator: yjsInvalidatorSpy,
       queryHandler: async (sql, _params) => {
         if (sql.includes('FROM spreadsheet_permissions')) return { rows: [] }
@@ -504,8 +542,8 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
             }],
           }
         }
-        if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version')) {
-          return { rows: [{ version: 3 }] }
+        if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version, yjs_incarnation')) {
+          return { rows: [{ version: 3, yjs_incarnation: recordIncarnation }] }
         }
         if (sql.includes('INSERT INTO meta_record_revisions')) {
           return { rows: [], rowCount: 1 }
@@ -537,7 +575,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
       .expect(200)
 
     expect(response.body.data.record.data.fld_files).toEqual(['att_new_1'])
-    expect(yjsInvalidatorSpy).toHaveBeenCalledWith(['rec_1'])
+    expect(yjsInvalidatorSpy).toHaveBeenCalledWith(['rec_1'], [{ recordId: 'rec_1', incarnation: recordIncarnation, retired: true }])
     // The warning log for post-commit hook failure must have fired so the
     // operator can find the stale-snapshot lag.
     const hadWarning = errorSpy.mock.calls.some((call) => {
