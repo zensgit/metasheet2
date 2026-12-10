@@ -3747,6 +3747,133 @@ describe('MultitableWorkbench view wiring', () => {
   })
 
   it.each([
+    ['link', 'switch'],
+    ['person', 'switch'],
+    ['link', 'observed switch'],
+    ['person', 'observed switch'],
+    ['link', 'observed round trip'],
+    ['person', 'observed round trip'],
+    ['link', 'token refresh'],
+    ['person', 'token refresh'],
+  ] as const)('binds a grid %s picker to its opening account through confirmation (%s)', async (kind, change) => {
+    const keys = ['auth_token', EXPLICIT_SESSION_ORG_KEY, 'tenantId']
+    const previous = keys.map((key) => localStorage.getItem(key))
+    const token = (sub: string, serial: number) => `test.${btoa(JSON.stringify({ sub, serial }))}.test`
+    const first = token('picker-a', 1)
+    try {
+      localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+      localStorage.setItem('tenantId', 'org-a')
+      localStorage.setItem('auth_token', first)
+      mountWorkbench()
+      await flushUi(8)
+      container!.querySelector<HTMLButtonElement>(`[data-open-${kind}-picker="rec_1"]`)!.click()
+      await flushUi()
+      const selector = `[data-${kind}-picker-confirm="true"]`
+      const confirm = container!.querySelector<HTMLButtonElement>(selector)!
+      expect(confirm).toBeTruthy()
+      showSuccessSpy.mockClear()
+      showErrorSpy.mockClear()
+
+      localStorage.setItem('auth_token', token(change === 'token refresh' ? 'picker-a' : 'picker-b', 2))
+      if (change !== 'switch') {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+        await flushUi()
+        expect(container!.querySelector(selector)).toBe(change === 'token refresh' ? confirm : null)
+      }
+      if (change === 'observed round trip') localStorage.setItem('auth_token', first)
+      confirm.click()
+      await flushUi()
+
+      expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+      expect(workbenchMock.client.submitForm).not.toHaveBeenCalled()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(container!.querySelector(selector)).toBeNull()
+      if (change === 'token refresh') {
+        expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+        expect(gridMock.patchCell).toHaveBeenCalledWith(
+          'rec_1', kind === 'link' ? 'fld_parts' : 'fld_owner', expect.any(Array), 1,
+          ...(kind === 'link' ? [expect.any(Object)] : []),
+        )
+        expect(showSuccessSpy).toHaveBeenCalledWith('Linked records updated', undefined)
+      } else {
+        expect(gridMock.patchCell).not.toHaveBeenCalled()
+        expect(showSuccessSpy).not.toHaveBeenCalled()
+      }
+    } finally {
+      keys.forEach((key, index) => {
+        const value = previous[index]
+        if (value === null) localStorage.removeItem(key)
+        else localStorage.setItem(key, value)
+      })
+    }
+  })
+
+  it.each(['link', 'person'] as const)('reports the grid refusal when a pending %s picker save finishes after an account change', async (kind) => {
+    const keys = ['auth_token', EXPLICIT_SESSION_ORG_KEY, 'tenantId']
+    const previous = keys.map((key) => localStorage.getItem(key))
+    const token = (sub: string) => `test.${btoa(JSON.stringify({ sub }))}.test`
+    const message = 'You switched accounts, so this change was not saved. Refresh the page and try again.'
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    try {
+      localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+      localStorage.setItem('tenantId', 'org-a')
+      localStorage.setItem('auth_token', token('picker-a'))
+      gridMock.patchCell.mockImplementation(async (recordId: string, fieldId: string, attemptedValue: unknown) => {
+        await pending
+        return { recordId, fieldId, attemptedValue, code: 'SESSION_CHANGED', message }
+      })
+      mountWorkbench()
+      await flushUi(8)
+      container!.querySelector<HTMLButtonElement>(`[data-open-${kind}-picker="rec_1"]`)!.click()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>(`[data-${kind}-picker-confirm="true"]`)!.click()
+      await flushUi()
+      expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+      expect(gridMock.patchCell).toHaveBeenCalledWith(
+        'rec_1', kind === 'link' ? 'fld_parts' : 'fld_owner', expect.any(Array), 1,
+        ...(kind === 'link' ? [expect.any(Object)] : []),
+      )
+
+      localStorage.setItem('auth_token', token('picker-b'))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      release()
+      await flushUi()
+
+      expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+      expect(workbenchMock.client.submitForm).not.toHaveBeenCalled()
+      expect(showErrorSpy).toHaveBeenCalledTimes(1)
+      expect(showErrorSpy).toHaveBeenCalledWith(message)
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    } finally {
+      release()
+      keys.forEach((key, index) => {
+        const value = previous[index]
+        if (value === null) localStorage.removeItem(key)
+        else localStorage.setItem(key, value)
+      })
+    }
+  })
+
+  it.each(['link', 'person'] as const)('keeps the grid %s picker closed when its opening session is unreadable', async (kind) => {
+    const previous = localStorage.getItem(EXPLICIT_SESSION_ORG_KEY)
+    try {
+      localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+      mountWorkbench()
+      await flushUi(8)
+      localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing' }))
+      container!.querySelector<HTMLButtonElement>(`[data-open-${kind}-picker="rec_1"]`)!.click()
+      await flushUi()
+      expect(container!.querySelector(`[data-${kind}-picker-confirm="true"]`)).toBeNull()
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
+      expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+    } finally {
+      if (previous === null) localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+      else localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, previous)
+    }
+  })
+
+  it.each([
     'auth session switch',
     'multitable before-send',
   ] as const)('invalidates the open form link picker on an account round trip observed by %s', async (subscriber) => {

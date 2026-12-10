@@ -1,10 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { nextTick, ref, watch } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
-import { useMultitableGrid } from '../src/multitable/composables/useMultitableGrid'
+import { useMultitableGrid, SORT_FILTER_WRITE_WAIT_MS } from '../src/multitable/composables/useMultitableGrid'
 import { MultitableApiClient } from '../src/multitable/api/client'
 import { CELL_WRITE_SUPERSEDED } from '../src/multitable/utils/cell-write'
 import type { MetaRecord } from '../src/multitable/types'
+import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
+import { authHeaders } from '../src/utils/api'
 
 // `patchCell` sends a record's writes one at a time. The stand-in answers the way the real `/patch` does
 // (record-write-service): it checks every write against the record's version and moves it one version on; its answer
@@ -107,10 +109,11 @@ async function setup(records: MetaRecord[], options: ServerOptions & { server?: 
   const server = strictServer(options.server ?? records, records.map((record) => record.id), options)
   const sheetId = ref('sheet_1')
   const viewId = ref('view_1')
-  const grid = useMultitableGrid({ sheetId, viewId, client: new MultitableApiClient({ fetchFn: server.fetchFn }) })
+  const client = new MultitableApiClient({ fetchFn: server.fetchFn })
+  const grid = useMultitableGrid({ sheetId, viewId, client })
   await grid.loadViewData(0)
   expect(grid.rows.value.map((record) => record.id)).toEqual(records.map((record) => record.id))
-  return { grid, server, sheetId, viewId }
+  return { grid, server, sheetId, viewId, client }
 }
 
 const r1 = (): MetaRecord => ({ id: 'r1', version: 1, data: { f1: 'a', f2: 'x', f3: 'k', f_due: '2031-01-02', f_qty: 5, f_link: ['p_a'] } })
@@ -828,5 +831,699 @@ describe('useMultitableGrid.patchCell — a record\'s writes go out one at a tim
     expect(await grid.retryConflict()).toEqual({ message: 'Record editing is not allowed for this row.' })
     expect(server.sent).toEqual([])
     expect(grid.pendingCellWriteCount.value).toBe(0)
+  })
+})
+
+const sessionChangedMessage = 'You switched accounts, so this change was not saved. Refresh the page and try again.'
+const sessionKeys = ['auth_token', 'jwt', 'devToken', 'tenantId', 'workspaceId', EXPLICIT_SESSION_ORG_KEY]
+function setGridSession(account = 'account-a', serial = 1, tenantId?: string) {
+  localStorage.setItem('auth_token', `test.${btoa(JSON.stringify({ sub: account, serial, tenantId }))}.test`)
+}
+
+describe('grid writes stay bound to the session they were made in', () => {
+  let previousSession: Array<string | null>
+  beforeEach(() => {
+    previousSession = sessionKeys.map((key) => localStorage.getItem(key))
+    sessionKeys.forEach((key) => localStorage.removeItem(key))
+    setGridSession()
+    localStorage.setItem('tenantId', 'org-a')
+    useLocale().setLocale('en')
+  })
+  afterEach(() => {
+    sessionKeys.forEach((key, index) => {
+      const value = previousSession[index]
+      if (value === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, value)
+    })
+  })
+
+  it('rolls back a queued cell write after a session switch and releases its pending counts', async () => {
+    const { grid, server } = await setup([r1()])
+    const first = grid.patchCell('r1', 'f1', 'b', 1)
+    const second = grid.patchCell('r1', 'f2', 'y', 1)
+    expect(server.sent).toHaveLength(1)
+    expect(grid.pendingCellWriteCount.value).toBe(2)
+    setGridSession('account-b')
+    await server.answerAll()
+    expect(await first).toBeNull()
+    expect(await second).toMatchObject({ code: 'SESSION_CHANGED', message: sessionChangedMessage })
+    expect(server.sent).toHaveLength(1)
+    expect(row(grid).data).toMatchObject({ f1: 'b', f2: 'x' })
+    expect(grid.error.value).toBe(sessionChangedMessage)
+    expect(grid.editHistory.value.map((edit) => edit.fieldId)).toEqual(['f1'])
+    expect(grid.pendingCellWriteCount.value).toBe(0)
+    setGridSession()
+    const range = grid.patchRange([{ recordId: 'r1', fieldId: 'f3', value: 'next', expectedVersion: 2 }])
+    await server.answerAll()
+    await expect(range).resolves.toMatchObject({ updated: [{ recordId: 'r1', version: 3 }] })
+  })
+
+  it('sends a queued cell write after a token refresh for the same principal', async () => {
+    const { grid, server } = await setup([r1()])
+    const first = grid.patchCell('r1', 'f1', 'b', 1)
+    const second = grid.patchCell('r1', 'f2', 'y', 1)
+    setGridSession('account-a', 2)
+    await server.answerAll()
+    expect(await Promise.all([first, second])).toEqual([null, null])
+    expect(server.sent.map((change) => change.fieldId)).toEqual(['f1', 'f2'])
+    expect(row(grid).data.f2).toBe('y')
+    expect(grid.pendingCellWriteCount.value).toBe(0)
+  })
+
+  it('refuses a queued cell write made before an account change even after replacing rows', async () => {
+    const { grid, server } = await setup([r1()])
+    const first = grid.patchCell('r1', 'f1', 'b', 1)
+    const second = grid.patchCell('r1', 'f2', 'y', 1)
+    expect(server.sent).toHaveLength(1)
+    setGridSession('account-b')
+    await grid.loadViewData()
+    await server.answerAll()
+    expect(await first).toBeNull()
+    expect(await second).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(1)
+    expect(grid.canUndo.value).toBe(false)
+    const undo = grid.undo()
+    await server.answerAll()
+    await undo
+    expect(server.sent).toHaveLength(1)
+  })
+
+  it('drops the conflict of a write answered after rows were replaced under another account', async () => {
+    const { grid, server } = await setup([r1()])
+    server.stored.get('r1')!.version = 2
+    const write = grid.patchCell('r1', 'f1', 'b', 1)
+    setGridSession('account-b')
+    await grid.loadViewData()
+    await server.answerAll()
+    expect(await write).toMatchObject({ code: 'VERSION_CONFLICT' })
+    expect(grid.conflict.value).toBeNull()
+    const retry = grid.retryConflict()
+    await server.answerAll()
+    await retry
+    expect(server.sent).toHaveLength(1)
+  })
+
+  it('records a write answered after replacing rows with a refreshed token for the same principal', async () => {
+    setGridSession('account-a', 1, 'org-a')
+    const { grid, server } = await setup([r1()])
+    const write = grid.patchCell('r1', 'f1', 'b', 1)
+    setGridSession('account-a', 2, 'org-a')
+    await grid.loadViewData()
+    await server.answerAll()
+    expect(await write).toBeNull()
+    expect(grid.canUndo.value).toBe(true)
+    expect(grid.editHistory.value).toEqual([
+      expect.objectContaining({ recordId: 'r1', fieldId: 'f1', oldValue: 'a', newValue: 'b' }),
+    ])
+  })
+
+  it('refuses a queued cell write made before the rows match its account', async () => {
+    const { grid, server } = await setup([r1()])
+    const first = grid.patchCell('r1', 'f1', 'b', 1)
+    setGridSession('account-b')
+    const second = grid.patchCell('r1', 'f2', 'y', 1)
+    expect(server.sent).toHaveLength(1)
+    await grid.loadViewData()
+    await server.answerAll()
+    expect(await first).toBeNull()
+    expect(await second).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(1)
+  })
+
+  it('sends a queued cell write when the original account returns before its turn', async () => {
+    const { grid, server } = await setup([r1()])
+    const first = grid.patchCell('r1', 'f1', 'b', 1)
+    const second = grid.patchCell('r1', 'f2', 'y', 1)
+    setGridSession('account-b')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    setGridSession()
+    await server.answerAll()
+    expect(await Promise.all([first, second])).toEqual([null, null])
+    expect(server.sent).toHaveLength(2)
+    expect(grid.error.value).toBeNull()
+  })
+
+  it('refuses an edit made after the rows session changes', async () => {
+    const { grid, server } = await setup([r1()])
+    setGridSession('account-b')
+    const write = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await write).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(0)
+    expect(row(grid).data.f1).toBe('a')
+    expect(grid.error.value).toBe(sessionChangedMessage)
+    expect(grid.editHistory.value).toEqual([])
+    expect(grid.pendingCellWriteCount.value).toBe(0)
+  })
+
+  it('refuses a queued cell write after only the organization changes', async () => {
+    const { grid, server } = await setup([r1()])
+    const first = grid.patchCell('r1', 'f1', 'b', 1)
+    const second = grid.patchCell('r1', 'f2', 'y', 1)
+    localStorage.setItem('tenantId', 'org-b')
+    await server.answerAll()
+    expect(await first).toBeNull()
+    expect(await second).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(1)
+    expect(row(grid).data.f2).toBe('x')
+  })
+
+  it('refuses a queued cell write after only the token organization claim changes', async () => {
+    setGridSession('account-a', 1, 'org-a')
+    const { grid, server } = await setup([r1()])
+    const first = grid.patchCell('r1', 'f1', 'b', 1)
+    const second = grid.patchCell('r1', 'f2', 'y', 1)
+    setGridSession('account-a', 1, 'org-b')
+    expect(localStorage.getItem('tenantId')).toBe('org-a')
+    expect(authHeaders()['x-tenant-id']).toBe('org-a')
+    await server.answerAll()
+    expect(await first).toBeNull()
+    expect(await second).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(1)
+  })
+
+  it('refuses a queued cell write after only the location organization hint changes', async () => {
+    const location = `${window.location.pathname}${window.location.search}${window.location.hash}`
+    localStorage.removeItem('tenantId')
+    setGridSession('account-a', 1, 'org-a')
+    const token = localStorage.getItem('auth_token')
+    try {
+      window.history.replaceState(null, '', '?tenantId=org-a')
+      expect(authHeaders()['x-tenant-id']).toBe('org-a')
+      const { grid, server } = await setup([r1()])
+      const first = grid.patchCell('r1', 'f1', 'b', 1)
+      const second = grid.patchCell('r1', 'f2', 'y', 1)
+      window.history.replaceState(null, '', '?tenantId=org-b')
+      expect(authHeaders()['x-tenant-id']).toBe('org-b')
+      expect(localStorage.getItem('tenantId')).toBeNull()
+      expect(localStorage.getItem('auth_token')).toBe(token)
+      await server.answerAll()
+      expect(await first).toBeNull()
+      expect(await second).toMatchObject({ code: 'SESSION_CHANGED' })
+      expect(server.sent).toHaveLength(1)
+    } finally {
+      window.history.replaceState(null, '', location)
+    }
+  })
+
+  it('rolls back link summaries and lets writes behind a refused write take their own turn', async () => {
+    const { grid, server } = await setup([r1()])
+    grid.linkSummaries.value = { r1: { f_link: [summary('p_a')] } }
+    const first = grid.patchCell('r1', 'f1', 'b', 1)
+    const replaced = grid.patchCell('r1', 'f_link', ['p_b'], 1, { nextLinkSummaries: [summary('p_b')] })
+    const link = grid.patchCell('r1', 'f_link', ['p_c'], 1, { nextLinkSummaries: [summary('p_c')] })
+    const last = grid.patchCell('r1', 'f2', 'y', 1)
+    expect(await replaced).toBe(CELL_WRITE_SUPERSEDED)
+    setGridSession('account-b')
+    await server.answerAll()
+    expect(await first).toBeNull()
+    expect(await link).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(await last).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(1)
+    expect(row(grid).data).toMatchObject({ f_link: ['p_a'], f2: 'x' })
+    expect(grid.linkSummaries.value.r1.f_link).toEqual([summary('p_a')])
+    expect(grid.editHistory.value.map((edit) => edit.fieldId)).toEqual(['f1'])
+    expect(grid.pendingCellWriteCount.value).toBe(0)
+  })
+
+  it('rolls back a refused link write to the accepted value of the same cell', async () => {
+    const { grid, server } = await setup([r1()])
+    grid.linkSummaries.value = { r1: { f_link: [summary('p_a')] } }
+    const first = grid.patchCell('r1', 'f_link', ['p_b'], 1, { nextLinkSummaries: [summary('p_b')] })
+    const second = grid.patchCell('r1', 'f_link', ['p_c'], 1, { nextLinkSummaries: [summary('p_c')] })
+    setGridSession('account-b')
+    await server.answerAll()
+    expect(await first).toBeNull()
+    expect(await second).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(1)
+    expect(row(grid).data.f_link).toEqual(['p_b'])
+    expect(grid.linkSummaries.value.r1.f_link).toEqual([summary('p_b')])
+    expect(grid.pendingCellWriteCount.value).toBe(0)
+  })
+
+  it.each(['undo', 'redo'] as const)('refuses %s after a session switch without changing the cell or history position', async (action) => {
+    const { grid, server } = await setup([r1()])
+    const oldLinks = [summary('p_old')]
+    const newLinks = [summary('p_a')]
+    const value = action === 'undo' ? ['p_a'] : ['p_old']
+    row(grid).data.f_link = value
+    grid.linkSummaries.value = { r1: { f_link: action === 'undo' ? newLinks : oldLinks } }
+    grid.editHistory.value = [{ recordId: 'r1', fieldId: 'f_link', oldValue: ['p_old'], newValue: ['p_a'], version: 0, oldLinkSummaries: oldLinks, newLinkSummaries: newLinks }]
+    grid.historyIndex.value = action === 'undo' ? 0 : -1
+    const index = grid.historyIndex.value
+    setGridSession('account-b')
+    const replay = grid[action]()
+    await server.answerAll()
+    await replay
+    expect(server.sent).toHaveLength(0)
+    expect(row(grid).data.f_link).toEqual(value)
+    expect(grid.linkSummaries.value.r1.f_link).toEqual(action === 'undo' ? newLinks : oldLinks)
+    expect(grid.historyIndex.value).toBe(index)
+    expect(grid.editHistory.value).toHaveLength(1)
+    expect(grid.error.value).toBe(sessionChangedMessage)
+  })
+
+  it.each(['bulkPatch', 'patchRange'] as const)('refuses %s for multiple records after a session switch', async (action) => {
+    const { grid, server } = await setup([r1(), r2()])
+    const before = JSON.stringify(grid.rows.value)
+    setGridSession('account-b')
+    const write = action === 'bulkPatch'
+      ? grid.bulkPatch({ recordIds: ['r1', 'r2'], fieldId: 'f1', value: 'b' })
+      : grid.patchRange([{ recordId: 'r1', fieldId: 'f1', value: 'b', expectedVersion: 1 }, { recordId: 'r2', fieldId: 'f1', value: 'c', expectedVersion: 7 }])
+    const outcome = write.catch((error: unknown) => error)
+    await server.answerAll()
+    expect(await outcome).toMatchObject({ code: 'SESSION_CHANGED', message: sessionChangedMessage })
+    expect(server.sent).toHaveLength(0)
+    expect(JSON.stringify(grid.rows.value)).toBe(before)
+    expect(grid.editHistory.value).toEqual([])
+    expect(grid.error.value).toBe(sessionChangedMessage)
+    setGridSession()
+    const cell = grid.patchCell('r1', 'f1', 'next', 1)
+    await server.answerAll()
+    expect(await cell).toBeNull()
+  })
+
+  it.each(['undo', 'redo'] as const)('clears %s history when replacing rows changes the account', async (action) => {
+    const { grid, server } = await setup([r1()])
+    const write = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await write).toBeNull()
+    expect(grid.canUndo.value).toBe(true)
+    if (action === 'redo') {
+      const undo = grid.undo()
+      await server.answerAll()
+      await undo
+      expect(grid.canRedo.value).toBe(true)
+    }
+    const sent = server.sent.length
+    setGridSession('account-b')
+    await grid.loadViewData()
+    expect(grid.canUndo.value).toBe(false)
+    expect(grid.canRedo.value).toBe(false)
+    expect(grid.editHistory.value).toEqual([])
+    expect(grid.historyIndex.value).toBe(-1)
+    const replay = grid[action]()
+    await server.answerAll()
+    await replay
+    expect(server.sent).toHaveLength(sent)
+  })
+
+  it('clears a pending conflict when replacing rows changes the account', async () => {
+    const { grid, server } = await setup([r1()])
+    server.stored.get('r1')!.version = 2
+    const write = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await write).toMatchObject({ code: 'VERSION_CONFLICT' })
+    expect(grid.conflict.value).not.toBeNull()
+    setGridSession('account-b')
+    await grid.loadViewData()
+    expect(grid.conflict.value).toBeNull()
+    expect(await grid.retryConflict()).toBe(false)
+    expect(server.sent).toHaveLength(1)
+  })
+
+  it('keeps history and a pending conflict when replacing rows after a token refresh', async () => {
+    const { grid, server } = await setup([r1()])
+    const edit = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await edit).toBeNull()
+    server.stored.get('r1')!.version = 3
+    const write = grid.patchCell('r1', 'f2', 'y', 2)
+    await server.answerAll()
+    expect(await write).toMatchObject({ code: 'VERSION_CONFLICT' })
+    const history = grid.editHistory.value
+    const conflict = grid.conflict.value
+    expect(history).toHaveLength(1)
+    expect(conflict).not.toBeNull()
+    setGridSession('account-a', 2)
+    await grid.loadViewData()
+    expect(grid.editHistory.value).toBe(history)
+    expect(grid.historyIndex.value).toBe(0)
+    expect(grid.canUndo.value).toBe(true)
+    expect(grid.conflict.value).toBe(conflict)
+  })
+
+  it.each(['createRecord', 'duplicateRecord', 'deleteRecord'] as const)('refuses %s after a session switch and returns its usual failure value', async (action) => {
+    const { grid, server } = await setup([r1()])
+    server.fetchFn.mockClear()
+    setGridSession('account-b')
+    const result = action === 'createRecord' ? await grid.createRecord({ f1: 'new' }) : await grid[action]('r1')
+    expect(result).toBe(action === 'deleteRecord' ? false : null)
+    expect(server.fetchFn).not.toHaveBeenCalled()
+    expect(row(grid).data.f1).toBe('a')
+    expect(grid.error.value).toBe(sessionChangedMessage)
+  })
+
+  it.each(['patchCell', 'undo', 'redo'] as const)('refuses the manual row route for %s after a session switch', async (action) => {
+    const server = strictServer([r1()], ['r1'])
+    const client = new MultitableApiClient({ fetchFn: server.fetchFn })
+    const manual = vi.spyOn(client, 'patchManualRowFields')
+    const grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId: ref('view_1'), client, resolveManualCellWrite: () => ({ required: false }) })
+    await grid.loadViewData()
+    grid.editHistory.value = [{ recordId: 'r1', fieldId: 'f1', oldValue: 'old', newValue: 'a', version: 0, route: 'manual' }]
+    grid.historyIndex.value = action === 'redo' ? -1 : 0
+    setGridSession('account-b')
+    const write = action === 'patchCell' ? grid.patchCell('r1', 'f1', 'b', 1) : grid[action]()
+    await server.answerAll()
+    const result = await write
+    if (action === 'patchCell') expect(result).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(manual).not.toHaveBeenCalled()
+    expect(server.sent).toHaveLength(0)
+    expect(row(grid).data.f1).toBe('a')
+    expect(grid.error.value).toBe(sessionChangedMessage)
+    expect(grid.pendingCellWriteCount.value).toBe(0)
+  })
+
+  it('keeps appended rows bound to the replacing load until another replacing load lands', async () => {
+    const server = strictServer([r1(), r2()], ['r1'])
+    const fetchFn = vi.fn((input: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return server.fetchFn(input, init)
+      const offset = Number(new URLSearchParams(input.split('?')[1]).get('offset') ?? 0)
+      const id = offset === 0 ? 'r1' : 'r2'
+      const stored = server.stored.get(id)!
+      return Promise.resolve(json({ ok: true, data: { fields: FIELDS, rows: [{ id, version: stored.version, data: { ...stored.data } }], page: { offset, limit: 1, total: 2, hasMore: offset === 0 } } }))
+    })
+    const grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId: ref('view_1'), pageSize: 1, client: new MultitableApiClient({ fetchFn }) })
+    await grid.loadViewData()
+    setGridSession('account-b')
+    await grid.loadMore()
+    expect(grid.rows.value.map((record) => record.id)).toEqual(['r1', 'r2'])
+    const writes = [grid.patchCell('r1', 'f1', 'b', 1), grid.patchCell('r2', 'f1', 'c', 7)]
+    await server.answerAll()
+    for (const write of writes) expect(await write).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(0)
+    expect(row(grid).data.f1).toBe('a')
+    expect(row(grid, 'r2').data.f1).toBe('other')
+    await grid.loadViewData()
+    const accepted = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await accepted).toBeNull()
+    expect(server.sent).toHaveLength(1)
+  })
+
+  it.each(['before the load', 'after the load'] as const)('refuses an unreadable identity %s, including comparison with itself', async (when) => {
+    if (when === 'before the load') localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing' }))
+    const { grid, server } = await setup([r1()])
+    if (when === 'after the load') localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing' }))
+    const write = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await write).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(0)
+    expect(row(grid).data.f1).toBe('a')
+  })
+
+  it('uses the identity captured at creation before any replacing load is sent', async () => {
+    const server = strictServer([r1()], ['r1'])
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client: new MultitableApiClient({ fetchFn: server.fetchFn }) })
+    grid.rows.value = [r1()]
+    setGridSession('account-b')
+    const write = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await write).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(0)
+  })
+
+  it('sends a write on manually set rows under the account that created the grid', async () => {
+    const server = strictServer([r1()], ['r1'])
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client: new MultitableApiClient({ fetchFn: server.fetchFn }) })
+    grid.rows.value = [r1()]
+    expect(server.fetchFn).not.toHaveBeenCalled()
+    const write = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await write).toBeNull()
+    expect(server.sent).toHaveLength(1)
+    expect(server.stored.get('r1')!.data.f1).toBe('b')
+  })
+
+  it('reports the localized session refusal in Chinese', async () => {
+    const { grid, server } = await setup([r1()])
+    useLocale().setLocale('zh-CN')
+    setGridSession('account-b')
+    const write = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    const message = '账号已切换，这次修改没有保存。请刷新页面后再改。'
+    expect(await write).toMatchObject({ code: 'SESSION_CHANGED', message })
+    expect(grid.error.value).toBe(message)
+  })
+
+  it('refuses a shared view configuration write after the rows session changes', async () => {
+    const { grid, server, client } = await setup([r1()])
+    grid.syncFromView({ id: 'view_1' })
+    const update = vi.spyOn(client, 'updateView')
+    setGridSession('account-b')
+    grid.toggleFieldVisibility('f1')
+    await server.tick()
+    expect(update).not.toHaveBeenCalled()
+    expect(grid.error.value).toBe(sessionChangedMessage)
+  })
+
+  it.each(['shared', 'personal'] as const)('refuses staged sort rules after an account change in %s mode', async (mode) => {
+    const server = strictServer([r1()], ['r1'])
+    const client = new MultitableApiClient({ fetchFn: server.fetchFn })
+    const update = vi.spyOn(client, 'updateView')
+    const get = vi.spyOn(client, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_1', config: {}, updatedAt: null })
+    const put = vi.spyOn(client, 'putPersonalViewConfig')
+    const onSortFilterWriteFailed = vi.fn()
+    const grid = useMultitableGrid({
+      sheetId: ref('sheet_1'), viewId: ref('view_1'), client,
+      isPersonalMode: () => mode === 'personal', onSortFilterWriteFailed,
+    })
+    await grid.loadViewData()
+    grid.syncFromView({ id: 'view_1' })
+    grid.addSortRule({ fieldId: 'f1', direction: 'asc' })
+    setGridSession('account-b')
+    grid.applySortFilter()
+    await server.tick()
+    expect(update).not.toHaveBeenCalled()
+    expect(get).not.toHaveBeenCalled()
+    expect(put).not.toHaveBeenCalled()
+    expect(onSortFilterWriteFailed).toHaveBeenCalledTimes(1)
+    expect(onSortFilterWriteFailed).toHaveBeenCalledWith('view_1')
+    expect(grid.error.value).toBe(sessionChangedMessage)
+  })
+
+  it('refuses a queued grouping write under a changed session', async () => {
+    const { grid, server, client } = await setup([r1()])
+    grid.syncFromView({ id: 'view_1' })
+    let release!: () => void
+    const update = vi.spyOn(client, 'updateView').mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ view: { id: 'view_1', sheetId: 'sheet_1', name: 'Grid', type: 'grid' } })
+    }))
+    const first = grid.setGroupFields(['f1'])
+    const second = grid.setGroupFields(['f2'])
+    expect(update).toHaveBeenCalledTimes(1)
+    setGridSession('account-b')
+    release()
+    await Promise.all([first, second])
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(grid.error.value).toBe(sessionChangedMessage)
+    const readCount = server.fetchFn.mock.calls.length
+    await server.tick()
+    expect(server.fetchFn).toHaveBeenCalledTimes(readCount)
+  })
+
+  it('refuses a queued grouping write made before replacing rows under another account', async () => {
+    const { grid, client } = await setup([r1()])
+    grid.syncFromView({ id: 'view_1' })
+    const view = { id: 'view_1', sheetId: 'sheet_1', name: 'Grid', type: 'grid' as const }
+    let release!: () => void
+    const update = vi.spyOn(client, 'updateView').mockResolvedValue({ view }).mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ view })
+    }))
+    const load = vi.spyOn(client, 'loadView')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const first = grid.setGroupFields([])
+      const second = grid.setGroupFields(['f2'])
+      expect(update).toHaveBeenCalledTimes(1)
+      setGridSession('account-b')
+      const replacing = grid.loadViewData()
+      expect(load).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(SORT_FILTER_WRITE_WAIT_MS)
+      await replacing
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(grid.loading.value).toBe(false)
+      release()
+      await Promise.all([first, second])
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(grid.error.value).toBe(sessionChangedMessage)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a queued sort/filter write made before replacing rows under another account', async () => {
+    const { grid, client } = await setup([r1()])
+    grid.syncFromView({ id: 'view_1' })
+    const view = { id: 'view_1', sheetId: 'sheet_1', name: 'Grid', type: 'grid' as const }
+    let release!: () => void
+    const update = vi.spyOn(client, 'updateView').mockResolvedValue({ view }).mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ view })
+    }))
+    const load = vi.spyOn(client, 'loadView')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      grid.addSortRule({ fieldId: 'f1', direction: 'asc' })
+      grid.applySortFilter()
+      grid.addSortRule({ fieldId: 'f2', direction: 'desc' })
+      grid.applySortFilter()
+      expect(update).toHaveBeenCalledTimes(1)
+      setGridSession('account-b')
+      const before = grid.rows.value
+      const replacing = grid.loadViewData()
+      expect(load).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(SORT_FILTER_WRITE_WAIT_MS)
+      await replacing
+      expect(grid.rows.value).not.toBe(before)
+      expect(grid.loading.value).toBe(false)
+      expect(update).toHaveBeenCalledTimes(1)
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(grid.error.value).toBe(sessionChangedMessage)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a grouping write on a later page without reloading rows', async () => {
+    const { grid, client } = await setup([r1()])
+    grid.syncFromView({ id: 'view_1' })
+    grid.page.value = { offset: 1, limit: 1, total: 2, hasMore: false }
+    const update = vi.spyOn(client, 'updateView')
+    const load = vi.spyOn(client, 'loadView')
+    setGridSession('account-b')
+    await grid.setGroupFields(['f1'])
+    expect(update).not.toHaveBeenCalled()
+    expect(load).not.toHaveBeenCalled()
+    expect(grid.page.value.offset).toBe(1)
+    expect(grid.error.value).toBe(sessionChangedMessage)
+  })
+
+  it('refuses a personal configuration write when the session changes during its read', async () => {
+    const server = strictServer([r1()], ['r1'])
+    const client = new MultitableApiClient({ fetchFn: server.fetchFn })
+    let release!: () => void
+    const get = vi.spyOn(client, 'getPersonalViewConfig').mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ viewId: 'view_1', config: {}, updatedAt: null })
+    }))
+    const put = vi.spyOn(client, 'putPersonalViewConfig')
+    const grid = useMultitableGrid({ sheetId: ref('sheet_1'), viewId: ref('view_1'), client, isPersonalMode: () => true })
+    await grid.loadViewData()
+    grid.syncFromView({ id: 'view_1' })
+    grid.toggleFieldVisibility('f1')
+    expect(get).toHaveBeenCalledTimes(1)
+    setGridSession('account-b')
+    release()
+    await server.tick()
+    expect(put).not.toHaveBeenCalled()
+    expect(grid.error.value).toBe(sessionChangedMessage)
+  })
+
+  it('applies a replacing load identity only when its rows land, using the identity at send time', async () => {
+    const { grid, server, client } = await setup([r1()])
+    let release!: () => void
+    vi.spyOn(client, 'loadView').mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ fields: FIELDS, rows: [r1()] })
+    }))
+    setGridSession('account-b')
+    const load = grid.loadViewData()
+    const refused = grid.patchCell('r1', 'f2', 'pending', 1)
+    await server.answerAll()
+    expect(await refused).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(0)
+    setGridSession()
+    release()
+    await load
+    const oldSession = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await oldSession).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(0)
+    setGridSession('account-b')
+    const currentSession = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await currentSession).toBeNull()
+    expect(server.sent).toHaveLength(1)
+  })
+
+  it('keeps the applied load identity when an older replacing load is superseded', async () => {
+    const { grid, server, client } = await setup([r1()])
+    const releases: Array<() => void> = []
+    vi.spyOn(client, 'loadView').mockImplementation(() => new Promise((resolve) => {
+      releases.push(() => resolve({ fields: FIELDS, rows: [r1()] }))
+    }))
+    setGridSession('account-b')
+    const older = grid.loadViewData()
+    setGridSession()
+    const newer = grid.loadViewData()
+    releases[1]()
+    await newer
+    releases[0]()
+    await older
+    setGridSession('account-b')
+    const refused = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await refused).toMatchObject({ code: 'SESSION_CHANGED' })
+    expect(server.sent).toHaveLength(0)
+    setGridSession()
+    const accepted = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await accepted).toBeNull()
+    expect(server.sent).toHaveLength(1)
+  })
+
+  it('captures a replacing load identity after waiting for configuration writes', async () => {
+    const { grid, server, client } = await setup([r1()])
+    grid.syncFromView({ id: 'view_1' })
+    let release!: () => void
+    vi.spyOn(client, 'updateView').mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ view: { id: 'view_1', sheetId: 'sheet_1', name: 'Grid', type: 'grid' } })
+    }))
+    const write = grid.setGroupFields([])
+    const load = grid.loadViewData()
+    setGridSession('account-b')
+    release()
+    await Promise.all([write, load])
+    const accepted = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answerAll()
+    expect(await accepted).toBeNull()
+    expect(server.sent).toHaveLength(1)
+  })
+
+  it.each(['before retry', 'during reload'] as const)('refuses a conflict retry when the session changes %s', async (when) => {
+    const { grid, server, client } = await setup([r1()])
+    grid.conflict.value = { recordId: 'r1', fieldId: 'f1', attemptedValue: 'b', message: 'Changed', serverVersion: 2 }
+    let release!: () => void
+    let configuration = Promise.resolve()
+    if (when === 'during reload') {
+      grid.syncFromView({ id: 'view_1' })
+      vi.spyOn(client, 'updateView').mockImplementationOnce(() => new Promise((resolve) => {
+        release = () => resolve({ view: { id: 'view_1', sheetId: 'sheet_1', name: 'Grid', type: 'grid' } })
+      }))
+      configuration = grid.setGroupFields([])
+    }
+    server.stored.get('r1')!.version = 2
+    const load = vi.spyOn(client, 'loadView').mockResolvedValueOnce({ fields: FIELDS, rows: [{ ...r1(), version: 2 }] })
+    if (when === 'before retry') setGridSession('account-b')
+    const retry = grid.retryConflict()
+    if (when === 'during reload') {
+      expect(load).not.toHaveBeenCalled()
+      setGridSession('account-b')
+      release()
+      await configuration
+    } else expect(load).not.toHaveBeenCalled()
+    await server.answerAll()
+    expect(await retry).toMatchObject({ code: 'SESSION_CHANGED', message: sessionChangedMessage })
+    expect(server.sent).toHaveLength(0)
+    expect(grid.error.value).toBe(sessionChangedMessage)
+    expect(row(grid).data.f1).toBe('a')
+    if (when === 'during reload') {
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(row(grid).version).toBe(2)
+      const currentSessionWrite = grid.patchCell('r1', 'f1', 'current', 2)
+      await server.answerAll()
+      expect(await currentSessionWrite).toBeNull()
+      expect(server.sent).toHaveLength(1)
+    }
   })
 })
