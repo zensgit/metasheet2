@@ -106,6 +106,12 @@ function findCardButton(container: HTMLElement, cardTitle: string, buttonText: s
   return button
 }
 
+// Main marks a favorited base by its star button (aria-pressed, 「取消收藏 <name>」), not by a 已收藏 text badge.
+function favoritedBaseNames(container: HTMLElement): string[] {
+  return Array.from(container.querySelectorAll('.multitable-home__card button[aria-pressed="true"][aria-label^="取消收藏 "]'))
+    .map((node) => (node.getAttribute('aria-label') ?? '').slice('取消收藏 '.length))
+}
+
 function readBaseCardNames(container: HTMLElement): string[] {
   return Array.from(container.querySelectorAll('.multitable-home__card h3'))
     .map((node) => node.textContent?.trim() ?? '')
@@ -528,7 +534,7 @@ describe('MultitableHomeView', () => {
       findCardButton(root, 'Sales Pipeline', '收藏').click()
       await flushUi()
       expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
-      expect(root.textContent).toContain('已收藏')
+      expect(favoritedBaseNames(root)).toEqual(['Sales Pipeline'])
       app!.unmount()
       container!.remove()
 
@@ -538,7 +544,7 @@ describe('MultitableHomeView', () => {
       await flushUi()
 
       expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
-      expect(root.textContent).not.toContain('已收藏')
+      expect(favoritedBaseNames(root)).toEqual([])
       app!.unmount()
       container!.remove()
 
@@ -547,7 +553,7 @@ describe('MultitableHomeView', () => {
       root = mountView()
       await flushUi()
       expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
-      expect(root.textContent).toContain('已收藏')
+      expect(favoritedBaseNames(root)).toEqual(['Sales Pipeline'])
       expect(favoriteBaseKeys()).toEqual([favoriteBasesKey(USER_A)])
     })
 
@@ -562,7 +568,7 @@ describe('MultitableHomeView', () => {
 
       expect(favoriteBaseKeys()).toEqual([])
       expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
-      expect(root.textContent).not.toContain('已收藏')
+      expect(favoritedBaseNames(root)).toEqual([])
     })
 
     it('deletes the old browser-wide favorites and does not import them', async () => {
@@ -577,7 +583,7 @@ describe('MultitableHomeView', () => {
       expect(localStorage.getItem(LEGACY_FAVORITE_BASES_KEY)).toBeNull()
       expect(favoriteBaseKeys()).toEqual([])
       expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
-      expect(root.textContent).not.toContain('已收藏')
+      expect(favoritedBaseNames(root)).toEqual([])
     })
   })
 
