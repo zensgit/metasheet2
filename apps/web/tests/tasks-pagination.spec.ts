@@ -18,7 +18,10 @@ const mocks = vi.hoisted(() => ({
   reopenTask: vi.fn(),
 }))
 
-vi.mock('../src/tasks/recordTaskDispatchIdentity', () => ({ readDispatchIdentity: () => mocks.identity }))
+vi.mock('../src/tasks/recordTaskDispatchIdentity', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/tasks/recordTaskDispatchIdentity')>()),
+  readDispatchIdentity: () => mocks.identity,
+}))
 vi.mock('../src/tasks/tasksContext', () => ({ loadTasksContext: mocks.loadTasksContext }))
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({ getCurrentUserId: mocks.getCurrentUserId }),

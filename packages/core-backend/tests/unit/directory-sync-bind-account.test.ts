@@ -1,9 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { expectedExclusiveDeclaration } from '../helpers/user-access-declaration'
 
 const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
   transaction: vi.fn(),
 }))
+
+// An unbind reads the holder of the binding on the pool before its transaction, to declare it. That
+// read is answered here, apart from the queued answers of the reads the cases are about.
+const holderReadAhead = vi.hoisted(() => ({ userId: 'user-1' as string | null, calls: [] as unknown[][] }))
+const HOLDER_READ_AHEAD = /^\s*SELECT l\.local_user_id\s+FROM directory_account_links l\s+WHERE l\.directory_account_id = \$1\s+LIMIT 1\s*$/
 
 const authRuntimeMocks = vi.hoisted(() => ({
   getBcryptSaltRounds: vi.fn(() => 10),
@@ -18,7 +24,13 @@ const inviteTokenMocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../../src/db/pg', () => ({
-  query: pgMocks.query,
+  query: (sql: string, params?: unknown[]) => {
+    if (HOLDER_READ_AHEAD.test(String(sql))) {
+      holderReadAhead.calls.push(params ?? [])
+      return Promise.resolve({ rows: holderReadAhead.userId === null ? [] : [{ local_user_id: holderReadAhead.userId }] })
+    }
+    return pgMocks.query(sql, params)
+  },
   transaction: pgMocks.transaction,
 }))
 
@@ -141,6 +153,8 @@ describe('bindDirectoryAccount', () => {
   beforeEach(() => {
     pgMocks.query.mockReset()
     pgMocks.transaction.mockReset()
+    holderReadAhead.userId = 'user-1'
+    holderReadAhead.calls.length = 0
     inviteLedgerMocks.recordInvite.mockReset()
     inviteLedgerMocks.recordInvite.mockResolvedValue(null)
     inviteTokenMocks.issueInviteToken.mockReset()
@@ -1178,6 +1192,81 @@ describe('bindDirectoryAccount', () => {
       expect.stringContaining('INSERT INTO directory_account_links'),
       expect.anything(),
     )
+  })
+
+  it('a bind declares the target and the prior holder read ahead; an unbind declares the holder read ahead; each before any row lock', async () => {
+    // Every statement the transaction issues, the row locks the harness answers itself included.
+    const recordTransaction = (): Array<{ sql: string; params: unknown }> => {
+      const issued: Array<{ sql: string; params: unknown }> = []
+      const harness = pgMocks.transaction.getMockImplementation() as (handler: (client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<unknown>) => Promise<unknown>
+      pgMocks.transaction.mockImplementation(async (handler: (client: unknown) => Promise<unknown>) => harness((client) => handler({
+        ...client,
+        query: (sql: string, params?: unknown[]) => {
+          issued.push({ sql: String(sql), params })
+          return client.query(sql, params)
+        },
+      })))
+      return issued
+    }
+    const declaredBy = (issued: Array<{ sql: string; params: unknown }>) => {
+      const firstRowLock = issued.findIndex(({ sql }) => /FOR UPDATE|FOR SHARE/.test(sql))
+      const keys = issued.map((one, at) => ({ ...one, at })).filter(({ sql }) => /pg_advisory_xact_lock/.test(sql))
+      return { keys: keys.map(({ sql, params }) => ({ sql, params })), rowLocked: firstRowLock >= 0, allBeforeRowLock: keys.every(({ at }) => at < firstRowLock) }
+    }
+    const account = {
+      id: 'account-1', integration_id: CONNECTION_ID, provider: 'dingtalk', corp_id: 'dingcorp', external_user_id: 'external-1',
+      union_id: 'union-1', open_id: 'open-1', external_key: 'union-1', name: 'Account', email: null, mobile: null, is_active: true,
+    }
+
+    // Bind: the account is held by user-9 when it is read ahead; the target is user-1.
+    const bindQuery = vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [] as Array<Record<string, unknown>> }))
+    installTransactionMock(bindQuery)
+    const bindIssued = recordTransaction()
+    pgMocks.query
+      .mockResolvedValueOnce({ rows: [account] })
+      .mockResolvedValueOnce({ rows: [{ local_user_id: 'user-9', local_user_email: null, local_user_name: null }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'user-1', email: 'alpha@example.com', username: null, mobile: null, name: 'Alpha', role: 'user', is_active: true }] })
+    await bindDirectoryAccount('account-1', { localUserRef: 'user-1', adminUserId: 'admin-1', enableDingTalkGrant: false }).catch(() => undefined)
+    const bound = declaredBy(bindIssued)
+    expect(bound.keys).toEqual(expectedExclusiveDeclaration(['user-1', 'user-9']))
+    expect(bound.rowLocked).toBe(true)
+    expect(bound.allBeforeRowLock).toBe(true)
+
+    // Unbind: the holder read ahead is user-1, and so is the holder inside the transaction.
+    holderReadAhead.userId = 'user-1'
+    const unbindQuery = vi.fn(async (sql: string, _params?: unknown[]) => (
+      /SELECT l\.local_user_id,[\s\S]*FROM directory_account_links l/.test(String(sql))
+        ? { rows: [{ local_user_id: 'user-1', local_user_email: null, local_user_username: null, local_user_name: null }] as Array<Record<string, unknown>> }
+        : { rows: [] as Array<Record<string, unknown>> }
+    ))
+    installTransactionMock(unbindQuery)
+    const unbindIssued = recordTransaction()
+    await unbindDirectoryAccount('account-1', { adminUserId: 'admin-1' }).catch(() => undefined)
+    const unbound = declaredBy(unbindIssued)
+    expect(unbound.keys).toEqual(expectedExclusiveDeclaration(['user-1']))
+    expect(unbound.rowLocked).toBe(true)
+    expect(unbound.allBeforeRowLock).toBe(true)
+  })
+
+  it('an unbind whose holder inside the transaction is not the one read ahead stops before any row lock', async () => {
+    // Read ahead: nobody, or somebody else. Inside the transaction the binding is held by user-1.
+    for (const ahead of [null, 'user-9']) {
+      holderReadAhead.userId = ahead
+      const clientQuery = vi.fn(async (sql: string) => {
+        if (/SELECT l\.local_user_id,[\s\S]*FROM directory_account_links l/.test(String(sql))) {
+          return { rows: [{ local_user_id: 'user-1', local_user_email: null, local_user_username: null, local_user_name: null }] }
+        }
+        return { rows: [] }
+      })
+      installTransactionMock(clientQuery)
+
+      await expect(unbindDirectoryAccount('account-1', { adminUserId: 'admin-1' })).rejects.toThrow('binding changed; retry')
+
+      const issued = clientQuery.mock.calls.map(([sql]) => String(sql))
+      expect(issued.filter((sql) => /FOR UPDATE|FOR SHARE/.test(sql))).toEqual([])
+      expect(issued.filter((sql) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql))).toEqual([])
+    }
+    expect(holderReadAhead.calls).toEqual([['account-1'], ['account-1']])
   })
 
   it('removes the bound identity, optionally disables grant, and resets the link on unbind', async () => {

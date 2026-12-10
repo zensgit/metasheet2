@@ -453,7 +453,7 @@ describe('switch on: a subscriber that cannot be given a change is told, not lef
     s.world.readFailsFor.delete('flaky')
     await s.invalidate([RECORD])
     await until(() => flaky.invalidated.length === 2 && writer.invalidated.length === 1)
-    expect(flaky.invalidated).toEqual([{ recordId: RECORD, reason: 'resync' }, { recordId: RECORD, reason: 'rest-write' }])
+    expect(flaky.invalidated).toEqual([{ recordId: RECORD, reason: 'resync' }, { recordId: RECORD, reason: 'reopen' }])
   })
 
   it('a recipient that may no longer read is refused, not told to resync', async () => {

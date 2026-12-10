@@ -17,7 +17,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../src/utils/api', () => ({ apiFetch: mocks.apiFetch, authHeaders: () => ({}) }))
 vi.mock('../src/tasks/tasksContext', () => ({ loadTasksContext: mocks.loadTasksContext }))
 vi.mock('../src/composables/useAuth', () => ({ useAuth: () => ({ getCurrentUserId: async () => 'viewer' }) }))
-vi.mock('../src/tasks/recordTaskDispatchIdentity', () => ({ readDispatchIdentity: () => mocks.identity }))
+vi.mock('../src/tasks/recordTaskDispatchIdentity', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/tasks/recordTaskDispatchIdentity')>()),
+  readDispatchIdentity: () => mocks.identity,
+}))
 vi.mock('../src/tasks/tasksBadgeBus', () => ({ notifyTasksChanged: vi.fn() }))
 vi.mock('../src/tasks/tasksApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/tasks/tasksApi')>()),

@@ -401,9 +401,9 @@ export class FieldRetypeConvertFakePg {
     if (sql.startsWith('SELECT count(*)::int AS c FROM meta_records WHERE sheet_id = $1')) {
       return [{ c: w.records.filter((r) => r.sheet_id === p[0]).length }]
     }
-    if (sql.startsWith(`SELECT id, version, data, yjs_incarnation, ${CELL_COLUMNS} FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE`)) {
+    if (sql.startsWith(`SELECT id, version, data, ${CELL_COLUMNS} FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE`)) {
       const key = String(p[1])
-      return w.records.filter((r) => r.sheet_id === p[0]).map((r) => ({ id: r.id, version: r.version, data: clone(r.data), yjs_incarnation: r.yjs_incarnation ?? null, ...this.cellRow(r.data, key) }))
+      return w.records.filter((r) => r.sheet_id === p[0]).map((r) => ({ id: r.id, version: r.version, data: clone(r.data), ...this.cellRow(r.data, key) }))
     }
     if (sql.startsWith(`SELECT id, version, ${CELL_COLUMNS} FROM meta_records WHERE sheet_id = $1`)) {
       const key = String(p[1])
