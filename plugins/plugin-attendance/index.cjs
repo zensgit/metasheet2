@@ -5233,7 +5233,7 @@ function getAttendanceRecordReportFieldValue(row, fieldCode) {
   const workDate = normalizeDateOnly(row?.work_date) ?? String(row?.work_date ?? '').slice(0, 10)
   const status = String(row?.status ?? '')
   const isWorkday = row?.is_workday !== false
-  const workMinutes = Number(row?.work_minutes ?? 0)
+  const workMinutes = row?.work_minutes === null || row?.work_minutes === undefined || String(row.work_minutes).trim() === '' ? null : Number(row.work_minutes)
   const lateMinutes = Number(row?.late_minutes ?? 0)
   const earlyLeaveMinutes = Number(row?.early_leave_minutes ?? 0)
   const leaveMinutes = readAttendanceRecordMinutes(row, ['leave_minutes', 'leaveMinutes'], 0)
@@ -45697,7 +45697,7 @@ module.exports = {
 	              row.user_id ?? '',
 	              row.record_id ?? '',
 	              status,
-	              Number(metrics.workMinutes ?? 0),
+	              metrics.workMinutes === null || metrics.workMinutes === undefined || String(metrics.workMinutes).trim() === '' ? null : Number(metrics.workMinutes),
 	              Number(metrics.lateMinutes ?? 0),
 	              Number(metrics.earlyLeaveMinutes ?? 0),
 	              Number(metrics.leaveMinutes ?? 0),

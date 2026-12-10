@@ -397,6 +397,29 @@ describe('attendance report field catalog multitable foundation', () => {
     ], fields, { headerMode: 'code' })).toBe('work_date,late_duration\n2026-05-13,12')
   })
 
+  // #7079 backend half: a real 0 stays 0, a missing value stays distinguishable (null in JSON,
+  // blank CSV cell), a non-zero value is unchanged.
+  it('keeps zero work minutes distinct from missing ones in record report export values and CSV', () => {
+    const fields = helpers.resolveAttendanceRecordReportFields([
+      { code: 'work_date', name: '日期', category: 'fixed', categoryLabel: '固定字段', unit: 'text', enabled: true, reportVisible: true, sortOrder: 10 },
+      { code: 'work_duration', name: '工作时长', category: 'attendance', categoryLabel: '出勤统计字段', unit: 'minutes', enabled: true, reportVisible: true, sortOrder: 20 },
+    ])
+    const base = { status: 'normal', is_workday: true, meta: {} }
+    const cases: Array<[string, Record<string, unknown>, number | null, string]> = [
+      ['real zero', { work_date: '2026-05-11', work_minutes: 0 }, 0, '2026-05-11,0'],
+      ['null', { work_date: '2026-05-12', work_minutes: null }, null, '2026-05-12,'],
+      ['absent key', { work_date: '2026-05-13' }, null, '2026-05-13,'],
+      ['empty string', { work_date: '2026-05-14', work_minutes: '' }, null, '2026-05-14,'],
+      ['whitespace string', { work_date: '2026-05-16', work_minutes: '  ' }, null, '2026-05-16,'],
+      ['non-zero', { work_date: '2026-05-15', work_minutes: 45 }, 45, '2026-05-15,45'],
+    ]
+    for (const [label, input, expectedValue, expectedCsvLine] of cases) {
+      const item = helpers.buildAttendanceRecordReportExportItem({ ...base, ...input }, fields)
+      expect(item, label).toEqual({ work_date: input.work_date, work_duration: expectedValue })
+      expect(helpers.buildAttendanceRecordReportCsv([item], fields), label).toBe(`日期,工作时长\n${expectedCsvLine}`)
+    }
+  })
+
   it('resolves HR profile fields from joined user columns for record reports', () => {
     const reportFields = helpers.resolveAttendanceRecordReportFields(
       helpers.mergeAttendanceReportFieldDefinitions([], {}),
@@ -1514,6 +1537,57 @@ describe('attendance report field catalog multitable foundation', () => {
     expect(store[0].data.fld_late_duration).toBeNull()
     expect(store[0].data.fld_field_fingerprint).not.toBe('STALE-FIELD')
     expect(store[0].data.fld_source_fingerprint).not.toBe('STALE-SOURCE')
+  })
+
+  // #7079 backend half: the multitable mirror writes the same value the report export carries.
+  // The work_duration column is a number column, which already takes null (see the stale-null case above).
+  it('report-records sync: mirrors zero work minutes as 0 and missing work minutes as null', async () => {
+    const store: Array<{ id: string; version: number; data: Record<string, unknown> }> = []
+    let seq = 0
+    const records = {
+      queryRecords: async ({ filters }: { filters?: Record<string, unknown> }) => (
+        store.filter(r => r.data.fld_row_key === filters?.fld_row_key)
+      ),
+      createRecord: async ({ data }: { data: Record<string, unknown> }) => {
+        const rec = { id: `rec-${++seq}`, version: 1, data: { ...data } }
+        store.push(rec)
+        return rec
+      },
+      patchRecord: vi.fn(),
+    }
+    const ensureObjectDescriptors: Array<{ fields: Array<{ id: string; type: string }> }> = []
+    const provisioning = {
+      ensureObject: async (input: { descriptor?: { fields?: Array<{ id: string; type: string }> } }) => {
+        if (input?.descriptor?.fields) ensureObjectDescriptors.push({ fields: input.descriptor.fields })
+        return { baseId: 'base_legacy', sheet: { id: 'sheet_rr' } }
+      },
+      resolveFieldIds: async ({ fieldIds }: { fieldIds: string[] }) =>
+        Object.fromEntries(fieldIds.map(f => [f, `fld_${f}`])),
+    }
+    const row = (workDate: string, workMinutes: unknown) => ({
+      user_id: 'u-1', org_id: 'org-1', work_date: workDate, timezone: 'UTC', first_in_at: null, last_out_at: null,
+      work_minutes: workMinutes, late_minutes: 0, early_leave_minutes: 0, status: 'normal', is_workday: true, meta: {},
+      user_name: 'Synthetic User', username: 'synthetic',
+    })
+    const attendanceRows = [row('2026-05-11', 0), row('2026-05-12', null), row('2026-05-13', 45)]
+    const db = {
+      query: async (sql: string) => (/FROM attendance_current_records ar/.test(sql) ? attendanceRows : []),
+    }
+    const context = { api: { multitable: { provisioning, records }, database: db } }
+
+    const result = await helpers.syncAttendanceReportRecords(
+      context, db, 'org-1', { warn: vi.fn() }, { from: '2026-05-01', to: '2026-05-31', userId: 'u-1' },
+    )
+
+    expect(result).toMatchObject({ synced: 3, created: 3, failed: 0 })
+    const column = ensureObjectDescriptors[ensureObjectDescriptors.length - 1].fields.find(f => f.id === 'work_duration')
+    expect(column?.type).toBe('number')
+    const byKey = Object.fromEntries(store.map(r => [r.data.fld_row_key, r.data.fld_work_duration]))
+    expect(byKey).toEqual({
+      'org-1:u-1:2026-05-11': 0,
+      'org-1:u-1:2026-05-12': null,
+      'org-1:u-1:2026-05-13': 45,
+    })
   })
 
   it('period-summary sync: pure helpers and period resolver stay deterministic', async () => {
