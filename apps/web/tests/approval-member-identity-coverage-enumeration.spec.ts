@@ -563,6 +563,11 @@ const ALLOWLIST: AllowlistEntry[] = [
     ['src/views/approval/TemplateGroupSections.vue', 'const sortOrderByToken = new Map(results.map((r) => [`${GROUP_TOKEN_PREFIX}${r.id}`, r.sortOrder]))'],
   ]),
 
+  ...group('OUT-OF-SCOPE', 'Catalog group identity validation returns only an invalid status; the grouping key is never the displayed group name.', [
+    ['src/approvals/defaultCatalogPresentation.ts', "if (typeof group.id !== 'string' || group.id.trim() === '') return { kind: 'invalid' }"],
+    ['src/approvals/defaultCatalogPresentation.ts', 'pushTrailing(`custom:${group.id}`, group.name?.trim() ? group.name : labels.catalogGroupUnnamed, row)'],
+  ]),
+
   // ---- OUT-OF-SCOPE: ids embedded in a non-rendered cache/storage/dedup key ----
   ...group('OUT-OF-SCOPE', 'a localStorage/dedup CACHE KEY string -- never rendered to the DOM', [
     ['src/approvals/formDraft.ts', 'approval-form-draft:${userId}:${templateId}'],
