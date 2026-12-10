@@ -39,6 +39,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import { formatElearningDate } from './elearningLabels'
 import { ElearningApiError } from '../services/elearning'
@@ -47,6 +48,7 @@ import {
   type ElearningLearningProfileCourse,
 } from '../services/elearningProfile'
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const summary = ref({ completedCourses: 0, assessmentCourses: 0, contentCourses: 0 })
 const courses = ref<ElearningLearningProfileCourse[]>([])
@@ -75,11 +77,13 @@ async function load(cursor: string | null): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const result = await getMyElearningLearningProfile(cursor)
+    const result = await getMyElearningLearningProfile(cursor, undefined, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     summary.value = result.summary
     courses.value = cursor === null ? result.courses : [...courses.value, ...result.courses]
     nextCursor.value = result.nextCursor
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = errorText(value)
   } finally {
     loading.value = false

@@ -5,6 +5,8 @@
 // injected MetaSheet records API, never reads PLM, never writes an external DB,
 // and never touches K3.
 
+const { prepValues, samePrepValues } = require('./stock-preparation-reparented-prep-fields.cjs')
+
 const {
   HUMAN_PRESERVED_FIELD_IDS,
   MACHINE_WRITEBACK_FIELD_IDS,
@@ -662,7 +664,7 @@ function pullBatchAllocationStop(error) {
   return typed
 }
 
-async function applyAddDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, pullBatch }) {
+async function applyAddDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, pullBatch, expectedRecords, predecessorDecisions }) {
   const key = decisionKey(decision, target)
   // 人工补充行 B1 (ADR §5.2): an ADD never mints a key in the reserved `manual:` namespace (a PLM key starts with `{`,
   // so only a defect or a forged plan gets here). Refused HERE, right after the key is taken and before any lookup or
@@ -681,8 +683,10 @@ async function applyAddDecision({ recordsApi, target, decision, humanFields, tem
   assertNoMachineWritebackFields(record, 'add record')
   record = normalizePayloadForTemplate(record, templateFields)
 
-  const existing = await findExistingRecord(recordsApi, target, key, keyIndex)
+  const sourceKey = decision.prepFieldsFromKey
+  const existing = await findExistingRecord(recordsApi, target, key, sourceKey ? null : keyIndex)
   if (existing && existing.id) {
+    if (sourceKey) throw writerStop('prep_successor_changed', decision.decision)
     await fenceBeforeWrite(writeFence, { index, decision: decision.decision, operation: 'patchRecord' })
     const updated = await callFencedRecordsApi('patchRecord', writeFence, () => recordsApi.patchRecord({
       sheetId: target.sheetId,
@@ -695,21 +699,58 @@ async function applyAddDecision({ recordsApi, target, decision, humanFields, tem
     return { status: 'updated', recordId }
   }
 
+  const expected = sourceKey ? expectedRecords?.get(sourceKey) : null
+  let predecessorChanges
+  if (sourceKey) {
+    const retirement = predecessorDecisions.get(sourceKey)
+    if (!writeFence || !expected || sourceKey === key || retirement?.prepFieldsSuccessorKey !== key
+      || expected.row.active !== true || expected.row.projectNo !== record.projectNo
+      || expected.row.componentSourceId !== record.componentSourceId || retirement.patch?.active !== false) {
+      throw writerStop('prep_predecessor_changed', decision.decision)
+    }
+    const predecessor = await rereadExpectedRecord({ recordsApi, target, key: sourceKey, expected, decision: decision.decision })
+    if (predecessor.version !== expected.version || !samePrepValues(logicalRowOf(predecessor, target), expected.row)) {
+      throw writerStop('prep_predecessor_changed', decision.decision)
+    }
+    predecessorChanges = normalizePayloadForTemplate(retirement.patch, templateFields)
+    assertNoHumanFields(predecessorChanges, 'inactive patch', humanFields)
+    assertNoMachineWritebackFields(predecessorChanges, 'inactive patch')
+    const carried = prepValues(expected.row)
+    for (const [field, value] of Object.entries(carried)) {
+      if (!humanFields.includes(field) || templateFields.get(field)?.type !== 'select' || typeof value !== 'string') {
+        throw writerStop('prep_predecessor_changed', decision.decision)
+      }
+    }
+    record = { ...record, ...carried }
+  }
+
   // 批次标识 BI-1b (design §3.4; E10 §4.5): the CREATE leg alone stamps — the patch leg above writes NEITHER band cell.
   // The batch is allocated (lazily, once per run) after the lookup found no row and BEFORE the fence CAS and the host
   // write, so no row can carry a label whose ledger row and execution link are not already committed. The two cells
   // join the payload AFTER the logical->physical mapping, under their physical ids (never through target.fieldIdMap).
   const pullBatchCells = pullBatch ? await pullBatch.cellsFor(key) : null
   await fenceBeforeWrite(writeFence, { index, decision: decision.decision, operation: 'createRecord' })
-  const created = await callFencedRecordsApi('createRecord', writeFence, () => recordsApi.createRecord({
-    sheetId: target.sheetId,
-    data: pullBatchCells ? { ...mapRecordFields(record, target.fieldIdMap), ...pullBatchCells } : mapRecordFields(record, target.fieldIdMap),
-    ...hostFenceInput(writeFence),
-  }))
+  const data = { ...mapRecordFields(record, target.fieldIdMap), ...pullBatchCells }
+  const createInput = { sheetId: target.sheetId, data, ...hostFenceInput(writeFence) }
+  const created = await callFencedRecordsApi('createRecord', writeFence, async () => {
+    if (!expected) return recordsApi.createRecord(createInput)
+    try {
+      return await recordsApi.replaceStockPreparationRecord({
+        ...createInput,
+        predecessorId: expected.id,
+        expectedVersion: expected.version,
+        predecessorChanges: mapRecordFields(predecessorChanges, target.fieldIdMap),
+      })
+    } catch (error) {
+      if (isRecordVersionConflict(error)) return null
+      throw error
+    }
+  })
+  if (expected && !created) throw writerStop('prep_predecessor_changed', decision.decision)
   const recordId = created && created.id
   rememberWrittenRow(keyIndex, key, recordId)
   if (pullBatchCells) pullBatch.stamped += 1
-  return { status: 'created', recordId }
+  return { status: 'created', recordId, ...(expected ? { retiredRecordId: expected.id } : {}) }
 }
 
 // ── batch-refresh step 5 PR-8: THE VERSION FENCE ON A PLANNED PATCH (design §10.3 (2) last sentence, D-2; the
@@ -743,6 +784,8 @@ const WRITER_STOP_REASONS = Object.freeze([
   'record_missing',
   'duplicate_target_key',
   'machine_columns_moved',
+  'prep_predecessor_changed',
+  'prep_successor_changed',
   'version_conflict_repeated',
 ])
 
@@ -881,7 +924,8 @@ async function patchWithVersionFence({ recordsApi, target, key, patch, existing,
   if (!first.versionConflict) return first.updated
   const fresh = await rereadExpectedRecord({ recordsApi, target, key, expected, decision })
   if (!Number.isSafeInteger(fresh.version) || fresh.version < 1) throw writerStop('record_missing', decision)
-  if (writtenBandDigest(logicalRowOf(fresh, target), band) !== writtenBandDigest(expected.row, band)) {
+  const freshRow = logicalRowOf(fresh, target)
+  if (writtenBandDigest(freshRow, band) !== writtenBandDigest(expected.row, band)) {
     throw writerStop('machine_columns_moved', decision)
   }
   // Only columns the plugin does not write moved: the SAME patch once more, against the fresh version, behind the
@@ -1132,7 +1176,17 @@ async function applyStockPreparationPlan(input = {}) {
   // check (iii) reads `writeFence.generationToken`, and only that refusal guarantees a fence here.
   if (input.writeFenceRequired === true) preIo('governance_tripwire', () => assertWriterAdmitsPlan({ plan, governance: input.governance, writeFence }))
   // A fenced run is ALSO host-fenced on every record write; fail closed before any IO otherwise.
-  preIo('host_fence_unsupported', () => assertHostFencedWriteSupported(recordsApi, writeFence))
+  const predecessorDecisions = new Map(plan.decisions
+    .filter((decision) => decision?.decision === DECISIONS.INACTIVE && decision.prepFieldsSuccessorKey)
+    .map((decision) => [decision.idempotencyKey, decision]))
+  preIo('host_fence_unsupported', () => {
+    assertHostFencedWriteSupported(recordsApi, writeFence)
+    if (predecessorDecisions.size > 0 && (!writeFence || typeof recordsApi.replaceStockPreparationRecord !== 'function')) {
+      throw new StockPreparationProjectWriteLockError(501, PROJECT_WRITE_ERROR_CODES.UNAVAILABLE,
+        'the records host cannot replace a stock-preparation row atomically', { reason: 'host_fence_unsupported' })
+    }
+  })
+  const retiredPredecessors = new Map()
 
   // W8-4 (L1): ONE apply run = ONE metadata scope. This function is called once per chunk (the
   // large-BOM route advances exactly one chunk per HTTP request) and once per small-BOM apply, so
@@ -1163,9 +1217,21 @@ async function applyStockPreparationPlan(input = {}) {
           continue
         }
         if (decision.decision === DECISIONS.ADD) {
-          const applied = await applyAddDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, pullBatch })
+          const { retiredRecordId, ...applied } = await applyAddDecision({
+            recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, pullBatch, expectedRecords, predecessorDecisions,
+          })
+          if (retiredRecordId) {
+            counts.inactive += 1
+            retiredPredecessors.set(decision.prepFieldsFromKey, retiredRecordId)
+          }
           incrementCounts(counts, decision.decision, applied.status)
           results.push({ index, decision: decision.decision, idempotencyKey: decisionKey(decision, target), ...applied })
+          continue
+        }
+        if (decision.decision === DECISIONS.INACTIVE && decision.prepFieldsSuccessorKey) {
+          const recordId = retiredPredecessors.get(decision.idempotencyKey)
+          if (!recordId) counts.skipped += 1
+          results.push({ index, decision: decision.decision, status: recordId ? 'updated' : 'skipped', ...(recordId ? { recordId, idempotencyKey: decision.idempotencyKey } : {}) })
           continue
         }
         if (decision.decision === DECISIONS.UPDATE || decision.decision === DECISIONS.INACTIVE) {

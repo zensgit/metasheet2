@@ -50,10 +50,14 @@ export function parseElearningAppInstallation(value: unknown): ElearningAppInsta
   return { status: row.status as ElearningAppInstallation['status'], notificationsEnabled: row.notificationsEnabled, canManage: row.canManage }
 }
 
-async function request(method: 'GET' | 'POST' | 'PUT', body?: object): Promise<ElearningAppInstallation> {
+async function request(
+  method: 'GET' | 'POST' | 'PUT',
+  body?: object,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningAppInstallation> {
   let response: Response
   try {
-    response = await apiFetch('/api/elearning-app/installation', {
+    response = await send('/api/elearning-app/installation', {
       method,
       ...(body ? { body: JSON.stringify(body) } : {}),
     })
@@ -70,11 +74,15 @@ async function request(method: 'GET' | 'POST' | 'PUT', body?: object): Promise<E
   return parseElearningAppInstallation(payload)
 }
 
-export const getElearningAppInstallation = () => request('GET')
-export const installElearningApp = () => request('POST', {})
-export function updateElearningAppInstallation(enabled: boolean, notificationsEnabled: boolean) {
+export const getElearningAppInstallation = (send: typeof apiFetch = apiFetch) => request('GET', undefined, send)
+export const installElearningApp = (send: typeof apiFetch = apiFetch) => request('POST', {}, send)
+export function updateElearningAppInstallation(
+  enabled: boolean,
+  notificationsEnabled: boolean,
+  send: typeof apiFetch = apiFetch,
+) {
   if (typeof enabled !== 'boolean' || typeof notificationsEnabled !== 'boolean') {
     throw new Error('invalid_input')
   }
-  return request('PUT', { enabled, notificationsEnabled })
+  return request('PUT', { enabled, notificationsEnabled }, send)
 }

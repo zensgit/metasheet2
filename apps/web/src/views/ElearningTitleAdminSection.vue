@@ -32,6 +32,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import { randomUuid } from '../utils/uuid'
 import { ElearningApiError } from '../services/elearning'
@@ -44,6 +45,7 @@ import {
 const PG_INT4_MAX = 2_147_483_647
 type EditableTitle = ElearningTitleRow & { localId: number }
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const rows = ref<EditableTitle[]>([])
 const loading = ref(false)
@@ -96,12 +98,14 @@ function errorText(value: unknown): string {
 async function refresh(): Promise<void> {
   loading.value = true
   try {
-    const snapshot = await getElearningTitleSnapshot()
+    const snapshot = await getElearningTitleSnapshot(draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     rows.value = snapshot.titles.map((row) => ({
       ...row,
       localId: nextLocalId++,
     }))
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = true
     status.value = errorText(value)
   } finally {
@@ -126,7 +130,8 @@ async function submit(): Promise<void> {
   error.value = false
   status.value = ''
   try {
-    const snapshot = await publishElearningTitleSnapshot({ requestId, titles })
+    const snapshot = await publishElearningTitleSnapshot({ requestId, titles }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     requestId = ''
     attemptedPayload = ''
     rows.value = snapshot.titles.map((row) => ({
@@ -135,6 +140,7 @@ async function submit(): Promise<void> {
     }))
     status.value = text('Titles published.', '称号已发布。')
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = true
     status.value = errorText(value)
   } finally {

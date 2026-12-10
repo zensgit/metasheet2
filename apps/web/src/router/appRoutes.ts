@@ -270,6 +270,12 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Members and Authorization', titleZh: '成员与授权', requiresAuth: true, requiresAdmin: true }
   },
   {
+    path: '/admin/org-profile',
+    name: 'org-profile',
+    component: () => import('../views/OrgProfileView.vue'),
+    meta: { title: 'Enterprise Profile', titleZh: '企业信息', requiresAuth: true, requiresAdmin: true }
+  },
+  {
     path: '/admin/role-delegation',
     name: 'role-delegation',
     component: () => import('../views/RoleDelegationView.vue'),
