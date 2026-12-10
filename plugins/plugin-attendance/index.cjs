@@ -23320,7 +23320,7 @@ async function enforcePunchConstraints({ db, userId, orgId, occurredAt, eventTyp
     const rows = await db.query(
       `SELECT occurred_at, event_type
        FROM attendance_events
-       WHERE user_id = $1 AND org_id = $2
+       WHERE user_id = $1 AND org_id = $2 AND event_type IN ('check_in', 'check_out')
        ORDER BY occurred_at DESC
        LIMIT 1`,
       [userId, orgId]
