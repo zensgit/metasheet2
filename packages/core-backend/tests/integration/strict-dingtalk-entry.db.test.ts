@@ -12,6 +12,7 @@ import request from 'supertest'
 import { generateState } from '../../src/auth/dingtalk-oauth'
 import { createLocalStrictDingTalkAuthRouter } from '../../src/routes/auth'
 import bcrypt from 'bcryptjs'
+import { up as webLoginUp } from '../../src/db/migrations/zzzz20261209120000_directory_web_login'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -483,6 +484,7 @@ async function install(pool: Pool, db: Kysely<unknown>, schema: string): Promise
     await actorUp(trx)
     await proofUp(trx)
     await strictUp(trx)
+    await webLoginUp(trx)
   })
   const flight = await pool.query(
     `SELECT ns.nspname AS schema_name

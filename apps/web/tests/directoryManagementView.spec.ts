@@ -2078,14 +2078,14 @@ describe('DirectoryManagementView', () => {
     await flushUi()
 
     const hint = container!.querySelector('[data-testid="dingtalk-login-config-hint"]')
-    expect(hint?.textContent).toContain('不会配置钉钉登录')
-    expect(hint?.textContent).toContain('服务端环境变量')
+    expect(hint?.textContent).toContain('不会自动开通登录')
+    expect(hint?.textContent).toContain('单独开通网页扫码登录')
     expect(hint?.querySelector('a')?.getAttribute('href')).toBe('/help/attendance/dingtalk-microapp#server-login')
     expect(apiFetchMock).toHaveBeenCalledTimes(1)
     expect(apiFetchMock).toHaveBeenCalledWith('/api/admin/directory/integrations')
   })
 
-  it('#6467 names the separate OAuth env variables in the directory credential note', async () => {
+  it('describes explicit web login activation without exposing credentials', async () => {
     apiFetchMock.mockResolvedValue(createJsonResponse({ ok: true, data: { items: [] } }))
     app = createApp(DirectoryManagementView)
     registerRouterLink(app, true)
@@ -2094,9 +2094,7 @@ describe('DirectoryManagementView', () => {
 
     const hint = container!.querySelector('[data-testid="dingtalk-login-config-hint"]')!
     const text = hint.textContent!.replace(/\s+/g, ' ')
-    expect(text).toContain('目录集成（通讯录拉取）的凭据')
-    expect(text).toContain('DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET / DINGTALK_REDIRECT_URI')
-    expect(text).toContain('两者互不相通')
+    expect(text).toContain('单独开通网页扫码登录')
     expect(hint.querySelector('[data-testid="dingtalk-login-probe-status"]')).toBeNull()
     // Opening the page does not probe; only the integrations list is fetched.
     expect(apiFetchMock).toHaveBeenCalledTimes(1)
@@ -2236,7 +2234,7 @@ describe('DirectoryManagementView', () => {
       'DINGTALK_REDIRECT_URI', '/login/dingtalk/callback',
       'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS',
     ])
-    expect(section!.textContent).toContain('保存目录集成不会同步这些变量')
+    expect(section!.textContent).toContain('未选择目录应用时，网页登录沿用下列服务端配置')
     expect(section!.textContent).toContain('不要通过清空白名单绕过限制')
     expect(section!.querySelector('input, textarea, form')).toBeNull()
     expect(apiFetchMock).not.toHaveBeenCalled()

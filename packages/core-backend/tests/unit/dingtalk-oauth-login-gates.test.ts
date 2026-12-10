@@ -183,6 +183,19 @@ describe('dingtalk oauth login gates', () => {
     expect(String(pgMocks.query.mock.calls[0][0])).toContain(marker)
   })
 
+  it('uses only existing identities for a directory-selected app even with legacy auto-link and JIT enabled', async () => {
+    vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '1')
+    vi.stubEnv('DINGTALK_AUTH_AUTO_PROVISION', '1')
+    pgMocks.query.mockResolvedValue({ rows: [] })
+    await expect(exchangeCodeForUser('code', {
+      appKey: 'app', corpId: 'corp', configuredCorp: 'corp', orgId: 'org', connectionId: 'dir',
+      strict: false, explicit: false, webLoginRevision: 'r1',
+    }, { clientId: 'app', clientSecret: 'synthetic', corpId: 'corp', redirectUri: 'https://staff.example.org/login/dingtalk/callback' }))
+      .rejects.toMatchObject({ statusCode: 403, code: 'unlinked_local_user' })
+    expect(pgMocks.query).toHaveBeenCalledTimes(1)
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
+  })
+
   it('rejects email-linked login when strict grant mode is enabled and no grant exists', async () => {
     vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', '1')
     vi.stubEnv('DINGTALK_AUTH_AUTO_LINK_EMAIL', '1')

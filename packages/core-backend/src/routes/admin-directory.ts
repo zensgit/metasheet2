@@ -1,6 +1,7 @@
 import { DirectoryConnectionError, previewDirectoryConnectionDisable, disableDirectoryConnection } from '../directory/connection-disable'
 import type { Request, Response } from 'express'
 import { Router } from 'express'
+import { DirectoryWebLoginError, saveWebLoginSelection, webLoginSelection } from '../auth/directory-web-login'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
 import {
@@ -441,6 +442,31 @@ export function adminDirectoryRouter(): Router {
     jsonError(res, 400, ID_PARAM_INVALID[name].code, ID_PARAM_INVALID[name].message)
     return false
   }
+
+  async function handleDirectoryWebLogin(req: Request, res: Response, method: 'get' | 'put'): Promise<void> {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      const id = req.params.integrationId
+      if (method === 'put') {
+        await saveWebLoginSelection(id, req.body?.redirectUri, actor)
+        await auditLog({ actorId: actor, actorType: 'user', action: 'update', resourceType: 'directory-web-login',
+          resourceId: id, meta: { enabled: req.body.redirectUri !== null } })
+      }
+      jsonOk(res, await webLoginSelection(id))
+    } catch (error) {
+      if (error instanceof DirectoryWebLoginError && error.status === 400) {
+        jsonError(res, 400, 'DIRECTORY_WEB_LOGIN', error.message)
+      } else if (error instanceof DirectoryWebLoginError && error.status === 409) {
+        jsonError(res, 409, 'DIRECTORY_WEB_LOGIN', error.message)
+      } else {
+        jsonError(res, 503, 'DIRECTORY_WEB_LOGIN', '无法读取或保存网页登录配置。')
+      }
+    }
+  }
+
+  router.get('/integrations/:integrationId/web-login', (req, res) => handleDirectoryWebLogin(req, res, 'get'))
+  router.put('/integrations/:integrationId/web-login', (req, res) => handleDirectoryWebLogin(req, res, 'put'))
 
   router.get('/dingtalk/work-notification', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
