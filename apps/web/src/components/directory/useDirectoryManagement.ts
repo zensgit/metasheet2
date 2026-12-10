@@ -11,6 +11,7 @@ import {
   type DirectoryPickerOption,
   type DirectoryRoleCatalogItem,
 } from '../../views/directoryConfigPickerOptions'
+import { adminAccessRefusalMessage } from '../../utils/adminAccessRefusal'
 import { apiFetch } from '../../utils/api'
 import {
   DINGTALK_REDIRECT_URI_REQUIREMENT,
@@ -35,6 +36,7 @@ type DirectoryIntegration = {
   lastSuccessAt: string | null
   lastError: string | null
   config: {
+    connectionDisabled?: true
     corpName?: string | null
     appName?: string | null
     identityStatus?: 'unverified' | 'verified' | 'mismatch'
@@ -2159,6 +2161,8 @@ async function selectIntegration(
 }
 
 function readApiError(payload: unknown, fallback: string): string {
+  const shared = adminAccessRefusalMessage(payload)
+  if (shared) return shared
   const error = payload && typeof payload === 'object' ? (payload as { error?: { message?: unknown } }).error : undefined
   return typeof error?.message === 'string' && error.message.trim().length > 0 ? error.message : fallback
 }

@@ -192,6 +192,48 @@ describe('admin user batch plan', () => {
     expect(disable.rows.map((row) => row.userId)).toEqual(['user-lin'])
   })
 
+  describe('items that end with the session watermark written', () => {
+    const user = (isActive: boolean, extra: Partial<KnownBatchUser> = {}): KnownBatchUser => ({ id: 'user-lin', email: 'linlan@example.com', name: '林岚', role: 'user', department: null, isActive, ...extra })
+    const update = (known: KnownBatchUser, item: Record<string, unknown>) => {
+      const plan = planUpdateBatch({ body: { items: [{ userId: known.id, ...item }] }, usersById: new Map([[known.id, known]]), usersByEmail: new Map(), knownRoleIds: new Set(['user']) })
+      if (!plan.ok) throw new Error('plan refused')
+      return plan
+    }
+
+    it('an update that disables an account asks for its watermark', () => {
+      const plan = update(user(true), { isActive: false })
+      expect(plan.rows).toEqual([expect.objectContaining({ userId: 'user-lin', isActive: false, revokeSessions: true })])
+      expect(plan.failures).toEqual([])
+    })
+
+    it('an update that asks for a disabled account that is already disabled is not dropped: it asks for the watermark alone', () => {
+      const plan = update(user(false), { isActive: false })
+      expect(plan.rows).toEqual([{ index: 0, userId: 'user-lin', email: 'linlan@example.com', revokeSessions: true, changes: [] }])
+      expect(plan.failures).toEqual([])
+    })
+
+    it('an update that does not ask for a disabled account asks for no watermark', () => {
+      expect(update(user(false), { isActive: true }).rows).toEqual([expect.not.objectContaining({ revokeSessions: true })])
+      expect(update(user(true), { name: '林岚二' }).rows).toEqual([expect.not.objectContaining({ revokeSessions: true })])
+      // Nothing asked for and nothing changed: the item is answered without being applied.
+      const unchanged = update(user(true), { isActive: true })
+      expect(unchanged.rows).toEqual([])
+      expect(unchanged.failures).toEqual([expect.objectContaining({ ok: true, code: 'UNCHANGED' })])
+    })
+
+    it('a move to the recycle bin of an account that is already there goes on to be applied', () => {
+      const known = user(false, { deletedAt: '2026-10-01T00:00:00.000Z' })
+      const plan = planDeleteBatch({ userIds: [known.id], mode: 'hard', confirmText: HARD_DELETE_CONFIRM_TEXT, actorId: 'admin-1', knownIds: new Set([known.id]), knownUsers: new Map([[known.id, known]]), livePlatformAdminCount: 2 })
+      expect(plan).toEqual({ ok: true, rows: [{ index: 0, userId: 'user-lin' }], failures: [] })
+    })
+
+    it('a move of a purged account is still refused by the plan', () => {
+      const known = user(false, { deletedAt: '2026-10-01T00:00:00.000Z', purgedAt: '2026-10-02T00:00:00.000Z' })
+      const plan = planDeleteBatch({ userIds: [known.id], mode: 'hard', confirmText: HARD_DELETE_CONFIRM_TEXT, actorId: 'admin-1', knownIds: new Set([known.id]), knownUsers: new Map([[known.id, known]]), livePlatformAdminCount: 2 })
+      expect(plan).toMatchObject({ ok: true, rows: [], failures: [{ ok: false, code: 'ALREADY_PURGED' }] })
+    })
+  })
+
   it('refuses a new invite for an email that is still in the recycle bin', () => {
     const plan = planCreateBatch({
       body: { items: [{ email: 'linlan@example.com', name: '林岚' }] },

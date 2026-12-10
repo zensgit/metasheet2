@@ -24,8 +24,10 @@ import {
   revertWritesFieldTypeOrProperty,
   undoFieldRetypeConvert,
 } from '../../src/multitable/field-retype-convert-execute'
-import { FIELD_RETYPE_CONVERT_CONFIRM } from '../../src/multitable/field-retype-convert'
+import { emptyWorld, FieldRetypeConvertFakePg } from '../utils/field-retype-convert-fake-pg'
+import { canonicalFieldRetypeConvertPlanInput, planFieldRetypeConvert, FIELD_RETYPE_CONVERT_CONFIRM } from '../../src/multitable/field-retype-convert'
 import {
+  hashFieldRetypeConvertPlan,
   mintConfigRestorePreviewIdentity,
   mintFieldRetypeConvertPreviewIdentity,
   readFieldRetypeConvertPreviewIdentity,
@@ -255,6 +257,7 @@ describe('captureRetypeConvertPreImageRows — the sibling of captureLossyRetype
 })
 
 describe('the transaction never runs without the canonical fence', () => {
+  const authorize = async (): Promise<never> => { throw new Error('authorization reached before the fence') }
   const never = () => {
     const calls: string[] = []
     return { calls, query: async (sql: string) => { calls.push(sql); return { rows: [] } } }
@@ -266,11 +269,11 @@ describe('the transaction never runs without the canonical fence', () => {
       const a = never()
       await expect(executeFieldRetypeConvert(a.query, {
         sheetId: 's', fieldId: 'f', actorId: 'u', historyActorId: 'u', previewToken: 't', targetType: 'select',
-        mapFieldType: (raw) => raw, normalizeProperty: () => ({}),
+        authorize, mapFieldType: (raw) => raw, normalizeProperty: () => ({}),
       })).rejects.toThrow(/without the canonical writer fence/)
       expect(a.calls).toEqual([])
       const b = never()
-      await expect(undoFieldRetypeConvert(b.query, { sheetId: 's', fieldId: 'f', convertRevisionId: '11111111-1111-4111-8111-111111111111', historyActorId: 'u' })).rejects.toThrow(/without the canonical writer fence/)
+      await expect(undoFieldRetypeConvert(b.query, { sheetId: 's', fieldId: 'f', convertRevisionId: '11111111-1111-4111-8111-111111111111', historyActorId: 'u', authorize })).rejects.toThrow(/without the canonical writer fence/)
       expect(b.calls).toEqual([])
     }
   })
@@ -289,9 +292,9 @@ describe('the transaction never runs without the canonical fence', () => {
     const lock = { sql: 'SELECT pg_advisory_xact_lock(hashtext($1))', params: ['meta:auto-number:sheet:sheet_x'] }
     expect(await first((query) => executeFieldRetypeConvert(query, {
       sheetId: 'sheet_x', fieldId: 'f', actorId: 'u', historyActorId: 'u', previewToken: 't', targetType: 'select',
-      mapFieldType: (raw) => raw, normalizeProperty: () => ({}),
+      authorize, mapFieldType: (raw) => raw, normalizeProperty: () => ({}),
     }))).toEqual(lock)
-    expect(await first((query) => undoFieldRetypeConvert(query, { sheetId: 'sheet_x', fieldId: 'f', convertRevisionId: '11111111-1111-4111-8111-111111111111', historyActorId: 'u' }))).toEqual(lock)
+    expect(await first((query) => undoFieldRetypeConvert(query, { sheetId: 'sheet_x', fieldId: 'f', convertRevisionId: '11111111-1111-4111-8111-111111111111', historyActorId: 'u', authorize }))).toEqual(lock)
   })
 })
 
@@ -418,4 +421,39 @@ describe('migrations (text constraints; they RUN in the real-DB cases)', () => {
     expect(new Set(names.map((n) => n.slice(0, 18))).size).toBe(3)
     expect([...names].sort()).toEqual(names)
   })
+})
+
+
+test('convert and undo invalidate every live record regardless of whether its value changed', async () => {
+  vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+  const { sheetId, fieldId, actorId, targetType, sourceType } = CLAIMS
+  const pg = new FieldRetypeConvertFakePg({
+    ...emptyWorld(),
+    fields: [{ id: fieldId, sheet_id: sheetId, name: 'Status', type: sourceType, property: {}, order: 0 }],
+    records: [
+      { id: 'keep', sheet_id: sheetId, version: 7, data: { [fieldId]: 'A' } },
+      { id: 'rewrite', sheet_id: sheetId, version: 2, data: {} },
+    ],
+  })
+  const live = [
+    { recordId: 'keep', version: 7, dataIsObject: true, hasKey: true, value: 'A' },
+    { recordId: 'rewrite', version: 2, dataIsObject: true, hasKey: false, value: null },
+  ]
+  const plan = planFieldRetypeConvert({ sourceProperty: {}, targetType, live, trash: [] })
+  const planHash = hashFieldRetypeConvertPlan(canonicalFieldRetypeConvertPlanInput({ sheetId, fieldId, sourceType, sourceProperty: {}, plan }))
+  const previewToken = mintFieldRetypeConvertPreviewIdentity({ sheetId, fieldId, actorId, sourceType, targetType, planHash })
+  const common = { sheetId, fieldId, historyActorId: actorId, authorize: async () => null,
+    normalizeProperty: (v: unknown) => v as Record<string, unknown>, mapFieldType: (v: string) => v }
+  const converted = await pg.transaction(({ query }) => executeFieldRetypeConvert(query, { ...common, actorId, targetType, previewToken }))
+  expect(converted.ok).toBe(true)
+  if (!converted.ok) throw new Error('expected conversion')
+  expect(converted.result.liveRecordIds).toEqual(['keep', 'rewrite'])
+  expect(pg.world.records.map(row => [row.id, row.version])).toEqual([['keep', 7], ['rewrite', 3]])
+  const undone = await pg.transaction(({ query }) => undoFieldRetypeConvert(query, { ...common, convertRevisionId: converted.result.convertRevisionId }))
+  expect(undone.ok).toBe(true)
+  if (!undone.ok) throw new Error('expected undo')
+  expect(undone.result.liveRecordIds).toEqual(['keep', 'rewrite'])
+  expect(pg.world.records.map(row => [row.id, row.version])).toEqual([['keep', 7], ['rewrite', 4]])
+  expect(pg.transactionStatements.filter(q => q.includes('FROM meta_records WHERE sheet_id = $1 FOR NO KEY UPDATE'))).toHaveLength(2)
+  expect(pg.transactionStatements.filter(q => /meta_record_yjs_|yjs_incarnation/i.test(q))).toEqual([])
 })

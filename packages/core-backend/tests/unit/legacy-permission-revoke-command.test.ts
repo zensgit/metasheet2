@@ -187,13 +187,14 @@ describe('legacy permission revoke command through the real default root', () =>
     expect(plan).toEqual({
       intent: 'REVOKE_DIRECT',
       roleIds: [],
-      userIds: ['actor', 'target'],
-      admissionUserIds: ['actor', 'target'],
+      userIds: ['target'],
+      admissionUserIds: ['target'],
       witness: { userIds: ['actor', 'target'], admissionUserIds: ['actor', 'target'] },
     })
     expect(plan.userIds).toBe(plan.admissionUserIds)
-    expect(plan.witness?.userIds).toBe(plan.userIds)
-    expect(plan.witness?.admissionUserIds).toBe(plan.userIds)
+    // The targets are one frozen list and the witnesses another: the operator is in the second only.
+    expect(plan.witness?.userIds).not.toBe(plan.userIds)
+    expect(plan.witness?.admissionUserIds).toBe(plan.witness?.userIds)
     expect(Object.keys(plan).sort()).toEqual(['admissionUserIds', 'intent', 'roleIds', 'userIds', 'witness'])
     expect(Object.keys(plan.witness ?? {}).sort()).toEqual(['admissionUserIds', 'userIds'])
     for (const value of [plan, plan.roleIds, plan.userIds, plan.admissionUserIds, plan.witness, plan.witness?.userIds, plan.witness?.admissionUserIds]) {

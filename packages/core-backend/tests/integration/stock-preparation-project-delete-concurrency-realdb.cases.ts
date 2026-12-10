@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { authorizeStockPreparationProjectDeleteWithin } from '../../src/services/stock-preparation-project-delete-authority'
+import { db } from '../../src/db/db'
+import { PostgresYjsDocumentStore, type YjsOpenOutcome } from '../../src/collab/yjs-document-store'
+import { seedOf } from '../helpers/yjs-document-store-contract'
 import type { ProjectDeleteTestStack } from './stock-preparation-project-delete-realdb.cases'
 
 const { createStockPreparationProjectDelete } = createRequire(import.meta.url)(
@@ -21,7 +24,8 @@ function deferred() {
 // Stop a real pinned service transaction immediately after its chosen statement. Race the
 // callback against the service result so a failed prerequisite cannot leave the fixture hanging.
 export async function whilePaused<T>(fixture: ProjectDeleteTestStack, startsWith: string,
-  run: (service: ProjectDeleteTestStack['service']) => Promise<T>, act: () => Promise<void>): Promise<T> {
+  run: (service: ProjectDeleteTestStack['service']) => Promise<T>, act: (blockerPid: number) => Promise<void>): Promise<T> {
+  let blockerPid: number
   const held = deferred()
   const resume = deferred()
   const db = fixture.context.api.database
@@ -29,7 +33,12 @@ export async function whilePaused<T>(fixture: ProjectDeleteTestStack, startsWith
     database: { transaction: (callback: (tx: { query(text: string, args?: unknown[]): Promise<unknown[]> }) => Promise<T>) => db.transaction(async tx => callback({
       async query(sql, args) {
         const rows = await tx.query(sql, args)
-        if (sql.startsWith(startsWith)) { held.release(); await resume.promise }
+        if (sql.startsWith(startsWith)) {
+          const [backend] = await tx.query('SELECT pg_backend_pid() AS pid')
+          blockerPid = Number(backend.pid)
+          held.release()
+          await resume.promise
+        }
         return rows
       },
     })) },
@@ -37,13 +46,78 @@ export async function whilePaused<T>(fixture: ProjectDeleteTestStack, startsWith
   const pending = run(service)
   try {
     await Promise.race([held.promise, pending.then(() => { throw new Error('expected transaction pause was not reached') })])
-    await act()
+    await act(blockerPid!)
   } finally { resume.release(); await pending.catch(() => {}) }
   return pending
 }
 
 export function defineProjectDeleteConcurrencyRealDbCases(getFixture: () => ProjectDeleteTestStack, newScope: (no: string) => Scope) {
   describe('scoped PostgreSQL project-cleanup fences', () => {
+    test('confirmed project deletion fences a first seed and leaves neither a snapshot nor a delta', async () => {
+      const f = getFixture(), target = newScope('delete-before-seed')
+      const { ids: [id] } = await f.dedicated(target)
+      const plan = await f.service.preview(target)
+      const store = new PostgresYjsDocumentStore(db)
+      const owner = randomUUID()
+      await store.beat(owner)
+      const options = { encodeSeed: seedOf, mustRebuild: false }
+      let opening: Promise<YjsOpenOutcome> | undefined
+      try {
+        await whilePaused(f, 'SELECT id FROM meta_records WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE NOWAIT',
+          service => service.confirm({ ...target, ...plan }), async blockerPid => {
+            const bounded = new PostgresYjsDocumentStore(db, { lockTimeoutMs: 100 })
+            await expect(bounded.open(id, owner, options)).rejects.toMatchObject({ code: '55P03' })
+            const control = await query('SELECT record_id FROM meta_record_yjs_control WHERE record_id=$1', [id])
+            expect(control.rows).toEqual([])
+            opening = store.open(id, owner, options)
+            void opening.catch(() => undefined)
+            await vi.waitFor(async () => {
+              const wait = await query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%SELECT version FROM meta_records%FOR KEY SHARE%' AND datname=current_database() AND $1 = ANY(pg_blocking_pids(pid))", [blockerPid])
+              expect(wait.rows).toHaveLength(1)
+            })
+          })
+        await expect(opening).resolves.toEqual({ kind: 'record-missing' })
+        for (const table of ['meta_record_yjs_control', 'meta_record_yjs_states', 'meta_record_yjs_updates']) {
+          expect((await query(`SELECT record_id FROM ${table} WHERE record_id=$1`, [id])).rows).toEqual([])
+        }
+      } finally { await opening?.catch(() => undefined); await store.endHeartbeat(owner) }
+    })
+
+    test('an ongoing first seed refuses confirmation and a fresh project inventory removes the committed seed', async () => {
+      const f = getFixture(), target = newScope('seed-before-delete')
+      const { ids: [id] } = await f.dedicated(target)
+      const plan = await f.service.preview(target)
+      const store = new PostgresYjsDocumentStore(db)
+      const owner = randomUUID()
+      await store.beat(owner)
+      const gate = await poolManager.get().getInternalPool().connect()
+      let opening: Promise<YjsOpenOutcome> | undefined
+      try {
+        await gate.query('BEGIN')
+        await gate.query('LOCK TABLE meta_record_yjs_states IN SHARE MODE')
+        opening = store.open(id, owner, { encodeSeed: seedOf, mustRebuild: false })
+        void opening.catch(() => undefined)
+        const pid = (await gate.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+        await vi.waitFor(async () => {
+          const wait = await query("SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%INSERT INTO meta_record_yjs_states%'", [pid])
+          expect(wait.rows).toHaveLength(1)
+        })
+        await expect(f.service.confirm({ ...target, ...plan })).rejects.toMatchObject(busy)
+        await gate.query('COMMIT')
+        await expect(opening).resolves.toMatchObject({ kind: 'opened', rebuilt: true })
+        expect((await query('SELECT record_id FROM meta_record_yjs_states WHERE record_id=$1', [id])).rows).toEqual([{ record_id: id }])
+        await f.service.confirm({ ...target, ...await f.service.preview(target) })
+        for (const table of ['meta_record_yjs_states', 'meta_record_yjs_updates']) {
+          expect((await query(`SELECT record_id FROM ${table} WHERE record_id=$1`, [id])).rows).toEqual([])
+        }
+      } finally {
+        await gate.query('ROLLBACK')
+        gate.release()
+        await opening?.catch(() => undefined)
+        await store.endHeartbeat(owner)
+      }
+    })
+
     test('an already-open grid edit in a different tenant admits both preview and confirmation', async () => {
       const f = getFixture(), target = newScope('lock-target'), other = newScope('lock-target')
       await f.dedicated(target)

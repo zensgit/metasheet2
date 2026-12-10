@@ -1168,7 +1168,12 @@ describe('RoleDelegationView', () => {
     expect(posts[0]?.body).not.toMatchObject({ expectedUpdatedAt: 'stamp-1' })
   })
 
-  function setupConfirmationLifecycle(options: { delayed?: boolean, failFirst?: boolean, admissionFallback?: boolean } = {}) {
+  function setupConfirmationLifecycle(options: {
+    delayed?: boolean
+    failFirst?: boolean
+    admissionFallback?: boolean
+    commitRefusal?: { status: number, code: string, message: string }
+  } = {}) {
     const catalog = [{ id: 'crm_admin', name: 'CRM 管理员', permissions: ['crm:read'], updatedAt: 'stamp-1' }]
     const posts: Array<{ path: string, body: unknown }> = []
     let release: (() => void) | undefined
@@ -1197,6 +1202,12 @@ describe('RoleDelegationView', () => {
         const request = readAuthorizationBody(init.body)
         posts.push({ path: pathname, body: request })
         if (options.delayed) await gate
+        if (options.commitRefusal) {
+          return createJsonResponse({
+            ok: false,
+            error: { code: options.commitRefusal.code, message: options.commitRefusal.message },
+          }, options.commitRefusal.status)
+        }
         if (options.failFirst && posts.length === 1) return createJsonResponse({ ok: false, error: { message: '保存失败' } }, 409)
         if (request.action.kind === 'role.assign') roles = ['crm_admin']
         else if (request.action.kind === 'role.revoke') roles = []
@@ -1204,10 +1215,279 @@ describe('RoleDelegationView', () => {
         else throw new Error(`Unexpected write: ${rawUrl}`)
         return authorizationCommitResponse(init.body)
       }
+      if (options.commitRefusal && (init?.method || 'GET') === 'GET' && pathname.startsWith('/api/admin/authorization-operations/')) {
+        return createJsonResponse({ status: 'unknown_or_pending', clientOperationId: pathname.split('/').at(-1) })
+      }
       throw new Error(`Unhandled apiFetch call: ${rawUrl}`)
     })
     return { posts, release: () => release?.() }
   }
+
+  function installTwoMemberRefusal(code: string): void {
+    const bravoOperationId = '44444444-4444-4444-8444-444444444444'
+    sessionStorage.setItem(ADMIN_AUTHORIZATION_PENDING_STORAGE_KEY, JSON.stringify({
+      formatVersion: 1,
+      entries: [{ principalId: 'admin-1', targetId: 'user-2', clientOperationId: bravoOperationId }],
+    }))
+    const catalog = [{ id: 'crm_admin', name: 'CRM 管理员', permissions: ['crm:read'], updatedAt: 'stamp-1' }]
+    const accessFor = (id: string, name: string, email: string) => ({
+      actorId: 'admin-1',
+      isPlatformAdmin: false,
+      delegableNamespaces: ['crm'],
+      manageableNamespaces: ['crm'],
+      roleCatalog: catalog,
+      user: { id, email, name, role: 'user', is_active: true },
+      roles: id === 'user-1' ? ['crm_admin'] : [],
+      memberGroups: [],
+      delegableRoles: ['crm_admin'],
+      namespaceAdmissions: [],
+    })
+    apiFetchMock.mockImplementation(async (input: unknown, init?: { method?: string }) => {
+      const rawUrl = String(input)
+      callLog.push(rawUrl)
+      const { pathname } = new URL(rawUrl, 'http://localhost')
+      if (pathname === '/api/admin/role-delegation/summary') {
+        return createJsonResponse({ ok: true, data: { actorId: 'admin-1', isPlatformAdmin: false, delegableNamespaces: ['crm'], roleCatalog: catalog, scopeAssignments: [], groupAssignments: [] } })
+      }
+      if (pathname === '/api/admin/role-delegation/users') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [
+              { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true },
+              { id: 'user-2', email: 'bravo@example.com', name: 'Bravo', role: 'user', is_active: true },
+            ],
+          },
+        })
+      }
+      if (pathname === '/api/admin/role-delegation/users/user-1/access') return createJsonResponse({ ok: true, data: accessFor('user-1', 'Alpha', 'alpha@example.com') })
+      if (pathname === '/api/admin/role-delegation/users/user-2/access') return createJsonResponse({ ok: true, data: accessFor('user-2', 'Bravo', 'bravo@example.com') })
+      if (isAuthorizationPreview(pathname) && init?.method === 'POST') return authorizationPreviewResponse()
+      if (isAuthorizationCommit(pathname) && init?.method === 'POST') {
+        return createJsonResponse({
+          ok: false,
+          error: { code, message: 'Batch capacity is not configured' },
+        }, 503)
+      }
+      if ((init?.method || 'GET') === 'GET' && pathname.startsWith('/api/admin/authorization-operations/')) {
+        return createJsonResponse({ status: 'unknown_or_pending', clientOperationId: pathname.split('/').at(-1) })
+      }
+      throw new Error(`Unhandled apiFetch call: ${rawUrl}`)
+    })
+  }
+
+  it('keeps the next member pending reread after a definite refusal is closed', async () => {
+    installTwoMemberRefusal('USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED')
+    await openLifecycleConfirmation('grant')
+    const confirm = container!.querySelector('[data-testid="delegation-confirmation-confirm"]') as HTMLButtonElement
+    await waitForCondition(() => confirm.disabled === false)
+    confirm.click()
+    await waitForCondition(() => statusText().includes('系统尚未配置批量操作的容量上限'))
+    const close = container!.querySelector('[data-testid="delegation-confirmation-cancel"]') as HTMLButtonElement
+    expect(close.disabled).toBe(false)
+    close.click()
+    await flushUi()
+    clickListedUser('bravo@example.com')
+    await waitForCondition(() => statusText().includes('还不能确认这次授权是否已经提交'))
+    expect(statusText().trim()).toBe('还不能确认这次授权是否已经提交。请只重新读取，不要再次提交。')
+    expect(container!.textContent).not.toContain('系统尚未配置批量操作的容量上限')
+    expect(container!.querySelector('[data-testid="delegation-restored-read-again"]')).not.toBeNull()
+    expect(container!.querySelector('[data-testid="delegation-confirmation-read-again"]')).toBeNull()
+  })
+
+  it('does not attach an outcome-unknown refusal to the next member pending reread', async () => {
+    installTwoMemberRefusal('USER_ACCESS_OUTCOME_UNKNOWN')
+    await openLifecycleConfirmation('grant')
+    const confirm = container!.querySelector('[data-testid="delegation-confirmation-confirm"]') as HTMLButtonElement
+    await waitForCondition(() => confirm.disabled === false)
+    confirm.click()
+    await waitForCondition(() => statusText().includes('操作结果未确认，可能已经生效'))
+    clickListedUser('bravo@example.com')
+    await waitForCondition(() => statusText().includes('还不能确认这次授权是否已经提交'))
+    expect(statusText().trim()).toBe('还不能确认这次授权是否已经提交。请只重新读取，不要再次提交。')
+    expect(container!.textContent).not.toContain('操作结果未确认，可能已经生效。请先刷新页面核对，再决定是否重试。')
+    expect(container!.querySelector('[data-testid="delegation-restored-read-again"]')).not.toBeNull()
+  })
+
+  it('shows a configured capacity refusal for a 503 instead of an unconfirmed reread', async () => {
+    setupConfirmationLifecycle({
+      commitRefusal: {
+        status: 503,
+        code: 'USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED',
+        message: 'Batch capacity is not configured',
+      },
+    })
+    await openLifecycleConfirmation('grant')
+    const confirm = container!.querySelector('[data-testid="delegation-confirmation-confirm"]') as HTMLButtonElement
+    await waitForCondition(() => confirm.disabled === false)
+    confirm.click()
+    await waitForCondition(() => statusText().includes('系统尚未配置批量操作的容量上限'))
+    expect(statusText().trim()).toBe('系统尚未配置批量操作的容量上限，此操作暂不可用，重试不会成功。请联系系统管理员。')
+    expect(statusText()).not.toContain('还不能确认这次授权是否已经提交')
+    expect(statusText()).not.toContain('Batch capacity is not configured')
+    expect(container!.querySelector('[data-testid="delegation-confirmation-read-again"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="delegation-restored-read-again"]')).toBeNull()
+    const cancel = container!.querySelector('[data-testid="delegation-confirmation-cancel"]') as HTMLButtonElement
+    expect(cancel.disabled).toBe(false)
+    expect(cancel.textContent?.trim()).toBe('关闭')
+  })
+
+  it('does not show the closed refusal again when the next member rereads', async () => {
+    installTwoMemberRefusal('USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED')
+    await openLifecycleConfirmation('grant')
+    const confirm = container!.querySelector('[data-testid="delegation-confirmation-confirm"]') as HTMLButtonElement
+    await waitForCondition(() => confirm.disabled === false)
+    confirm.click()
+    await waitForCondition(() => statusText().includes('系统尚未配置批量操作的容量上限'))
+    const close = container!.querySelector('[data-testid="delegation-confirmation-cancel"]') as HTMLButtonElement
+    expect(close.disabled).toBe(false)
+    close.click()
+    await flushUi()
+    clickListedUser('bravo@example.com')
+    await waitForCondition(() => statusText().trim() === '还不能确认这次授权是否已经提交。请只重新读取，不要再次提交。')
+    const readAgain = container!.querySelector('[data-testid="delegation-restored-read-again"]') as HTMLButtonElement
+    expect(readAgain).not.toBeNull()
+    const reads = () => callLog.filter((url) => {
+      try {
+        return new URL(url, 'http://localhost').pathname.startsWith('/api/admin/authorization-operations/')
+      } catch {
+        return false
+      }
+    }).length
+    const readsBefore = reads()
+    readAgain.click()
+    await waitForCondition(() => reads() > readsBefore)
+    await flushUi(12)
+    expect(statusText().trim()).toBe('还不能确认这次授权是否已经提交。请只重新读取，不要再次提交。')
+    expect(container!.textContent).not.toContain('系统尚未配置批量操作的容量上限')
+    expect(container!.querySelector('[data-testid="delegation-restored-read-again"]')).not.toBeNull()
+  })
+
+  it('keeps the current preview on its own refusal when an earlier preview answers late', async () => {
+    const releases: Record<string, () => void> = {}
+    const catalog = [{ id: 'crm_admin', name: 'CRM 管理员', permissions: ['crm:read'], updatedAt: 'stamp-1' }]
+    const accessFor = (id: string, name: string, email: string) => ({
+      actorId: 'admin-1',
+      isPlatformAdmin: false,
+      delegableNamespaces: ['crm'],
+      manageableNamespaces: ['crm'],
+      roleCatalog: catalog,
+      user: { id, email, name, role: 'user', is_active: true },
+      roles: [] as string[],
+      memberGroups: [],
+      delegableRoles: ['crm_admin'],
+      namespaceAdmissions: [],
+    })
+    apiFetchMock.mockImplementation(async (input: unknown, init?: { method?: string; body?: string }) => {
+      const rawUrl = String(input)
+      callLog.push(rawUrl)
+      const { pathname } = new URL(rawUrl, 'http://localhost')
+      if (pathname === '/api/admin/role-delegation/summary') {
+        return createJsonResponse({ ok: true, data: { actorId: 'admin-1', isPlatformAdmin: false, delegableNamespaces: ['crm'], roleCatalog: catalog, scopeAssignments: [], groupAssignments: [] } })
+      }
+      if (pathname === '/api/admin/role-delegation/users') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [
+              { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true },
+              { id: 'user-2', email: 'bravo@example.com', name: 'Bravo', role: 'user', is_active: true },
+            ],
+          },
+        })
+      }
+      if (pathname === '/api/admin/role-delegation/users/user-1/access') return createJsonResponse({ ok: true, data: accessFor('user-1', 'Alpha', 'alpha@example.com') })
+      if (pathname === '/api/admin/role-delegation/users/user-2/access') return createJsonResponse({ ok: true, data: accessFor('user-2', 'Bravo', 'bravo@example.com') })
+      if (isAuthorizationPreview(pathname) && init?.method === 'POST') {
+        const request = readAuthorizationBody(init.body)
+        const code = request.targetUserId === 'user-2' ? 'LAST_PLATFORM_ADMIN' : 'USER_ACCESS_BUSY'
+        await new Promise<void>((resolve) => {
+          releases[request.targetUserId] = resolve
+        })
+        return createJsonResponse({ ok: false, error: { code, message: 'raw refusal' } }, 409)
+      }
+      throw new Error(`Unhandled apiFetch call: ${rawUrl}`)
+    })
+    await mountDelegation()
+    await waitForCondition(() => Boolean(container?.querySelector('[data-testid="delegation-assign-role"]')))
+    const alphaSelect = container!.querySelector('[data-testid="delegation-assign-role"]') as HTMLSelectElement
+    alphaSelect.value = 'crm_admin'
+    alphaSelect.dispatchEvent(new Event('change'))
+    await flushUi()
+    findButtonByText(container!, '分配角色').click()
+    await waitForCondition(() => typeof releases['user-1'] === 'function')
+    clickListedUser('bravo@example.com')
+    await waitForCondition(() => Boolean(container?.querySelector('[data-testid="delegation-assign-role"]')))
+    const bravoSelect = container!.querySelector('[data-testid="delegation-assign-role"]') as HTMLSelectElement
+    bravoSelect.value = 'crm_admin'
+    bravoSelect.dispatchEvent(new Event('change'))
+    await flushUi()
+    findButtonByText(container!, '分配角色').click()
+    await waitForCondition(() => typeof releases['user-2'] === 'function')
+    const releaseBravo = releases['user-2']
+    const releaseAlpha = releases['user-1']
+    if (!releaseBravo || !releaseAlpha) throw new Error('preview release missing')
+    releaseBravo()
+    releaseAlpha()
+    await waitForCondition(() => statusText().includes('不能取消最后一名平台管理员') || statusText().includes('相关账号正在处理另一项变更'))
+    expect(statusText()).toContain('不能取消最后一名平台管理员')
+    expect(statusText()).not.toContain('相关账号正在处理另一项变更，请稍后重试。')
+  })
+
+  it('hides the restored reread when the next member has no receipt', async () => {
+    const bravoOperationId = '44444444-4444-4444-8444-444444444444'
+    sessionStorage.setItem(ADMIN_AUTHORIZATION_PENDING_STORAGE_KEY, JSON.stringify({
+      formatVersion: 1,
+      entries: [{ principalId: 'admin-1', targetId: 'user-2', clientOperationId: bravoOperationId }],
+    }))
+    const catalog = [{ id: 'crm_admin', name: 'CRM 管理员', permissions: ['crm:read'], updatedAt: 'stamp-1' }]
+    const accessFor = (id: string, name: string, email: string) => ({
+      actorId: 'admin-1',
+      isPlatformAdmin: false,
+      delegableNamespaces: ['crm'],
+      manageableNamespaces: ['crm'],
+      roleCatalog: catalog,
+      user: { id, email, name, role: 'user', is_active: true },
+      roles: [],
+      memberGroups: [],
+      delegableRoles: ['crm_admin'],
+      namespaceAdmissions: [],
+    })
+    apiFetchMock.mockImplementation(async (input: unknown, init?: { method?: string }) => {
+      const rawUrl = String(input)
+      callLog.push(rawUrl)
+      const { pathname } = new URL(rawUrl, 'http://localhost')
+      if (pathname === '/api/admin/role-delegation/summary') {
+        return createJsonResponse({ ok: true, data: { actorId: 'admin-1', isPlatformAdmin: false, delegableNamespaces: ['crm'], roleCatalog: catalog, scopeAssignments: [], groupAssignments: [] } })
+      }
+      if (pathname === '/api/admin/role-delegation/users') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [
+              { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true },
+              { id: 'user-2', email: 'bravo@example.com', name: 'Bravo', role: 'user', is_active: true },
+              { id: 'user-3', email: 'charlie@example.com', name: 'Charlie', role: 'user', is_active: true },
+            ],
+          },
+        })
+      }
+      if (pathname === '/api/admin/role-delegation/users/user-1/access') return createJsonResponse({ ok: true, data: accessFor('user-1', 'Alpha', 'alpha@example.com') })
+      if (pathname === '/api/admin/role-delegation/users/user-2/access') return createJsonResponse({ ok: true, data: accessFor('user-2', 'Bravo', 'bravo@example.com') })
+      if (pathname === '/api/admin/role-delegation/users/user-3/access') return createJsonResponse({ ok: true, data: accessFor('user-3', 'Charlie', 'charlie@example.com') })
+      if ((init?.method || 'GET') === 'GET' && pathname.startsWith('/api/admin/authorization-operations/')) {
+        return createJsonResponse({ status: 'unknown_or_pending', clientOperationId: pathname.split('/').at(-1) })
+      }
+      throw new Error(`Unhandled apiFetch call: ${rawUrl}`)
+    })
+    await mountDelegation()
+    clickListedUser('bravo@example.com')
+    await waitForCondition(() => container?.querySelector('[data-testid="delegation-restored-read-again"]') != null)
+    clickListedUser('charlie@example.com')
+    await waitForCondition(() => callLog.some((url) => url.includes('/users/user-3/access')))
+    await flushUi()
+    expect(container!.querySelector('[data-testid="delegation-restored-read-again"]')).toBeNull()
+  })
 
   async function openLifecycleConfirmation(kind: 'grant' | 'revoke' | 'admission'): Promise<void> {
     await mountDelegation()

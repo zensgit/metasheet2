@@ -230,11 +230,14 @@ function ownedContext<T extends { actorId: string; userId: string }>(
 ): T & DelegatedScopeContext {
   const roleIds = canonicalParentRoleIds(rawRoleIds)
   const subjects = Object.freeze([...new Set([request.actorId, request.userId])].sort(compareCodeUnits))
+  // Targets are the users whose authorization facts this transaction writes. The operator is named
+  // only as a witness: it is read as the basis of the decision. An operator acting on itself is a target.
+  const targets = Object.freeze([request.userId])
   const plan = Object.freeze({
     intent: 'SET_DELEGATED_SCOPE' as const,
     roleIds,
-    userIds: subjects,
-    admissionUserIds: subjects,
+    userIds: targets,
+    admissionUserIds: targets,
     witness: Object.freeze({
       userIds: subjects,
       admissionUserIds: subjects,
@@ -275,8 +278,8 @@ function assertStructural(
     || !exactKeys(plan, PLAN_KEYS)
     || !exactKeys(plan.witness, WITNESS_KEYS)
     || !sameIds(plan.roleIds, context.roleIds)
-    || !sameIds(plan.userIds, context.subjects)
-    || !sameIds(plan.admissionUserIds, context.subjects)
+    || !sameIds(plan.userIds, [context.userId])
+    || !sameIds(plan.admissionUserIds, [context.userId])
     || !sameIds(plan.witness.userIds, context.subjects)
     || !sameIds(plan.witness.admissionUserIds, context.subjects)
     || nested.some((value) => !Object.isFrozen(value))
@@ -308,6 +311,8 @@ function assertBeforeDml(
 ): void {
   assertStructural(tx, context, nested)
   assertActual(tx, context)
+  // A written user must be a target of the plan: a user named only as a witness is never written.
+  tx.requireWriteTargets([context.userId])
 }
 
 function requireWritableTarget(tx: AuthorizationInputTx, targetId: string): void {

@@ -1,12 +1,13 @@
 /** Privileged operator workflow. Never exposed as a public login or self-bind API. */
 import { createHash, randomUUID } from 'node:crypto'
 import * as bcrypt from 'bcryptjs'
-import { query, transaction } from '../db/pg'
+import { transaction } from './user-access-transaction'
+import { query } from '../db/pg'
 import { evaluateUserAuthenticationGate } from './user-activation'
 import {
   supersedeDeprovisionEvidenceForAccessGraphWrite,
 } from '../directory/access-graph-mutex'
-import { lockUserAccessKeysExclusive, lockUserAccessRows } from './user-access-lock'
+import { declareUserAccess } from './user-access-lock'
 import { readDingTalkOauthConfig } from '../integrations/dingtalk/client'
 import { exchangeCodeForDingTalkProfile } from './dingtalk-oauth'
 import {
@@ -384,26 +385,34 @@ async function lock(c: Client, userId: string, actorIds: string[]) {
   // Every statement below is a lock wait, so statement_timeout (57014) here means the same thing:
   // still busy after the per-statement budget. A 57014 on any later statement is not mapped here.
   try {
-    // Admission keys first: wait for renewals already admitted before holding the maintenance mutex
-    // or the table write fences. The users rows come only after the mutex, as in every other holder
-    // of that mutex. A repair that held a users row while it waited for the mutex closed a cycle of
-    // three: a handover holds the mutex and waits for a D21 subject version row, a DingTalk login
-    // updating an identity holds that version row and waits for the same users row.
-    await lockUserAccessKeysExclusive(c, [userId, ...actorIds])
+    // The order is keys,
+    // maintenance mutex, table fences, users rows.
+    // The keys of the target and of every acting administrator: the first lock, ahead of the
+    // maintenance mutex and the table write fences. Existing renewals are waited for here.
+    await declareUserAccess(c, { exclusive: [userId, ...actorIds] })
     await c.query(
       "SELECT pg_advisory_xact_lock(hashtext('directory:identity-maintenance'))",
     )
-    await lockUserAccessRows(c, [userId, ...actorIds])
-    // Known, and the same in #6964's order: the users rows are held while the table fences below are
-    // requested. Another session's single UPDATE of one of those rows (ROW EXCLUSIVE on `users`, then
-    // it queues on the row) and this LOCK TABLE wait for each other until PostgreSQL fails one of the
-    // two with 40P01 or this transaction's lock_timeout ends its wait (REPAIR_LOCK_BUSY either way
-    // when it is this one). Fences before rows would not cure it:
-    // every holder of a users row that goes on to write a fenced table would meet the repair the
-    // other way round.
+    // Known in this order. A transaction that does not hold the key of one of these users, already
+    // holds that user's users row (in any lock mode), and then goes on to write one of the fenced
+    // tables, waits for the fences below while the repair, holding the fences, waits for that row.
+    // PostgreSQL fails one of the two with 40P01, or this transaction's lock_timeout ends its wait
+    // (REPAIR_LOCK_BUSY either way when it is this one); nothing is written. A writer that
+    // declares the user before its row does not get there: it waits at the keys. Who can: the
+    // holders of a users row that take no key, which the user access site ledger of the tests
+    // lists in its two unverified classes (writers and readers). Whether each of those goes on to
+    // write a fenced table has not been followed one by one.
     await c.query(
       'LOCK TABLE users,user_roles,user_permissions,user_namespace_admissions,user_orgs,user_external_auth_grants,directory_account_links,user_external_identities,directory_accounts,directory_integrations,roles,role_permissions,permissions IN SHARE ROW EXCLUSIVE MODE',
     )
+    // The rows of the same users, last: after the maintenance mutex and the table fences, as in
+    // every other holder of that mutex. So the repair never holds a users row while it waits for
+    // the mutex (a handover can hold the mutex and wait for a D21 subject version row whose holder
+    // waits for that same users row), nor while it waits for a table fence. It takes no subject
+    // version row.
+    for (const id of [...new Set([userId, ...actorIds])].sort()) {
+      await c.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [id])
+    }
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code
     if (code === '55P03' || code === '40P01' || code === '57014')
@@ -1258,6 +1267,17 @@ async function finish(
     ).rows[0]
     requireRepair(seed, 'REPAIR_NOT_ACTIVE')
     await lock(c, String(seed.user_id), [actorId])
+    // The target was read before the first lock, to be declared. Read again under the locks, the
+    // repair names the same target, or nothing is done.
+    const held = (
+      await c.query('SELECT user_id FROM dingtalk_login_repairs WHERE id=$1', [
+        id,
+      ])
+    ).rows[0]
+    requireRepair(
+      !held || String(held.user_id) === String(seed.user_id),
+      'REPAIR_RECOVERY_SNAPSHOT_CHANGED',
+    )
     const r = await recovery(c, id, actorId, actorPassword, action)
     requireRepair(
       r.digest === approvedDigest,
