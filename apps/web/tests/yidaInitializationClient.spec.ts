@@ -143,7 +143,8 @@ function memoryService(anchor: string, replacement: string) {
   return exports.createYidaInitializationClient as typeof createYidaInitializationClient
 }
 describe('saved application connections (issue #7066)', () => {
-  const endpoint = '/api/integration/yida-owner-send/initialization'
+  // Saved connections live at the owner-send root, not under /initialization (R87 rehearsal 404).
+  const connections = '/api/integration/yida-owner-send/connections'
   const connectionId = '77777777-7777-4777-8777-777777777777'
   const summary = { connectionId, name: '备料测试应用', appType: 'APP_SYNTHETIC01', organizationId: 'SYN-ORG',
     appKeyHint: 'SY**01', executorHint: 'SY**ER', version: 1 }
@@ -186,14 +187,14 @@ describe('saved application connections (issue #7066)', () => {
     const value = await observed()
     fetchSpy.mockResolvedValueOnce(json(summary, 201))
     await expect(value.saveConnection({ name: '备料测试应用', appType: 'APP_SYNTHETIC01', organizationId: 'SYN-ORG', material })).resolves.toEqual(summary)
-    expect(fetchSpy.mock.calls[1][0]).toBe(`${endpoint}/connections`)
+    expect(fetchSpy.mock.calls[1][0]).toBe(connections)
     fetchSpy.mockResolvedValueOnce(json({ ...summary, version: 2 }))
     await expect(value.replaceConnection(connectionId, { expectedVersion: 1, material })).resolves.toMatchObject({ version: 2 })
-    expect(fetchSpy.mock.calls[2][0]).toBe(`${endpoint}/connections/${connectionId}/replace`)
+    expect(fetchSpy.mock.calls[2][0]).toBe(`${connections}/${connectionId}/replace`)
     expect(JSON.parse(String((fetchSpy.mock.calls[2][1] as RequestInit).body))).toEqual({ expectedVersion: 1, material })
     fetchSpy.mockResolvedValueOnce(json({ connectionId, revoked: true }))
     await expect(value.revokeConnection(connectionId, 2)).resolves.toBe(connectionId)
-    expect(fetchSpy.mock.calls[3][0]).toBe(`${endpoint}/connections/${connectionId}/revoke`)
+    expect(fetchSpy.mock.calls[3][0]).toBe(`${connections}/${connectionId}/revoke`)
   })
   // R-107 revision: a connection saved without an organization has no organizationId key, in both directions.
   it('lists and saves a connection without an organization; a present null, blank or padded value is refused', async () => {
