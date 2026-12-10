@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, type App as VueApp, type Component } from 'vue'
 import MultitableHomeView from '../src/views/MultitableHomeView.vue'
 import { AppRouteNames } from '../src/router/types'
+import { useAuth } from '../src/composables/useAuth'
 import { useLocale } from '../src/composables/useLocale'
 
 const mocks = vi.hoisted(() => ({
@@ -119,6 +120,7 @@ describe('MultitableHomeView', () => {
     localStorage.removeItem(FAVORITE_BASES_KEY)
     for (const key of recentBaseKeys()) localStorage.removeItem(key)
     localStorage.removeItem('auth_token')
+    localStorage.removeItem('jwt')
     for (const key of ['layout', 'sort', 'sortField', 'direction', 'templates']) localStorage.removeItem('metasheet:multitable:home:' + key)
     localStorage.removeItem(USER_PERMISSIONS_KEY)
     useLocale().setLocale('en')
@@ -170,7 +172,8 @@ describe('MultitableHomeView', () => {
       { id: 'a', name: 'Alpha', createdAt: '2026-01-01', creatorName: 'Chen', recordCount: 2 },
       { id: 'c', name: 'Unknown' },
     ]
-    localStorage.setItem(RECENT_BASES_KEY, JSON.stringify(bases.slice(0, 2).map(b => ({ baseId: b.id, openedAt: b.createdAt }))))
+    signIn(USER_A)
+    localStorage.setItem(recentBasesKey(USER_A), JSON.stringify(bases.slice(0, 2).map(b => ({ baseId: b.id, openedAt: b.createdAt }))))
     mocks.listBases.mockResolvedValue({ bases })
     mocks.listBasesWithCounts.mockResolvedValue({ bases })
     mocks.listTemplates.mockResolvedValue({ templates: [] })
@@ -352,7 +355,7 @@ describe('MultitableHomeView', () => {
     await flushUi()
 
     expect(readBaseCardNames(root)).toEqual(['Hiring Base', 'Sales Pipeline', 'Ops Base'])
-    expect(root.textContent).toContain('最近打开')
+    expect(root.querySelector('.multitable-home__badges')).not.toBeNull()
     expect(JSON.parse(localStorage.getItem(recentBasesKey(USER_A)) ?? '[]')).toEqual([
       { baseId: 'base_sales', openedAt: expect.any(String) },
     ])
@@ -385,7 +388,7 @@ describe('MultitableHomeView', () => {
       await flushUi()
       findCardButton(root, 'Sales Pipeline', '打开').click()
       await flushUi()
-      expect(root.textContent).toContain('最近打开')
+      expect(root.querySelector('.multitable-home__badges')).not.toBeNull()
       app!.unmount()
       container!.remove()
 
@@ -395,7 +398,7 @@ describe('MultitableHomeView', () => {
       await flushUi()
 
       expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
-      expect(root.textContent).not.toContain('最近打开')
+      expect(root.querySelector('.multitable-home__badges')).toBeNull()
       app!.unmount()
       container!.remove()
 
@@ -404,7 +407,49 @@ describe('MultitableHomeView', () => {
       root = mountView()
       await flushUi()
       expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
-      expect(root.textContent).toContain('最近打开')
+      expect(root.querySelector('.multitable-home__badges')).not.toBeNull()
+    })
+
+    it('refreshes the mounted home list and recent marks when the login changes', async () => {
+      signIn(USER_A)
+      localStorage.setItem(recentBasesKey(USER_A), JSON.stringify([{ baseId: 'base_sales', openedAt: '2026-11-30T00:00:00.000Z' }]))
+      localStorage.setItem(recentBasesKey(USER_B), JSON.stringify([{ baseId: 'base_ops', openedAt: '2026-11-30T00:00:00.000Z' }]))
+      mocks.listBases.mockResolvedValue({ bases: [...BASES.bases].reverse() })
+      mocks.listTemplates.mockResolvedValue({ templates: [] })
+      const root = mountView()
+      await flushUi()
+      expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
+
+      useAuth().setToken(fakeJwt({ userId: USER_B, exp: 4102444800 }))
+      await flushUi()
+
+      expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
+      const marked = Array.from(root.querySelectorAll('.multitable-home__card')).filter((card) => card.querySelector('.multitable-home__badges'))
+      expect(marked.map((card) => card.querySelector('h3')?.textContent?.trim())).toEqual(['Ops Base'])
+      expect(mocks.listBases).toHaveBeenLastCalledWith({ force: true })
+    })
+
+    it('discards an open from the previous account before the storage event is delivered', async () => {
+      signIn(USER_A)
+      mocks.listBases.mockResolvedValue(BASES)
+      mocks.listTemplates.mockResolvedValue({ templates: [] })
+      let finish!: (context: typeof SALES_CONTEXT) => void
+      mocks.loadContext.mockReturnValue(new Promise<typeof SALES_CONTEXT>((resolve) => { finish = resolve }))
+      const root = mountView()
+      await flushUi()
+
+      findCardButton(root, 'Sales Pipeline', '打开').click()
+      expect(mocks.loadContext).toHaveBeenCalledWith({ baseId: 'base_sales' })
+      signIn(USER_B)
+      finish(SALES_CONTEXT)
+      await flushUi()
+
+      expect(mocks.push).not.toHaveBeenCalled()
+      expect(recentBaseKeys()).toEqual([])
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
+      expect(root.querySelector('.multitable-home__badges')).toBeNull()
     })
 
     it('shows person A their own recent bases', async () => {
@@ -417,7 +462,7 @@ describe('MultitableHomeView', () => {
       await flushUi()
 
       expect(readBaseCardNames(root)).toEqual(['Sales Pipeline', 'Ops Base'])
-      expect(root.textContent).toContain('最近打开')
+      expect(root.querySelector('.multitable-home__badges')).not.toBeNull()
     })
 
     it('records nothing, and marks nothing, when no person is known', async () => {
@@ -433,7 +478,7 @@ describe('MultitableHomeView', () => {
       expect(mocks.push).toHaveBeenCalled()
       expect(recentBaseKeys()).toEqual([])
       expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
-      expect(root.textContent).not.toContain('最近打开')
+      expect(root.querySelector('.multitable-home__badges')).toBeNull()
     })
 
     it('deletes the old browser-wide list and does not import it', async () => {
@@ -448,7 +493,7 @@ describe('MultitableHomeView', () => {
       expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
       expect(recentBaseKeys()).toEqual([])
       expect(readBaseCardNames(root)).toEqual(['Ops Base', 'Sales Pipeline'])
-      expect(root.textContent).not.toContain('最近打开')
+      expect(root.querySelector('.multitable-home__badges')).toBeNull()
     })
   })
 

@@ -1087,10 +1087,9 @@ import { buildFieldScaleMap, buildRecordFormattingMap, decideScaleStatsRefetch, 
 import {
   decorateAndSortBases,
   readFavoriteBaseIds,
-  readRecentBaseOpens,
-  rememberRecentBaseOpen,
   toggleFavoriteBaseId,
 } from '../utils/base-local-state'
+import { useRecentBaseSession } from '../composables/useRecentBaseSession'
 import { recordShellRecentBaseOpen } from '../../utils/shellRecentOpens'
 import { ElIcon } from 'element-plus'
 import {
@@ -1163,7 +1162,17 @@ onBeforeUnmount(() => {
   stopDispatchSendChecks()
   dispatchBinding.dispose()
 })
-const workbench = useMultitableWorkbench({ initialBaseId: props.baseId, initialSheetId: props.sheetId, initialViewId: props.viewId })
+const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
+  bases.value = []
+  installingTemplateId.value = null
+  void loadBases({ force: true })
+})
+const workbench = useMultitableWorkbench({
+  initialBaseId: props.baseId,
+  initialSheetId: props.sheetId,
+  initialViewId: props.viewId,
+  captureSession: captureBaseSession,
+})
 const capabilitySource = computed(() => workbench.capabilities.value ?? role.value)
 const caps = useMultitableCapabilities(capabilitySource)
 // 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.7, OQ3–OQ8): /context sends `stockPreparationManualRows`
@@ -1834,7 +1843,6 @@ const viewPermissionEntries = ref<MetaViewPermissionEntry[]>([])
 const showViewManager = ref(false)
 const bases = ref<MetaBase[]>([])
 const favoriteBaseIds = ref<string[]>(readFavoriteBaseIds())
-const recentBaseOpens = ref(readRecentBaseOpens())
 const basePickerBases = computed(() => decorateAndSortBases(bases.value, favoriteBaseIds.value, recentBaseOpens.value))
 const activeBaseId = computed(() => workbench.activeBaseId.value)
 const toastRef = ref<InstanceType<typeof MetaToast> | null>(null)
@@ -5015,9 +5023,11 @@ async function onCopySheetCopied(result: CopySheetResult): Promise<void> {
 }
 
 // --- Base management ---
-async function loadBases() {
+async function loadBases(opts?: { force: boolean }) {
+  const isCurrent = captureBaseSession()
   try {
-    const data = await workbench.client.listBases()
+    const data = opts ? await workbench.client.listBases(opts) : await workbench.client.listBases()
+    if (!isCurrent()) return
     bases.value = data.bases ?? []
     // When the URL anchors on a sheetId, defer base selection — the sheet
     // may belong to a base that is NOT the user's first one. Auto-picking
@@ -5044,6 +5054,8 @@ function exitDashboard() {
 }
 
 async function onSelectBase(baseId: string) {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
   // N1 (2026-09-25 review): exitDashboard() must not run until the switch actually happens — a
   // discard-changes confirm the user CANCELS must leave the dashboard exactly as it was. The
   // already-active equality branch never prompts, so it still exits immediately (re-clicking the
@@ -5055,6 +5067,7 @@ async function onSelectBase(baseId: string) {
   if (!confirmDiscardContextChanges()) return
   exitDashboard()
   const ok = await workbench.switchBase(baseId)
+  if (!isCurrent()) return
   if (!ok) {
     showError(workbench.error.value ?? wb('toast.baseLoadFailed', isZh.value))
     return
@@ -5067,7 +5080,7 @@ function onToggleFavoriteBase(baseId: string) {
 }
 
 function rememberWorkbenchBaseOpen(baseId: string) {
-  recentBaseOpens.value = rememberRecentBaseOpen(baseId)
+  rememberRecentBase(baseId)
   // 最近 / Recent (top bar): a base open is recorded here, by the workbench, not from the route: a
   // sheet link does not always name its base, and a base picked inside the workbench does not
   // change the route. Reached when an open's context loaded and when a switch succeeded (a context
@@ -5371,10 +5384,13 @@ function resolveAppliedExternalContextEcho(request: { baseId: string; sheetId: s
 }
 
 async function applyExternalContext(input: { baseId: string; sheetId: string; viewId: string }) {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return false
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
   const ok = await workbench.syncExternalContext(input)
+  if (!isCurrent()) return false
   if (!ok) showError(workbench.error.value ?? wb('toast.contextSyncFailed', isZh.value))
   // 最近 / Recent: a link to another sheet while the workbench stays mounted (the route reuses
   // it) lands here, not in the mount path, so it is recorded here too.
@@ -5519,15 +5535,18 @@ async function requestExternalContextSync(
 }
 
 async function onCreateBase(name: string) {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
   if (!canCreateBasesAndSheets.value) {
     showError(wb('toast.baseCreateBlocked', isZh.value))
     return
   }
   try {
     const res = await workbench.client.createBase({ name })
+    if (!isCurrent()) return
     bases.value.push(res.base)
     await onSelectBase(res.base.id)
-  } catch (e: any) { showError(e.message ?? wb('toast.baseCreateFailed', isZh.value)) }
+  } catch (e: any) { if (isCurrent()) showError(e.message ?? wb('toast.baseCreateFailed', isZh.value)) }
 }
 
 // Rename gates server-side on canManageFields — the affordance is hidden client-side for that
@@ -5536,11 +5555,14 @@ async function onCreateBase(name: string) {
 // pass through client.renameBase's own invalidateBasesCache, so a later force-refresh will not
 // see a stale cached name either).
 async function onRenameBase(baseId: string, name: string) {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
   try {
     const res = await workbench.client.renameBase(baseId, name)
+    if (!isCurrent()) return
     const idx = bases.value.findIndex((base) => base.id === baseId)
     if (idx >= 0) bases.value[idx] = { ...bases.value[idx], ...res.base }
-  } catch (e: any) { showError(e.message ?? wb('toast.baseRenameFailed', isZh.value)) }
+  } catch (e: any) { if (isCurrent()) showError(e.message ?? wb('toast.baseRenameFailed', isZh.value)) }
 }
 
 async function loadTemplateLibrary() {
@@ -5702,6 +5724,8 @@ async function openTemplateLibrary() {
 }
 
 async function onInstallTemplate(template: MetaTemplate) {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
   if (!canCreateBasesAndSheets.value) {
     showError(wb('toast.templateInstallBlocked', isZh.value))
     return
@@ -5710,6 +5734,7 @@ async function onInstallTemplate(template: MetaTemplate) {
   installingTemplateId.value = template.id
   try {
     const result = await workbench.client.installTemplate(template.id)
+    if (!isCurrent()) return
     if (!bases.value.some((base) => base.id === result.base.id)) {
       bases.value.push(result.base)
     }
@@ -5718,6 +5743,7 @@ async function onInstallTemplate(template: MetaTemplate) {
       sheetId: result.sheets[0]?.id,
       viewId: result.views[0]?.id,
     })
+    if (!isCurrent()) return
     if (!ok) {
       showError(workbench.error.value ?? wb('toast.templateRefreshFailed', isZh.value))
       return
@@ -5727,9 +5753,9 @@ async function onInstallTemplate(template: MetaTemplate) {
     showTemplateLibrary.value = false
     showSuccess(fmtTemplateInstalled(result.template.name, isZh.value))
   } catch (e: any) {
-    showError(e.message ?? wb('toast.templateInstallFailed', isZh.value))
+    if (isCurrent()) showError(e.message ?? wb('toast.templateInstallFailed', isZh.value))
   } finally {
-    installingTemplateId.value = null
+    if (isCurrent()) installingTemplateId.value = null
   }
 }
 
@@ -7018,6 +7044,7 @@ onMounted(async () => {
     // bases[0] via selectBase, and its guard already skips that when a sheetId
     // is anchored or a base is active). Anchored opens run it in parallel so an
     // uncached, sheet-irrelevant list stops serializing ahead of the grid.
+    const isCurrent = captureBaseSession()
     const basesLoaded = loadBases()
     let contextLoaded = false
     if (workbench.activeBaseId.value) {
@@ -7034,6 +7061,7 @@ onMounted(async () => {
       // Nothing anchored: base selection depends on the bases list, so this
       // branch (and only this branch) waits for it before loading context.
       await basesLoaded
+      if (!isCurrent()) return
       if (workbench.activeBaseId.value) {
         contextLoaded = await workbench.loadBaseContext(workbench.activeBaseId.value, {
           sheetId: props.sheetId,
@@ -7045,6 +7073,7 @@ onMounted(async () => {
       }
     }
     await basesLoaded
+    if (!isCurrent()) return
     if (contextLoaded && workbench.activeBaseId.value) {
       rememberWorkbenchBaseOpen(workbench.activeBaseId.value)
     }

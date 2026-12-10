@@ -3085,6 +3085,52 @@ describe('MultitableWorkbench view wiring', () => {
       expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
     })
 
+    it('refreshes the base picker for a different account without remounting', async () => {
+      signInRecentBases('user-wb-a')
+      localStorage.setItem(recentBasesKeyFor('user-wb-b'), JSON.stringify([{ baseId: 'base_sales', openedAt: '2026-11-30T00:00:00.000Z' }]))
+      mountWorkbench()
+      await flushUi()
+      const pickerOrder = () => container!.querySelector('[data-base-picker-order]')?.textContent
+      expect(pickerOrder()).toBe('base_ops:normal:recent|base_sales:normal:stale')
+
+      signInRecentBases('user-wb-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+
+      expect(pickerOrder()).toBe('base_sales:normal:recent|base_ops:normal:stale')
+      expect(workbenchMock.client.listBases).toHaveBeenLastCalledWith({ force: true })
+    })
+
+    it('discards a base switch from a previous session, including after a switch back', async () => {
+      signInRecentBases('user-wb-a')
+      mountWorkbench()
+      await flushUi()
+      let finish!: (ok: boolean) => void
+      workbenchMock.switchBase.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve }))
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      expect(workbenchMock.switchBase).toHaveBeenCalledWith('base_sales')
+
+      signInRecentBases('user-wb-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      finish(true)
+      await flushUi()
+      expect(localStorage.getItem(recentBasesKeyFor('user-wb-b'))).toBeNull()
+      expect(localStorage.getItem('metasheet:shell:recent-opens:v1:user:user-wb-b')).toBeNull()
+
+      workbenchMock.switchBase.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve }))
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      signInRecentBases('user-wb-a')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      signInRecentBases('user-wb-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      finish(true)
+      await flushUi()
+      expect(localStorage.getItem(recentBasesKeyFor('user-wb-b'))).toBeNull()
+    })
+
     it('records and marks nothing without a known person', async () => {
       mountWorkbench()
       await flushUi()
