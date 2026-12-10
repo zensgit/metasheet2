@@ -57,8 +57,16 @@ function isNestedPosition(oldPath, newPath) {
   return oldPath.every((token, index) => token === newPath[offset + index])
 }
 
-// Compare the original branch edge by edge. The old root's raw quantity was
-// order demand, so only its total quantity is comparable to a BOM child.
+function sameBomContent(oldRow, newRow, isOldRoot) {
+  return !isBlank(oldRow.componentCode) && oldRow.componentCode === newRow.componentCode
+    && !isBlank(oldRow.sourceVersion) && oldRow.sourceVersion === newRow.sourceVersion
+    && ((isBlank(oldRow.material) && isBlank(newRow.material)) || oldRow.material === newRow.material)
+    && Number.isFinite(oldRow.totalQuantity) && oldRow.totalQuantity === newRow.totalQuantity
+    // A standalone root's raw quantity was order demand, not a BOM edge.
+    && (isOldRoot || (Number.isFinite(oldRow.rawQuantity) && oldRow.rawQuantity === newRow.rawQuantity))
+}
+
+// A changed ancestor also invalidates a descendant's match.
 function unchangedBomPath({ source, target, existingByKey, expandedByKey }) {
   const prefixLength = target.path.length - source.path.length
   for (let depth = 1; depth <= source.path.length; depth += 1) {
@@ -67,15 +75,73 @@ function unchangedBomPath({ source, target, existingByKey, expandedByKey }) {
     const previous = existingByKey.get(keyForPath(source.row.projectNo, oldPath))
     const next = expandedByKey.get(keyForPath(target.row.projectNo, newPath))
     if (previous?.length !== 1 || next?.length !== 1
-      || !hasCanonicalPosition(previous[0], oldPath) || !hasCanonicalPosition(next[0], newPath)) return false
-    const [oldRow] = previous
-    const [newRow] = next
-    if (isBlank(oldRow.componentCode) || oldRow.componentCode !== newRow.componentCode
-      || isBlank(oldRow.sourceVersion) || oldRow.sourceVersion !== newRow.sourceVersion
-      || !Number.isFinite(oldRow.totalQuantity) || oldRow.totalQuantity !== newRow.totalQuantity
-      || (depth > 1 && (!Number.isFinite(oldRow.rawQuantity) || oldRow.rawQuantity !== newRow.rawQuantity))) return false
+      || !hasCanonicalPosition(previous[0], oldPath) || !hasCanonicalPosition(next[0], newPath)
+      || !sameBomContent(previous[0], next[0], depth === 1)) return false
   }
   return true
+}
+
+function childrenByParent(rows) {
+  const index = new Map()
+  for (const row of rows) {
+    const path = pathOf(row)
+    if (!path || path.length < 2) continue
+    const key = keyForPath(row.projectNo, path.slice(0, -1))
+    const children = index.get(key) || []
+    children.push({ row, path })
+    index.set(key, children)
+  }
+  return index
+}
+
+// Compare the whole subtree before carrying fields on an assembly. Keep an
+// unmatched old branch available for review, including on the next preview.
+function compareSubtrees({ existingRows, expandedRows, existingByKey, expandedByKey, protectedKeys }) {
+  const oldChildren = childrenByParent(existingRows)
+  const newChildren = childrenByParent(expandedRows)
+  const compared = new Map()
+
+  function protectOldBranch(row) {
+    const key = row.idempotencyKey
+    if (protectedKeys.has(key)) return
+    protectedKeys.add(key)
+    for (const child of oldChildren.get(key) || []) protectOldBranch(child.row)
+  }
+
+  function unchanged(source, target) {
+    const cacheKey = JSON.stringify([source.row.idempotencyKey, target.row.idempotencyKey])
+    if (compared.has(cacheKey)) return compared.get(cacheKey)
+    const children = newChildren.get(target.row.idempotencyKey) || []
+    let matched = 0
+    let ok = true
+    for (const child of oldChildren.get(source.row.idempotencyKey) || []) {
+      const path = target.path.concat(child.path.at(-1))
+      const key = keyForPath(target.row.projectNo, path)
+      const next = expandedByKey.get(key)
+      const liveSuccessor = existingByKey.get(key)
+      // A previous partial pull may already have moved an unaffected sibling.
+      // Ignore other inactive history when comparing the old assembly.
+      if (child.row.active !== true && !(next && liveSuccessor?.length === 1 && liveSuccessor[0].active === true)) continue
+      if (!next) {
+        protectOldBranch(child.row)
+        ok = false
+        continue
+      }
+      matched += 1
+      if (next.length !== 1 || existingByKey.get(child.row.idempotencyKey)?.length !== 1
+        || !hasCanonicalPosition(child.row, child.path) || !hasCanonicalPosition(next[0], path)) {
+        ok = false
+        continue
+      }
+      const descendantsMatch = unchanged(child, { row: next[0], path })
+      if (!sameBomContent(child.row, next[0], false) || !descendantsMatch) ok = false
+    }
+    const same = ok && matched === children.length
+    compared.set(cacheKey, same)
+    return same
+  }
+
+  return unchanged
 }
 
 // Only a disappearing live position whose entire path moves under a new ancestor can donate.
@@ -87,6 +153,7 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
   const successors = new Map()
   const holds = new Map()
   const protectedKeys = new Set()
+  const unchangedSubtree = compareSubtrees({ existingRows, expandedRows, existingByKey, expandedByKey, protectedKeys })
 
   for (const [identity, incoming] of newByComponent) {
     const prior = oldByComponent.get(identity) || []
@@ -111,6 +178,7 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
       || oldRoot?.length !== 1 || expandedByKey.has(oldRootKey)
       || resolvedByKey.get(newKey)?.length !== 1 || !canCarryFrom(source.row)
       || !unchangedBomPath({ source, target, existingByKey, expandedByKey })
+      || !unchangedSubtree(source, target)
       || Object.values(prepValues(source.row)).some((value) => typeof value !== 'string')
       || occupied) {
       conflict = 'carry_conflicting_source_content'

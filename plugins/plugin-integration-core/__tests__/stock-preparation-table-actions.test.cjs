@@ -1506,6 +1506,79 @@ async function testReparentedPullHoldsChangedBom() {
   }
 }
 
+async function testReparentedPullHoldsAssemblyWhenChildContentChanges() {
+  for (const [label, change] of [
+    ['child quantity', (data) => {
+      data.DN_PDM_BomDetailsInfo.find((row) => row.part_id === 'PART-B').Bom_ExAttr1 = '99'
+    }],
+    ['child material', (data) => {
+      data.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-B').Material = 'Synthetic aluminum'
+    }],
+  ]) {
+    const fixture = createReparentedPullFixture(change)
+    const { bolts, nuts } = await fillChildAssembly(fixture)
+    const assembly = fixture.records.rows.find((row) => row.data.componentSourceId === 'PART-A')
+    await fixture.records.recordsApi.patchRecord({
+      sheetId: assembly.sheetId,
+      recordId: assembly.id,
+      changes: { stockPreparationStatus: 'synthetic-assembly-ready' },
+    })
+
+    fixture.pullFromUpperAssembly()
+    const dryRun = await fixture.preview()
+    assert.equal(dryRun.status, 'manual_confirm_required', label)
+    assert.equal(dryRun.counts.manual_confirm, 2, label)
+    assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'), label)
+    await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+
+    for (const original of [assembly, bolts]) {
+      const positions = fixture.records.rows.filter((row) => row.data.componentSourceId === original.data.componentSourceId)
+      assert.deepEqual(positions.map((row) => [row.id, row.data.active]), [[original.id, true]], label)
+    }
+    assert.equal(assembly.data.stockPreparationStatus, 'synthetic-assembly-ready', label)
+    assert.equal(bolts.data.stockPreparationStatus, 'synthetic-ready', label)
+    const successor = fixture.records.rows.find((row) => row.id !== nuts.id && row.data.componentSourceId === 'PART-C')
+    assert.equal(nuts.data.active, false, label)
+    assert.equal(successor.data.blankType, 'synthetic-sheet', label)
+    assert.equal(successor.data.active, true, label)
+
+    const retry = await fixture.preview()
+    assert.equal(retry.counts.manual_confirm, 2, label)
+    assert.equal(retry.counts.add, 0, label)
+  }
+}
+
+async function testReparentedPullHoldsAssemblyWhenChildrenAreAddedOrRemoved() {
+  for (const addChild of [true, false]) {
+    const fixture = createReparentedPullFixture((data) => {
+      if (addChild) {
+        data.DN_PDM_PartLibraryInfo.push({
+          OBJ_ID: 'PART-E', IdentityNo: 'E-001', IdentityName: 'Synthetic spacer', Material: 'Iron', SysVer: 'V1',
+        })
+        data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-A', part_id: 'PART-E', Bom_ExAttr1: '1' })
+      } else {
+        data.DN_PDM_BomDetailsInfo = data.DN_PDM_BomDetailsInfo.filter((row) => row.part_id !== 'PART-B')
+      }
+    })
+    const { bolts } = await fillChildAssembly(fixture)
+    const assembly = fixture.records.rows.find((row) => row.data.componentSourceId === 'PART-A')
+    await fixture.records.recordsApi.patchRecord({
+      sheetId: assembly.sheetId,
+      recordId: assembly.id,
+      changes: { stockPreparationStatus: 'synthetic-assembly-ready' },
+    })
+    fixture.pullFromUpperAssembly()
+    const dryRun = await fixture.preview()
+    assert.equal(dryRun.status, 'manual_confirm_required')
+    assert.equal(dryRun.counts.manual_confirm, 1)
+    await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+    assert.equal(assembly.data.active, true)
+    assert.equal(fixture.records.rows.filter((row) => row.data.componentSourceId === 'PART-A').length, 1)
+    if (!addChild) assert.equal(bolts.data.active, true)
+    assert.equal((await fixture.preview()).counts.manual_confirm, 1, 're-preview still sees the structural change')
+  }
+}
+
 async function testReparentedPullPreservesFirstConcurrentEntry() {
   const fixture = createReparentedPullFixture()
   assert.equal((await fixture.apply(await fixture.preview())).apply.counts.created, 3)
@@ -1619,6 +1692,8 @@ async function testExistingInactiveRowsRequireSeparateRepair() {
 
 async function main() {
   await testExistingInactiveRowsRequireSeparateRepair()
+  await testReparentedPullHoldsAssemblyWhenChildContentChanges()
+  await testReparentedPullHoldsAssemblyWhenChildrenAreAddedOrRemoved()
   await testReparentedPullHoldsChangedBom()
   await testReparentedPullPreservesFirstConcurrentEntry()
   await testReparentedPullRollsBackWhenRetirementFails()
