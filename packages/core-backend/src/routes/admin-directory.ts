@@ -36,6 +36,7 @@ import {
   updateDirectoryIntegration,
   updateDirectoryIntegrationIdentity,
 } from '../directory/directory-sync'
+import { claimDingTalkDirectoryMember } from '../directory/single-member-intake'
 import { getDirectoryInactiveLinkedMetric, getDirectoryManagerBindingCoverage } from '../directory/directory-sync-alert-delivery'
 import {
   DIRECTORY_ROUTING_POLICY_REQUIRED_CODE,
@@ -995,6 +996,25 @@ export function adminDirectoryRouter(): Router {
         return
       }
       sendDirectoryFailure(res, error, 'DIRECTORY_SYNC_PREVIEW_FAILED', 'Failed to preview directory sync')
+    }
+  })
+
+  router.post('/integrations/:integrationId/single-member-intake', async (req: Request, res: Response) => {
+    const actorId = await ensurePlatformAdmin(req, res)
+    if (!actorId || !validateIdParam(req, res, 'integrationId')) return
+    const externalUserId = req.body?.externalUserId
+    if (typeof externalUserId !== 'string' || !externalUserId.trim() || externalUserId.length > 256
+      || Object.keys(req.body).length !== 1) {
+      jsonError(res, 400, 'DIRECTORY_SINGLE_MEMBER_INVALID', 'A single directory member identifier is required')
+      return
+    }
+    try {
+      const receipt = await claimDingTalkDirectoryMember({
+        integrationId: req.params.integrationId, externalUserId, actorId, orgId: 'default',
+      })
+      jsonOk(res, receipt)
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_SINGLE_MEMBER_INTAKE_FAILED', 'Failed to take in directory member')
     }
   })
 

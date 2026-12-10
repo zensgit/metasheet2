@@ -42,6 +42,9 @@ vi.mock('../../src/auth/directory-web-login', async (original) => ({
   ...await original<typeof import('../../src/auth/directory-web-login')>(), ...webSelection,
 }))
 
+const intake = vi.hoisted(() => vi.fn())
+vi.mock('../../src/directory/single-member-intake', () => ({ claimDingTalkDirectoryMember: intake }))
+
 const auditMocks = vi.hoisted(() => ({
   auditLog: vi.fn(),
 }))
@@ -3394,6 +3397,7 @@ describe('adminDirectoryRouter', () => {
     ]
     const ALL_MOCK_GROUPS = [
       directoryMocks,
+      { intake },
       schedulerMocks,
       workNotificationMocks,
       deprovisionMocks,
@@ -3438,10 +3442,10 @@ describe('adminDirectoryRouter', () => {
       return called
     }
 
-    it('is not vacuous: 27 routes carry scoped ids, including 21 integration paths', () => {
+    it('is not vacuous: 28 routes carry scoped ids, including 22 integration paths', () => {
       const routes = paramRoutes()
-      expect(routes).toHaveLength(27)
-      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(21)
+      expect(routes).toHaveLength(28)
+      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(22)
       expect(routes.filter((r) => r.params.includes('accountId'))).toHaveLength(5)
       expect(routes.filter((r) => r.params.includes('alertId'))).toHaveLength(1)
     })
@@ -3519,6 +3523,46 @@ describe('adminDirectoryRouter', () => {
 
       expect(response.statusCode).toBe(200)
       expect(directoryMocks.getDirectoryAccountSummary).toHaveBeenCalledWith(upper)
+    })
+  })
+
+  describe('single member intake', () => {
+    const path = '/integrations/:integrationId/single-member-intake'
+    const integrationId = '11111111-1111-4111-8111-111111111111'
+    const params = { integrationId }
+    const user = { id: 'operator', role: 'admin' }
+    const body = { externalUserId: 'member-1' }
+
+    beforeEach(() => { intake.mockReset() })
+
+    it('passes only the selected member and server-side directory scope', async () => {
+      const receipt = { accountId: '22222222-2222-4222-8222-222222222222', status: 'claimed' }
+      intake.mockResolvedValue(receipt)
+      const response = await invokeRoute('post', path, { params, user, body })
+      expect(response.body).toEqual({ ok: true, data: receipt })
+      expect(intake).toHaveBeenCalledWith({ integrationId, externalUserId: 'member-1', actorId: 'operator', orgId: 'default' })
+    })
+
+    it.each([
+      [undefined, 401], [{ id: 'learner', role: 'user' }, 403],
+    ] as const)('requires an authenticated platform administrator', async (actor, status) => {
+      rbacMocks.isRbacAdmin.mockResolvedValue(false)
+      expect((await invokeRoute('post', path, { params, body, user: actor })).statusCode).toBe(status)
+      expect(intake).not.toHaveBeenCalled()
+    })
+
+    it.each([{}, { externalUserId: ' ' }, { ...body, orgId: 'other' }, { ...body, role: 'admin' }])(
+      'rejects incomplete or expanded commands', async (invalid) => {
+        expect((await invokeRoute('post', path, { params, user, body: invalid })).statusCode).toBe(400)
+        expect(intake).not.toHaveBeenCalled()
+      },
+    )
+
+    it('reports an ownership conflict', async () => {
+      intake.mockRejectedValue(new DirectoryConflictError('Directory member is unavailable'))
+      const response = await invokeRoute('post', path, { params, body, user })
+      expect(response.statusCode).toBe(409)
+      expect(response.body).toEqual({ ok: false, error: { code: 'DIRECTORY_SINGLE_MEMBER_INTAKE_FAILED', message: 'Directory member is unavailable' } })
     })
   })
 

@@ -31,6 +31,9 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const intake = vi.hoisted(() => vi.fn())
+vi.mock('../../src/directory/single-member-intake', () => ({ claimDingTalkDirectoryMember: intake }))
+
 const syncMocks = vi.hoisted(() => ({
   acknowledgeDirectorySyncAlert: vi.fn(),
   admitDirectoryAccountUser: vi.fn(),
@@ -395,6 +398,12 @@ const CATCH_SITES: Site[] = [
     calls: [{ method: 'post', path: '/integrations/:integrationId/sync/preview', params: INTEGRATION }],
     fail: rejectWith(syncMocks.previewDirectorySyncIntegration),
     outcome: helper('DIRECTORY_SYNC_PREVIEW_FAILED', 'Failed to preview directory sync'),
+  },
+  {
+    owner: 'POST /integrations/:integrationId/single-member-intake',
+    calls: [{ method: 'post', path: '/integrations/:integrationId/single-member-intake', params: INTEGRATION, body: { externalUserId: 'member-1' } }],
+    fail: rejectWith(intake),
+    outcome: helper('DIRECTORY_SINGLE_MEMBER_INTAKE_FAILED', 'Failed to take in directory member'),
   },
   {
     owner: 'GET /integrations/:integrationId/runs',

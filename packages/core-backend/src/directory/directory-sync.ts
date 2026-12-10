@@ -1957,7 +1957,7 @@ async function assertDirectoryProjectedGovernanceConfigValid(config: Pick<
   }
 }
 
-function parseIntegrationConfig(row: Pick<DirectoryIntegrationRow, 'config'>): DirectoryIntegrationConfig {
+export function parseIntegrationConfig(row: Pick<DirectoryIntegrationRow, 'config'>): DirectoryIntegrationConfig {
   const config = parseJsonRecord(row.config)
   const appKey = normalizeText(config.appKey)
   const rawAppSecret = normalizeText(config.appSecret)
@@ -3307,7 +3307,7 @@ export function summarizeDirectoryPullRetries(counters: DirectoryPullRetryCounte
   }
 }
 
-function buildDepartmentPathMap(departments: Map<string, DirectoryDepartmentRecord>): Map<string, string> {
+export function buildDepartmentPathMap(departments: Map<string, DirectoryDepartmentRecord>): Map<string, string> {
   const cache = new Map<string, string>()
 
   const walk = (departmentId: string): string => {

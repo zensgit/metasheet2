@@ -24,6 +24,7 @@ import { subscribeToLocationChanges } from '../../utils/browserLocation'
 export function useDirectoryManagement() {
 
 type DirectoryIntegration = {
+  provider: string
   orgId?: string
   id: string
   name: string
@@ -3150,12 +3151,6 @@ async function previewSync() {
   }
 }
 
-function formatPreviewSample(entries: Array<{ externalUserId: string; name: string }>, total: number): string {
-  if (entries.length === 0) return '无'
-  const summary = entries.map((entry) => `${entry.name} (${entry.externalUserId})`).join('，')
-  return total > entries.length ? `${summary} 等 ${total} 人` : summary
-}
-
 function formatPreviewDeactivationSample(
   entries: Array<{ externalUserId: string; name: string; linked: boolean }>,
   total: number,
@@ -5025,7 +5020,6 @@ return {
   readActiveRunId,
   buildSyncInProgressMessage,
   previewSync,
-  formatPreviewSample,
   formatPreviewDeactivationSample,
   confirmAsyncSyncDiscardsOnboardingPackets,
   stopRunPolling,

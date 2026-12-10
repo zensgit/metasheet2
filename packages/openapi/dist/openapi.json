@@ -16877,6 +16877,113 @@
         }
       }
     },
+    "/api/admin/directory/integrations/{integrationId}/single-member-intake": {
+      "post": {
+        "operationId": "claimDingTalkDirectoryMember",
+        "summary": "Admit one visible DingTalk directory member to the selected connection",
+        "description": "Platform administrator operation. Checks live directory visibility and ownership. Local account creation and login authorization are separate actions.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "integrationId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "externalUserId"
+                ],
+                "properties": {
+                  "externalUserId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The selected directory member is present on this connection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "accountId",
+                        "status"
+                      ],
+                      "properties": {
+                        "accountId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "claimed",
+                            "already_present"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid selection"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administrator access required"
+          },
+          "404": {
+            "description": "Connection or member unavailable"
+          },
+          "409": {
+            "description": "Directory ownership or current state prevents intake"
+          },
+          "500": {
+            "description": "Could not complete intake"
+          }
+        }
+      }
+    },
     "/api/admin/plugins": {
       "get": {
         "summary": "List plugins (admin)",
