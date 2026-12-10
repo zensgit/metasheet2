@@ -5,6 +5,8 @@
 // injected MetaSheet records API, never reads PLM, never writes an external DB,
 // and never touches K3.
 
+const { prepValues, samePrepValues } = require('./stock-preparation-reparented-prep-fields.cjs')
+
 const {
   HUMAN_PRESERVED_FIELD_IDS,
   MACHINE_WRITEBACK_FIELD_IDS,
@@ -662,7 +664,7 @@ function pullBatchAllocationStop(error) {
   return typed
 }
 
-async function applyAddDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, pullBatch }) {
+async function applyAddDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, pullBatch, expectedRecords }) {
   const key = decisionKey(decision, target)
   // 人工补充行 B1 (ADR §5.2): an ADD never mints a key in the reserved `manual:` namespace (a PLM key starts with `{`,
   // so only a defect or a forged plan gets here). Refused HERE, right after the key is taken and before any lookup or
@@ -683,6 +685,7 @@ async function applyAddDecision({ recordsApi, target, decision, humanFields, tem
 
   const existing = await findExistingRecord(recordsApi, target, key, keyIndex)
   if (existing && existing.id) {
+    if (decision.prepFieldsFromKey) throw writerStop('prep_successor_changed', decision.decision)
     await fenceBeforeWrite(writeFence, { index, decision: decision.decision, operation: 'patchRecord' })
     const updated = await callFencedRecordsApi('patchRecord', writeFence, () => recordsApi.patchRecord({
       sheetId: target.sheetId,
@@ -693,6 +696,27 @@ async function applyAddDecision({ recordsApi, target, decision, humanFields, tem
     const recordId = updated && updated.id ? updated.id : existing.id
     rememberWrittenRow(keyIndex, key, recordId)
     return { status: 'updated', recordId }
+  }
+
+  if (decision.prepFieldsFromKey) {
+    const sourceKey = decision.prepFieldsFromKey
+    const expected = expectedRecords?.get(sourceKey)
+    if (!writeFence || !expected || sourceKey === key) throw writerStop('prep_predecessor_changed', decision.decision)
+    const predecessor = await rereadExpectedRecord({ recordsApi, target, key: sourceKey, expected, decision: decision.decision })
+    const predecessorRow = logicalRowOf(predecessor, target)
+    if (predecessor.version !== expected.version || predecessorRow.active !== true
+      || predecessorRow.projectNo !== record.projectNo || predecessorRow.componentSourceId !== record.componentSourceId
+      || !samePrepValues(predecessorRow, expected.row)) {
+      throw writerStop('prep_predecessor_changed', decision.decision)
+    }
+    // This is the create leg only. Ordinary ADD payloads and every PATCH still pass the human-field wall.
+    const carried = prepValues(predecessorRow)
+    for (const field of Object.keys(carried)) {
+      if (!humanFields.includes(field) || templateFields.get(field)?.type !== 'select') {
+        throw writerStop('prep_predecessor_changed', decision.decision)
+      }
+    }
+    record = { ...record, ...normalizePayloadForTemplate(carried, templateFields) }
   }
 
   // 批次标识 BI-1b (design §3.4; E10 §4.5): the CREATE leg alone stamps — the patch leg above writes NEITHER band cell.
@@ -743,6 +767,8 @@ const WRITER_STOP_REASONS = Object.freeze([
   'record_missing',
   'duplicate_target_key',
   'machine_columns_moved',
+  'prep_predecessor_changed',
+  'prep_successor_changed',
   'version_conflict_repeated',
 ])
 
@@ -876,14 +902,16 @@ async function rereadExpectedRecord({ recordsApi, target, key, expected, decisio
   return records[0]
 }
 
-async function patchWithVersionFence({ recordsApi, target, key, patch, existing, expected, band, writeFence, index, decision }) {
+async function patchWithVersionFence({ recordsApi, target, key, patch, existing, expected, band, writeFence, index, decision, protectPrepFields }) {
   const first = await patchOnce({ recordsApi, target, recordId: existing.id, patch, writeFence, expectedVersion: expected.version })
   if (!first.versionConflict) return first.updated
   const fresh = await rereadExpectedRecord({ recordsApi, target, key, expected, decision })
   if (!Number.isSafeInteger(fresh.version) || fresh.version < 1) throw writerStop('record_missing', decision)
-  if (writtenBandDigest(logicalRowOf(fresh, target), band) !== writtenBandDigest(expected.row, band)) {
+  const freshRow = logicalRowOf(fresh, target)
+  if (writtenBandDigest(freshRow, band) !== writtenBandDigest(expected.row, band)) {
     throw writerStop('machine_columns_moved', decision)
   }
+  if (protectPrepFields && !samePrepValues(freshRow, expected.row)) throw writerStop('prep_predecessor_changed', decision)
   // Only columns the plugin does not write moved: the SAME patch once more, against the fresh version, behind the
   // fence again (the lease may have moved while this row was re-read).
   await fenceBeforeWrite(writeFence, { index, decision, operation: 'patchRecord' })
@@ -911,9 +939,22 @@ async function applyPatchDecision({ recordsApi, target, decision, humanFields, t
   // The row the lookup found is not the row the plan was computed against (deleted and re-created under the same
   // key since the recompute): nothing of this decision is written, and the run stops.
   if (expected && existing.id !== expected.id) throw writerStop('record_replaced', decision.decision)
+  const successorKey = decision.prepFieldsSuccessorKey
+  if (successorKey) {
+    if (!writeFence || !expected || decision.decision !== DECISIONS.INACTIVE || successorKey === key) {
+      throw writerStop('prep_predecessor_changed', decision.decision)
+    }
+    // Read the destination freshly, including after a prior apply succeeded in creating only this row.
+    const successor = await findExistingRecord(recordsApi, target, successorKey)
+    const successorRow = logicalRowOf(successor, target)
+    if (successorRow.active !== true || successorRow.projectNo !== expected.row.projectNo
+      || successorRow.componentSourceId !== expected.row.componentSourceId || !samePrepValues(expected.row, successorRow)) {
+      throw writerStop('prep_successor_changed', decision.decision)
+    }
+  }
   await fenceBeforeWrite(writeFence, { index, decision: decision.decision, operation: 'patchRecord' })
   const updated = expected
-    ? await patchWithVersionFence({ recordsApi, target, key, patch, existing, expected, band: writtenBand, writeFence, index, decision: decision.decision })
+    ? await patchWithVersionFence({ recordsApi, target, key, patch, existing, expected, band: writtenBand, writeFence, index, decision: decision.decision, protectPrepFields: Boolean(successorKey) })
     : await callFencedRecordsApi('patchRecord', writeFence, () => recordsApi.patchRecord({
       sheetId: target.sheetId,
       recordId: existing.id,
@@ -1163,7 +1204,7 @@ async function applyStockPreparationPlan(input = {}) {
           continue
         }
         if (decision.decision === DECISIONS.ADD) {
-          const applied = await applyAddDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, pullBatch })
+          const applied = await applyAddDecision({ recordsApi, target, decision, humanFields, templateFields, keyIndex, writeFence, index, pullBatch, expectedRecords })
           incrementCounts(counts, decision.decision, applied.status)
           results.push({ index, decision: decision.decision, idempotencyKey: decisionKey(decision, target), ...applied })
           continue

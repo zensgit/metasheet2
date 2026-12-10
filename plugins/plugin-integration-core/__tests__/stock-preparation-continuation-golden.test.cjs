@@ -39,6 +39,10 @@
 // HOW: SCC_CAPTURE on the PR-4 branch with the two `field(...)` lines removed (MACHINE_WRITEBACK_FIELD_IDS
 // emptied) reproduced the previous literals exactly; with the columns, exactly these moved.
 //
+// During a small pull, reparenting a prepared line now carries its prep status to the successor.
+// Only the small apply / dry-run / ledger and archive response digests move. The archive identity,
+// source content and the large plan still pin their original values.
+//
 // After PR-1 the same legs must reproduce GOLDEN exactly AND the rows the reader returned must carry
 // the record reference (otherwise the identity would be vacuous: nothing would have been attached).
 //
@@ -472,18 +476,18 @@ async function observeScenario(harness, scenario, { handle = 'wired', band = 'no
 const GOLDEN = {
   second_pull_dash: {
     apply: {
-      dryRunRevision: '79cc45c884ebf7e6872bca6f2d9b58985eb9ea9538085db3182b88919b5f9258',
-      responseDigest: '33e8bf5239455804cdf25eaa1820653c757b68eda7300a5d58ba22a95d1d54fa',
+      dryRunRevision: 'a820222555a559d433c5cc2a0d7aa57680960a41650b12639eacfcc8dc2eeba9',
+      responseDigest: '6423556061678cc3f278deb543ff24a73e570a548a5680d2069f30ae25fc5732',
       sourceContentRevision: '02e2f27ed907ef830df74c3f85ff486089b3ed1888ce6c9aca4fb8f8215a37c6',
       status: 'succeeded',
-      writtenRowsDigest: '76d3b2fc87b13cf49f1e57c0a9b09f84446556c2aa5fc5621cac0851052a8d4d',
+      writtenRowsDigest: 'fa8d1f39906f12033ea379805b10af2e5683d18fdd5c41e896d267a48b21810d',
     },
     archive: {
       archiveRevision: '2c418b5257e1e82642377a943b1241c4857bface0da694638178dfb574bbba87',
       batchIdentityMaterialCreateHour: '834449345eef9436a170f58049906e6b5495cebefdd7855df753a166da653c28',
       batchIdentitySourceRevision: '1e8d09b3c27800c3cab520f97f2d5c5022dc6c5b5423a8fa601b0a6da8c467f7',
-      evidenceDigest: '216810930e97b447758b81e7c4943a2c60bc639f7094211423191cedd38b177a',
-      revision: '79cc45c884ebf7e6872bca6f2d9b58985eb9ea9538085db3182b88919b5f9258',
+      evidenceDigest: 'e71427710960029c0a999547c23145e0666270e5e141b2c150a9d3b6b13a6a17',
+      revision: 'a820222555a559d433c5cc2a0d7aa57680960a41650b12639eacfcc8dc2eeba9',
       snapshotBatchId: 'snapshot_b4ef7f8206ea99dc310b93f9b797e07d',
       snapshotLinesDigest: '60c7046b57904c06bfdf943c7acab3838e140436c6e2a6b84163549da6197a3e',
       syncRunId: 'sync_b4ef7f8206ea99dc310b93f9b797e07d',
@@ -498,12 +502,12 @@ const GOLDEN = {
         skip: 1,
         update: 1,
       },
-      evidenceDigest: '216810930e97b447758b81e7c4943a2c60bc639f7094211423191cedd38b177a',
-      responseDigest: 'a78f7efe94421fa53630e1c14aedf2ec4ea0741be372ff6c9d2158a3822dbc81',
-      revision: '79cc45c884ebf7e6872bca6f2d9b58985eb9ea9538085db3182b88919b5f9258',
+      evidenceDigest: 'e71427710960029c0a999547c23145e0666270e5e141b2c150a9d3b6b13a6a17',
+      responseDigest: '6f1d3a27d0491fe258b89cef4ca13d8f17fbdfb2e996829a65c8690a5ae5bbb6',
+      revision: 'a820222555a559d433c5cc2a0d7aa57680960a41650b12639eacfcc8dc2eeba9',
       rowsDigest: '47d3160c0766132e27699c08a99bcc9e5602b528c1f23c1b4aa38ba471f1cc39',
       status: 'ready',
-      tokenSubsetDigest: 'aba51864f0e73598b4b9f2e16ce259b3d8b61111950559c33159900127204b96',
+      tokenSubsetDigest: 'ecc41669b5d7bd42b44b3e7170554c33e4145c147c8b0c9c2d45149f956e0c5f',
     },
     large: {
       artifactRevision: '478fcd877aab477026ce3eeeeeda6a23e57b0aa7960438b6d2317c19bf255a83',
@@ -515,11 +519,11 @@ const GOLDEN = {
     ledger: {
       anonymousFamily: [],
       carryFamily: [],
-      confirmationInputRevision: '79cc45c884ebf7e6872bca6f2d9b58985eb9ea9538085db3182b88919b5f9258',
+      confirmationInputRevision: 'a820222555a559d433c5cc2a0d7aa57680960a41650b12639eacfcc8dc2eeba9',
       derivedDigest: 'b01658a409c077c85a1bc8d99ecd83d5957bcc65534fc79f18621e67f393776c',
       duplicateFamily: [],
-      planDigest: '93058c949f065ef416001a8ebb2fd2dbb4c600904a0667360b6fb58d8c4ae4d1',
-      planJsonDigest: '608fb724513362d7bf879dd899303151ccdb1415013f8c2aeae21ad051fe9f77',
+      planDigest: 'eb762928239b928d0cc9b0a166477d1492bbba5559d18d820da2f5f6ba84b254',
+      planJsonDigest: '98db55b663647e9292abff46c50b3793d97a014d286024943e3ca1e57a851880',
     },
     planner: {
       planDigest: '93058c949f065ef416001a8ebb2fd2dbb4c600904a0667360b6fb58d8c4ae4d1',

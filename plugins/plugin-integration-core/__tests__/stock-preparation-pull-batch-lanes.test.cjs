@@ -379,6 +379,69 @@ test('LN-05 ON, ready: the create leg stamps both physical cells; finished by va
   } finally { h.restore() }
 })
 
+test('a reparented prepared row keeps its values and first batch when the pull routes stamp the new batch', async () => {
+  const h = mount()
+  try {
+    await withSwitch('true', async () => {
+      addSecondPart(h)
+      const first = await pull(h)
+      assert.equal(first.applied.statusCode, 200, JSON.stringify(first.applied.body))
+      assert.equal(first.applied.body.data.pullBatch.batchNo, 1)
+      const old = (await sheetRows(h)).find((row) => row.data[h.physical('componentSourceId')] === 'PART-SYN')
+      const prepCells = { [h.physical('materialType')]: 'synthetic-metal', [h.physical('blankType')]: 'synthetic-bar' }
+
+      // Add versioned PATCH behaviour to this mount's host fake so a subsequent query sees committed cells.
+      const queryRecords = h.records.queryRecords
+      const patched = new Map()
+      h.records.queryRecords = async (input) => (await queryRecords(input)).map((row) => patched.get(row.id) || row)
+      h.records.patchRecord = async ({ recordId, expectedVersion, changes }) => {
+        const current = (await sheetRows(h)).find((row) => row.id === recordId)
+        assert.ok(current)
+        if (expectedVersion !== undefined) assert.equal(expectedVersion, current.version)
+        const next = { ...current, version: current.version + 1, data: { ...current.data, ...changes } }
+        patched.set(recordId, next)
+        return next
+      }
+      await h.records.patchRecord({ recordId: old.id, changes: prepCells })
+
+      const read = h.source.adapter.read
+      h.source.adapter.read = async (input) => {
+        const result = await read(input)
+        if (input.object === 'DN_PDM_OrderDetailInfo') result.records = result.records.filter((row) => row.part_id !== 'PART-SYN')
+        if (input.object === 'DN_PDM_BomHeadInfo' && input.filters.part_id === 'PART-SYN2') {
+          result.records.push({ part_id: 'PART-SYN2', bom_id: 'BOM-SYN2', SysVer: 'V1', bom_able: true })
+        }
+        if (input.object === 'DN_PDM_BomDetailsInfo' && input.filters.bom_pid === 'BOM-SYN2') {
+          result.records.push({ bom_pid: 'BOM-SYN2', part_id: 'PART-SYN', Bom_ExAttr1: '1' })
+        }
+        return result
+      }
+      const next = await pull(h)
+      assert.equal(next.applied.statusCode, 200, JSON.stringify(next.applied.body))
+      assert.equal(next.applied.body.data.pullBatch.batchNo, 2)
+      const parts = (await sheetRows(h)).filter((row) => row.data[h.physical('componentSourceId')] === 'PART-SYN')
+      assert.equal(parts.length, 2)
+      const archived = parts.find((row) => row.id === old.id).data
+      const successor = parts.find((row) => row.id !== old.id).data
+      assert.equal(archived[h.physical('active')], false)
+      assert.match(archived[h.physical('pullBatch')], /^第1批/)
+      assert.equal(successor[h.physical('active')], true)
+      assert.match(successor[h.physical('pullBatch')], /^第2批/)
+      assert.equal(successor[h.physical('firstPullBatch')], archived[h.physical('firstPullBatch')])
+      for (const [fieldId, value] of Object.entries(prepCells)) {
+        assert.equal(successor[fieldId], value)
+        assert.equal(archived[fieldId], value)
+      }
+      assert.equal(successor[h.physical('stockPreparationStatus')], undefined)
+
+      const replay = await pull(h)
+      assert.equal(replay.applied.statusCode, 200, JSON.stringify(replay.applied.body))
+      assert.deepEqual(replay.applied.body.data.pullBatch, { stamped: false, reason: 'no_creates' })
+      assert.equal(h.ledgerDb.rows(pbKit.T.batch).length, 2)
+    })
+  } finally { h.restore() }
+})
+
 test('LN-06 ON, installing ⇒ the preview answers installing; apply / large approve / large chunk refuse 409 INSTALL_IN_PROGRESS with nothing written and the job untouched', async () => {
   const h = mount({ sheet: 'installing' })
   try {
