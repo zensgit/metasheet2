@@ -361,7 +361,7 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
     }
   })
 
-  it('schedules a far-future unfinished timed row with timeout 2147483647', async () => {
+  it('re-checks a far-future unfinished timed row every 60 seconds', async () => {
     vi.useFakeTimers()
     const timeout = vi.spyOn(globalThis, 'setTimeout')
     try {
@@ -376,10 +376,123 @@ describe('TasksView ready-state list rendering (gate: empty vs error must never 
           time_zone: 'UTC',
         }),
       ] })
-      await mountReady()
-      expect(timeout).toHaveBeenCalledWith(expect.any(Function), 2_147_483_647)
+      const el = await mountReady()
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+      expect(timeout).toHaveBeenCalledWith(expect.any(Function), 60_000)
+      const armed = () => timeout.mock.calls.filter((call) => call[1] === 60_000).length
+      const before = armed()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+      expect(armed()).toBe(before + 1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+      expect(armed()).toBe(before + 2)
     } finally {
       timeout.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a timed row due in ten minutes unmarked through each 60 second re-check and marks it one millisecond after the deadline', async () => {
+    vi.useFakeTimers()
+    const timeout = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'))
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [
+        taskItem({
+          id: 'soon',
+          title: 'Soon',
+          due_date: '2026-12-02',
+          due_time: '00:10:00',
+          due_at: '2026-12-02T00:10:00.000Z',
+          time_zone: 'UTC',
+        }),
+      ] })
+      const el = await mountReady()
+      const delays = () => timeout.mock.calls.map((call) => call[1])
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+      expect(delays().at(-1)).toBe(60_000)
+      for (let minute = 0; minute < 9; minute += 1) {
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+        expect(delays().at(-1)).toBe(60_000)
+      }
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+      expect(delays().at(-1)).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(shown(el, 'tasks-list-item-overdue')?.textContent).toBe('已逾期')
+    } finally {
+      timeout.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('marks a timed row overdue as soon as the page becomes visible after the deadline', async () => {
+    vi.useFakeTimers()
+    const previousVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'))
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [
+        taskItem({
+          id: 'soon',
+          title: 'Soon',
+          due_date: '2026-12-02',
+          due_time: '00:05:00',
+          due_at: '2026-12-02T00:05:00.000Z',
+          time_zone: 'UTC',
+        }),
+      ] })
+      const el = await mountReady()
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+      // The armed timer stays pending: only the clock moves, the way a slept tab wakes up late.
+      vi.setSystemTime(new Date('2026-12-02T00:05:00.001Z'))
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+      expect(shown(el, 'tasks-list-item-overdue')?.textContent).toBe('已逾期')
+    } finally {
+      if (previousVisibility) Object.defineProperty(document, 'visibilityState', previousVisibility)
+      else Reflect.deleteProperty(document, 'visibilityState')
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves no timer or live listener after the list unmounts', async () => {
+    vi.useFakeTimers()
+    const previousVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'))
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [
+        taskItem({
+          id: 'soon',
+          title: 'Soon',
+          due_date: '2026-12-02',
+          due_time: '00:10:00',
+          due_at: '2026-12-02T00:10:00.000Z',
+          time_zone: 'UTC',
+        }),
+      ] })
+      const el = await mountReady()
+      expect(shown(el, 'tasks-list-item-overdue')).toBeNull()
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+      // The deadline is still ahead. Becoming visible must keep the one pending timer.
+      const armed = vi.getTimerCount()
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+      expect(vi.getTimerCount()).toBe(armed)
+      app!.unmount()
+      app = null
+      expect(vi.getTimerCount()).toBe(0)
+      // A listener left behind would arm a new timer here.
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      if (previousVisibility) Object.defineProperty(document, 'visibilityState', previousVisibility)
+      else Reflect.deleteProperty(document, 'visibilityState')
       vi.useRealTimers()
     }
   })
