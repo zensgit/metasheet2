@@ -1595,6 +1595,8 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     await seedActiveIdentity(actorId, orgId)
     await seedActiveIdentity(subjectId, orgId)
     const token = await mintToken(actorId, orgId)
+    // A different administrator decides: whoever filed the dispatch cannot approve or reject it.
+    const deciderToken = await mintToken(randomUUID(), orgId)
     await enableShadowPosture(orgId)
     const shiftId = (await createShiftViaApi(token, orgId, {
       name: 'P18 dispatch shift', workStartTime: '09:00', workEndTime: '18:00',
@@ -1643,7 +1645,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       const operationId = randomUUID()
       const approvePromise = postJson(
         `/api/attendance/requests/${requestId}/approve`,
-        token,
+        deciderToken,
         orgId,
         {
           operationId,
