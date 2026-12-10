@@ -452,6 +452,15 @@ function assertParallelWorkflow(doc) {
         assert.ok(step.run.includes(deliveryPredecessor + deliveryAddition), 'Keep the delivery-result suite at its reviewed position')
         step.run = step.run.replace(deliveryAddition, '')
       }
+      if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
+        // Explicit additive suite (attendance approval center access): asserted once at its reviewed position,
+        // then stripped so the frozen original command is still compared byte-for-byte.
+        const accessAddition = '  tests/integration/attendance-approval-center-access.db.test.ts \\\n'
+        const accessPredecessor = '  tests/integration/attendance-live-punch-order.db.test.ts \\\n'
+        assert.equal(step.run.split(accessAddition).length - 1, 1, 'Attendance approval center access DB suite must run exactly once')
+        assert.ok(step.run.includes(accessPredecessor + accessAddition), 'Keep the attendance approval center access suite right after the live punch order suite')
+        step.run = step.run.replace(accessAddition, '')
+      }
       if (suite !== 'unit' && step.name === 'Upload install log on failure') {
         assert.equal(step.with.name, `install-log-${nodeMatrix}-${suite}`)
         step.with.name = `install-log-${nodeMatrix}`
