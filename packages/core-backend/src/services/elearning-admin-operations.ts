@@ -5,6 +5,7 @@
  * bind RBAC-derived global-admin context, object ACL, and management scope to
  * the same transaction as the protected read or write.
  */
+import { queryElearningAssignees } from './elearning-assignee-directory'
 import {
   assignElearningBatch,
   ElearningBatchAssignmentError,
@@ -32,6 +33,7 @@ import {
 } from './elearning-assignment-lifecycle'
 import {
   assertAnyElearningUserWithinAdminScope,
+  assertElearningAdminHasScope,
   assertElearningRulesWithinAdminScope,
   assertElearningUsersWithinAdminScope,
   authorizeElearningObjectAction,
@@ -43,6 +45,7 @@ import {
 import {
   ElearningAudienceResolverError,
   validateElearningAudienceRules,
+  normalizeElearningAudienceRules,
   type ElearningAudienceRule,
 } from './elearning-audience-resolver'
 import {
@@ -354,11 +357,97 @@ function scopeValidationError(error: ElearningAudienceResolverError): ElearningS
   return new ElearningScopeError('unavailable')
 }
 
+type ScopeActor = GlobalAdminContext & { orgId: string; actorId: string }
+
+export async function listElearningScopeCourses(
+  db: ElearningAdminOperationDb,
+  input: ScopeActor & { query: string; limit: number },
+): Promise<{ items: Array<{ courseId: string; title: string }> }> {
+  const { rows } = await db.query(
+    `SELECT c.id, v.title
+     FROM elearning_courses c
+     JOIN elearning_course_versions v
+       ON v.org_id = c.org_id AND v.course_id = c.id AND v.id = c.active_version_id
+     JOIN user_orgs m ON m.org_id = c.org_id AND m.user_id = $2 AND m.is_active
+     JOIN users u ON u.id = m.user_id AND u.is_active
+     WHERE c.org_id = $1 AND c.status = 'active' AND v.status = 'published'
+       AND ($3::boolean OR c.created_by = $2 OR EXISTS (
+         SELECT 1 FROM elearning_object_acl acl
+         WHERE acl.org_id = c.org_id AND acl.course_id = c.id
+           AND acl.grantee_user_id = $2 AND acl.action = 'scope' AND acl.revoked_at IS NULL
+       ))
+       AND (strpos(lower(v.title), lower($4)) > 0 OR c.id::text = lower($4))
+     ORDER BY v.title, c.id LIMIT $5`,
+    [input.orgId, input.actorId, input.isGlobalAdmin, input.query, input.limit],
+  )
+  const items = rows.map((row) => {
+    const courseId = storedUuid(row.id)
+    const title = storedText(row.title)
+    if (!courseId || !title) throw new ElearningScopeError('unavailable')
+    return { courseId, title }
+  })
+  return { items }
+}
+
+async function readCourseScope(
+  tx: ElearningAdminOperationQueryable, input: ScopeActor & { courseId: string },
+) {
+  const { rows } = await tx.query(
+    `SELECT rev.revision, r.subject_type, r.subject_ref, r.include_children
+     FROM elearning_scopes s
+     JOIN elearning_courses c ON c.org_id = s.org_id AND c.scope_id = s.id
+     JOIN elearning_scope_revisions rev ON rev.org_id = s.org_id
+       AND rev.scope_id = s.id AND rev.id = s.active_revision_id
+     LEFT JOIN elearning_scope_revision_rules r
+       ON r.org_id = rev.org_id AND r.scope_revision_id = rev.id
+     WHERE c.org_id = $1 AND c.id = $2
+     ORDER BY r.subject_type, r.subject_ref`,
+    [input.orgId, input.courseId],
+  )
+  const revision = rows[0]?.revision ?? 0
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+    throw new ElearningScopeError('unavailable')
+  }
+  const storedRules = rows
+    .filter((row) => row.subject_type !== null)
+    .map((row) => ({
+      subjectType: row.subject_type,
+      subjectRef: row.subject_ref,
+      includeChildren: row.include_children,
+    }))
+  const rules = normalizeElearningAudienceRules(storedRules)
+  if (rules.length) await assertElearningRulesWithinAdminScope(tx, { ...input, rules })
+  return { courseId: input.courseId, revision, rules }
+}
+
+export async function searchElearningCourseScopeAssignees(
+  db: ElearningAdminOperationDb,
+  input: ScopeActor & { courseId: string; query: string; limit: number },
+) {
+  return withSerializedAuthorization(db, async tx => {
+    await authorizeObject(tx, { ...input, object: { courseId: input.courseId }, action: 'scope' })
+    return queryElearningAssignees(tx, input, input.isGlobalAdmin ? null : input.actorId)
+  })
+}
+
+export async function getElearningCourseScopeAuthorized(
+  db: ElearningAdminOperationDb, input: ScopeActor & { courseId: string },
+) {
+  return withSerializedAuthorization(db, async tx => {
+    await authorizeObject(tx, { ...input, object: { courseId: input.courseId }, action: 'scope' })
+    return readCourseScope(tx, input)
+  })
+}
+
 export async function setElearningCourseScopeAuthorized(
   db: ElearningAdminOperationDb,
   input: SetElearningCourseScopeAuthorizedInput,
 ): Promise<SetElearningCourseScopeResult> {
   return withSerializedAuthorization(db, async (tx) => {
+    // Serialize competing editors before taking the shared owner row lock.
+    await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      `elearning-scope:${input.orgId}:${input.courseId.toLowerCase()}`,
+    ])
     const object: ElearningObjectRef = { courseId: input.courseId }
     await authorizeObject(tx, { ...input, object, action: 'scope' })
     let rules: ElearningAudienceRule[]
@@ -370,7 +459,15 @@ export async function setElearningCourseScopeAuthorized(
       }
       throw error
     }
-    await assertElearningRulesWithinAdminScope(tx, { ...input, rules })
+    if (!input.isGlobalAdmin) {
+      // A replacement also removes old rules. Check those before allowing an edit.
+      await readCourseScope(tx, input)
+    }
+    if (input.expectedRevision !== undefined && !input.isGlobalAdmin && !rules.length) {
+      await assertElearningAdminHasScope(tx, input.orgId, input.actorId)
+    } else {
+      await assertElearningRulesWithinAdminScope(tx, { ...input, rules })
+    }
     return setElearningCourseScope(nestedDb(tx) as ElearningScopeDb, input)
   })
 }

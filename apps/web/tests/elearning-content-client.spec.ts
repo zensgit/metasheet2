@@ -12,6 +12,7 @@ import {
   openElearningContentItem,
   publishElearningContentCourse,
   searchElearningAssignees,
+  searchElearningScopeAssignees,
 } from '../src/services/elearningContent'
 
 const COURSE = '11111111-1111-4111-8111-111111111111'
@@ -382,6 +383,14 @@ describe('e-learning content client', () => {
     await expect(searchElearningAssignees('   ')).resolves.toEqual([])
     await expect(searchElearningAssignees('x'.repeat(101))).rejects.toMatchObject({ code: 'invalid_input' })
     expect(apiFetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('searches the selected course audience through its scoped endpoint', async () => {
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { items: [] }))
+    await expect(searchElearningScopeAssignees(COURSE, 'member')).resolves.toEqual([])
+    expect(apiFetchMock.mock.calls).toEqual([[
+      `/api/elearning/courses/${COURSE}/scope/assignees?q=member&limit=20`, { method: 'GET' },
+    ]])
   })
 
   it('F13: rejects leaky or malformed assignee rows and passes values-free error codes through', async () => {

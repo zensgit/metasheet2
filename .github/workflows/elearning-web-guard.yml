@@ -29,6 +29,7 @@ on:
       - 'apps/web/src/services/elearningPortal.ts'
       - 'apps/web/src/services/elearningPractice.ts'
       - 'apps/web/src/views/ElearningAdminView.vue'
+      - 'apps/web/src/views/ElearningCourseScopeSection.vue'
       - 'apps/web/src/views/ElearningAnalyticsAdminSection.vue'
       - 'apps/web/src/views/ElearningAnalyticsPeriodSection.vue'
       - 'apps/web/src/views/ElearningContentAdminSection.vue'

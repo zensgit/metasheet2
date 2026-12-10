@@ -406,17 +406,26 @@ function parseAssigneeCandidate(value: unknown, status: number): ElearningAssign
  * Blank queries resolve to [] without a request; the server enforces the elearning:admin
  * guard and the org scope, this client only validates the closed response shape.
  */
-export async function searchElearningAssignees(
+export function searchElearningAssignees(
   query: string,
   limit = 20,
 ): Promise<ElearningAssigneeCandidate[]> {
+  return searchAssignees('/api/elearning/admin/assignees', query, limit)
+}
+
+export function searchElearningScopeAssignees(courseId: string, query: string): Promise<ElearningAssigneeCandidate[]> {
+  const id = requireUuid(courseId, 400)
+  return searchAssignees(`/api/elearning/courses/${id}/scope/assignees`, query, 20)
+}
+
+async function searchAssignees(path: string, query: string, limit: number): Promise<ElearningAssigneeCandidate[]> {
   const term = query.trim()
   if (term === '') return []
   if (term.length > ELEARNING_ASSIGNEE_SEARCH_MAX_QUERY_LENGTH) failInput()
   const params = new URLSearchParams({ q: term, limit: String(limit) })
   let response: Response
   try {
-    response = await apiFetch(`/api/elearning/admin/assignees?${params.toString()}`, { method: 'GET' })
+    response = await apiFetch(`${path}?${params.toString()}`, { method: 'GET' })
   } catch {
     fail('network_error', 0)
   }
