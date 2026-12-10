@@ -18,4 +18,3 @@
 # workflow also checks every digest against the migration source at the deployed commit
 # (scripts/ops/dingtalk-lifecycle-canary-accept-digests-at-deploy-sha.sh). On the host the
 # canary reads names only; action=off never reads this table.
-zzzz20260919090000_create_approval_template_group_backfill_batches 9cb28389e0a070e53b870ec0fb78228c8c0c6be55609e194340f359aaa4bb36a
