@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, ref, type App } from 'vue'
 import { mountMetaCellEditor } from './helpers/mount-meta-cell-editor'
+import { metaCoreLabel } from '../src/multitable/utils/meta-core-labels'
 
 const useYjsCellBindingMock = vi.fn(() => ({
   active: ref(false),
@@ -106,6 +107,23 @@ describe('MetaCellEditor Yjs binding eligibility', () => {
     })
     return container!
   }
+
+  it('the text input does not let the record be edited once the binding says it is locked for this user, and does otherwise', async () => {
+    const binding = (readOnly: boolean) => ({ active: ref(false), text: ref(''), setText: vi.fn(), collaborators: ref([]), release: vi.fn(), readOnly: ref(readOnly) })
+    useYjsCellBindingMock.mockReturnValueOnce(binding(true))
+    const locked = await mountEditor({})
+    expect((locked.querySelector('input.meta-cell-editor__input') as HTMLInputElement).readOnly).toBe(true)
+    // Why it does not take text is said at the cell itself, with the text for a locked record.
+    const notice = locked.querySelector('[data-testid="cell-editor-record-locked"]')
+    expect(notice?.getAttribute('role')).toBe('status')
+    expect(notice?.textContent?.trim()).toBe(metaCoreLabel('yjs.recordLocked', false))
+    app?.unmount()
+    app = null
+    useYjsCellBindingMock.mockReturnValueOnce(binding(false))
+    const open = await mountEditor({})
+    expect((open.querySelector('input.meta-cell-editor__input') as HTMLInputElement).readOnly).toBe(false)
+    expect(open.querySelector('[data-testid="cell-editor-record-locked"]')).toBeNull()
+  })
 
   // P3-2 (grid-commit-reliability, round 3): onAiRunTab (Tab pressed FROM the
   // in-editor AI-run button) omits the `yjs-commit` emit that onTextTab and

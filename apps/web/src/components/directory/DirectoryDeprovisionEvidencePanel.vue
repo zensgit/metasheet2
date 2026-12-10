@@ -205,6 +205,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { adminAccessRefusalMessage } from '../../utils/adminAccessRefusal'
 import { apiFetch } from '../../utils/api'
 
 type DeprovisionFlags = {
@@ -325,6 +326,17 @@ function setError(message: string) {
   statusTone.value = 'error'
 }
 
+function deprovisionShownError(body: unknown, fallback: string, useCodeWhenMessageMissing = false): string {
+  const shared = adminAccessRefusalMessage(body)
+  if (shared) return shared
+  const error = body && typeof body === 'object'
+    ? (body as { error?: { code?: unknown; message?: unknown } }).error
+    : undefined
+  if (typeof error?.message === 'string' && error.message) return error.message
+  if (useCodeWhenMessageMissing && typeof error?.code === 'string' && error.code) return error.code
+  return fallback
+}
+
 function setOk(message: string) {
   status.value = message
   statusTone.value = 'ok'
@@ -336,7 +348,7 @@ async function loadFlags() {
     const response = await apiFetch('/api/admin/directory/deprovision/flags')
     const body = await response.json().catch(() => ({}))
     if (!response.ok) {
-      setError(body?.error?.message || '加载 deprovision flags 失败')
+      setError(deprovisionShownError(body, '加载 deprovision flags 失败'))
       return
     }
     flags.value = body?.data as DeprovisionFlags
@@ -360,7 +372,7 @@ async function runPreview() {
     )
     const body = await response.json().catch(() => ({}))
     if (!response.ok) {
-      setError(body?.error?.message || body?.error?.code || '预览失败')
+      setError(deprovisionShownError(body, '预览失败', true))
       return
     }
     preview.value = body?.data as PreviewPayload
@@ -395,7 +407,7 @@ async function loadEvents() {
     const body = await response.json().catch(() => ({}))
     if (requestId !== eventsRequestId || props.integrationId !== integrationId) return
     if (!response.ok) {
-      setError(body?.error?.message || '加载事件失败')
+      setError(deprovisionShownError(body, '加载事件失败'))
       return
     }
     events.value = (body?.data?.items || []) as DeprovisionEvent[]
@@ -434,7 +446,7 @@ async function selectEvent(ev: DeprovisionEvent) {
     const body = await response.json().catch(() => ({}))
     if (requestId !== effectsRequestId || selectedEvent.value?.id !== ev.id) return
     if (!response.ok) {
-      setError(body?.error?.message || '加载 effects 失败')
+      setError(deprovisionShownError(body, '加载 effects 失败'))
       return
     }
     effects.value = (body?.data?.items || []) as DeprovisionEffect[]
@@ -464,6 +476,11 @@ async function compensateOrphanDeny() {
     )
     const body = await response.json().catch(() => ({}))
     if (!response.ok) {
+      const shared = adminAccessRefusalMessage(body)
+      if (shared) {
+        setError(shared)
+        return
+      }
       const code = body?.error?.code || 'ERROR'
       const message = body?.error?.message || '补偿失败'
       if (
@@ -515,6 +532,11 @@ async function restore(mode: 'rehire' | 'admin_force') {
     )
     const body = await response.json().catch(() => ({}))
     if (!response.ok) {
+      const shared = adminAccessRefusalMessage(body)
+      if (shared) {
+        setError(shared)
+        return
+      }
       const code = body?.error?.code || ''
       const message = body?.error?.message || '恢复失败'
       if (

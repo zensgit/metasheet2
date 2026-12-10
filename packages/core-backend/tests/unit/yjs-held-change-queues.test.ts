@@ -9,7 +9,10 @@
  * Real Socket.IO, sync service, bridge, adapter and invalidator; only the permission reads and the
  * stores are in memory.
  */
+import * as decoding from 'lib0/decoding'
+import * as encoding from 'lib0/encoding'
 import { afterEach, describe, expect, it } from 'vitest'
+import * as syncProtocol from 'y-protocols/sync'
 import * as Y from 'yjs'
 import { settle, until } from '../helpers/realtime-protection-harness'
 import {
@@ -249,9 +252,22 @@ describe('what is checked again when a waiting change is processed', () => {
     // A client that reopens drops its old copy: the old document of this editor answers nothing more.
     a.socket.off('yjs:message')
     const reopened = new Y.Doc()
-    a.socket.emit('yjs:subscribe', { recordId: RECORD })
+    // The new copy holds nothing, says so, and is given the shared state before it sends anything of its own.
+    a.socket.on('yjs:message', ({ data }: { data: number[] }) => {
+      const decoder = decoding.createDecoder(new Uint8Array(data))
+      decoding.readVarUint(decoder)
+      const reply = encoding.createEncoder()
+      encoding.writeVarUint(reply, 0)
+      syncProtocol.readSyncMessage(decoder, reply, reopened, 'remote')
+      if (encoding.length(reply) > 1) a.socket.emit('yjs:message', { recordId: RECORD, data: Array.from(encoding.toUint8Array(reply)) })
+    })
+    a.socket.emit('yjs:subscribe', { recordId: RECORD, protocol: 1, generation: null })
     await settle(80)
-    Y.applyUpdate(reopened, Y.encodeStateAsUpdate(s.sync.getDoc(RECORD) as Y.Doc))
+    const ask = encoding.createEncoder()
+    encoding.writeVarUint(ask, 0)
+    syncProtocol.writeSyncStep1(ask, reopened)
+    a.socket.emit('yjs:message', { recordId: RECORD, data: Array.from(encoding.toUint8Array(ask)) })
+    await until(() => reopened.getMap('fields').get('f1') !== undefined, 2000, 'the shared state after reopening')
     const before = Y.encodeStateVector(reopened)
     const text = reopened.getMap('fields').get('f1') as Y.Text
     reopened.transact(() => { text.insert(text.length, '-new') }, 'local')

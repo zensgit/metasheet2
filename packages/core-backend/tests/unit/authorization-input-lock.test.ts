@@ -22,7 +22,9 @@ vi.mock('../../src/admin/authorization-operation-fence', () => ({
   acquireAuthorizationOperationFence: async (query: (sql: string) => Promise<unknown>) => { await query('SELECT authorization_operation_fence_test') },
 }))
 import { ADVISORY_FIXED_KEY1_REGISTRY } from '../../src/attendance/coordination/settlement-coordination-key'
+import { deriveUserAccessLockKey, USER_ACCESS_LOCK_NAMESPACE, USER_BATCH_NAMESPACE } from '../../src/auth/user-access-lock'
 import { isInsidePullSourceGate, runInsidePullSourceGate } from '../../src/directory/pull-source-gate-context'
+import { poolManager } from '../../src/integration/db/connection-pool'
 import { isRecoveryAuthorityBusyError, RECOVERY_AUTHORITY_BUSY_MARKER } from '../../src/multitable/recovery-authorization-stability'
 import { SUBJECT_AUTHORIZATION_VERSIONS_LOCK_SQL } from '../../src/multitable/authz-version-protocol'
 import { lockNamespaceAdmissionWrites } from '../../src/rbac/namespace-admission'
@@ -35,6 +37,8 @@ import {
   AUTHORIZATION_INPUT_EXCLUSIVE_BUDGET,
   AUTHORIZATION_INPUT_INTENT_CATALOG,
   AUTHORIZATION_INPUT_INTENTS,
+  AUTHORIZATION_INPUT_LATE_USER_LIMIT,
+  AUTHORIZATION_INPUT_LATE_USER_READ,
   AUTHORIZATION_INPUT_LOCK_RANK_ORDER,
   AUTHORIZATION_INPUT_LOCK_RANKS,
   AUTHORIZATION_INPUT_LOCK_TIMEOUT_MS,
@@ -89,6 +93,8 @@ type FakeOptions = {
   failCommit?: unknown
   withRaw?: boolean
   savedTimeouts?: { lock_timeout: string; statement_timeout: string }
+  /** The users the entry reads ahead for this plan, and how many of them it accepts (all of them by default). */
+  late?: { users: readonly string[]; limit?: number }
 }
 
 function pgError(code: string | null, message = 'synthetic'): Error {
@@ -143,7 +149,8 @@ function makeFake(options: FakeOptions = {}) {
       statements.push({ sql: 'release', extra: 0, listeners: raw.listenerCount('error') })
     }
   }
-  return { statements, raw, client, runner, listenersAt, sqls: () => statements.map((s) => s.sql) }
+  const lateUsers = options.late ? { read: async () => options.late!.users, limit: options.late.limit ?? options.late.users.length } : undefined
+  return { statements, raw, client, runner, listenersAt, lateUsers, sqls: () => statements.map((s) => s.sql) }
 }
 
 function rankOf(sql: string): number | null {
@@ -174,9 +181,17 @@ const ROLE_ROW_UPDATE_INTENTS: readonly AuthorizationInputIntent[] = ['EDIT_ROLE
 const ROLE_ROW_SHARE_INTENTS: readonly AuthorizationInputIntent[] = ['AUTHORIZATION_OPERATION', 'GRANT_ROLE', 'REVOKE_ROLE', 'SET_ADMIN_PROFILE', 'SET_DELEGATED_SCOPE', 'SET_ADMISSION', 'BIRTH', 'PROJECTION_GRANT']
 const R = AUTHORIZATION_INPUT_LOCK_RANKS
 const S = AUTHORIZATION_INPUT_STATEMENTS
+
+// The entry reads ahead, on the pool, the users a plan may add. Without a database that read answers
+// what `poolRead.members` holds: nobody, unless a case sets it.
+const poolRead = { members: [] as string[], calls: [] as Array<{ sql: string; params: unknown[] | undefined }> }
+vi.spyOn(poolManager.get(), 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+  poolRead.calls.push({ sql, params })
+  return { rows: poolRead.members.map((id) => ({ id })), rowCount: poolRead.members.length }
+}) as never)
 const lockRanks = (sqls: readonly string[]) => sqls.map(rankOf).filter((rank): rank is number => rank !== null)
 const run = (plan: AuthorizationInputPlan, work: (tx: AuthorizationInputTx) => Promise<unknown>, fake: ReturnType<typeof makeFake>) =>
-  withAuthorizationInputTransaction(plan, work, { transaction: fake.runner, sleep: async () => undefined })
+  withAuthorizationInputTransaction(plan, work, { transaction: fake.runner, sleep: async () => undefined, ...(fake.lateUsers ? { lateUsers: fake.lateUsers } : {}) })
 
 const REPRESENTATIVE_PLANS: Record<AuthorizationInputIntent, AuthorizationInputPlan> = {
   AUTHORIZATION_OPERATION: { intent: 'AUTHORIZATION_OPERATION', operation: { actorId: 'actor', clientOperationId: '00000000-0000-4000-8000-000000000001' }, userIds: ['actor'], admissionUserIds: ['actor'], roleIds: ['r1'] },
@@ -1006,7 +1021,7 @@ describe('locks added by work', () => {
 
   it('a role delete adds the admission locks of the members it read: world, role row for update, then one R3 batch in code-unit order inside its own timeout window', async () => {
     for (const roleRows of [new Set(['r1']), new Set<string>()]) {
-      const fake = makeFake({ roleRows, savedTimeouts: { lock_timeout: '3s', statement_timeout: '30s' } })
+      const fake = makeFake({ roleRows, savedTimeouts: { lock_timeout: '3s', statement_timeout: '30s' }, late: { users: ['m1', 'm2'] } })
       await run({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => {
         await tx.query('SELECT user_id FROM user_roles WHERE role_id = $1', ['r1'])
         await tx.acquire({ admissionUserIds: ['m2', 'm1', 'm2'] })
@@ -1018,6 +1033,12 @@ describe('locks added by work', () => {
         [S.setTransaction, undefined],
         [S.readTimeouts, undefined],
         [S.setTimeouts, [String(AUTHORIZATION_INPUT_LOCK_TIMEOUT_MS), String(AUTHORIZATION_INPUT_STATEMENT_TIMEOUT_MS)]],
+        // The members the entry read ahead are declared before the world lock: the gate, then their
+        // keys in key order, exclusive, inside a bounded wait.
+        [expect.stringMatching(/^SELECT setting AS previous,\s+set_config\('lock_timeout'/), [5000]],
+        ['SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)', [USER_BATCH_NAMESPACE, 0]],
+        ...['m1', 'm2'].map(deriveUserAccessLockKey).sort((left, right) => left - right).map((key) => ['SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [USER_ACCESS_LOCK_NAMESPACE, key]]),
+        ["SELECT set_config('lock_timeout', $1, true)", ['0']],
         [S.worldShared, undefined],
         [S.roleRow, ['r1']],
         [S.setTimeouts, ['3s', '30s']],
@@ -1053,7 +1074,7 @@ describe('locks added by work', () => {
   })
 
   it('in shared mode a rank is taken in one batch: a second batch of new ids is refused with zero statements, at the entry\'s rank as well', async () => {
-    const fake = makeFake()
+    const fake = makeFake({ late: { users: ['m0', 'm1', 'm2'] } })
     await run({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => {
       await tx.acquire({ admissionUserIds: ['m1'] })
       const before = fake.statements.length
@@ -1072,7 +1093,7 @@ describe('locks added by work', () => {
   })
 
   it('a lock added by work raises the highest rank taken: a later request below it is refused as a rank regression, with zero statements', async () => {
-    const fake = makeFake()
+    const fake = makeFake({ late: { users: ['h1'] } })
     await run({ intent: 'EDIT_ROLE_CONTENT', world: 'exclusive', roleIds: ['r1'] }, async (tx) => {
       await tx.acquire({ userIds: ['h1'] })
       const before = fake.statements.length
@@ -1083,7 +1104,7 @@ describe('locks added by work', () => {
   })
 
   it('one request for added locks at a time: a second request made before the first settles is refused with zero statements of its own, in both world modes', async () => {
-    const shared = makeFake()
+    const shared = makeFake({ late: { users: ['m1', 'm2'] } })
     await run({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => {
       const before = shared.statements.length
       const settled = await Promise.allSettled([tx.acquire({ admissionUserIds: ['m2'] }), tx.acquire({ admissionUserIds: ['m1'] })])
@@ -1095,7 +1116,7 @@ describe('locks added by work', () => {
       return 1
     }, shared)
 
-    const exclusive = makeFake()
+    const exclusive = makeFake({ late: { users: ['h1', 'h2', 'h3'] } })
     await run({ intent: 'EDIT_ROLE_CONTENT', world: 'exclusive', roleIds: ['r1'] }, async (tx) => {
       const settled = await Promise.allSettled([tx.acquire({ userIds: ['h2'] }), tx.acquire({ userIds: ['h1'] }), tx.acquire({ userIds: ['h2'] })])
       expect(settled.map((result) => result.status)).toEqual(['fulfilled', 'rejected', 'rejected'])
@@ -1108,14 +1129,14 @@ describe('locks added by work', () => {
     expect(exclusive.statements.filter((s) => rankOf(s.sql) === R.R5_USER_ROW).map((s) => s.params)).toEqual([['h2'], ['h3']])
 
     // Requests issued together and awaited together fail the work with the refusal: nothing commits.
-    const together = makeFake()
+    const together = makeFake({ late: { users: ['m1', 'm2'] } })
     const error = await rejection(run({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => Promise.all(['m1', 'm2'].map((userId) => tx.acquire({ admissionUserIds: [userId] }))), together))
     expect(error).toMatchObject({ code: 'AUTHORIZATION_INPUT_PLAN_INVALID', reason: 'acquire_in_progress' })
     expect(together.sqls()).not.toContain('COMMIT')
     expect(together.statements.map((s) => s.params?.[0])).not.toContain('namespace-admission:m2')
 
     // A request that fails clears the flag as well.
-    const failing = makeFake({ failAt: { match: 'hashtextextended($1', error: pgError('55P03') } })
+    const failing = makeFake({ failAt: { match: 'hashtextextended($1', error: pgError('55P03') }, late: { users: ['m1', 'm2'] } })
     await rejection(run({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => {
       expect(await rejection(tx.acquire({ admissionUserIds: ['m1'] }))).toMatchObject({ code: 'AUTHORIZATION_INPUT_BUSY' })
       expect(await rejection(tx.acquire({ admissionUserIds: ['m2'] }))).toMatchObject({ code: 'AUTHORIZATION_INPUT_BUSY' })
@@ -1146,7 +1167,7 @@ describe('locks added by work', () => {
   })
 
   it('an exclusive role content edit adds the rows of the holders it read, after the rows the plan named; ids already held cost no statement and count as no batch', async () => {
-    const fake = makeFake()
+    const fake = makeFake({ late: { users: ['h1', 'h2', 'h3', 'h4'] } })
     await run({ intent: 'EDIT_ROLE_CONTENT', world: 'exclusive', roleIds: ['r1'], userIds: ['h1'] }, async (tx) => {
       await tx.acquire({ userIds: ['h3', 'h1', 'h2'] })
       expect([...tx.locked.keys()].sort()).toEqual(['h1', 'h2', 'h3'])
@@ -1167,7 +1188,7 @@ describe('locks added by work', () => {
       [userLock, ['h3']],
       [userLock, ['h4']],
     ])
-    const held = makeFake()
+    const held = makeFake({ late: { users: ['m1', 'm2'] } })
     await run({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => {
       await tx.acquire({ admissionUserIds: ['m1', 'm2'] })
       const before = held.statements.length
@@ -1187,7 +1208,7 @@ describe('locks added by work', () => {
   })
 
   it('a lock added by work that fails is busy, and a closed token adds nothing', async () => {
-    const fake = makeFake({ failAt: { match: 'hashtextextended($1', error: pgError('55P03') } })
+    const fake = makeFake({ failAt: { match: 'hashtextextended($1', error: pgError('55P03') }, late: { users: ['m1'] } })
     const error = await rejection(run({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => tx.acquire({ admissionUserIds: ['m1'] }), fake))
     expect(error).toMatchObject({ code: 'AUTHORIZATION_INPUT_BUSY', busyReason: 'lock_timeout' })
     expect(fake.sqls()).toContain('ROLLBACK')
@@ -1543,6 +1564,12 @@ describe('statement text and the world-lock key', () => {
       ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) ? [statement.moduleSpecifier.text] : [])
     expect([...new Set(specifiers)].sort()).toEqual([
       '../admin/authorization-operation-fence',
+      // The answer of a transaction that its deadline ended: the deadline entry reports it as busy.
+      '../auth/user-access-lock',
+      // The deadline of the transaction of key holders: an abort of the deadline entry arms it as of now.
+      '../auth/user-access-scope',
+      // The transaction of a holder of user keys: the default runner of the entry opens it.
+      '../auth/user-access-transaction',
       '../directory/access-graph-mutex',
       '../directory/pull-source-gate-context',
       '../directory/source-sync-freeze-lock',
@@ -1551,6 +1578,8 @@ describe('statement text and the world-lock key', () => {
       './authorization-input-brand',
       './authorization-input-classes',
       'kysely',
+      // Binds the abort listener of the deadline entry to the transaction it was registered in.
+      'node:async_hooks',
       'pg',
     ])
     expect(source).not.toMatch(/security-action-privilege|external-login-assurance/)
@@ -1654,6 +1683,11 @@ describe('identity-read central slot', () => {
     await run({ ...plan(), platformAdminInvariant: true, roleIds: ['r'], admissionUserIds: ['u'], userIds: ['u'] }, async (tx) => {
       tx.requireIdentityRead([second, first.toUpperCase()])
       expect(fake.statements.filter(({ sql }) => !['BEGIN', S.setTransaction, S.readTimeouts, S.setTimeouts].includes(sql as never)).map(({ sql, params }) => ({ sql, params }))).toEqual([
+        // The planned user is declared first: the wait is bounded, the gate, the key of the one target, the timeout restored.
+        { sql: expect.stringMatching(/^SELECT setting AS previous,\s+set_config\('lock_timeout'/), params: [5000] },
+        { sql: 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)', params: [USER_BATCH_NAMESPACE, 0] },
+        { sql: 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)', params: [USER_ACCESS_LOCK_NAMESPACE, deriveUserAccessLockKey('u')] },
+        { sql: "SELECT set_config('lock_timeout', $1, true)", params: ['0'] },
         { sql: S.worldShared, params: undefined }, { sql: S.platformAdminInvariant, params: undefined },
         { sql: identitySql, params: undefined },
         { sql: freezeSql, params: [`directory:source-sync-freeze:${first}`] },
@@ -1988,5 +2022,420 @@ describe('authorization operation lock domain', () => {
       await expect(run(bad, async () => undefined, fake)).rejects.toMatchObject({ code: 'AUTHORIZATION_INPUT_PLAN_INVALID' })
       expect(fake.statements).toEqual([])
     }
+  })
+})
+
+describe('users added after the declaration', () => {
+  const GATE = 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)'
+  const KEY = 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)'
+  const keysOf = (fake: ReturnType<typeof makeFake>) => fake.statements.filter(({ sql, params }) => sql === KEY && params?.[0] === USER_ACCESS_LOCK_NAMESPACE).map(({ params }) => params?.[1])
+  const sorted = (ids: readonly string[]) => ids.map(deriveUserAccessLockKey).sort((left, right) => left - right)
+  const reads = () => poolRead.calls.splice(0)
+  const withMembers = async <T>(members: string[], body: () => Promise<T>): Promise<T> => {
+    poolRead.members = members
+    poolRead.calls.length = 0
+    try { return await body() } finally { poolRead.members = [] }
+  }
+
+  it('no number is signed: the limit is zero', () => {
+    expect(AUTHORIZATION_INPUT_LATE_USER_LIMIT).toBe(0)
+  })
+
+  it('a role with a member that work could add is refused before the transaction begins, with nothing issued', async () => {
+    await withMembers(['m1'], async () => {
+      for (const plan of [{ intent: 'DELETE_ROLE', roleIds: ['r2', 'r1'] }, { intent: 'EDIT_ROLE_CONTENT', world: 'exclusive', roleIds: ['r2', 'r1'] }] as AuthorizationInputPlan[]) {
+        const fake = makeFake()
+        let worked = false
+        const error = await rejection(withAuthorizationInputTransaction(plan, async () => { worked = true }, { transaction: fake.runner }))
+        expect(error).toMatchObject({ code: 'AUTHORIZATION_INPUT_FANOUT_LIMIT', status: 409, retryable: false, reason: 'late_users_over_limit' })
+        expect(worked).toBe(false)
+        expect(fake.statements).toEqual([])
+        // The read is the one statement, on the pool, over the roles of the plan.
+        expect(reads()).toEqual([{ sql: AUTHORIZATION_INPUT_LATE_USER_READ, params: [['r1', 'r2']] }])
+      }
+    })
+  })
+
+  it('a role without members is not refused; nothing is read for a plan that cannot add users', async () => {
+    await withMembers([], async () => {
+      const fake = makeFake()
+      await withAuthorizationInputTransaction({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async () => undefined, { transaction: fake.runner })
+      expect(fake.sqls()).toContain('COMMIT')
+      expect(reads()).toHaveLength(1)
+      // A role content edit in shared mode, a membership write and a plan without roles read nothing.
+      for (const plan of [{ intent: 'EDIT_ROLE_CONTENT', roleIds: ['r1'] }, { intent: 'GRANT_ROLE', roleIds: ['r1'], userIds: ['u1'] }, { intent: 'DELETE_ROLE' }] as AuthorizationInputPlan[]) {
+        await withAuthorizationInputTransaction(plan, async () => undefined, { transaction: makeFake().runner })
+      }
+      expect(reads()).toEqual([])
+    })
+  })
+
+  it('the users read ahead are declared exclusive with the targets of the plan, in key order, before the world lock; a target is not counted twice', async () => {
+    const fake = makeFake({ late: { users: ['h3', 'h1', 'h2'], limit: 2 } })
+    await run({ intent: 'EDIT_ROLE_CONTENT', world: 'exclusive', roleIds: ['r1'], userIds: ['h1'] }, async (tx) => {
+      await tx.acquire({ userIds: ['h2', 'h3'] })
+    }, fake)
+    expect(keysOf(fake)).toEqual(sorted(['h1', 'h2', 'h3']))
+    const sqls = fake.sqls()
+    expect(sqls.indexOf(GATE)).toBeGreaterThan(-1)
+    expect(sqls.lastIndexOf(KEY)).toBeLessThan(sqls.indexOf(S.worldExclusiveTry))
+    // Three users are read, one of them is a target of the plan: two are added, which is the limit.
+    const over = makeFake({ late: { users: ['h3', 'h1', 'h2'], limit: 1 } })
+    expect(await rejection(run({ intent: 'EDIT_ROLE_CONTENT', world: 'exclusive', roleIds: ['r1'], userIds: ['h1'] }, async () => undefined, over))).toMatchObject({ code: 'AUTHORIZATION_INPUT_FANOUT_LIMIT' })
+    expect(over.statements).toEqual([])
+  })
+
+  it('a user that was not read ahead is refused with zero statements; the transaction is rolled back and planned once more', async () => {
+    const answers = [[] as string[], ['m1']]
+    const fake = makeFake()
+    let runs = 0
+    const value = await withAuthorizationInputTransaction({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => {
+      runs += 1
+      const before = fake.statements.length
+      try {
+        await tx.acquire({ admissionUserIds: ['m1'] })
+      } finally {
+        if (runs === 1) expect(fake.statements.length).toBe(before)
+      }
+      return 'done'
+    }, { transaction: fake.runner, lateUsers: { read: async () => answers.shift() ?? [], limit: 5 } })
+    expect(value).toBe('done')
+    expect(runs).toBe(2)
+    expect(fake.sqls().filter((sql) => ['BEGIN', 'ROLLBACK', 'COMMIT'].includes(sql))).toEqual(['BEGIN', 'ROLLBACK', 'BEGIN', 'COMMIT'])
+    // The first transaction declared nobody; the second declared the member and then took its admission lock.
+    expect(keysOf(fake)).toEqual(sorted(['m1']))
+    expect(fake.statements.filter(({ sql }) => sql === S.namespaceAdmission).map(({ params }) => params)).toEqual([['namespace-admission:m1']])
+  })
+
+  it('a second change of the set is reported as a stale plan: work ran twice and nothing is committed', async () => {
+    const fake = makeFake()
+    let runs = 0
+    let reads = 0
+    const error = await rejection(withAuthorizationInputTransaction({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => {
+      runs += 1
+      await tx.acquire({ admissionUserIds: [`m${runs}`] })
+    }, { transaction: fake.runner, lateUsers: { read: async () => {
+      // The plan is read twice and no more: a third read would be a plan that never gives up.
+      reads += 1
+      if (reads > 2) throw new Error('the plan was read a third time')
+      return runs === 0 ? [] : ['m1']
+    }, limit: 5 } }))
+    expect(error).toMatchObject({ code: 'AUTHORIZATION_INPUT_PLAN_STALE', status: 409, reason: 'late_users_changed' })
+    expect(reads).toBe(2)
+    expect(runs).toBe(2)
+    expect(fake.sqls()).not.toContain('COMMIT')
+    expect(fake.sqls().filter((sql) => sql === 'ROLLBACK')).toHaveLength(2)
+    expect(fake.statements.filter(({ sql }) => sql === S.namespaceAdmission)).toEqual([])
+  })
+
+  it('a refusal that work does not let through still gives the transaction up', async () => {
+    const fake = makeFake()
+    let runs = 0
+    let reads = 0
+    const error = await rejection(withAuthorizationInputTransaction({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => {
+      runs += 1
+      await tx.acquire({ admissionUserIds: ['m9'] }).catch(() => undefined)
+      await tx.query('UPDATE roles SET name = name WHERE id = $1', ['r1'])
+      return 'kept going'
+    }, { transaction: fake.runner, lateUsers: { read: async () => {
+      // Read twice and no more: a third read would be a plan that never gives up.
+      reads += 1
+      if (reads > 2) throw new Error('the plan was read a third time')
+      return []
+    }, limit: 5 } }))
+    expect(error).toMatchObject({ code: 'AUTHORIZATION_INPUT_PLAN_STALE' })
+    expect(reads).toBe(2)
+    expect(runs).toBe(2)
+    expect(fake.sqls()).not.toContain('COMMIT')
+  })
+
+  it('with the signed limit of zero a member that appears after the read is refused on the second plan, before its transaction', async () => {
+    poolRead.calls.length = 0
+    const fake = makeFake()
+    let runs = 0
+    const error = await rejection(withAuthorizationInputTransaction({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async (tx) => {
+      runs += 1
+      poolRead.members = ['m1']
+      await tx.acquire({ admissionUserIds: ['m1'] })
+    }, { transaction: fake.runner }).finally(() => { poolRead.members = [] }))
+    expect(error).toMatchObject({ code: 'AUTHORIZATION_INPUT_FANOUT_LIMIT', reason: 'late_users_over_limit' })
+    expect(runs).toBe(1)
+    expect(reads()).toHaveLength(2)
+    expect(fake.sqls().filter((sql) => ['BEGIN', 'ROLLBACK', 'COMMIT'].includes(sql))).toEqual(['BEGIN', 'ROLLBACK'])
+  })
+
+  it('a role content edit reads its users ahead only when it runs in exclusive mode: once, after the upgrade', async () => {
+    const calls: string[][] = []
+    const fake = makeFake()
+    let runs = 0
+    await withAuthorizationInputTransaction({ intent: 'EDIT_ROLE_CONTENT', roleIds: ['r1'] }, async (tx) => {
+      runs += 1
+      if (tx.world === 'shared') throw new AuthorizationInputUpgradeRequired('needs_exclusive')
+      await tx.acquire({ userIds: ['h1'] })
+    }, { transaction: fake.runner, sleep: async () => undefined, lateUsers: { read: async (roleIds) => { calls.push([...roleIds]); return ['h1'] }, limit: 1 } })
+    expect(runs).toBe(2)
+    expect(calls).toEqual([['r1']])
+    expect(keysOf(fake)).toEqual(sorted(['h1']))
+  })
+
+  it('an exclusive attempt that is not granted is retried with the same plan: the users are read once', async () => {
+    const calls: string[][] = []
+    const fake = makeFake({ tryExclusive: [false, false, true] })
+    await withAuthorizationInputTransaction({ intent: 'EDIT_ROLE_CONTENT', world: 'exclusive', roleIds: ['r1'] }, async (tx) => {
+      await tx.acquire({ userIds: ['h1'] })
+    }, { transaction: fake.runner, sleep: async () => undefined, lateUsers: { read: async (roleIds) => { calls.push([...roleIds]); return ['h1'] }, limit: 1 } })
+    expect(calls).toHaveLength(1)
+    // Every attempt declares the user again: three transactions, three keys.
+    expect(keysOf(fake)).toEqual([...sorted(['h1']), ...sorted(['h1']), ...sorted(['h1'])])
+  })
+
+  it('a limit that is not a whole number of users, and a read that fails, stop the entry before any statement', async () => {
+    for (const limit of [-1, 1.5, Number.NaN]) {
+      const fake = makeFake()
+      expect(await rejection(withAuthorizationInputTransaction({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async () => undefined, { transaction: fake.runner, lateUsers: { read: async () => [], limit } }))).toMatchObject({ code: 'AUTHORIZATION_INPUT_PLAN_INVALID', reason: 'late_user_limit_invalid' })
+      expect(fake.statements).toEqual([])
+    }
+    const failing = makeFake()
+    const failure = new Error('read failed')
+    expect(await rejection(withAuthorizationInputTransaction({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async () => undefined, { transaction: failing.runner, lateUsers: { read: async () => { throw failure } } }))).toBe(failure)
+    expect(failing.statements).toEqual([])
+    const lost = makeFake()
+    expect(await rejection(withAuthorizationInputTransaction({ intent: 'DELETE_ROLE', roleIds: ['r1'] }, async () => undefined, { transaction: lost.runner, lateUsers: { read: async () => { throw pgError('57P01') } } }))).toMatchObject({ code: 'AUTHORIZATION_INPUT_BUSY' })
+    expect(lost.statements).toEqual([])
+  })
+
+  it('a joined transaction cannot add users: neither registered caller may run a role delete or a role content edit', async () => {
+    for (const caller of Object.values(AUTHORIZATION_INPUT_TAKEOVER_CALLERS)) {
+      expect(caller.intents).not.toContain('DELETE_ROLE')
+      expect(caller.intents).not.toContain('EDIT_ROLE_CONTENT')
+    }
+    for (const intent of ['DELETE_ROLE', 'EDIT_ROLE_CONTENT'] as const) {
+      const fake = makeFake()
+      const error = await rejection(enterAuthorizationInputTransaction(fake.client, { intent, roleIds: ['r1'], caller: 'controlled_handover' }, [], async () => undefined))
+      expect(error).toMatchObject({ code: 'AUTHORIZATION_INPUT_UPGRADE_IN_TAKEOVER', reason: 'intent_outside_closure' })
+      expect(fake.statements).toEqual([])
+    }
+  })
+})
+
+describe('user declaration ahead of the world lock', () => {
+  const GATE_SQL = 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)'
+  const KEY_SQL = 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)'
+  const SHARED_KEY_SQL = GATE_SQL
+  const isBound = (sql: string) => /^SELECT setting AS previous,\s+set_config\('lock_timeout'/.test(sql)
+  const isRestore = (sql: string) => sql === "SELECT set_config('lock_timeout', $1, true)" || /set_config\(name, LEAST/.test(sql)
+  const SETTINGS: readonly string[] = ['BEGIN', AUTHORIZATION_INPUT_STATEMENTS.setTransaction, AUTHORIZATION_INPUT_STATEMENTS.readTimeouts, AUTHORIZATION_INPUT_STATEMENTS.setTimeouts]
+  const isSetting = (sql: string) => SETTINGS.includes(sql) || isBound(sql) || isRestore(sql)
+  const isDeclaration = (sql: string) => sql === GATE_SQL || sql === KEY_SQL
+  /** Targets (top-level lists) are exclusive; users named only as witnesses are shared. */
+  const expectedDeclaration = (plan: AuthorizationInputPlan) => {
+    const targets = new Set([...(plan.userIds ?? []), ...(plan.admissionUserIds ?? [])])
+    const witnesses = [...(plan.witness?.userIds ?? []), ...(plan.witness?.admissionUserIds ?? [])].filter((id) => !targets.has(id))
+    const modes = new Map<number, string>()
+    for (const id of witnesses) modes.set(deriveUserAccessLockKey(id), SHARED_KEY_SQL)
+    for (const id of targets) modes.set(deriveUserAccessLockKey(id), KEY_SQL)
+    if (modes.size === 0) return []
+    return [
+      { sql: GATE_SQL, params: [USER_BATCH_NAMESPACE, 0] },
+      ...[...modes.keys()].sort((a, b) => a - b).map((key) => ({ sql: modes.get(key)!, params: [USER_ACCESS_LOCK_NAMESPACE, key] })),
+    ]
+  }
+
+  it.each(AUTHORIZATION_INPUT_INTENTS)('%s: every planned user is declared before the first ranked lock, and nothing is declared later', async (intent) => {
+    const plan = REPRESENTATIVE_PLANS[intent]
+    const fake = makeFake()
+    await run(plan, async () => undefined, fake)
+    const locks = fake.statements.filter(({ sql }) => !isSetting(sql))
+    const expected = expectedDeclaration(plan)
+    expect(locks.slice(0, expected.length).map(({ sql, params }) => ({ sql, params }))).toEqual(expected)
+    const firstDeclaration = fake.statements.findIndex(({ sql }) => isDeclaration(sql))
+    if (expected.length > 0) {
+      // Nothing before the declaration but the settings of the transaction, the bound of the wait included.
+      expect(fake.statements.slice(0, firstDeclaration).every(({ sql }) => isSetting(sql))).toBe(true)
+      expect(isBound(fake.statements[firstDeclaration - 1].sql)).toBe(true)
+      expect(rankOf(locks[expected.length].sql)).toBe(AUTHORIZATION_INPUT_LOCK_RANKS.R0_WORLD)
+      // The timeout the declaration found is put back before the world lock is requested.
+      const world = fake.statements.findIndex(({ sql }) => rankOf(sql) === AUTHORIZATION_INPUT_LOCK_RANKS.R0_WORLD)
+      expect(isRestore(fake.statements[world - 1].sql)).toBe(true)
+    } else {
+      expect(firstDeclaration).toBe(-1)
+      expect(fake.statements.some(({ sql }) => isBound(sql))).toBe(false)
+    }
+    expect(locks.slice(expected.length).some(({ sql, params }) => sql === KEY_SQL || (sql === GATE_SQL && params?.[0] === USER_BATCH_NAMESPACE))).toBe(false)
+  })
+
+  it('the representative plans cover written users, witnesses and plans without users', () => {
+    const sizes = AUTHORIZATION_INPUT_INTENTS.map((intent) => expectedDeclaration(REPRESENTATIVE_PLANS[intent]).length)
+    expect(sizes.some((size) => size > 2)).toBe(true)
+    expect(sizes.some((size) => size === 0)).toBe(true)
+  })
+
+  it('a target is exclusive, a user named only as a witness is shared, and a user named as both is exclusive', async () => {
+    const fake = makeFake()
+    const plan = { intent: 'GRANT_ROLE' as const, roleIds: ['r1'], userIds: ['target'], admissionUserIds: ['target'], witness: { userIds: ['operator', 'target'], admissionUserIds: ['operator', 'target'] } }
+    await run(plan, async (tx) => {
+      // The row and admission locks of the two users are unchanged: both are locked for the decision.
+      expect([...tx.locked.keys()].sort()).toEqual(['operator', 'target'])
+    }, fake)
+    const keyOf = (id: string) => fake.statements.find(({ params }) => params?.[0] === USER_ACCESS_LOCK_NAMESPACE && params?.[1] === deriveUserAccessLockKey(id))?.sql
+    expect(keyOf('target')).toBe(KEY_SQL)
+    expect(keyOf('operator')).toBe(SHARED_KEY_SQL)
+    expect(fake.statements.filter(({ params }) => params?.[0] === USER_ACCESS_LOCK_NAMESPACE)).toHaveLength(2)
+  })
+
+  it('a user named only for admission is a target: its key is exclusive', async () => {
+    const fake = makeFake()
+    await run({ intent: 'REVOKE_ROLE', admissionUserIds: ['u1'], roleIds: ['r1'], witness: { userIds: ['w1'], admissionUserIds: ['w2'] } }, async () => undefined, fake)
+    const modeOf = (id: string) => fake.statements.find(({ params }) => params?.[0] === USER_ACCESS_LOCK_NAMESPACE && params?.[1] === deriveUserAccessLockKey(id))?.sql
+    expect(modeOf('u1')).toBe(KEY_SQL)
+    expect(modeOf('w1')).toBe(SHARED_KEY_SQL)
+    expect(modeOf('w2')).toBe(SHARED_KEY_SQL)
+  })
+
+  it('an operation with a deadline bounds its declaration by what is left of it; without one the default bound is used and the timeout found is restored', async () => {
+    const plan = REPRESENTATIVE_PLANS.AUTHORIZATION_OPERATION
+    const around = (fake: ReturnType<typeof makeFake>) => fake.statements.filter(({ sql }) => isBound(sql) || isRestore(sql)).map(({ sql, params }) => ({ sql, params }))
+
+    const timed = makeFake()
+    await withAuthorizationInputTransaction(plan, async () => undefined, { transaction: timed.runner, deadlineAt: Date.now() + 300 })
+    const [bound, after] = around(timed)
+    expect(isBound(bound.sql)).toBe(true)
+    expect((bound.params as number[])[0]).toBeGreaterThan(0)
+    expect((bound.params as number[])[0]).toBeLessThanOrEqual(300)
+    // What is left then bounds the later waits and statements of the transaction: nothing is restored.
+    expect(after.sql).toMatch(/set_config\(name, LEAST/)
+    expect((after.params as number[])[0]).toBeGreaterThan(0)
+    expect((after.params as number[])[0]).toBeLessThanOrEqual(300)
+    expect(around(timed)).toHaveLength(2)
+
+    const untimed = makeFake()
+    await withAuthorizationInputTransaction(plan, async () => undefined, { transaction: untimed.runner })
+    expect(around(untimed)).toEqual([
+      { sql: expect.stringMatching(/^SELECT setting AS previous,\s+set_config\('lock_timeout'/), params: [5000] },
+      { sql: "SELECT set_config('lock_timeout', $1, true)", params: [expect.any(String)] },
+    ])
+  })
+
+  it('a witness-only plan declares nothing exclusive', async () => {
+    const fake = makeFake()
+    await run({ intent: 'CONSUME_CLASS_DECISION', witness: { userIds: ['u1'], admissionUserIds: ['u1'] } }, async () => undefined, fake)
+    expect(fake.statements.filter(({ sql }) => sql === KEY_SQL)).toEqual([])
+    expect(fake.statements.filter(({ sql, params }) => sql === SHARED_KEY_SQL && params?.[0] === USER_ACCESS_LOCK_NAMESPACE)).toHaveLength(1)
+  })
+
+  it('a refused declaration is a retryable busy answer and no ranked lock is requested', async () => {
+    const fake = makeFake({ failAt: { match: 'pg_advisory_xact_lock($1::int4', error: Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }) } })
+    const error = await rejection(run({ intent: 'GRANT_DIRECT', userIds: ['u1'] }, async () => undefined, fake))
+    expect(error).toBeInstanceOf(AuthorizationInputBusyError)
+    expect(fake.statements.map(({ sql }) => rankOf(sql)).filter((rank) => rank !== null)).toEqual([])
+    expect(fake.sqls()).toContain('ROLLBACK')
+  })
+
+  it('a joined transaction is not declared here, whatever users its plan names: its owner declares at its own entry', async () => {
+    let entered = 0
+    for (const [caller, { intents, prefixes }] of Object.entries(AUTHORIZATION_INPUT_TAKEOVER_CALLERS)) {
+      for (const intent of intents) {
+        for (const users of [{}, { userIds: ['u1'] }, { admissionUserIds: ['u1'] }]) {
+          const fake = makeFake()
+          const outcome = await enterAuthorizationInputTransaction(fake.client, { intent, caller: caller as never, ...users }, [...prefixes], async () => 'entered').catch(() => 'refused')
+          if (outcome === 'entered') entered += 1
+          expect(fake.sqls().some(isDeclaration)).toBe(false)
+          expect(fake.sqls().some(isBound)).toBe(false)
+        }
+      }
+    }
+    expect(entered).toBeGreaterThanOrEqual(2)
+  })
+})
+
+describe('exclusive world lock: one request per transaction, waiting outside', () => {
+  const GATE_SQL = 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)'
+  const KEY_SQL = 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)'
+  const TRY = AUTHORIZATION_INPUT_STATEMENTS.worldExclusiveTry
+
+  it('an attempt that is not granted is rolled back whole; the wait happens between transactions, holding nothing', async () => {
+    const fake = makeFake({ tryExclusive: [false, false, true] })
+    const during: string[][] = []
+    await withAuthorizationInputTransaction({ intent: 'EDIT_ROLE_CONTENT', world: 'exclusive', roleIds: ['r1'], userIds: ['u1'] }, async () => 1, {
+      transaction: fake.runner,
+      exclusive: { attempts: 3 },
+      // What the fake has recorded since the last BEGIN when the wait starts: the transaction must already be closed.
+      sleep: async () => { during.push(fake.sqls().slice(fake.sqls().lastIndexOf('BEGIN'))) },
+      random: () => 0,
+    })
+    const outline = fake.sqls().filter((sql) => ['BEGIN', 'COMMIT', 'ROLLBACK', GATE_SQL, KEY_SQL, TRY].includes(sql))
+    expect(outline).toEqual([
+      'BEGIN', GATE_SQL, KEY_SQL, TRY, 'ROLLBACK',
+      'BEGIN', GATE_SQL, KEY_SQL, TRY, 'ROLLBACK',
+      'BEGIN', GATE_SQL, KEY_SQL, TRY, 'COMMIT',
+    ])
+    expect(during).toHaveLength(2)
+    for (const sinceBegin of during) {
+      expect(sinceBegin).toContain('ROLLBACK')
+      expect(sinceBegin[sinceBegin.length - 1]).toBe('release')
+    }
+    // Each transaction asks once: there is never a second request inside one transaction.
+    for (const chunk of fake.sqls().join('\u0000').split('BEGIN').slice(1)) expect(chunk.split(TRY).length - 1).toBe(1)
+  })
+
+  it('after an attempt that is not granted nothing ranked is requested in that transaction and the work does not run', async () => {
+    const fake = makeFake({ tryExclusive: [false, true] })
+    let worked = 0
+    await withAuthorizationInputTransaction({ intent: 'MAINTENANCE' }, async () => { worked += 1 }, { transaction: fake.runner, maintenance: { attempts: 2 }, sleep: async () => undefined })
+    expect(worked).toBe(1)
+    const first = fake.sqls().slice(0, fake.sqls().indexOf('ROLLBACK'))
+    expect(first.filter((sql) => rankOf(sql) !== null)).toEqual([TRY])
+  })
+
+  it('a budget that runs out answers busy; the count of concurrent attempts is given back', async () => {
+    const exhausted = makeFake({ tryExclusive: [false, false] })
+    const error = await rejection(withAuthorizationInputTransaction({ intent: 'MAINTENANCE' }, async () => 1, { transaction: exhausted.runner, maintenance: { attempts: 2 }, sleep: async () => undefined }))
+    expect(error).toMatchObject({ code: 'AUTHORIZATION_INPUT_BUSY', busyReason: 'exclusive_exhausted' })
+    expect(exhausted.sqls().filter((sql) => sql === 'ROLLBACK')).toHaveLength(2)
+    for (let i = 0; i < AUTHORIZATION_INPUT_MAX_CONCURRENT_EXCLUSIVE + 1; i += 1) {
+      const next = makeFake({ tryExclusive: [true] })
+      await expect(withAuthorizationInputTransaction({ intent: 'MAINTENANCE' }, async () => 'done', { transaction: next.runner })).resolves.toBe('done')
+    }
+  })
+
+  it('the holder of the lock does not count against the attempts contending for it', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const holder = makeFake({ tryExclusive: [true] })
+    const holding = withAuthorizationInputTransaction({ intent: 'MAINTENANCE' }, async () => { await held }, { transaction: holder.runner })
+    await new Promise((resolve) => setImmediate(resolve))
+    // While one transaction holds the lock, the full number of contenders may still try.
+    const contenders = Array.from({ length: AUTHORIZATION_INPUT_MAX_CONCURRENT_EXCLUSIVE }, () => makeFake({ tryExclusive: [true] }))
+    await Promise.all(contenders.map((fake) => withAuthorizationInputTransaction({ intent: 'MAINTENANCE' }, async () => 1, { transaction: fake.runner })))
+    release()
+    await holding
+  })
+})
+
+describe('write targets of a plan', () => {
+  it('a target and a user created in the transaction may be written; a witness may not, before any statement', async () => {
+    const fake = makeFake()
+    await run({ intent: 'GRANT_ROLE', roleIds: ['r1'], userIds: ['target'], admissionUserIds: ['target'], witness: { userIds: ['operator', 'target'], admissionUserIds: ['operator', 'target'] } }, async (tx) => {
+      const before = fake.statements.length
+      expect(() => tx.requireWriteTargets(['target'])).not.toThrow()
+      expect(() => tx.requireWriteTargets([])).not.toThrow()
+      for (const ids of [['operator'], ['target', 'operator'], ['stranger']]) {
+        expect(() => tx.requireWriteTargets(ids)).toThrow(expect.objectContaining({ code: 'AUTHORIZATION_INPUT_PLAN_INVALID', reason: 'user_not_a_write_target' }))
+      }
+      expect(fake.statements.length).toBe(before)
+    }, fake)
+  })
+
+  it('a user named only for admission is a write target; a witness-only plan has none', async () => {
+    await run({ intent: 'SET_ADMISSION', admissionUserIds: ['u1'] }, async (tx) => { expect(() => tx.requireWriteTargets(['u1'])).not.toThrow() }, makeFake())
+    await run({ intent: 'CONSUME_CLASS_DECISION', witness: { userIds: ['u1'], admissionUserIds: ['u1'] } }, async (tx) => { expect(() => tx.requireWriteTargets(['u1'])).toThrow() }, makeFake())
+  })
+
+  it('a user created by a birth is a write target of that transaction', async () => {
+    await run({ intent: 'BIRTH' }, async (tx) => {
+      const born = await tx.insertUserForBirth({ id: 'new-user', email: 'new@example.com' })
+      expect(() => tx.requireWriteTargets([born.id])).not.toThrow()
+      expect(() => tx.requireWriteTargets(['someone-else'])).toThrow()
+    }, makeFake())
   })
 })
