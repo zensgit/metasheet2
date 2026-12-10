@@ -120,12 +120,9 @@ export const COMMENT_REQUIRED_UNKNOWN_SELECT_VALUE = '__unknown__'
 /** Honest label for that read-only option — never the raw persisted string. */
 export const COMMENT_REQUIRED_UNKNOWN_LABEL = '无法识别的设置（只读，保存不会改动它）'
 
-/** Shown beside the select while 同意和驳回都必填 is chosen. The approval-center quick approve and
- *  batch approve send no comment, so at such a node they are refused row by row with the server's
- *  message; the detail page asks for the comment before submitting. Stated so an administrator is
- *  not surprised by those refusals. */
+/** Explains where to enter an opinion when approval requires one. */
 export const COMMENT_REQUIRED_ALWAYS_HINT =
-  '选择「同意和驳回都必填」后，审批中心的快捷同意和批量同意不带意见，会被拒绝；审批人需在审批详情中填写意见后同意。'
+  '选择「同意和驳回都必填」后，审批中心的快捷同意和批量同意不附带意见，提交会失败。请在审批详情中填写意见后再同意。'
 
 export function isNodeCommentRequired(value: unknown): value is NodeCommentRequired {
   return (NODE_COMMENT_REQUIRED_VALUES as readonly unknown[]).includes(value)

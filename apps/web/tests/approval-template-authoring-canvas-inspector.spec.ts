@@ -2825,7 +2825,7 @@ describe('Lock-0 P1-A — registry-driven tab membership + roster (direct mount)
     await nextTick()
     expect(edit.nodeOperationPolicy).toEqual({ commentRequired: 'always' })
     expect(section.querySelector('[data-testid="approval-node-comment-required-always-hint"]')!.textContent)
-      .toContain('批量同意')
+      .toContain('批量同意不附带意见，提交会失败')
 
     pickCommentRequired(section, 'reject_only')
     await nextTick()

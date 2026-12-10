@@ -488,10 +488,9 @@ describe('Lock-5 §1.3 — applyCommentRequiredChoice: default removes the key, 
     expect(applyCommentRequiredChoice(policy, 'reject_only')).toBe(policy)
   })
 
-  it('the 同意和驳回都必填 hint names the approval-center paths that send no comment', () => {
-    expect(COMMENT_REQUIRED_ALWAYS_HINT).toContain('快捷同意')
-    expect(COMMENT_REQUIRED_ALWAYS_HINT).toContain('批量同意')
-    expect(COMMENT_REQUIRED_ALWAYS_HINT).toContain('审批详情')
+  it('the 同意和驳回都必填 hint explains why quick and batch approval submissions fail and where to enter an opinion', () => {
+    expect(COMMENT_REQUIRED_ALWAYS_HINT).toContain('快捷同意和批量同意不附带意见，提交会失败')
+    expect(COMMENT_REQUIRED_ALWAYS_HINT).toContain('请在审批详情中填写意见后再同意')
   })
 })
 
