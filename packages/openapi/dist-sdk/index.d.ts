@@ -48,6 +48,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/directory/integrations/{integrationId}/runs/{runId}/ownership-conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect same-organization ownership conflicts from the latest completed sync */
+        get: operations["listDirectoryAccountOwnerConflicts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/directory/integrations/{integrationId}/runs/{runId}/ownership-conflicts/{accountId}/retain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm that one directory member stays on its existing connection
+         * @description Repeating the same current decision is safe. Later syncs skip this identity on the requesting connection.
+         */
+        post: operations["retainDirectoryAccountOwner"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/plugins": {
         parameters: {
             query?: never;
@@ -12010,6 +12047,104 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/project-delete/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check the current tenant's project cleanup permission */
+        get: operations["getStockPreparationProjectDeleteAccess"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/delete/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview local cleanup of one project and issue a five-minute verification code
+         * @description Requires a verified tenant on the authenticated principal, active membership in that tenant, and live platform administrator authority. The preview includes both trial and production rows.
+         */
+        post: operations["previewStockPreparationProjectDelete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/delete/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm permanent cleanup of all stock-preparation data for one project
+         * @description Rechecks the verified tenant, membership and live administrator authority before applying the one-time challenge.
+         */
+        post: operations["confirmStockPreparationProjectDelete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/delete/receipt/{challengeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the original counts for a committed project cleanup */
+        get: operations["readStockPreparationProjectDeleteReceipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/shared-recreation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check whether a deleted shared-table project can be recreated
+         * @description Requires pull permission in the authenticated tenant. A deleted result identifies the specific deletion the operator can confirm.
+         */
+        get: operations["getStockPreparationSharedProjectRecreation"];
+        put?: never;
+        /**
+         * Recreate the shared-table project for a confirmed deletion
+         * @description Requires pull permission in the authenticated tenant. Repeating the same confirmation is idempotent. A subsequent deletion requires a new confirmation. The operator can preview a fresh pull after recreation.
+         */
+        post: operations["recreateStockPreparationSharedProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/stock-preparation/snapshot-batches": {
         parameters: {
             query?: never;
@@ -14773,6 +14908,50 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/org-profiles/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the enterprise names of the caller's own organizations
+         * @description Any signed-in user. Takes no parameter: any query key is answered 400 ORG_PROFILE_UNKNOWN_PARAMETERS. One item per active membership of the caller (the same set as /api/auth/session-orgs), in organization id order; an organization without a profile has a null name and short name. `currentOrgId` is the organization of the verified session token, and only when the caller is still an active member of it; no header, query or body can set it. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
+         */
+        get: operations["listMyOrgProfiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/org-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show the enterprise profile of the session organization
+         * @description Platform administrators only. The organization is the one of the verified session token and nothing else; a session without one is answered 409 SESSION_ORG_REQUIRED (there is no default organization), and a session organization the caller is no longer an active member of is answered 403 SESSION_ORG_NOT_MEMBER. Takes no parameter. `version` is 0 while the organization has no profile. `suggestedName` is the enterprise name stored in this same organization's active DingTalk directory integration, offered only when those integrations agree on one name and it passes the name rule; it is a suggestion and is never stored by this call. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
+         */
+        get: operations["getAdminOrgProfile"];
+        /**
+         * Set the enterprise profile of the session organization
+         * @description Platform administrators only. The organization is the one of the verified session token and nothing else; the body may not name one. Answers are given in this order: administrator check, query (any key is 400 ORG_PROFILE_UNKNOWN_PARAMETERS), body (a key other than name, shortName and expectedVersion is 400 ORG_PROFILE_UNKNOWN_FIELDS; a missing or invalid value is 400 ORG_PROFILE_INVALID), session organization (409 SESSION_ORG_REQUIRED), and then, inside one transaction that holds the rows it reads until it commits, the caller's active account and active membership of that organization (403 SESSION_ORG_NOT_MEMBER) and the version (409 ORG_PROFILE_VERSION_CONFLICT). Texts are trimmed and NFC-normalized; line breaks, other control characters, direction controls, zero-width or other invisible characters and characters that show as blank (such as the Braille blank and the Hangul fillers) are refused, not removed. A text must also contain a letter or a number, may not begin with a combining mark or carry more than two nonspacing or enclosing marks in a row, and may not mix Latin, Greek and Cyrillic letters (any one of the three beside Han, Kana or Hangul is accepted). Letters of right-to-left scripts are accepted; a client shows a name isolated from its surroundings (for example in a bdi element or with dir="auto"). `expectedVersion` is the version the caller last read, 0 while there is no profile. A request that changes nothing answers 200 without advancing the version. Every change advances the version by one and is recorded with the administrator and the names of the changed fields, never their values; that record is written after the change is committed, and a change whose record cannot be written is still saved and answered 200. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
+         */
+        put: operations["putAdminOrgProfile"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -19574,6 +19753,58 @@ export interface components {
                 };
             };
         };
+        OrgProfileMineItem: {
+            orgId: string;
+            /** @description Null while the organization has no profile */
+            name: string | null;
+            shortName: string | null;
+        };
+        OrgProfileMine: {
+            /** @description The organization of the verified session token while the caller is an active member of it; otherwise null */
+            currentOrgId: string | null;
+            items: components["schemas"]["OrgProfileMineItem"][];
+        };
+        AdminOrgProfile: {
+            /** @description The session organization */
+            orgId: string;
+            name: string | null;
+            shortName: string | null;
+            /** @description Zero while the organization has no profile */
+            version: number;
+            /** @description The enterprise name of this organization's active DingTalk directory integration, when there is exactly one valid one */
+            suggestedName: string | null;
+        };
+        AdminOrgProfileWrite: {
+            /** @description 1 to 60 characters (code points) after trimming and NFC */
+            name: string;
+            /** @description 1 to 12 characters (code points) after trimming and NFC */
+            shortName: string | null;
+            /** @description The version the caller last read; zero while there is no profile */
+            expectedVersion: number;
+        };
+        AdminOrgProfileSaved: {
+            orgId: string;
+            name: string;
+            shortName: string | null;
+            version: number;
+        };
+        /** @description Values-free rejection of a profile request; fixed codes and tokens only. */
+        AdminOrgProfileInvalid: {
+            /** @enum {boolean} */
+            ok: false;
+            error: {
+                /** @enum {string} */
+                code: "ORG_PROFILE_UNKNOWN_PARAMETERS" | "ORG_PROFILE_UNKNOWN_FIELDS" | "ORG_PROFILE_INVALID";
+                message: string;
+                /** @description Present for ORG_PROFILE_INVALID only */
+                details?: {
+                    /** @enum {string} */
+                    field: "body" | "name" | "shortName" | "expectedVersion";
+                    /** @enum {string} */
+                    reason: "not_object" | "required" | "not_string" | "invalid_unicode" | "newline" | "control_character" | "bidi_control" | "zero_width" | "blank_character" | "empty" | "too_long" | "combining_marks" | "no_letter_or_number" | "mixed_script" | "not_version";
+                };
+            };
+        };
         /** @description Values-free error body of the user notification routes. Details are field names, a fixed reason code or a revision number; never an identifier, a digest or provider text. */
         NotificationError: {
             error: {
@@ -20126,15 +20357,34 @@ export interface components {
             frozen: boolean;
         };
         AttendanceRecord: {
+            /** @description Approved punch requests for this employee and work date in the records and calendar views. Requested times are historical and may differ from the current effective punches. */
+            approvedPunchCorrections?: {
+                /** Format: uuid */
+                requestId: string;
+                /** @enum {string} */
+                requestType: "missed_check_in" | "missed_check_out" | "time_correction";
+                /** Format: date-time */
+                requestedInAt: string | null;
+                /** Format: date-time */
+                requestedOutAt: string | null;
+            }[];
+            /**
+             * Format: uuid
+             * @description ID of the most recent administrator result edit for this record, when available in the records and calendar views.
+             */
+            latestManualResultEditId?: string | null;
             attendanceTimeContext?: components["schemas"]["AttendanceStoredTimeContext"];
             /** @enum {string} */
             timezone_source?: "system_default" | "trip" | "employee_override" | "calculation_group" | "legacy_record";
-            id?: string;
+            /** @description Report row for approved overtime carried into a date without an attendance record. */
+            overtime_only?: boolean;
+            /** @description Null for an overtime-only report row. */
+            id?: string | null;
             user_id?: string;
             org_id?: string;
             /** Format: date */
             work_date?: string;
-            timezone?: string;
+            timezone?: string | null;
             /** Format: date-time */
             first_in_at?: string | null;
             /** Format: date-time */
@@ -20143,7 +20393,7 @@ export interface components {
             late_minutes?: number;
             early_leave_minutes?: number;
             status?: string;
-            is_workday?: boolean;
+            is_workday?: boolean | null;
             meta?: Record<string, never>;
             /** Format: date-time */
             created_at?: string;
@@ -24103,6 +24353,113 @@ export interface operations {
             };
         };
     };
+    listDirectoryAccountOwnerConflicts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integrationId: string;
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current review items. Superseded or inaccessible runs have no items. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            items: {
+                                /** Format: uuid */
+                                accountId: string;
+                                displayName: string;
+                                /** Format: uuid */
+                                sourceIntegrationId: string;
+                                sourceIntegrationName: string;
+                                retained: boolean;
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description A path identifier is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The review could not be read */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    retainDirectoryAccountOwner: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integrationId: string;
+                runId: string;
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The decision is recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** @enum {boolean} */
+                            retained: true;
+                        };
+                    };
+                };
+            };
+            /** @description A path identifier is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The current run has no matching reviewable ownership conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The decision could not be saved */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listApprovals: {
         parameters: {
             query?: {
@@ -27748,6 +28105,400 @@ export interface operations {
             503: components["responses"]["ElearningError"];
         };
     };
+    getStockPreparationProjectDeleteAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether the current administrator may request a cleanup preview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            mayDelete: boolean;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Cleanup authority is busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tenant membership verification unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cleanup authority unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    previewStockPreparationProjectDelete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Project impact and one-time challenge */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            tables: {
+                                sheetId: string;
+                                name: string;
+                                /** @enum {string} */
+                                kind: "dedicated" | "shared";
+                                rowCount: number;
+                            }[];
+                            counts: {
+                                [key: string]: number;
+                            };
+                            /** Format: uuid */
+                            challengeId: string;
+                            verificationCode: string;
+                            /** Format: date-time */
+                            expiresAt: string;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Feature disabled or project absent */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Concurrent work or ambiguous ownership */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cleanup authority unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    confirmStockPreparationProjectDelete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    challengeId: string;
+                    code: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Committed cleanup and audit reference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            counts: {
+                                [key: string]: number;
+                            };
+                            auditId: string;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Feature disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid or expired verification */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cleanup authority unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readStockPreparationProjectDeleteReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+                challengeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Committed cleanup and audit reference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            counts: {
+                                [key: string]: number;
+                            };
+                            auditId: string;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No receipt for this administrator and operation */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cleanup authority is busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cleanup authority unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getStockPreparationSharedProjectRecreation: {
+        parameters: {
+            query?: {
+                /** @description When supplied, must match the authenticated tenant. */
+                tenantId?: string;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current state for this project number */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            /** @enum {string} */
+                            status: "ready" | "deleted";
+                            /** Format: uuid */
+                            deletionId: string | null;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The deployment uses per-project sheets or the project is busy */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid project or request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tenant membership verification unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project state unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    recreateStockPreparationSharedProject: {
+        parameters: {
+            query?: {
+                /** @description When supplied, must match the authenticated tenant. */
+                tenantId?: string;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    deletionId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The shared-table project is ready for a new pull */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            tenantId: string;
+                            projectNo: string;
+                            /** @enum {string} */
+                            status: "ready";
+                            /** Format: uuid */
+                            deletionId: string;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Stale deletion */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid project or deletion reference */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tenant membership verification unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project recreation unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listMyNotificationEndpoints: {
         parameters: {
             query?: never;
@@ -28131,6 +28882,172 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NotificationError"];
+                };
+            };
+        };
+    };
+    listMyOrgProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's organizations with their enterprise names */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: components["schemas"]["OrgProfileMine"];
+                    };
+                };
+            };
+            /** @description A query parameter was sent (ORG_PROFILE_UNKNOWN_PARAMETERS) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Fixed-sentence failure (ORG_PROFILE_UNAVAILABLE) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getAdminOrgProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The session organization's profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: components["schemas"]["AdminOrgProfile"];
+                    };
+                };
+            };
+            /** @description A query parameter was sent (ORG_PROFILE_UNKNOWN_PARAMETERS) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Not a platform administrator (FORBIDDEN), or the account or its membership of the session organization is not active (SESSION_ORG_NOT_MEMBER) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The session has no organization (SESSION_ORG_REQUIRED) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Fixed-sentence failure (ORG_PROFILE_UNAVAILABLE) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    putAdminOrgProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminOrgProfileWrite"];
+            };
+        };
+        responses: {
+            /** @description The profile after the request, also when the request changed nothing */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: components["schemas"]["AdminOrgProfileSaved"];
+                    };
+                };
+            };
+            /** @description A query parameter was sent (ORG_PROFILE_UNKNOWN_PARAMETERS), the body has a field this endpoint does not accept (ORG_PROFILE_UNKNOWN_FIELDS), or a value is missing or invalid (ORG_PROFILE_INVALID, with fixed field and reason tokens). These three answers never repeat the submitted text. A body that is not valid JSON is answered by the global parser in the platform error shape, and its message quotes a fragment of the body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrgProfileInvalid"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Not a platform administrator (FORBIDDEN), or the account or its membership of the session organization is not active (SESSION_ORG_NOT_MEMBER). Nothing was written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The session has no organization (SESSION_ORG_REQUIRED), or the stored version is not the expected one (ORG_PROFILE_VERSION_CONFLICT). Nothing was written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Fixed-sentence failure (ORG_PROFILE_UNAVAILABLE). Usually nothing was written. When the failure comes while the commit is being acknowledged, the change may have been saved: read the profile again before retrying. If it was saved, a retry that carries the old expectedVersion is answered 409 (ORG_PROFILE_VERSION_CONFLICT). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };

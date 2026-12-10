@@ -28,8 +28,10 @@ import { buildRouteGuardContext, buildRouteGuardInput, resolveRouteGuardDecision
 import { ROUTE_PATHS } from './router/types'
 import { resolveRouteDocumentTitle } from './router/routeTitles'
 import { useFeatureFlags } from './stores/featureFlags'
+import { resolvePreferredLocale } from './utils/localePreference'
 import { normalizePostLoginRedirect, normalizePreLoginRedirect, shouldSkipPreLoginRedirectQuery } from './utils/authRedirect'
 import { apiFetch } from './utils/api'
+import { installShellRecentRecorder } from './utils/shellRecentOpens'
 
 /**
  * Once per page session, right after the first authenticated session bootstrap succeeds (login
@@ -82,11 +84,7 @@ router.beforeEach(async (to, _from, next) => {
   const isForcePasswordChangeRoute = to.path === ROUTE_PATHS.FORCE_PASSWORD_CHANGE
   const requiresAuth = to.meta?.requiresAuth !== false
   const flags = useFeatureFlags()
-  const localeRaw =
-    typeof window !== 'undefined'
-      ? window.localStorage.getItem('metasheet_locale') || window.navigator?.language || ''
-      : ''
-  const isZh = /^zh/i.test(localeRaw)
+  const isZh = resolvePreferredLocale() === 'zh-CN'
   document.title = resolveRouteDocumentTitle(to.meta, isZh)
 
   if (isLoginRoute) {
@@ -185,6 +183,17 @@ router.beforeEach(async (to, _from, next) => {
   }
 
   next()
+})
+
+// 最近 / Recent (2026-12-05): every successful navigation to an app, a plugin page of 更多, PLM or
+// 数据工厂 is recorded for the signed-in person (ids only, per user; utils/shellRecentOpens.ts holds
+// the route allowlist). The router is the one place every way in passes through — the 更多 menu,
+// 我的应用, the catalog, a bookmark, a reload. Not in the two focused modes: their bars have no
+// 最近 menu, and PLM is an always-visible entry of the PLM-focused bar. Bases are recorded by the
+// multitable workbench instead, once it knows which base a sheet link opened.
+installShellRecentRecorder(router, () => {
+  const flags = useFeatureFlags()
+  return !flags.isAttendanceFocused() && !flags.isPlmWorkbenchFocused()
 })
 
 async function bootstrap(): Promise<void> {

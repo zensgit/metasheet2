@@ -5,15 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
 import { compileStyle, parse } from 'vue/compiler-sfc'
 import { ElMessageBox } from 'element-plus'
+import DirectoryConnectionDisablePanel from '../src/components/directory/DirectoryConnectionDisablePanel.vue'
 import DirectoryManagementView from '../src/views/DirectoryManagementView.vue'
 import DirectoryOperationResults from '../src/components/directory/DirectoryOperationResults.vue'
-import { directoryManagementKey, type useDirectoryManagement } from '../src/components/directory/useDirectoryManagement'
+import { directoryManagementKey, useDirectoryManagement } from '../src/components/directory/useDirectoryManagement'
 import AttendanceDingTalkMicroappHelpView from '../src/views/AttendanceDingTalkMicroappHelpView.vue'
 
 const directoryStyleSources = import.meta.glob<string>([
   '../src/views/DirectoryManagementView.vue',
   '../src/components/directory/Directory*.vue',
   '!../src/components/directory/DirectoryDeprovisionEvidencePanel.vue',
+  '!../src/components/directory/DirectoryConnectionDisablePanel.vue',
   '!../src/components/directory/DirectoryIntegrationIdentityPanel.vue',
   '!../src/components/directory/DirectoryOptionPicker.vue',
 ], { eager: true, query: '?raw', import: 'default' })
@@ -449,6 +451,628 @@ function mockBatchReload(responses: {
 }
 
 describe('DirectoryManagementView', () => {
+  describe('department mirror read evidence', () => {
+    const row = {
+      id: 'row-scope', integrationId: 'dir-1', provider: 'dingtalk', externalDepartmentId: 'scope-a',
+      parentExternalDepartmentId: null, name: 'Scope A', fullPath: 'Scope A', orderIndex: 1,
+      isActive: true, lastSeenAt: '2026-05-13T00:00:00Z', updatedAt: '2026-05-13T00:00:00Z',
+      accountCount: 1, linkedAccountCount: 1, childCount: 0,
+    }
+    const list = (items: unknown[]) => ({ ok: true, data: { items, total: items.length } })
+    const url = '/api/admin/directory/integrations/dir-1/departments'
+
+    async function mountScopedDraft(scope = 'scope-a') {
+      mockInitialLoad([], [])
+      app = createApp(DirectoryManagementView)
+      registerRouterLink(app)
+      app.mount(container!)
+      await flushUi()
+      const draft = container!.querySelector<HTMLInputElement>('[placeholder^="填写部门 ID"]')!
+      draft.value = scope
+      draft.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      const mirror = Array.from(container!.querySelectorAll<HTMLElement>('.directory-admin__section'))
+        .find((section) => section.querySelector('h3')?.textContent === '组织架构镜像')!
+      const picker = container!.querySelector<HTMLElement>('[data-testid="directory-admission-department-picker"]')!
+      return { draft, mirror, picker }
+    }
+
+    function expectUnavailable(mirror: HTMLElement) {
+      expect.soft(Array.from(mirror.querySelectorAll(':scope > .directory-admin__chips > span'), (chip) => chip.textContent?.trim())).toEqual([])
+      expect.soft(mirror.querySelector('.directory-admin__reference-issues')?.textContent?.trim()).toBeUndefined()
+      expect.soft(mirror.querySelector(':scope > .directory-admin__empty')?.textContent ?? '').not.toMatch(/暂无已同步部门|请先执行手动同步/)
+    }
+
+    it.each([
+      ['HTTP 503', list([row]), 503],
+      ['negative success flag', { ...list([row]), ok: false }, 200],
+      ['absent success flag', { data: list([row]).data }, 200],
+      ['absent data', { ok: true }, 200],
+      ['absent items', { ok: true, data: { total: 0 } }, 200],
+      ['non-array items', { ok: true, data: { items: {}, total: 0 } }, 200],
+      ['absent total', { ok: true, data: { items: [row] } }, 200],
+      ['incomplete total', { ok: true, data: { items: [row], total: 2 } }, 200],
+      ['numeric external ID', list([{ ...row, externalDepartmentId: 2 }]), 200],
+      ['blank external ID', list([{ ...row, externalDepartmentId: ' ' }]), 200],
+      ['duplicate external ID', list([row, { ...row, id: 'other-row' }]), 200],
+      ['absent active state', list([{ ...row, isActive: undefined }]), 200],
+    ] as const)('does not diagnose scope from %s', async (_label, payload, status) => {
+      const { mirror, draft, picker } = await mountScopedDraft()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(payload, status))
+      clickButton(mirror, '加载组织架构')
+      await flushUi()
+      expectUnavailable(mirror)
+      expect(mirror.querySelector('.directory-admin__status--error')?.textContent?.trim()).toBeTruthy()
+      expect(picker.querySelector('.directory-picker__chip-label')?.textContent).toBe('scope-a')
+      expect(draft.value).toBe('scope-a')
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url]])
+    })
+
+    it('keeps a draft diff factual without mirror evidence', async () => {
+      const { mirror } = await mountScopedDraft()
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false }, 503))
+      clickButton(mirror, '加载组织架构')
+      await flushUi()
+      clickButton(mirror, '复制草稿变更报告')
+      await flushUi()
+      expect(writeText.mock.calls[0][0].split('\n').slice(-2)).toEqual(['added:', '- scope-a'])
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url]])
+    })
+
+    it('rejects a padded external ID rather than diagnosing or rewriting scope 1', async () => {
+      const { mirror, draft } = await mountScopedDraft('1')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(list([{ ...row, externalDepartmentId: '1' }])))
+      clickButton(mirror, '加载组织架构')
+      await flushUi()
+      expect(mirror.querySelector('.directory-admin__reference-issues--ok')).not.toBeNull()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(list([{ ...row, externalDepartmentId: ' 1 ' }])))
+      clickButton(mirror, '刷新组织架构')
+      await flushUi()
+      expectUnavailable(mirror)
+      expect(mirror.querySelector('.directory-admin__status--error')?.textContent?.trim()).toBeTruthy()
+      expect(draft.value).toBe('1')
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url], [url]])
+    })
+
+    it.each(['empty', 'non-empty'])('cannot clean a formerly missing scope while a forced mirror refresh is pending: %s cache', async (cache) => {
+      const { mirror, draft, picker } = await mountScopedDraft()
+      const cached = { ...row, id: 'row-cache', externalDepartmentId: 'cache', name: 'Cache', fullPath: 'Cache' }
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(list(cache === 'empty' ? [] : [cached])))
+      picker.querySelector<HTMLButtonElement>('.directory-picker__toggle')!.click()
+      await flushUi()
+      expect(findButtonByLabel(mirror, '清理全部异常引用')).toBeTruthy()
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+      let finish!: (value: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      clickButton(mirror, '刷新组织架构')
+      await flushUi()
+      expect(picker.querySelector('.directory-picker__option')?.getAttribute('data-value')).toBe(cache === 'empty' ? undefined : 'cache')
+      expect(!!container!.querySelector('[data-testid="directory-root-department-select"]')).toBe(cache !== 'empty')
+      expect(mirror.querySelector(':scope > .directory-admin__empty')?.textContent).toContain('加载中')
+      expect.soft(mirror.querySelector('.directory-admin__reference-issues')?.textContent?.trim()).toBeUndefined()
+      expect.soft(mirror.querySelector(':scope > .directory-admin__chips')?.textContent).not.toContain('异常引用')
+      clickButton(mirror, '复制草稿变更报告')
+      await flushUi()
+      expect.soft(writeText.mock.calls[0][0].split('\n').at(-1)).toBe('- scope-a')
+      findButtonByLabel(mirror, '清理全部异常引用')?.click()
+      await flushUi()
+      expect.soft(draft.value).toBe('scope-a')
+      expect(draft.disabled || draft.readOnly).toBe(false)
+      draft.value += '\ncache'
+      draft.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      finish(createJsonResponse(list([cached, row])))
+      await flushUi()
+      expect.soft(draft.value.trim().split('\n')).toEqual(['scope-a', 'cache'])
+      expect(mirror.querySelector('.directory-admin__reference-issues--ok')).not.toBeNull()
+      expect(findButtonByLabel(mirror, '清理全部异常引用')).toBeUndefined()
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url], [url]])
+    })
+
+    it('blocks visible-scope bulk writes while a filtered inactive department is being refreshed', async () => {
+      const { mirror, draft } = await mountScopedDraft()
+      const openTab = async (tab: string) => {
+        const button = container!.querySelector<HTMLButtonElement>(`#directory-tab-${tab}`)!
+        button.click()
+        await flushUi()
+        expect(button.getAttribute('aria-selected')).toBe('true')
+      }
+      await openTab('organization')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(list([{ ...row, isActive: false }])))
+      findButtonByLabel(mirror, '加载组织架构')!.click()
+      await flushUi()
+      findButtonByLabel(mirror, '只看停用部门')!.click()
+      await flushUi()
+      const writes = () => Array.from(mirror.querySelectorAll<HTMLButtonElement>('.directory-admin__visible-department-actions button'))
+        .filter((button) => /批量加入当前可见|移除当前可见/.test(button.textContent ?? ''))
+      expect(writes().filter((button) => !button.disabled)).toHaveLength(6)
+      const remove = findButtonByLabel(mirror, '从准入白名单移除当前可见')!
+      remove.click()
+      await flushUi()
+      expect(draft.value).toBe('')
+      findButtonByLabel(mirror, '批量加入当前可见到准入白名单')!.click()
+      await flushUi()
+      expect(draft.value).toBe('scope-a')
+
+      let finish!: (value: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      findButtonByLabel(mirror, '刷新组织架构')!.click()
+      await flushUi()
+      expect(mirror.querySelector(':scope > .directory-admin__empty')?.textContent).toContain('加载中')
+      expect(mirror.querySelector('.directory-admin__reference-issues')).toBeNull()
+      expect.soft(writes().filter((button) => !button.disabled).map((button) => button.textContent?.trim())).toEqual([])
+      findButtonByLabel(mirror, '从准入白名单移除当前可见')?.click()
+      await flushUi()
+      expect.soft(draft.value).toBe('scope-a')
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+      findButtonByLabel(mirror, '复制当前可见部门 ID')!.click()
+      await flushUi()
+      expect(writeText).toHaveBeenCalledWith('scope-a')
+
+      await openTab('settings')
+      const exclude = container!.querySelector<HTMLElement>('[data-testid="directory-exclude-department-picker"]')!
+      exclude.querySelector<HTMLButtonElement>('.directory-picker__toggle')!.click()
+      await flushUi()
+      exclude.querySelector<HTMLInputElement>('[data-value="scope-a"] input')!.click()
+      await flushUi()
+      expect(exclude.querySelector('.directory-picker__chip')?.getAttribute('data-value')).toBe('scope-a')
+      container!.querySelector<HTMLElement>('[data-testid="directory-advanced-settings"] summary')!.click()
+      const manual = container!.querySelector<HTMLTextAreaElement>('[placeholder^="填写需要投影"]')!
+      expect(manual.closest('details')?.open).toBe(true)
+      expect(manual.disabled || manual.readOnly).toBe(false)
+      manual.value = 'manual-id'
+      manual.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      await openTab('organization')
+      finish(createJsonResponse(list([row])))
+      await flushUi()
+      expect(mirror.querySelector('.directory-admin__visible-department-actions')).toBeNull()
+      findButtonByLabel(mirror, '全部部门')!.click()
+      await flushUi()
+      expect(mirror.querySelector('.directory-admin__department-node strong')?.textContent).toBe('Scope A')
+      expect(mirror.querySelector('.directory-admin__department-node--inactive')).toBeNull()
+      expect.soft(draft.value).toBe('scope-a')
+      expect(container!.querySelector('[data-testid="directory-member-group-department-picker"] .directory-picker__chip')?.getAttribute('data-value')).toBe('manual-id')
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url], [url]])
+    })
+
+    it('withdraws a formerly good mirror and retries through the real picker', async () => {
+      const { mirror, draft, picker } = await mountScopedDraft()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(list([row])))
+      clickButton(mirror, '加载组织架构')
+      await flushUi()
+      expect(mirror.querySelector('.directory-admin__reference-issues--ok')).not.toBeNull()
+      expect(picker.querySelector('.directory-picker__chip-label')?.textContent).toBe('Scope A')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false }, 503))
+      clickButton(mirror, '刷新组织架构')
+      await flushUi()
+      expectUnavailable(mirror)
+      expect(picker.querySelector('.directory-picker__chip-label')?.textContent).toBe('scope-a')
+      expect(container!.querySelector('[data-testid="directory-root-department-select"]')).toBeNull()
+      let finish!: (value: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      picker.querySelector<HTMLButtonElement>('.directory-picker__toggle')!.click()
+      await flushUi()
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url], [url], [url]])
+      expect(picker.querySelector('.directory-picker__panel')?.textContent?.trim()).toBe('加载中...')
+      expectUnavailable(mirror)
+      finish(createJsonResponse(list([])))
+      await flushUi()
+      expect(mirror.querySelector(':scope > .directory-admin__chips > span')?.textContent).toBe('部门 0')
+      expect(mirror.textContent).toContain('暂无已同步部门')
+      expect(mirror.querySelector('.directory-admin__reference-issues')?.textContent).toContain('引用不存在的部门 ID scope-a')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(list([row])))
+      clickButton(mirror, '刷新组织架构')
+      await flushUi()
+      expect(mirror.querySelector(':scope > .directory-admin__chips > span')?.textContent).toBe('部门 1')
+      expect(mirror.querySelector('.directory-admin__reference-issues--ok')).not.toBeNull()
+      expect(picker.querySelector('.directory-picker__chip-label')?.textContent).toBe('Scope A')
+      expect(draft.value).toBe('scope-a')
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url], [url], [url], [url]])
+    })
+
+    function mirrorRow(departmentId: string, parentId: string | null, overrides: Partial<typeof row> = {}) {
+      return {
+        ...row,
+        id: `row-${departmentId}`,
+        externalDepartmentId: departmentId,
+        parentExternalDepartmentId: parentId,
+        name: `Batch ${departmentId}`,
+        fullPath: `Recorded path / ${departmentId}`,
+        ...overrides,
+      }
+    }
+
+    const treeNames = (mirror: HTMLElement) => Array.from(
+      mirror.querySelectorAll('.directory-admin__department-node strong'), (node) => node.textContent,
+    )
+    const unexpandedList = (mirror: HTMLElement) => mirror.querySelector<HTMLElement>('[aria-label="未能展开层级的部门"]')
+    const unexpandedLines = (mirror: HTMLElement) => Array.from(
+      unexpandedList(mirror)?.querySelectorAll('li') ?? [],
+      (line) => line.textContent?.replace(/\s+/g, ' ').trim(),
+    )
+    const totals = (mirror: HTMLElement) => Array.from(
+      mirror.querySelectorAll(':scope > .directory-admin__chips > span'), (chip) => chip.textContent?.trim(),
+    )
+
+    async function loadMirror(items: ReturnType<typeof mirrorRow>[], scope = '') {
+      const state = await mountScopedDraft(scope)
+      container!.querySelector<HTMLButtonElement>('#directory-tab-organization')!.click()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(list(items)))
+      clickButton(state.mirror, '加载组织架构')
+      await flushUi()
+      const writeText = vi.fn<[string], Promise<void>>().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+      const copy = async (label: string) => {
+        writeText.mockClear()
+        clickButton(state.mirror, label)
+        await flushUi()
+        expect(writeText).toHaveBeenCalledTimes(1)
+        return writeText.mock.calls[0][0]
+      }
+      return { ...state, copy }
+    }
+
+    it.each([true, false])('counts both batches whether their retained parent edges join a loop: %s', async (mixed) => {
+      const stale = mirrorRow('202', '101', {
+        isActive: false, lastSeenAt: '2026-05-12T00:00:00Z', updatedAt: '2026-05-14T00:00:00Z',
+        accountCount: 0, linkedAccountCount: 0,
+      })
+      const active = mirrorRow('101', mixed ? '202' : '1', { accountCount: 2 })
+      const root = mirrorRow('1', null, { accountCount: 2 })
+      const { mirror, copy } = await loadMirror([stale, active, root])
+
+      expect(totals(mirror)).toEqual([
+        '部门 3', '部门成员归属 4', '已关联本地账号的归属 2', '未关联本地账号的归属 2', '停用部门 1',
+      ])
+      expect(treeNames(mirror)).toEqual(mixed ? ['Batch 1'] : ['Batch 1', 'Batch 101', 'Batch 202'])
+      expect(unexpandedLines(mirror)).toEqual(mixed ? [
+        'Batch 202 · 部门 ID 202 · 记录父 ID 101 · 已停用',
+        'Batch 101 · 部门 ID 101 · 记录父 ID 202 · 已启用',
+      ] : [])
+      expect(mirror.querySelector('.directory-admin__mirror-observation--warning')?.textContent).toContain(
+        '有 1 个部门未出现在最新同步批次',
+      )
+      expect(unexpandedList(mirror)?.querySelector('button')).toBeFalsy()
+      const observation = (await copy('复制同步观测报告')).split('\n')
+      expect(observation.slice(2, 11)).toEqual([
+        'Latest mirror batch: 2026-05-13T00:00:00Z',
+        'Latest mirror update: 2026-05-14T00:00:00Z',
+        `Integration last successful sync: ${createIntegration().lastSuccessAt}`,
+        'Mirror department count: 3',
+        'Current batch departments: 2',
+        'Not seen in latest batch: 1',
+        'Inactive departments: 1',
+        'Unlinked department memberships: 2',
+        '',
+      ])
+      const staleName = mixed ? 'Batch 202 · hierarchy_unexpanded · recordedParentId=101' : 'Recorded path / 202'
+      expect(observation).toContain(`- 202 · ${staleName} · active=no · lastSeenAt=${stale.lastSeenAt}`)
+      expect(observation.filter((line) => line.startsWith('Unexpanded departments:'))).toEqual(mixed ? ['Unexpanded departments: 2'] : [])
+      const gapName = mixed ? 'Batch 101 · hierarchy_unexpanded · recordedParentId=202' : 'Recorded path / 101'
+      expect((await copy('复制未绑定部门报告')).split('\n').slice(2)).toEqual([
+        'Unlinked department memberships: 2', 'Departments with gaps: 2', '',
+        '1. [active_department] 1 · Recorded path / 1 · members=2 · linked=1 · unlinked=1',
+        `2. [active_department] 101 · ${gapName} · members=2 · linked=1 · unlinked=1`,
+      ])
+      expect((await copy('复制停用部门报告')).split('\n').slice(2)).toEqual([
+        'Inactive department count: 1', '',
+        `1. [inactive_department] 202 · ${staleName} · members=0 · linked=0 · unlinked=0`,
+      ])
+      expect(findButtonByLabel(mirror, '只看停用部门')?.textContent?.trim()).toBe(
+        mixed ? '只看停用部门' : '只看停用部门 (1)',
+      )
+      clickButton(mirror, '只看停用部门')
+      await flushUi()
+      expect(treeNames(mirror)).toEqual(mixed ? [] : ['Batch 202'])
+      expect(unexpandedLines(mirror)).toHaveLength(mixed ? 2 : 0)
+      expect(!!findButtonByLabel(mirror, '批量加入当前可见')).toBe(!mixed)
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url]])
+    })
+
+    it('retains a rootless mirror including a downstream non-loop row and its draft reference', async () => {
+      const { mirror, draft, picker, copy } = await loadMirror([
+        mirrorRow('downstream', 'side-a', { accountCount: 3, lastSeenAt: '2026-05-14T00:00:00Z' }),
+        mirrorRow('side-a', 'side-b', { lastSeenAt: '2026-05-14T00:00:00Z' }),
+        mirrorRow('side-b', 'side-a', { lastSeenAt: '2026-05-14T00:00:00Z' }),
+      ], 'downstream')
+      expect(treeNames(mirror)).toEqual([])
+      expect(unexpandedList(mirror)?.querySelector('h4')?.textContent).toBe('未能展开层级的部门（3）')
+      expect(unexpandedLines(mirror)).toEqual([
+        'Batch downstream · 部门 ID downstream · 记录父 ID side-a · 已启用',
+        'Batch side-a · 部门 ID side-a · 记录父 ID side-b · 已启用',
+        'Batch side-b · 部门 ID side-b · 记录父 ID side-a · 已启用',
+      ])
+      expect(mirror.textContent).toContain('没有可展开的部门树')
+      expect(mirror.textContent).not.toMatch(/暂无已同步部门|请先执行手动同步|本地组织镜像批次一致/)
+      expect(mirror.querySelector('.directory-admin__mirror-observation--warning')?.textContent).toContain('有 3 个部门未能展开层级')
+      expect(mirror.querySelector('.directory-admin__reference-issues--ok')).not.toBeNull()
+      expect(findButtonByLabel(mirror, '清理全部异常引用')).toBeUndefined()
+      expect(findButtonByLabel(mirror, '批量加入当前可见')).toBeUndefined()
+      expect(draft.value).toBe('downstream')
+      picker.querySelector<HTMLButtonElement>('.directory-picker__toggle')!.click()
+      await flushUi()
+      expect(picker.querySelector('.directory-picker__hint--empty')?.textContent).toContain('没有可在树中选择的部门')
+      expect(picker.querySelector('.directory-picker__chip-label')?.textContent).toBe('Batch downstream（ID downstream，未能展开层级）')
+      expect((await copy('复制同步观测报告')).split('\n')).toEqual(expect.arrayContaining([
+        'Mirror department count: 3', 'Current batch departments: 3',
+        'Latest mirror batch: 2026-05-14T00:00:00Z', 'Unexpanded departments: 3',
+        '- downstream · Batch downstream · hierarchy_unexpanded · recordedParentId=side-a · active=yes',
+      ]))
+      expect(await copy('复制未绑定部门报告')).toContain('Unlinked department memberships: 2')
+      const references = await copy('复制配置引用报告')
+      expect(references).toContain('- downstream · active_department · Batch downstream · hierarchy_unexpanded · recordedParentId=side-a')
+      expect(references).not.toContain('missing_from_mirror')
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url]])
+    })
+
+    it('keeps a returned orphan and its child in normal tree order with the healthy copy unchanged', async () => {
+      const { mirror, copy } = await loadMirror([
+        mirrorRow('child', 'orphan', { orderIndex: 0 }),
+        mirrorRow('root', null, { orderIndex: 2 }),
+        mirrorRow('orphan', 'not-returned', { orderIndex: 1 }),
+      ])
+      expect(treeNames(mirror)).toEqual(['Batch orphan', 'Batch child', 'Batch root'])
+      expect(Array.from(mirror.querySelectorAll<HTMLElement>('.directory-admin__department-node'), (node) => node.style.paddingLeft))
+        .toEqual(['14px', '32px', '14px'])
+      expect(mirror.querySelector('.directory-admin__department-node')?.textContent).toContain('上级：not-returned')
+      expect(mirror.textContent).toContain('本地组织镜像批次一致，未发现停用或跨批次部门。')
+      expect(unexpandedList(mirror)).toBeNull()
+      expect(await copy('复制同步观测报告')).not.toMatch(/Unexpanded departments|hierarchy_unexpanded/)
+    })
+
+    it('keeps a large mixed mirror out of visible reports and draft bulk changes without losing whole-mirror rows', async () => {
+      const reachable = Array.from({ length: 160 }, (_, index) => mirrorRow(
+        `tree-${index}`, index === 0 ? null : 'tree-0', { orderIndex: index, accountCount: 2 },
+      ))
+      const unexpanded = Array.from({ length: 64 }, (_, index) => mirrorRow(
+        `hidden-${index}`, index === 0 ? 'hidden-1' : 'hidden-0', { accountCount: 2 },
+      ))
+      const { mirror, draft, picker, copy } = await loadMirror([...unexpanded, ...reachable], 'hidden-0\nmissing-id')
+      expect(treeNames(mirror)).toHaveLength(160)
+      expect(unexpandedLines(mirror)).toHaveLength(64)
+      expect(totals(mirror)).toContain('部门 224')
+      expect(mirror.querySelector('.directory-admin__reference-issues')?.textContent).toContain('引用不存在的部门 ID missing-id')
+      expect(mirror.querySelector('.directory-admin__reference-issues')?.textContent).not.toContain('引用不存在的部门 ID hidden-0')
+      const search = mirror.querySelector<HTMLInputElement>('.directory-admin__department-search input')!
+      search.value = 'Batch'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      expect(totals(mirror)).toContain('匹配 160')
+      expect(await copy('复制当前可见部门 ID')).toBe(reachable.map((department) => department.externalDepartmentId).join('\n'))
+      const visible = await copy('复制当前可见部门报告')
+      expect(visible).toContain('Visible department count: 160')
+      expect(visible).not.toContain('hidden-')
+      const gaps = (await copy('复制未绑定部门报告')).split('\n')
+      expect(gaps.slice(2, 4)).toEqual(['Unlinked department memberships: 224', 'Departments with gaps: 224'])
+      expect(gaps.slice(5).map((line) => line.split(' · ')[0])).toEqual(
+        [...reachable, ...unexpanded].map((department, index) => `${index + 1}. [active_department] ${department.externalDepartmentId}`),
+      )
+      clickButton(mirror, '批量加入当前可见到准入白名单')
+      await flushUi()
+      expect(draft.value.split('\n')).toEqual(['hidden-0', 'missing-id', ...reachable.map((department) => department.externalDepartmentId)])
+      clickButton(mirror, '从准入白名单移除当前可见')
+      await flushUi()
+      expect(draft.value).toBe('hidden-0\nmissing-id')
+      clickButton(mirror, '清理全部异常引用')
+      await flushUi()
+      expect(draft.value).toBe('hidden-0')
+
+      search.value = 'hidden-0'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      expect(treeNames(mirror)).toEqual([])
+      expect(unexpandedLines(mirror)).toHaveLength(64)
+      expect(findButtonByLabel(mirror, '批量加入当前可见')).toBeUndefined()
+      picker.querySelector<HTMLButtonElement>('.directory-picker__toggle')!.click()
+      await flushUi()
+      const pickerSearch = picker.querySelector<HTMLInputElement>('.directory-picker__search')!
+      pickerSearch.value = 'hidden-0'
+      pickerSearch.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      expect(picker.querySelector('.directory-picker__option')).toBeNull()
+      expect(draft.value).toBe('hidden-0')
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url]])
+    })
+
+    it('revalidates the temporary picker selection on same-integration refresh', async () => {
+      const selectable = mirrorRow('A', null)
+      const { mirror, draft } = await loadMirror([selectable], 'existing')
+      const picker = mirror.querySelector<HTMLElement>('[data-testid="directory-manual-department-picker"]')!
+      const selected = () => picker.querySelector('.directory-picker__chip')?.getAttribute('data-value')
+      const buttons = Array.from(mirror.querySelectorAll<HTMLButtonElement>('.directory-admin__manual-department .directory-admin__department-actions button'))
+      expect(buttons).toHaveLength(3)
+      picker.querySelector<HTMLButtonElement>('.directory-picker__toggle')!.click()
+      await flushUi()
+      const pick = async () => {
+        picker.querySelector<HTMLInputElement>('[data-value="A"] input')!.click()
+        await flushUi()
+        expect(selected()).toBe('A')
+        expect(buttons.map((button) => button.disabled)).toEqual([false, false, false])
+      }
+      const refresh = async (items: ReturnType<typeof mirrorRow>[]) => {
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse(list(items)))
+        clickButton(mirror, '刷新组织架构')
+        await flushUi()
+      }
+      await pick()
+      let finish!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      clickButton(mirror, '刷新组织架构')
+      await flushUi()
+      expect(buttons.map((button) => button.disabled)).toEqual([true, true, true])
+      buttons.forEach((button) => button.click())
+      expect(draft.value).toBe('existing')
+      finish(createJsonResponse(list([selectable])))
+      await flushUi()
+      expect(selected()).toBe('A')
+      expect(buttons.map((button) => button.disabled)).toEqual([false, false, false])
+      buttons[0].click()
+      await flushUi()
+      expect(draft.value).toBe('existing\nA')
+
+      for (const replacement of [
+        [mirrorRow('B', 'C'), mirrorRow('C', 'B')],
+        [mirrorRow('B', null), mirrorRow('A', 'C'), mirrorRow('C', 'A')],
+      ]) {
+        await refresh(replacement)
+        expect(selected()).toBeUndefined()
+        expect(buttons.map((button) => button.disabled)).toEqual([true, true, true])
+        expect(draft.value).toBe('existing\nA')
+        await refresh([selectable])
+        await pick()
+      }
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false }, 503))
+      clickButton(mirror, '刷新组织架构')
+      await flushUi()
+      expect(buttons.map((button) => button.disabled)).toEqual([true, true, true])
+      expect(draft.value).toBe('existing\nA')
+      expect(draft.disabled || draft.readOnly).toBe(false)
+      draft.value += '\nmanual'
+      draft.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      expect(container!.querySelector('[data-testid="directory-admission-department-picker"] [data-value="manual"]')).not.toBeNull()
+    })
+
+    async function mountMirrorLogic() {
+      mockInitialLoad([], [])
+      let management!: ReturnType<typeof useDirectoryManagement>
+      app = createApp({
+        setup() {
+          management = useDirectoryManagement()
+          return () => null
+        },
+      })
+      app.mount(container!)
+      await flushUi()
+      return management
+    }
+
+    it('rejects out-of-tree and unverified IDs in the picked-department method', async () => {
+      const management = await mountMirrorLogic()
+      const fields = ['admission', 'exclude', 'memberGroup'] as const
+      const scopes = () => fields.map((field) => management.readDepartmentTargetIds(field))
+      const addPicked = (id: string) => {
+        management.writePickedDepartment([id])
+        fields.forEach((field) => management.addPickedDepartmentToTarget(field))
+      }
+      const items = [mirrorRow('visible', null), mirrorRow('hidden', 'hidden')]
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(list(items)))
+      await management.loadDepartments('dir-1')
+      addPicked('absent')
+      addPicked('hidden')
+      expect(scopes()).toEqual([[], [], []])
+      let finish!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      const pending = management.loadDepartments('dir-1', { force: true })
+      addPicked('visible')
+      expect(scopes()).toEqual([[], [], []])
+      finish(createJsonResponse(list(items)))
+      await pending
+      addPicked('visible')
+      expect(scopes()).toEqual([['visible'], ['visible'], ['visible']])
+    })
+
+    it('uses linear ID reads for 512 selected unexpanded department labels', async () => {
+      const management = await mountMirrorLogic()
+      const ids = Array.from({ length: 512 }, (_, index) => `ring-${index}`)
+      let idReads = 0
+      const items = ids.map((id, index) => ({
+        ...mirrorRow(id, ids[(index + 1) % ids.length]),
+        get externalDepartmentId() { idReads += 1; return id },
+      }))
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(list(items)))
+      await management.loadDepartments('dir-1')
+      management.writeDepartmentTargetText('admission', ids)
+      const selectedIds = management.readDepartmentTargetIds('admission')
+      expect(selectedIds).toEqual(ids)
+      expect(management.unexpandedDepartments.value).toHaveLength(ids.length)
+      idReads = 0
+      for (const id of selectedIds) {
+        const expected = `Batch ${id}（ID ${id}，未能展开层级）`
+        expect(management.readUnknownDepartmentLabel(id)).toBe(expected)
+        expect(management.readUnknownDepartmentLabel(id)).toBe(expected)
+      }
+      expect(idReads).toBeLessThanOrEqual(ids.length * 3)
+      expect(management.readUnknownDepartmentLabel('absent')).toBe('未知部门（ID absent）')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(list([mirrorRow(ids[0], ids[0], { name: 'Renamed' })])))
+      await management.loadDepartments('dir-1', { force: true })
+      expect(management.readUnknownDepartmentLabel(ids[0])).toBe(`Renamed（ID ${ids[0]}，未能展开层级）`)
+      expect(management.readUnknownDepartmentLabel(ids[1])).toBe(`未知部门（ID ${ids[1]}）`)
+    })
+  })
+
+  it.each(['shared-linked', 'distinct-linked', 'shared-unlinked'])('department membership totals: %s', async (scenario) => {
+    const sharedUnlinked = scenario === 'shared-unlinked'
+    const memberships = sharedUnlinked
+      ? [{ id: 'unlinked', linked: false, departments: ['1', '2'] }]
+      : scenario === 'shared-linked'
+        ? [{ id: 'linked', linked: true, departments: ['1', '2'] }, { id: 'unlinked', linked: false, departments: ['1'] }]
+        : [{ id: 'linked-a', linked: true, departments: ['1'] }, { id: 'linked-b', linked: true, departments: ['2'] }, { id: 'unlinked', linked: false, departments: ['1'] }]
+    expect(new Set(memberships.map((account) => account.id)).size).toBe(sharedUnlinked ? 1 : scenario === 'shared-linked' ? 2 : 3)
+    const departments = ['1', '2'].map((externalDepartmentId, index) => {
+      const accounts = memberships.filter((account) => account.departments.includes(externalDepartmentId))
+      return {
+        id: `dept-${externalDepartmentId}`, integrationId: 'dir-1', provider: 'dingtalk',
+        externalDepartmentId, parentExternalDepartmentId: index === 0 ? null : '1',
+        name: index === 0 ? '合成根部门' : '合成子部门', fullPath: index === 0 ? '合成根部门' : '合成根部门 / 合成子部门',
+        orderIndex: index, isActive: index === 0, lastSeenAt: '2026-05-13T00:00:00.000Z', updatedAt: '2026-05-13T00:00:00.000Z',
+        accountCount: accounts.length, linkedAccountCount: accounts.filter((account) => account.linked).length, childCount: 0,
+      }
+    })
+    expect(departments.map(({ accountCount, linkedAccountCount }) => [accountCount, linkedAccountCount])).toEqual(sharedUnlinked ? [[1, 0], [1, 0]] : [[2, 1], [1, 1]])
+    mockInitialLoad([], [])
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: departments, total: 2 } }))
+    const clipboardWriteText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboardWriteText } })
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const section = Array.from(container!.querySelectorAll<HTMLElement>('.directory-admin__section'))
+      .find((element) => element.querySelector('h3')?.textContent === '组织架构镜像')!
+    expect(section).toBeTruthy()
+    const click = async (label: string) => {
+      const button = Array.from(section.querySelectorAll('button')).find((element) => element.textContent?.trim() === label)
+      expect(button).toBeTruthy()
+      button!.click()
+      await flushUi()
+    }
+    await click('加载组织架构')
+    const totals = () => Array.from(section.querySelectorAll(':scope > .directory-admin__chips > .directory-admin__chip')).map((element) => element.textContent?.trim())
+    const expected = sharedUnlinked
+      ? ['部门成员归属 2', '已关联本地账号的归属 0', '未关联本地账号的归属 2']
+      : ['部门成员归属 3', '已关联本地账号的归属 2', '未关联本地账号的归属 1']
+    expect(totals()).toEqual(['部门 2', ...expected, '停用部门 1'])
+    expect(section.querySelector(':scope > .directory-admin__hint')?.textContent?.trim()).toBe('按全部已加载部门汇总；同一账号在多个部门会重复计数，不代表组织去重人数。关联本地账号不代表已开通扫码登录。')
+    const rows = Array.from(section.querySelectorAll('.directory-admin__department-node'))
+    expect(rows).toHaveLength(2)
+    expect(rows.map((row) => Array.from(row.querySelectorAll('.directory-admin__chips > .directory-admin__chip')).map((element) => element.textContent?.trim()).slice(0, 2))).toEqual(sharedUnlinked ? [['成员 1', '已绑定 0'], ['成员 1', '已绑定 0']] : [['成员 2', '已绑定 1'], ['成员 1', '已绑定 1']])
+    expect(rows[1].getAttribute('style')).not.toBe(rows[0].getAttribute('style'))
+    for (const label of ['复制未绑定部门报告', '复制同步观测报告']) {
+      await click(label)
+      const report = String(clipboardWriteText.mock.calls.at(-1)![0])
+      expect(report.split('\n').filter((line) => line.startsWith('Unlinked '))).toEqual([`Unlinked department memberships: ${sharedUnlinked ? 2 : 1}`])
+      expect(report).not.toContain('Unlinked member count:')
+      if (label === '复制未绑定部门报告') {
+        expect(report.split('\n').filter((line) => /^\d+\./.test(line))).toEqual(sharedUnlinked ? [
+          '1. [active_department] 1 · 合成根部门 · members=1 · linked=0 · unlinked=1',
+          '2. [inactive_department] 2 · 合成根部门 / 合成子部门 · members=1 · linked=0 · unlinked=1',
+        ] : ['1. [active_department] 1 · 合成根部门 · members=2 · linked=1 · unlinked=1'])
+      }
+    }
+    const filter = Array.from(section.querySelectorAll('button')).find((element) => element.textContent?.trim() === '查看停用部门')!
+    expect(filter).toBeTruthy()
+    filter.click()
+    await flushUi()
+    expect(section.querySelectorAll('.directory-admin__department-node')).toHaveLength(1)
+    expect(totals()).toEqual(['部门 2', ...expected, '停用部门 1'])
+  })
+
   let app: App<Element> | null = null
   let container: HTMLDivElement | null = null
   const originalScrollIntoView = HTMLElement.prototype.scrollIntoView
@@ -673,7 +1297,15 @@ describe('DirectoryManagementView', () => {
     await flushUi()
     clickButton(container!, '新建集成')
     await flushUi()
-    clickButton(container!, '创建集成')
+    for (const [placeholder, value] of [['例如 DingTalk CN', created.name], ['dingxxxx', 'corp'], ['填写企业应用 appKey', 'key'], ['创建必填，更新可留空', 'fixture']]) {
+      const input = container!.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await nextTick()
+    const createButton = findButtonByLabel(container!, '创建集成')!
+    expect(createButton.disabled).toBe(false)
+    createButton.click()
     await flushUi()
     expect(apiFetchMock.mock.calls[1]).toEqual(['/api/admin/directory/integrations', expect.objectContaining({ method: 'POST' })])
     expect(findButtonByLabel(container!, '重试加载集成')).toBeDefined()
@@ -1014,6 +1646,26 @@ describe('DirectoryManagementView', () => {
     expect(container!.querySelector('.directory-admin__account')?.textContent).toBe(accountBefore)
   })
 
+  it('shows Chinese when unbind reports the account is busy', async () => {
+    mockInitialLoad([], [createLinkedAccount('account-1', 'linked-member', { id: 'user-1', name: 'Member', email: 'member@example.com' })])
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+      ok: false,
+      error: {
+        code: 'USER_ACCESS_BUSY',
+        message: 'The account is handling another change',
+      },
+    }, 409))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    clickButton(container!, '解除绑定')
+    await flushUi(12)
+    const status = container!.querySelector('.directory-admin__status')
+    expect(status?.textContent?.trim()).toBe('相关账号正在处理另一项变更，请稍后重试。')
+    expect(status?.textContent).not.toContain('The account is handling another change')
+  })
+
   it('explains a second unbind while the first request is pending', async () => {
     const local = { id: 'user-a', name: 'Member', email: 'member@example.com' }
     mockInitialLoad([], [
@@ -1322,6 +1974,102 @@ describe('DirectoryManagementView', () => {
     expect(JSON.parse(writes[0][1].body)).toMatchObject({ corpName: name.trim(), corpId: integration.corpId, syncEnabled: integration.syncEnabled })
   })
 
+  it('distinguishes loading, list failure and confirmed empty, and allows a read-only retry', async () => {
+    let finish!: (value: unknown) => void
+    apiFetchMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.textContent).toContain('正在加载目录集成')
+    expect(container!.textContent).not.toContain('暂无目录集成')
+
+    finish(createJsonResponse({ error: { code: 'DIRECTORY_LIST_FAILED', message: 'Failed to load directory integrations' } }, 500))
+    await flushUi()
+    expect(container!.querySelector('[data-testid="directory-list-error"]')?.textContent).toContain('无法确认当前集成')
+    expect(container!.textContent).not.toContain('暂无目录集成')
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [] } }))
+    container!.querySelector<HTMLButtonElement>('[data-testid="directory-list-error"] button')!.click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="directory-list-error"]')).toBeNull()
+    expect(container!.textContent).toContain('暂无目录集成')
+    expect(apiFetchMock.mock.calls).toEqual([
+      ['/api/admin/directory/integrations'],
+      ['/api/admin/directory/integrations'],
+    ])
+  })
+
+  it.each(['network', 'malformed'])('does not interpret a %s failure as an empty integration list', async (kind) => {
+    if (kind === 'network') apiFetchMock.mockRejectedValue(new Error('network failed'))
+    else apiFetchMock.mockResolvedValue(createJsonResponse({ ok: true, data: {} }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('[data-testid="directory-list-error"]')).not.toBeNull()
+    expect(container!.textContent).not.toContain('暂无目录集成')
+  })
+
+  it('shows enterprise metadata while a stopped connection keeps sync controls disabled', async () => {
+    const base = createIntegration()
+    const integration = { ...base, syncEnabled: false, config: { ...base.config, corpName: 'Synthetic enterprise', connectionDisabled: true } }
+    apiFetchMock.mockImplementation(async (url: string) => createJsonResponse({ ok: true, data: {
+      items: url === '/api/admin/directory/integrations' ? [integration] : [],
+    } }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('.directory-admin__item')?.textContent).toContain('钉钉 · Synthetic enterprise')
+    expect(container!.querySelector('.directory-admin__item')?.textContent).toContain('连接已停用（成员权限保留）')
+    for (const label of ['手动同步', '预览同步', '后台同步', '测试连通性', '测试工作通知']) {
+      const button = Array.from(container!.querySelectorAll('button')).find((candidate) => candidate.textContent?.trim() === label)!
+      expect(button.disabled).toBe(true)
+    }
+    expect(apiFetchMock.mock.calls.every((call) => call.length === 1)).toBe(true)
+  })
+
+  it.each([null, '合成企业'])('omits an unchanged enterprise name on unrelated saves (%s)', async (corpName) => {
+    const base = createIntegration()
+    const integration = { ...base, config: { ...base.config, corpName } }
+    apiFetchMock.mockImplementation(async (url: string) => createJsonResponse({ ok: true, data: {
+      items: url === '/api/admin/directory/integrations' ? [integration] : [],
+    } }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.trim() === '保存变更')!.click()
+    await flushUi()
+    const writes = apiFetchMock.mock.calls.filter((call) => call[1]?.method)
+    expect(writes).toHaveLength(1)
+    expect(JSON.parse(writes[0][1].body)).not.toHaveProperty('corpName')
+  })
+
+  it.each([' 新企业 ', ''])('sends enterprise name changes only on explicit form save (%s)', async (name) => {
+    const base = createIntegration()
+    const integration = { ...base, config: { ...base.config, corpName: '原企业' } }
+    apiFetchMock.mockImplementation(async (url: string) => createJsonResponse({ ok: true, data: {
+      items: url === '/api/admin/directory/integrations' ? [integration] : [],
+    } }))
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    const nameInput = container!.querySelector<HTMLInputElement>('input[placeholder="填写已确认的企业名称"]')!
+    nameInput.value = name
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(apiFetchMock.mock.calls.every((call) => call.length === 1)).toBe(true)
+    Array.from(container!.querySelectorAll('button')).find((button) => button.textContent?.trim() === '保存变更')!.click()
+    await flushUi()
+    const writes = apiFetchMock.mock.calls.filter((call) => call[1]?.method)
+    expect(writes).toHaveLength(1)
+    expect(writes[0][0]).toBe('/api/admin/directory/integrations/dir-1')
+    expect(writes[0][1].method).toBe('PUT')
+    expect(JSON.parse(writes[0][1].body)).toMatchObject({ corpName: name.trim(), corpId: integration.corpId, syncEnabled: integration.syncEnabled })
+  })
+
   it('offers server OAuth configuration guidance before a directory integration exists', async () => {
     apiFetchMock.mockResolvedValue(createJsonResponse({ ok: true, data: { items: [] } }))
     app = createApp(DirectoryManagementView)
@@ -1330,14 +2078,14 @@ describe('DirectoryManagementView', () => {
     await flushUi()
 
     const hint = container!.querySelector('[data-testid="dingtalk-login-config-hint"]')
-    expect(hint?.textContent).toContain('不会配置钉钉登录')
-    expect(hint?.textContent).toContain('服务端环境变量')
+    expect(hint?.textContent).toContain('不会自动开通登录')
+    expect(hint?.textContent).toContain('单独开通网页扫码登录')
     expect(hint?.querySelector('a')?.getAttribute('href')).toBe('/help/attendance/dingtalk-microapp#server-login')
     expect(apiFetchMock).toHaveBeenCalledTimes(1)
     expect(apiFetchMock).toHaveBeenCalledWith('/api/admin/directory/integrations')
   })
 
-  it('#6467 names the separate OAuth env variables in the directory credential note', async () => {
+  it('describes explicit web login activation without exposing credentials', async () => {
     apiFetchMock.mockResolvedValue(createJsonResponse({ ok: true, data: { items: [] } }))
     app = createApp(DirectoryManagementView)
     registerRouterLink(app, true)
@@ -1346,9 +2094,7 @@ describe('DirectoryManagementView', () => {
 
     const hint = container!.querySelector('[data-testid="dingtalk-login-config-hint"]')!
     const text = hint.textContent!.replace(/\s+/g, ' ')
-    expect(text).toContain('目录集成（通讯录拉取）的凭据')
-    expect(text).toContain('DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET / DINGTALK_REDIRECT_URI')
-    expect(text).toContain('两者互不相通')
+    expect(text).toContain('单独开通网页扫码登录')
     expect(hint.querySelector('[data-testid="dingtalk-login-probe-status"]')).toBeNull()
     // Opening the page does not probe; only the integrations list is fetched.
     expect(apiFetchMock).toHaveBeenCalledTimes(1)
@@ -1488,7 +2234,7 @@ describe('DirectoryManagementView', () => {
       'DINGTALK_REDIRECT_URI', '/login/dingtalk/callback',
       'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS',
     ])
-    expect(section!.textContent).toContain('保存目录集成不会同步这些变量')
+    expect(section!.textContent).toContain('未选择目录应用时，网页登录沿用下列服务端配置')
     expect(section!.textContent).toContain('不要通过清空白名单绕过限制')
     expect(section!.querySelector('input, textarea, form')).toBeNull()
     expect(apiFetchMock).not.toHaveBeenCalled()
@@ -1664,9 +2410,13 @@ describe('DirectoryManagementView', () => {
     expect(container?.textContent).toContain('信息化团队')
     expect(container?.textContent).toContain('项目组')
     expect(container?.textContent).toContain('部门 ID 1')
-    expect(container?.textContent).toContain('成员 4')
-    expect(container?.textContent).toContain('已绑定 3')
-    expect(container?.textContent).toContain('未绑定 1')
+    const mirrorSection = Array.from(container!.querySelectorAll('.directory-admin__section'))
+      .find((section) => section.querySelector('h3')?.textContent === '组织架构镜像')!
+    const mirrorTotals = Array.from(mirrorSection.querySelectorAll(':scope > .directory-admin__chips > .directory-admin__chip'))
+      .map((chip) => chip.textContent?.trim())
+    expect(mirrorTotals).toContain('部门成员归属 4')
+    expect(mirrorTotals).toContain('已关联本地账号的归属 3')
+    expect(mirrorTotals).toContain('未关联本地账号的归属 1')
     expect(container?.textContent).toContain('组织镜像同步观测')
     expect(container?.textContent).toContain('批次部门 1')
     expect(container?.textContent).toContain('未在最新批次出现 1')
@@ -1736,7 +2486,7 @@ describe('DirectoryManagementView', () => {
     expect(copyBindingGapReportButton).toBeTruthy()
     copyBindingGapReportButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await flushUi()
-    expect(clipboardWriteText).toHaveBeenCalledWith(expect.stringContaining('Unlinked member count: 1'))
+    expect(clipboardWriteText).toHaveBeenCalledWith(expect.stringContaining('Unlinked department memberships: 1'))
     expect(clipboardWriteText).toHaveBeenCalledWith(expect.stringContaining('Departments with gaps: 1'))
     expect(clipboardWriteText).toHaveBeenCalledWith(expect.stringContaining('members=3 · linked=2 · unlinked=1'))
     expect(container?.textContent).toContain('已复制 1 个未全绑定部门报告')
@@ -2292,6 +3042,206 @@ describe('DirectoryManagementView', () => {
       expect(input?.disabled).toBe(true)
       expect(input?.checked).toBe(false)
     }
+  })
+
+
+  describe('member refresh from the grant controls', () => {
+    const memberName = '待开通成员'
+    const apiPath = '/api/admin/directory/accounts/member-a'
+    const entries = [
+      { row: '.directory-admin__account', endpoint: apiPath },
+      { row: '.directory-admin__review-item', endpoint: apiPath + '/review-item' },
+    ]
+
+    function reviewMember(id: string, name: string, integrationId: string, grantOpenIdAvailable = false) {
+      return createManualPendingReviewItem(id, name, { integrationId, openId: null, grantOpenIdAvailable })
+    }
+
+    function queuePanels(id: string, name: string, integrationId: string, failRuns = false) {
+      const item = reviewMember(id, name, integrationId)
+      apiFetchMock
+        .mockResolvedValueOnce(createJsonResponse({ ok: !failRuns, data: { items: [] } }, failRuns ? 503 : 200))
+        .mockResolvedValueOnce(createJsonResponse(createScheduleSnapshotPayload({ integrationId })))
+        .mockResolvedValueOnce(createJsonResponse(createAlertListPayload([])))
+        .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([item])))
+        .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([item.account])))
+    }
+
+    async function mountMembers(failRuns = false) {
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+        ok: true, data: { items: [createIntegration(), createIntegration({ id: 'dir-2', name: '第二个目录' })] },
+      }))
+      queuePanels('member-a', memberName, 'dir-1', failRuns)
+      app = createApp(DirectoryManagementView)
+      registerRouterLink(app)
+      app.mount(container!)
+      await flushUi()
+      apiFetchMock.mockClear()
+    }
+
+    function rowElement(selector: string) {
+      const row = container!.querySelector<HTMLElement>(selector)
+      expect(row?.textContent).toContain(memberName)
+      return row!
+    }
+
+    function clickRefresh(row: HTMLElement) {
+      const button = Array.from(row.querySelectorAll('button')).find((entry) => entry.textContent?.trim() === '刷新当前成员')
+      expect(button?.disabled).toBe(false)
+      button!.click()
+      return button!
+    }
+
+    function grantCheckbox(row: HTMLElement) {
+      const label = Array.from(row.querySelectorAll('label')).find((entry) => entry.textContent?.includes('绑定后同时开通钉钉登录'))
+      return label!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    }
+
+    function refreshedMember(endpoint: string) {
+      const item = reviewMember('member-a', memberName, 'dir-1', true)
+      return createJsonResponse({ ok: true, data: endpoint === apiPath ? { account: item.account } : { item } })
+    }
+
+    it.each(entries)('shows a local error and retries only the $endpoint GET before enabling the grant', async ({ row, endpoint }) => {
+      await mountMembers(true)
+      const current = rowElement(row)
+      const otherRow = rowElement(entries.find((entry) => entry.row !== row)!.row)
+      expect(grantCheckbox(current).disabled).toBe(true)
+      expect(container!.textContent).toContain('加载同步记录失败')
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false }, 503))
+      clickRefresh(current)
+      await flushUi()
+      const refreshError = /刷新.{0,12}失败/
+      expect(current.textContent).toMatch(refreshError)
+      expect(otherRow.textContent).not.toMatch(refreshError)
+      expect(grantCheckbox(current).disabled).toBe(true)
+      expect(container!.textContent).toContain('加载同步记录失败')
+
+      apiFetchMock.mockResolvedValueOnce(refreshedMember(endpoint))
+      clickRefresh(current)
+      await flushUi()
+      expect(current.textContent).not.toMatch(refreshError)
+      expect(grantCheckbox(current).disabled).toBe(false)
+      expect(container!.textContent).toContain('加载同步记录失败')
+      expect(apiFetchMock.mock.calls.map(([url, options]) => [url, options?.method ?? 'GET'])).toEqual([
+        [endpoint, 'GET'], [endpoint, 'GET'],
+      ])
+    })
+
+
+    it.each(entries)('keeps the grant disabled on missing or mismatched data from $endpoint', async ({ row, endpoint }) => {
+      await mountMembers()
+      const current = rowElement(row)
+      const wrongMember = reviewMember('different-member', '另一个成员', 'dir-1', true)
+      const wrongData = endpoint === apiPath ? { account: wrongMember.account } : { item: wrongMember }
+      for (const data of [{}, wrongData]) {
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data }))
+        clickRefresh(current)
+        await flushUi()
+        expect(current.textContent).toMatch(/刷新.{0,12}失败/)
+        expect(grantCheckbox(current).disabled).toBe(true)
+        expect(current.textContent).toContain(memberName)
+        expect(current.textContent).not.toContain('另一个成员')
+      }
+      expect(apiFetchMock.mock.calls.map(([url, options]) => [url, options?.method ?? 'GET'])).toEqual([
+        [endpoint, 'GET'], [endpoint, 'GET'],
+      ])
+    })
+
+    it('keeps a new refresh pending when an older request completes after A → B → A', async () => {
+      await mountMembers()
+      const endpoint = apiPath + '/review-item'
+      let settleOld!: (response: ReturnType<typeof createJsonResponse>) => void
+      let settleNew!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { settleOld = resolve }))
+      clickRefresh(rowElement('.directory-admin__review-item'))
+      for (const [integrationId, name, accountId, accountName] of [
+        ['dir-2', '第二个目录', 'member-b', '第二个目录的成员'],
+        ['dir-1', 'DingTalk CN', 'member-a', memberName],
+      ]) {
+        queuePanels(accountId, accountName, integrationId)
+        Array.from(container!.querySelectorAll<HTMLButtonElement>('.directory-admin__item'))
+          .find((entry) => entry.textContent?.includes(name))!.click()
+        await flushUi()
+      }
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { settleNew = resolve }))
+      const current = rowElement('.directory-admin__review-item')
+      const button = clickRefresh(current)
+      await flushUi()
+      expect(button.disabled).toBe(true)
+      settleOld(refreshedMember(endpoint))
+      await flushUi()
+      expect(button.disabled).toBe(true)
+      expect(grantCheckbox(current).disabled).toBe(true)
+      expect(current.textContent).not.toMatch(/刷新.{0,12}失败/)
+
+      settleNew(refreshedMember(endpoint))
+      await flushUi()
+      expect(grantCheckbox(current).disabled).toBe(false)
+      expect(apiFetchMock.mock.calls.filter(([url]) => url === endpoint)).toEqual([[endpoint], [endpoint]])
+    })
+
+    it('preserves the reloaded account and disabled grant when an old refresh completes after A → B → A', async () => {
+      await mountMembers()
+      const original = rowElement('.directory-admin__account')
+      expect(grantCheckbox(original).disabled).toBe(true)
+      let finish!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { finish = resolve }))
+      const button = clickRefresh(original)
+      await flushUi()
+      expect(button.disabled).toBe(true)
+      expect(apiFetchMock.mock.calls).toEqual([[apiPath]])
+
+      const reloadedName = memberName + '-新列表'
+      for (const [integrationId, name, accountId, accountName] of [
+        ['dir-2', '第二个目录', 'member-b', '第二个目录的成员'],
+        ['dir-1', 'DingTalk CN', 'member-a', reloadedName],
+      ]) {
+        queuePanels(accountId, accountName, integrationId)
+        Array.from(container!.querySelectorAll<HTMLButtonElement>('.directory-admin__item'))
+          .find((entry) => entry.textContent?.includes(name))!.click()
+        await flushUi()
+        expect(container!.querySelector('.directory-admin__account')?.textContent).toContain(accountName)
+      }
+      const current = rowElement('.directory-admin__account')
+      expect(current.textContent).toContain(reloadedName)
+      expect(grantCheckbox(current).disabled).toBe(true)
+      expect(grantCheckbox(current).checked).toBe(false)
+      const callCount = apiFetchMock.mock.calls.length
+      const staleAccount = reviewMember('member-a', '旧回包', 'dir-1', true).account
+      finish(createJsonResponse({ ok: true, data: { account: staleAccount } }))
+      await flushUi()
+
+      const afterRefresh = container!.querySelector<HTMLElement>('.directory-admin__account')!
+      expect.soft(afterRefresh.textContent).toContain(reloadedName)
+      expect.soft(afterRefresh.textContent).not.toContain('旧回包')
+      expect.soft(grantCheckbox(afterRefresh).disabled).toBe(true)
+      expect.soft(grantCheckbox(afterRefresh).checked).toBe(false)
+      expect(apiFetchMock.mock.calls).toHaveLength(callCount)
+      expect(apiFetchMock.mock.calls.filter(([url]) => url === apiPath)).toEqual([[apiPath]])
+    })
+
+    it.each(['success', 'failure'])('ignores a late member review refresh %s after switching directories', async (result) => {
+      await mountMembers()
+      let finish!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { finish = resolve }))
+      clickRefresh(rowElement('.directory-admin__review-item'))
+      expect(apiFetchMock.mock.calls).toEqual([[apiPath + '/review-item']])
+
+      queuePanels('member-b', '第二个目录的成员', 'dir-2')
+      const otherDirectory = Array.from(container!.querySelectorAll<HTMLButtonElement>('.directory-admin__item'))
+        .find((entry) => entry.textContent?.includes('第二个目录'))
+      otherDirectory!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('第二个目录的成员')
+      const callCount = apiFetchMock.mock.calls.length
+      finish(result === 'success' ? refreshedMember(apiPath + '/review-item') : createJsonResponse({ ok: false }, 503))
+      await flushUi()
+      expect(container!.textContent).not.toContain(memberName)
+      expect(container!.textContent).not.toMatch(/刷新.{0,12}失败/)
+      expect(apiFetchMock.mock.calls).toHaveLength(callCount)
+    })
   })
 
   it('follows the server verdict: a member whose openId is known only from their DingTalk login can be bound WITH the grant', async () => {
@@ -10662,6 +11612,96 @@ describe('DirectoryManagementView', () => {
       expect(container!.textContent).not.toContain('已创建本地用户并完成绑定')
     })
 
+    async function openRunsSection(): Promise<HTMLElement> {
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await flushUi()
+      const heading = Array.from(container!.querySelectorAll('#directory-panel-sync h3'))
+        .find((item) => item.textContent === '运行记录')
+      const section = heading?.closest('section')
+      if (!(section instanceof HTMLElement)) throw new Error('Run history section not found')
+      return section
+    }
+
+    it('shows pending run history until the active request confirms an empty list', async () => {
+      let finish!: (value: ReturnType<typeof createJsonResponse>) => void
+      const response = new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { finish = resolve })
+      apiFetchMock.mockImplementation((url: string) => url.includes('/dir-1/runs?') ? response : detailResponse(url))
+      mountDirectory()
+      await flushUi()
+
+      const section = await openRunsSection()
+      expect(section.textContent).toContain('加载')
+      expect(section.textContent).not.toContain('暂无运行记录')
+      expect(section.querySelector('button')?.disabled).toBe(true)
+
+      finish(createJsonResponse({ ok: true, data: { items: [] } }))
+      await flushUi()
+      expect(section.textContent).toContain('暂无运行记录')
+      expect(section.textContent).not.toContain('加载')
+      expect(section.querySelector('button')?.disabled).toBe(false)
+    })
+
+    it.each(['runs', 'schedule'])('retries a run history failure with the last page message from %s', async (statusOwner) => {
+      let finishRetry!: (value: ReturnType<typeof createJsonResponse>) => void
+      const retry = new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { finishRetry = resolve })
+      let reads = 0
+      let failSchedule = false
+      apiFetchMock.mockImplementation((url: string) => {
+        if (failSchedule && url.endsWith('/schedule')) return createJsonResponse({ ok: false }, 503)
+        if (!url.includes('/dir-1/runs?')) return detailResponse(url)
+        reads += 1
+        return reads === 1 ? createJsonResponse({ ok: false }, 503) : retry
+      })
+      mountDirectory()
+      await flushUi()
+      const section = await openRunsSection()
+      expect(section.textContent).toContain('失败')
+      expect(section.textContent).not.toContain('暂无运行记录')
+
+      const pageStatus = () => container!.querySelector('.directory-admin > .directory-admin__status')?.textContent?.trim() ?? ''
+      expect(pageStatus()).toBe('加载同步记录失败')
+      if (statusOwner === 'schedule') {
+        failSchedule = true
+        clickButton(container!, '刷新观测')
+        await flushUi()
+        expect(pageStatus()).toBe('加载自动同步观测失败')
+      }
+
+      const refresh = section.querySelector('button')!
+      expect(refresh.disabled).toBe(false)
+      refresh.click()
+      await flushUi()
+      expect(reads).toBe(2)
+      expect(section.textContent).toContain('加载')
+      expect(section.textContent).not.toContain('失败')
+      expect(section.textContent).not.toContain('暂无运行记录')
+
+      finishRetry(createJsonResponse({ ok: true, data: { items: [runRecord('run-retried', 17)] } }))
+      await flushUi()
+      expect(pageStatus()).toBe(statusOwner === 'schedule' ? '加载自动同步观测失败' : '')
+      expect(section.textContent).toContain('账号 17 /')
+      expect(section.textContent).not.toContain('失败')
+      expect(section.textContent).not.toContain('暂无运行记录')
+    })
+
+    it('ignores a stale run history failure after switching to an integration with no runs', async () => {
+      let failOld!: (reason: Error) => void
+      const oldRead = new Promise<never>((_, reject) => { failOld = reject })
+      apiFetchMock.mockImplementation((url: string) => url.includes('/dir-1/runs?') ? oldRead : detailResponse(url))
+      mountDirectory()
+      await flushUi()
+      await openRunsSection()
+      clickIntegration('DingTalk US')
+      await flushUi()
+
+      const section = await openRunsSection()
+      expect(section.textContent).toContain('暂无运行记录')
+      failOld(new Error('obsolete run history request'))
+      await flushUi()
+      expect(section.textContent).toContain('暂无运行记录')
+      expect(section.textContent).not.toContain('失败')
+    })
+
     it('keeps an older integration run list from replacing the selected integration', async () => {
       let finishRuns: ((value: unknown) => void) | undefined
       let heldFirstDir1Runs = false
@@ -11612,15 +12652,116 @@ describe('DirectoryManagementView', () => {
       return apiFetchMock.mock.calls.filter(([path]) => String(path).includes('/runs')).length
     }
 
+    function syncPreviewSection(): HTMLElement {
+      const section = Array.from(container!.querySelectorAll('section')).find((node) =>
+        node.querySelector('h3')?.textContent?.includes('同步预览（dry-run）'),
+      )
+      if (!(section instanceof HTMLElement)) throw new Error('Sync preview section not found')
+      return section
+    }
+
+    function normalizedText(node: Element): string {
+      return node.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+    }
+
     const autoAdmissionConfig = {
       ...createIntegration().config as Record<string, unknown>,
       admissionMode: 'auto_for_scoped_departments',
       admissionDepartmentIds: ['100'],
     }
 
+    it('reports partial success and keeps a reviewed member in its original connection only after confirmation', async () => {
+      const run = createBackgroundRun('completed', { stats: { accountsSynced: 1, ownershipConflictCount: 1 } })
+      const conflictsPath = '/api/admin/directory/integrations/dir-1/runs/run-bg-1/ownership-conflicts'
+      const member = {
+        accountId: 'account-a', displayName: '测试成员甲', sourceIntegrationId: 'old-dir',
+        sourceIntegrationName: '旧测试连接', retained: false,
+      }
+      mockInitialLoad(createIntegration(), createRunsPayload([run]))
+      mountView()
+      await flushUi()
+      expect(container!.textContent).toContain('本次已同步 1 人，归属待核验 1 人')
+      expect(container!.textContent).not.toContain('测试成员甲')
+      expect(apiFetchMock).not.toHaveBeenCalledWith(conflictsPath)
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [member] } }))
+      findButton('核验成员归属')!.click()
+      await flushUi()
+      expect(apiFetchMock).toHaveBeenCalledWith(conflictsPath)
+      expect(container!.textContent).toContain('测试成员甲')
+      expect(container!.textContent).toContain('旧测试连接')
+
+      vi.mocked(ElMessageBox.confirm).mockRejectedValueOnce('cancel')
+      const retainPath = conflictsPath + '/account-a/retain'
+      findButton('保留原连接')!.click()
+      await flushUi()
+      expect(apiFetchMock.mock.calls.some(([url]) => url === retainPath)).toBe(false)
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { retained: true } }))
+      findButton('保留原连接')!.click()
+      await flushUi()
+      expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+        expect.stringMatching(/测试成员甲.*旧测试连接.*今后/), '确认保留原连接', expect.any(Object),
+      )
+      expect(apiFetchMock.mock.calls.filter(([url]) => url === retainPath)).toEqual([[retainPath, { method: 'POST' }]])
+      expect(findButton('保留原连接')).toBeUndefined()
+      expect(container!.textContent).toContain('已确认保留原连接')
+    })
+
+    it('keeps uninspectable conflicts anonymous and distinguishes already retained members on later runs', async () => {
+      const stats = { accountsSynced: 2, ownershipConflictCount: 1, ownershipRetainedCount: 3 }
+      mockInitialLoad(createIntegration(), createRunsPayload([createBackgroundRun('completed', { stats })]))
+      mountView()
+      await flushUi()
+      expect(container!.textContent).toContain('按已确认的归属跳过 3 人')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [] } }))
+      findButton('核验成员归属')!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('仅可查看当前组织内的成员')
+      expect(findButton('保留原连接')).toBeUndefined()
+    })
+
+    it('requires a current run and refuses a stale retention decision', async () => {
+      const stats = { accountsSynced: 1, ownershipConflictCount: 1 }
+      mockInitialLoad(createIntegration(), createRunsPayload([createBackgroundRun('completed', { stats })]))
+      mountView()
+      await flushUi()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [{
+        accountId: 'account-a', displayName: '测试成员甲', sourceIntegrationId: 'old-dir',
+        sourceIntegrationName: '旧测试连接', retained: false,
+      }] } }))
+      findButton('核验成员归属')!.click()
+      await flushUi()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false, error: { code: 'DIRECTORY_OWNER_REVIEW_STALE' } }, 409))
+      findButton('保留原连接')!.click()
+      await flushUi()
+      expect(findButton('保留原连接')).toBeUndefined()
+      expect(container!.textContent).toContain('该核验记录已过期，请刷新运行记录')
+      expect(container!.textContent).not.toContain('已确认保留原连接')
+    })
+
+    it.each(['手动同步', '后台同步'])('shows the pending ownership count in the %s result banner', async (label) => {
+      const stats = { accountsSynced: 2, ownershipConflictCount: 3 }
+      const run = createBackgroundRun('completed', { stats })
+      mockInitialLoad(createIntegration())
+      if (label === '后台同步') {
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { accepted: true, runId: run.id } }, 202))
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse(createRunsPayload([run])))
+      } else {
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { run } }))
+      }
+      mockPostSyncRefresh(createRunsPayload([run]))
+      mountView()
+      await flushUi()
+      findButton(label)!.click()
+      await flushUi(12)
+      const banner = container!.querySelector('.directory-admin > .directory-admin__status--warning')
+      expect(banner?.textContent).toContain('本次已同步 2 人，归属待核验 3 人。请在运行记录中核验成员归属')
+    })
+
     it('预览同步 POSTs the exact preview path and renders counts + sampled lists in the card', async () => {
       mockInitialLoad(createIntegration())
-      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ existingOwnerAccountCount: 1 })))
 
       mountView()
       await flushUi()
@@ -11635,13 +12776,93 @@ describe('DirectoryManagementView', () => {
         expect.objectContaining({ method: 'POST' }),
       )
       expect(container?.textContent).toContain('同步预览（dry-run）')
-      expect(container?.textContent).toContain('将新增账号 3')
-      expect(container?.textContent).toContain('将停用 2')
-      expect(container?.textContent).toContain('其中已绑定 1')
-      expect(container?.textContent).toContain('符合条件 2 人 · 缺少邮箱跳过 1 人 · 命中排除部门 1 人')
+      expect(container?.textContent).toContain('只读预演：按同步的方式拉取钉钉通讯录，按本次拉取估算，不写入任何数据。')
+      expect(container?.textContent).toContain('已归属其他连接 1 人')
+      expect(container?.textContent).toContain('预计新增目录账号记录 3')
+      expect(container?.textContent).toContain('预计停用目录账号记录 2')
+      expect(container?.textContent).toContain('预计停用记录中，已绑定本地用户：1 条')
+      expect(container?.textContent).toContain('自动准入候选（不是新增目录记录的子集）：2 人（不保证新建本地用户或开通扫码）· 缺少邮箱跳过 1 人 · 命中排除部门 1 人')
       expect(container?.textContent).toContain('新成员甲 (ext-new-1) 等 3 人')
       expect(container?.textContent).toContain('离职乙 (ext-gone-1，已绑定本地用户) 等 2 人')
       expect(container?.textContent).toContain('同步预览已生成（未写入任何数据）')
+      const previewText = normalizedText(syncPreviewSection())
+      expect(previewText).not.toContain('将新增')
+      expect(previewText).not.toContain('将停用')
+      expect(previewText).not.toContain('其中已关联子集')
+      expect(previewText).not.toContain('将发生的变更')
+    })
+
+    it('多条新增目录账号记录且自动准入关闭时，分列记录总数、已关联子集，且不把新增行说成候选', async () => {
+      mockInitialLoad(createIntegration())
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({
+        wouldCreateAccounts: 4,
+        wouldDeactivateAccounts: 3,
+        wouldDeactivateLinkedAccounts: 1,
+        autoAdmissionMode: 'manual_only',
+        autoAdmissionCandidateCount: 0,
+        autoAdmissionSkippedMissingEmailCount: 0,
+        autoAdmissionExcludedCount: 0,
+      })))
+
+      mountView()
+      await flushUi()
+      findButton('预览同步')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi(8)
+
+      const section = syncPreviewSection()
+      expect(Array.from(section.querySelectorAll('.directory-admin__chip')).map(normalizedText)).toEqual([
+        '部门 13',
+        '账号 99',
+        '预计新增目录账号记录 4',
+        '预计停用目录账号记录 3',
+        '预计停用记录中，已绑定本地用户：1 条',
+      ])
+      const hints = Array.from(section.querySelectorAll('article .directory-admin__hint')).map(normalizedText)
+      expect(hints).toHaveLength(3)
+      expect(hints[0]).toBe('自动准入候选（不是新增目录记录的子集）：已关闭')
+      expect(hints[1]?.startsWith('预计新增目录账号记录：')).toBe(true)
+      expect(hints[1]).toContain('新成员甲')
+      expect(hints[2]?.startsWith('预计停用目录账号记录：')).toBe(true)
+      expect(hints[2]).toContain('离职乙')
+      expect(hints[0]).not.toContain('4')
+      expect(normalizedText(section)).not.toContain('新建本地用户')
+      expect(normalizedText(section)).not.toContain('开通扫码')
+    })
+
+    it('自动准入开启时候选人数与新增目录账号记录不同，两者分列且候选不保证新建本地用户或开通扫码', async () => {
+      mockInitialLoad(createIntegration())
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({
+        wouldCreateAccounts: 5,
+        wouldDeactivateAccounts: 2,
+        wouldDeactivateLinkedAccounts: 0,
+        autoAdmissionMode: 'auto_for_scoped_departments',
+        autoAdmissionCandidateCount: 1,
+        autoAdmissionSkippedMissingEmailCount: 0,
+        autoAdmissionExcludedCount: 3,
+        sampledDeactivations: [{ externalUserId: 'ext-gone-1', name: '离职乙', linked: false }],
+      })))
+
+      mountView()
+      await flushUi()
+      findButton('预览同步')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi(8)
+
+      const section = syncPreviewSection()
+      expect(Array.from(section.querySelectorAll('.directory-admin__chip')).map(normalizedText)).toEqual([
+        '部门 13',
+        '账号 99',
+        '预计新增目录账号记录 5',
+        '预计停用目录账号记录 2',
+        '预计停用记录中，已绑定本地用户：0 条',
+      ])
+      const hints = Array.from(section.querySelectorAll('article .directory-admin__hint')).map(normalizedText)
+      expect(hints).toHaveLength(3)
+      expect(hints[0]).toBe('自动准入候选（不是新增目录记录的子集）：1 人（不保证新建本地用户或开通扫码）· 缺少邮箱跳过 0 人 · 命中排除部门 3 人')
+      expect(hints[1]?.startsWith('预计新增目录账号记录：')).toBe(true)
+      expect(hints[1]).toContain('新成员甲')
+      expect(hints[2]?.startsWith('预计停用目录账号记录：')).toBe(true)
+      expect(hints[2]).toContain('离职乙')
+      expect(hints[2]).not.toContain('已绑定本地用户')
     })
 
     it('replaces the previous preview when a retry fails and displays fresh counts on the next success', async () => {
@@ -11653,7 +12874,7 @@ describe('DirectoryManagementView', () => {
       apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
       findButton('预览同步')!.click()
       await flushUi()
-      expect(container!.textContent).toContain('将新增账号 3')
+      expect(container!.textContent).toContain('预计新增目录账号记录 3')
 
       let finishRetry!: (response: ReturnType<typeof createJsonResponse>) => void
       apiFetchMock.mockReturnValueOnce(new Promise(resolve => { finishRetry = resolve }))
@@ -11664,13 +12885,233 @@ describe('DirectoryManagementView', () => {
       finishRetry(createSyncInProgressResponse('run-retry'))
       await flushUi()
       expect(container!.textContent).toContain('已有同步在进行中（运行 run-retry）')
-      expect(container!.textContent).not.toContain('将新增账号 3')
+      expect(container!.textContent).not.toContain('预计新增目录账号记录 3')
 
       apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ wouldCreateAccounts: 7 })))
       findButton('预览同步')!.click()
       await flushUi()
-      expect(container!.textContent).toContain('将新增账号 7')
+      expect(container!.textContent).toContain('预计新增目录账号记录 7')
       expect(container!.textContent).not.toContain('run-retry')
+    })
+
+    const savedScopeListPath = '/api/admin/directory/integrations'
+    const savedScopeIntegrationPath = `${savedScopeListPath}/dir-1`
+    const savedScopePreviewPath = `${savedScopeIntegrationPath}/sync/preview`
+
+    async function openSavedScopeTab(tab: 'settings' | 'sync') {
+      container!.querySelector<HTMLButtonElement>(`#directory-tab-${tab}`)!.click()
+      await flushUi()
+      const panel = container!.querySelector<HTMLElement>(`#directory-panel-${tab}`)!
+      expect(panel.style.display).not.toBe('none')
+      return panel
+    }
+
+    function editPreviewRoot(value: string) {
+      const input = container!.querySelector<HTMLInputElement>('[data-testid="directory-root-department-field"] input')!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      return input
+    }
+
+    function holdSavedScopeResponse() {
+      let resolve!: (response: ReturnType<typeof createJsonResponse>) => void
+      let reject!: (error: Error) => void
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((finish, fail) => {
+        resolve = finish
+        reject = fail
+      }))
+      return { resolve, reject }
+    }
+
+    it('saved-scope: explains the saved scope before and after preview and clears the old card on PUT before a failed list refresh', async () => {
+      const initial = createIntegration()
+      const saved = createIntegration({ config: { ...initial.config, rootDepartmentId: '9' } })
+      mockInitialLoad(initial)
+      mountView()
+      await flushUi()
+      await openSavedScopeTab('settings')
+      editPreviewRoot('9')
+      const sync = await openSavedScopeTab('sync')
+      const savedScopeHint = '本页尚未保存的修改不计入'
+      const previewRequest = [savedScopePreviewPath, { method: 'POST' }]
+      expect(sync.textContent).toContain('预览按服务端已保存配置和本次拉取估算')
+      expect(sync.textContent).toContain(savedScopeHint)
+      expect(sync.textContent).toContain('预览不保存数据，也不等于正式同步')
+      expect(sync.textContent).not.toContain('同步预览（dry-run）')
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
+      const firstPreviewIndex = apiFetchMock.mock.calls.length
+      findButton('预览同步')!.click()
+      await flushUi()
+      expect(apiFetchMock.mock.calls.slice(firstPreviewIndex)).toEqual([previewRequest])
+      const oldCard = syncPreviewSection()
+      expect(oldCard.textContent).toContain('预计新增目录账号记录 3')
+      expect(oldCard.textContent).toContain('预览使用服务端已保存配置')
+      expect(oldCard.textContent).toContain(savedScopeHint)
+      expect(oldCard.textContent).toContain('不等于正式同步')
+
+      await openSavedScopeTab('settings')
+      const put = holdSavedScopeResponse()
+      const list = holdSavedScopeResponse()
+      findButton('保存变更')!.click()
+      await openSavedScopeTab('sync')
+      expect(oldCard.isConnected).toBe(true)
+      expect(apiFetchMock).toHaveBeenLastCalledWith(savedScopeIntegrationPath, expect.objectContaining({ method: 'PUT' }))
+      expect(JSON.parse(apiFetchMock.mock.lastCall![1].body)).toMatchObject({ integrationId: initial.id, rootDepartmentId: '9' })
+
+      put.resolve(createJsonResponse({ ok: true, data: { integration: saved } }))
+      await flushUi()
+      expect(container!.textContent).toContain('正在加载目录集成')
+      expect(container!.textContent).toContain('目录集成已更新')
+      expect(oldCard.isConnected).toBe(false)
+      expect(apiFetchMock).toHaveBeenLastCalledWith(savedScopeListPath)
+      const callCount = apiFetchMock.mock.calls.length
+      list.resolve(createApiErrorResponse('合成列表刷新失败'))
+      await flushUi()
+      expect(container!.textContent).toContain('合成列表刷新失败')
+      expect(oldCard.isConnected).toBe(false)
+      expect(apiFetchMock.mock.calls).toHaveLength(callCount)
+
+      await openSavedScopeTab('settings')
+      const newerDraft = editPreviewRoot('12')
+      await openSavedScopeTab('sync')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ wouldCreateAccounts: 7 })))
+      findButton('预览同步')!.click()
+      await flushUi()
+      expect(apiFetchMock.mock.calls.slice(callCount)).toEqual([previewRequest])
+      expect(syncPreviewSection().textContent).toContain('预计新增目录账号记录 7')
+      expect(newerDraft.value).toBe('12')
+    })
+
+    it('saved-scope: keeps the old preview and the edited root when the PUT is refused', async () => {
+      mockInitialLoad(createIntegration())
+      mountView()
+      await flushUi()
+      await openSavedScopeTab('sync')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
+      findButton('预览同步')!.click()
+      await flushUi()
+      const oldCard = syncPreviewSection()
+      expect(oldCard.textContent).toContain('预计新增目录账号记录 3')
+
+      await openSavedScopeTab('settings')
+      const root = editPreviewRoot('9')
+      apiFetchMock.mockResolvedValueOnce(createApiErrorResponse('合成保存拒绝'))
+      const saveIndex = apiFetchMock.mock.calls.length
+      findButton('保存变更')!.click()
+      await openSavedScopeTab('sync')
+      expect(container!.querySelector('.directory-admin > .directory-admin__status--error')?.textContent).toContain('合成保存拒绝')
+      expect(container!.textContent).not.toContain('目录集成已更新')
+      expect(root.value).toBe('9')
+      expect(syncPreviewSection()).toBe(oldCard)
+      expect(oldCard.textContent).toContain('预计新增目录账号记录 3')
+      expect(findButton('重新预览')?.disabled).toBe(false)
+      expect(apiFetchMock.mock.calls.slice(saveIndex)).toEqual([
+        [savedScopeIntegrationPath, expect.objectContaining({ method: 'PUT' })],
+      ])
+    })
+
+    it.each(['success', 'HTTP error', 'network error'] as const)('saved-scope: ignores late preview %s after PUT without unlocking the pending pull early or auto-previewing', async (outcome) => {
+      const initial = createIntegration()
+      const saved = createIntegration({ config: { ...initial.config, rootDepartmentId: '9' } })
+      mockInitialLoad(initial)
+      mountView()
+      await flushUi()
+      const sync = await openSavedScopeTab('sync')
+      const oldPreview = holdSavedScopeResponse()
+      findButton('预览同步')!.click()
+      await flushUi()
+
+      await openSavedScopeTab('settings')
+      editPreviewRoot('9')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { integration: saved } }))
+      mockInitialLoad(saved)
+      findButton('保存变更')!.click()
+      await flushUi(16)
+      expect(findButton('保存变更')?.disabled).toBe(false)
+      await openSavedScopeTab('sync')
+      expect(container!.textContent).toContain('目录集成已更新')
+      const pendingButtons = Array.from(sync.querySelectorAll('button')).filter(button => button.textContent?.trim() === '预览中...')
+      expect(pendingButtons.map(button => button.disabled)).toEqual([true, true])
+      expect(syncPreviewSection().querySelector('article')).toBeNull()
+      const callCount = apiFetchMock.mock.calls.length
+      pendingButtons.forEach(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+      await flushUi()
+      expect(apiFetchMock.mock.calls).toHaveLength(callCount)
+      expect(previewPosts()).toBe(1)
+
+      if (outcome === 'network error') oldPreview.reject(new Error('合成旧预览失败'))
+      else oldPreview.resolve(outcome === 'success'
+        ? createJsonResponse(createPreviewPayload())
+        : createSyncInProgressResponse('stale-preview-run'))
+      await flushUi()
+      expect(container!.textContent).toContain('目录集成已更新')
+      expect(container!.textContent).not.toContain('合成旧预览失败')
+      expect(container!.textContent).not.toContain('stale-preview-run')
+      expect(container!.textContent).not.toContain('同步预览已生成')
+      expect(sync.textContent).not.toContain('同步预览（dry-run）')
+      expect(findButton('预览同步')?.disabled).toBe(false)
+      expect(apiFetchMock.mock.calls).toHaveLength(callCount)
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ wouldCreateAccounts: 7 })))
+      findButton('预览同步')!.click()
+      await flushUi()
+      expect(syncPreviewSection().textContent).toContain('预计新增目录账号记录 7')
+      expect(apiFetchMock.mock.calls.slice(callCount)).toEqual([[savedScopePreviewPath, { method: 'POST' }]])
+    })
+
+    it.each([
+      { navigation: 'A → B', returnToSaved: false },
+      { navigation: 'A → B → A', returnToSaved: true },
+    ])('saved-scope: invalidates by saved integration ID after $navigation without applying stale save context', async ({ returnToSaved }) => {
+      const initial = createIntegration()
+      const other = createIntegration({ id: 'dir-2', name: 'Second directory' })
+      const saved = createIntegration({ config: { ...initial.config, rootDepartmentId: '9' } })
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [initial, other] } }))
+      mockIntegrationDetails()
+      mountView()
+      await flushUi()
+      await openSavedScopeTab('settings')
+      editPreviewRoot('9')
+      const put = holdSavedScopeResponse()
+      findButton('保存变更')!.click()
+      await flushUi()
+
+      mockIntegrationDetails()
+      findIntegrationButton(other.name)!.click()
+      await flushUi()
+      if (returnToSaved) {
+        mockIntegrationDetails()
+        findIntegrationButton(initial.name)!.click()
+        await flushUi()
+      }
+      const current = returnToSaved ? initial : other
+      await openSavedScopeTab('settings')
+      const newerDraft = editPreviewRoot('12')
+      const sync = await openSavedScopeTab('sync')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({
+        integrationId: current.id,
+        integrationName: current.name,
+        wouldCreateAccounts: 8,
+      })))
+      const previewButton = findButton('预览同步')!
+      expect(previewButton.disabled).toBe(true)
+      previewButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi()
+      expect(apiFetchMock).toHaveBeenLastCalledWith(`${savedScopeListPath}/${current.id}/sync/preview`, { method: 'POST' })
+      const card = syncPreviewSection()
+      expect(card.textContent).toContain('预计新增目录账号记录 8')
+
+      const callCount = apiFetchMock.mock.calls.length
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: [saved, other] } }))
+      put.resolve(createJsonResponse({ ok: true, data: { integration: saved } }))
+      await flushUi(16)
+      expect(card.isConnected).toBe(!returnToSaved)
+      expect(sync.textContent?.includes('预计新增目录账号记录 8')).toBe(!returnToSaved)
+      expect(findIntegrationButton(current.name)?.classList.contains('directory-admin__item--active')).toBe(true)
+      expect(newerDraft.value).toBe('12')
+      expect(container!.textContent).not.toContain('目录集成已更新')
+      expect(apiFetchMock.mock.calls.slice(callCount)).toEqual([[savedScopeListPath]])
     })
 
     it.each([
@@ -11718,7 +13159,7 @@ describe('DirectoryManagementView', () => {
       expect(container!.textContent).not.toContain('同步预览已生成')
       finishCurrent(createJsonResponse(createPreviewPayload({ integrationId: next.id, integrationName: next.name, wouldCreateAccounts: 8 })))
       await flushUi()
-      expect(container!.textContent).toContain('将新增账号 8')
+      expect(container!.textContent).toContain('预计新增目录账号记录 8')
     })
 
     it('preview 409 (DIRECTORY_SYNC_IN_PROGRESS, #4049) shows 已有同步在进行中 with the active runId, not the raw error', async () => {
@@ -11793,6 +13234,25 @@ describe('DirectoryManagementView', () => {
       expect(container?.textContent).not.toContain('目录同步失败')
       // busy resets on the benign-lease-refusal path, so the trigger is re-enabled (not a dead form).
       expect(findButton('手动同步')?.disabled).toBe(false)
+    })
+
+    it('shows Chinese when a manual directory sync exceeds the account batch capacity', async () => {
+      mockInitialLoad(createIntegration())
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({
+        ok: false,
+        error: {
+          code: 'USER_ACCESS_BATCH_CAPACITY_EXCEEDED',
+          message: 'This batch is over the account limit',
+        },
+      }, 409))
+      mountView()
+      await flushUi()
+      findButton('手动同步')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi(8)
+      const status = container!.querySelector('.directory-admin__status')
+      expect(status?.textContent?.trim()).toBe('这次操作涉及的账号数超过单次允许的上限，重试不会成功。请拆分成较小的批次，或联系系统管理员。')
+      expect(status?.textContent).toContain('重试不会成功')
+      expect(status?.textContent).not.toContain('This batch is over the account limit')
     })
 
     it('auto-admission FAIL-SAFE: warns that async discards one-time temp-password packets; declining sends no request', async () => {
@@ -11939,8 +13399,9 @@ describe('DirectoryManagementView', () => {
         // terminal poll + the post-sync refresh's loadRuns
         expect(runsCallCount()).toBe(5)
         expect(container?.textContent).toContain('后台同步已完成（运行 run-bg-1）')
-        expect(container?.textContent).toContain('本次新增账号 4，更新 95，停用 2')
-        expect(container?.textContent).toContain('自动准入 2 位成员（后台同步不返回一次性临时凭据）')
+        const status = container!.querySelector('.directory-admin > .directory-admin__status')?.textContent
+        expect(status).toContain('目录账号记录：新增 4 · 同步已有 95（含资料未变） · 转为停用 2')
+        expect(status).toContain('自动准入 2 位成员（后台同步不返回一次性临时凭据）')
         // Post-terminal refresh hit the surrounding panels too (integrations reloaded).
         expect(
           apiFetchMock.mock.calls.filter(([path]) => path === '/api/admin/directory/integrations').length,
@@ -12185,6 +13646,115 @@ describe('DirectoryManagementView', () => {
     // top of selectIntegration (stop the OLD poll, clear the OLD preview) are individually
     // deletable with the rest of the suite green. One test, two independent assertions — either
     // deleted line turns a different assertion below RED.
+    async function openPreviewAndStartRunning() {
+      mockInitialLoad(createIntegration())
+      mountView()
+      await flushUi(8)
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await flushUi(4)
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
+      findButton('预览同步')!.click()
+      await flushUi(8)
+      expect(findButton('重新预览')?.disabled).toBe(false)
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(
+        { ok: true, data: { accepted: true, runId: 'run-bg-1', integrationId: 'dir-1' } }, 202))
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createRunsPayload([createBackgroundRun('running')])))
+      findButton('后台同步')!.click()
+      await flushUi(8)
+      expect(container!.textContent).toContain('后台同步进行中（运行 run-bg-1）')
+      expect(findButton('预览同步')?.disabled).toBe(true)
+    }
+
+    function previewPosts() {
+      return apiFetchMock.mock.calls.filter(([url, init]) => url === '/api/admin/directory/integrations/dir-1/sync/preview' && init?.method === 'POST').length
+    }
+
+    async function holdLaunchBeforeReceipt() {
+      mockInitialLoad(createIntegration())
+      mountView()
+      await flushUi(8)
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      await flushUi(4)
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
+      findButton('预览同步')!.click()
+      await flushUi(8)
+      let settle!: (response: ReturnType<typeof createJsonResponse>) => void
+      apiFetchMock.mockReturnValueOnce(new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { settle = resolve }))
+      findButton('后台同步')!.click()
+      await flushUi(8)
+      expect(findButton('启动中...')?.disabled).toBe(true)
+      return settle
+    }
+
+    it('locks both preview controls only after issuing a background sync request and unlocks on refusal', async () => {
+      const settle = await holdLaunchBeforeReceipt()
+      const primary = findButton('预览同步')!
+      const card = findButton('重新预览')!
+      const during = [primary.disabled, card.disabled]
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
+      card.click()
+      await flushUi(8)
+      const previewCountBeforeReply = previewPosts()
+      settle(createJsonResponse({ ok: false, error: { code: 'TEMPORARY', message: '测试：尚未受理' } }, 503))
+      await flushUi(8)
+      expect(container!.textContent).toContain('测试：尚未受理')
+      expect([findButton('预览同步')!.disabled, findButton('重新预览')!.disabled]).toEqual([false, false])
+      expect({ during, previewCountBeforeReply }).toEqual({ during: [true, true], previewCountBeforeReply: 1 })
+    })
+
+    it('ignores a delivered preview event during a background launch before its accepted run id exists', async () => {
+      const settle = await holdLaunchBeforeReceipt()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload()))
+      findButton('重新预览')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi(8)
+      const previewCountBeforeReply = previewPosts()
+      settle(createJsonResponse({ ok: false, error: { code: 'TEMPORARY', message: '测试：尚未受理' } }, 503))
+      await flushUi(8)
+      expect(findButton('重新预览')).toBeTruthy()
+      expect(previewCountBeforeReply).toBe(1)
+    })
+
+
+    it('known running sync keeps the card preview disabled and sends no extra POST on an ordinary click', async () => {
+      vi.useFakeTimers()
+      try {
+        await openPreviewAndStartRunning()
+        const button = findButton('重新预览')!
+        expect(previewPosts()).toBe(1)
+        apiFetchMock.mockResolvedValue(createSyncInProgressResponse('run-bg-1'))
+        const disabled = button.disabled
+        button.click()
+        await flushUi(8)
+        expect({ disabled, requests: previewPosts() }).toEqual({ disabled: true, requests: 1 })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('known running sync also guards an already queued preview event and restores normal preview after polling ends', async () => {
+      vi.useFakeTimers()
+      try {
+        await openPreviewAndStartRunning()
+        apiFetchMock.mockResolvedValue(createSyncInProgressResponse('run-bg-1'))
+        findButton('重新预览')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        await flushUi(8)
+        expect(previewPosts()).toBe(1)
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse(createRunsPayload([createBackgroundRun('completed')])))
+        mockPostSyncRefresh(createRunsPayload([createBackgroundRun('completed')]))
+        await vi.advanceTimersByTimeAsync(5000)
+        await flushUi(12)
+        const primary = findButton('预览同步')!
+        expect(primary.disabled).toBe(false)
+        apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ wouldCreateAccounts: 2 })))
+        primary.click()
+        await flushUi(8)
+        expect(previewPosts()).toBe(2)
+        expect(findButton('重新预览')?.disabled).toBe(false)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('switching to a second integration mid-poll stops the OLD poll and clears the OLD preview card', async () => {
       vi.useFakeTimers()
       try {
@@ -12206,7 +13776,7 @@ describe('DirectoryManagementView', () => {
         apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({ wouldCreateAccounts: 3 })))
         findButton('预览同步')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
         await flushUi(8)
-        expect(container?.textContent).toContain('将新增账号 3')
+        expect(container?.textContent).toContain('预计新增目录账号记录 3')
 
         // Start a background poll for A too (independent of the preview).
         apiFetchMock.mockResolvedValueOnce(createJsonResponse(
@@ -12229,7 +13799,7 @@ describe('DirectoryManagementView', () => {
         await flushUi(8)
 
         // Preview hygiene: A's stale preview card must not render under B's header.
-        expect(container?.textContent).not.toContain('将新增账号 3')
+        expect(container?.textContent).not.toContain('预计新增目录账号记录 3')
         expect(container?.textContent).not.toContain('同步预览（dry-run）')
 
         // Poll hygiene: the OLD poll must not keep firing against A after the switch.
@@ -12327,18 +13897,839 @@ describe('DirectoryManagementView', () => {
       expect(runCards.length).toBe(2)
 
       const newCard = runCards[0].textContent ?? ''
-      expect(newCard).toContain('本次变更：账号 新增 5 · 更新 94 · 停用 2')
-      expect(newCard).toContain('部门 新增 1 · 更新 12 · 停用 0')
+      expect(newCard).toContain('目录账号记录：新增 5 · 同步已有 94（含资料未变） · 转为停用 2')
+      expect(newCard).toContain('目录部门记录：新增 1 · 同步已有 12（含资料未变） · 转为停用 0')
       expect(newCard).toContain('主管绑定覆盖 83%（5/6）')
       expect(newCard).toContain('耗时 4.2s')
 
       // Pre-R5 run: keys ABSENT — the change-summary lines must not render at all
       // (an all-zero "this run changed nothing" line would be a lie).
       const oldCard = runCards[1].textContent ?? ''
-      expect(oldCard).toContain('账号 98')
-      expect(oldCard).not.toContain('本次变更')
+      expect(oldCard).toContain('目录账号 98')
+      expect(oldCard).not.toContain('目录账号记录：')
+      expect(oldCard).not.toContain('目录部门记录：')
       expect(oldCard).not.toContain('主管绑定覆盖')
       expect(oldCard).not.toContain('耗时')
     })
+
+    it('reports only supplied directory record counters without inventing changes to local users', async () => {
+      mockInitialLoad(createIntegration(), createRunsPayload([createBackgroundRun('completed', {
+        stats: {
+          accountsCreatedCount: '0',
+          accountsUpdatedCount: 4,
+          accountsDeactivatedCount: null,
+          departmentsCreatedCount: false,
+          departmentsUpdatedCount: 'unknown',
+          departmentsDeactivatedCount: 1,
+        },
+      })]))
+      mountView()
+      await flushUi()
+      const lines = Array.from(container!.querySelectorAll('.directory-admin__run > p'), row => row.textContent?.trim())
+      expect(lines.filter(line => line?.startsWith('目录账号记录：') || line?.startsWith('目录部门记录：'))).toEqual([
+        '目录账号记录：新增 0 · 同步已有 4（含资料未变）',
+        '目录部门记录：转为停用 1',
+      ])
+    })
+  })
+
+  describe('directory save response ownership', () => {
+    const base = '/api/admin/directory/integrations'
+    const first = createIntegration({ id: 'dir-a', name: 'Alpha' })
+    const second = createIntegration({ id: 'dir-b', name: 'Beta' })
+    const saved = { ...first, name: 'Saved Alpha' }
+    const created = createIntegration({ id: 'dir-new', name: 'Created' })
+    const data = (value: unknown) => createJsonResponse({ ok: true, data: value })
+
+    function delayed() {
+      let finish!: (response: ReturnType<typeof createJsonResponse>) => void
+      const response = new Promise<ReturnType<typeof createJsonResponse>>((resolve) => { finish = resolve })
+      return { response, finish }
+    }
+
+    async function mountSettings() {
+      window.history.replaceState({}, '', '/admin/directory?tab=settings')
+      app = createApp(DirectoryManagementView)
+      registerRouterLink(app)
+      app.mount(container!)
+      await flushUi(16)
+    }
+
+    function press(label: string) {
+      const button = [...container!.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)
+      expect(button?.disabled, label).toBe(false)
+      button!.click()
+    }
+
+    function select(name: string) {
+      const button = [...container!.querySelectorAll<HTMLButtonElement>('.directory-admin__item')]
+        .find((item) => item.textContent?.includes(`用途：${name}`))
+      expect(button?.disabled, name).toBe(false)
+      button!.click()
+    }
+
+    function field(placeholder = '例如 DingTalk CN') {
+      return container!.querySelector<HTMLInputElement>(`[data-testid="directory-connection-settings"] input[placeholder="${placeholder}"]`)!
+    }
+
+    function edit(value: string, placeholder?: string) {
+      const input = field(placeholder)
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+
+    function editor() {
+      return [container!.querySelector('.directory-admin__item--active span')?.textContent?.trim(), field().value]
+    }
+
+    it.each([
+      { newDraft: false, missing: false }, { newDraft: true, missing: false },
+      { newDraft: false, missing: true }, { newDraft: true, missing: true },
+    ])('retries a post-create list without writing or taking over a draft: newDraft=$newDraft missing=$missing', async ({ newDraft, missing }) => {
+      const writes: string[] = []
+      let needsFailure = true
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string }) => {
+        if (options?.method) {
+          writes.push(`${options.method} ${path}`)
+          return data({ integration: created })
+        }
+        if (path === base && writes.length && needsFailure) {
+          needsFailure = false
+          return missing ? data({ items: [first] }) : createApiErrorResponse('list unavailable')
+        }
+        return data({ items: path === base ? (writes.length ? [first, created] : [first]) : [], total: 0 })
+      })
+      await mountSettings()
+      press('新建集成')
+      await flushUi()
+      edit(created.name)
+      for (const placeholder of ['dingxxxx', '填写企业应用 appKey', '创建必填，更新可留空']) edit('fixture', placeholder)
+      await nextTick()
+      press('创建集成')
+      await flushUi(16)
+      if (newDraft) {
+        press('新建集成')
+        await flushUi()
+        edit('keep this new draft')
+      } else {
+        const save = container!.querySelector<HTMLButtonElement>('.directory-admin__footer button')!
+        expect(save.textContent).not.toContain('创建集成')
+        expect(save.disabled).toBe(true)
+      }
+      press('重试加载集成')
+      await flushUi(16)
+      expect(editor()).toEqual(newDraft ? [undefined, 'keep this new draft'] : ['用途：Created', 'Created'])
+      expect(writes).toEqual([`POST ${base}`])
+    })
+
+    it.each([
+      { changed: 'name', edited: false }, { changed: 'name', edited: true },
+      { changed: 'root department', edited: false }, { changed: 'root department', edited: true },
+    ])('reconciles a returned editor after a confirmed save; $changed edited=$edited', async ({ changed, edited }) => {
+      const returned = changed === 'name' ? saved : { ...first, config: { ...first.config, rootDepartmentId: '9' } }
+      const placeholder = changed === 'name' ? '例如 DingTalk CN' : '默认 1'
+      const value = changed === 'name' ? returned.name : returned.config.rootDepartmentId
+      const put = delayed()
+      const writes: Array<{ name: string; rootDepartmentId: string }> = []
+      let confirmed = false
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+        if (options?.method === 'PUT') {
+          const payload = JSON.parse(options.body!)
+          writes.push({ name: payload.name, rootDepartmentId: payload.rootDepartmentId })
+          return put.response
+        }
+        return data({ items: path === base ? [confirmed ? returned : first, second] : [], total: 0 })
+      })
+      await mountSettings()
+      edit(value, placeholder)
+      await nextTick()
+      press('保存变更')
+      await flushUi()
+      select(second.name)
+      await flushUi()
+      select(first.name)
+      await flushUi()
+      if (edited) edit('New local edit')
+      confirmed = true
+      put.finish(data({ integration: returned }))
+      await flushUi(16)
+      const expectedWrite = { name: returned.name, rootDepartmentId: returned.config.rootDepartmentId }
+      if (edited) {
+        expect(field().value).toBe('New local edit')
+        if (changed === 'root department') expect(field(placeholder).value).toBe('1')
+        expect(container!.textContent).toContain('此表单基于已被替换的版本')
+        expect(container!.querySelector('[role="alert"]')?.classList.contains('directory-admin__status--error')).toBe(true)
+        const saveButton = [...container!.querySelectorAll('button')].find((item) => item.textContent?.trim() === '保存变更')!
+        expect(saveButton.disabled).toBe(true)
+        saveButton.click()
+        await flushUi()
+        expect(writes).toEqual([expectedWrite])
+        select(returned.name)
+        await flushUi()
+      } else {
+        expect(field(placeholder).value).toBe(value)
+        expect(container!.textContent).toContain('目录集成已更新')
+      }
+      expect(field(placeholder).value).toBe(value)
+      press('保存变更')
+      await flushUi(16)
+      expect(writes).toEqual([expectedWrite, expectedWrite])
+    })
+
+    it('keeps the editor saveable after saving identity display names', async () => {
+      let identitySaved = false
+      const named = { ...first, config: { ...first.config, corpName: 'Synthetic Corp', appName: 'Synthetic App' } }
+      const writes: string[] = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string }) => {
+        if (options?.method) {
+          writes.push(`${options.method} ${path}`)
+          identitySaved = true
+          return data({ integration: named })
+        }
+        return data({ items: path === base ? [identitySaved ? named : first] : [], total: 0 })
+      })
+      await mountSettings()
+      edit('Synthetic Corp', '填写已确认的企业名称')
+      edit('Synthetic App', '填写已确认的应用名称')
+      await flushUi()
+      press('仅保存展示名称')
+      await flushUi(20)
+      expect(writes).toEqual([`PUT ${base}/dir-a/identity`])
+      expect(field('填写已确认的企业名称').value).toBe('Synthetic Corp')
+      expect(field('填写已确认的应用名称').value).toBe('Synthetic App')
+      expect.soft(container!.textContent).not.toContain('此表单基于已被替换的版本')
+      expect(findButtonByLabel(container!, '保存变更')?.disabled).toBe(false)
+    })
+
+    it.each(['release', 'fail'] as const)('keeps a confirmed save fresh while its list refresh will %s', async (mode) => {
+      const list = delayed()
+      let puts = 0
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string }) => {
+        if (options?.method === 'PUT') {
+          puts += 1
+          return data({ integration: saved })
+        }
+        if (path === base && puts > 0) return list.response
+        return data({ items: path === base ? [first, second] : [], total: 0 })
+      })
+      await mountSettings()
+      edit(saved.name)
+      edit('synthetic-secret-input', '创建必填，更新可留空')
+      await nextTick()
+      press('保存变更')
+      await flushUi(16)
+      const during = container!.textContent
+      const secretDuring = field('创建必填，更新可留空').value
+      list.finish(mode === 'release' ? data({ items: [saved, second], total: 2 }) : createApiErrorResponse('list unavailable'))
+      await flushUi(16)
+      expect(puts).toBe(1)
+      expect(during).toContain('目录集成已更新')
+      expect.soft(during).not.toContain('此表单基于已被替换的版本')
+      expect(secretDuring).toBe('')
+      expect(field().value).toBe(saved.name)
+      expect.soft(container!.textContent).not.toContain('此表单基于已被替换的版本')
+      expect(findButtonByLabel(container!, '保存变更')?.disabled).toBe(false)
+      if (mode === 'fail') expect(container!.textContent).toContain('list unavailable')
+    })
+
+    it.each(['release', 'fail'] as const)('clears a confirmed secret before a name-only save: refresh %s', async (outcome) => {
+      const list = delayed()
+      const writes: Array<{ name: string; appSecret: string }> = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+        if (options?.method === 'PUT') {
+          expect(path).toBe(`${base}/${first.id}`)
+          writes.push(JSON.parse(options.body!))
+          return data({ integration: { ...first, name: writes.at(-1)!.name } })
+        }
+        if (path === base && writes.length === 1) return list.response
+        return data({ items: path === base ? [first] : [], total: 0 })
+      })
+      await mountSettings()
+      edit('synthetic-submitted-input', '创建必填，更新可留空')
+      await nextTick()
+      press('保存变更')
+      await flushUi(16)
+      list.finish(outcome === 'release' ? data({ items: [first] }) : createApiErrorResponse('list unavailable'))
+      await flushUi(16)
+      expect(writes).toHaveLength(1)
+      expect(writes[0].appSecret).toBe('synthetic-submitted-input')
+      expect.soft(field('创建必填，更新可留空').value).toBe('')
+      expect.soft(container!.textContent).not.toContain('请先保存企业标识或凭据变更')
+      expect.soft(findButtonByLabel(container!, '仅保存展示名称')?.disabled).toBe(false)
+      edit('Name only')
+      await nextTick()
+      press('保存变更')
+      await flushUi(16)
+      expect(writes).toHaveLength(2)
+      expect(writes[1].name).toBe('Name only')
+      expect(writes[1].appSecret).toBe('')
+    })
+
+    it.each([
+      ['', 'release'], ['', 'fail'],
+      ['synthetic-submitted-input', 'release'], ['synthetic-submitted-input', 'fail'],
+    ] as const)('retains a secret entered during PUT after submitting "%s": refresh %s', async (submitted, outcome) => {
+      const put = delayed()
+      const list = delayed()
+      const writes: Array<{ appSecret: string }> = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+        if (options?.method === 'PUT') {
+          expect(path).toBe(`${base}/${first.id}`)
+          writes.push(JSON.parse(options.body!))
+          return writes.length === 1 ? put.response : data({ integration: first })
+        }
+        if (path === base && writes.length === 1) return list.response
+        return data({ items: path === base ? [first] : [], total: 0 })
+      })
+      await mountSettings()
+      edit(submitted, '创建必填，更新可留空')
+      await nextTick()
+      press('保存变更')
+      await flushUi()
+      expect(writes).toHaveLength(1)
+      expect(writes[0].appSecret).toBe(submitted)
+      edit('synthetic-pending-input', '创建必填，更新可留空')
+      await nextTick()
+      put.finish(data({ integration: first }))
+      await flushUi(16)
+      expect.soft(field('创建必填，更新可留空').value).toBe('synthetic-pending-input')
+      list.finish(outcome === 'release' ? data({ items: [first] }) : createApiErrorResponse('list unavailable'))
+      await flushUi(16)
+      expect.soft(field('创建必填，更新可留空').value).toBe('synthetic-pending-input')
+      expect(container!.textContent).toContain('请先保存企业标识或凭据变更')
+      expect(findButtonByLabel(container!, '仅保存展示名称')?.disabled).toBe(true)
+      press('保存变更')
+      await flushUi(16)
+      expect(writes).toHaveLength(2)
+      expect(writes[1].appSecret).toBe('synthetic-pending-input')
+    })
+
+    it.each(['release', 'fail'] as const)('retains notification inputs through a main-form save: refresh %s', async (outcome) => {
+      const list = delayed()
+      const writes: Array<Record<string, unknown>> = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+        if (options?.method === 'PUT') {
+          expect(path).toBe(`${base}/${first.id}`)
+          writes.push(JSON.parse(options.body!))
+          return data({ integration: saved })
+        }
+        if (path === base && writes.length) return list.response
+        return data({ items: path === base ? [first] : [], total: 0 })
+      })
+      await mountSettings()
+      const agent = container!.querySelector<HTMLInputElement>('input[placeholder="不回显已保存值；仅系统管理员填写"]')!
+      const user = container!.querySelector<HTMLInputElement>('input[placeholder="可选；填写后会发送测试工作通知"]')!
+      setInput(agent, 'synthetic-pending-agent')
+      setInput(user, 'synthetic-pending-user')
+      edit(saved.name)
+      await nextTick()
+      press('保存变更')
+      await flushUi(16)
+      expect.soft(agent.value).toBe('synthetic-pending-agent')
+      expect.soft(user.value).toBe('synthetic-pending-user')
+      list.finish(outcome === 'release' ? data({ items: [saved] }) : createApiErrorResponse('list unavailable'))
+      await flushUi(16)
+      expect.soft(agent.value).toBe('synthetic-pending-agent')
+      expect.soft(user.value).toBe('synthetic-pending-user')
+      expect(field().value).toBe(saved.name)
+      expect(writes).toHaveLength(1)
+      expect(writes[0]).not.toHaveProperty('workNotificationAgentId')
+      expect(writes[0]).not.toHaveProperty('workNotificationTestUserId')
+    })
+
+    it.each([
+      ['', 'release'], ['', 'fail'],
+      ['synthetic-submitted-input', 'release'], ['synthetic-submitted-input', 'fail'],
+    ] as const)('preserves a name reverted during PUT after submitting secret "%s": refresh %s', async (submitted, outcome) => {
+      const put = delayed()
+      const list = delayed()
+      let recoverList = false
+      const writes: Array<{ name: string; appSecret: string }> = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+        if (options?.method === 'PUT') {
+          expect(path).toBe(`${base}/${first.id}`)
+          writes.push(JSON.parse(options.body!))
+          return put.response
+        }
+        if (path === base && writes.length) return recoverList ? data({ items: [saved] }) : list.response
+        return data({ items: path === base ? [first] : [], total: 0 })
+      })
+      await mountSettings()
+      edit(saved.name)
+      edit(submitted, '创建必填，更新可留空')
+      await nextTick()
+      press('保存变更')
+      await flushUi()
+      expect(writes).toHaveLength(1)
+      expect(writes[0].name).toBe(saved.name)
+      expect(writes[0].appSecret).toBe(submitted)
+      edit(first.name)
+      await nextTick()
+      put.finish(data({ integration: saved }))
+      await flushUi(16)
+      expect.soft(field().value).toBe(first.name)
+      expect.soft(field('创建必填，更新可留空').value).toBe('')
+      expect.soft(container!.textContent).toContain('此表单基于已被替换的版本')
+      expect(saveButton().disabled).toBe(true)
+      list.finish(outcome === 'release' ? data({ items: [saved] }) : createApiErrorResponse('list unavailable'))
+      await flushUi(16)
+      expect.soft(field().value).toBe(first.name)
+      expect.soft(field('创建必填，更新可留空').value).toBe('')
+      expect.soft(container!.textContent).toContain('此表单基于已被替换的版本')
+      expect.soft(saveButton().disabled).toBe(true)
+      saveButton().click()
+      await flushUi()
+      expect(writes).toHaveLength(1)
+      if (outcome === 'fail') {
+        recoverList = true
+        press('重试加载集成')
+        await flushUi(16)
+        expect(field().value).toBe(first.name)
+        expect(container!.textContent).toContain('此表单基于已被替换的版本')
+        expect(saveButton().disabled).toBe(true)
+        expect(writes).toHaveLength(1)
+      }
+      select(saved.name)
+      await flushUi(16)
+      expect(field().value).toBe(saved.name)
+      expect(container!.textContent).not.toContain('此表单基于已被替换的版本')
+      expect(saveButton().disabled).toBe(false)
+    })
+
+    function saveButton() {
+      return container!.querySelector<HTMLButtonElement>('[data-testid="directory-connection-settings"] > .directory-admin__footer button')!
+    }
+
+    function listField(index = 0) {
+      return container!.querySelectorAll<HTMLTextAreaElement>('[data-testid="directory-connection-settings"] textarea')[index]
+    }
+
+    function setInput(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+
+    it.each([
+      ['comma IDs', 'release'], ['comma IDs', 'fail'],
+      ['empty root', 'release'], ['empty root', 'fail'],
+      ['large page size', 'release'], ['large page size', 'fail'],
+    ] as const)('keeps its own normalized save fresh: %s, refresh %s', async (input, outcome) => {
+      const list = delayed()
+      const initial = { ...first, config: { ...first.config, rootDepartmentId: '9' } }
+      const confirmed = { ...initial, config: {
+        ...initial.config,
+        ...(input === 'comma IDs' ? { admissionDepartmentIds: ['101', '102'] } : {}),
+        ...(input === 'empty root' ? { rootDepartmentId: '1' } : {}),
+        ...(input === 'large page size' ? { pageSize: 100 } : {}),
+      } }
+      const writes: Array<{ admissionDepartmentIds: string[]; rootDepartmentId: string; pageSize: number }> = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+        if (options?.method) {
+          expect(options.method).toBe('PUT')
+          expect(path).toBe(`${base}/${first.id}`)
+          writes.push(JSON.parse(options.body!))
+          return data({ integration: confirmed })
+        }
+        if (path === base && writes.length) return list.response
+        return data({ items: path === base ? [initial, second] : [], total: 0 })
+      })
+      await mountSettings()
+      if (input === 'comma IDs') setInput(listField(), '101,102')
+      else if (input === 'empty root') edit('', '默认 1')
+      else setInput(container!.querySelector<HTMLInputElement>('[data-testid="directory-connection-settings"] input[type="number"]')!, '150')
+      await nextTick()
+      press('保存变更')
+      await flushUi(16)
+      expect.soft(container!.textContent).not.toContain('此表单基于已被替换的版本')
+      expect(saveButton().textContent?.trim()).toBe('处理中...')
+      expect(saveButton().disabled).toBe(true)
+      expect(writes).toHaveLength(1)
+      expect(writes[0].admissionDepartmentIds).toEqual(input === 'comma IDs' ? ['101', '102'] : [])
+      expect(writes[0].rootDepartmentId).toBe(input === 'empty root' ? '1' : '9')
+      expect(writes[0].pageSize).toBe(input === 'large page size' ? 150 : 50)
+      list.finish(outcome === 'release' ? data({ items: [confirmed, second] }) : createApiErrorResponse('list unavailable'))
+      await flushUi(16)
+      expect.soft(container!.textContent).not.toContain('此表单基于已被替换的版本')
+      expect(saveButton().disabled).toBe(false)
+      expect(writes).toHaveLength(1)
+      expect(listField().value).toBe(confirmed.config.admissionDepartmentIds.join('\n'))
+      expect(field('默认 1').value).toBe(confirmed.config.rootDepartmentId)
+      expect(container!.querySelector<HTMLInputElement>('[data-testid="directory-connection-settings"] input[type="number"]')!.value).toBe(String(confirmed.config.pageSize))
+    })
+
+    it.each([['103', '104'], ['102', '101']])('blocks a foreign ID replacement without writing: %s, %s', async (left, right) => {
+      let replaced = false
+      const foreign = { ...first, config: { ...first.config, admissionDepartmentIds: [left, right] } }
+      const writes: string[] = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string }) => {
+        if (options?.method) writes.push(options.method)
+        return data({ items: path === base ? [replaced ? foreign : first] : [], total: 0 })
+      })
+      await mountSettings()
+      setInput(listField(), '101,102')
+      await nextTick()
+      replaced = true
+      press('刷新列表')
+      await flushUi(16)
+      expect(listField().value).toBe('101,102')
+      expect(container!.textContent).toContain('此表单基于已被替换的版本')
+      expect(saveButton().disabled).toBe(true)
+      saveButton().click()
+      await flushUi()
+      expect(writes).toEqual([])
+    })
+
+    it.each([
+      '创建必填，更新可留空',
+      '不回显已保存值；仅系统管理员填写',
+      '可选；填写后会发送测试工作通知',
+    ])('retains a pending write-only input through an aligned refresh and a replacement: %s', async (placeholder) => {
+      const aligned = { ...first, config: { ...first.config, rootDepartmentId: '9' } }
+      const foreign = { ...first, config: { ...first.config, rootDepartmentId: '12' } }
+      let current = first
+      const writes: string[] = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string }) => {
+        if (options?.method) writes.push(options.method)
+        return data({ items: path === base ? [current] : [], total: 0 })
+      })
+      await mountSettings()
+      edit('9', '默认 1')
+      const pending = container!.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!
+      setInput(pending, 'synthetic-unsent-input')
+      await nextTick()
+      current = aligned
+      press('刷新列表')
+      await flushUi(16)
+      expect(pending.value).toBe('synthetic-unsent-input')
+      expect(field('默认 1').value).toBe('9')
+      expect(container!.textContent).not.toContain('此表单基于已被替换的版本')
+      expect(saveButton().disabled).toBe(false)
+      current = foreign
+      press('刷新列表')
+      await flushUi(16)
+      expect.soft(pending.value).toBe('synthetic-unsent-input')
+      expect.soft(field('默认 1').value).toBe('9')
+      expect.soft(container!.textContent).toContain('此表单基于已被替换的版本')
+      expect(saveButton().disabled).toBe(true)
+      saveButton().click()
+      await flushUi()
+      expect(writes).toEqual([])
+    })
+
+    it.each([
+      'admissionDepartmentIds', 'excludeDepartmentIds', 'memberGroupDepartmentIds',
+      'memberGroupDefaultRoleIds', 'memberGroupDefaultNamespaces',
+    ] as const)('compares %s in submitted order while preserving later text edits', async (key) => {
+      const keys = ['admissionDepartmentIds', 'excludeDepartmentIds', 'memberGroupDepartmentIds', 'memberGroupDefaultRoleIds', 'memberGroupDefaultNamespaces']
+      const put = delayed()
+      const list = delayed()
+      const confirmed = { ...first, config: { ...first.config, [key]: ['101', '102'] } }
+      let puts = 0
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+        if (options?.method === 'PUT') {
+          puts += 1
+          expect(JSON.parse(options.body!)[key]).toEqual(['101', '102'])
+          return put.response
+        }
+        if (path === base && puts) return list.response
+        return data({ items: path === base ? [first] : [], total: 0 })
+      })
+      await mountSettings()
+      const input = listField(keys.indexOf(key))
+      setInput(input, '101\n102')
+      await nextTick()
+      press('保存变更')
+      await flushUi()
+      setInput(input, '101, 102,101')
+      await nextTick()
+      put.finish(data({ integration: confirmed }))
+      await flushUi(16)
+      expect.soft(container!.textContent).not.toContain('此表单基于已被替换的版本')
+      expect(input.value).toBe('101, 102,101')
+      list.finish(data({ items: [confirmed] }))
+      await flushUi(16)
+      expect(input.value).toBe('101, 102,101')
+      expect(container!.textContent).not.toContain('此表单基于已被替换的版本')
+      expect(saveButton().disabled).toBe(false)
+      expect(puts).toBe(1)
+    })
+
+    it.each(['release', 'fail'])('preserves edits made during PUT after a confirmed save: refresh %s', async (outcome) => {
+      const put = delayed()
+      const list = delayed()
+      let puts = 0
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string }) => {
+        if (options?.method === 'PUT') { puts += 1; return put.response }
+        if (path === base && puts) return list.response
+        return data({ items: path === base ? [first] : [], total: 0 })
+      })
+      await mountSettings()
+      edit(saved.name)
+      await nextTick()
+      press('保存变更')
+      await flushUi()
+      edit('Later local name')
+      await nextTick()
+      put.finish(data({ integration: saved }))
+      await flushUi(16)
+      edit('synthetic-later-input', '创建必填，更新可留空')
+      await nextTick()
+      list.finish(outcome === 'release' ? data({ items: [saved] }) : createApiErrorResponse('list unavailable'))
+      await flushUi(16)
+      expect.soft(field().value).toBe('Later local name')
+      expect(field('创建必填，更新可留空').value).toBe('synthetic-later-input')
+      expect(puts).toBe(1)
+      expect(container!.textContent).toContain(outcome === 'fail' ? 'list unavailable' : '目录集成已更新')
+      expect(container!.textContent).toContain('此表单基于已被替换的版本')
+      expect(saveButton().textContent?.trim()).toBe('保存变更')
+      expect(saveButton().disabled).toBe(true)
+      saveButton().click()
+      await flushUi()
+      expect(puts).toBe(1)
+    })
+
+    it('preserves edits made during list refresh after a confirmed save', async () => {
+      const put = delayed()
+      const list = delayed()
+      let puts = 0
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string }) => {
+        if (options?.method === 'PUT') { puts += 1; return put.response }
+        if (path === base && puts) return list.response
+        return data({ items: path === base ? [first] : [], total: 0 })
+      })
+      await mountSettings()
+      edit(saved.name)
+      await nextTick()
+      press('保存变更')
+      await flushUi()
+      await nextTick()
+      put.finish(data({ integration: saved }))
+      await flushUi(16)
+      edit('Later local name')
+      edit('synthetic-later-input', '创建必填，更新可留空')
+      await nextTick()
+      list.finish(data({ items: [saved] }))
+      await flushUi(16)
+      expect.soft(field().value).toBe('Later local name')
+      expect(field('创建必填，更新可留空').value).toBe('synthetic-later-input')
+      expect(puts).toBe(1)
+      expect(container!.textContent).not.toContain('此表单基于已被替换的版本')
+      expect(saveButton().textContent?.trim()).toBe('保存变更')
+      expect(saveButton().disabled).toBe(false)
+    })
+
+    it.each(['release', 'fail'])('adopts confirmed display names before another save after refresh %s', async (outcome) => {
+      const list = delayed()
+      const confirmed = { ...saved, config: { ...saved.config, corpName: 'Current Corp', appName: 'Current App' } }
+      const writes: Array<Record<string, unknown>> = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+        if (options?.method === 'PUT') {
+          writes.push(JSON.parse(options.body!))
+          return data({ integration: confirmed })
+        }
+        if (path === base && writes.length) return list.response
+        return data({ items: path === base ? [first] : [], total: 0 })
+      })
+      await mountSettings()
+      edit(saved.name)
+      await nextTick()
+      press('保存变更')
+      await flushUi(16)
+      expect.soft(field('填写已确认的企业名称').value).toBe('Current Corp')
+      expect.soft(field('填写已确认的应用名称').value).toBe('Current App')
+      list.finish(outcome === 'release' ? data({ items: [confirmed] }) : createApiErrorResponse('list unavailable'))
+      await flushUi(16)
+      press('保存变更')
+      await flushUi(16)
+      expect(writes).toHaveLength(2)
+      for (const body of writes) {
+        expect(body).not.toHaveProperty('corpName')
+        expect(body).not.toHaveProperty('appName')
+      }
+    })
+
+    it('preserves unsaved inputs when a list refresh returns the same record', async () => {
+      let reads = 0
+      apiFetchMock.mockImplementation(async (path: string) => {
+        if (path === base) reads += 1
+        return data({ items: path === base ? [first] : [], total: 0 })
+      })
+      await mountSettings()
+      edit('Unsaved local name')
+      edit('9', '默认 1')
+      await flushUi()
+      press('刷新列表')
+      await flushUi(16)
+      expect(reads).toBe(2)
+      expect(field().value).toBe('Unsaved local name')
+      expect(field('默认 1').value).toBe('9')
+      expect(container!.textContent).not.toContain('此表单基于已被替换的版本')
+      expect(findButtonByLabel(container!, '保存变更')?.disabled).toBe(false)
+    })
+
+    it.each([
+      ['switch', 'success'], ['switch', 'denied'],
+      ['return', 'success'], ['return', 'denied'],
+      ['new during refresh', 'success'],
+    ])('keeps the new editor on %s after an earlier PUT: %s', async (navigation, result) => {
+      const put = delayed()
+      const refresh = delayed()
+      let reads = 0
+      const writes: Array<[string, string, string]> = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+        if (options?.method) {
+          writes.push([path, options.method, JSON.parse(options.body!).name])
+          return put.response
+        }
+        if (path === base && ++reads > 1) return refresh.response
+        return data({ items: path === base ? [first, second] : [], total: 0 })
+      })
+      await mountSettings()
+      edit(saved.name)
+      await nextTick()
+      press('保存变更')
+      await flushUi()
+      const openingDraft = navigation === 'new during refresh'
+      if (openingDraft) {
+        put.finish(data({ integration: saved }))
+        await flushUi()
+        expect(reads).toBe(2)
+        press('新建集成')
+      } else {
+        select(second.name)
+        if (navigation === 'return') {
+          await flushUi()
+          select(first.name)
+        }
+      }
+      await flushUi()
+      edit('unsaved current label')
+      await nextTick()
+      if (!openingDraft) put.finish(result === 'success' ? data({ integration: saved }) : createApiErrorResponse('old refusal'))
+      refresh.finish(data({ items: [saved, second] }))
+      await flushUi(16)
+      const expected = openingDraft ? undefined : `用途：${navigation === 'return' ? (result === 'success' ? saved.name : first.name) : second.name}`
+      expect(editor()).toEqual([expected, 'unsaved current label'])
+      expect(container!.querySelector('.directory-admin > .directory-admin__status--error')).toBeNull()
+      expect(writes).toEqual([[`${base}/${first.id}`, 'PUT', saved.name]])
+      expect(reads).toBe(result === 'success' ? 2 : 1)
+      if (result === 'success') {
+        select(saved.name)
+        await flushUi()
+        expect(field().value).toBe(saved.name)
+      }
+    })
+
+    it.each([false, true])('chooses the created row once; switch during child reads: %s', async (switchDuringDetails) => {
+      const details = delayed()
+      const writes: string[] = []
+      const accountReads: string[] = []
+      apiFetchMock.mockImplementation(async (path: string, options?: { method?: string; body?: string }) => {
+        if (options?.method) {
+          writes.push(`${options.method} ${path} ${JSON.parse(options.body!).name}`)
+          return data({ integration: created })
+        }
+        if (path === base) return data({ items: writes.length ? [first, second, created] : [first, second] })
+        if (path.includes('/accounts?')) {
+          accountReads.push(path.split('/accounts?')[0])
+          if (writes.length && accountReads.length === 2) return details.response
+        }
+        return data({ items: [], total: 0 })
+      })
+      await mountSettings()
+      press('新建集成')
+      await flushUi()
+      edit(created.name)
+      for (const placeholder of ['dingxxxx', '填写企业应用 appKey', '创建必填，更新可留空']) edit('fixture', placeholder)
+      await nextTick()
+      press('创建集成')
+      await flushUi(16)
+      expect(writes).toEqual([`POST ${base} ${created.name}`])
+      expect(accountReads).toEqual([first, created].map((row) => `${base}/${row.id}`))
+      expect(editor()).toEqual([`用途：${created.name}`, created.name])
+      expect(findButtonByLabel(container!, '刷新列表')?.disabled).toBe(false)
+      if (switchDuringDetails) {
+        select(second.name)
+        await flushUi()
+        edit('unsaved Beta')
+      }
+      details.finish(data({ items: [], total: 0 }))
+      await flushUi(16)
+      expect(editor()).toEqual(switchDuringDetails ? ['用途：Beta', 'unsaved Beta'] : ['用途：Created', 'Created'])
+    })
+  })
+})
+
+
+describe('directory connection disable panel', () => {
+  let app: App<Element>
+  let root: HTMLDivElement
+  beforeEach(() => {
+    apiFetchMock.mockReset()
+    root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp(DirectoryConnectionDisablePanel, { integrationId: 'synthetic-integration' })
+    app.mount(root)
+  })
+  afterEach(() => { app.unmount(); root.remove() })
+  const button = (root: HTMLElement, label: string) => Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.trim() === label)!
+  it('does no IO on mount; preview is read-only and disable requires explicit confirmation', async () => {
+    expect(apiFetchMock).not.toHaveBeenCalled()
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { integrationCount: 1, disabledCount: 0 } }))
+    button(root, '预览停用影响').click()
+    await flushUi()
+    expect(apiFetchMock.mock.calls).toEqual([['/api/admin/directory/integrations/synthetic-integration/disable-preview?scope=integration']])
+    expect(button(root, '确认停用连接').disabled).toBe(true)
+    const checkbox = root.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    checkbox.checked = true
+    checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { disabled: true } }))
+    button(root, '确认停用连接').click()
+    await flushUi()
+    expect(apiFetchMock).toHaveBeenLastCalledWith('/api/admin/directory/integrations/synthetic-integration/disable', {
+      method: 'POST', body: JSON.stringify({ scope: 'integration' }),
+    })
+    expect(root.textContent).toContain('本地账号、成员权限和业务数据已保留')
+    expect(root.textContent).toContain('登录授权未变更')
+  })
+  it('invalidates a preview when the scope changes', async () => {
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { integrationCount: 1, disabledCount: 0 } }))
+    button(root, '预览停用影响').click()
+    await flushUi()
+    const select = root.querySelector('select')!
+    select.value = 'enterprise'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(button(root, '确认停用连接')).toBeUndefined()
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { integrationCount: 2, disabledCount: 0 } }))
+    button(root, '预览停用影响').click()
+    await flushUi()
+    expect(apiFetchMock).toHaveBeenLastCalledWith('/api/admin/directory/integrations/synthetic-integration/disable-preview?scope=enterprise')
+    expect(root.textContent).toContain('涉及 2 个集成')
+  })
+  it.each(['shared', 'network', 'malformed-success'])('does not retry or falsely acknowledge a %s disable result', async (kind) => {
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { integrationCount: 1, disabledCount: 0 } }))
+    button(root, '预览停用影响').click()
+    await flushUi()
+    const checkbox = root.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    checkbox.checked = true
+    checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    if (kind === 'shared') apiFetchMock.mockResolvedValueOnce(createJsonResponse({ error: { code: 'DIRECTORY_CONNECTION_APP_SHARED' } }, 409))
+    else if (kind === 'network') apiFetchMock.mockRejectedValueOnce(new Error('synthetic network'))
+    else apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: {} }))
+    button(root, '确认停用连接').click()
+    await flushUi()
+    expect(root.textContent).not.toContain('钉钉连接已停用，本地账号')
+    expect(root.textContent).toContain(kind === 'shared' ? '应用凭据被范围外的集成共用' : '无法确认停用结果')
+    expect(apiFetchMock.mock.calls.filter((call) => call[1]?.method === 'POST')).toHaveLength(1)
+  })
+  it.each([500, 403])('never presents a failed preview (%s) as success', async (status) => {
+    apiFetchMock.mockResolvedValue(createJsonResponse({ error: { code: 'FAIL' } }, status))
+    button(root, '预览停用影响').click()
+    await flushUi()
+    expect(root.textContent).toContain('无法预览停用影响')
+    expect(button(root, '确认停用连接')).toBeUndefined()
   })
 })

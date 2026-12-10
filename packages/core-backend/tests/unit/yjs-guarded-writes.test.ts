@@ -312,6 +312,26 @@ describe('every contributor of a merged write is checked again before it is pers
 })
 
 describe('a refused write invalidates the document generation', () => {
+  it('an old invalidation keeps the replacement editor subscribed and lets its buffered edit commit', async () => {
+    const owner = { recordId: RECORD, incarnation: 'replacement' }
+    const s = current = await stage({ owner, mergeWindowMs: 1000, bridgeOptions: { maxDelayMs: 2000 } })
+    const writer = await editor(s, 'writer')
+    sendUpdate(writer, change(writer, 'f1', 'replacement edit'))
+    await until(() => s.bridge.getMetrics().pendingWriteCount === 1)
+    const doc = s.sync.getDoc(RECORD)
+    await s.invalidate([RECORD], [{ recordId: RECORD, incarnation: null, retired: true }])
+    expect(s.sync.getDoc(RECORD)).toBe(doc)
+    expect(s.world.updates.get(RECORD)).toHaveLength(1)
+    expect(s.bridge.getMetrics().pendingWriteCount).toBe(1)
+    await s.bridge.flushAll()
+    await until(() => s.world.records.get(RECORD)?.f1 === 'replacement edit')
+    expect(writer.invalidated).toEqual([])
+    await s.invalidate([RECORD], [{ ...owner, retired: true }])
+    await until(() => writer.invalidated.length === 1)
+    expect(writer.invalidated).toEqual([{ recordId: RECORD, reason: 'reopen' }])
+    expect(s.sync.getDoc(RECORD)).toBeUndefined()
+    expect(s.world.updates.get(RECORD)).toBeUndefined()
+  })
   async function refusedGeneration(): Promise<{ s: Stage }> {
     const s = current = await stage({ mergeWindowMs: 100 })
     const a = await editor(s, 'a')
@@ -335,7 +355,7 @@ describe('a refused write invalidates the document generation', () => {
 
   it('a restarted process reads the committed record, not the refused content', async () => {
     const { s } = await refusedGeneration()
-    const restarted = new YjsSyncService(persistenceOf(s.world) as never, async (recordId) => s.world.records.get(recordId) ?? null)
+    const restarted = new YjsSyncService(persistenceOf(s.world))
     try {
       expect(fieldsOf(await restarted.getOrCreateDoc(RECORD))).toEqual({ f1: 'one', f2: 'two' })
     } finally {
@@ -343,21 +363,31 @@ describe('a refused write invalidates the document generation', () => {
     }
   })
 
-  it('a write of the old generation that is still on its way is settled before the persisted state is removed', async () => {
+  it('a write of the old generation that is still on its way when the generation is retired is not stored, and the next open waits for it', async () => {
     const world = createWorld()
-    const sync = new YjsSyncService(persistenceOf(world) as never, async (recordId) => world.records.get(recordId) ?? null)
+    const sync = new YjsSyncService(persistenceOf(world))
     try {
       const doc = await sync.getOrCreateDoc(RECORD)
       let release: () => void = () => undefined
       world.storeDelay = new Promise<void>((resolve) => { release = resolve })
       doc.getMap('fields').set('f1', 'late' as never)
-      const invalidating = sync.invalidateDocs([RECORD])
+      // The retirement does not wait for the write: it is stored at once.
+      await sync.invalidateDocs([RECORD])
+      expect(world.persistenceLog).toEqual([`purge:${RECORD}`])
+      // The next open does wait for it: nothing of the earlier document is on its way while it reads.
+      let reopened = false
+      const reopening = sync.getOrCreateDoc(RECORD).then((next) => {
+        reopened = true
+        return next
+      })
       await settle(30)
-      expect(world.persistenceLog).toEqual([])
+      expect(reopened).toBe(false)
       release()
-      await invalidating
-      expect(world.persistenceLog).toEqual([`store:${RECORD}`, `purge:${RECORD}`])
+      const next = await reopening
+      // The late write found its generation retired: it is nowhere.
+      expect(world.persistenceLog).toEqual([`purge:${RECORD}`])
       expect(world.updates.get(RECORD)).toBeUndefined()
+      expect(fieldsOf(next)).toEqual({ f1: 'one', f2: 'two' })
     } finally {
       await sync.destroy()
     }
@@ -365,27 +395,72 @@ describe('a refused write invalidates the document generation', () => {
 
   it('a loader that was already reading the old state does not publish it', async () => {
     const world = createWorld()
-    const stale = new Y.Doc()
+    // A stored generation that can be loaded as it is, holding content the record does not have.
+    const earlier = new YjsSyncService(persistenceOf(world))
+    const stale = await earlier.getOrCreateDoc(RECORD)
     stale.getMap('fields').set('f1', 'stale-generation' as never)
-    world.updates.set(RECORD, [Y.encodeStateAsUpdate(stale)])
-    const sync = new YjsSyncService(persistenceOf(world) as never, async (recordId) => world.records.get(recordId) ?? null)
+    await settle(10)
+    expect(await earlier.releaseDoc(RECORD)).toBe('released')
+    await earlier.destroy()
+
+    const sync = new YjsSyncService(persistenceOf(world))
     try {
+      // The first open is held after it has claimed and read that generation.
       let release: () => void = () => undefined
-      const original = persistenceOf(world).loadDoc
-      let calls = 0
-      ;(sync as unknown as { persistence: { loadDoc: typeof original } }).persistence.loadDoc = async (recordId: string) => {
-        calls += 1
-        const state = await original(recordId)
-        if (calls === 1) await new Promise<void>((resolve) => { release = resolve })
-        return state
+      let opens = 0
+      const stageAfter = world.documents.after
+      world.documents.after = async (operation, recordId, result) => {
+        await stageAfter?.(operation, recordId, result)
+        if (operation === 'open') {
+          opens += 1
+          if (opens === 1) await new Promise<void>((resolve) => { release = resolve })
+        }
       }
       const loading = sync.getOrCreateDoc(RECORD)
       await settle(30)
+      expect(opens).toBe(1)
       await sync.invalidateDocs([RECORD])
       release()
       const doc = await loading
       expect(fieldsOf(doc)).toEqual({ f1: 'one', f2: 'two' })
-      expect(calls).toBe(2)
+      // What the first open had claimed was retired, and the record was opened again.
+      expect(opens).toBe(2)
+      expect(world.persistenceLog.filter((entry) => entry.startsWith('purge'))).toEqual([`purge:${RECORD}`])
+    } finally {
+      await sync.destroy()
+    }
+  })
+
+  it('when only the retirement cannot be stored, the next opener builds a new generation itself and never loads the marked one', async () => {
+    const world = createWorld()
+    const sync = new YjsSyncService(persistenceOf(world))
+    try {
+      const doc = await sync.getOrCreateDoc(RECORD)
+      doc.getMap('fields').set('f1', 'never reached the record' as never)
+      await settle(10)
+      const marked = world.documents.control.get(RECORD)!
+      const stageBefore = world.documents.before
+      world.documents.before = async (operation, recordId) => {
+        if (operation === 'invalidate') throw new Error('the retirement cannot be stored')
+        await stageBefore?.(operation, recordId)
+      }
+      await expect(sync.invalidateDocs([RECORD])).rejects.toThrow('the retirement cannot be stored')
+      // The store still names this instance as the holder of the marked generation, content and all.
+      expect(world.documents.control.get(RECORD)).toEqual(marked)
+      expect(sync.getMetrics().quarantinedCount).toBe(1)
+      // A marked record is not given up either: nothing is stored for it on release or on cleanup.
+      expect(await sync.releaseDoc(RECORD)).toBe('dropped')
+      await sync.cleanupIdleDocs(-1)
+      expect(world.documents.log.filter((entry) => entry.startsWith('release') || entry.startsWith('confirm'))).toEqual([])
+
+      const next = await sync.getOrCreateDoc(RECORD)
+      expect(fieldsOf(next)).toEqual({ f1: 'one', f2: 'two' })
+      const rebuilt = world.documents.control.get(RECORD)!
+      expect(rebuilt.epoch).not.toBe(marked.epoch)
+      expect(rebuilt).toMatchObject({ writtenSeq: 1, confirmedSeq: 1, owner: sync.instanceId })
+      expect(world.updates.get(RECORD)).toBeUndefined()
+      // The mark is gone with the new generation.
+      expect(sync.getMetrics().quarantinedCount).toBe(0)
     } finally {
       await sync.destroy()
     }

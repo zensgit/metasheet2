@@ -32,6 +32,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { expectedDeclaration, isUserAccessDeclaration } from '../helpers/user-access-declaration'
 
 // attendance-admin.ts pulls a real module graph at import time; the registry and the route
 // handlers are what this file needs, not the database.
@@ -90,6 +91,7 @@ import {
   RoleAssignmentError,
   RoleAssignmentForbiddenError,
   sendIfRoleAssignmentRefused,
+  unassignOrdinaryRoleMembers,
   unassignUserRoles,
   type RoleAssignmentScope,
 } from '../../src/rbac/role-assignment'
@@ -404,6 +406,75 @@ describe('rbac/role-assignment — scope is required and the bounded arm is deri
   })
 })
 
+describe('rbac/role-assignment — unassignOrdinaryRoleMembers removes exactly one ordinary role\'s memberships', () => {
+  function recordingExecutor(rows: Array<Record<string, unknown>> = [], rowCount?: number) {
+    const calls: Array<{ sql: string; params: unknown[] }> = []
+    const executor = {
+      query: async (sql: string, params?: unknown[]) => {
+        calls.push({ sql, params: params ?? [] })
+        return { rows, rowCount: rowCount ?? rows.length }
+      },
+    }
+    return { calls, executor }
+  }
+
+  it('refuses an empty id, the platform administrator role and a namespace main-admin role before issuing any statement', async () => {
+    const { calls, executor } = recordingExecutor()
+    for (const roleId of ['', PLATFORM_ADMIN_ROLE_ID, 'crm_admin', 'attendance_admin']) {
+      await expect(unassignOrdinaryRoleMembers(executor, roleId), JSON.stringify(roleId))
+        .rejects.toThrow('Invalid ordinary role deletion target')
+    }
+    expect(calls).toEqual([])
+
+    // POSITIVE CONTROL — an ordinary id reaches the executor, so "no statements" above is a refusal.
+    // With no member read back there is no version row to take: the member read, then the DELETE.
+    await unassignOrdinaryRoleMembers(executor, 'role-1')
+    expect(calls.map(({ sql }) => sql)).toEqual([
+      'SELECT user_id FROM user_roles WHERE role_id = $1',
+      'DELETE FROM user_roles WHERE role_id = $1 RETURNING user_id',
+    ])
+  })
+
+  it('reads the members, takes their version rows sorted in one statement, then deletes, by the id exactly as given, on the executor it was handed', async () => {
+    const calls: Array<{ sql: string; params: unknown[] }> = []
+    const executor = {
+      query: async (sql: string, params?: unknown[]) => {
+        calls.push({ sql, params: params ?? [] })
+        return /^SELECT user_id FROM user_roles/.test(sql)
+          ? { rows: [{ user_id: 'user-b' }, { user_id: 'user-a' }], rowCount: 2 }
+          : { rows: [], rowCount: 0 }
+      },
+    }
+
+    await unassignOrdinaryRoleMembers(executor, ' role-1 ')
+
+    expect(calls).toHaveLength(3)
+    expect(calls[0]).toEqual({ sql: 'SELECT user_id FROM user_roles WHERE role_id = $1', params: [' role-1 '] })
+    expect(calls[1].sql).toMatch(/^INSERT INTO subject_authorization_versions\b/)
+    expect(calls[1].params).toEqual([['user-a', 'user-b']])
+    expect(calls[2]).toEqual({ sql: 'DELETE FROM user_roles WHERE role_id = $1 RETURNING user_id', params: [' role-1 '] })
+  })
+
+  it('reports the users and the row count the removal returned', async () => {
+    const { executor } = recordingExecutor([{ user_id: 'user-a' }, { user_id: 'user-b' }], 2)
+
+    const result = await unassignOrdinaryRoleMembers(executor, 'role-1')
+
+    expect(result).toEqual({ affectedUserIds: ['user-a', 'user-b'], rowCount: 2, delegatedAdminScopeCleanup: [] })
+  })
+
+  it('falls back to the returned users when the driver reports no row count', async () => {
+    const executor = {
+      query: async () => ({ rows: [{ user_id: 'user-a' }, { user_id: 'user-b' }, { user_id: 'user-c' }] }),
+    }
+
+    const result = await unassignOrdinaryRoleMembers(executor, 'role-1')
+
+    expect(result.affectedUserIds).toEqual(['user-a', 'user-b', 'user-c'])
+    expect(result.rowCount).toBe(3)
+  })
+})
+
 /* ─────────────────────── B3. the registries agree ─────────────────────── */
 
 describe('attendance role registries agree with each other', () => {
@@ -582,7 +653,7 @@ describe('attendance role routes are bounded by the router scope', () => {
         .toEqual([[[BATCH_USER_ID], 'attendance_employee', 'manual']])
       const roleLocks = calls.flatMap(([sql, params], index) => /FROM roles WHERE id = \$1 FOR SHARE/.test(sql) ? [{ index, roleId: params?.[0] }] : [])
       expect(roleLocks.map(({ roleId }) => roleId)).toEqual(['attendance_admin', 'attendance_approver', 'attendance_employee', 'attendance_importer'])
-      const admissionLocks = calls.flatMap(([sql, params], index) => /pg_advisory_xact_lock/.test(sql) ? [{ index, key: params?.[0] }] : [])
+      const admissionLocks = calls.flatMap(([sql, params], index) => /pg_advisory_xact_lock\(hashtextextended/.test(sql) ? [{ index, key: params?.[0] }] : [])
       const subjects = [BATCH_USER_ID, 'admin-1'].sort()
       expect(admissionLocks.map(({ key }) => key)).toEqual(subjects.map((id) => `namespace-admission:${id}`))
       const userLocks = calls.flatMap(([sql, params], index) => /FROM users/.test(sql) && /FOR UPDATE/.test(sql) ? [{ index, id: params?.[0] }] : [])
@@ -595,6 +666,11 @@ describe('attendance role routes are bounded by the router scope', () => {
       expect(membershipWrite).toBeGreaterThan(-1)
       expect(roleLocks[3].index).toBeLessThan(admissionLocks[0].index)
       expect(admissionLocks[1].index).toBeLessThan(userLocks[0].index)
+      // Both subjects are declared, gate first, before the first role row is locked: the written
+      // user exclusive, the operator, which is only read, shared.
+      const declaration = calls.flatMap(([sql, params], index) => isUserAccessDeclaration(sql) ? [{ index, sql, params }] : [])
+      expect(declaration.map(({ sql, params }) => ({ sql, params }))).toEqual(expectedDeclaration({ exclusive: [BATCH_USER_ID], shared: ['admin-1'] }))
+      expect(declaration[declaration.length - 1].index).toBeLessThan(roleLocks[0].index)
       expect(userLocks[1].index).toBeLessThan(actorRead)
       expect(actorRead).toBeLessThan(lockedResolve)
       expect(lockedResolve).toBeLessThan(membershipWrite)

@@ -45,6 +45,7 @@ import { getDefaultValidationRules, validateRecord } from './field-validation-en
 import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-recheck'
 import type { FieldValidationConfig } from './field-validation'
 import { loadFieldsForSheet } from './loaders'
+import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
   createYjsInvalidationPostCommitHook,
   type RecordPostCommitContext,
@@ -1526,14 +1527,24 @@ export class RecordService {
       if (occupied.rows.length > 0) {
         throw new RecordRestoreConflictError(`Record id is occupied, cannot restore: ${recordId}`)
       }
+      // The version of a record only ever goes up, across a delete and a restore too: the row comes
+      // back one above the version it was deleted at, which the trash row carries. A writer that
+      // still holds a version from before the delete can then never match the restored row again.
+      // A trash row that does not say which version the record was deleted at is not restored:
+      // starting over at a low version would bring back versions the record has already used.
+      const deletedAtVersion = Number(lockedRow.original_version)
+      if (!Number.isInteger(deletedAtVersion) || deletedAtVersion < 1) {
+        throw new RecordRestoreConflictError(`Record cannot be restored, the version it was deleted at is not recorded: ${recordId}`)
+      }
+      const restoreAtVersion = deletedAtVersion + 1
       let inserted: { rows: Array<{ version?: number }> }
       try {
-        // revision-emitted: trash restore — recordRecordRevision(action:'create', source:'restore') below.
+        // revision-emitted: trash restore — recordRecordRevision(action:'create', source:'rest') below.
         inserted = await query(
           `INSERT INTO meta_records (id, sheet_id, data, version, created_by, modified_by, created_at, updated_at)
-           VALUES ($1, $2, $3::jsonb, 1, $4, $5, COALESCE($6, now()), COALESCE($7, now()))
+           VALUES ($1, $2, $3::jsonb, $8, $4, $5, COALESCE($6, now()), COALESCE($7, now()))
            RETURNING version`,
-          [recordId, sheetId, JSON.stringify(snapshot), createdBy, actorId, originalCreatedAt, originalUpdatedAt],
+          [recordId, sheetId, JSON.stringify(snapshot), createdBy, actorId, originalCreatedAt, originalUpdatedAt, restoreAtVersion],
         )
       } catch (err) {
         // TOCTOU: a concurrent create/restore can take the id between the FOR UPDATE check and this INSERT.
@@ -1597,7 +1608,7 @@ export class RecordService {
           inboundOut = { replayed: 0, skipped: { neighborGone: 0, fieldGone: 0, fieldNotLink: 0, fieldMirror: 0, neighborDeclined: 0, alreadyPresent: 0 }, total: 0, recoverable: false }
         }
       }
-      const restoredVersion = Number((inserted.rows[0] as { version?: number } | undefined)?.version ?? 1)
+      const restoredVersion = Number((inserted.rows[0] as { version?: number } | undefined)?.version ?? restoreAtVersion)
       await recordRecordRevision(query, {
         sheetId,
         recordId,
@@ -1834,7 +1845,8 @@ export class RecordService {
       data: patch,
       actorId: access.userId ?? 'system',
     })
-    await this.pool.transaction(async ({ query }) => {
+    const committedOwners = await this.pool.transaction(async ({ query }) => {
+      const owners: YjsRecordIncarnation[] = []
       // W0-1 L4 (canonical fence): fence FIRST, then refuse if a recovery holds a durable block. No-op &
       // byte-identical when MULTITABLE_ENABLE_WRITER_FENCE is off.
       if (linkWriterFencePlan) {
@@ -1920,10 +1932,15 @@ export class RecordService {
           `UPDATE meta_records
            SET data = data || $1::jsonb, updated_at = now(), version = version + 1, modified_by = $4
            WHERE id = $2 AND sheet_id = $3
-           RETURNING version`,
+           RETURNING version, yjs_incarnation`,
           [JSON.stringify(patch), recordId, sheetId, patchActorId],
         )
-        nextVersion = Number((updateRes.rows[0] as { version?: unknown } | undefined)?.version ?? serverVersion)
+        const row = updateRes.rows[0] as { version: number; yjs_incarnation: string | null } | undefined
+        if (!row) throw new RecordNotFoundError(`Record not found: ${recordId}`)
+        nextVersion = Number(row.version)
+        const owner = { recordId, incarnation: row.yjs_incarnation, retired: true }
+        owners.push(owner)
+        if (this.postCommitHooks.length) await retireYjsRecordDocuments(query, [owner])
         const revisionId = await recordRecordRevision(query, {
           sheetId,
           recordId,
@@ -1945,6 +1962,7 @@ export class RecordService {
         }
       } else {
         nextVersion = serverVersion
+        if (this.postCommitHooks.length) owners.push(...await readYjsRecordOwners(query, [recordId]))
       }
 
       // Bidirectional / mirror links (design 2026-06-14 §4): same as the create path above — the mirror
@@ -2006,6 +2024,7 @@ export class RecordService {
       // revision above (a version-conflict/permission throw rolls back and enqueues nothing). Fires even for a
       // zero-field patch, mirroring the legacy emit (which fired unconditionally post-commit). Flag OFF ⇒ no-op.
       await enqueueRecordEventIfDurable(asProducerTrx(query), 'multitable.record.updated', updatedEventPayload)
+      return owners
     })
 
     if (pendingSubscriberNotification) {
@@ -2019,6 +2038,7 @@ export class RecordService {
     if (this.postCommitHooks.length > 0) {
       const context: RecordPostCommitContext = {
         recordIds: [recordId],
+        committedOwners,
         sheetId,
         actorId: access.userId ?? 'system',
         source: 'rest',

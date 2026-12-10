@@ -173,10 +173,10 @@ describe('tasks route sendError', () => {
   })
 
   it('PATCH: the service receives the path id and the raw body', async () => {
-    patchTask.mockResolvedValueOnce({ id: 'tsk_x', version: 2 })
+    patchTask.mockResolvedValueOnce({ id: 'tsk_x', version: 2, remindAt: null })
     const res = await request(pinned.url()).patch('/api/tasks/tsk_x').send({ expectedVersion: 1, title: 't' })
     expect(res.status).toBe(200)
-    expect(res.body).toEqual({ id: 'tsk_x', version: 2 })
+    expect(res.body).toEqual({ id: 'tsk_x', version: 2, remindAt: null })
     expect(patchTask).toHaveBeenCalledWith({
       orgId: 'org_route_errors', actorId: 'usr_route_errors', taskId: 'tsk_x', body: { expectedVersion: 1, title: 't' },
     })

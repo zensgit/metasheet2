@@ -2,8 +2,10 @@ import { types } from 'node:util'
 import { Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { yidaOwnerRuntimeErrorCode, type createYidaOwnerRuntime, type YidaOwnerActor } from '../integration/yida-owner-runtime'
 import { yidaSendApprovalErrorCode } from '../integration/yida-send-approval-service'
-import { yidaInitializationErrorCode, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
-import { yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
+import { yidaInitializationErrorCode, type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
+import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
+import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
+import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
 import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
 import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../integration/yida-owner-http-observation'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from '../integration/yida-send-budget'
@@ -20,15 +22,34 @@ export type YidaOwnerHttpPort = Pick<ReturnType<typeof createYidaOwnerRuntime>,
     | 'issueConfirmWritebackEnabled' | 'issueConfirmWriteback'>>
 export type YidaInitializationHttpPort = Readonly<{
   status(actor: YidaOwnerActor, options: { signal: AbortSignal }): Promise<unknown>
-  initialize(actor: YidaOwnerActor, input: YidaInitializationInput, options: { signal: AbortSignal }): Promise<unknown>
+  initialize(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal: AbortSignal }): Promise<unknown>
   // Y2 (INTEGRATION_YIDA_MULTI_TARGET_ENABLED exact 'true' only): the anchor owner's targets.
   targets?(actor: YidaOwnerActor, options: { signal: AbortSignal }): Promise<unknown>
-  registerTarget?(actor: YidaOwnerActor, input: YidaInitializationInput, options: { signal: AbortSignal }): Promise<unknown>
+  registerTarget?(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal: AbortSignal }): Promise<unknown>
 }>
 /** Owner-run token-only 测试连接 (ADR adr-yida-connection-test-20261028); never send authority. */
 export type YidaConnectionTestHttpPort = Readonly<{
   test(actor: YidaOwnerActor, input: YidaConnectionTestInput, options: { signal: AbortSignal }): Promise<unknown>
   connectionTestEnabled(): boolean
+  formFieldsReadEnabled?(): boolean
+  savedConnectionsEnabled?(): boolean
+}>
+/** Issue #7066: named application connections (INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED exact 'true' only).
+ * Replies carry the id, the name, appType, organizationId (only when saved with one) and masked hints; never credential material. */
+export type YidaSavedConnectionHttpPort = Readonly<{
+  list(actor: YidaOwnerActor): Promise<unknown>
+  save(actor: YidaOwnerActor, input: unknown): Promise<unknown>
+  replace(actor: YidaOwnerActor, connectionId: unknown, input: unknown): Promise<unknown>
+  revoke(actor: YidaOwnerActor, connectionId: unknown, input: unknown): Promise<unknown>
+  enabled(): boolean
+}>
+/** Issue #7066 (refresh and continue): the setup panel's credential-free draft per admin and target form
+ * (INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED exact 'true' only). Never a slot, an attestation or a send. */
+export type YidaSetupDraftHttpPort = Readonly<{
+  read(actor: YidaOwnerActor): Promise<unknown>
+  write(actor: YidaOwnerActor, input: unknown): Promise<unknown>
+  discard(actor: YidaOwnerActor, input: unknown): Promise<unknown>
+  enabled(): boolean
 }>
 /** R-71 ⑦.5 cut-over reconciliation (INTEGRATION_YIDA_RECONCILE_READ_ENABLED exact 'true' only): read-only
  * paginated search + local insert-only evidence; never send authority. */
@@ -70,6 +91,14 @@ const statuses: Readonly<Record<string, number>> = Object.freeze({
   YIDA_CONNECTION_TEST_INPUT: 400, YIDA_CONNECTION_TEST_DISABLED: 403, YIDA_CONNECTION_TEST_DENIED: 403,
   YIDA_CONNECTION_TEST_CONFLICT: 409, YIDA_CONNECTION_TEST_CANCELLED: 409, YIDA_CONNECTION_TEST_THROTTLED: 429,
   YIDA_CONNECTION_TEST_INACTIVE: 503, YIDA_CONNECTION_TEST_UNAVAILABLE: 503,
+  // Issue #7066 saved connections. Values-free fixed codes; refused before any network.
+  YIDA_CONNECTION_TEST_APP_MISMATCH: 409, YIDA_CONNECTION_TEST_CONNECTION_REVOKED: 409,
+  YIDA_SAVED_CONNECTION_INPUT: 400, YIDA_SAVED_CONNECTION_DISABLED: 403, YIDA_SAVED_CONNECTION_DENIED: 403,
+  YIDA_SAVED_CONNECTION_NOT_FOUND: 404, YIDA_SAVED_CONNECTION_CONFLICT: 409, YIDA_SAVED_CONNECTION_VERIFY_REQUIRED: 409,
+  YIDA_SAVED_CONNECTION_ENCRYPTION_NOT_READY: 503, YIDA_SAVED_CONNECTION_UNAVAILABLE: 503,
+  // Issue #7066 setup drafts. CONFLICT = another window saved first, or the slot moved on / was saved and enabled.
+  YIDA_SETUP_DRAFT_INPUT: 400, YIDA_SETUP_DRAFT_DISABLED: 403, YIDA_SETUP_DRAFT_DENIED: 403,
+  YIDA_SETUP_DRAFT_CONFLICT: 409, YIDA_SETUP_DRAFT_UNAVAILABLE: 503,
   // Y2 sheet/view source (multi-target switch ON only). Values-free fixed codes.
   YIDA_SHEET_SOURCE_INPUT: 400, YIDA_SHEET_SOURCE_DENIED: 403, YIDA_SHEET_SOURCE_NOT_FOUND: 404,
   YIDA_SHEET_SOURCE_LIMIT: 422, YIDA_SHEET_SOURCE_UNSUPPORTED: 422, YIDA_SHEET_SOURCE_UNAVAILABLE: 503,
@@ -177,13 +206,14 @@ function draft(value: unknown) {
 }
 function preview(value: unknown) {
   const row = record(value, ['operationId', 'rowKey', 'planDigest', 'rowPayloadDigest', 'target', 'payload', 'policy', 'canSend', 'externalWriteAttempted'])
-  const target = record(row.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'organizationId', 'appType', 'formUuid'])
+  const target = record(row.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'appType', 'formUuid'], ['organizationId'])
   const policy = record(row.policy, ['intent', 'maxAttempts', 'maxTtlMs', 'requiresExplicitConfirmation', 'unknownMustNotRetry'])
   if (target.identityKind !== 'owner-attested-single-target' || target.evidenceVersion !== 1
     || policy.intent !== 'create' || policy.maxAttempts !== 1 || policy.maxTtlMs !== 900000
     || policy.requiresExplicitConfirmation !== true || policy.unknownMustNotRetry !== true
     || row.canSend !== false || row.externalWriteAttempted !== false) fail()
-  for (const key of ['reviewRef', 'organizationId', 'appType', 'formUuid']) literalId(target[key])
+  for (const key of ['reviewRef', 'appType', 'formUuid']) literalId(target[key])
+  if (Object.hasOwn(target, 'organizationId')) literalId(target.organizationId)
   const payload = row.payload
   if (!payload || typeof payload !== 'object' || types.isProxy(payload) || Array.isArray(payload)) fail()
   const descriptors = Object.getOwnPropertyDescriptors(payload), entries = Reflect.ownKeys(descriptors)
@@ -235,12 +265,38 @@ function targetsView(value: unknown) {
   }
   return { targets, registered, canSend: false, tokenIssued: false, externalWriteAttempted: false }
 }
+// Issue #7066 (saved-connection switch ON only): the same draft, a saved connection instead of material, and an
+// attestation that keeps the review reference only (organizationId and executionIdentity come from the connection).
+function initializationConnectionInput(value: unknown) {
+  const parsed = record(value, ['commandId', 'connectionId', 'draft', 'attestation'])
+  const attestation = record(parsed.attestation, ['kind', 'reviewRef'])
+  if (attestation.kind !== 'owner-reviewed-target') fail()
+  literalId(attestation.reviewRef)
+  return { commandId: id(parsed.commandId), connectionId: id(parsed.connectionId), draft: initializationDraft(parsed.draft),
+    attestation: { kind: 'owner-reviewed-target', reviewRef: attestation.reviewRef } }
+}
+function initializationBody(value: unknown, savedConnections: boolean) {
+  if (savedConnections && value && typeof value === 'object' && !types.isProxy(value)
+    && Object.getOwnPropertyDescriptor(value, 'connectionId') !== undefined) return initializationConnectionInput(value)
+  return initializationInput(value)
+}
 function initializationInput(value: unknown) {
   const parsed = record(value, ['commandId', 'material', 'draft', 'attestation'])
   const material = record(parsed.material, ['appKey', 'appSecret', 'systemToken', 'userId'])
   for (const key of Object.keys(material)) credential(material[key], key === 'userId' ? 128 : 4096)
   if (Buffer.byteLength(JSON.stringify(material), 'utf8') > 16 * 1024) fail()
-  const candidate = record(parsed.draft, ['config', 'rowsText', 'allocation'])
+  const candidate = initializationDraft(parsed.draft)
+  // R-107 (2026-12-04 revision): organizationId is optional. Absent = omitted (no default organization); a present
+  // value is still a literal id, so null, '', padding or an over-long value is refused here, before any port.
+  const attestation = record(parsed.attestation, ['kind', 'reviewRef', 'executionIdentity'], ['organizationId'])
+  if (attestation.kind !== 'owner-reviewed-target') fail()
+  for (const key of ['reviewRef', 'executionIdentity']) literalId(attestation[key])
+  if (Object.hasOwn(attestation, 'organizationId')) literalId(attestation.organizationId)
+  if (attestation.executionIdentity !== material.userId) fail()
+  return { commandId: id(parsed.commandId), material, draft: candidate, attestation }
+}
+function initializationDraft(value: unknown) {
+  const candidate = record(value, ['config', 'rowsText', 'allocation'])
   if (typeof candidate.rowsText !== 'string' || Buffer.byteLength(candidate.rowsText, 'utf8') > 128 * 1024) fail()
   const config = record(candidate.config, ['version', 'kind', 'target', 'intent', 'businessKey', 'fieldMap', 'fieldCatalog', 'emptyKeyFields'], ['instanceIdField'])
   if (config.version !== 2 || config.kind !== 'yida-form-protocol-static' || config.intent !== 'create') fail()
@@ -251,31 +307,135 @@ function initializationInput(value: unknown) {
   if (allocation.mode === 'original') record(candidate.allocation, ['mode'])
   else if (!['equal_integer', 'equal_decimal_exact'].includes(String(allocation.mode))) fail()
   else record(candidate.allocation, ['mode', 'projects', 'projectField', 'quantityField'], ['quantityRounding'])
-  const attestation = record(parsed.attestation, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'])
-  if (attestation.kind !== 'owner-reviewed-target') fail()
-  for (const key of ['reviewRef', 'organizationId', 'executionIdentity']) literalId(attestation[key])
-  if (attestation.executionIdentity !== material.userId) fail()
-  return { commandId: id(parsed.commandId), material, draft: candidate, attestation }
+  return candidate
 }
-function connectionTestInput(value: unknown) {
-  const parsed = record(value, ['commandId', 'mode', 'material'])
+const YIDA_PATH_ID = /^[A-Za-z0-9_-]{1,128}$/u
+const YIDA_FIELD_ID = /^[A-Za-z0-9_-]{1,128}$/u
+const YIDA_COMPONENT = /^[A-Za-z][A-Za-z0-9]{0,63}$/u
+// ADR addendum 2026-11-23: `form` is accepted only while INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED reads exact
+// 'true'; OFF = the original closed body, so a form key is a plain 400 before any port.
+// Issue #7066: mode 'saved' is accepted only while BOTH the form-field read and the saved-connection switches read
+// exact 'true'. The body names a connection and a form; the credentials are resolved on the server.
+function connectionTestInput(value: unknown, formFieldsRead = false, savedConnections = false): YidaConnectionTestInput {
+  if (formFieldsRead && savedConnections && value && typeof value === 'object' && !types.isProxy(value)
+    && Object.getOwnPropertyDescriptor(value, 'mode')?.value === 'saved') {
+    const parsed = record(value, ['commandId', 'mode', 'connectionId', 'form'])
+    const target = record(parsed.form, ['appType', 'formUuid'])
+    for (const key of ['appType', 'formUuid']) if (typeof target[key] !== 'string' || !YIDA_PATH_ID.test(target[key] as string)) fail()
+    return { commandId: id(parsed.commandId), mode: 'saved', connectionId: id(parsed.connectionId),
+      form: { appType: target.appType as string, formUuid: target.formUuid as string } }
+  }
+  const parsed = record(value, ['commandId', 'mode', 'material'], formFieldsRead ? ['form'] : [])
   if (parsed.mode !== 'candidate') fail()
   const material = record(parsed.material, ['appKey', 'appSecret'])
   for (const key of Object.keys(material)) credential(material[key], 4096)
   if (Buffer.byteLength(JSON.stringify(material), 'utf8') > 16 * 1024) fail()
+  let form: { appType: string; formUuid: string; systemToken: string; userId: string } | undefined
+  if (Object.hasOwn(parsed, 'form')) {
+    const target = record(parsed.form, ['appType', 'formUuid', 'systemToken', 'userId'])
+    for (const key of ['appType', 'formUuid']) if (typeof target[key] !== 'string' || !YIDA_PATH_ID.test(target[key] as string)) fail()
+    const systemToken = credential(target.systemToken, 4096)
+    const userId = literalId(target.userId)
+    if (/[\p{Cf}\p{Cs}]/u.test(userId)) fail()
+    form = { appType: target.appType as string, formUuid: target.formUuid as string, systemToken, userId }
+  }
   return { commandId: id(parsed.commandId), mode: 'candidate' as const,
-    material: { appKey: material.appKey as string, appSecret: material.appSecret as string } }
+    material: { appKey: material.appKey as string, appSecret: material.appSecret as string }, ...(form ? { form } : {}) }
+}
+// Issue #7066 saved-connection DTOs: the id, the name, appType, organizationId and the two masked hints only.
+function yidaPathId(value: unknown): string {
+  if (typeof value !== 'string' || !YIDA_PATH_ID.test(value)) fail()
+  return value
+}
+function connectionName(value: unknown): string {
+  if (typeof value !== 'string' || !value || Array.from(value).length > 64 || value.trim() !== value
+    || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)) fail()
+  return value
+}
+function connectionHint(value: unknown, maximum: number): string {
+  if (typeof value !== 'string' || !value || Array.from(value).length > maximum) fail()
+  return value
+}
+function connectionMaterial(value: unknown): Data {
+  const material = record(value, ['appKey', 'appSecret', 'systemToken', 'userId'])
+  for (const key of Object.keys(material)) credential(material[key], key === 'userId' ? 128 : 4096)
+  if (Buffer.byteLength(JSON.stringify(material), 'utf8') > 16 * 1024) fail()
+  return material
+}
+function savedConnectionSummary(value: unknown) {
+  // A connection saved without an organization has no organizationId key (never null or ''): the panel shows 未提供.
+  const row = record(value, ['connectionId', 'name', 'appType', 'appKeyHint', 'executorHint', 'version'], ['organizationId'])
+  return { connectionId: id(row.connectionId), name: connectionName(row.name), appType: yidaPathId(row.appType),
+    ...(Object.hasOwn(row, 'organizationId') ? { organizationId: literalId(row.organizationId) } : {}),
+    appKeyHint: connectionHint(row.appKeyHint, 32),
+    executorHint: connectionHint(row.executorHint, 32), version: integer(row.version, 1, 2147483647) }
+}
+function savedConnectionList(value: unknown) {
+  const row = record(value, ['connections'])
+  if (!Array.isArray(row.connections) || types.isProxy(row.connections) || row.connections.length > 100) fail()
+  const connections = row.connections.map(savedConnectionSummary)
+  if (new Set(connections.map(connection => connection.connectionId)).size !== connections.length) fail()
+  return { connections }
+}
+// Issue #7066 setup-draft DTOs: the closed, credential-free content re-checked on the way out.
+function isoTime(value: unknown): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value)) fail()
+  return value
+}
+function setupDraftView(value: unknown) {
+  const row = record(value, ['commandId', 'draft'])
+  const commandId = id(row.commandId)
+  if (row.draft === null) return { commandId, draft: null }
+  const draft = record(row.draft, ['version', 'updatedAt', 'connectionDropped', 'content'])
+  if (typeof draft.connectionDropped !== 'boolean') fail()
+  return { commandId, draft: { version: integer(draft.version, 1, 2147483647), updatedAt: isoTime(draft.updatedAt),
+    connectionDropped: draft.connectionDropped, content: captureYidaSetupDraftContent(draft.content) } }
 }
 const connectionTestOutcomes = ['ok', 'upstream_rejected', 'unreachable', 'timeout']
-function connectionTestView(value: unknown, commandId: string) {
-  const row = record(value, ['commandId', 'mode', 'outcome', 'tokenIssued', 'tokenRetained', 'externalWriteAttempted', 'canSend'])
-  if (id(row.commandId) !== commandId || row.mode !== 'candidate' || typeof row.outcome !== 'string'
-    || !connectionTestOutcomes.includes(row.outcome) || row.tokenIssued !== (row.outcome === 'ok')
-    || row.tokenRetained !== false || row.externalWriteAttempted !== false || row.canSend !== false) fail()
-  return { commandId, mode: 'candidate', outcome: row.outcome, tokenIssued: row.outcome === 'ok',
-    tokenRetained: false, externalWriteAttempted: false, canSend: false }
+const formReadOutcomes = ['ok', 'upstream_rejected', 'unreachable', 'timeout', 'not_attempted']
+const formReadRejectionCategories = ['permission_denied', 'auth_failed', 'invalid_request', 'not_found', 'throttled',
+  'server_error', 'unexpected_response']
+const UPSTREAM_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/u
+// Issue #7062: closed, values-free reason for a refused field read (category, HTTP status, DingTalk code identifiers).
+function formReadRejection(value: unknown) {
+  const row = record(value, ['category', 'httpStatus', 'code', 'subcode'])
+  if (typeof row.category !== 'string' || !formReadRejectionCategories.includes(row.category)
+    || (row.httpStatus !== null && (!Number.isInteger(row.httpStatus) || (row.httpStatus as number) < 100 || (row.httpStatus as number) > 599))) fail()
+  for (const key of ['code', 'subcode']) if (row[key] !== null && (typeof row[key] !== 'string' || !UPSTREAM_CODE.test(row[key] as string))) fail()
+  return { category: row.category, httpStatus: row.httpStatus as number | null,
+    code: knownYidaFormReadCode(row.code), subcode: knownYidaFormReadCode(row.subcode) }
 }
-function initialization(value: unknown, sendEnabled: boolean, connectionTestEnabled: boolean, multiTargetEnabled = false) {
+function formReadView(value: unknown, includeRejection: boolean) {
+  const row = record(value, ['outcome', 'fields'], ['rejection'])
+  if (typeof row.outcome !== 'string' || !formReadOutcomes.includes(row.outcome) || !Array.isArray(row.fields)
+    || row.fields.length > 256 || (row.outcome !== 'ok' && row.fields.length !== 0)
+    || (Object.hasOwn(row, 'rejection') && row.outcome !== 'upstream_rejected')) fail()
+  const rejection = Object.hasOwn(row, 'rejection') ? formReadRejection(row.rejection) : undefined
+  const seen = new Set<string>()
+  const fields = row.fields.map(item => {
+    const field = record(item, ['fieldId', 'label', 'componentName', 'parentId'])
+    if (typeof field.fieldId !== 'string' || !YIDA_FIELD_ID.test(field.fieldId) || seen.has(field.fieldId)
+      || typeof field.componentName !== 'string' || !YIDA_COMPONENT.test(field.componentName)
+      || typeof field.label !== 'string' || field.label.length > 256 || /[\u0000-\u001f\u007f-\u009f]/u.test(field.label)
+      || (field.parentId !== null && (typeof field.parentId !== 'string' || !YIDA_FIELD_ID.test(field.parentId)))) fail()
+    seen.add(field.fieldId)
+    return { fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId }
+  })
+  // Legacy pages allow only outcome and fields. Validate the full port result for both versions.
+  return { outcome: row.outcome, fields, ...(includeRejection && rejection !== undefined ? { rejection } : {}) }
+}
+function connectionTestView(value: unknown, commandId: string, formRequested: boolean, mode: 'candidate' | 'saved', includeRejection: boolean) {
+  const row = record(value, ['commandId', 'mode', 'outcome', 'tokenIssued', 'tokenRetained', 'externalWriteAttempted', 'canSend'],
+    formRequested ? ['formRead'] : [])
+  if (id(row.commandId) !== commandId || row.mode !== mode || typeof row.outcome !== 'string'
+    || !connectionTestOutcomes.includes(row.outcome) || row.tokenIssued !== (row.outcome === 'ok')
+    || row.tokenRetained !== false || row.externalWriteAttempted !== false || row.canSend !== false
+    || formRequested !== Object.hasOwn(row, 'formRead')) fail()
+  return { commandId, mode, outcome: row.outcome, tokenIssued: row.outcome === 'ok',
+    tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRequested ? { formRead: formReadView(row.formRead, includeRejection) } : {}) }
+}
+function initialization(value: unknown, sendEnabled: boolean, connectionTestEnabled: boolean, multiTargetEnabled = false,
+  formFieldsReadEnabled = false, savedConnections = false, setupDrafts = false) {
   const row = record(value, ['commandId', 'status', 'draft', 'canSend', 'tokenIssued', 'externalWriteAttempted'])
   if (!['ready', 'initialized'].includes(String(row.status)) || row.canSend !== false
     || row.tokenIssued !== false || row.externalWriteAttempted !== false
@@ -289,7 +449,13 @@ function initialization(value: unknown, sendEnabled: boolean, connectionTestEnab
     // running an older bundle (closed key set without it) keeps working on this backend.
     ...(connectionTestEnabled ? { connectionTestEnabled: true as const } : {}),
     // Y2: same absent-while-OFF rule, so an older bundle keeps its closed key set while the switch is off.
-    ...(multiTargetEnabled ? { multiTargetEnabled: true as const } : {}) }
+    ...(multiTargetEnabled ? { multiTargetEnabled: true as const } : {}),
+    // ADR addendum 2026-11-23: the form-field read bit, same absent-while-OFF rule.
+    ...(formFieldsReadEnabled ? { formFieldsReadEnabled: true as const } : {}),
+    // Issue #7066: the saved-connection picker bit, same absent-while-OFF rule.
+    ...(savedConnections ? { savedConnectionsEnabled: true as const } : {}),
+    // Issue #7066 (refresh and continue): the draft autosave/restore bit, same absent-while-OFF rule.
+    ...(setupDrafts ? { setupDraftsEnabled: true as const } : {}) }
 }
 // YiDa 发料确认日期回写 recovery reply (slice Y9): ledger ids, closed kinds and fixed codes, the written day and zone.
 const writebackKinds = ['skip', 'retryable', 'outcome']
@@ -400,12 +566,13 @@ function reconcileView(value: unknown, runId?: string) {
 function dto(project: () => unknown) { try { return project() } catch { fail('YIDA_OWNER_HTTP_UNAVAILABLE') } }
 function sendError(res: Response, error: unknown) {
   const code = ownErrors.get(error as object) ?? yidaOwnerRuntimeErrorCode(error) ?? yidaSendApprovalErrorCode(error)
-    ?? yidaConnectionTestErrorCode(error) ?? yidaSheetSourceErrorCode(error) ?? yidaReconciliationErrorCode(error)
+    ?? yidaConnectionTestErrorCode(error) ?? yidaSavedConnectionErrorCode(error) ?? yidaSetupDraftErrorCode(error) ?? yidaSheetSourceErrorCode(error) ?? yidaReconciliationErrorCode(error)
   const initializationCode = yidaInitializationErrorCode(error)
   // ENCRYPTION_NOT_READY is 503 like INACTIVE/UNAVAILABLE: a host-configuration readiness refusal,
-  // not a conflict with the slot's state (409 here means CONFLICT/CANCELLED of the command).
+  // not a conflict with the slot's state.
   const initializationStatus: Readonly<Record<string, number>> = { INPUT: 400, DENIED: 403, CONFLICT: 409, CANCELLED: 409,
-    INACTIVE: 503, UNAVAILABLE: 503, ENCRYPTION_NOT_READY: 503, DISABLED: 403 }
+    INACTIVE: 503, UNAVAILABLE: 503, ENCRYPTION_NOT_READY: 503, DISABLED: 403, FORM_READ_REQUIRED: 409,
+    APP_MISMATCH: 409, CONNECTION_REVOKED: 409 }
   const initialSuffix = initializationCode?.replace(/^YIDA_INITIALIZATION_/u, '')
   const isInitialization = initialSuffix !== undefined && Object.hasOwn(initializationStatus, initialSuffix)
   const safe = isInitialization ? initializationCode! : code !== undefined && Object.hasOwn(statuses, code) ? code : 'YIDA_OWNER_HTTP_UNAVAILABLE'
@@ -441,11 +608,19 @@ export const yidaOwnerParseErrorHandler: ErrorRequestHandler = (error: unknown, 
 export { YIDA_OWNER_HTTP_PREFIX } from '../integration/yida-owner-http-observation'
 export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initializationPort?: YidaInitializationHttpPort,
   connectionTestPort?: YidaConnectionTestHttpPort, sheetSource?: YidaSheetSourceDependencies,
-  reconciliationPort?: YidaReconciliationHttpPort): Router {
+  reconciliationPort?: YidaReconciliationHttpPort, savedConnectionPort?: YidaSavedConnectionHttpPort,
+  setupDraftPort?: YidaSetupDraftHttpPort): Router {
   const router = Router()
+  // Issue #7066 shape bit, read per request (exact 'true' in the saved-connection runtime). OFF = the connection paths
+  // fall through to the generic 404 and the test/initialization bodies keep their original closed key sets.
+  const savedConnectionsEnabled = () => {
+    try { return savedConnectionPort?.enabled() === true && connectionTestPort?.savedConnectionsEnabled?.() === true } catch { return false }
+  }
   // Y2 shape bit, read per request (exact 'true' in the owner runtime). OFF = every body below keeps its
   // original closed key set and the new paths fall through to the same 404 as any unknown path.
   const multiTargetEnabled = () => { try { return port.multiTargetEnabled?.() === true } catch { return false } }
+  // Issue #7066 setup drafts: same shape-bit rule (OFF = the draft paths fall through to the generic 404).
+  const setupDraftsEnabled = () => { try { return setupDraftPort?.enabled() === true } catch { return false } }
   // D17 b (R-88) shape bit: INTEGRATION_YIDA_SHEET_SOURCE_ENABLED exact 'true' (read in the owner runtime). ON while
   // multi-target is OFF = the draft body may name a sheet/view source instead of rowsText, never a targetRef.
   const sheetSourceEnabled = () => { try { return port.sheetSourceEnabled?.() === true } catch { return false } }
@@ -538,19 +713,24 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   const sendEnabled = () => { try { return port.sendEnabled() === true } catch { return false } }
   // Same rule for the 测试连接 display bit: shown only on an owner-authorized reply, never authority.
   const connectionTestEnabled = () => { try { return connectionTestPort?.connectionTestEnabled() === true } catch { return false } }
+  // ADR addendum 2026-11-23: the form-field read. A shape bit for the connection-test body and a display bit, never
+  // authority (the runtime re-reads the switch before any DB work and again right before the exchange).
+  const formFieldsReadEnabled = () => { try { return connectionTestPort?.formFieldsReadEnabled?.() === true } catch { return false } }
   // R-71 ⑦.5 route gate: read per request (exact 'true' in the reconciliation runtime). Not a display bit (see initialization()).
   const reconcileEnabled = () => { try { return reconciliationPort?.reconcileEnabled() === true } catch { return false } }
   router.get('/initialization', route(200, async (req, owner, signal) => {
     empty(req.body)
     if (!initializationPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await initializationPort.status(owner, { signal })
-    return dto(() => initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled()))
+    return dto(() => initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
+      savedConnectionsEnabled(), setupDraftsEnabled()))
   }))
   router.post('/initialization', route(201, async (req, owner, signal) => {
-    const input = initializationInput(req.body)
+    const input = initializationBody(req.body, savedConnectionsEnabled())
     if (!initializationPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await initializationPort.initialize(owner, input, { signal })
-    return dto(() => initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled()))
+    return dto(() => initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
+      savedConnectionsEnabled(), setupDraftsEnabled()))
   }))
   // Y2: list / register additional targets. While OFF these fall through to the generic 404 below.
   const whenMultiTarget = (handler: RequestHandler): RequestHandler => (req, res, next) => {
@@ -564,8 +744,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     return dto(() => targetsView(result))
   })))
   router.post('/targets', whenMultiTarget(route(201, async (req, owner, signal) => {
-    // Same closed body as initialization: its own material, draft and owner-reviewed attestation.
-    const input = initializationInput(req.body)
+    // Same closed body as initialization: its own material (or, issue #7066, a saved connection), draft and attestation.
+    const input = initializationBody(req.body, savedConnectionsEnabled())
     if (!initializationPort?.registerTarget) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await initializationPort.registerTarget(owner, input, { signal })
     return dto(() => targetsView(result))
@@ -606,13 +786,84 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
       return dto(() => writebackRun(result))
   })))
   // Owner-run token-only connection test before initialization. The runtime authorizes; the route
-  // only closes the body and the DTO. No send authority, no form IO, nothing persisted.
+  // only closes the body and the DTO. No send authority, no form write, nothing persisted; with its own
+  // switch ON it may also read the named form's component definitions once (ADR addendum 2026-11-23).
   router.post('/initialization/connection-test', route(200, async (req, owner, signal) => {
-    const input = connectionTestInput(req.body)
+    const input = connectionTestInput(req.body, formFieldsReadEnabled(), savedConnectionsEnabled())
     if (!connectionTestPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await connectionTestPort.test(owner, input, { signal })
-    return dto(() => connectionTestView(result, input.commandId))
+    const includeRejection = req.headers['x-metasheet-yida-form-read-version'] === '2'
+    return dto(() => connectionTestView(result, input.commandId, Object.hasOwn(input, 'form'), input.mode, includeRejection))
   }))
+  // Issue #7066: named application connections. While the switch is OFF every path falls through to the generic 404.
+  // No network on any of them; save/replace need this owner's just-passed candidate test of the same material.
+  const whenSavedConnections = (handler: RequestHandler): RequestHandler => (req, res, next) => {
+    if (!savedConnectionsEnabled()) { next(); return }
+    return handler(req, res, next)
+  }
+  router.get('/connections', whenSavedConnections(route(200, async (req, owner) => {
+    empty(req.body)
+    const result = await savedConnectionPort!.list(owner)
+    return dto(() => savedConnectionList(result))
+  })))
+  router.post('/connections', whenSavedConnections(route(201, async (req, owner) => {
+    // R-107 revision: a connection may be saved without an organization (key absent); a present value stays a literal id.
+    const body = record(req.body, ['name', 'appType', 'material'], ['organizationId'])
+    const result = await savedConnectionPort!.save(owner, { name: connectionName(body.name), appType: yidaPathId(body.appType),
+      ...(Object.hasOwn(body, 'organizationId') ? { organizationId: literalId(body.organizationId) } : {}),
+      material: connectionMaterial(body.material) })
+    return dto(() => savedConnectionSummary(result))
+  })))
+  router.post('/connections/:connectionId/replace', whenSavedConnections(route(200, async (req, owner) => {
+    const body = record(req.body, ['expectedVersion', 'material'])
+    const connectionId = id(req.params.connectionId)
+    const result = await savedConnectionPort!.replace(owner, connectionId, { expectedVersion: integer(body.expectedVersion, 1, 2147483647),
+      material: connectionMaterial(body.material) })
+    const summary = dto(() => savedConnectionSummary(result)) as ReturnType<typeof savedConnectionSummary>
+    if (summary.connectionId !== connectionId) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
+    return summary
+  })))
+  router.post('/connections/:connectionId/revoke', whenSavedConnections(route(200, async (req, owner) => {
+    const body = record(req.body, ['expectedVersion'])
+    const connectionId = id(req.params.connectionId)
+    const result = await savedConnectionPort!.revoke(owner, connectionId, { expectedVersion: integer(body.expectedVersion, 1, 2147483647) })
+    return dto(() => {
+      const row = record(result, ['connectionId', 'revoked'])
+      if (row.connectionId !== connectionId || row.revoked !== true) fail()
+      return { connectionId, revoked: true }
+    })
+  })))
+  // Issue #7066 (refresh and continue): the admin's draft for the slot's current target form. While the switch is OFF
+  // every path falls through to the generic 404. No network; the runtime re-proves the 测试连接 authority per call.
+  const whenSetupDrafts = (handler: RequestHandler): RequestHandler => (req, res, next) => {
+    if (!setupDraftsEnabled()) { next(); return }
+    return handler(req, res, next)
+  }
+  router.get('/initialization/draft', whenSetupDrafts(route(200, async (req, owner) => {
+    empty(req.body)
+    const result = await setupDraftPort!.read(owner)
+    return dto(() => setupDraftView(result))
+  })))
+  router.post('/initialization/draft', whenSetupDrafts(route(200, async (req, owner) => {
+    const body = record(req.body, ['commandId', 'expectedVersion', 'content'])
+    const commandId = id(body.commandId)
+    const result = await setupDraftPort!.write(owner, { commandId, expectedVersion: integer(body.expectedVersion, 0, 2147483647),
+      content: body.content })
+    return dto(() => {
+      const row = record(result, ['commandId', 'version', 'updatedAt'])
+      if (row.commandId !== commandId) fail()
+      return { commandId, version: integer(row.version, 1, 2147483647), updatedAt: isoTime(row.updatedAt) }
+    })
+  })))
+  router.post('/initialization/draft/discard', whenSetupDrafts(route(200, async (req, owner) => {
+    const commandId = id(record(req.body, ['commandId']).commandId)
+    const result = await setupDraftPort!.discard(owner, { commandId })
+    return dto(() => {
+      const row = record(result, ['commandId', 'discarded'])
+      if (row.commandId !== commandId || row.discarded !== true) fail()
+      return { commandId, discarded: true }
+    })
+  })))
   // R-71 ⑦.5 cut-over reconciliation. While its switch is OFF all three paths fall through to the generic 404 below
   // (a feature that is off is not visible); the runtime checks the switch again (DISABLED) as depth.
   const whenReconcile = (handler: RequestHandler): RequestHandler => (req, res, next) => {

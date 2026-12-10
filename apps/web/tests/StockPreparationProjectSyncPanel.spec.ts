@@ -91,7 +91,7 @@ import {
   type StockPreparationProjectSyncApi,
 } from '../src/services/integration/stockPreparation/projectSync'
 import type { StockPreparationLargeBomJobApi } from '../src/services/integration/stockPreparation/largeBomPull'
-import type { StockPreparationProjectTargetApi } from '../src/services/integration/stockPreparation/projectTarget'
+import { StockPreparationProjectTargetCallError, type StockPreparationProjectTargetApi } from '../src/services/integration/stockPreparation/projectTarget'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 
 const PROJECT_NO = 'P2026-001'
@@ -190,6 +190,38 @@ describe('StockPreparationProjectSyncPanel', () => {
     ;(root.querySelector('[data-testid="stock-prep-project-sync-run"]') as HTMLButtonElement).click()
     await flushUi()
   }
+
+  it.each([
+    { expanded: 4, existing: 4, add: 0, created: 0 },
+    { expanded: 10, existing: 4, add: 6, created: 2 },
+  ])('shows the source and target counts at preview and the writer’s own count at apply: %o', async ({ expanded, existing, add, created }) => {
+    const double = api({
+      dryRun: vi.fn().mockResolvedValue({ status: 'ready', canApply: true, dryRunToken: 'synthetic-token', counts: { add },
+        evidence: { expansion: { rowsExpanded: expanded }, plan: { existingRows: existing, note: PLANTED_SECRET } } }),
+      apply: vi.fn().mockResolvedValue({ status: 'succeeded', apply: { counts: { created, updated: 0, inactive: 0 } } }),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    const preview = root.querySelector('[data-step="dry-run"] [data-testid="stock-prep-project-sync-plan-counts"]')?.textContent?.replaceAll('\u00a0', ' ')
+    expect(preview).toContain(`来源 BOM 展开 ${expanded} 行，目标表本项目已有 ${existing} 行，计划新增 ${add} 行`)
+    expect(root.querySelector('[data-step="apply"] [data-testid="stock-prep-project-sync-created-count"]')?.textContent).toContain(`实际新增 ${created}\u00a0行`)
+    expect(root.textContent).not.toContain(PLANTED_SECRET)
+    expect(double.dryRun).toHaveBeenCalledTimes(1)
+    expect(double.apply).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows unavailable for older responses without row counts', async () => {
+    const double = api({ dryRun: vi.fn().mockResolvedValue({ status: 'ready', canApply: true, dryRunToken: 'synthetic-token' }),
+      apply: vi.fn().mockResolvedValue({ status: 'succeeded', apply: { counts: {} } }) })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-plan-counts"]')?.textContent)
+      .toContain('来源 BOM 展开 未取得计数，目标表本项目已有 未取得计数，计划新增 未取得计数')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-created-count"]')?.textContent).toContain('实际新增 未取得计数')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')?.getAttribute('data-verdict')).toBe('write_counts_unavailable')
+    expect(root.textContent).not.toContain('这次试算没有需要改动的行')
+    expect(root.textContent).not.toContain('已经是最新的')
+  })
 
   // ---- P-01 --------------------------------------------------------------------------------
   it('P-01: a platform admin sees the sync control', () => {
@@ -590,6 +622,28 @@ describe('StockPreparationProjectSyncPanel', () => {
   })
 
   // ---- L-BOM: the audit's second dead-end ---------------------------------------------------
+  it.each([true, false])('waits for a row-count confirmation on a recreated shared project with a large BOM (write=%s)', async write => {
+    const deletionId = 'fed811eb-3e31-46dc-973b-f6871557eb07'
+    const targetApi: StockPreparationProjectTargetApi = {
+      get: vi.fn().mockRejectedValue(new StockPreparationProjectTargetCallError(404, 'target', { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' })),
+      create: vi.fn(), list: vi.fn(),
+      sharedRecreation: vi.fn().mockResolvedValueOnce({ status: 'deleted', deletionId }).mockResolvedValueOnce({ status: 'ready', deletionId }),
+    }
+    const double = api({ dryRun: vi.fn()
+      .mockRejectedValueOnce(new StockPreparationProjectSyncCallError(409, 'dry-run', { code: 'STOCK_PREPARATION_PROJECT_ABSENT' }))
+      .mockResolvedValue({ status: 'large_bom_bounded', canApply: false, counts: {} }) })
+    const largeBomApi = largeBomJobApi()
+    const root = mountPanel({ api: double, targetApi, largeBomApi, largeBomPollWait: async () => {} })
+    const button = (id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
+    await runSync(root)
+    button('stock-prep-shared-recreate').click()
+    await vi.waitFor(() => expect(button('stock-prep-project-sync-target-prompt-preview')?.textContent).toContain('50 行'))
+    expect(largeBomApi.startApply).not.toHaveBeenCalled()
+    button(write ? 'stock-prep-project-sync-target-prompt-confirm' : 'stock-prep-project-sync-target-prompt-cancel').click()
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe(write ? 'done' : 'write_declined'))
+    expect(largeBomApi.startApply).toHaveBeenCalledTimes(write ? 1 : 0)
+  })
+
   it('L-BOM: a large_bom_bounded plan mounts the background channel, which drives itself to done', async () => {
     const jobApi = largeBomJobApi()
     const double = api({

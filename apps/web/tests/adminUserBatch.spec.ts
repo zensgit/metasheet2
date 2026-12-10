@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildUpdateExportCsv,
   describeImportLimitExceeded,
+  describeReimportReceipt,
   parseCsv,
   parsePastedEmails,
   previewUpdateRows,
@@ -9,6 +10,22 @@ import {
 } from '../src/views/adminUserBatch'
 
 describe('adminUserBatch', () => {
+  const currentProfile = { id: 'profile-1', email: 'profile@example.test', name: 'ONeil', role: 'user', department: '计划部', is_active: true }
+
+  it.each([
+    { csv: 'userId,name\nprofile-1,Lan Li', message: '将更新', name: 'Lan Li', department: undefined,
+      changes: [{ field: '姓名', before: 'ONeil', after: 'Lan Li' }] },
+    { csv: 'userId,name,department\nprofile-1,,', message: '将更新', name: '', department: '',
+      changes: [{ field: '部门', before: '计划部', after: '' }] },
+    { csv: "userId,name,department\nprofile-1,O'Neil,", message: '姓名待服务端预览核对', name: "O'Neil", department: '',
+      changes: [{ field: '部门', before: '计划部', after: '' }] },
+    { csv: 'userId,name,department\nprofile-1,ONeil,计划部', message: '没有变化', name: 'ONeil', department: '计划部', changes: [] },
+  ])('keeps name intent separate from omitted and empty department columns: $csv', ({csv, message, name, department, changes}) => {
+    const rows = previewUpdateRows(parseCsv(csv), [currentProfile], new Set())
+    expect(rows).toEqual([{ index: 0, userId: currentProfile.id, email: currentProfile.email, name, roleId: '',
+      department, isActive: '', ok: true, message, changes }])
+  })
+
   it('parses pasted emails and drops duplicates', () => {
     expect(parsePastedEmails('a@example.com, A@example.com；b@example.com\nc@example.com')).toEqual([
       'a@example.com',
@@ -176,5 +193,231 @@ describe('adminUserBatch', () => {
     )
     expect(collapsed[0]?.ok).toBe(true)
     expect(collapsed[0]?.changes).toEqual([{ field: '角色', before: 'keeper;planner', after: 'planner' }])
+  })
+
+  function describedReceipt(
+    phase: 'preview' | 'confirmed',
+    report: { successCount: number; failureCount: number; dryRun?: boolean; results: ReadonlyArray<Record<string, unknown>> },
+    submittedCount = report.results.length,
+  ) {
+    const classify = describeReimportReceipt
+    return classify(phase, report, submittedCount)
+  }
+
+  function samePersonRows(proposedCode: 'DRY_RUN' | null): Array<Record<string, unknown>> {
+    return [
+      { index: 0, ok: true, code: proposedCode, userId: 'same-person', roleId: 'crm_admin' },
+      { index: 1, ok: true, code: 'UNCHANGED', userId: 'same-person', roleIds: ['crm_admin', 'finance_admin'] },
+      { index: 2, ok: false, code: 'NOT_FOUND', userId: 'same-person' },
+    ]
+  }
+
+  it('classifies the four real batch-update row pairs', () => {
+    expect(describedReceipt('preview', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: [{ index: 0, ok: true, code: 'DRY_RUN' }],
+    }).text).toBe('待更新 1 行、无变化 0 行、失败 0 行')
+    expect(describedReceipt('preview', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: [{ index: 0, ok: true, code: 'UNCHANGED' }],
+    }).text).toBe('待更新 0 行、无变化 1 行、失败 0 行')
+    expect(describedReceipt('confirmed', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: false,
+      results: [{ index: 0, ok: true, code: null }],
+    }).text).toBe('已更新 1 行、无变化 0 行、失败 0 行')
+    expect(describedReceipt('confirmed', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: false,
+      results: [{ index: 0, ok: true, code: 'UNCHANGED' }],
+    }).text).toBe('已更新 0 行、无变化 1 行、失败 0 行')
+  })
+
+  it('counts reimport receipt rows instead of persons or roles when the phase agrees', () => {
+    const preview = describedReceipt('preview', {
+      successCount: 2,
+      failureCount: 1,
+      dryRun: true,
+      results: samePersonRows('DRY_RUN'),
+    })
+    expect(preview.trustworthy).toBe(true)
+    expect(preview.text).toBe('待更新 1 行、无变化 1 行、失败 1 行')
+    expect(preview.pending).toBe(1)
+    expect(preview.updated).toBe(0)
+
+    const confirmed = describedReceipt('confirmed', {
+      successCount: 2,
+      failureCount: 1,
+      dryRun: false,
+      results: samePersonRows(null),
+    })
+    expect(confirmed.text).toBe('已更新 1 行、无变化 1 行、失败 1 行')
+    expect(confirmed.updated).toBe(1)
+    expect(confirmed.pending).toBe(0)
+    expect(confirmed.unchanged).toBe(1)
+    expect(confirmed.failed).toBe(1)
+  })
+
+  it('keeps an all-unchanged reimport out of the updated bucket', () => {
+    const confirmed = describedReceipt('confirmed', {
+      successCount: 2,
+      failureCount: 0,
+      dryRun: false,
+      results: [
+        { index: 0, ok: true, code: 'UNCHANGED', userId: 'user-a' },
+        { index: 1, ok: true, code: 'UNCHANGED', userId: 'user-b' },
+      ],
+    })
+    expect(confirmed.text).toBe('已更新 0 行、无变化 2 行、失败 0 行')
+  })
+
+  it('does not guess a reimport split when ok, code, totals, or phase disagree', () => {
+    const fallback = '处理成功 1 行、失败 0 行；无完整逐行明细'
+    const proposed = [{ index: 0, ok: true, code: 'DRY_RUN' }]
+    const applied = [{ index: 0, ok: true, code: null }]
+    expect(describedReceipt('preview', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: applied,
+    }).text).toBe(fallback)
+    expect(describedReceipt('confirmed', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: false,
+      results: [{ index: 0, ok: true, code: 'OK' }],
+    }).text).toBe(fallback)
+    expect(describedReceipt('confirmed', {
+      successCount: 0,
+      failureCount: 1,
+      dryRun: false,
+      results: [{ index: 0, ok: false, code: 'UNCHANGED' }],
+    }).text).toBe('处理成功 0 行、失败 1 行；无完整逐行明细')
+    expect(describedReceipt('preview', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: [
+        { index: 0, ok: true, code: 'UNCHANGED' },
+        { index: 1, ok: true, code: 'UNCHANGED' },
+      ],
+    }).text).toBe(fallback)
+    expect(describedReceipt('preview', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: false,
+      results: proposed,
+    }).text).toBe(fallback)
+    expect(describedReceipt('confirmed', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: applied,
+    }).text).toBe(fallback)
+    expect(describedReceipt('confirmed', {
+      successCount: 1,
+      failureCount: 0,
+      results: applied,
+    }).text).toBe(fallback)
+    expect(describedReceipt('confirmed', {
+      successCount: 1.5,
+      failureCount: 0,
+      dryRun: false,
+      results: applied,
+    }).text).not.toContain('已更新')
+    const empty = describedReceipt('preview', {
+      successCount: 0,
+      failureCount: 0,
+      dryRun: true,
+      results: [],
+    })
+    expect(empty.text).toBe('待更新 0 行、无变化 0 行、失败 0 行')
+  })
+
+  it('rejects one bad reimport index before using the row detail', () => {
+    const readable = { ok: true, code: 'DRY_RUN' }
+    expect(describedReceipt('preview', {
+      successCount: 2,
+      failureCount: 0,
+      dryRun: true,
+      results: [
+        { index: 0, ...readable },
+        { index: 0, ok: true, code: 'UNCHANGED' },
+      ],
+    }).text).toBe('处理成功 2 行、失败 0 行；无完整逐行明细')
+    expect(describedReceipt('preview', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: [readable],
+    }).text).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(describedReceipt('preview', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: [{ index: 1, ...readable }],
+    }).text).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(describedReceipt('preview', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: [{ index: -1, ...readable }],
+    }).text).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(describedReceipt('preview', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: [{ index: '0', ...readable }],
+    }).text).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+  })
+
+  it('does not treat a missing reimport code as an applied null', () => {
+    expect(describedReceipt('confirmed', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: false,
+      results: [{ index: 0, ok: true }],
+    }).text).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(describedReceipt('confirmed', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: false,
+      results: [{ index: 0, ok: true, code: 'UPDATED' }],
+    }).text).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(describedReceipt('preview', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: [{ index: 0, ok: true, code: 'UPDATED' }],
+    }).text).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+  })
+
+  it('does not classify a self-consistent reimport response that omits a submitted item', () => {
+    const preview = {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: true,
+      results: [{ index: 0, ok: true, code: 'DRY_RUN' }],
+    }
+    expect(describeReimportReceipt('preview', preview, 1).text).toBe('待更新 1 行、无变化 0 行、失败 0 行')
+    expect(describeReimportReceipt('preview', preview, 2).text).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(describeReimportReceipt('confirmed', {
+      successCount: 0,
+      failureCount: 0,
+      dryRun: false,
+      results: [],
+    }, 1).text).toBe('处理成功 0 行、失败 0 行；无完整逐行明细')
+    expect(describeReimportReceipt('confirmed', {
+      successCount: 1,
+      failureCount: 0,
+      dryRun: false,
+      results: [{ index: 0, ok: true, code: null }],
+    }, 2).text).not.toContain('已更新')
   })
 })

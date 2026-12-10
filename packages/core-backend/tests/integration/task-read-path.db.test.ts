@@ -8,7 +8,7 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { completeTask, countPending, createTask, listPending, listTasks } from '../../src/services/task-records'
+import { completeTask, countPending, createTask, listPending, listTasksPage } from '../../src/services/task-records'
 import { tasksRouter } from '../../src/routes/tasks'
 import { isOverdueOrToday, resolveViewerTimeZone } from '../../src/tasks/task-dates'
 import { taskMatchesView, type TaskView } from '../../src/tasks/task-access'
@@ -71,7 +71,7 @@ describe('tasks read path', () => {
     await seedPastDue(created.id)
     await completeTask({ orgId, actorId: me, taskId: created.id })
 
-    const assigned = await listTasks({ orgId, actorId: me, view: 'assigned' })
+    const { items: assigned } = await listTasksPage({ orgId, actorId: me, view: 'assigned' })
     expect(assigned.map((row) => row.id)).toContain(created.id)
     const pending = await listPending({ orgId, actorId: me, viewerTz: null })
     expect(pending.map((row) => row.id)).not.toContain(created.id)
@@ -272,7 +272,7 @@ describe('gate 19 view grid', () => {
         assigneeIds: assignees,
         followerIds: [...(meInFollowers ? [me] : []), ...(suffix === 'of' ? [`usrF_${stamp}`] : [])],
       }, me, view)
-      const rows = await listTasks({ orgId, actorId: me, view })
+      const { items: rows } = await listTasksPage({ orgId, actorId: me, view })
       expect(rows.map((row) => row.id).includes(created.id)).toBe(expectRow)
   })
 })

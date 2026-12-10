@@ -261,8 +261,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
     labelZh: '规则',
     sectionId: 'attendance-admin-default-rule',
     intro: [[
-      'Punch calculation uses the rotation’s shift, otherwise the person’s shift assignment, otherwise the default rule. A group timezone is stored policy and is not what retimes an existing shift.',
-      '打卡计算依次用轮班上的班次、否则用个人排班上的班次、否则用默认规则。考勤组时区只作为组策略保存，不会因此重算已有班次的上下班时间。',
+      'Punch calculation uses the rotation’s shift, otherwise the person’s shift assignment, otherwise the default rule. Its clock times are read in the attendance timezone: the system default when multiple timezones are off; with them on, an approved business trip, otherwise the employee’s own timezone, otherwise the group timezone if set, otherwise the system default.',
+      '打卡计算依次用轮班上的班次、否则用个人排班上的班次、否则用默认规则。这些钟点按考勤时区读取：未启用多时区时用系统默认时区；启用后依次用已批准出差、员工时区配置、考勤组时区（已设置时）、系统默认时区。',
     ]],
     scenarios: [[
       'Set the default rule when someone has no shift yet and should still have a work window. Attach a rule set on the group when that group should not use the organization default. Leave types, overtime rules, and approval flows stay in their own sections.',
@@ -296,7 +296,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
     ],
     faqs: [{
       q: ['I changed the group timezone. Why are shift times the same?', '我改了考勤组时区，为什么班次时间没变？'],
-      a: ['The group timezone is stored policy. Punch times follow the shift timezone, or the default rule when there is no shift.', '考勤组时区只作为组策略保存。打卡时间跟随班次时区；没有班次时才用默认规则。'],
+      a: ['The shift clock times, such as 09:00, do not change; the timezone they are read in can. With multiple timezones off, the system default timezone is used and the group timezone has no effect. With them on, the group timezone applies unless an approved business trip or the employee’s own timezone takes precedence. Days already recorded keep the timezone they saved.', '班次钟点（如 09:00）本身不变，变的是按哪个时区读取。未启用多时区时用系统默认时区，考勤组时区不起作用；启用后按考勤组时区，已批准出差或员工时区配置优先。已记录的日期保留当时保存的时区。'],
     }],
   },
   {
@@ -662,8 +662,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
       },
     ],
     callout: [
-      'Group timezone is stored policy. Punch times follow the shift timezone, or the default rule when there is no shift.',
-      '考勤组时区只作为组策略保存。打卡时间跟随班次时区；没有班次时才用默认规则。',
+      'Shift times are read in the attendance timezone, not the shift’s own timezone: the system default when multiple timezones are off; with them on, an approved business trip, otherwise the employee’s own timezone, otherwise the group timezone if set, otherwise the system default.',
+      '班次钟点按考勤时区读取，不按班次自身时区：未启用多时区时用系统默认时区；启用后依次用已批准出差、员工时区配置、考勤组时区（已设置时）、系统默认时区。',
     ],
     faqs: [{
       q: ['Where does an employee punch?', '员工在哪里打卡？'],
@@ -1010,7 +1010,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
     ],
     faqs: [{
       q: ['I changed the shift timezone. Which punches move?', '我改了班次时区，哪些打卡会变？'],
-      a: ['Later calculations use the shift timezone. A group timezone change does not retime an existing shift. Historical rows keep the context they already froze.', '之后的计算使用班次时区。改考勤组时区不会重算已有班次。历史记录保留已经冻结的上下文。'],
+      a: ['None, while the attendance timezone stays the same: the effective attendance timezone replaces the shift’s own timezone. It is the system default when multiple timezones are off; with them on, an approved business trip, otherwise the employee’s own timezone, otherwise the group timezone if set, otherwise the system default. Historical rows keep the context they already froze.', '只要考勤时区不变，就不会变：生效的考勤时区会替换班次自身的时区。未启用多时区时用系统默认时区；启用后依次用已批准出差、员工时区配置、考勤组时区（已设置时）、系统默认时区。历史记录保留已经冻结的上下文。'],
     }],
   },
   {

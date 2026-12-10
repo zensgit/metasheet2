@@ -23,6 +23,11 @@ export type CompletionMode = 'all' | 'any'
 export type TaskView = 'assigned' | 'following' | 'created' | 'delegated' | 'any_role'
 export type ReopenScope = 'self' | 'all'
 
+export interface SubtaskProgress {
+  done: number
+  total: number
+}
+
 export interface TaskListItem {
   id: string
   title: string
@@ -30,6 +35,11 @@ export interface TaskListItem {
   completion_mode: CompletionMode
   created_by: string
   due_at: string | null
+  // Absent together when an older server still returns its original six columns.
+  due_date?: string | null
+  due_time?: string | null
+  time_zone?: string | null
+  subtask_progress?: SubtaskProgress
 }
 
 /** One row of `TaskDetail.assignees`. */
@@ -59,11 +69,13 @@ export interface TaskDetail {
   status: TaskStatus
   completionMode: CompletionMode
   createdBy: string
-  /** Non-null for a TIMED task; null for an all-day task (use `dueDate`/`timeZone` instead). */
+  /** Absolute due instant, including the derived end of the day for all-day tasks.
+   *  Only timed tasks and older bodies without a stored date display this viewer-local. */
   dueAt: string | null
-  /** `'YYYY-MM-DD'`, set for an all-day task. */
+  /** `'YYYY-MM-DD'`, set for all-day and timed tasks. A wall-clock date, never round-tripped
+   *  through `Date`/`Intl`, which would reinterpret it in the host's zone. */
   dueDate: string | null
-  /** `'HH:MM:SS'`, set alongside `dueDate` when the backend also tracked a time-of-day. */
+  /** `'HH:MM:SS'`, optionally set alongside `dueDate`. Same wall-clock caveat as `dueDate`. */
   dueTime: string | null
   timeZone: string | null
   assignees: TaskAssignee[]
@@ -310,8 +322,8 @@ export async function listTasks(view: TaskView, page?: { offset: number }, statu
     return { kind: 'error', status: response.status }
   }
 
-  if (!Array.isArray(record.items)) return { kind: 'error', status: response.status }
-  const items = record.items as TaskListItem[]
+  if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
+  const items = record.items
   if (record.total === undefined) return { kind: 'ok', items }
   if (!isNonNegativeInteger(record.total)) return { kind: 'error', status: response.status }
   return { kind: 'ok', items, total: record.total }
@@ -740,6 +752,46 @@ export async function setParent(id: string, parentId: string | null): Promise<Se
   return { kind: 'error', status: response.status }
 }
 
+// ---- the parent picker: GET /api/tasks/:id/parent-candidates ------------------------------
+
+export interface ParentCandidate {
+  id: string
+  title: string
+}
+
+export type ParentCandidatesResult =
+  | { kind: 'ok'; items: ParentCandidate[] }
+  | { kind: 'not_found' }
+  | { kind: 'forbidden' }
+  | { kind: 'error'; status: number }
+
+function isParentCandidate(value: unknown): value is ParentCandidate {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return typeof record.id === 'string' && isPathSafeSegment(record.id) && typeof record.title === 'string'
+}
+
+/** The parent candidates of a task, each with its title. Strict: `ok` only for a 200 of exactly
+ *  `{ items: [{ id, title }] }`; other fields of a row are left out, and one malformed row makes the
+ *  whole answer an error. An id that cannot be placed in a request path reads as not found and sends
+ *  nothing. Never throws. */
+export async function getParentCandidates(id: string): Promise<ParentCandidatesResult> {
+  if (!isPathSafeSegment(id)) return { kind: 'not_found' }
+  let response: Response
+  try {
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/parent-candidates`)
+  } catch {
+    return { kind: 'error', status: 0 }
+  }
+  if (response.status === 403) return { kind: 'forbidden' }
+  if (response.status === 404) return { kind: 'not_found' }
+  if (response.status !== 200) return { kind: 'error', status: response.status }
+  const body = await safeJson(response)
+  const rows = body && typeof body === 'object' ? (body as Record<string, unknown>).items : undefined
+  if (!Array.isArray(rows) || !rows.every(isParentCandidate)) return { kind: 'error', status: 200 }
+  return { kind: 'ok', items: (rows as ParentCandidate[]).map((row) => ({ id: row.id, title: row.title })) }
+}
+
 // ---- 3.3 assignees, 3.4 completion-mode ------------------------------------------------------
 
 /** The shared success shape of `addAssignee`/`removeAssignee`/`setCompletionMode` (§3.3/§3.4):
@@ -1073,7 +1125,7 @@ export async function deleteComment(id: string, commentId: string): Promise<Comm
  *  server's own `validation` result would — never a substitute for the server's check: a caller
  *  still submits through `createComment`/`editComment`, whose 422 `validation` result is the
  *  actual source of truth. */
-const COMMENT_EDGE_TRIM_RE = /^[\p{White_Space}\u200B\u200C\u200D\uFEFF]+|[\p{White_Space}\u200B\u200C\u200D\uFEFF]+$/gu
+const COMMENT_EDGE_TRIM_RE = /^[\p{White_Space}\uFEFF\u200B-\u200D]+|[\p{White_Space}\uFEFF\u200B-\u200D]+$/gu
 
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
@@ -1252,7 +1304,7 @@ export interface TaskPatch {
   startTime?: string | null
   /** An IANA zone name; `null` clears the zone (only accepted when no date remains). */
   timeZone?: string | null
-  /** An ISO instant; `null` clears the reminder. Never derived by the server. */
+  /** An ISO instant; `null` clears the reminder. When omitted, a matching default reminder can follow the deadline. */
   remindAt?: string | null
 }
 
@@ -1273,7 +1325,7 @@ export interface TaskPatchRequest extends TaskPatch {
   expectedVersion: number
 }
 
-export type PatchTaskResult = { kind: 'ok'; id: string; version: number } | WriteFailure
+export type PatchTaskResult = { kind: 'ok'; id: string; version: number; remindAt?: string | null } | WriteFailure
 
 function isIdVersion(value: unknown): value is { id: string; version: number } {
   if (!value || typeof value !== 'object') return false
@@ -1296,7 +1348,12 @@ export async function patchTask(id: string, patch: TaskPatchRequest): Promise<Pa
   }
   const sent = await sendWrite(`/api/tasks/${encodeURIComponent(id)}`, 'PATCH', body)
   if (!sent.ok) return sent.failure
-  if (isIdVersion(sent.body)) return { kind: 'ok', id: sent.body.id, version: sent.body.version }
+  if (isIdVersion(sent.body)) {
+    const { id: savedId, version } = sent.body
+    // Older servers only return the version. The editor also reloads the detail after saving.
+    if (!('remindAt' in sent.body)) return { kind: 'ok', id: savedId, version }
+    if (isNullableString(sent.body.remindAt)) return { kind: 'ok', id: savedId, version, remindAt: sent.body.remindAt }
+  }
   return { kind: 'error', status: sent.status }
 }
 
@@ -1527,11 +1584,20 @@ export interface TaskListEvent {
   id: string
   listId: string
   actorId: string
+  /** Present on a paged read: the list-scoped actor name, or null when the list has none.
+   *  Absent on an older response, which still uses the directory lookup. */
+  actorName?: string | null
   /** A word of the server's closed set; the client checks only that it is a string and shows an
    *  unknown word as is. */
   eventType: string
   payload: unknown
   occurredAt: string
+}
+
+/** A present list-scoped name is a string or null. Absent is allowed; any other value is not. */
+function isScopedNameField(record: object, key: string): boolean {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return true
+  return isNullableString((record as Record<string, unknown>)[key])
 }
 
 function isTaskListEvent(value: unknown): value is TaskListEvent {
@@ -1540,6 +1606,7 @@ function isTaskListEvent(value: unknown): value is TaskListEvent {
   if (typeof record.id !== 'string') return false
   if (typeof record.listId !== 'string') return false
   if (typeof record.actorId !== 'string') return false
+  if (!isScopedNameField(record, 'actorName')) return false
   if (typeof record.eventType !== 'string') return false
   if (record.payload === undefined) return false
   if (typeof record.occurredAt !== 'string') return false
@@ -1558,12 +1625,19 @@ export interface TaskListMember {
   userId: string
   role: TaskListRole
   createdAt: string
+  /** Present on a paged read: the list-scoped member name, or null when the list has none.
+   *  Absent on an older response, which still uses the directory lookup. A member write's roster
+   *  does not carry this field. */
+  displayName?: string | null
 }
 
 function isTaskListMember(value: unknown): value is TaskListMember {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
-  return typeof record.userId === 'string' && isTaskListRole(record.role) && typeof record.createdAt === 'string'
+  return typeof record.userId === 'string'
+    && isTaskListRole(record.role)
+    && typeof record.createdAt === 'string'
+    && isScopedNameField(record, 'displayName')
 }
 
 /** One row of a member write's `members` (no `createdAt`). */
@@ -1641,7 +1715,14 @@ export async function transferTaskListOwner(id: string, userId: string): Promise
 
 // ---- 3.2 list items (S7) ---------------------------------------------------------------------
 
-/** The strict form of a `TaskListItem` row (the list endpoints' snake_case six columns). */
+function validSubtaskProgress(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object') return false
+  const { done, total } = value as Record<string, unknown>
+  return isNonNegativeInteger(done) && isNonNegativeInteger(total) && done <= total
+}
+
+/** Both list endpoints use this shape. The deadline fields arrive together on newer servers. */
 function isTaskListItem(value: unknown): value is TaskListItem {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
@@ -1651,7 +1732,9 @@ function isTaskListItem(value: unknown): value is TaskListItem {
   if (record.completion_mode !== 'all' && record.completion_mode !== 'any') return false
   if (typeof record.created_by !== 'string') return false
   if (!isNullableString(record.due_at)) return false
-  return true
+  if (!validSubtaskProgress(record.subtask_progress)) return false
+  if (!('due_date' in record || 'due_time' in record || 'time_zone' in record)) return true
+  return isNullableString(record.due_date) && isNullableString(record.due_time) && isNullableString(record.time_zone)
 }
 
 /** `GET /api/task-lists/:id/items`, every page. Past `TASK_MAX_PAGES` the result has

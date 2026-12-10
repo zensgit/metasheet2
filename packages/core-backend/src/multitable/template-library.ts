@@ -64,6 +64,7 @@ export type InstallMultitableTemplateInput = {
   template?: MultitableTemplate
   baseId?: string
   baseName?: string
+  createdBy?: string | null
   ownerId?: string | null
   workspaceId?: string | null
   idGenerator?: (prefix: string) => string
@@ -594,11 +595,11 @@ export async function installMultitableTemplate(
   }
 
   const baseInsert = await input.query(
-    `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
-     VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
      ON CONFLICT (id) DO NOTHING
      RETURNING id, name, icon, color, owner_id, workspace_id`,
-    [baseId, baseName, template.icon, template.color, input.ownerId ?? null, input.workspaceId ?? null],
+    [baseId, baseName, template.icon, template.color, input.ownerId ?? null, input.workspaceId ?? null, input.createdBy ?? null],
   )
   if ((baseInsert.rowCount ?? 0) === 0) {
     throw new MultitableTemplateConflictError(`Base already exists: ${baseId}`)

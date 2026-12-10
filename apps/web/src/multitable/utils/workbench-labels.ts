@@ -40,7 +40,7 @@ export type WorkbenchLabelKey =
   | 'toast.recordLocked' | 'toast.recordUnlocked' | 'toast.recordLockFailed'
   | 'toast.loadedLatest' | 'toast.changeReapplied' | 'toast.recordUpdated' | 'toast.viewInHistory'
   | 'toast.commentUpdated' | 'toast.commentAdded'
-  | 'toast.commentResolved' | 'toast.commentDeleted' | 'toast.linkedRecordsUpdated'
+  | 'toast.commentResolved' | 'toast.commentDeleted' | 'toast.linkedRecordsUpdated' | 'toast.pickerSaveSessionChanged'
   | 'toast.viewSettingsSaved'
   // T3E-1 template-library fallback/toast residuals
   | 'toast.templateInstallBlocked' | 'toast.templateRefreshFailed'
@@ -229,6 +229,10 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'toast.commentAdded': { en: 'Comment added', zh: '评论已添加' },
   'toast.commentResolved': { en: 'Comment resolved', zh: '评论已解决' },
   'toast.commentDeleted': { en: 'Comment deleted', zh: '评论已删除' },
+  'toast.pickerSaveSessionChanged': {
+    en: 'Refresh the current record to see whether your changes were saved.',
+    zh: '请刷新当前记录，确认刚才的修改是否已保存。',
+  },
   'toast.linkedRecordsUpdated': { en: 'Linked records updated', zh: '关联记录已更新' },
   'toast.viewSettingsSaved': { en: 'View settings saved', zh: '视图设置已保存' },
   'toast.templateInstallBlocked': {

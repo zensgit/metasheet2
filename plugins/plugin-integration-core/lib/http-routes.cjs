@@ -241,6 +241,12 @@ const ROUTES = [
   //                  `project_target_restore` once; restoring an active project is a typed 409. The
   //                  200 cap is not re-checked (an archived row already counts against it).
   // The static `project-targets` segment cannot collide with `projects/:projectNo/...`.
+  ['GET', '/api/integration/stock-preparation/projects/:projectNo/delete/receipt/:challengeId', 'stockPreparationProjectDeleteReceipt'],
+  ['GET', '/api/integration/stock-preparation/project-delete/access', 'stockPreparationProjectDeleteAccess'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/delete/preview', 'stockPreparationProjectDeletePreview'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/delete/confirm', 'stockPreparationProjectDeleteConfirm'],
+  ['GET', '/api/integration/stock-preparation/projects/:projectNo/shared-recreation', 'stockPreparationSharedRecreationStatus'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/shared-recreation', 'stockPreparationSharedRecreate'],
   ['GET', '/api/integration/stock-preparation/project-targets', 'stockPreparationProjectTargetList'],
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/target', 'stockPreparationProjectTargetGet'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/target', 'stockPreparationProjectTargetCreate'],
@@ -608,6 +614,7 @@ const {
   PLM_STOCK_PREPARATION_ACTION_ID,
   StockPreparationTableActionError,
   __internals: tableActionInternals,
+  hasIssuedDryRunToken,
   applyStockPreparationAction,
   assertProductionCleanRowsWithinBound,
   assertStockPrepApplyAllowed,
@@ -640,6 +647,7 @@ const {
 // 批次标识 (pull batch) BI-1b (register R-65): the lanes helper (switch, band, evaluations) and the status read. NOT the
 // mvp archive's batch identity below — a different concept (design §3.1).
 const pullBatchLanes = require('./stock-preparation-pull-batch-lanes.cjs')
+const { PULL_BATCH_RESPONSE_REASONS } = require('./stock-preparation-pull-batch.cjs')
 const pullBatchStatus = require('./stock-preparation-pull-batch-status.cjs')
 // 批次标识 BI-7 (register R-65): the settings routes' helper (bodies, answers, the in-transaction audit adapter).
 const pullBatchSettings = require('./stock-preparation-pull-batch-settings.cjs')
@@ -940,6 +948,7 @@ const {
 // gated stock-preparation source read must match a live, in-scope, unexpired entry.
 const {
   readPlanSourceObjects,
+  B2A_ERROR_CODES,
   B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
   B2A_PURPOSE_STOCK_PREPARATION_MVP_PERSIST,
   B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
@@ -1105,7 +1114,10 @@ const {
 // The shared shape rule for a 备料 business project number. See stock-preparation-common.cjs for why
 // this is a HANDLE and not free text: the same string reaches a record filter, an append-only audit
 // row, a durable cursor row and a DingTalk markdown body.
+const { withProjectDeleteActivity } = require('./stock-preparation-project-delete-activity.cjs')
+const { fenceProjectWriters } = require('./stock-preparation-project-delete-writers.cjs')
 const { isValidStockPrepProjectNo } = require('./stock-preparation-common.cjs')
+const { createProjectDeleteHandlers, isProjectDeleteEnabled } = require('./stock-preparation-project-delete-routes.cjs')
 // FOS-2: generic field-option-sync route — resolve a FOS preset (FOS-1 catalog), validate operator
 // option sets against the preset's source keys, and patch each mapped field's options + generic
 // `fieldOptionSync` metadata through the SAME kernel stock-prep uses (no parallel write path).
@@ -2401,10 +2413,137 @@ function toValuesFreeS3RouteError(error) {
  * Anything else — i.e. everything that today answers an untyped 500 — becomes ONE fixed code and message with
  * empty details. A 42703 (missing column) has no special status here: outside the overview it names no
  * deployment state an operator can act on, so it is the same fixed 500 (the S3 handlers keep their 503).
- * The wrapper's existing warn line (route TEMPLATE + one closed-list code, never a message) is unchanged.
  */
 const STOCK_PREPARATION_ROUTE_FAILED_CODE = 'STOCK_PREPARATION_ROUTE_FAILED'
 const STOCK_PREPARATION_ROUTE_FAILED_MESSAGE = 'the request could not be completed; this response does not describe the failure'
+
+// The archive log admits exact response codes from this list. Adapter codes can carry arbitrary text.
+const MVP_PERSIST_DISABLED_CODE = 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED'
+const MVP_PERSIST_LOGGABLE_CODES = new Set([
+  ...ROUTE_FAILURE_LOGGABLE_CODES,
+  ...B2A_ERROR_CODES,
+  STOCK_PREPARATION_ROUTE_FAILED_CODE,
+  MVP_PERSIST_DISABLED_CODE,
+  STOCK_PREPARATION_MVP_SOURCE_BINDING_SPLIT_CODE,
+  'UNAUTHENTICATED',
+  'FORBIDDEN',
+  'TENANT_REQUIRED',
+  'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_STEERING_NOT_ALLOWED',
+  'STOCK_PREPARATION_BATCH_IDENTITY_MODE_INVALID',
+  'STOCK_PREPARATION_MVP_SOURCE_PROJECT_NOT_FOUND',
+  'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_BOUNDED',
+  'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY',
+  'STOCK_PREPARATION_MVP_SYNC_PARITY_MISMATCH',
+  'STOCK_PREPARATION_MVP_PROVISIONING_API_UNAVAILABLE',
+  'STOCK_PREPARATION_PROJECT_ARCHIVED',
+  'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE',
+  'STOCK_PREPARATION_PROJECT_TARGET_PROVISIONING_UNAVAILABLE',
+  'TABLE_ACTION_CONFIG_INVALID',
+  'TABLE_ACTION_PARAMETERS_INVALID',
+  'TABLE_ACTION_REQUEST_INVALID',
+  'TABLE_ACTION_NOT_FOUND',
+  'TABLE_ACTION_NOT_CONFIGURED',
+  'TABLE_ACTION_SOURCE_BINDING_SCOPE_REQUIRED',
+  'TABLE_ACTION_SOURCE_INVALID',
+  'TABLE_ACTION_SOURCE_NOT_ACTIVE',
+  'TABLE_ACTION_RECORDS_API_UNAVAILABLE',
+  'TABLE_ACTION_RECORDS_API_INVALID',
+  'TABLE_ACTION_EXISTING_ROWS_TOO_LARGE',
+  'TABLE_ACTION_FIELD_IDS_UNRESOLVED',
+  'TABLE_ACTION_PROVISIONING_UNAVAILABLE',
+  'TABLE_ACTION_TARGET_OWNER_UNKNOWN',
+  'TABLE_ACTION_TARGET_TENANT_MISMATCH',
+  'TABLE_ACTION_TARGET_UNBOUND',
+  'TARGET_SCHEMA_INCOMPLETE',
+  'TARGET_SCHEMA_UNAVAILABLE',
+  'PERSIST_CONFIG_INVALID',
+  'PERSIST_EXISTING_BATCH_INCOMPLETE',
+  'PERSIST_EXISTING_BATCH_READ_UNPROVABLE',
+  'PERSIST_IDEMPOTENCY_CONFLICT',
+  'PERSIST_PERMISSION_DENIED',
+  'PERSIST_PLAN_LINE_KEY_AMBIGUOUS',
+  'PERSIST_PLAN_TOO_LARGE',
+  'PERSIST_PROJECT_POINTER_STALE',
+  'PERSIST_PROVISIONING_API_UNAVAILABLE',
+  'PERSIST_RECORDS_API_INVALID',
+  'PERSIST_TARGET_NOT_PROVISIONED',
+  'PERSIST_TARGET_OBJECT_ID_INVALID',
+  'PERSIST_UNIT_OF_WORK_UNAVAILABLE',
+  'PERSIST_VERSION_NOT_MONOTONIC',
+])
+
+function logMvpPersistOutcome(logger, status, code = null) {
+  // Keep the skip cases aligned with classifyArchiveFailure in the workbench.
+  let outcome = 'ok'
+  if (status >= 400) {
+    const skipped = status === 401 || status === 403
+      || code === MVP_PERSIST_DISABLED_CODE || code === 'PERSIST_TARGET_NOT_PROVISIONED'
+    outcome = skipped ? 'skip' : 'fail'
+  }
+  const level = outcome === 'fail' ? 'warn' : 'info'
+  const message = '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist'
+  writeStockPrepDiagnostic(logger, level, message, () => ({
+    outcome,
+    status,
+    code: code === null || MVP_PERSIST_LOGGABLE_CODES.has(code) ? code : ROUTE_FAILURE_UNLISTED_CODE,
+  }))
+}
+
+function writeStockPrepDiagnostic(logger, level, message, projectFields) {
+  try {
+    if (logger === console) console[level](message, projectFields())
+    else logger?.logWithoutRequestContext?.(level, message, projectFields())
+  } catch {
+    // Diagnostics never change the operation's response.
+  }
+}
+
+// Project only the integers, booleans and known reasons. The full evidence, result and request
+// can contain identifiers, cell values or tokens. Missing measurements are never reported as zero.
+function logPullCounts(logger, operation, result) {
+  writeStockPrepDiagnostic(logger, 'info', '[plugin-integration-core] stock-preparation pull counts', () => pullCountFields(operation, result))
+}
+
+const PULL_OBSERVATION_STATUSES = new Set(['ready', 'manual_confirm_required', 'not_found', 'large_bom_bounded',
+  'suspended', 'recovery_pending', 'review_pending', 'failed', 'succeeded'])
+
+function pullCountFields(operation, result) {
+  const applying = operation === 'apply'
+  const evidence = applying ? result.evidence?.dryRun : result.evidence
+  const plan = evidence?.plan
+  const expansion = evidence?.expansion
+  const fields = { operation }
+  if (PULL_OBSERVATION_STATUSES.has(result.status)) fields.status = result.status
+  if (['expanded', 'failed', 'not_found'].includes(expansion?.status)) fields.expansionStatus = expansion.status
+  const counters = { rowsExpanded: expansion?.rowsExpanded }
+  // A missing source project returns emptyPlan() before the target sheet is read. Its zeroes are
+  // placeholders, even when the top-level recovery status takes precedence over not_found.
+  if (result.status !== 'not_found' && (expansion?.status === 'expanded' || expansion?.status === 'failed')) {
+    const counts = applying ? plan?.counts : result.counts
+    Object.assign(counters, {
+      existingRows: plan?.existingRows, plannedAdd: counts?.add, plannedUpdate: counts?.update,
+      plannedSkip: counts?.skip, plannedInactive: counts?.inactive, plannedManualConfirm: counts?.manual_confirm,
+    })
+  }
+  const batch = result.pullBatch
+  if (applying) {
+    const written = result.apply?.counts
+    Object.assign(counters, {
+      created: written?.created, updated: written?.updated, skipped: written?.skipped,
+      inactive: written?.inactive, held: written?.held, failed: written?.failed,
+      batchNo: batch?.batchNo, stampedRowCount: batch?.createdRowCount,
+    })
+    if (typeof batch?.stamped === 'boolean') fields.stamped = batch.stamped
+  } else if (typeof batch?.wouldStamp === 'boolean') {
+    fields.wouldStamp = batch.wouldStamp
+  }
+  for (const [key, value] of Object.entries(counters)) {
+    if (Number.isSafeInteger(value) && value >= 0) fields[key] = value
+  }
+  const reasons = applying ? PULL_BATCH_RESPONSE_REASONS : pullBatchLanes.PULL_BATCH_PREVIEW_REASONS
+  if (reasons.includes(batch?.reason)) fields.batchReason = batch.reason
+  return fields
+}
 
 /**
  * Every stock-prep (`…/stock-preparation/…`, including the internal SQL Server run) and table-action
@@ -2477,6 +2616,12 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationOperatorProjectBoard',
   'stockPreparationProjectTargetList',
   'stockPreparationProjectTargetGet',
+  'stockPreparationProjectDeleteAccess',
+  'stockPreparationProjectDeleteReceipt',
+  'stockPreparationProjectDeletePreview',
+  'stockPreparationProjectDeleteConfirm',
+  'stockPreparationSharedRecreationStatus',
+  'stockPreparationSharedRecreate',
   'stockPreparationProjectTargetCreate',
   'stockPreparationProjectTargetArchive',
   'stockPreparationProjectTargetRestore',
@@ -3140,6 +3285,7 @@ const VALID_STOCK_PREPARATION_OPERATOR_PROJECT_DIRECTORY_QUERY_KEYS = new Set([
   'workspaceId',
   'includePendingCounts',
   'includePullTargets',
+  'recentProjectNos',
 ])
 // 通知下一步: the status READ. `projectNo` for the same reason the export uses it — the business
 // project number, which is what a person means by "this project".
@@ -4947,6 +5093,20 @@ function createHandlers(services, options = {}) {
   // by an already-proved-own sheet id; the module that owns it explains why that is safe. Only the
   // `?includePullTargets=1` path ever puts anything in it, because that is the only path that scans.
   const pullTargetScanCache = createPullTargetScanCache()
+  async function projectDirectoryScanContext(tenantId, projectNos = [], boundTarget = null) {
+    const deletion = services.stockPreparationProjectDelete
+    if (!deletion?.deletionSnapshot) {
+      return { cache: projectWriterActivityRequired() ? null : pullTargetScanCache, deleted: [] }
+    }
+    try {
+      const { version, deleted } = await deletion.deletionSnapshot({ tenantId, projectNos, boundTarget })
+      return { cache: { resolve: (key, run) => pullTargetScanCache.resolve(JSON.stringify([tenantId, version, key]), run) }, deleted }
+    } catch {
+      // An unreadable audit or ambiguous project must neither erase local history nor serve a stale scan.
+      return { cache: null, deleted: [] }
+    }
+  }
+
   // NO ROUTE FORWARDS A CALLER'S RAW `?workspaceId` INTO THE AUDIT TRAIL.
 //
 // `workspace_id` is a plain nullable TEXT column on that table, and the store cannot shape-gate it
@@ -5439,6 +5599,10 @@ function requireStockPreparationAudit() {
   const stockPreparationSqlServerRuntime =
     services && services.stockPreparationSqlServerRuntime
   const context = options.context || {}
+  const projectWriterActivity = context.services?.stockPreparationProjectWriterActivity
+  // Updated SQL hosts participate even before their local administrator enables deletion.
+  // A host that can observe durable deletions must refuse writes if its coordination port is lost.
+  const projectWriterActivityRequired = () => Boolean(projectWriterActivity || services.stockPreparationProjectDeletionStatus || isProjectDeleteEnabled())
   // Values-free warnings only (the pack read-back seam's degrade-to-legacy notice).
   const routeLogger = options.logger || (context && context.logger) || null
   const configuredTableActions = context && context.config
@@ -5600,6 +5764,11 @@ function requireStockPreparationAudit() {
       throw new HttpRouteError(501, STOCK_PREP_COMPONENT_RULING_ERROR_CODES.STORE_UNAVAILABLE, 'the component ruling ledger is not wired on this deployment; nothing is acknowledged without it', { reason: 'component_ruling_store' })
     }
     return store
+  }
+  // Keep project reads and the writes based on them in the same deletion interval.
+  function withProjectWriterActivity(tenantId, projectNo, operation) {
+    if (!projectWriterActivityRequired()) return operation()
+    return withProjectDeleteActivity(projectWriterActivity, { tenantId, projectNo }, operation)
   }
   // THE ONE project-scoped read of the census (both forms) and the acknowledgement's re-proof: the sheet is proven the
   // caller's own first (the table-action wall, unconditionally — the readSheetRows posture), then the planner's own reader
@@ -5955,18 +6124,29 @@ function requireStockPreparationAudit() {
           return binding ? binding.externalSystemId : null
         }
       : null,
+    checkDeletedProject: async ({ tenantId, projectNo, targetPurpose, boundTarget }) => {
+      if (stockPreparationProjectSheetsEnabled(process.env)) return
+      const enabled = isProjectDeleteEnabled()
+      if (targetPurpose !== 'write' && !(enabled && targetPurpose === 'read')) return
+      const status = services.stockPreparationProjectDeletionStatus || services.stockPreparationProjectDelete?.isDeleted
+      if (typeof status !== 'function') {
+        // Legacy hosts without a DB cleanup capability cannot have issued a deletion. The enabled
+        // feature on an incompletely wired host still fails closed.
+        if (enabled) throw new HttpRouteError(503, 'STOCK_PREPARATION_PROJECT_DELETE_UNAVAILABLE', 'Project cleanup status is unavailable')
+        return
+      }
+      if (await status({ tenantId, projectNo, boundTarget })) {
+        throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'This project must be created before it can be pulled')
+      }
+    },
     resolveProjectTarget: stockPreparationProjectTargets
       ? async ({ tenantId, projectNo, targetPurpose, extensionFieldIds }) => resolveProjectTargetForAction({
           store: stockPreparationProjectTargets,
           provisioning: context && context.api && context.api.multitable && context.api.multitable.provisioning,
-          // The caller's OWN staging project — the tenant the registry is keyed by. Never a request
-          // projectId: the registry answers for the tenant the lookup was scoped to and nothing else.
           projectId: resolveIntegrationStagingProjectId(tenantId, undefined),
           tenantId,
           projectNo,
           targetPurpose,
-          // S2: the looked-up action's own declared `ext_` band (server config, threaded by the
-          // registry from the normalized action) — never a request field.
           extensionFieldIds,
           env: process.env,
         })
@@ -7884,11 +8064,20 @@ function requireStockPreparationAudit() {
     return mark.ticket
   }
 
+  function backgroundTrialCompletion(req) {
+    const mark = dryRunJobRequests.get(req) || dryRunJobRequests.get(requestOfGovernedPrincipalContext(req))
+    return mark.ticket.settled
+  }
+
   /** Launch the guarded closure detached; the stored failure is the synchronous route's own answer. */
   function launchTableActionDryRunJob(ticket, run) {
     return launchDryRunJob({
       ticket,
-      run,
+      async run() {
+        const plan = await run()
+        logPullCounts(routeLogger, 'dry-run-jobs', plan)
+        return plan
+      },
       describeFailure(error) {
         const { status, error: body } = errorResponse(toValuesFreeStockPreparationRouteError(error))
         return { httpStatus: status, ...body }
@@ -7989,24 +8178,37 @@ function requireStockPreparationAudit() {
         tenantPrincipalDirectory,
       })
       : null
+    // The activity lock, target lookup, source read and job result must use the same tenant.
+    const dryRunTenantId = valueScope ? valueScope.tenantId : resolveTenantId(req, {})
+    const run = () => runAuthorizedStockPrepPull(req, actionId, governedEntry, body, dryRunTenantId, includeMissingComponents)
+    if (!projectWriterActivityRequired()) return run()
+    const { projectNo } = normalizeActionParameters(body.parameters)
+    const scope = { tenantId: dryRunTenantId, projectNo }
+    // The HTTP background route answers as soon as it has persisted the running job. Its DB
+    // activity lock must outlive that response, including the final durable result write.
+    return new Promise((resolve, reject) => {
+      withProjectDeleteActivity(projectWriterActivity, scope, async () => {
+        const answer = await run()
+        if (answer.background) {
+          resolve(answer)
+          await backgroundTrialCompletion(req)
+        }
+        return answer
+      }).then(resolve, reject)
+    })
+  }
+
+  async function runAuthorizedStockPrepPull(req, actionId, governedEntry, body, dryRunTenantId, includeMissingComponents) {
     // S1: the project number rides into the lookup so the registry overlay can resolve THIS
     // project's sheet (switch on) — a pure read of the same body field `normalizeActionParameters`
     // validates a few lines down; with the switch off the registry ignores it.
-    const action = assertStockPreparationTargetReady(await tableActions.getTableAction(scopedInput(req, {
+    const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
       actionId,
+      tenantId: dryRunTenantId,
+      workspaceId: resolveWorkspaceId(req, {}),
       projectNo: firstString(isPlainObject(body.parameters) ? body.parameters.projectNo : undefined),
       targetPurpose: 'write',
-    })))
-    // ON THE VALUE PATH THE TENANT IS THE PROVEN ONE. `resolveTenantId` is right for the
-    // values-free trial and stays exactly where it was for it — but it accepts `user.tenantId`,
-    // which is header-fillable, and lets a tenantless platform admin steer `?tenantId=`. Since the
-    // tenant chosen here is the tenant whose PLM binding is opened, and the part numbers in the
-    // response come out of that PLM, the value path must not derive it from anything the request
-    // can move. `scope.tenantId` cannot differ from what `resolveTenantId` would have returned for
-    // any caller who reached this line — the scope has already refused every input that could make
-    // them differ — so this is not a behaviour change; it is the derivation being made unable to
-    // drift from the proof.
-    const dryRunTenantId = valueScope ? valueScope.tenantId : resolveTenantId(req, {})
+    }))
     // S1 (ADR §3 「租户墙」): a resolved project sheet must be the caller's own — no-op otherwise.
     await assertResolvedProjectTargetTenancy(action, dryRunTenantId)
     // R67 ④: the background lane claims the project's one in-flight slot HERE — every guard above
@@ -8217,6 +8419,24 @@ function requireStockPreparationAudit() {
   const VALID_TABLE_ACTION_DRY_RUN_JOB_QUERY_KEYS = new Set(['tenantId', 'workspaceId', 'projectNo', 'includeMissingComponents'])
 
   const handlers = {
+    ...createProjectDeleteHandlers({
+      database: context.api?.database,
+      authorizeWithin: services.stockPreparationProjectDeleteAuthority,
+      service: services.stockPreparationProjectDelete,
+      tenantPrincipalDirectory,
+      requirePullAccess: req => requireAccess(req, STOCK_PREP_PULL),
+      sharedBoundTarget: () => tableActions.getDeploymentTarget(),
+      resolveBoundTarget: async tenantId => {
+        try {
+          const action = await tableActions.getTableAction({ tenantId, actionId: PLM_STOCK_PREPARATION_ACTION_ID, targetPurpose: 'readiness' })
+          return action.target
+        } catch (error) {
+          if (error.code === 'TABLE_ACTION_NOT_CONFIGURED' || error.code === 'TABLE_ACTION_NOT_FOUND') return null
+          throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_DELETE_AMBIGUOUS', 'The configured stock-preparation target could not be verified')
+        }
+      },
+      sendOk,
+    }),
     async status(req, res) {
       requireAccess(req, 'read')
       return sendOk(res, {
@@ -9302,6 +9522,7 @@ function requireStockPreparationAudit() {
       // the R67 ④ enqueue handler marked this request and the entry launched the job (202).
       const { data, background } = await governedStockPrepPull(governedPrincipalContextFromRequest(req), { actionId }, null)
       if (background) return sendOk(res, data, 202)
+      logPullCounts(routeLogger, 'dry-run', data)
       return sendOk(res, data)
     },
 
@@ -9576,7 +9797,7 @@ function requireStockPreparationAudit() {
       if (!stockPreparationTableActionMvpPersistEnabled()) {
         throw new HttpRouteError(
           403,
-          'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED',
+          MVP_PERSIST_DISABLED_CODE,
           'table-action MVP persistence is disabled',
         )
       }
@@ -9716,7 +9937,8 @@ function requireStockPreparationAudit() {
         result = await replayKeptBatchUnderItsOwnRun(persistInput, error)
         replayedUnderKeptRun = true
       }
-      return sendOk(res, {
+      const status = result.persisted ? 201 : 200
+      const response = sendOk(res, {
         status: result.persisted ? 'created' : 'skipped_existing',
         persisted: result.persisted === true,
         created: result.created,
@@ -9728,7 +9950,9 @@ function requireStockPreparationAudit() {
         // be the project's newest kept batch under the run id it was kept with; nothing was written.
         ...(replayedUnderKeptRun && result.persisted === false ? { replayedUnderKeptRun: true } : {}),
         evidence: result.evidence,
-      }, result.persisted ? 201 : 200)
+      }, status)
+      logMvpPersistOutcome(routeLogger, status)
+      return response
     },
 
     // 拉取人员拉数据: same split as the dry run above — the legacy `integration:write` tier is
@@ -9748,6 +9972,17 @@ function requireStockPreparationAudit() {
       const applyTenantId = resolveTenantId(req, {})
       // S1 (ADR §3 「租户墙」): a resolved project sheet must be the caller's own — no-op otherwise.
       await assertResolvedProjectTargetTenancy(action, applyTenantId)
+      // A pre-cleanup token is removed by the deletion transaction. A duplicate delivery must
+      // stop before it acquires a new generation's write lease or publishes a refusal on its board.
+      // A live token still has to be atomically claimed and validated under the ordinary lease.
+      const replayProject = action.projectTarget?.projectNo || firstString(body.parameters?.projectNo)
+      const replayToken = firstString(body.confirm?.dryRunToken)
+      const cleanup = services.stockPreparationProjectDelete
+      if (replayToken && replayProject && typeof cleanup?.wasDeleted === 'function'
+        && !(await hasIssuedDryRunToken(context.storage, replayToken))
+        && await cleanup.wasDeleted({ tenantId: applyTenantId, projectNo: replayProject })) {
+        throw new HttpRouteError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dry-run token unavailable')
+      }
       // Batch-refresh phase 0 step 1 — THE SHEET WRITE LEASE (S2/S3). One writer per target sheet (R-52)
       // across processes, held around everything below: the B2a claim, the credential load,
       // the token claim, the re-plan and every write. Acquired BEFORE all of them, so a busy refusal
@@ -9867,7 +10102,7 @@ function requireStockPreparationAudit() {
       // against. The panel hands it straight back to step ④; it selects nothing there.
       // #6475 round 2: and WHAT it read, as the content digest (the raw revision is not answered).
       const { sourceContentRevision: appliedSourceContentRevision, ...applyAnswer } = applyResult
-      return sendOk(res, {
+      const response = sendOk(res, {
         ...applyAnswer,
         sourceScopeDigest: stockPreparationSourceScopeDigest({
           tenantId: applyTenantId,
@@ -9876,6 +10111,8 @@ function requireStockPreparationAudit() {
         }),
         sourceContentDigest: stockPreparationSourceContentDigest(appliedSourceContentRevision),
       })
+      if (applyResult.status === 'succeeded') logPullCounts(routeLogger, 'apply', applyResult)
+      return response
     },
 
     async tableActionLargeBomExpansionJobStart(req, res) {
@@ -11162,69 +11399,73 @@ function requireStockPreparationAudit() {
       // OD-2: ON derives the tenant from the AUTHENTICATED principal only (resolveTenantId would honor
       // a request tenantId for admins); OFF keeps today's read-only resolution byte-for-byte.
       const tenantId = autoPersistEnabled ? resolveAuthUserTenantId(req) : resolveTenantId(req, input)
-      const sourceRuntime = await loadStockPreparationReadonlySource(
-        req,
-        { ...input, tenantId },
-        'STOCK_PREPARATION_PLM_SOURCE_RUN_REQUEST_INVALID',
-      )
-      // T3b OD-3 amendment (owner P2): the value-level status vocabulary cannot catch a COMBINED
-      // mapping bypass (a config that maps some column onto the internal `missingChildBom` marker
-      // while also mapping an explicit lineStatus), so the approved CONFIG itself is structurally
-      // guarded here — after the config-store read that produced it, but BEFORE any source-adapter
-      // creation/read, provisioning, or persist I/O. Only the auto-persist path engages it: flag OFF
-      // keeps the read-only route byte-for-byte, including for configs this guard would reject.
-      if (autoPersistEnabled) assertPlmAutoPersistSourceConfigSafe(sourceRuntime.config)
-      const actor = user.id || user.email
-      const result = await runPlmBomReadonlySource({
-        permission: 'admin',
-        projectId: input.projectId,
-        sourceProjectNo: input.sourceProjectNo,
-        projectName: input.projectName,
-        syncRunId: input.syncRunId,
-        snapshotBatchId: input.snapshotBatchId,
-        snapshotVersion: input.snapshotVersion,
-        actor,
-        ...sourceRuntime,
-      })
-      const readProjection = publicReadonlySourceRunResult(result)
-      if (!autoPersistEnabled) {
-        // Flag OFF: the response is BYTE-FOR-BYTE today's read-only projection — no autoPersist field.
-        return sendOk(res, readProjection)
-      }
-      // Flag ON: bridge the server-side intake into the EXISTING sync-run persist within this request
-      // (OD-3 — the pure bridge is the only intake→persist projection; no direct cast/spread). The
-      // physical target derives from the auth tenant's staging project exactly like the sibling MVP
-      // persist route — the body projectId rides on the rows as a business key only (OD-2).
-      const targetProjectId = resolveIntegrationStagingProjectId(tenantId, undefined)
-      const persistInput = buildPlmSourcePersistInput({
-        request: {
+      const run = async () => {
+        const sourceRuntime = await loadStockPreparationReadonlySource(
+          req,
+          { ...input, tenantId },
+          'STOCK_PREPARATION_PLM_SOURCE_RUN_REQUEST_INVALID',
+        )
+        // T3b OD-3 amendment (owner P2): the value-level status vocabulary cannot catch a COMBINED
+        // mapping bypass (a config that maps some column onto the internal `missingChildBom` marker
+        // while also mapping an explicit lineStatus), so the approved CONFIG itself is structurally
+        // guarded here — after the config-store read that produced it, but BEFORE any source-adapter
+        // creation/read, provisioning, or persist I/O. Only the auto-persist path engages it: flag OFF
+        // keeps the read-only route byte-for-byte, including for configs this guard would reject.
+        if (autoPersistEnabled) assertPlmAutoPersistSourceConfigSafe(sourceRuntime.config)
+        const actor = user.id || user.email
+        const result = await runPlmBomReadonlySource({
+          permission: 'admin',
           projectId: input.projectId,
           sourceProjectNo: input.sourceProjectNo,
+          projectName: input.projectName,
           syncRunId: input.syncRunId,
           snapshotBatchId: input.snapshotBatchId,
           snapshotVersion: input.snapshotVersion,
-        },
-        intake: result.intake,
-      })
-      const autoPersist = await persistStockPreparationSyncRun({
-        context,
-        permission: 'admin',
-        recordsApi: getMultitableRecordsApi(),
-        provisioning: getMultitableProvisioning(),
-        targetProjectId,
-        lockTenantId: tenantId,
-        ...persistInput,
-      })
-      // OD-5: created overrides the read-only projector's fixed mode:'dry_run' / internalWriteExecuted:
-      // false (a real write happened — the response may never report "not written"); an exact replay is
-      // an internal NOOP and must say so (never a hard-coded internal-write claim just because the flag
-      // is ON). `autoPersist` is the persist's existing values-free evidence. 201 iff a row landed.
-      return sendOk(res, {
-        ...readProjection,
-        mode: autoPersist.persisted ? 'internal_persist' : 'internal_noop',
-        evidence: { ...readProjection.evidence, internalWriteExecuted: autoPersist.persisted },
-        autoPersist,
-      }, autoPersist.persisted ? 201 : 200)
+          actor,
+          ...sourceRuntime,
+        })
+        const readProjection = publicReadonlySourceRunResult(result)
+        if (!autoPersistEnabled) {
+          // Flag OFF: the response is BYTE-FOR-BYTE today's read-only projection — no autoPersist field.
+          return readProjection
+        }
+        // Flag ON: bridge the server-side intake into the EXISTING sync-run persist within this request
+        // (OD-3 — the pure bridge is the only intake→persist projection; no direct cast/spread). The
+        // physical target derives from the auth tenant's staging project exactly like the sibling MVP
+        // persist route — the body projectId rides on the rows as a business key only (OD-2).
+        const targetProjectId = resolveIntegrationStagingProjectId(tenantId, undefined)
+        const persistInput = buildPlmSourcePersistInput({
+          request: {
+            projectId: input.projectId,
+            sourceProjectNo: input.sourceProjectNo,
+            syncRunId: input.syncRunId,
+            snapshotBatchId: input.snapshotBatchId,
+            snapshotVersion: input.snapshotVersion,
+          },
+          intake: result.intake,
+        })
+        const autoPersist = await persistStockPreparationSyncRun({
+          context,
+          permission: 'admin',
+          recordsApi: getMultitableRecordsApi(),
+          provisioning: getMultitableProvisioning(),
+          targetProjectId,
+          lockTenantId: tenantId,
+          ...persistInput,
+        })
+        // OD-5: created overrides the read-only projector's fixed mode:'dry_run' / internalWriteExecuted:
+        // false (a real write happened — the response may never report "not written"); an exact replay is
+        // an internal NOOP and must say so (never a hard-coded internal-write claim just because the flag
+        // is ON). `autoPersist` is the persist's existing values-free evidence. 201 iff a row landed.
+        return {
+          ...readProjection,
+          mode: autoPersist.persisted ? 'internal_persist' : 'internal_noop',
+          evidence: { ...readProjection.evidence, internalWriteExecuted: autoPersist.persisted },
+          autoPersist,
+        }
+      }
+      const result = autoPersistEnabled ? await withProjectWriterActivity(tenantId, null, run) : await run()
+      return sendOk(res, result, result.autoPersist?.persisted ? 201 : 200)
     },
 
     // #3889: approved ERP/K3 readonly config -> pure material-cache intake shape summary. There is no
@@ -12076,7 +12317,7 @@ function requireStockPreparationAudit() {
       let rowFacts = null
       try {
         const binding = await buildProjectTargetBinding({ provisioning, projectId: targetProjectId, target: row })
-        const scan = await scanPullTargetProjects(getMultitableRecordsApi(), { sheetId: row.sheetId, objectId: row.objectId }, binding, projectNo, { cache: pullTargetScanCache })
+        const scan = await scanPullTargetProjects(getMultitableRecordsApi(), { sheetId: row.sheetId, objectId: row.objectId }, binding, projectNo, { cache: (await projectDirectoryScanContext(scope.tenantId)).cache })
         rowFacts = scan && scan.ready ? scan : null
       } catch (error) {
         rowFacts = null
@@ -12659,28 +12900,30 @@ function requireStockPreparationAudit() {
         requiredTier: STOCK_PREP_ADMIN,
       })
       const tenantId = scope.tenantId
-      await requireStockPreparationAuditVocabulary(audit, audits.decisionAction, audits.decisionMigration, tenantId)
-      const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
-        tenantId,
-        actionId: PLM_STOCK_PREPARATION_ACTION_ID,
-        projectNo,
-        targetPurpose: 'write',
-      }))
-      await assertResolvedProjectTargetTenancy(action, tenantId)
-      // S6-5b (review of #6886): the re-proof runs behind the same key-column guard — a sheet that lost a key column is
-      // refused before its rows are read and before anything is recorded.
-      const rows = await readStockPreparationCensusRows(tenantId, action, projectNo, {}, stockPreparationCensusKeyFieldsGuard(tenantId, action))
-      const census = stockPreparationRemnantAcknowledgement.projectCensusOf(rows, { tenantId, projectNo })
-      stockPreparationRemnantAcknowledgement.assertRemnantPresent(census, body.componentHandle)
-      const row = await store.recordRemnantAcknowledgement({
-        tenantId,
-        sheetId: action.target.sheetId,
-        projectNo,
-        componentDigest: body.componentHandle,
-        basis: body.basis,
-        runbookRef: body.runbookRef,
-        recordedBy: scope.actorId,
-        auditWithin: remnantAcknowledgementAuditWithin(audit, scope),
+      const row = await withProjectWriterActivity(tenantId, projectNo, async () => {
+        await requireStockPreparationAuditVocabulary(audit, audits.decisionAction, audits.decisionMigration, tenantId)
+        const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
+          tenantId,
+          actionId: PLM_STOCK_PREPARATION_ACTION_ID,
+          projectNo,
+          targetPurpose: 'write',
+        }))
+        await assertResolvedProjectTargetTenancy(action, tenantId)
+        // S6-5b (review of #6886): the re-proof runs behind the same key-column guard — a sheet that lost a key column is
+        // refused before its rows are read and before anything is recorded.
+        const rows = await readStockPreparationCensusRows(tenantId, action, projectNo, {}, stockPreparationCensusKeyFieldsGuard(tenantId, action))
+        const census = stockPreparationRemnantAcknowledgement.projectCensusOf(rows, { tenantId, projectNo })
+        stockPreparationRemnantAcknowledgement.assertRemnantPresent(census, body.componentHandle)
+        return store.recordRemnantAcknowledgement({
+          tenantId,
+          sheetId: action.target.sheetId,
+          projectNo,
+          componentDigest: body.componentHandle,
+          basis: body.basis,
+          runbookRef: body.runbookRef,
+          recordedBy: scope.actorId,
+          auditWithin: remnantAcknowledgementAuditWithin(audit, scope),
+        })
       })
       return sendOk(res, stockPreparationRemnantAcknowledgement.acknowledgementAnswer(row, { created: true }), 201)
     },
@@ -12708,22 +12951,24 @@ function requireStockPreparationAudit() {
         requiredTier: STOCK_PREP_ADMIN,
       })
       const tenantId = scope.tenantId
-      await requireStockPreparationAuditVocabulary(audit, audits.decisionAction, audits.decisionMigration, tenantId)
-      const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
-        tenantId,
-        actionId: PLM_STOCK_PREPARATION_ACTION_ID,
-        projectNo,
-        targetPurpose: 'write',
-      }))
-      await assertResolvedProjectTargetTenancy(action, tenantId)
-      const row = await store.revokeRemnantAcknowledgement({
-        tenantId,
-        sheetId: action.target.sheetId,
-        projectNo,
-        rulingId: body.acknowledgementId,
-        runbookRef: body.runbookRef,
-        revokedBy: scope.actorId,
-        auditWithin: remnantAcknowledgementAuditWithin(audit, scope),
+      const row = await withProjectWriterActivity(tenantId, projectNo, async () => {
+        await requireStockPreparationAuditVocabulary(audit, audits.decisionAction, audits.decisionMigration, tenantId)
+        const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
+          tenantId,
+          actionId: PLM_STOCK_PREPARATION_ACTION_ID,
+          projectNo,
+          targetPurpose: 'write',
+        }))
+        await assertResolvedProjectTargetTenancy(action, tenantId)
+        return store.revokeRemnantAcknowledgement({
+          tenantId,
+          sheetId: action.target.sheetId,
+          projectNo,
+          rulingId: body.acknowledgementId,
+          runbookRef: body.runbookRef,
+          revokedBy: scope.actorId,
+          auditWithin: remnantAcknowledgementAuditWithin(audit, scope),
+        })
       })
       return sendOk(res, stockPreparationRemnantAcknowledgement.acknowledgementAnswer(row, { created: false }))
     },
@@ -12994,101 +13239,104 @@ function requireStockPreparationAudit() {
       }
       const store = requireStockPreparationProjectPilot()
       const projectWriteLock = requireStockPreparationProjectWriteLock()
-      await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION, '101', tenantId)
-      const actor = user.id || user.email
-      const pilotRow = await readStockPreparationProjectPilotRow(store, { tenantId, projectNo })
-      if (!pilotRow) {
-        throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'this project has no registered stock-preparation sheet in your tenant', { field: 'projectNo' })
-      }
-      const { action, projectId, writeScope, readiness } = await evaluateStockPreparationProjectPilotReadiness({
-        tenantId,
-        workspaceId: null,
-        projectNo,
-        pilotRow,
-        store,
-      })
-      if (!readiness.ready) {
-        throw new StockPreparationPilotError(
-          409,
-          STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
-          'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
-          { version: readiness.version, failing: [...readiness.failing], partial: false },
-        )
-      }
-      const provisioning = getMultitableProvisioning()
-      await projectWriteLock.bumpGeneration(writeScope, { reason: 'pilot_enable', tenantId })
-      const outcome = await projectWriteLock.withProjectWriteLease(writeScope, { purpose: 'pilot_enable', runId: `pilot-enable:${crypto.randomUUID()}`, tenantId }, async () => {
-        // F-3, closed under the lease: readiness scanned the job store BEFORE the bump, so a checkpoint chunk
-        // that ran in between (it runs inside this same sheet lease, and persists its status before release)
-        // would be missed. Asked again HERE — no chunk can run while this lease is held, and an approval made
-        // before the bump can no longer run one (its binding is stale). Nothing is stamped or marked on a refusal.
-        const openScan = await countOpenLargeBomCheckpointApplyJobsForSheet({ storage: context.storage, sheetId: action.target.sheetId })
-        if (openScan.open !== 0 || openScan.unattributed !== 0) {
-          throw new StockPreparationPilotError(
-            409,
-            STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
-            'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
-            { version: readiness.version, failing: ['no_open_large_job'], partial: false },
-          )
+      const result = await withProjectWriterActivity(tenantId, projectNo, async () => {
+        await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION, '101', tenantId)
+        const actor = user.id || user.email
+        const pilotRow = await readStockPreparationProjectPilotRow(store, { tenantId, projectNo })
+        if (!pilotRow) {
+          throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'this project has no registered stock-preparation sheet in your tenant', { field: 'projectNo' })
         }
-        // S6-5b (readiness v7), closed under the lease the same way: a repair run begins only inside this sheet's
-        // lease, so one that began (and was left open) between the readiness read and this lease is seen HERE; while
-        // the lease is held none can begin. A store failure refuses too.
-        let noOpenRepairRun = false
-        try {
-          noOpenRepairRun = (await readStockPrepNoOpenSheetRepairRun({ sheetRepairStore: stockPreparationSheetRepairStore, tenantId, sheetId: action.target.sheetId, projectNo })) === true
-        } catch (error) {
-          noOpenRepairRun = false
-        }
-        if (!noOpenRepairRun) {
-          throw new StockPreparationPilotError(
-            409,
-            STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
-            'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
-            { version: readiness.version, failing: ['no_open_sheet_repair_run'], partial: false },
-          )
-        }
-        const stamp = await provisioning.closeSheetGridExport({ projectId, sheetId: action.target.sheetId, objectId: action.target.objectId, actorId: actor })
-        let audited = false
-        const mark = await store.markPilotEnabled({
+        const { action, projectId, writeScope, readiness } = await evaluateStockPreparationProjectPilotReadiness({
           tenantId,
+          workspaceId: null,
           projectNo,
-          actorId: actor,
-          readinessVersion: readiness.version,
-          // F-4(c): the audit row on the mark's own transaction handle — committed with the mark or not at all.
-          onMarked: async (trx) => {
-            await audit.appendWithin(trx, {
-              tenantId,
-              projectId: projectNo,
-              action: STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION,
-              subjectId: action.target.sheetId,
-              mode: 'enabled',
-              actor,
-              detail: {
-                objectId: action.target.objectId,
-                readinessVersion: readiness.version,
-                exportClosureAlreadyClosed: stamp && stamp.alreadyClosed === true,
-                generationBumped: true,
-              },
-            })
-            audited = true
-          },
+          pilotRow,
+          store,
         })
-        // A mark that landed without its row means the store skipped the hook — a wiring defect, said loudly.
-        if (mark.enabled === true && audited !== true) {
-          throw new HttpRouteError(500, 'AUDIT_STORE_UNAVAILABLE', 'the pilot mark landed without its in-transaction audit row')
+        if (!readiness.ready) {
+          throw new StockPreparationPilotError(
+            409,
+            STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
+            'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
+            { version: readiness.version, failing: [...readiness.failing], partial: false },
+          )
         }
-        return { stamp, mark }
+        const provisioning = getMultitableProvisioning()
+        await projectWriteLock.bumpGeneration(writeScope, { reason: 'pilot_enable', tenantId })
+        const outcome = await projectWriteLock.withProjectWriteLease(writeScope, { purpose: 'pilot_enable', runId: `pilot-enable:${crypto.randomUUID()}`, tenantId }, async () => {
+          // F-3, closed under the lease: readiness scanned the job store BEFORE the bump, so a checkpoint chunk
+          // that ran in between (it runs inside this same sheet lease, and persists its status before release)
+          // would be missed. Asked again HERE — no chunk can run while this lease is held, and an approval made
+          // before the bump can no longer run one (its binding is stale). Nothing is stamped or marked on a refusal.
+          const openScan = await countOpenLargeBomCheckpointApplyJobsForSheet({ storage: context.storage, sheetId: action.target.sheetId })
+          if (openScan.open !== 0 || openScan.unattributed !== 0) {
+            throw new StockPreparationPilotError(
+              409,
+              STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
+              'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
+              { version: readiness.version, failing: ['no_open_large_job'], partial: false },
+            )
+          }
+          // S6-5b (readiness v7), closed under the lease the same way: a repair run begins only inside this sheet's
+          // lease, so one that began (and was left open) between the readiness read and this lease is seen HERE; while
+          // the lease is held none can begin. A store failure refuses too.
+          let noOpenRepairRun = false
+          try {
+            noOpenRepairRun = (await readStockPrepNoOpenSheetRepairRun({ sheetRepairStore: stockPreparationSheetRepairStore, tenantId, sheetId: action.target.sheetId, projectNo })) === true
+          } catch (error) {
+            noOpenRepairRun = false
+          }
+          if (!noOpenRepairRun) {
+            throw new StockPreparationPilotError(
+              409,
+              STOCK_PREP_PILOT_ERROR_CODES.NOT_READY,
+              'this project is not ready for the batch-refresh pilot; every listed check must pass before it can be enabled',
+              { version: readiness.version, failing: ['no_open_sheet_repair_run'], partial: false },
+            )
+          }
+          const stamp = await provisioning.closeSheetGridExport({ projectId, sheetId: action.target.sheetId, objectId: action.target.objectId, actorId: actor })
+          let audited = false
+          const mark = await store.markPilotEnabled({
+            tenantId,
+            projectNo,
+            actorId: actor,
+            readinessVersion: readiness.version,
+            // F-4(c): the audit row on the mark's own transaction handle — committed with the mark or not at all.
+            onMarked: async (trx) => {
+              await audit.appendWithin(trx, {
+                tenantId,
+                projectId: projectNo,
+                action: STOCK_PREPARATION_PROJECT_PILOT_ENABLE_AUDIT_ACTION,
+                subjectId: action.target.sheetId,
+                mode: 'enabled',
+                actor,
+                detail: {
+                  objectId: action.target.objectId,
+                  readinessVersion: readiness.version,
+                  exportClosureAlreadyClosed: stamp && stamp.alreadyClosed === true,
+                  generationBumped: true,
+                },
+              })
+              audited = true
+            },
+          })
+          // A mark that landed without its row means the store skipped the hook — a wiring defect, said loudly.
+          if (mark.enabled === true && audited !== true) {
+            throw new HttpRouteError(500, 'AUDIT_STORE_UNAVAILABLE', 'the pilot mark landed without its in-transaction audit row')
+          }
+          return { stamp, mark }
+        })
+        return {
+          projectNo,
+          status: outcome.mark.pilot.status,
+          pilot: publicStockPreparationPilot(outcome.mark.pilot),
+          enabled: outcome.mark.enabled === true,
+          alreadyEnabled: outcome.mark.alreadyEnabled === true,
+          exportClosure: { closed: true, alreadyClosed: Boolean(outcome.stamp && outcome.stamp.alreadyClosed === true) },
+          readiness,
+        }
       })
-      return sendOk(res, {
-        projectNo,
-        status: outcome.mark.pilot.status,
-        pilot: publicStockPreparationPilot(outcome.mark.pilot),
-        enabled: outcome.mark.enabled === true,
-        alreadyEnabled: outcome.mark.alreadyEnabled === true,
-        exportClosure: { closed: true, alreadyClosed: Boolean(outcome.stamp && outcome.stamp.alreadyClosed === true) },
-        readiness,
-      })
+      return sendOk(res, result)
     },
 
     // ── 人工补充行 B4 — THE PER-SHEET SWITCH 「允许人工补充行」 (ADR adr-stock-prep-manual-rows-20261030 §4 / §5.3 / §8
@@ -14435,6 +14683,16 @@ function requireStockPreparationAudit() {
       // scan, no audit window, and a response and audit row whose key sets are unchanged. See the
       // query-key allowlist above for the cost argument the owner ruled on.
       const includePullTargets = firstString(input.includePullTargets) === '1'
+      let recent = []
+      if (input.recentProjectNos !== undefined) {
+        if (!includePullTargets || typeof input.recentProjectNos !== 'string') {
+          throw new HttpRouteError(400, 'STOCK_PREPARATION_OPERATOR_PROJECT_DIRECTORY_REQUEST_INVALID', 'Invalid recent projects')
+        }
+        recent = input.recentProjectNos.split(',')
+        if (recent.length > 30 || !recent.every(isValidStockPrepProjectNo)) {
+          throw new HttpRouteError(400, 'STOCK_PREPARATION_OPERATOR_PROJECT_DIRECTORY_REQUEST_INVALID', 'Invalid recent projects')
+        }
+      }
       // THE BOUND TABLE-ACTION TARGET — the sheet `apply` actually writes to, and the SECOND store
       // this directory is a union over (设计稿 N1). Without it the directory reads only the MVP
       // project ledger, which `mvp-persist` writes and `mvp-persist` is platform-admin: a project a
@@ -14484,6 +14742,9 @@ function requireStockPreparationAudit() {
           projectTargetRows = null
         }
       }
+      const scanContext = includePullTargets && (boundTarget || recent.length)
+        ? await projectDirectoryScanContext(scope.tenantId, recent, boundTarget)
+        : { cache: pullTargetScanCache, deleted: [] }
       const result = await listOperatorProjectDirectory({
         recordsApi: getMultitableRecordsApi(),
         provisioning: getMultitableProvisioning(),
@@ -14502,7 +14763,7 @@ function requireStockPreparationAudit() {
         // proved-own sheet; concurrent refreshes share one in-flight scan instead of starting one
         // each. The window lowers FREQUENCY only — it does not make a single scan cheaper, and it
         // does not lift the 50,000-row cap.
-        pullTargetScanCache,
+        pullTargetScanCache: scanContext.cache,
         // For `lastExportAt` only, and read through ONE bounded descending window rather than one
         // query per project — see `lastExportAtByProjectNo`. This route's own audit APPEND below is
         // unrelated and unchanged.
@@ -14551,6 +14812,10 @@ function requireStockPreparationAudit() {
           tenantClaimVerified: scope.tenantClaimVerified,
         },
       })
+      if (recent.length) {
+        res.setHeader?.('Cache-Control', 'private, no-store')
+        return sendOk(res, { ...result, deletedRecentProjectNos: scanContext.deleted })
+      }
       return sendOk(res, result)
     },
 
@@ -15981,6 +16246,18 @@ function requireStockPreparationAudit() {
     },
   }
 
+  fenceProjectWriters(handlers, {
+    required: projectWriterActivityRequired,
+    activity: projectWriterActivity,
+    projectSheetsEnabled: () => stockPreparationProjectSheetsEnabled(process.env),
+    mvpPersistEnabled: stockPreparationTableActionMvpPersistEnabled,
+    authorize: requireAccess,
+    authorizeAction: (req, tier) => requireTableActionAccess(req,
+      firstString(requestParams(req).actionId) || PLM_STOCK_PREPARATION_ACTION_ID, tier, tenantPrincipalDirectory),
+    authTenant: resolveAuthUserTenantId,
+    routeTenant: req => resolveTenantId(req, {}),
+  })
+
   // R-69 1b-i: the request-free governed entries, for an in-process caller (1b-ii's port). Non-enumerable,
   // so nothing that walks the handler map (route registration, guards) sees an extra entry.
   Object.defineProperty(handlers, 'governedEntries', {
@@ -16008,6 +16285,12 @@ function registerIntegrationRoutes({ context, services, logger } = {}) {
       try {
         return await handler(req, res)
       } catch (error) {
+        if (handlerName === 'tableActionMvpPersist') {
+          const { status, error: body } = errorResponse(toValuesFree(error))
+          const response = sendJson(res, status, { ok: false, error: body })
+          logMvpPersistOutcome(logger || context.logger, status, body.code)
+          return response
+        }
         // Fix round 1: a failure its handler already logged with a typed line is not logged twice.
         if (logger && typeof logger.warn === 'function' && !(error instanceof HttpRouteError) && !routeFailureLoggedByHandler(error)) {
           // R2: method + route TEMPLATE + one closed-list code (loggableRouteFailureCode). No request
@@ -16066,6 +16349,7 @@ module.exports = {
     ROUTE_FAILURE_LOGGABLE_CODES,
     ROUTE_FAILURE_UNLISTED_CODE,
     loggableRouteFailureCode,
+    logPullCounts,
     publicRunInput,
     redactDeadLetter,
     asSampleLimit,

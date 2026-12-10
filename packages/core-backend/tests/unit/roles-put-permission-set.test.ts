@@ -21,12 +21,18 @@
  *     400 has to come from the route, not from luck).
  * Both pool.query and the transaction client route through the SAME interpreter, so a
  * mutation that moves a statement between those two seams still executes and is still
- * observed.
+ * observed. Each recorded statement also carries the seam that issued it (`via`), so a leg
+ * can assert that a write ran on the transaction client and not on the pool.
  */
 
 import { randomUUID } from 'node:crypto'
 import type { Request, Response, Router } from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { configureUserAccessBatchCapacity, resetUserAccessBatchCapacityForTests } from '../../src/auth/user-access-capacity'
+import { UserAccessOutcomeUnknownError } from '../../src/auth/user-access-transaction'
+import { runWithRequestContext } from '../../src/context/request-context'
+import { TEST_USER_ACCESS_BATCH_CAPACITY } from '../helpers/user-access-capacity'
+import { declarationFault, declarationsCameFirst, declarationTimeouts, expectedDeclaration, lockWaitRanOut, recordingTransactionClient, type RecordedDeclaration } from '../helpers/user-access-declaration'
 
 const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -79,6 +85,9 @@ import { ELEARNING_ROLE_TEMPLATES } from '../../src/db/migrations/zzzz2026082614
 
 type Rows = { rows: Array<Record<string, unknown>>; rowCount: number }
 
+/** Which seam issued a statement: the pool, or the client of an open `transaction()`. */
+type StatementSeam = 'pool' | 'client'
+
 interface FakeDbState {
   roleNames: Map<string, string>
   roleUpdatedAt: Map<string, string>
@@ -127,11 +136,15 @@ function makeFakeDb(options: {
   roleDeleteCascades?: boolean
 }) {
   const catalog = new Set(options.catalog)
-  const statements: Array<{ sql: string; params: unknown[] }> = []
+  const statements: Array<{ sql: string; params: unknown[]; via: StatementSeam }> = []
+  /** The user access declarations of every transaction, in order; they are not in `statements`. */
+  const declared: RecordedDeclaration[] = []
+  /** The statements of each transaction, one entry per transaction, declarations included. */
+  const transactions: string[][] = []
   let state = options.state
 
-  const run = async (sql: string, params: unknown[] = []): Promise<Rows> => {
-    statements.push({ sql, params })
+  const interpret = async (via: StatementSeam, sql: string, params: unknown[] = []): Promise<Rows> => {
+    statements.push({ sql, params, via })
     const injected = options.failOn?.(sql, params)
     if (injected) throw injected
 
@@ -197,6 +210,12 @@ function makeFakeDb(options: {
       return { rows: [], rowCount: existed ? 1 : 0 }
     }
     // The membership writer (rbac/role-assignment.ts unassignUserRoles) and its audience cleanup.
+    if (/^DELETE FROM user_roles WHERE role_id = \$1 RETURNING user_id$/i.test(norm)) {
+      const roleId = String(params[0])
+      const removed = state.members.get(roleId) || []
+      state.members.delete(roleId)
+      return { rows: removed.map((user_id) => ({ user_id })), rowCount: removed.length }
+    }
     if (/^DELETE FROM user_roles WHERE role_id = \$2 AND user_id = ANY\(\$1::text\[\]\) RETURNING user_id$/i.test(norm)) {
       const [userIds, roleId] = [(params[0] as string[]) || [], String(params[1])]
       const current = state.members.get(roleId) || []
@@ -240,7 +259,8 @@ function makeFakeDb(options: {
       state[key] = rows.filter((row) => !removed.includes(row))
       return { rows: removed.map((row) => ({ admin_user_id: row.admin_user_id })), rowCount: removed.length }
     }
-    if (/^SELECT user_id FROM user_roles WHERE role_id=/i.test(norm)) {
+    // The route's member snapshot (`role_id=$1`) and the ordinary role writer's own read (`role_id = $1`).
+    if (/^SELECT user_id FROM user_roles WHERE role_id ?= ?\$1$/i.test(norm)) {
       const members = state.members.get(String(params[0])) || []
       return { rows: members.map((user_id) => ({ user_id })), rowCount: members.length }
     }
@@ -283,12 +303,26 @@ function makeFakeDb(options: {
       const userIds = Array.isArray(params[0]) ? (params[0] as string[]) : []
       return { rows: [], rowCount: userIds.length }
     }
+    // The authority of a protected role delete, read without a lock before the delete is planned.
+    if (/^SELECT activation_status, COALESCE\(is_active, TRUE\) AS is_active,/i.test(norm)) {
+      return { rows: [{ activation_status: 'activated', is_active: true, deleted_at: null, purged_at: null }], rowCount: 1 }
+    }
+    if (norm === "SELECT role_id FROM user_roles WHERE user_id = $1 AND role_id = 'admin'") {
+      const rows = liveRoleEditor && params[0] === 'owner-1' ? [{ role_id: 'admin' }] : []
+      return { rows, rowCount: rows.length }
+    }
     throw new Error(`fake db: unhandled statement: ${norm}`)
   }
+  /** `pool.query` and direct setup calls. */
+  const run = (sql: string, params: unknown[] = []): Promise<Rows> => interpret('pool', sql, params)
+  /** The client a `transaction()` callback receives. */
+  const clientQuery = (sql: string, params: unknown[] = []): Promise<Rows> => interpret('client', sql, params)
 
   return {
     run,
     statements,
+    declared,
+    transactions,
     permissionsOf: (roleId: string) => [...(state.rolePermissions.get(roleId) || [])].sort(),
     nameOf: (roleId: string) => state.roleNames.get(roleId),
     membersOf: (roleId: string) => [...(state.members.get(roleId) || [])].sort(),
@@ -304,7 +338,7 @@ function makeFakeDb(options: {
     transaction: async <T>(handler: (client: { query: typeof run }) => Promise<T>): Promise<T> => {
       const snapshot = cloneState(state)
       try {
-        return await handler({ query: run })
+        return await handler({ query: recordingTransactionClient(clientQuery, declared, transactions) })
       } catch (error) {
         state = snapshot
         throw error
@@ -1640,6 +1674,13 @@ describe('DELETE of a namespace main-admin or admin-equivalent role — platform
     expect(bump).toBeGreaterThan(memberRead)
     expect(bump).toBeLessThan(roleDelete)
     expect(db.statements[bump]?.params).toEqual([['user-a', 'user-b']])
+    // One version-row statement on this path, and it precedes the membership DELETE: the DELETE's
+    // trigger then retakes rows the transaction already holds.
+    const memberDelete = statements.findIndex((sql) => /^DELETE FROM user_roles/i.test(sql))
+    expect(statements.filter((sql) => /^INSERT INTO subject_authorization_versions/i.test(sql))).toHaveLength(1)
+    expect(memberDelete).toBeGreaterThan(0)
+    expect(bump).toBeLessThan(memberDelete)
+    expect(db.statements[bump]?.via).toBe('client')
   })
 
   it('ATOMIC: a failure in the audience cleanup rolls back the membership removal and keeps the role', async () => {
@@ -1705,7 +1746,7 @@ describe('DELETE of a namespace main-admin or admin-equivalent role — platform
     }
   })
 
-  it('POSITIVE CONTROL — an ordinary role is still deleted by any roles:write holder, with no membership statement', async () => {
+  it('deletes an ordinary role and clears only that role for a roles:write holder', async () => {
     const db = seedAdminRoles({ cascade: false })
     wire(db)
     const res = mockResponse()
@@ -1713,14 +1754,135 @@ describe('DELETE of a namespace main-admin or admin-equivalent role — platform
     await deleteRole(res, 'role-1')
 
     expect(res.statusCode).toBe(200)
+    expect(res.body).toEqual({ ok: true, data: { id: 'role-1' } })
     expect(db.nameOf('role-1')).toBeUndefined()
-    expect(membershipWrites(db)).toEqual([])
-    // …and no grant statement either: an ordinary delete stays a `roles`-only write (the
-    // `roles:delete` recovery-census premise in the L1 battery ledger).
-    expect(db.statements.some((s) => /^\s*DELETE FROM role_permissions/i.test(s.sql))).toBe(false)
+    expect(db.membersOf('role-1')).toEqual([])
+    expect(db.permissionsOf('role-1')).toEqual([])
+    expect(db.membersOf('attendance_lead')).toEqual(['user-c'])
+    expect(db.permissionsOf('attendance_lead')).toEqual(['attendance:admin', 'attendance:read'])
   })
 
-  it('LOCK: the classification read takes the role row FOR UPDATE as the FIRST statement inside the transaction', async () => {
+  it.each(['user_roles', 'role_permissions', 'roles'])('rolls back an ordinary role delete when %s fails', async (table) => {
+    const db = seedAdminRoles({
+      cascade: false,
+      failOn: (sql) => sql.trim().startsWith(`DELETE FROM ${table} `) ? new Error('test write failure') : null,
+    })
+    wire(db)
+    const res = mockResponse()
+
+    await deleteRole(res, 'role-1')
+
+    expect(res.statusCode).toBe(500)
+    expect(res.body).toEqual({ ok: false, error: { code: 'ROLE_WRITE_FAILED', message: 'Role write failed' } })
+    expect(db.nameOf('role-1')).toBe('备料角色')
+    expect(db.membersOf('role-1')).toEqual(['user-a', 'user-b'])
+    expect(db.permissionsOf('role-1')).toEqual(['attendance:read', 'roles:read'])
+    expect(rbacServiceMocks.invalidateUserPerms).not.toHaveBeenCalled()
+  })
+
+  it('writes nothing when the ordinary role does not exist', async () => {
+    const db = seedAdminRoles({ cascade: false })
+    wire(db)
+    const res = mockResponse()
+
+    await deleteRole(res, 'missing-role')
+
+    expect(res.statusCode).toBe(200)
+    expect(db.statements.filter(({ sql }) => /^\s*DELETE FROM (user_roles|role_permissions|roles)\b/i.test(sql))).toEqual([])
+  })
+
+  it('issues the membership, grant and role deletes of an ordinary role on the transaction client', async () => {
+    const db = seedAdminRoles({ cascade: false })
+    wire(db)
+    const res = mockResponse()
+
+    await deleteRole(res, 'role-1')
+
+    expect(res.statusCode).toBe(200)
+    const cleanup = db.statements.flatMap(({ sql, via }) => {
+      const table = /^\s*DELETE FROM (user_roles|role_permissions|roles)\b/i.exec(sql)?.[1]
+      return table === undefined ? [] : [`${table} via ${via}`]
+    })
+    expect(cleanup).toEqual(['user_roles via client', 'role_permissions via client', 'roles via client'])
+    // One transaction: a nested transaction() would take its own connection and commit separately.
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('records the removed membership count in the ordinary delete audit entry', async () => {
+    const db = seedAdminRoles({ cascade: false })
+    wire(db)
+    const res = mockResponse()
+
+    await deleteRole(res, 'role-1')
+
+    expect(res.statusCode).toBe(200)
+    const entries = writeAuditEntries() as Array<{ action: string; resourceId?: string; meta?: Record<string, unknown> }>
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ action: 'delete', resourceType: 'role', resourceId: 'role-1' })
+    expect(entries[0].meta?.membershipsRemoved).toBe(2)
+    expect(entries[0].meta).toEqual({
+      before: { id: 'role-1', name: '备料角色' },
+      membersInvalidated: 2,
+      membershipsRemoved: 2,
+    })
+  })
+
+  it('invalidates and counts every membership the removal returns, including one the member snapshot did not list', async () => {
+    const db = seedAdminRoles({ cascade: false })
+    wire(db)
+    // The snapshot read sees only the first member; the removal itself returns both.
+    pgMocks.transaction.mockImplementation((handler: Parameters<typeof db.transaction>[0]) => db.transaction((client) => handler({
+      query: async (sql: string, params?: unknown[]) => {
+        const result = await client.query(sql, params)
+        if (sql.replace(/\s+/g, ' ').trim() === 'SELECT user_id FROM user_roles WHERE role_id=$1') {
+          return { rows: result.rows.slice(0, 1), rowCount: Math.min(1, result.rowCount) }
+        }
+        return result
+      },
+    })))
+    const res = mockResponse()
+
+    await deleteRole(res, 'role-1')
+
+    expect(res.statusCode).toBe(200)
+    expect(db.membersOf('role-1')).toEqual([])
+    // The writer's own read sees both members, so its one sorted version-row statement covers both.
+    expect(db.statements
+      .filter(({ sql }) => /^INSERT INTO subject_authorization_versions/i.test(sql.replace(/\s+/g, ' ').trim()))
+      .map(({ params }) => params)).toEqual([[['user-a', 'user-b']]])
+    expect(rbacServiceMocks.invalidateUserPerms.mock.calls.map((call) => call[0]).sort()).toEqual(['user-a', 'user-b'])
+    const entries = writeAuditEntries() as Array<{ meta?: Record<string, unknown> }>
+    expect(entries).toHaveLength(1)
+    expect(entries[0].meta).toMatchObject({ membersInvalidated: 2, membershipsRemoved: 2 })
+  })
+
+  it('deletes the memberships of exactly the requested id, not of a role whose id differs only by padding', async () => {
+    const db = makeFakeDb({
+      catalog: CATALOG,
+      roleDeleteCascades: false,
+      state: {
+        roleNames: new Map([['role-1', '备料角色'], ['role-1 ', '备料角色（旧）']]),
+        roleUpdatedAt: new Map([['role-1', SEEDED_UPDATED_AT], ['role-1 ', SEEDED_UPDATED_AT]]),
+        rolePermissions: new Map([['role-1', ['roles:read']], ['role-1 ', ['stock-prep:read']]]),
+        members: new Map([['role-1', ['user-a', 'user-b']], ['role-1 ', ['user-p']]]),
+      },
+    })
+    wire(db)
+    const res = mockResponse()
+
+    await deleteRole(res, 'role-1 ')
+
+    expect(res.statusCode).toBe(200)
+    expect(db.nameOf('role-1 ')).toBeUndefined()
+    expect(db.membersOf('role-1 ')).toEqual([])
+    expect(db.permissionsOf('role-1 ')).toEqual([])
+    expect(db.nameOf('role-1')).toBe('备料角色')
+    expect(db.membersOf('role-1')).toEqual(['user-a', 'user-b'])
+    expect(db.permissionsOf('role-1')).toEqual(['roles:read'])
+    expect(rbacServiceMocks.invalidateUserPerms.mock.calls.map((call) => call[0])).toEqual(['user-p'])
+  })
+
+  it('LOCK: the classification read takes the role row FOR UPDATE as the first read of the role inside the transaction', async () => {
     // Without the lock a concurrent platform PUT that has already written `attendance:admin` under
     // its own FOR UPDATE (uncommitted) is invisible to the classification below, and a roles:write
     // holder deletes a role that just became admin-equivalent — the members keep the code through
@@ -1730,12 +1892,19 @@ describe('DELETE of a namespace main-admin or admin-equivalent role — platform
       wire(db)
       const res = mockResponse()
 
+      // As a platform administrator, so that the delete of a protected role reaches its
+      // transaction: a caller without that authority is refused before one is opened.
+      liveRoleEditor = true
       await deleteRole(res, roleId)
 
-      expect({ roleId, status: res.statusCode }).toEqual({ roleId, status: roleId === 'role-1' ? 200 : 403 })
-      expect(db.statements[0].sql.replace(/\s+/g, ' ').trim()).toBe('SELECT id, name FROM roles WHERE id=$1 FOR UPDATE')
-      // …and no read of the role or its codes happens before it.
-      expect(db.statements.findIndex((s) => /\b(roles|role_permissions)\b/i.test(s.sql))).toBe(0)
+      expect({ roleId, status: res.statusCode }).toEqual({ roleId, status: 200 })
+      // Inside the transaction the declaration comes first, then the role row lock; no read of
+      // the role or its codes happens in the transaction before that lock. (The plan of the
+      // delete is read on the pool, before the transaction, and is read again under this lock.)
+      const inTransaction = db.transactions[db.transactions.length - 1].filter((sql) => !/^SELECT pg_advisory_xact_lock/.test(sql))
+      expect(inTransaction[0]).toBe('SELECT id, name FROM roles WHERE id=$1 FOR UPDATE')
+      expect(inTransaction.findIndex((sql) => /\b(roles|role_permissions)\b/i.test(sql))).toBe(0)
+      expect(declarationsCameFirst(db.declared)).toBe(true)
     }
   })
 
@@ -1949,5 +2118,452 @@ describe('POST / PUT /api/roles — reserved display names (#6348 follow-up, S8 
     await putRole({ name: '审批与提交' }, notOwner, 'legacy-y')
     expect([notOwner.statusCode, refusalCode(notOwner)]).toEqual([400, 'ROLE_NAME_RESERVED'])
     expect(db.nameOf('legacy-y')).toBe('操作人员')
+  })
+})
+
+// ------------------------------------------------------- the accounts a role write declares
+
+describe('role writes declare their accounts before any other lock', () => {
+  beforeEach(() => {
+    declarationTimeouts.length = 0
+    declarationFault.error = null
+  })
+
+  afterEach(() => {
+    declarationFault.error = null
+    configureUserAccessBatchCapacity(TEST_USER_ACCESS_BATCH_CAPACITY)
+  })
+
+  const statementsOf = (db: ReturnType<typeof makeFakeDb>, index: number) => db.transactions[index] ?? []
+  const locksAnAccount = (statements: readonly string[]) => statements.some((sql) => sql.includes('FROM users WHERE id = $1::text FOR UPDATE'))
+  const writes = (statements: readonly string[]) => statements.filter((sql) => /^(DELETE|INSERT|UPDATE)\b/i.test(sql))
+  const declaredOf = (db: ReturnType<typeof makeFakeDb>) => db.declared.map(({ sql, params }) => ({ sql, params }))
+  const MEMBERS = 'SELECT user_id FROM user_roles WHERE role_id=$1'
+  const CODES = 'SELECT permission_code FROM role_permissions WHERE role_id=$1'
+
+  /** The delete is planned on the pool: `answer` may replace what one of those reads returns. */
+  function wireWithPlan(db: ReturnType<typeof makeFakeDb>, answer: (sql: string) => Rows | null) {
+    wire(db)
+    pgMocks.poolQuery.mockImplementation((sql: string, params?: unknown[]) => {
+      const replaced = answer(String(sql).replace(/\s+/g, ' ').trim())
+      return replaced ? Promise.resolve(replaced) : db.run(sql, params ?? [])
+    })
+  }
+
+  it('UPDATE: the operator is declared, shared, as the first statements of the transaction', async () => {
+    const db = seedAdminRoles()
+    wire(db)
+    const res = mockResponse()
+
+    await putRole({ name: '备料角色 2' }, res)
+
+    expect(res.statusCode).toBe(200)
+    expect(declaredOf(db)).toEqual(expectedDeclaration({ shared: ['owner-1'] }))
+    expect(declarationsCameFirst(db.declared)).toBe(true)
+  })
+
+  it('CREATE: the operator is declared, shared, as the first statements of the transaction', async () => {
+    const db = seedAdminRoles()
+    wire(db)
+    const res = mockResponse()
+
+    await postRole({ id: 'role-new', name: 'New role', permissions: ['roles:read'] }, res)
+
+    expect(res.statusCode).toBe(200)
+    expect(declaredOf(db)).toEqual(expectedDeclaration({ shared: ['owner-1'] }))
+    expect(declarationsCameFirst(db.declared)).toBe(true)
+  })
+
+  it.each([
+    ['an ordinary role', 'role-1', ['user-a', 'user-b']],
+    ['a protected role', 'crm_admin', ['user-a', 'user-b']],
+  ] as const)('DELETE of %s: every member, exclusive, and the operator, shared, are declared before the role row is locked', async (_kind, roleId, members) => {
+    liveRoleEditor = true
+    const db = seedAdminRoles()
+    wire(db)
+    const res = mockResponse()
+
+    await deleteRole(res, roleId)
+
+    expect(res.statusCode).toBe(200)
+    expect(declaredOf(db)).toEqual(expectedDeclaration({ exclusive: members, shared: ['owner-1'] }))
+    expect(expectedDeclaration({ exclusive: members, shared: ['owner-1'] })).not.toEqual(expectedDeclaration({ shared: ['owner-1'] }))
+    expect(expectedDeclaration({ exclusive: members, shared: ['owner-1'] })).not.toEqual(expectedDeclaration({ exclusive: [...members, 'owner-1'] }))
+    expect(declarationsCameFirst(db.declared)).toBe(true)
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+    expect(db.nameOf(roleId)).toBeUndefined()
+    // Only the delete of a protected role locks the rows of its members. The memberships go
+    // with the role in both cases: the delete removes them itself.
+    expect(locksAnAccount(statementsOf(db, 0))).toBe(roleId === 'crm_admin')
+    expect(db.membersOf(roleId)).toEqual([])
+  })
+
+  it('an ordinary role: a member the delete removed without having declared it stops that transaction with nothing written; the delete is planned once more and done', async () => {
+    const db = seedAdminRoles()
+    wire(db)
+    const before = db.membersOf('role-1')
+    expect(before.length).toBeGreaterThan(0)
+    let transactionsStarted = 0
+    pgMocks.transaction.mockImplementation((handler: Parameters<typeof db.transaction>[0]) => db.transaction((client) => {
+      transactionsStarted += 1
+      const first = transactionsStarted === 1
+      return handler({
+        query: (async (sql: string, params?: unknown[]) => {
+          const result = await client.query(sql, params)
+          // In the first transaction the member delete also returns a member that was written
+          // after the members were read under the role row lock.
+          if (first && /^DELETE FROM user_roles WHERE role_id = \$1 RETURNING user_id/.test(String(sql).replace(/\s+/g, ' ').trim())) {
+            return { ...result, rows: [...result.rows, { user_id: 'user-late' }], rowCount: (result.rowCount ?? 0) + 1 }
+          }
+          return result
+        }) as typeof client.query,
+      })
+    }))
+    const res = mockResponse()
+
+    await deleteRole(res, 'role-1')
+
+    expect(res.statusCode).toBe(200)
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(2)
+    // The first transaction removed the memberships and then stopped: no grant and no role row.
+    const first = statementsOf(db, 0)
+    expect(first.some((sql) => /^DELETE FROM user_roles WHERE role_id = \$1 RETURNING user_id/.test(sql))).toBe(true)
+    expect(first.filter((sql) => /^DELETE FROM (role_permissions|roles)\b/.test(sql))).toEqual([])
+    // The second one did the delete.
+    expect(statementsOf(db, 1).filter((sql) => /^DELETE FROM (role_permissions|roles)\b/.test(sql))).toHaveLength(2)
+    expect(db.nameOf('role-1')).toBeUndefined()
+    expect(db.membersOf('role-1')).toEqual([])
+  })
+
+  it.each([
+    ['create', (res: Response) => postRole({ id: 'role-new', name: 'New role', permissions: ['roles:read'] }, res)],
+    ['update', (res: Response) => putRole({ name: '备料角色 2' }, res)],
+    ['delete', (res: Response) => deleteRole(res, 'crm_admin')],
+  ] as const)('%s: a wait for an account that runs out is answered as busy, and nothing is written', async (_action, call) => {
+    liveRoleEditor = true
+    const db = seedAdminRoles()
+    wire(db)
+    declarationFault.error = lockWaitRanOut()
+    const res = mockResponse()
+
+    await call(res)
+
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toEqual({
+      ok: false,
+      error: { code: 'USER_ACCESS_BUSY', message: 'The account is busy; retry this change.', details: { retryable: true } },
+    })
+    expect(writes(statementsOf(db, 0))).toEqual([])
+    expect(db.nameOf('role-new')).toBeUndefined()
+    expect(db.nameOf('role-1')).toBe('备料角色')
+    expect(db.membersOf('crm_admin')).toEqual(['user-a', 'user-b'])
+  })
+
+  it('every role write is bounded by what is left of the request, and a request whose budget is spent is answered as busy', async () => {
+    liveRoleEditor = true
+    const db = seedAdminRoles()
+    wire(db)
+    const arrivedEarlier = <T>(run: () => Promise<T>) =>
+      runWithRequestContext({ correlationId: 'arrived-earlier', receivedAt: Date.now() - 4000 }, run)
+
+    // Four seconds of the five are gone before the handler runs.
+    for (const call of [
+      (res: Response) => putRole({ name: '备料角色 2' }, res),
+      (res: Response) => postRole({ id: 'role-new', name: 'New role', permissions: ['roles:read'] }, res),
+      (res: Response) => deleteRole(res, 'crm_admin'),
+    ]) {
+      declarationTimeouts.length = 0
+      const res = mockResponse()
+      await arrivedEarlier(() => call(res))
+      expect(res.statusCode).toBe(200)
+      expect(declarationTimeouts.some(({ sql }) => sql.includes("'statement_timeout'"))).toBe(true)
+      for (const { params } of declarationTimeouts) {
+        expect((params as number[])[0]).toBeGreaterThan(0)
+        expect((params as number[])[0]).toBeLessThanOrEqual(1000)
+      }
+    }
+
+    for (const call of [
+      (res: Response) => putRole({ name: '备料角色 3' }, res),
+      (res: Response) => deleteRole(res, 'crm_lead'),
+    ]) {
+      const late = mockResponse()
+      await runWithRequestContext({ correlationId: 'arrived-long-ago', receivedAt: Date.now() - 6000 }, () => call(late))
+      expect(late.statusCode).toBe(409)
+      expect((late.body as { error: { code: string } }).error.code).toBe('USER_ACCESS_BUSY')
+    }
+    expect(db.nameOf('role-1')).toBe('备料角色 2')
+    expect(db.membersOf('crm_lead')).toEqual(['user-c'])
+  })
+
+  it('DELETE is held against the capacity limit before any lock, and the operator counts', async () => {
+    liveRoleEditor = true
+    const db = seedAdminRoles()
+    wire(db)
+    // Two members and the operator are three accounts.
+    configureUserAccessBatchCapacity(2)
+    const res = mockResponse()
+
+    await deleteRole(res, 'crm_admin')
+
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toEqual({
+      ok: false,
+      error: {
+        code: 'USER_ACCESS_BATCH_CAPACITY_EXCEEDED',
+        message: 'The batch covers more accounts than one run may change.',
+        details: { retryable: false },
+      },
+    })
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
+    expect(db.declared).toEqual([])
+    expect(db.nameOf('crm_admin')).toBe('CRM 管理员')
+    expect(db.membersOf('crm_admin')).toEqual(['user-a', 'user-b'])
+
+    // An ordinary role is held against the same limit.
+    const ordinary = mockResponse()
+    await deleteRole(ordinary, 'role-1')
+    expect(ordinary.statusCode).toBe(409)
+    expect(db.membersOf('role-1')).toEqual(['user-a', 'user-b'])
+
+    // At the limit the delete runs.
+    configureUserAccessBatchCapacity(3)
+    const second = mockResponse()
+    await deleteRole(second, 'crm_admin')
+    expect(second.statusCode).toBe(200)
+  })
+
+  it('an operator who is a member of the role counts once and is declared exclusive', async () => {
+    liveRoleEditor = true
+    const db = seedAdminRoles()
+    // The operator is the second member of the role.
+    wireWithPlan(db, (sql) => (sql === MEMBERS ? { rows: [{ user_id: 'user-a' }, { user_id: 'owner-1' }], rowCount: 2 } : null))
+    configureUserAccessBatchCapacity(2)
+    const res = mockResponse()
+
+    await deleteRole(res, 'attendance_lead')
+
+    // The role row lock finds user-c, which the plan did not have: stale after the second plan.
+    // What matters here is what was declared, twice, before that: two accounts, both exclusive.
+    expect(res.statusCode).toBe(409)
+    expect((res.body as { error: { code: string } }).error.code).toBe('AUTHORIZATION_INPUT_PLAN_STALE')
+    const once = expectedDeclaration({ exclusive: ['user-a', 'owner-1'] })
+    expect(once).toHaveLength(3)
+    expect(declaredOf(db)).toEqual([...once, ...once])
+  })
+
+  it('DELETE without a configured limit is refused as a missing configuration, with no lock, whatever the role and its members', async () => {
+    liveRoleEditor = true
+    resetUserAccessBatchCapacityForTests()
+    const db = seedAdminRoles()
+    wire(db)
+    const answers = [mockResponse(), mockResponse(), mockResponse()]
+
+    await deleteRole(answers[0], 'crm_admin')
+    await deleteRole(answers[1], 'role-1')
+    // A role that has no member at all is refused the same way.
+    wireWithPlan(db, (sql) => (sql === MEMBERS ? { rows: [], rowCount: 0 } : null))
+    await deleteRole(answers[2], 'hr_admin')
+
+    for (const answer of answers) {
+      expect(answer.statusCode).toBe(503)
+      expect(answer.body).toEqual({
+        ok: false,
+        error: { code: 'USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED', message: 'The capacity limit of batch runs is not configured.' },
+      })
+    }
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
+    expect(db.membersOf('crm_admin')).toEqual(['user-a', 'user-b'])
+    expect(db.membersOf('role-1')).toEqual(['user-a', 'user-b'])
+  })
+
+  it('a caller without the authority a protected role asks for is refused before the capacity limit is asked: the answer does not depend on the limit or on the members', async () => {
+    // Not a platform administrator.
+    const db = seedAdminRoles()
+    wire(db)
+    const refusals: unknown[] = []
+    for (const configure of [
+      () => configureUserAccessBatchCapacity(TEST_USER_ACCESS_BATCH_CAPACITY),
+      () => configureUserAccessBatchCapacity(1),
+      () => resetUserAccessBatchCapacityForTests(),
+    ]) {
+      configure()
+      const res = mockResponse()
+      await deleteRole(res, 'crm_admin')
+      expect(res.statusCode).toBe(403)
+      refusals.push(res.body)
+    }
+    expect(refusals[0]).toMatchObject({ ok: false, error: { code: 'PROTECTED_ROLE_FORBIDDEN' } })
+    expect(refusals[1]).toEqual(refusals[0])
+    expect(refusals[2]).toEqual(refusals[0])
+    // No transaction, no declaration, and the members were not read.
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
+    expect(db.declared).toEqual([])
+    expect(db.statements.some((one) => one.sql.replace(/\s+/g, ' ').trim() === MEMBERS)).toBe(false)
+    expect(db.membersOf('crm_admin')).toEqual(['user-a', 'user-b'])
+    expect(deniedAuditEntries().filter((entry) => entry.resourceId === 'crm_admin')).toHaveLength(3)
+  })
+
+  it.each([
+    ['inactive', { activation_status: 'activated', is_active: false, deleted_at: null, purged_at: null }],
+    ['not activated', { activation_status: 'pending', is_active: true, deleted_at: null, purged_at: null }],
+    ['in the recycle bin', { activation_status: 'activated', is_active: true, deleted_at: '2026-11-01T00:00:00.000Z', purged_at: null }],
+    ['purged', { activation_status: 'activated', is_active: true, deleted_at: null, purged_at: '2026-11-01T00:00:00.000Z' }],
+    ['disabled by its role', { activation_status: 'activated', is_active: true, role: 'disabled', deleted_at: null, purged_at: null }],
+    ['absent', null],
+  ] as const)('that first read refuses an operator whose account is %s, whatever its memberships', async (_state, account) => {
+    // The membership of the platform administrator role is there; the account is not usable.
+    liveRoleEditor = true
+    resetUserAccessBatchCapacityForTests()
+    const db = seedAdminRoles()
+    wireWithPlan(db, (sql) => (
+      /^SELECT activation_status, COALESCE\(is_active, TRUE\) AS is_active,/.test(sql)
+        ? { rows: account ? [{ ...account }] : [], rowCount: account ? 1 : 0 }
+        : null
+    ))
+    const res = mockResponse()
+
+    await deleteRole(res, 'crm_admin')
+
+    expect(res.statusCode).toBe(403)
+    expect(res.body).toMatchObject({ ok: false, error: { code: 'PROTECTED_ROLE_FORBIDDEN' } })
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
+  })
+
+  it('that first read asks for a live membership of the administrator role: the legacy role of the account alone is refused', async () => {
+    // No membership; the account carries the legacy administrator role.
+    resetUserAccessBatchCapacityForTests()
+    const db = seedAdminRoles()
+    wireWithPlan(db, (sql) => (
+      /^SELECT activation_status, COALESCE\(is_active, TRUE\) AS is_active,/.test(sql)
+        ? { rows: [{ activation_status: 'activated', is_active: true, role: 'admin', deleted_at: null, purged_at: null }], rowCount: 1 }
+        : null
+    ))
+    const res = mockResponse()
+
+    await deleteRole(res, 'crm_admin')
+
+    expect(res.statusCode).toBe(403)
+    expect(res.body).toMatchObject({ ok: false, error: { code: 'PROTECTED_ROLE_FORBIDDEN' } })
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
+  })
+
+  it('a role that became protected after that first read is still refused, under the locks of the transaction', async () => {
+    // Not a platform administrator. The read before the transaction sees no elevated code yet.
+    const db = seedAdminRoles()
+    let codeReads = 0
+    wireWithPlan(db, (sql) => (
+      sql === CODES && (codeReads += 1) === 1 ? { rows: [{ permission_code: 'crm:read' }], rowCount: 1 } : null
+    ))
+    const res = mockResponse()
+
+    await deleteRole(res, 'crm_lead')
+
+    expect(res.statusCode).toBe(403)
+    expect(res.body).toMatchObject({ ok: false, error: { code: 'PROTECTED_ROLE_FORBIDDEN' } })
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+    // Its member was declared all the same, and the refusal came after the role row was locked.
+    expect(declaredOf(db)).toEqual(expectedDeclaration({ exclusive: ['user-c'], shared: ['owner-1'] }))
+    // The authority check takes the version rows of the operator
+    // and the member before it refuses. That one statement is all the transaction issued that is
+    // shaped like a write; it is rolled back with the refusal, and no fact was written.
+    expect(writes(statementsOf(db, 0))).toEqual([expect.stringMatching(/^\s*INSERT INTO subject_authorization_versions/)])
+    expect(db.membersOf('crm_lead')).toEqual(['user-c'])
+  })
+
+  it('a member that joined after the delete was planned stops the first transaction before any account is locked; the delete is planned once more and done', async () => {
+    liveRoleEditor = true
+    const db = seedAdminRoles()
+    let memberReads = 0
+    // The first read of the members, outside the transaction, does not see user-b yet.
+    wireWithPlan(db, (sql) => (
+      sql === MEMBERS && (memberReads += 1) === 1 ? { rows: [{ user_id: 'user-a' }], rowCount: 1 } : null
+    ))
+    const res = mockResponse()
+
+    await deleteRole(res, 'crm_admin')
+
+    expect(res.statusCode).toBe(200)
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(2)
+    // The first transaction declared the member it planned for, met the other one under the role
+    // row lock, and stopped: no account locked, nothing written.
+    expect(locksAnAccount(statementsOf(db, 0))).toBe(false)
+    expect(writes(statementsOf(db, 0))).toEqual([])
+    // The second declared both, before its first other statement.
+    const first = expectedDeclaration({ exclusive: ['user-a'], shared: ['owner-1'] })
+    expect(declaredOf(db).slice(0, first.length)).toEqual(first)
+    expect(declaredOf(db).slice(first.length)).toEqual(expectedDeclaration({ exclusive: ['user-a', 'user-b'], shared: ['owner-1'] }))
+    expect(declarationsCameFirst(db.declared)).toBe(true)
+    expect(db.membersOf('crm_admin')).toEqual([])
+    expect(db.nameOf('crm_admin')).toBeUndefined()
+  })
+
+  it('the same holds for an ordinary role: a member that was not declared stops the delete before the role row is deleted', async () => {
+    const db = seedAdminRoles()
+    wireWithPlan(db, (sql) => (sql === MEMBERS ? { rows: [{ user_id: 'user-a' }], rowCount: 1 } : null))
+    const res = mockResponse()
+
+    await deleteRole(res, 'role-1')
+
+    expect(res.statusCode).toBe(409)
+    expect((res.body as { error: { code: string } }).error.code).toBe('AUTHORIZATION_INPUT_PLAN_STALE')
+    expect(db.nameOf('role-1')).toBe('备料角色')
+    expect(db.membersOf('role-1')).toEqual(['user-a', 'user-b'])
+  })
+
+  it('a plan that does not hold a second time is answered as stale: two transactions, no third, nothing written', async () => {
+    liveRoleEditor = true
+    const db = seedAdminRoles()
+    // Every read outside the transaction misses user-b.
+    wireWithPlan(db, (sql) => (sql === MEMBERS ? { rows: [{ user_id: 'user-a' }], rowCount: 1 } : null))
+    const res = mockResponse()
+
+    await deleteRole(res, 'crm_admin')
+
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toEqual({
+      ok: false,
+      error: {
+        code: 'AUTHORIZATION_INPUT_PLAN_STALE',
+        message: 'The members of this role changed while it was being deleted; retry this change',
+        details: { retryable: true },
+      },
+    })
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(2)
+    for (const index of [0, 1]) {
+      expect(locksAnAccount(statementsOf(db, index))).toBe(false)
+      expect(writes(statementsOf(db, index))).toEqual([])
+    }
+    expect(db.membersOf('crm_admin')).toEqual(['user-a', 'user-b'])
+    expect(db.nameOf('crm_admin')).toBe('CRM 管理员')
+  })
+
+  it.each([
+    ['create', (res: Response) => postRole({ id: 'role-1', name: '备料角色', permissions: ['stock-prep:write'] }, res), ['user-a', 'user-b']],
+    ['update', (res: Response) => putRole({ permissions: ['roles:read'] }, res), ['user-a', 'user-b']],
+    ['delete', (res: Response) => deleteRole(res, 'crm_admin'), ['user-a', 'user-b']],
+  ] as const)('%s: when it is not known whether the change was committed, the permission memo of the members is dropped all the same', async (_action, call, members) => {
+    liveRoleEditor = true
+    const db = seedAdminRoles()
+    wire(db)
+    // The deadline passed while the transaction was committing.
+    pgMocks.transaction.mockImplementation(async (handler: Parameters<typeof db.transaction>[0]) => {
+      await db.transaction(handler)
+      throw new UserAccessOutcomeUnknownError()
+    })
+    const res = mockResponse()
+
+    await call(res)
+
+    expect(res.statusCode).toBe(503)
+    expect(res.body).toEqual({ ok: false, error: {
+      code: 'USER_ACCESS_OUTCOME_UNKNOWN',
+      message: 'The change may have taken effect; check the current state before trying again.',
+      details: { retryable: false },
+    } })
+    expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
+    expect(rbacServiceMocks.invalidateUserPerms.mock.calls.map((one) => one[0]).sort()).toEqual([...members])
+    // No entry reports the write as done.
+    expect(writeAuditEntries()).toEqual([])
   })
 })

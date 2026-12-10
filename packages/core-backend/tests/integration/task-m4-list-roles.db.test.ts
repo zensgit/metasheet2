@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import pg from 'pg'
 import type supertest from 'supertest'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { completeTask, createTask, listTasks } from '../../src/services/task-records'
+import { completeTask, createTask, listTasksPage } from '../../src/services/task-records'
 import { setTaskParent } from '../../src/services/task-structure'
 import { newTaskListId } from '../../src/services/task-ids-runtime'
 import { can, resolveTaskRoles, taskMatchesView, type TaskView } from '../../src/tasks/task-access'
@@ -206,7 +206,7 @@ describe('M4 list-role view grid (i-m4)', () => {
     const expected = EXPECTED[identity]?.[view]
     expect(typeof expected).toBe('boolean')
     expect(taskMatchesView(row, me.userId, view)).toBe(expected)
-    const rows = await listTasks({ orgId, actorId: me.userId, view })
+    const { items: rows } = await listTasksPage({ orgId, actorId: me.userId, view })
     expect(rows.map((entry) => entry.id).includes(created.id)).toBe(expected)
 
     // Positive control: the list identity does make the task visible as a single object.
@@ -224,13 +224,13 @@ describe('M4 list-role view grid (i-m4)', () => {
     const other = `usrO_nc4_${stamp}`
     const created = await createTask({ orgId, creatorId: other, title: '备料复核', assignees: [], completionMode: 'all' })
     await seedList(orgId, other, [[other, 'owner'], [me.userId, 'read']], [created.id])
-    const before = await listTasks({ orgId, actorId: me.userId, view: 'any_role' })
+    const { items: before } = await listTasksPage({ orgId, actorId: me.userId, view: 'any_role' })
     expect(before.map((entry) => entry.id)).not.toContain(created.id)
 
     const listArm = "(EXISTS (SELECT 1 FROM task_list_items tli JOIN task_list_members tlm ON tlm.list_id = tli.list_id WHERE tli.task_id = tasks.id AND tlm.user_id = $1))"
     runSourceMutant(ACCESS_FILE, ".join(' OR ')", `.concat([${JSON.stringify(listArm)}]).join(' OR ')`, `
-      const { listTasks } = await import(${JSON.stringify(RECORDS_FILE)})
-      const rows = await listTasks({ orgId: ${JSON.stringify(orgId)}, actorId: ${JSON.stringify(me.userId)}, view: 'any_role' })
+      const { listTasksPage } = await import(${JSON.stringify(RECORDS_FILE)})
+      const { items: rows } = await listTasksPage({ orgId: ${JSON.stringify(orgId)}, actorId: ${JSON.stringify(me.userId)}, view: 'any_role' })
       const hit = rows.map((row) => row.id).includes(${JSON.stringify(created.id)})
       console.log(JSON.stringify({ nc4: 'red', hit }))
       process.exit(hit ? 0 : 1)
@@ -471,7 +471,7 @@ describe('m4list task side', () => {
     // The other `edit` writes stay open to the list-only editor.
     const patched = await server.patch(`/api/tasks/${created.id}`).set(auth(editor)).send({ expectedVersion: 1, title: '备料复核(改)' })
     expect(patched.status).toBe(200)
-    expect(patched.body).toEqual({ id: created.id, version: 2 })
+    expect(patched.body).toEqual({ id: created.id, version: 2, remindAt: null })
     const mode = await server.patch(`/api/tasks/${created.id}/completion-mode`).set(auth(editor)).send({ completionMode: 'any' })
     expect(mode.status).toBe(200)
     expect(mode.body.completionMode).toBe('any')
@@ -553,7 +553,7 @@ describe('m4list task side', () => {
     await seedList(orgId, other, [[other, 'owner'], [editor.userId, 'edit']], [created.id])
     const response = await app().patch(`/api/tasks/${created.id}`).set(auth(editor)).send({ expectedVersion: 1, title: '备料复核(改)' })
     expect(response.status).toBe(200)
-    expect(response.body).toEqual({ id: created.id, version: 2 })
+    expect(response.body).toEqual({ id: created.id, version: 2, remindAt: null })
     const task = await poolManager.get().query(`SELECT title, version FROM tasks WHERE id = $1`, [created.id])
     expect(task.rows[0]).toEqual({ title: '备料复核(改)', version: 2 })
     expect(await eventTypes(created.id)).toEqual([`created:${other}`, `title_changed:${editor.userId}`])
@@ -676,7 +676,7 @@ describe('m4list task side', () => {
       expect(real.text).toBe(absent.text)
     }
     expect(await snapshot(created.id)).toBe(before)
-    const listed = await listTasks({ orgId, actorId: stranger.userId, view: 'any_role' })
+    const { items: listed } = await listTasksPage({ orgId, actorId: stranger.userId, view: 'any_role' })
     expect(listed).toEqual([])
   })
 

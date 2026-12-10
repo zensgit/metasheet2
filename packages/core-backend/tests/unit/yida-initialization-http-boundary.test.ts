@@ -63,7 +63,8 @@ async function dispatch(method: string, body: unknown, value?: YidaInitializatio
 }
 function actualInputBoundary(removeIdentityGuard = false): (value: unknown) => unknown {
   const source = ts.createSourceFile('integration-yida-owner.ts', readFileSync(new URL('../../src/routes/integration-yida-owner.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
-  const names = ['record', 'literalId', 'credential', 'id', 'initializationInput']
+  // initializationDraft is the shared draft-shape check behind initializationInput and the #7066 connectionId body.
+  const names = ['record', 'literalId', 'credential', 'id', 'initializationDraft', 'initializationInput']
   const functions = names.map(name => {
     const found = source.statements.filter(ts.isFunctionDeclaration).filter(node => node.name?.text === name)
     expect(found).toHaveLength(1); return found[0].getText(source)
@@ -87,6 +88,42 @@ describe('YiDa initialization HTTP contract — no IO fake host port', () => {
     expect(f.calls).toHaveLength(2); expect(f.calls[1].actor).toEqual(actor)
     expect(f.calls[1].input).toEqual(request); expect(f.calls[1].signal.aborted).toBe(false)
     expect(JSON.stringify(initialized())).not.toContain(request.material.appSecret)
+  })
+  it.each(['/initialization', '/targets'])('%s accepts omitted organizationId and rejects explicitly invalid values before the host', async url => {
+    const request = input(), { organizationId: _organizationId, ...attestation } = request.attestation
+    const f = port()
+    const value: YidaInitializationHttpPort = { ...f.value, async registerTarget(owner, body, options) {
+      f.calls.push({ actor: owner, input: body, signal: options.signal })
+      return { targets: [{ slot: 1, targetRef: commandId, appType: 'synthetic-app', formUuid: 'first-form' },
+        { slot: 2, targetRef, appType: 'synthetic-app', formUuid: 'second-form' }],
+        registered: { commandId, slot: 2, targetRef, draft: initialized().draft },
+        canSend: false, tokenIssued: false, externalWriteAttempted: false }
+    } }
+    const owner = { multiTargetEnabled: () => true } as YidaOwnerHttpPort
+    for (const organizationId of [null, '', ' padded', 'x'.repeat(129)]) {
+      expect((await dispatch('POST', { ...request, attestation: { ...attestation, organizationId } }, value, { url, owner })).status).toBe(400)
+    }
+    expect(f.calls).toHaveLength(0)
+    const response = await dispatch('POST', { ...request, attestation }, value, { url, owner })
+    expect(response.status).toBe(201)
+    expect(f.calls).toHaveLength(1)
+    expect(f.calls[0].input).toEqual({ ...request, attestation })
+    expect((f.calls[0].input as { attestation: unknown }).attestation).not.toHaveProperty('organizationId')
+  })
+  it('projects approval preview targets with or without organizationId and rejects an invalid stored value', async () => {
+    const target = { targetRef, identityKind: 'owner-attested-single-target', evidenceVersion: 1, reviewRef: 'synthetic-review',
+      appType: 'synthetic-app', formUuid: 'synthetic-form' }
+    const view = { operationId, rowKey, planDigest: 'a'.repeat(64), rowPayloadDigest: 'b'.repeat(64),
+      payload: { description: 'synthetic' }, policy: { intent: 'create', maxAttempts: 1, maxTtlMs: 900000,
+        requiresExplicitConfirmation: true, unknownMustNotRetry: true }, canSend: false, externalWriteAttempted: false }
+    const previewTarget = (info: Record<string, unknown>) => {
+      const owner = { preview: async () => ({ ...view, target: info }) } as unknown as YidaOwnerHttpPort
+      return dispatch('POST', { operationId, rowKey }, undefined, { url: '/preview', owner })
+    }
+    for (const info of [target, { ...target, organizationId: 'synthetic-org' }]) {
+      expect(await previewTarget(info)).toEqual({ status: 200, result: { ok: true, data: { ...view, target: info } } })
+    }
+    for (const organizationId of [null, '']) expect((await previewTarget({ ...target, organizationId })).status).toBe(503)
   })
   it('sendEnabled is the owner runtime boolean, read only after an authorized status, and a throwing read is false', async () => {
     const f = port(), reads: unknown[] = []

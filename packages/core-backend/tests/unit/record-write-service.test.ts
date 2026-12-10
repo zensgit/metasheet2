@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { Text } from 'yjs'
 import {
   RecordWriteService,
   VersionConflictError,
@@ -6,11 +9,16 @@ import {
   RecordValidationError,
   RecordFieldForbiddenError,
   type ConnectionPool,
+  type FieldMutationGuard,
   type RecordWriteHelpers,
   type RecordPatchInput,
   type UniverMetaField,
   type UniverMetaRecord,
 } from '../../src/multitable/record-write-service'
+import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
+import { getYjsRecordOwner, YjsRecordRetiredError } from '../../src/collab/yjs-record-incarnation'
+import { YjsSyncService } from '../../src/collab/yjs-sync-service'
+import { createMemoryDocumentWorld, MemoryYjsDocumentStore } from '../helpers/yjs-memory-document-store'
 import { createYjsInvalidationPostCommitHook } from '../../src/multitable/post-commit-hooks'
 
 // ---------------------------------------------------------------------------
@@ -73,7 +81,7 @@ function createMockPool(queryResponses: Record<string, { rows: unknown[] }> = {}
       return queryResponses['SELECT_FOR_UPDATE'] ?? { rows: [{ id: 'rec1', version: 1, data: { fld_name: 'Before' }, created_by: 'user1', locked: false, locked_by: null }] }
     }
     if (sql.includes('UPDATE meta_records')) {
-      return queryResponses['UPDATE'] ?? { rows: [{ version: 2 }] }
+      return queryResponses['UPDATE'] ?? { rows: [{ version: 2, yjs_incarnation: null }] }
     }
     if (sql.includes('INSERT INTO meta_record_revisions')) {
       return queryResponses['INSERT_REVISION'] ?? { rows: [], rowCount: 1 }
@@ -535,7 +543,7 @@ describe('RecordWriteService', () => {
     })
 
     const fields = [...buildTestFields(), linkField]
-    const fieldById = new Map([
+    const fieldById = new Map<string, FieldMutationGuard>([
       ...buildTestFields().map((f) => [f.id, { type: f.type, readOnly: false, hidden: false }] as const),
       ['fld_link', { type: 'link' as const, readOnly: false, hidden: false, link: { foreignSheetId: 'sheet2', limitSingleRecord: false } }],
     ])
@@ -548,7 +556,7 @@ describe('RecordWriteService', () => {
       fields,
       visiblePropertyFields: fields,
       visiblePropertyFieldIds: new Set(fields.map((f) => f.id)),
-      fieldById: fieldById as any,
+      fieldById,
       changesByRecord,
     })
 
@@ -902,7 +910,7 @@ describe('RecordWriteService', () => {
       await service.patchRecords(buildTestInput())
 
       expect(invalidator).toHaveBeenCalledTimes(1)
-      expect(invalidator).toHaveBeenCalledWith(['rec1'])
+      expect(invalidator).toHaveBeenCalledWith(['rec1'], [{ recordId: 'rec1', incarnation: null, retired: true }])
     })
 
     it('invalidates before realtime broadcast and eventBus notification', async () => {
@@ -963,7 +971,7 @@ describe('RecordWriteService', () => {
 
       await service.patchRecords(buildTestInput({ source: 'rest' }))
 
-      expect(invalidator).toHaveBeenCalledWith(['rec1'])
+      expect(invalidator).toHaveBeenCalledWith(['rec1'], [{ recordId: 'rec1', incarnation: null, retired: true }])
     })
 
     it("does NOT call the invalidator when source === 'yjs-bridge'", async () => {
@@ -1102,7 +1110,7 @@ describe('RecordWriteService', () => {
       })
     })
 
-    it('R7: rest-source patch sends AFFECTED related record ids to the Yjs invalidator', async () => {
+    it('a REST patch retires the edited record and leaves derived documents open', async () => {
       const invalidator = vi.fn().mockResolvedValue(undefined)
       // buildTestInput() deliberately leaves `source` undefined — production-faithful: the REST
       // PATCH route passes no source, and the hook gate skips only on source === 'yjs-bridge'.
@@ -1116,13 +1124,7 @@ describe('RecordWriteService', () => {
       await service.patchRecords(buildTestInput())
 
       const invalidated = invalidator.mock.calls.map((call) => call[0] as string[])
-      // First call = source records (Step 3, unchanged); the related ids follow per sheet.
-      expect(invalidated[0]).toEqual(['rec1'])
-      const relatedInvalidated = invalidated.slice(1).flat()
-      expect(relatedInvalidated.sort()).toEqual(['rel_a', 'rel_self'])
-      // Echo-only records (empty affected set) never reach the invalidator.
-      expect(relatedInvalidated).not.toContain('rel_b')
-      expect(relatedInvalidated).not.toContain('rel_echo_only')
+      expect(invalidated).toEqual([['rec1']])
     })
 
     it('R7: yjs-bridge source never reaches the invalidator — neither source nor related ids', async () => {
@@ -1181,6 +1183,316 @@ describe('RecordWriteService', () => {
       for (const record of result.relatedRecords!) {
         expect(Object.keys(record).sort()).toEqual(['data', 'recordId', 'sheetId'])
       }
+    })
+  })
+
+  // -----------------------------------------------------------------------
+  // A write made from a realtime record document
+  // -----------------------------------------------------------------------
+  describe('patchRecords — what a write made from a realtime record document does inside the transaction', () => {
+    const statements = (pool: ConnectionPool): string[] => (pool.query as ReturnType<typeof vi.fn>).mock.calls.map((call) => String(call[0]))
+    const firstIndex = (all: string[], part: string): number => all.findIndex((sql) => sql.includes(part))
+
+    it('runs a standalone pre-write guard in the transaction and commits the record', async () => {
+      const pool = createMockPool()
+      const transactionQuery = vi.fn(pool.query)
+      const events: string[] = []
+      pool.transaction = async (run) => {
+        events.push('begin')
+        const result = await run({ query: transactionQuery })
+        events.push('commit')
+        return result
+      }
+      const service = new RecordWriteService(pool, createMockEventBus() as any, createMockHelpers())
+      const guard = vi.fn(async () => { events.push('guard') })
+      const result = await service.patchRecords(buildTestInput({ preWriteGuard: guard }))
+      expect(guard).toHaveBeenCalledWith(transactionQuery)
+      expect(events).toEqual(['begin', 'guard', 'commit'])
+      expect(result.updated).toHaveLength(1)
+    })
+
+    it('rejects combining a pre-write guard and a document write before starting a transaction', async () => {
+      const pool = createMockPool()
+      const service = new RecordWriteService(pool, createMockEventBus() as any, createMockHelpers())
+      const guard = vi.fn()
+      const beforeRecordLocks = vi.fn()
+      await expect(service.patchRecords(buildTestInput({
+        preWriteGuard: guard, documentWrite: { beforeRecordLocks },
+      }))).rejects.toThrow('Cannot combine preWriteGuard and documentWrite')
+      expect(pool.transaction).not.toHaveBeenCalled()
+      expect(pool.query).not.toHaveBeenCalled()
+      expect(guard).not.toHaveBeenCalled()
+      expect(beforeRecordLocks).not.toHaveBeenCalled()
+    })
+
+    it('runs once, on the query of the transaction, before any record row is locked', async () => {
+      const pool = createMockPool()
+      const seen: Array<{ lockedBefore: boolean; sameQuery: boolean }> = []
+      const service = new RecordWriteService(pool, createMockEventBus() as any, createMockHelpers())
+      await service.patchRecords(buildTestInput({
+        documentWrite: {
+          beforeRecordLocks: async (query) => {
+            seen.push({ lockedBefore: firstIndex(statements(pool), 'FOR UPDATE') !== -1, sameQuery: query === pool.query })
+            await query('SELECT 1 AS the_hold_of_the_document')
+          },
+        },
+      }))
+      expect(seen).toEqual([{ lockedBefore: false, sameQuery: true }])
+      const all = statements(pool)
+      const hold = firstIndex(all, 'the_hold_of_the_document')
+      expect(hold).toBeGreaterThan(-1)
+      expect(hold).toBeLessThan(firstIndex(all, 'FROM meta_records WHERE sheet_id = $1 AND id = $2 FOR UPDATE'))
+      expect(hold).toBeLessThan(firstIndex(all, 'UPDATE meta_records'))
+    })
+
+    it('a throw gives the whole write up: no record row is locked, nothing is written, nothing is published', async () => {
+      const pool = createMockPool()
+      const eventBus = createMockEventBus()
+      const hook = vi.fn()
+      const service = new RecordWriteService(pool, eventBus as any, createMockHelpers(), [hook])
+      const refusal = new Error('the document is no longer the current one')
+      mockPublish.mockClear()
+      await expect(service.patchRecords(buildTestInput({
+        documentWrite: { beforeRecordLocks: async () => { throw refusal } },
+      }))).rejects.toBe(refusal)
+      const all = statements(pool)
+      expect(all.filter((sql) => sql.includes('FOR UPDATE'))).toEqual([])
+      expect(all.filter((sql) => sql.includes('UPDATE meta_records'))).toEqual([])
+      expect(all.filter((sql) => sql.includes('INSERT INTO meta_record_revisions'))).toEqual([])
+      expect(hook).not.toHaveBeenCalled()
+      expect(mockPublish).not.toHaveBeenCalled()
+      expect(eventBus.emit).not.toHaveBeenCalled()
+    })
+
+    it('commits a queued edit only while its observed document owns the record incarnation', async () => {
+      const recordId = 'rec1'
+      const incarnation = '11111111-1111-4111-8111-111111111111'
+      const world = createMemoryDocumentWorld([[recordId, { incarnation, version: 1, data: { fld_name: 'Before' } }]])
+      const store = new MemoryYjsDocumentStore(world)
+      const sync = new YjsSyncService(store)
+      const steps: string[] = []
+      const lockLease = store.lockLease.bind(store)
+      const lease = vi.spyOn(store, 'lockLease').mockImplementation(async (held, query) => {
+        steps.push('lease')
+        await new Promise<void>(resolve => setImmediate(resolve))
+        const acquired = await lockLease(held, query)
+        steps.push('lease-checked')
+        return acquired
+      })
+      // Keep writes private to the transaction until its callback returns successfully.
+      const transaction: ConnectionPool['transaction'] = async handler => {
+        const row = structuredClone(world.records.get(recordId)!)
+        const transactionQuery: ConnectionPool['query'] = async (sql, params = []) => {
+          if (sql.includes('FOR KEY SHARE')) {
+            steps.push('identity')
+            expect(lease.mock.lastCall?.[1]).toBe(transactionQuery)
+            expect(params).toEqual([recordId, incarnation])
+            return { rows: params[1] === row.incarnation ? [{}] : [] }
+          }
+          if (sql.includes('FOR UPDATE')) {
+            steps.push('lock')
+            expect(params).toEqual(['sheet1', recordId])
+            return { rows: [{ id: recordId, data: row.data, version: row.version, locked: false }] }
+          }
+          if (sql.includes('UPDATE meta_records')) {
+            steps.push('update')
+            expect(params.slice(1)).toEqual(['sheet1', recordId, 'user1'])
+            row.data = Object.assign({}, row.data, JSON.parse(String(params[0])))
+            row.version += 1
+            return { rows: [{ version: row.version, yjs_incarnation: row.incarnation }] }
+          }
+          if (sql.includes('INSERT INTO meta_record_revisions')) {
+            steps.push('revision')
+            return { rows: [], rowCount: 1 }
+          }
+          throw new Error('Unexpected query in the record write transaction')
+        }
+        const result = await handler({ query: transactionQuery })
+        steps.push('commit')
+        world.records.set(recordId, row)
+        return result
+      }
+      const writer = new RecordWriteService({ query: pool.query, transaction }, eventBus as never, helpers)
+      const bridge = new YjsRecordBridge(sync, writer, async (id, patch, actorId) => buildTestInput({
+        changesByRecord: new Map([[id, Object.entries(patch).map(([fieldId, value]) => ({ fieldId, value }))]]),
+        actorId,
+        source: 'yjs-bridge',
+      }), {}, () => 'user1')
+      const refused = vi.fn()
+      bridge.setRefusalHandler(refused)
+      try {
+        const doc = await sync.getOrCreateDoc(recordId)
+        const name = doc.getMap('fields').get('fld_name') as Text
+        bridge.observe(recordId, doc)
+        doc.transact(() => name.insert(name.length, '!'), 'socket1')
+        await bridge.drain()
+
+        expect(steps).toEqual(['lease', 'lease-checked', 'identity', 'lock', 'update', 'revision', 'commit'])
+        expect(world.records.get(recordId)).toEqual({ incarnation, version: 2, data: { fld_name: 'Before!' } })
+        expect(refused).not.toHaveBeenCalled()
+
+        doc.transact(() => name.insert(name.length, '?'), 'socket1')
+        const replacement = { incarnation: '22222222-2222-4222-8222-222222222222', version: 2, data: { fld_name: 'Replacement' } }
+        world.records.set(recordId, structuredClone(replacement))
+        await bridge.drain()
+
+        expect(steps).toEqual(['lease', 'lease-checked', 'identity', 'lock', 'update', 'revision', 'commit', 'lease', 'lease-checked', 'identity'])
+        expect(refused.mock.calls).toEqual([[recordId, expect.any(YjsRecordRetiredError), getYjsRecordOwner(doc)]])
+        expect(world.records.get(recordId)).toEqual(replacement)
+        expect(eventBus.emit).toHaveBeenCalledTimes(1)
+      } finally {
+        bridge.destroy()
+        await sync.destroy()
+      }
+    })
+
+    it('in the source it stands after the writer fence and before the first row lock of the write transaction', () => {
+      const source = readFileSync(join(__dirname, '../../src/multitable/record-write-service.ts'), 'utf8')
+        .split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n')
+      const transaction = source.indexOf('const { updates, committedOwners, mirrorOwners } = await this.pool.transaction(async ({ query }) => {')
+      expect(transaction).toBeGreaterThan(-1)
+      const body = source.slice(transaction)
+      const fence = body.indexOf('await fenceWriterEntry(query, sheetId')
+      const call = body.indexOf('if (input.documentWrite) await input.documentWrite.beforeRecordLocks(query)')
+      const rowLock = body.indexOf("FROM meta_records WHERE sheet_id = $1 AND id = $2 FOR UPDATE'")
+      expect(fence).toBeGreaterThan(-1)
+      expect(call).toBeGreaterThan(fence)
+      expect(rowLock).toBeGreaterThan(call)
+      expect(source.split('input.documentWrite.beforeRecordLocks(')).toHaveLength(2)
+    })
+  })
+
+  // -----------------------------------------------------------------------
+  // A write made from a realtime record document that finds another version
+  // -----------------------------------------------------------------------
+  describe('patchRecords — a write made from a realtime record document finds another version than it expects', () => {
+    type Scripted = { statements: Array<{ sql: string; params: unknown[] }>; pool: ConnectionPool }
+    /** The record is at version 5; the write expects 3. Versions 4 and 5 are what `range` says. */
+    function scripted(range: { revisions?: unknown[]; markers?: unknown[]; markerTable?: boolean } = {}, row: Record<string, unknown> = {}): Scripted {
+      const base = createMockPool({
+        SELECT_FOR_UPDATE: { rows: [{ id: 'rec1', version: 5, data: { fld_name: 'Now', fld_age: 9 }, created_by: 'user1', locked: false, locked_by: null, ...row }] },
+        UPDATE: { rows: [{ version: 6 }] },
+      })
+      const statements: Scripted['statements'] = []
+      const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+        statements.push({ sql, params })
+        if (sql.includes('FROM meta_record_revisions') && sql.includes('version > $3')) return { rows: range.revisions ?? [] }
+        if (sql.includes('information_schema.tables') && sql.includes('meta_record_version_markers')) return { rows: range.markerTable === false ? [] : [{ '?column?': 1 }] }
+        if (sql.includes('FROM meta_record_version_markers')) return { rows: range.markers ?? [] }
+        return (base.query as (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>)(sql, params)
+      })
+      return { statements, pool: { query, transaction: vi.fn(async (handler: (client: { query: typeof query }) => Promise<unknown>) => handler({ query })) } as unknown as ConnectionPool }
+    }
+    const expecting = (version: number, overrides: Partial<RecordPatchInput> = {}): RecordPatchInput => buildTestInput({
+      changesByRecord: new Map([['rec1', [{ fieldId: 'fld_name', value: 'Alice', expectedVersion: version }]]]),
+      ...overrides,
+    })
+    const indexOf = (db: Scripted, part: string): number => db.statements.findIndex((statement) => statement.sql.includes(part))
+
+    // This case runs first in the file among those that read the range: the probe of the marker
+    // table remembers a table it has seen, for the life of the module.
+    it('the marker table is not there yet: no marker is read, the facts carry none, and the write can still be let through', async () => {
+      const db = scripted({ markerTable: false, revisions: [{ version: 4, action: 'update', source: 'automation', changed_field_ids: ['fld_age'] }] })
+      const seen: unknown[] = []
+      const service = new RecordWriteService(db.pool, createMockEventBus() as any, createMockHelpers())
+      const result = await service.patchRecords(expecting(3, {
+        documentWrite: { beforeRecordLocks: async () => undefined, onVersionMismatch: (facts) => { seen.push(facts); return 'merge' } },
+      }))
+      expect(indexOf(db, 'information_schema.tables')).toBeGreaterThan(-1)
+      expect(indexOf(db, 'FROM meta_record_version_markers')).toBe(-1)
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toMatchObject({ markers: [], revisions: [{ version: 4, action: 'update', source: 'automation', changedFieldIds: ['fld_age'] }] })
+      expect(result.updated).toEqual([{ recordId: 'rec1', version: 6 }])
+    })
+
+    it('whoever supplied the write is asked once, under the row lock and before anything is written, with the record as it is now and everything that advanced its version in between', async () => {
+      const db = scripted({
+        revisions: [{ version: 4, action: 'update', source: 'automation', changed_field_ids: ['fld_age'] }],
+        markers: [{ version: 5, kind: 'lock' }],
+      }, { locked: true, locked_by: 'user2', created_by: 'user1' })
+      const seen: unknown[] = []
+      const service = new RecordWriteService(db.pool, createMockEventBus() as any, createMockHelpers())
+      await service.patchRecords(expecting(3, {
+        documentWrite: { beforeRecordLocks: async () => undefined, onVersionMismatch: (facts) => { seen.push(facts); return 'merge' } },
+      }))
+      expect(seen).toEqual([{
+        recordId: 'rec1',
+        expectedVersion: 3,
+        currentVersion: 5,
+        currentData: { fld_name: 'Now', fld_age: 9 },
+        locked: true,
+        lockedBy: 'user2',
+        createdBy: 'user1',
+        revisions: [{ version: 4, action: 'update', source: 'automation', changedFieldIds: ['fld_age'] }],
+        markers: [{ version: 5, kind: 'lock' }],
+      }])
+      const rowLock = indexOf(db, 'FROM meta_records WHERE sheet_id = $1 AND id = $2 FOR UPDATE')
+      const revisions = indexOf(db, 'FROM meta_record_revisions')
+      const markers = indexOf(db, 'FROM meta_record_version_markers')
+      const update = indexOf(db, 'UPDATE meta_records')
+      expect(rowLock).toBeGreaterThan(-1)
+      expect(revisions).toBeGreaterThan(rowLock)
+      expect(markers).toBeGreaterThan(rowLock)
+      expect(update).toBeGreaterThan(Math.max(revisions, markers))
+      // The range is everything after the expected version up to the current one, of this record.
+      expect(db.statements[revisions].params).toEqual(['sheet1', 'rec1', 3, 5])
+      expect(db.statements[markers].params).toEqual(['sheet1', 'rec1', 3, 5])
+      // Neither read takes a lock.
+      expect(db.statements[revisions].sql).not.toMatch(/FOR (UPDATE|SHARE)/)
+      expect(db.statements[markers].sql).not.toMatch(/FOR (UPDATE|SHARE)/)
+    })
+
+    it('let through: the write goes on, on the record as it is now, and answers with the version after it', async () => {
+      const db = scripted()
+      const service = new RecordWriteService(db.pool, createMockEventBus() as any, createMockHelpers())
+      const result = await service.patchRecords(expecting(3, {
+        documentWrite: { beforeRecordLocks: async () => undefined, onVersionMismatch: () => 'merge' },
+      }))
+      expect(result.updated).toEqual([{ recordId: 'rec1', version: 6 }])
+      expect(db.statements.filter((statement) => statement.sql.includes('UPDATE meta_records'))).toHaveLength(1)
+    })
+
+    it('not let through, whatever else is answered: the version conflict any caller gets, and nothing is written', async () => {
+      for (const answer of ['refuse', undefined, null, true, 'MERGE']) {
+        const db = scripted()
+        const service = new RecordWriteService(db.pool, createMockEventBus() as any, createMockHelpers())
+        const failure = await service.patchRecords(expecting(3, {
+          documentWrite: { beforeRecordLocks: async () => undefined, onVersionMismatch: (() => answer) as never },
+        })).catch((error) => error)
+        expect(failure, String(answer)).toBeInstanceOf(VersionConflictError)
+        expect(failure.serverVersion).toBe(5)
+        expect(db.statements.filter((statement) => statement.sql.includes('UPDATE meta_records')), String(answer)).toEqual([])
+      }
+    })
+
+    it('nobody to ask: the version conflict as before, and the range is not read', async () => {
+      for (const documentWrite of [undefined, { beforeRecordLocks: async () => undefined }]) {
+        const db = scripted()
+        const service = new RecordWriteService(db.pool, createMockEventBus() as any, createMockHelpers())
+        await expect(service.patchRecords(expecting(3, { documentWrite }))).rejects.toBeInstanceOf(VersionConflictError)
+        expect(indexOf(db, 'FROM meta_record_revisions')).toBe(-1)
+        expect(indexOf(db, 'FROM meta_record_version_markers')).toBe(-1)
+      }
+    })
+
+    it('the version is the expected one: nobody is asked and the range is not read', async () => {
+      const db = scripted()
+      const asked = vi.fn(() => 'merge' as const)
+      const service = new RecordWriteService(db.pool, createMockEventBus() as any, createMockHelpers())
+      await service.patchRecords(expecting(5, { documentWrite: { beforeRecordLocks: async () => undefined, onVersionMismatch: asked } }))
+      expect(asked).not.toHaveBeenCalled()
+      expect(indexOf(db, 'FROM meta_record_revisions')).toBe(-1)
+    })
+
+    it('the record is at a lower version than the write expects: asked with an empty range, and no range statement is sent', async () => {
+      const db = scripted()
+      const seen: Array<{ revisions: unknown[]; markers: unknown[]; currentVersion: number; expectedVersion: number }> = []
+      const service = new RecordWriteService(db.pool, createMockEventBus() as any, createMockHelpers())
+      await expect(service.patchRecords(expecting(8, {
+        documentWrite: { beforeRecordLocks: async () => undefined, onVersionMismatch: (facts) => { seen.push(facts); return 'refuse' } },
+      }))).rejects.toBeInstanceOf(VersionConflictError)
+      expect(seen).toEqual([expect.objectContaining({ expectedVersion: 8, currentVersion: 5, revisions: [], markers: [] })])
+      expect(indexOf(db, 'FROM meta_record_revisions')).toBe(-1)
     })
   })
 })

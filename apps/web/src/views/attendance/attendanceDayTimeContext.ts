@@ -1,3 +1,5 @@
+import { timezoneCityLabel } from '../../utils/timezoneCityLabels'
+import { formatUtcOffset, getTimezoneOffsetMinutes, getTimezoneOffsetSeconds } from '../../utils/timezones'
 import { normalizeAttendanceTimeZone } from './attendanceDateTimePresentation'
 
 export interface AttendanceDayTimeContext {
@@ -36,8 +38,13 @@ export function parseAttendanceDayTimeContext(value: unknown, workDate: string):
   return context as unknown as AttendanceDayTimeContext
 }
 
-export function attendanceDayTimezoneLabel(context: AttendanceDayTimeContext | null, isZh: boolean): string {
-  if (!context) return isZh ? '考勤时区不可用' : 'Attendance timezone unavailable'
+export type AttendanceTimezoneSource = AttendanceDayTimeContext['timezoneSource']
+
+const ATTENDANCE_TIMEZONE_SOURCES: readonly AttendanceTimezoneSource[] = [
+  'system_default', 'trip', 'employee_override', 'calculation_group', 'legacy_record',
+]
+
+export function attendanceTimezoneSourceName(source: AttendanceTimezoneSource, isZh: boolean): string {
   const sources = {
     system_default: isZh ? '系统默认' : 'System default',
     trip: isZh ? '已批准出差' : 'Approved business trip',
@@ -45,6 +52,161 @@ export function attendanceDayTimezoneLabel(context: AttendanceDayTimeContext | n
     calculation_group: isZh ? '考勤组' : 'Attendance group',
     legacy_record: isZh ? '历史记录（来源版本未知）' : 'Historical record (source version unknown)',
   }
+  return sources[source]
+}
+
+/**
+ * Source wording for an effective zone, e.g. 「来自系统默认（多时区未启用）」. Only the closed
+ * source vocabulary is named; any other value yields null so callers omit the source rather
+ * than print an unknown string.
+ */
+export function attendanceTimezoneSourcePhrase(source: unknown, mode: unknown, isZh: boolean): string | null {
+  if (typeof source !== 'string' || !(ATTENDANCE_TIMEZONE_SOURCES as readonly string[]).includes(source)) return null
+  const name = attendanceTimezoneSourceName(source as AttendanceTimezoneSource, isZh)
+  const off = mode === 'default_only' ? (isZh ? '（多时区未启用）' : ' (multi-timezone off)') : ''
+  return (isZh ? '来自' : 'source: ') + name + off
+}
+
+export function attendanceDayTimezoneLabel(context: AttendanceDayTimeContext | null, isZh: boolean): string {
+  if (!context) return isZh ? '考勤时区不可用' : 'Attendance timezone unavailable'
   return (isZh ? '考勤时区：' : 'Attendance timezone: ') + context.effectiveTimezone + ' · '
-    + sources[context.timezoneSource] + (context.frozen ? (isZh ? ' · 已保存的班次' : ' · Saved shift') : '')
+    + attendanceTimezoneSourceName(context.timezoneSource, isZh)
+    + (context.frozen ? (isZh ? ' · 已保存的班次' : ' · Saved shift') : '')
+}
+
+const UTC_ALIASES = new Set([
+  'UTC', 'Etc/UTC', 'Etc/GMT', 'GMT', 'Etc/UCT', 'UCT', 'Universal', 'Etc/Universal', 'Zulu', 'Etc/Zulu',
+  'Etc/GMT0', 'GMT0', 'Etc/GMT+0', 'Etc/GMT-0', 'GMT+0', 'GMT-0', 'Greenwich', 'Etc/Greenwich',
+])
+
+// Links such as US/Eastern resolve to their canonical zone where the runtime canonicalizes;
+// otherwise the raw name is kept (the comparison then errs toward "different").
+function canonicalAttendanceTimezone(zone: string): string {
+  let resolved = zone
+  try {
+    resolved = new Intl.DateTimeFormat(undefined, { timeZone: zone }).resolvedOptions().timeZone || zone
+  } catch {
+    resolved = zone
+  }
+  return UTC_ALIASES.has(resolved) || UTC_ALIASES.has(zone) ? 'UTC' : resolved
+}
+
+/** Same zone after canonicalizing links and folding UTC aliases; equal offsets under different zones stay different. */
+export function sameAttendanceTimezone(a: string | null | undefined, b: string | null | undefined): boolean {
+  const left = String(a ?? '').trim()
+  const right = String(b ?? '').trim()
+  if (!left || !right) return false
+  return canonicalAttendanceTimezone(left) === canonicalAttendanceTimezone(right)
+}
+
+const HOUR_MS = 3_600_000
+const DAY_MS = 24 * HOUR_MS
+
+/**
+ * 00:00 of the work date written as UTC ms, or null when it is not a real calendar date.
+ * Date.parse rolls 2023-09-31 over to October 1; only a date that reads back the same counts.
+ */
+function calendarDayStartMs(workDate: string): number | null {
+  const ms = Date.parse(workDate + 'T00:00:00.000Z')
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === workDate ? ms : null
+}
+
+/**
+ * The offset change that splits the local day starting at `dayStartMs` (that date's 00:00 written
+ * as UTC ms): the last second on the old offset and the first second on the new one. Null when
+ * the whole day runs on one offset.
+ *
+ * For any offset within 15h of UTC, every instant of the local day lies inside the window from
+ * 15h before the date's UTC span to 15h after it. Equal offsets at both ends of that
+ * window are read as no change: a zone is taken to change at most once inside it (two changes
+ * that cancel out there would keep the single label). Otherwise the change is bisected to the
+ * second; T is the first
+ * second on the new offset, a the offset before it and b the offset from it. The wall clock runs
+ * up to T + a before the change and on from T + b after it, so the date has time on the old
+ * offset only if T + a is past its 00:00, and on the new one only if T + b is before its 24:00.
+ * A change on the local midnight itself therefore splits the day before it when the clock goes
+ * back (the last hour repeats) and neither day when it goes forward; a date the clock skips
+ * altogether (Pacific/Apia 2011-12-30) is not split.
+ */
+function offsetChangeInLocalDay(zone: string, dayStartMs: number): { lastBefore: Date; firstFrom: Date } | null {
+  let lo = dayStartMs - 15 * HOUR_MS
+  let hi = dayStartMs + DAY_MS + 15 * HOUR_MS
+  const before = getTimezoneOffsetSeconds(zone, new Date(lo))
+  let from = getTimezoneOffsetSeconds(zone, new Date(hi))
+  if (before === from) return null
+  while (hi - lo > 1000) {
+    const mid = lo + Math.floor((hi - lo) / 2000) * 1000
+    const offset = getTimezoneOffsetSeconds(zone, new Date(mid))
+    if (offset === before) {
+      lo = mid
+    } else {
+      hi = mid
+      from = offset
+    }
+  }
+  const oldOffsetOnDay = hi + before * 1000 > dayStartMs
+  const newOffsetOnDay = hi + from * 1000 < dayStartMs + DAY_MS
+  return oldOffsetOnDay && newOffsetOnDay ? { lastBefore: new Date(lo), firstFrom: new Date(hi) } : null
+}
+
+/**
+ * Offset label for the work date. On a day that an offset change splits in that zone (a DST
+ * change) both offsets are shown, before→after; every other day, and a work date that is not a
+ * real calendar date, keeps the single offset anchored at noon UTC of the work date. Deliberately
+ * not formatTimezoneLabel, and not cached: that cache is keyed by UTC date and shared with the
+ * shift table's "now" label, so on a DST day the two anchors would overwrite each other.
+ */
+function zoneLabelAt(zone: string, workDate: string | null, isZh: boolean): string {
+  const dated = workDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? workDate : null
+  const anchored = dated ? new Date(dated + 'T12:00:00.000Z') : new Date()
+  const at = Number.isFinite(anchored.getTime()) ? anchored : new Date()
+  try {
+    const place = isZh ? (timezoneCityLabel(zone) || zone) : zone
+    const dayStartMs = dated ? calendarDayStartMs(dated) : null
+    const change = dayStartMs === null ? null : offsetChangeInLocalDay(zone, dayStartMs)
+    if (change) {
+      const before = formatUtcOffset(getTimezoneOffsetMinutes(zone, change.lastBefore))
+      const from = formatUtcOffset(getTimezoneOffsetMinutes(zone, change.firstFrom))
+      // A change of a few seconds (an old local-mean-time offset) prints the same on both sides.
+      if (before !== from) return `${before}→${from} · ${place}`
+    }
+    return `${formatUtcOffset(getTimezoneOffsetMinutes(zone, at))} · ${place}`
+  } catch {
+    return zone
+  }
+}
+
+/**
+ * Admin-facing line that puts a shift's own timezone next to the zone that actually governs
+ * the employee's day (as returned by the effective calendar — never re-derived here).
+ * - context null: the day's zone could not be read; say so instead of guessing.
+ * - same zone: one merged label.
+ * - different: 「班次设置：…；当天考勤：…，来自…」.
+ */
+export function attendanceShiftVsDayTimezoneLabel(
+  shiftTimezone: string | null | undefined,
+  context: AttendanceDayTimeContext | null,
+  isZh: boolean,
+  workDate?: string | null,
+): string {
+  const date = context?.targetWorkDate ?? workDate ?? null
+  const shiftZone = String(shiftTimezone ?? '').trim()
+  // Empty zone or an unresolved shift: say unknown rather than invent one.
+  const shiftLabel = shiftZone ? zoneLabelAt(shiftZone, date, isZh) : (isZh ? '未知' : 'unknown')
+  if (!context) {
+    return isZh
+      ? `班次设置：${shiftLabel}；当天考勤：无法读取当天考勤时区`
+      : `Shift setting: ${shiftLabel}; attendance that day: attendance timezone unavailable`
+  }
+  const source = attendanceTimezoneSourcePhrase(context.timezoneSource, context.mode, isZh)
+  const sourceSuffix = source ? (isZh ? `，${source}` : `, ${source}`) : ''
+  const dayLabel = zoneLabelAt(context.effectiveTimezone, date, isZh)
+  if (sameAttendanceTimezone(shiftZone, context.effectiveTimezone)) {
+    return isZh
+      ? `班次设置与当天考勤时区一致：${dayLabel}${sourceSuffix}`
+      : `Shift setting and attendance that day use the same timezone: ${dayLabel}${sourceSuffix}`
+  }
+  return isZh
+    ? `班次设置：${shiftLabel}；当天考勤：${dayLabel}${sourceSuffix}`
+    : `Shift setting: ${shiftLabel}; attendance that day: ${dayLabel}${sourceSuffix}`
 }

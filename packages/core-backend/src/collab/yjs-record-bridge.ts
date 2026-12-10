@@ -1,3 +1,4 @@
+import { getYjsRecordOwner, matchesYjsNotice, lockYjsRecordSql, YjsRecordRetiredError, type YjsRecordIncarnation } from './yjs-record-incarnation'
 /**
  * Yjs → RecordWriteService bridge.
  *
@@ -20,8 +21,9 @@
  */
 
 import * as Y from 'yjs'
-import type { YjsSyncService } from './yjs-sync-service'
-import type { RecordWriteService, RecordPatchInput, FieldMutationGuard } from '../multitable/record-write-service'
+import type { YjsTransactionQuery } from './yjs-document-store'
+import { YJS_SERVER_MERGE_ORIGIN, type YjsSyncService, type YjsWriteMark } from './yjs-sync-service'
+import type { RecordWriteService, RecordPatchInput, FieldMutationGuard, RecordVersionMismatchFacts } from '../multitable/record-write-service'
 
 export interface YjsRecordBridgeConfig {
   /** Minimum delay (ms) between flushes to RecordWriteService. */
@@ -46,7 +48,7 @@ export type ActorResolver = (socketId: string) => string | undefined
  * HTTP response to answer on, so this is the one place a refusal can be turned into something the editors are
  * told. Optional: with no handler the bridge counts and logs the failure, exactly as before.
  */
-export type YjsBridgeRefusalHandler = (recordId: string, error: unknown) => void | Promise<void>
+export type YjsBridgeRefusalHandler = (recordId: string, error: unknown, owner?: YjsRecordIncarnation) => void | Promise<void>
 
 /** What one connection contributed to a pending write: who it was bound to and which fields it changed. */
 export interface YjsContribution {
@@ -93,7 +95,50 @@ export class YjsContributionUndecidedError extends YjsContributionRefusedError {
   }
 }
 
+/**
+ * The write-input builder found that the record does not exist any more. Thrown by the builder; it
+ * is a different answer from a read that failed (whatever that read threw) and from "there is
+ * nothing to write" (null). The first two end the document; the third ends only the write.
+ */
+export class YjsRecordGoneError extends Error {
+  constructor(message = 'The record does not exist any more') {
+    super(message)
+    this.name = 'YjsRecordGoneError'
+  }
+}
+
+/**
+ * The record write returned without an error and without the record among what it updated. Why is
+ * not known, so the write counts as not made: its content is in the document and not in the record.
+ */
+export class YjsWriteNotAppliedError extends Error {
+  constructor(message = 'The record write did not update the record') {
+    super(message)
+    this.name = 'YjsWriteNotAppliedError'
+  }
+}
+
+/**
+ * A record write of the bridge committed over a record that somebody else had written, and the
+ * values that write left could not be taken into the document afterwards: a change of one of
+ * those fields arrived while the write ran. The document ends; the record holds both writes.
+ */
+export class YjsCatchUpConflictError extends Error {
+  constructor(message = 'The document could not take in what advanced its record') {
+    super(message)
+    this.name = 'YjsCatchUpConflictError'
+  }
+}
+
+/** What lets a document catch up with a record that somebody else has written. */
+export interface YjsBridgeCatchUp {
+  judge(recordId: string, doc: Y.Doc, range: RecordVersionMismatchFacts): { kind: 'merge' } | { kind: 'refuse' }
+  apply(recordId: string, doc: Y.Doc, range: RecordVersionMismatchFacts, version?: number): 'merged' | 'refused' | 'gone'
+}
+
 interface PendingWrite {
+  cancelled?: boolean
+  owner?: YjsRecordIncarnation
   fields: Record<string, unknown>
   actorIds: Set<string>
   /** Keyed by origin connection ('' for an unattributable change). */
@@ -120,6 +165,21 @@ export const DEFAULT_RECHECK_TIMEOUT_MS = 30_000
  * having been answered. Past it the write is ended like a refused one.
  */
 export const DEFAULT_DEFER_MAX_MS = 30_000
+
+/** Origins of document changes the bridge does not turn into a record write. */
+const SKIPPED_ORIGINS: ReadonlySet<unknown> = new Set(['rest', 'persistence', YJS_SERVER_MERGE_ORIGIN])
+
+/** The changes of one record, each carrying the version the write expects the record to have. */
+function withExpectedVersion(
+  changesByRecord: RecordPatchInput['changesByRecord'],
+  recordId: string,
+  expectedVersion: number,
+): RecordPatchInput['changesByRecord'] {
+  const next = new Map(changesByRecord)
+  const own = next.get(recordId)
+  if (own) next.set(recordId, own.map((change) => ({ ...change, expectedVersion })))
+  return next
+}
 
 /**
  * Bridges Y.Doc field changes → RecordWriteService.patchRecords().
@@ -155,8 +215,10 @@ export class YjsRecordBridge {
   private flushing = new Map<string, PendingWrite>()
   /** Records whose waiting write is to be taken out as soon as the running one is done. */
   private wantFlush = new Set<string>()
-  /** Advanced by `cancelPending`: a write taken out before the cancellation is void afterwards. */
-  private cancelEpochs = new Map<string, number>()
+  /** Records whose record write is with the write service right now. */
+  private writing = new Set<string>()
+  /** Every write that was taken out and has not ended, from its re-check to its last step. */
+  private takenOut = new Set<Promise<void>>()
   private destroyed = false
 
   private mergeWindowMs: number
@@ -169,6 +231,7 @@ export class YjsRecordBridge {
 
   private actorResolver: ActorResolver
   private refusalHandler: YjsBridgeRefusalHandler | null = null
+  private catchUp: YjsBridgeCatchUp | null = null
   private contributionChecker: YjsContributionChecker | null = null
 
   constructor(
@@ -197,6 +260,14 @@ export class YjsRecordBridge {
   }
 
   /** Attach (or detach, with null) the handler told about refused flushes. */
+  /**
+   * Attaches what lets a record write of the bridge go on over a record that somebody else has
+   * written, when the document can take in what they wrote. Without it such a write is given up.
+   */
+  setCatchUp(catchUp: YjsBridgeCatchUp | null): void {
+    this.catchUp = catchUp
+  }
+
   setRefusalHandler(handler: YjsBridgeRefusalHandler | null): void {
     this.refusalHandler = handler
   }
@@ -218,11 +289,19 @@ export class YjsRecordBridge {
       this.observedDocs.delete(recordId)
     }
 
+    const owner = getYjsRecordOwner(doc)
+    const previousOwner = existing && getYjsRecordOwner(existing.doc)
+    if (existing && (previousOwner?.incarnation !== owner?.incarnation ||
+        previousOwner?.epoch !== owner?.epoch || previousOwner?.claim !== owner?.claim)) {
+      this.cancelPending([recordId])
+    }
     const fields = doc.getMap('fields')
 
     const handler = (events: Y.YEvent<any>[], transaction: Y.Transaction) => {
-      // Skip changes from REST bridge or persistence to avoid loops
-      if (transaction.origin === 'rest' || transaction.origin === 'persistence') return
+      // Skip changes from REST bridge or persistence to avoid loops, and what the server itself
+      // took into the document from the record: that is already in the record, it is nobody's
+      // edit, and writing it back would be a record write in nobody's name.
+      if (SKIPPED_ORIGINS.has(transaction.origin)) return
 
       // Resolve the real userId from the socket.id that originated this transaction
       const originSocketId = typeof transaction.origin === 'string' ? transaction.origin : undefined
@@ -260,7 +339,7 @@ export class YjsRecordBridge {
       }
 
       if (Object.keys(changedFields).length > 0) {
-        this.scheduleFlush(recordId, changedFields, actorId, originSocketId ?? null)
+        this.scheduleFlush(recordId, changedFields, actorId, originSocketId ?? null, owner)
       }
     }
 
@@ -306,6 +385,7 @@ export class YjsRecordBridge {
     changedFields: Record<string, unknown>,
     actorId: string,
     originId: string | null = null,
+    owner?: YjsRecordIncarnation,
   ): void {
     const existing = this.pendingWrites.get(recordId)
 
@@ -323,6 +403,7 @@ export class YjsRecordBridge {
     }
 
     const entry: PendingWrite = existing ?? {
+      owner,
       fields: { ...changedFields },
       actorIds: new Set([actorId]),
       contributions: new Map(),
@@ -360,8 +441,6 @@ export class YjsRecordBridge {
     this.pendingWrites.delete(recordId)
     this.wantFlush.delete(recordId)
     this.flushing.set(recordId, pending)
-    const epoch = this.cancelEpochs.get(recordId) ?? 0
-    const cancelled = (): boolean => (this.cancelEpochs.get(recordId) ?? 0) !== epoch
 
     const fields = { ...pending.fields }
     const actorIds = [...pending.actorIds]
@@ -373,14 +452,20 @@ export class YjsRecordBridge {
       fieldIds: [...contribution.fieldIds],
     }))
 
+    // What this write is confirmed up to later is fixed now, when it is taken out: the highest
+    // sequence number the store has answered for at this moment. Changes stored after it are part of
+    // a later write.
+    const mark: YjsWriteMark | null = typeof this.syncService?.writeMark === 'function' ? this.syncService.writeMark(recordId) : null
+
     const startedAt = Date.now()
     const left = pending.undecidedSince === null ? this.deferMaxMs : pending.undecidedSince + this.deferMaxMs - startedAt
 
-    // Fire and forget — errors logged, not thrown
-    this.recheckWithinTime(recordId, contributions, Math.max(0, Math.min(this.recheckTimeoutMs, left)))
+    // Fire and forget — errors logged, not thrown. It is remembered until it has ended, so that an
+    // orderly stop can wait for it.
+    const taken: Promise<void> = this.recheckWithinTime(recordId, contributions, Math.max(0, Math.min(this.recheckTimeoutMs, left)))
       .then((outcome) => {
         // The document was invalidated while the re-check ran: its pending writes are void.
-        if (cancelled()) return false
+        if (pending.cancelled) return false
         if (outcome === 'defer') {
           if (pending.undecidedSince === null) pending.undecidedSince = startedAt
           if (Date.now() - pending.undecidedSince >= this.deferMaxMs) {
@@ -394,22 +479,45 @@ export class YjsRecordBridge {
           this.deferPending(recordId, pending)
           return false
         }
-        return this.executePatch(recordId, fields, primaryActorId, actorIds, contributions)
+        return this.executePatch(recordId, fields, primaryActorId, actorIds, contributions, mark, pending.owner)
       })
-      .then((applied) => {
-        if (applied) this._flushSuccessCount++
+      .then((written) => {
+        if (written === false) return
+        this._flushSuccessCount++
+        // The write went on over a record somebody else had written: what they wrote is taken into
+        // the document now, judged once more on what has arrived meanwhile. This write and theirs
+        // touched different fields, so the record holds both. When the document cannot take it in
+        // any more, it ends: the record is as both writes left it, and the editors open it again.
+        if (mark && written.caughtUpWith && this.catchUp) {
+          if (this.catchUp.apply(recordId, mark.doc, written.caughtUpWith) === 'refused') {
+            this.tellRefusal(recordId, new YjsCatchUpConflictError(), pending.owner)
+            return
+          }
+        }
+        // The record write has committed. The confirmation is a store call of its own, made now and
+        // not waited for here: the next write of this record is not held up by it. A document that
+        // was ended or replaced since the write was taken out is not confirmed: the service compares
+        // the document of the mark with the one it holds.
+        if (mark && written.version !== null) {
+          void this.syncService.recordWritten(recordId, mark, written.version)
+        }
       })
       .catch((err) => {
         this._flushFailureCount++
         console.error(`[yjs-bridge] Failed to flush patch for record ${recordId}:`, err)
-        this.tellRefusal(recordId, err)
+        // A write that was cancelled while it ran belonged to a document that has been ended since.
+        // Its failure ends nothing more: the record may have a new document by now.
+        if (pending.cancelled) return
+        this.tellRefusal(recordId, err, pending.owner)
       })
       .finally(() => {
         // Whatever the outcome — written, refused, put back, void, nothing to write — the record
         // is free again and the write that waited behind this one is taken out.
+        this.takenOut.delete(taken)
         if (this.flushing.get(recordId) === pending) this.flushing.delete(recordId)
         if (this.wantFlush.delete(recordId) && this.pendingWrites.has(recordId)) this.flushNow(recordId)
       })
+    this.takenOut.add(taken)
   }
 
   /**
@@ -453,6 +561,7 @@ export class YjsRecordBridge {
     const delay = Math.min(this.deferRetryMinMs * 2 ** Math.min(older.deferrals - 1, 16), this.deferRetryMaxMs)
     const newer = this.pendingWrites.get(recordId)
     if (newer) {
+      if (older.owner?.incarnation !== newer.owner?.incarnation) return
       // Whatever waits arrived after this write was taken out, because writes of a record are taken
       // out one at a time: field by field the waiting values are the later ones and win.
       clearTimeout(newer.timer)
@@ -486,12 +595,42 @@ export class YjsRecordBridge {
     return false
   }
 
+  /** True while a write of this record is waiting, put back, or being re-checked or persisted. */
+  hasPendingRecord(recordId: string): boolean {
+    return this.pendingWrites.has(recordId) || this.flushing.has(recordId)
+  }
+
+  /**
+   * What of this record waits to be written, is being written or was put back, at this moment:
+   * the fields, and everybody who contributed to them. Read by the judgment of whether the
+   * document can catch up with its record.
+   */
+  catchUpStateOf(recordId: string): { pendingFieldIds: Set<string>; contributorIds: string[] } {
+    const pendingFieldIds = new Set<string>()
+    const contributorIds = new Set<string>()
+    for (const pending of [this.pendingWrites.get(recordId), this.flushing.get(recordId)]) {
+      if (!pending) continue
+      for (const fieldId of Object.keys(pending.fields)) pendingFieldIds.add(fieldId)
+      for (const actorId of pending.actorIds) contributorIds.add(actorId)
+      for (const contribution of pending.contributions.values()) {
+        contributorIds.add(contribution.actorId)
+        for (const fieldId of contribution.fieldIds) pendingFieldIds.add(fieldId)
+      }
+    }
+    return { pendingFieldIds, contributorIds: [...contributorIds] }
+  }
+
+  /** True from the moment the record write of this record is handed to the write service until it returns. */
+  hasRunningWrite(recordId: string): boolean {
+    return this.writing.has(recordId)
+  }
+
   /** Never throws and never rejects: a handler that fails is logged, the flush outcome stands. */
-  private tellRefusal(recordId: string, error: unknown): void {
+  private tellRefusal(recordId: string, error: unknown, owner?: YjsRecordIncarnation): void {
     const handler = this.refusalHandler
     if (!handler) return
     Promise.resolve()
-      .then(() => handler(recordId, error))
+      .then(() => handler(recordId, error, owner))
       .catch((handlerError) => {
         console.error(`[yjs-bridge] Refusal handler failed for record ${recordId}:`, handlerError)
       })
@@ -528,16 +667,66 @@ export class YjsRecordBridge {
     primaryActorId: string,
     allActorIds: string[],
     contributions: YjsContribution[] = [],
-  ): Promise<boolean> {
+    mark: YjsWriteMark | null = null,
+    owner?: YjsRecordIncarnation,
+  ): Promise<false | { version: number | null; caughtUpWith: RecordVersionMismatchFacts | null }> {
     // The contribution records are handed to the builder only where they are re-checked: without a
     // contribution checker the builder is called exactly as before.
+    // The builder has three answers: an input; null, there is nothing to write; or it throws, because
+    // the record is gone (YjsRecordGoneError) or because it could not read what it needs. A throw is
+    // an unsuccessful write like any other and reaches the refusal handler.
     const input = this.contributionChecker
       ? await this.getWriteInput(recordId, fields, primaryActorId, allActorIds, contributions)
       : await this.getWriteInput(recordId, fields, primaryActorId, allActorIds)
-    if (!input) return false // record context not available (e.g., deleted)
+    if (!input) return false
 
-    const result = await this.recordWriteService.patchRecords(input)
-    return result.updated.length > 0
+    // The write is made from the document that was marked when it was taken out. Inside the write
+    // transaction, before any record row is locked, the service that holds the documents makes sure
+    // that document is still the current one of its record, and keeps it so until the transaction
+    // ends. A sync service that does not hold documents under a generation has nothing to check.
+    const sync = this.syncService
+    // When the write service finds the record at another version, under the row lock, it asks
+    // here whether the write may go on all the same. The answer is the judgment on what waits to
+    // be written and on the document at this moment; it reads memory only. A yes is remembered:
+    // what advanced the record is taken into the document once the write has committed.
+    const catchUp = this.catchUp
+    let caughtUpWith: RecordVersionMismatchFacts | null = null
+    const onVersionMismatch = catchUp && mark
+      ? (facts: RecordVersionMismatchFacts): 'merge' | 'refuse' => {
+          // Asked about another record than the one this write was made for: never a yes.
+          if (facts.recordId !== recordId) return 'refuse'
+          if (catchUp.judge(recordId, mark.doc, facts).kind !== 'merge') return 'refuse'
+          caughtUpWith = facts
+          return 'merge'
+        }
+      : undefined
+    if (owner && owner.recordId !== recordId) throw new YjsRecordRetiredError()
+    const held = owner || typeof sync?.holdForRecordWrite === 'function'
+      ? { ...input, documentWrite: { beforeRecordLocks: async (query: YjsTransactionQuery) => {
+          if (typeof sync?.holdForRecordWrite === 'function') await sync.holdForRecordWrite(recordId, mark, query)
+          if (owner) {
+            const current = await query(lockYjsRecordSql, [recordId, owner.incarnation])
+            if (!current.rows.length) throw new YjsRecordRetiredError()
+          }
+        }, ...(onVersionMismatch ? { onVersionMismatch } : {}) } }
+      : input
+
+    this.writing.add(recordId)
+    let result
+    try {
+      // The write says which version of the record its document stands on. It is taken now, in the
+      // same stretch in which the write is marked as running, so that nothing moves it in between.
+      // A record that somebody else has written since is then not overwritten: the write service
+      // finds another version under the row lock and gives the write up.
+      const expected = typeof sync?.versionForRecordWrite === 'function' ? sync.versionForRecordWrite(recordId, mark) : null
+      const guarded = expected === null ? held : { ...held, changesByRecord: withExpectedVersion(held.changesByRecord, recordId, expected) }
+      result = await this.recordWriteService.patchRecords(guarded)
+    } finally {
+      this.writing.delete(recordId)
+    }
+    if (result.updated.length === 0) throw new YjsWriteNotAppliedError()
+    const own = (result.updated as unknown[]).find((one) => typeof one === 'object' && one !== null && (one as { recordId?: unknown }).recordId === recordId) as { version?: unknown } | undefined
+    return { version: typeof own?.version === 'number' ? own.version : null, caughtUpWith }
   }
 
   /**
@@ -548,15 +737,32 @@ export class YjsRecordBridge {
    * invalidation and re-materialize the stale Yjs-cached values on top
    * of the just-committed REST write.
    */
-  cancelPending(recordIds: string[]): void {
+  cancelPending(recordIds: string[], owners?: YjsRecordIncarnation[]): void {
+    const matches = (write: PendingWrite) => !owners || owners.some(target =>
+      matchesYjsNotice(target, write.owner))
     for (const recordId of recordIds) {
-      // A write of this record whose re-check is running right now is void as well.
-      this.cancelEpochs.set(recordId, (this.cancelEpochs.get(recordId) ?? 0) + 1)
-      this.wantFlush.delete(recordId)
+      const flushing = this.flushing.get(recordId)
+      if (flushing && matches(flushing)) flushing.cancelled = true
       const pending = this.pendingWrites.get(recordId)
-      if (!pending) continue
+      if (!pending || !matches(pending)) continue
+      this.wantFlush.delete(recordId)
       clearTimeout(pending.timer)
       this.pendingWrites.delete(recordId)
+    }
+  }
+
+  /**
+   * For an orderly stop, when no further change comes in: every waiting write is taken out now,
+   * without waiting for its merge window, and every write that runs is waited for, round after
+   * round, until nothing more can be taken out. A write that was put back because its re-check was
+   * not answered is not due yet and stays waiting: its record is then not quiet and is not given
+   * up. Never rejects.
+   */
+  async drain(): Promise<void> {
+    for (;;) {
+      for (const recordId of [...this.pendingWrites.keys()]) this.flushNow(recordId)
+      if (this.takenOut.size === 0) return
+      await Promise.allSettled([...this.takenOut])
     }
   }
 

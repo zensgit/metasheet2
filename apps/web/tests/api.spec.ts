@@ -246,6 +246,75 @@ describe('apiFetch', () => {
     expect(authHeaders().Authorization).toBeUndefined()
   })
 
+  describe('reauthentication on the current page', () => {
+    const originalLocation = window.location
+    const cardPath = '/api/approval-card-deliveries/synthetic-card'
+    const decisionPage = '/m/approval-decision'
+    const replace = vi.fn()
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: { ...originalLocation, pathname: decisionPage, href: decisionPage, replace },
+      })
+      store.auth_token = 'employee-session'
+      store.user_permissions = '["approvals:act"]'
+    })
+
+    afterEach(() => {
+      vi.runOnlyPendingTimers()
+      vi.useRealTimers()
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+    })
+
+    it('clears the expired session and its stored user state without leaving the page', async () => {
+      store.jwt = store.auth_token
+      store.tenantId = 'synthetic-org'
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 401 })))
+
+      const response = await apiFetch(cardPath, { reauthenticateInPlace: true })
+
+      expect(response.status).toBe(401)
+      expect(store.auth_token).toBeUndefined()
+      expect(store.jwt).toBeUndefined()
+      expect(store.tenantId).toBeUndefined()
+      expect(store.user_permissions).toBeUndefined()
+      expect(replace).not.toHaveBeenCalled()
+      expect(window.location.href).toBe(decisionPage)
+    })
+
+    it('retains the active session and follows the forced password change route', async () => {
+      const response = new Response(JSON.stringify({ error: { code: 'PASSWORD_CHANGE_REQUIRED' } }), { status: 403 })
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+
+      expect(await apiFetch(cardPath, { reauthenticateInPlace: true })).toBe(response)
+
+      expect(replace).toHaveBeenCalledWith('/force-password-change')
+      expect(store.auth_token).toBe('employee-session')
+      expect(store.user_permissions).toBe('["approvals:act"]')
+    })
+
+    it('preserves a newer session when the previous request later returns 401', async () => {
+      let finishRequest!: (response: Response) => void
+      const pending = new Promise<Response>((resolve) => { finishRequest = resolve })
+      const fetchMock = vi.fn().mockReturnValue(pending)
+      vi.stubGlobal('fetch', fetchMock)
+      const request = apiFetch(cardPath, { reauthenticateInPlace: true })
+      expect(fetchMock.mock.calls[0][1].headers.get('Authorization')).toBe('Bearer employee-session')
+
+      store.auth_token = 'replacement-session'
+      store.user_permissions = '["approvals:read"]'
+      finishRequest(new Response(null, { status: 401 }))
+
+      expect((await request).status).toBe(401)
+      expect(store.auth_token).toBe('replacement-session')
+      expect(store.user_permissions).toBe('["approvals:read"]')
+      expect(replace).not.toHaveBeenCalled()
+      expect(window.location.href).toBe(decisionPage)
+    })
+  })
+
   // ---------------------------------------------------------------------------
   // F4-B: transport-failure copy + idempotent-read retry (apps/web/src/utils/api.ts
   // fetchWithTransportCopy). The upgrade window takes the backend offline for ~2.5

@@ -33,7 +33,8 @@ function assertContext(tx: AuthorizationInputTx, context: PlatformRoleAssignCont
     || !Object.isFrozen(context.plan.admissionUserIds) || !Object.isFrozen(context.plan.witness)
     || !Object.isFrozen(context.plan.witness?.userIds) || !Object.isFrozen(context.plan.witness?.admissionUserIds)
     || context.plan.roleIds?.length !== 1 || context.plan.roleIds[0] !== context.roleId
-    || !matches(context.plan.userIds) || !matches(context.plan.admissionUserIds)
+    || context.plan.userIds?.length !== 1 || context.plan.userIds[0] !== context.userId
+    || context.plan.admissionUserIds?.length !== 1 || context.plan.admissionUserIds[0] !== context.userId
     || !matches(context.plan.witness?.userIds) || !matches(context.plan.witness?.admissionUserIds)
     || tx.roleRows.size !== 1 || !tx.roleRows.has(context.roleId)
     || subjects.some(id => !tx.witnessed.admissionUserIds.has(id))) invalidContext()
@@ -56,11 +57,14 @@ async function stabilizeMembership(tx: AuthorizationInputTx, context: PlatformRo
 export async function assignPlatformUserRoleCommand(input: PlatformRoleAssignInput): Promise<RoleAssignmentResult> {
   const { actorId, userId, roleId, expectedUpdatedAt } = input
   const subjects = Object.freeze([...new Set([actorId, userId])].sort())
+  // The user whose membership is written is the target of the plan; the operator is named only as a
+  // witness: it is read as the basis of the decision. An operator acting on itself is a target.
+  const targets = Object.freeze([userId])
   const plan: AuthorizationInputPlan = Object.freeze({
     intent: 'GRANT_ROLE',
     roleIds: Object.freeze([roleId]),
-    userIds: subjects,
-    admissionUserIds: subjects,
+    userIds: targets,
+    admissionUserIds: targets,
     witness: Object.freeze({ userIds: subjects, admissionUserIds: subjects }),
   })
   const context = Object.freeze({ actorId, userId, roleId, expectedUpdatedAt, action: 'platform-role-assign' as const, plan })
@@ -80,6 +84,8 @@ export async function assignPlatformUserRoleCommand(input: PlatformRoleAssignInp
     if (tx.roleRows.get(context.roleId) !== 'held'
       || !tx.locked.has(context.actorId) || !tx.locked.has(context.userId)
       || !tx.witnessed.userIds.has(context.actorId) || !tx.witnessed.userIds.has(context.userId)) invalidContext()
+    // A written user must be a target of the plan: a user named only as a witness is never written.
+    tx.requireWriteTargets([context.userId])
     const assigned = await assignUserRoles({
       userIds: [context.userId],
       roleId: context.roleId,

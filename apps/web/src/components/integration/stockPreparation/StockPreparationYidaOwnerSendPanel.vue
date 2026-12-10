@@ -56,7 +56,7 @@
       <dl data-testid="sp-yida-owner-target">
         <dt>目标引用</dt><dd>{{ preview.target.targetRef }}</dd>
         <dt>确认依据</dt><dd>{{ preview.target.reviewRef }}</dd>
-        <dt>组织</dt><dd>{{ preview.target.organizationId }}</dd>
+        <dt>组织</dt><dd>{{ preview.target.organizationId ?? '未提供' }}</dd>
         <dt>appType</dt><dd>{{ preview.target.appType }}</dd>
         <dt>formUuid</dt><dd>{{ preview.target.formUuid }}</dd>
       </dl>

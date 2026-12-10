@@ -17,6 +17,7 @@
 
 import type { Request, Response, Router } from 'express'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { answeringUserAccessDeclaration } from '../helpers/user-access-declaration'
 import { mintAuthorizationInputBrand } from '../../src/rbac/authorization-input-brand'
 
 const pgMocks = vi.hoisted(() => ({
@@ -254,7 +255,22 @@ function scriptRoleDeleteTransaction(options: {
     if (/^DELETE FROM user_roles/.test(sql)) return { rows: options.members.map((user_id) => ({ user_id })), rowCount: options.members.length }
     return { rows: [], rowCount: 0 }
   }
-  pgMocks.transaction.mockImplementationOnce(async (handler: (client: { query: typeof run }) => unknown) => handler({ query: run }))
+  // The delete is planned on the pool before its transaction: the same role and operator, read
+  // without being recorded and without the injected failure.
+  pgMocks.poolQuery.mockImplementation(async (rawSql: string) => {
+    const sql = String(rawSql).replace(/\s+/g, ' ').trim()
+    if (/^SELECT permission_code FROM role_permissions/.test(sql)) return { rows: options.codes.map((permission_code) => ({ permission_code })) }
+    if (/^SELECT user_id FROM user_roles WHERE role_id=/.test(sql)) return { rows: options.members.map((user_id) => ({ user_id })) }
+    // The authority of a protected role delete, read without a lock before the delete is planned.
+    if (/^SELECT activation_status, COALESCE\(is_active, TRUE\) AS is_active,/.test(sql)) {
+      return { rows: [{ activation_status: 'activated', is_active: true, deleted_at: null, purged_at: null }] }
+    }
+    if (sql === "SELECT role_id FROM user_roles WHERE user_id = $1 AND role_id = 'admin'") {
+      return { rows: options.liveRoleEditor ? [{ role_id: 'admin' }] : [] }
+    }
+    return { rows: [], rowCount: 0 }
+  })
+  pgMocks.transaction.mockImplementationOnce(async (handler: (client: { query: typeof run }) => unknown) => handler({ query: answeringUserAccessDeclaration(run) }))
   return seen
 }
 
@@ -286,22 +302,21 @@ describe('routes/roles.ts', () => {
     expect(res.body).toEqual({ ok: false, error: { code: 'ROLE_WRITE_FAILED', message: 'Role write failed' } })
   })
 
-  it('[recovery-census:roles:delete] DELETE /api/roles/:id: marker 40001 (FK cascade into role_permissions/user_roles) → 409', async () => {
-    // The delete now runs in ONE transaction (lock, classification, member snapshot, delete).
-    // An ORDINARY role's write set is the `roles` DELETE alone; where the cascading FK exists the
-    // marker surfaces from that statement.
-    const seen = scriptRoleDeleteTransaction({
-      codes: ['p:read'],
-      members: ['user-a'],
-      failOn: (sql) => (/^DELETE FROM roles WHERE id=/.test(sql) ? markerError() : null),
-    })
-    const res = mockResponse()
-    await invokeHandler(rolesRouter(), 'delete', '/api/roles/:id', {
-      params: { id: 'role-1' },
-    }, res)
-    expect(res.statusCode).toBe(409)
-    expect(res.body).toEqual(UNIFORM_409_BODY)
-    expect(seen.filter((sql) => /user_roles/.test(sql) && /^DELETE/.test(sql))).toEqual([])
+  it('[recovery-census:roles:delete] ordinary role cleanup: marker at either child write or parent DELETE → exact uniform retryable 409', async () => {
+    for (const table of ['user_roles', 'role_permissions', 'roles']) {
+      const seen = scriptRoleDeleteTransaction({
+        codes: ['p:read'],
+        members: ['user-a'],
+        failOn: (sql) => sql.startsWith(`DELETE FROM ${table} `) ? markerError() : null,
+      })
+      const res = mockResponse()
+      await invokeHandler(rolesRouter(), 'delete', '/api/roles/:id', {
+        params: { id: 'role-1' },
+      }, res)
+      expect(res.statusCode).toBe(409)
+      expect(res.body).toEqual(UNIFORM_409_BODY)
+      expect(seen.at(-1)).toMatch(new RegExp(`^DELETE FROM ${table} `))
+    }
     census.record('roles:delete')
   })
 
@@ -437,6 +452,7 @@ describe('routes/permissions.ts', () => {
       }
       const locked = new Map([['admin-1', actor], ['user-1', target]])
       const tx = { plan, world:'shared', query, locked, roleRows:new Map(), born:new Set(),
+        requireWriteTargets: (ids: readonly string[]) => { if (ids.some(id => !(plan.userIds ?? []).includes(id) || !(plan.admissionUserIds ?? []).includes(id))) throw new Error('not a write target') },
         witnessed:{ userIds:new Set(locked.keys()), admissionUserIds:new Set(locked.keys()) } }
       const handle = mintAuthorizationInputBrand(tx, [tx])
       try { return await work(tx) } finally { handle.close() }

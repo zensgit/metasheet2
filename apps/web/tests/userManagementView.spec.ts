@@ -7,6 +7,7 @@ import UserManagementView from '../src/views/UserManagementView.vue'
 import { useLocale } from '../src/composables/useLocale'
 import { describeCreateUserError } from '../src/utils/createUserValidationCopy'
 
+const userBatchUpdatePath = ['/api/admin', 'users/batch/update'].join('/')
 const apiFetchMock = vi.fn()
 const authState = vi.hoisted(() => ({ adminId: 'admin-actor' }))
 const AUTHORIZATION_PENDING_KEY = 'metasheet.adminAuthorizationOperation.pending.v1'
@@ -3162,6 +3163,29 @@ describe('UserManagementView', () => {
       expect(joinCalls).toEqual([])
     })
 
+    for (const [label, account] of [
+      ['different user', { id: 'acct-1', localUserId: 'user-2' }],
+      ['null user', { id: 'acct-1', localUserId: null }],
+      ['missing user', { id: 'acct-1' }],
+      ['blank account ID', { id: '  ', localUserId: 'user-1' }],
+    ] as const) {
+      it(`requires a receipt for the selected local member: ${label}`, async () => {
+        installJoin(ZERO_ORG_CLEAR, {
+          respond: () => createJsonResponse({ ok: true, data: { account } }),
+        })
+        await mountPage()
+        await waitForCondition(() => joinButton() !== null)
+        const loadsBefore = admissionLoads()
+
+        await confirmJoin()
+
+        expect(joinCalls).toEqual([{ method: 'POST', body: { localUserId: 'user-1' } }])
+        expect(container!.textContent).not.toContain('已加入默认组织')
+        expect(errorStatus()).toBe('本次回执无法确认加入结果；请以「刷新准入状态」后的组织归属为准。')
+        expect(admissionLoads()).toBe(loadsBefore)
+      })
+    }
+
     it('on confirm posts the user id, reloads the admission and shows the default chip', async () => {
       installJoin(ZERO_ORG_CLEAR)
       await mountPage()
@@ -3372,7 +3396,7 @@ describe('UserManagementView', () => {
       [
         'a 2xx without the created account',
         () => createJsonResponse({ ok: true, data: { message: SERVER_TEXT } }),
-        GENERIC_FAILURE,
+        '本次回执无法确认加入结果；请以「刷新准入状态」后的组织归属为准。',
       ],
       [
         'a network failure',
@@ -4720,11 +4744,12 @@ describe('UserManagementView', () => {
         isActive: true,
       }],
     })
-    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('更新完成') === true)
+    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('已更新 1 行、无变化 0 行、失败 0 行') === true)
     expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
     expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
     const status = container!.querySelector('.user-admin__status')?.textContent || ''
-    expect(status).toContain('更新完成：成功 1，失败 0')
+    expect(status).toContain('已更新 1 行、无变化 0 行、失败 0 行')
+    expect(status).not.toContain('更新完成')
     expect(status).not.toContain('批量操作完成')
     expect(userCheckbox('Delta').checked).toBe(true)
   })
@@ -4753,10 +4778,11 @@ describe('UserManagementView', () => {
       isActive: true,
     }])
     expect(items?.some((item) => item.roleId)).toBe(false)
-    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('更新完成') === true)
+    await waitForCondition(() => container!.querySelector('.user-admin__status')?.textContent?.includes('已更新 1 行、无变化 0 行、失败 0 行') === true)
     expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
     const departmentStatus = container!.querySelector('.user-admin__status')?.textContent || ''
-    expect(departmentStatus).toContain('更新完成')
+    expect(departmentStatus).toContain('已更新 1 行、无变化 0 行、失败 0 行')
+    expect(departmentStatus).not.toContain('更新完成')
     expect(departmentStatus).not.toContain('批量操作完成')
   })
 
@@ -5020,6 +5046,662 @@ describe('UserManagementView', () => {
     expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
     expect(pageStatus()).toContain('角色目录已变化，本次未写入。请刷新角色后再确认。')
     expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+  })
+
+  function departmentReimportCsv(): string {
+    return repeatedDepartmentCsv(1)
+  }
+
+  function repeatedDepartmentCsv(count: number, department = '新部门'): string {
+    const lines = ['userId,email,name,roleId,department,isActive,roleIds']
+    for (let index = 0; index < count; index += 1) {
+      lines.push(`user-2,bravo@example.com,Bravo,,${department},true,`)
+    }
+    return lines.join('\n')
+  }
+
+  function reimportResult(index: number, ok: boolean, code: string | null, userId = 'user-2'): Record<string, unknown> {
+    return { index, ok, code, userId, email: 'bravo@example.com', roleId: 'crm_admin' }
+  }
+
+  function reimportPayload(
+    phase: 'preview' | 'confirmed',
+    results: Array<Record<string, unknown>>,
+    counts?: { successCount?: number; failureCount?: number; dryRun?: boolean | null },
+  ): unknown {
+    const successCount = counts?.successCount ?? results.filter((row) => row.ok === true).length
+    const failureCount = counts?.failureCount ?? results.filter((row) => row.ok === false).length
+    const data: Record<string, unknown> = { successCount, failureCount, results }
+    if (counts?.dryRun !== null) data.dryRun = counts?.dryRun ?? phase === 'preview'
+    return { ok: true, data }
+  }
+
+  function installQueuedBatchUpdate(payloads: unknown[]): void {
+    const base = createApiImplementation(callLog)
+    let cursor = 0
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      if (pathname === userBatchUpdatePath) {
+        const payload = payloads[Math.min(cursor, Math.max(payloads.length - 1, 0))]
+        cursor += 1
+        return realJsonResponse(payload)
+      }
+      return base(input, init)
+    })
+  }
+
+  async function openReimportDialog(): Promise<void> {
+    if (!container!.querySelector('[data-testid="reimport-dialog"]')) {
+      findButtonByText(container!, '导入更新').click()
+      await flushUi()
+    }
+  }
+
+  async function previewDepartmentReimport(csv = departmentReimportCsv()): Promise<void> {
+    await openReimportDialog()
+    await uploadCsv('reimport-file', csv, 'department-update.csv')
+    const priorRequests = batchUpdateBodies().length
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => batchUpdateBodies().length === priorRequests + 1)
+    expect(batchUpdateBodies().at(-1)?.dryRun).toBe(true)
+    await flushUi()
+  }
+
+  function reimportReceiptText(): string {
+    return container!.querySelector('[data-testid="reimport-receipt"]')?.textContent || ''
+  }
+
+  it('does not invent a zero count for incomplete update previews or confirmations', async () => {
+    const results = [reimportResult(0, true, 'UNCHANGED')]
+    installQueuedBatchUpdate([
+      { ok: true, data: { dryRun: true, successCount: 1, results } },
+      { ok: true, data: { dryRun: false, failureCount: 0, results } },
+    ])
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(reimportReceiptText()).toBe('服务端未提供完整结果统计')
+    expect(reimportAction('确认更新').disabled).toBe(false)
+    reimportAction('确认更新').click()
+    await waitForCondition(() => container!.querySelector('[data-testid="reimport-dialog"]') === null)
+    expect(pageStatus()).toBe('服务端未提供完整结果统计')
+    expect(batchUpdateBodies().map((body) => body.dryRun)).toEqual([true, false])
+  })
+
+  it('reimport row receipt splits preview rows into pending, unchanged, and failed without counting persons', async () => {
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'DRY_RUN', 'user-2'),
+        reimportResult(1, true, 'UNCHANGED', 'user-2'),
+        reimportResult(2, false, 'NOT_FOUND', 'user-2'),
+      ]),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport(repeatedDepartmentCsv(3))
+    const previewBody = batchUpdateBodies().find((body) => body.dryRun === true)
+    expect(Object.keys(previewBody || {}).sort()).toEqual(['dryRun', 'items'])
+    expect(previewBody?.items).toHaveLength(3)
+    expect(reimportReceiptText()).toBe('待更新 1 行、无变化 1 行、失败 1 行')
+    expect(reimportReceiptText()).not.toContain('已更新')
+    const dialog = container!.querySelector('[data-testid="reimport-dialog"]')
+    const receipt = container!.querySelector('[data-testid="reimport-receipt"]')
+    expect(dialog?.contains(receipt ?? null)).toBe(true)
+    expect(receipt?.parentElement).toBe(dialog)
+    expect(container!.querySelectorAll('[data-testid="reimport-receipt"]')).toHaveLength(1)
+    expect(dialog?.textContent).not.toContain('成功 2')
+    expect(pageStatus()).toContain('已生成差异预览，确认后才会写入')
+    expect(pageStatus()).not.toContain('待更新')
+    expect(pageStatus()).not.toContain('批量操作完成')
+    expect(pageStatus()).not.toContain('批量邀请完成')
+    expect(container!.querySelector('[data-testid="batch-import-report"]')).toBeNull()
+  })
+
+  it('reimport row receipt counts a confirmed write per returned row and keeps the last-admin warning', async () => {
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'DRY_RUN', 'user-2'),
+        reimportResult(1, true, 'UNCHANGED', 'user-2'),
+        reimportResult(2, true, 'DRY_RUN', 'user-2'),
+      ]),
+      reimportPayload('confirmed', [
+        reimportResult(0, true, null, 'user-2'),
+        reimportResult(1, true, 'UNCHANGED', 'user-2'),
+        reimportResult(2, false, 'LAST_PLATFORM_ADMIN', 'user-2'),
+      ]),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport(repeatedDepartmentCsv(3))
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => pageStatus().includes('已更新 1 行、无变化 1 行、失败 1 行'))
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="reimport-receipt"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    expect(pageStatus()).toContain('已更新 1 行、无变化 1 行、失败 1 行')
+    expect(pageStatus()).toContain('不能取消最后一名平台管理员')
+    expect(pageStatus()).not.toContain('待更新')
+    expect(pageStatus()).not.toContain('批量操作完成')
+    expect(pageStatus()).not.toContain('成功 2')
+    expect(container!.querySelector('.user-admin__status')?.classList.contains('user-admin__status--error')).toBe(true)
+    const write = batchUpdateBodies().find((body) => body.dryRun === false)
+    expect(write?.items).toEqual([0, 1, 2].map(() => ({
+      userId: 'user-2',
+      email: 'bravo@example.com',
+      name: 'Bravo',
+      department: '新部门',
+      isActive: true,
+    })))
+  })
+
+  it('reimport row receipt refuses to classify incomplete or disagreeing details', async () => {
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, null),
+      ]),
+      reimportPayload('confirmed', [
+        { index: 0, ok: true, userId: 'user-2', email: 'bravo@example.com' },
+      ]),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(reimportReceiptText()).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(reimportReceiptText()).not.toContain('待更新')
+    expect(reimportReceiptText()).not.toContain('无变化')
+    expect(reimportReceiptText()).not.toContain('已更新')
+    const previewDialog = container!.querySelector('[data-testid="reimport-dialog"]')
+    expect(previewDialog?.contains(container!.querySelector('[data-testid="reimport-receipt"]'))).toBe(true)
+    expect(pageStatus()).toContain('已生成差异预览，确认后才会写入')
+    expect(pageStatus()).not.toContain('处理成功')
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => pageStatus().includes('更新完成：成功 1，失败 0'))
+    expect(pageStatus()).toContain('更新完成：成功 1，失败 0')
+    expect(pageStatus()).not.toContain('批量操作完成')
+    expect(pageStatus()).not.toContain('处理成功')
+    expect(reimportReceiptText()).toBe('')
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
+
+    app?.unmount()
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'UNCHANGED'),
+        reimportResult(1, true, 'UNCHANGED'),
+      ], { successCount: 1, failureCount: 0 }),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(reimportReceiptText()).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(reimportReceiptText()).not.toContain('无变化')
+
+    app?.unmount()
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'DRY_RUN'),
+      ], { dryRun: false }),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(reimportReceiptText()).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(container!.textContent).not.toContain('待更新')
+    expect(container!.textContent).not.toContain('已更新')
+
+    app?.unmount()
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'DRY_RUN'),
+      ]),
+    ])
+    await mountMembers()
+    await previewDepartmentReimport(repeatedDepartmentCsv(2))
+    expect(reimportReceiptText()).toBe('处理成功 1 行、失败 0 行；无完整逐行明细')
+    expect(reimportReceiptText()).not.toContain('待更新')
+    expect(pageStatus()).toContain('已生成差异预览，确认后才会写入')
+    expect(batchUpdateBodies().at(-1)?.items).toHaveLength(2)
+  })
+
+  it('reimport row receipt does not keep a stale invite or reimport result as the next operation', async () => {
+    await mountMembers()
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    ;(container!.querySelector('[data-testid="batch-import-tab"]') as HTMLButtonElement).click()
+    await flushUi()
+    await uploadCsv('batch-import-file', 'name,email,roleId,department\n林岚,lin-import@example.com,crm_admin,装配\n', 'create.csv')
+    findButtonByText(container!, '确认导入').click()
+    await waitForCondition(() => Boolean(container!.querySelector('[data-testid="batch-create-confirm"]')))
+    ;(container!.querySelector('[data-testid="batch-create-confirm"]') as HTMLButtonElement).click()
+    await waitForCondition(() => pageStatus().includes('批量邀请完成：成功 1，失败 0'))
+    const inviteReport = () => container!.querySelector('[data-testid="batch-import-report"]')?.textContent || ''
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+    expect(inviteReport()).not.toContain('待更新')
+    expect(inviteReport()).not.toContain('已更新')
+
+    await openReimportDialog()
+    const dialog = () => container!.querySelector('[data-testid="reimport-dialog"]')
+    expect(dialog()?.textContent).not.toContain('导入结果')
+    expect(dialog()?.textContent).not.toContain('成功 1，失败 0')
+    expect(container!.querySelector('[data-testid="reimport-receipt"]')).toBeNull()
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [
+        reimportResult(0, true, 'DRY_RUN', 'user-2'),
+        reimportResult(1, true, 'UNCHANGED', 'user-2'),
+      ]),
+      reimportPayload('confirmed', [
+        reimportResult(0, true, null, 'user-2'),
+        reimportResult(1, true, 'UNCHANGED', 'user-2'),
+      ]),
+    ])
+    await uploadCsv('reimport-file', repeatedDepartmentCsv(2), 'department-update.csv')
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => reimportReceiptText() === '待更新 1 行、无变化 1 行、失败 0 行')
+    expect(dialog()?.contains(container!.querySelector('[data-testid="reimport-receipt"]'))).toBe(true)
+    expect(pageStatus()).toContain('已生成差异预览，确认后才会写入')
+    expect(pageStatus()).not.toContain('待更新')
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+    expect(inviteReport()).not.toContain('待更新')
+    expect(inviteReport()).not.toContain('无变化')
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => pageStatus().includes('已更新 1 行、无变化 1 行、失败 0 行'))
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="reimport-receipt"]')).toBeNull()
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+    expect(inviteReport()).not.toContain('已更新')
+    expect(inviteReport()).not.toContain('无变化')
+    expect(pageStatus()).not.toContain('批量邀请完成')
+
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    ;(container!.querySelector('[data-testid="batch-import-tab"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+    expect(inviteReport()).not.toContain('bravo@example.com')
+    expect(inviteReport()).not.toContain('将更新')
+    expect(pageStatus()).not.toContain('已更新')
+    expect(pageStatus()).not.toContain('更新完成')
+
+    findButtonByText(container!, '导入更新').click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="reimport-receipt"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')?.textContent).not.toContain('已更新')
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')?.textContent).not.toContain('待更新')
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')?.textContent).not.toContain('将更新')
+    expect(pageStatus()).not.toContain('已更新')
+    expect(pageStatus()).not.toContain('更新完成')
+    expect(inviteReport()).toContain('导入结果：成功 1，失败 0')
+  })
+
+  it('keeps an export status when reopening reimport after a preview', async () => {
+    await mountMembers()
+    await previewDepartmentReimport()
+    reimportAction('取消').click()
+    await flushUi()
+    findButtonByText(container!, '导出以便修改').click()
+    await flushUi()
+    const exported = pageStatus()
+    expect(exported).toContain('已导出 4 名用户')
+    await openReimportDialog()
+    expect(pageStatus()).toBe(exported)
+  })
+
+  it.each(['cancel', 'replace'] as const)('reports an accepted reimport write after %s before its response', async (action) => {
+    let finish!: () => void
+    let reloads = 0
+    let writing = false
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === userBatchUpdatePath) {
+        const preview = JSON.parse(String(init?.body)).dryRun === true
+        if (!preview) {
+          writing = true
+          await new Promise<void>((resolve) => { finish = resolve })
+        }
+        return realJsonResponse(reimportPayload(preview ? 'preview' : 'confirmed', [
+          reimportResult(0, true, preview ? 'DRY_RUN' : null, 'user-2'),
+        ]))
+      }
+      if (writing && path === '/api/admin/users') reloads += 1
+      return base(input, init)
+    })
+    await mountMembers()
+    await previewDepartmentReimport()
+    reimportAction('确认更新').click()
+    await flushUi()
+    expect(writing).toBe(true)
+    expect(pageStatus()).toBe('正在提交确认更新…')
+    if (action === 'cancel') {
+      reimportAction('取消').click()
+      await flushUi()
+      await reopenReimportAndChoose('标记B')
+    } else {
+      await uploadCsv('reimport-file', markedReimportCsv('标记B'), 'next.csv')
+    }
+    finish()
+    await flushUi(20)
+    expect(reloads).toBe(1)
+    expect(pageStatus()).toContain('上一份文件的确认写入')
+    expect(pageStatus()).toContain('已更新 1 行')
+    expect(pageStatus()).not.toContain('确认后才会写入')
+    expect(reimportDialog().textContent).toContain('标记B')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).not.toContain('已更新')
+  })
+
+  it.each(['cancel', 'replace'] as const)('reports a failed earlier confirmed write after %s', async (action) => {
+    let fail!: () => void
+    let writing = false
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === userBatchUpdatePath) {
+        const preview = JSON.parse(String(init?.body)).dryRun === true
+        if (!preview) {
+          writing = true
+          await new Promise<void>((resolve) => { fail = resolve })
+          throw new Error('synthetic network failure')
+        }
+        return realJsonResponse(reimportPayload('preview', [reimportResult(0, true, 'DRY_RUN', 'user-2')]))
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    await previewDepartmentReimport()
+    reimportAction('确认更新').click()
+    await flushUi()
+    expect(writing).toBe(true)
+    expect(pageStatus()).toBe('正在提交确认更新…')
+    if (action === 'cancel') {
+      reimportAction('取消').click()
+      await flushUi()
+    } else {
+      await uploadCsv('reimport-file', markedReimportCsv('标记B'), 'next.csv')
+    }
+    fail()
+    await flushUi(20)
+    expect(pageStatus()).toBe('上一份文件的确认写入失败：synthetic network failure')
+    expect(container!.querySelector('.user-admin__status--error')).not.toBeNull()
+    if (action === 'cancel') {
+      expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeNull()
+      await openReimportDialog()
+      expect(pageStatus()).toContain('上一份文件的确认写入失败')
+    } else {
+      expect(reimportDialog().textContent).toContain('标记B')
+      expect(reimportAction('确认更新').disabled).toBe(true)
+    }
+    expect(reimportReceiptText()).not.toContain('synthetic network failure')
+  })
+
+  it('keeps a member status when a later reimport dismissal runs', async () => {
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(pageStatus()).toContain('已生成差异预览，确认后才会写入')
+    const bravoButton = Array.from(findUserRow(container!, 'Bravo').querySelectorAll('button'))
+      .find((candidate) => candidate.textContent?.includes('Bravo'))
+    if (!(bravoButton instanceof HTMLButtonElement)) throw new Error('Bravo detail button missing')
+    bravoButton.click()
+    await waitForCondition(() => container!.querySelector('input[placeholder="手机号，可留空"]') !== null)
+    const mobileInput = container!.querySelector('input[placeholder="手机号，可留空"]')
+    if (!(mobileInput instanceof HTMLInputElement)) throw new Error('Profile mobile input missing')
+    mobileInput.value = '13800138000'
+    mobileInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    findButtonByText(container!, '保存资料').click()
+    await waitForCondition(() => pageStatus().includes('用户资料已更新'))
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    ;(container!.querySelector('[data-testid="batch-import-tab"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(pageStatus()).toContain('用户资料已更新')
+    findButtonByText(container!, '导入更新').click()
+    await flushUi()
+    expect(pageStatus()).toContain('用户资料已更新')
+    expect(pageStatus()).not.toContain('已生成差异预览，确认后才会写入')
+  })
+
+  it('reimport row receipt leaves a non-reimport batch completion unchanged', async () => {
+    installQueuedBatchUpdate([
+      reimportPayload('confirmed', [reimportResult(0, true, null, 'user-1')]),
+    ])
+    await mountMembers()
+    await confirmDepartmentUpdate()
+    await waitForCondition(() => pageStatus().includes('批量操作完成：成功 1，失败 0'))
+    expect(pageStatus()).toContain('批量操作完成：成功 1，失败 0')
+    expect(pageStatus()).not.toContain('已更新')
+    expect(pageStatus()).not.toContain('导入更新失败')
+    expect(container!.querySelector('[data-testid="reimport-receipt"]')).toBeNull()
+    expect(container!.textContent).not.toContain('已更新')
+    expect(container!.textContent).not.toContain('待更新')
+    expect(container!.querySelector('[data-testid="batch-import-report"]')).toBeNull()
+  })
+
+  function markedReimportCsv(marker: string): string {
+    return [
+      'userId,email,name,roleId,department,isActive,roleIds',
+      `user-2,bravo@example.com,Bravo,,${marker},true,`,
+    ].join('\n')
+  }
+
+  function reimportDialog(): HTMLElement {
+    const dialog = container!.querySelector('[data-testid="reimport-dialog"]')
+    if (!(dialog instanceof HTMLElement)) throw new Error('reimport dialog missing')
+    return dialog
+  }
+
+  function reimportAction(label: string): HTMLButtonElement {
+    const button = Array.from(reimportDialog().querySelectorAll('button')).find((candidate) => candidate.textContent?.trim() === label)
+    if (!(button instanceof HTMLButtonElement)) throw new Error(`reimport button missing: ${label}`)
+    return button
+  }
+
+  function heldReimportFile(csv: string, fileName: string): { file: File; release: () => void } {
+    let resolveText: (value: string) => void = () => {}
+    const pending = new Promise<string>((resolve) => {
+      resolveText = resolve
+    })
+    const file = new File([csv], fileName, { type: 'text/csv' })
+    Object.defineProperty(file, 'text', { configurable: true, value: () => pending })
+    return { file, release: () => resolveText(csv) }
+  }
+
+  function chooseReimportFile(file: File): void {
+    const input = reimportDialog().querySelector<HTMLInputElement>('[data-testid="reimport-file"]')
+    if (!input) throw new Error('reimport file missing')
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+
+  it('shows a fixed message for an unreadable update file without enabling confirmation', async () => {
+    await mountMembers()
+    await openReimportDialog()
+    const failedFile = new File(['sample'], 'sample.csv', { type: 'text/csv' })
+    const marker = 'synthetic-file-reader-detail'
+    const read = vi.fn().mockRejectedValue(new Error(marker))
+    Object.defineProperty(failedFile, 'text', { value: read })
+    chooseReimportFile(failedFile)
+    await flushUi()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(pageStatus()).not.toContain(marker)
+    expect(pageStatus()).toBe('读取文件失败')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(batchUpdateBodies()).toHaveLength(0)
+  })
+
+  async function reopenReimportAndChoose(marker: string): Promise<void> {
+    findButtonByText(container!, '导入更新').click()
+    await flushUi()
+    await uploadCsv('reimport-file', markedReimportCsv(marker), `${marker}.csv`)
+  }
+
+  it('drops a reimport file read that finishes after cancel and another file', async () => {
+    await mountMembers()
+    await openReimportDialog()
+    const slow = heldReimportFile(markedReimportCsv('标记A'), 'a.csv')
+    chooseReimportFile(slow.file)
+    await flushUi()
+    reimportAction('取消').click()
+    await flushUi()
+    await reopenReimportAndChoose('标记B')
+    expect(reimportDialog().textContent).toContain('标记B')
+    expect(reimportDialog().textContent).not.toContain('标记A')
+    slow.release()
+    await flushUi(12)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    expect(reimportDialog().textContent).toContain('标记B')
+    expect(reimportDialog().textContent).not.toContain('标记A')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).toBe('')
+    expect(pageStatus()).not.toContain('待更新')
+    expect(pageStatus()).not.toContain('已更新')
+    expect(batchUpdateBodies()).toEqual([])
+  })
+
+  it('clears an accepted reimport before the next file is read and keeps a newer file when that read returns', async () => {
+    installQueuedBatchUpdate([
+      reimportPayload('preview', [reimportResult(0, true, 'DRY_RUN', 'user-2')]),
+    ])
+    await mountMembers()
+    await openReimportDialog()
+    await uploadCsv('reimport-file', markedReimportCsv('标记A'), 'a.csv')
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => reimportReceiptText() === '待更新 1 行、无变化 0 行、失败 0 行')
+    expect(reimportAction('确认更新').disabled).toBe(false)
+
+    const slowB = heldReimportFile(markedReimportCsv('标记B'), 'b.csv')
+    chooseReimportFile(slowB.file)
+    await flushUi()
+    expect(reimportDialog().textContent).not.toContain('标记A')
+    expect(reimportDialog().textContent).not.toContain('标记B')
+    expect(reimportReceiptText()).toBe('')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+
+    chooseReimportFile(new File([markedReimportCsv('标记C')], 'c.csv', { type: 'text/csv' }))
+    await waitForCondition(() => reimportDialog().textContent?.includes('标记C') === true)
+    const current = reimportDialog().textContent || ''
+    expect(current).not.toContain('标记B')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).toBe('')
+    slowB.release()
+    await flushUi(12)
+    const settled = reimportDialog().textContent || ''
+    expect(settled).toContain('标记C')
+    expect(settled).not.toContain('标记B')
+    expect(settled).not.toContain('标记A')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).toBe('')
+    expect(batchUpdateBodies().filter((body) => body.dryRun === true)).toHaveLength(1)
+    expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+  })
+
+  it('drops the reimport role preview when the next file is selected before its bytes return', async () => {
+    await mountMembers()
+    await openReimportRolePreview(roleUpdateCsv('finance_admin'), 'role-update.csv')
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeTruthy()
+    const slow = heldReimportFile(roleUpdateCsv('crm_admin'), 'role-next.csv')
+    chooseReimportFile(slow.file)
+    await flushUi()
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportDialog().textContent).not.toContain('finance_admin')
+    slow.release()
+    await flushUi(12)
+    expect(container!.querySelector('[data-testid="reimport-role-preview"]')).toBeNull()
+    expect(reimportDialog().textContent).toContain('crm_admin')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+  })
+
+  it('does not let a late reimport preview enable or relabel the next file', async () => {
+    const paused: Array<() => void> = []
+    const payloads = [
+      reimportPayload('preview', [reimportResult(0, true, 'DRY_RUN', 'user-2')]),
+      reimportPayload('preview', [reimportResult(0, true, 'UNCHANGED', 'user-2')]),
+    ]
+    const base = createApiImplementation(callLog)
+    let cursor = 0
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://localhost').pathname
+      if (pathname === userBatchUpdatePath) {
+        const payload = payloads[Math.min(cursor, payloads.length - 1)]
+        cursor += 1
+        await new Promise<void>((resolve) => { paused.push(resolve) })
+        return realJsonResponse(payload)
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    await openReimportDialog()
+    await uploadCsv('reimport-file', markedReimportCsv('标记A'), 'a.csv')
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => paused.length === 1)
+    reimportAction('取消').click()
+    await flushUi()
+    await reopenReimportAndChoose('标记B')
+    const statusBefore = pageStatus()
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).toBe('')
+    const releaseA = paused.shift()
+    if (!releaseA) throw new Error('preview A was not held')
+    releaseA()
+    await flushUi(12)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).toBe('')
+    expect(pageStatus()).toBe(statusBefore)
+    expect(reimportDialog().textContent).toContain('标记B')
+    expect(reimportDialog().textContent).not.toContain('标记A')
+    expect(batchUpdateBodies().some((body) => body.dryRun === false)).toBe(false)
+    expect(batchUpdateBodies()).toHaveLength(1)
+
+    findButtonByText(container!, '预览差异').click()
+    await waitForCondition(() => paused.length === 1)
+    const releaseB = paused.shift()
+    if (!releaseB) throw new Error('preview B was not held')
+    releaseB()
+    await waitForCondition(() => reimportReceiptText() === '待更新 0 行、无变化 1 行、失败 0 行')
+    expect(reimportAction('确认更新').disabled).toBe(false)
+    expect(reimportReceiptText()).not.toContain('待更新 1')
+    expect(batchUpdateBodies().filter((body) => body.dryRun === false)).toHaveLength(0)
+  })
+
+  it('does not close the next reimport when an earlier write finishes loading users', async () => {
+    const listGate: { release: (() => void) | null } = { release: null }
+    let holdList = false
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === userBatchUpdatePath) {
+        const body = JSON.parse(String(init?.body || '{}')) as { dryRun?: boolean }
+        const phase = body.dryRun === true ? 'preview' : 'confirmed'
+        const code = body.dryRun === true ? 'DRY_RUN' : null
+        return realJsonResponse(reimportPayload(phase, [reimportResult(0, true, code, 'user-2')]))
+      }
+      if (holdList && url.pathname === '/api/admin/users' && (init?.method || 'GET').toUpperCase() === 'GET') {
+        await new Promise<void>((resolve) => { listGate.release = resolve })
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    await previewDepartmentReimport()
+    expect(reimportAction('确认更新').disabled).toBe(false)
+    holdList = true
+    findButtonByText(container!, '确认更新').click()
+    await waitForCondition(() => listGate.release !== null)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    reimportAction('取消').click()
+    await flushUi()
+    await reopenReimportAndChoose('标记B')
+    const release = listGate.release
+    if (!release) throw new Error('user reload was not held')
+    listGate.release = null
+    release()
+    await flushUi(12)
+    expect(container!.querySelector('[data-testid="reimport-dialog"]')).toBeTruthy()
+    expect(reimportDialog().textContent).toContain('标记B')
+    expect(reimportAction('确认更新').disabled).toBe(true)
+    expect(reimportReceiptText()).not.toContain('已更新')
+    expect(pageStatus()).toContain('上一份文件的确认写入')
+    expect(pageStatus()).toContain('已更新')
+    expect(batchUpdateBodies().filter((body) => body.dryRun === false)).toHaveLength(1)
+    expect(batchUpdateBodies().filter((body) => body.dryRun === true)).toHaveLength(1)
   })
 
   it('cancels bulk plugin admission without posting and drops a stale selection or namespace', async () => {

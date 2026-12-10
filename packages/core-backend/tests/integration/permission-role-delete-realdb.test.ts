@@ -23,6 +23,7 @@ import { authService } from '../../src/auth/AuthService'
 import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { pool, query, transaction } from '../../src/db/pg'
 import { lockUsersForAccessGraphWrite } from '../../src/directory/access-graph-mutex'
+import { listUserPermissions } from '../../src/rbac/service'
 import { adminUsersRouter } from '../../src/routes/admin-users'
 import { rolesRouter } from '../../src/routes/roles'
 import { lockSharedAccessSubjects } from '../../src/admin/platform-actor-authority'
@@ -216,6 +217,59 @@ describe('permission role delete real database', () => {
     }
   })
 
+  it('removes an ordinary role and its access while preserving access from another role', async () => {
+    const deletedRole = `${namespace}_reader`
+    const deletedPermission = `${namespace}:read`
+    const retainedPermission = `${namespace}:list`
+    let seeded = false
+    try {
+      await transaction(async (client) => {
+        await client.query('INSERT INTO roles (id, name) VALUES ($1, $1)', [deletedRole])
+        await client.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [holderId, deletedRole])
+        await client.query(
+          'INSERT INTO permissions (code, name) VALUES ($1, $1), ($2, $2)',
+          [deletedPermission, retainedPermission],
+        )
+        await client.query(
+          'INSERT INTO role_permissions (role_id, permission_code) VALUES ($1, $2), ($3, $4)',
+          [deletedRole, deletedPermission, roleId, retainedPermission],
+        )
+        await client.query(
+          `INSERT INTO user_namespace_admissions (user_id, namespace, enabled, source)
+           VALUES ($1, $2, TRUE, 'platform_admin')`,
+          [holderId, namespace],
+        )
+      })
+      seeded = true
+      expect(await listUserPermissions(holderId)).toEqual(expect.arrayContaining([deletedPermission, retainedPermission]))
+
+      const response = await request(app).delete(`/api/roles/${deletedRole}`).auth(adminToken, { type: 'bearer' })
+
+      expect(response.status).toBe(200)
+      expect(response.body).toEqual({ ok: true, data: { id: deletedRole } })
+      expect(await count('SELECT count(*) AS n FROM roles WHERE id = $1', [deletedRole])).toBe(0)
+      expect(await count('SELECT count(*) AS n FROM user_roles WHERE role_id = $1', [deletedRole])).toBe(0)
+      expect(await count('SELECT count(*) AS n FROM role_permissions WHERE role_id = $1', [deletedRole])).toBe(0)
+      const permissions = await listUserPermissions(holderId)
+      expect(permissions).not.toContain(deletedPermission)
+      expect(permissions).toContain(retainedPermission)
+    } finally {
+      if (seeded) {
+        await transaction(async (client) => {
+          await client.query('DELETE FROM user_namespace_admissions WHERE user_id = $1 AND namespace = $2', [holderId, namespace])
+          await client.query('DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2', [holderId, deletedRole])
+          await client.query(
+            'DELETE FROM role_permissions WHERE (role_id, permission_code) IN (($1, $2), ($3, $4))',
+            [deletedRole, deletedPermission, roleId, retainedPermission],
+          )
+          await client.query('DELETE FROM audit_logs WHERE resource_type = $1 AND resource_id = $2', ['role', deletedRole])
+          await client.query('DELETE FROM roles WHERE id = $1', [deletedRole])
+          await client.query('DELETE FROM permissions WHERE code = ANY($1::text[])', [[deletedPermission, retainedPermission]])
+        })
+      }
+    }
+  })
+
   it('waits for a paused custom-namespace scope assign and leaves no audience row', async () => {
     if (!directory) throw new Error('directory fixture is absent')
     await installScopeInsertGate()
@@ -247,13 +301,14 @@ describe('permission role delete real database', () => {
           const { rows } = await query<{ pid: number }>(
             `SELECT pid FROM pg_stat_activity
               WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)) AND query = $2`,
-            [writerPid, 'SELECT id, name FROM roles WHERE id=$1 FOR UPDATE'],
+            [writerPid, 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)'],
           )
-          expect(rows, 'role DELETE must wait for the scope writer on the role row').toHaveLength(1)
+          expect(rows, 'role DELETE must wait for the scope writer on the key of the member both declare').toHaveLength(1)
           return rows[0]!.pid
         }, { timeout: 5000, interval: 25 })
 
-        // The role row is the first conflict. After assign commits, observe the same DELETE
+        // The key of the member is the first conflict: the delete declares it before it locks the
+        // role row, and the scope writer holds it. After assign commits, observe the same DELETE
         // transaction at the second lock, before allowing it to remove the audience.
         await gate.release()
         const admission = await admissionProbe

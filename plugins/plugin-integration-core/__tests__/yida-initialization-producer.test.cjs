@@ -93,6 +93,7 @@ test('closed input rejects forged scope, recovery extras and invalid material be
   const producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())
   const request = await input()
   for (const bad of [{ ...request, ownerId: 'forged' }, { ...request, material: { ...request.material, token: 'forged' } },
+    { ...request, attestation: { ...request.attestation, organizationId: null } },
     { ...request, material: { ...request.material, appKey: ' ' } }, { ...request, commandId: 'not-uuid' }]) {
     await assert.rejects(producer.initializeInTransaction(f.raw, bad), fixed('INPUT'))
   }
@@ -190,6 +191,7 @@ test('actual plugin initialization activation refusal remains fixed and owner ca
 })
 test('Y2 additional target: own slot, material and sealed locator; lister names app/form per slot; one target per form', async () => {
   const [{ createYidaInitializationBinding }] = await modules, f = fixture(), request = await input()
+  delete request.attestation.organizationId
   const producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())
   // No slot 1 yet: an additional target cannot exist before the initialized first target.
   const early = structuredClone(request); early.draft.config.target.formUuid = 'FORM-SYNTHETIC-Y2-EARLY'
@@ -209,6 +211,8 @@ test('Y2 additional target: own slot, material and sealed locator; lister names 
   assert.deepEqual(targets.map(row => row.slot), [1, 2]); assert.deepEqual(audits.map(row => row.slot), [1, 2])
   // Its own attestation and locator are sealed in its own envelope; nothing plain in the row.
   const envelope = JSON.parse(await f.security.decrypt(targets[1].evidence_encrypted))
+  assert.deepEqual(JSON.parse(await f.security.decrypt(targets[0].evidence_encrypted)).attestation, request.attestation)
+  assert.deepEqual(envelope.attestation, second.attestation)
   assert.equal(envelope.slot, 2); assert.equal(envelope.targetRef, made.targetRef)
   assert.equal(envelope.attestation.reviewRef, 'synthetic-review-second')
   assert.equal(envelope.locator.formUuid, 'FORM-SYNTHETIC-Y2-SECOND')

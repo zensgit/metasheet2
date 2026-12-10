@@ -166,6 +166,13 @@ const grantDbFiles = [
   'tests/integration/realtime-revalidation.db.test.ts',
   'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
   'tests/integration/api-token-issuance-fence.db.test.ts',
+  'tests/integration/security-events-schema.db.test.ts',
+  'tests/integration/security-events-directory.db.test.ts',
+  'tests/integration/yjs-control-migration.db.test.ts',
+  'tests/integration/yjs-heartbeat-migration.db.test.ts',
+  'tests/integration/yjs-document-store.db.test.ts',
+  'tests/integration/yjs-two-processes.db.test.ts',
+  'tests/integration/user-access-protocol.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
@@ -210,6 +217,16 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(sourceLockIndex + 1, 1), [approvalRoutingWiringContractStep],
         'Keep the approval routing CI-wiring contract immediately after the directory CI-wiring contracts')
     }
+    if (suite === 'approval-db') {
+      const anchor = actual.findIndex(step => step.id === 'approval-real-db-integration')
+      assert.ok(anchor > 0, 'Keep the connection disable barriers before the approval real-DB suite')
+      assert.deepEqual(actual.splice(anchor - 1, 1), [{
+        name: 'Verify directory connection disable barriers (synthetic real DB)',
+        if: "matrix.node-version == '20.x'",
+        env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' },
+        run: ': "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"\npnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts\n',
+      }])
+    }
     if (suite === 'permissions') assert.deepEqual(actual.splice(-1), [permissionStep])
     if (suite === 'runtime-db') {
       const laneIndex = actual.findIndex(step => step.id === 'external-system-delete-bind-lock-protocol-real-db')
@@ -241,12 +258,26 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(-1), [resultUpload(suite)])
     }
     for (const step of actual) {
+      if (suite === 'unit' && step.name === 'Run attendance work-date resolver W2 unit') {
+        const addition = '  tests/unit/attendance-overnight-preview.test.ts \\\n'
+        const predecessor = '  tests/unit/attendance-live-punch-work-date.test.ts \\\n'
+        assert.equal(step.run.split(addition).length - 1, 1, 'Overnight preview suite must run exactly once')
+        assert.ok(step.run.includes(predecessor + addition), 'Keep the overnight preview suite in the required work-date step')
+        step.run = step.run.replace(addition, '')
+      }
       if (suite === 'unit' && step.name === 'Run scripts/ops/__tests__ node:test suites') {
         // Batch-refresh step 5 PR-9 (register R-77 ⑧): the two scheduled-pull subtests for `review_pending` move the
         // EXACT ops subtest count 138 -> 140. Only that number changed; the frozen original command is otherwise
         // preserved byte-for-byte. 批次标识 BI-2 (register R-65): the two scheduled-pull install-skip subtests and the eight
-        // install-client subtests move it 140 -> 150. The P3 counts suite moves it 150 -> 151.
-        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=151\n'
+        // install-client subtests move it 140 -> 150. The P3 counts suite moves it 150 -> 151. The on-prem network
+        // self-check suite (#6868; 7 per shell runner x bash/pwsh-7/PowerShell-5.1 + 5 file-level pins) moves it 151 -> 177;
+        // its review fixes (request-id attribution, anonymous check 5 WARN, health redirect, [::1] self-test; 12 per
+        // shell runner + the same 5 pins) move it 177 -> 192. The #7087 review fixes (strict check 5:
+        // HTTP 200 / replaced X-Request-ID / padded body / rejected token; 16 per shell runner + 6 pins
+        // with the sign-off doc pin) move it 192 -> 205. Whole-envelope check 5 (top-level-only code and
+        // invalid JSON fail; 17 per shell runner + 6 pins) moves it 205 -> 208. Exact server 404 bytes (broken
+        // UTF-8 and a different message fail; 18 per shell runner + 6 pins) moves it 208 -> 211.
+        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=211\n'
         assert.equal(step.run.split(reviewed).length - 1, 1, 'The scripts/ops subtest count must be the reviewed exact count, once')
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }

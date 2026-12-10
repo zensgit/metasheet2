@@ -1433,5 +1433,5 @@ describe('in-memory guard mutation probes (no repository writes)', () => {
       killed.push(probe.name)
     }
     console.log(`YIDA_OWNER_RUNTIME_MUTATIONS killed=${killed.length}/${probes.length} ${killed.join(', ')}`)
-  })
+  }, 120_000) // One coverage run compiles and checks all 81 probes sequentially.
 })

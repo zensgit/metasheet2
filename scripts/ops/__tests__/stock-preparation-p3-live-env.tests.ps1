@@ -215,11 +215,11 @@ Show 'case 9 (bad key)' $o9
 Check 'case9' $o9 @('LIVEENV_RESULT keys=0 status=incomplete reason=bad_key') @()
 $o10 = Run $script $r2 $homeAlive @()
 Show 'case 10 (default key list)' $o10
-Check 'case10' $o10 @('LIVEENV_RESULT keys=39 status=complete') @()
+Check 'case10' $o10 @('LIVEENV_RESULT keys=40 status=complete') @()
 $keyLines10 = @($o10 | Where-Object { $_ -like 'LIVEENV key=*' })
-if ($keyLines10.Count -eq 39) { $pass++ } else { $fail++; ('  FAIL case10: key lines=' + $keyLines10.Count) }
+if ($keyLines10.Count -eq 40) { $pass++ } else { $fail++; ('  FAIL case10: key lines=' + $keyLines10.Count) }
 $gl = @($o10 | Where-Object { $_ -like 'LIVEENV_GATE *' })
-if ($gl.Count -eq 1 -and $gl[0] -match '^LIVEENV_GATE on=(\d+) review=(\d+) unknown=(\d+) off=(\d+) record=(\d+)$' -and ([int]$matches[1] + [int]$matches[2] + [int]$matches[3] + [int]$matches[4]) -eq 32 -and [int]$matches[5] -eq 7) { $pass++ } else { $fail++; '  FAIL case10: gate sum' }
+if ($gl.Count -eq 1 -and $gl[0] -match '^LIVEENV_GATE on=(\d+) review=(\d+) unknown=(\d+) off=(\d+) record=(\d+)$' -and ([int]$matches[1] + [int]$matches[2] + [int]$matches[3] + [int]$matches[4]) -eq 33 -and [int]$matches[5] -eq 7) { $pass++ } else { $fail++; '  FAIL case10: gate sum' }
 foreach ($nk in @('INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED kind=boolean', 'INTEGRATION_YIDA_RECONCILE_READ_ENABLED kind=boolean', 'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED kind=boolean',
     'INTEGRATION_AUTOMATION_RUN_APPLY_ENABLED kind=boolean', 'INTEGRATION_AUTOMATION_RUN_PIPELINE_WRITE_ENABLED kind=boolean', 'DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED kind=boolean',
     'INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS kind=list', 'INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS kind=list')) {
@@ -480,11 +480,13 @@ if (-not (Invoked $r22['22b'])) { $pass++ } else { $fail++; '  FAIL case22n: pm2
 $activationKey = 'DELEGATED_SCOPE_ACTIVATION_ENABLED'
 $maxAgeKey = 'EXTERNAL_LOGIN_STRICT_SESSION_MAX_AGE_SECONDS'
 $revocationKey = 'DIRECTORY_DEPROVISION_REVOKE_CREDENTIALS_ENABLED'
+$formFieldsKey = 'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED'
 $keys23 = @('-Keys', ($activationKey, $maxAgeKey, $revocationKey -join ','))
 Check 'case10-new-defaults' $o10 @(
   (L $activationKey 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'off'),
   (L $maxAgeKey 'absent' 'absent' 'absent' 'none' 'none' 'numeric' 'numeric-stops' 'off'),
   (L $revocationKey 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'off'),
+  (L $formFieldsKey 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'off'),
   (L 'INTEGRATION_YIDA_SHEET_SOURCE_ENABLED' 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'off')
 ) @()
 foreach ($numeric in @(
@@ -512,17 +514,25 @@ Check 'case24-sheet-source-after-file-removal' $o24 @(
   'LIVEENV_GATE on=1 review=0 unknown=0 off=0 record=0'
 ) @()
 
+$formFieldsOn = '[' + (App 'metasheet-backend' @() @($formFieldsKey, 'true')) + ']'
+$formFieldsRoot = New-Root 'root-form-fields' $formFieldsOn $false $null $null 0 $false $true
+Check 'form-fields-on-in-process' (Run $script $formFieldsRoot $homeAlive @('-Keys', $formFieldsKey)) @(
+  (L $formFieldsKey 'literal-true' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'on'),
+  'LIVEENV_GATE on=1 review=0 unknown=0 off=0 record=0'
+) @()
+
 # The running backend and both files are clear; only the launch environment is on.
-$shellKey = 'INTEGRATION_YIDA_CONNECTION_TEST_ENABLED'
-$previous = [Environment]::GetEnvironmentVariable($shellKey, 'Process')
-try {
-  [Environment]::SetEnvironmentVariable($shellKey, 'true', 'Process')
-  $o25 = Run $script $r2 $homeAlive @('-Keys', $shellKey)
-  Check 'case25-launch-only' $o25 @(
-    (L $shellKey 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'on' 'literal-true'),
-    'LIVEENV_GATE on=1 review=0 unknown=0 off=0 record=0'
-  ) @()
-} finally { [Environment]::SetEnvironmentVariable($shellKey, $previous, 'Process') }
+foreach ($shellKey in @('INTEGRATION_YIDA_CONNECTION_TEST_ENABLED', $formFieldsKey)) {
+  $previous = [Environment]::GetEnvironmentVariable($shellKey, 'Process')
+  try {
+    [Environment]::SetEnvironmentVariable($shellKey, 'true', 'Process')
+    $o25 = Run $script $r2 $homeAlive @('-Keys', $shellKey)
+    Check 'case25-launch-only' $o25 @(
+      (L $shellKey 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'on' 'literal-true'),
+      'LIVEENV_GATE on=1 review=0 unknown=0 off=0 record=0'
+    ) @()
+  } finally { [Environment]::SetEnvironmentVariable($shellKey, $previous, 'Process') }
+}
 
 # Use the harness's real, synthetic Node process with canned PM2 metadata.
 $genRoot = Join-Path $base 'generation'
@@ -644,6 +654,60 @@ function GroupOk([string]$scriptUnderTest, [string]$g) {
   }
   return $false
 }
+
+$timeoutProbe = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $script).Path) 'Test-P3MigrationTimeouts.ps1'
+$timeoutPackage = Join-Path $base 'timeout-package'
+$timeoutPool = Join-Path $timeoutPackage 'packages\core-backend\dist\src\integration\db'
+$timeoutInstall = Join-Path $base 'timeout-live'
+New-Item -ItemType Directory -Path $timeoutPool, (Join-Path $timeoutInstall 'docker') -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $timeoutPool 'connection-pool.js'), @'
+exports.poolManager = {
+  get() {
+    return { getInternalPool: () => ({
+      options: { query_timeout: Number(process.env.DB_QUERY_TIMEOUT) },
+      query(sql) {
+        if (!sql.trim().startsWith('select ') || !sql.includes('from pg_settings') ||
+            process.env.DATABASE_URL !== 'postgres://SENTINELDOCKER' ||
+            !process.cwd().endsWith('timeout-live')) {
+          throw new Error('SENTINELPROBE')
+        }
+        return { rows: [{ statement_timeout: Number(process.env.TEST_SERVER_MS), lock_timeout: 0 }] }
+      },
+    }) }
+  },
+  close() {},
+}
+'@, $utf8)
+$timeoutCases = @(
+  @{ name = 'bounded'; query = 30000; statement = 30000; expected = 0 },
+  @{ name = 'server-too-long'; query = 30000; statement = 30001; expected = 2 },
+  @{ name = 'server-off'; query = 30000; statement = 0; expected = 2 },
+  @{ name = 'client-too-long'; query = 30001; statement = 30000; expected = 2 },
+  @{ name = 'client-off'; query = 0; statement = 30000; expected = 2 }
+)
+$originalDatabaseUrl = $env:DATABASE_URL
+$originalQueryTimeout = $env:DB_QUERY_TIMEOUT
+foreach ($timeoutCase in $timeoutCases) {
+  $dockerLines = @('DATABASE_URL="postgres://SENTINELDOCKER"', "DB_QUERY_TIMEOUT=$($timeoutCase.query)",
+    "TEST_SERVER_MS=$($timeoutCase.statement)")
+  [IO.File]::WriteAllLines((Join-Path $timeoutInstall 'docker\app.env'), $dockerLines, $utf8)
+  $env:DATABASE_URL = 'postgres://SENTINELLAUNCH'
+  $env:DB_QUERY_TIMEOUT = '1'
+  $output = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $timeoutProbe `
+    -PackageRoot $timeoutPackage -InstallRoot $timeoutInstall -ApprovedWaitMs 30000)
+  $expectedLine = if ($timeoutCase.expected -eq 0) {
+    'P3_MIGRATION_TIMEOUT status=pass statement=bounded query=bounded lock=off'
+  } else { 'P3_MIGRATION_TIMEOUT status=STOP' }
+  if ($LASTEXITCODE -eq $timeoutCase.expected -and $output.Count -eq 1 -and $output[0] -ceq $expectedLine -and
+      $env:DATABASE_URL -ceq 'postgres://SENTINELLAUNCH' -and $env:DB_QUERY_TIMEOUT -ceq '1') {
+    $pass++
+  } else {
+    'FAIL migration timeout test ' + $timeoutCase.name
+    $fail++
+  }
+}
+$env:DATABASE_URL = $originalDatabaseUrl
+$env:DB_QUERY_TIMEOUT = $originalQueryTimeout
 
 if ($Mutants) {
   $src = [System.IO.File]::ReadAllText($script)

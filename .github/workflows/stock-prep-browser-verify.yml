@@ -93,7 +93,9 @@ jobs:
                 apps/web/src/services/integration/stockPreparation/*|\
                 apps/web/src/services/integration/workbench.ts|\
                 apps/web/src/services/integration/yidaInitialization.ts|\
+                apps/web/src/services/integration/yidaMappingCheck.ts|\
                 apps/web/src/services/integration/yidaOwner.ts|\
+                apps/web/src/services/integration/yidaSetupMapping.ts|\
                 apps/web/src/services/integration/yidaSendBudget.ts|\
                 apps/web/src/components/layout/PageShell.vue|\
                 apps/web/src/components/layout/PageHeader.vue|\
@@ -101,6 +103,7 @@ jobs:
                 apps/web/src/composables/useAuth.ts|\
                 apps/web/src/composables/adminAccessCapabilities.ts|\
                 apps/web/src/composables/useLocale.ts|\
+                apps/web/src/utils/localePreference.ts|\
                 apps/web/src/composables/useMobileViewport.ts|\
                 apps/web/src/composables/authPrincipal.ts|\
                 apps/web/src/styles/tokens.css|\
@@ -108,6 +111,7 @@ jobs:
                 apps/web/src/utils/networkErrors.ts|\
                 apps/web/src/utils/api.ts|\
                 apps/web/src/utils/delete-fallback.ts|\
+                apps/web/src/utils/gatewayDiagnostics.ts|\
                 apps/web/src/utils/explicitSessionOrg.ts|\
                 apps/web/src/utils/uuid.ts|\
                 apps/web/src/utils/authRedirect.ts|\

@@ -18,6 +18,7 @@ import { Router } from 'express'
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
 import { buildOnboardingPacket, getAccessPreset, listAccessPresets } from '../auth/access-presets'
+import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { getDingTalkRuntimeStatus } from '../auth/dingtalk-oauth'
 import {
   guardAdminLegacyGrantSwitch,
@@ -36,10 +37,13 @@ import { isInviteTokenExpired, issueInviteToken } from '../auth/invite-tokens'
 import { LOGIN_NAME_RULE_CODE, validateLoginName } from '../auth/login-name-rule'
 import { validatePassword } from '../auth/password-policy'
 import { getUserSession, listUserSessions, revokeUserSession } from '../auth/session-registry'
-import { revokeUserSessions } from '../auth/session-revocation'
+import { SESSION_REVOCATION_FAILED_CODE, SESSION_REVOCATION_FAILED_MESSAGE, revokeUserSessions, sessionRevocationFailureMeta, sessionWatermarkOutcome } from '../auth/session-revocation'
+import { requestWriteDeadlineAt } from '../auth/user-access-deadline'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 import { auditLog } from '../audit/audit'
 import { authenticate } from '../middleware/auth'
-import { query, transaction } from '../db/pg'
+import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
 import { invalidateUserPerms, isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
 import { hasLegacyAdminClaim } from '../rbac/platform-admin'
 import {
@@ -83,6 +87,7 @@ import {
 } from '../auth/login-alias-service'
 import {
   AccessGraphUserUnavailableError,
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
   type AccessGraphTransactionClient,
@@ -214,6 +219,17 @@ class AdmissionNamespacesRequestError extends Error {
   }
 }
 
+/**
+ * The change is committed and its session watermark is not. The answer is not a success: it carries a
+ * fixed code, may be retried as it is, lists what took effect and says that existing sessions stand.
+ */
+function sendSessionRevocationFailed(res: Response, applied: Record<string, boolean>, outcomeUnknown?: boolean): void {
+  if (outcomeUnknown) {
+    return jsonError(res, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, { retryable: false, applied })
+  }
+  jsonError(res, 409, SESSION_REVOCATION_FAILED_CODE, SESSION_REVOCATION_FAILED_MESSAGE, { retryable: true, applied, existingSessionsRevoked: false })
+}
+
 function sendAdminUsersServerFailure(
   req: Request,
   res: Response,
@@ -230,6 +246,13 @@ function sendAdminUsersServerFailure(
   }
   if (error instanceof RoleRowMissingError) {
     return jsonError(res, 404, error.code, error.message)
+  }
+  // The wait for the account ran out before the transaction took any other lock or wrote anything.
+  if (isUserAccessBusyError(error)) {
+    return jsonError(res, 409, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, { retryable: true })
+  }
+  if (error instanceof UserAccessOutcomeUnknownError && /^(POST|PATCH|PUT|DELETE)$/.test(req.method)) {
+    return jsonError(res, 503, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, { retryable: false })
   }
   const correlationId = readFailureCorrelationId(req)
   try {
@@ -1073,7 +1096,7 @@ async function fetchDingTalkAccessSnapshot(userId: string) {
 
   const grant = grantResult.rows[0] ?? null
   const identity = identityResult.rows[0] ?? null
-  const runtime = getDingTalkRuntimeStatus()
+  const runtime = webLoginStatus(getDingTalkRuntimeStatus(), await readDirectoryWebLogin())
   const workNotification = await getDingTalkWorkNotificationRuntimeStatusFromStore()
   const linkedCount = Number(linkedDirectoryResult.rows[0]?.linked_count || 0)
 
@@ -2949,7 +2972,15 @@ export const ACTIVATE_ERROR_POLICY: Readonly<Record<ActivateErrorCode, ActivateP
  *   2. `ActivateErrorCode` constraining `throwCoded`, so an unauthored reason cannot be thrown;
  *   3. a TypeScript-AST scan of the `throwCoded` call sites, set-equal against this table's keys.
  */
-export function mapActivateError(error: unknown): { status: number; code: string; message: string } {
+export function mapActivateError(error: unknown): { status: number; code: string; message: string; retryable?: boolean } {
+  if (error instanceof UserAccessOutcomeUnknownError) {
+    return { status: USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, code: USER_ACCESS_OUTCOME_UNKNOWN_CODE, message: USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, retryable: false }
+  }
+  // A wait for the account that ran out: the activation is one transaction, so nothing was written
+  // and the request may be submitted again. Fixed constants, like every other branch.
+  if (isUserAccessBusyError(error)) {
+    return { status: 409, code: USER_ACCESS_BUSY_HTTP_CODE, message: USER_ACCESS_BUSY_MESSAGE, retryable: true }
+  }
   // O2-S2: activation writes users (a recovery-authority table). A recovery conflict —
   // the marker 40001, re-raised by activatePendingUser as the named retryable
   // RecoveryConflictError — is a retryable 409, not the ACTIVATE_FAILED 500 fallback.
@@ -2985,7 +3016,7 @@ type BulkActivateResult =
   | {
       userId: string
       ok: false
-      error: { code: string; message: string; status: number }
+      error: { code: string; message: string; status: number; retryable?: boolean }
     }
 
 function parseOptionalNonEmptyString(
@@ -4247,6 +4278,8 @@ export function adminUsersRouter(): Router {
     if (!delegation) return
 
     try {
+      // One budget for the request: it covers the membership transaction.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const action = String(req.params.action || '').trim()
       const roleId = String(req.body?.roleId || '').trim()
@@ -4314,6 +4347,9 @@ export function adminUsersRouter(): Router {
       try {
         membership = await transaction(async (client) => {
           const runQuery = (sql: string, params?: unknown[]) => client.query(sql, params)
+          // The subject and the actor are declared before any other lock. The subject is written;
+          // the actor is only read as the basis of the decision, so the actor is taken shared.
+          await declareUsersForAccessGraphWrite(client, [userId], { shared: [delegation.actorId], deadlineAt })
           // Last-admin refusal stays before admission and user locks.
           if (action === 'unassign' && roleId === PLATFORM_ADMIN_ROLE_ID) {
             await lockPlatformAdminInvariant(client)
@@ -4381,6 +4417,7 @@ export function adminUsersRouter(): Router {
         if (error instanceof LastPlatformAdminConflict) {
           return jsonError(res, 409, 'LAST_PLATFORM_ADMIN', error.message)
         }
+        if (error instanceof UserAccessOutcomeUnknownError) invalidateUserPerms(userId)
         if (!(error instanceof DelegatedRoleRefusal)) throw error
         if (error.code !== 'ROLE_NOT_FOUND') {
           await auditDelegatedRoleRefusal({
@@ -5270,6 +5307,8 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      // One budget for the request: it covers the profile transaction.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
@@ -5408,6 +5447,8 @@ export function adminUsersRouter(): Router {
             position: string | null
             hireDate: string | null
           }
+          // The user whose row is locked and written next is declared first.
+          await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
           const locked = await client.query(
             `SELECT ${ADMIN_USER_PROFILE_SELECT}
              FROM users
@@ -5701,12 +5742,14 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const enabled = req.body?.enabled
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
       if (typeof enabled !== 'boolean') return jsonError(res, 400, 'ENABLED_REQUIRED', 'enabled boolean is required')
 
       const found = await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, [userId])
         if (!locked.has(userId)) return false
         if (enabled) await assertUsersCanEnableDingTalkGrant(client, [userId])
@@ -5758,12 +5801,14 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      const deadlineAt = requestWriteDeadlineAt()
       const enabled = req.body?.enabled
       const userIds = normalizeUserIdList(req.body?.userIds)
       if (typeof enabled !== 'boolean') return jsonError(res, 400, 'ENABLED_REQUIRED', 'enabled boolean is required')
       if (userIds.length === 0) return jsonError(res, 400, 'USER_IDS_REQUIRED', 'userIds array is required')
 
       const missingUserIds = await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, userIds, { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, userIds)
         const missing = userIds.filter((userId) => !locked.has(userId))
         if (missing.length > 0) return missing
@@ -5948,6 +5993,8 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      // One budget for the request: it covers the status transaction and the session watermark.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const isActive = req.body?.isActive
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
@@ -5957,6 +6004,9 @@ export function adminUsersRouter(): Router {
       }
 
       const updateResult = await transaction(async (client) => {
+        // The subject and the actor are declared before any other lock. The subject is written;
+        // the actor is only read as the basis of the decision, so the actor is taken shared.
+        await declareUsersForAccessGraphWrite(client, [userId], { shared: [adminUserId], deadlineAt })
         // Disable shares the platform-admin lease with recycle and demotion.
         // Then admission locks and user rows, actor included, sorted. The token
         // claim that passed ensurePlatformAdmin is not re-read here.
@@ -6026,12 +6076,15 @@ export function adminUsersRouter(): Router {
         )
       }
 
-      const revocation = !isActive
-        ? await revokeUserSessions(userId, {
+      const watermark = !isActive
+        ? await sessionWatermarkOutcome(() => revokeUserSessions(userId, {
             updatedBy: adminUserId,
             reason: 'user-disabled',
-          })
+            deadlineAt,
+          }))
         : null
+      const revocation = watermark?.written ? watermark.revocation : null
+      const revocationFailed = watermark !== null && !watermark.written
 
       await auditLog({
         actorId: adminUserId,
@@ -6044,8 +6097,11 @@ export function adminUsersRouter(): Router {
           before: { is_active: updateResult.beforeIsActive },
           after: { is_active: isActive },
           revokedAfter: revocation?.revokedAfter || null,
+          ...(revocationFailed ? sessionRevocationFailureMeta(watermark.outcomeUnknown) : {}),
         },
       })
+      // The account is disabled; the watermark was not confirmed.
+      if (revocationFailed) return sendSessionRevocationFailed(res, { isActive: false }, watermark.outcomeUnknown)
 
       const snapshot = await fetchUserAccessSnapshot(userId)
       return jsonOk(res, {
@@ -6063,6 +6119,8 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      // One budget for the request: it covers the password hash, the password write and the session watermark.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const requestedPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : ''
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
@@ -6076,20 +6134,25 @@ export function adminUsersRouter(): Router {
       }
 
       const passwordHash = await bcrypt.hash(temporaryPassword, getBcryptSaltRounds())
-      await query(
-        `UPDATE users
-         SET password_hash = $1,
-             must_change_password = TRUE,
-             local_password_set = TRUE,
-             updated_at = NOW()
-         WHERE id = $2`,
-        [passwordHash, userId],
-      )
+      await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
+        await client.query(
+          `UPDATE users
+           SET password_hash = $1,
+               must_change_password = TRUE,
+               local_password_set = TRUE,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [passwordHash, userId],
+        )
+      })
 
-      const revocation = await revokeUserSessions(userId, {
+      const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(userId, {
         updatedBy: adminUserId,
         reason: 'password-reset',
-      })
+        deadlineAt,
+      }))
+      const revocation = watermark.written ? watermark.revocation : null
 
       await auditLog({
         actorId: adminUserId,
@@ -6101,8 +6164,11 @@ export function adminUsersRouter(): Router {
           adminUserId,
           generated: requestedPassword.length === 0,
           revokedAfter: revocation?.revokedAfter || null,
+          ...(watermark.written ? {} : sessionRevocationFailureMeta(watermark.outcomeUnknown)),
         },
       })
+      // The password is replaced; the watermark may not have taken effect.
+      if (!watermark.written) return sendSessionRevocationFailed(res, { passwordReset: true }, watermark.outcomeUnknown)
 
       return jsonOk(res, {
         userId,
@@ -6129,10 +6195,12 @@ export function adminUsersRouter(): Router {
         ? req.body.reason.trim().slice(0, 255)
         : 'admin-force-logout'
 
-      const revocation = await revokeUserSessions(userId, {
+      const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(userId, {
         updatedBy: adminUserId,
         reason,
-      })
+        deadlineAt: requestWriteDeadlineAt(),
+      }))
+      const revocation = watermark.written ? watermark.revocation : null
 
       await auditLog({
         actorId: adminUserId,
@@ -6144,8 +6212,11 @@ export function adminUsersRouter(): Router {
           adminUserId,
           reason,
           revokedAfter: revocation?.revokedAfter || null,
+          ...(watermark.written ? {} : sessionRevocationFailureMeta(watermark.outcomeUnknown)),
         },
       })
+      // Only a confirmed watermark can be reported as a completed sign-out.
+      if (!watermark.written) return sendSessionRevocationFailed(res, {}, watermark.outcomeUnknown)
 
       return jsonOk(res, {
         userId,
@@ -6589,6 +6660,7 @@ export function adminUsersRouter(): Router {
             status: mapped.status,
             code: mapped.code,
             message: mapped.message,
+            ...(mapped.retryable !== undefined ? { retryable: mapped.retryable } : {}),
           },
         })
       }
@@ -6632,12 +6704,12 @@ export function adminUsersRouter(): Router {
       const result = await activatePendingUser({
         ...input,
         adminUserId,
-      })
+      }, undefined, { deadlineAt: requestWriteDeadlineAt() })
       await auditActivateSuccess(adminUserId, result, input.mode, 'admin_activate')
       return jsonOk(res, result)
     } catch (error) {
       const mapped = mapActivateError(error)
-      return jsonError(res, mapped.status, mapped.code, mapped.message)
+      return jsonError(res, mapped.status, mapped.code, mapped.message, mapped.retryable === undefined ? undefined : { retryable: mapped.retryable })
     }
   })
 

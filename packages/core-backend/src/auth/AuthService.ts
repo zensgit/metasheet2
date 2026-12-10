@@ -9,6 +9,7 @@ import * as bcrypt from 'bcryptjs'
 import * as crypto from 'node:crypto'
 import type { query } from '../db/pg'
 import { poolManager } from '../integration/db/connection-pool'
+import { userAccessTransaction } from './user-access-transaction'
 import { Logger } from '../core/logger'
 import { secretManager } from '../security/SecretManager'
 import { getBcryptSaltRounds, getProductionAuthSecurityIssues, resolveRuntimeJwtSecret } from '../security/auth-runtime-config'
@@ -278,7 +279,7 @@ export class AuthService {
         return null
       }
       if (sessionClass === 'strict') {
-        return await poolManager.get().transaction(async (client) => {
+        return await userAccessTransaction(async (client) => {
           await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
           return verifyPersistedStrictSession({
             query: (sql, params) => client.query(sql, params),
@@ -1118,7 +1119,7 @@ export class AuthService {
     const sessionId = originalSid ?? this.createSessionId()
     type Registration = { kind: 'registered'; user: User; sessionId: string; issuedAt: number }
       | { kind: 'changed' } | { kind: 'not_member' }
-    const result = await poolManager.get().transaction(async (client): Promise<Registration> => {
+    const result = await userAccessTransaction(async (client): Promise<Registration> => {
       await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
       const locked = await lockUserAccessShared(client, user.id)
       if (!locked || locked.is_active !== true || evaluateUserAuthenticationGate(locked)

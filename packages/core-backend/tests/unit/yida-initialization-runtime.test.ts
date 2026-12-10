@@ -13,6 +13,7 @@ import * as coreLogger from '../../src/core/logger'
 import { createYidaInitializationRuntime, getYidaSealMaterialIssues, YIDA_SHORT_SEAL_MATERIAL_WARNING, yidaInitializationErrorCode,
   type YidaInitializationInput, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import { createInternalYidaSendExecutionAuthority } from '../../src/integration/yida-send-approval-service'
 
 // CONTROL/QUERY CONTRACT ONLY: actual ACL code is called over a synthetic query
 // model. This is not PostgreSQL/JWT/actual-producer positive authority evidence.
@@ -83,7 +84,8 @@ function fixture(options: { missing?: boolean; badXids?: boolean; badIsolation?:
     sql.push(text)
     await options.beforeQuery?.(text)
     let rows: Row[] = []
-    if (text.includes('transaction_isolation')) rows = [{ isolation: options.badIsolation ? 'serializable' : 'read committed' }]
+    if (text === 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED') rows = []
+    else if (text.includes('transaction_isolation')) rows = [{ isolation: options.badIsolation ? 'serializable' : 'read committed' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: options.badXids ? String(++xid) : 'synthetic-stable-xid' }]
     else if (text.includes('pg_advisory_xact_lock')) rows = [{}]
     else if (/FROM user_roles\b/u.test(text)) rows = allowed ? [{ role_id: 'admin' }] : []
@@ -244,6 +246,39 @@ describe('initialization host control and exact persistence query contracts', ()
     expect(((f.initialize.mock.calls[0][1].draft as Row).config as Row).target).toEqual({ form: 'synthetic-form' })
     expect(f.commits).toBe(1)
     expect(Object.keys(f.initialize.mock.calls[0][0])).toEqual(['query'])
+  })
+  it('initializes and previews targets both with and without organizationId, preserving the attestation in both cases', async () => {
+    const supplied = input()
+    const { organizationId: _organizationId, ...required } = supplied.attestation as Row
+    for (const attestation of [required, supplied.attestation as Row]) {
+      const { f } = await active()
+      for (const organizationId of [null, '', ' padded', 'x'.repeat(129)]) {
+        await rejected(f.runtime.initialize(actor, { ...supplied, attestation: { ...required, organizationId } }), 'INPUT')
+      }
+      expect(f.transactions).toBe(0)
+      const initialized = await f.runtime.initialize(actor, { ...supplied, attestation })
+      expect(initialized).toMatchObject({ status: 'initialized', canSend: false, externalWriteAttempted: false })
+      const captured = f.initialize.mock.calls[0][1].attestation as Row
+      expect(captured).toStrictEqual(attestation)
+      const target = { targetRef, identityKind: 'owner-attested-single-target', evidenceVersion: 1,
+        reviewRef: captured.reviewRef, appType: 'synthetic-app', formUuid: 'synthetic-form',
+        ...(Object.hasOwn(captured, 'organizationId') ? { organizationId: captured.organizationId } : {}) }
+      const unused = () => { throw new Error('unexpected non-preview primitive') }
+      const service = createInternalYidaSendExecutionAuthority({ database: f.database, security: f.security, context: actor, primitives: {
+        resolveSelectionInTransaction: unused, executionPayloadDigest: unused, sendBudget: unused,
+        sealGeneratedLayoutInTransaction: unused, prepareInTransaction: unused, loadExecutionMaterialInTransaction: unused,
+        async previewInTransaction() { return Object.freeze({ operationId, rowKey, planDigest: 'a'.repeat(64), rowPayloadDigest: 'b'.repeat(64),
+          target, payload: Object.freeze({ quantity: 1 }), policy: { intent: 'create', maxAttempts: 1, maxTtlMs: 900000,
+            requiresExplicitConfirmation: true, unknownMustNotRetry: true }, canSend: false, externalWriteAttempted: false }) },
+      } })
+      const preview = await service.preview({ operationId, rowKey })
+      expect(preview.target).toEqual(target)
+      expect(Object.hasOwn(preview.target as Row, 'organizationId')).toBe(Object.hasOwn(attestation, 'organizationId'))
+      if (Object.hasOwn(target, 'organizationId')) {
+        target.organizationId = null
+        await expect(service.preview({ operationId, rowKey })).rejects.toMatchObject({ code: 'YIDA_SEND_APPROVAL_INPUT' })
+      }
+    }
   })
   it('pins command, reads actual written state, inserts result once and inspects reused true after commit', async () => {
     const { f } = await active()

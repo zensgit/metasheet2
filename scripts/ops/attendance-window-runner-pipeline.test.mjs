@@ -18,6 +18,7 @@
 // which the Attendance Gate Contract Matrix workflow runs on every pull request.
 
 import { test } from 'node:test'
+import './staging-rehearsal-authorization-check.test.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -493,7 +494,7 @@ function assertExactTargetMigrationContract({ remote, workflow }) {
   assert.match(remote, /raise SystemExit\(\s*$/m, 'P1-1: materialization must be able to abort (hazard-var detection)')
   assert.match(remote, /hazards\.append\(name\)/, 'P1-1: hazard-var detection must actually collect offending names')
   assert.match(remote, /-e "MIGRATION_EXCLUDE=\$\{owner_exclude\}"/, 'P1-1: every migrate-family docker run must force MIGRATION_EXCLUDE to exactly the owner-ruled list')
-  assert.doesNotMatch(remote, /-e "MIGRATION_EXCLUDE=" /, 'P1-1: no migrate-family docker run may pass an empty exclude anymore (the owner list is forced instead)')
+  assert.doesNotMatch(remote, /-e "MIGRATION_EXCLUDE=" /, 'P1-1: every migrate-family docker run must derive its exclude from the owner list')
   assert.match(remote, /-e "MIGRATION_INCLUDE_SUPERSEDED_LEGACY_SQL=false"/, 'P1-1: every migrate-family docker run must force this off')
   assert.match(remote, /-e "ALLOW_DB_RESET=false"/, 'P1-1: every migrate-family docker run must force this off')
   assert.match(remote, /^compute_in_play_migrations\(\) \{/m, 'P1-2: an in-play migration set must be mechanically computed')
@@ -1208,7 +1209,7 @@ test('EXECUTABLE (P1-1 layer 3): target_migrate_exec forces the three hazard var
   assert.equal(r.status, 0, `stderr=${r.stderr}`)
   const logged = readFileSync(runLog, 'utf8')
   assert.match(logged, /-e MIGRATION_EXCLUDE=should-be-overridden.*-e MIGRATION_EXCLUDE=(?!should)/, 'the forced override must come AFTER the caller-supplied value (docker: last -e for a name wins)')
-  assert.match(logged, /-e MIGRATION_EXCLUDE=zzzz20260919090000_create_approval_template_group_backfill_batches(?:\s|$)/, 'the forced value must be exactly the owner-ruled list')
+  assert.match(logged, /-e MIGRATION_EXCLUDE=(?:\s|$)/, 'the forced value must be empty for the committed owner list')
   assert.match(logged, /-e MIGRATION_INCLUDE_SUPERSEDED_LEGACY_SQL=false/)
   assert.match(logged, /-e ALLOW_DB_RESET=false/)
 })
@@ -5026,18 +5027,20 @@ test('EXECUTABLE (remote script): TASKS_WINDOW_ENABLED is re-validated fail-clos
   rmSync(dir, { recursive: true, force: true })
 })
 
-// --- owner-ruled staging migration exclusions (owner 2026-09-29: A-3 off staging) -----------
+// --- owner-ruled staging migration exclusions --------------------------------------------
 
-test('owner exclusions: the committed list is exactly the owner-ruled A-3 migration and its three tables', () => {
+const OWNER_EXCLUSION_FIXTURE = `
+STAGING_OWNER_EXCLUDED_MIGRATIONS=(syn_excluded)
+STAGING_OWNER_EXCLUDED_TABLES=(syn_batches syn_groups syn_links)
+`
+
+test('owner exclusions: the committed list excludes no migrations or tables', () => {
   const r = runPipefailBash(`source '${LIB}'
 printf 'names=%s\\n' "$(staging_owner_exclude_csv)"
 printf 'tables=%s\\n' "\${STAGING_OWNER_EXCLUDED_TABLES[*]}"
 staging_owner_excluded_tables_present_sql`)
   assert.equal(r.status, 0, r.stderr)
-  assert.equal(r.stdout,
-    'names=zzzz20260919090000_create_approval_template_group_backfill_batches\n'
-    + 'tables=approval_template_group_backfill_batches approval_template_group_backfill_batch_groups approval_template_group_backfill_batch_links\n'
-    + "SELECT count(*) FROM (VALUES ('public.approval_template_group_backfill_batches'), ('public.approval_template_group_backfill_batch_groups'), ('public.approval_template_group_backfill_batch_links')) AS t(n) WHERE pg_catalog.to_regclass(t.n) IS NOT NULL;",
+  assert.equal(r.stdout, 'names=\ntables=\nSELECT 0;',
     'changing the owner-ruled list is an owner decision; update this pin in the same reviewed change')
 })
 
@@ -5057,12 +5060,13 @@ test('EXECUTABLE (owner exclusions): a bad migration or table name fails closed;
   assert.equal(empty.stdout, '[]\nSELECT 0;')
 })
 
-function ownerCheckHarness({ applied, present, phase = 'before' }) {
+function ownerCheckHarness({ applied, present, phase = 'before', exclusions = '' }) {
   const dir = mkdtempSync(join(tmpdir(), 'wr-owner-excl-'))
   const fn = extractRunnerFunctions(['assert_owner_exclusions_hold'])
   const script = `#!/bin/bash
 set -euo pipefail
 source '${LIB}'
+${exclusions}
 OUTPUT_DIR="${dir}"
 POSTGRES_CONTAINER="fake-postgres"
 log() { echo "LOG:$*"; }
@@ -5090,29 +5094,34 @@ assert_owner_exclusions_hold pguser stagingdb ${phase}
 }
 
 test('EXECUTABLE (owner exclusions): holds on a clean DB; stale exclusion or a present table fails loud; read-only', () => {
-  const clean = ownerCheckHarness({ applied: ['0001_init', 'zzzz20260926120000_create_task_p0a_tables'], present: 0 })
+  const clean = ownerCheckHarness({ applied: ['0001_init', 'zzzz20260919090000_create_approval_template_group_backfill_batches'], present: 0 })
   assert.equal(clean.status, 0, clean.stderr)
-  assert.match(clean.record, /^migration=zzzz20260919090000_create_approval_template_group_backfill_batches applied=no$/m)
-  assert.match(clean.record, /^excluded_tables_present=0$/m)
+  assert.equal(clean.record, 'excluded_tables_present=0\n')
+  assert.match(clean.docker, /-c SELECT 0;$/m)
   assert.doesNotMatch(clean.docker, /\b(ALTER|INSERT|UPDATE|DELETE|DROP|CREATE)\b/, 'the check must be read-only')
   assert.equal((clean.docker.match(/-d stagingdb/g) || []).length, 2, 'both reads must target the given DB')
 
-  const stale = ownerCheckHarness({ applied: ['0001_init', 'zzzz20260919090000_create_approval_template_group_backfill_batches'], present: 0 })
+  const excluded = ownerCheckHarness({ applied: ['0001_init'], present: 0, exclusions: OWNER_EXCLUSION_FIXTURE })
+  assert.equal(excluded.status, 0, excluded.stderr)
+  assert.equal(excluded.record, 'migration=syn_excluded applied=no\nexcluded_tables_present=0\n')
+  assert.ok(excluded.docker.includes("SELECT count(*) FROM (VALUES ('public.syn_batches'), ('public.syn_groups'), ('public.syn_links')) AS t(n) WHERE pg_catalog.to_regclass(t.n) IS NOT NULL;"))
+
+  const stale = ownerCheckHarness({ applied: ['0001_init', 'syn_excluded'], present: 0, exclusions: OWNER_EXCLUSION_FIXTURE })
   assert.equal(stale.status, 1)
   assert.match(stale.stderr, /is already applied on the staging DB — the exclusion is stale/)
 
-  const tables = ownerCheckHarness({ applied: ['0001_init'], present: 2 })
+  const tables = ownerCheckHarness({ applied: ['0001_init'], present: 2, exclusions: OWNER_EXCLUSION_FIXTURE })
   assert.equal(tables.status, 1)
   assert.match(tables.stderr, /2 owner-excluded table\(s\) exist on the staging DB/)
 
-  const unreadable = ownerCheckHarness({ applied: ['0001_init'], present: '' })
+  const unreadable = ownerCheckHarness({ applied: ['0001_init'], present: '', exclusions: OWNER_EXCLUSION_FIXTURE })
   assert.equal(unreadable.status, 1, 'an unreadable table count must not certify absence')
 
   for (const phase of ['before', 'rehearsal', 'after-apply', 'deploy-before', 'deploy-after']) {
     const r = ownerCheckHarness({ applied: ['0001_init'], present: 0, phase })
     assert.equal(r.status, 0, `${phase}: ${r.stderr}`)
     assert.match(r.record, /^excluded_tables_present=0$/m, `${phase}: the record is written under the phase name`)
-    const bad = ownerCheckHarness({ applied: ['0001_init'], present: 1, phase })
+    const bad = ownerCheckHarness({ applied: ['0001_init'], present: 1, phase, exclusions: OWNER_EXCLUSION_FIXTURE })
     assert.equal(bad.status, 1, `${phase}: a present table must fail in every phase`)
   }
 })
@@ -5139,24 +5148,31 @@ test('owner exclusions: compute_in_play subtracts the owner list; every migratio
   assert.match(remote, /echo "owner_excluded_migrations=\$\{owner_exclude\}"/, 'deploy summary records the exclusion')
 })
 
-test('EXECUTABLE (owner exclusions): compute_in_play_migrations drops an owner-excluded name that is otherwise in play', () => {
+test('EXECUTABLE (owner exclusions): compute_in_play_migrations subtracts only the configured exclusions', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wr-inplay-owner-'))
   const fn = extractRunnerFunctions(['compute_in_play_migrations'])
-  const script = `#!/bin/bash
+  const script = (exclusions) => `#!/bin/bash
 set -euo pipefail
 source '${LIB}'
+${exclusions}
 OUTPUT_DIR="${dir}"
 fail() { echo "FAIL:$*" >&2; exit 1; }
-list_migration_name_universe() { printf '%s\\n' 0001_init zzzz20260919090000_create_approval_template_group_backfill_batches zzzz20260926120000_create_task_p0a_tables | sort -u; }
+list_migration_name_universe() { printf '%s\\n' 0001_init syn_excluded zzzz20260926120000_create_task_p0a_tables | sort -u; }
 list_migration_names_applied() { printf '%s\\n' 0001_init; }
 ${fn}
 compute_in_play_migrations stagingdb
 cat "${dir}/migration-in-play.txt"
 `
-  const r = spawnSync('bash', ['-c', script], { encoding: 'utf8' })
+  for (const [exclusions, expected] of [
+    ['', 'syn_excluded\nzzzz20260926120000_create_task_p0a_tables\n'],
+    [OWNER_EXCLUSION_FIXTURE, 'zzzz20260926120000_create_task_p0a_tables\n'],
+  ]) {
+    const r = spawnSync('bash', ['-c', script(exclusions)], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(r.stdout, expected)
+    assert.equal(readFileSync(join(dir, 'migration-owner-excluded.txt'), 'utf8'), exclusions ? 'syn_excluded\n' : '')
+  }
   rmSync(dir, { recursive: true, force: true })
-  assert.equal(r.status, 0, r.stderr)
-  assert.equal(r.stdout, 'zzzz20260926120000_create_task_p0a_tables\n')
 })
 
 test('owner exclusions: deploy checks sit directly around its inline migrate; summaries derive the absence claim from the check record', () => {
@@ -5175,16 +5191,18 @@ test('owner exclusions: deploy checks sit directly around its inline migrate; su
 
 test('EXECUTABLE (owner_excluded_only_pending): true only when every pending name is owner-excluded', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wr-owner-pending-'))
-  const run = (text) => {
+  const run = (text, exclusions = OWNER_EXCLUSION_FIXTURE) => {
     const f = join(dir, 'list.txt')
     writeFileSync(f, text)
-    return runPipefailBash(`source '${LIB}'\nowner_excluded_only_pending '${f}' && echo YES || echo NO`).stdout.trim()
+    return runPipefailBash(`source '${LIB}'\n${exclusions}\nowner_excluded_only_pending '${f}' && echo YES || echo NO`).stdout.trim()
   }
-  const A3 = 'zzzz20260919090000_create_approval_template_group_backfill_batches'
-  assert.equal(run(`Applied: 425\nPending: 1\n  - ${A3}\n`), 'YES')
+  const excluded = 'syn_excluded'
+  assert.equal(run(`Applied: 425\nPending: 1\n  - ${excluded}\n`), 'YES')
+  assert.equal(run(`Applied: 425\nPending: 1\n  - ${excluded}\n`, ''), 'NO', 'the committed empty list excludes no pending name')
+  assert.equal(run('Applied: 425\nPending: 0\n', ''), 'NO', 'the committed empty list does not produce an owner-excluded-only state')
   assert.equal(run(`Applied: 425\nPending: 0\n`), 'NO', 'nothing pending is not an owner-excluded-only state')
-  assert.equal(run(`Applied: 424\nPending: 2\n  - ${A3}\n  - zzzz20260926120000_create_task_p0a_tables\n`), 'NO', 'any other pending name must keep the plain refusal')
-  assert.equal(run(`Applied: 424\nPending: 2\n  - ${A3}\n`), 'NO', 'a count that does not match the listed names is not trusted')
+  assert.equal(run(`Applied: 424\nPending: 2\n  - ${excluded}\n  - zzzz20260926120000_create_task_p0a_tables\n`), 'NO', 'any other pending name must keep the plain refusal')
+  assert.equal(run(`Applied: 424\nPending: 2\n  - ${excluded}\n`), 'NO', 'a count that does not match the listed names is not trusted')
   assert.equal(run('garbage\n'), 'NO', 'an unreadable list is not trusted')
   rmSync(dir, { recursive: true, force: true })
 })
@@ -6575,8 +6593,8 @@ printf 'user=%s db=%s\\n' "$MIGRATE_BACKUP_PG_USER" "$MIGRATE_BACKUP_PG_DB" > '$
 
 test('owner exclusions (EXECUTABLE): messages and records name the DB by role, never by its configured name', () => {
   const clean = ownerCheckHarness({ applied: ['0001_init'], present: 0 })
-  const stale = ownerCheckHarness({ applied: ['0001_init', 'zzzz20260919090000_create_approval_template_group_backfill_batches'], present: 0 })
-  const tables = ownerCheckHarness({ applied: ['0001_init'], present: 2 })
+  const stale = ownerCheckHarness({ applied: ['0001_init', 'syn_excluded'], present: 0, exclusions: OWNER_EXCLUSION_FIXTURE })
+  const tables = ownerCheckHarness({ applied: ['0001_init'], present: 2, exclusions: OWNER_EXCLUSION_FIXTURE })
   assert.equal(clean.status, 0, clean.stderr)
   assert.match(clean.stdout, /owner exclusions hold \(before\) on the staging DB:/)
   for (const [label, r] of [['clean', clean], ['stale', stale], ['tables', tables]]) {

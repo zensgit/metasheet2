@@ -57,7 +57,7 @@ async function scanInMemoryResidue(file: string, text: string): Promise<string[]
 // including duplicated sites; these pins cover internal checks that remove no caller edge.
 const fences: Array<[string, string[]]> = [
   [src + 'routes/auth.ts', ["stateCheck.intent === 'bind'", "stateCheck.intent === 'activate'", "code: 'self_service_disabled'", 'if (loginSource.strict) refuseDingTalkSource()', 'options.requiresEmptyScope || !options.origin']],
-  [src + 'auth/dingtalk-login-source.ts', ['if (!await lockEmptyConnectionLoginScope(client)) refuseDingTalkSource()', 'if (current.rows.length !== 1) refuseDingTalkSource()', 'if ((await readConnectionLoginScope(client, source.connectionId)).scope) refuseDingTalkSource()']],
+  [src + 'auth/dingtalk-login-source.ts', ["if (row && appKey && (row.status !== 'active' || !row.corp_id || !row.org_id)) refuseDingTalkSource()", "if (row && source.appKey && (row.status !== 'active' || !row.corp_id || !row.org_id)) refuseDingTalkSource()", 'if (!await lockEmptyConnectionLoginScope(client)) refuseDingTalkSource()', 'if (current.rows.length !== 1) refuseDingTalkSource()', 'if ((await readConnectionLoginScope(client, source.connectionId)).scope) refuseDingTalkSource()']],
   [src + 'auth/dingtalk-oauth.ts', ['if (storedCorp !== source.corpId) refuseDingTalkSource()', 'if (linked?.corp_id && linked.corp_id !== source.corpId) refuseDingTalkSource()', 'links.rows.length > 1 || linked.integration_id !== source.connectionId', 'if (source.explicit || !describesSameDingTalkPerson(identity, profile, null))', 'if (foreignKey) refuseDingTalkSource()', 'if (canonicalHere) return identityCorpRequiresEmptyScope(client, source)', 'if (emptyScope) await checkEmptyDingTalkScope(client)']],
   [src + 'auth/AuthService.ts', ['Number.isSafeInteger(payload.iat)', 'revoked_after >= to_timestamp($2::double precision)', 'revoked_at IS NULL FOR UPDATE', 'issuedAt: result.issuedAt']],
   [src + 'auth/dingtalk-legacy-resource-scope.ts', ['if (strictSession) return false', "return state.scope ? 'refused' : 'ordinary'", 'return !lock || await store.lockEmptyConnectionLoginScope(caller)', "return state.installation === 'installed' && !state.scope"]],
@@ -72,6 +72,29 @@ describe('DingTalk session issuers, identity writers and grant consumers', () =>
     expect(Object.keys(actual).sort()).toEqual(Object.keys(loginAuthorityManifest).sort())
     for (const [file, expected] of Object.entries(loginAuthorityManifest)) expect(actual[file], file).toEqual(expand(expected))
     for (const [file, blob] of Object.entries(residues)) expect(actual[file]).toEqual([`data blob ${blob}`])
+  })
+
+  it('binds every reviewed project-cleanup SQL operand to its literal data table', () => {
+    const files: Record<string, Record<string, string>> = {
+      'stock-preparation-project-delete.cjs': { CHALLENGES: 'integration_stock_prep_project_delete_challenges' },
+      'stock-preparation-project-delete-sheets.cjs': { OWNERS: 'plugin_multitable_object_registry', TARGETS: 'integration_stock_prep_project_target' },
+    }
+    for (const [file, expected] of Object.entries(files)) {
+      const source = ts.createSourceFile(file, read('plugins/plugin-integration-core/lib/' + file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+      const declarations: string[] = []
+      function visit(node: ts.Node) {
+        if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) && ts.isIdentifier(node.name)
+          && Object.hasOwn(expected, node.name.text)) {
+          expect(node.parent.parent.parent, node.name.text).toBe(source)
+          expect(node.parent.flags & ts.NodeFlags.Const, node.name.text).toBeTruthy()
+          expect(node.initializer && ts.isStringLiteral(node.initializer) && node.initializer.text, node.name.text).toBe(expected[node.name.text])
+          declarations.push(node.name.text)
+        }
+        ts.forEachChild(node, visit)
+      }
+      visit(source)
+      expect(declarations.sort(), file).toEqual(Object.keys(expected).sort())
+    }
   })
 
   it('keeps the accepted gate predicates at their named sites and the reviewed repair CLI single-purpose', () => {
@@ -98,10 +121,31 @@ describe('DingTalk session issuers, identity writers and grant consumers', () =>
     }
   })
 
+  it('defines source eligibility inputs independently of account privileges', () => {
+    const text = read(src + 'auth/dingtalk-login-source.ts')
+    const file = ts.createSourceFile('source.ts', text, ts.ScriptTarget.Latest, true)
+    const fields = (name: string) => {
+      const alias = file.statements.find((node): node is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(node) && node.name.text === name)!
+      const type = ts.isTypeReferenceNode(alias.type) ? alias.type.typeArguments![0] : alias.type
+      expect(ts.isTypeLiteralNode(type)).toBe(true)
+      return (type as ts.TypeLiteralNode).members.map(member => member.name!.getText(file)).sort()
+    }
+    expect(fields('Selector')).toEqual(['connectionId', 'corpId'])
+    expect(fields('DingTalkLoginSource')).toEqual(['appKey', 'configuredCorp', 'connectionId', 'corpId', 'explicit', 'orgId', 'strict', 'webLoginRevision'])
+    for (const [name, parameters] of [
+      ['resolveDingTalkLoginSource', ['selector: Selector', 'env: Environment']],
+      ['checkOrdinaryDingTalkSource', ['client: StrictLoginGrantCaller', 'source: DingTalkLoginSource']],
+    ] as const) {
+      const fn = file.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name)!
+      expect(fn.parameters.map(parameter => `${parameter.name.getText(file)}: ${parameter.type!.getText(file)}`)).toEqual(parameters)
+    }
+    expect(text).not.toMatch(/\b(?:INSERT\s+INTO|UPDATE\s+|DELETE\s+FROM|revokeUserSessions)\b/)
+  })
+
   it('the backend entrypoint and TypeScript build do not load the two sync files', () => {
     const configPath = path.join(root, core, 'tsconfig.json')
     const config = ts.readConfigFile(configPath, ts.sys.readFile)
-    const sources = ts.parseJsonConfigFileContent(config.config, ts.sys, path.dirname(configPath)).fileNames
+    const sources = ts.parseJsonConfigFileContent(config.config, ts.sys, path.dirname(configPath)).fileNames.map(file => path.normalize(file))
     expect(sources).toContain(path.join(root, src, 'index.ts'))
     for (const file of Object.keys(residues)) expect(sources).not.toContain(path.join(root, file))
     expect(JSON.parse(read(core + 'package.json')).scripts.build).toBe('tsc')
@@ -125,7 +169,8 @@ describe('DingTalk session issuers, identity writers and grant consumers', () =>
     expect(authoritySites('probe.ts', 'function session(service) { const alias = service; return alias.login() }')).toContain('session > member login')
     const callback = src + 'routes/auth.ts'
     const live = read(callback)
-    const added = live.replace('await exchangeCodeForUser(code, loginSource)', 'await (true ? exchangeCodeForUser(code, loginSource) : exchangeCodeForUser(code, loginSource))')
+    const exchange = 'exchangeCodeForUser(code, loginSource, selected?.config)'
+    const added = live.replace(`await ${exchange}`, `await (true ? ${exchange} : ${exchange})`)
     expect(authoritySites(callback, added)).not.toEqual(authoritySites(callback, live))
     const fourth = src + 'routes/admin-directory.ts'
     const admin = read(fourth)

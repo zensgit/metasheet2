@@ -646,13 +646,33 @@ describe('W — writers bump FIRST', () => {
 
   it('W-02 role assignment bumps between the roles FOR SHARE review and the membership write; the autocommit routes now write inside a transaction whose mutex bumps first', () => {
     const roleAssignment = readFileSync(path.join(SRC, 'rbac', 'role-assignment.ts'), 'utf8')
-    for (const write of ['INSERT INTO user_roles', 'DELETE FROM user_roles']) {
-      const writeAt = roleAssignment.indexOf(write)
-      const bumpAt = roleAssignment.lastIndexOf('await bumpSubjectAuthorizationVersions(executor, userIds)', writeAt)
-      const reviewAt = roleAssignment.lastIndexOf("await assertDelegatedRoleCodesAssignable(executor, roleId, options.scope", writeAt)
-      expect(bumpAt).toBeGreaterThan(reviewAt)
-      expect(writeAt).toBeGreaterThan(bumpAt)
+    // Every membership write in the file, each checked inside the function that issues it: a bump
+    // in another writer earlier in the file does not cover this one.
+    const writers: string[] = []
+    for (const match of roleAssignment.matchAll(/(INSERT INTO|DELETE FROM) user_roles\b/g)) {
+      const writeAt = match.index!
+      const fnAt = roleAssignment.lastIndexOf('\nexport async function ', writeAt)
+      expect(fnAt, `${match[0]} at ${writeAt}`).toBeGreaterThan(0)
+      const fn = roleAssignment.slice(fnAt, writeAt)
+      writers.push(/^\nexport async function (\w+)\(/.exec(fn)?.[1] ?? '')
+      // A scoped writer bumps exactly the users it writes; the ordinary role writer's argument is pinned below.
+      const scoped = fn.includes('options.scope')
+      const bumpAt = fn.lastIndexOf(scoped
+        ? 'await bumpSubjectAuthorizationVersions(executor, userIds)'
+        : 'await bumpSubjectAuthorizationVersions(executor, ')
+      expect(bumpAt, `${writers.at(-1)}: ${match[0]}`).toBeGreaterThan(0)
+      // No other statement between the bump and the write (the one query call is the write's own).
+      expect(fn.slice(bumpAt).match(/executor\.query\(/g), `${writers.at(-1)}: ${match[0]}`).toHaveLength(1)
+      const reviewAt = fn.lastIndexOf("await assertDelegatedRoleCodesAssignable(executor, roleId, options.scope")
+      if (scoped) {
+        expect(reviewAt, `${writers.at(-1)}: ${match[0]}`).toBeGreaterThan(0)
+        expect(bumpAt).toBeGreaterThan(reviewAt)
+      }
     }
+    expect(writers).toEqual(['assignUserRoles', 'unassignUserRoles', 'unassignOrdinaryRoleMembers'])
+    // The ordinary role delete bumps exactly the members it read, by the id of the role it deletes.
+    const ordinary = roleAssignment.slice(roleAssignment.indexOf('\nexport async function unassignOrdinaryRoleMembers('))
+    expect(ordinary).toMatch(/const members = await executor\.query\(\s*'SELECT user_id FROM user_roles WHERE role_id = \$1',\s*\[roleId\],\s*\)\s*const memberIds = readAffectedUserIds\(members\.rows\)\s*checkMembers\?\.\(memberIds\)\s*await bumpSubjectAuthorizationVersions\(executor, memberIds\)\s*const result = await executor\.query\(\s*'DELETE FROM user_roles WHERE role_id = \$1 RETURNING user_id',/)
     const permissions = readFileSync(path.join(SRC, 'routes', 'permissions.ts'), 'utf8')
     // #6924 moved the direct grant / revoke, the template apply and the legacy revoke into
     // writeLegacyAuthorizationException: one withAuthorizationInputTransaction whose R5 step is the
@@ -664,7 +684,7 @@ describe('W — writers bump FIRST', () => {
     const compat = readFileSync(path.join(SRC, 'admin', 'authorization-exception-compat.ts'), 'utf8')
     // #6938 froze the compatibility plan first (actor + target sorted as `subjects`, both as R3 admission
     // and R5 user subjects), then enters the contract with it: the R5 step is the mutex (W-01).
-    expect(compat).toMatch(/const plan = Object\.freeze\(\{\s*intent: revoking \? 'REVOKE_DIRECT' as const : 'GRANT_DIRECT' as const,\s*roleIds: Object\.freeze\(\[\] as string\[\]\),\s*userIds: subjects,/)
+    expect(compat).toMatch(/const plan = Object\.freeze\(\{\s*intent: revoking \? 'REVOKE_DIRECT' as const : 'GRANT_DIRECT' as const,\s*roleIds: Object\.freeze\(\[\] as string\[\]\),\s*userIds: targets,\s*admissionUserIds: targets,\s*witness: Object\.freeze\(\{ userIds: subjects, admissionUserIds: subjects \}\),/)
     expect(compat).toMatch(/const result = await withAuthorizationInputTransaction\(plan, async \(tx\) => \{/)
     const exceptionWrite = readFileSync(path.join(SRC, 'admin', 'authorization-exception-write.ts'), 'utf8')
     expect(exceptionWrite).toMatch(/Caller holds the shared access-subject locks for both users through commit/)
@@ -973,6 +993,38 @@ describe('C — the census', () => {
       }
     }
     expect(writers).toEqual([])
+  })
+
+  it('C-02a cleanup requires an active D21 trigger set and origin session before the host writes shared grants', async () => {
+    const { prepareProjectDeleteSheetWrites } = await import('../../src/services/stock-preparation-project-delete-sheet-writes')
+    const selected = new Map([['shared', { recordIds: ['mine'] }]])
+    for (const fault of ['replica', 'disabled', 'foreign', 'none']) {
+      const calls: Array<{ statement: string; args?: unknown[] }> = []
+      const tx = { async query(statement: string, args?: unknown[]) {
+        calls.push({ statement, args })
+        if (statement.startsWith('SELECT DISTINCT sheet_id')) return [{ sheet_id: 'shared' }]
+        if (statement.includes("current_setting('session_replication_role')")) return [{ origin: fault !== 'replica' }]
+        if (statement === AUTHORIZATION_VERSION_TRIGGER_POSTURE_SQL) return fault === 'disabled' ? [] : AUTHORIZATION_VERSION_TRIGGERS.map(t =>
+          ({ enabled: 'O', trigger_name: t.trigger, table_name: t.table, function_name: t.fn }))
+        if (statement.includes('FOR KEY SHARE')) return fault === 'foreign' ? [] : [{ id: 'shared' }]
+        if (statement === SHEET_PERMISSION_VERSIONS_BUMP_SQL) return []
+        if (statement.startsWith('DELETE FROM public.record_permissions ')) return [{ n: 1 }]
+        throw new Error('unexpected statement')
+      } }
+      const prepare = prepareProjectDeleteSheetWrites(tx, 'tenant', 'project', { selected, dedicatedSheetId: null })
+      if (fault !== 'none') {
+        await expect(prepare).rejects.toMatchObject({ code: 'STOCK_PREPARATION_PROJECT_DELETE_' + (fault === 'foreign' ? 'AMBIGUOUS' : 'UNAVAILABLE') })
+        expect(calls.some(c => c.statement === SHEET_PERMISSION_VERSIONS_BUMP_SQL || c.statement.startsWith('DELETE FROM'))).toBe(false)
+        continue
+      }
+      const actions = await prepare
+      expect(await actions.deleteDependency('record_permissions')).toBe(1)
+      expect(calls.slice(-3).map(call => call.args?.[0])).toEqual(['shared', ['shared'], null])
+      expect(calls.at(-1)?.args).toEqual([null, ['shared'], ['mine']])
+      await expect(actions.deleteDedicatedSheet()).rejects.toMatchObject({ status: 409 })
+      // Runtime callers include JS plugins. Reject a string outside the compile-time enum.
+      await expect(actions.deleteDependency('users' as 'record_permissions')).rejects.toMatchObject({ status: 409 })
+    }
   })
 
   it('C-03 only the migration and the protocol module write the two version tables (one-writer census over core-backend/src and the plugin roots)', () => {
