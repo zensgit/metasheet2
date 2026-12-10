@@ -28,13 +28,19 @@
         <span class="directory-admin__badge">{{ selectedIntegration.status }}</span>
         <span v-if="selectedIntegration.config.identityStatus === 'mismatch'" class="directory-admin__chip directory-admin__chip--warning" role="alert">企业与应用归属不一致</span>
         <span class="directory-admin__badge" :class="{ 'directory-admin__badge--inactive': !selectedIntegration.syncEnabled }">
-          {{ selectedIntegration.syncEnabled ? '已启用同步' : '仅手动同步' }}
+          {{ selectedIntegration.config.connectionDisabled ? '连接已停用' : selectedIntegration.syncEnabled ? '已启用同步' : '仅手动同步' }}
         </span>
         <span class="directory-admin__badge">已链接 {{ selectedIntegration.stats.linkedCount }}</span>
       </div>
     </div>
 
-    <DirectoryWebLogin v-if="selectedIntegration" :key="selectedIntegration.id" :integration-id="selectedIntegration.id" />
+    <DirectoryWebLogin v-if="selectedIntegration" :key="`web-login-${selectedIntegration.id}`" :integration-id="selectedIntegration.id" />
+    <DirectoryConnectionDisablePanel
+      v-if="selectedIntegration"
+      :key="selectedIntegration.id"
+      :integration-id="selectedIntegration.id"
+      @disabled="void loadIntegrations()"
+    />
     <div class="directory-admin__form-grid">
       <label class="directory-admin__field">
         <span>集成名称</span>
@@ -240,7 +246,7 @@
         </select>
       </label>
       <label class="directory-admin__toggle">
-        <input v-model="draft.syncEnabled" type="checkbox" />
+        <input v-model="draft.syncEnabled" type="checkbox" :disabled="selectedIntegration?.config.connectionDisabled === true" />
         <span>保存后允许自动同步</span>
       </label>
     </div>
@@ -377,7 +383,7 @@
       <button class="directory-admin__button" type="button" :disabled="busy || !canSave" @click="void saveIntegration()">
         {{ busy ? '处理中...' : !selectedIntegrationId ? '创建集成' : selectedIntegration ? '保存变更' : '请先刷新集成列表' }}
       </button>
-      <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy" @click="void testIntegration()">
+      <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || selectedIntegration?.config.connectionDisabled === true" @click="void testIntegration()">
         测试连通性
       </button>
     </footer>
@@ -417,7 +423,7 @@
       </div>
     </div>
     <footer class="directory-admin__footer">
-      <button v-if="selectedIntegration" class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy" @click="void testWorkNotificationAgentId()">
+      <button v-if="selectedIntegration" class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || selectedIntegration?.config.connectionDisabled === true" @click="void testWorkNotificationAgentId()">
         测试工作通知
       </button>
       <button v-if="selectedIntegration" class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || draft.workNotificationAgentId.trim().length === 0" @click="void saveWorkNotificationAgentId()">
@@ -471,6 +477,7 @@
 </template>
 
 <script setup lang="ts">
+import DirectoryConnectionDisablePanel from './DirectoryConnectionDisablePanel.vue'
 import { inject } from 'vue'
 import DirectoryWebLogin from './DirectoryWebLogin.vue'
 import DirectoryIntegrationIdentityPanel from './DirectoryIntegrationIdentityPanel.vue'

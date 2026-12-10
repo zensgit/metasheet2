@@ -1772,6 +1772,7 @@ function identitySlotProblems(file: string, source: string): string[] {
   visit(tree)
   const helperSites: Record<string, number> = {
     [LOCK_MODULE]: 1,
+    [`${SRC}/directory/connection-disable.ts`]: 2,
     [`${SRC}/directory/controlled-handover.ts`]: 1,
     [`${SRC}/directory/org-transfer-service.ts`]: 2,
     [`${SRC}/directory/directory-sync.ts`]: 1,

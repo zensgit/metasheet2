@@ -108,6 +108,7 @@ function install(planned: string[][], found: string[][]) {
       return { rows: users.map((id) => ({ local_user_id: id })) }
     }
     if (text.includes('INSERT INTO directory_sync_runs')) return { rows: [runRow()] }
+    if (text.includes("config->'connectionDisabled' = 'true'::jsonb AS disabled")) return { rows: [{ disabled: false }] }
     if (text.includes('FROM directory_integrations')) return { rows: [INTEGRATION_ROW] }
     if (text.includes('FROM directory_sync_runs')) return { rows: [runRow({ status: 'completed' })] }
     return { rows: [] }
@@ -129,6 +130,7 @@ function install(planned: string[][], found: string[][]) {
         if (/FROM users WHERE id = \$1::text FOR UPDATE/.test(text)) {
           return { rows: [{ id: params?.[0], name: null, email: null, username: null, mobile: null, activation_status: 'activated', role: 'user', is_active: true, access_generation: '0', deleted_at: null, purged_at: null }] }
         }
+        if (text.includes("config->'connectionDisabled' = 'true'::jsonb AS disabled")) return { rows: [{ disabled: false }] }
         if (text.includes("SET status = 'completed'")) return { rows: [{ id: RUN_ID }] }
         return { rows: [] }
       },
