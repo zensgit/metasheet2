@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, reactive, ref, type App } from 'vue'
+import { createApp, nextTick, reactive, ref, type App } from 'vue'
+import { routeLocationKey, type RouteLocationNormalizedLoaded } from 'vue-router'
+import AttendanceApprovalWorkspace from '../src/views/approval/AttendanceApprovalWorkspace.vue'
 import AttendanceView from '../src/views/AttendanceView.vue'
 import { useLocale } from '../src/composables/useLocale'
 import { apiFetch } from '../src/utils/api'
@@ -50,6 +52,7 @@ function jsonResponse(status: number, payload: unknown): Response {
     ok: status >= 200 && status < 300,
     status,
     json: async () => payload,
+    clone: () => jsonResponse(status, payload),
     text: async () => JSON.stringify(payload),
     blob: async () => new Blob([JSON.stringify(payload)], { type: 'application/json' }),
   } as unknown as Response
@@ -205,6 +208,7 @@ function installOverviewMock(options?: { anomalyItems?: Array<Record<string, unk
       return jsonResponse(200, {
         ok: true,
         data: {
+          approvalCursor: { version: 4, node: 'attendance_request_step_0' },
           request: {
             id: 'request-focused',
             work_date: '2026-04-16',
@@ -1997,7 +2001,7 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi()
 
-    expect(findButton(container!, 'Cancel')).toBeTruthy()
+    expect(container!.textContent).toContain('Open in approval center')
     expect(Array.from(container!.querySelectorAll('button')).some(
       candidate => candidate.textContent?.trim() === 'Approve'
     )).toBe(false)
@@ -2009,21 +2013,7 @@ describe('Attendance self-service dashboard', () => {
     )).toBe(false)
   })
 
-  it('shows approve/reject for a pending request owned by someone else, once the server actually returns one (fix 2)', async () => {
-    // IMPORTANT (corrected per independent review GATE-5086, P2-1): this fixture exercises
-    // `canReviewAttendanceRequestRow`'s entitlement predicate directly by mocking
-    // `/api/attendance/requests?` to return a foreign-owned row, regardless of what `userId`
-    // query param the request actually carried. It does NOT reproduce the task-home "Pending
-    // approvals" link's real path. That path calls `loadRequests()` with
-    // `userId: normalizedUserId()`, which is empty/self by default — so `targetUserId ===
-    // requesterId` server-side (index.cjs's `/api/attendance/requests` route) and the server
-    // returns ONLY the viewer's own rows, so `canReviewAttendanceRequestRow` still shows NO
-    // approve/reject buttons on the task-home path today — that gap is real and undisclosed by
-    // this test alone; it is tracked in the PR body's Fix 2 section, not fixed by this PR. What
-    // this fixture DOES represent: an approver has typed another user's id into the target-user
-    // box and the server's `canAccessOtherUsers` check has legitimately let a foreign-owned row
-    // through — a real path that was equally broken before this fix, and the one fix 2 actually
-    // repairs.
+  it('links a foreign pending request to the center for review', async () => {
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : (input as Request).url
@@ -2056,18 +2046,9 @@ describe('Attendance self-service dashboard', () => {
 
     const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-foreign-pending"]')
     expect(row).toBeTruthy()
-    expect(row?.textContent).toContain('Approve')
-    expect(row?.textContent).toContain('Reject')
-
-    const approveButton = Array.from(row!.querySelectorAll<HTMLButtonElement>('button'))
-      .find(candidate => candidate.textContent?.trim() === 'Approve')
-    expect(approveButton).toBeTruthy()
-    approveButton!.click()
-    await flushUi(4)
-
-    expect(vi.mocked(apiFetch).mock.calls.some(call =>
-      String(call[0]).includes('/api/attendance/requests/request-foreign-pending/approve'),
-    )).toBe(true)
+    expect(row?.textContent).toContain('Open in approval center')
+    expect(row?.textContent).not.toContain('Approve')
+    expect(row?.textContent).not.toContain('Reject')
   })
 
   it('still hides approve/reject for a pending request the viewer owns themselves, even with an explicit user_id (fix 2)', async () => {
@@ -2107,23 +2088,24 @@ describe('Attendance self-service dashboard', () => {
     expect(row?.textContent).not.toContain('Reject')
   })
 
-  it('opens a focused attendance approval request from approval center and exposes review actions', async () => {
-    app = createApp(AttendanceView, {
-      mode: 'overview',
-      initialSectionId: 'attendance-overview-requests',
-      initialRequestId: 'request-focused',
-    })
+  function mountCenter(id: string) {
+    authMockState.accessSnapshot ??= { isAdmin: false, permissions: ['attendance:approve'] }
+    const route = reactive({ query: { requestId: id, tab: 'pending' } })
+    app = createApp(AttendanceApprovalWorkspace)
+    app.provide(routeLocationKey, route as unknown as RouteLocationNormalizedLoaded)
     app.mount(container!)
+    return route
+  }
+
+  it('opens a focused attendance approval request from approval center and exposes review actions', async () => {
+    mountCenter('request-focused')
     await flushUi(12)
 
     expect(vi.mocked(apiFetch).mock.calls.some(call =>
       String(call[0]).endsWith(`/api/attendance/requests/request-focused?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`),
     )).toBe(true)
 
-    const focusedItem = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-focused"]')
-    expect(focusedItem).toBeTruthy()
-    expect(focusedItem?.dataset.attendanceRequestFocused).toBe('true')
-    expect(focusedItem?.textContent).toContain('Opened from Approval Center')
+    const focusedItem = container!.querySelector('article')
     expect(focusedItem?.textContent).toContain('Time correction')
     expect(focusedItem?.textContent).toContain('Approval-center pending item')
     expect(focusedItem?.textContent).toContain('Approve')
@@ -2200,23 +2182,12 @@ describe('Attendance self-service dashboard', () => {
       return baseImpl(input, init)
     })
 
-    app = createApp(AttendanceView, {
-      mode: 'overview',
-      initialSectionId: 'attendance-overview-requests',
-      initialRequestId: 'request-leave-focused',
-    })
-    app.mount(container!)
+    mountCenter('request-leave-focused')
     await flushUi(16)
-
-    const tools = container!.querySelector<HTMLDetailsElement>('[data-attendance-request-tools]')
-    expect(tools?.open).toBe(true)
-    const rows = container!.querySelectorAll<HTMLElement>('.attendance__request-list [data-attendance-request-id]')
-    expect(rows[0]?.dataset.attendanceRequestId).toBe('request-leave-focused')
-    expect(rows[0]?.dataset.attendanceRequestFocused).toBe('true')
     expect(vi.mocked(apiFetch).mock.calls.some(call =>
       String(call[0]).endsWith('/api/attendance/requests/request-leave-focused/cancel-round'),
     )).toBe(true)
-    const block = rows[0]!.querySelector<HTMLElement>('[data-attendance-cancel-round="request-leave-focused"]')
+    const block = container!.querySelector<HTMLElement>('[data-attendance-cancel-round="request-leave-focused"]')
     expect(block).toBeTruthy()
     expect(block!.querySelector('[data-cancel-round-status]')?.textContent).toBe('Cancellation pending approval')
   })
@@ -2240,7 +2211,7 @@ describe('Attendance self-service dashboard', () => {
 
     const pendingReads = vi.mocked(apiFetch).mock.calls.filter(call =>
       String(call[0]).endsWith(`/api/attendance/cancel-rounds/pending?orgId=${encodeURIComponent(authMockState.sessionOrgId)}`))
-    expect(pendingReads).toHaveLength(1)
+    expect(pendingReads).toHaveLength(0)
     expect(container!.querySelector('[data-attendance-request-tools]')).toBeTruthy()
     expect(container!.querySelector('[data-cancel-round-pending]')).toBeNull()
     expect(container!.textContent).not.toContain('Cancellation requests awaiting my approval')
@@ -2292,12 +2263,7 @@ describe('Attendance self-service dashboard', () => {
       return baseImpl(input, init)
     })
 
-    app = createApp(AttendanceView, {
-      mode: 'overview',
-      initialSectionId: 'attendance-overview-requests',
-      initialRequestId: 'request-leave-focused',
-    })
-    app.mount(container!)
+    mountCenter('request-leave-focused')
     await flushUi(16)
 
     const card = container!.querySelector<HTMLElement>('[data-cancel-round-pending]')
@@ -2305,9 +2271,6 @@ describe('Attendance self-service dashboard', () => {
     const marked = [...card!.querySelectorAll<HTMLElement>('[data-cancel-round-pending-focused="true"]')]
     expect(marked.map(row => row.dataset.cancelRoundPendingItem)).toEqual(['request-leave-focused'])
     expect(marked[0]!.querySelector('[data-cancel-round-pending-approve]')).toBeTruthy()
-    // the request tools still open on the focused leave (the page's own deep-link landing is kept) …
-    expect(container!.querySelector<HTMLDetailsElement>('[data-attendance-request-tools]')?.open).toBe(true)
-    // … and the last thing scrolled into view is the approver row
     const scroll = vi.mocked(HTMLElement.prototype.scrollIntoView)
     expect(scroll.mock.instances.at(-1)).toBe(marked[0])
   })
@@ -2353,75 +2316,44 @@ describe('Attendance self-service dashboard', () => {
       return baseImpl(input, init)
     })
 
-    const routeProps = reactive({ mode: 'overview', initialSectionId: '', initialRequestId: 'request-leave-focused' })
-    app = createApp({ render: () => h(AttendanceView, { ...routeProps }) })
-    app.mount(container!)
+    const route = mountCenter('request-leave-focused')
     await flushUi(16)
-
     const scroll = vi.mocked(HTMLElement.prototype.scrollIntoView)
     const markedRow = () => container!.querySelector<HTMLElement>(
       '[data-cancel-round-pending] [data-cancel-round-pending-focused="true"]',
     )
     expect(markedRow()?.dataset.cancelRoundPendingItem).toBe('request-leave-focused')
-    // no section yet ⇒ the page has not scrolled; the approver row is the last thing brought into view
     expect(scroll.mock.instances.at(-1)).toBe(markedRow())
-    // `requestId` alone already opened the request tools at mount; collapse them through their own summary
-    // so that seeing them open again below proves the page's deep-link pass really re-ran on `section`.
-    const requestTools = container!.querySelector<HTMLDetailsElement>('[data-attendance-request-tools]')!
-    expect(requestTools.open).toBe(true)
-    requestTools.querySelector<HTMLElement>('summary')!.click()
-    await flushUi()
-    expect(requestTools.open).toBe(false)
-    const callsBefore = scroll.mock.calls.length
-
-    routeProps.initialSectionId = 'attendance-overview-requests'
+    route.query.requestId = 'request-not-in-approver-list'
     await flushUi(16)
-
-    expect(container!.querySelector<HTMLDetailsElement>('[data-attendance-request-tools]')?.open).toBe(true)
-    const sectionScrolls = scroll.mock.calls.slice(callsBefore)
-      .filter(call => (call[0] as ScrollIntoViewOptions | undefined)?.block === 'start')
-    expect(sectionScrolls).toEqual([])
-    expect(scroll.mock.instances.at(-1)).toBe(markedRow())
-
-    // control: a deep link to a leave that is NOT in the approver list gets the page's own section scroll
-    const toolsCallsBefore = scroll.mock.calls.length
-    routeProps.initialRequestId = 'request-not-in-approver-list'
-    await flushUi(16)
-    const tools = container!.querySelector<HTMLElement>('[data-attendance-request-tools]')
-    const laterSectionScrolls = scroll.mock.calls.slice(toolsCallsBefore)
-      .filter(call => (call[0] as ScrollIntoViewOptions | undefined)?.block === 'start')
-    expect(laterSectionScrolls.length).toBeGreaterThan(0)
-    expect(scroll.mock.instances.at(-1)).toBe(tools)
+    expect(markedRow()).toBeNull()
   })
 
   it('keeps focused attendance rejection comment required before calling the API', async () => {
-    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValueOnce('').mockReturnValueOnce('Need evidence')
-
-    app = createApp(AttendanceView, {
-      mode: 'overview',
-      initialSectionId: 'attendance-overview-requests',
-      initialRequestId: 'request-focused',
+    const original = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (url, options) => {
+      if (String(url).includes('/request-focused/reject') && !JSON.parse(String(options?.body)).operationId) {
+        return jsonResponse(422, { error: { code: 'W4C0_OPERATION_ID_REQUIRED' } })
+      }
+      return original(url, options)
     })
-    app.mount(container!)
-    await flushUi(12)
-
+    mountCenter('request-focused')
+    await flushUi(16)
+    expect(findButton(container!, 'Reject').disabled).toBe(true)
+    const field = container!.querySelector('textarea')!
+    field.value = 'Need evidence'
+    field.dispatchEvent(new Event('input'))
+    await flushUi()
     findButton(container!, 'Reject').click()
-    await flushUi(4)
-
-    expect(vi.mocked(apiFetch).mock.calls.some(call =>
+    await flushUi(16)
+    const rejectCall = vi.mocked(apiFetch).mock.calls.filter(call =>
       String(call[0]).includes('/api/attendance/requests/request-focused/reject'),
-    )).toBe(false)
-    expect(container!.textContent).toContain('Rejection reason is required.')
-
-    findButton(container!, 'Reject').click()
-    await flushUi(12)
-
-    const rejectCall = vi.mocked(apiFetch).mock.calls.find(call =>
-      String(call[0]).includes('/api/attendance/requests/request-focused/reject'),
-    )
+    ).at(-1)
     expect(rejectCall).toBeTruthy()
-    expect(JSON.parse(String(rejectCall?.[1]?.body ?? '{}'))).toEqual({ comment: 'Need evidence' })
-    promptSpy.mockRestore()
+    expect(JSON.parse(String(rejectCall?.[1]?.body ?? '{}'))).toEqual({
+      comment: 'Need evidence', operationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      expectedApprovalVersion: 4, expectedApprovalNode: 'attendance_request_step_0',
+    })
   })
 
   it('prefills the request form from quick actions without leaving overview', async () => {
@@ -2611,7 +2543,7 @@ describe('Attendance self-service dashboard', () => {
     reason!.dispatchEvent(new Event('input', { bubbles: true }))
 
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     expect(createBodies).toEqual([
       {
@@ -2668,7 +2600,7 @@ describe('Attendance self-service dashboard', () => {
     expect(rejectCalls).toEqual(['/api/attendance/shift-swap-requests/swap-request-1/reject'])
   })
 
-  it('lets the requester cancel a pending shift-swap request through the dedicated route', async () => {
+  it('links the requester to the center to withdraw a pending shift swap', async () => {
     authMockState.currentUserId = 'swap-user-a'
     const { cancelCalls } = installShiftSwapSelfServiceMock({ actorUserId: 'swap-user-a' })
     app = createApp(AttendanceView, { mode: 'overview' })
@@ -2677,17 +2609,10 @@ describe('Attendance self-service dashboard', () => {
 
     const shiftSwapSection = container!.querySelector<HTMLElement>('[data-shift-swap-requests]')
     expect(shiftSwapSection).toBeTruthy()
-    expect(shiftSwapSection!.textContent).toContain('Cancel')
+    expect(shiftSwapSection!.textContent).toContain('Open in approval center')
     expect(shiftSwapSection!.textContent).not.toContain('Accept swap')
     expect(shiftSwapSection!.textContent).not.toContain('Reject swap')
-
-    const cancel = Array.from(shiftSwapSection!.querySelectorAll<HTMLButtonElement>('button'))
-      .find(button => button.textContent?.trim() === 'Cancel')
-    expect(cancel).toBeTruthy()
-    cancel!.click()
-    await flushUi(4)
-
-    expect(cancelCalls).toEqual(['/api/attendance/shift-swap-requests/swap-request-1/cancel'])
+    expect(cancelCalls).toEqual([])
   })
 
   it('explains zero-data onboarding when no attendance records exist yet', async () => {
@@ -2818,7 +2743,7 @@ describe('Attendance self-service dashboard', () => {
     const listGetsBefore = requestListGetCount()
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('Makeup-punch quota for this cycle has been used.')
@@ -2842,7 +2767,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-01T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('This work date is outside the allowed makeup-punch window.')
@@ -2862,7 +2787,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-05-01T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('Future work dates cannot be submitted for makeup punch.')
@@ -2880,7 +2805,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('The selected date/type is not eligible under the current makeup-punch policy.')
@@ -2902,7 +2827,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-13T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const pageText = container!.textContent ?? ''
     expect(pageText).toContain('A reason is required by the makeup-punch policy.')
@@ -2930,7 +2855,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-13T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     const afterReject = container!.textContent ?? ''
     expect(afterReject).toContain('An attachment is required by the makeup-punch policy.')
@@ -2943,7 +2868,7 @@ describe('Attendance self-service dashboard', () => {
     // Fill the attachment URL and retry → succeeds and carries attachmentUrl.
     setFormValue(container!, '#attendance-request-attachment', 'https://example.com/proof.png')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
 
     expect(createBodies).toHaveLength(2)
     expect(createBodies[1].attachmentUrl).toBe('https://example.com/proof.png')
@@ -3101,7 +3026,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(3)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     container!.querySelector<HTMLButtonElement>('[data-selfservice-action="missing-punch"]')!.click()
     await flushUi(3)
 
@@ -3118,7 +3043,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     expect(container!.textContent).toContain('Makeup-punch quota for this cycle has been used.')
     expect(container!.textContent).toContain('Code: MAKEUP_PUNCH_QUOTA_EXCEEDED')
 
@@ -3141,7 +3066,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(3)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     expect(container!.textContent).toContain('Makeup-punch quota for this cycle has been used.')
     expect(container!.textContent).toContain('Code: MAKEUP_PUNCH_QUOTA_EXCEEDED')
 
@@ -3162,7 +3087,7 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(12)
     setFormValue(container!, '#attendance-request-in', '2026-04-15T09:00')
     findButton(container!, 'Submit request').click()
-    await flushUi(4)
+    await flushUi()
     expect(container!.textContent).toContain('Code: MAKEUP_PUNCH_QUOTA_EXCEEDED')
 
     setFormValue(container!, '#attendance-request-type', 'time_correction')
@@ -3280,7 +3205,7 @@ describe('Attendance self-service dashboard', () => {
     expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Not clocked in yet')
   })
 
-  it('#5986: focused approval history response cannot replace a fresh midnight self read', async () => {
+  it('#5986: workbench history response cannot replace a fresh midnight self read', async () => {
     vi.setSystemTime(new Date('2026-04-15T15:59:58Z'))
     const baseMock = vi.mocked(apiFetch).getMockImplementation()!
     let holdHistory = false
@@ -3306,10 +3231,10 @@ describe('Attendance self-service dashboard', () => {
     await flushUi(16)
     setFormValue(container!, '#attendance-to-date', '2026-04-16')
     holdHistory = true
-    findButton(container!, 'Approve').click()
+    findButton(container!, 'Refresh').click()
     await flushUi(48)
     expect(releaseHistory).toBeTypeOf('function')
-    expect(vi.mocked(apiFetch).mock.calls.some(([url]) => String(url).endsWith('/api/attendance/requests/request-focused/approve'))).toBe(true)
+    expect(vi.mocked(apiFetch).mock.calls.some(([url]) => String(url).endsWith('/api/attendance/requests/request-focused/approve'))).toBe(false)
     await vi.advanceTimersByTimeAsync(2000)
     await flushUi(16)
     expect(container!.querySelector('.attendance-ew__clock-status')?.textContent).toContain('Clocked in')

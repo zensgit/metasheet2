@@ -24,6 +24,7 @@ approval-canvas-commands
 approval-canvas-inspector-a11y
 approval-canvas-viewport
 approval-center
+approval-center-attendance-entry
 approval-center-detail-pane-controller
 approval-center-master-detail
 approval-center-notify-badges
@@ -168,6 +169,7 @@ attendance-server-clock-view.spec.ts
 attendance-server-clock.spec.ts
 attendanceAdminEndpointCompatibility
 attendanceAdminGuide.spec.ts
+attendanceApprovalRequestDetails
 attendanceAudienceChipField.spec.ts
 attendanceBusinessTripRequestCard
 attendanceCapabilityUnavailable
@@ -190,6 +192,7 @@ attendanceRequestDecisionTime
 attendanceRequestReviewEntitlement
 attendanceRequestTimezoneIntegration
 AttendanceScheduledFeatureStatus
+attendanceSchedulingOperations
 attendanceShellSections.spec.ts
 attendanceTimezonePolicyPanel
 attendanceTimezoneTarget

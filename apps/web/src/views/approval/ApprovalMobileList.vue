@@ -30,6 +30,11 @@
       </div>
       <div class="approval-mobile-list__meta">
         <span class="approval-mobile-list__request-no">{{ row.requestNo ?? '-' }}</span>
+        <span
+          v-if="isAttendanceApprovalRow(row)"
+          class="approval-mobile-list__attendance-tag"
+          data-testid="approval-attendance-type-tag"
+        >{{ attendanceTypeTagText(row, isZh) }}</span>
         <span class="approval-mobile-list__requester">{{ row.requester?.name ?? '-' }}</span>
       </div>
       <!-- B2-01: key-field summary — same muted glance line as the desktop table's title column,
@@ -58,6 +63,7 @@
 import { computed, watch } from 'vue'
 import type { FormSchema, UnifiedApprovalDTO } from '../../types/approval'
 import { useLocale } from '../../composables/useLocale'
+import { attendanceTypeTagText, isAttendanceApprovalRow } from './attendanceRowDisplay'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
 import { formatApprovalInstant } from '../../approvals/instantDisplay'
 import { resolveRowSummaryLine } from '../../approvals/useApprovalListFieldSummary'
@@ -194,6 +200,16 @@ function rowSummaryLine(row: UnifiedApprovalDTO): string {
   font-weight: 600;
   color: var(--el-text-color-primary);
   line-height: 1.4;
+}
+
+.approval-mobile-list__attendance-tag {
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  white-space: nowrap;
 }
 
 .approval-mobile-list__meta {

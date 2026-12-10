@@ -1651,6 +1651,10 @@ components:
           type: string
         user_id:
           type: string
+        user_name:
+          type: string
+          nullable: true
+          description: Employee display name when available in request detail.
         org_id:
           type: string
         work_date:

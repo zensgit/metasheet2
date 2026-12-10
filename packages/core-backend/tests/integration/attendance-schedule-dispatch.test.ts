@@ -891,6 +891,105 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
     }
   })
 
+  it('filters pending approval inbox dispatches by the assigned actor’s scheduler scope', async () => {
+    const prefix = `dispatch-inbox-${randomUUID()}`
+    const actorId = `${prefix}-actor`
+    const targetId = `${prefix}-target`
+    const scoped = await seedDispatchTargets(`${prefix}-allowed`)
+    const sibling = await seedDispatchTargets(`${prefix}-sibling`)
+    const flowId = await seedDispatchFlow(prefix)
+    const creator = await mintToken(`${prefix}-admin`, 'attendance:read,attendance:write,attendance:admin,attendance:approve')
+    const actor = await mintToken(actorId, 'attendance:read,attendance:approve')
+    try {
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'attendance_approver')", [actorId])
+      await pool.query("INSERT INTO user_namespace_admissions (user_id, namespace, enabled) VALUES ($1, 'attendance', true)", [actorId])
+      const allowedId = await createScheduleDispatchRequest(creator, {
+        userId: targetId, targetScheduleGroupId: scoped.scheduleGroupId, targetShiftId: scoped.shiftId,
+        startDate: '2049-08-20', endDate: '2049-08-20', approvalFlowId: flowId,
+      })
+      const siblingId = await createScheduleDispatchRequest(creator, {
+        userId: targetId, targetScheduleGroupId: sibling.scheduleGroupId, targetShiftId: sibling.shiftId,
+        startDate: '2049-08-21', endDate: '2049-08-21', approvalFlowId: flowId,
+      })
+      const approvalRows = await pool.query(
+        `SELECT ai.id, ai.current_node_key FROM attendance_requests ar
+         JOIN approval_instances ai ON ai.id = ar.approval_instance_id WHERE ar.id = ANY($1::uuid[])`,
+        [[allowedId, siblingId]],
+      )
+      expect(approvalRows.rows).toHaveLength(2)
+      await pool.query('DELETE FROM approval_assignments WHERE instance_id = ANY($1::text[])', [approvalRows.rows.map(row => row.id)])
+      const stepApprover = `${prefix}-step-approver`
+      await ensureSyntheticMember(stepApprover)
+      const stepFlow = await requestJson(`${baseUrl}/api/attendance/approval-flows`, {
+        method: 'POST', headers: authHeaders(creator),
+        body: JSON.stringify({ name: `${prefix}-step-flow`, requestType: 'schedule_dispatch', steps: [{ approverUserIds: [stepApprover] }] }),
+      })
+      expect(stepFlow.status, stepFlow.raw).toBe(201)
+      const steppedId = await createScheduleDispatchRequest(creator, {
+        userId: targetId, targetScheduleGroupId: scoped.scheduleGroupId, targetShiftId: scoped.shiftId,
+        startDate: '2049-08-22', endDate: '2049-08-22', approvalFlowId: (stepFlow.body as { data: { id: string } }).data.id,
+      })
+      const inbox = async () => requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending&pageSize=100`, { headers: authHeaders(actor) })
+      const ids = (result: HttpResponse) => ((result.body as { data?: { items?: Array<{ id: string }> } })?.data?.items ?? []).map(row => row.id)
+      const unscoped = await inbox()
+      expect(unscoped.status, unscoped.raw).toBe(200)
+      expect(ids(unscoped)).not.toContain(allowedId)
+      expect(ids(unscoped)).not.toContain(siblingId)
+      expect(ids(unscoped)).not.toContain(steppedId)
+      const scopeId = randomUUID()
+      const allowedScope = { scheduleGroupIds: [scoped.scheduleGroupId], userIds: [targetId], departments: [scoped.departmentRef] }
+      await pool.query(`INSERT INTO attendance_scheduler_scopes
+        (id, org_id, subject_type, subject_ref, actions, scope, is_active, created_by, updated_by)
+        VALUES ($1, $2, 'user', $3, ARRAY['dispatch']::text[], $4::jsonb, true, 'integration-test', 'integration-test')`,
+      [scopeId, ORG, actorId, JSON.stringify(allowedScope)])
+      const limited = await inbox()
+      expect(limited.status, limited.raw).toBe(200)
+      expect(ids(limited)).toContain(allowedId)
+      expect(ids(limited)).not.toContain(siblingId)
+      expect(ids(limited)).not.toContain(steppedId)
+      expect((limited.body as { data: { total: number } }).data.total).toBe(ids(limited).length)
+      await pool.query(`UPDATE attendance_requests
+        SET metadata = jsonb_set(metadata, '{approvalFlow}', to_jsonb((metadata->'approvalFlow')::text))
+        WHERE id = $1`, [steppedId])
+      const legacyFlow = await inbox()
+      expect(legacyFlow.status, legacyFlow.raw).toBe(200)
+      expect(ids(legacyFlow)).toEqual(ids(limited))
+      for (const wrong of [
+        { ...allowedScope, userIds: [`${prefix}-different`] },
+        { ...allowedScope, scheduleGroupIds: [sibling.scheduleGroupId] },
+        { ...allowedScope, departments: [sibling.departmentRef] },
+      ]) {
+        await pool.query('UPDATE attendance_scheduler_scopes SET scope = $2::jsonb WHERE id = $1', [scopeId, JSON.stringify(wrong)])
+        const denied = await inbox()
+        expect(denied.status, denied.raw).toBe(200)
+        expect(ids(denied)).not.toContain(allowedId)
+      }
+      await pool.query('UPDATE attendance_scheduler_scopes SET scope = $2::jsonb WHERE id = $1', [scopeId, JSON.stringify(allowedScope)])
+      const steppedApproval = await pool.query(`SELECT ai.id, ai.current_node_key FROM attendance_requests ar
+        JOIN approval_instances ai ON ai.id = ar.approval_instance_id WHERE ar.id = $1`, [steppedId])
+      await pool.query(`INSERT INTO approval_assignments
+        (instance_id, assignment_type, assignee_id, node_key, source_step, is_active, metadata)
+        VALUES ($1, 'user', $2, $3, 0, true, '{}'::jsonb)`, [steppedApproval.rows[0].id, actorId, steppedApproval.rows[0].current_node_key])
+      const assigned = await inbox()
+      expect(assigned.status, assigned.raw).toBe(200)
+      expect(ids(assigned)).toContain(allowedId)
+      expect(ids(assigned)).toContain(steppedId)
+      expect(ids(assigned)).not.toContain(siblingId)
+      expect((assigned.body as { data: { total: number } }).data.total).toBe(ids(assigned).length)
+      const firstPage = await requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending&pageSize=1`, { headers: authHeaders(actor) })
+      expect(firstPage.status, firstPage.raw).toBe(200)
+      expect((firstPage.body as { data: { total: number } }).data.total).toBe(ids(assigned).length)
+      expect(ids(firstPage)).toHaveLength(1)
+      const emptyPage = await requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending&pageSize=1&page=${ids(assigned).length + 1}`, { headers: authHeaders(actor) })
+      expect(emptyPage.status, emptyPage.raw).toBe(200)
+      expect(emptyPage.body).toEqual({ ok: true, data: { items: [], total: ids(assigned).length } })
+    } finally {
+      await cleanupPrefix(prefix)
+      await pool.query('DELETE FROM user_roles WHERE user_id = $1', [actorId])
+      await pool.query('DELETE FROM user_namespace_admissions WHERE user_id = $1', [actorId])
+    }
+  })
+
   it('requires scoped dispatch actors to cover user, target schedule group, and target department', async () => {
     const prefix = `dispatch-scope-${Date.now().toString(36)}`
     const scopedUserId = `${prefix}-actor`

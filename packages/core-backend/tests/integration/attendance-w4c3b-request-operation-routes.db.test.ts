@@ -337,6 +337,149 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     }
   })
 
+  it('scopes approval inbox to the current actor, organization and active trip member', async () => {
+    const first = await seedOrg('shadow')
+    const second = await seedOrg('shadow')
+    const actor = await seedOrgActor(first.orgId, 'attendance:approve')
+    const other = await seedOrgActor(first.orgId, 'attendance:approve')
+    await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'attendance_approver'), ($2, 'attendance_approver')", [actor.userId, other.userId])
+    await pool.query("INSERT INTO user_namespace_admissions (user_id, namespace, enabled) VALUES ($1, 'attendance', true), ($2, 'attendance', true)", [actor.userId, other.userId])
+    const ownId = await createRequest(first, '2049-07-01')
+    const otherId = await createRequest(first, '2049-07-02')
+    const remoteId = await createRequest(second, '2049-07-03')
+    const mineId = await createRequest({ ...actor, orgId: first.orgId }, '2049-07-05')
+    const flow = await requestJson(`${baseUrl}/api/attendance/approval-flows`, {
+      method: 'POST', headers: { Authorization: `Bearer ${first.token}` },
+      body: { orgId: first.orgId, name: 'Synthetic trip inbox', requestType: 'business_trip', steps: [{ approverUserIds: [actor.userId] }] },
+    })
+    expect(flow.status, flow.raw).toBe(201)
+    const start = new Date(Date.now() + 7 * 86400000)
+    start.setUTCHours(0, 0, 0, 0)
+    const trip = await requestJson(`${baseUrl}/api/attendance/business-trip-requests`, {
+      method: 'POST', headers: { Authorization: `Bearer ${first.token}` },
+      body: { operationId: randomUUID(), destinationTimezone: 'Asia/Tokyo', startAt: start.toISOString(), endAt: new Date(start.getTime() + 86400000).toISOString(), approvalFlowId: flow.body?.data.id },
+    })
+    expect(trip.status, trip.raw).toBe(201)
+    const tripId = trip.body?.data.request.id as string
+    const ownApproval = await loadApprovalCursor(ownId)
+    const otherApproval = await loadApprovalCursor(otherId)
+    const remoteApproval = await loadApprovalCursor(remoteId)
+    const mineApproval = await loadApprovalCursor(mineId)
+    await pool.query('DELETE FROM approval_assignments WHERE instance_id = ANY($1::text[])', [
+      [ownApproval.approvalId, otherApproval.approvalId, remoteApproval.approvalId, mineApproval.approvalId],
+    ])
+    await assignApprovalUser(ownApproval, actor.userId)
+    await assignApprovalUser(otherApproval, other.userId)
+    await assignApprovalUser(remoteApproval, actor.userId)
+    const getInbox = (tab: string) => requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=${tab}`, {
+      headers: { Authorization: `Bearer ${actor.token}` },
+    })
+    const pending = await getInbox('pending')
+    expect(pending.status, pending.raw).toBe(200)
+    expect(pending.body?.data.total).toBe(2)
+    expect(pending.body?.data.items.map((row: { id: string }) => row.id).sort()).toEqual([ownId, tripId].sort())
+    expect(pending.body?.data.items.map((row: { user_id: string; user_name: string | null }) => ({ user_id: row.user_id, user_name: row.user_name })))
+      .toEqual([{ user_id: first.userId, user_name: 'W4C-3b request fixture' }, { user_id: first.userId, user_name: 'W4C-3b request fixture' }])
+    const otherInbox = await requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending`, {
+      headers: { Authorization: `Bearer ${other.token}` },
+    })
+    expect(otherInbox.status, otherInbox.raw).toBe(200)
+    expect(otherInbox.body?.data.total).toBe(1)
+    expect(otherInbox.body?.data.items.map((row: { id: string }) => row.id)).toEqual([otherId])
+
+    await pool.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [actor.userId, first.orgId])
+    const inactive = await getInbox('pending')
+    expect(inactive.status, inactive.raw).toBe(200)
+    expect(inactive.body?.data.total).toBe(1)
+    expect(inactive.body?.data.items.map((row: { id: string }) => row.id)).toEqual([ownId])
+    await pool.query('UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2', [actor.userId, first.orgId])
+    await pool.query("INSERT INTO approval_records (instance_id, action, actor_id, to_status) VALUES ($1, 'approve', $2, 'approved'), ($3, 'approve', $4, 'approved'), ($5, 'reject', $2, 'rejected')", [ownApproval.approvalId, actor.userId, otherApproval.approvalId, other.userId, remoteApproval.approvalId])
+    const processed = await getInbox('processed')
+    expect(processed.status, processed.raw).toBe(200)
+    expect(processed.body?.data.total).toBe(1)
+    expect(processed.body?.data.items.map((row: { id: string }) => row.id)).toEqual([ownId])
+    const mine = await getInbox('mine')
+    expect(mine.status, mine.raw).toBe(200)
+    expect(mine.body?.data.total).toBe(1)
+    expect(mine.body?.data.items.map((row: { id: string }) => row.id)).toEqual([mineId])
+    expect(mine.body?.data.items[0]).toEqual({ id: mineId, request_type: 'missed_check_in', work_date: '2049-07-05', user_id: actor.userId, user_name: 'W4C-3b org actor' })
+    const invalid = await getInbox('bogus')
+    expect(invalid.status).toBe(400)
+    expect(invalid.body).toEqual({ ok: false, error: { code: 'INVALID_APPROVAL_INBOX_TAB' } })
+    await pool.query("UPDATE user_namespace_admissions SET enabled = false WHERE user_id = $1 AND namespace = 'attendance'", [actor.userId])
+    const denied = await getInbox('pending')
+    expect(denied.status).toBe(403)
+  })
+
+  it('returns organization-bound requester identity for inbox and detail without dropping legacy rows', async () => {
+    const org = await seedOrg('shadow')
+    const remote = await seedOrg('shadow')
+    const reviewer = await seedOrgActor(org.orgId, 'attendance:approve')
+    const employee = await seedOrgActor(org.orgId, 'attendance:write')
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_approver'),($2,'attendance_employee')", [reviewer.userId, employee.userId])
+    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true),($2,'attendance',true)", [reviewer.userId, employee.userId])
+    await pool.query("UPDATE users SET name=CASE id WHEN $1 THEN '  Synthetic Requester One  ' WHEN $2 THEN 'Synthetic Requester Two' ELSE 'Remote Profile Secret' END WHERE id=ANY($3::text[])", [org.userId, employee.userId, [org.userId, employee.userId, remote.userId]])
+    const firstId = await createRequest(org, '2049-07-11')
+    const secondId = await createRequest({ ...employee, orgId: org.orgId }, '2049-07-11')
+    const legacyId = await createRequest(org, '2049-07-12')
+    const unboundId = await createRequest(org, '2049-07-13')
+    const remoteId = await createRequest(remote, '2049-07-14')
+    const missingUserId = 'legacy-requester-' + randomUUID()
+    await pool.query('UPDATE attendance_requests SET user_id=$2 WHERE id=$1', [legacyId, missingUserId])
+    await pool.query('UPDATE attendance_requests SET user_id=$2 WHERE id=$1', [unboundId, remote.userId])
+    for (const requestId of [firstId, secondId, legacyId, unboundId, remoteId]) {
+      const cursor = await loadApprovalCursor(requestId)
+      await pool.query('DELETE FROM approval_assignments WHERE instance_id=$1', [cursor.approvalId])
+      await assignApprovalUser(cursor, reviewer.userId)
+    }
+    const header = { Authorization: `Bearer ${reviewer.token}` }
+    const priorBypass = process.env.RBAC_BYPASS
+    process.env.RBAC_BYPASS = 'false'
+    try {
+      const inbox = await requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending&pageSize=100`, { headers: header })
+      expect(inbox.status, inbox.raw).toBe(200)
+      expect(inbox.body?.data.total).toBe(4)
+      expect(inbox.body?.data.items.slice().sort((a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id))).toEqual([
+        { id: firstId, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: org.userId, user_name: 'Synthetic Requester One' },
+        { id: secondId, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: employee.userId, user_name: 'Synthetic Requester Two' },
+        { id: legacyId, request_type: 'missed_check_in', work_date: '2049-07-12', user_id: missingUserId, user_name: null },
+        { id: unboundId, request_type: 'missed_check_in', work_date: '2049-07-13', user_id: remote.userId, user_name: null },
+      ].sort((a, b) => a.id.localeCompare(b.id)))
+      for (const [requestId, userId, name] of [[firstId, org.userId, 'Synthetic Requester One'], [secondId, employee.userId, 'Synthetic Requester Two'], [legacyId, missingUserId, null], [unboundId, remote.userId, null]] as const) {
+        const detail = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}`, { headers: header })
+        expect(detail.status, detail.raw).toBe(200)
+        expect({ user_id: detail.body?.data.request.user_id, user_name: detail.body?.data.request.user_name }).toEqual({ user_id: userId, user_name: name })
+      }
+      await pool.query("UPDATE users SET name='   ' WHERE id=$1", [employee.userId])
+      const unnamedInbox = await requestJson(`${baseUrl}/api/attendance/approval-inbox?tab=pending&pageSize=100`, { headers: header })
+      expect(unnamedInbox.status).toBe(200)
+      expect(unnamedInbox.body?.data.total).toBe(4)
+      expect(unnamedInbox.body?.data.items.find((row: { id: string }) => row.id === secondId)).toEqual({
+        id: secondId, request_type: 'missed_check_in', work_date: '2049-07-11', user_id: employee.userId, user_name: null,
+      })
+      const unnamedDetail = await requestJson(`${baseUrl}/api/attendance/requests/${secondId}`, { headers: header })
+      expect(unnamedDetail.status).toBe(200)
+      expect({ user_id: unnamedDetail.body?.data.request.user_id, user_name: unnamedDetail.body?.data.request.user_name })
+        .toEqual({ user_id: employee.userId, user_name: null })
+      const forbidden = await requestJson(`${baseUrl}/api/attendance/requests/${firstId}`, { headers: { Authorization: `Bearer ${employee.token}` } })
+      expect(forbidden.status).toBe(403)
+      expect(forbidden.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'No access to view request' } })
+      const outside = await requestJson(`${baseUrl}/api/attendance/requests/${remoteId}`, { headers: header })
+      expect(outside.status).toBe(404)
+      expect(outside.body).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'Request not found' } })
+      const mismatchedQuery = await requestJson(`${baseUrl}/api/attendance/requests/${remoteId}?orgId=${remote.orgId}`, { headers: header })
+      expect(mismatchedQuery.status).toBe(404)
+      expect(mismatchedQuery.body).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'Group not found' } })
+      const mismatchedHeader = await requestJson(`${baseUrl}/api/attendance/requests/${remoteId}`, { headers: { ...header, 'x-org-id': remote.orgId } })
+      expect(mismatchedHeader.status).toBe(404)
+      expect(mismatchedHeader.body).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'Group not found' } })
+      expect(JSON.stringify(inbox.body)).not.toContain('Remote Profile Secret')
+    } finally {
+      if (priorBypass === undefined) delete process.env.RBAC_BYPASS
+      else process.env.RBAC_BYPASS = priorBypass
+    }
+  })
+
   it('replays shadow create and edit without duplicate source, snapshot, operation, or outbox rows', async () => {
     const fixture = await seedOrg('shadow')
     const createOperationId = randomUUID()

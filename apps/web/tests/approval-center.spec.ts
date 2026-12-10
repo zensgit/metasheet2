@@ -816,7 +816,7 @@ describe('ApprovalCenterView', () => {
     expect(getPendingCountSpy).toHaveBeenCalledWith('all')
   })
 
-  it('routes the attendance approval queue entry to the first pending attendance request', async () => {
+  it('routes the attendance approval queue entry to the attendance pending list', async () => {
     mockPendingApprovals.value = [
       {
         id: 'apv_attendance_1',
@@ -845,13 +845,7 @@ describe('ApprovalCenterView', () => {
     button!.click()
     await flushUi()
 
-    expect(pushSpy).toHaveBeenCalledWith({
-      name: 'attendance',
-      query: {
-        section: 'attendance-overview-requests',
-        requestId: 'request-att-1',
-      },
-    })
+    expect(pushSpy).toHaveBeenCalledWith({ name: 'approval-attendance', query: { tab: 'pending' } })
   })
 
   it('keeps the attendance approval queue entry fallback when no request id is available', async () => {
@@ -866,8 +860,8 @@ describe('ApprovalCenterView', () => {
     await flushUi()
 
     expect(pushSpy).toHaveBeenCalledWith({
-      name: 'attendance',
-      query: { section: 'attendance-overview-requests' },
+      name: 'approval-attendance',
+      query: { tab: 'pending' },
     })
   })
 

@@ -147,13 +147,7 @@
             <span>{{ tr('In', '入') }}: {{ formatDateTime(item.requested_in_at) }}</span>
             <span>{{ tr('Out', '出') }}: {{ formatDateTime(item.requested_out_at) }}</span>
           </div>
-          <div v-if="item.status === 'pending'" class="attendance__request-actions">
-            <button class="attendance__btn" @click="cancelRequest(item.id)">{{ tr('Cancel', '取消') }}</button>
-            <button class="attendance__btn" @click="resolveRequest(item.id, 'approve')">{{ tr('Approve', '批准') }}</button>
-            <button class="attendance__btn attendance__btn--danger" @click="resolveRequest(item.id, 'reject')">
-              {{ tr('Reject', '驳回') }}
-            </button>
-          </div>
+          <router-link :to="{ name: 'approval-attendance', query: { requestId: item.id } }">{{ tr('Open in approval center', '在审批中心查看') }}</router-link>
         </li>
       </ul>
     </div>
@@ -270,7 +264,6 @@ import AttendanceScheduledDateInput from './AttendanceScheduledDateInput.vue'
 
 type Translate = (en: string, zh: string) => string
 type MaybePromise<T> = T | Promise<T>
-type RequestResolutionAction = 'approve' | 'reject'
 
 interface RequestFormState {
   workDate: string
@@ -370,8 +363,6 @@ interface RequestCenterBindings {
   isLeaveOrOvertimeRequest: Ref<boolean>
   submitRequest: () => MaybePromise<void>
   loadRequests: () => MaybePromise<void>
-  cancelRequest: (id: string) => MaybePromise<void>
-  resolveRequest: (id: string, action: RequestResolutionAction) => MaybePromise<void>
   loadAnomalies: () => MaybePromise<void>
   prefillRequestFromAnomaly: (item: AttendanceAnomalyItem) => MaybePromise<void>
   resultEditCapabilityUnknown: Ref<boolean>
@@ -417,8 +408,6 @@ const formatWarningsShort = props.formatWarningsShort
 
 const submitRequest = () => props.requestCenter.submitRequest()
 const loadRequests = () => props.requestCenter.loadRequests()
-const cancelRequest = (id: string) => props.requestCenter.cancelRequest(id)
-const resolveRequest = (id: string, action: RequestResolutionAction) => props.requestCenter.resolveRequest(id, action)
 const loadAnomalies = () => props.requestCenter.loadAnomalies()
 const prefillRequestFromAnomaly = (item: AttendanceAnomalyItem) => props.requestCenter.prefillRequestFromAnomaly(item)
 const resultEditCapabilityUnknown = props.requestCenter.resultEditCapabilityUnknown
