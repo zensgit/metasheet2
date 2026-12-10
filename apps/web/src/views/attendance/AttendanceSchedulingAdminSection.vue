@@ -461,6 +461,7 @@
         <AttendanceWeekdayChipField
           id="attendance-shift-working-days"
           v-model="shiftForm.workingDays"
+          require-selection
           name="shiftWorkingDays"
         />
       </label>

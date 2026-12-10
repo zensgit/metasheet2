@@ -127,6 +127,35 @@ describe('mounted report range entries and response ownership', () => {
     ])
   })
 
+  it('keeps approved overtime-only rows out of flagged records and timezone availability', async () => {
+    const normal = row()
+    const overtimeOnly = {
+      ...row('2026-10-02'), id: null, status: '', overtime_only: true, workday_context: null,
+      work_minutes: 0, report_values: { overtime_approval_duration: 75 },
+    }
+    const emitRecords = (items: unknown[]) => {
+      intercept = url => url.includes('/records?') ? Promise.resolve(response({ items, total: items.length })) : undefined
+    }
+    emitRecords([normal, overtimeOnly])
+    await mount()
+    const recordsCard = container.querySelector('[data-report-card="records"]')!
+    const flaggedButton = container.querySelector<HTMLButtonElement>('[data-report-kpi="flagged"]')!
+    expect(recordsBody().textContent).toContain('Approved overtime only')
+    expect(flaggedButton.querySelector('strong')?.textContent).toBe('0')
+    expect(recordsCard.textContent).toMatch(/Records timezone context:\s*[^.]*UTC/)
+    expect(recordsCard.textContent).not.toContain('Some report record timezones are unavailable')
+
+    emitRecords([normal, overtimeOnly, { ...row('2026-10-03'), status: 'late', workday_context: null }])
+    forceClick(top())
+    await vi.waitFor(() => expect(recordsBody().textContent).toContain('2026-10-03'))
+    expect(flaggedButton.querySelector('strong')?.textContent).toBe('1')
+    expect(recordsCard.textContent).toContain('Some report record timezones are unavailable')
+    flaggedButton.click()
+    await nextTick()
+    expect(recordsBody().textContent).toContain('2026-10-03')
+    expect(recordsBody().textContent).not.toContain('2026-10-02')
+  })
+
   it.each(['top', 'request', 'next', 'csv', 'xlsx', 'org'])(
     '%s rejects missing dates before HTTP, clearing data, changing page or success status', async entry => {
       await mount()

@@ -173,6 +173,17 @@ suite('authorization operation table fence on a migrated synthetic database', ()
   })
 
   for (const { name, ddl } of [
+    { name: 'partial directory ownership review foreign keys', ddl: `ALTER TABLE public.directory_account_owner_reviews
+        DROP CONSTRAINT directory_account_owner_reviews_source_integration_id_fkey` },
+    { name: 'changed directory ownership review deletion behavior', ddl: `ALTER TABLE public.directory_account_owner_reviews
+        DROP CONSTRAINT directory_account_owner_reviews_last_run_id_fkey,
+        ADD CONSTRAINT directory_account_owner_reviews_last_run_id_fkey FOREIGN KEY (last_run_id) REFERENCES public.directory_sync_runs(id) ON DELETE CASCADE` },
+    { name: 'additional directory ownership review foreign key', ddl: `ALTER TABLE public.directory_account_owner_reviews
+        ADD CONSTRAINT extra_owner_review_fk FOREIGN KEY (account_id) REFERENCES public.directory_accounts(id)` },
+    { name: 'deferrable directory web login integration foreign key', ddl: `ALTER TABLE public.directory_web_login
+        ALTER CONSTRAINT directory_web_login_integration_id_fkey DEFERRABLE INITIALLY DEFERRED` },
+    { name: 'additional directory web login integration foreign key', ddl: `ALTER TABLE public.directory_web_login
+        ADD CONSTRAINT extra_web_login_fk FOREIGN KEY (integration_id) REFERENCES public.directory_integrations(id)` },
     { name: 'additional project cleanup function', ddl: "CREATE FUNCTION public.sp_delete_business_unregistered() RETURNS integer LANGUAGE sql AS 'SELECT 1'" },
     { name: 'changed project cleanup helper body', ddl: `CREATE OR REPLACE FUNCTION public.stock_prep_project_delete_fence(keys text[], shared boolean) RETURNS void
         LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN; END $$` },

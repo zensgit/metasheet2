@@ -1772,6 +1772,8 @@ function identitySlotProblems(file: string, source: string): string[] {
   visit(tree)
   const helperSites: Record<string, number> = {
     [LOCK_MODULE]: 1,
+    // Administrator confirmation uses the target integration's sync lock before retaining an owner.
+    [`${SRC}/directory/account-owner-review.ts`]: 1,
     [`${SRC}/directory/connection-disable.ts`]: 2,
     [`${SRC}/directory/controlled-handover.ts`]: 1,
     [`${SRC}/directory/org-transfer-service.ts`]: 2,
@@ -1799,6 +1801,16 @@ function identitySlotProblems(file: string, source: string): string[] {
 describe('identity slot acquisition is central and closed', () => {
   it('accepts the coherent production baseline', () => {
     for (const file of productionFiles) expect(identitySlotProblems(file, read(file)), file).toEqual([])
+  })
+
+  it('requires exactly one source sync lock in account ownership review', () => {
+    const file = `${SRC}/directory/account-owner-review.ts`
+    const source = read(file)
+    const lock = 'await acquireSourceSyncFreezeLock(client, targetId.toLowerCase())'
+    expect(source).toContain(lock)
+    for (const mutation of [source.replace(lock, ''), source.replace(lock, lock + '\n    ' + lock)]) {
+      expect(identitySlotProblems(file, mutation)).toEqual(['source helper sites'])
+    }
   })
 
   it('admits only the named dormant reader metadata assertion and rejects its altered bindings or acquisitions', () => {

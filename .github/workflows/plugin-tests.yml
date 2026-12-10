@@ -1003,6 +1003,7 @@ jobs:
           pnpm --filter @metasheet/core-backend exec vitest run \
             tests/unit/attendance-work-date-resolver-w2.test.ts \
             tests/unit/attendance-live-punch-work-date.test.ts \
+            tests/unit/attendance-overnight-preview.test.ts \
             --reporter=dot
 
       # #4556 W3: canonical shift segment service unit matrix (segment validation,

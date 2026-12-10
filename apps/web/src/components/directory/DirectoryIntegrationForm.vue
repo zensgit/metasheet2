@@ -5,8 +5,7 @@
         <h2>连接配置 · {{ selectedIntegrationId ? '编辑集成' : '创建集成' }}</h2>
         <p class="directory-admin__hint">`appSecret` 在更新时可留空，系统会继续使用已保存的值。</p>
         <p class="directory-admin__hint" data-testid="dingtalk-login-config-hint">
-          此处的 App Key / App Secret 是目录集成（通讯录拉取）的凭据，不会配置钉钉登录。钉钉登录（OAuth）走服务端环境变量
-          DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET / DINGTALK_REDIRECT_URI，两者互不相通。
+          保存目录应用后，可在下方单独开通网页扫码登录；保存通讯录配置不会自动开通登录。
           <router-link class="directory-admin__link-button" to="/help/attendance/dingtalk-microapp#server-login">查看钉钉登录配置</router-link>
           <button
             class="directory-admin__link-button"
@@ -35,6 +34,7 @@
       </div>
     </div>
 
+    <DirectoryWebLogin v-if="selectedIntegration" :key="`web-login-${selectedIntegration.id}`" :integration-id="selectedIntegration.id" />
     <DirectoryConnectionDisablePanel
       v-if="selectedIntegration"
       :key="selectedIntegration.id"
@@ -479,6 +479,7 @@
 <script setup lang="ts">
 import DirectoryConnectionDisablePanel from './DirectoryConnectionDisablePanel.vue'
 import { inject } from 'vue'
+import DirectoryWebLogin from './DirectoryWebLogin.vue'
 import DirectoryIntegrationIdentityPanel from './DirectoryIntegrationIdentityPanel.vue'
 import DirectoryOptionPicker from './DirectoryOptionPicker.vue'
 import { directoryManagementKey } from './useDirectoryManagement'

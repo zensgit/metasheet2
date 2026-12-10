@@ -240,12 +240,11 @@ import {
   decorateAndSortBases,
   type DecoratedBase,
   readFavoriteBaseIds,
-  readRecentBaseOpens,
-  rememberRecentBaseOpen,
   toggleFavoriteBaseId,
 } from '../multitable/utils/base-local-state'
 import { AppRouteNames } from '../router/types'
 import MetaTemplateCard from '../multitable/components/MetaTemplateCard.vue'
+import { useRecentBaseSession } from '../multitable/composables/useRecentBaseSession'
 import { useTemplateInstall } from '../multitable/composables/useTemplateInstall'
 import { MtButton } from '../multitable/ui'
 
@@ -272,7 +271,13 @@ function toggleBaseId(id: string) {
 const { installingTemplateId, errorMessage: installError, installAndOpen } = useTemplateInstall()
 
 const favoriteBaseIds = ref<string[]>(readFavoriteBaseIds())
-const recentBaseOpens = ref(readRecentBaseOpens())
+const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
+  bases.value = []
+  openingBaseId.value = null
+  creating.value = false
+  cancelRenameBase()
+  void loadBases({ force: true })
+})
 
 // Rename affordance (feat/multitable-rename). listBases() carries no per-base capability, so this
 // mirrors the server's canManageFields gate (admin role or multitable:manage-schema) via the same
@@ -352,6 +357,8 @@ function cancelRenameBase(): void {
 // permission snapshot, a role change mid-session) surfaces through errorMessage the same way
 // every other mutation on this view does, never a silent no-op.
 async function confirmRenameBase(baseId: string): Promise<void> {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
   const name = renamingBaseName.value.trim()
   const current = bases.value.find((base) => base.id === baseId)
   if (!name || !current || name === current.name) {
@@ -360,17 +367,14 @@ async function confirmRenameBase(baseId: string): Promise<void> {
   }
   try {
     const { base } = await multitableClient.renameBase(baseId, name)
+    if (!isCurrent()) return
     bases.value = bases.value.map((b) => (b.id === baseId ? { ...b, ...base } : b))
     errorMessage.value = ''
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '重命名失败'
+    if (isCurrent()) errorMessage.value = error instanceof Error ? error.message : '重命名失败'
   } finally {
-    cancelRenameBase()
+    if (isCurrent()) cancelRenameBase()
   }
-}
-
-function rememberRecentBase(baseId: string): void {
-  recentBaseOpens.value = rememberRecentBaseOpen(baseId)
 }
 
 function resolveOpenTarget(context: MetaContext): { sheet: MetaSheet; view: MetaView } | null {
@@ -383,17 +387,18 @@ function resolveOpenTarget(context: MetaContext): { sheet: MetaSheet; view: Meta
 let baseRequest = 0
 async function loadBases(opts?: { force?: boolean }): Promise<void> {
   const request = ++baseRequest
+  const isCurrentSession = captureBaseSession()
   loading.value = true
   errorMessage.value = ''
   try {
     const data = sortField.value === 'recordCount' ? await multitableClient.listBasesWithCounts() : await multitableClient.listBases(opts)
-    if (request !== baseRequest) return
+    if (request !== baseRequest || !isCurrentSession()) return
     bases.value = data.bases ?? []
   } catch (error) {
-    if (request !== baseRequest) return
+    if (request !== baseRequest || !isCurrentSession()) return
     errorMessage.value = error instanceof Error ? error.message : '加载多维表失败'
   } finally {
-    if (request === baseRequest) loading.value = false
+    if (request === baseRequest && isCurrentSession()) loading.value = false
   }
 }
 
@@ -421,11 +426,17 @@ function refreshHomeData(): void {
   void loadHomeData({ force: true })
 }
 
+let openAttempt = 0
 async function openBase(base: MetaBase): Promise<void> {
+  const isCurrentSession = captureBaseSession()
+  if (!isCurrentSession()) return
+  const attempt = ++openAttempt
+  const isCurrent = () => attempt === openAttempt && isCurrentSession()
   openingBaseId.value = base.id
   errorMessage.value = ''
   try {
     const context = await multitableClient.loadContext({ baseId: base.id })
+    if (!isCurrent()) return
     const target = resolveOpenTarget(context)
     if (!target) {
       errorMessage.value = '这个 Base 还没有可打开的 Sheet 或 View。'
@@ -438,15 +449,17 @@ async function openBase(base: MetaBase): Promise<void> {
       query: { baseId: base.id },
     })
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '打开多维表失败'
+    if (isCurrent()) errorMessage.value = error instanceof Error ? error.message : '打开多维表失败'
   } finally {
-    openingBaseId.value = null
+    if (isCurrent()) openingBaseId.value = null
   }
 }
 
 async function installAndRemember(template: MetaTemplate): Promise<void> {
-  const outcome = await installAndOpen(template)
-  if (!outcome) return
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
+  const outcome = await installAndOpen(template, { isCurrent })
+  if (!isCurrent() || !outcome) return
   if (outcome.status === 'installed-and-opened') {
     rememberRecentBase(outcome.success.baseId)
     return
@@ -458,14 +471,18 @@ async function installAndRemember(template: MetaTemplate): Promise<void> {
 }
 
 async function createBaseAndOpen(): Promise<void> {
-  if (creating.value) return
+  const isCurrent = captureBaseSession()
+  if (creating.value || !isCurrent()) return
   creating.value = true
   errorMessage.value = ''
   try {
     const name = newBaseName.value.trim() || 'Untitled Base'
     const { base } = await multitableClient.createBase({ name })
+    if (!isCurrent()) return
     const { sheet } = await multitableClient.createSheet({ baseId: base.id, name: 'Sheet 1', seed: true })
+    if (!isCurrent()) return
     const context = await multitableClient.loadContext({ baseId: base.id, sheetId: sheet.id })
+    if (!isCurrent()) return
     const target = resolveOpenTarget(context)
     if (!target) {
       errorMessage.value = 'Base 已创建，但默认视图尚未就绪。请刷新后重试。'
@@ -479,9 +496,9 @@ async function createBaseAndOpen(): Promise<void> {
       query: { baseId: base.id },
     })
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '创建多维表失败'
+    if (isCurrent()) errorMessage.value = error instanceof Error ? error.message : '创建多维表失败'
   } finally {
-    creating.value = false
+    if (isCurrent()) creating.value = false
   }
 }
 

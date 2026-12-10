@@ -579,6 +579,36 @@ describe('最近: one person never sees another\'s', () => {
   })
 })
 
+// The multitable's old recent-bases list was one key for the whole browser, so it could not say whose
+// opens it held. The shell deletes it when it loads (multitable/utils/base-local-state.ts), without
+// folding it into anyone's list; recent bases are now kept per person there.
+describe('最近: the old browser-wide recent-bases list', () => {
+  const LEGACY_RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+  const LEGACY_ENTRIES = JSON.stringify([{ baseId: 'base-2', openedAt: new Date().toISOString() }])
+
+  it('is deleted when the shell loads, and person A still sees their own bases in 最近', async () => {
+    localStorage.setItem(LEGACY_RECENT_BASES_KEY, LEGACY_ENTRIES)
+    seedPersonA()
+    applyMember()
+    const root = await mountShell()
+
+    expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+    await openRecent(root)
+    const names = rows(root).map((row) => row.name)
+    expect(names).toContain('示例项目台账')
+    expect(names).not.toContain('示例备料清单')
+  })
+
+  it('is deleted when the shell loads with nobody signed in', async () => {
+    localStorage.setItem(LEGACY_RECENT_BASES_KEY, LEGACY_ENTRIES)
+    signInAs(null)
+    shell.state.token = null
+    await mountShell()
+
+    expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+  })
+})
+
 describe('最近: the width rule that keeps the bar on one line (stylesheet contract)', () => {
   // Measured in Chromium (every gate open, the stress set with a long name and 99+ badges, zh and
   // en, 390px to 1920px): with the clock trigger and the account name's floor at 14ch the English

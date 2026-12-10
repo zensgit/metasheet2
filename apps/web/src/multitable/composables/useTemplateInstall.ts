@@ -29,7 +29,7 @@ export function useTemplateInstall() {
 
   async function installAndOpen(
     template: MetaTemplate,
-    opts?: { baseName?: string },
+    opts?: { baseName?: string; isCurrent?: () => boolean },
   ): Promise<TemplateInstallOutcome | null> {
     if (installingTemplateId.value) return null
     installingTemplateId.value = template.id
@@ -38,6 +38,7 @@ export function useTemplateInstall() {
       const result = await multitableClient.installTemplate(template.id, {
         baseName: opts?.baseName ?? `${template.name} Base`,
       })
+      if (opts?.isCurrent?.() === false) return null
       const sheet = result.sheets[0]
       const view = sheet ? result.views.find((v) => v.sheetId === sheet.id) ?? result.views[0] : null
       if (!sheet || !view) {
@@ -54,6 +55,7 @@ export function useTemplateInstall() {
         success: { baseId: result.base.id, sheet, view },
       }
     } catch (error) {
+      if (opts?.isCurrent?.() === false) return null
       const message = error instanceof Error ? error.message : '模板创建失败'
       errorMessage.value = message
       return { status: 'failed', error: message }
