@@ -1375,6 +1375,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     await seedDefaultRule(orgId)
     const token = await mintToken(actorId, orgId)
     const subjectToken = await mintToken(subjectId, orgId)
+    // A different administrator decides: the employee, the swap counterparty and whoever filed
+    // the request cannot approve or reject it.
+    const deciderToken = await mintToken(randomUUID(), orgId)
     await enableShadowPosture(orgId)
     await pool.query(`INSERT INTO attendance_timezone_policies(org_id,enabled,version,updated_by)
       VALUES($1,$2,1,$3)`, [orgId, enabled, actorId])
@@ -1413,7 +1416,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
         operationId, expectedApprovalVersion: approval.version,
         expectedApprovalNode: approval.node, comment: 'Schema availability decision',
       }
-      const decide = () => postJson('/api/attendance/requests/' + requestId + '/approve', token, orgId, payload)
+      const decide = () => postJson('/api/attendance/requests/' + requestId + '/approve', deciderToken, orgId, payload)
       const snapshot = async () => {
         // Full row images detect status/version/metadata mutations, not only inserts.
         const tables = [
