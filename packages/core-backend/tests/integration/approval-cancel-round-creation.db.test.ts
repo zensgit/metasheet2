@@ -1165,14 +1165,14 @@ describeIfDatabase('createCancelRoundInstance (WI-4): creation', () => {
     await expectZeroCancelRoundRows(documentId)
   })
 
-  it('the requester cannot approve or reject a cancel round even when the round still names them as a seat', async () => {
+  it('the requester cannot approve or reject a cancel round even when the round names them as a seat', async () => {
     const { documentId, requesterId, requesterToken, approverB } = await requesterCoSignedFixture('reqdecide')
     const service = new ApprovalProductService()
     const dto = await service.createCancelRoundInstance(documentId, { userId: requesterId })
     createdApprovalIds.add(dto.id)
     const roundRows = await pool().query<{ id: string }>(`SELECT id FROM approval_rounds WHERE document_id = $1`, [documentId])
     createdRoundIds.add(roundRows.rows[0].id)
-    // A round started before the requester was excluded from the seats may still name them.
+    // Give the requester a seat on the round, next to B's.
     const seat = await pool().query<{ node_key: string }>(
       `SELECT node_key FROM approval_assignments WHERE instance_id = $1 AND assignee_id = $2`,
       [dto.id, approverB],

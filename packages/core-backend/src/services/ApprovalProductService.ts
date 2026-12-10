@@ -4993,9 +4993,8 @@ function assertCancelRoundActionAllowed(
 }
 
 /**
- * The requester of a cancel round cannot approve or reject it, whatever seats the round carries
- * (a round started before seats excluded the requester may still name them). Answered like any
- * other actor without a seat. Withdrawal (`revoke`) and comments are unaffected.
+ * The requester of a cancel round cannot approve or reject it, whatever seats the round carries.
+ * Answered like any other actor without a seat. Withdrawal (`revoke`) and comments are unaffected.
  */
 function assertCancelRoundRequesterNotDeciding(
   instance: { workflow_key?: string | null; requester_snapshot?: unknown },
