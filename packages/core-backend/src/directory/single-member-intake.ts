@@ -139,6 +139,7 @@ export async function claimDingTalkDirectoryMember({
   )
   const target = initial.rows[0]
   if (!target) throw new DirectoryNotFoundError('Active DingTalk directory not found')
+  requireEligible(target.config?.connectionDisabled !== true, 'Connection disabled')
   requireEligible(
     target.corp_id && readDirectoryIdentityStatus({ corpId: target.corp_id, config: target.config }) === 'verified',
     'Confirm the target application and enterprise before member intake',
@@ -161,6 +162,7 @@ export async function claimDingTalkDirectoryMember({
       `${CONNECTION} WHERE id=ANY($1::uuid[]) AND org_id=$2 AND provider='dingtalk' AND corp_id=$3 ORDER BY id FOR UPDATE`,
       [pair, orgId, target.corp_id],
     )
+    requireEligible(connections.rows.every((row) => row.config?.connectionDisabled !== true), 'Connection disabled')
     const current = connections.rows.find((r) => r.id === integrationId)
     requireEligible(
       connections.rows.length === pair.length && current?.status === 'active' && current.revision === target.revision,

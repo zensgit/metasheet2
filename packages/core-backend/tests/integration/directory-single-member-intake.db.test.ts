@@ -197,6 +197,35 @@ db('DingTalk single member intake', () => {
       expect(await read()).toEqual(before)
     },
   )
+  it.each(['target', 'source', 'during-read'] as const)('honors an explicit connection disable at %s', async (when) => {
+    const f = await fixture()
+    const disable = (id: string) =>
+      query('UPDATE directory_integrations SET config = config || \'{"connectionDisabled":true}\'::jsonb WHERE id=$1', [
+        id,
+      ])
+    const before = await f.rows()
+    provider.departments.mockClear()
+    if (when === 'during-read') {
+      provider.page.mockImplementationOnce(async () => {
+        await disable(f.target)
+        return { users: [{ userId: f.externalUserId }], hasMore: false, nextCursor: null }
+      })
+    } else {
+      await disable(when === 'target' ? f.target : f.source)
+    }
+    await expect(f.claim()).rejects.toThrow('Connection disabled')
+    expect(provider.departments).toHaveBeenCalledTimes(when === 'target' ? 0 : 1)
+    expect(await f.rows()).toEqual(before)
+    expect((await query('SELECT id FROM directory_departments WHERE integration_id=$1', [f.target])).rows).toEqual([])
+    expect(
+      (
+        await query(
+          "SELECT action FROM audit_logs WHERE resource_id=$1 AND event_type='DIRECTORY_SINGLE_MEMBER_INTAKE'",
+          [f.id],
+        )
+      ).rows,
+    ).toEqual([])
+  })
   it.each([
     'org',
     'corp',
