@@ -1,0 +1,193 @@
+# R88 测试包 — 安装与验证说明
+
+包内应用内容取自冻结提交 `b4e7855108d9dbdb431c9992d7c4c944d2da9d92`（2026-12-11 01:36 合入的 #7165，当时的 main）。打包期间及之后 main 上的新合并**不在**本包里，本包以这个冻结提交为准。本包只用于测试，不是客户正式版本。
+
+- 发布标签：`onprem-r88-test-20261211`（Pre-release）
+- 适用对象：222 现场当前的 R87（部署清单 `r87-396b652651`，即提交 `396b65265`）；也可以装在 R87 测试包 v2（`f3e57be4b`）的测试机上
+- 与 222 现场基线 `396b65265` 相比：116 个提交
+- 依赖：与 `396b65265`、`f3e57be4b` 相比 `package.json` / `pnpm-lock.yaml` 均无变化，不需要重装 node_modules
+- **数据库：有 5 个新迁移，安装器不跑迁移。** 不执行迁移时多维表首页会报错，见第二节。迁移要 Harold 批准后才执行
+
+## 一、本包包含什么
+
+点名要带上的修复，均已在冻结提交上核对过（`git merge-base --is-ancestor`）：
+
+| 合并 PR | 内容 | 222 现场 `396b65265` 里已有吗 |
+| --- | --- | --- |
+| #7081 | 宜搭组织 ID 选填 | 已有（本包第一次正式带上） |
+| #7115 | 组织企业档案（表与读取/管理接口） | 已有（同上） |
+| #7117 / #7118 | 顶栏分组菜单、账号菜单、考勤菜单 | 已有（同上） |
+| #7119 / #7122 | 顶栏「最近」菜单、按登录用户记最近打开的多维表 | 新 |
+| #7101 | 任务视图跟随当前账号，分页带总数 | 新 |
+| #7047 | 考勤班次日期、夜班预览、时区导出、跨月加班 | 新 |
+| #7126 | 安装器 PM2 在线判断以 `pm2_env.status` 为准（本包安装器已含） | 新 |
+| #7163 | 宜搭「保存连接」走所有者发送根路由，修 404（#7066） | 新 |
+| #7165 | 改拉上级 BOM 时沿用已填的备料人工字段（跨批次） | 新 |
+
+同一区间里一起进来的其它合并（不必单独验，看到新行为属于预期）：
+
+- 任务：#7135 #7136 #7140 #7142 #7147 #7148 #7149 #7152 #7153 #7154 #7157（截止时间提醒、逾期显示、子任务完成度、切换账号后的草稿与读者）
+- 多维表：#7146 首页模板折叠、排列与收藏；#7150 点卡片直接打开
+- 考勤：#7144 补卡引导与报表口径说明
+- 目录与登录：#7145 管理员复用目录应用开通钉钉扫码登录；#6642 停用钉钉连接但保留本地访问；#7169 旧连接成员冲突隔离与逐人核验
+- 协同编辑：#7151 第二阶段（仅在 `ENABLE_YJS_COLLAB=true` 时启用，现场默认关）
+- 运维与文档：#7138 #7170 #7171
+
+完整明细以 `manifest.json` 里 2089 个文件的哈希为准；应用内容只来自上面这一个冻结提交。
+
+## 二、数据库迁移（安装器不跑，先看这一节）
+
+R88 安装器和 R87 一样只铺文件、重启，**不调用 `migrate.js`**。
+
+### 2.1 本包新增的 5 个迁移（`396b65265` → `b4e785510`）
+
+| 迁移 | 来源 | 做什么 | 不执行会怎样 |
+| --- | --- | --- | --- |
+| `zzzz20261122190000_create_meta_record_yjs_control` | #7151 | 建 `meta_record_yjs_control`，给 `meta_record_yjs_states` / `meta_record_yjs_updates` 加 `epoch`、`seq` 列 | 只在打开协同编辑开关时用到；现场开关关着，不影响 |
+| `zzzz20261122210000_create_yjs_instance_heartbeats` | #7151 | 建 `yjs_instance_heartbeats` 与索引 | 同上 |
+| `zzzz20261209100000_multitable_base_creator` | #7146 | `meta_bases` 加 `created_by` 列 | **多维表首页列表（`GET /bases`）和新建多维表会报错** |
+| `zzzz20261209120000_directory_web_login` | #7145 | 建 `directory_web_login` | 登录页的钉钉扫码探测和账号的钉钉绑定状态会报错；口令登录不受影响 |
+| `zzzz20261210120000_directory_account_owner_reviews` | #7169 | 建 `directory_account_owner_reviews` | 目录同步遇到旧连接成员冲突时写核验记录会失败 |
+
+5 个都是加表、加列、加索引，**不删数据、不改已有数据**。迁移名里的日期（11-22）早于 `396b65265` 里最新的迁移，这是正常的：Kysely 只按名字记账，没执行过的都会执行。
+
+### 2.2 还没核实的 2 个（222 回执里已执行 7 个之外）
+
+222 现场代码 `396b65265` 本来就带 #7081、#7115 的迁移，但 12-10 回执只确认了另外 7 个，这 2 个是否执行过**未知**：
+
+- `zzzz20261205100000_allow_integration_yida_saved_connection_without_organization`（#7081）：没执行时，宜搭「保存并命名连接」不填组织 ID 会被数据库拒绝
+- `zzzz20261205140000_create_org_profiles`（#7115）：没执行时企业档案接口报错，备料不用
+
+### 2.3 现场怎么做
+
+1. **安装前只读核查**（不写库）。在数据库里执行，`applied` 为 `f` 的就是没执行的：
+
+   ```sql
+   SELECT n AS migration, EXISTS (SELECT 1 FROM kysely_migration k WHERE k.name = n) AS applied
+   FROM unnest(ARRAY[
+       'zzzz20261205100000_allow_integration_yida_saved_connection_without_organization',
+       'zzzz20261205140000_create_org_profiles',
+       'zzzz20261122190000_create_meta_record_yjs_control',
+       'zzzz20261122210000_create_yjs_instance_heartbeats',
+       'zzzz20261209100000_multitable_base_creator',
+       'zzzz20261209120000_directory_web_login',
+       'zzzz20261210120000_directory_account_owner_reviews'
+     ]) AS n;
+   ```
+
+   预期：后 5 个是 `f`；前 2 个以实际结果为准。把 7 行结果（只要名字和 t/f）报回来。
+2. **执行迁移需要 Harold 另批**，批之前不要执行。批了以后的顺序：先备份数据库 → 按第五节装好本包 → 在安装根目录执行 `node packages\core-backend\dist\src\db\migrate.js`（读后端同一份环境配置）→ `pm2 restart metasheet-backend` → 第六节验证。
+   - 迁移文件随本包的后端 `dist` 一起铺上，所以只能装完再执行；装完到执行完之间多维表首页会报错，这段时间尽量短，别安排在 06:00 任务前后。
+   - 也可以装完先 `node packages\core-backend\dist\src\db\migrate.js --list` 只读看 Pending 名单，应正好是第 1 步里 `f` 的那些。
+   - 正常输出：每个迁移一行 `migration "…" was executed successfully`，退出码 `0`。失败时这一批整体回滚、库保持原样；记下迁移名和报错第一行（不要贴连接串），**不要重跑、不要手工建表**，找研发。
+3. 批准之前不能执行迁移的话，**先不要装本包**（R87 继续用），避免多维表首页和钉钉登录探测报错。
+
+## 三、本包不做的事
+
+- **跨批次人工字段的历史行恢复不在包内、不会自动执行。** #7165 只保证以后改拉上级 BOM 时沿用已填值；在此之前已经被停用、值没带过去的行，重拉也**不会**自动回填。恢复是现场操作，按 PR #7165「已受影响行的恢复」一节：先在经批准的只读窗口，用旧、新批次行标识、父子路径、图号、版本、材质、用量及修订历史核对配对，记录新有效行的记录版本；另获生产写入授权后，通过现有填写入口只补填确认遗漏且仍为空的值，提交前核对版本，版本变了或冲突就停下重新对照。**需 Harold 批准后人工执行**，本包和安装器都不碰这些数据。
+- 不改任何开关：宜搭发送、项目删除、协同编辑等开关保持现场原值。
+- 冻结提交之后 main 上的合并不在本包里。
+
+## 四、包内文件
+
+```
+manifest.json                     冻结提交与每个载荷文件的 SHA-256
+payload/                          2089 个应用文件（前端 dist、后端 dist、插件、运维脚本）
+metasheet-r88-test-package.mjs    安装器（verify / check / install / rollback）
+web-dist-retain-assets.mjs        安装器依赖的前端产物校验
+r88-test-install-and-verify.zh-CN.md  本说明
+```
+
+安装器只动安装根目录下的这几处：`apps/web/dist`、`packages/core-backend/dist`、`packages/openapi/dist-sdk/index.d.ts`、`plugins/plugin-integration-core`、`plugins/plugin-attendance` 的 `index.cjs`/`package.json`/`plugin.json`/`app.manifest.json`/`lib`，以及 5 个运维脚本。
+
+## 五、安装
+
+### 5.1 准备
+
+1. Node.js ≥ 18（安装机已跑后端，通常已满足）。
+2. PM2 里后端实例名必须是 `metasheet-backend`，且其工作目录 = 安装根目录、入口脚本 = `<安装根目录>/packages/core-backend/dist/src/index.js`。安装器会自己核对，不一致直接拒绝。
+3. 先做第二节第 1 步的只读核查，并确认迁移已获批（见 2.3 第 3 条）。
+4. 核对 ZIP 的 SHA-256，再解压到**安装根目录之外**的新目录，例如 `D:\pkg\r88-test`。**不要**解压进安装根目录。
+
+```powershell
+Get-FileHash .\metasheet-r88-test-20261211.zip -Algorithm SHA256
+# 与 metasheet-r88-test-20261211.zip.sha256 中的值逐字比对
+```
+
+### 5.2 步骤
+
+以下命令都在解压后的目录里执行，`<安装根目录>` 换成实际路径（例如 `D:\metasheet`）。
+
+1）离线自检（不碰安装目录）：
+
+```powershell
+node .\metasheet-r88-test-package.mjs verify
+```
+
+期望输出含 `"verified":true`、`"files":2089`、`"frozenCommit":"b4e7855108d9dbdb431c9992d7c4c944d2da9d92"`。
+
+2）安装前检查（只读，不写任何文件）：
+
+```powershell
+node .\metasheet-r88-test-package.mjs check <安装根目录> 8900
+```
+
+期望：`"pm2":{"id":…,"pid":…,"online":true}`；`currentIndex` 与 `packagedIndex` 不同（说明前端入口确实会更新）。`online` 取自 PM2 的 `pm2_env.status`，与 `pm2 describe metasheet-backend` 的 `status` 一致；为 `false` 时先让后端在 PM2 里恢复 `online` 再装。
+
+3）演练（不落盘）：
+
+```powershell
+node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --dry-run
+```
+
+4）正式安装：
+
+```powershell
+node .\metasheet-r88-test-package.mjs install <安装根目录> 8900
+```
+
+安装器按这个顺序做，任何一步不合预期就停：
+
+1. 重新校验包体哈希；
+2. 核对 PM2 实例的工作目录与入口脚本；
+3. 把将被覆盖的文件完整备份到 `<安装根目录>\output\r88-test-backup\<包摘要>\`（含 `backup.json`，记录原哈希或“原本不存在”）；
+4. 先铺新的前端静态资源（同名不同内容会拒绝，旧资源保留，老页面不白屏）；
+5. 覆盖后端、插件、运维脚本；
+6. `pm2 restart` 同一个实例，等到**新进程 PID** 且 `restart_time` 增加，并确认该进程本机 `/health` 返回 2xx；
+7. 最后一步才替换 `apps/web/dist/index.html`（前端入口）。
+
+第 5–7 步之间失败时，安装器从备份恢复后端/插件/脚本、重启并确认健康，然后报 `restored the previous release`，退出码非 0。
+
+5）装完立即按第二节 2.3 第 2 步执行已批准的迁移并重启。
+
+## 六、装完验证
+
+1. 进程：`pm2 jlist` 里 `metasheet-backend` 的 `pid` 变了、`restart_time` 比装前大。
+2. 健康：`curl.exe http://127.0.0.1:8900/health` 返回 200。
+3. 迁移：`node packages\core-backend\dist\src\db\migrate.js --list` 的 Pending 为 0（或第二节核查 SQL 7 行全 `t`）。
+4. 前端入口：`<安装根目录>\apps\web\dist\index.html` 引用的 `assets/index-*.js` 与 `check` 输出的 `packagedIndex` 对应。浏览器 Ctrl+F5 强制刷新。
+5. 功能抽查（只看界面，不做生产写入）：
+   - 多维表首页能列出多维表（验证 `created_by` 迁移）；顶栏有分组菜单、账号菜单和「最近」，换账号后「最近」不串（#7117 #7119 #7122）。
+   - 宜搭配置：组织 ID 可以不填；「保存连接」不再 404（#7081 #7163，真宜搭凭据和发送开关照旧另批）。
+   - 任务列表、任务详情切换账号后不残留上一个账号的数据（#7101）。
+   - 考勤导出时区、夜班预览（#7047）。
+   - 跨批次沿用（#7165）：只在合成/测试项目上验，先拉子组件、填材料类型等人工字段并保存，再改拉上级组件，已填值应仍在填写视图里。**不要在正式项目上重拉验证。**
+6. 回读 `output\r88-test-backup\<摘要>\backup.json` 确认备份存在，别删。
+
+## 七、回退
+
+```powershell
+node .\metasheet-r88-test-package.mjs rollback <安装根目录> 8900
+```
+
+回退做什么：校验当前文件仍是本包铺的（被人工改过会拒绝，不会盲覆盖）→ 从备份恢复后端/插件/脚本和 `index.html` → 重启并确认新进程 `/health` 正常。新铺的 `assets/*` 留着（不被引用，无害）。
+
+**数据库不回退。** 已执行的迁移只加表、加列，回到 R87 的代码不读这些新表新列，照常运行。**不要**执行任何迁移的 down（其中 `create_meta_record_yjs_control` 的 down 会清空协同文档表）。
+
+## 八、出问题怎么办
+
+- `PM2 backend does not match the installation directory and entry script`：安装根目录选错，或这台机的后端不是从该目录启动的。用 `pm2 describe metasheet-backend` 核对 `script path` 与 `exec cwd`，不要绕过该检查。
+- `Existing web asset collides with the package`：目标目录里有一个同名但内容不同的前端资源文件，安装器拒绝覆盖。先确认没有人工改动，再删除该文件后重试。
+- `Could not confirm /health from the restarted PM2 backend`：后端没起来或健康检查不是本实例回的。看 `pm2 logs metasheet-backend --lines 100`，修复后重新 `install`（已恢复的上一个版本可继续用）。
+- 装完多维表首页报错：先看第六节第 3 条，多半是迁移还没执行。
+- 装完页面白屏：用 `rollback` 先回到原版本，再带上 `install` 输出与 `pm2 logs` 报回来。
