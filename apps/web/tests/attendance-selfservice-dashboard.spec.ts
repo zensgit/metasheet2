@@ -2100,6 +2100,47 @@ describe('Attendance self-service dashboard', () => {
     expect(row?.textContent).not.toContain('Reject')
   })
 
+  it.each([
+    { label: 'tells a viewer who can decide attendance requests why their own request has no review actions', permissions: ['attendance:read', 'attendance:approve'], shown: true },
+    { label: 'does not show that note to an employee who cannot decide attendance requests', permissions: ['attendance:read'], shown: false },
+  ])('$label while the approval center is off', async ({ permissions, shown }) => {
+    authMockState.accessSnapshot = { isAdmin: false, permissions }
+    const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      if (url.includes('/api/attendance/requests?')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            items: [{
+              id: 'request-self-note',
+              work_date: '2026-04-15',
+              request_type: 'leave',
+              requested_in_at: '2026-04-15T09:00:00+08:00',
+              requested_out_at: '2026-04-15T18:00:00+08:00',
+              reason: 'Own pending request',
+              status: 'pending',
+              user_id: authMockState.currentUserId,
+              metadata: {},
+            }],
+          },
+        })
+      }
+      return baseImpl(input, init)
+    })
+
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-self-note"]')
+    expect(row).toBeTruthy()
+    expect(row?.textContent).not.toContain('Approve')
+    const note = 'You cannot review attendance requests that involve you.'
+    if (shown) expect(row?.textContent).toContain(note)
+    else expect(row?.textContent).not.toContain(note)
+  })
+
   function mountCenter(id: string) {
     authMockState.accessSnapshot ??= { isAdmin: false, permissions: ['attendance:approve'] }
     const route = reactive({ query: { requestId: id, tab: 'pending' } })
