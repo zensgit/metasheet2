@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
 import {
   buildApprovalCountsUpdatedPayload,
@@ -38,6 +39,19 @@ describe('approval realtime count publisher', () => {
     const shared = buildApprovalPendingConditions({ actorId: 'u1', roles: [], permissions: [] }, null)
     expect(shared.whereSql).toContain(exclusion)
     expect(shared.params).toEqual(['u1', ['__none__'], ['__none__']])
+  })
+
+  it('keeps the plugin inbox and the core pending query on the same request-party test', () => {
+    const { attendanceRequestPartySql } = createRequire(import.meta.url)(
+      '../../../../plugins/plugin-attendance/lib/approval-inbox.cjs',
+    ) as { attendanceRequestPartySql: (alias: string, actorParam: string) => string }
+    const normalize = (sql: string) => sql.replace(/\s+/g, ' ').trim()
+    // The core condition finds the request from the instance; both copies then apply the same
+    // employee / counterparty / filer test to it.
+    const plugin = normalize(attendanceRequestPartySql('party_request', '$7'))
+    const core = normalize(attendanceRequestPartyExclusionCondition('i', '$7'))
+    expect(plugin.startsWith('(party_request.user_id = $7 OR EXISTS')).toBe(true)
+    expect(core).toContain(`AND ${plugin}`)
   })
 
   it('publishes all/platform/plm count snapshots to the current user room', async () => {

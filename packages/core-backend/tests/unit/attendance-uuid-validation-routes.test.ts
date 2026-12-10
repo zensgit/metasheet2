@@ -2117,6 +2117,43 @@ describe('attendance UUID route validation', () => {
     expect(writes().length).toBeGreaterThan(0)
   })
 
+  it.each(['approve', 'reject'])('checks the request parties again after locking the request before letting anyone %s it', async action => {
+    // The actor becomes a party between preparation and the locked execution; with flipAfterLock false
+    // the same decision succeeds, so the refusal comes from the check made after the lock.
+    for (const flipAfterLock of [true, false]) {
+      const { db, routes } = await createHarness('true', undefined, {
+        lockRequestSnapshotBeforeTerminalDecision: async () => ({ kind: 'missing_shadow_allowed', writePosture: 'shadow' }),
+        bindRequestSnapshotOnTerminalDecision: async () => undefined,
+      })
+      let locked = false
+      db.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+        if (sql === 'SELECT * FROM attendance_requests WHERE id = $1 FOR UPDATE') locked = true
+        const requestParties = flipAfterLock && locked ? ['approver-2'] : []
+        const identity = requestDecisionIdentityQueryResult(sql, { platformAdmin: true, requestParties }, params)
+        if (identity !== undefined) return identity
+        if (sql.includes('SELECT * FROM attendance_requests')) return [attendanceRequestRow()]
+        if (sql.includes('SELECT * FROM approval_instances')) return [approvalInstanceRow()]
+        if (sql.includes('FROM user_roles') || sql.includes('FROM approval_assignments')) return [{ ok: 1 }]
+        if (sql.includes('RETURNING id')) return [{ id: approvalInstanceId }]
+        return []
+      })
+      const writes = () => db.query.mock.calls.filter(([sql]) => /^\s*(INSERT|UPDATE|DELETE) /i.test(String(sql)))
+      const result = await invokeRoute(routes, 'POST /api/attendance/requests/:id/' + action, {
+        params: { id: attendanceRequestId }, body: { comment: 'Decision' }, user: { id: 'approver-2', orgId: 'default' },
+      })
+      expect(locked).toBe(true)
+      if (flipAfterLock) {
+        expect(result.statusCode, JSON.stringify(result.body)).toBe(403)
+        expect(result.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'Not authorized for this approval step' } })
+        expect(writes()).toEqual([])
+      } else {
+        expect(result.statusCode, JSON.stringify(result.body)).toBe(200)
+        expect(writes().length).toBeGreaterThan(0)
+      }
+      await attendancePlugin.deactivate()
+    }
+  })
+
   it.each([
     {
       route: 'POST /api/attendance/business-trip-requests',
