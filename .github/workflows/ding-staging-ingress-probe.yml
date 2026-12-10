@@ -1,0 +1,46 @@
+name: Staging public HTTPS reachability
+on:
+  push:
+    branches: [codex/ding-course-image-builder-20261209]
+    paths: [.github/workflows/ding-staging-ingress-probe.yml]
+permissions:
+  contents: read
+jobs:
+  https:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare public DNS with the configured staging gateway
+        shell: python
+        run: |
+          import json, os, re, subprocess
+          from pathlib import Path
+          text = Path('scripts/ops/dingtalk-interactive-card-stream-staging-uat-remote.sh').read_text()
+          def configured(key):
+              return re.search(r'^' + key + r'="([^"]+)"$', text, re.M)[1]
+          host = configured('HTTPS_GATEWAY_HOST')
+          address = configured('HTTPS_GATEWAY_EXPECTED_IP')
+          assert host == 'metasheet-staging.ddns.net'
+          outcomes = {}
+          for mode, options in [('dns', []), ('pinned', ['--resolve',f'{host}:443:{address}'])]:
+              results = {}
+              for path in ('/build-info.json','/login/dingtalk/callback','/api/health'):
+                  command = ['curl','--noproxy','*','--connect-timeout','6','--max-time','10','-fsS','-w','\n%{http_code}',*options,'https://'+host+path]
+                  r = subprocess.run(command, capture_output=True)
+                  body, _, status = r.stdout.rpartition(b'\n')
+                  match = False
+                  if not r.returncode and status == b'200':
+                      if path.endswith('.json'):
+                          match = json.loads(body).get('commit') == '74f6edf312d11a41585a1cebd29bf1c84301960f'
+                      elif path.endswith('health'):
+                          match = json.loads(body).get('build',{}).get('commit') == '221b31a7754c53ddde308c342541e33aecace73e' or json.loads(body).get('commit') == '221b31a7754c53ddde308c342541e33aecace73e'
+                      else:
+                          match = b'<html' in body.lower() and b'id="app"' in body
+                  results[path] = dict(curl=r.returncode,http=status.decode(),expected=match)
+              outcomes[mode] = results
+          print('Public ingress observations ' + json.dumps(outcomes))
+          if not all(item['expected'] for item in outcomes['pinned'].values()):
+              raise SystemExit('Pinned public HTTPS verification failed')
