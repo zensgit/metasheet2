@@ -3113,7 +3113,7 @@
       "symbol": "claimDingTalkDirectoryMember",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "474b26840d64e14d0b4b2b3f0994788c3a9cb80120981fdebefa1df5c7be6a45",
+      "sha256": "7feba453515e23e827342db4914c48a3fa41eb80358c0681bb1bfe68ddeb64a1",
       "coverage": "pending_other_source"
     },
     {
