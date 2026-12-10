@@ -197,15 +197,17 @@ describe('dingtalk oauth login gates', () => {
   })
 
   it.each([
-    { name: 'missing', initial: null, locked: null, allowed: false },
-    { name: 'removed during login', initial: true, locked: null, allowed: false },
-    { name: 'enabled', initial: true, locked: true, allowed: true },
-  ])('checks the bound employee’s $name grant for a directory-selected app with legacy grant mode off', async ({ initial, locked, allowed }) => {
+    { name: 'directory selection, no grant', selected: true, initial: null, locked: null, allowed: false },
+    { name: 'directory selection, revoked grant', selected: true, initial: false, locked: false, allowed: false },
+    { name: 'directory selection, grant removed during login', selected: true, initial: true, locked: null, allowed: false },
+    { name: 'directory selection, enabled grant', selected: true, initial: true, locked: true, allowed: true },
+    { name: 'environment source, no grant', selected: false, initial: null, locked: null, allowed: true },
+  ])('$name for an existing identity with legacy grant mode off', async ({ selected, initial, locked, allowed }) => {
     vi.stubEnv('DINGTALK_AUTH_REQUIRE_GRANT', 'false')
     const connectionId = 'a1000000-0000-4000-8000-000000000001'
     const source = { appKey: 'dt-client', corpId: 'ding-corp', configuredCorp: 'ding-corp',
-      orgId: 'default', connectionId, strict: false, explicit: false, webLoginRevision: 'r1' }
-    const user = { id: 'learner', role: 'user', is_active: true, activation_status: 'activated' }
+      orgId: 'default', connectionId, strict: false, explicit: false, ...(selected ? { webLoginRevision: 'r1' } : {}) }
+    const user = { id: 'learner', email: 'learner@example.test', name: 'Learner', role: 'user', is_active: true, activation_status: 'activated' }
     pgMocks.query.mockResolvedValueOnce({ rows: [user] })
       .mockResolvedValueOnce({ rows: initial === null ? [] : [{ enabled: initial }] })
     const fallback = createDefaultTransactionQuery({ grant: locked, identity: {
