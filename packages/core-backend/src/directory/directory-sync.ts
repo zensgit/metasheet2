@@ -36,6 +36,7 @@ import {
   type DirectoryMemberRecord,
 } from './directory-adapter'
 import { resolveDirectoryAdapter } from './directory-adapter-registry'
+import { previewAddedMembers, type DirectoryPreviewMember } from './directory-preview-members'
 import './adapters'
 import {
   PullSourceGateRowMovedError,
@@ -140,6 +141,7 @@ export type DirectoryIntegrationConfig = {
 
 type DirectoryIntegrationRow = {
   id: string
+  revision?: string
   org_id: string
   provider: string
   name: string
@@ -2554,7 +2556,7 @@ function normalizeIntegrationInput(
 async function getIntegrationRow(integrationId: string): Promise<DirectoryIntegrationRow | null> {
   const result = await query<DirectoryIntegrationRow>(
     `SELECT id, org_id, provider, name, status, corp_id, config, sync_enabled, schedule_cron, schedule_timezone,
-            default_deprovision_policy, last_sync_at, last_success_at, last_error, created_at, updated_at
+            default_deprovision_policy, last_sync_at, last_success_at, last_error, created_at, updated_at, xmin::text AS revision
      FROM directory_integrations
      WHERE id = $1 AND provider = $2`,
     [integrationId, DEFAULT_PROVIDER],
@@ -5430,7 +5432,7 @@ export type DirectorySyncPreview = {
    * them alone and reports the same key (same definition: pulled accounts only) in run stats.
    */
   adminUnboundHeldCount: number
-  sampledNewAccounts: Array<{ externalUserId: string; name: string }>
+  sampledNewAccounts: DirectoryPreviewMember[]
   sampledDeactivations: Array<{ externalUserId: string; name: string; linked: boolean }>
 }
 
@@ -5501,7 +5503,7 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
   }))
   const identityMatchMaps = await loadMatchMaps(pulledAccountsForMatching, integration.provider)
 
-  const sampledNewAccounts: DirectorySyncPreview['sampledNewAccounts'] = []
+  const newMemberSample: DirectoryMemberRecord[] = []
   let wouldCreateAccounts = 0
   let autoAdmissionCandidateCount = 0
   let autoAdmissionSkippedMissingEmailCount = 0
@@ -5514,7 +5516,7 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
 
     if (!existingByExternalId.has(user.userId)) {
       wouldCreateAccounts += 1
-      if (sampledNewAccounts.length < 10) sampledNewAccounts.push({ externalUserId: user.userId, name: user.name })
+      if (newMemberSample.length < 10) newMemberSample.push(user)
     }
 
     // Walk the exact cascade apply walks: only an account apply would reach the
@@ -5638,7 +5640,7 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
     autoAdmissionSkippedMissingEmailCount,
     autoAdmissionExcludedCount,
     adminUnboundHeldCount,
-    sampledNewAccounts,
+    sampledNewAccounts: await previewAddedMembers(integration, newMemberSample, departments, users),
     sampledDeactivations,
   }
 }
@@ -7343,6 +7345,8 @@ export async function listDirectoryIntegrationAccounts(
   const whereSql = where.join(' AND ')
   const countValues = [...values]
   const listValues = [...values, pagination.limit, pagination.offset]
+  const exactIdFirst = normalizedSearch ? `(a.external_user_id = $${listValues.length + 1}) DESC, ` : ''
+  if (normalizedSearch) listValues.push(normalizedSearch)
 
   const [countResult, rowsResult] = await Promise.all([
     query<{ total: number }>(
@@ -7390,7 +7394,7 @@ export async function listDirectoryIntegrationAccounts(
          a.name, a.email, a.mobile, a.is_active, a.updated_at,
          l.link_status, l.match_strategy, l.reviewed_by, l.review_note, l.updated_at,
          u.id, u.email, u.username, u.name
-       ORDER BY a.is_active DESC, a.name ASC, a.external_user_id ASC
+       ORDER BY ${exactIdFirst}a.is_active DESC, a.name ASC, a.external_user_id ASC
        LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
       listValues,
     ),

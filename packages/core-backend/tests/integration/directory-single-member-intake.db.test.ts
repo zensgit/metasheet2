@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
+import { listDirectoryIntegrationAccounts, previewDirectorySyncIntegration } from '../../src/directory/directory-sync'
+import { resolveDirectoryAdapter } from '../../src/directory/directory-adapter-registry'
 import { query } from '../../src/db/pg'
 import { claimDingTalkDirectoryMember } from '../../src/directory/single-member-intake'
 
@@ -87,7 +89,7 @@ async function fixture(oldMember = true) {
         [[source, target]],
       )
     ).rows
-  return { claim, rows, member, id, source, target, other, union, externalUserId, corp }
+  return { claim, rows, member, id, source, target, other, union, externalUserId, corp, orgId }
 }
 
 const db = process.env.DATABASE_URL ? describe : describe.skip
@@ -148,6 +150,90 @@ db('DingTalk single member intake', () => {
       ).rows,
     ).toEqual([{ action: 'claim' }])
   })
+  it('previews current departments and scoped binding evidence without disclosing other local accounts', async () => {
+    const f = await fixture()
+    const member = { ...f.member, departmentIds: ['2', 'missing', '2'] }
+    const departments = await provider.departments()
+    departments.get('2').name = 'Visible team'
+    const adapter = resolveDirectoryAdapter('dingtalk')
+    const dept = vi.spyOn(adapter, 'fetchDepartments').mockResolvedValue(departments)
+    const members = vi.spyOn(adapter, 'fetchMembers').mockResolvedValue(new Map([[member.userId, member]]))
+    const preview = async (bindingState: string, localAccountLabel: string | null = null) => {
+      const result = await previewDirectorySyncIntegration(f.target)
+      expect(result.sampledNewAccounts).toEqual([{
+        externalUserId: member.userId, name: member.name, departmentNames: ['Visible team'], bindingState, localAccountLabel,
+      }])
+    }
+    try {
+      const local = randomUUID()
+      await query("INSERT INTO users(id,name,username,password_hash) VALUES($1,'current',$2,'fixture')", [local, 'member-' + local])
+      await query('INSERT INTO user_orgs(user_id,org_id,is_active) VALUES($1,$2,true)', [local, f.orgId])
+      await preview('unbound') // the local account has the same display name
+      await query("UPDATE directory_account_links SET local_user_id=$1,link_status='linked',match_strategy='manual_admin' WHERE directory_account_id=$2", [local, f.id])
+      await preview('linked', 'member-' + local)
+      await query('UPDATE user_orgs SET is_active=false WHERE user_id=$1', [local])
+      await preview('needs_review')
+      await query('UPDATE user_orgs SET is_active=true WHERE user_id=$1', [local])
+      await query("UPDATE directory_integrations SET org_id='other-preview-org' WHERE id=$1", [f.source])
+      await preview('needs_review')
+      await query('UPDATE directory_integrations SET org_id=$1 WHERE id=$2', [f.orgId, f.source])
+      await query("UPDATE directory_account_links SET local_user_id=NULL,link_status='unmatched',match_strategy='manual_unbound' WHERE directory_account_id=$1", [f.id])
+      await query("INSERT INTO user_external_identities(provider,external_key,local_user_id,corp_id,provider_union_id) VALUES('dingtalk',$1,$2,$3,$4)",
+        [f.corp + ':' + f.union, local, f.corp, f.union])
+      await preview('manual_unbound')
+      await query("UPDATE directory_account_links SET match_strategy='none' WHERE directory_account_id=$1", [f.id])
+      await preview('linked', 'member-' + local)
+      await query("UPDATE directory_integrations SET corp_id = 'other-preview-corp' WHERE id=$1", [f.source])
+      await preview('needs_review')
+      await query('UPDATE directory_integrations SET corp_id=$1 WHERE id=$2', [f.corp, f.source])
+      await query('UPDATE directory_accounts SET union_id=$1 WHERE id=$2', [f.union, f.other])
+      await preview('needs_review')
+      await query('UPDATE directory_accounts SET union_id=$1 WHERE id=$2', ['U-' + f.other, f.other])
+      // An identity conflict beyond the ten displayed people still invalidates the sampled person's label.
+      const tree = new Map([[member.userId, member]])
+      for (let i = 1; i <= 10; i++) {
+        const userId = 'other-' + i
+        tree.set(userId, { ...member, userId, unionId: i === 10 ? member.unionId : 'opaque-' + i })
+      }
+      members.mockResolvedValueOnce(tree)
+      const capped = await previewDirectorySyncIntegration(f.target)
+      expect(capped.wouldCreateAccounts).toBe(11)
+      expect(capped.sampledNewAccounts).toHaveLength(10)
+      expect(capped.sampledNewAccounts[0]).toMatchObject({ bindingState: 'needs_review', localAccountLabel: null })
+      expect(capped.sampledNewAccounts.map(item => item.externalUserId)).not.toContain('other-10')
+      // A scope change during the remote pull must not disclose the account from the old org.
+      members.mockImplementationOnce(async () => {
+        await query("UPDATE directory_integrations SET org_id='moved-preview-org' WHERE id=$1", [f.target])
+        return new Map([[member.userId, member]])
+      })
+      await preview('needs_review')
+    } finally {
+      dept.mockRestore()
+      members.mockRestore()
+    }
+  })
+
+  it('keeps an exact external ID on page one ahead of same-name or substring matches', async () => {
+    const f = await fixture()
+    await query("UPDATE directory_accounts SET external_user_id='42',name='Same' WHERE id=$1", [f.id])
+    await query("UPDATE directory_accounts SET external_user_id='0425',name='Same' WHERE id=$1", [f.other])
+    const extra = randomUUID()
+    await query(
+      `INSERT INTO directory_accounts(id,integration_id,provider,corp_id,external_user_id,external_key,name,is_active)
+       VALUES($1,$2,'dingtalk',$3,'other','extra','42 match',true)`, [extra, f.source, f.corp],
+    )
+    const page = async (offset: number, search?: string) => {
+      const result = await listDirectoryIntegrationAccounts(f.source, { limit: 1, offset }, search)
+      expect(result.total).toBe(3)
+      return result.items.map(item => item.id)
+    }
+    expect(await page(0, ' 42 ')).toEqual([f.id])
+    expect(await page(1, '42')).toEqual([extra])
+    expect(await page(2, '42')).toEqual([f.other])
+    expect(await page(0)).toEqual([extra])
+    expect(await page(1)).toEqual([f.other])
+  })
+
   it('creates only one directory record for a previously unowned employee', async () => {
     const f = await fixture(false)
     const result = await f.claim()
