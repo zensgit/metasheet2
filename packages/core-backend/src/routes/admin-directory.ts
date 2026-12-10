@@ -1,5 +1,8 @@
+import { listDirectoryAccountOwnerConflicts, retainDirectoryAccountOwner } from '../directory/account-owner-review'
+import { DirectoryConnectionError, previewDirectoryConnectionDisable, disableDirectoryConnection } from '../directory/connection-disable'
 import type { Request, Response } from 'express'
 import { Router } from 'express'
+import { DirectoryWebLoginError, saveWebLoginSelection, webLoginSelection } from '../auth/directory-web-login'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
 import {
@@ -32,8 +35,22 @@ import {
   testDirectoryIntegration,
   unbindDirectoryAccount,
   updateDirectoryIntegration,
+  updateDirectoryIntegrationIdentity,
 } from '../directory/directory-sync'
 import { getDirectoryInactiveLinkedMetric, getDirectoryManagerBindingCoverage } from '../directory/directory-sync-alert-delivery'
+import {
+  DIRECTORY_ROUTING_POLICY_REQUIRED_CODE,
+  DIRECTORY_ROUTING_POLICY_REQUIRED_MESSAGE,
+  DirectoryRoutingPolicyRequiredError,
+} from '../directory/pull-source-rule'
+import {
+  DIRECTORY_ROUTING_GATE_BUSY_CODE,
+  DIRECTORY_ROUTING_GATE_BUSY_MESSAGE,
+  DIRECTORY_ROUTING_GATE_UNAVAILABLE_CODE,
+  DIRECTORY_ROUTING_GATE_UNAVAILABLE_MESSAGE,
+  DirectoryRoutingGateBusyError,
+  DirectoryRoutingGateUnavailableError,
+} from '../directory/pull-source-write-gate'
 import { classifyDirectoryFailureText, type FixedSentenceErrorClass } from '../directory/directory-failure-text'
 import { isDingTalkOutcomeUnknown } from '../integrations/dingtalk/client'
 import { DingTalkConfigValidationError } from '../integrations/dingtalk/config-validation-error'
@@ -43,6 +60,10 @@ import {
   saveDingTalkWorkNotificationAgentId,
   testDingTalkWorkNotificationAgentId,
 } from '../integrations/dingtalk/work-notification-settings'
+import {
+  buildDingTalkWorkNotificationVerifyAuditMeta,
+  verifyDingTalkWorkNotificationIntegration,
+} from '../integrations/dingtalk/work-notification-verify'
 import {
   generateApprovalCardLinkSecret,
   getApprovalCardConfigStatus,
@@ -58,10 +79,18 @@ import {
   restoreDeprovisionEvent,
 } from '../directory/deprovision-evidence-api'
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
+import {
+  USER_ACCESS_BATCH_CAPACITY_EXCEEDED_CODE,
+  USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED_CODE,
+  UserAccessBatchCapacityExceededError,
+  UserAccessBatchCapacityNotConfiguredError,
+} from '../auth/user-access-capacity'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 import { LoginNameRuleError } from '../auth/login-name-rule'
 import { PasswordPolicyError } from '../auth/password-policy-error'
 // NOT a directory error: thrown by the alias claim inside admission (directory-sync.ts) with a fixed sentence.
 import { LoginAliasClaimError } from '../auth/login-alias-service'
+import { StrictLoginGrantError } from '../auth/strict-login-grant-store'
 import { isAdmin as isRbacAdmin } from '../rbac/service'
 // R-41: values-free by design (names the env vars, never their values) — shown as it is on the config routes.
 import { EncryptionMaterialError } from '../security/encrypted-secrets'
@@ -127,6 +156,52 @@ function sendIfLoginAliasConflict(res: Response, error: unknown): boolean {
 }
 
 /**
+ * A refusal of the pull-source write gate, decided by the error's TYPE: no policy while the organisation
+ * would hold a further source is 409; a gate transaction that lost a lock race or ran out of time, and a
+ * source count that could not be read, are retryable 503s. Every body is the gate's fixed sentence. A
+ * refusal writes one values-free log line (the code, the operator, the integration when there is one) and
+ * no audit row. Returns false for any other error, with nothing sent.
+ */
+export function sendIfPullSourceGateRefusal(
+  res: Response,
+  error: unknown,
+  context: { actorId: string; integrationId?: string },
+): boolean {
+  if (error instanceof DirectoryRoutingPolicyRequiredError) {
+    logger.warn('Directory source write refused: a routing policy is required', { code: DIRECTORY_ROUTING_POLICY_REQUIRED_CODE, ...context })
+    jsonError(res, 409, DIRECTORY_ROUTING_POLICY_REQUIRED_CODE, DIRECTORY_ROUTING_POLICY_REQUIRED_MESSAGE)
+    return true
+  }
+  if (error instanceof DirectoryRoutingGateBusyError) {
+    logger.warn('Directory source check busy', { code: DIRECTORY_ROUTING_GATE_BUSY_CODE, sqlState: error.sqlState, ...context })
+    jsonError(res, 503, DIRECTORY_ROUTING_GATE_BUSY_CODE, DIRECTORY_ROUTING_GATE_BUSY_MESSAGE)
+    return true
+  }
+  if (error instanceof DirectoryRoutingGateUnavailableError) {
+    logger.warn('Directory source check unavailable', { code: DIRECTORY_ROUTING_GATE_UNAVAILABLE_CODE, ...context })
+    jsonError(res, 503, DIRECTORY_ROUTING_GATE_UNAVAILABLE_CODE, DIRECTORY_ROUTING_GATE_UNAVAILABLE_MESSAGE)
+    return true
+  }
+  return false
+}
+
+function sendIfStrictUnbindUnavailable(res: Response, error: unknown, code: string): boolean {
+  if (!(error instanceof StrictLoginGrantError) || error.code !== 'STRICT_LOGIN_GRANT_INSTALLATION_REFUSED') return false
+  jsonError(res, 503, code, 'Directory authorization is unavailable')
+  return true
+}
+
+/**
+ * The wait for an account ran out before the request wrote anything: the request may be made again
+ * as it is. Answered the same way by every route here whose write declares an account.
+ */
+function sendIfUserAccessBusy(res: Response, error: unknown): boolean {
+  if (!isUserAccessBusyError(error)) return false
+  jsonError(res, 409, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, { retryable: true })
+  return true
+}
+
+/**
  * #6163 S6: the failure responder the directory handlers below share. The status comes from the error's
  * TYPE, never from a regex over its text: the three typed directory-sync errors answer 400 / 404 / 409 with
  * their own developer-authored sentence (see their classes in directory-sync.ts). Anything else is
@@ -136,6 +211,24 @@ function sendIfLoginAliasConflict(res: Response, error: unknown): boolean {
  * tenant change, corp allowlist) run before it; every call keeps the route's own error code.
  */
 function sendDirectoryFailure(res: Response, error: unknown, code: string, fallbackMessage: string): void {
+  if (error instanceof DirectoryConnectionError) {
+    if (error.statusCode === 400) jsonError(res, 400, error.code, error.message)
+    else if (error.statusCode === 404) jsonError(res, 404, error.code, error.message)
+    else jsonError(res, 409, error.code, error.message)
+    return
+  }
+  if (sendIfUserAccessBusy(res, error)) return
+  // A run that covers more accounts than one run may change is refused before it locks anything.
+  // Making it again as it is does not help.
+  if (error instanceof UserAccessBatchCapacityExceededError) {
+    jsonError(res, 409, USER_ACCESS_BATCH_CAPACITY_EXCEEDED_CODE, 'The batch covers more accounts than one run may change.', { retryable: false })
+    return
+  }
+  // The limit itself is missing from the configuration of this process: no run is made.
+  if (error instanceof UserAccessBatchCapacityNotConfiguredError) {
+    jsonError(res, 503, USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED_CODE, 'The capacity limit of batch runs is not configured.')
+    return
+  }
   if (error instanceof DirectoryValidationError) {
     jsonError(res, 400, code, error.message)
     return
@@ -340,6 +433,7 @@ export function adminDirectoryRouter(): Router {
   // generic 500. It is the caller's mistake: 400, with the same shape check and wording the runId / eventId
   // routes below already use, placed AFTER the admin gate so a non-admin still sees 401 / 403 first.
   const ID_PARAM_INVALID = {
+    runId: { code: 'DIRECTORY_SYNC_RUN_ID_INVALID', message: 'runId must be a UUID' },
     integrationId: { code: 'DIRECTORY_INTEGRATION_ID_INVALID', message: 'integrationId must be a UUID' },
     accountId: { code: 'DIRECTORY_ACCOUNT_ID_INVALID', message: 'accountId must be a UUID' },
     alertId: { code: 'DIRECTORY_ALERT_ID_INVALID', message: 'alertId must be a UUID' },
@@ -350,6 +444,31 @@ export function adminDirectoryRouter(): Router {
     jsonError(res, 400, ID_PARAM_INVALID[name].code, ID_PARAM_INVALID[name].message)
     return false
   }
+
+  async function handleDirectoryWebLogin(req: Request, res: Response, method: 'get' | 'put'): Promise<void> {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      const id = req.params.integrationId
+      if (method === 'put') {
+        await saveWebLoginSelection(id, req.body?.redirectUri, actor)
+        await auditLog({ actorId: actor, actorType: 'user', action: 'update', resourceType: 'directory-web-login',
+          resourceId: id, meta: { enabled: req.body.redirectUri !== null } })
+      }
+      jsonOk(res, await webLoginSelection(id))
+    } catch (error) {
+      if (error instanceof DirectoryWebLoginError && error.status === 400) {
+        jsonError(res, 400, 'DIRECTORY_WEB_LOGIN', error.message)
+      } else if (error instanceof DirectoryWebLoginError && error.status === 409) {
+        jsonError(res, 409, 'DIRECTORY_WEB_LOGIN', error.message)
+      } else {
+        jsonError(res, 503, 'DIRECTORY_WEB_LOGIN', '无法读取或保存网页登录配置。')
+      }
+    }
+  }
+
+  router.get('/integrations/:integrationId/web-login', (req, res) => handleDirectoryWebLogin(req, res, 'get'))
+  router.put('/integrations/:integrationId/web-login', (req, res) => handleDirectoryWebLogin(req, res, 'put'))
 
   router.get('/dingtalk/work-notification', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
@@ -371,6 +490,10 @@ export function adminDirectoryRouter(): Router {
     }
   })
 
+  // PRE-SWITCH check, unchanged: the service builds the tuple env-first per field (and lets the request
+  // override the Agent ID), which is not the integration-scoped resolution. Its result says so
+  // (`credentialResolution: 'pre_switch_env_first'`, `integrationScopedEvidence: false`); the check for
+  // that resolution is POST /dingtalk/work-notification/verify below.
   router.post('/dingtalk/work-notification/test', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
@@ -401,6 +524,7 @@ export function adminDirectoryRouter(): Router {
     }
   })
 
+  // PRE-SWITCH check before the save, unchanged (same env-first rule as /test; see the note there).
   router.put('/dingtalk/work-notification', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
@@ -425,6 +549,73 @@ export function adminDirectoryRouter(): Router {
       jsonOk(res, { result })
     } catch (error) {
       sendDirectoryConfigFailure(res, error, 'DINGTALK_WORK_NOTIFICATION_SAVE_FAILED', 'Failed to save DingTalk work notification Agent ID', DINGTALK_CONFIG_FIXED_SENTENCES)
+    }
+  })
+
+  router.get('/integrations/:integrationId/disable-preview', async (req: Request, res: Response) => {
+    if (!await ensurePlatformAdmin(req, res) || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      jsonOk(res, await previewDirectoryConnectionDisable(req.params.integrationId, req.query.scope))
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_DISABLE_PREVIEW_FAILED', 'Failed to preview connection disable')
+    }
+  })
+
+  router.post('/integrations/:integrationId/disable', async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      const result = await disableDirectoryConnection(req.params.integrationId, req.body?.scope)
+      for (const id of result.integrationIds) await refreshDirectoryIntegrationSchedule(id)
+      await auditLog({ actorId: adminUserId, actorType: 'user', action: 'disable', resourceType: 'directory-connection', resourceId: req.params.integrationId,
+        meta: { scope: req.body.scope, integrationCount: result.integrationIds.length } })
+      jsonOk(res, result)
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_DISABLE_FAILED', 'Failed to disable connection')
+    }
+  })
+
+  // Explicit verification of ONE integration's work-notification credentials, resolved the way the
+  // integration-scoped send path resolves them (work-notification-verify.ts), at the requested level of
+  // evidence (config / token / send). The verdict is a 200 REPORT (`result.passed`), failure included; 400
+  // is for a request that cannot be run (no uuid, bad level, no recipient at level send) or a failure to
+  // read the row (encryption material, database). Does not read or change the switch.
+  router.post('/dingtalk/work-notification/verify', async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+    const body = (req.body ?? {}) as Record<string, unknown>
+    // Required here, unlike the status route: there is deliberately no "preferred integration" fallback.
+    const integrationId = typeof body.integrationId === 'string' ? body.integrationId.trim() : ''
+    if (!UUID_SHAPE_RE.test(integrationId)) {
+      jsonError(res, 400, ID_PARAM_INVALID.integrationId.code, ID_PARAM_INVALID.integrationId.message)
+      return
+    }
+
+    try {
+      const result = await verifyDingTalkWorkNotificationIntegration({
+        integrationId,
+        level: body.level,
+        recipientUserId: body.recipientUserId,
+      })
+      await auditLog({
+        actorId: adminUserId,
+        actorType: 'user',
+        action: 'verify',
+        resourceType: 'dingtalk-work-notification-verification',
+        resourceId: integrationId,
+        meta: buildDingTalkWorkNotificationVerifyAuditMeta(result, body.recipientUserId),
+      })
+      logger.info('DingTalk work-notification verification', {
+        integrationId,
+        requestedLevel: result.requestedLevel,
+        reachedLevel: result.reachedLevel,
+        passed: result.passed,
+        failureLevel: result.failure?.level ?? null,
+        failureCode: result.failure?.code ?? null,
+      })
+      jsonOk(res, { result })
+    } catch (error) {
+      sendDirectoryConfigFailure(res, error, 'DINGTALK_WORK_NOTIFICATION_VERIFY_FAILED', 'Failed to verify DingTalk work notification integration', DINGTALK_CONFIG_FIXED_SENTENCES)
     }
   })
 
@@ -465,10 +656,11 @@ export function adminDirectoryRouter(): Router {
     }
 
     try {
-      const integration = await createDirectoryIntegration(req.body as Record<string, unknown> as never)
+      const integration = await createDirectoryIntegration(req.body as Record<string, unknown> as never, { actorId: adminUserId })
       await refreshDirectoryIntegrationSchedule(integration.id)
       jsonOk(res, { integration })
     } catch (error) {
+      if (sendIfPullSourceGateRefusal(res, error, { actorId: adminUserId })) return
       // The corp allowlist refusing the submitted corpId is a policy verdict on the caller's input, typed by
       // its own class: it keeps the 400 (and its sentence) it always had.
       if (error instanceof DingTalkCorpNotAllowedError) {
@@ -548,7 +740,7 @@ export function adminDirectoryRouter(): Router {
     }
 
     try {
-      const integration = await updateDirectoryIntegration(req.params.integrationId, req.body as Record<string, unknown> as never)
+      const integration = await updateDirectoryIntegration(req.params.integrationId, req.body as Record<string, unknown> as never, { actorId: adminUserId })
       if (!integration) {
         jsonError(res, 404, 'DIRECTORY_NOT_FOUND', 'Directory integration not found')
         return
@@ -556,6 +748,7 @@ export function adminDirectoryRouter(): Router {
       await refreshDirectoryIntegrationSchedule(integration.id)
       jsonOk(res, { integration })
     } catch (error) {
+      if (sendIfPullSourceGateRefusal(res, error, { actorId: adminUserId, integrationId: req.params.integrationId })) return
       // R-41: the class's own developer-authored sentence (its one thrower interpolates only the path's
       // integration id), never a caught text read generically.
       if (error instanceof DirectoryTenantChangeBlockedError) {
@@ -573,6 +766,27 @@ export function adminDirectoryRouter(): Router {
         return
       }
       sendDirectoryFailure(res, error, 'DIRECTORY_UPDATE_FAILED', 'Failed to update directory integration')
+    }
+  })
+
+  router.put('/integrations/:integrationId/identity', async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+    if (!validateIdParam(req, res, 'integrationId')) return
+    try {
+      const integration = await updateDirectoryIntegrationIdentity(req.params.integrationId, req.body, adminUserId)
+      if (!integration) {
+        jsonError(res, 404, 'DIRECTORY_NOT_FOUND', 'Directory integration not found')
+        return
+      }
+      await auditLog({
+        actorId: adminUserId, actorType: 'user', action: 'update',
+        resourceType: 'directory-integration-identity', resourceId: integration.id,
+        meta: { identityStatus: integration.config.identityStatus },
+      })
+      jsonOk(res, { integration })
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_IDENTITY_UPDATE_FAILED', 'Failed to save directory identity metadata')
     }
   })
 
@@ -827,6 +1041,33 @@ export function adminDirectoryRouter(): Router {
       jsonOk(res, { run })
     } catch (error) {
       sendDirectoryFailure(res, error, 'DIRECTORY_RUN_FAILED', 'Failed to load sync run')
+    }
+  })
+
+  router.get('/integrations/:integrationId/runs/:runId/ownership-conflicts', async (req: Request, res: Response) => {
+    if (!await ensurePlatformAdmin(req, res)) return
+    if (!validateIdParam(req, res, 'integrationId') || !validateIdParam(req, res, 'runId')) return
+    try {
+      const items = await listDirectoryAccountOwnerConflicts(req.params.integrationId, req.params.runId, req.authenticatedTenantId)
+      jsonOk(res, { items })
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to load directory ownership conflicts')
+    }
+  })
+
+  router.post('/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', async (req: Request, res: Response) => {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId') || !validateIdParam(req, res, 'runId')
+      || !validateIdParam(req, res, 'accountId')) return
+    try {
+      const { integrationId, runId, accountId } = req.params
+      if (!await retainDirectoryAccountOwner(integrationId, runId, accountId, actor, req.authenticatedTenantId)) {
+        jsonError(res, 409, 'DIRECTORY_OWNER_REVIEW_STALE', 'Review the latest completed sync before confirming ownership')
+        return
+      }
+      jsonOk(res, { retained: true })
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to retain directory account ownership')
     }
   })
 
@@ -1345,6 +1586,7 @@ export function adminDirectoryRouter(): Router {
     } catch (error) {
       // O2-S2: named retryable RecoveryConflictError from the unbind write → retryable 409.
       if (sendIfRecoveryConflict(res, error)) return
+      if (sendIfStrictUnbindUnavailable(res, error, 'DIRECTORY_UNBIND_FAILED')) return
       sendDirectoryFailure(res, error, 'DIRECTORY_UNBIND_FAILED', 'Failed to unbind directory account')
     }
   })
@@ -1397,6 +1639,7 @@ export function adminDirectoryRouter(): Router {
     } catch (error) {
       // O2-S2: named retryable RecoveryConflictError from an unbind write → retryable 409.
       if (sendIfRecoveryConflict(res, error)) return
+      if (sendIfStrictUnbindUnavailable(res, error, 'DIRECTORY_BATCH_UNBIND_FAILED')) return
       sendDirectoryFailure(res, error, 'DIRECTORY_BATCH_UNBIND_FAILED', 'Failed to batch unbind directory accounts')
     }
   })
@@ -1628,6 +1871,7 @@ export function adminDirectoryRouter(): Router {
       // unchanged (RECOVERY_AUTHORITY_BUSY is not in its lists, so it previously fell
       // to the unclassified 500).
       if (sendIfRecoveryConflict(res, error)) return
+      if (sendIfUserAccessBusy(res, error)) return
       // #6163 S6: the same coded mapping, one literal status per branch (a status chosen at run time is
       // held to the 5xx rule by the values-free scan). A coded refusal carries the sentence its service
       // set next to the code; anything else is the fixed 500.
@@ -1712,6 +1956,7 @@ export function adminDirectoryRouter(): Router {
       // O2-S2: compensateSupersededDenyGrant re-raises a marker 40001 as the named
       // retryable RecoveryConflictError → uniform retryable 409; mappings below unchanged.
       if (sendIfRecoveryConflict(res, error)) return
+      if (sendIfUserAccessBusy(res, error)) return
       // #6163 S6: the same coded mapping, one literal status per branch (see the restore catch above).
       const errorCode =
         (error as { code?: string })?.code

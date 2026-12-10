@@ -205,6 +205,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationPrepLineView \
   StockPreparationProjectArchive \
   StockPreparationProjectBoard \
+  StockPreparationProjectDelete \
   StockPreparationProjectOverview \
   StockPreparationProjectQuery \
   StockPreparationProjectSync.spec.ts \
@@ -219,7 +220,8 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationStageStepper \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
-  StockPreparationYidaInitialization \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
+  yidaInitializationClient \
+  yidaMappingCheck \
   --reporter=dot

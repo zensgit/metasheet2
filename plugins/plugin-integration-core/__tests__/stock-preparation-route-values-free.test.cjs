@@ -42,6 +42,7 @@ const {
   VALUES_FREE_ROUTE_ERROR_MAPPERS,
   STOCK_PREPARATION_ROUTE_FAILED_CODE,
   stockPreparationRouteErrorIsTyped,
+  logPullCounts,
   sendError,
 } = httpRoutes.__internals
 
@@ -83,7 +84,12 @@ function mountAll({ makeError = () => new Error('unexpected service call') } = {
       config: {},
     },
     services,
-    logger: { info() {}, error() {}, warn(...args) { warnings.push(args) } },
+    logger: {
+      info() {},
+      error() {},
+      warn(...args) { warnings.push(args) },
+      logWithoutRequestContext(level, ...args) { this[level](...args) },
+    },
   })
   return { routes, warnings }
 }
@@ -334,6 +340,22 @@ test('V-7 the typed predicate is total: hostile thrown values are untyped, never
   for (const value of hostile) assert.equal(stockPreparationRouteErrorIsTyped(value), false)
   assert.equal(stockPreparationRouteErrorIsTyped(Object.assign(new Error('x'), { status: 404 })), true)
   assert.equal(stockPreparationRouteErrorIsTyped(new Error('x')), false)
+})
+
+test('pull counters omit unknown or unmeasured values; projection and logger failures never escape', () => {
+  const entries = []
+  const logger = { logWithoutRequestContext(_level, _message, fields) { entries.push(fields) } }
+  logPullCounts(logger, 'dry-run', { status: 'recovery_pending', evidence: { expansion: { status: 'not_found', rowsExpanded: 0 },
+    plan: { existingRows: 0 } }, counts: { add: 0 } })
+  logPullCounts(logger, 'apply', { status: SENTINEL_SECRET, evidence: { dryRun: { plan: { existingRows: 0, counts: { add: 0 } } } },
+    pullBatch: { reason: SENTINEL_SECRET, stamped: SENTINEL_SECRET }, apply: { counts: { created: -1, updated: '0', skipped: 0 } } })
+  assert.deepEqual(entries, [
+    { operation: 'dry-run', status: 'recovery_pending', expansionStatus: 'not_found', rowsExpanded: 0 },
+    { operation: 'apply', skipped: 0 },
+  ])
+  assert.doesNotThrow(() => logPullCounts(logger, 'dry-run', { get evidence() { throw new Error(SENTINEL_SECRET) } }))
+  assert.equal(entries.length, 2)
+  assert.doesNotThrow(() => logPullCounts({ logWithoutRequestContext() { throw new Error(SENTINEL_SECRET) } }, 'dry-run', {}))
 })
 
 runFailClosedSuite('stock-preparation-route-values-free.test.cjs', tests)

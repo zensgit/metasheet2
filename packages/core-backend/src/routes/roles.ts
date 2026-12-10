@@ -1,14 +1,28 @@
 import type { Request, Response} from 'express';
 import { Router } from 'express'
 import { rbacGuard } from '../rbac/rbac'
-import { hasLegacyAdminClaim } from '../rbac/platform-admin'
+import { assertPlatformActorAuthority, lockSharedAccessSubjects, PlatformActorAuthorityLost, readsAsPlatformActorAuthority } from '../admin/platform-actor-authority'
+import { declareUsersForAccessGraphWrite, type AccessGraphTransactionClient } from '../directory/access-graph-mutex'
+import { applyWithDeclaredUsers } from '../directory/batch-user-plan'
 import { auditLog } from '../audit/audit'
-import { pool, transaction } from '../db/pg'
-import { invalidateUserPerms, isAdmin, userHasPermission } from '../rbac/service'
+import { pool } from '../db/pg'
+import {
+  requireUserAccessBatchCapacity,
+  USER_ACCESS_BATCH_CAPACITY_EXCEEDED_CODE,
+  USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED_CODE,
+  UserAccessBatchCapacityExceededError,
+  UserAccessBatchCapacityNotConfiguredError,
+} from '../auth/user-access-capacity'
+import { requestWriteDeadlineAt } from '../auth/user-access-deadline'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
+import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
+import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
+import { invalidateUserPerms } from '../rbac/service'
 import { deriveDelegatedAdminNamespace } from '../rbac/namespace-admission'
 import {
   auditDelegatedAdminScopeCleanup,
   isAdminLevelPermissionCode,
+  unassignOrdinaryRoleMembers,
   unassignUserRoles,
   type RoleAssignmentResult,
 } from '../rbac/role-assignment'
@@ -67,6 +81,37 @@ function sendRolePermissionRequestError(res: Response, error: RolePermissionRequ
     ok: false,
     error: { code: error.httpCode, message: error.message, details: error.details },
   })
+}
+
+/**
+ * The answers of a role write that was stopped before it took any other lock or wrote anything:
+ * the wait for an account ran out, the delete covers more accounts than one run may change, or
+ * the limit of such runs is not configured in this process.
+ */
+function sendIfUserAccessRefusal(res: Response, error: unknown): Response | undefined {
+  if (isUserAccessBusyError(error)) {
+    return res.status(409).json({
+      ok: false,
+      error: { code: USER_ACCESS_BUSY_HTTP_CODE, message: USER_ACCESS_BUSY_MESSAGE, details: { retryable: true } },
+    })
+  }
+  if (error instanceof UserAccessBatchCapacityExceededError) {
+    return res.status(409).json({
+      ok: false,
+      error: {
+        code: USER_ACCESS_BATCH_CAPACITY_EXCEEDED_CODE,
+        message: 'The batch covers more accounts than one run may change.',
+        details: { retryable: false },
+      },
+    })
+  }
+  if (error instanceof UserAccessBatchCapacityNotConfiguredError) {
+    return res.status(503).json({
+      ok: false,
+      error: { code: USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED_CODE, message: 'The capacity limit of batch runs is not configured.' },
+    })
+  }
+  return undefined
 }
 
 /**
@@ -156,6 +201,12 @@ function sendRoleWriteFailure(
   action: 'create' | 'update' | 'delete',
   roleId: string,
 ): Response {
+  if (error instanceof UserAccessOutcomeUnknownError) {
+    return res.status(USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS).json({
+      ok: false,
+      error: { code: USER_ACCESS_OUTCOME_UNKNOWN_CODE, message: USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, details: { retryable: false } },
+    })
+  }
   const sqlstate = typeof (error as { code?: unknown })?.code === 'string'
     ? String((error as { code: string }).code)
     : ''
@@ -335,72 +386,36 @@ function isElevatedPermissionCode(code: string): boolean {
   return resource === '*' || resource === 'admin'
 }
 
-/**
- * The platform-admin test this route gates elevated grants on. It is deliberately the
- * SAME population `ensurePlatformAdmin` admits for `GET /api/admin/roles` — the read side
- * of this very editor (routes/admin-users.ts) — plus the wildcard holder:
- *
- *   - `hasLegacyAdminClaim(req)`: the shared request-claim predicate (rbac/platform-admin.ts,
- *     imported by admin-users.ts too so the two cannot drift). Without this leg an
- *     administrator whose status comes from the legacy claim — `users.role='admin'`, a
- *     token `roles` claim, or the no-DB fallback user — is refused by the write side
- *     while the read side serves them the editor: the exact "the owner cannot grant a
- *     permission through any UI, it has to be done with SQL" symptom this route exists to
- *     remove;
- *   - `isAdmin(actorId)`: LIVE SQL on user_roles, never the 60s permission memo;
- *   - `userHasPermission(actorId, '*:*')`: also live; holding the all-permissions
- *     wildcard is what makes someone an owner here and does not imply membership in the
- *     seeded `admin` role.
- *
- * Still strictly narrower than `roles:write`, which is all this route demanded before.
- */
-async function actorIsPlatformAdmin(req: Request, actorId?: string): Promise<boolean> {
-  if (hasLegacyAdminClaim(req)) return true
+async function lockRoleCatalogAuthority(
+  client: AccessGraphTransactionClient,
+  actorId: string | undefined,
+  memberIds: string[] = [],
+): Promise<boolean> {
   if (!actorId) return false
-  if (await isAdmin(actorId)) return true
-  return await userHasPermission(actorId, '*:*')
+  const locked = await lockSharedAccessSubjects(client, [actorId, ...memberIds])
+  try {
+    await assertPlatformActorAuthority(client, locked.get(actorId), { requireLiveRbacAdmin: true })
+    return true
+  } catch (error) {
+    if (error instanceof PlatformActorAuthorityLost) return false
+    throw error
+  }
 }
 
-/**
- * The ONE authority gate over role permission writes, applied by BOTH writers.
- *
- * It lives in a helper precisely because a gate on a single verb is not a boundary: PUT
- * refusing `*:*` while POST accepts the same body with `{id: '<existing role>'}` — same
- * router, same rbacGuard, ON CONFLICT DO NOTHING on the role row and an additive grant on
- * the role_permissions row — would be a 403 its own sibling dissolves in one request.
- *
- * SYMMETRIC in both directions. Removing an elevated code is not "less dangerous" than
- * adding one: emptying the seeded `admin` role de-administrates the platform and reads as
- * `ok: true`, and quietly dropping `stock-prep:*` revokes a whole team — with the cache
- * fan-out below making it effective immediately. `added` and `removed` are therefore both
- * examined, and any write that touches the platform-admin role's set at all is reserved
- * for a platform administrator regardless of which codes move.
- *
- * LOCK SHAPE worth recording: on the elevated / platform-admin-role path only, this helper
- * calls `actorIsPlatformAdmin`, i.e. `isAdmin` and `userHasPermission` (rbac/service), which
- * run their own statements through the module pool — a SECOND pool checkout taken while the
- * caller is still holding the `SELECT … FOR UPDATE` row lock inside `transaction()`. Both
- * callers reach it from inside their transaction. It is rare (an ordinary edit short-circuits
- * at the `!elevating.length && !touchesPlatformAdminRole` return, and a legacy-claim admin
- * short-circuits before any query) and short, but it is the lock-held-across-an-independent-
- * checkout shape: with the pool saturated by concurrent elevated edits, the lock holder waits
- * on a client that the waiters are holding. Recorded, not restructured — whether the check is
- * needed at all is only known after `added`/`removed` are computed from the LOCKED snapshot,
- * so hoisting it out of the transaction means running it unconditionally on every write.
- */
+/** Apply the same authority to elevated grants, revocations and protected roles. */
 async function assertRoleGrantAuthority(params: {
-  req: Request
+  client: AccessGraphTransactionClient
   actorId?: string
   roleId: string
   added: readonly string[]
   removed: readonly string[]
 }): Promise<void> {
-  const { req, actorId, roleId, added, removed } = params
+  const { client, actorId, roleId, added, removed } = params
   const elevating = [...added, ...removed].filter(isElevatedPermissionCode)
   const touchesPlatformAdminRole = roleId === PLATFORM_ADMIN_ROLE_ID
     && (added.length > 0 || removed.length > 0)
   if (!elevating.length && !touchesPlatformAdminRole) return
-  if (await actorIsPlatformAdmin(req, actorId)) return
+  if (await lockRoleCatalogAuthority(client, actorId)) return
   if (!elevating.length) {
     throw new RolePermissionRequestError(
       403,
@@ -514,6 +529,9 @@ async function readRoleMemberIds(roleId: string, client?: SqlClient): Promise<st
   }
   return memberIds
 }
+
+/** The members a delete declared are not the ones it found under the role row lock. */
+class RoleDeletePlanChanged extends Error {}
 
 /** Drop the per-user permission memo for a snapshot of members. Returns how many were dropped. */
 function invalidateMembers(memberIds: readonly string[]): number {
@@ -630,10 +648,13 @@ export function rolesRouter(): Router {
     if (pool) {
       let added: string[] = []
       try {
+        const deadlineAt = requestWriteDeadlineAt()
         // ONE transaction over the role row and its grants: a refused or failed grant must
         // not leave a freshly created role behind, and the gate's read of the CURRENT set
         // must see the same snapshot the write does.
         await transaction(async (client) => {
+          // The first lock: the operator, whose row the authority check below may lock.
+          await declareUsersForAccessGraphWrite(client, [], { shared: actorId ? [actorId] : [], deadlineAt })
           await client.query('INSERT INTO roles(id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [id, name])
           if (!perms.length) return
           // Serializes against a concurrent PUT/POST on the same role.
@@ -644,7 +665,7 @@ export function rolesRouter(): Router {
           )
           added = perms.filter((code) => !currentCodes.has(code))
           if (!added.length) return
-          await assertRoleGrantAuthority({ req, actorId, roleId: id, added, removed: [] })
+          await assertRoleGrantAuthority({ client, actorId, roleId: id, added, removed: [] })
           await assertCodesInCatalog(client, added)
           for (const p of added) {
             await client.query('INSERT INTO role_permissions(role_id, permission_code) VALUES ($1,$2) ON CONFLICT DO NOTHING', [id, p])
@@ -654,6 +675,12 @@ export function rolesRouter(): Router {
         if (error instanceof RolePermissionRequestError) {
           await recordRoleWriteRefusal({ action: 'create', actorId, roleId: id, error })
           return sendRolePermissionRequestError(res, error)
+        }
+        if (sendIfUserAccessRefusal(res, error)) return
+        // Whether the grants were committed is not known: the memo of the members is dropped as
+        // if they were. Dropping it only sends the next read to the database.
+        if (error instanceof UserAccessOutcomeUnknownError) {
+          await settlePostCommitEffect<number | null>({ label: 'cache_fanout', action: 'create', roleId: id }, () => invalidateRoleMembers(id), null)
         }
         // O2-S2: role_permissions is a recovery-authority table — a marker 40001 under a
         // held recovery lease is a retryable 409.
@@ -736,12 +763,15 @@ export function rolesRouter(): Router {
       let added: string[] = []
       let removed: string[] = []
       try {
+        const deadlineAt = requestWriteDeadlineAt()
         // ONE transaction over the lookup, the rename AND the permission replacement: a
         // rejected or failed permission write must not leave a renamed role behind, the
         // catalog probe reads the SAME snapshot as the write, and the row lock below is
         // only a lock if the read that takes it is inside the transaction.
         await transaction(async (client) => {
-          // FOR UPDATE, as the FIRST statement: two overlapping saves of the same role
+          // The first lock: the operator, whose row the authority check below may lock.
+          await declareUsersForAccessGraphWrite(client, [], { shared: actorId ? [actorId] : [], deadlineAt })
+          // FOR UPDATE, as the first read of the role: two overlapping saves of the same role
           // would otherwise both read the pre-state under READ COMMITTED and interleave
           // their DELETE/INSERT pairs into the union of both desired sets.
           const locked = await client.query('SELECT id, name, updated_at FROM roles WHERE id=$1 FOR UPDATE', [id])
@@ -797,7 +827,7 @@ export function rolesRouter(): Router {
 
           // Authority BEFORE the catalog probe: a refused caller learns nothing about
           // which of its guessed codes exist.
-          await assertRoleGrantAuthority({ req, actorId, roleId: id, added, removed })
+          await assertRoleGrantAuthority({ client, actorId, roleId: id, added, removed })
           await assertCodesInCatalog(client, added)
 
           await client.query('UPDATE roles SET name=$1, updated_at=now() WHERE id=$2', [name, id])
@@ -815,6 +845,12 @@ export function rolesRouter(): Router {
             await recordRoleWriteRefusal({ action: 'update', actorId, roleId: id, error })
           }
           return sendRolePermissionRequestError(res, error)
+        }
+        if (sendIfUserAccessRefusal(res, error)) return
+        // Whether the change was committed is not known: the memo of the members is dropped as
+        // if it was. Dropping it only sends the next read to the database.
+        if (error instanceof UserAccessOutcomeUnknownError) {
+          await settlePostCommitEffect<number | null>({ label: 'cache_fanout', action: 'update', roleId: id }, () => invalidateRoleMembers(id), null)
         }
         // O2-S2: marker 40001 → retryable 409.
         if (sendIfRecoveryConflict(res, error)) return
@@ -889,18 +925,37 @@ export function rolesRouter(): Router {
    * delete now removes the role's `user_roles` rows through the role-assignment boundary
    * (`unassignUserRoles`, scope `platform-admin` — the caller was just proven one) on THIS
    * transaction's client, which also drops each member's delegated audience for the namespace once
-   * no other held role derives it. Membership, audience and the role row commit or roll back
-   * together. Deliberately NOT for the seeded `admin` role: removing every platform administrator's
-   * membership is a lock-out, not a cleanup, and stays a separate, explicit decision.
+   * no other held role derives it. Before that unassign, the same transaction locks
+   * `namespace-admission` and user rows for the actor and snapshotted members in sorted id order. The role row
+   * lock is already held, matching delegated unassign (role lock, then the user lock). A scope
+   * insert that holds the user lock cannot commit an audience row this cleanup did not see.
+   * A membership that arrives after the snapshot is not in that lock set. Membership, audience
+   * and the role row commit or roll back together. The seeded `admin` role is not deleted at
+   * all: a role_id ON DELETE CASCADE would remove every admin membership and bypass the
+   * last-admin guard. That DELETE answers 409 before any membership or role write.
    *
-   * GRANTS GO WITH IT TOO (same roles, same transaction): `role_permissions` rows for the id are
-   * deleted, so a later POST of the same id by a roles:write holder starts from an EMPTY set and any
-   * admin code has to pass the gate again. An ordinary role's delete stays a `roles`-only write (the
-   * `roles:delete` census premise).
+   * Deleting an existing ordinary role removes its `user_roles` and `role_permissions` rows in this
+   * transaction, together with the `roles` row. A DELETE of an id with no `roles` row and no
+   * protection writes nothing and answers 200.
+   *
+   * GRANTS GO WITH IT TOO: the role's grants, memberships and catalog row commit together.
    */
   r.delete('/api/roles/:id', rbacGuard('roles', 'write'), async (req: Request, res: Response) => {
     const id = req.params.id
     const actorId = req.user?.id?.toString()
+    // Before any lock or write. A platform administrator used to be allowed through, and
+    // a role_id CASCADE then removed every admin membership. The refusal does not depend
+    // on whether that foreign key exists.
+    if (id === PLATFORM_ADMIN_ROLE_ID) {
+      const error = new RolePermissionRequestError(
+        409,
+        'RESERVED_ADMIN_ROLE_DELETE_FORBIDDEN',
+        'The reserved platform administrator role cannot be deleted',
+        { roleId: id },
+      )
+      await recordRoleWriteRefusal({ action: 'delete', actorId, roleId: id, error })
+      return sendRolePermissionRequestError(res, error)
+    }
     if (pool) {
       let before: unknown = null
       let memberIds: string[] = []
@@ -908,52 +963,121 @@ export function rolesRouter(): Router {
       // Set immediately before the first membership / grant statement: a failure after it belongs to
       // the `roles:delete-admin-role` recovery-census site (that write set reaches `user_roles` and
       // `role_permissions`).
-      let removesMemberships = false
+      let removesProtectedMemberships = false
+      // The members the delete declared last: kept for the case in which its outcome is not known.
+      let plannedMemberIds: string[] = []
       try {
-        await transaction(async (client) => {
-          // FOR UPDATE, as the FIRST statement: PUT/POST take the same row lock before touching
-          // role_permissions, so the classification below cannot miss an admin code they add.
-          const { rows } = await client.query('SELECT id, name FROM roles WHERE id=$1 FOR UPDATE', [id])
-          before = rows[0] ?? null
-          // Deleting the seeded platform-admin role removes the only row `isAdmin` looks for,
-          // i.e. it de-administrates the platform — the same blast radius as emptying its
-          // permission set, which the PUT gate reserves for a platform administrator. A
-          // surgical revoke and a delete must not have different admit sets, or the gate is
-          // just a detour. The same holds for a main-admin or admin-equivalent role.
-          const protection = await readRoleDeleteProtection(client, id)
-          if (protection && !await actorIsPlatformAdmin(req, actorId)) {
-            throw protectedRoleDeleteRefusal(id, protection)
-          }
-          // The member snapshot, taken BEFORE the row goes and INSIDE this transaction. Before,
-          // because `user_roles.role_id → roles(id)` is ON DELETE CASCADE where that FK exists
-          // (migrations/033_create_rbac_core.sql:36) and the rows are gone afterwards. Inside,
-          // because it is PRE-commit: a failed read answers the 500 below with nothing deleted.
-          memberIds = await readRoleMemberIds(id, client)
-          if (protection && protection.kind !== 'platform_admin_role') {
-            removesMemberships = true
-            if (memberIds.length > 0) {
-              membershipRemoval = await unassignUserRoles({
-                userIds: memberIds,
-                roleId: id,
-                scope: { kind: 'platform-admin' },
-                executor: client,
-              })
+        // Before the capacity limit is asked and before any lock: a caller without the authority
+        // a protected role asks for is refused here, by a read that takes no lock and ends in the
+        // same decision as the check under the locks. What the caller learns does not depend on
+        // how many members the role has. The transaction asks again.
+        const plannedProtection = await readRoleDeleteProtection(pool, id)
+        if (plannedProtection && !await readsAsPlatformActorAuthority(pool, actorId, { requireLiveRbacAdmin: true })) {
+          throw protectedRoleDeleteRefusal(id, plannedProtection)
+        }
+        const deadlineAt = requestWriteDeadlineAt()
+        // A delete takes the role away from every member, so it declares every member, and the
+        // operator it reads. The members are found by reading: they are read outside the
+        // transaction, held against the capacity limit together with the operator, declared as
+        // the first lock, and read again under the role row lock. A member that was not declared
+        // stops the transaction before any account is locked; the delete is then planned once
+        // more, and a second plan that does not hold either is answered as stale.
+        await applyWithDeclaredUsers({
+          batch: 'role-delete',
+          capacity: requireUserAccessBatchCapacity('role-delete'),
+          plan: async () => {
+            plannedMemberIds = await readRoleMemberIds(id)
+            return actorId ? [...plannedMemberIds, actorId] : plannedMemberIds
+          },
+          changed: (error) => error instanceof RoleDeletePlanChanged,
+          unstable: () => new RolePermissionRequestError(
+            409,
+            'AUTHORIZATION_INPUT_PLAN_STALE',
+            'The members of this role changed while it was being deleted; retry this change',
+            { retryable: true },
+          ),
+        }, async () => {
+          const declaredMemberIds = new Set(plannedMemberIds)
+          before = null
+          memberIds = []
+          membershipRemoval = undefined
+          removesProtectedMemberships = false
+          await transaction(async (client) => {
+            // The first lock: every member, and the operator as the basis of the decision.
+            // Not declared as a complete set. A complete set refuses every user row lock outside
+            // the users it holds exclusively, and the operator is declared shared here while its
+            // row is locked to read its authority. So nothing below the route stops this
+            // transaction from locking or writing one more user: the check of the members read
+            // again under the role row lock, right below, and the check of the members an ordinary
+            // role delete removed, further down, are what hold it to the declared users.
+            // Whoever adds a user row lock or a user write to this transaction declares that user
+            // above.
+            await declareUsersForAccessGraphWrite(client, plannedMemberIds, { shared: actorId ? [actorId] : [], deadlineAt })
+            // FOR UPDATE, as the first read of the role: PUT/POST take the same row lock before touching
+            // role_permissions, so the classification below cannot miss an admin code they add.
+            const { rows } = await client.query('SELECT id, name FROM roles WHERE id=$1 FOR UPDATE', [id])
+            before = rows[0] ?? null
+            // Deleting the seeded platform-admin role removes the only row `isAdmin` looks for,
+            // i.e. it de-administrates the platform — the same blast radius as emptying its
+            // permission set, which the PUT gate reserves for a platform administrator. A
+            // surgical revoke and a delete must not have different admit sets, or the gate is
+            // just a detour. The same holds for a main-admin or admin-equivalent role.
+            const protection = await readRoleDeleteProtection(client, id)
+            // The member snapshot, taken BEFORE the row goes and INSIDE this transaction. Before,
+            // because `user_roles.role_id → roles(id)` is ON DELETE CASCADE where that FK exists
+            // (migrations/033_create_rbac_core.sql:36) and the rows are gone afterwards. Inside,
+            // because it is PRE-commit: a failed read answers the 500 below with nothing deleted.
+            memberIds = await readRoleMemberIds(id, client)
+            // Under the role row lock: a member this delete did not declare stops it here.
+            if (memberIds.some((memberId) => !declaredMemberIds.has(memberId))) throw new RoleDeletePlanChanged()
+            if (protection && !await lockRoleCatalogAuthority(client, actorId, memberIds)) {
+              throw protectedRoleDeleteRefusal(id, protection)
             }
-            // The grants go too. With no role_id FK, `role_permissions` outlives the row, and POST
-            // (`INSERT … ON CONFLICT DO NOTHING`, then an early return when no codes are sent)
-            // re-creates the id WITH those leftover admin codes and without reaching the gate —
-            // and permission resolution joins user_roles to role_permissions without `roles`, so
-            // any surviving membership keeps them. Same transaction, so it commits with the rest.
-            await client.query('DELETE FROM role_permissions WHERE role_id=$1', [id])
-          }
-          await client.query('DELETE FROM roles WHERE id=$1', [id])
+            if (protection && protection.kind !== 'platform_admin_role') {
+              removesProtectedMemberships = true
+              if (memberIds.length > 0) {
+                membershipRemoval = await unassignUserRoles({
+                  userIds: memberIds,
+                  roleId: id,
+                  scope: { kind: 'platform-admin' },
+                  executor: client,
+                })
+              }
+            }
+            const removesOrdinaryRole = !protection && before !== null
+            // The ordinary-role helper locks its members' version rows before the deletion.
+            if (removesProtectedMemberships) {
+              await bumpSubjectAuthorizationVersions(client, memberIds)
+            }
+            if (removesOrdinaryRole) {
+              membershipRemoval = await unassignOrdinaryRoleMembers(client, id, (observed) => {
+                if (observed.some((memberId) => !declaredMemberIds.has(memberId))) throw new RoleDeletePlanChanged()
+              })
+              // The delete removes every membership of the role, also one that was written after
+              // the members were read again above. Such a member was not declared: the
+              // transaction ends here with nothing written, and the delete is planned once more.
+              if (membershipRemoval.affectedUserIds.some((memberId) => !declaredMemberIds.has(memberId))) throw new RoleDeletePlanChanged()
+              memberIds = [...new Set([...memberIds, ...membershipRemoval.affectedUserIds])]
+            }
+            if (removesProtectedMemberships || removesOrdinaryRole) {
+              await client.query('DELETE FROM role_permissions WHERE role_id=$1', [id])
+              await client.query('DELETE FROM roles WHERE id=$1', [id])
+            }
+          })
         })
       } catch (error) {
         if (error instanceof RolePermissionRequestError) {
           await recordRoleWriteRefusal({ action: 'delete', actorId, roleId: id, error })
           return sendRolePermissionRequestError(res, error)
         }
-        if (removesMemberships) {
+        if (sendIfUserAccessRefusal(res, error)) return
+        // Whether the delete was committed is not known: the memo of every member it planned for
+        // or met is dropped as if it was. Dropping it only sends the next read to the database.
+        if (error instanceof UserAccessOutcomeUnknownError) {
+          const affected = Array.from(new Set([...plannedMemberIds, ...memberIds]))
+          await settlePostCommitEffect<number | null>({ label: 'cache_fanout', action: 'delete', roleId: id }, async () => invalidateMembers(affected), null)
+        }
+        if (removesProtectedMemberships) {
           // O2-S2, census site `roles:delete-admin-role`: the membership removal DELETEs from
           // `user_roles` (trg_user_roles_recovery_authority_lock, user lease) and the grant removal
           // from `role_permissions` (trg_role_permissions_recovery_authority_lock, role lease), so a
@@ -961,8 +1085,7 @@ export function rolesRouter(): Router {
           if (sendIfRecoveryConflict(res, error)) return
           return sendRoleWriteFailure(res, error, 'delete', id)
         }
-        // O2-S2, census site `roles:delete`: marker 40001 → retryable 409. This write set reaches
-        // `roles` only (see the L1 battery's NOT-DRIVEN ledger for why that holds on this schema).
+        // O2-S2, census site `roles:delete`: map a lease conflict on either cleanup write to 409.
         if (sendIfRecoveryConflict(res, error)) return
         return sendRoleWriteFailure(res, error, 'delete', id)
       }

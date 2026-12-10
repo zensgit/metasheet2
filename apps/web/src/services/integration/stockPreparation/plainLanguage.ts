@@ -588,6 +588,149 @@ export function stockPrepSourceVerdictPlain(verdict: string): StockPrepPlainText
  * — nothing here can break by ADDING a field to an object literal.
  */
 export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  // 批次标识 BI-1b (design §15; register R-65): ONE entry per PULL_BATCH_ERROR_CODES code (the pure module's map; RS-COPY
+  // reads it live). BI-7 adds only codes of its own. A run stop after earlier writes is `partial`, so no line here claims
+  // that nothing at all was written unless the refusal comes before every write.
+  STOCK_PREP_PULL_BATCH_STORE_FAILED: Object.freeze({
+    zh: '批次记录暂时读写不了,这次拉取在新建行之前停了下来。',
+    en: 'The batch record could not be read or written, so this pull stopped before creating rows.',
+    zhNext: '稍后再试一次;如果一直如此,请联系系统管理员检查批次记录(数据库)。',
+    enNext: 'Try again shortly; if it persists, ask the system administrator to check the batch record (database).',
+  }),
+  STOCK_PREP_PULL_BATCH_CONFLICT: Object.freeze({
+    zh: '批次记录刚被另一次操作改动,这次拉取停了下来。',
+    en: 'The batch record was just changed by another operation, so this pull stopped.',
+    zhNext: '请重新试算后再写入。',
+    enNext: 'Preview again, then write.',
+  }),
+  STOCK_PREP_PULL_BATCH_NOT_READY: Object.freeze({
+    zh: '这张表的批次历史还没准备好,这次没有记入批次。',
+    en: 'This sheet’s batch history is not ready yet, so this pull was not recorded as a batch.',
+    zhNext: '请备料主管理员先完成批次列的安装。',
+    enNext: 'Ask the stock-prep admin to finish installing the batch columns first.',
+  }),
+  STOCK_PREP_PULL_BATCH_INSTALL_IN_PROGRESS: Object.freeze({
+    zh: '这张表正在安装批次列,安装完成前不能拉取;这次没有写入。',
+    en: 'The batch columns of this sheet are being installed; pulls wait until it finishes. Nothing was written.',
+    zhNext: '请等安装完成后再拉取;如果长时间未完成,请联系备料主管理员。',
+    enNext: 'Pull again after the install finishes; if it takes long, ask the stock-prep admin.',
+  }),
+  STOCK_PREP_PULL_BATCH_EXECUTION_CLOSED: Object.freeze({
+    zh: '这次拉取对应的批次已经结束,不能再接着写。',
+    en: 'The batch this run opened has already closed, so it cannot continue.',
+    zhNext: '请重新试算(大BOM请重新展开)后再写入。',
+    enNext: 'Preview again (expand again, for a large BOM), then write.',
+  }),
+  STOCK_PREP_PULL_BATCH_JOB_REPLAN_REQUIRED: Object.freeze({
+    zh: '这个大BOM任务是在批次列安装之前规划的,不能直接写入。',
+    en: 'This large-BOM job was planned before the batch columns were installed, so it cannot be written as is.',
+    zhNext: '请重新展开并重新规划后再批准。',
+    enNext: 'Expand and plan again, then approve.',
+  }),
+  STOCK_PREP_PULL_BATCH_STAMP_INVALID: Object.freeze({
+    zh: '批次标记的内部数据不完整,这次拉取停了下来。',
+    en: 'The internal batch-stamp data was incomplete, so this pull stopped.',
+    zhNext: '请联系系统管理员(这是程序问题)。',
+    enNext: 'Ask the system administrator (this is a program defect).',
+  }),
+  STOCK_PREP_PULL_BATCH_DISABLED: Object.freeze({
+    zh: '批次标识功能还没有开启。',
+    en: 'The pull-batch feature is not turned on.',
+    zhNext: '如需使用,请联系系统管理员。',
+    enNext: 'Ask the system administrator if you need it.',
+  }),
+  STOCK_PREP_PULL_BATCH_INSTALL_REQUEST_INVALID: Object.freeze({
+    zh: '安装批次列的请求不完整或格式不对;什么都没有改动。',
+    en: 'The batch-column install request is incomplete or malformed; nothing was changed.',
+    zhNext: '请按页面提示重新填写后再提交。',
+    enNext: 'Fill it in again as the page asks, then submit.',
+  }),
+  STOCK_PREP_PULL_BATCH_INSTALL_CONFIRM_MISMATCH: Object.freeze({
+    zh: '确认填写的内容与这次安装不一致;什么都没有改动。',
+    en: 'The confirmation does not match this install; nothing was changed.',
+    zhNext: '请重新核对项目号和预览,再确认一次。',
+    enNext: 'Check the project number and the preview again, then confirm.',
+  }),
+  STOCK_PREP_PULL_BATCH_INSTALL_OBJECT_REFUSED: Object.freeze({
+    zh: '这张表不能安装批次列;什么都没有改动。',
+    en: 'Batch columns cannot be installed on this sheet; nothing was changed.',
+    zhNext: '请确认选的是项目备料表;如有疑问请联系备料主管理员。',
+    enNext: 'Make sure this is the project stock-prep sheet; ask the stock-prep admin if unsure.',
+  }),
+  STOCK_PREP_PULL_BATCH_INSTALL_ROWS_TOO_LARGE: Object.freeze({
+    zh: '这张表的行数太多,不能一次安装批次列;什么都没有改动。',
+    en: 'This sheet has too many rows to install the batch columns in one go; nothing was changed.',
+    zhNext: '请联系系统管理员安排分步处理。',
+    enNext: 'Ask the system administrator to arrange a stepwise install.',
+  }),
+  STOCK_PREP_PULL_BATCH_PLM_LOCK_REQUIRED: Object.freeze({
+    zh: '这张表的PLM列还没有锁定,不能安装批次列;什么都没有改动。',
+    en: 'The PLM columns of this sheet are not locked yet, so batch columns cannot be installed; nothing was changed.',
+    zhNext: '请先完成PLM列锁定,再安装批次列。',
+    enNext: 'Lock the PLM columns first, then install the batch columns.',
+  }),
+  STOCK_PREP_PULL_BATCH_PLAN_CHANGED: Object.freeze({
+    zh: '预览之后表上的数据变了,这份安装计划不再有效。',
+    en: 'The sheet changed after the preview, so this install plan is no longer valid.',
+    zhNext: '请重新预览后再确认。',
+    enNext: 'Preview again, then confirm.',
+  }),
+  STOCK_PREP_PULL_BATCH_PLAN_CONFLICT: Object.freeze({
+    zh: '这份安装计划和已保存的计划不一致。',
+    en: 'This install plan does not match the plan already saved.',
+    zhNext: '请重新预览;如有疑问请联系备料主管理员。',
+    enNext: 'Preview again; ask the stock-prep admin if unsure.',
+  }),
+  STOCK_PREP_PULL_BATCH_HISTORY_COUNT_MISMATCH: Object.freeze({
+    zh: '填写的历史拉取次数与推算结果不一致;什么都没有改动。',
+    en: 'The historical pull count entered does not match the inferred history; nothing was changed.',
+    zhNext: '请核对实际拉取过几次后重新填写。',
+    enNext: 'Check how many times this project was actually pulled, then enter it again.',
+  }),
+  STOCK_PREP_PULL_BATCH_PLACEMENT_REQUIRED: Object.freeze({
+    zh: '还没有选择批次列放在表的哪一侧;什么都没有改动。',
+    en: 'The side of the sheet for the batch columns has not been chosen; nothing was changed.',
+    zhNext: '请选择放在左侧或右侧后再安装。',
+    enNext: 'Choose left or right, then install.',
+  }),
+  STOCK_PREP_PULL_BATCH_CONFIG_INVALID: Object.freeze({
+    zh: '批次设置里有不认识的选项;什么都没有改动。',
+    en: 'The batch settings contain an option that is not recognised; nothing was changed.',
+    zhNext: '请在设置页重新选择后保存。',
+    enNext: 'Choose again on the settings page, then save.',
+  }),
+  STOCK_PREP_PULL_BATCH_CONFIG_LOCKED: Object.freeze({
+    zh: '这项批次设置已经锁定,不能再改;什么都没有改动。',
+    en: 'This batch setting is locked and cannot be changed; nothing was changed.',
+    zhNext: '已写入的批次标签依赖它;如确需调整,请联系备料主管理员。',
+    enNext: 'Labels already written depend on it; ask the stock-prep admin if it really must change.',
+  }),
+  // 批次标识 BI-7 (R-65): the settings routes' OWN codes — the two route-level ones and the store's two settings codes
+  // (not in PULL_BATCH_ERROR_CODES, so BI-1b's block above does not carry them). One entry per code (critic M1).
+  STOCK_PREP_PULL_BATCH_SETTINGS_DISABLED: Object.freeze({
+    zh: '批次标识设置在这台服务器上没有开启。',
+    en: 'The pull-batch settings are not turned on on this server.',
+    zhNext: '如需使用,请联系系统管理员。',
+    enNext: 'Ask the system administrator if you need them.',
+  }),
+  STOCK_PREP_PULL_BATCH_STORE_UNAVAILABLE: Object.freeze({
+    zh: '批次记录在这台服务器上不可用,批次设置读不出来也改不了;什么都没有改动。',
+    en: 'The batch record is not available on this server, so the batch settings cannot be read or changed; nothing was changed.',
+    zhNext: '请联系系统管理员检查部署。',
+    enNext: 'Ask the system administrator to check the deployment.',
+  }),
+  STOCK_PREP_PULL_BATCH_SETTINGS_VERSION_CONFLICT: Object.freeze({
+    zh: '批次设置刚被别人改过,这次没有保存。',
+    en: 'The batch settings were just changed by someone else, so this was not saved.',
+    zhNext: '请刷新后再改。',
+    enNext: 'Reload, then change them again.',
+  }),
+  STOCK_PREP_PULL_BATCH_SETTINGS_NOT_CAPTURED: Object.freeze({
+    zh: '这张表还没有记下批次设置,不能单独修改;什么都没有改动。',
+    en: 'This sheet has not recorded its batch settings yet, so they cannot be changed here; nothing was changed.',
+    zhNext: '请改默认值,安装批次列或新建表时会采用。',
+    enNext: 'Change the default instead; the sheet takes it when its batch columns are installed or it is created.',
+  }),
   // Batch-refresh phase 0 step 1 — the project write lock, as any surface that renders a server code
   // through `stockPrepErrorPlain` sees it (the large-BOM pull panel among them). Short, and never the raw
   // code as the headline.
@@ -710,6 +853,42 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     enNext: 'Give the code below to the platform admin.',
   }),
   /**
+   * 人工补充行 B4 (ADR adr-stock-prep-manual-rows-20261030 §4; R-68) — the per-sheet switch's own refusals
+   * (projectManualRows.ts STOCK_PREP_MANUAL_ROWS_ERROR_CODES lists them; StockPreparationProjectTargetManualRows.spec.ts
+   * MR-COPY pins each one's two lines). The archived / absent / mismatched-confirmation refusals are the project-target
+   * codes above.
+   */
+  STOCK_PREP_MANUAL_ROWS_POLICY_INVALID: Object.freeze({
+    zh: '「允许人工补充行」只能设为允许或关闭,这次的请求两者都不是,什么都没有改动。',
+    en: 'The manual supplementary rows switch can only be set to allowed or turned off, and this request was neither; nothing was changed.',
+    zhNext: '刷新页面后再试一次。',
+    enNext: 'Refresh the page and try again.',
+  }),
+  STOCK_PREP_MANUAL_ROWS_KEY_COLUMN_MISSING: Object.freeze({
+    zh: '这张项目表缺少唯一键列,「允许人工补充行」没法设置,什么都没有改动。',
+    en: 'This project sheet has no unique-key column, so the manual supplementary rows switch cannot be set; nothing was changed.',
+    zhNext: '请联系管理员核对本表的结构。',
+    enNext: 'Ask an administrator to check this sheet’s structure.',
+  }),
+  STOCK_PREP_MANUAL_ROWS_SWITCH_UNCONFIRMED: Object.freeze({
+    zh: '「允许人工补充行」已经写入,但写完回读时没能确认结果(这次修改已记入审计)。',
+    en: 'The manual supplementary rows switch was written, but reading it back did not confirm the result (the change is in the audit trail).',
+    zhNext: '请刷新页面看现在的状态,并把下面的代码交给平台管理员检查本表。',
+    enNext: 'Refresh the page to see the current state, and give the code below to the platform admin to check this sheet.',
+  }),
+  STOCK_PREP_MANUAL_ROWS_HOST_UNSUPPORTED: Object.freeze({
+    zh: '这个部署的主机读写不了表的列设置,「允许人工补充行」在这里用不了,什么都没有改动。',
+    en: 'This deployment’s host cannot read or write a sheet’s column settings, so the manual supplementary rows switch is not available here; nothing was changed.',
+    zhNext: '请联系平台管理员。',
+    enNext: 'Ask the platform admin.',
+  }),
+  STOCK_PREP_MANUAL_ROWS_NOT_SUPPORTED: Object.freeze({
+    zh: '这张表是早先接管过来的旧备料表,系统在它上面不提供人工补充行,所以「允许人工补充行」没法设置,什么都没有改动。',
+    en: 'This is an older stock-prep sheet that was taken over, and manual supplementary rows are not offered on it, so the switch cannot be set; nothing was changed.',
+    zhNext: '如果这个项目需要人工补充行,请联系负责人决定是否改用新的项目备料表。',
+    enNext: 'If this project needs manual supplementary rows, ask the owner whether to move it to a new project sheet.',
+  }),
+  /**
    * 备料分批拉取第一期 step 3 PR B — the pilot marker's own codes (plugin stock-preparation-pilot-gate.cjs). The
    * large-lane refusal reads 「试点项目不走大 BOM 通道」 on every large route; the over-cap refusal on the dry run;
    * NOT_READY lists the failing check ids beside the sentence (the board renders them); UNREADABLE fails closed.
@@ -784,8 +963,9 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   STOCK_PREP_REFRESH_RECOVERY_PENDING: Object.freeze({
     zh: '上次写入没有正常结束,正在等待恢复;恢复之前这个项目不能写入、确认或结束沿用关系,这次什么都没有改动。',
     en: 'The last write did not finish cleanly and is awaiting recovery; until then this project cannot be written, confirmed or ended, and nothing was changed now.',
-    zhNext: '这不是数据源的问题。请联系平台管理员按手册恢复。',
-    enNext: 'This is not a data-source problem. Ask the platform admin to recover it per the runbook.',
+    // S6-3 (step-6 design §5.4, R-91): the puller recovers it on the recovery card; the runbook is the admin's escape.
+    zhNext: '这不是数据源的问题。请拉取人员到「拉取待确认」核对上次写入并结束这次执行;核对不了时由平台管理员按手册处理。',
+    enNext: 'This is not a data-source problem. A puller checks the last write on “Pull holds” and closes the execution; when the check cannot prove it, the platform admin handles it per the runbook.',
   }),
   STOCK_PREP_REFRESH_HOLD_NOT_FOUND: Object.freeze({
     zh: '这个项目下没有这条待确认项。',
@@ -798,6 +978,176 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     en: 'This project has no such relationship.',
     zhNext: '请重新打开项目备料页。',
     enNext: 'Reopen the project page.',
+  }),
+  /**
+   * 备料分批拉取第一期 step 6a-2 (S6-2; register R-91) — the recovery of an unfinished write (核对上次写入 / 结束这次执行).
+   * Minimal copy so every new backend code has its own two lines (RS-COPY); the recovery card and its fuller wording are
+   * S6-3's. A refused recovery changes nothing.
+   */
+  STOCK_PREP_REFRESH_EXECUTION_NOT_FOUND: Object.freeze({
+    zh: '这个项目下没有这次执行记录。',
+    en: 'This project has no such execution.',
+    zhNext: '请重新打开「拉取待确认」查看执行记录。',
+    enNext: 'Reopen 「拉取待确认」 to see the executions.',
+  }),
+  STOCK_PREP_REFRESH_EXECUTION_NOT_UNFINISHED: Object.freeze({
+    zh: '这次执行已经结束,不需要恢复;什么都没有改动。',
+    en: 'This execution has already finished; there is nothing to recover and nothing was changed.',
+    zhNext: '请重新试算后再继续。',
+    enNext: 'Preview again before continuing.',
+  }),
+  STOCK_PREP_REFRESH_RECOVERY_UNPROVABLE: Object.freeze({
+    zh: '无法从表格证明上次写入落了哪些行,这次执行仍保持未完成;正式导出继续暂停,什么都没有改动。',
+    en: 'The sheet cannot prove which rows the last write landed, so the execution stays unfinished; the formal export stays paused and nothing was changed.',
+    zhNext: '请平台管理员按手册处理。',
+    enNext: 'Ask the platform admin to handle it per the runbook.',
+  }),
+  STOCK_PREP_REFRESH_RECOVERY_STALE: Object.freeze({
+    zh: '核对之后表格或数据源又有变化,这次没有结束执行。',
+    en: 'The sheet or the source changed after the check, so the execution was not closed.',
+    zhNext: '请重新核对上次写入,再结束这次执行。',
+    enNext: 'Check the last write again, then close the execution.',
+  }),
+  STOCK_PREP_REFRESH_RECOVERY_RECOMPUTE_INCOMPLETE: Object.freeze({
+    zh: '核对时数据源没有完整读出,这次没有结束执行。',
+    en: 'The source could not be read completely during the check, so the execution was not closed.',
+    zhNext: '请等数据源能完整读取后再核对。',
+    enNext: 'Check again once the source reads completely.',
+  }),
+  STOCK_PREP_REFRESH_RECOVERY_BUSY: Object.freeze({
+    zh: '正在处理中,另一个操作暂时占用了这个项目;这次什么都没有改动。',
+    en: 'Another operation is holding this project right now; nothing was changed.',
+    zhNext: '请稍后重试。',
+    enNext: 'Retry shortly.',
+  }),
+  /**
+   * 备料分批拉取第一期 step 6d-1b (S6-5; register R-91) — the doubled-sheet census (双份表普查) and the remnant
+   * acknowledgement (残留确认). Minimal copy so every new backend code has its own two lines (RS-COPY); S6-5 ships no page
+   * (the runbook drives these admin routes). A refused acknowledgement records nothing.
+   */
+  STOCK_PREP_SHEET_CENSUS_REQUEST_INVALID: Object.freeze({
+    zh: '普查或残留确认的请求内容不正确;什么都没有记录。',
+    en: 'The census or acknowledgement request is not valid; nothing was recorded.',
+    zhNext: '请按手册检查项目号、组件标识和工单号后重试。',
+    enNext: 'Check the project number, the component handle and the ticket handle per the runbook, then retry.',
+  }),
+  STOCK_PREP_SHEET_CENSUS_PACK_UNREADABLE: Object.freeze({
+    zh: '这张表的客户扩展列暂时读不出来,普查没有给出结果。',
+    en: 'The customer pack columns of this sheet could not be read, so the census gave no result.',
+    zhNext: '请稍后重试;仍失败请平台管理员检查扩展列安装记录。',
+    enNext: 'Retry shortly; if it keeps failing, ask the platform admin to check the pack install ledger.',
+  }),
+  // S6-5b (R-91): the census refuses a sheet that lost a key column (项目号 / 唯一键 / PLM 物料ID / 父件源ID / 有效).
+  STOCK_PREP_SHEET_CENSUS_FIELD_MISSING: Object.freeze({
+    zh: '这张表缺少普查要读的关键列,普查没有给出结果。',
+    en: 'This sheet is missing a key column the census reads, so the census gave no result.',
+    zhNext: '请平台管理员按手册检查并补回这张表的关键列后再普查。',
+    enNext: 'Ask the platform admin to check and restore the sheet\'s key columns per the runbook, then run the census again.',
+  }),
+  STOCK_PREP_SHEET_CENSUS_FIELDS_UNREADABLE: Object.freeze({
+    zh: '这张表的关键列暂时无法从数据库确认,普查没有给出结果。',
+    en: 'The key columns of this sheet could not be confirmed from the database, so the census gave no result.',
+    zhNext: '请稍后重试;仍失败请平台管理员检查数据库连接。',
+    enNext: 'Retry shortly; if it keeps failing, ask the platform admin to check the database connection.',
+  }),
+  STOCK_PREP_REMNANT_NOT_PRESENT: Object.freeze({
+    zh: '重新读取后,这个组件已经不是旧根行残留,这次没有记录确认。',
+    en: 'On a fresh read this component is no longer an inactive-root remnant, so no acknowledgement was recorded.',
+    zhNext: '请重新打开该项目的普查结果再确认。',
+    enNext: 'Reopen the project census before acknowledging.',
+  }),
+  STOCK_PREP_REMNANT_ALREADY_ACKNOWLEDGED: Object.freeze({
+    zh: '这个组件已经有一条有效的残留确认,这次没有重复记录。',
+    en: 'This component already carries an active acknowledgement; nothing was recorded again.',
+    zhNext: '如需更正,请先撤销原确认。',
+    enNext: 'To correct it, revoke the existing acknowledgement first.',
+  }),
+  STOCK_PREP_REMNANT_ACKNOWLEDGEMENT_NOT_FOUND: Object.freeze({
+    zh: '这个项目下没有这条残留确认。',
+    en: 'This project has no such acknowledgement.',
+    zhNext: '请重新打开该项目的普查结果查看确认记录。',
+    enNext: 'Reopen the project census to see its acknowledgements.',
+  }),
+  STOCK_PREP_REMNANT_ACKNOWLEDGEMENT_ALREADY_REVOKED: Object.freeze({
+    zh: '这条残留确认已经撤销,什么都没有改动。',
+    en: 'This acknowledgement is already revoked; nothing was changed.',
+    zhNext: '请重新打开该项目的普查结果。',
+    enNext: 'Reopen the project census.',
+  }),
+  STOCK_PREP_COMPONENT_RULING_STORE_UNAVAILABLE: Object.freeze({
+    zh: '当前部署没有接上残留确认记录表,无法记录或撤销确认。',
+    en: 'This deployment has no acknowledgement ledger wired, so nothing can be acknowledged or revoked.',
+    zhNext: '请平台管理员按手册检查部署(迁移 107)。',
+    enNext: 'Ask the platform admin to check the deployment per the runbook (migration 107).',
+  }),
+  STOCK_PREP_COMPONENT_RULING_STORE_FAILED: Object.freeze({
+    zh: '残留确认记录暂时读写失败,这次什么都没有改动。',
+    en: 'The acknowledgement ledger could not be read or written; nothing was changed.',
+    zhNext: '请稍后重试;仍失败请平台管理员检查迁移 107。',
+    enNext: 'Retry shortly; if it keeps failing, ask the platform admin to check migration 107.',
+  }),
+  STOCK_PREP_COMPONENT_RULING_INPUT_INVALID: Object.freeze({
+    zh: '残留确认记录收到的内容不完整,这次什么都没有改动。',
+    en: 'The acknowledgement ledger received an incomplete request; nothing was changed.',
+    zhNext: '请平台管理员处理。',
+    enNext: 'Ask the platform admin to handle it.',
+  }),
+  /**
+   * 备料分批拉取第一期 step 5 PR-8 (register R-63) — the change plan (变更计划确认 / 受控更新) and the review (变更复核).
+   * Minimal copy; the pages are PR-9's. A confirm / review refusal changes nothing.
+   *
+   * PR-8 review fix B1: STOCK_PREP_CHANGE_PLAN_STALE is ALSO the generic version fence's stop (register R-63 ①), live for
+   * EVERY project's apply — including a stop AFTER rows were written (`details.partial: true`). So the code-level
+   * sentence claims neither "nothing was written" nor anything about a 变更计划 (an ordinary project has none); the
+   * `<code>/<reason>` readings below carry the specifics, and only the reasons a plan-bound run produces name the plan.
+   */
+  STOCK_PREP_CHANGE_PLAN_STALE: Object.freeze({
+    zh: '试算之后,来源、待确认项或表里的内容又变了,这一步停了下来。',
+    en: 'The source, the holds or the sheet moved after the preview, so this step stopped.',
+    zhNext: '请重新试算后再试。',
+    enNext: 'Preview again, then try again.',
+  }),
+  STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED: Object.freeze({
+    zh: '这次的内容变更现在不能作为变更计划确认;什么都没有改动。',
+    en: 'This content change cannot be confirmed as a change plan right now; nothing was changed.',
+    zhNext: '看页面上标出的原因;需要时联系负责人。',
+    enNext: 'See the reason shown on the page; ask the owner if needed.',
+  }),
+  STOCK_PREP_CHANGE_PLAN_STRUCTURE_CHANGE_PRESENT: Object.freeze({
+    zh: '这个项目同时有结构变化(换物料、增删子件、改挂或配对变化);内容变更计划不能借此放行,整次拉取保持挂起。',
+    en: 'This project also has a structure change (another part, a child added or removed, a move or a pairing change); a content change plan cannot release it and the whole pull stays suspended.',
+    zhNext: '先处理结构变化(第二期或专项处理);什么都没有改动。',
+    enNext: 'Handle the structure change first (phase 2 or specialist handling); nothing was changed.',
+  }),
+  STOCK_PREP_CHANGE_PLAN_NOT_FOUND: Object.freeze({
+    zh: '这个项目下没有这份变更计划。',
+    en: 'This project has no such change plan.',
+    zhNext: '请重新打开变更计划页。',
+    enNext: 'Reopen the change plan page.',
+  }),
+  STOCK_PREP_CHANGE_REVIEW_STALE: Object.freeze({
+    zh: '要复核的内容已经不是表里现在的内容(又有写入或计划已被替换),这次没有复核。',
+    en: 'The content being reviewed is no longer what the sheet holds (something was written or the plan was replaced), so nothing was reviewed.',
+    zhNext: '请重新打开复核页,看过当前差异后再复核。',
+    enNext: 'Reopen the review page, read the current difference, then review again.',
+  }),
+  STOCK_PREP_CHANGE_REVIEW_BLOCKED: Object.freeze({
+    zh: '这个项目还有别的待确认项、待执行的变更计划或未完成的写入,复核要等它们处理完;这次没有复核。',
+    en: 'This project still has another hold, a confirmed change awaiting its update or an unfinished write; the review waits for them, and nothing was reviewed now.',
+    zhNext: '先处理其他待办项,再回来复核。',
+    enNext: 'Handle the other open items first, then come back to review.',
+  }),
+  STOCK_PREP_CHANGE_REVIEW_READ_RECEIPT_INCOMPLETE: Object.freeze({
+    zh: '还没有看完当前差异的全部页,或差异在看完后又变了,不能完成复核。',
+    en: 'Not every page of the current difference has been read, or it changed after it was read, so the review cannot be completed.',
+    zhNext: '把复核页的每一页都看完后再完成复核。',
+    enNext: 'Read every page of the review, then complete it.',
+  }),
+  STOCK_PREP_REFRESH_REVIEW_PENDING: Object.freeze({
+    zh: '这个项目有一次已写入的内容变更在等待复核;复核完成之前只执行已确认的变更计划,正式导出也暂停。这次什么都没有写。',
+    en: 'A written content change of this project awaits its review; until it is reviewed only a confirmed change plan is executed and the formal export stays paused. Nothing was written now.',
+    zhNext: '请拉取人员打开变更复核页完成复核。',
+    enNext: 'Ask the puller to open the review page and complete the review.',
   }),
   /**
    * 备料分批拉取第一期 step 4 PR-3a / 3b / 5 / 6 and PR-4's remaining codes — copy added by PR-7 (the web
@@ -1381,11 +1731,19 @@ const RUNBOOK_ONLY_OPEN: StockPrepPlainEntry = Object.freeze({
 })
 
 export const STOCK_PREP_ERROR_REASON_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  // 批次标识 BI-1b (R-65): the per-sheet batch rule changed between this run's read and its first new row.
+  'STOCK_PREP_PULL_BATCH_CONFLICT/settings_changed': Object.freeze({
+    zh: '这张表的「首次批次」规则刚被修改,这次拉取停了下来。',
+    en: 'The 首次批次 rule of this sheet was just changed, so this pull stopped.',
+    zhNext: '请重新试算,按新规则再写入。',
+    enNext: 'Preview again and write under the new rule.',
+  }),
   // PR-5 pg review N1 — the one refusal an ORDINARY (not governed) project can meet: a write in flight, or an
   // abandoned lease of a crashed pull. Only a pull-tier preview clears an abandoned lease (the floor tier's is 403).
   'STOCK_PREP_EXPORT_BLOCKED/lease_in_flight': Object.freeze({
-    zh: '一次拉取正在写这张表,或一次中断的拉取还占着写入;这时不导出,免得交出半新半旧的数据。什么都没有导出。',
-    en: 'A pull is writing this sheet, or an interrupted pull still holds its write turn; nothing is exported now, so no half-old, half-new data is delivered.',
+    // S6-3 (the S6-2 follow-up, R-91): holder-neutral — a recovery check also holds the write turn.
+    zh: '这张表的写入正被占用(一次拉取正在写、一次恢复核对正在进行,或一次中断的拉取还占着写入);这时不导出,免得交出半新半旧的数据。什么都没有导出。',
+    en: 'This sheet’s write turn is held (a pull is writing, a recovery check is running, or an interrupted pull still holds it); nothing is exported now, so no half-old, half-new data is delivered.',
     // PR-7b (PR-7 review N9): only an APPLICABLE preview clears it — the generation bump that clears an abandoned
     // lease runs only when the preview is about to issue a result that can be applied (http-routes.cjs
     // `projectWriteGenerationBinder`); a suspended or refused preview clears nothing.
@@ -1411,10 +1769,37 @@ export const STOCK_PREP_ERROR_REASON_PLAIN: Record<string, StockPrepPlainEntry> 
     enNext: 'Export again shortly.',
   }),
   'STOCK_PREP_EXPORT_STATE_CHANGED/lease_in_flight': Object.freeze({
-    zh: '导出过程中有一次拉取开始写这张表,文件没有交付。',
-    en: 'A pull started writing this sheet while the export ran, so the file was not delivered.',
-    zhNext: '等这次拉取结束后再导出。',
-    enNext: 'Export again after that pull finishes.',
+    zh: '导出过程中这张表的写入被占用了(一次拉取开始写,或一次恢复核对开始),文件没有交付。',
+    en: 'This sheet’s write turn was taken while the export ran (a pull started writing, or a recovery check started), so the file was not delivered.',
+    zhNext: '等它结束后再导出。',
+    enNext: 'Export again after it finishes.',
+  }),
+  // S6-3 (the S6-2 follow-up, R-91): the handoff's TERMINAL hop refused on a held write turn — holder-neutral: during a
+  // recovery check (or right after its close, before the release) it is NOT a pull writing.
+  'STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE/lease_in_flight': Object.freeze({
+    zh: '这张表的写入正被占用(一次拉取正在写、一次恢复核对正在进行,或一次中断的拉取还占着写入),最后一步通知暂不能发出;什么都没有发送。',
+    en: 'This sheet’s write turn is held (a pull is writing, a recovery check is running, or an interrupted pull still holds it), so the final notification cannot be sent yet; nothing was sent.',
+    zhNext: '稍后再发;如果一直如此,请拉取人员到「拉取待确认」看看有没有未结束的执行,或重新试算一次。',
+    enNext: 'Send it again shortly; if it persists, ask a puller to look for an unfinished execution on “Pull holds”, or to preview once more.',
+  }),
+  'STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE/state_changed': Object.freeze({
+    zh: '检查最后一步时这张表的写入状态刚好变了,最后一步通知没有发出;什么都没有发送。',
+    en: 'This sheet’s write state moved while the final step was being checked, so the final notification was not sent; nothing was sent.',
+    zhNext: '稍后再发一次。',
+    enNext: 'Send it again shortly.',
+  }),
+  // S6-3 (step-6 design §3.6 step 3): why an execution is not unfinished any more.
+  'STOCK_PREP_REFRESH_EXECUTION_NOT_UNFINISHED/verified_closed': Object.freeze({
+    zh: '这次执行已经核对并结束了(可能是别人刚结束的);什么都没有改动。',
+    en: 'This execution has already been checked and closed (perhaps by someone else just now); nothing was changed.',
+    zhNext: '请重新读取执行记录;结束之后要重新试算。',
+    enNext: 'Read the executions again; preview again after a close.',
+  }),
+  'STOCK_PREP_REFRESH_EXECUTION_NOT_UNFINISHED/execution_finished': Object.freeze({
+    zh: '这次执行其实已经正常结束了,不需要恢复;什么都没有改动。',
+    en: 'This execution actually finished normally; there is nothing to recover and nothing was changed.',
+    zhNext: '请重新读取执行记录,再重新试算。',
+    enNext: 'Read the executions again, then preview again.',
   }),
   // F-19: 'preview again', with the reason shown — never 「没能连上取数」.
   'STOCK_PREP_PULL_STATE_MOVED/execution_finished_during_preview': Object.freeze({
@@ -1441,6 +1826,182 @@ export const STOCK_PREP_ERROR_REASON_PLAIN: Record<string, StockPrepPlainEntry> 
     en: 'A relationship of this project is under specialist repair, so carrying human entries is paused until the runbook closes it; nothing was written.',
     zhNext: '请联系负责人。',
     enNext: 'Ask the owner.',
+  }),
+  // 备料分批拉取第一期 step 5 PR-8: the change plan's finer readings.
+  'STOCK_PREP_CHANGE_PLAN_STALE/hold_set_moved': Object.freeze({
+    zh: '确认之前又有一次试算改变了待确认项;这次没有确认。',
+    en: 'A newer preview changed the holds before this confirm; nothing was confirmed.',
+    zhNext: '请重新打开变更计划再确认。',
+    enNext: 'Reopen the change plan and confirm again.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_STALE/source_moved': Object.freeze({
+    zh: '确认之前来源又变了;这次没有确认。',
+    en: 'The source changed again before this confirm; nothing was confirmed.',
+    zhNext: '请重新试算,再打开变更计划确认。',
+    enNext: 'Preview again, then reopen the change plan and confirm.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_STALE/plan_fingerprint': RELOAD_THIS_ITEM,
+  'STOCK_PREP_CHANGE_PLAN_STALE/hold_set_incomplete': RELOAD_THIS_ITEM,
+  'STOCK_PREP_CHANGE_PLAN_STALE/hold_fingerprint': RELOAD_THIS_ITEM,
+  'STOCK_PREP_CHANGE_PLAN_STALE/plan_invalidated': Object.freeze({
+    zh: '已确认的变更计划因来源或表里的内容又变了而失效,这次没有写入任何内容。',
+    en: 'The confirmed change plan was voided because the source or the sheet moved again; nothing was written.',
+    zhNext: '请重新试算,看过新的变化后重新确认。',
+    enNext: 'Preview again, read the new change and confirm it again.',
+  }),
+  // PR-8 review fix B1: plan_replaced / plan_written reach the APPLY of a run bound to a confirmed plan (never a confirm),
+  // so they say what stopped — not RELOAD_THIS_ITEM's 「这次没有确认」.
+  'STOCK_PREP_CHANGE_PLAN_STALE/plan_replaced': Object.freeze({
+    zh: '这次试算绑定的变更计划已经被替换(又有新的确认或新的计算),这一步停了下来。',
+    en: 'The change plan this preview was bound to has been replaced (a newer confirm or computation), so this step stopped.',
+    zhNext: '请重新试算;如果内容又变了,请拉取人员重新确认变更计划。',
+    enNext: 'Preview again; if the change moved, the puller confirms the change plan again.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_STALE/plan_written': Object.freeze({
+    zh: '这次试算绑定的变更计划已经写入过了,这一步停了下来。',
+    en: 'The change plan this preview was bound to has already been written, so this step stopped.',
+    zhNext: '请重新试算。',
+    enNext: 'Preview again.',
+  }),
+  // PR-8 review fix B1: the version fence's remaining stops (register R-63 ①, ANY project's apply). Neutral about what
+  // landed — rows written before the stop stay written (the result's counts say how many); no 变更计划 advice.
+  'STOCK_PREP_CHANGE_PLAN_STALE/record_missing': Object.freeze({
+    zh: '写入时发现试算时依据的一行已经不在表里了,写入已停止。',
+    en: 'While writing, a row the preview was computed against was no longer in the sheet; writing stopped.',
+    zhNext: '请重新试算后再应用;已写入的行数见结果。',
+    enNext: 'Preview again, then apply; the rows already written are in the result.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_STALE/record_replaced': Object.freeze({
+    zh: '写入时发现试算时依据的一行被删掉后又新建了一行,写入已停止。',
+    en: 'While writing, a row the preview was computed against had been deleted and re-created; writing stopped.',
+    zhNext: '请重新试算后再应用;已写入的行数见结果。',
+    enNext: 'Preview again, then apply; the rows already written are in the result.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_STALE/duplicate_target_key': Object.freeze({
+    zh: '写入时发现表里同一个键出现了两行,写入已停止。',
+    en: 'While writing, the sheet held two rows under one key; writing stopped.',
+    zhNext: '请重新试算;如果仍提示重复,请负责人处理表里的重复行。',
+    enNext: 'Preview again; if the duplicate is still reported, ask the owner to resolve the duplicate rows.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_STALE/machine_columns_moved': Object.freeze({
+    zh: '写入时发现系统维护的列在试算之后被改动了,写入已停止(不会盲目重试,也不会覆盖人工填写)。',
+    en: 'While writing, a column the system maintains was found changed since the preview; the write stopped (no blind retry, no human entry overwritten).',
+    zhNext: '请重新试算后再应用;已写入的行数见结果。',
+    enNext: 'Preview again, then apply; the rows already written are in the result.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_STALE/version_conflict_repeated': Object.freeze({
+    zh: '写入时同一行连续两次被别人改动,写入已停止,没有盲目重试。',
+    en: 'The same row was changed by someone else twice during the write; the write stopped without a blind retry.',
+    zhNext: '请稍后重新试算再应用。',
+    enNext: 'Preview again a little later, then apply.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED/runbook_only_hold_open': RUNBOOK_ONLY_OPEN,
+  'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED/record_unbound': Object.freeze({
+    zh: '有一行变化找不到对应的表记录,不能确认;什么都没有改动。',
+    en: 'A changed row cannot be bound to its sheet record, so it cannot be confirmed; nothing was changed.',
+    zhNext: '请联系负责人检查这张表。',
+    enNext: 'Ask the owner to check this sheet.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_BLOCKED/hold_open': Object.freeze({
+    zh: '这个项目又出现了新的待确认项,要先处理它,复核才能完成;这次没有复核。',
+    en: 'A new hold appeared on this project; it must be handled before the review can complete, and nothing was reviewed now.',
+    zhNext: '先处理新的待确认项(需要时一起确认为新的变更计划),再回来复核。',
+    enNext: 'Handle the new hold first (confirm it into a new change plan if needed), then come back to review.',
+  }),
+  // 备料分批拉取第一期 step 5 PR-9: the finer readings the change-plan and review sections can meet (R-77).
+  'STOCK_PREP_CHANGE_PLAN_STALE/no_content_hold': Object.freeze({
+    zh: '这个项目现在没有待确认的内容变化了,这次没有确认。',
+    en: 'This project has no open content change any more, so nothing was confirmed.',
+    zhNext: '请重新读取变更计划。',
+    enNext: 'Read the change plan again.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_STALE/candidate_set': RELOAD_THIS_ITEM,
+  'STOCK_PREP_CHANGE_PLAN_STALE/candidate': RELOAD_THIS_ITEM,
+  'STOCK_PREP_CHANGE_PLAN_STALE/continuation_moved': Object.freeze({
+    zh: '确认之前,有一条相关的沿用关系变了;这次没有确认。',
+    en: 'A related relationship changed before this confirm, so nothing was confirmed.',
+    zhNext: '请重新读取变更计划后再确认。',
+    enNext: 'Read the change plan again, then confirm.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_STALE/plan_moved': RELOAD_THIS_ITEM,
+  'STOCK_PREP_CHANGE_PLAN_STALE/state_row_absent': Object.freeze({
+    zh: '找不到这个项目最近一次试算的记录,这次没有确认。',
+    en: 'This project’s latest preview record was not found, so nothing was confirmed.',
+    zhNext: '请重新试算,再打开变更计划确认。',
+    enNext: 'Preview again, then reopen the change plan and confirm.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED/too_many_records': Object.freeze({
+    zh: '涉及的行超过 5000 行,不能作为一份变更计划确认;请联系负责人。',
+    en: 'More than 5000 rows are involved, so this cannot be confirmed as one change plan; ask the owner.',
+    zhNext: '什么都没有改动。',
+    enNext: 'Nothing was changed.',
+  }),
+  'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED/reconfirm_not_admissible': Object.freeze({
+    zh: '其中一条沿用关系的这种变化第一期不能确认;什么都没有改动。',
+    en: 'Phase 1 cannot confirm this kind of change on one of the relationships; nothing was changed.',
+    zhNext: '请联系负责人。',
+    enNext: 'Ask the owner.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_STALE/echo_moved': Object.freeze({
+    zh: '页面上看到的内容与写入时的不一致,这次没有复核。',
+    en: 'The content the page showed is not what was written, so nothing was reviewed.',
+    zhNext: '请重新读取变更计划,看过当前差异后再复核。',
+    enNext: 'Read the change plan again and the current difference, then review.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_STALE/plan_replaced': Object.freeze({
+    zh: '这份变更已被新的变更计划合并,请复核新的计划。',
+    en: 'This change was absorbed into a newer change plan; review the new plan.',
+    zhNext: '请重新读取变更计划。',
+    enNext: 'Read the change plan again.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_STALE/already_reviewed': Object.freeze({
+    zh: '这份变更已经复核过了。',
+    en: 'This change has already been reviewed.',
+    zhNext: '请重新读取变更计划;如果写入后还没核对,请到项目备料页点「核对」。',
+    enNext: 'Read the change plan again; if it was not checked after the write, press “Check” on the project page.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_STALE/not_written': Object.freeze({
+    zh: '这份变更计划还没有写入,不能复核。',
+    en: 'This change plan has not been written yet, so it cannot be reviewed.',
+    zhNext: '请到项目备料页重新试算并写入,再回来复核。',
+    enNext: 'Preview again and write on the project page, then come back to review.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_STALE/plan_moved': RELOAD_THIS_ITEM,
+  'STOCK_PREP_CHANGE_REVIEW_BLOCKED/change_plan_pending': Object.freeze({
+    zh: '还有一份已确认、待写入的变更计划,复核要等它写入;这次没有复核。',
+    en: 'A confirmed change plan still awaits its write; the review waits for it, and nothing was reviewed now.',
+    zhNext: '请到项目备料页重新试算并写入,再回来复核。',
+    enNext: 'Preview again and write on the project page, then come back to review.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_READ_RECEIPT_INCOMPLETE/pages_missing': Object.freeze({
+    zh: '当前差异还有页没有打开过,不能完成复核。',
+    en: 'Some pages of the current difference have not been opened yet, so the review cannot be completed.',
+    zhNext: '把复核部分的每一页都打开看过后再完成复核。',
+    enNext: 'Open every page of the review section, then complete it.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_READ_RECEIPT_INCOMPLETE/fingerprint_moved': Object.freeze({
+    zh: '表里的内容在您阅读之后又变了,不能完成复核。',
+    en: 'The sheet changed after you read it, so the review cannot be completed.',
+    zhNext: '请从第一页重新看一遍当前差异。',
+    enNext: 'Read the current difference again from the first page.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_READ_RECEIPT_INCOMPLETE/hold_not_in_receipt': Object.freeze({
+    zh: '还没有打开过这份变更的当前差异,不能完成复核。',
+    en: 'The current difference of this change has not been opened yet, so the review cannot be completed.',
+    zhNext: '请重新读取变更计划,把每一页都看过。',
+    enNext: 'Read the change plan again and open every page.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_READ_RECEIPT_INCOMPLETE/receipt_expired': Object.freeze({
+    zh: '您这次阅读的记录已过期,不能完成复核。',
+    en: 'The record of what you read has expired, so the review cannot be completed.',
+    zhNext: '请重新读取变更计划,把每一页再看一遍。',
+    enNext: 'Read the change plan again and every page of it.',
+  }),
+  'STOCK_PREP_CHANGE_REVIEW_STALE/content_moved': Object.freeze({
+    zh: '表里的内容在写入之后又变了,复核没有完成。',
+    en: 'The sheet changed after the write, so the review did not complete.',
+    zhNext: '请重新试算;新的变化会作为待确认项出现。',
+    enNext: 'Preview again; the new change shows up as a hold.',
   }),
   'STOCK_PREP_CONTINUATION_CONFIRM_STALE/hold_not_open': RELOAD_THIS_ITEM,
   'STOCK_PREP_CONTINUATION_CONFIRM_STALE/fingerprint': RELOAD_THIS_ITEM,
@@ -1677,14 +2238,16 @@ export const STOCK_PREP_REFRESH_BANNER_PLAIN: Record<string, StockPrepPlainEntry
   change_pending_review: Object.freeze({
     zh: '本项目有变更待复核,正式导出已暂停。',
     en: 'This project has a change awaiting review; the formal export is paused.',
-    zhNext: '请联系拉取人员。',
-    enNext: 'Contact the puller.',
+    // PR-9 (R-77 ⑥ / ⑨): where the review happens, and that 复核 does not replace 核对.
+    zhNext: '拉取人员在「拉取待确认」里看过当前差异后完成复核;复核后如果项目显示「已执行待核对」,还要核对一次(再试算)才能正式导出。',
+    enNext: 'The puller reads the current difference on “Pull holds” and completes the review; if the project then shows “written, awaiting check”, one more check (a preview) opens the formal export.',
   }),
+  // S6-3 (step-6 design §5.4, R-91): 「上次写入未完成,等待拉取人员核对;正式导出已暂停」 — the puller's recovery card.
   failed_pending_recovery: Object.freeze({
-    zh: '本项目上次写入没有正常结束,执行失败待恢复,正式导出已暂停。',
-    en: 'This project’s last write did not finish cleanly and awaits recovery; the formal export is paused.',
-    zhNext: '这不是数据源的问题。请联系平台管理员按手册恢复。',
-    enNext: 'This is not a data-source problem. Ask the platform admin to recover it per the runbook.',
+    zh: '本项目上次写入未完成,等待拉取人员核对;正式导出已暂停。',
+    en: 'This project’s last write did not finish; it awaits the puller’s check, and the formal export is paused.',
+    zhNext: '这不是数据源的问题。拉取人员在「拉取待确认」里核对上次写入并结束这次执行;核对不了时由平台管理员按手册处理。',
+    enNext: 'This is not a data-source problem. The puller checks the last write on “Pull holds” and closes the execution; when the check cannot prove it, the platform admin handles it per the runbook.',
   }),
   executed_pending_settlement: Object.freeze({
     zh: '本项目已写入、待核对,正式导出已暂停。',
@@ -1699,8 +2262,8 @@ export const STOCK_PREP_REFRESH_BANNER_PLAIN: Record<string, StockPrepPlainEntry
     enNext: 'The puller presses “Check” (one more preview); the export opens once it passes.',
   }),
   confirmed_pending_execution: Object.freeze({
-    zh: '沿用关系已确认、尚未写入,正式导出已暂停。',
-    en: 'The relationship is confirmed but not written yet; the formal export is paused.',
+    zh: '沿用关系或变更计划已确认、尚未写入,正式导出已暂停。',
+    en: 'A relationship or change plan is confirmed but not written yet; the formal export is paused.',
     zhNext: '拉取人员重新试算并写入。',
     enNext: 'The puller previews again and writes.',
   }),
@@ -1735,6 +2298,21 @@ export const STOCK_PREP_REFRESH_RENDERING_PLAIN: Record<string, StockPrepPlainEn
     en: 'Unreadable: this project’s batch-refresh state could not be read; whether anything is pending is unknown, and writing and the formal export are paused.',
     zhNext: '稍后刷新;一直这样请联系平台管理员。',
     enNext: 'Refresh shortly; if it persists, ask the platform admin.',
+  }),
+  // PR-9 (R-77 ①): no hold, but a written content change awaits its review — the review section renders below.
+  review_pending: Object.freeze({
+    zh: '没有待确认项;有一次已写入的内容变更等您复核(见下)。',
+    en: 'No hold is open; a written content change awaits your review (below).',
+    zhNext: '复核前正式导出暂停;复核后如果项目显示「已执行待核对」,再核对一次(再试算)。',
+    enNext: 'The formal export stays paused until the review; if the project then shows “written, awaiting check”, check once more (a preview).',
+  }),
+  // S6-3 (step-6 design §5.4, R-91): no hold, but the last write did not finish — the recovery card renders below,
+  // never 「无待处理」.
+  recovery_pending: Object.freeze({
+    zh: '没有待确认项;本项目上次写入未完成,等您核对(见下面的「上次写入未完成」)。',
+    en: 'No hold is open; this project’s last write did not finish and awaits your check (see “Last write unfinished” below).',
+    zhNext: '核对并结束这次执行之前,写入、确认和正式导出都暂停。',
+    enNext: 'Until the execution is checked and closed, writing, confirming and the formal export stay paused.',
   }),
   none_pending: Object.freeze({
     zh: '无待处理:没有等拉取人员确认的项。',
@@ -1806,9 +2384,11 @@ export const STOCK_PREP_REFRESH_HOLD_KIND_PLAIN: Record<string, StockPrepPlainTe
   candidate_shape_unresolved: Object.freeze({ zh: '疑似换了位置,但这种 BOM 形态还没有客户规则', en: 'Possibly moved, but this BOM shape has no customer rule yet' }),
   dropped_order_head_unresolved: Object.freeze({ zh: '一个下了单的上级件不在这次的 BOM 根件里了,去向待定', en: 'An ordered top-level part is no longer a root of this BOM; where it went is unresolved' }),
   relationship_reconfirm: Object.freeze({ zh: '已有沿用关系需要重新确认', en: 'An existing relationship needs re-confirmation' }),
-  relationship_content_change: Object.freeze({ zh: '已有沿用关系的机器列内容有变化(待复核)', en: 'A machine column of an existing relationship changed (awaiting review)' }),
-  content_change: Object.freeze({ zh: '机器列内容有变化(待复核)', en: 'A machine column changed (awaiting review)' }),
-  structure_change: Object.freeze({ zh: '结构或上级(父项)有变化(待复核)', en: 'The structure or the parent changed (awaiting review)' }),
+  // PR-9: content changes are confirmed together in the 「变更计划」 section below the holds (R-77 ①); a structure change
+  // cannot be released here in phase 1 (#6579 residual: it used to read 「(待复核)」).
+  relationship_content_change: Object.freeze({ zh: '已有沿用关系的机器列内容有变化(在下面的「变更计划」里确认)', en: 'A machine column of an existing relationship changed (confirm it in the change plan below)' }),
+  content_change: Object.freeze({ zh: '机器列内容有变化(在下面的「变更计划」里确认)', en: 'A machine column changed (confirm it in the change plan below)' }),
+  structure_change: Object.freeze({ zh: '结构或上级(父项)有变化(第一期不能在这里放行)', en: 'The structure or the parent changed (phase 1 cannot release it here)' }),
 })
 
 /** Why a hold has no confirm (plugin `NOT_CONFIRMABLE_REASONS`). Read after 「这一项现在不能确认:」. */
@@ -1819,7 +2399,8 @@ export const STOCK_PREP_REFRESH_NOT_CONFIRMABLE_PLAIN: Record<string, StockPrepP
   customer_rule_pending: Object.freeze({ zh: '这种情况还没有客户确认过的处理规则', en: 'there is no customer-approved rule for this case yet' }),
   phase_2: Object.freeze({ zh: '第一期不处理这类结构变化,留到第二期', en: 'phase 1 does not handle this kind of structural change; it waits for phase 2' }),
   evidence_incomplete: Object.freeze({ zh: '需求依据不完整', en: 'the demand evidence is incomplete' }),
-  needs_step5: Object.freeze({ zh: '要等「变更复核」上线后才能处理', en: 'it waits for the change review, which is not available yet' }),
+  // PR-9: the change plan is here now (it used to say the review "is not available yet").
+  needs_step5: Object.freeze({ zh: '这类内容变化不单项确认:在下面的「变更计划」里统一确认,写入后再完成变更复核', en: 'content changes are not confirmed one by one: confirm them together in the change plan below, then complete the change review after the write' }),
   reconfirm_not_admissible: Object.freeze({ zh: '这种变化第一期不能重新确认', en: 'phase 1 cannot re-confirm this kind of change' }),
 })
 
@@ -1863,6 +2444,301 @@ export const STOCK_PREP_REFRESH_TOKEN_UNKNOWN: StockPrepPlainText = Object.freez
 export function stockPrepRefreshTokenPlain(map: Record<string, StockPrepPlainText>, token: string | null | undefined): StockPrepPlainText | null {
   if (typeof token !== 'string' || token.length === 0) return null
   return Object.prototype.hasOwnProperty.call(map, token) ? map[token] : null
+}
+
+// ---------------------------------------------------------------------------
+// 备料分批拉取第一期 step 5 PR-9 (design §10.3, §13; register R-77) — the 「变更计划」 / 「变更复核」 sections of
+// 「拉取待确认」, in words. Each map below covers one closed server vocabulary; StockPreparationRefreshState.spec.ts
+// RS-WORDS / RS-FIELDS read the plugin's live lists (or scan its source), so a new token without words reds CI.
+// ---------------------------------------------------------------------------
+
+/** Why no change-plan confirm can succeed right now (decisions.cjs `proposalOf`'s `blocked`, in its own order). */
+export const STOCK_PREP_REFRESH_CHANGE_PLAN_BLOCKED_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  recovery_pending: Object.freeze({ zh: '上次写入没有正常结束,在等恢复;恢复之前不能确认变更计划', en: 'the last write did not finish cleanly and awaits recovery; no change plan can be confirmed until then' }),
+  runbook_only_hold_open: Object.freeze({ zh: '有一条沿用关系在做专项修复,运行手册关闭之前不能确认变更计划', en: 'a relationship is under specialist repair; no change plan can be confirmed until the runbook closes it' }),
+  structure_change_present: Object.freeze({ zh: '同时有结构或上级(父项)的变化,内容变更计划不能借此放行,整次拉取保持挂起', en: 'a structure or parent change is open too; a content change plan cannot release it, and the whole pull stays suspended' }),
+  no_content_hold: Object.freeze({ zh: '现在没有待确认的内容变化', en: 'there is no open content change now' }),
+  record_unbound: Object.freeze({ zh: '有一行变化找不到对应的表记录,不能确认;请联系负责人检查这张表', en: 'a changed row cannot be bound to its sheet record; ask the owner to check this sheet' }),
+  records_malformed: Object.freeze({ zh: '这次变化的记录不完整,不能组成变更计划;请重新试算', en: 'the records of this change are incomplete and cannot form a change plan; preview again' }),
+  source_unknown: Object.freeze({ zh: '系统还没有记下这次试算的来源,不能确认;请重新试算', en: 'the source of this preview was not recorded, so it cannot be confirmed; preview again' }),
+})
+
+/** The review's two conclusions (store `REVIEW_CONCLUSIONS`). */
+export const STOCK_PREP_REFRESH_REVIEW_CONCLUSION_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  handled: Object.freeze({ zh: '已处理', en: 'Handled' }),
+  handled_with_notes: Object.freeze({ zh: '已处理(附说明)', en: 'Handled (with notes)' }),
+})
+
+/** Why a content change was opened (a content hold's `detail.reason`, shown on the hold card). */
+export const STOCK_PREP_REFRESH_CONTENT_REASON_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  plm_system_refresh: Object.freeze({ zh: 'PLM 里的数据变了', en: 'the data in PLM changed' }),
+  component_identity_conflict: Object.freeze({ zh: '同一位置换了另一个零件', en: 'another part now sits at the same position' }),
+  reviewed_content_moved: Object.freeze({ zh: '复核过的内容又变了', en: 'content that was already reviewed changed again' }),
+})
+
+/** The role of one demand observation (需求依据; decisions.cjs `observationsOfDemand`). */
+export const STOCK_PREP_REFRESH_OBSERVATION_ROLE_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  old_root: Object.freeze({ zh: '原来的根件', en: 'the old root' }),
+  new_parent: Object.freeze({ zh: '新的上级件', en: 'the new parent' }),
+})
+
+/**
+ * Field ids → the template's own column names (labelZh / label): the content-trigger band and the human band of the
+ * default template (RS-FIELDS pins each label against `STOCK_PREPARATION_MAIN_TABLE_TEMPLATE`). An id outside this map
+ * (a customer pack `ext_` column) reads 「其他列」 with the id apart from the sentence.
+ */
+export const STOCK_PREP_REFRESH_FIELD_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  componentCode: Object.freeze({ zh: '图号', en: 'Component Code' }),
+  componentName: Object.freeze({ zh: '名称', en: 'Component Name' }),
+  componentSpec: Object.freeze({ zh: '组件规格', en: 'Component Specification' }),
+  material: Object.freeze({ zh: '材料', en: 'Material' }),
+  sourceVersion: Object.freeze({ zh: '源版本', en: 'PLM Source Version' }),
+  rawQuantity: Object.freeze({ zh: '单层用量', en: 'Raw Quantity' }),
+  totalQuantity: Object.freeze({ zh: '总用量', en: 'Total Quantity' }),
+  materialType: Object.freeze({ zh: '材料类型', en: 'Material Type' }),
+  blankType: Object.freeze({ zh: '毛胚类型', en: 'Blank Type' }),
+  stockPreparationStatus: Object.freeze({ zh: '备料状态', en: 'Stock Preparation Status' }),
+  demandDate: Object.freeze({ zh: '需求日期', en: 'Demand Date' }),
+  leadTimeDays: Object.freeze({ zh: '提前周期(天)', en: 'Lead Time Days' }),
+  notes: Object.freeze({ zh: '备注', en: 'Notes' }),
+  procurementReply: Object.freeze({ zh: '采购回复', en: 'Procurement Reply' }),
+  warehouseConfirmation: Object.freeze({ zh: '仓库确认', en: 'Warehouse Confirmation' }),
+  makeOrBuy: Object.freeze({ zh: '自制/外购', en: 'Make or Buy' }),
+  procurementDone: Object.freeze({ zh: '采购完成', en: 'Procurement Done' }),
+  procurementReplyDate: Object.freeze({ zh: '采购回复日期', en: 'Procurement Reply Date' }),
+  warehouseDone: Object.freeze({ zh: '仓库完成', en: 'Warehouse Done' }),
+  actualArrivalDate: Object.freeze({ zh: '实际到货日期', en: 'Actual Arrival Date' }),
+})
+
+/** A field id outside STOCK_PREP_REFRESH_FIELD_PLAIN (a customer pack column): the words; the id is shown apart. */
+export const STOCK_PREP_REFRESH_FIELD_OTHER: StockPrepPlainText = Object.freeze({ zh: '其他列', en: 'Other column' })
+
+/** 「变更计划」's scope sentence (plan §3.4 step 2; R-77 ③). */
+export const STOCK_PREP_REFRESH_CHANGE_PLAN_SCOPE: StockPrepPlainText = Object.freeze({
+  zh: '确认变更计划只批准系统更新这些行的机器列(数量、材料、版本等):不改键、不搬结构、不覆盖人工填写;它不代表采购或仓库已经处理。写入后还要完成变更复核,正式导出才放行。',
+  en: 'Confirming the change plan only approves the system updating these rows’ machine columns (quantity, material, version and the like): no key changes, no structure moves, no human entry overwritten; it does not mean procurement or the warehouse has handled anything. After the write, the change review must be completed before the formal export opens.',
+})
+
+/** The explicit act (R-77 ③). */
+export const STOCK_PREP_REFRESH_CHANGE_PLAN_ACK: StockPrepPlainText = Object.freeze({
+  zh: '我已看过上面每一项变化;我确认的只是让系统更新这些机器列',
+  en: 'I have read every change above; I only confirm that the system updates these machine columns',
+})
+
+/** 「变更复核」's intro (design §10.3; C05). */
+export const STOCK_PREP_REFRESH_REVIEW_INTRO: StockPrepPlainText = Object.freeze({
+  zh: '这份变更已经写进备料表(共 {n} 行);在拉取人员看过当前差异并完成复核之前,正式导出暂停。复核确认的是:这次变化对备料业务的影响已经处理,可以交付。',
+  en: 'This change has been written to the stock-preparation sheet ({n} row(s)); the formal export stays paused until a puller reads the current difference and completes the review. The review confirms that the change’s effect on stock preparation has been handled and can be delivered.',
+})
+
+/** Plan §10: the system checks a technical permission only. */
+export const STOCK_PREP_REFRESH_REVIEW_PERMISSION_NOTE: StockPrepPlainText = Object.freeze({
+  zh: '系统只核对您有拉取权限;由谁代表客户确认备料业务已处理,以客户的指定为准。',
+  en: 'The system only checks that you have the pull permission; who confirms for the customer that stock preparation has been handled is for the customer to appoint.',
+})
+
+/** C11: the same person may review what they confirmed — as a separate act. */
+export const STOCK_PREP_REFRESH_REVIEW_SELF_NOTE: StockPrepPlainText = Object.freeze({
+  zh: '这份变更计划是您确认的。复核是另一项独立操作:请重新看过下面的当前差异再完成复核。',
+  en: 'You confirmed this change plan. The review is a separate act: read the current difference below again before completing it.',
+})
+
+/** C01 / C04: a human column holding a value is shown as present — it belongs to the state BEFORE the change. */
+export const STOCK_PREP_REFRESH_BEFORE_CHANGE_NOTE: StockPrepPlainText = Object.freeze({ zh: '属于变更前状态', en: 'belongs to the state before the change' })
+
+/** R-63 ⑥ (the S-root rule). */
+export const STOCK_PREP_REFRESH_ROOT_NOTE: StockPrepPlainText = Object.freeze({
+  zh: '根件的单层用量按根需求量写入',
+  en: 'a root’s single-level quantity is written as the root demand quantity',
+})
+
+/** After a change-plan confirm (201, `nextStep: 'preview_again'`). */
+export const STOCK_PREP_REFRESH_PLAN_CONFIRMED_NEXT: StockPrepPlainText = Object.freeze({
+  zh: '变更计划已确认。必须重新试算并写入,新的内容才会写进备料表;写入后回到这里完成变更复核。',
+  en: 'The change plan is confirmed. Preview again and write — only then does the new content reach the sheet; after the write, come back here to complete the change review.',
+})
+
+/** After a review (200). R-77 ⑨: 复核 does not replace 核对. */
+export const STOCK_PREP_REFRESH_REVIEWED_NEXT: StockPrepPlainText = Object.freeze({
+  zh: '复核已记录。复核不代替核对:如果写入之后还没有核对过,项目备料页会显示「已执行待核对」,请点「核对」(再试算一次);核对通过后才能正式导出。',
+  en: 'The review is recorded. The review does not replace the check: if the write has not been checked yet, the project page shows “written, awaiting check” — press “Check” (one more preview); the formal export opens once it passes.',
+})
+
+// ---------------------------------------------------------------------------
+// 备料分批拉取第一期 step 6a-3 (S6-3; step-6 design §3.5, §3.8, §3.11, §5.4; register R-91) — the RECOVERY CARD of
+// 「拉取待确认」. Every closed token the card shows has words (RC-WORDS reads the plugin's live lists); a token outside a
+// map reads 「未识别」 with the token apart from the sentence (the RS-WORDS rule). Values-free: tokens and counts only.
+// ---------------------------------------------------------------------------
+
+/** The recovery's classification result (execution-intent.cjs `INTENT_RESULTS` + the store's `unknown`). */
+export const STOCK_PREP_RECOVERY_RESULT_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  landed: Object.freeze({ zh: '全部已写入:表格证明上次计划写的每一行都写进去了', en: 'All landed: the sheet proves every row the last write planned landed' }),
+  nothing_landed: Object.freeze({ zh: '都没写入:表格证明上次计划写的行一行都没写进去', en: 'Nothing landed: the sheet proves none of the planned rows landed' }),
+  mixed: Object.freeze({ zh: '写入了一部分:表格证明哪些行写进去了、哪些没有', en: 'Partly landed: the sheet proves which rows landed and which did not' }),
+  unprovable: Object.freeze({ zh: '证明不了:表格无法证明上次写入落了哪些行', en: 'Unprovable: the sheet cannot prove which rows the last write landed' }),
+  unknown: Object.freeze({ zh: '结果未知:按手册结束,没有核对', en: 'Unknown: closed per the runbook without a check' }),
+})
+
+/** Why a close is refused (execution-recovery.cjs `RECOVERY_REFUSAL_REASONS`). */
+export const STOCK_PREP_RECOVERY_REASON_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  intent_missing: Object.freeze({ zh: '这次执行没有留下写入计划记录(较早的版本写的)', en: 'This execution left no record of what it meant to write (an older build wrote it)' }),
+  intent_corrupt: Object.freeze({ zh: '这次执行留下的写入计划记录不完整', en: 'The record of what this execution meant to write is incomplete' }),
+  recompute_disagrees: Object.freeze({ zh: '重新计算的结果和表格对不上(系统自检发现的问题)', en: 'The recomputation disagrees with the sheet (a self-check found it)' }),
+  duplicate_rows: Object.freeze({ zh: '表格里同一行出现了不止一次', en: 'The same row appears more than once in the sheet' }),
+  record_vanished: Object.freeze({ zh: '要改的行在表格里已经不见了', en: 'A row the write meant to change is gone from the sheet' }),
+  record_replaced: Object.freeze({ zh: '要改的行在表格里被换成了另一条记录', en: 'A row the write meant to change was replaced by another record' }),
+  diverged: Object.freeze({ zh: '有的行既不是写入前的样子,也不是计划写成的样子(可能有人改过)', en: 'Some rows are neither as they were before nor as planned (someone may have edited them)' }),
+  pull_batch_moved: Object.freeze({ zh: '这次执行关联的拉取批次不是它自己的(系统自检发现的问题)', en: 'The pull batch linked to this execution is not its own (a self-check found it)' }),
+})
+
+/** One intended row's class (execution-intent.cjs `INTENT_ENTRY_CLASSES`). */
+export const STOCK_PREP_RECOVERY_CLASS_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  landed: Object.freeze({ zh: '已写入', en: 'Landed' }),
+  not_landed: Object.freeze({ zh: '没写入', en: 'Not landed' }),
+  diverged: Object.freeze({ zh: '对不上', en: 'Diverged' }),
+  duplicate: Object.freeze({ zh: '重复', en: 'Duplicate' }),
+  vanished: Object.freeze({ zh: '已不见', en: 'Vanished' }),
+  replaced: Object.freeze({ zh: '被替换', en: 'Replaced' }),
+})
+
+/** What the write meant to do to the row (the intent entry's kind). */
+export const STOCK_PREP_RECOVERY_KIND_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  add: Object.freeze({ zh: '新增', en: 'Add' }),
+  update: Object.freeze({ zh: '更新', en: 'Update' }),
+  inactive: Object.freeze({ zh: '停用', en: 'Inactivate' }),
+})
+
+/** An execution's status (continuation-store.cjs `EXECUTION_STATUSES`). */
+export const STOCK_PREP_EXECUTION_STATUS_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  running: Object.freeze({ zh: '写入中', en: 'Writing' }),
+  succeeded: Object.freeze({ zh: '已完成', en: 'Succeeded' }),
+  partial: Object.freeze({ zh: '只写了一部分', en: 'Partly written' }),
+  failed: Object.freeze({ zh: '失败', en: 'Failed' }),
+  aborted: Object.freeze({ zh: '中途停止', en: 'Stopped part-way' }),
+  verified_closed: Object.freeze({ zh: '已核对结束', en: 'Checked and closed' }),
+})
+
+/** How an execution was closed (continuation-store.cjs `CLOSED_MODES`). */
+export const STOCK_PREP_EXECUTION_CLOSED_MODE_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  self_verified: Object.freeze({ zh: '系统自动核对(一行都没写)', en: 'Self-checked (nothing was written)' }),
+  puller_verified: Object.freeze({ zh: '拉取人员核对后结束', en: 'Closed after the puller’s check' }),
+  runbook: Object.freeze({ zh: '平台管理员按手册结束', en: 'Closed by the platform admin per the runbook' }),
+  legacy_runbook: Object.freeze({ zh: '升级前按旧手册结束', en: 'Closed per the old runbook before the upgrade' }),
+})
+
+/** What the close did to a bound change plan (continuation-store.cjs `closePlanCellWithin` outcomes). */
+export const STOCK_PREP_RECOVERY_PLAN_OUTCOME_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  written: Object.freeze({ zh: '变更计划记为已写入,等复核', en: 'The change plan is marked written and awaits its review' }),
+  kept_confirmed: Object.freeze({ zh: '变更计划仍是已确认,重新试算后照常写入', en: 'The change plan stays confirmed; preview again and it is written as usual' }),
+  invalidated: Object.freeze({ zh: '变更计划已作废,下次试算会重新列出变化', en: 'The change plan is void; the next preview lists the changes again' }),
+  invalidated_recovered: Object.freeze({ zh: '变更计划已作废,已写进去的行转为待复核', en: 'The change plan is void; the rows that landed go to review' }),
+  recovered: Object.freeze({ zh: '已写进去的行转为待复核', en: 'The rows that landed go to review' }),
+  unchanged: Object.freeze({ zh: '变更计划没有变化', en: 'The change plan is unchanged' }),
+})
+
+/** What the close did to 批次标识's batch (pull-batch-store.cjs `batchWithin` outcomes) — shown only while the switch is on. */
+export const STOCK_PREP_RECOVERY_BATCH_OUTCOME_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  none: Object.freeze({ zh: '拉取批次没有变化', en: 'The pull batch is unchanged' }),
+  kept_open: Object.freeze({ zh: '拉取批次保持未结束,下次写入继续用它', en: 'The pull batch stays open; the next write continues it' }),
+  closed: Object.freeze({ zh: '拉取批次已结束', en: 'The pull batch is closed' }),
+  already_closed: Object.freeze({ zh: '拉取批次早已结束', en: 'The pull batch was already closed' }),
+})
+
+/** The card's lead (a puller's work, not a fault; what the two buttons do). */
+export const STOCK_PREP_RECOVERY_CARD_INTRO: StockPrepPlainText = Object.freeze({
+  zh: '上次写入没有正常结束。先点「核对上次写入」:系统按表格现在的内容核对上次写进去了哪些行(不会写任何东西);核对能证明时,再输入项目号点「结束这次执行」。',
+  en: 'The last write did not finish cleanly. First press “Check the last write”: the system checks the sheet as it is now for which rows landed (it writes nothing); when the check proves it, type the project number and press “Close this execution”.',
+})
+
+/**
+ * The card with NOTHING unfinished in the list while the page says 失败待恢复. The server derives that state from an
+ * abandoned lease alone (stock-preparation-refresh-state.cjs: a held, not live lease with no unfinished row) — a close
+ * that committed while its release failed, or a crashed pull that left no execution row. No recovery control exists for
+ * it, so the way out is named: re-read first (it may just have been closed); if it persists, ONE applicable pull-tier
+ * preview clears the abandoned lease (the generation bump on mint, http-routes.cjs `projectWriteGenerationBinder`; the
+ * preview's recovery answer counts unfinished ROWS only, stock-preparation-refresh-lanes.cjs `previewRecoveryOf`) —
+ * the same wording as `STOCK_PREP_EXPORT_BLOCKED/lease_in_flight`; otherwise the platform admin.
+ */
+export const STOCK_PREP_RECOVERY_CARD_NONE: StockPrepPlainEntry = Object.freeze({
+  zh: '执行记录里没有找到未完成的执行(可能刚被结束)。',
+  en: 'No unfinished execution is in the list (it may have just been closed).',
+  zhNext: '先点上面的「重新读取」。如果本项目仍显示「上次写入未完成」,可能是一次中断的写入还占着这张表的写入:请到项目备料页重新试算一次,而且要是一次能应用的试算(结果可以应用,没有被挂起或拒绝)——这样的试算会清掉中断留下的占用;还是这样,请联系平台管理员。',
+  enNext: 'Press “Read again” above first. If this project still shows “Last write unfinished”, an interrupted write may still hold this sheet’s write turn: preview once on the project page, and it must be a preview that can be applied (not suspended or refused) — such a preview clears what the interruption left; if it still persists, ask the platform admin.',
+})
+
+/** UNPROVABLE (design §5.4). */
+export const STOCK_PREP_RECOVERY_UNPROVABLE_HINT: StockPrepPlainText = Object.freeze({
+  zh: '表格证明不了写进了哪些行,不能在这里结束。请平台管理员按手册处理。',
+  en: 'The sheet cannot prove which rows landed, so it cannot be closed here. Ask the platform admin to handle it per the runbook.',
+})
+
+/** close-unverified's warning (design §3.8; admin only). */
+export const STOCK_PREP_RECOVERY_UNVERIFIED_WARNING: StockPrepPlainText = Object.freeze({
+  zh: '按手册结束不核对结果:结果记为「未知」,不算核对通过;变更计划要改的每一行都转为待复核,下次试算会重新挂起需要确认的行。',
+  en: 'A runbook close does not check the result: it is recorded as “unknown” and is not a passed check; every row a change plan meant to change goes to review, and the next preview suspends again on whatever needs a decision.',
+})
+
+/** After a close (design §5.4 「请重新预览」). */
+export const STOCK_PREP_REFRESH_RECOVERED_NEXT: StockPrepPlainText = Object.freeze({
+  zh: '这次执行已结束。请重新试算:以新的试算为准,不要沿用结束之前的试算结果。',
+  en: 'The execution is closed. Preview again: go by the new preview, never by one made before the close.',
+})
+
+/** RC-W5: the `recovery_closed` bump after the release did not land (T6-8) — the close itself stands. */
+export const STOCK_PREP_RECOVERY_GENERATION_NOT_BUMPED: StockPrepPlainText = Object.freeze({
+  zh: '结束已经记下了,但系统没能刷新写入标记(不影响结束本身)。更要重新试算一次,再写入。',
+  en: 'The close is recorded, but the system could not refresh the write marker (the close itself stands). All the more reason to preview once more before writing.',
+})
+
+/**
+ * The card's own readings of a refusal (the STOCK_PREP_LARGE_BOM_ERROR_PLAIN precedent): the generic copy of these
+ * codes talks about previews and syncs; inside a recovery the same code means "the check / close did not happen —
+ * check again". Resolution: card reason entry → card code entry → stockPrepErrorPlain (reason → code → generic).
+ */
+export const STOCK_PREP_RECOVERY_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  STOCK_PREP_PROJECT_WRITE_LOCKED: Object.freeze({
+    zh: '这张表的写入正被占用(一次拉取正在写,或另一次核对正在进行),这次没有核对也没有结束;什么都没有改动。',
+    en: 'This sheet’s write turn is held (a pull is writing, or another check is running), so nothing was checked or closed; nothing was changed.',
+    zhNext: '请稍后再点一次。',
+    enNext: 'Press it again shortly.',
+  }),
+  'STOCK_PREP_PROJECT_WRITE_LOCKED/holder_in_write': Object.freeze({
+    zh: '中断的那次写入还卡在一次表格写入里,这次没有核对也没有结束;什么都没有改动。',
+    en: 'The interrupted write is still stuck inside one sheet write, so nothing was checked or closed; nothing was changed.',
+    zhNext: '请稍后再点一次;一直这样请联系平台管理员。',
+    enNext: 'Press it again shortly; if it persists, ask the platform admin.',
+  }),
+  STOCK_PREP_PROJECT_WRITE_LEASE_LOST: Object.freeze({
+    zh: '核对期间这张表的写入被别的操作接管了,这次没有结束;什么都没有改动。',
+    en: 'Another operation took this sheet’s write turn during the check, so nothing was closed; nothing was changed.',
+    zhNext: '请重新核对上次写入。',
+    enNext: 'Check the last write again.',
+  }),
+  STOCK_PREP_PULL_STATE_MOVED: Object.freeze({
+    zh: '核对之后本项目的状态又变了(执行记录或变更计划刚被改动),这次没有结束;什么都没有改动。',
+    en: 'This project’s state moved after the check (the execution or the change plan just changed), so nothing was closed; nothing was changed.',
+    zhNext: '请重新核对上次写入。',
+    enNext: 'Check the last write again.',
+  }),
+  'STOCK_PREP_PULL_STATE_MOVED/intent_moved': Object.freeze({
+    zh: '核对之后这次执行的写入计划记录变了,这次没有结束;什么都没有改动。',
+    en: 'The record of what this execution meant to write changed after the check, so nothing was closed; nothing was changed.',
+    zhNext: '请重新核对上次写入。',
+    enNext: 'Check the last write again.',
+  }),
+  STOCK_PREP_REFRESH_RECOVERY_UNPROVABLE: Object.freeze({
+    zh: '结束时发现表格证明不了写进了哪些行,这次执行仍保持未完成;什么都没有改动。',
+    en: 'At the close the sheet could not prove which rows landed, so the execution stays unfinished; nothing was changed.',
+    zhNext: '请重新核对上次写入看原因;证明不了时请平台管理员按手册处理。',
+    enNext: 'Check the last write again to see why; when it cannot be proven, ask the platform admin to handle it per the runbook.',
+  }),
+})
+
+/** The card's reading of a refusal: its own entries first (reason, then code), then the shared lookup. */
+export function stockPrepRecoveryErrorPlain(code: string, reason?: string | null): StockPrepPlainEntry {
+  return (reason ? lookup(STOCK_PREP_RECOVERY_ERROR_PLAIN, `${code}/${reason}`) : null)
+    ?? lookup(STOCK_PREP_RECOVERY_ERROR_PLAIN, code)
+    ?? stockPrepErrorPlain(code, reason)
 }
 
 // ---------------------------------------------------------------------------
@@ -2847,11 +3723,21 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     zhNext: '拉取人员在「拉取待确认」里逐项处理(确认沿用、暂不处理或结束沿用关系),处理完再重新试算;什么都没有写。',
     enNext: 'The puller decides them on “Pull holds” (confirm, keep for now, or end the relationship), then previews again; nothing was written.',
   }),
+  /**
+   * 备料分批拉取第一期 step 5 PR-9 (R-77 ⑦): a written content change awaits its review by a puller — the preview was
+   * produced with no token. Not a fault, never the source-data sentence; 复核 and 核对 are both still needed.
+   */
+  PLAN_REVIEW_PENDING: Object.freeze({
+    zh: '试算完成,但本项目有一次已写入的内容变更在等复核,这次不写入',
+    en: 'The preview is done, but a written content change of this project awaits its review, so nothing is written this time',
+    zhNext: '拉取人员在「拉取待确认」里看过当前差异后完成变更复核,再重新试算;什么都没有写。这不是出错。',
+    enNext: 'The puller reads the current difference on “Pull holds” and completes the change review, then previews again; nothing was written. This is not an error.',
+  }),
   PLAN_RECOVERY_PENDING: Object.freeze({
     zh: '上次写入没有正常结束,这个项目在等恢复',
     en: 'The last write did not finish cleanly; this project awaits recovery',
-    zhNext: '这不是数据源的问题,也不是重试能解决的。请联系平台管理员按手册恢复;什么都没有写。',
-    enNext: 'This is not a data-source problem and retrying will not fix it. Ask the platform admin to recover it per the runbook; nothing was written.',
+    zhNext: '这不是数据源的问题,也不是重试能解决的。请到「拉取待确认」核对上次写入并结束这次执行;核对不了时由平台管理员按手册处理。什么都没有写。',
+    enNext: 'This is not a data-source problem and retrying will not fix it. Check the last write on “Pull holds” and close the execution; when the check cannot prove it, the platform admin handles it per the runbook. Nothing was written.',
   }),
   PLAN_STATE_MOVED: Object.freeze({
     zh: '试算期间项目状态变了(一次写入刚好结束,或有人刚确认/结束了沿用关系),这次试算作废',
@@ -2994,12 +3880,24 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'Uncertain rows reach the confirmation queue after the puller decides “Pull holds” and previews again (a confirmed relationship re-reconciles the queue, so asking now would be asked again).',
   }),
 
+  // PR-9 (R-77 ⑦): a review-pending pull defers the ledger too — nothing is written until the review is done.
+  RECONCILE_DEFERRED_REVIEW_PENDING: Object.freeze({
+    zh: '有一次已写入的变更在等复核,确认队列这一步先不跑',
+    en: 'A written change awaits its review, so the confirmation-queue step waits',
+    zhNext: '拉取人员完成变更复核并重新试算后,拿不准的行才会进「确认队列」。',
+    enNext: 'Uncertain rows reach the confirmation queue after the puller completes the change review and previews again.',
+  }),
+
   // 3. 写入
   IMPORTED: Object.freeze({
     zh: 'BOM 已经写进多维表',
     en: 'The BOM is in the multitable',
     zhNext: '可以到多维表里看数据了。',
     enNext: 'You can open the multitable and look at the data.',
+  }),
+  WRITE_SUCCEEDED_COUNTS_UNAVAILABLE: Object.freeze({
+    zh: '写入请求成功，服务端未完整返回行数。',
+    en: 'The write request succeeded. The server did not return complete row counts.',
   }),
   ALREADY_UP_TO_DATE: Object.freeze({
     zh: '表里已经是最新的,这次一行都不用改',
@@ -3114,6 +4012,13 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     zhNext: '有等拉取人员确认的项;拉取人员在「拉取待确认」里处理完再重新试算。这不是出错。',
     enNext: 'Items await the puller’s confirmation; the puller decides them on “Pull holds” and previews again. This is not an error.',
   }),
+  // PR-9 (R-77 ⑦): a SKIP — at the preview (no token) or refused at the apply before any write.
+  WRITE_REVIEW_PENDING: Object.freeze({
+    zh: '有一次已写入的内容变更在等复核,这次没有写入',
+    en: 'A written content change awaits its review, so nothing was written this time',
+    zhNext: '拉取人员在「拉取待确认」里完成变更复核后再重新试算。这不是出错。',
+    enNext: 'The puller completes the change review on “Pull holds”, then previews again. This is not an error.',
+  }),
   WRITE_BINDING_STALE: Object.freeze({
     zh: '试算之后沿用关系变了,这份计划作废,没有写入',
     en: 'The relationships changed after the preview, so the plan is void and nothing was written',
@@ -3123,8 +4028,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   WRITE_RECOVERY_PENDING: Object.freeze({
     zh: '上次写入没有正常结束,这个项目在等恢复,没有写入',
     en: 'The last write did not finish cleanly; this project awaits recovery and nothing was written',
-    zhNext: '这不是数据源的问题。请联系平台管理员按手册恢复。',
-    enNext: 'This is not a data-source problem. Ask the platform admin to recover it per the runbook.',
+    zhNext: '这不是数据源的问题。请到「拉取待确认」核对上次写入并结束这次执行;核对不了时由平台管理员按手册处理。',
+    enNext: 'This is not a data-source problem. Check the last write on “Pull holds” and close the execution; when the check cannot prove it, the platform admin handles it per the runbook.',
   }),
   WRITE_STATE_MOVED: Object.freeze({
     zh: '试算之后项目状态变了,这次没有写入',
@@ -3143,6 +4048,28 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     en: 'This project’s batch-refresh records are not on this sheet, so nothing was written',
     zhNext: '请联系负责人核对项目表登记。',
     enNext: 'Ask the owner to check the project-sheet registration.',
+  }),
+  // PR-8 review fix B1 — 409 STOCK_PREP_CHANGE_PLAN_STALE at the apply, by the tri-state `details.partial` (WL-6's rule).
+  /** `partial: true`: the version fence stopped the run AFTER a host write was attempted — rows may have landed. */
+  WRITE_ROW_CHANGED_MIDWAY: Object.freeze({
+    zh: '写入中途发现有行在试算之后被改动,写入已停止,可能已写进一部分',
+    en: 'A row changed after the preview; writing stopped part-way and some rows may already have landed',
+    zhNext: '请重新同步(重新试算);已写入的行不会重复写。',
+    enNext: 'Sync again (preview again); rows that landed will not be written twice.',
+  }),
+  /** `partial: false` or unreported: neutral — neither "nothing was written" nor "rows landed". */
+  WRITE_ROW_CHANGED: Object.freeze({
+    zh: '写入时发现有行在试算之后被改动,写入已停止',
+    en: 'A row changed after the preview, so writing stopped',
+    zhNext: '请重新同步(重新试算)。',
+    enNext: 'Sync again (preview again).',
+  }),
+  /** A reason only a run bound to a confirmed change plan produces (plan replaced / invalidated / already written). */
+  WRITE_CHANGE_PLAN_STALE: Object.freeze({
+    zh: '这次试算绑定的已确认变更计划已经不是当前的计划,写入已停止',
+    en: 'The confirmed change plan this preview was bound to is no longer the current one, so writing stopped',
+    zhNext: '请重新同步(重新试算);如果内容又变了,请拉取人员重新确认变更计划。',
+    enNext: 'Sync again (preview again); if the change moved, the puller confirms the change plan again.',
   }),
 
   // 4. 批次存档
@@ -3349,6 +4276,10 @@ export const STOCK_PREP_SYNC_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> 
     zh: '导入完成 —— 这个项目的 BOM 已经在多维表里了。',
     en: 'Imported — this project’s BOM is now in the multitable.',
   }),
+  write_counts_unavailable: Object.freeze({
+    zh: '写入请求成功，本次变更行数尚不明确。',
+    en: 'The write request succeeded. The number of changed rows is unknown.',
+  }),
   already_up_to_date: Object.freeze({
     zh: '已经是最新的 —— 表里的数据和 PLM 一致,这次没有需要改的行。',
     en: 'Already current — the table matches PLM and no row needed changing.',
@@ -3384,12 +4315,31 @@ export const STOCK_PREP_SYNC_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> 
     zhNext: '不是出错:拉取人员在「拉取待确认」里处理完再重新试算,就会照常写入。',
     enNext: 'This is not an error: once the puller decides them on “Pull holds” and previews again, it writes as usual.',
   }),
+  // PR-9 (R-77 ⑦): a written content change awaits its review — work for a puller, not a fault.
+  review_pending: Object.freeze({
+    zh: '这次没有写入 —— 本项目有一次已写入的内容变更在等拉取人员复核。',
+    en: 'Nothing was written this time — a written content change of this project awaits the puller’s review.',
+    zhNext: '不是出错:拉取人员在「拉取待确认」里完成变更复核;复核不代替核对——复核后以项目备料页为准,显示「已执行待核对」时再核对一次(再试算)才能正式导出。',
+    enNext: 'This is not an error: the puller completes the change review on “Pull holds”; the review does not replace the check — after it the project page decides: when it shows “written, awaiting check”, one more check (a preview) opens the formal export.',
+  }),
   // PR-7 (F-19): awaiting recovery — not the source, not a retry.
+  // S6-3 (step-6 design §3.11, R-91): the recovery card is the way out; the runbook only when the check cannot prove it.
   awaiting_recovery: Object.freeze({
-    zh: '上次写入没有正常结束,这个项目在等恢复;这次什么都没有写。',
-    en: 'The last write did not finish cleanly and this project awaits recovery; nothing was written this time.',
-    zhNext: '请联系平台管理员按手册恢复,不是数据源的问题。',
-    enNext: 'Ask the platform admin to recover it per the runbook; it is not a data-source problem.',
+    zh: '上次写入未完成:请到「拉取待确认」核对并结束这次执行;这次什么都没有写。',
+    en: 'The last write did not finish: check it and close the execution on “Pull holds”; nothing was written this time.',
+    zhNext: '不是数据源的问题。核对不了(表格证明不了写进了哪些行)时,由平台管理员按手册处理。',
+    enNext: 'It is not a data-source problem. When the check cannot prove which rows landed, the platform admin handles it per the runbook.',
+  }),
+  /**
+   * PR-8 review fix B1: the write STOPPED after a host write was attempted (or it is not known whether one was). Rows
+   * may already be in the sheet, so this is never the `blocked` sentence (G-4: 「数据没有变化」 only when nothing was
+   * written) — and never the `partial` one either, which states rows DID land.
+   */
+  interrupted: Object.freeze({
+    zh: '写入没有完成 —— 中途停了下来,可能已经写进了一部分行,表里的数据可能已经变了。',
+    en: 'The write did not finish — it stopped part-way, some rows may already have landed, and the table may have changed.',
+    zhNext: '已写进去的行不会重复写。请重新同步(重新试算);下面每一步都写了停在哪里。',
+    enNext: 'Rows that landed will not be written twice. Sync again (preview again); each step below says where it stopped.',
   }),
   blocked: Object.freeze({
     zh: '这次没有导入成功,数据没有变化。',
@@ -3440,6 +4390,9 @@ export const STOCK_PREP_LARGE_BOM_PHASE_PLAIN: Record<string, StockPrepPlainEntr
   applying: Object.freeze({
     zh: '正在把展开出来的数据写进多维表…',
     en: 'Writing the expanded rows into the multitable…',
+  }),
+  write_declined: Object.freeze({
+    zh: '已取消本次写入。需要时可以重新从 PLM 拉取。', en: 'This write was cancelled. You can pull from PLM again when ready.',
   }),
   done: Object.freeze({
     zh: 'BOM 已经写进多维表',
@@ -3532,7 +4485,7 @@ export function stockPrepHandoffOutcomePlain(outcome: string): StockPrepPlainEnt
 // this module) renders the `其他动作(${code})` fallback, because that fallback needs the raw code
 // interpolated and this file never receives one it did not already look up.
 //
-// THE COUNT MUST STAY AT TWENTY (14 + the six 一项目一张备料表 actions migration 088 lists). `StockPreparationOpsPanel.spec.ts` reads
+// `StockPreparationOpsPanel.spec.ts` reads
 // `STOCK_PREP_AUDIT_ACTIONS` straight out of `stock-preparation-audit-store.cjs` (the DB CHECK
 // constraint's own source of truth, same anti-vacuity discipline as
 // `StockPreparationPosturePlainLanguage.spec.ts`'s manifest read) and asserts `Object.keys(...).length`
@@ -3566,6 +4519,7 @@ export const STOCK_PREP_AUDIT_ACTION_PLAIN: Record<string, StockPrepPlainText> =
   project_overview_refresh: Object.freeze({ zh: '刷新了项目总览表', en: 'Refreshed the project overview sheet' }),
   // 备料分批拉取第一期 step 3 PR B (migration 101; register R-53 / R-54): the pilot enablement of one project sheet.
   project_pilot_enable: Object.freeze({ zh: '为一个项目的备料表启用了分批拉取试点', en: "Enabled the batch-refresh pilot on a project's 备料 sheet" }),
+  project_delete: Object.freeze({ zh: '删除了项目及全部备料数据', en: 'Deleted the project and all its stock-preparation data' }),
 })
 
 // R68 (#6414 / #6454 follow-up): ONE action, two meanings. The options-sync REPAIR leg
@@ -3579,9 +4533,37 @@ export const STOCK_PREP_AUDIT_ACTION_PLAIN: Record<string, StockPrepPlainText> =
 // the 词表 mirror (`STOCK_PREP_AUDIT_ACTION_PLAIN` keys = the store's actions) is untouched.
 export const STOCK_PREP_AUDIT_ACTION_MODE_PLAIN: Record<string, Record<string, StockPrepPlainText>> = Object.freeze({
   project_target_create: Object.freeze({
+    shared_recreated: Object.freeze({
+      zh: '在共享备料表中重建了同号项目', en: 'Recreated the project number in the shared preparation sheet',
+    }),
     contract_options_synced: Object.freeze({
       zh: '修补了一个项目的备料表（补齐选项 / 加锁 PLM 列）',
       en: "Repaired a project's stock-preparation sheet (filled in option lists / locked PLM columns)",
+    }),
+  }),
+  // 人工补充行 B4 (ADR adr-stock-prep-manual-rows-20261030 §4; register R-68): the per-sheet switch writes its row
+  // under 088's `project_fields_update` — the switch is a project-level setting of the sheet, and a new action would
+  // need a new CHECK-constraint migration — with one closed mode per value it was SET to
+  // (http-routes.cjs STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES). Read by action alone it said 「改了一个项目的项目级信息」;
+  // the S3 mode `updated` (负责人 / 备注 / 计划完成) keeps that line.
+  project_fields_update: Object.freeze({
+    manual_rows_allowed: Object.freeze({
+      zh: '为一个项目的备料表打开了「允许人工补充行」',
+      en: "Allowed manual supplementary rows on a project's stock-preparation sheet",
+    }),
+    manual_rows_disabled: Object.freeze({
+      zh: '为一个项目的备料表关闭了「允许人工补充行」',
+      en: "Turned off manual supplementary rows on a project's stock-preparation sheet",
+    }),
+    // 批次标识 BI-7 (R-65; ruling C8): the pull-batch settings write under the same 088 action with the store's two
+    // closed modes (stock-preparation-pull-batch-store.cjs PULL_BATCH_STORE_AUDIT.modes).
+    pull_batch_settings_tenant_updated: Object.freeze({
+      zh: '改了批次标识的默认设置',
+      en: 'Changed the pull-batch default settings',
+    }),
+    pull_batch_settings_sheet_updated: Object.freeze({
+      zh: '改了一个项目表的批次标识设置',
+      en: "Changed one project sheet's pull-batch settings",
     }),
   }),
 })
@@ -3650,6 +4632,15 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
   }),
   confirm_create_action: Object.freeze({ zh: '新建备料表并拉取', en: 'Create the sheet and pull' }),
   confirm_create_cancel: Object.freeze({ zh: '先不建', en: 'Not now' }),
+  cancelled_recreate_shared: Object.freeze({
+    zh: '已取消重建。项目号仍处于删除状态。', en: 'Recreation was cancelled. The project number is still deleted.',
+  }),
+  shared_recreation_unavailable: Object.freeze({
+    zh: '无法确认该项目号的重建状态。此次手动拉取已停止。',
+    en: 'The recreation status could not be verified. This manual pull has stopped.',
+    zhNext: '请核对项目号和当前租户，再从 PLM 拉取。',
+    enNext: 'Check the project number and current tenant, then pull from PLM again.',
+  }),
   cancelled_create: Object.freeze({
     zh: '没有新建,什么都没有改动。',
     en: 'Nothing was created, and nothing changed.',
@@ -3767,6 +4758,168 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
 
 export function stockPrepProjectTargetPlain(id: string): StockPrepPlainEntry | null {
   return lookup(STOCK_PREP_PROJECT_TARGET_PLAIN, id)
+}
+
+// ---------------------------------------------------------------------------
+// 人工补充行 B4 — the project sync panel's manual-rows section (ADR adr-stock-prep-manual-rows-20261030 §4 / §5.3 /
+// §8 「B4」 3; OQ4, OQ6; register R-68)
+// ---------------------------------------------------------------------------
+
+/**
+ * Every sentence StockPreparationProjectTargetManualRows.vue says, keyed by front-end ids (nothing server-side emits
+ * them). THREE wording rules the ADR fixes:
+ *   * the reminder NEVER promises a merge — 「永远不自动合并」 (OQ4): it says the system does not merge and leaves the
+ *     decision to the reader;
+ *   * the unbound-row guidance is the ADR §8 「B4」 3 text: rows with a creator may be deleted; rows without one need
+ *     their key changed BEFORE the lock is completed; after the lock only an approved database operation remains;
+ *   * turning the switch off stops 新增 and 复制为新行 ONLY — existing manual rows stay editable and deletable (§4
+ *     「关闭的含义」).
+ * VALUES-FREE: counts and record handles are rendered by the panel beside these sentences, never baked into them
+ * (the count-bearing builders below put only a number in).
+ */
+export const STOCK_PREP_MANUAL_ROWS_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  title: Object.freeze({ zh: '人工补充行', en: 'Manual supplementary rows' }),
+  status_allowed_default: Object.freeze({
+    zh: '「允许人工补充行」:已允许(默认)。',
+    en: '“Allow manual supplementary rows”: allowed (the default).',
+  }),
+  status_allowed: Object.freeze({ zh: '「允许人工补充行」:已允许。', en: '“Allow manual supplementary rows”: allowed.' }),
+  status_disabled: Object.freeze({ zh: '「允许人工补充行」:已关闭。', en: '“Allow manual supplementary rows”: turned off.' }),
+  meaning: Object.freeze({
+    zh: '允许时,有权限的人可以在这张项目表上「新增人工补充行」和「复制为新行」;关闭后这两个入口不再出现,已有的人工补充行照旧可以修改、删除。',
+    en: 'While allowed, people with access can “Add a manual supplementary row” and “Copy as a new row” on this project sheet; turned off, those two entries disappear, and existing manual supplementary rows can still be edited and deleted.',
+  }),
+  lock_missing: Object.freeze({
+    zh: '这张表的 PLM 列锁还没有补齐:补锁之前,即使开关是允许,也不能新增人工补充行。',
+    en: 'This sheet’s PLM column lock is not complete yet: until it is, no manual supplementary row can be added, even while the switch says allowed.',
+    zhNext: '请联系管理员修复本表(补锁)。',
+    enNext: 'Ask an administrator to repair this sheet (complete the lock).',
+  }),
+  key_column_missing: Object.freeze({
+    zh: '这张表缺少唯一键列,没法设置这个开关。',
+    en: 'This sheet has no unique-key column, so this switch cannot be set.',
+    zhNext: '请联系管理员核对本表的结构。',
+    enNext: 'Ask an administrator to check this sheet’s structure.',
+  }),
+  archived: Object.freeze({
+    zh: '这个项目的备料表已归档,不能修改这个开关。',
+    en: 'This project’s stock-preparation sheet is archived, so this switch cannot be changed.',
+    zhNext: '请拉取人员先恢复这张表。',
+    enNext: 'Ask a pull operator to restore the sheet first.',
+  }),
+  action_disable: Object.freeze({ zh: '关闭人工补充行', en: 'Turn off manual supplementary rows' }),
+  action_allow: Object.freeze({ zh: '允许人工补充行', en: 'Allow manual supplementary rows' }),
+  confirm_disable: Object.freeze({
+    zh: '关闭后,这张表不能再新增人工补充行,也不能「复制为新行」;已有的人工补充行不受影响。',
+    en: 'Once turned off, no manual supplementary row can be added to this sheet and “Copy as a new row” is gone; existing manual supplementary rows are not affected.',
+  }),
+  confirm_allow: Object.freeze({
+    zh: '打开后,有权限的人可以在这张表上新增人工补充行和「复制为新行」。',
+    en: 'Once allowed, people with access can add manual supplementary rows to this sheet and “Copy as a new row”.',
+  }),
+  confirm_action: Object.freeze({ zh: '确认修改', en: 'Confirm the change' }),
+  confirm_cancel: Object.freeze({ zh: '取消', en: 'Cancel' }),
+  result_disabled: Object.freeze({ zh: '已关闭「允许人工补充行」。', en: 'Manual supplementary rows are now turned off.' }),
+  result_allowed: Object.freeze({ zh: '已允许人工补充行。', en: 'Manual supplementary rows are now allowed.' }),
+  result_unchanged: Object.freeze({ zh: '开关本来就是这个状态,没有改动。', en: 'The switch was already in that state; nothing changed.' }),
+  result_mismatch: Object.freeze({
+    zh: '输入的项目号和这个项目对不上,没有修改。',
+    en: 'The typed project number does not match this project, so nothing was changed.',
+    zhNext: '请照页面上显示的项目号原样再输入一次(字母大小写也要一致)。',
+    enNext: 'Type the project number exactly as shown (letter case included) and try again.',
+  }),
+  result_not_permitted: Object.freeze({
+    zh: '只有备料主管理员(或平台管理员)可以修改这个开关。',
+    en: 'Only a stock-prep administrator (or a platform administrator) can change this switch.',
+  }),
+  last_pull_none: Object.freeze({
+    zh: '最近的拉取没有读到人工补充行,也没有需要处理的异常行。',
+    en: 'The latest pulls read no manual supplementary row and no anomalous row to handle.',
+  }),
+  last_pull_unavailable: Object.freeze({
+    zh: '最近一次拉取的人工补充行提醒暂时读不到。',
+    en: 'The latest pull’s manual-row reminder cannot be read right now.',
+    zhNext: '稍后再看;一直这样请联系平台管理员。',
+    enNext: 'Look again later; if it keeps happening, ask the platform admin.',
+  }),
+  reminder_explain: Object.freeze({
+    zh: '同一物料:图号相同;人工行没填图号时,名称、规格、材料都相同。系统不会自动合并,请核对后自己决定保留哪一行。',
+    en: 'The same material: the same drawing number; or, where the manual row has none, the same name, specification and material. The system never merges them — check and decide yourself which row to keep.',
+  }),
+  unbound_explain: Object.freeze({
+    zh: '这些行的唯一键以 manual: 开头,却不是这张表的人工补充行,拉取不再维护它们。',
+    en: 'These rows have a unique key starting with manual: but are not manual supplementary rows of this sheet, so pulls no longer maintain them.',
+  }),
+  unbound_guidance: Object.freeze({
+    zh: '处理办法:有建行人的,可以直接删除;没有建行人的,要在补锁之前把唯一键改掉;补锁之后,只能由负责人批准后做数据库处理。',
+    en: 'What to do: rows with a creator can simply be deleted; rows without one need their unique key changed before the lock is completed; once the lock is complete, only a database operation approved by the person in charge remains.',
+  }),
+  view_rows: Object.freeze({ zh: '查看这些行', en: 'See these rows' }),
+  /** For a reader below the PULL tier (B4 fix round 1, OQ4): who sees the reminder here, and who changes the switch. */
+  admin_only: Object.freeze({
+    zh: '人工补充行的拉取提醒和「允许人工补充行」开关的状态,拉取人员和备料主管理员在这里能看到;只有备料主管理员(或平台管理员)可以修改这个开关。',
+    en: 'Pull operators and stock-prep administrators see the manual-row pull reminder and the state of the “Allow manual supplementary rows” switch here; only a stock-prep administrator (or a platform administrator) can change the switch.',
+  }),
+  /** For a reader who sees the section but does not hold the SET (B4 fix round 1, OQ6; R-11: the reason in words). */
+  set_admin_only: Object.freeze({
+    zh: '只有备料主管理员(或平台管理员)可以修改这个开关;需要调整请联系备料主管理员。',
+    en: 'Only a stock-prep administrator (or a platform administrator) can change this switch; to change it, contact a stock-prep administrator.',
+  }),
+  /**
+   * An ADOPTED older sandbox sheet (B4 fix round 1): the host never offers manual rows on it, so the switch would change
+   * nothing and is not offered; every manual:-prefixed row a pull meets there is an unbound row.
+   */
+  not_supported: Object.freeze({
+    zh: '这张表是早先接管过来的旧备料表,系统在它上面不提供人工补充行,所以这里没有「允许人工补充行」开关。',
+    en: 'This is an older stock-prep sheet that was taken over; manual supplementary rows are not offered on it, so there is no “Allow manual supplementary rows” switch here.',
+    zhNext: '如果这个项目需要人工补充行,请联系负责人决定是否改用新的项目备料表。',
+    enNext: 'If this project needs manual supplementary rows, ask the owner whether to move it to a new project sheet.',
+  }),
+  read_failed: Object.freeze({
+    zh: '人工补充行的设置暂时读不到。',
+    en: 'The manual supplementary rows settings cannot be read right now.',
+  }),
+})
+
+export function stockPrepManualRowsPlain(id: string): StockPrepPlainEntry {
+  return lookup(STOCK_PREP_MANUAL_ROWS_PLAIN, id) ?? { zh: id, en: id }
+}
+
+/** 「月-日 时:分」 in the reader's local time; null when the stamp is not a time. */
+function manualRowsClockText(iso: string | null): string | null {
+  if (!iso) return null
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return null
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
+}
+
+/** The reminder's first line: when the last pull ran and how many manual rows it read. Counts only. */
+export function stockPrepManualRowsCountText(lastPull: { at: string | null; mode: 'dry_run' | 'apply' | null; rowCount: number | null }): StockPrepPlainText {
+  const clock = manualRowsClockText(lastPull.at)
+  const count = lastPull.rowCount ?? 0
+  const kindZh = lastPull.mode === 'apply' ? '写入' : '试算'
+  const kindEn = lastPull.mode === 'apply' ? 'write' : 'preview'
+  return {
+    zh: clock ? `最近一次拉取(${kindZh},${clock})时,这张表有 ${count} 行人工补充行。` : `最近一次拉取时,这张表有 ${count} 行人工补充行。`,
+    en: clock ? `At the latest pull (${kindEn}, ${clock}) this sheet had ${count} manual supplementary row(s).` : `At the latest pull this sheet had ${count} manual supplementary row(s).`,
+  }
+}
+
+/** 「其中 N 行和 PLM 本次新增的行是同一物料」 — the OQ4 reminder's count. */
+export function stockPrepManualRowsMatchedText(count: number): StockPrepPlainText {
+  return {
+    zh: `其中 ${count} 行和 PLM 这次新增的行是同一物料。`,
+    en: `${count} of them match a row PLM newly added in that pull.`,
+  }
+}
+
+/** 「另有 N 行以 manual: 开头但不是本表的人工补充行」 — the unbound prefix rows' count (ADR §2.4). */
+export function stockPrepManualRowsUnboundText(count: number): StockPrepPlainText {
+  return {
+    zh: `另有 ${count} 行的唯一键以 manual: 开头,但不是这张表的人工补充行。`,
+    en: `${count} more row(s) have a unique key starting with manual: but are not manual supplementary rows of this sheet.`,
+  }
 }
 
 /**
@@ -3962,8 +5115,8 @@ export const STOCK_PREP_AUDIT_ACTOR_UNKNOWN_ACTOR: StockPrepPlainText = Object.f
  * branch rather than inside any one of them.
  */
 export const STOCK_PREP_AUDIT_CAVEAT_SCOPE: StockPrepPlainText = Object.freeze({
-  zh: '这份记录只涵盖四类动作:确认、对账、导出、通知下一步。试算和写入不在这份记录里 —— 它们有自己的运行记录。所以「这里没有记录」不等于「没有人动过这个项目」。',
-  en: 'This trail covers only four kinds of action: confirm, reconcile, export, and handoff. Trial runs and writes are NOT in it — they have their own run records. So "nothing here" does not mean "nobody touched this project".',
+  zh: '按项目号查关联的审计记录。确认、对账、导出、通知下一步和项目删除可以按动作筛选。查不到审计时，仍可能有过操作。试算和拉取写入请查运行记录。',
+  en: 'Look up audit entries by project number. You can filter by confirmation, reconciliation, export, handoff, and project deletion. A project may have activity even when this search returns no audit entries. For trial runs and pull writes, check the run records.',
 })
 export const STOCK_PREP_AUDIT_CAVEAT_LIMIT: StockPrepPlainText = Object.freeze({
   zh: '只看了最近 100 条(最多 500,没有翻页)。项目多的时候,更早的动作会落在范围之外。',
@@ -4074,3 +5227,165 @@ export const STOCK_PREP_OPS_TARGET_READINESS_UNREADABLE: StockPrepPlainText = Ob
   zh: '表就绪度这一半没读到',
   en: 'the table-readiness half could not be read',
 })
+
+// ---------------------------------------------------------------------------
+// 批次标识 BI-7 — THE PULL-BATCH SETTINGS PANEL of 数据来源与体检 (design §5.5 / §7.1 / §10.3 / §11; rulings C2 / C6 /
+// C10; register R-65)
+// ---------------------------------------------------------------------------
+//
+// Every sentence StockPreparationPullBatchSettingsPanel.vue says, keyed by front-end ids (nothing server-side emits
+// them). The rule-help sentences (按物料 / 按位置, with C10's history caveat for 按位置) are NOT here: they come from the
+// server's answer (`help`, the pure module's PULL_BATCH_SETTINGS_HELP), so the two can never disagree. VALUES-FREE:
+// a version number and a time are put in by the builders below; nothing else is interpolated.
+
+export const STOCK_PREP_PULL_BATCH_SETTINGS_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  title: Object.freeze({ zh: '批次标识设置', en: 'Pull-batch settings' }),
+  intro: Object.freeze({
+    zh: '这里决定新建或安装批次列的项目表怎样标「首次批次」和「本次拉取」。默认值就是 10-27 方案。只有备料主管理员能改,每次修改都记审计。',
+    en: 'This decides how project sheets that are created, or get their batch columns installed, label 首次批次 (first batch) and 本次拉取 (this pull). The defaults are the 10-27 design. Only the stock-prep admin can change them, and every change is audited.',
+  }),
+  source_built_in: Object.freeze({ zh: '当前:系统默认(10-27 方案)', en: 'Current: the system default (the 10-27 design)' }),
+  default_mark: Object.freeze({ zh: '(默认)', en: ' (default)' }),
+  rule_disclaimer: Object.freeze({
+    zh: '首次批次不表示这一行已经备过料。',
+    en: 'A first batch does not mean the row has already been prepared.',
+  }),
+  help_labelFormat: Object.freeze({
+    zh: '本表一有批次标签,格式就锁定;已写的标签不会改写。',
+    en: 'Once a sheet carries a batch label its format is locked; labels already written are never rewritten.',
+  }),
+  help_landing: Object.freeze({
+    zh: '安装批次列时执行一次,执行后锁定:系统不会撤回默认视图。',
+    en: 'Applied once when the batch columns are installed, then locked: the system never reverts the default view.',
+  }),
+  help_placement: Object.freeze({
+    zh: '列位置在两列建好后锁定,系统不会再挪列。若放最左会让某些视图失去冻结列,安装时仍须逐表明确选择位置;这里的默认值不能代替那次选择。',
+    en: 'The position is locked once the two columns exist; the system never moves them again. If placing them first would cost some views their frozen columns, the install still asks for an explicit choice per sheet; this default never stands in for that choice.',
+  }),
+  save: Object.freeze({ zh: '保存默认值', en: 'Save the defaults' }),
+  save_scope: Object.freeze({
+    zh: '改默认值只影响之后新建或安装的项目表;已经记下设置的表不变。',
+    en: 'Changing the defaults affects only project sheets created or installed afterwards; sheets that already recorded their settings keep them.',
+  }),
+  version_conflict: Object.freeze({ zh: '设置刚被别人改过,请刷新后再改。', en: 'The settings were just changed by someone else; reload, then change them again.' }),
+  read_refused: Object.freeze({
+    zh: '批次设置暂时读不出来,请稍后再试或联系管理员。',
+    en: 'The batch settings cannot be read right now; try again later or ask an administrator.',
+  }),
+  fixed_title: Object.freeze({ zh: '不可配置', en: 'Not configurable' }),
+  fixed_pullBatchMeaning: Object.freeze({
+    zh: '本次拉取 = 建立这一行的那次拉取(不是最近一次拉取)',
+    en: '本次拉取 (this pull) = the pull that created the row (not the latest pull)',
+  }),
+  fixed_formalExport: Object.freeze({ zh: '正式导出不含这两列', en: 'The formal export never carries these two columns' }),
+  fixed_trashedRowsAreEvidence: Object.freeze({ zh: '回收站里的行不算「出现过」', en: 'Rows in the recycle bin never count as having appeared' }),
+  fixed_firstPullBatchColumn: Object.freeze({ zh: '首次批次列总是显示', en: 'The 首次批次 column is always shown' }),
+  sheets_title: Object.freeze({ zh: '各项目表采用的值', en: 'The values each project sheet uses' }),
+  sheets_empty: Object.freeze({ zh: '还没有登记的项目表。', en: 'No project sheet is registered yet.' }),
+  col_projectNo: Object.freeze({ zh: '项目号', en: 'Project' }),
+  col_rule: Object.freeze({ zh: '首次判定', en: 'First-batch rule' }),
+  col_format: Object.freeze({ zh: '格式', en: 'Format' }),
+  col_locale: Object.freeze({ zh: '语言', en: 'Language' }),
+  col_placement: Object.freeze({ zh: '列位置', en: 'Position' }),
+  col_landing: Object.freeze({ zh: '默认视图', en: 'Default view' }),
+  col_state: Object.freeze({ zh: '状态', en: 'State' }),
+  locale_zh: Object.freeze({ zh: '中文', en: '中文' }),
+  locale_en: Object.freeze({ zh: 'English', en: 'English' }),
+  not_captured: Object.freeze({ zh: '安装时采用', en: 'Taken at install' }),
+  not_captured_hint: Object.freeze({
+    zh: '这张表还没有记下设置,安装批次列或新建时会采用当时的默认值',
+    en: 'This sheet has not recorded its settings yet; it takes the defaults of the moment its batch columns are installed or it is created',
+  }),
+  unlocked: Object.freeze({ zh: '未锁定:本表还没有批次,可改', en: 'Not locked: this sheet has no batch yet, so it can change' }),
+  locked: Object.freeze({
+    zh: '已锁定:本表已有批次标签,改了会让一张表混用两种含义',
+    en: 'Locked: this sheet already carries batch labels; changing would mix two meanings in one sheet',
+  }),
+  not_applied: Object.freeze({ zh: '尚未应用(安装时按默认值)', en: 'Not applied yet (the install uses the default)' }),
+  applied: Object.freeze({ zh: '已应用,已锁定', en: 'Applied, locked' }),
+  archived: Object.freeze({ zh: '已归档', en: 'Archived' }),
+  sheet_edit: Object.freeze({ zh: '修改本表设置', en: 'Change this sheet' }),
+  sheet_save: Object.freeze({ zh: '保存本表设置', en: 'Save this sheet' }),
+  cancel: Object.freeze({ zh: '取消', en: 'Cancel' }),
+  sheet_mismatch: Object.freeze({ zh: '输入的项目号不一致,什么都没有发送。', en: 'The project number does not match; nothing was sent.' }),
+  sheet_not_captured: Object.freeze({
+    zh: '这张表还没有记下设置;请改默认值,安装时会采用。',
+    en: 'This sheet has not recorded its settings yet; change the default instead, and the install takes it.',
+  }),
+  sheet_saved: Object.freeze({ zh: '本表设置已保存。', en: 'This sheet\'s settings were saved.' }),
+  unchanged: Object.freeze({ zh: '没有变化,什么都没有改动。', en: 'Nothing changed; nothing was written.' }),
+  not_permitted: Object.freeze({ zh: '只有备料主管理员能改批次设置。', en: 'Only the stock-prep admin can change the batch settings.' }),
+  footer: Object.freeze({ zh: '改默认值只影响之后新建或安装的项目表', en: 'Changing the defaults affects only project sheets created or installed afterwards' }),
+})
+
+export function stockPrepPullBatchSettingsPlain(id: string): StockPrepPlainEntry {
+  return lookup(STOCK_PREP_PULL_BATCH_SETTINGS_PLAIN, id) ?? { zh: id, en: id }
+}
+
+/** The four settings' labels (the server's closed keys). */
+export const STOCK_PREP_PULL_BATCH_SETTING_KEY_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
+  firstPullBatchRule: Object.freeze({ zh: '首次批次判定', en: 'How the first batch is decided' }),
+  labelFormat: Object.freeze({ zh: '批次格式', en: 'Batch label format' }),
+  landing: Object.freeze({ zh: '打开表时的默认视图', en: 'The default view when the sheet opens' }),
+  placement: Object.freeze({ zh: '两列位置', en: 'Position of the two columns' }),
+})
+
+/** Each closed value's words (and, for the format, an example label). */
+export const STOCK_PREP_PULL_BATCH_SETTING_VALUE_PLAIN: Record<string, Record<string, StockPrepPlainText>> = Object.freeze({
+  firstPullBatchRule: Object.freeze({
+    material: Object.freeze({ zh: '按物料', en: 'By material' }),
+    predecessor_suffix: Object.freeze({ zh: '按位置', en: 'By position' }),
+  }),
+  labelFormat: Object.freeze({
+    // The example is the literal label the ledger formats (full-width brackets, as formatPullBatchLabel writes them).
+    ordinal_date: Object.freeze({ zh: '第N批(日期),例如「第2批（2026-11-07）」', en: '第N批 with the date, e.g. 「第2批（2026-11-07）」' }),
+    ordinal: Object.freeze({ zh: '第N批,例如「第2批」', en: '第N批 only, e.g. 「第2批」' }),
+  }),
+  landing: Object.freeze({
+    promote_prep_fill: Object.freeze({ zh: '改成备料填写视图', en: 'Switch to the prep-fill view' }),
+    keep_current: Object.freeze({ zh: '保持现场现在的默认视图', en: 'Keep the default view the site uses now' }),
+  }),
+  placement: Object.freeze({
+    left: Object.freeze({ zh: '最左', en: 'First (left)' }),
+    right: Object.freeze({ zh: '最右', en: 'Last (right)' }),
+  }),
+})
+
+export function stockPrepPullBatchSettingValuePlain(key: string, value: string | null | undefined): StockPrepPlainText {
+  const byKey = lookup(STOCK_PREP_PULL_BATCH_SETTING_VALUE_PLAIN, key)
+  return (byKey ? lookup(byKey, value) : null) ?? { zh: String(value ?? '—'), en: String(value ?? '—') }
+}
+
+/** 「当前:本租户设置(第 N 版)」. */
+export function stockPrepPullBatchTenantSourceText(version: number): StockPrepPlainText {
+  return { zh: `当前:本租户设置(第 ${version} 版)`, en: `Current: this tenant's settings (version ${version})` }
+}
+
+/** 「已保存(第 N 版)」. */
+export function stockPrepPullBatchSavedText(version: number): StockPrepPlainText {
+  return { zh: `已保存(第 ${version} 版)`, en: `Saved (version ${version})` }
+}
+
+/** 「请输入项目号 {projectNo} 以确认」 — the project number is the one the row shows (admin-visible). */
+export function stockPrepPullBatchConfirmPrompt(projectNo: string): StockPrepPlainText {
+  return { zh: `请输入项目号 ${projectNo} 以确认`, en: `Type the project number ${projectNo} to confirm` }
+}
+
+/** 「锁定于 {time}」 in the reader's local time (年-月-日 时:分); null when the stamp is not a time. */
+export function stockPrepPullBatchLockedAtText(iso: string | null): StockPrepPlainText | null {
+  if (!iso) return null
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return null
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const at = `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
+  return { zh: `锁定于 ${at}`, en: `Locked at ${at}` }
+}
+
+/** 「这张表刚有了批次标签,{keys in words} 已锁定,不能再改。」 */
+export function stockPrepPullBatchLockedKeysText(keys: readonly string[]): StockPrepPlainText {
+  const words = keys.map((key) => lookup(STOCK_PREP_PULL_BATCH_SETTING_KEY_PLAIN, key) ?? { zh: key, en: key })
+  return {
+    zh: `这张表刚有了批次标签,${words.map((word) => `「${word.zh}」`).join('、')} 已锁定,不能再改。`,
+    en: `This sheet has just received batch labels; ${words.map((word) => word.en).join(', ')} ${words.length === 1 ? 'is' : 'are'} locked and can no longer change.`,
+  }
+}

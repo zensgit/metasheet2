@@ -11,9 +11,7 @@
  * id and org (404) → the caller's member row (no row ⇒ 404, before any ability) → the ability,
  * `canListAction` or, for a removal, `canRemoveListMember` (404) → request body and path user id
  * (422) → member rows → pure transition (the §4.6 org lookup feeds `applyAddMember`, and follows
- * `applyTransferOwner` when the transfer changes something) → write and event. Reads use `plainDb`
- * and the same order without the lock. ASSUMPTION(task-m4): [own-09] every row-level failure is the
- * same 404.
+ * `applyTransferOwner` when the transfer changes something) → write and event.
  */
 import {
   applyAddMember,
@@ -50,9 +48,10 @@ import { buildTaskInListCondition } from '../tasks/task-access'
 import { TASK_DEFAULT_GROUP_NAME } from '../tasks/task-groups'
 import { TASK_PAGE_SORT_KEY, type TaskPageParams } from '../tasks/task-pagination'
 import { isPrintableId, isValidMemberId } from './task-create'
+import { subtaskProgressSql } from './task-visible-subtasks'
 import { newTaskEventId, newTaskGroupId, newTaskListEventId, newTaskListId } from './task-ids-runtime'
 import { enqueueTaskListEventNotifications } from './task-notification-producer'
-import { assertActiveOrgMembers, findActiveOrgMembers } from './task-org-members'
+import { assertActiveOrgMembers, findActiveOrgMembers, listPersonNameSql } from './task-org-members'
 import {
   fail,
   loadAssignees,
@@ -61,7 +60,10 @@ import {
   loadTaskListIds,
   parseTaskPage,
   plainDb,
+  TASK_LIST_ROW_COLUMNS,
   withOrgStructure,
+  withTaskReadSnapshot,
+  type TaskListPageOperation,
   type Db,
   type Row,
 } from './task-records'
@@ -81,6 +83,7 @@ export interface TaskListEventJson {
   id: string
   listId: string
   actorId: string
+  actorName: string | null
   eventType: string
   payload: unknown
   occurredAt: string
@@ -98,6 +101,10 @@ function listColumns(actorPlaceholder: string): string {
 
 function isoOf(value: unknown): string {
   return (value instanceof Date ? value : new Date(String(value))).toISOString()
+}
+
+function displayNameOf(value: unknown): string | null {
+  return typeof value === 'string' ? value.trim() || null : null
 }
 
 function isoOrNullOf(value: unknown): string | null {
@@ -367,40 +374,58 @@ export async function setTaskListArchived(input: {
   })
 }
 
+export interface TaskListPageInput {
+  orgId: string
+  actorId: string
+  listId: string
+  query: { limit?: unknown; offset?: unknown }
+}
+
+/** Return one consistent page, including its total. */
+export async function readListPage<T>(
+  operation: TaskListPageOperation,
+  input: TaskListPageInput,
+  read: (db: Db, page: TaskPageParams) => Promise<T>,
+): Promise<T> {
+  if (!isPrintableId(input.listId)) fail(404, 'NOT_FOUND')
+  return withTaskReadSnapshot(operation, async (db) => {
+    const list = await loadMemberList(db, input)
+    assertListAction(list, input.actorId, 'view')
+    return read(db, parseTaskPage(input.query))
+  })
+}
+
 /**
  * `GET /api/task-lists/:id/events`. RULED(2026-10-07): [R19] members read the list's events,
  * paged. ASSUMPTION(task-m4): [own-33] the list is resolved (404) before the page is parsed (422),
  * the order M3 uses for a task's comments.
  */
-export async function listTaskListEvents(input: {
-  orgId: string
-  actorId: string
-  listId: string
-  query: { limit?: unknown; offset?: unknown }
-}): Promise<{ items: TaskListEventJson[]; total: number }> {
-  const list = await loadMemberList(plainDb, input)
-  assertListAction(list, input.actorId, 'view')
-  const page = parseTaskPage({ limit: input.query.limit, offset: input.query.offset })
-  const rows = await plainDb.query(
-    `SELECT id, list_id, actor_id, event_type, payload, occurred_at FROM task_list_events
-     WHERE list_id = $1 ORDER BY ${TASK_LIST_EVENT_PAGE_SORT_KEY} LIMIT $2 OFFSET $3`,
-    [input.listId, page.limit, page.offset],
-  )
-  const counted = await plainDb.query(
-    `SELECT count(*)::text AS n FROM task_list_events WHERE list_id = $1`,
-    [input.listId],
-  )
-  return {
-    items: rows.rows.map((row) => ({
-      id: String(row.id),
-      listId: String(row.list_id),
-      actorId: String(row.actor_id),
-      eventType: String(row.event_type),
-      payload: row.payload ?? {},
-      occurredAt: isoOf(row.occurred_at),
-    })),
-    total: Number(counted.rows[0]?.n ?? 0),
-  }
+export async function listTaskListEvents(input: TaskListPageInput): Promise<{ items: TaskListEventJson[]; total: number }> {
+  return readListPage('task-list.events', input, async (db, page) => {
+    const rows = await db.query(
+      `SELECT id, list_id, actor_id, event_type, payload, occurred_at,
+              ${listPersonNameSql('task_list_events.actor_id')} AS actor_name
+       FROM task_list_events
+       WHERE list_id = $1 ORDER BY ${TASK_LIST_EVENT_PAGE_SORT_KEY} LIMIT $2 OFFSET $3`,
+      [input.listId, page.limit, page.offset, input.orgId],
+    )
+    const counted = await db.query(
+      `SELECT count(*)::text AS n FROM task_list_events WHERE list_id = $1`,
+      [input.listId],
+    )
+    return {
+      items: rows.rows.map((row) => ({
+        id: String(row.id),
+        listId: String(row.list_id),
+        actorId: String(row.actor_id),
+        actorName: displayNameOf(row.actor_name),
+        eventType: String(row.event_type),
+        payload: row.payload ?? {},
+        occurredAt: isoOf(row.occurred_at),
+      })),
+      total: Number(counted.rows[0]?.n ?? 0),
+    }
+  })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -419,6 +444,7 @@ export interface TaskListMembersJson {
 }
 
 export interface TaskListMemberItemJson extends TaskListMemberJson {
+  displayName: string | null
   createdAt: string
 }
 
@@ -476,32 +502,28 @@ async function writeListEvents(db: Db, listId: string, events: TaskListEvent[]):
  * the list is resolved for a member first (404), then the page is parsed (422); no org claim is 404
  * at the route. [own-40] `user_id` in byte order.
  */
-export async function listTaskListMembers(input: {
-  orgId: string
-  actorId: string
-  listId: string
-  query: { limit?: unknown; offset?: unknown }
-}): Promise<{ items: TaskListMemberItemJson[]; total: number }> {
-  const list = await loadMemberList(plainDb, input)
-  assertListAction(list, input.actorId, 'view')
-  const page = parseTaskPage({ limit: input.query.limit, offset: input.query.offset })
-  const rows = await plainDb.query(
-    `SELECT user_id, role, created_at FROM task_list_members
-     WHERE list_id = $1 ORDER BY ${TASK_LIST_MEMBER_PAGE_SORT_KEY} LIMIT $2 OFFSET $3`,
-    [input.listId, page.limit, page.offset],
-  )
-  const counted = await plainDb.query(
-    `SELECT count(*)::text AS n FROM task_list_members WHERE list_id = $1`,
-    [input.listId],
-  )
-  return {
-    items: rows.rows.map((row) => ({
-      userId: String(row.user_id),
-      role: String(row.role) as TaskListMemberRole,
-      createdAt: isoOf(row.created_at),
-    })),
-    total: Number(counted.rows[0]?.n ?? 0),
-  }
+export async function listTaskListMembers(input: TaskListPageInput): Promise<{ items: TaskListMemberItemJson[]; total: number }> {
+  return readListPage('task-list.members', input, async (db, page) => {
+    const rows = await db.query(
+      `SELECT user_id, role, created_at, ${listPersonNameSql('task_list_members.user_id')} AS display_name
+       FROM task_list_members
+       WHERE list_id = $1 ORDER BY ${TASK_LIST_MEMBER_PAGE_SORT_KEY} LIMIT $2 OFFSET $3`,
+      [input.listId, page.limit, page.offset, input.orgId],
+    )
+    const counted = await db.query(
+      `SELECT count(*)::text AS n FROM task_list_members WHERE list_id = $1`,
+      [input.listId],
+    )
+    return {
+      items: rows.rows.map((row) => ({
+        userId: String(row.user_id),
+        displayName: displayNameOf(row.display_name),
+        role: String(row.role) as TaskListMemberRole,
+        createdAt: isoOf(row.created_at),
+      })),
+      total: Number(counted.rows[0]?.n ?? 0),
+    }
+  })
 }
 
 /**
@@ -696,24 +718,17 @@ async function writeTaskItemEvent(
  * first (404), then the page is parsed (422); no org claim is 404 at the route. The order is the
  * task page order (`TASK_PAGE_SORT_KEY`); `total` is the unpaged count under the same condition.
  */
-export async function listTaskListItems(input: {
-  orgId: string
-  actorId: string
-  listId: string
-  query: { limit?: unknown; offset?: unknown }
-}): Promise<{ items: Row[]; total: number }> {
-  const list = await loadMemberList(plainDb, input)
-  assertListAction(list, input.actorId, 'view')
-  const page = parseTaskPage({ limit: input.query.limit, offset: input.query.offset })
-  const cond = buildTaskInListCondition({ listIdParam: input.listId, orgParam: input.orgId })
-  const n = cond.params.length + 1
-  const rows = await plainDb.query(
-    `SELECT id, title, status, completion_mode, created_by, due_at FROM tasks WHERE ${cond.sql}
-     ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $${n} OFFSET $${n + 1}`,
-    [...cond.params, page.limit, page.offset],
-  )
-  const counted = await plainDb.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
-  return { items: rows.rows, total: Number(counted.rows[0]?.n ?? 0) }
+export async function listTaskListItems(input: TaskListPageInput): Promise<{ items: Row[]; total: number }> {
+  return readListPage('task-list.items', input, async (db, page) => {
+    const cond = buildTaskInListCondition({ listIdParam: input.listId, orgParam: input.orgId })
+    const rows = await db.query(
+      `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$3')} FROM tasks WHERE ${cond.sql}
+       ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $4 OFFSET $5`,
+      [...cond.params, input.actorId, page.limit, page.offset],
+    )
+    const counted = await db.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
+    return { items: rows.rows, total: Number(counted.rows[0]?.n ?? 0) }
+  })
 }
 
 /**

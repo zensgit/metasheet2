@@ -197,6 +197,7 @@ import {
   validateState,
 } from '../../src/auth/dingtalk-oauth'
 import { query, transaction } from '../../src/db/pg'
+import { strictLoginUninstalledRows } from '../utils/strict-login-uninstalled-fixture'
 import {
   exchangeCodeForUserAccessToken,
   fetchDingTalkCurrentUser,
@@ -213,7 +214,11 @@ describe('DingTalk OAuth state store', () => {
       redirectUri: 'https://example.com/login/dingtalk/callback', corpId: null,
     })
     vi.mocked(query).mockReset()
-    vi.mocked(transaction).mockReset()
+    vi.mocked(transaction).mockReset().mockImplementation(async (work) => work({
+      query: vi.fn(async (statement: string) => ({
+        rows: strictLoginUninstalledRows(statement) ?? [], rowCount: 0, command: 'SELECT', oid: 0, fields: [],
+      })) as typeof query,
+    }))
     vi.mocked(exchangeCodeForUserAccessToken).mockReset()
     vi.mocked(fetchDingTalkCurrentUser).mockReset()
     await __resetDingTalkOAuthStateStoreForTests()
@@ -243,6 +248,13 @@ describe('DingTalk OAuth state store', () => {
       valid: false,
       error: 'Invalid or unknown state parameter',
     })
+  })
+
+  it.each([true, false])('retains the selected application revision in one-time state (Redis: %s)', async shared => {
+    if (shared) vi.stubEnv('REDIS_URL', 'redis://localhost:6379')
+    const state = await generateState({ webLoginRevision: 'selected-revision' })
+    expect(await validateState(state)).toMatchObject({ valid: true, webLoginRevision: 'selected-revision' })
+    expect((await validateState(state)).valid).toBe(false)
   })
 
   it('round-trips an activate intent once with both target and administrator bound', async () => {
@@ -434,9 +446,9 @@ describe('DingTalk OAuth state store', () => {
     })
     vi.mocked(query).mockResolvedValueOnce({ rows: [] } as any)
 
-    await expect(exchangeCodeForUser('auth-code')).rejects.toThrow(
-      'DingTalk account manager@example.com is not linked to a local user',
-    )
+    const refusal = await exchangeCodeForUser('auth-code').catch((caught: unknown) => caught)
+    expect(refusal).toMatchObject({ code: 'unlinked_local_user', message: 'DingTalk account is not linked to a local user' })
+    expect(String((refusal as Error).message)).not.toContain('manager@example.com')
 
     expect(vi.mocked(query)).toHaveBeenCalledTimes(1)
   })
@@ -491,6 +503,8 @@ describe('DingTalk OAuth state store', () => {
       const aliasOwners = new Map<string, string>()
       const clientQuery = vi.fn(async (sql: string, params: unknown[] = []) => {
         const statement = String(sql)
+        const uninstalled = strictLoginUninstalledRows(statement)
+        if (uninstalled !== undefined) return { rows: uninstalled }
         if (/INSERT INTO user_login_aliases/i.test(statement)) {
           aliasOwners.set(String(params[2] ?? ''), String(params[0] ?? ''))
           return { rows: [] }

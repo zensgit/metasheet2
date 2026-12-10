@@ -297,6 +297,9 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   // on those surfaces in apps/web/tests/StockPreparationProjectTarget.spec.ts (PT-ALIGN).
   'stock-prep-project-target-status',
   'stock-prep-project-target-create',
+  // Both shared recreation controls appear on the pull panel after a deleted-number response.
+  'stock-prep-shared-recreation-status',
+  'stock-prep-shared-recreate',
   'stock-prep-project-target-list',
   // S4 (R-38): archive / restore live on 项目备料页's sheet-state line, PULL tier, rendered only on the
   // state the server says the action fits. Their alignment, both directions, per actor, is asserted
@@ -309,6 +312,19 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   // apps/web/tests/StockPreparationProjectArchive.spec.ts (PB-ALIGN).
   'stock-prep-project-pilot-status',
   'stock-prep-project-pilot-enable',
+  // 人工补充行 B4 (R-68): the switch-state line and the typed-confirmation switch button live on the project sync
+  // panel (StockPreparationProjectTargetManualRows.vue), ADMIN tier, rendered only once the server's read answered for
+  // a registered sheet. Their alignment, both directions, per actor, is asserted there in
+  // apps/web/tests/StockPreparationProjectTargetManualRows.spec.ts (MR-ALIGN).
+  'stock-prep-project-manual-rows-status',
+  'stock-prep-project-manual-rows-set',
+  // 批次标识 BI-7 (R-65): the pull-batch settings panel's status root, its 「保存默认值」 and the per-sheet edit live on
+  // 数据来源与体检 (StockPreparationPullBatchSettingsPanel.vue), ADMIN tier, rendered only once the server's settings read
+  // answered 200 (404 while a switch is off, ruling C6). Their alignment, both directions, per actor, is asserted there in
+  // apps/web/tests/StockPreparationPullBatchSettingsPanel.spec.ts (PBS-ALIGN).
+  'stock-prep-pull-batch-settings-status',
+  'stock-prep-pull-batch-settings-set',
+  'stock-prep-project-pull-batch-settings-set',
   // S3 (R-37): the project-level fields form and its 「保存」 live on 项目备料页's sheet-state line, the
   // 「刷新项目总览」 button on 今天要处理's project-sheets line — OPERATE, each rendered only once the
   // server answered with the switch on. Their alignment, both directions, per actor, is asserted on
@@ -337,6 +353,20 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   'stock-prep-refresh-confirm',
   'stock-prep-refresh-continuation',
   'stock-prep-refresh-end',
+  // 备料分批拉取第一期 step 5 PR-9 (R-77 ⑩): the change-plan read, the change-plan confirm and the review complete live
+  // on the 「变更计划」 / 「变更复核」 sections of 「拉取待确认」 (StockPreparationRefreshChangePlan.vue) — never on this
+  // view. Their alignment, both directions, per actor, through the real shell, is asserted where they live:
+  // apps/web/tests/StockPreparationRefreshChangePlan.spec.ts (CP-ALIGN).
+  'stock-prep-refresh-change-plan',
+  'stock-prep-refresh-change-plan-confirm',
+  'stock-prep-refresh-change-review-complete',
+  // 备料分批拉取第一期 step 6a-3 (S6-3, R-91): the executions read, the verify-and-close and the admin's runbook close live on
+  // the recovery card of 「拉取待确认」 (StockPreparationRefreshRecoveryCard.vue), rendered only while the project is
+  // 失败待恢复 — never on this view. Their alignment, both directions, per actor, through the real shell, is asserted where
+  // they live: apps/web/tests/StockPreparationRefreshRecovery.spec.ts (RC-ALIGN).
+  'stock-prep-refresh-executions',
+  'stock-prep-refresh-recover',
+  'stock-prep-refresh-close-unverified',
 ])
 
   /** The control testids actually present in the DOM, restricted to the manifest's control set. */
@@ -951,7 +981,8 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     expect(board).not.toContain('hasPermission')
     // The board label promises no single-row send; only the preview's server-switch-gated entry does.
     expect(board).not.toContain('单行确认')
-    expect(preview).toContain('v-if="ownerSendEnabled && !ownerSendOpen"')
-    expect(preview).toContain('@send-enabled-change="ownerSendEnabled = $event"')
+    // 四步配置 (T-13): the entry shows only on an owner-authorized status reply that reports the send switch ON.
+    expect(preview).toContain(`v-if="state?.status === 'initialized' && (state.sendEnabled || ownerSendOpen)"`)
+    expect(preview).toContain('v-if="!ownerSendOpen" type="button" data-testid="sp-yida-owner-open"')
   })
 })

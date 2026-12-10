@@ -12,7 +12,7 @@
     </template>
 
     <div class="meta-rule-editor__body" ref="editorBodyRef">
-        <div v-if="error" class="meta-rule-editor__error" role="alert">{{ error }}</div>
+        <div v-if="error || saveError" class="meta-rule-editor__error" role="alert" data-field="saveError">{{ error || saveError }}</div>
 
         <!-- Name -->
         <label class="meta-rule-editor__label">{{ automationLabel('editor.name', isZh) }}</label>
@@ -66,6 +66,9 @@
             <el-option value="webhook.received" data-value="webhook.received" :label="automationTriggerTypeLabel('webhook.received', isZh)" />
             <el-option value="approval.completed" data-value="approval.completed" :label="automationTriggerTypeLabel('approval.completed', isZh)" />
             <el-option value="approval.task_created" data-value="approval.task_created" :label="automationTriggerTypeLabel('approval.task_created', isZh)" />
+            <!-- R-69 1c: offered for a NEW rule only while the server's INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED is on
+                 (session feature integrationAutomationRunEvent); a loaded rule of this type always stays listed. -->
+            <el-option v-if="integrationRunFinishedSelectable" value="integration.run_finished" data-value="integration.run_finished" :label="automationTriggerTypeLabel('integration.run_finished', isZh)" />
           </el-select>
 
           <!-- field.value_changed config -->
@@ -210,6 +213,40 @@
               {{ approvalTaskCreatedBlockReason }}
             </div>
           </template>
+
+          <!-- R-69 1c integration.run_finished (dry run only; R-69 OPEN): one values-free summary per job. -->
+          <template v-if="draft.triggerType === 'integration.run_finished'">
+            <label class="meta-rule-editor__label">{{ isZh ? '作业种类' : 'Job kind' }}</label>
+            <el-select v-model="runFinishedJobKind" class="meta-rule-editor__select" data-field="runFinishedJobKind">
+              <el-option value="stock_prep_pull" data-value="stock_prep_pull" :label="isZh ? '备料拉取（逐项目）' : 'Stock-prep pull (per project)'" />
+              <el-option value="pipeline" data-value="pipeline" :label="isZh ? '管道' : 'Pipeline'" />
+            </el-select>
+            <template v-if="runFinishedJobKind === 'pipeline'">
+              <label class="meta-rule-editor__label">{{ isZh ? '管道 ID' : 'Pipeline id' }}</label>
+              <el-input v-model="runFinishedJobId" type="text" :placeholder="isZh ? '管道 ID' : 'Pipeline id'" data-field="runFinishedPipelineId" />
+            </template>
+            <template v-else>
+              <label class="meta-rule-editor__label">{{ isZh ? '动作 ID（可选，留空 = 本租户全部备料拉取）' : 'Action id (optional; empty = every stock-prep pull of the tenant)' }}</label>
+              <el-input v-model="runFinishedJobId" type="text" :placeholder="isZh ? '动作 ID' : 'Action id'" data-field="runFinishedActionId" />
+            </template>
+            <label class="meta-rule-editor__label">{{ isZh ? '告警状态' : 'Alert on statuses' }}</label>
+            <el-checkbox-group v-model="runFinishedStatuses" data-field="runFinishedStatuses">
+              <el-checkbox v-for="status in INTEGRATION_RUN_FINISHED_STATUS_OPTIONS" :key="status" :value="status" :data-status="status">
+                {{ runIntegrationJobOutcomeLabel(status, isZh) }}
+              </el-checkbox>
+            </el-checkbox-group>
+            <div class="meta-rule-editor__hint" data-field="runFinishedHint">
+              {{ isZh
+                ? '每个作业（备料拉取的每个项目、每次管道运行）在最终尝试之后恰好产生一条摘要，只含状态、原因、可应用标记、计数（含新增 / 更新 / 跳过 / 停用 / 待人工确认）、耗时与错误类别，不含任何行值、租户或连接信息。默认告警：失败、部分完成、跳过、结果未知、未开始；「待人工处理」默认不告警，需要时请勾选。无记录上下文：动作仅支持通知类，不支持触发条件。'
+                : 'Exactly one summary per job (each project of a stock-prep pull, each pipeline run), after the final attempt: status, reason, the can-apply flag, counts (add / update / skip / inactive / manual confirm included), duration and error class only — never a row value, a tenant or connection details. Default alerts: failed, partial, skipped, outcome unknown, not started; "held for a person" stays quiet unless you tick it. Record-less: notification-family actions only, no conditions.' }}
+            </div>
+            <el-button size="small" data-action="applyRunFinishedAlertTemplate" :disabled="!canApplyRunFinishedAlertTemplate" @click="applyRunFinishedAlertTemplate">
+              {{ isZh ? '使用告警模板（钉钉群消息）' : 'Use the alert template (DingTalk group message)' }}
+            </el-button>
+            <div v-if="integrationRunFinishedBlockReason" class="meta-rule-editor__hint meta-rule-editor__hint--danger" data-field="integrationRunFinishedBlockReason">
+              {{ integrationRunFinishedBlockReason }}
+            </div>
+          </template>
         </section>
 
         <!-- 2. Conditions -->
@@ -325,9 +362,49 @@
 
         <!-- 3. Actions -->
         <section class="meta-rule-editor__section">
-          <div class="meta-rule-editor__section-title">{{ automationLabel('editor.actions', isZh) }} <span class="meta-rule-editor__hint">{{ automationLabel('editor.actionStepHint', isZh) }}</span></div>
+          <div class="meta-rule-editor__section-title">
+            {{ automationLabel('editor.actions', isZh) }} <span class="meta-rule-editor__hint">{{ automationLabel('editor.actionStepHint', isZh) }}</span>
+            <!-- Integration assistant 1b (R-99 ③): Form / Flow layout over the SAME draft. Flow mode only
+                 reorders / removes / adds through moveAction / removeAction / addAction below; every config
+                 edit, the trigger and the conditions stay in Form mode; Save is the one buildPayload path. -->
+            <span class="meta-rule-editor__mode-toggle">
+              <button
+                v-for="mode in EDITOR_MODES"
+                :key="mode"
+                type="button"
+                class="meta-rule-editor__mode-btn"
+                :class="{ 'meta-rule-editor__mode-btn--active': editorMode === mode }"
+                :data-editor-mode="mode"
+                :aria-pressed="editorMode === mode"
+                @click="editorMode = mode"
+              >{{ automationLabel(mode === 'form' ? 'editor.modeForm' : 'editor.modeFlow', isZh) }}</button>
+            </span>
+          </div>
+          <MetaAutomationFlowEditPanel
+            v-if="editorMode === 'flow'"
+            :trigger="flowTrigger"
+            :has-rule-conditions="draft.conditions.conditions.length > 0"
+            :steps="flowSteps"
+            :add-blocked-reason="flowAddBlockedReason"
+            @move="moveAction"
+            @remove="removeAction"
+            @add="addAction"
+            @configure="configureFlowStep"
+            @edit-trigger="editFlowTrigger"
+          />
+          <!-- Integration assistant 1c (R-99 ③): node library + read-only go-live gates. Every entry and lock reason
+               comes from the Form logic below (selectableActionTypes / actionTypeOptionDisabled / addAction's
+               refusals); picking one goes through addAction() + onDraftActionTypeChange, as the Form select does. -->
+          <MetaAutomationFlowLibraryPanel
+            v-if="editorMode === 'flow'"
+            :groups="flowLibraryGroups"
+            :coming-soon="flowLibraryComingSoonEntries"
+            :gates="flowGates"
+            @pick="addActionFromLibrary"
+          />
           <div
             v-for="(action, idx) in draft.actions"
+            v-show="editorMode === 'form'"
             :key="action.draftId"
             class="meta-rule-editor__action-row"
             :data-action-index="idx"
@@ -340,7 +417,7 @@
                   :key="type"
                   :value="type"
                   :data-value="type"
-                  :disabled="isUnsupportedSelectableActionType(type) || isDeletedTriggerBlockedActionType(type)"
+                  :disabled="actionTypeOptionDisabled(type)"
                   :label="automationActionTypeLabel(type, isZh)"
                 />
               </el-select>
@@ -503,7 +580,16 @@
             <!-- send_webhook config -->
             <div v-if="action.type === 'send_webhook'" class="meta-rule-editor__action-config">
               <label class="meta-rule-editor__label">{{ automationLabel('actionConfig.url', isZh) }}</label>
-              <el-input v-model="action.config.url" type="url" placeholder="https://..." />
+              <el-input v-model="action.config.url" type="url" placeholder="https://..." data-field="webhookTargetUrl" />
+              <!-- Since R81 the server refuses any non-public / non-https target. The help line is fixed; the
+                   warning mirrors the server's URL-only check (webhookTargetHint.ts) and never blocks save. -->
+              <div class="meta-rule-editor__hint" data-field="webhookTargetHelp">{{ webhookTargetHelpText(isZh) }}</div>
+              <div
+                v-if="webhookTargetHint(action.config.url, isZh)"
+                class="meta-rule-editor__hint meta-rule-editor__hint--warning"
+                role="status"
+                data-field="webhookTargetWarning"
+              >{{ webhookTargetHint(action.config.url, isZh) }}</div>
               <label class="meta-rule-editor__label">{{ automationLabel('actionConfig.method', isZh) }}</label>
               <el-select v-model="action.config.method" class="meta-rule-editor__select">
                 <el-option value="POST" data-value="POST" label="POST" />
@@ -1389,6 +1475,71 @@
               </div>
             </div>
 
+            <!-- R-69 1b-iii run_integration_job config: DRY RUN ONLY. Job kind is the closed set (pipeline shown,
+                 not selectable yet), the apply mode is a fixed display (no other mode is authorable), the timeout
+                 is in whole minutes (≤ 55, default 30). Save blocks mirror the checks of the server gate a client
+                 can decide (the pure validators, byte parity pinned in core-backend, and the switch as the session
+                 feature reports it); the project-sheet registry and the creator's tenant stay the server's answer.
+                 R-69 I6d: EXACTLY ONE project per rule — the project this sheet is registered to (the server's
+                 rule-sheet guard, register R-90). A loaded rule that lists several is shown whole and blocks save.
+                 R-69 I6d fix round 2 (F2): the job is its rule's ONLY action — no action is added beside it, and a
+                 loaded rule that has others is shown whole and blocks save until they are removed. -->
+            <div v-if="action.type === 'run_integration_job'" class="meta-rule-editor__action-config" data-action-config="run_integration_job">
+              <div class="meta-rule-editor__hint meta-rule-editor__hint--warning" data-field="rij-dry-run-hint">
+                {{ isZh
+                  ? '仅预演：按计划对本表登记的项目做备料拉取的预演，不写入任何业务数据；需定时（Cron）触发器并声明时区。'
+                  : 'Dry run only: runs the stock-prep pull as a dry run for the project this sheet is registered to, on schedule, and writes no business data. Needs a scheduled (cron) trigger with a timezone.' }}
+              </div>
+              <div class="meta-rule-editor__hint" data-field="rij-sole-action-hint">
+                {{ isZh
+                  ? '此动作必须是规则里唯一的动作：带有它的规则不能再添加其他动作。'
+                  : 'This action is the only action of its rule: a rule that has it takes no other action.' }}
+              </div>
+              <label class="meta-rule-editor__label">{{ isZh ? '任务种类' : 'Job kind' }}</label>
+              <el-select v-model="(action.config.rijKind as string)" class="meta-rule-editor__select" data-field="rijKind">
+                <el-option
+                  v-for="kind in RUN_INTEGRATION_JOB_KINDS"
+                  :key="kind"
+                  :value="kind"
+                  :data-value="kind"
+                  :disabled="kind !== RUN_INTEGRATION_JOB_AUTHORABLE_KIND"
+                  :label="kind === RUN_INTEGRATION_JOB_AUTHORABLE_KIND
+                    ? (isZh ? '备料拉取（stock_prep_pull）' : 'Stock-prep pull (stock_prep_pull)')
+                    : (isZh ? '管道（pipeline，暂不可用）' : 'Pipeline (pipeline, not available yet)')"
+                />
+              </el-select>
+              <label class="meta-rule-editor__label" data-field="rij-project-label">
+                {{ isZh ? '项目号（恰一个：本表登记的项目）' : 'Project number (exactly one: the project this sheet is registered to)' }}
+              </label>
+              <el-input
+                v-model="(action.config.rijProjectNosText as string)"
+                type="textarea"
+                :rows="3"
+                class="meta-rule-editor__input"
+                data-field="rijProjectNosText"
+              />
+              <div class="meta-rule-editor__hint" data-field="rij-single-project-hint">
+                {{ isZh
+                  ? '一条规则只拉取一个项目：填写本表登记的那个项目号。其他项目请在各自的项目表上各建一条规则。'
+                  : 'One rule pulls one project: enter the project number this sheet is registered to. Every other project gets its own rule on its own project sheet.' }}
+              </div>
+              <label class="meta-rule-editor__label">{{ isZh ? '应用方式' : 'Apply mode' }}</label>
+              <div class="meta-rule-editor__hint" data-field="rijApplyMode" :data-value="RUN_INTEGRATION_JOB_AUTHORABLE_APPLY_MODE">
+                {{ isZh ? '仅预演（dry_run_only）' : 'Dry run only (dry_run_only)' }}
+              </div>
+              <label class="meta-rule-editor__label">
+                {{ isZh ? `超时（分钟，1–${RUN_INTEGRATION_JOB_TIMEOUT_MAX_MINUTES}）` : `Timeout (minutes, 1–${RUN_INTEGRATION_JOB_TIMEOUT_MAX_MINUTES})` }}
+              </label>
+              <el-input
+                v-model="(action.config.rijTimeoutMinutes as number | string)"
+                type="number"
+                :min="1"
+                :max="RUN_INTEGRATION_JOB_TIMEOUT_MAX_MINUTES"
+                class="meta-rule-editor__input"
+                data-field="rijTimeoutMinutes"
+              />
+            </div>
+
             <!-- lock_record config -->
             <div v-if="action.type === 'lock_record'" class="meta-rule-editor__action-config">
               <el-checkbox
@@ -1701,8 +1852,11 @@
               </el-collapse-item>
             </el-collapse>
           </div>
+          <!-- R-69 I6d fix round 2 (F2): no second action beside run_integration_job — it is its rule's only action
+               (the server refuses anything else; the job's own config block says so). -->
           <el-button
-            v-if="draft.actions.length < 3"
+            v-if="draft.actions.length < 3 && !draftCarriesRunIntegrationJob"
+            v-show="editorMode === 'form'"
             size="small"
             class="meta-rule-editor__btn"
             data-action="add-action"
@@ -1874,6 +2028,7 @@ import {
   AUTOMATION_RESULT_WRITEBACK_OUTCOMES,
   type AutomationResultWritebackOutcome,
 } from '../utils/meta-automation-labels'
+import { webhookTargetHelpText, webhookTargetHint } from '../utils/webhookTargetHint'
 import {
   analyzeCronForBusinessSwitch,
   automationBusinessTimezone,
@@ -1922,6 +2077,33 @@ import {
 import { automationTargetSheetOptions, type AutomationTargetSheetOption } from '../utils/automation-target-sheet-options'
 import { fieldTypeLabel } from '../utils/meta-core-labels'
 import {
+  RUN_INTEGRATION_JOB_ACTION_TYPE,
+  RUN_INTEGRATION_JOB_AUTHORABLE_APPLY_MODE,
+  RUN_INTEGRATION_JOB_AUTHORABLE_KIND,
+  RUN_INTEGRATION_JOB_KINDS,
+  RUN_INTEGRATION_JOB_TIMEOUT_MAX_MINUTES,
+  buildRunIntegrationJobConfig,
+  checkRunIntegrationJobConditions,
+  checkRunIntegrationJobConfig,
+  checkRunIntegrationJobRuleSheetProjects,
+  checkRunIntegrationJobSoleAction,
+  checkRunIntegrationJobTriggerCoupling,
+  defaultRunIntegrationJobDraft,
+  isRunIntegrationJobSelectable,
+  runIntegrationJobDraftFromConfig,
+  runIntegrationJobOutcomeLabel,
+} from '../runIntegrationJobAuthoring'
+// R-69 1c: the integration.run_finished trigger item and its alert template.
+import {
+  INTEGRATION_RUN_FINISHED_ALERT_TEMPLATE,
+  INTEGRATION_RUN_FINISHED_DEFAULT_STATUSES,
+  INTEGRATION_RUN_FINISHED_STATUS_OPTIONS,
+  INTEGRATION_RUN_FINISHED_TRIGGER_TYPE,
+  integrationRunFinishedRuleBlockReason,
+  isIntegrationRunFinishedTriggerSelectable,
+  normalizeIntegrationRunFinishedTriggerConfig,
+} from '../integrationRunFinishedAuthoring'
+import {
   PENDING_CONDITION_OPERATOR,
   coerceConditionValue,
   conditionFieldDisplayType,
@@ -1931,6 +2113,16 @@ import {
   isUnaryConditionOperator,
 } from '../utils/automation-condition-values'
 import ConditionValueInput from './ConditionValueInput.vue'
+import MetaAutomationFlowEditPanel from './MetaAutomationFlowEditPanel.vue'
+import MetaAutomationFlowLibraryPanel from './MetaAutomationFlowLibraryPanel.vue'
+import { flowStepCategory, flowTriggerCard, type FlowEditStep } from '../automationFlowView'
+import type { AutomationRuleTemplateSeed } from '../automationRecipes'
+import {
+  buildFlowGates,
+  buildFlowLibrary,
+  flowLibraryComingSoon,
+  flowLibraryLockReason,
+} from '../automationFlowLibrary'
 
 interface FieldPair {
   fieldId: string
@@ -2056,6 +2248,13 @@ const props = defineProps<{
   views?: MetaView[]
   /** 客户反馈 2026-10-21 (c): the host can open API & Webhooks > DingTalk Groups on request. */
   canOpenDingTalkGroupSettings?: boolean
+  /** The host's save failure (the drawer covers the host's own error line), already in readable copy. */
+  saveError?: string | null
+  /**
+   * Integration assistant 1d (R-99 ③): a template's starting draft for a NEW rule (ignored when `rule` is set).
+   * Loaded through draftFromRule — the same path a stored rule takes — so a template is never a second draft model.
+   */
+  seedRule?: AutomationRuleTemplateSeed | null
 }>()
 
 const emit = defineEmits<{
@@ -2073,6 +2272,93 @@ const editorBodyRef = ref<HTMLElement | null>(null)
 const featureFlags = useFeatureFlags()
 // FWB production authoring — surfaces APPROVAL_FWB_WRITEBACK_ENABLED (default OFF).
 const fwbWritebackEnabled = computed(() => featureFlags.hasFeature('approvalFwbWriteback'))
+// R-69 1b-iii: run_integration_job is offered for a NEW selection only while the server switch is on
+// (INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED, surfaced as the session feature integrationAutomationRunAction).
+const integrationRunActionEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRunAction'))
+// R-69 I6d fix round 2 (F2): run_integration_job is its rule's ONLY action (server: validateRunIntegrationJobSoleAction).
+// While the draft carries one, no action is added beside it; a LOADED rule that already has others is shown whole
+// and blocked at save (runIntegrationJobSaveBlockReasons) until they are removed.
+const draftCarriesRunIntegrationJob = computed(() => draft.value.actions.some((action) => action.type === RUN_INTEGRATION_JOB_ACTION_TYPE))
+// Integration assistant 1b (R-99 ③): which layout the actions section shows. Form is the default and the
+// only place config is edited; Flow is a second view of the same draft (see MetaAutomationFlowEditPanel).
+const EDITOR_MODES = ['form', 'flow'] as const
+const editorMode = ref<(typeof EDITOR_MODES)[number]>('form')
+// R-69 1c: integration.run_finished is offered for a NEW rule only while the server switch is on
+// (INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED, surfaced as the session feature integrationAutomationRunEvent).
+const integrationRunEventEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRunEvent'))
+const integrationRunFinishedSelectable = computed(() => (
+  isIntegrationRunFinishedTriggerSelectable(integrationRunEventEnabled.value, draft.value.triggerType)
+  || props.rule?.triggerType === INTEGRATION_RUN_FINISHED_TRIGGER_TYPE
+))
+function runFinishedJob(): Record<string, unknown> {
+  const job = draft.value.triggerConfig.job
+  if (job && typeof job === 'object' && !Array.isArray(job)) return job as Record<string, unknown>
+  const fresh: Record<string, unknown> = { kind: 'stock_prep_pull' }
+  draft.value.triggerConfig.job = fresh
+  return fresh
+}
+const runFinishedJobKind = computed<string>({
+  get: () => {
+    const job = draft.value.triggerConfig.job as Record<string, unknown> | undefined
+    return typeof job?.kind === 'string' ? job.kind : 'stock_prep_pull'
+  },
+  set: (kind) => {
+    const job = runFinishedJob()
+    const id = typeof job.pipelineId === 'string' ? job.pipelineId : typeof job.actionId === 'string' ? job.actionId : ''
+    draft.value.triggerConfig.job = kind === 'pipeline' ? { kind, pipelineId: id } : { kind, ...(id ? { actionId: id } : {}) }
+  },
+})
+const runFinishedJobId = computed<string>({
+  get: () => {
+    const job = draft.value.triggerConfig.job as Record<string, unknown> | undefined
+    if (!job) return ''
+    const id = job.kind === 'pipeline' ? job.pipelineId : job.actionId
+    return typeof id === 'string' ? id : ''
+  },
+  set: (value) => {
+    const job = runFinishedJob()
+    if (job.kind === 'pipeline') draft.value.triggerConfig.job = { kind: 'pipeline', pipelineId: value }
+    else draft.value.triggerConfig.job = { kind: 'stock_prep_pull', ...(value.trim() ? { actionId: value } : {}) }
+  },
+})
+const runFinishedStatuses = computed<string[]>({
+  get: () => {
+    const raw = draft.value.triggerConfig.statuses
+    return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === 'string') : [...INTEGRATION_RUN_FINISHED_DEFAULT_STATUSES]
+  },
+  set: (value) => {
+    draft.value.triggerConfig.statuses = [...value]
+  },
+})
+// The client mirror of the server save gate (closed config, no conditions, notification-family actions only).
+const integrationRunFinishedBlockReason = computed<string>(() => integrationRunFinishedRuleBlockReason({
+  triggerType: draft.value.triggerType,
+  triggerConfig: draft.value.triggerType === INTEGRATION_RUN_FINISHED_TRIGGER_TYPE
+    ? normalizeIntegrationRunFinishedTriggerConfig({ ...draft.value.triggerConfig, job: draft.value.triggerConfig.job ?? { kind: 'stock_prep_pull' } })
+    : draft.value.triggerConfig,
+  conditionsCount: draft.value.conditions.conditions.length,
+  actionTypes: draft.value.actions.map((action) => action.type),
+  isZh: isZh.value,
+  actionLabel: (type) => automationActionTypeLabel(type, isZh.value),
+}))
+const canApplyRunFinishedAlertTemplate = computed(() => (
+  draft.value.actions.some((action) => action.type === INTEGRATION_RUN_FINISHED_ALERT_TEMPLATE.actionType)
+  || draft.value.actions.length < 3
+))
+// ADR §4.3 alert template: fills the first DingTalk group message (or adds one) with run.* title / body templates.
+// The destination group is still the author's choice (bound per sheet + creator on the server).
+function applyRunFinishedAlertTemplate(): void {
+  let target = draft.value.actions.find((action) => action.type === INTEGRATION_RUN_FINISHED_ALERT_TEMPLATE.actionType)
+  if (!target) {
+    if (draft.value.actions.length >= 3) return
+    const blank = draft.value.actions.length === 1 && draft.value.actions[0].type === 'update_record' && !draft.value.actions[0].persisted
+    target = createDraftAction(INTEGRATION_RUN_FINISHED_ALERT_TEMPLATE.actionType as AutomationActionType)
+    if (blank) draft.value.actions.splice(0, 1, target)
+    else draft.value.actions.push(target)
+  }
+  target.config.titleTemplate = INTEGRATION_RUN_FINISHED_ALERT_TEMPLATE.titleTemplate
+  target.config.bodyTemplate = INTEGRATION_RUN_FINISHED_ALERT_TEMPLATE.bodyTemplate
+}
 const fwbTemplateFields = ref<Array<{ id: string; label: string }>>([])
 const fwbRecordLinkFields = ref<FwbRecordLinkOption[]>([])
 type FwbTargetField = ReturnType<typeof sheetFieldsToFwbTargets>[number]
@@ -2362,7 +2648,12 @@ function isUnsupportedSelectableActionType(type: AutomationActionType): boolean 
   return UNSUPPORTED_SELECTABLE_ACTION_TYPES.includes(type)
 }
 
-function selectableActionTypes(currentType: AutomationActionType): AutomationActionType[] {
+// 1c: `actionCount` defaults to the draft's own count (the Form rows); the node library asks for the row
+// addAction() would append, counted with that row — the same list that row's select would then show.
+function selectableActionTypes(
+  currentType: AutomationActionType,
+  actionCount: number = draft.value.actions.length,
+): AutomationActionType[] {
   const types: AutomationActionType[] = [...SUPPORTED_SELECTABLE_ACTION_TYPES]
   // FWB: newly selectable only when flag ON + approval.completed; a loaded FWB action always remains
   // in the option list so it is never silently dropped from the UI.
@@ -2374,10 +2665,21 @@ function selectableActionTypes(currentType: AutomationActionType): AutomationAct
   )) {
     if (!types.includes(FWB_ACTION_TYPE)) types.push(FWB_ACTION_TYPE)
   }
+  // R-69 1b-iii: run_integration_job — new only with the switch ON and a schedule.cron trigger; a loaded one
+  // always stays listed (never silently dropped). Top-level only: not in any branch-authorable list.
+  // R-69 I6d fix round 2 (F2): and only on a rule with ONE action row — the job is its rule's only action.
+  if (isRunIntegrationJobSelectable(integrationRunActionEnabled.value, draft.value.triggerType, currentType, actionCount)) {
+    if (!types.includes(RUN_INTEGRATION_JOB_ACTION_TYPE)) types.push(RUN_INTEGRATION_JOB_ACTION_TYPE)
+  }
   if (isUnsupportedSelectableActionType(currentType) && !types.includes(currentType)) {
     types.push(currentType)
   }
   return types
+}
+
+/** The Form type select's :disabled for one option — shared with the Flow node library (1c). */
+function actionTypeOptionDisabled(type: AutomationActionType): boolean {
+  return isUnsupportedSelectableActionType(type) || isDeletedTriggerBlockedActionType(type)
 }
 
 function fwbActionReadOnly(action: DraftAction): boolean {
@@ -3282,6 +3584,10 @@ function draftConfigFromAction(type: AutomationActionType, config: Record<string
     // (FwbDraftActionConfig is a closed interface without a string index signature).
     return { ...draftConfigFromFwbAction(config, { persisted: true }) }
   }
+  if (type === RUN_INTEGRATION_JOB_ACTION_TYPE) {
+    // R-69 1b-iii: UI keys only (rij*); the stamped `binding` is not carried — the server re-stamps it.
+    return { ...runIntegrationJobDraftFromConfig(config) }
+  }
   return { ...config }
 }
 
@@ -3331,6 +3637,12 @@ function draftFromRule(rule: AutomationRule): Draft {
   // T1-2: the read API returns the inbound-webhook secret as the '<redacted>' placeholder — never let
   // the placeholder reach the input (or round-trip into a save, which would corrupt the real secret).
   if (triggerConfig.secret === '<redacted>') triggerConfig.secret = ''
+  // schedule.interval: the stored field is intervalMs (what the scheduler arms); the input edits minutes.
+  // Show the stored period in minutes (it wins over any stale stored intervalMinutes); buildPayload sends
+  // minutes only and the backend converts them back to intervalMs.
+  if (rule.triggerType === 'schedule.interval' && typeof triggerConfig.intervalMs === 'number') {
+    triggerConfig.intervalMinutes = triggerConfig.intervalMs / 60000
+  }
   return {
     name: rule.name,
     triggerType: rule.triggerType,
@@ -3341,6 +3653,21 @@ function draftFromRule(rule: AutomationRule): Draft {
       : [draftActionFromStored(rule.actionType, rule.actionConfig)],
     executionMode: rule.executionMode ?? null,
   }
+}
+
+/**
+ * 1d: a template seed → a NEW rule's draft. Built by draftFromRule (no id, so every "saved rule" branch — legacy
+ * UTC, keep-stored-secret, test run — stays off), then each action is marked as authored-now rather than loaded:
+ * `persisted: false` (expanded, like a fresh row) and no raw-config snapshot, so the saved config is exactly what
+ * the Form builds for a row the author added and filled by hand.
+ */
+function draftFromTemplateSeed(seed: AutomationRuleTemplateSeed): Draft {
+  const seeded = draftFromRule({ ...seed, id: '', sheetId: props.sheetId, enabled: false })
+  for (const action of seeded.actions) {
+    action.persisted = false
+    action.originalConfig = null
+  }
+  return seeded
 }
 
 const draft = ref<Draft>(emptyDraft())
@@ -3614,7 +3941,8 @@ watch(
   () => props.visible,
   async (v) => {
     if (v) {
-      draft.value = props.rule ? draftFromRule(props.rule) : emptyDraft()
+      draft.value = props.rule ? draftFromRule(props.rule) : props.seedRule ? draftFromTemplateSeed(props.seedRule) : emptyDraft()
+      editorMode.value = 'form' // 1b: the layout is per open, never persisted
       cronPreset.value = cronPresetForDraft(draft.value)
       draftSnapshot.value = JSON.stringify(draft.value) // B1-07: dirty baseline per open
       resetDeleteRecordAcknowledgements()
@@ -4069,6 +4397,95 @@ function clearActionExpandOverride(draftId: string): void {
   actionManualExpandOverrides.value = next
 }
 
+// Integration assistant 1b (R-99 ③): the Flow layout's view of the draft. Read-only derivations — the step
+// summary is actionSummaries[idx] itself, so both layouts always say the same thing about a step.
+const flowTrigger = computed(() => {
+  const triggerConfig = { ...draft.value.triggerConfig }
+  // The draft edits schedule.interval in minutes (buildPayload sends minutes); describe what would be saved.
+  if (draft.value.triggerType === 'schedule.interval') {
+    const minutes = Number(triggerConfig.intervalMinutes)
+    triggerConfig.intervalMs = Number.isFinite(minutes) && minutes > 0 ? minutes * 60000 : 0
+  }
+  // schedule.cron: describe the expression and timezone the save path will write — the preset over `cron`
+  // (effectiveCronExpression, as buildPayload does) and the effective timezone (legacy UTC rules stay UTC).
+  if (draft.value.triggerType === 'schedule.cron') {
+    delete triggerConfig.expression
+    triggerConfig.cron = effectiveCronExpression.value
+    triggerConfig.timezone = scheduleTriggerTimezone.value
+  }
+  return flowTriggerCard({ triggerType: draft.value.triggerType, triggerConfig }, {
+    isZh: isZh.value,
+    fieldLabel: (id: string) => props.fields.find((field) => field.id === id)?.name ?? id,
+  })
+})
+
+const flowSteps = computed<FlowEditStep[]>(() =>
+  draft.value.actions.map((action, idx) => ({
+    id: action.draftId,
+    type: action.type,
+    label: automationActionTypeLabel(action.type, isZh.value),
+    summary: actionSummaries.value[idx] ?? '',
+    category: flowStepCategory(action.type),
+  })),
+)
+
+// Mirrors addAction()'s own refusals (and the Form layout hiding its add button) — never a third rule.
+const flowAddBlockedReason = computed(() => {
+  if (draftCarriesRunIntegrationJob.value) return automationLabel('editor.flowAddStepIntegrationOnly', isZh.value)
+  if (draft.value.actions.length >= 3) return automationLabel('editor.flowAddStepMaxReached', isZh.value)
+  return ''
+})
+
+// Integration assistant 1c (R-99 ③): the node library. The catalog is every top-level type a Form row can
+// ever offer; whether one is open right now is the Form's own answer for the row addAction() would append.
+const FLOW_LIBRARY_CATALOG: readonly AutomationActionType[] = [
+  ...SUPPORTED_SELECTABLE_ACTION_TYPES,
+  FWB_ACTION_TYPE,
+  RUN_INTEGRATION_JOB_ACTION_TYPE,
+]
+
+function flowLibraryLockReasonFor(type: AutomationActionType): string {
+  const nextCount = draft.value.actions.length + 1
+  return flowLibraryLockReason(type, {
+    addBlockedReason: flowAddBlockedReason.value,
+    offered: selectableActionTypes(NEW_ACTION_TYPE, nextCount),
+    optionDisabled: actionTypeOptionDisabled,
+    deletedTriggerBlocked: isDeletedTriggerBlockedActionType,
+    fwb: { flagOn: fwbWritebackEnabled.value, triggerType: draft.value.triggerType, outcomes: approvalCompletedOutcomes.value },
+    runIntegrationJob: { switchOn: integrationRunActionEnabled.value, triggerType: draft.value.triggerType, actionCount: nextCount },
+  }, isZh.value)
+}
+
+const flowLibraryGroups = computed(() => buildFlowLibrary({
+  catalog: FLOW_LIBRARY_CATALOG,
+  isZh: isZh.value,
+  lockReason: flowLibraryLockReasonFor,
+}))
+
+const flowLibraryComingSoonEntries = computed(() => flowLibraryComingSoon(isZh.value))
+
+// 1c: 上线门 — read-only; only the switches this editor already reads, plus the rule's loaded enabled state.
+const flowGates = computed(() => buildFlowGates({
+  actionTypes: draft.value.actions.map((action) => action.type),
+  triggerType: draft.value.triggerType,
+  features: {
+    runAction: integrationRunActionEnabled.value,
+    runEvent: integrationRunEventEnabled.value,
+    fwb: fwbWritebackEnabled.value,
+  },
+  ruleEnabled: props.rule ? props.rule.enabled === true : null,
+  isZh: isZh.value,
+}))
+
+/** 「配置」: back to Form with that action expanded and scrolled into view (the save-block-reason path). */
+function configureFlowStep(idx: number): void {
+  scrollToSaveBlockAnchor(`[data-action-index="${idx}"]`)
+}
+
+function editFlowTrigger(): void {
+  scrollToSaveBlockAnchor('[data-field="triggerType"]')
+}
+
 // G-B2-22: locates the first entry collectConditionEditorEntries would flag as incomplete, in the
 // same depth-first order areConditionsComplete's recursive `.every()` short-circuits on — so this
 // always names the same condition/group the boolean check would have failed on first.
@@ -4082,6 +4499,139 @@ const firstIncompleteConditionAnchor = computed<string | undefined>(() => {
   }
   return undefined
 })
+
+// R-69 1b-iii: the client mirror of the server's run_integration_job save gate (validateRunIntegrationJobConfig
+// + validateRunIntegrationJobTriggerCoupling, pinned byte-identical by the core-backend web-parity test), run on
+// exactly what buildPayload would send: the rebuilt config and the trigger timezone triggerTimezoneForSave
+// writes. A refusal becomes an inline save-block line instead of an opaque 400. The switch itself (403) is the
+// server's: the action is not offered for a new selection while it is off.
+// R-69 I6d: after the pure mirror, the count half of the server's rule-sheet guard (register R-90: EXACTLY ONE
+// project per rule, the sheet's registered one) — checkRunIntegrationJobRuleSheetProjects, same server order.
+// R-69 I6d fix round 2 (F2): before all of them, as on the server, the job must be the rule's ONLY action
+// (checkRunIntegrationJobSoleAction, the mirror of validateRunIntegrationJobSoleAction).
+const runIntegrationJobSaveBlockReasons = computed<SaveBlockReason[]>(() => {
+  const indexes = draft.value.actions
+    .map((action, idx) => (action.type === RUN_INTEGRATION_JOB_ACTION_TYPE ? idx : -1))
+    .filter((idx) => idx >= 0)
+  if (indexes.length === 0) return []
+  const reasons: SaveBlockReason[] = []
+  // R-69 I6d fix round 2 (F2), first as on the server: the job is its rule's ONLY action. The mirror is given what
+  // buildPayload sends — the action list, and its first action's type as the legacy pair. Reachable from a LOADED
+  // rule only (one stored before this rule, or written by hand): this editor adds nothing beside the job.
+  const sole = checkRunIntegrationJobSoleAction(
+    draft.value.actions[0]?.type ?? '',
+    draft.value.actions.map((action) => ({ type: action.type })),
+  )
+  if (sole) {
+    reasons.push({
+      key: 'runIntegrationJobSole',
+      message: isZh.value
+        ? '「运行集成任务」必须是规则里唯一的动作：请移除其他动作（其他动作请另建一条规则）。'
+        : 'Run integration job must be the only action of its rule: remove the other actions (give them a rule of their own).',
+      anchor: `[data-action-index="${indexes[0]}"] [data-action-config="run_integration_job"]`,
+    })
+  }
+  // Then the switch (its 403 RUN_ACTION_DISABLED). A loaded action stays listed
+  // while the switch is off, but the rule cannot be saved with it — say so instead of an opaque 403.
+  if (!integrationRunActionEnabled.value) {
+    reasons.push({
+      key: 'runIntegrationJobSwitch',
+      message: isZh.value
+        ? '此服务器未开启「运行集成任务」动作，带此动作的规则不能保存；请移除该动作或请管理员开启。'
+        : 'The run integration job action is switched off on this server, so a rule with it cannot be saved; remove the action or ask an administrator.',
+      anchor: `[data-action-index="${indexes[0]}"] [data-action-config="run_integration_job"]`,
+    })
+  }
+  for (const idx of indexes) {
+    const config = buildRunIntegrationJobConfig(draft.value.actions[idx].config)
+    const check = checkRunIntegrationJobConfig(config, `actions[${idx}].config`) ?? checkRunIntegrationJobRuleSheetProjects(config)
+    if (check) {
+      reasons.push({
+        key: `runIntegrationJob:${idx}`,
+        message: runIntegrationJobConfigBlockText(check.code, idx),
+        anchor: `[data-action-index="${idx}"] [data-action-config="run_integration_job"]`,
+      })
+    }
+  }
+  const triggerTimezone = triggerTimezoneForSave({
+    triggerType: draft.value.triggerType,
+    draftTimezone: draft.value.triggerConfig.timezone,
+    storedRule: props.rule ?? null,
+  })
+  const coupling = checkRunIntegrationJobTriggerCoupling(
+    draft.value.triggerType,
+    triggerTimezone ? { ...draft.value.triggerConfig, timezone: triggerTimezone } : { ...draft.value.triggerConfig, timezone: undefined },
+  )
+  if (coupling) {
+    reasons.push({
+      key: 'runIntegrationJobTrigger',
+      message: runIntegrationJobCouplingBlockText(coupling.code),
+      anchor: `[data-action-index="${indexes[0]}"] [data-action-config="run_integration_job"]`,
+    })
+  }
+  // R-69 1b-ii (owner-approved 2026-11-11): a job rule carries no conditions — its schedule trigger fires with an
+  // empty record, so a condition would skip every run (checkRunIntegrationJobConditions, the mirror of the server's
+  // validateRunIntegrationJobConditions), given what buildPayload sends: the group only when it has a node.
+  const conditionsCheck = checkRunIntegrationJobConditions(
+    draft.value.conditions.conditions.length > 0 ? { conjunction: draft.value.conditions.conjunction, conditions: draft.value.conditions.conditions } : null,
+  )
+  if (conditionsCheck) {
+    reasons.push({
+      key: 'runIntegrationJobConditions',
+      message: isZh.value
+        ? '带「运行集成任务」的规则不能设置触发条件（定时触发没有记录可判断，条件会让每次运行都被跳过）：请移除所有条件。'
+        : 'A rule with run integration job cannot have conditions (a schedule trigger has no record to test, so every run would be skipped): remove all conditions.',
+      anchor: `[data-action-index="${indexes[0]}"] [data-action-config="run_integration_job"]`,
+    })
+  }
+  return reasons
+})
+
+function runIntegrationJobConfigBlockText(code: string, idx: number): string {
+  const zh = isZh.value
+  const step = zh ? `动作 ${idx + 1}（运行集成任务）：` : `Action ${idx + 1} (run integration job): `
+  switch (code) {
+    case 'projects_empty':
+      return step + (zh ? '请填写项目号（恰一个：本表登记的项目）。' : 'enter the project number (exactly one: the project this sheet is registered to).')
+    // R-69 I6d: one rule, one project (the server's rule-sheet guard). The pure mirror's own cap answers
+    // `projects_too_many` first for a very long list; for the author it is the same thing to fix.
+    case 'projects_too_many':
+    case 'projects_not_single':
+      return step + (zh ? '只能填写一个项目号：本表登记的项目。' : 'list exactly one project number: the project this sheet is registered to.')
+    case 'project_shape':
+      return step + (zh ? '项目号只能是 1–128 个可见 ASCII 字符（不含空格，不含 ://）。' : 'a project number must be 1–128 visible ASCII characters (no spaces, no "://").')
+    case 'project_repeat':
+      return step + (zh ? '项目号不能重复。' : 'a project number is listed twice.')
+    case 'timeout_integer':
+    case 'timeout_min':
+    case 'timeout_max':
+      return step + (zh
+        ? `超时须为 1–${RUN_INTEGRATION_JOB_TIMEOUT_MAX_MINUTES} 分钟。`
+        : `the timeout must be 1–${RUN_INTEGRATION_JOB_TIMEOUT_MAX_MINUTES} minutes.`)
+    case 'pipeline_key':
+    case 'pipeline_dry_run':
+    case 'pipeline_not_deliverable':
+      return step + (zh ? '「管道」任务种类暂不可用，请选择「备料拉取」。' : 'the pipeline job kind is not available yet; choose stock-prep pull.')
+    case 'apply_mode':
+    case 'apply_when_ready':
+      return step + (zh ? '只支持「仅预演」。' : 'only dry run is supported.')
+    default:
+      return step + (zh ? '配置无效，请重新选择任务种类与项目。' : 'the configuration is invalid; choose the job kind and projects again.')
+  }
+}
+
+function runIntegrationJobCouplingBlockText(code: string): string {
+  const zh = isZh.value
+  if (code === 'trigger_not_cron') {
+    return zh ? '运行集成任务只能用于「定时（Cron）」触发器。' : 'Run integration job needs a scheduled (cron) trigger.'
+  }
+  if (code === 'timezone_invalid') {
+    return zh ? '定时触发器的时区无效。' : 'The schedule trigger timezone is not a valid timezone.'
+  }
+  return zh
+    ? '运行集成任务要求定时触发器声明时区：请先点「切换到业务时区」。'
+    : 'Run integration job needs the schedule trigger to declare a timezone: use "switch to business time" first.'
+}
 
 // G-B2-22: saveBlockReasons is the single source of truth for "why can't I save" — canSave is
 // derived from it below so the button's disabled state and the reasons shown to the author can
@@ -4116,7 +4666,9 @@ const saveBlockReasons = computed<SaveBlockReason[]>(() => {
     actions: saveBlockActionSnapshots.value,
     // #5742: client mirror of the backend select-option check on the approval-result writeback.
     startApprovalOutcomeValueBlocks: resultWritebackOutcomeBlocks.value,
-  })
+  }).concat(runIntegrationJobSaveBlockReasons.value).concat(integrationRunFinishedBlockReason.value
+    ? [{ key: 'integrationRunFinished', message: integrationRunFinishedBlockReason.value, anchor: '[data-field="integrationRunFinishedBlockReason"]' }]
+    : [])
 })
 
 const canSave = computed(() => saveBlockReasons.value.length === 0)
@@ -4132,6 +4684,12 @@ const canSave = computed(() => saveBlockReasons.value.length === 0)
 // isActionExpanded/setActionExpanded) and scroll on the next tick once it has re-rendered.
 function scrollToSaveBlockAnchor(anchor?: string): void {
   if (!anchor) return
+  // 1b: every anchor lives in the Form layout — leave Flow mode first, then scroll once it has rendered.
+  if (editorMode.value !== 'form') {
+    editorMode.value = 'form'
+    void nextTick().then(() => scrollToSaveBlockAnchor(anchor))
+    return
+  }
   const actionIndexMatch = anchor.match(/data-action-index="(\d+)"/)
   const action = actionIndexMatch ? draft.value.actions[Number(actionIndexMatch[1])] : undefined
   if (action && !isActionExpanded(action)) {
@@ -4169,9 +4727,31 @@ function removeConditionNode(path: ConditionPath) {
   parent.group.conditions.splice(parent.index, 1)
 }
 
+// The type addAction() gives a new row (the Form author then changes it through the row's type select).
+const NEW_ACTION_TYPE: AutomationActionType = 'update_record'
+
 function addAction() {
   if (draft.value.actions.length >= 3) return
-  draft.value.actions.push(createDraftAction('update_record'))
+  // R-69 I6d fix round 2 (F2): run_integration_job is its rule's only action — nothing is added beside it.
+  if (draftCarriesRunIntegrationJob.value) return
+  draft.value.actions.push(createDraftAction(NEW_ACTION_TYPE))
+}
+
+/**
+ * Integration assistant 1c: add a step of `type` from the Flow node library — exactly what a Form author does:
+ * 「添加动作」 (addAction) and then pick `type` in the new row's select (v-model sets the type, @change runs
+ * onDraftActionTypeChange; an el-select emits no change when the value is already selected). Locked entries
+ * (the same lock the library shows) add nothing.
+ */
+function addActionFromLibrary(type: AutomationActionType): void {
+  if (flowLibraryLockReasonFor(type) !== '') return
+  const before = draft.value.actions.length
+  addAction()
+  if (draft.value.actions.length !== before + 1) return
+  const action = draft.value.actions[before]
+  if (action.type === type) return
+  action.type = type
+  onDraftActionTypeChange(action)
 }
 
 function parseUserIdsText(value: unknown): string[] {
@@ -4998,6 +5578,8 @@ function defaultConfigForActionType(type: AutomationActionType): DraftActionConf
         // Bind the currently known active version if the trigger template already loaded.
         sourceTemplateVersionId: fwbActiveVersionId.value,
       }
+    case 'run_integration_job':
+      return { ...defaultRunIntegrationJobDraft() }
     default:
       return {}
   }
@@ -5469,6 +6051,9 @@ function buildPayload(): Partial<AutomationRule> {
   if (d.triggerType === 'schedule.cron' && cronPreset.value !== 'custom') {
     triggerConfig.cron = cronPreset.value
   }
+  // schedule.interval: the minutes input is the only period the editor edits — never send the stored
+  // intervalMs beside it (the backend converts intervalMinutes to intervalMs at save).
+  if (d.triggerType === 'schedule.interval') delete triggerConfig.intervalMs
   if (d.triggerType === 'schedule.date_field') {
     // Normalize the date-reminder config so an unset/garbage direction or offset can't persist a no-op rule.
     triggerConfig.direction = triggerConfig.direction === 'after' ? 'after' : 'before'
@@ -5483,6 +6068,12 @@ function buildPayload(): Partial<AutomationRule> {
       storedRule: props.rule ?? null,
     })
     if (timezone) triggerConfig.timezone = timezone
+  }
+  if (d.triggerType === INTEGRATION_RUN_FINISHED_TRIGGER_TYPE) {
+    // R-69 1c: the closed job + statuses only; the server stamps the binding (a client one is dropped anyway).
+    const normalized = normalizeIntegrationRunFinishedTriggerConfig({ ...triggerConfig, job: triggerConfig.job ?? { kind: 'stock_prep_pull' } })
+    for (const key of Object.keys(triggerConfig)) delete triggerConfig[key]
+    Object.assign(triggerConfig, normalized)
   }
   if (d.triggerType === 'approval.task_created') {
     // A-2a: trimmed templateId is the only config key.
@@ -5763,6 +6354,11 @@ function buildPayload(): Partial<AutomationRule> {
         config: built.config,
       }
     }
+    if (action.type === RUN_INTEGRATION_JOB_ACTION_TYPE) {
+      // R-69 1b-iii: rebuilt from the modelled keys only — { job: { kind, projectNos, applyMode: dry_run_only,
+      // actionId? }, timeoutMs }. No binding (server-stamped from the rule's creator), no retry (reserved).
+      return { type: action.type, config: buildRunIntegrationJobConfig(action.config) }
+    }
     // Passthrough types (send_webhook, lock_record, wait_for_callback, send_dingtalk_approval_card,
     // record_click): there is NO rebuild, so nothing can be dropped — `draftConfigFromAction` returns
     // `{ ...loadedConfig }` for them and the template edits the few modelled keys (url/method/locked) in
@@ -5801,6 +6397,12 @@ function buildPayload(): Partial<AutomationRule> {
   ) {
     delete payload.triggerConfig
     delete payload.trigger
+  }
+  // R-69 1b-ii (owner-approved 2026-11-11): a job rule cannot carry conditions, and the server judges the NEXT stored
+  // conditions (incoming ?? stored). An omitted key keeps the stored ones, so a job rule whose conditions the author
+  // removed sends an explicit `null` — the clearing the server allows. Other rules keep the omit-when-empty payload.
+  if (payload.conditions === undefined && actions.some((action) => action.type === RUN_INTEGRATION_JOB_ACTION_TYPE)) {
+    (payload as Record<string, unknown>).conditions = null
   }
   return payload
 }
@@ -5866,6 +6468,11 @@ async function onTestRun(): Promise<void> {
 }
 
 .meta-rule-editor__section-title { font-size: 14px; font-weight: 600; color: var(--ms-text-1); }
+/* 1b: Form / Flow segmented toggle in the actions header. */
+.meta-rule-editor__mode-toggle { float: right; display: inline-flex; border: 1px solid var(--ms-border); border-radius: 6px; overflow: hidden; }
+.meta-rule-editor__mode-btn { font: inherit; font-size: 12px; font-weight: 400; padding: 2px 10px; border: 0; background: transparent; color: var(--ms-text-2); cursor: pointer; }
+.meta-rule-editor__mode-btn + .meta-rule-editor__mode-btn { border-left: 1px solid var(--ms-border); }
+.meta-rule-editor__mode-btn--active { background: var(--ms-color-primary); color: var(--ms-bg-card); }
 .meta-rule-editor__hint { font-weight: 400; color: var(--ms-text-3); font-size: 12px; }
 
 .meta-rule-editor__access-summary {

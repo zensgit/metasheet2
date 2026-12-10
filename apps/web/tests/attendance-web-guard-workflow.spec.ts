@@ -447,4 +447,60 @@ describe('attendance web guard workflow contract', () => {
       expect(words).toContain(token)
     }
   })
+
+  // DingTalk callback guidance (2026-11-13): the callback page, its fixed-guidance module and its mounted spec sit
+  // next to the directory and login specs already registered here — in push.paths and in the PR classifier (two
+  // occurrences of each path) — and the spec is an exact word of the targeted command AND of the required lane.
+  it('keeps the DingTalk callback page, its guidance module and its spec in both lanes and both classifiers', () => {
+    for (const path of [
+      'apps/web/src/views/DingTalkAuthCallbackView.vue',
+      'apps/web/src/utils/dingtalkLoginErrors.ts',
+      'apps/web/tests/dingtalk-auth-callback.spec.ts',
+    ]) {
+      expect(workflow.split(path)).toHaveLength(3)
+    }
+    const doc = loadYaml(workflow) as { on: { push: { paths: string[] } } }
+    expect(doc.on.push.paths).toContain('apps/web/tests/dingtalk-auth-callback.spec.ts')
+    expect(targetedRunCommand(workflow).trim().split(/\s+/)).toContain('dingtalk-auth-callback')
+    const required = requiredLaneExecCommand(
+      readFileSync(resolve(process.cwd(), 'scripts/run-required-web-tests.sh'), 'utf8'),
+    ).split(/\s+/)
+    expect(required).toContain('dingtalk-auth-callback')
+    // The directory and login specs already registered here stay registered.
+    for (const token of ['directoryManagementView', 'LoginView']) {
+      expect(targetedRunCommand(workflow).trim().split(/\s+/)).toContain(token)
+    }
+  })
+
+  // Attendance sections in the top bar (2026-12-05): the page's own row of section buttons is gone; the sections
+  // are entries of the application top bar, defined once in src/views/attendance/attendanceShellSections.ts. Its
+  // pure-module spec is registered here like any attendance spec (push.paths and the PR classifier: two occurrences
+  // of the path; an exact word of the targeted command) and in the required lane. The shell-side spec runs in the
+  // required lane only (App.vue is outside this lane's path filter), so it is not expected among this lane's words.
+  // The page-side behaviour is carried by two specs this lane already ran and nothing pinned by name until now:
+  // `attendance-experience-entrypoints` (no section row, ?tab=import still openable and still denied without the
+  // admin capability) and `attendance-setup-templates` (the three seams of the unsaved-prefill leave guard, the
+  // route-update one included). The latter runs in THIS lane only, so a silent drop from the targeted command would
+  // leave that guard with no test in CI at all.
+  it('keeps the attendance-sections specs in the classifiers and in both lanes', () => {
+    const path = 'apps/web/tests/attendanceShellSections.spec.ts'
+    expect(workflow.split(path)).toHaveLength(3)
+    const doc = loadYaml(workflow) as { on: { push: { paths: string[] } } }
+    expect(doc.on.push.paths).toContain(path)
+    expect(doc.on.push.paths).toContain('apps/web/src/views/attendance/**')
+
+    const targeted = targetedRunCommand(workflow).trim().split(/\s+/)
+    for (const token of ['attendanceShellSections', 'attendance-experience-entrypoints', 'attendance-setup-templates']) {
+      expect(targeted).toContain(token)
+    }
+
+    const required = requiredLaneExecCommand(
+      readFileSync(resolve(process.cwd(), 'scripts/run-required-web-tests.sh'), 'utf8'),
+    ).split(/\s+/)
+    expect(required).toContain('attendanceShellSections.spec.ts')
+    expect(required).toContain('shell-attendance-nav.spec.ts')
+    // The spec that read the removed row is gone from the tree and named by neither lane.
+    expect(workflow).not.toContain('apps/web/tests/attendance-experience-zh-tabs.spec.ts')
+    expect([...targeted, ...required].filter(word => word.includes('attendance-experience-zh-tabs'))).toEqual([])
+  })
 })

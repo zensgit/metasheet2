@@ -4,6 +4,10 @@ import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
 import {
   SYN_PROJECT_A,
+  SYN_PROJECT_B,
+  SYN_TENANT_ID,
+  STOCK_PREP_HARNESS,
+  installStockPrepRoutes,
   openStockPrepHarness,
   primaryFilledButtonCount,
   type StockPrepRouteLog,
@@ -63,6 +67,124 @@ async function tokenRgb(page: Page, token: string): Promise<string> {
 // ---------------------------------------------------------------------------
 
 test.describe('设计稿 §6.2 —— P1 验收', () => {
+  test('a puller reopens a deleted shared project from the home search and confirms a fresh PLM preview', async ({ page }) => {
+    const projectNo = 'SYN-DELETED-0003'
+    const deletionId = 'cee2e7f0-3ace-4ef6-8e8d-72bc29430155'
+    const calls: string[] = []
+    let recreated = false
+    let previews = 0
+    await installStockPrepRoutes(page, 'ready')
+    await page.route(`**/projects/${projectNo}/shared-recreation*`, async route => {
+      const request = route.request()
+      calls.push(request.method())
+      if (request.method() === 'POST') {
+        expect(request.postDataJSON()).toEqual({ deletionId })
+        recreated = true
+      }
+      await route.fulfill({ json: { ok: true, data: {
+        tenantId: SYN_TENANT_ID, projectNo, status: recreated ? 'ready' : 'deleted', deletionId,
+      } } })
+    })
+    await page.route('**/table-actions/*/dry-run-jobs*', async route => {
+      if (route.request().method() === 'GET' && !previews) return route.fallback()
+      if (!recreated) {
+        calls.push('refused')
+        return route.fulfill({ status: 409, json: { ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_ABSENT' } } })
+      }
+      if (route.request().method() === 'POST') {
+        calls.push('preview')
+        previews++
+        return route.fulfill({ status: 202, json: { ok: true, data: { status: 'running' } } })
+      }
+      return route.fulfill({ json: { ok: true, data: { status: 'succeeded', result: {
+        status: 'ready', canApply: true, dryRunToken: `fresh-${previews}`, counts: { add: previews + 1, manual_confirm: 0 },
+      } } } })
+    })
+    await page.route('**/table-actions/*/apply*', async route => {
+      expect(route.request().postDataJSON()).toEqual({ parameters: { projectNo }, confirm: { dryRunToken: 'fresh-2' } })
+      calls.push('apply')
+      await route.fulfill({ json: { ok: true, data: { status: 'succeeded', apply: { counts: { created: 3 } } } } })
+    })
+    await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&tab=home`)
+    await page.getByTestId('stock-prep-project-board-input').fill(projectNo)
+    await page.getByTestId('stock-prep-project-board-open').click()
+    const pull = page.getByTestId('stock-prep-project-sync-run')
+    await pull.click()
+    const reopen = page.getByTestId('stock-prep-shared-recreate')
+    await expect(reopen).toBeVisible()
+    expect(calls).toEqual(['refused', 'GET'])
+    await reopen.click()
+    const preview = page.getByTestId('stock-prep-project-sync-target-prompt-preview')
+    await expect(preview).toContainText('2')
+    expect(calls).toEqual(['refused', 'GET', 'POST', 'preview'])
+    await page.getByTestId('stock-prep-project-sync-target-prompt-cancel').click()
+    await expect(page.getByTestId('stock-prep-project-recreated')).toBeVisible()
+    await pull.click()
+    await expect(preview).toContainText('3')
+    expect(calls).toEqual(['refused', 'GET', 'POST', 'preview', 'GET', 'preview'])
+    await page.getByTestId('stock-prep-project-sync-target-prompt-confirm').click()
+    await expect(page.getByTestId('stock-prep-project-sync-verdict')).toHaveAttribute('data-verdict', 'imported')
+    expect(calls.at(-1)).toBe('apply')
+  })
+
+  test('delivery cleanup removes the deleted project from a second browser after a fresh directory read', async ({ page, browser, baseURL }) => {
+    const peer = await browser.newPage({ baseURL })
+    let deleted = false
+    const code = 'A0B1C2D3'
+    const counts = { dedicatedSheets: 1, dedicatedRows: 2 }
+    const envelope = (data: unknown) => ({ ok: true, data })
+    const card = (p: Page, project: string) => p.locator(`[data-testid="stock-prep-operator-home-card"][data-project-no="${project}"]`)
+    try {
+      for (const p of [page, peer]) {
+        await installStockPrepRoutes(p, 'ready')
+        await p.route('**/api/integration/stock-preparation/operator/projects*', async route => {
+          const recent = new URL(route.request().url()).searchParams.get('recentProjectNos')?.split(',') ?? []
+          const projects = (deleted ? [SYN_PROJECT_B] : [SYN_PROJECT_A, SYN_PROJECT_B]).map(projectNo =>
+            ({ projectNo, projectName: projectNo, pendingDecisionCount: 0, pulledRowCount: 1 }))
+          await route.fulfill({ json: envelope({ tenantId: SYN_TENANT_ID, directoryReady: true, ledgerReady: true,
+            pullTargetReady: true, directoryMayBeIncomplete: false, projects, projectCount: projects.length, pendingProjectCount: 0,
+            ...(recent.length ? { deletedRecentProjectNos: deleted && recent.includes(SYN_PROJECT_A) ? [SYN_PROJECT_A] : [] } : {}),
+          }) })
+        })
+      }
+      await page.route('**/api/admin/access-capabilities', route => route.fulfill({ json: envelope({
+        isPlatformAdmin: true, canManageScope: false, delegableNamespaces: [],
+      }) }))
+      await page.route('**/project-delete/access', route => route.fulfill({ json: envelope({ mayDelete: true }) }))
+      await page.route('**/delete/preview', route => route.fulfill({ json: envelope({
+        tenantId: SYN_TENANT_ID, projectNo: SYN_PROJECT_A, counts, tables: [
+          { sheetId: 'synthetic-sheet', name: '合成项目备料表', kind: 'dedicated', rowCount: 2 },
+        ], verificationCode: code, challengeId: 'synthetic-challenge', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }) }))
+      await page.route('**/delete/confirm', async route => {
+        expect(route.request().postDataJSON()).toEqual({ challengeId: 'synthetic-challenge', code })
+        deleted = true
+        await route.fulfill({ json: envelope({ tenantId: SYN_TENANT_ID, projectNo: SYN_PROJECT_A, counts, auditId: 'synthetic-audit' }) })
+      })
+      await peer.goto(`${STOCK_PREP_HARNESS}?actor=operator&scenario=ready&tab=project-board&projectNo=${SYN_PROJECT_A}`)
+      const saved = () => peer.evaluate(project => Object.keys(localStorage).some(key =>
+        key.startsWith('metasheet.stockPrep.operatorHomeMemory.v2:') && (localStorage.getItem(key) ?? '').includes(project)), SYN_PROJECT_A)
+      await expect.poll(saved).toBe(true)
+      await page.goto(`${STOCK_PREP_HARNESS}?actor=platform&scenario=ready&tab=project-board&projectNo=${SYN_PROJECT_A}`)
+      await expect(page.getByTestId('stock-prep-tabs')).toBeVisible()
+      await page.evaluate(() => { localStorage.setItem('auth_token', 'synthetic-browser-session'); window.dispatchEvent(new Event('focus')) })
+      await page.getByTestId('stock-prep-project-delete-open').click()
+      await expect(page.getByTestId('stock-prep-project-delete-code')).toHaveText(code)
+      await expect(page.getByTestId('stock-prep-project-delete-confirm')).toBeDisabled()
+      await page.getByTestId('stock-prep-project-delete-code-input').fill(code)
+      await page.getByTestId('stock-prep-project-delete-confirm').click()
+      await expect(page.getByTestId('stock-prep-project-delete-success')).toBeVisible()
+      expect(deleted).toBe(true)
+      expect(await saved()).toBe(true)
+      await peer.goto(`${STOCK_PREP_HARNESS}?actor=operator&scenario=ready&tab=home`)
+      await expect(card(peer, SYN_PROJECT_B)).toBeVisible()
+      await expect(card(peer, SYN_PROJECT_A)).toHaveCount(0)
+      await expect.poll(saved).toBe(false)
+    } finally {
+      await peer.close()
+    }
+  })
+
   test('P1-01 rail 仍是一个 tablist、条目 testid 原名、三组齐全,深度工具默认收起(display:none 且不在 Tab 序)', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready' })
 
@@ -371,7 +493,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     const caveats = page.locator('[data-testid="stock-prep-ops-audit-caveat"]')
     await expect(caveats).toHaveCount(3)
     for (let index = 0; index < 3; index += 1) await expect(caveats.nth(index)).toBeVisible()
-    await expect(caveats.nth(0)).toContainText('不等于')
+    await expect(caveats.nth(0)).toContainText('查不到审计时，仍可能有过操作')
+    await expect(caveats.nth(0)).toContainText('项目删除')
 
     // 「常驻」的另一半:不可关闭。既不是 <details>(那样默认可收),也没有自己的关闭按钮,而且它
     // 不是被塞在某个可折叠祖先里的。只断言「在」的话,把三行包进一个 <details> 也照样绿。
@@ -387,6 +510,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
 
     // 查完之后三行还在(它是每个分支的兄弟节点,不是某一支里面的)。
     await expect(caveats).toHaveCount(3)
+    await expect(caveats.nth(0)).toBeVisible()
+    await expect(caveats.nth(0)).toContainText('查不到审计时，仍可能有过操作')
 
     const rows = page.locator('[data-testid="stock-prep-ops-audit-row"]')
     await expect(rows).toHaveCount(3)
@@ -651,6 +776,29 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'project-board')
     await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_A)
     expectNoUnmockedRoutes(log)
+  })
+
+  test('批次标识 BI-3 · 开关打开时项目备料页显示最近拉取批次和一次含义说明', async ({ page }) => {
+    const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'pullBatch', projectNo: SYN_PROJECT_A })
+    await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_A)
+    const line = page.locator('[data-testid="stock-prep-project-board-pull-batch"]')
+    await expect(line).toHaveCount(1)
+    await expect(line).toBeVisible()
+    await expect(line).toHaveAttribute('data-pull-batch-state', 'ready')
+    await expect(line).toContainText('最近拉取批次：第2批（2026-11-08） · 共 2 批')
+    const meaning = page.locator('[data-testid="stock-prep-project-board-pull-batch-meaning"]')
+    await expect(meaning).toHaveCount(1)
+    await expect(meaning).toBeVisible()
+    await expect(meaning).toContainText('首次批次：这个物料在本项目第几批拉取时第一次出现；不表示这一行已经备过料。')
+    await expect(page.getByText('本次拉取：这一行是在第几批拉取时建立的。')).toHaveCount(1)
+    expectNoUnmockedRoutes(log)
+  })
+
+  test('批次标识 BI-3 · 开关关着(ready 世界,看板不带 pullBatch 键)时整段不存在', async ({ page }) => {
+    const off = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready', projectNo: SYN_PROJECT_A })
+    await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_A)
+    await expect(page.locator('[data-testid^="stock-prep-project-board-pull-batch"]')).toHaveCount(0)
+    expectNoUnmockedRoutes(off)
   })
 })
 

@@ -2,7 +2,8 @@
  * D7 support — read models and restore execution for admin evidence UI.
  */
 
-import { query, transaction } from '../db/pg'
+import { transaction } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
 import { invalidateUserPerms } from '../rbac/service'
 import {
@@ -13,7 +14,9 @@ import {
   evaluateDeprovisionRestoreEligibility,
   type RestoreEffectView,
 } from './deprovision-restore'
-import { lockUsersForAccessGraphWrite } from './access-graph-mutex'
+import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite } from './access-graph-mutex'
+import { effectGrantProvider } from './login-grant-registry'
+import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
 
 export function readDeprovisionRuntimeFlags() {
   const enabled = ['true', '1', 'yes'].includes(
@@ -118,6 +121,7 @@ export async function previewDeprovisionForUser(localUserId: string, integration
           localUserId,
           skipReason: 'no_active_linked_accounts',
           effects: [],
+          suppressedByLocal: { membership: false, global: false },
         },
       }
     }
@@ -194,21 +198,29 @@ export async function listDeprovisionEvents(options: {
 }
 
 export async function listDeprovisionEffects(eventId: string) {
+  // `provider` is read through to_jsonb so a ledger that predates the column yields NULL
+  // instead of an error; `login_grant_provider` is the resolved provider of a grant effect.
   const result = await query(
-    `SELECT id, event_id, local_user_id, org_id, effect_type,
-            before_active, after_active, grant_row_created,
-            access_generation_at_apply,
-            status, reversed_at, reversed_by, compensation_note,
-            created_at, updated_at
-       FROM directory_deprovision_effects
-      WHERE event_id = $1
-      ORDER BY created_at ASC`,
+    `SELECT effect.id, effect.event_id, effect.local_user_id, effect.org_id, effect.effect_type,
+            effect.before_active, effect.after_active, effect.grant_row_created,
+            effect.access_generation_at_apply,
+            effect.status, effect.reversed_at, effect.reversed_by, effect.compensation_note,
+            effect.created_at, effect.updated_at,
+            (to_jsonb(effect) ->> 'provider') AS provider
+       FROM directory_deprovision_effects effect
+      WHERE effect.event_id = $1
+      ORDER BY effect.created_at ASC`,
     [eventId],
   )
-  return result.rows
+  return result.rows.map((row) => ({
+    ...row,
+    login_grant_provider:
+      row.effect_type === 'grant_changed' ? effectGrantProvider(row) : null,
+  }))
 }
 
 type RestoreEventRow = {
+  org_id: string
   access_generation_at_apply: string | number
   directory_account_id: string
   id: string
@@ -225,13 +237,52 @@ type RestoreEffectRow = {
   grant_row_created: boolean
   id: string
   org_id: string | null
+  provider: string | null
   status: string
+}
+
+/**
+ * The account an event belongs to, read before the transaction that works on the event so that the
+ * account can be declared as the first lock of that transaction. The owner of an event never
+ * changes. Empty when there is no such event.
+ */
+async function readDeprovisionEventOwner(eventId: string): Promise<string> {
+  const result = await query<{ local_user_id: string | null }>(
+    `SELECT local_user_id
+       FROM directory_deprovision_events
+      WHERE id = $1::uuid`,
+    [eventId],
+  )
+  return String(result.rows[0]?.local_user_id ?? '')
 }
 
 function restoreError(code: string, message: string): Error {
   const error = new Error(message)
   ;(error as Error & { code?: string }).code = code
   return error
+}
+
+async function checkLegacyRestoreSource(
+  client: Parameters<typeof import('../auth/strict-login-grant-store').readConnectionLoginScope>[0],
+  event: Pick<RestoreEventRow, 'integration_id' | 'directory_account_id' | 'org_id'>,
+): Promise<void> {
+  const integration = await client.query(
+    `SELECT i.id FROM directory_integrations i
+       JOIN directory_accounts account ON account.integration_id = i.id
+      WHERE i.id = $1::uuid AND i.org_id = $2 AND account.id = $3::uuid
+        AND i.provider = 'dingtalk' AND account.provider = i.provider
+      FOR SHARE OF i, account NOWAIT`,
+    [event.integration_id, event.org_id, event.directory_account_id],
+  ).catch((error: unknown) => {
+    if ((error as { code?: string })?.code === '55P03') throw restoreError('DRIFT_CONFLICT', 'Directory source is busy')
+    throw error
+  })
+  if (integration.rows.length !== 1) throw restoreError('DRIFT_CONFLICT', 'Directory source is unavailable')
+  // The connection lock serializes both ordinary and strict ledger reversals with cutover.
+  // Read the scoped state in this transaction; unreadable or inconsistent installations abort.
+  // Only the historical grant is reversed. The strict issuer and resource readers authorize independently.
+  const { readConnectionLoginScope } = await import('../auth/strict-login-grant-store')
+  await readConnectionLoginScope(client, event.integration_id)
 }
 
 type CompensationEventRow = {
@@ -248,6 +299,7 @@ type CompensationEffectRow = {
   effect_type: string
   grant_row_created: boolean
   id: string
+  provider: string | null
   status: string
 }
 
@@ -287,7 +339,10 @@ export async function compensateSupersededDenyGrant(options: {
   // mutex — a marker 40001 (recovery lease held) re-raises as the named retryable
   // RecoveryConflictError; every other error (COMPENSATION_* / DRIFT_CONFLICT / 55P03 →
   // COMPENSATION_SOURCE_BUSY included) rethrows unchanged.
+  const declaredOwner = await readDeprovisionEventOwner(options.eventId)
   const compensated = await translateRecoveryConflict(() => transaction(async (client) => {
+    // The account is declared before any other lock of the transaction.
+    if (declaredOwner) await declareUsersForAccessGraphWrite(client, [declaredOwner])
     const ownerResult = await client.query(
       `SELECT local_user_id
          FROM directory_deprovision_events
@@ -297,6 +352,11 @@ export async function compensateSupersededDenyGrant(options: {
     const eventOwner = String(ownerResult.rows[0]?.local_user_id ?? '')
     if (!eventOwner) {
       throw restoreError('EVENT_NOT_FOUND', 'Deprovision event not found')
+    }
+    // The owner was read before the transaction to be declared. An event that appeared in between
+    // has an owner that is not declared: nothing is locked for it and the request is made again.
+    if (eventOwner !== declaredOwner) {
+      throw restoreError('DRIFT_CONFLICT', 'Deprovision event changed; retry')
     }
 
     const lockedUsers = await lockUsersForAccessGraphWrite(client, [eventOwner])
@@ -326,10 +386,14 @@ export async function compensateSupersededDenyGrant(options: {
     }
 
     const effectsResult = await client.query(
-      `SELECT id::text AS id, effect_type, grant_row_created, status
-         FROM directory_deprovision_effects
-        WHERE event_id = $1::uuid
-        ORDER BY id
+      `SELECT effect.id::text AS id,
+              effect.effect_type,
+              effect.grant_row_created,
+              effect.status,
+              (to_jsonb(effect) ->> 'provider') AS provider
+         FROM directory_deprovision_effects effect
+        WHERE effect.event_id = $1::uuid
+        ORDER BY effect.id
         FOR UPDATE`,
       [options.eventId],
     )
@@ -346,16 +410,17 @@ export async function compensateSupersededDenyGrant(options: {
       )
     }
     const effect = candidates[0]
+    const grantProvider = effectGrantProvider(effect)
 
     if (effect.status === 'compensated') {
       const residual = await client.query(
         `SELECT 1
            FROM user_external_auth_grants
-          WHERE provider = 'dingtalk'
+          WHERE provider = $2::text
             AND local_user_id = $1::text
           LIMIT 1
           FOR UPDATE`,
-        [event.local_user_id],
+        [event.local_user_id, grantProvider],
       )
       if (residual.rows[0]) {
         throw restoreError(
@@ -487,14 +552,15 @@ export async function compensateSupersededDenyGrant(options: {
       )
     }
 
+    if (grantProvider === 'dingtalk') await checkLegacyRestoreSource(client, event)
     const removed = await client.query(
       `DELETE FROM user_external_auth_grants
-        WHERE provider = 'dingtalk'
+        WHERE provider = $2::text
           AND local_user_id = $1::text
           AND enabled = FALSE
           AND granted_by = 'system:directory-deprovision'
         RETURNING local_user_id`,
-      [event.local_user_id],
+      [event.local_user_id, grantProvider],
     )
     if (!removed.rows[0]) {
       throw restoreError(
@@ -594,10 +660,13 @@ export async function restoreDeprovisionEvent(options: {
 
   // O2-S2: writes users under the access-graph mutex — marker 40001 → named retryable
   // RecoveryConflictError; every other error rethrows unchanged.
+  const declaredOwner = await readDeprovisionEventOwner(options.eventId)
   const restored = await translateRecoveryConflict(() => transaction(async (client) => {
     // Event identity is DB-immutable. Read only the owner first so the canonical
     // users-row mutex remains the first blocking lock shared with every other
     // access-graph writer.
+    // The account is declared before any other lock of the transaction.
+    if (declaredOwner) await declareUsersForAccessGraphWrite(client, [declaredOwner])
     const ownerResult = await client.query(
       `SELECT local_user_id
          FROM directory_deprovision_events
@@ -608,7 +677,16 @@ export async function restoreDeprovisionEvent(options: {
     if (!eventOwner) {
       throw restoreError('EVENT_NOT_FOUND', 'Deprovision event not found')
     }
+    // The owner was read before the transaction to be declared. An event that appeared in between
+    // has an owner that is not declared: nothing is locked for it and the request is made again.
+    if (eventOwner !== declaredOwner) {
+      throw restoreError('DRIFT_CONFLICT', 'Deprovision event changed; retry')
+    }
 
+    // D21 (Y5a): the owner's subject authorization version row BEFORE the users-row lock (an
+    // admission locks subject → users); this restore writes `users` / `user_orgs` authority columns
+    // below, whose triggers would otherwise bump the subject row only after the users row is held.
+    await bumpSubjectAuthorizationVersions(client, [eventOwner])
     const userResult = await client.query(
       `SELECT id,
               email,
@@ -637,6 +715,7 @@ export async function restoreDeprovisionEvent(options: {
 
     const eventResult = await client.query(
       `SELECT id::text AS id,
+              org_id,
               integration_id::text AS integration_id,
               directory_account_id::text AS directory_account_id,
               local_user_id,
@@ -665,17 +744,18 @@ export async function restoreDeprovisionEvent(options: {
     }
 
     const effectsResult = await client.query(
-      `SELECT id::text AS id,
-              effect_type,
-              org_id,
-              before_active,
-              after_active,
-              grant_row_created,
-              access_generation_at_apply,
-              status
-         FROM directory_deprovision_effects
-        WHERE event_id = $1::uuid
-        ORDER BY id
+      `SELECT effect.id::text AS id,
+              effect.effect_type,
+              effect.org_id,
+              effect.before_active,
+              effect.after_active,
+              effect.grant_row_created,
+              effect.access_generation_at_apply,
+              effect.status,
+              (to_jsonb(effect) ->> 'provider') AS provider
+         FROM directory_deprovision_effects effect
+        WHERE effect.event_id = $1::uuid
+        ORDER BY effect.id
         FOR UPDATE`,
       [options.eventId],
     )
@@ -752,9 +832,9 @@ export async function restoreDeprovisionEvent(options: {
           `SELECT enabled
              FROM user_external_auth_grants
             WHERE local_user_id = $1::text
-              AND provider = 'dingtalk'
+              AND provider = $2::text
             LIMIT 1`,
-          [event.local_user_id],
+          [event.local_user_id, effectGrantProvider(effect)],
         )
         currentMatchesAfter[effect.id] =
           grant.rows[0] !== undefined && grant.rows[0].enabled !== true
@@ -763,9 +843,9 @@ export async function restoreDeprovisionEvent(options: {
           `SELECT enabled
              FROM user_external_auth_grants
             WHERE local_user_id = $1::text
-              AND provider = 'dingtalk'
+              AND provider = $2::text
             LIMIT 1`,
-          [event.local_user_id],
+          [event.local_user_id, effectGrantProvider(effect)],
         )
         currentMatchesAfter[effect.id] =
           (grant.rows[0]?.enabled === true) === effect.after_active
@@ -802,6 +882,9 @@ export async function restoreDeprovisionEvent(options: {
       )
     }
 
+    if (applied.some((effect) => effect.effect_type === 'grant_changed' && effectGrantProvider(effect) === 'dingtalk')) {
+      await checkLegacyRestoreSource(client, event)
+    }
     for (const effect of applied) {
       if (effect.effect_type === 'user_changed') {
         const changed = await client.query(
@@ -848,11 +931,11 @@ export async function restoreDeprovisionEvent(options: {
         // since apply, deleting it would destroy state this ledger never created.
         const removed = await client.query(
           `DELETE FROM user_external_auth_grants
-            WHERE provider = 'dingtalk'
+            WHERE provider = $2::text
               AND local_user_id = $1::text
               AND enabled = FALSE
             RETURNING local_user_id`,
-          [event.local_user_id],
+          [event.local_user_id, effectGrantProvider(effect)],
         )
         if (!removed.rows[0]) {
           throw restoreError(
@@ -864,7 +947,7 @@ export async function restoreDeprovisionEvent(options: {
         const changed = await client.query(
           `INSERT INTO user_external_auth_grants (
              provider, local_user_id, enabled, granted_by, created_at, updated_at
-           ) VALUES ('dingtalk', $1::text, $2::boolean, $3::text, NOW(), NOW())
+           ) VALUES ($5::text, $1::text, $2::boolean, $3::text, NOW(), NOW())
            ON CONFLICT (provider, local_user_id)
            DO UPDATE SET enabled = EXCLUDED.enabled,
                          granted_by = EXCLUDED.granted_by,
@@ -877,6 +960,7 @@ export async function restoreDeprovisionEvent(options: {
             effect.before_active,
             `restore:${options.adminUserId}`,
             effect.after_active,
+            effectGrantProvider(effect),
           ],
         )
         if (!changed.rows[0]) {

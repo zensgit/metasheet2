@@ -34,10 +34,28 @@ export interface ApprovalCardSummary {
 }
 
 export interface ApprovalCardActionError {
+  status: number
   code: string
   message: string
   /** Server may attach the real card summary alongside the error (409 stale / engine 4xx). */
   summary?: ApprovalCardSummary
+}
+
+export class UnreadableApprovalCardSummary extends Error {}
+
+function summaryFromEnvelope(payload: { data?: ApprovalCardSummary } | null): ApprovalCardSummary | undefined {
+  const summary = payload?.data
+  if (typeof summary?.deliveryId !== 'string' || typeof summary.cardState !== 'string'
+    || typeof summary.actionable !== 'boolean' || typeof summary.approval?.status !== 'string') return undefined
+  return summary
+}
+
+async function readCardSummary(response: Response): Promise<ApprovalCardSummary> {
+  // The decision may have committed even if its response stream ended after the headers.
+  const payload = await response.json().catch(() => null) as { data?: ApprovalCardSummary } | null
+  const summary = summaryFromEnvelope(payload)
+  if (!summary) throw new UnreadableApprovalCardSummary('Card summary unavailable')
+  return summary
 }
 
 async function parseError(response: Response): Promise<ApprovalCardActionError> {
@@ -46,12 +64,13 @@ async function parseError(response: Response): Promise<ApprovalCardActionError> 
   try {
     const payload = await response.json() as { error?: { code?: string; message?: string }; data?: ApprovalCardSummary }
     return {
+      status: response.status,
       code: payload.error?.code ?? `HTTP_${response.status}`,
       message: payload.error?.message ?? (isZh.value ? `请求失败（${response.status}）` : `Request failed (${response.status})`),
-      summary: payload.data,
+      summary: summaryFromEnvelope(payload),
     }
   } catch {
-    return { code: `HTTP_${response.status}`, message: isZh.value ? `请求失败（${response.status}）` : `Request failed (${response.status})` }
+    return { status: response.status, code: `HTTP_${response.status}`, message: isZh.value ? `请求失败（${response.status}）` : `Request failed (${response.status})` }
   }
 }
 
@@ -81,10 +100,11 @@ export async function launchDingTalkLoginForDecision(fullPath: string): Promise<
 }
 
 export async function fetchApprovalCardSummary(deliveryId: string, token: string): Promise<ApprovalCardSummary> {
-  const response = await apiFetch(`/api/approval-card-deliveries/${encodeURIComponent(deliveryId)}?t=${encodeURIComponent(token)}`)
+  const response = await apiFetch(`/api/approval-card-deliveries/${encodeURIComponent(deliveryId)}?t=${encodeURIComponent(token)}`, {
+    reauthenticateInPlace: true,
+  })
   if (!response.ok) throw Object.assign(new Error('card summary failed'), { cardError: await parseError(response) })
-  const payload = await response.json() as { data: ApprovalCardSummary }
-  return payload.data
+  return readCardSummary(response)
 }
 
 export async function submitApprovalCardDecision(
@@ -95,10 +115,10 @@ export async function submitApprovalCardDecision(
 ): Promise<ApprovalCardSummary> {
   const response = await apiFetch(`/api/approval-card-deliveries/${encodeURIComponent(deliveryId)}/actions`, {
     method: 'POST',
+    reauthenticateInPlace: true,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ t: token, decision, ...(comment ? { comment } : {}) }),
   })
   if (!response.ok) throw Object.assign(new Error('card decision failed'), { cardError: await parseError(response) })
-  const payload = await response.json() as { data: ApprovalCardSummary }
-  return payload.data
+  return readCardSummary(response)
 }

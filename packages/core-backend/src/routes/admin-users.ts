@@ -1,34 +1,60 @@
+import { queryAdminAuditFeed } from '../admin/authorization-operation-audit-feed'
+import { isUserWithinDelegatedScope } from '../admin/authorization-operation-audience'
+import {
+  DelegationActivationConflict,
+  filterEnabledDelegationNamespaces,
+  isDelegatedScopeActivationEnabled,
+  readDelegationActivations,
+  writeDelegationActivation,
+} from '../admin/delegated-scope-activation'
+import { readOnlyAuthorizationJwtAuth } from '../auth/jwt-middleware'
+import { OperationAdmissionConflict } from '../admin/authorization-operation-snapshot'
+import { AuthorizationOperationFenceUnavailable } from '../admin/authorization-operation-fence'
+import { commitAuthorizationOperation, getAuthorizationOperation, previewAuthorizationOperation, AuthorizationOperationError } from '../admin/authorization-operation-service'
+import { AuthorizationOperationInvalid, parseAuthorizationOperation, parseClientOperationId } from '../admin/authorization-operation-validation'
+import { AuthorizationInputContractError } from '../rbac/authorization-input-brand'
 import type { Request, Response } from 'express'
 import { Router } from 'express'
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
 import { buildOnboardingPacket, getAccessPreset, listAccessPresets } from '../auth/access-presets'
+import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { getDingTalkRuntimeStatus } from '../auth/dingtalk-oauth'
+import {
+  guardAdminLegacyGrantSwitch,
+  guardAdminLegacyGrantSwitchSet,
+  StrictCredentialChainError,
+} from '../auth/strict-credential-chain'
+import { StrictLoginGrantError } from '../auth/strict-login-grant-store'
 import { getDingTalkWorkNotificationRuntimeStatusFromStore } from '../integrations/dingtalk/work-notification-settings'
-import { recordInvite } from '../auth/invite-ledger'
+import {
+  INVITE_ACCOUNT_ALREADY_ONBOARDED,
+  INVITE_RESEND_CONFLICT,
+  inviteAccountOnboardedSql,
+  recordInvite,
+} from '../auth/invite-ledger'
 import { isInviteTokenExpired, issueInviteToken } from '../auth/invite-tokens'
 import { LOGIN_NAME_RULE_CODE, validateLoginName } from '../auth/login-name-rule'
 import { validatePassword } from '../auth/password-policy'
 import { getUserSession, listUserSessions, revokeUserSession } from '../auth/session-registry'
-import { revokeUserSessions } from '../auth/session-revocation'
+import { SESSION_REVOCATION_FAILED_CODE, SESSION_REVOCATION_FAILED_MESSAGE, revokeUserSessions, sessionRevocationFailureMeta, sessionWatermarkOutcome } from '../auth/session-revocation'
+import { requestWriteDeadlineAt } from '../auth/user-access-deadline'
+import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 import { auditLog } from '../audit/audit'
 import { authenticate } from '../middleware/auth'
-import { query, transaction } from '../db/pg'
-import { buildAttendanceTimezoneRuntimeOrgLockKeyV1 } from '../attendance/attendance-timezone-runtime-locks'
+import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
+import { query } from '../db/pg'
 import { invalidateUserPerms, isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
 import { hasLegacyAdminClaim } from '../rbac/platform-admin'
 import {
   deriveDelegatedAdminNamespace,
   deriveGrantNamespaces,
   disableNamespaceAdmissionsWithoutRoles,
-  grantNamespaceAdmissions,
   isNamespaceAdmissionControlledResource,
   listRoleNamespaces,
   listUserNamespaceAdmissionSnapshots,
-  lockNamespaceAdmissionWrites,
   normalizeNamespace,
   roleIdMatchesNamespaces as matchRoleIdToNamespaces,
-  setUserNamespaceAdmission,
 } from '../rbac/namespace-admission'
 import {
   assignUserRoles,
@@ -56,14 +82,16 @@ import {
   applyMobileLoginAliasChangeOrThrow,
   assertAliasCutoverAllowed,
   backfillUserLoginAliases,
-  claimNonEmptyLoginAliasesOrThrow,
   isAuthLoginAliasCutoverEnabled,
   LoginAliasClaimError,
 } from '../auth/login-alias-service'
 import {
+  AccessGraphUserUnavailableError,
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
   type AccessGraphTransactionClient,
+  type LockedAccessGraphUser,
 } from '../directory/access-graph-mutex'
 import { isDatabaseSchemaError } from '../utils/database-errors'
 import { readOrgMembershipHistory } from '../directory/org-membership-history'
@@ -74,12 +102,57 @@ import {
   RECOVERY_CONFLICT_HTTP_STATUS,
   sendIfRecoveryConflict,
 } from '../db/recovery-conflict'
-import { jsonError, jsonOk, parsePagination } from '../util/response'
 import {
-  acquireAttendanceCalculationRolloutLock,
-  parseCanonicalAttendanceRolloutOrgKeyV1,
-  resolveSegmentCalculationPosture,
-} from '../attendance/w4c0-identity'
+  handleAdminUserBatchCreate,
+  handleAdminUserBatchDelete,
+  handleAdminUserBatchDisable,
+  handleAdminUserBatchUpdate,
+} from './admin-user-batch'
+import {
+  DELEGATED_SCOPE_EXACT_DEPARTMENT_DISABLED,
+  describeIncludeChildren,
+  isDelegatedScopeExactDepartmentEnabled,
+  readIncludeChildrenIntent,
+  resolveDelegatedIncludeChildrenWrite,
+  type IncludeChildrenIntent,
+  type IncludeChildrenSemantics,
+} from '../admin/delegated-scope-rollout'
+import {
+  assertPlatformActorAuthority,
+  lockSharedAccessSubjects,
+  PlatformActorAuthorityLost,
+} from '../admin/platform-actor-authority'
+import { isLastSignInPlatformAdmin, lockPlatformAdminInvariant } from '../admin/user-recycle'
+import { assignPlatformUserRoleCommand } from '../admin/platform-role-assign-command'
+import { unassignPlatformUserRoleCommand } from '../admin/platform-role-unassign-command'
+import {
+  applyDelegatedScopeTemplateCommand,
+  writeDelegatedAdminMemberGroupsCommand,
+  writeDelegatedAdminScopeCommand,
+} from '../admin/delegated-scope-commands'
+import { delegatedScopeTemplateVersion } from '../admin/delegated-scope-template-version'
+import { writePlatformNamespaceAdmissionCommand } from '../admin/platform-namespace-admission-command'
+import { writePlatformNamespaceAdmissionBulkCommand } from '../admin/platform-namespace-admission-bulk-command'
+import {
+  DelegationAuthorityRefusal,
+  deriveDelegableNamespaces,
+  fetchUserRoleIds,
+  recheckDelegatedAuthority,
+} from '../admin/delegated-authority'
+import { writeRoleDelegationNamespaceAdmissionCommand } from '../admin/role-delegation-namespace-admission-command'
+import { lockRoleRowForShare, RoleModifiedError, RoleRowMissingError } from '../admin/role-row-contract'
+import { syncLegacyAdminProfile } from '../admin/legacy-admin-profile'
+import { AuthorizationInputBusyError } from '../rbac/authorization-input-lock'
+import {
+  AdminUserBirthAdmissionError,
+  AttendanceDefaultShiftNotFoundError,
+  AttendanceShiftReferenceUnavailableError,
+  createAdminUserBirthCommand,
+} from '../admin/admin-user-birth-command'
+import { visibleUserPredicate } from '../admin/user-visibility'
+import { registerAdminUserRecycleRoutes } from './admin-user-recycle'
+import { jsonError, jsonOk, parsePagination } from '../util/response'
+import { AttendanceW4OperationError } from '../attendance/w4c0-operation-contract'
 import { Logger } from '../core/logger'
 import { getCorrelationId } from '../context/request-context'
 import { isValidCorrelationId } from '../middleware/correlation'
@@ -128,6 +201,35 @@ function readFailureCorrelationId(req: Request): string | undefined {
   return undefined
 }
 
+class ExpectedUpdatedAtInvalidError extends Error {
+  readonly code = 'EXPECTED_UPDATED_AT_INVALID'
+  constructor() {
+    super('expectedUpdatedAt must be a non-empty ISO 8601 timestamp (omit the field to skip the concurrency check)')
+    this.name = 'ExpectedUpdatedAtInvalidError'
+  }
+}
+
+class AdmissionNamespacesRequestError extends Error {
+  constructor(
+    readonly code: 'ADMISSION_NAMESPACES_INVALID' | 'NAMESPACE_NOT_SUPPORTED' | 'ADMISSION_NAMESPACE_NOT_DERIVED',
+    message: string,
+  ) {
+    super(message)
+    this.name = 'AdmissionNamespacesRequestError'
+  }
+}
+
+/**
+ * The change is committed and its session watermark is not. The answer is not a success: it carries a
+ * fixed code, may be retried as it is, lists what took effect and says that existing sessions stand.
+ */
+function sendSessionRevocationFailed(res: Response, applied: Record<string, boolean>, outcomeUnknown?: boolean): void {
+  if (outcomeUnknown) {
+    return jsonError(res, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, { retryable: false, applied })
+  }
+  jsonError(res, 409, SESSION_REVOCATION_FAILED_CODE, SESSION_REVOCATION_FAILED_MESSAGE, { retryable: true, applied, existingSessionsRevoked: false })
+}
+
 function sendAdminUsersServerFailure(
   req: Request,
   res: Response,
@@ -135,6 +237,23 @@ function sendAdminUsersServerFailure(
   message: string,
   error: unknown,
 ): void {
+  if (error instanceof AccessGraphUserUnavailableError) {
+    if (error.code === 'NOT_FOUND') return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+    return jsonError(res, 409, 'USER_IN_RECYCLE_BIN', error.message)
+  }
+  if (error instanceof DelegationAuthorityRefusal || error instanceof PlatformActorAuthorityLost) {
+    return jsonError(res, 403, error.code, error.message)
+  }
+  if (error instanceof RoleRowMissingError) {
+    return jsonError(res, 404, error.code, error.message)
+  }
+  // The wait for the account ran out before the transaction took any other lock or wrote anything.
+  if (isUserAccessBusyError(error)) {
+    return jsonError(res, 409, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, { retryable: true })
+  }
+  if (error instanceof UserAccessOutcomeUnknownError && /^(POST|PATCH|PUT|DELETE)$/.test(req.method)) {
+    return jsonError(res, 503, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, { retryable: false })
+  }
   const correlationId = readFailureCorrelationId(req)
   try {
     logger.error(
@@ -187,7 +306,7 @@ type AdminRoleCatalogRow = {
 }
 
 type AdminAuditLogRow = {
-  id: number
+  id: number | null
   created_at: string
   event_type: string
   event_category: string
@@ -195,6 +314,9 @@ type AdminAuditLogRow = {
   action: string
   resource_type: string | null
   resource_id: string | null
+  actor_id: string | null
+  source: string
+  source_id: string
   user_id: number | null
   user_name: string | null
   user_email: string | null
@@ -232,6 +354,8 @@ type AdminInviteLedgerRow = {
   user_name: string | null
   invited_by_email: string | null
   invited_by_name: string | null
+  /** Read only where a resend is decided: the invited account has completed its first sign-in. */
+  account_onboarded?: boolean | null
 }
 
 type AdminDingTalkGrantRow = {
@@ -291,6 +415,7 @@ type DelegatedRoleCatalogRow = {
   id: string
   name: string
   permissions: string[] | null
+  updated_at?: string | Date | null
 }
 
 type DelegatedScopeAssignmentRow = {
@@ -298,6 +423,7 @@ type DelegatedScopeAssignmentRow = {
   admin_user_id: string
   namespace: string
   directory_department_id: string
+  include_children?: boolean | null
   created_by: string | null
   created_at: string
   updated_at: string
@@ -338,6 +464,7 @@ type DelegatedScopeTemplateRow = {
 type DelegatedScopeTemplateDepartmentRow = {
   template_id: string
   directory_department_id: string
+  include_children?: boolean | null
   integration_id: string
   integration_name: string
   provider: string
@@ -417,21 +544,13 @@ type CreateUserRequestBody = {
   roleId?: string
   presetId?: string
   isActive?: boolean
-}
-
-type AttendanceOnboardingResponse = {
-  orgId: string
-  group: {
-    id: string
-    name: string | null
-    memberCreated: boolean
-  } | null
-  defaultShift: {
-    id: string
-    name: string | null
-    startDate: string
-    assignmentId: string | null
-  } | null
+  /**
+   * Namespaces to enable on create. Omitted or empty enables nothing.
+   * Attendance is still persisted disabled, because a missing row bootstraps
+   * on login. Each listed value must be supported and derived from the
+   * selected role and preset.
+   */
+  admissionNamespaces?: unknown
 }
 
 const ADMIN_AUDIT_RESOURCE_TYPES = ['user', 'user-role', 'user-auth-grant', 'user-namespace-admission', 'user-password', 'user-session', 'user-invite', 'role', 'permission', 'permission-template', 'delegated-admin-scope', 'delegated-admin-scope-template', 'platform-member-group', 'delegated-admin-group-scope'] as const
@@ -458,26 +577,52 @@ export const ATTENDANCE_ROLE_IDS = new Set(
     .filter((preset) => preset.productMode === 'attendance' && Boolean(preset.roleId))
     .map((preset) => String(preset.roleId)),
 )
-const ATTENDANCE_SHIFT_MULTI_SEGMENT_CALCULATION_DISABLED =
-  'ATTENDANCE_SHIFT_MULTI_SEGMENT_CALCULATION_DISABLED'
+const ADMIN_USER_LIST_SORTS: Record<string, string> = {
+  name: 'name',
+  role: 'role',
+  status: 'is_active',
+  lastLogin: 'last_login_at',
+}
 
-class AttendanceShiftReferenceUnavailableError extends Error {
-  readonly status = 422
-  readonly code = ATTENDANCE_SHIFT_MULTI_SEGMENT_CALCULATION_DISABLED
-  readonly details: Array<{ field: string; message: string }>
+function adminUserListOrder(sort: string, dir: string): string {
+  const column = ADMIN_USER_LIST_SORTS[sort]
+  if (!column) return 'created_at DESC, id ASC'
+  return `${column} ${dir === 'asc' ? 'ASC' : 'DESC'} NULLS LAST, id ASC`
+}
 
-  constructor(segmentCount: number) {
-    super(
-      `Shift has ${segmentCount} segments; authoritative segment calculation is disabled for this org, ` +
-      'so default user onboarding cannot reference a multi-segment shift',
-    )
-    this.name = 'AttendanceShiftReferenceUnavailableError'
-    this.details = [{
-      field: 'defaultShiftId',
-      message: 'Multi-segment shift is authoring preview-only while segment calculation is disabled',
-    }]
+function adminUserListFilterSql(listFilter: string): string {
+  switch (listFilter) {
+    case 'account-disabled':
+      return 'is_active IS NOT TRUE'
+    case 'platform-admin':
+      return '(COALESCE(is_admin, FALSE) IS TRUE OR role = \'admin\')'
+    case 'dingtalk-disabled':
+      return `NOT EXISTS (
+        SELECT 1 FROM user_external_auth_grants g
+        WHERE g.provider = 'dingtalk' AND g.local_user_id = users.id AND g.enabled IS TRUE
+      )`
+    case 'directory-unlinked':
+      return `NOT EXISTS (
+        SELECT 1 FROM directory_account_links l
+        WHERE l.local_user_id = users.id AND l.link_status = 'linked'
+      )`
+    case 'dingtalk-openid-missing':
+      return `EXISTS (
+        SELECT 1 FROM (
+          SELECT i.corp_id, i.provider_open_id
+          FROM user_external_identities i
+          WHERE i.provider = 'dingtalk' AND i.local_user_id = users.id
+          ORDER BY i.updated_at DESC
+          LIMIT 1
+        ) latest
+        WHERE latest.corp_id IS NOT NULL AND btrim(latest.corp_id) <> ''
+          AND (latest.provider_open_id IS NULL OR btrim(latest.provider_open_id) = '')
+      )`
+    default:
+      return ''
   }
 }
+
 const ADMIN_USER_PROFILE_SELECT = `
   id,
   email,
@@ -496,6 +641,15 @@ const ADMIN_USER_PROFILE_SELECT = `
   last_login_at,
   created_at,
   updated_at
+`
+
+const ADMIN_USER_LIST_SELECT = `
+  ${ADMIN_USER_PROFILE_SELECT},
+  COALESCE((
+    SELECT array_agg(ur.role_id ORDER BY ur.role_id)
+    FROM user_roles ur
+    WHERE ur.user_id = users.id
+  ), ARRAY[]::text[]) AS "roleIds"
 `
 
 // P23: exact-anchor recovery holds a per-subject advisory lease across the eight
@@ -524,13 +678,6 @@ function getRequestUserId(req: Request): string {
   return typeof userId === 'string' ? userId.trim() : ''
 }
 
-// `hasLegacyAdminClaim` used to be a private copy right here. It moved VERBATIM to
-// ../rbac/platform-admin.ts (and is imported above) when routes/roles.ts needed the same
-// question answered on its write path: a second, independently drifting admin predicate is an
-// auth bug, and the roles editor would have refused a principal that THIS file's
-// `GET /api/admin/roles` serves as an administrator. Behaviour here is unchanged — same
-// function body, same call sites.
-
 // Exported IN PLACE (the sibling `requireOrgMemberAccess` is itself a local function in
 // routes/api-tokens.ts) so the attendance-admin redelivery route can reuse the SAME
 // platform-admin check rather than reimplementing it. Two drifting admin checks would be an auth
@@ -557,22 +704,110 @@ async function fetchUserProfile(userId: string): Promise<AdminUserProfile | null
   const result = await query<AdminUserProfile>(
     `SELECT ${ADMIN_USER_PROFILE_SELECT}
      FROM users
-     WHERE id = $1`,
+     WHERE id = $1 AND ${visibleUserPredicate()}`,
     [userId],
   )
   return result.rows[0] ?? null
 }
 
-async function fetchUserRoleIds(userId: string): Promise<string[]> {
-  const result = await query<{ role_id: string }>(
-    `SELECT role_id
-     FROM user_roles
-     WHERE user_id = $1
-     ORDER BY role_id ASC`,
-    [userId],
-  )
-  return result.rows.map((row) => row.role_id).filter(Boolean)
+function requireWritableTarget(
+  locked: Map<string, LockedAccessGraphUser>,
+  targetId: string,
+): LockedAccessGraphUser {
+  const target = locked.get(targetId)
+  if (!target) throw new AccessGraphUserUnavailableError('NOT_FOUND')
+  if (target.deletedAt || target.purgedAt) throw new AccessGraphUserUnavailableError('USER_IN_RECYCLE_BIN')
+  return target
 }
+
+
+const STRICT_ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/
+
+/**
+ * Optional concurrency token. Only an absent or undefined field skips the
+ * compare and keeps the no-token FOR SHARE statement. A present value must be
+ * a non-empty ISO timestamp string; null and '' are malformed. A supplied
+ * token compared with a null stored timestamp is a mismatch.
+ */
+function readOptionalExpectedUpdatedAt(body: unknown): number | null {
+  if (!body || typeof body !== 'object') return null
+  if (!Object.prototype.hasOwnProperty.call(body, 'expectedUpdatedAt')) return null
+  const raw = (body as { expectedUpdatedAt?: unknown }).expectedUpdatedAt
+  if (raw === undefined) return null
+  if (typeof raw !== 'string') throw new ExpectedUpdatedAtInvalidError()
+  const trimmed = raw.trim()
+  if (!trimmed || !STRICT_ISO_TIMESTAMP.test(trimmed)) throw new ExpectedUpdatedAtInvalidError()
+  const parsed = Date.parse(trimmed)
+  if (!Number.isFinite(parsed)) throw new ExpectedUpdatedAtInvalidError()
+  return parsed
+}
+
+type TemplateStatementClient = {
+  query: (sql: string, params?: unknown[]) => Promise<{ rows: ReadonlyArray<Record<string, unknown>> }>
+}
+
+function storedIncludeChildren(value: unknown): boolean | null {
+  if (value === true || value === false) return value
+  return null
+}
+
+function exactDepartmentDisabled(res: Response) {
+  return jsonError(
+    res,
+    403,
+    DELEGATED_SCOPE_EXACT_DEPARTMENT_DISABLED,
+    'Exact department scope is disabled',
+  )
+}
+
+function includeChildrenAuditFields(stored: boolean | null): {
+  includeChildrenSemantics: IncludeChildrenSemantics
+  includeChildren?: boolean
+} {
+  const includeChildrenSemantics = describeIncludeChildren(stored)
+  if (stored === null) return { includeChildrenSemantics }
+  return { includeChildrenSemantics, includeChildren: stored }
+}
+
+/**
+ * Parent-row lock shared by template department edits, member-group edits, and apply.
+ * Call it only after any access-subject locks. It waits, then the caller re-reads.
+ * It does not compare updated_at, so it serializes edits without lost-update detection.
+ */
+async function lockDelegatedScopeTemplate(client: TemplateStatementClient, templateId: string): Promise<boolean> {
+  const locked = await client.query(
+    `SELECT id
+     FROM delegated_role_scope_templates
+     WHERE id = $1
+     FOR UPDATE`,
+    [templateId],
+  )
+  return locked.rows.length > 0
+}
+
+async function readStoredTemplateIncludeChildren(
+  client: TemplateStatementClient,
+  templateId: string,
+  directoryDepartmentId: string,
+): Promise<boolean | null> {
+  const current = await client.query(
+    `SELECT include_children
+     FROM delegated_role_scope_template_departments
+     WHERE template_id = $1
+       AND directory_department_id = $2`,
+    [templateId, directoryDepartmentId],
+  )
+  if (!current.rows.length) return null
+  return storedIncludeChildren(current.rows[0]?.include_children)
+}
+
+function refuseExplicitExactDepartment(res: Response, action: string, intent: IncludeChildrenIntent): boolean {
+  if (action !== 'assign' || intent.kind !== 'explicit' || intent.value !== false) return false
+  if (isDelegatedScopeExactDepartmentEnabled()) return false
+  exactDepartmentDisabled(res)
+  return true
+}
+
 
 async function fetchRoleCatalog() {
   const result = await query<AdminRoleCatalogRow>(
@@ -589,16 +824,100 @@ async function fetchRoleCatalog() {
      ORDER BY r.id ASC`,
   )
 
-  return result.rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    permissions: Array.isArray(row.permissions) ? row.permissions.filter(Boolean) : [],
-    memberCount: Number(row.member_count || 0),
-    // Additive field: the role editor echoes it back as `expectedUpdatedAt` so a stale tab
-    // cannot silently replay a grid that has since been revoked (routes/roles.ts).
-    updatedAt: row.updated_at instanceof Date
-      ? row.updated_at.toISOString()
-      : (row.updated_at ?? null),
+  return result.rows.map((row) => {
+    const permissions = Array.isArray(row.permissions) ? row.permissions.filter(Boolean) : []
+    return {
+      id: row.id,
+      name: row.name,
+      permissions,
+      admissionNamespaces: deriveGrantNamespaces({ roleId: row.id, permissionCodes: permissions }),
+      memberCount: Number(row.member_count || 0),
+      // Additive field: the role editor echoes it back as `expectedUpdatedAt` so a stale tab
+      // cannot silently replay a grid that has since been revoked (routes/roles.ts).
+      updatedAt: row.updated_at instanceof Date
+        ? row.updated_at.toISOString()
+        : (row.updated_at ?? null),
+    }
+  })
+}
+
+type LiveAccountAuthority = {
+  found: boolean
+  operable: boolean
+  role: string | null
+}
+
+/**
+ * Read-only account facts for capability display.
+ * Predicates match assertPlatformActorAuthority: the row exists, is active,
+ * activation_status is 'activated', and neither deleted_at nor purged_at is set.
+ * This SELECT does not lock the row and is not a write authorization.
+ */
+async function readLiveAccountAuthority(userId: string): Promise<LiveAccountAuthority> {
+  const result = await query<{
+    role: string | null
+    is_active: boolean | null
+    activation_status: string | null
+    deleted_at: string | null
+    purged_at: string | null
+  }>(
+    `SELECT role,
+            COALESCE(is_active, TRUE) AS is_active,
+            activation_status,
+            (to_jsonb(users) ->> 'deleted_at') AS deleted_at,
+            (to_jsonb(users) ->> 'purged_at') AS purged_at
+       FROM users
+      WHERE id = $1::text`,
+    [userId],
+  )
+  const row = result.rows[0]
+  if (!row) return { found: false, operable: false, role: null }
+  const deleted = row.deleted_at != null && String(row.deleted_at).length > 0
+  const purged = row.purged_at != null && String(row.purged_at).length > 0
+  const operable = !deleted && !purged && row.is_active === true && row.activation_status === 'activated'
+  return {
+    found: true,
+    operable,
+    role: row.role == null ? null : String(row.role),
+  }
+}
+
+function parseExplicitAdmissionNamespaces(value: unknown): string[] | AdmissionNamespacesRequestError {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) {
+    return new AdmissionNamespacesRequestError(
+      'ADMISSION_NAMESPACES_INVALID',
+      'admissionNamespaces must be an array of namespace strings',
+    )
+  }
+  const namespaces: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      return new AdmissionNamespacesRequestError(
+        'ADMISSION_NAMESPACES_INVALID',
+        'admissionNamespaces must be an array of namespace strings',
+      )
+    }
+    const namespace = normalizeNamespace(item)
+    if (!namespace) {
+      return new AdmissionNamespacesRequestError(
+        'ADMISSION_NAMESPACES_INVALID',
+        'admissionNamespaces must be an array of namespace strings',
+      )
+    }
+    if (!namespaces.includes(namespace)) namespaces.push(namespace)
+  }
+  return namespaces.sort()
+}
+
+type RoleAssignmentView = { roleId: string; source: 'manual' | 'creation' | 'unknown' }
+async function fetchUserRoleAssignments(userId: string): Promise<RoleAssignmentView[]> {
+  const result = await query<{ role_id: string; assignment_source: string | null }>(
+    'SELECT role_id, assignment_source FROM user_roles WHERE user_id = $1 ORDER BY role_id ASC', [userId],
+  )
+  return result.rows.filter(row => typeof row.role_id === 'string' && row.role_id.length > 0).map(row => ({
+    roleId: row.role_id,
+    source: row.assignment_source === 'manual' || row.assignment_source === 'creation' ? row.assignment_source : 'unknown',
   }))
 }
 
@@ -606,27 +925,18 @@ async function fetchUserAccessSnapshot(userId: string) {
   const profile = await fetchUserProfile(userId)
   if (!profile) return null
 
-  const [roles, permissions, isAdmin] = await Promise.all([
-    fetchUserRoleIds(userId),
+  const [roleAssignments, permissions, isAdmin] = await Promise.all([
+    fetchUserRoleAssignments(userId),
     listUserPermissions(userId),
     isRbacAdmin(userId),
   ])
 
   return {
     user: profile,
-    roles,
+    roles: roleAssignments.map(assignment => assignment.roleId),
+    roleAssignments,
     permissions,
     isAdmin,
-  }
-}
-
-class AttendanceDefaultShiftNotFoundError extends Error {
-  readonly status = 404
-  readonly code = 'DEFAULT_SHIFT_NOT_FOUND'
-
-  constructor() {
-    super('Default shift not found')
-    this.name = 'AttendanceDefaultShiftNotFoundError'
   }
 }
 
@@ -786,7 +1096,7 @@ async function fetchDingTalkAccessSnapshot(userId: string) {
 
   const grant = grantResult.rows[0] ?? null
   const identity = identityResult.rows[0] ?? null
-  const runtime = getDingTalkRuntimeStatus()
+  const runtime = webLoginStatus(getDingTalkRuntimeStatus(), await readDirectoryWebLogin())
   const workNotification = await getDingTalkWorkNotificationRuntimeStatusFromStore()
   const linkedCount = Number(linkedDirectoryResult.rows[0]?.linked_count || 0)
 
@@ -934,6 +1244,96 @@ async function fetchAdminUserListSignals(userIds: string[]): Promise<Map<string,
   return signalMap
 }
 
+async function fetchAdminUserListMeta(q: string): Promise<{
+  roleOptions: string[]
+  summary: {
+    total: number
+    accountEnabled: number
+    dingtalkEnabled: number
+    directoryLinked: number
+    dingtalkOpenIdMissing: number
+    dingtalkOpenIdGoverned: number
+    dingtalkOpenIdPending: number
+  }
+}> {
+  const term = q ? `%${q}%` : ''
+  const where = q
+    ? `WHERE u.deleted_at IS NULL AND (COALESCE(u.email, '') ILIKE $1 OR COALESCE(u.username, '') ILIKE $1 OR u.name ILIKE $1 OR COALESCE(u.mobile, '') ILIKE $1 OR COALESCE(u.employee_no, '') ILIKE $1 OR COALESCE(u.department, '') ILIKE $1 OR u.id ILIKE $1)`
+    : 'WHERE u.deleted_at IS NULL'
+  const roleWhere = q
+    ? `WHERE deleted_at IS NULL AND (COALESCE(email, '') ILIKE $1 OR COALESCE(username, '') ILIKE $1 OR name ILIKE $1 OR COALESCE(mobile, '') ILIKE $1 OR COALESCE(employee_no, '') ILIKE $1 OR COALESCE(department, '') ILIKE $1 OR id ILIKE $1)`
+    : 'WHERE deleted_at IS NULL'
+  const params = q ? [term] : undefined
+  const [roles, counts] = await Promise.all([
+    query<{ role: string }>(
+      `SELECT role
+       FROM users
+       ${roleWhere}
+         AND role IS NOT NULL
+         AND btrim(role) <> ''
+       GROUP BY role
+       ORDER BY role ASC`,
+      params,
+    ),
+    query<{
+      total: number
+      account_enabled: number
+      dingtalk_enabled: number
+      directory_linked: number
+      openid_missing: number
+      openid_governed: number
+      openid_pending: number
+    }>(
+      `SELECT
+         COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE u.is_active IS TRUE)::int AS account_enabled,
+         COUNT(*) FILTER (WHERE g.enabled IS TRUE)::int AS dingtalk_enabled,
+         COUNT(*) FILTER (WHERE linked.local_user_id IS NOT NULL)::int AS directory_linked,
+         COUNT(*) FILTER (WHERE ident.missing IS TRUE)::int AS openid_missing,
+         COUNT(*) FILTER (
+           WHERE ident.missing IS TRUE
+             AND g.enabled IS NOT TRUE
+             AND g.updated_at >= date_trunc('day', NOW()) - INTERVAL '6 days'
+         )::int AS openid_governed,
+         COUNT(*) FILTER (WHERE ident.missing IS TRUE AND g.enabled IS TRUE)::int AS openid_pending
+       FROM users u
+       LEFT JOIN user_external_auth_grants g
+         ON g.local_user_id = u.id AND g.provider = 'dingtalk'
+       LEFT JOIN LATERAL (
+         SELECT link.local_user_id
+         FROM directory_account_links link
+         WHERE link.local_user_id = u.id AND link.link_status = 'linked'
+         LIMIT 1
+       ) linked ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT (
+           i.corp_id IS NOT NULL AND btrim(i.corp_id) <> ''
+           AND (i.provider_open_id IS NULL OR btrim(i.provider_open_id) = '')
+         ) AS missing
+         FROM user_external_identities i
+         WHERE i.provider = 'dingtalk' AND i.local_user_id = u.id
+         ORDER BY i.updated_at DESC
+         LIMIT 1
+       ) ident ON TRUE
+       ${where}`,
+      params,
+    ),
+  ])
+  const row = counts.rows[0]
+  return {
+    roleOptions: roles.rows.map((item) => item.role).filter(Boolean),
+    summary: {
+      total: row?.total ?? 0,
+      accountEnabled: row?.account_enabled ?? 0,
+      dingtalkEnabled: row?.dingtalk_enabled ?? 0,
+      directoryLinked: row?.directory_linked ?? 0,
+      dingtalkOpenIdMissing: row?.openid_missing ?? 0,
+      dingtalkOpenIdGoverned: row?.openid_governed ?? 0,
+      dingtalkOpenIdPending: row?.openid_pending ?? 0,
+    },
+  }
+}
+
 function normalizeUserIdList(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   const unique = new Set<string>()
@@ -984,14 +1384,6 @@ async function upsertDingTalkGrants(
     })
   }
   return changedUserIds
-}
-
-function deriveDelegableNamespaces(roleIds: string[]): string[] {
-  return Array.from(new Set(
-    roleIds
-      .map((roleId) => deriveDelegatedAdminNamespace(roleId))
-      .filter((namespace): namespace is string => Boolean(namespace)),
-  )).sort()
 }
 
 function roleIdMatchesNamespaces(roleId: string, namespaces: string[]): boolean {
@@ -1158,15 +1550,18 @@ async function fetchDelegatedRoleCatalogRows(namespaces?: string[]) {
       `SELECT
           r.id,
           r.name,
+          r.updated_at,
           COALESCE(array_remove(array_agg(DISTINCT rp.permission_code), NULL), ARRAY[]::text[]) AS permissions
        FROM roles r
        LEFT JOIN role_permissions rp ON rp.role_id = r.id
        WHERE EXISTS (
          SELECT 1
          FROM unnest($1::text[]) AS namespace
-         WHERE r.id = namespace OR r.id LIKE namespace || '\_%' ESCAPE '\'
+         -- Literal '_' separator in the cooked SQL text. A single backslash in this template would be dropped.
+         WHERE r.id = namespace
+            OR starts_with(r.id, namespace || '_')
        )
-       GROUP BY r.id, r.name
+       GROUP BY r.id, r.name, r.updated_at
        ORDER BY r.id ASC`,
       [namespaces],
     )
@@ -1174,10 +1569,11 @@ async function fetchDelegatedRoleCatalogRows(namespaces?: string[]) {
       `SELECT
           r.id,
           r.name,
+          r.updated_at,
           COALESCE(array_remove(array_agg(DISTINCT rp.permission_code), NULL), ARRAY[]::text[]) AS permissions
        FROM roles r
        LEFT JOIN role_permissions rp ON rp.role_id = r.id
-       GROUP BY r.id, r.name
+       GROUP BY r.id, r.name, r.updated_at
        ORDER BY r.id ASC`,
     )
 
@@ -1185,6 +1581,9 @@ async function fetchDelegatedRoleCatalogRows(namespaces?: string[]) {
     id: row.id,
     name: row.name,
     permissions: Array.isArray(row.permissions) ? row.permissions.filter(Boolean) : [],
+    updatedAt: row.updated_at instanceof Date
+      ? row.updated_at.toISOString()
+      : (row.updated_at ?? null),
   }))
 }
 
@@ -1198,6 +1597,7 @@ async function fetchDelegatedScopeAssignments(adminUserId: string, namespaces?: 
           s.admin_user_id,
           s.namespace,
           s.directory_department_id,
+          s.include_children,
           s.created_by,
           s.created_at,
           s.updated_at,
@@ -1223,6 +1623,7 @@ async function fetchDelegatedScopeAssignments(adminUserId: string, namespaces?: 
           s.admin_user_id,
           s.namespace,
           s.directory_department_id,
+          s.include_children,
           s.created_by,
           s.created_at,
           s.updated_at,
@@ -1247,6 +1648,7 @@ async function fetchDelegatedScopeAssignments(adminUserId: string, namespaces?: 
     adminUserId: row.admin_user_id,
     namespace: row.namespace,
     directoryDepartmentId: row.directory_department_id,
+    includeChildren: row.include_children !== false,
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1357,6 +1759,7 @@ async function fetchPlatformMemberGroupMembers(groupId: string) {
      FROM platform_member_group_members gm
      JOIN users u ON u.id = gm.user_id
      WHERE gm.group_id = $1
+       AND ${visibleUserPredicate('u')}
      ORDER BY COALESCE(u.name, u.email) ASC, u.email ASC`,
     [groupId],
   )
@@ -1552,11 +1955,12 @@ async function fetchDelegatedScopeTemplates(search = '') {
   }))
 }
 
-async function fetchDelegatedScopeTemplateDepartments(templateId: string) {
-  const result = await query<DelegatedScopeTemplateDepartmentRow>(
+async function fetchDelegatedScopeTemplateDepartments(templateId: string, reader: TemplateStatementClient = { query }) {
+  const result = await reader.query(
     `SELECT
         td.template_id,
         d.id AS directory_department_id,
+        td.include_children,
         d.integration_id,
         i.name AS integration_name,
         i.provider,
@@ -1572,9 +1976,11 @@ async function fetchDelegatedScopeTemplateDepartments(templateId: string) {
      ORDER BY i.name ASC, COALESCE(d.full_path, d.name) ASC`,
     [templateId],
   )
+  const rows = result.rows as DelegatedScopeTemplateDepartmentRow[]
 
-  return result.rows.map((row) => ({
+  return rows.map((row) => ({
     directoryDepartmentId: row.directory_department_id,
+    includeChildren: row.include_children !== false,
     integrationId: row.integration_id,
     integrationName: row.integration_name,
     provider: row.provider,
@@ -1586,8 +1992,8 @@ async function fetchDelegatedScopeTemplateDepartments(templateId: string) {
   }))
 }
 
-async function fetchDelegatedScopeTemplateMemberGroups(templateId: string) {
-  const result = await query<DelegatedScopeTemplateMemberGroupRow>(
+async function fetchDelegatedScopeTemplateMemberGroups(templateId: string, reader: TemplateStatementClient = { query }) {
+  const result = await reader.query(
     `SELECT
         tg.template_id,
         g.id AS group_id,
@@ -1602,8 +2008,9 @@ async function fetchDelegatedScopeTemplateMemberGroups(templateId: string) {
      ORDER BY g.name ASC`,
     [templateId],
   )
+  const rows = result.rows as DelegatedScopeTemplateMemberGroupRow[]
 
-  return result.rows.map((row) => ({
+  return rows.map((row) => ({
     id: row.group_id,
     name: row.group_name,
     description: row.group_description,
@@ -1651,6 +2058,7 @@ async function fetchDelegatedScopeTemplateDetail(templateId: string) {
     memberGroupCount: Number(template.member_group_count || 0),
     departments,
     memberGroups,
+    scopeVersion: delegatedScopeTemplateVersion(template.id, departments, memberGroups),
   }
 }
 
@@ -1742,23 +2150,28 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
 
   const countSql = `
     WITH RECURSIVE seed_departments AS (
-      SELECT DISTINCT d.id, d.integration_id, d.external_department_id
+      SELECT d.id,
+             d.integration_id,
+             d.external_department_id,
+             bool_or(COALESCE(s.include_children, TRUE)) AS include_children
       FROM delegated_role_admin_scopes s
       JOIN directory_departments d ON d.id = s.directory_department_id
       WHERE s.admin_user_id = $1
         AND s.namespace = ANY($2::text[])
         AND d.is_active = true
+      GROUP BY d.id, d.integration_id, d.external_department_id
     ),
     allowed_departments AS (
-      SELECT id, integration_id, external_department_id
+      SELECT id, integration_id, external_department_id, include_children
       FROM seed_departments
       UNION
-      SELECT child.id, child.integration_id, child.external_department_id
+      SELECT child.id, child.integration_id, child.external_department_id, TRUE AS include_children
       FROM directory_departments child
       JOIN allowed_departments parent
         ON child.integration_id = parent.integration_id
        AND child.external_parent_department_id = parent.external_department_id
-      WHERE child.is_active = true
+      WHERE parent.include_children IS TRUE
+        AND child.is_active = true
     ),
     allowed_groups AS (
       SELECT DISTINCT gscope.group_id
@@ -1779,7 +2192,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
         ON ad.directory_account_id = a.id
       JOIN allowed_departments scoped
         ON scoped.id = ad.directory_department_id
-      WHERE 1 = 1
+      WHERE u.deleted_at IS NULL
       ${filterSql}
       UNION
       SELECT DISTINCT u.id
@@ -1788,7 +2201,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
         ON gm.user_id = u.id
       JOIN allowed_groups scoped_groups
         ON scoped_groups.group_id = gm.group_id
-      WHERE 1 = 1
+      WHERE u.deleted_at IS NULL
       ${filterSql}
     )
     SELECT COUNT(*)::int AS c
@@ -1797,23 +2210,28 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
 
   const listSql = `
     WITH RECURSIVE seed_departments AS (
-      SELECT DISTINCT d.id, d.integration_id, d.external_department_id
+      SELECT d.id,
+             d.integration_id,
+             d.external_department_id,
+             bool_or(COALESCE(s.include_children, TRUE)) AS include_children
       FROM delegated_role_admin_scopes s
       JOIN directory_departments d ON d.id = s.directory_department_id
       WHERE s.admin_user_id = $1
         AND s.namespace = ANY($2::text[])
         AND d.is_active = true
+      GROUP BY d.id, d.integration_id, d.external_department_id
     ),
     allowed_departments AS (
-      SELECT id, integration_id, external_department_id
+      SELECT id, integration_id, external_department_id, include_children
       FROM seed_departments
       UNION
-      SELECT child.id, child.integration_id, child.external_department_id
+      SELECT child.id, child.integration_id, child.external_department_id, TRUE AS include_children
       FROM directory_departments child
       JOIN allowed_departments parent
         ON child.integration_id = parent.integration_id
        AND child.external_parent_department_id = parent.external_department_id
-      WHERE child.is_active = true
+      WHERE parent.include_children IS TRUE
+        AND child.is_active = true
     ),
     allowed_groups AS (
       SELECT DISTINCT gscope.group_id
@@ -1849,7 +2267,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
         ON ad.directory_account_id = a.id
       JOIN allowed_departments scoped
         ON scoped.id = ad.directory_department_id
-      WHERE 1 = 1
+      WHERE u.deleted_at IS NULL
       ${filterSql}
       UNION
       SELECT DISTINCT
@@ -1873,7 +2291,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
         ON gm.user_id = u.id
       JOIN allowed_groups scoped_groups
         ON scoped_groups.group_id = gm.group_id
-      WHERE 1 = 1
+      WHERE u.deleted_at IS NULL
       ${filterSql}
     )
     SELECT id, email, username, name, mobile, "employeeNo", department, position, "hireDate", role, is_active, is_admin, last_login_at, created_at, updated_at
@@ -1891,62 +2309,264 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
   }
 }
 
-async function isUserWithinDelegatedScope(adminUserId: string, namespaces: string[], userId: string): Promise<boolean> {
-  if (namespaces.length === 0) return false
+function deriveVisibleDelegatedMemberGroupIds(groupAssignments: Array<{ groupId: string }>): string[] {
+  return Array.from(new Set(groupAssignments.map((assignment) => assignment.groupId).filter(Boolean))).sort()
+}
 
-  const result = await query<{ allowed: boolean }>(
-    `WITH RECURSIVE seed_departments AS (
-        SELECT DISTINCT d.id, d.integration_id, d.external_department_id
+/**
+ * One delegable namespace is already proved by the combined scope check.
+ * Skip the per-namespace query so the single-namespace access once-chain stays put.
+ * Zero namespaces returns the empty list without a query.
+ */
+async function resolveManageableNamespaces(
+  actorId: string,
+  delegableNamespaces: string[],
+  userId: string,
+): Promise<string[]> {
+  if (delegableNamespaces.length <= 1) return [...delegableNamespaces]
+  const manageable: string[] = []
+  for (const namespace of delegableNamespaces) {
+    if (await isUserWithinDelegatedScope(actorId, [namespace], userId, query)) manageable.push(namespace)
+  }
+  return manageable
+}
+
+function deriveManageableNamespacesFromCatalog(roleIds: string[]): string[] {
+  return Array.from(new Set(
+    roleIds
+      .map((roleId) => deriveDelegatedAdminNamespace(roleId))
+      .filter((namespace): namespace is string => Boolean(namespace)),
+  )).sort()
+}
+
+async function loadTargetRoleCatalog(
+  delegation: { actorId: string, isPlatformAdmin: boolean, delegableNamespaces: string[] },
+  userId: string,
+) {
+  const scopedNamespaces = delegation.isPlatformAdmin
+    ? undefined
+    : await resolveManageableNamespaces(delegation.actorId, delegation.delegableNamespaces, userId)
+  const catalogs = await fetchDelegatedRoleCatalogs(scopedNamespaces)
+  return {
+    roleCatalog: catalogs.assignable,
+    revocable: catalogs.revocable,
+    manageableNamespaces: delegation.isPlatformAdmin
+      ? deriveManageableNamespacesFromCatalog(catalogs.assignable.map((role) => role.id))
+      : scopedNamespaces ?? [],
+  }
+}
+
+const INELIGIBLE_DELEGATION_REASON = 'ROLE_DELEGATION_USER_OUT_OF_SCOPE'
+
+function readAuthenticatedTenantId(req: Request): string | null {
+  // JWT claim only. Middleware copies x-tenant-id onto req.user.tenantId when the
+  // token has no tenant; that header is not proof of a tenant-wide grey catalogue.
+  const tenantId = req.authenticatedTenantId
+  if (typeof tenantId !== 'string') return null
+  const trimmed = tenantId.trim()
+  return trimmed || null
+}
+
+async function resolveActorOrgId(actorId: string, tenantId: string | null): Promise<string | null> {
+  if (tenantId) {
+    const membership = await query<{ org_id: string }>(
+      `SELECT uo.org_id
+       FROM user_orgs uo
+       JOIN users u ON u.id = uo.user_id
+       WHERE uo.user_id = $1
+         AND uo.org_id = $2
+         AND uo.is_active IS TRUE
+         AND u.is_active IS TRUE
+         AND u.deleted_at IS NULL
+         AND u.purged_at IS NULL
+       LIMIT 1`,
+      [actorId, tenantId],
+    )
+    return membership.rows[0]?.org_id ?? null
+  }
+  const memberships = await query<{ org_id: string }>(
+    `SELECT uo.org_id
+     FROM user_orgs uo
+     JOIN users u ON u.id = uo.user_id
+     WHERE uo.user_id = $1
+       AND uo.is_active IS TRUE
+       AND u.is_active IS TRUE
+       AND u.deleted_at IS NULL
+       AND u.purged_at IS NULL`,
+    [actorId],
+  )
+  if (memberships.rows.length !== 1) return null
+  return memberships.rows[0]?.org_id ?? null
+}
+
+type IneligibleDelegationUser = {
+  id: string
+  name: string
+  selectable: false
+  disabledReason: string
+}
+
+const GREY_SUGGESTION_MAX = 100
+
+/**
+ * Opt-in grey suggestions. Bound is the actor's scope integration org via
+ * user_orgs, never user_tenants. Member-only scopes and an unprovable org
+ * return nothing.
+ *
+ * Exclusion mirrors fetchScopedDelegationUsers / isUserWithinDelegatedScope:
+ * authority_seeds are every configured active scope department, with no
+ * org, provider, status, or corp proof. A user authorized through any of
+ * those links or member groups is omitted, including a second account that
+ * sits in the validated org.
+ *
+ * Candidate rows stay on the proof-filtered walk. The statement returns at
+ * most pageSize rows and never more than 100. Search still applies. These
+ * are bounded suggestions, not the complete out-of-scope directory.
+ */
+async function fetchIneligibleDelegationUsers(
+  actorId: string,
+  namespaces: string[],
+  tenantId: string | null,
+  search: string,
+  pageSize: number,
+): Promise<IneligibleDelegationUser[]> {
+  if (namespaces.length === 0) return []
+  const orgId = await resolveActorOrgId(actorId, tenantId)
+  if (!orgId) return []
+  const term = search ? `%${search}%` : null
+  const suggestionLimit = Math.min(
+    GREY_SUGGESTION_MAX,
+    Math.max(1, Math.floor(pageSize) || 1),
+  )
+  const result = await query<{ id: string, name: string | null }>(
+    `WITH RECURSIVE authority_seeds AS (
+        SELECT d.id,
+               d.integration_id,
+               d.external_department_id,
+               bool_or(COALESCE(s.include_children, TRUE)) AS include_children
         FROM delegated_role_admin_scopes s
         JOIN directory_departments d ON d.id = s.directory_department_id
         WHERE s.admin_user_id = $1
           AND s.namespace = ANY($2::text[])
           AND d.is_active = true
+        GROUP BY d.id, d.integration_id, d.external_department_id
+      ),
+      authority_departments AS (
+        SELECT id, integration_id, external_department_id, include_children
+        FROM authority_seeds
+        UNION
+        SELECT child.id, child.integration_id, child.external_department_id, TRUE AS include_children
+        FROM directory_departments child
+        JOIN authority_departments parent
+          ON child.integration_id = parent.integration_id
+         AND child.external_parent_department_id = parent.external_department_id
+        WHERE parent.include_children IS TRUE
+          AND child.is_active = true
+      ),
+      authorized_users AS (
+        SELECT l.local_user_id AS id
+        FROM directory_account_links l
+        JOIN directory_accounts auth_account
+          ON auth_account.id = l.directory_account_id
+         AND auth_account.is_active = true
+        JOIN directory_account_departments auth_ad
+          ON auth_ad.directory_account_id = auth_account.id
+        JOIN authority_departments scoped
+          ON scoped.id = auth_ad.directory_department_id
+        WHERE l.link_status = 'linked'
+        UNION
+        SELECT gm.user_id AS id
+        FROM platform_member_group_members gm
+        JOIN delegated_role_admin_member_groups gscope
+          ON gscope.group_id = gm.group_id
+         AND gscope.admin_user_id = $1
+         AND gscope.namespace = ANY($2::text[])
+      ),
+      scope_seeds AS (
+        SELECT d.id,
+               d.integration_id,
+               d.external_department_id,
+               bool_or(COALESCE(s.include_children, TRUE)) AS include_children
+        FROM delegated_role_admin_scopes s
+        JOIN directory_departments d ON d.id = s.directory_department_id
+        JOIN directory_integrations i ON i.id = d.integration_id
+        WHERE s.admin_user_id = $1
+          AND s.namespace = ANY($2::text[])
+          AND d.is_active = true
+          AND d.provider = i.provider
+          AND i.org_id = $3
+          AND i.status = 'active'
+          AND NULLIF(BTRIM(i.provider), '') IS NOT NULL
+          AND i.corp_id IS NOT NULL
+        GROUP BY d.id, d.integration_id, d.external_department_id
       ),
       allowed_departments AS (
-        SELECT id, integration_id, external_department_id
-        FROM seed_departments
+        SELECT id, integration_id, external_department_id, include_children
+        FROM scope_seeds
         UNION
-        SELECT child.id, child.integration_id, child.external_department_id
+        SELECT child.id, child.integration_id, child.external_department_id, TRUE AS include_children
         FROM directory_departments child
         JOIN allowed_departments parent
-         ON child.integration_id = parent.integration_id
+          ON child.integration_id = parent.integration_id
          AND child.external_parent_department_id = parent.external_department_id
-        WHERE child.is_active = true
-      ),
-      allowed_groups AS (
-        SELECT DISTINCT gscope.group_id
-        FROM delegated_role_admin_member_groups gscope
-        WHERE gscope.admin_user_id = $1
-          AND gscope.namespace = ANY($2::text[])
+        WHERE parent.include_children IS TRUE
+          AND child.is_active = true
       )
-      SELECT EXISTS (
+      SELECT DISTINCT u.id, u.name
+      FROM scope_seeds seed
+      JOIN directory_integrations i
+        ON i.id = seed.integration_id
+       AND i.org_id = $3
+       AND i.status = 'active'
+       AND i.corp_id IS NOT NULL
+      JOIN users actor_user
+        ON actor_user.id = $1
+       AND actor_user.purged_at IS NULL
+      JOIN user_orgs actor_org
+        ON actor_org.user_id = $1
+       AND actor_org.org_id = i.org_id
+       AND actor_org.is_active IS TRUE
+      JOIN directory_departments d
+        ON d.integration_id = i.id
+       AND d.provider = i.provider
+       AND d.is_active = true
+      JOIN directory_account_departments ad
+        ON ad.directory_department_id = d.id
+      JOIN directory_accounts a
+        ON a.id = ad.directory_account_id
+       AND a.is_active = true
+       AND a.integration_id = i.id
+       AND a.provider = i.provider
+       AND a.corp_id IS NOT NULL
+       AND a.corp_id = i.corp_id
+      JOIN directory_account_links l
+        ON l.directory_account_id = a.id
+       AND l.link_status = 'linked'
+      JOIN users u
+        ON u.id = l.local_user_id
+       AND u.is_active IS TRUE
+       AND u.deleted_at IS NULL
+       AND u.purged_at IS NULL
+      JOIN user_orgs target_org
+        ON target_org.user_id = u.id
+       AND target_org.org_id = i.org_id
+       AND target_org.is_active IS TRUE
+      WHERE NOT EXISTS (
         SELECT 1
-        FROM directory_account_links l
-        JOIN directory_accounts a
-          ON a.id = l.directory_account_id
-         AND a.is_active = true
-        JOIN directory_account_departments ad
-          ON ad.directory_account_id = a.id
-        JOIN allowed_departments scoped
-          ON scoped.id = ad.directory_department_id
-        WHERE l.local_user_id = $3
-          AND l.link_status = 'linked'
-        UNION
-        SELECT 1
-        FROM platform_member_group_members gm
-        JOIN allowed_groups scoped_groups
-          ON scoped_groups.group_id = gm.group_id
-        WHERE gm.user_id = $3
-      ) AS allowed`,
-    [adminUserId, namespaces, userId],
+        FROM authorized_users auth_user
+        WHERE auth_user.id = u.id
+      )
+      AND ($4::text IS NULL OR u.name ILIKE $4 OR u.id ILIKE $4)
+      ORDER BY u.name ASC, u.id ASC
+      LIMIT $5`,
+    [actorId, namespaces, orgId, term, suggestionLimit],
   )
-
-  return result.rows[0]?.allowed === true
-}
-
-function deriveVisibleDelegatedMemberGroupIds(groupAssignments: Array<{ groupId: string }>): string[] {
-  return Array.from(new Set(groupAssignments.map((assignment) => assignment.groupId).filter(Boolean))).sort()
+  return result.rows.filter((row) => row.id).map((row) => ({
+    id: row.id,
+    name: typeof row.name === 'string' ? row.name : '',
+    selectable: false as const,
+    disabledReason: INELIGIBLE_DELEGATION_REASON,
+  }))
 }
 
 function deriveMatchingNamespacesForRole(roleId: string, namespaces: string[]): string[] {
@@ -1981,14 +2601,15 @@ async function ensureRoleDelegationAdmin(req: Request, res: Response): Promise<{
   // This pre-check runs BEFORE the handler's own try/catch and Express 4 does not await handlers: a rejected
   // role read here used to leave the request unanswered (no 5xx, the client waits for its own timeout).
   // Answer the fixed 500 through the same helper as every other 500 of this file; the error text goes to the log.
-  let roleIds: string[]
+  let delegableNamespaces: string[]
   try {
-    roleIds = await fetchUserRoleIds(actorId)
+    delegableNamespaces = await filterEnabledDelegationNamespaces(
+      query, actorId, deriveDelegableNamespaces(await fetchUserRoleIds(actorId)),
+    )
   } catch (error) {
     sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_CHECK_FAILED', 'Failed to verify delegated role-admin access', error)
     return null as never
   }
-  const delegableNamespaces = deriveDelegableNamespaces(roleIds)
   if (delegableNamespaces.length === 0) {
     jsonError(res, 403, 'FORBIDDEN', 'Delegated role-admin access required')
     return null as never
@@ -2192,20 +2813,14 @@ async function fetchMemberAdmissionSnapshot(userId: string) {
   }
 }
 
-async function syncLegacyAdminProfile(userId: string, enabled: boolean): Promise<void> {
-  await query(
-    `UPDATE users
-     SET role = CASE
-       WHEN $2::boolean THEN 'admin'
-       WHEN role = 'admin' THEN 'user'
-       ELSE role
-     END,
-     is_admin = $2,
-     updated_at = NOW()
-     WHERE id = $1`,
-    [userId, enabled],
-  )
+class LastPlatformAdminConflict extends Error {
+  readonly code = 'LAST_PLATFORM_ADMIN'
+  constructor() {
+    super('至少保留一名可登录的平台管理员')
+    this.name = 'LastPlatformAdminConflict'
+  }
 }
+
 
 /**
  * Fallback for every failure whose reason is not an authored `ActivateErrorCode`.
@@ -2273,6 +2888,14 @@ const ACTIVATE_ERROR_POLICY_SOURCE: Record<ActivateErrorCode, { status: number; 
   ACTIVATE_DINGTALK_OPEN_ID_REQUIRED: {
     status: 409,
     message: 'DingTalk login cannot be granted yet: no DingTalk openId is available for this member (missing DingTalk openId). Activate without the DingTalk grant first, have them sign in with DingTalk once, then enable DingTalk login',
+  },
+  ACTIVATE_STRICT_CONNECTION: {
+    status: 403,
+    message: 'SSO activation is closed for this strict directory connection',
+  },
+  ACTIVATE_CONNECTION_AMBIGUOUS: {
+    status: 503,
+    message: 'Multiple directory connections include a strict login connection',
   },
 }
 
@@ -2349,7 +2972,15 @@ export const ACTIVATE_ERROR_POLICY: Readonly<Record<ActivateErrorCode, ActivateP
  *   2. `ActivateErrorCode` constraining `throwCoded`, so an unauthored reason cannot be thrown;
  *   3. a TypeScript-AST scan of the `throwCoded` call sites, set-equal against this table's keys.
  */
-export function mapActivateError(error: unknown): { status: number; code: string; message: string } {
+export function mapActivateError(error: unknown): { status: number; code: string; message: string; retryable?: boolean } {
+  if (error instanceof UserAccessOutcomeUnknownError) {
+    return { status: USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, code: USER_ACCESS_OUTCOME_UNKNOWN_CODE, message: USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, retryable: false }
+  }
+  // A wait for the account that ran out: the activation is one transaction, so nothing was written
+  // and the request may be submitted again. Fixed constants, like every other branch.
+  if (isUserAccessBusyError(error)) {
+    return { status: 409, code: USER_ACCESS_BUSY_HTTP_CODE, message: USER_ACCESS_BUSY_MESSAGE, retryable: true }
+  }
   // O2-S2: activation writes users (a recovery-authority table). A recovery conflict —
   // the marker 40001, re-raised by activatePendingUser as the named retryable
   // RecoveryConflictError — is a retryable 409, not the ACTIVATE_FAILED 500 fallback.
@@ -2385,7 +3016,7 @@ type BulkActivateResult =
   | {
       userId: string
       ok: false
-      error: { code: string; message: string; status: number }
+      error: { code: string; message: string; status: number; retryable?: boolean }
     }
 
 function parseOptionalNonEmptyString(
@@ -2504,6 +3135,96 @@ async function auditActivateSuccess(
 
 export function adminUsersRouter(): Router {
   const r = Router()
+  registerAdminUserRecycleRoutes(r)
+
+  const authorizationOperationFailure = (res: Response, error: unknown, commit: boolean) => {
+    if (error instanceof AuthorizationOperationError || error instanceof AuthorizationOperationInvalid || error instanceof OperationAdmissionConflict || error instanceof AuthorizationOperationFenceUnavailable || error instanceof AuthorizationInputContractError) {
+      return jsonError(res, error.status, error.code, error.message)
+    }
+    if (error instanceof PlatformActorAuthorityLost) return jsonError(res, 403, 'FORBIDDEN', 'Admin access required')
+    return jsonError(res, 503, commit ? 'AUTHORIZATION_OPERATION_OUTCOME_UNKNOWN' : 'AUTHORIZATION_OPERATION_UNAVAILABLE', commit ? 'Operation outcome is unknown; query its receipt.' : 'Authorization operation is unavailable.')
+  }
+  r.post('/api/admin/authorization-operations/preview', readOnlyAuthorizationJwtAuth, async (req: Request, res: Response) => {
+    const actorId = getRequestUserId(req)
+    if (!actorId) return jsonError(res, 401, 'UNAUTHENTICATED', 'Authentication required')
+    try { return res.json(await previewAuthorizationOperation(actorId, parseAuthorizationOperation(req.body, false))) }
+    catch (error) { return authorizationOperationFailure(res, error, false) }
+  })
+  r.post('/api/admin/authorization-operations', readOnlyAuthorizationJwtAuth, async (req: Request, res: Response) => {
+    const actorId = getRequestUserId(req)
+    if (!actorId) return jsonError(res, 401, 'UNAUTHENTICATED', 'Authentication required')
+    try { return res.json(await commitAuthorizationOperation(actorId, parseAuthorizationOperation(req.body, true), syncLegacyAdminProfile)) }
+    catch (error) { return authorizationOperationFailure(res, error, true) }
+  })
+  r.get('/api/admin/authorization-operations/:clientOperationId', readOnlyAuthorizationJwtAuth, async (req: Request, res: Response) => {
+    const actorId = getRequestUserId(req)
+    if (!actorId) return jsonError(res, 401, 'UNAUTHENTICATED', 'Authentication required')
+    try { return res.json(await getAuthorizationOperation(actorId, parseClientOperationId(req.params.clientOperationId))) }
+    catch (error) { return authorizationOperationFailure(res, error, false) }
+  })
+
+  r.post('/api/admin/users/batch/create', authenticate, async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+    await handleAdminUserBatchCreate(req, res, adminUserId)
+  })
+  r.post('/api/admin/users/batch/update', authenticate, async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+    await handleAdminUserBatchUpdate(req, res, adminUserId)
+  })
+  r.post('/api/admin/users/batch/disable', authenticate, async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+    await handleAdminUserBatchDisable(req, res, adminUserId)
+  })
+  r.post('/api/admin/users/batch/delete', authenticate, async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+    await handleAdminUserBatchDelete(req, res, adminUserId)
+  })
+
+  // Display contract only. Write routes still use ensurePlatformAdmin, which may
+  // accept a token precheck. This response does not. hasLegacyAdminClaim and the
+  // is_admin flag are not live authority. A missing row answers 200 with every
+  // flag false, because test-mode auth can synthesize a user that has no row.
+  // A live inactive, pending, recycled, or purged account is 401.
+  // canManagePermissions is the live user_roles admin membership only.
+  // users.role = admin without that membership is a platform admin for scope,
+  // and is not permission management.
+  r.get('/api/admin/access-capabilities', authenticate, async (req: Request, res: Response) => {
+    const userId = getRequestUserId(req)
+    if (!userId) return jsonError(res, 401, 'UNAUTHENTICATED', 'Authentication required')
+
+    try {
+      const account = await readLiveAccountAuthority(userId)
+      if (!account.found) {
+        return jsonOk(res, {
+          isPlatformAdmin: false,
+          canManageScope: false,
+          canManagePermissions: false,
+          delegableNamespaces: [],
+        })
+      }
+      if (!account.operable) {
+        return jsonError(res, 401, 'UNAUTHENTICATED', 'Account is not active')
+      }
+      const roleIds = await fetchUserRoleIds(userId)
+      const isRbacPlatformAdmin = roleIds.includes(PLATFORM_ADMIN_ROLE_ID)
+      const isPlatformAdmin = account.role === PLATFORM_ADMIN_ROLE_ID || isRbacPlatformAdmin
+      const delegableNamespaces = isPlatformAdmin
+        ? []
+        : await filterEnabledDelegationNamespaces(query, userId, deriveDelegableNamespaces(roleIds))
+      return jsonOk(res, {
+        isPlatformAdmin,
+        canManageScope: isPlatformAdmin || delegableNamespaces.length > 0,
+        canManagePermissions: isRbacPlatformAdmin,
+        delegableNamespaces,
+      })
+    } catch (error) {
+      return sendAdminUsersServerFailure(req, res, 'ACCESS_CAPABILITIES_FAILED', 'Failed to read access capabilities', error)
+    }
+  })
 
   r.get('/api/admin/role-delegation/summary', authenticate, async (req: Request, res: Response) => {
     const delegation = await ensureRoleDelegationAdmin(req, res)
@@ -2525,6 +3246,7 @@ export function adminUsersRouter(): Router {
         actorId: delegation.actorId,
         isPlatformAdmin: delegation.isPlatformAdmin,
         delegableNamespaces: delegation.delegableNamespaces,
+        exactDepartmentScopeAvailable: isDelegatedScopeExactDepartmentEnabled(),
         roleCatalog,
         scopeAssignments,
         groupAssignments,
@@ -2719,6 +3441,11 @@ export function adminUsersRouter(): Router {
       const directoryDepartmentId = String(req.body?.directoryDepartmentId || '').trim()
       if (!templateId) return jsonError(res, 400, 'TEMPLATE_ID_REQUIRED', 'templateId is required')
       if (!directoryDepartmentId) return jsonError(res, 400, 'DIRECTORY_DEPARTMENT_REQUIRED', 'directoryDepartmentId is required')
+      const includeChildrenIntent = action === 'assign' ? readIncludeChildrenIntent(req.body) : { kind: 'omitted' as const }
+      if (includeChildrenIntent.kind === 'invalid') {
+        return jsonError(res, 400, 'INCLUDE_CHILDREN_INVALID', 'includeChildren must be a boolean')
+      }
+      if (refuseExplicitExactDepartment(res, action, includeChildrenIntent)) return
 
       const templateExists = await query<{ id: string }>(
         'SELECT id FROM delegated_role_scope_templates WHERE id = $1 LIMIT 1',
@@ -2740,30 +3467,56 @@ export function adminUsersRouter(): Router {
         if (!department.rows.length) {
           return jsonError(res, 404, 'DIRECTORY_DEPARTMENT_NOT_FOUND', 'Directory department not found')
         }
-        await query(
-          `INSERT INTO delegated_role_scope_template_departments (
-             template_id, directory_department_id, created_at
-           )
-           VALUES ($1, $2, NOW())
-           ON CONFLICT DO NOTHING`,
-          [templateId, directoryDepartmentId],
-        )
-      } else {
-        await query(
-          `DELETE FROM delegated_role_scope_template_departments
-           WHERE template_id = $1
-             AND directory_department_id = $2`,
-          [templateId, directoryDepartmentId],
-        )
       }
 
-      await query(
-        `UPDATE delegated_role_scope_templates
-         SET updated_by = $2,
-             updated_at = NOW()
-         WHERE id = $1`,
-        [templateId, adminUserId],
-      )
+      const written = await transaction(async (client) => {
+        // updated_by references users.id. Lock the actor before the template,
+        // matching apply, so the later FK check cannot invert that lock order.
+        const subjects = await lockSharedAccessSubjects(client, [adminUserId])
+        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
+        const templateHeld = await lockDelegatedScopeTemplate(client, templateId)
+        if (!templateHeld) return { missing: true as const }
+        const stored = await readStoredTemplateIncludeChildren(client, templateId, directoryDepartmentId)
+        let persisted: boolean | null = null
+        if (action === 'assign') {
+          const decision = resolveDelegatedIncludeChildrenWrite({
+            intent: includeChildrenIntent,
+            existingIncludeChildren: stored,
+            exactDepartmentEnabled: isDelegatedScopeExactDepartmentEnabled(),
+          })
+          if (decision.outcome === 'refuse') return { missing: false as const, refused: true as const }
+          persisted = decision.includeChildren
+          await client.query(
+            `INSERT INTO delegated_role_scope_template_departments (
+               template_id, directory_department_id, include_children, created_at
+             )
+             VALUES ($1, $2, $3, NOW())
+             ON CONFLICT (template_id, directory_department_id)
+             DO UPDATE SET include_children = EXCLUDED.include_children`,
+            [templateId, directoryDepartmentId, persisted],
+          )
+        } else {
+          persisted = stored
+          await client.query(
+            `DELETE FROM delegated_role_scope_template_departments
+             WHERE template_id = $1
+               AND directory_department_id = $2`,
+            [templateId, directoryDepartmentId],
+          )
+        }
+        await client.query(
+          `UPDATE delegated_role_scope_templates
+           SET updated_by = $2,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [templateId, adminUserId],
+        )
+        return { missing: false as const, refused: false as const, persisted }
+      })
+      if (written.missing) {
+        return jsonError(res, 404, 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND', 'Scope template not found')
+      }
+      if (written.refused) return exactDepartmentDisabled(res)
 
       const item = await fetchDelegatedScopeTemplateDetail(templateId)
       await auditLog({
@@ -2775,6 +3528,7 @@ export function adminUsersRouter(): Router {
         meta: {
           templateId,
           directoryDepartmentId,
+          ...includeChildrenAuditFields(written.persisted),
         },
       })
 
@@ -2815,31 +3569,40 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 404, 'PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found')
       }
 
-      if (action === 'assign') {
-        await query(
-          `INSERT INTO delegated_role_scope_template_member_groups (
-             template_id, group_id, created_at
-           )
-           VALUES ($1, $2, NOW())
-           ON CONFLICT DO NOTHING`,
-          [templateId, groupId],
+      const linked = await transaction(async (client) => {
+        const subjects = await lockSharedAccessSubjects(client, [adminUserId])
+        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
+        const templateHeld = await lockDelegatedScopeTemplate(client, templateId)
+        if (!templateHeld) return false
+        if (action === 'assign') {
+          await client.query(
+            `INSERT INTO delegated_role_scope_template_member_groups (
+               template_id, group_id, created_at
+             )
+             VALUES ($1, $2, NOW())
+             ON CONFLICT DO NOTHING`,
+            [templateId, groupId],
+          )
+        } else {
+          await client.query(
+            `DELETE FROM delegated_role_scope_template_member_groups
+             WHERE template_id = $1
+               AND group_id = $2`,
+            [templateId, groupId],
+          )
+        }
+        await client.query(
+          `UPDATE delegated_role_scope_templates
+           SET updated_by = $2,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [templateId, adminUserId],
         )
-      } else {
-        await query(
-          `DELETE FROM delegated_role_scope_template_member_groups
-           WHERE template_id = $1
-             AND group_id = $2`,
-          [templateId, groupId],
-        )
+        return true
+      })
+      if (!linked) {
+        return jsonError(res, 404, 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND', 'Scope template not found')
       }
-
-      await query(
-        `UPDATE delegated_role_scope_templates
-         SET updated_by = $2,
-             updated_at = NOW()
-         WHERE id = $1`,
-        [templateId, adminUserId],
-      )
 
       const item = await fetchDelegatedScopeTemplateDetail(templateId)
       await auditLog({
@@ -2887,9 +3650,71 @@ export function adminUsersRouter(): Router {
         adminNamespaces,
         scopeAssignments: scopeAssignments.filter((scope) => adminNamespaces.includes(scope.namespace)),
         groupAssignments: groupAssignments.filter((assignment) => adminNamespaces.includes(assignment.namespace)),
+        ...(isDelegatedScopeActivationEnabled()
+          ? { scopeActivations: await readDelegationActivations(query, adminUserId, userId, adminNamespaces) }
+          : {}),
       })
     } catch (error) {
       return sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_SCOPE_READ_FAILED', 'Failed to load delegated admin scopes', error)
+    }
+  })
+
+  r.post('/api/admin/role-delegation/users/:userId/scopes/activation', authenticate, async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId) return
+    if (!isDelegatedScopeActivationEnabled()) {
+      return jsonError(res, 403, 'ROLE_DELEGATION_ACTIVATION_DISABLED', 'Delegation activation changes are unavailable')
+    }
+
+    const userId = String(req.params.userId || '').trim()
+    const namespace = typeof req.body?.namespace === 'string' ? req.body.namespace.trim() : ''
+    const enabled: unknown = req.body?.enabled
+    const expectedVersion: unknown = req.body?.expectedVersion
+    if (!userId || !namespace || typeof enabled !== 'boolean' ||
+        typeof expectedVersion !== 'string' || !/^v1:[0-9a-f]{64}$/.test(expectedVersion)) {
+      return jsonError(res, 400, 'ROLE_DELEGATION_ACTIVATION_INVALID', 'Namespace, boolean enabled and scope version are required')
+    }
+
+    try {
+      const updated = await transaction(async (client) => {
+        const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
+        requireWritableTarget(subjects, userId)
+        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
+        const namespaces = deriveDelegableNamespaces(await fetchUserRoleIds(userId, client))
+        if (!namespaces.includes(namespace)) return false
+        const [current] = await readDelegationActivations(client.query, adminUserId, userId, [namespace])
+        if (!current || current.version !== expectedVersion) {
+          throw new DelegationActivationConflict('ROLE_DELEGATION_ACTIVATION_CONFLICT')
+        }
+        if (enabled && !current.hasConfiguredScope) {
+          throw new DelegationActivationConflict('ROLE_DELEGATION_ACTIVATION_SCOPE_REQUIRED')
+        }
+        await writeDelegationActivation(client.query, userId, namespace, enabled)
+        const audit = await client.query(
+          `INSERT INTO audit_logs (
+             event_type, event_category, event_severity, resource_type, resource_id, action, action_details
+           ) VALUES (
+             'UPDATE', 'SECURITY', 'INFO', 'delegated-admin-activation', $1, $2,
+             jsonb_build_object('userId', $3::text, 'namespace', $4::text, 'adminUserId', $5::text, 'enabled', $6::boolean)
+           ) RETURNING id`,
+          [`${userId}:${namespace}`, enabled ? 'enable' : 'disable', userId, namespace, adminUserId, enabled],
+        )
+        if (audit.rows.length !== 1) throw new Error('DELEGATED_SCOPE_ACTIVATION_AUDIT_NOT_CONFIRMED')
+        return true
+      })
+      if (!updated) {
+        return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
+      }
+      return jsonOk(res, { actorId: adminUserId, userId, namespace, enabled })
+    } catch (error) {
+      if (error instanceof DelegationActivationConflict) return jsonError(res, 409, error.code, error.message)
+      if (error instanceof PlatformActorAuthorityLost) return jsonError(res, 403, error.code, error.message)
+      if (error instanceof AccessGraphUserUnavailableError) {
+        return error.code === 'NOT_FOUND'
+          ? jsonError(res, 404, 'NOT_FOUND', 'User not found')
+          : jsonError(res, 409, 'USER_IN_RECYCLE_BIN', '账号在回收站中，请先恢复后再修改权限')
+      }
+      return sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_ACTIVATION_FAILED', 'Failed to update delegated admin activation', error)
     }
   })
 
@@ -2905,6 +3730,11 @@ export function adminUsersRouter(): Router {
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
       if (!namespace) return jsonError(res, 400, 'NAMESPACE_REQUIRED', 'namespace is required')
       if (!directoryDepartmentId) return jsonError(res, 400, 'DIRECTORY_DEPARTMENT_REQUIRED', 'directoryDepartmentId is required')
+      const includeChildrenIntent = action === 'assign' ? readIncludeChildrenIntent(req.body) : { kind: 'omitted' as const }
+      if (includeChildrenIntent.kind === 'invalid') {
+        return jsonError(res, 400, 'INCLUDE_CHILDREN_INVALID', 'includeChildren must be a boolean')
+      }
+      if (refuseExplicitExactDepartment(res, action, includeChildrenIntent)) return
 
       const [profile, roleIds] = await Promise.all([
         fetchUserProfile(userId),
@@ -2912,8 +3742,8 @@ export function adminUsersRouter(): Router {
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      const adminNamespaces = deriveDelegableNamespaces(roleIds)
-      if (action === 'assign' && !adminNamespaces.includes(namespace)) {
+      const previewNamespaces = deriveDelegableNamespaces(roleIds)
+      if (action === 'assign' && !previewNamespaces.includes(namespace)) {
         return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
       }
 
@@ -2929,26 +3759,21 @@ export function adminUsersRouter(): Router {
         if (!department.rows.length) {
           return jsonError(res, 404, 'DIRECTORY_DEPARTMENT_NOT_FOUND', 'Directory department not found')
         }
-        await query(
-          `INSERT INTO delegated_role_admin_scopes (
-             admin_user_id, namespace, directory_department_id, created_by, created_at, updated_at
-           )
-           VALUES ($1, $2, $3, $4, NOW(), NOW())
-           ON CONFLICT (admin_user_id, namespace, directory_department_id)
-           DO UPDATE SET
-             created_by = EXCLUDED.created_by,
-             updated_at = NOW()`,
-          [userId, namespace, directoryDepartmentId, adminUserId],
-        )
-      } else {
-        await query(
-          `DELETE FROM delegated_role_admin_scopes
-           WHERE admin_user_id = $1
-             AND namespace = $2
-             AND directory_department_id = $3`,
-          [userId, namespace, directoryDepartmentId],
-        )
       }
+
+      const locked = await writeDelegatedAdminScopeCommand({
+        actorId: adminUserId,
+        userId,
+        action: action === 'assign' ? 'assign' : 'unassign',
+        namespace,
+        directoryDepartmentId,
+        includeChildrenIntent,
+      })
+      if (locked.refused === 'namespace') {
+        return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
+      }
+      if (locked.refused === 'exact') return exactDepartmentDisabled(res)
+      const adminNamespaces = locked.adminNamespaces
 
       await auditLog({
         actorId: adminUserId,
@@ -2960,6 +3785,7 @@ export function adminUsersRouter(): Router {
           userId,
           namespace,
           directoryDepartmentId,
+          ...includeChildrenAuditFields(locked.persisted),
         },
       })
 
@@ -2975,6 +3801,10 @@ export function adminUsersRouter(): Router {
         groupAssignments,
       })
     } catch (error) {
+      if (error instanceof DelegationActivationConflict) return jsonError(res, 409, error.code, error.message)
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_SCOPE_UPDATE_FAILED', 'Failed to update delegated admin scope', error)
     }
   })
@@ -3000,32 +3830,22 @@ export function adminUsersRouter(): Router {
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
       if (!groupRow.rows.length) return jsonError(res, 404, 'PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found')
 
-      const adminNamespaces = deriveDelegableNamespaces(roleIds)
-      if (action === 'assign' && !adminNamespaces.includes(namespace)) {
+      const previewNamespaces = deriveDelegableNamespaces(roleIds)
+      if (action === 'assign' && !previewNamespaces.includes(namespace)) {
         return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
       }
 
-      if (action === 'assign') {
-        await query(
-          `INSERT INTO delegated_role_admin_member_groups (
-             admin_user_id, namespace, group_id, created_by, created_at, updated_at
-           )
-           VALUES ($1, $2, $3, $4, NOW(), NOW())
-           ON CONFLICT (admin_user_id, namespace, group_id)
-           DO UPDATE SET
-             created_by = EXCLUDED.created_by,
-             updated_at = NOW()`,
-          [userId, namespace, groupId, adminUserId],
-        )
-      } else {
-        await query(
-          `DELETE FROM delegated_role_admin_member_groups
-           WHERE admin_user_id = $1
-             AND namespace = $2
-             AND group_id = $3`,
-          [userId, namespace, groupId],
-        )
+      const locked = await writeDelegatedAdminMemberGroupsCommand({
+        actorId: adminUserId,
+        userId,
+        action: action === 'assign' ? 'assign' : 'unassign',
+        namespace,
+        groupId,
+      })
+      if (locked.refused) {
+        return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
       }
+      const adminNamespaces = locked.adminNamespaces
 
       await auditLog({
         actorId: adminUserId,
@@ -3053,6 +3873,10 @@ export function adminUsersRouter(): Router {
         groupAssignments,
       })
     } catch (error) {
+      if (error instanceof DelegationActivationConflict) return jsonError(res, 409, error.code, error.message)
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_GROUP_SCOPE_UPDATE_FAILED', 'Failed to update delegated admin member-group scope', error)
     }
   })
@@ -3075,21 +3899,26 @@ export function adminUsersRouter(): Router {
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
       if (!groupRow.rows.length) return jsonError(res, 404, 'PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found')
 
-      if (action === 'assign') {
-        await query(
-          `INSERT INTO platform_member_group_members (group_id, user_id, created_at)
-           VALUES ($1, $2, NOW())
-           ON CONFLICT DO NOTHING`,
-          [groupId, userId],
-        )
-      } else {
-        await query(
-          `DELETE FROM platform_member_group_members
-           WHERE group_id = $1
-             AND user_id = $2`,
-          [groupId, userId],
-        )
-      }
+      await transaction(async (client) => {
+        const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
+        requireWritableTarget(subjects, userId)
+        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
+        if (action === 'assign') {
+          await client.query(
+            `INSERT INTO platform_member_group_members (group_id, user_id, created_at)
+             VALUES ($1, $2, NOW())
+             ON CONFLICT DO NOTHING`,
+            [groupId, userId],
+          )
+        } else {
+          await client.query(
+            `DELETE FROM platform_member_group_members
+             WHERE group_id = $1
+               AND user_id = $2`,
+            [groupId, userId],
+          )
+        }
+      })
 
       const [snapshot, memberGroups] = await Promise.all([
         fetchUserAccessSnapshot(userId),
@@ -3131,71 +3960,48 @@ export function adminUsersRouter(): Router {
       const namespace = String(req.body?.namespace || '').trim()
       const templateId = String(req.body?.templateId || '').trim()
       const mode = String(req.body?.mode || 'replace').trim().toLowerCase()
+      const expectedScopeVersion = req.body?.expectedScopeVersion
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
       if (!namespace) return jsonError(res, 400, 'NAMESPACE_REQUIRED', 'namespace is required')
       if (!templateId) return jsonError(res, 400, 'TEMPLATE_ID_REQUIRED', 'templateId is required')
-      if (!['replace', 'merge'].includes(mode)) return jsonError(res, 400, 'ROLE_DELEGATION_SCOPE_TEMPLATE_MODE_INVALID', 'mode must be replace or merge')
+      if (mode !== 'replace' && mode !== 'merge') return jsonError(res, 400, 'ROLE_DELEGATION_SCOPE_TEMPLATE_MODE_INVALID', 'mode must be replace or merge')
+      if (expectedScopeVersion !== undefined && (typeof expectedScopeVersion !== 'string' || !/^[a-f0-9]{64}$/.test(expectedScopeVersion))) {
+        return jsonError(res, 400, 'ROLE_DELEGATION_SCOPE_TEMPLATE_VERSION_INVALID', 'Invalid scope template version')
+      }
 
-      const [profile, roleIds, template] = await Promise.all([
+      const [profile, roleIds] = await Promise.all([
         fetchUserProfile(userId),
         fetchUserRoleIds(userId),
-        fetchDelegatedScopeTemplateDetail(templateId),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
-      if (!template) return jsonError(res, 404, 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND', 'Scope template not found')
 
-      const adminNamespaces = deriveDelegableNamespaces(roleIds)
-      if (!adminNamespaces.includes(namespace)) {
+      const previewNamespaces = deriveDelegableNamespaces(roleIds)
+      if (!previewNamespaces.includes(namespace)) {
         return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
       }
-      if (template.departments.length === 0 && template.memberGroups.length === 0) {
+
+      const locked = await applyDelegatedScopeTemplateCommand({
+        actorId: adminUserId,
+        userId,
+        namespace,
+        templateId,
+        mode,
+        expectedScopeVersion,
+      })
+      if (locked.refused === 'namespace') {
+        return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
+      }
+      if (locked.refused === 'missing-template') {
+        return jsonError(res, 404, 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND', 'Scope template not found')
+      }
+      if (locked.refused === 'template-changed') {
+        return jsonError(res, 409, 'ROLE_DELEGATION_SCOPE_TEMPLATE_CHANGED', 'Scope template changed. Reload the template before applying it.')
+      }
+      if (locked.refused === 'empty') {
         return jsonError(res, 409, 'ROLE_DELEGATION_SCOPE_TEMPLATE_EMPTY', 'Scope template has no departments or member groups to apply')
       }
-
-      if (mode === 'replace') {
-        await Promise.all([
-          query(
-            `DELETE FROM delegated_role_admin_scopes
-             WHERE admin_user_id = $1
-               AND namespace = $2`,
-            [userId, namespace],
-          ),
-          query(
-            `DELETE FROM delegated_role_admin_member_groups
-             WHERE admin_user_id = $1
-               AND namespace = $2`,
-            [userId, namespace],
-          ),
-        ])
-      }
-
-      for (const department of template.departments) {
-        await query(
-          `INSERT INTO delegated_role_admin_scopes (
-             admin_user_id, namespace, directory_department_id, created_by, created_at, updated_at
-           )
-           VALUES ($1, $2, $3, $4, NOW(), NOW())
-           ON CONFLICT (admin_user_id, namespace, directory_department_id)
-           DO UPDATE SET
-             created_by = EXCLUDED.created_by,
-             updated_at = NOW()`,
-          [userId, namespace, department.directoryDepartmentId, adminUserId],
-        )
-      }
-
-      for (const group of template.memberGroups) {
-        await query(
-          `INSERT INTO delegated_role_admin_member_groups (
-             admin_user_id, namespace, group_id, created_by, created_at, updated_at
-           )
-           VALUES ($1, $2, $3, $4, NOW(), NOW())
-           ON CONFLICT (admin_user_id, namespace, group_id)
-           DO UPDATE SET
-             created_by = EXCLUDED.created_by,
-             updated_at = NOW()`,
-          [userId, namespace, group.id, adminUserId],
-        )
-      }
+      if (locked.refused === 'exact') return exactDepartmentDisabled(res)
+      const adminNamespaces = locked.adminNamespaces
 
       const [scopeAssignments, groupAssignments] = await Promise.all([
         fetchDelegatedScopeAssignments(userId),
@@ -3212,8 +4018,13 @@ export function adminUsersRouter(): Router {
           namespace,
           templateId,
           mode,
-          departmentCount: template.departments.length,
-          memberGroupCount: template.memberGroups.length,
+          departmentCount: locked.departments.length,
+          memberGroupCount: locked.memberGroups.length,
+          includeChildrenSemantics: locked.departments.map((department) => ({
+            directoryDepartmentId: department.directoryDepartmentId,
+            includeChildren: department.includeChildren,
+            semantics: describeIncludeChildren(department.includeChildren),
+          })),
         },
       })
 
@@ -3225,6 +4036,10 @@ export function adminUsersRouter(): Router {
         groupAssignments: groupAssignments.filter((assignment) => adminNamespaces.includes(assignment.namespace)),
       })
     } catch (error) {
+      if (error instanceof DelegationActivationConflict) return jsonError(res, 409, error.code, error.message)
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_SCOPE_TEMPLATE_APPLY_FAILED', 'Failed to apply scope template', error)
     }
   })
@@ -3235,6 +4050,7 @@ export function adminUsersRouter(): Router {
 
     try {
       const q = String(req.query.q || '').trim()
+      const includeIneligible = String(req.query.includeIneligible || '') === 'true'
       const { page, pageSize, offset } = parsePagination(req.query as Record<string, unknown>, {
         defaultPage: 1,
         defaultPageSize: 20,
@@ -3247,7 +4063,9 @@ export function adminUsersRouter(): Router {
           Promise.resolve([]),
           (async () => {
             const term = q ? `%${q}%` : '%'
-            const where = q ? 'WHERE COALESCE(email, \'\') ILIKE $1 OR COALESCE(username, \'\') ILIKE $1 OR name ILIKE $1 OR COALESCE(mobile, \'\') ILIKE $1 OR COALESCE(employee_no, \'\') ILIKE $1 OR COALESCE(department, \'\') ILIKE $1 OR id ILIKE $1' : ''
+            const where = q
+              ? 'WHERE deleted_at IS NULL AND (COALESCE(email, \'\') ILIKE $1 OR COALESCE(username, \'\') ILIKE $1 OR name ILIKE $1 OR COALESCE(mobile, \'\') ILIKE $1 OR COALESCE(employee_no, \'\') ILIKE $1 OR COALESCE(department, \'\') ILIKE $1 OR id ILIKE $1)'
+              : 'WHERE deleted_at IS NULL'
             const countSql = `SELECT COUNT(*)::int AS c FROM users ${where}`
             const listSql = `
               SELECT ${ADMIN_USER_PROFILE_SELECT}
@@ -3271,8 +4089,32 @@ export function adminUsersRouter(): Router {
           fetchScopedDelegationUsers(delegation.actorId, delegation.delegableNamespaces, q, pageSize, offset),
         ])
 
+      // Platform admin already lists the directory. The flag does not add grey rows
+      // or a selectable marker there. A grey-query failure keeps the authorized page.
+      let items: Array<AdminUserProfile & { selectable?: true } | IneligibleDelegationUser> = scopedList.items
+      if (includeIneligible && !delegation.isPlatformAdmin) {
+        const authorized = scopedList.items.map((item) => ({ ...item, selectable: true as const }))
+        items = authorized
+        // Member-only scopes have no department integration to prove. Leave the
+        // authorized page alone instead of guessing a directory bound.
+        if (scopeAssignments.length > 0) {
+          try {
+            const grey = await fetchIneligibleDelegationUsers(
+              delegation.actorId,
+              delegation.delegableNamespaces,
+              readAuthenticatedTenantId(req),
+              q,
+              pageSize,
+            )
+            items = [...authorized, ...grey]
+          } catch {
+            items = authorized
+          }
+        }
+      }
+
       return jsonOk(res, {
-        items: scopedList.items,
+        items,
         page,
         pageSize,
         total: scopedList.total,
@@ -3305,7 +4147,7 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 403, 'ROLE_DELEGATION_SCOPE_REQUIRED', 'No delegated department or member-group scope is configured for your plugin admin role')
       }
       if (!delegation.isPlatformAdmin) {
-        const allowed = await isUserWithinDelegatedScope(delegation.actorId, delegation.delegableNamespaces, userId)
+        const allowed = await isUserWithinDelegatedScope(delegation.actorId, delegation.delegableNamespaces, userId, query)
         if (!allowed) {
           return jsonError(res, 403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE', 'User is outside your delegated department or member-group scope')
         }
@@ -3324,19 +4166,19 @@ export function adminUsersRouter(): Router {
       ])
       if (!snapshot) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      const { assignable: roleCatalog, revocable } = await fetchDelegatedRoleCatalogs(
-        delegation.isPlatformAdmin ? undefined : delegation.delegableNamespaces,
-      )
+      const { roleCatalog, revocable, manageableNamespaces } = await loadTargetRoleCatalog(delegation, userId)
 
       return jsonOk(res, {
         actorId: delegation.actorId,
         isPlatformAdmin: delegation.isPlatformAdmin,
         delegableNamespaces: delegation.delegableNamespaces,
+        manageableNamespaces,
         scopeAssignments,
         groupAssignments,
         roleCatalog,
         user: snapshot.user,
         roles: snapshot.roles,
+        roleAssignments: delegation.isPlatformAdmin ? snapshot.roleAssignments : snapshot.roleAssignments.filter(assignment => revocable.some(role => role.id === assignment.roleId)),
         memberGroups,
         namespaceAdmissions,
         // Both arms are cut to the revocable catalog. For a platform admin that catalog is every
@@ -3381,19 +4223,20 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 403, 'ROLE_DELEGATION_SCOPE_REQUIRED', 'No delegated department or member-group scope is configured for your plugin admin role')
       }
       if (!delegation.isPlatformAdmin) {
-        const allowed = await isUserWithinDelegatedScope(delegation.actorId, [namespace], userId)
+        const allowed = await isUserWithinDelegatedScope(delegation.actorId, [namespace], userId, query)
         if (!allowed) {
           return jsonError(res, 403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE', 'User is outside your delegated department or member-group scope')
         }
       }
 
-      const namespaceAdmissions = await setUserNamespaceAdmission({
+      await writeRoleDelegationNamespaceAdmissionCommand({
+        actorId: delegation.actorId,
         userId,
         namespace,
         enabled,
-        actorId: delegation.actorId,
-        source: delegation.isPlatformAdmin ? 'platform_admin' : 'delegated_admin',
+        isPlatformAdmin: delegation.isPlatformAdmin,
       })
+      const namespaceAdmissions = await listUserNamespaceAdmissionSnapshots(userId)
       invalidateUserPerms(userId)
 
       await auditLog({
@@ -3423,6 +4266,9 @@ export function adminUsersRouter(): Router {
           : namespaceAdmissions.filter((admission) => delegation.delegableNamespaces.includes(admission.namespace)),
       })
     } catch (error) {
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_DELEGATION_ADMISSION_FAILED', 'Failed to update delegated namespace admission', error)
     }
   })
@@ -3432,11 +4278,25 @@ export function adminUsersRouter(): Router {
     if (!delegation) return
 
     try {
+      // One budget for the request: it covers the membership transaction.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const action = String(req.params.action || '').trim()
       const roleId = String(req.body?.roleId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
       if (!roleId) return jsonError(res, 400, 'ROLE_REQUIRED', 'roleId is required')
+      // Unassign ignores expectedUpdatedAt. Assign compares it under the role share.
+      let expectedUpdatedAt: number | null = null
+      if (action === 'assign') {
+        try {
+          expectedUpdatedAt = readOptionalExpectedUpdatedAt(req.body)
+        } catch (error) {
+          if (error instanceof ExpectedUpdatedAtInvalidError) {
+            return jsonError(res, 400, error.code, error.message)
+          }
+          throw error
+        }
+      }
 
       const [profile, roleRow] = await Promise.all([
         fetchUserProfile(userId),
@@ -3475,55 +4335,74 @@ export function adminUsersRouter(): Router {
       }
       if (!delegation.isPlatformAdmin) {
         const scopedNamespaces = deriveMatchingNamespacesForRole(roleId, delegation.delegableNamespaces)
-        const allowed = await isUserWithinDelegatedScope(delegation.actorId, scopedNamespaces, userId)
+        const allowed = await isUserWithinDelegatedScope(delegation.actorId, scopedNamespaces, userId, query)
         if (!allowed) {
           return jsonError(res, 403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE', 'User is outside your delegated department or member-group scope')
         }
       }
 
-      // The authority is the delegation this actor holds. A platform admin is unbounded here,
-      // matching the `delegation.isPlatformAdmin` short-circuit on the `roleIdMatchesNamespaces`
-      // check above; a delegated admin is bounded by the namespaces that check already computed,
-      // so the boundary re-states the route's own rule at the write rather than adding a
-      // second, separately-maintained one.
-      const delegationScope: RoleAssignmentScope = delegation.isPlatformAdmin
-        ? { kind: 'platform-admin' }
-        : { kind: 'namespaces', namespaces: delegation.delegableNamespaces }
+      // Scope is rebuilt inside the transaction from the actor's locked authority.
       let membership: RoleAssignmentResult
       let disabledNamespaces: string[] = []
       try {
         membership = await transaction(async (client) => {
-          if (!delegation.isPlatformAdmin) {
-            // The role's codes are read INSIDE the transaction that writes the membership, with
-            // the role row held FOR SHARE: the role editor (`PUT`/`POST /api/roles`) takes the
-            // same row FOR UPDATE before it touches `role_permissions`, so a platform code cannot
-            // be added between this check and the write. Two statements on purpose — the code
-            // read runs after the lock is granted and therefore sees what a just-committed editor
-            // wrote, which a single joined statement locking `roles` would not.
-            const locked = await client.query('SELECT id FROM roles WHERE id = $1 FOR SHARE', [roleId])
-            if (!locked.rows.length) throw new DelegatedRoleRefusal('ROLE_NOT_FOUND')
-            const codes = await client.query(
-              'SELECT permission_code FROM role_permissions WHERE role_id = $1',
-              [roleId],
+          const runQuery = (sql: string, params?: unknown[]) => client.query(sql, params)
+          // The subject and the actor are declared before any other lock. The subject is written;
+          // the actor is only read as the basis of the decision, so the actor is taken shared.
+          await declareUsersForAccessGraphWrite(client, [userId], { shared: [delegation.actorId], deadlineAt })
+          // Last-admin refusal stays before admission and user locks.
+          if (action === 'unassign' && roleId === PLATFORM_ADMIN_ROLE_ID) {
+            await lockPlatformAdminInvariant(client)
+            if (await isLastSignInPlatformAdmin(client, userId)) throw new LastPlatformAdminConflict()
+          }
+          // Role share before subject locks. INSERT user_roles takes a key share on roles,
+          // and a platform unassign still removes an orphan membership when the row is gone.
+          const roleHeld = await lockRoleRowForShare(
+            client,
+            roleId,
+            action === 'assign' ? expectedUpdatedAt : null,
+          )
+          if (!roleHeld && !(action === 'unassign' && delegation.isPlatformAdmin)) {
+            if (delegation.isPlatformAdmin) throw new RoleRowMissingError()
+            throw new DelegatedRoleRefusal('ROLE_NOT_FOUND')
+          }
+          const subjects = await lockSharedAccessSubjects(client, [userId, delegation.actorId])
+          requireWritableTarget(subjects, userId)
+          let activeScope: RoleAssignmentScope
+          if (delegation.isPlatformAdmin) {
+            await assertPlatformActorAuthority(client, subjects.get(delegation.actorId))
+            activeScope = { kind: 'platform-admin' }
+          } else {
+            const namespaces = await recheckDelegatedAuthority(
+              client,
+              delegation.actorId,
+              userId,
+              deriveMatchingNamespacesForRole(roleId, delegation.delegableNamespaces),
+              subjects.get(delegation.actorId),
             )
-            const permissionCodes = (codes.rows as Array<{ permission_code: string | null }>)
-              .map((row) => (typeof row.permission_code === 'string' ? row.permission_code : ''))
-            // Admin-equivalent (an admin-level code of its own namespace) → refused both ways;
-            // codes outside the namespace → refused on assign, and on unassign only when
-            // admin-level (see `delegatedRoleCodeRefusalFor`).
-            const refusal = delegatedRoleCodeRefusalFor(
-              roleId,
-              permissionCodes,
-              delegation.delegableNamespaces,
-              action === 'assign' ? 'assign' : 'unassign',
-            )
-            if (refusal) throw refusal
+            if (roleHeld) {
+              const codes = await client.query(
+                'SELECT permission_code FROM role_permissions WHERE role_id = $1',
+                [roleId],
+              )
+              const permissionCodes = (codes.rows as Array<{ permission_code: string | null }>)
+                .map((row) => (typeof row.permission_code === 'string' ? row.permission_code : ''))
+              const refusal = delegatedRoleCodeRefusalFor(
+                roleId,
+                permissionCodes,
+                namespaces,
+                action === 'assign' ? 'assign' : 'unassign',
+              )
+              if (refusal) throw refusal
+            }
+            activeScope = { kind: 'namespaces', namespaces }
           }
           if (action === 'assign') {
-            return assignUserRoles({ userIds: [userId], roleId, scope: delegationScope, executor: client })
+            const assigned = await assignUserRoles({ userIds: [userId], roleId, assignmentSource: 'manual', scope: activeScope, executor: client })
+            if (roleId === PLATFORM_ADMIN_ROLE_ID) await syncLegacyAdminProfile(userId, true, runQuery)
+            return assigned
           }
-          await lockNamespaceAdmissionWrites(client, userId)
-          const removed = await unassignUserRoles({ userIds: [userId], roleId, scope: delegationScope, executor: client })
+          const removed = await unassignUserRoles({ userIds: [userId], roleId, scope: activeScope, executor: client })
           disabledNamespaces = await disableNamespaceAdmissionsWithoutRoles({
             userId,
             namespaces: await listRoleNamespaces(roleId, client.query),
@@ -3531,9 +4410,14 @@ export function adminUsersRouter(): Router {
             source: 'role_unassigned',
             revokedRoleId: roleId,
           }, client.query)
+          if (roleId === PLATFORM_ADMIN_ROLE_ID) await syncLegacyAdminProfile(userId, false, runQuery)
           return removed
         })
       } catch (error) {
+        if (error instanceof LastPlatformAdminConflict) {
+          return jsonError(res, 409, 'LAST_PLATFORM_ADMIN', error.message)
+        }
+        if (error instanceof UserAccessOutcomeUnknownError) invalidateUserPerms(userId)
         if (!(error instanceof DelegatedRoleRefusal)) throw error
         if (error.code !== 'ROLE_NOT_FOUND') {
           await auditDelegatedRoleRefusal({
@@ -3553,9 +4437,6 @@ export function adminUsersRouter(): Router {
         trigger: action === 'assign' ? 'role_appointed' : 'role_unassigned',
         cleanup: membership?.delegatedAdminScopeCleanup,
       })
-      if (roleId === PLATFORM_ADMIN_ROLE_ID) {
-        await syncLegacyAdminProfile(userId, action === 'assign')
-      }
       invalidateUserPerms(userId)
 
       await auditLog({
@@ -3582,14 +4463,13 @@ export function adminUsersRouter(): Router {
           delegation.isPlatformAdmin ? undefined : delegation.delegableNamespaces,
         ),
       ])
-      const { assignable: roleCatalog, revocable } = await fetchDelegatedRoleCatalogs(
-        delegation.isPlatformAdmin ? undefined : delegation.delegableNamespaces,
-      )
+      const { roleCatalog, revocable, manageableNamespaces } = await loadTargetRoleCatalog(delegation, userId)
 
       return jsonOk(res, {
         actorId: delegation.actorId,
         isPlatformAdmin: delegation.isPlatformAdmin,
         delegableNamespaces: delegation.delegableNamespaces,
+        manageableNamespaces,
         scopeAssignments,
         groupAssignments,
         roleCatalog,
@@ -3603,6 +4483,10 @@ export function adminUsersRouter(): Router {
         delegableRoles: filterRoleIdsToCatalog(snapshot?.roles ?? [], revocable),
       })
     } catch (error) {
+      // Stale assign token. Not a delegated-role refusal, so it is not audited as one.
+      if (error instanceof RoleModifiedError) {
+        return jsonError(res, 409, 'ROLE_MODIFIED', error.message, { retryable: true })
+      }
       // A boundary refusal is a permission outcome, so it answers with its own status and code
       // rather than reaching the generic handler below. The route's pre-check and the boundary
       // do not compute the same set — the boundary drops namespaces that are not
@@ -3620,37 +4504,80 @@ export function adminUsersRouter(): Router {
     try {
       const q = String(req.query.q || '').trim()
       const pinUserId = String(req.query.userId || '').trim()
+      const role = String(req.query.role || '').trim()
+      const accountStatus = String(req.query.accountStatus || '').trim()
+      const listFilter = String(req.query.listFilter || '').trim()
+      const sort = String(req.query.sort || '').trim()
+      const dir = String(req.query.dir || '').trim()
+      const includeMeta = String(req.query.meta || '').trim() === '1'
+      const includeAdmissionSummary = req.query.includeAdmissionSummary === '1'
+      const namespaceInput = req.query.admissionNamespace
+      const statusInput = req.query.admissionStatus
+      const hasAdmissionFilter = namespaceInput !== undefined || statusInput !== undefined
+      let admissionNamespace = ''
+      let admissionStatus: 'enabled' | 'disabled' | null = null
+      if (hasAdmissionFilter) {
+        if (typeof namespaceInput !== 'string' || typeof statusInput !== 'string') {
+          return jsonError(res, 400, 'ADMISSION_FILTER_INVALID', 'admissionNamespace and admissionStatus are required together')
+        }
+        admissionNamespace = normalizeNamespace(namespaceInput)
+        if (admissionNamespace.length > 255 || !isNamespaceAdmissionControlledResource(admissionNamespace) || (statusInput !== 'enabled' && statusInput !== 'disabled')) {
+          return jsonError(res, 400, 'ADMISSION_FILTER_INVALID', 'Invalid admission filter')
+        }
+        admissionStatus = statusInput
+      }
+      const admissionPredicate = (parameterIndex: number) => `${admissionStatus === 'disabled' ? 'NOT ' : ''}EXISTS (SELECT 1 FROM user_namespace_admissions admission WHERE admission.user_id = users.id AND admission.namespace = $${parameterIndex} AND admission.enabled IS TRUE)`
       const { page, pageSize, offset } = parsePagination(req.query as Record<string, unknown>, {
         defaultPage: 1,
         defaultPageSize: 20,
         maxPageSize: 100,
       })
 
-      const term = q ? `%${q}%` : '%'
-      const where = q ? 'WHERE COALESCE(email, \'\') ILIKE $1 OR COALESCE(username, \'\') ILIKE $1 OR name ILIKE $1 OR COALESCE(mobile, \'\') ILIKE $1 OR COALESCE(employee_no, \'\') ILIKE $1 OR COALESCE(department, \'\') ILIKE $1 OR id ILIKE $1' : ''
+      const params: unknown[] = []
+      const clauses = ['deleted_at IS NULL']
+      if (q) {
+        params.push(`%${q}%`)
+        const index = params.length
+        clauses.push(`(COALESCE(email, '') ILIKE $${index} OR COALESCE(username, '') ILIKE $${index} OR name ILIKE $${index} OR COALESCE(mobile, '') ILIKE $${index} OR COALESCE(employee_no, '') ILIKE $${index} OR COALESCE(department, '') ILIKE $${index} OR id ILIKE $${index})`)
+      }
+      if (role) {
+        params.push(role)
+        clauses.push(`role = $${params.length}`)
+      }
+      if (accountStatus === 'active') clauses.push('is_active IS TRUE')
+      if (accountStatus === 'inactive') clauses.push('is_active IS NOT TRUE')
+      const listFilterSql = adminUserListFilterSql(listFilter)
+      if (listFilterSql) clauses.push(listFilterSql)
+      if (admissionStatus) {
+        params.push(admissionNamespace)
+        clauses.push(admissionPredicate(params.length))
+      }
+      const where = `WHERE ${clauses.join(' AND ')}`
       const countSql = `SELECT COUNT(*)::int AS c FROM users ${where}`
+      const limitIndex = params.length + 1
+      const offsetIndex = params.length + 2
       const listSql = `
-        SELECT ${ADMIN_USER_PROFILE_SELECT}
+        SELECT ${ADMIN_USER_LIST_SELECT}
         FROM users
         ${where}
-        ORDER BY created_at DESC
-        LIMIT $${q ? 2 : 1} OFFSET $${q ? 3 : 2}
+        ORDER BY ${adminUserListOrder(sort, dir)}
+        LIMIT $${limitIndex} OFFSET $${offsetIndex}
       `
 
-      const count = await query<{ c: number }>(countSql, q ? [term] : undefined)
+      const count = await query<{ c: number }>(countSql, params.length ? params : undefined)
       const total = count.rows[0]?.c ?? 0
-      const list = await query<AdminUserProfile>(listSql, q ? [term, pageSize, offset] : [pageSize, offset])
+      const list = await query<AdminUserProfile & { roleIds?: string[] | null }>(listSql, [...params, pageSize, offset])
 
       const items = list.rows
       let pinnedUserIncluded = true
       if (pinUserId && !items.some((row) => row.id === pinUserId)) {
         // Deep-link target was not in the paginated window — fetch the single
         // row so the caller can focus it without a second round-trip.
-        const pinned = await query<AdminUserProfile>(
-          `SELECT ${ADMIN_USER_PROFILE_SELECT}
+        const pinned = await query<AdminUserProfile & { roleIds?: string[] | null }>(
+          `SELECT ${ADMIN_USER_LIST_SELECT}
            FROM users
-           WHERE id = $1`,
-          [pinUserId],
+           WHERE id = $1 AND deleted_at IS NULL${admissionStatus ? ` AND ${admissionPredicate(2)}` : ''}`,
+          admissionStatus ? [pinUserId, admissionNamespace] : [pinUserId],
         )
         if (pinned.rows[0]) {
           items.unshift(pinned.rows[0])
@@ -3661,12 +4588,36 @@ export function adminUsersRouter(): Router {
       }
 
       const userSignals = await fetchAdminUserListSignals(items.map((row) => row.id))
+      const admissionSummary = new Map<string, { enabledAdmissionNamespaces: string[]; lastAdmissionChangedAt: string | null }>()
+      if (includeAdmissionSummary && items.length > 0) {
+        const summary = await query<{ user_id: string; enabled_namespaces: string[]; last_changed_at: Date | string | null }>(
+          `SELECT user_id,
+                  COALESCE(array_agg(namespace ORDER BY namespace) FILTER (WHERE enabled IS TRUE), ARRAY[]::text[]) AS enabled_namespaces,
+                  MAX(updated_at) AS last_changed_at
+             FROM user_namespace_admissions
+            WHERE user_id = ANY($1::text[])
+            GROUP BY user_id`,
+          [items.map((row) => row.id)],
+        )
+        for (const row of summary.rows) {
+          admissionSummary.set(row.user_id, {
+            enabledAdmissionNamespaces: row.enabled_namespaces,
+            lastAdmissionChangedAt: row.last_changed_at === null ? null : new Date(row.last_changed_at).toISOString(),
+          })
+        }
+      }
+      const listMeta = includeMeta ? await fetchAdminUserListMeta(q) : null
 
       return jsonOk(res, {
         items: items.map((row) => {
           const signals = userSignals.get(row.id)
+          const roleIds = Array.isArray(row.roleIds)
+            ? row.roleIds.filter((roleId): roleId is string => typeof roleId === 'string' && roleId.trim().length > 0)
+            : []
           return {
             ...row,
+            roleIds,
+            ...(includeAdmissionSummary ? (admissionSummary.get(row.id) ?? { enabledAdmissionNamespaces: [], lastAdmissionChangedAt: null }) : {}),
             dingtalkLoginEnabled: signals?.dingtalkLoginEnabled ?? false,
             dingtalkGrantUpdatedAt: signals?.dingtalkGrantUpdatedAt ?? null,
             dingtalkGrantUpdatedBy: signals?.dingtalkGrantUpdatedBy ?? null,
@@ -3682,7 +4633,9 @@ export function adminUsersRouter(): Router {
         page,
         pageSize,
         total,
+        ...(listMeta ?? {}),
         query: q,
+        appliedAdmissionFilter: admissionStatus ? { namespace: admissionNamespace, status: admissionStatus } : null,
         pinUserId: pinUserId || '',
         pinUserIncluded: pinUserId ? pinnedUserIncluded : null,
         actorId: adminUserId,
@@ -3697,10 +4650,19 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     const mode = String(req.query.mode || '').trim()
-    const items = listAccessPresets().filter((preset) => !mode || preset.productMode === mode)
+    const items = listAccessPresets()
+      .filter((preset) => !mode || preset.productMode === mode)
+      .map((preset) => ({
+        ...preset,
+        admissionNamespaces: deriveGrantNamespaces({
+          roleId: preset.roleId,
+          permissionCodes: preset.permissions,
+        }),
+      }))
 
     return jsonOk(res, {
       items,
+      capabilities: { explicitNamespaceAdmission: true },
       actorId: adminUserId,
     })
   })
@@ -3882,7 +4844,8 @@ export function adminUsersRouter(): Router {
             inv.updated_at,
             u.name AS user_name,
             inviter.email AS invited_by_email,
-            inviter.name AS invited_by_name
+            inviter.name AS invited_by_name,
+            ${inviteAccountOnboardedSql('inv')} AS account_onboarded
          FROM user_invites inv
          LEFT JOIN users u ON u.id = inv.user_id
          LEFT JOIN users inviter ON inviter.id = inv.invited_by
@@ -3899,6 +4862,16 @@ export function adminUsersRouter(): Router {
       if (normalized.status === 'accepted') {
         return jsonError(res, 409, 'INVITE_ALREADY_ACCEPTED', 'Accepted invite cannot be resent')
       }
+      // An account that has completed its first sign-in is not sent another invite. Decided before a
+      // token is issued, so a refusal writes nothing.
+      if (current.account_onboarded === true) {
+        return jsonError(
+          res,
+          409,
+          INVITE_ACCOUNT_ALREADY_ONBOARDED,
+          'This account has already been set up; an invite cannot be resent',
+        )
+      }
 
       const inviteToken = issueInviteToken({
         userId: current.user_id,
@@ -3906,6 +4879,8 @@ export function adminUsersRouter(): Router {
         presetId: current.preset_id,
       })
 
+      // The write states its own conditions rather than relying on the read above: the row is not
+      // accepted, and its account has not completed its first sign-in.
       const updateResult = await query<AdminInviteLedgerRow>(
         `UPDATE user_invites
          SET invite_token = $2,
@@ -3916,6 +4891,8 @@ export function adminUsersRouter(): Router {
              last_sent_at = NOW(),
              updated_at = NOW()
          WHERE id = $1
+           AND status <> 'accepted'
+           AND NOT ${inviteAccountOnboardedSql('user_invites')}
          RETURNING id, user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at,
                    NULL::text AS user_name,
                    NULL::text AS invited_by_email,
@@ -3923,9 +4900,16 @@ export function adminUsersRouter(): Router {
         [inviteId, inviteToken, adminUserId],
       )
 
+      // No row means the invite or its account changed after the read; nothing was written and the
+      // token issued above is stored nowhere, so it cannot be used.
       const invite = updateResult.rows[0]
       if (!invite) {
-        return jsonError(res, 404, 'INVITE_NOT_FOUND', 'Invite not found')
+        return jsonError(
+          res,
+          409,
+          INVITE_RESEND_CONFLICT,
+          'The invite or its account changed while it was being resent; reload and try again',
+        )
       }
 
       const preset = getAccessPreset(invite.preset_id)
@@ -3999,6 +4983,10 @@ export function adminUsersRouter(): Router {
       const requestedPassword = typeof body.password === 'string' ? body.password.trim() : ''
       const mustChangePassword = requestedPassword.length === 0
       const directPermissions = Array.from(new Set(preset?.permissions || []))
+      const parsedAdmissionNamespaces = parseExplicitAdmissionNamespaces(body.admissionNamespaces)
+      if (parsedAdmissionNamespaces instanceof AdmissionNamespacesRequestError) {
+        return jsonError(res, 400, parsedAdmissionNamespaces.code, parsedAdmissionNamespaces.message)
+      }
 
       if (!cleanName || (!cleanEmail && !cleanUsername && !cleanMobile)) {
         return jsonError(res, 400, 'USER_FIELDS_REQUIRED', 'name and at least one account identifier (email, username, or mobile) are required')
@@ -4071,10 +5059,42 @@ export function adminUsersRouter(): Router {
         }
       }
 
+      let rolePermissionCodes: string[] = []
       if (roleId) {
-        const roleRow = await query<{ id: string }>('SELECT id FROM roles WHERE id = $1', [roleId])
+        const roleRow = await query<{ id: string; permissions?: unknown }>(
+          `SELECT r.id,
+                  COALESCE(array_remove(array_agg(DISTINCT rp.permission_code), NULL), ARRAY[]::text[]) AS permissions
+             FROM roles r
+             LEFT JOIN role_permissions rp ON rp.role_id = r.id
+            WHERE r.id = $1
+            GROUP BY r.id`,
+          [roleId],
+        )
         if (!roleRow.rows.length) {
           return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+        }
+        const storedCodes = roleRow.rows[0]?.permissions
+        rolePermissionCodes = Array.isArray(storedCodes)
+          ? storedCodes.filter((code): code is string => typeof code === 'string' && code.trim().length > 0)
+          : []
+      }
+      if (parsedAdmissionNamespaces.length > 0) {
+        const derivedNamespaces = deriveGrantNamespaces({
+          roleId,
+          permissionCodes: [...directPermissions, ...rolePermissionCodes],
+        })
+        for (const namespace of parsedAdmissionNamespaces) {
+          if (!isNamespaceAdmissionControlledResource(namespace)) {
+            return jsonError(res, 400, 'NAMESPACE_NOT_SUPPORTED', 'namespace is not managed by plugin admission controls')
+          }
+          if (!derivedNamespaces.includes(namespace)) {
+            return jsonError(
+              res,
+              400,
+              'ADMISSION_NAMESPACE_NOT_DERIVED',
+              'admissionNamespaces must be derived from the selected role and preset',
+            )
+          }
         }
       }
 
@@ -4156,209 +5176,30 @@ export function adminUsersRouter(): Router {
         userId,
       })
 
-      const attendanceOnboarding: AttendanceOnboardingResponse | null = attendanceOrgId
-        ? {
-            orgId: attendanceOrgId,
-            group: null,
-            defaultShift: null,
-          }
-        : null
-
-      // W4-PRE-1 (§3.3 of the Wave-4 onboarding design lock): this route is the first-priority
-      // user_orgs write site — it already resolves and validates a KNOWN AUTHORITATIVE org
-      // (attendanceOrgId — set either from the group/shift-derivation fallback, matched against
-      // attendance_groups/attendance_shifts.org_id above, OR from W4-PRE-1b's explicit
-      // `attendanceOrgId` body param, validated against `directory_integrations` above — see
-      // that block's comment) but historically wrote
-      // users/user_roles/user_permissions/attendance_group_members/attendance_shift_assignments
-      // as independent auto-commit statements with no shared transaction boundary. The W4-PRE-1
-      // atomicity requirement (a user_orgs write failure must roll back the whole admission —
-      // never a `users` row with no membership row) cannot be met without a transaction, and none
-      // existed to reuse, so this establishes the single boundary for the whole write sequence
-      // (not a second/competing one — every write below moved from `query()` to `client.query()`
-      // inside this one call).
-      await transaction(async (client) => {
-        if (attendanceOrgId && attendanceOnboarding && (cleanAttendanceGroupId || cleanDefaultShiftId)) {
-          // Only a new subject is admitted here. Serialize its source writes
-          // before shift/user/role locks; no existing subject is reassigned.
-          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
-            buildAttendanceTimezoneRuntimeOrgLockKeyV1(attendanceOrgId),
-          ])
-        }
-        if (attendanceOnboarding && cleanDefaultShiftId && defaultShiftStartDate) {
-          // W3 safety erratum: this core route is a reference producer outside the
-          // attendance plugin. Lock the same parent row that canonical shift delete
-          // locks FOR UPDATE, and reject preview-only multi-segment shifts before any
-          // user/onboarding write. W4 must replace this hard block only in the same
-          // reviewed change that adds authoritative segment calculation.
-          const lockedShift = await client.query(
-            `SELECT s.id,
-                    (
-                      SELECT COUNT(*)::int
-                        FROM attendance_shift_segments seg
-                       WHERE seg.org_id = s.org_id
-                         AND seg.shift_id = s.id
-                    ) AS segment_count
-               FROM attendance_shifts s
-              WHERE s.id = $1 AND s.org_id = $2
-              FOR SHARE`,
-            [cleanDefaultShiftId, attendanceOrgId],
-          )
-          if (!lockedShift.rows.length) {
-            throw new AttendanceDefaultShiftNotFoundError()
-          }
-          const segmentCount = Number(lockedShift.rows[0]?.segment_count ?? 0)
-          if (segmentCount > 1) {
-            let rolloutOrg: ReturnType<typeof parseCanonicalAttendanceRolloutOrgKeyV1>
-            try {
-              rolloutOrg = parseCanonicalAttendanceRolloutOrgKeyV1(attendanceOrgId)
-            } catch {
-              throw new AttendanceShiftReferenceUnavailableError(segmentCount)
-            }
-            await acquireAttendanceCalculationRolloutLock(client, rolloutOrg, 'shared')
-            const posture = await resolveSegmentCalculationPosture(client, rolloutOrg)
-            if (!posture.referenceSegments) {
-              throw new AttendanceShiftReferenceUnavailableError(segmentCount)
-            }
-          }
-        }
-
-        await client.query(
-          `INSERT INTO users (
-             id, email, username, name, mobile, employee_no, department, position, hire_date,
-             password_hash, must_change_password, role, permissions, is_active, is_admin,
-             activation_status, local_password_set,
-             created_at, updated_at
-           )
-           VALUES (
-             $1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13::jsonb, $14, $15,
-             'activated', TRUE,
-             NOW(), NOW()
-           )`,
-          [
-            userId,
-            cleanEmail || null,
-            cleanUsername,
-            cleanName,
-            cleanMobile,
-            cleanEmployeeNo,
-            cleanDepartment,
-            cleanPosition,
-            cleanHireDate,
-            passwordHash,
-            mustChangePassword,
-            effectiveRole,
-            JSON.stringify(directPermissions),
-            isActive,
-            effectiveRole === 'admin',
-          ],
-        )
-
-        // Load-bearing alias writer hook: admin create always inserts activation_status=activated.
-        // Removing claimNonEmptyLoginAliasesOrThrow must fail the admin_create writer tests.
-        await claimNonEmptyLoginAliasesOrThrow({
-          userId,
-          email: cleanEmail || null,
-          username: cleanUsername,
-          mobile: cleanMobile,
-          source: 'admin_create',
-          client,
-        })
-
-        if (roleId) {
-          await assignUserRoles({
-            userIds: [userId],
-            roleId,
-            // This route is behind `ensurePlatformAdmin`; creating administrators is one of
-            // the things it exists to do, so the scope is unbounded — and stated, not implied.
-            scope: { kind: 'platform-admin' },
-            executor: client,
-          })
-        }
-
-        // Namespace admission is the second half of a namespace-scoped grant: without an
-        // enabled row the permission codes written just below are filtered out of every
-        // effective-permission read, so a delegated role provisioned here would carry a role
-        // id and permission rows that resolve to nothing. Enable exactly the namespaces the
-        // grant derives, in this same transaction, so the two halves cannot diverge.
-        //
-        // Derived from the role id and the permission codes actually being granted — not
-        // from a list of namespaces to special-case. Grants that touch no
-        // admission-controlled resource derive an empty list and write nothing.
-        const grantedNamespaces = deriveGrantNamespaces({ roleId, permissionCodes: directPermissions })
-        if (grantedNamespaces.length > 0) {
-          await grantNamespaceAdmissions(client, {
-            userId,
-            namespaces: grantedNamespaces,
-            actorId: adminUserId,
-            source: 'admin_create',
-          })
-        }
-
-        if (directPermissions.length > 0) {
-          const values = directPermissions.map((_, index) => `($1, $${index + 2})`).join(', ')
-          await client.query(
-            `INSERT INTO user_permissions (user_id, permission_code)
-             VALUES ${values}
-             ON CONFLICT DO NOTHING`,
-            [userId, ...directPermissions],
-          )
-        }
-
-        if (attendanceOrgId) {
-          // W4-PRE-1 item 1 (first-priority site, §3.3): maintain user_orgs in the SAME
-          // transaction as the users row whenever the org is known-authoritative.
-          //
-          // user_orgs.is_active is hardcoded TRUE (mirrors directory-sync.ts's own admission
-          // write, ~L5097) — it deliberately does NOT mirror the created user's `isActive` flag.
-          // The RD-3 dual-is_active count (§3.3 item 4: user_orgs.is_active=true AND
-          // users.is_active=true) already excludes an admin-created-inactive user via
-          // users.is_active=false, so mirroring `isActive` here would add nothing to that count
-          // — but it WOULD create an unrecoverable stuck-false membership row: no production
-          // write path ever updates user_orgs.is_active after admission (PATCH
-          // /api/admin/users/:userId/status only touches users.is_active), so an
-          // admin-created-inactive user later reactivated via that endpoint would stay
-          // permanently excluded from the ① count with no repair surface. Hardcoding TRUE avoids
-          // the absorbing state entirely: membership existence is TRUE the moment it is known,
-          // and users.is_active alone gates the active-member-count filter.
-          await client.query(
-            `INSERT INTO user_orgs (user_id, org_id, is_active)
-             VALUES ($1, $2, TRUE)
-             ON CONFLICT (user_id, org_id) DO UPDATE SET is_active = EXCLUDED.is_active`,
-            [userId, attendanceOrgId],
-          )
-        }
-
-        if (attendanceOnboarding && cleanAttendanceGroupId) {
-          const memberResult = await client.query(
-            `INSERT INTO attendance_group_members (org_id, group_id, user_id, created_at, updated_at)
-             VALUES ($1, $2, $3, NOW(), NOW())
-             ON CONFLICT (org_id, group_id, user_id) DO NOTHING
-             RETURNING id AS "memberId"`,
-            [attendanceOrgId, cleanAttendanceGroupId, userId],
-          )
-          attendanceOnboarding.group = {
-            id: cleanAttendanceGroupId,
-            name: attendanceGroupName,
-            memberCreated: (memberResult.rows as Array<{ memberId: string }>).length > 0,
-          }
-        }
-        if (attendanceOnboarding && cleanDefaultShiftId && defaultShiftStartDate) {
-          const assignmentId = crypto.randomUUID()
-          const assignmentResult = await client.query(
-            `INSERT INTO attendance_shift_assignments
-               (id, org_id, user_id, shift_id, start_date, is_active, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5::date, true, NOW(), NOW())
-             RETURNING id AS "assignmentId"`,
-            [assignmentId, attendanceOrgId, userId, cleanDefaultShiftId, defaultShiftStartDate],
-          )
-          attendanceOnboarding.defaultShift = {
-            id: cleanDefaultShiftId,
-            name: defaultShiftName,
-            startDate: defaultShiftStartDate,
-            assignmentId: (assignmentResult.rows as Array<{ assignmentId: string }>)[0]?.assignmentId ?? assignmentId,
-          }
-        }
+      const attendanceOnboarding = await createAdminUserBirthCommand({
+        actorId: adminUserId,
+        userId,
+        email: cleanEmail || null,
+        username: cleanUsername,
+        name: cleanName,
+        mobile: cleanMobile,
+        employeeNo: cleanEmployeeNo,
+        department: cleanDepartment,
+        position: cleanPosition,
+        hireDate: cleanHireDate,
+        passwordHash,
+        mustChangePassword,
+        role: effectiveRole,
+        directPermissions,
+        isActive,
+        roleId,
+        admissionNamespaces: parsedAdmissionNamespaces,
+        attendanceOrgId,
+        attendanceGroupId: cleanAttendanceGroupId,
+        attendanceGroupName,
+        defaultShiftId: cleanDefaultShiftId,
+        defaultShiftName,
+        defaultShiftStartDate,
       })
 
       // Cache invalidation is a post-commit side effect, not part of the atomic write set.
@@ -4434,6 +5275,18 @@ export function adminUsersRouter(): Router {
       if (error instanceof AttendanceDefaultShiftNotFoundError) {
         return jsonError(res, error.status, error.code, error.message)
       }
+      if (error instanceof AdminUserBirthAdmissionError) {
+        if (error.code === 'NAMESPACE_NOT_SUPPORTED') {
+          return jsonError(res, 400, 'NAMESPACE_NOT_SUPPORTED', 'namespace is not managed by plugin admission controls')
+        }
+        return jsonError(res, 400, 'ADMISSION_NAMESPACE_NOT_DERIVED', 'admissionNamespaces must be derived from the selected role and preset')
+      }
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
+      if (error instanceof AttendanceW4OperationError && error.code === 'ATTENDANCE_CALCULATION_ROLLOUT_BUSY') {
+        return jsonError(res, 503, 'ATTENDANCE_CALCULATION_ROLLOUT_BUSY', 'ATTENDANCE_CALCULATION_ROLLOUT_BUSY')
+      }
       if (error instanceof LoginAliasClaimError) {
         // Fixed safe messages only — never echo error.stack / PG detail from nested drivers.
         if (error.code === 'ALIAS_CONFLICT') {
@@ -4454,6 +5307,8 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      // One budget for the request: it covers the profile transaction.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
@@ -4592,6 +5447,8 @@ export function adminUsersRouter(): Router {
             position: string | null
             hireDate: string | null
           }
+          // The user whose row is locked and written next is declared first.
+          await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
           const locked = await client.query(
             `SELECT ${ADMIN_USER_PROFILE_SELECT}
              FROM users
@@ -4779,13 +5636,13 @@ export function adminUsersRouter(): Router {
       const profile = await fetchUserProfile(userId)
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      const namespaceAdmissions = await setUserNamespaceAdmission({
+      await writePlatformNamespaceAdmissionCommand({
+        actorId: adminUserId,
         userId,
         namespace,
         enabled,
-        actorId: adminUserId,
-        source: 'platform_admin',
       })
+      const namespaceAdmissions = await listUserNamespaceAdmissionSnapshots(userId)
       invalidateUserPerms(userId)
 
       await auditLog({
@@ -4808,6 +5665,9 @@ export function adminUsersRouter(): Router {
         namespaceAdmissions,
       })
     } catch (error) {
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'MEMBER_NAMESPACE_ADMISSION_FAILED', 'Failed to update namespace admission', error)
     }
   })
@@ -4839,31 +5699,28 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 404, 'USERS_NOT_FOUND', 'One or more users were not found', { missingUserIds })
       }
 
-      await Promise.all(userIds.map(async (userId) => {
-        await setUserNamespaceAdmission({
+      await writePlatformNamespaceAdmissionBulkCommand({
+        actorId: adminUserId,
+        namespace,
+        enabled,
+        userIds,
+      })
+      for (const userId of userIds) invalidateUserPerms(userId)
+      await Promise.all(userIds.map((userId) => auditLog({
+        actorId: adminUserId,
+        actorType: 'user',
+        action: enabled ? 'grant' : 'revoke',
+        resourceType: 'user-namespace-admission',
+        resourceId: `${userId}:${namespace}`,
+        meta: {
+          adminUserId,
           userId,
           namespace,
           enabled,
-          actorId: adminUserId,
-          source: 'platform_admin',
-        })
-        invalidateUserPerms(userId)
-        await auditLog({
-          actorId: adminUserId,
-          actorType: 'user',
-          action: enabled ? 'grant' : 'revoke',
-          resourceType: 'user-namespace-admission',
-          resourceId: `${userId}:${namespace}`,
-          meta: {
-            adminUserId,
-            userId,
-            namespace,
-            enabled,
-            mode: 'bulk',
-            selectionSize: userIds.length,
-          },
-        })
-      }))
+          mode: 'bulk',
+          selectionSize: userIds.length,
+        },
+      })))
 
       return jsonOk(res, {
         actorId: adminUserId,
@@ -4873,6 +5730,9 @@ export function adminUsersRouter(): Router {
         userIds,
       })
     } catch (error) {
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'MEMBER_NAMESPACE_ADMISSION_BULK_FAILED', 'Failed to update namespace admission in bulk', error)
     }
   })
@@ -4882,15 +5742,18 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const enabled = req.body?.enabled
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
       if (typeof enabled !== 'boolean') return jsonError(res, 400, 'ENABLED_REQUIRED', 'enabled boolean is required')
 
       const found = await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, [userId])
         if (!locked.has(userId)) return false
         if (enabled) await assertUsersCanEnableDingTalkGrant(client, [userId])
+        await guardAdminLegacyGrantSwitch(client, { userId, actorId: adminUserId, enabled })
         await upsertDingTalkGrants(client, [userId], enabled, adminUserId)
         return true
       })
@@ -4916,6 +5779,15 @@ export function adminUsersRouter(): Router {
         ...(await fetchDingTalkAccessSnapshot(userId)),
       })
     } catch (error) {
+      if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {
+        return jsonError(res, 403, 'strict_connection', 'DingTalk legacy grant enable is closed for this connection')
+      }
+      if (error instanceof StrictCredentialChainError && error.code === 'strict_connection_ambiguous') {
+        return jsonError(res, 503, 'strict_connection_ambiguous', 'DingTalk legacy grant disable cannot choose among strict connections')
+      }
+      if (error instanceof StrictCredentialChainError || error instanceof StrictLoginGrantError) {
+        return jsonError(res, 503, 'grant_state_unavailable', 'Unable to verify DingTalk login authorization; please retry')
+      }
       const message = (error as Error)?.message || 'Failed to update DingTalk access'
       if (message.includes('missing DingTalk openId')) {
         return jsonError(res, 400, 'DINGTALK_OPEN_ID_REQUIRED', message)
@@ -4929,16 +5801,19 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      const deadlineAt = requestWriteDeadlineAt()
       const enabled = req.body?.enabled
       const userIds = normalizeUserIdList(req.body?.userIds)
       if (typeof enabled !== 'boolean') return jsonError(res, 400, 'ENABLED_REQUIRED', 'enabled boolean is required')
       if (userIds.length === 0) return jsonError(res, 400, 'USER_IDS_REQUIRED', 'userIds array is required')
 
       const missingUserIds = await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, userIds, { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, userIds)
         const missing = userIds.filter((userId) => !locked.has(userId))
         if (missing.length > 0) return missing
         if (enabled) await assertUsersCanEnableDingTalkGrant(client, userIds)
+        await guardAdminLegacyGrantSwitchSet(client, { userIds, actorId: adminUserId, enabled })
         await upsertDingTalkGrants(client, userIds, enabled, adminUserId)
         return []
       })
@@ -4969,6 +5844,15 @@ export function adminUsersRouter(): Router {
         userIds,
       })
     } catch (error) {
+      if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {
+        return jsonError(res, 403, 'strict_connection', 'DingTalk legacy grant enable is closed for this connection')
+      }
+      if (error instanceof StrictCredentialChainError && error.code === 'strict_connection_ambiguous') {
+        return jsonError(res, 503, 'strict_connection_ambiguous', 'DingTalk legacy grant disable cannot choose among strict connections')
+      }
+      if (error instanceof StrictCredentialChainError || error instanceof StrictLoginGrantError) {
+        return jsonError(res, 503, 'grant_state_unavailable', 'Unable to verify DingTalk login authorization; please retry')
+      }
       const message = (error as Error)?.message || 'Failed to update DingTalk access in bulk'
       if (message.includes('missing DingTalk openId')) {
         return jsonError(res, 400, 'DINGTALK_OPEN_ID_REQUIRED', message)
@@ -4986,6 +5870,15 @@ export function adminUsersRouter(): Router {
       const roleId = String(req.body?.roleId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
       if (!roleId) return jsonError(res, 400, 'ROLE_REQUIRED', 'roleId is required')
+      let expectedUpdatedAt: number | null
+      try {
+        expectedUpdatedAt = readOptionalExpectedUpdatedAt(req.body)
+      } catch (error) {
+        if (error instanceof ExpectedUpdatedAtInvalidError) {
+          return jsonError(res, 400, error.code, error.message)
+        }
+        throw error
+      }
 
       const [roleRow, profile] = await Promise.all([
         query<{ id: string }>('SELECT id FROM roles WHERE id = $1', [roleId]),
@@ -4994,23 +5887,13 @@ export function adminUsersRouter(): Router {
       if (!roleRow.rows.length) return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      // One transaction so that a fresh main-admin appointment and the removal of any audience
-      // left over from an earlier tenure land together (see `assignUserRoles`).
-      const membership = await transaction((client) => assignUserRoles({
-        userIds: [userId],
-        roleId,
-        scope: { kind: 'platform-admin' },
-        executor: client,
-      }))
+      const membership = await assignPlatformUserRoleCommand({ actorId: adminUserId, userId, roleId, expectedUpdatedAt })
       await auditDelegatedAdminScopeCleanup({
         actorId: adminUserId,
         roleId,
         trigger: 'role_appointed',
         cleanup: membership?.delegatedAdminScopeCleanup,
       })
-      if (roleId === PLATFORM_ADMIN_ROLE_ID) {
-        await syncLegacyAdminProfile(userId, true)
-      }
       const disabledNamespaces: string[] = []
       invalidateUserPerms(userId)
 
@@ -5037,7 +5920,13 @@ export function adminUsersRouter(): Router {
         membershipChanged: (membership?.rowCount ?? 0) > 0,
       })
     } catch (error) {
+      if (error instanceof RoleModifiedError) {
+        return jsonError(res, 409, 'ROLE_MODIFIED', error.message, { retryable: true })
+      }
       if (sendIfRecoveryAuthorityBusy(res, error)) return
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_ASSIGN_FAILED', 'Failed to assign role', error)
     }
   })
@@ -5055,34 +5944,17 @@ export function adminUsersRouter(): Router {
       const profile = await fetchUserProfile(userId)
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      // The role, scoped audience and revoke witness commit together. Bootstrap uses the
-      // same subject lock before reading eligibility, including when admission is absent.
-      const { membership, disabledNamespaces } = await transaction(async (client) => {
-        await lockNamespaceAdmissionWrites(client, userId)
-        const membership = await unassignUserRoles({
-          userIds: [userId],
-          roleId,
-          scope: { kind: 'platform-admin' },
-          executor: client,
-        })
-        const disabledNamespaces = await disableNamespaceAdmissionsWithoutRoles({
-          userId,
-          namespaces: await listRoleNamespaces(roleId, client.query),
-          actorId: adminUserId,
-          source: 'role_unassigned',
-          revokedRoleId: roleId,
-        }, client.query)
-        return { membership, disabledNamespaces }
-      })
+      const unassigned = await unassignPlatformUserRoleCommand({ actorId: adminUserId, userId, roleId })
+      if (unassigned.blocked === true) {
+        return jsonError(res, 409, 'LAST_PLATFORM_ADMIN', '至少保留一名可登录的平台管理员')
+      }
+      const { membership, disabledNamespaces } = unassigned
       await auditDelegatedAdminScopeCleanup({
         actorId: adminUserId,
         roleId,
         trigger: 'role_unassigned',
         cleanup: membership?.delegatedAdminScopeCleanup,
       })
-      if (roleId === PLATFORM_ADMIN_ROLE_ID) {
-        await syncLegacyAdminProfile(userId, false)
-      }
       invalidateUserPerms(userId)
 
       await auditLog({
@@ -5109,6 +5981,9 @@ export function adminUsersRouter(): Router {
       })
     } catch (error) {
       if (sendIfRecoveryAuthorityBusy(res, error)) return
+      if (error instanceof AuthorizationInputBusyError) {
+        return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
+      }
       return sendAdminUsersServerFailure(req, res, 'ROLE_UNASSIGN_FAILED', 'Failed to unassign role', error)
     }
   })
@@ -5118,6 +5993,8 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      // One budget for the request: it covers the status transaction and the session watermark.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const isActive = req.body?.isActive
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
@@ -5127,14 +6004,32 @@ export function adminUsersRouter(): Router {
       }
 
       const updateResult = await transaction(async (client) => {
-        const lockedUsers = await lockUsersForAccessGraphWrite(client, [userId])
-        const lockedUser = lockedUsers.get(userId)
+        // The subject and the actor are declared before any other lock. The subject is written;
+        // the actor is only read as the basis of the decision, so the actor is taken shared.
+        await declareUsersForAccessGraphWrite(client, [userId], { shared: [adminUserId], deadlineAt })
+        // Disable shares the platform-admin lease with recycle and demotion.
+        // Then admission locks and user rows, actor included, sorted. The token
+        // claim that passed ensurePlatformAdmin is not re-read here.
+        if (isActive === false) await lockPlatformAdminInvariant(client)
+        const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
+        await assertPlatformActorAuthority(client, subjects.get(adminUserId))
+        const lockedUser = subjects.get(userId)
         if (!lockedUser) return null
 
         assertPendingUserCannotBeActivatedViaGenericStatusApi(
           lockedUser.activationStatus ?? '',
           isActive,
         )
+        if (isActive === false && await isLastSignInPlatformAdmin(client, userId)) {
+          const lastAdmin = new Error('至少保留一名可登录的平台管理员')
+          ;(lastAdmin as Error & { code?: string }).code = 'LAST_PLATFORM_ADMIN'
+          throw lastAdmin
+        }
+        if (lockedUser.deletedAt || lockedUser.purgedAt) {
+          const recycled = new Error('账号在回收站中，请从回收站恢复后再修改状态')
+          ;(recycled as Error & { code?: string }).code = 'USER_IN_RECYCLE_BIN'
+          throw recycled
+        }
 
         if (lockedUser.isActive !== isActive) {
           await client.query(
@@ -5157,9 +6052,21 @@ export function adminUsersRouter(): Router {
             pendingActivationError: error as Error,
           }
         }
+        if (code === 'USER_IN_RECYCLE_BIN') {
+          return { recycleError: error as Error }
+        }
+        if (code === 'LAST_PLATFORM_ADMIN') {
+          return { lastAdminError: error as Error }
+        }
         throw error
       })
       if (!updateResult) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if ('recycleError' in updateResult) {
+        return jsonError(res, 409, 'USER_IN_RECYCLE_BIN', updateResult.recycleError.message)
+      }
+      if ('lastAdminError' in updateResult) {
+        return jsonError(res, 409, 'LAST_PLATFORM_ADMIN', updateResult.lastAdminError.message)
+      }
       if ('pendingActivationError' in updateResult) {
         return jsonError(
           res,
@@ -5169,12 +6076,15 @@ export function adminUsersRouter(): Router {
         )
       }
 
-      const revocation = !isActive
-        ? await revokeUserSessions(userId, {
+      const watermark = !isActive
+        ? await sessionWatermarkOutcome(() => revokeUserSessions(userId, {
             updatedBy: adminUserId,
             reason: 'user-disabled',
-          })
+            deadlineAt,
+          }))
         : null
+      const revocation = watermark?.written ? watermark.revocation : null
+      const revocationFailed = watermark !== null && !watermark.written
 
       await auditLog({
         actorId: adminUserId,
@@ -5187,8 +6097,11 @@ export function adminUsersRouter(): Router {
           before: { is_active: updateResult.beforeIsActive },
           after: { is_active: isActive },
           revokedAfter: revocation?.revokedAfter || null,
+          ...(revocationFailed ? sessionRevocationFailureMeta(watermark.outcomeUnknown) : {}),
         },
       })
+      // The account is disabled; the watermark was not confirmed.
+      if (revocationFailed) return sendSessionRevocationFailed(res, { isActive: false }, watermark.outcomeUnknown)
 
       const snapshot = await fetchUserAccessSnapshot(userId)
       return jsonOk(res, {
@@ -5206,6 +6119,8 @@ export function adminUsersRouter(): Router {
     if (!adminUserId) return
 
     try {
+      // One budget for the request: it covers the password hash, the password write and the session watermark.
+      const deadlineAt = requestWriteDeadlineAt()
       const userId = String(req.params.userId || '').trim()
       const requestedPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : ''
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
@@ -5219,20 +6134,25 @@ export function adminUsersRouter(): Router {
       }
 
       const passwordHash = await bcrypt.hash(temporaryPassword, getBcryptSaltRounds())
-      await query(
-        `UPDATE users
-         SET password_hash = $1,
-             must_change_password = TRUE,
-             local_password_set = TRUE,
-             updated_at = NOW()
-         WHERE id = $2`,
-        [passwordHash, userId],
-      )
+      await transaction(async (client) => {
+        await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
+        await client.query(
+          `UPDATE users
+           SET password_hash = $1,
+               must_change_password = TRUE,
+               local_password_set = TRUE,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [passwordHash, userId],
+        )
+      })
 
-      const revocation = await revokeUserSessions(userId, {
+      const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(userId, {
         updatedBy: adminUserId,
         reason: 'password-reset',
-      })
+        deadlineAt,
+      }))
+      const revocation = watermark.written ? watermark.revocation : null
 
       await auditLog({
         actorId: adminUserId,
@@ -5244,8 +6164,11 @@ export function adminUsersRouter(): Router {
           adminUserId,
           generated: requestedPassword.length === 0,
           revokedAfter: revocation?.revokedAfter || null,
+          ...(watermark.written ? {} : sessionRevocationFailureMeta(watermark.outcomeUnknown)),
         },
       })
+      // The password is replaced; the watermark may not have taken effect.
+      if (!watermark.written) return sendSessionRevocationFailed(res, { passwordReset: true }, watermark.outcomeUnknown)
 
       return jsonOk(res, {
         userId,
@@ -5272,10 +6195,12 @@ export function adminUsersRouter(): Router {
         ? req.body.reason.trim().slice(0, 255)
         : 'admin-force-logout'
 
-      const revocation = await revokeUserSessions(userId, {
+      const watermark = await sessionWatermarkOutcome(() => revokeUserSessions(userId, {
         updatedBy: adminUserId,
         reason,
-      })
+        deadlineAt: requestWriteDeadlineAt(),
+      }))
+      const revocation = watermark.written ? watermark.revocation : null
 
       await auditLog({
         actorId: adminUserId,
@@ -5287,8 +6212,11 @@ export function adminUsersRouter(): Router {
           adminUserId,
           reason,
           revokedAfter: revocation?.revokedAfter || null,
+          ...(watermark.written ? {} : sessionRevocationFailureMeta(watermark.outcomeUnknown)),
         },
       })
+      // Only a confirmed watermark can be reported as a completed sign-out.
+      if (!watermark.written) return sendSessionRevocationFailed(res, {}, watermark.outcomeUnknown)
 
       return jsonOk(res, {
         userId,
@@ -5334,7 +6262,7 @@ export function adminUsersRouter(): Router {
       })
 
       const values: unknown[] = [resourceType ? [resourceType] : [...ADMIN_AUDIT_RESOURCE_TYPES]]
-      const where = ['resource_type = ANY($1::text[])']
+      const where = [resourceType ? 'resource_type = ANY($1::text[])' : "(resource_type = ANY($1::text[]) OR resource_type = 'legacy-permission')"]
 
       if (action) {
         values.push(action)
@@ -5348,7 +6276,8 @@ export function adminUsersRouter(): Router {
             OR COALESCE(action, '') ILIKE $${values.length}
             OR COALESCE(action_details::text, '') ILIKE $${values.length}
             OR COALESCE(user_email, '') ILIKE $${values.length}
-            OR COALESCE(user_name, '') ILIKE $${values.length})`,
+            OR COALESCE(user_name, '') ILIKE $${values.length}
+            OR COALESCE(actor_id, '') ILIKE $${values.length})`,
         )
       }
 
@@ -5363,15 +6292,15 @@ export function adminUsersRouter(): Router {
       }
 
       const whereSql = `WHERE ${where.join(' AND ')}`
-      const countResult = await query<{ c: number }>(
+      const countResult = await queryAdminAuditFeed<{ c: number }>(
         `SELECT COUNT(*)::int AS c
-         FROM audit_logs
+         FROM $AUDIT_FEED
          ${whereSql}`,
         values,
       )
 
       values.push(pageSize, offset)
-      const itemsResult = await query<AdminAuditLogRow>(
+      const itemsResult = await queryAdminAuditFeed<AdminAuditLogRow>(
         `SELECT
             id,
             created_at,
@@ -5385,10 +6314,10 @@ export function adminUsersRouter(): Router {
             user_name,
             user_email,
             action_details,
-            error_code
-         FROM audit_logs
+            error_code, actor_id, source, source_id
+         FROM $AUDIT_FEED
          ${whereSql}
-         ORDER BY created_at DESC
+         ORDER BY created_at DESC, source DESC, source_id DESC
          LIMIT $${values.length - 1} OFFSET $${values.length}`,
         values,
       )
@@ -5424,7 +6353,7 @@ export function adminUsersRouter(): Router {
       const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 5000) : 1000
 
       const values: unknown[] = [resourceType ? [resourceType] : [...ADMIN_AUDIT_RESOURCE_TYPES]]
-      const where = ['resource_type = ANY($1::text[])']
+      const where = [resourceType ? 'resource_type = ANY($1::text[])' : "(resource_type = ANY($1::text[]) OR resource_type = 'legacy-permission')"]
 
       if (action) {
         values.push(action)
@@ -5438,7 +6367,8 @@ export function adminUsersRouter(): Router {
             OR COALESCE(action, '') ILIKE $${values.length}
             OR COALESCE(action_details::text, '') ILIKE $${values.length}
             OR COALESCE(user_email, '') ILIKE $${values.length}
-            OR COALESCE(user_name, '') ILIKE $${values.length})`,
+            OR COALESCE(user_name, '') ILIKE $${values.length}
+            OR COALESCE(actor_id, '') ILIKE $${values.length})`,
         )
       }
 
@@ -5453,7 +6383,7 @@ export function adminUsersRouter(): Router {
       }
 
       values.push(limit)
-      const rows = await query<AdminAuditLogRow>(
+      const rows = await queryAdminAuditFeed<AdminAuditLogRow>(
         `SELECT
             id,
             created_at,
@@ -5467,10 +6397,10 @@ export function adminUsersRouter(): Router {
             user_name,
             user_email,
             action_details,
-            error_code
-         FROM audit_logs
+            error_code, actor_id, source, source_id
+         FROM $AUDIT_FEED
          WHERE ${where.join(' AND ')}
-         ORDER BY created_at DESC
+         ORDER BY created_at DESC, source DESC, source_id DESC
          LIMIT $${values.length}`,
         values,
       )
@@ -5478,11 +6408,11 @@ export function adminUsersRouter(): Router {
       const filename = `iam-admin-audit-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`
       res.setHeader('Content-Type', 'text/csv; charset=utf-8')
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
-      res.write('id,created_at,resource_type,resource_id,action,event_type,event_severity,user_email,user_name,error_code,action_details\n')
+      res.write('id,created_at,resource_type,resource_id,action,event_type,event_severity,user_email,user_name,actor_id,source,source_id,error_code,action_details\n')
 
       for (const item of rows.rows) {
         const line = [
-          item.id,
+          item.id ?? '',
           item.created_at,
           item.resource_type || '',
           item.resource_id || '',
@@ -5491,6 +6421,9 @@ export function adminUsersRouter(): Router {
           item.event_severity,
           item.user_email || '',
           item.user_name || '',
+          item.actor_id || '',
+          item.source || '',
+          item.source_id || '',
           item.error_code || '',
           JSON.stringify(item.action_details || {}),
         ].map((value) => {
@@ -5727,6 +6660,7 @@ export function adminUsersRouter(): Router {
             status: mapped.status,
             code: mapped.code,
             message: mapped.message,
+            ...(mapped.retryable !== undefined ? { retryable: mapped.retryable } : {}),
           },
         })
       }
@@ -5770,12 +6704,12 @@ export function adminUsersRouter(): Router {
       const result = await activatePendingUser({
         ...input,
         adminUserId,
-      })
+      }, undefined, { deadlineAt: requestWriteDeadlineAt() })
       await auditActivateSuccess(adminUserId, result, input.mode, 'admin_activate')
       return jsonOk(res, result)
     } catch (error) {
       const mapped = mapActivateError(error)
-      return jsonError(res, mapped.status, mapped.code, mapped.message)
+      return jsonError(res, mapped.status, mapped.code, mapped.message, mapped.retryable === undefined ? undefined : { retryable: mapped.retryable })
     }
   })
 

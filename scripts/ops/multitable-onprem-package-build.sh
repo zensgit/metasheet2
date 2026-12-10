@@ -65,6 +65,7 @@ REQUIRED_PATHS=(
   "scripts/ops/attendance-onprem-update.sh"
   "scripts/ops/attendance-onprem-publish-web-dist.sh"
   "scripts/ops/attendance-onprem-publish-web-dist.ps1"
+  "scripts/ops/web-dist-retain-assets.mjs"
   "scripts/ops/attendance-onprem-deploy-easy.sh"
   "scripts/ops/attendance-onprem-package-install.sh"
   "scripts/ops/attendance-onprem-package-upgrade.sh"
@@ -84,6 +85,10 @@ REQUIRED_PATHS=(
   "scripts/ops/multitable-onprem-package-install.sh"
   "scripts/ops/multitable-onprem-package-upgrade.sh"
   "scripts/ops/multitable-onprem-healthcheck.sh"
+  # Network/security-gateway self-check (issue #6868): an operator runs it from the client
+  # LAN. Pure PowerShell 5.1 and pure bash+curl, no Node on the customer terminal.
+  "scripts/ops/multitable-onprem-network-selfcheck.sh"
+  "scripts/ops/multitable-onprem-network-selfcheck.ps1"
   "scripts/ops/multitable-onprem-package-verify.sh"
   # The verifier's range-fill provenance check calls this probe beside itself, so it ships with it.
   "scripts/ops/multitable-onprem-web-range-fill-probe.mjs"
@@ -96,6 +101,9 @@ REQUIRED_PATHS=(
   # /api/integration/* routes and the offline mock chain can resolve its
   # adapter imports from the package root.
   "scripts/ops/integration-k3wise-onprem-preflight.mjs"
+  # YiDa L4 preflight: the read-only, values-free pre-start server checks an operator
+  # runs from the deploy root before the one-time YiDa local initialization (L4).
+  "scripts/ops/integration-yida-l4-preflight.mjs"
   "scripts/ops/integration-k3wise-live-poc-preflight.mjs"
   "scripts/ops/integration-k3wise-live-poc-evidence.mjs"
   "scripts/ops/integration-k3wise-delivery-readiness.mjs"
@@ -107,6 +115,11 @@ REQUIRED_PATHS=(
   "scripts/ops/stock-preparation-onprem-acceptance.ps1"
   "scripts/ops/stock-preparation-s6a-onprem-acceptance.ps1"
   "scripts/ops/stock-preparation-pm2-sample.mjs"
+  # Batch identifier (R-65): the per-sheet pull-batch install client (BI-2) and the scheduled
+  # PLM-pull client. Both are plain HTTP clients over node built-ins; the install client imports
+  # a helper from the scheduled-pull client by relative path, so the two always ship together.
+  "scripts/ops/stock-preparation-pull-batch-install.mjs"
+  "scripts/ops/stock-preparation-scheduled-pull.mjs"
   "scripts/ops/multitable-permission-lists-postdeploy-smoke.mjs"
   "scripts/ops/fixtures/integration-k3wise"
   # Legacy SQL readonly Bridge Agent tooling. BA-M0.5 proves the approved
@@ -194,9 +207,11 @@ REQUIRED_PATHS=(
   "package.json"
   "pnpm-lock.yaml"
   "pnpm-workspace.yaml"
+  "vendor/xlsx-0.20.3.tgz"
   "docs/deployment/multitable-windows-onprem-easy-start-20260319.md"
   "docs/deployment/multitable-onprem-package-layout-20260319.md"
   "docs/deployment/multitable-platform-rc-notes-20260404.md"
+  "docs/deployment/tasks-enablement.md"
 )
 
 function info() {
@@ -444,7 +459,9 @@ Dependency policy:
   successful preflight may enter the live-root overlay/dependency transaction;
   a live dependency activation failure restores both package files and the
   previous workspace node_modules before migrations or restart. Do not bypass
-  this contract with --no-frozen-lockfile.
+  this contract with --no-frozen-lockfile. The SheetJS (xlsx 0.20.3) tarball
+  ships inside the package at vendor/xlsx-0.20.3.tgz, so the staging preflight
+  needs only the npm registry.
 
 Verification:
   A valid delivery asset passes:
@@ -708,6 +725,15 @@ Multitable permission-list closeout smoke (#3408):
   the script considers only token-visible bases with an explicit perf/smoke/test
   name and fails closed before mutation if no safe reusable base exists. It
   deletes its temporary sheet and emits values-free evidence only.
+
+Stock-preparation batch identifier and scheduled pull clients (Node 18+ only):
+  node scripts/ops/stock-preparation-pull-batch-install.mjs --help
+    -> per-sheet pull-batch install client. The default is a values-free
+       dry-run; install and abort act on one project and each run needs its
+       own owner approval.
+  node scripts/ops/stock-preparation-scheduled-pull.mjs --help
+    -> scheduled PLM pull client for the OS timer; dry-run unless --apply.
+  Both read their API address and token from the environment (see --help).
 
 K3 WISE PoC operator tools (Node only; no Docker needed to run these):
   Runtime plugin:

@@ -719,10 +719,30 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    * chunk carry the SHEET they write, and migration 087's unique index makes "sheet -> row" one row. Not
    * tenant-scoped on purpose (sheet ids are globally unique; the caller compares `tenantId` if it must);
    * a refusal derived from it is values-free, so no tenant learns anything it could not already see.
+   * D2 (generic-writer machine-column strip; its counts are a switch-on precondition in register R-96 ⑦): the
+   * governed-sheet probe's `registryBindingBySheet` also reads this, and hands the row's `tenantId` / `objectId`
+   * IN-PROCESS to its one consumer, resolveRegisteredSheetMachineColumns in lib/generic-writer-machine-columns.cjs (the
+   * generic writers' machine-column strip set). That consumer never returns, logs or puts them in an error; its single
+   * call site is pinned by B-10 (generic-writer-machine-column-binding.test.cjs).
    */
   async function getPilotStateBySheetId(input = {}, options = {}) {
     const sheetId = requiredString(input.sheetId, 'sheetId')
     return rowToPilotState(await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { sheet_id: sheetId }))
+  }
+
+  /**
+   * Pre-pilot fix batch 8(c) (register R-91): the pilot state of EVERY registry row of one tenant (active and archived),
+   * in one read — the operator directory's governed-candidate index. Same projection as getPilotState (a database
+   * without migration 101 reads every row as not pilot); a failed read throws (the caller's unreadable).
+   */
+  async function listPilotStates(input = {}) {
+    const tenantId = requiredString(input.tenantId, 'tenantId')
+    const rows = allRows(await db.select(PROJECT_TARGET_TABLE, {
+      where: { tenant_id: tenantId },
+      orderBy: ['created_at', 'ASC'],
+      limit: 1000,
+    }))
+    return rows.map(rowToPilotState)
   }
 
   /**
@@ -800,7 +820,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
 
   return {
     get, list, count, create, archive, restore, withActiveRowLocked, updateProjectFields, getProjectFields, listProjectFields, recordPullOutcome, recordCounts, tryWithOverviewLock,
-    getPilotState, getPilotStateBySheetId, markPilotEnabled, probeTableReadable,
+    getPilotState, getPilotStateBySheetId, listPilotStates, markPilotEnabled, probeTableReadable,
   }
 }
 

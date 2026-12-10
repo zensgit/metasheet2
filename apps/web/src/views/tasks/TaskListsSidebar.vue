@@ -100,6 +100,8 @@ import { createTaskList, listTaskLists, type CollectionResult, type TaskList, ty
 import { notifyListsChanged, onListsChanged } from '../../tasks/tasksListsBus'
 import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
 
+const props = defineProps<{ captureReader: () => (() => boolean) | null }>()
+
 const emit = defineEmits<{
   (event: 'org-missing'): void
 }>()
@@ -180,13 +182,15 @@ function failureState(result: Exclude<CollectionResult<TaskList>, { kind: 'ok' }
 
 /** Reads the first page again (archived lists included when the box is ticked). */
 async function loadFirstPage(): Promise<void> {
+  const readerHolds = props.captureReader()
+  if (!readerHolds) return
   readGeneration += 1
   const mine = readGeneration
   readState.value = { kind: 'loading' }
   loadingMore.value = false
   moreFailed.value = false
   const result = await listTaskLists({ includeArchived: includeArchived.value, offset: 0 })
-  if (mine !== readGeneration) return
+  if (mine !== readGeneration || !readerHolds()) return
   if (result.kind === 'ok') {
     nextOffset.value = result.items.length
     total.value = result.total
@@ -215,11 +219,13 @@ function uniqueById(current: TaskList[], page: TaskList[]): TaskList[] {
 
 async function onLoadMore(): Promise<void> {
   if (readState.value.kind !== 'ok' || loadingMore.value) return
+  const readerHolds = props.captureReader()
+  if (!readerHolds) return
   const mine = readGeneration
   loadingMore.value = true
   moreFailed.value = false
   const result = await listTaskLists({ includeArchived: includeArchived.value, offset: nextOffset.value })
-  if (mine !== readGeneration) return
+  if (mine !== readGeneration || !readerHolds()) return
   loadingMore.value = false
   const state = readState.value
   if (result.kind === 'ok') {
@@ -246,6 +252,8 @@ function onToggleArchived(event: Event): void {
 // server's; the pre-check only saves a round trip.
 async function onCreate(): Promise<void> {
   if (creating.value) return
+  const readerHolds = props.captureReader()
+  if (!readerHolds) return
   createError.value = null
   const check = checkListName(newName.value)
   if (check !== 'ok') {
@@ -258,7 +266,7 @@ async function onCreate(): Promise<void> {
   const result = await createTaskList(name)
   // The list exists on the server whether or not the viewer is still here.
   if (result.kind === 'ok') notifyListsChanged()
-  if (token !== createToken) return
+  if (token !== createToken || !readerHolds()) return
   creating.value = false
   switch (result.kind) {
     case 'ok':
@@ -345,5 +353,18 @@ onBeforeUnmount(() => {
   flex-basis: 100%;
   margin: 0;
   color: var(--el-color-danger, #c45656);
+}
+
+/* Up to 960px: the create input can narrow with the sidebar, and the list rows wrap, so their
+   labels keep their width and only a list name wider than the line breaks. */
+@media (max-width: 960px) {
+  .tasks-lists__create input {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .tasks-lists__item {
+    overflow-wrap: anywhere;
+  }
 }
 </style>

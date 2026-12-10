@@ -38,7 +38,10 @@
     <section class="multitable-home__panel" aria-label="Template quick start">
       <div class="multitable-home__panel-head">
         <div class="multitable-home__panel-title">
-          <h2>模板快速开始</h2>
+          <h2><button type="button" class="multitable-home__disclosure"
+            :aria-expanded="templatesOpen" aria-controls="home-templates" @click="templatesOpen = !templatesOpen">
+            <span aria-hidden="true">{{ templatesOpen ? '▾' : '▸' }}</span> 模板快速开始
+          </button></h2>
           <span class="multitable-home__panel-subtitle">{{ templates.length }} 个</span>
         </div>
         <router-link
@@ -52,6 +55,7 @@
 
       <p v-if="installError" class="multitable-home__error" role="alert">{{ installError }}</p>
 
+      <div id="home-templates" v-show="templatesOpen">
       <div v-if="templateLoading" class="multitable-home__state">正在加载模板...</div>
       <div v-else-if="!templates.length" class="multitable-home__empty">
         暂无可用模板。你仍可直接新建空白 Base。
@@ -65,6 +69,7 @@
           @install="installAndRemember"
         />
       </div>
+      </div>
     </section>
 
     <section class="multitable-home__panel">
@@ -72,7 +77,7 @@
         <div>
           <h2>可访问的 Base</h2>
           <p v-if="bases.length" class="multitable-home__panel-subtitle">
-            {{ baseSearch.trim() ? `匹配 ${visibleBases.length} / ${bases.length} 个` : `${bases.length} 个` }}
+            {{ baseSearch.trim() || favoritesOnly ? `显示 ${visibleBases.length} / ${bases.length} 个` : `${bases.length} 个` }}
           </p>
         </div>
         <label v-if="bases.length" class="multitable-home__search">
@@ -86,17 +91,46 @@
         </label>
       </div>
 
+      <div v-if="bases.length" class="multitable-home__toolbar">
+        <div role="group" aria-label="筛选多维表">
+          <button type="button" :aria-pressed="!favoritesOnly" @click="favoritesOnly = false">全部</button>
+          <button type="button" :aria-pressed="favoritesOnly" @click="favoritesOnly = true">我的收藏 ({{ favoriteBases.length }})</button>
+        </div>
+        <div role="group" aria-label="显示方式">
+          <button v-for="view in layouts" :key="view.id" type="button"
+            :aria-pressed="layout === view.id" @click="layout = view.id">{{ view.label }}</button>
+        </div>
+        <div role="group" aria-label="多维表排序">
+          <label>排序
+            <select v-model="sortField">
+              <option value="default">收藏与最近打开优先</option>
+              <option value="lastOpenedAt">最近打开日期</option>
+              <option value="createdAt">创建日期</option>
+              <option value="creatorName">创建人</option>
+              <option value="name">名称</option>
+              <option value="recordCount">可见记录数</option>
+            </select>
+          </label>
+          <button v-if="sortField !== 'default'" type="button" class="multitable-home__direction"
+            :aria-label="directionLabel" :title="directionLabel" @click="direction = direction === 'asc' ? 'desc' : 'asc'">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path :d="direction === 'asc' ? 'M12 20V4m-6 6 6-6 6 6' : 'M12 4v16m-6-6 6 6 6-6'" />
+            </svg>
+          </button>
+        </div>
+      </div>
       <div v-if="loading" class="multitable-home__state">正在加载多维表...</div>
       <div v-else-if="!bases.length" class="multitable-home__empty">
         暂无可访问的 Base。你可以新建一个，或从数据工厂/考勤等业务入口生成多维表。
       </div>
       <div v-else-if="!visibleBases.length" class="multitable-home__empty">
-        没有匹配的 Base。请调整搜索关键词。
+        {{ favoritesOnly && !favoriteBases.length ? '还没有收藏的多维表。回到“全部”，点击多维表上的星标即可收藏。' : '没有匹配的 Base。请调整搜索关键词。' }}
       </div>
-      <div v-else class="multitable-home__grid">
+      <div v-else class="multitable-home__grid" :class="{ 'multitable-home__grid--list': layout === 'list' }">
         <article v-for="base in visibleBases" :key="base.id" class="multitable-home__card">
           <div class="multitable-home__card-icon" :style="{ background: base.color || '#2563eb' }">
-            {{ base.icon || base.name.slice(0, 1).toUpperCase() }}
+            {{ base.icon === 'table' ? '▦' : base.icon || base.name.slice(0, 1).toUpperCase() }}
           </div>
           <div class="multitable-home__card-body">
             <!--
@@ -136,7 +170,11 @@
             </template>
             <template v-else>
               <div class="multitable-home__card-title">
-                <h3>{{ base.name }}</h3>
+                <h3>
+                  <button type="button" class="multitable-home__open" :aria-label="`打开 ${base.name}`"
+                    :disabled="openingBaseId !== null" :aria-busy="openingBaseId === base.id"
+                    @click="openBase(base)">{{ base.name }}</button>
+                </h3>
                 <button
                   v-if="canRenameBase"
                   type="button"
@@ -147,32 +185,38 @@
                 >&#x270E;</button>
               </div>
             </template>
-            <small>{{ base.id }}</small>
+            <code v-show="shownIds.has(base.id)" :id="`home-base-id-${base.id}`" class="multitable-home__base-id">{{ base.id }}</code>
             <div
-              v-if="base.isFavorite || base.lastOpenedAt"
+              v-if="base.lastOpenedAt"
               class="multitable-home__badges"
               aria-label="Base quick access state"
             >
-              <span v-if="base.isFavorite">收藏</span>
-              <span v-if="base.lastOpenedAt">最近打开</span>
+              <span>最近打开</span>
             </div>
           </div>
+          <div class="multitable-home__card-actions">
+            <MtButton class="multitable-home__id-toggle" :variant="shownIds.has(base.id) ? 'primary' : 'ghost'"
+              :aria-expanded="shownIds.has(base.id)"
+              :aria-controls="`home-base-id-${base.id}`"
+              :aria-label="`${shownIds.has(base.id) ? '隐藏' : '显示'} ${base.name} 的 ID`"
+              :title="shownIds.has(base.id) ? '隐藏 ID' : '显示 ID'" @click="toggleBaseId(base.id)">
+              <template #icon>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" aria-hidden="true" focusable="false">
+                  <path d="m10 4-3 16m10-16-3 16M5 9h15M4 15h15" />
+                </svg>
+              </template>
+            </MtButton>
           <MtButton
             class="multitable-home__favorite"
             :aria-pressed="base.isFavorite"
             :aria-label="base.isFavorite ? `取消收藏 ${base.name}` : `收藏 ${base.name}`"
+            :title="base.isFavorite ? '取消收藏' : '收藏'"
             @click="toggleFavoriteBase(base.id)"
           >
-            {{ base.isFavorite ? '已收藏' : '收藏' }}
+            <template #icon><component :is="base.isFavorite ? StarFilled : Star" aria-hidden="true" /></template>
           </MtButton>
-          <MtButton
-            variant="primary"
-            class="multitable-home__open"
-            :disabled="openingBaseId === base.id"
-            @click="openBase(base)"
-          >
-            {{ openingBaseId === base.id ? '打开中...' : '打开' }}
-          </MtButton>
+          </div>
         </article>
       </div>
     </section>
@@ -180,8 +224,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { Star, StarFilled } from '@element-plus/icons-vue'
 import { multitableClient } from '../multitable/api/client'
 import { useAuth } from '../composables/useAuth'
 import type {
@@ -195,12 +240,11 @@ import {
   decorateAndSortBases,
   type DecoratedBase,
   readFavoriteBaseIds,
-  readRecentBaseOpens,
-  rememberRecentBaseOpen,
   toggleFavoriteBaseId,
 } from '../multitable/utils/base-local-state'
 import { AppRouteNames } from '../router/types'
 import MetaTemplateCard from '../multitable/components/MetaTemplateCard.vue'
+import { useRecentBaseSession } from '../multitable/composables/useRecentBaseSession'
 import { useTemplateInstall } from '../multitable/composables/useTemplateInstall'
 import { MtButton } from '../multitable/ui'
 
@@ -218,11 +262,22 @@ const errorMessage = ref('')
 const templateError = ref('')
 const newBaseName = ref('')
 const baseSearch = ref('')
+const shownIds = ref(new Set<string>())
+function toggleBaseId(id: string) {
+  if (shownIds.value.has(id)) shownIds.value.delete(id)
+  else shownIds.value.add(id)
+}
 
 const { installingTemplateId, errorMessage: installError, installAndOpen } = useTemplateInstall()
 
 const favoriteBaseIds = ref<string[]>(readFavoriteBaseIds())
-const recentBaseOpens = ref(readRecentBaseOpens())
+const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
+  bases.value = []
+  openingBaseId.value = null
+  creating.value = false
+  cancelRenameBase()
+  void loadBases({ force: true })
+})
 
 // Rename affordance (feat/multitable-rename). listBases() carries no per-base capability, so this
 // mirrors the server's canManageFields gate (admin role or multitable:manage-schema) via the same
@@ -238,15 +293,51 @@ const decoratedBases = computed(() => {
   return decorateAndSortBases(bases.value, favoriteBaseIds.value, recentBaseOpens.value)
 })
 
+const favoritesOnly = ref(false)
+const favoriteBases = computed(() => decoratedBases.value.filter(base => base.isFavorite))
 const searchedBases = computed<DecoratedBase[]>(() => {
   const query = baseSearch.value.trim().toLowerCase()
-  if (!query) return decoratedBases.value
-  return decoratedBases.value.filter((base) => {
+  const source = favoritesOnly.value ? favoriteBases.value : decoratedBases.value
+  if (!query) return source
+  return source.filter((base) => {
     return base.name.toLowerCase().includes(query) || base.id.toLowerCase().includes(query)
   })
 })
 
-const visibleBases = computed(() => searchedBases.value)
+const layouts = [{ id: 'grid', label: '网格' }, { id: 'list', label: '列表' }] as const
+function preference<T extends string>(key: string, choices: readonly T[], fallback: T) {
+  const storageKey = 'metasheet:multitable:home:' + key
+  let initial = fallback
+  try {
+    initial = choices.find(choice => choice === localStorage.getItem(storageKey)) ?? fallback
+  } catch { /* Storage may be unavailable in private browsing. */ }
+  const value = ref<T>(initial)
+  watch(value, next => { try { localStorage.setItem(storageKey, String(next)) } catch { /* session only */ } })
+  return value
+}
+const layout = preference('layout', ['grid', 'list'] as const, 'grid')
+const legacyOrder = preference('sort', ['default', 'asc', 'desc'] as const, 'default')
+const sortField = preference('sortField', ['default', 'name', 'lastOpenedAt', 'createdAt', 'creatorName', 'recordCount'] as const, legacyOrder.value === 'default' ? 'default' : 'name')
+const direction = preference('direction', ['asc', 'desc'] as const, legacyOrder.value === 'desc' ? 'desc' : 'asc')
+const directionLabel = computed(() => direction.value === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序')
+const disclosure = preference('templates', ['open', 'closed'] as const, 'closed')
+const templatesOpen = computed({
+  get: () => disclosure.value === 'open',
+  set: (open: boolean) => { disclosure.value = open ? 'open' : 'closed' },
+})
+const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+const visibleBases = computed(() => {
+  const key = sortField.value
+  if (key === 'default') return searchedBases.value
+  return [...searchedBases.value].sort((a, b) => {
+    const left = a[key], right = b[key]
+    if (left == null || right == null) return Number(left == null) - Number(right == null)
+    const diff = typeof left === 'number' && typeof right === 'number'
+      ? left - right : collator.compare(String(left), String(right))
+    return direction.value === 'asc' ? diff : -diff
+  })
+})
+watch(() => sortField.value === 'recordCount', () => { void loadBases() })
 
 function toggleFavoriteBase(baseId: string): void {
   favoriteBaseIds.value = toggleFavoriteBaseId(baseId)
@@ -266,6 +357,8 @@ function cancelRenameBase(): void {
 // permission snapshot, a role change mid-session) surfaces through errorMessage the same way
 // every other mutation on this view does, never a silent no-op.
 async function confirmRenameBase(baseId: string): Promise<void> {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
   const name = renamingBaseName.value.trim()
   const current = bases.value.find((base) => base.id === baseId)
   if (!name || !current || name === current.name) {
@@ -274,17 +367,14 @@ async function confirmRenameBase(baseId: string): Promise<void> {
   }
   try {
     const { base } = await multitableClient.renameBase(baseId, name)
+    if (!isCurrent()) return
     bases.value = bases.value.map((b) => (b.id === baseId ? { ...b, ...base } : b))
     errorMessage.value = ''
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '重命名失败'
+    if (isCurrent()) errorMessage.value = error instanceof Error ? error.message : '重命名失败'
   } finally {
-    cancelRenameBase()
+    if (isCurrent()) cancelRenameBase()
   }
-}
-
-function rememberRecentBase(baseId: string): void {
-  recentBaseOpens.value = rememberRecentBaseOpen(baseId)
 }
 
 function resolveOpenTarget(context: MetaContext): { sheet: MetaSheet; view: MetaView } | null {
@@ -294,16 +384,21 @@ function resolveOpenTarget(context: MetaContext): { sheet: MetaSheet; view: Meta
   return view ? { sheet, view } : null
 }
 
+let baseRequest = 0
 async function loadBases(opts?: { force?: boolean }): Promise<void> {
+  const request = ++baseRequest
+  const isCurrentSession = captureBaseSession()
   loading.value = true
   errorMessage.value = ''
   try {
-    const data = await multitableClient.listBases(opts)
+    const data = sortField.value === 'recordCount' ? await multitableClient.listBasesWithCounts() : await multitableClient.listBases(opts)
+    if (request !== baseRequest || !isCurrentSession()) return
     bases.value = data.bases ?? []
   } catch (error) {
+    if (request !== baseRequest || !isCurrentSession()) return
     errorMessage.value = error instanceof Error ? error.message : '加载多维表失败'
   } finally {
-    loading.value = false
+    if (request === baseRequest && isCurrentSession()) loading.value = false
   }
 }
 
@@ -331,11 +426,17 @@ function refreshHomeData(): void {
   void loadHomeData({ force: true })
 }
 
+let openAttempt = 0
 async function openBase(base: MetaBase): Promise<void> {
+  const isCurrentSession = captureBaseSession()
+  if (!isCurrentSession()) return
+  const attempt = ++openAttempt
+  const isCurrent = () => attempt === openAttempt && isCurrentSession()
   openingBaseId.value = base.id
   errorMessage.value = ''
   try {
     const context = await multitableClient.loadContext({ baseId: base.id })
+    if (!isCurrent()) return
     const target = resolveOpenTarget(context)
     if (!target) {
       errorMessage.value = '这个 Base 还没有可打开的 Sheet 或 View。'
@@ -348,15 +449,17 @@ async function openBase(base: MetaBase): Promise<void> {
       query: { baseId: base.id },
     })
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '打开多维表失败'
+    if (isCurrent()) errorMessage.value = error instanceof Error ? error.message : '打开多维表失败'
   } finally {
-    openingBaseId.value = null
+    if (isCurrent()) openingBaseId.value = null
   }
 }
 
 async function installAndRemember(template: MetaTemplate): Promise<void> {
-  const outcome = await installAndOpen(template)
-  if (!outcome) return
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
+  const outcome = await installAndOpen(template, { isCurrent })
+  if (!isCurrent() || !outcome) return
   if (outcome.status === 'installed-and-opened') {
     rememberRecentBase(outcome.success.baseId)
     return
@@ -368,14 +471,18 @@ async function installAndRemember(template: MetaTemplate): Promise<void> {
 }
 
 async function createBaseAndOpen(): Promise<void> {
-  if (creating.value) return
+  const isCurrent = captureBaseSession()
+  if (creating.value || !isCurrent()) return
   creating.value = true
   errorMessage.value = ''
   try {
     const name = newBaseName.value.trim() || 'Untitled Base'
     const { base } = await multitableClient.createBase({ name })
+    if (!isCurrent()) return
     const { sheet } = await multitableClient.createSheet({ baseId: base.id, name: 'Sheet 1', seed: true })
+    if (!isCurrent()) return
     const context = await multitableClient.loadContext({ baseId: base.id, sheetId: sheet.id })
+    if (!isCurrent()) return
     const target = resolveOpenTarget(context)
     if (!target) {
       errorMessage.value = 'Base 已创建，但默认视图尚未就绪。请刷新后重试。'
@@ -389,9 +496,9 @@ async function createBaseAndOpen(): Promise<void> {
       query: { baseId: base.id },
     })
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '创建多维表失败'
+    if (isCurrent()) errorMessage.value = error instanceof Error ? error.message : '创建多维表失败'
   } finally {
-    creating.value = false
+    if (isCurrent()) creating.value = false
   }
 }
 
@@ -445,13 +552,6 @@ onMounted(loadHomeData)
   line-height: 1.7;
 }
 
-/* .multitable-home__refresh / .multitable-home__open: their only sharers (hero refresh + card open)
-   are now <MtButton> (refresh = default ghost, sanctioned surface drop as in batch-1; open =
-   variant="primary" — the bespoke #2563eb fill equals --ms-color-primary exactly). Their bespoke CSS
-   was removed from the selectors below to avoid double-styling the MtButton root; the classes are
-   kept on the elements only for selector stability. `.multitable-home__primary` (create-and-open) is
-   NOT migrated — it lives inside <form @submit.prevent> with implicit type="submit" (Enter-to-submit
-   semantics; MtButton hardcodes type="button", not byte-equivalent) — so its CSS stays. */
 .multitable-home__primary {
   border: 0;
   border-radius: 999px;
@@ -558,14 +658,14 @@ onMounted(loadHomeData)
 
 .multitable-home__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 14px;
   padding: 18px;
 }
 
 .multitable-home__template-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: 16px;
   padding: 18px;
 }
@@ -589,8 +689,12 @@ onMounted(loadHomeData)
 
 .multitable-home__card {
   display: grid;
-  grid-template-columns: auto 1fr auto auto;
-  gap: 12px;
+  position: relative;
+  isolation: isolate;
+  grid-template-areas: "icon body" "actions actions";
+  grid-template-rows: 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
   align-items: center;
   border: 1px solid #e2e8f0;
   border-radius: 18px;
@@ -598,9 +702,63 @@ onMounted(loadHomeData)
   background: #fff;
 }
 
+.multitable-home__disclosure {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 4px 0;
+}
+.multitable-home__toolbar, .multitable-home__card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.multitable-home__toolbar { justify-content: space-between; padding: 14px 18px 0; }
+.multitable-home__toolbar button, .multitable-home__toolbar select {
+  background: white;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+.multitable-home__toolbar [aria-label="多维表排序"] { display: inline-flex; align-items: center; gap: 4px; }
+.multitable-home__toolbar .multitable-home__direction { display: inline-grid; place-items: center; padding-inline: 8px; }
+.multitable-home__toolbar button + button { margin-left: 4px; }
+.multitable-home__toolbar button[aria-pressed=true] { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
+.multitable-home__card-body { grid-area: body; min-width: 0; overflow-wrap: anywhere; }
+.multitable-home__card-actions { grid-area: actions; place-self: end; gap: 2px; }
+.multitable-home__card-actions .mt-button { position: relative; z-index: 1; width: 30px; height: 30px; padding: 0; }
+.multitable-home__card-actions :deep(svg) { width: 15px; height: 15px; }
+.multitable-home__favorite[aria-pressed="true"] { color: #946200; background: #fff4ca; }
+.multitable-home__grid--list { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.multitable-home__grid--list .multitable-home__card {
+  grid-template-areas: "icon body actions";
+  grid-template-rows: auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.multitable-home__open {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.multitable-home__open::after { content: ''; position: absolute; inset: 0; border-radius: 18px; }
+.multitable-home__open:focus-visible::after { outline: 2px solid #2563eb; outline-offset: 2px; }
+.multitable-home__open:hover { color: #1d4ed8; }
+.multitable-home__rename, .multitable-home__base-id { position: relative; z-index: 1; }
 .multitable-home__card-icon {
-  width: 42px;
-  height: 42px;
+  grid-area: icon;
+  width: 36px;
+  height: 36px;
   border-radius: 14px;
   display: grid;
   place-items: center;
@@ -613,9 +771,7 @@ onMounted(loadHomeData)
   font-size: 15px;
 }
 
-.multitable-home__card-body small {
-  color: #64748b;
-}
+.multitable-home__base-id { display: block; margin-top: 4px; color: #475569; font-size: 12px; overflow-wrap: anywhere; user-select: all; }
 
 .multitable-home__card-title {
   display: flex;
@@ -729,10 +885,6 @@ onMounted(loadHomeData)
   padding: 12px 14px;
   background: #fffbeb;
   color: #92400e;
-}
-
-.multitable-home__open--wide {
-  justify-self: start;
 }
 
 button:disabled {

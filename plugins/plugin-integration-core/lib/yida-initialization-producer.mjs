@@ -3,7 +3,10 @@ import database from './db.cjs'
 import credentialMaterials from './yida-credential-material-store.cjs'
 import { compileYidaDraft } from './yida-draft-plan.mjs'
 import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransactionWriter } from './yida-draft-plan-store.mjs'
-import { createInternalYidaApprovedTargetTransactionWriter } from './yida-approved-target-store.mjs'
+import {
+  createInternalYidaAdditionalTargetTransactionWriter, createInternalYidaApprovedTargetTransactionLister,
+  createInternalYidaApprovedTargetTransactionWriter,
+} from './yida-approved-target-store.mjs'
 
 // Private persistence composition only. The host must first establish actual
 // live ACL, its permanent deployment anchor and command inside this transaction.
@@ -21,11 +24,12 @@ class YidaInitializationProducerError extends Error {
 }
 function fail(code = 'INPUT') { throw new YidaInitializationProducerError(code) }
 function closed(error) { fail(ownErrors.get(error) || 'UNAVAILABLE') }
-function record(value, keys) {
+function record(value, keys, optionalKey) {
   if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value)) fail()
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) fail()
   const descriptors = Object.getOwnPropertyDescriptors(value)
+  if (optionalKey && !Object.hasOwn(descriptors, optionalKey)) keys = keys.filter(key => key !== optionalKey)
   if (Reflect.ownKeys(descriptors).length !== keys.length || keys.some(key => !Object.hasOwn(descriptors, key))) fail()
   const result = Object.create(null)
   for (const key of keys) {
@@ -74,9 +78,11 @@ function capturedInput(input) {
   if (typeof draft.rowsText !== 'string' || Buffer.byteLength(draft.rowsText, 'utf8') > 128 * 1024) fail()
   const compiled = compileYidaDraft({ config: draft.config, rowsText: draft.rowsText, allocation: draft.allocation })
   if (compiled.source.config.intent !== 'create') fail()
-  const attestation = record(parsed.attestation, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'])
+  const attestation = record(parsed.attestation, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'], 'organizationId')
   if (attestation.kind !== 'owner-reviewed-target') fail()
-  for (const name of ['reviewRef', 'organizationId', 'executionIdentity']) id(attestation[name])
+  id(attestation.reviewRef)
+  if (Object.hasOwn(attestation, 'organizationId')) id(attestation.organizationId)
+  id(attestation.executionIdentity)
   if (attestation.executionIdentity !== material.userId) fail()
   return Object.freeze({ commandId: parsed.commandId, material: Object.freeze(material),
     draft: compiled.source, attestation: Object.freeze(attestation) })
@@ -100,6 +106,9 @@ export function createYidaInitializationBinding(options) {
         const writeDraft = createInternalYidaDraftTransactionWriter(options)
         const writeTarget = createInternalYidaApprovedTargetTransactionWriter(options)
         const readDraft = createInternalYidaDraftTransactionReader(options)
+        // Y2 (host multi-target switch ON only): additional targets of the anchor owner.
+        const writeAdditionalTarget = createInternalYidaAdditionalTargetTransactionWriter(options)
+        const listTargets = createInternalYidaApprovedTargetTransactionLister(options)
         return Object.freeze({
           async initializeInTransaction(rawTrx, input) {
             try {
@@ -112,6 +121,23 @@ export function createYidaInitializationBinding(options) {
               return Object.freeze({ draft, credentialRef: material.credentialRef,
                 credentialGeneration: material.credentialGeneration, targetRef: target.targetRef })
             } catch (error) { closed(error) }
+          },
+          // Same captured input as slot 1 (its own material, draft and attestation), sealed as
+          // the next free slot 2..16. Generation 1 only, like initialization.
+          async registerTargetInTransaction(rawTrx, input) {
+            try {
+              const captured = capturedInput(input), trx = crud(rawTrx)
+              const material = await writeMaterial(trx, { material: captured.material })
+              const draft = await writeDraft(trx, captured.draft)
+              const target = await writeAdditionalTarget(trx, { operationId: draft.operationId,
+                credentialRef: material.credentialRef, credentialGeneration: material.credentialGeneration,
+                attestation: captured.attestation })
+              return Object.freeze({ draft, credentialRef: material.credentialRef,
+                credentialGeneration: material.credentialGeneration, targetRef: target.targetRef, slot: target.slot })
+            } catch (error) { closed(error) }
+          },
+          async listTargetsInTransaction(rawTrx) {
+            try { return await listTargets(crud(rawTrx)) } catch (error) { closed(error) }
           },
           async inspectDraftInTransaction(rawTrx, input) {
             try {

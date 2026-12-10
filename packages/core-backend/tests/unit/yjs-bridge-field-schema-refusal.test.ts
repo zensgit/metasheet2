@@ -23,25 +23,17 @@ import { YjsRecordBridge } from '../../src/collab/yjs-record-bridge'
 import { YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { SheetWriterBlockedError } from '../../src/multitable/canonical-sheet-fence'
 import { FieldSchemaChangedError } from '../../src/multitable/field-schema-fence-recheck'
+import { seededMemoryStore } from '../helpers/yjs-memory-document-store'
 
 const CONVERT_FLAG = 'MULTITABLE_ENABLE_FIELD_RETYPE_CONVERT'
 const FENCE_FLAG = 'MULTITABLE_ENABLE_WRITER_FENCE'
 const RECORD = 'rec_1'
 const FIELD = 'fld_1'
 
-function makePersistence() {
-  return {
-    loadDoc: vi.fn(async () => null),
-    storeUpdate: vi.fn(async () => {}),
-    storeSnapshot: vi.fn(async () => {}),
-    compactDoc: vi.fn(async () => {}),
-    purgeRecords: vi.fn(async () => {}),
-  }
-}
-
 function makeBridge(patchRecords: () => Promise<unknown>) {
-  const persistence = makePersistence()
-  const syncService = new YjsSyncService(persistence as never, async () => ({ [FIELD]: 'before' }))
+  // The document store kept in memory; the record of every document reads { FIELD: 'before' }.
+  const { store, world: documents } = seededMemoryStore(async () => ({ [FIELD]: 'before' }))
+  const syncService = new YjsSyncService(store)
   const recordWriteService = { patchRecords: vi.fn(patchRecords) }
   const bridge = new YjsRecordBridge(
     syncService as never,
@@ -60,7 +52,7 @@ function makeBridge(patchRecords: () => Promise<unknown>) {
     }) as never,
     { mergeWindowMs: 5, maxDelayMs: 10 },
   )
-  return { bridge, syncService, persistence, recordWriteService }
+  return { bridge, syncService, documents, recordWriteService }
 }
 
 /** One realtime edit: a remote client appends to the text cell. Returns once the flush has settled. */
@@ -131,7 +123,7 @@ describe('YjsRecordBridge — the refusal seam', () => {
 
     expect(parts.bridge.getMetrics()).toMatchObject({ flushSuccessCount: 0, flushFailureCount: 1 })
     expect(errorLog).toHaveBeenCalledTimes(1)
-    expect(parts.persistence.purgeRecords).not.toHaveBeenCalled()
+    expect(parts.documents.log).not.toContain(`invalidate:${RECORD}`)
     expect(parts.syncService.getDoc(RECORD)).toBeDefined()
   })
 
@@ -235,7 +227,9 @@ describe('the bridge, the handler and the invalidator together (no database)', (
     await editAndFlush(parts)
 
     expect(notified).toEqual([[RECORD]])
-    expect(parts.persistence.purgeRecords).toHaveBeenCalledWith([RECORD])
+    // the generation the refused edit was stored under is retired: nothing of it is loaded again
+    expect(parts.documents.log).toContain(`invalidate:${RECORD}`)
+    expect(parts.documents.control.get(RECORD)).toMatchObject({ writtenSeq: 0, confirmedSeq: 0, owner: null })
     expect(parts.syncService.getDoc(RECORD)).toBeUndefined()
     // a reopened document is seeded again from the record, not from the refused edit
     const reopened = await parts.syncService.getOrCreateDoc(RECORD)
@@ -271,11 +265,19 @@ describe('src/index.ts wires it (text pin — the start-up code cannot be execut
   })
 
   it('the refusal handler is attached to the live bridge, with that same invalidator, after the bridge is built', () => {
-    const attach = 'yjsBridge.setRefusalHandler(createFieldSchemaRefusalHandler(yjsInvalidate))'
+    // One handler for every write that did not end in a written record: a changed column and an
+    // authorization reason end the document like any other unsuccessful write.
+    const attach = 'yjsBridge.setRefusalHandler(createUnsuccessfulWriteHandler(yjsInvalidate))'
     expect(source.split(attach)).toHaveLength(2)
+    expect(source.split('yjsBridge.setRefusalHandler(')).toHaveLength(2)
     expect(source.indexOf('const yjsBridge = new YjsRecordBridge(')).toBeGreaterThan(-1)
     expect(source.indexOf(attach)).toBeGreaterThan(source.indexOf('const yjsBridge = new YjsRecordBridge('))
     expect(source.indexOf(attach)).toBeGreaterThan(source.indexOf('const yjsInvalidate = createYjsInvalidator('))
-    expect(source).toContain("const { createYjsInvalidator, createFieldSchemaRefusalHandler } = await import('./collab/yjs-invalidation')")
+    expect(source).toContain("const { createYjsInvalidator, createUnsuccessfulWriteHandler } = await import('./collab/yjs-invalidation')")
+    // The service ends documents through the same invalidator, and judges a record with a waiting
+    // record write as not quiet.
+    expect(source).toContain('yjsSyncService.setSelfInvalidator(yjsInvalidate)')
+    expect(source).toContain('yjsSyncService.setActivityProbe((recordId) => yjsBridge.hasPendingRecord(recordId))')
+    expect(source).toContain('yjsSyncService.setWriteProbe((recordId) => yjsBridge.hasRunningWrite(recordId))')
   })
 })

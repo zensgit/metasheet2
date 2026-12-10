@@ -529,10 +529,16 @@ test('L11 constants and vocabularies are pinned', () => {
   assert.ok(lockModule.PROJECT_WRITE_ROW_LOCK_WAIT_MS < 30000, 'the row-lock wait stays below statement_timeout')
   // PR-0 (batch-refresh phase 2 step 4): `carry_confirm` names the carry-confirm lease and its post-release bump.
   // Batch-refresh step 3 PR B: the pilot enable holds the lease (purpose) after bumping the generation (reason).
-  assert.deepEqual(PROJECT_WRITE_PURPOSES, ['small_apply', 'large_apply_chunk', 'carry_confirm', 'pilot_enable'])
+  // 批次标识 BI-2 (R-65): the per-sheet pull-batch install holds the lease (purpose) and bumps after its release (reason).
+  // Batch-refresh step 6a-2 (R-91): the recovery verify-and-close holds the lease (purpose) and bumps after a close (reason).
+  // Batch-refresh step 6d-2a (R-91): the doubled-sheet repair holds the lease (purpose) and bumps after its release (reason).
+  // YiDa issue-confirm write-back (slice Y9a): holds the lease around its one patch (purpose only; R-96 Plan A, no bump).
+  assert.deepEqual(PROJECT_WRITE_PURPOSES, ['small_apply', 'large_apply_chunk', 'carry_confirm', 'pilot_enable', 'pull_batch_install', 'recovery_verify', 'sheet_repair', 'issue_confirm_writeback'])
   // Batch-refresh step 4 PR-4: the continuation confirm / re-confirm and end bump INSIDE their transaction
   // (bumpGenerationWithin) — reasons only, never a purpose (a decision never holds the lease).
-  assert.deepEqual(PROJECT_WRITE_GENERATION_REASONS, ['small_preview', 'large_approval', 'carry_confirm', 'pilot_enable', 'continuation_confirm', 'continuation_end'])
+  // Batch-refresh step 5 PR-8: the change-plan confirm bumps INSIDE its transaction the same way (a reason, never a purpose).
+  // 批次标识 BI-2 (R-65): the install's post-release bump.
+  assert.deepEqual(PROJECT_WRITE_GENERATION_REASONS, ['small_preview', 'large_approval', 'carry_confirm', 'pilot_enable', 'continuation_confirm', 'continuation_end', 'change_plan_confirm', 'pull_batch_install', 'recovery_closed', 'sheet_repair', 'project_delete'])
   assert.deepEqual(PROJECT_WRITE_ERROR_CODES, {
     WRITE_LOCKED: 'STOCK_PREP_PROJECT_WRITE_LOCKED',
     PLAN_SUPERSEDED: 'STOCK_PREP_PROJECT_PLAN_SUPERSEDED',
@@ -1052,6 +1058,11 @@ test('L20a free row: +1, a fresh token, an INTEGER fencingEpoch (O-17), the reas
   assert.equal(ended.generation, bumped.generation + 1)
   assert.equal(row().generation_reason, 'continuation_end')
   assert.equal((await lock.readState(scope)).generationReason, 'continuation_end', 'readState admits the new reasons')
+  // L20i (step 5 PR-8): `change_plan_confirm` is accepted by the in-transaction bump and admitted by readState.
+  const planned = await bumpWithin(env, 'change_plan_confirm')
+  assert.equal(planned.generation, ended.generation + 1)
+  assert.equal(row().generation_reason, 'change_plan_confirm')
+  assert.equal((await lock.readState(scope)).generationReason, 'change_plan_confirm')
   // The default bound is the pinned constant.
   const env2 = setup()
   await bumpWithin(env2)

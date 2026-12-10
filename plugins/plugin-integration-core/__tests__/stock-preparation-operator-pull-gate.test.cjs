@@ -1312,11 +1312,19 @@ async function theFloorOperatorNoLongerPullsAndThePullerDoes() {
     // PULL tier's (R-35), so the OPERATE refresh no longer creates it.
     [
       'projectOverview.ensure', 'projectTarget.archive', 'projectTarget.create', 'projectTarget.restore',
+      'projectTarget.sharedRecreate', 'projectTarget.sharedRecreationStatus',
       // Batch-refresh step 4 PR-4 (R-59, D-14): the puller confirms — the six refresh routes (the private hold page,
       // the evidence behind a hold, a relationship's detail, confirm / 「暂不处理」 / end) are PULL members.
       'refresh.confirm', 'refresh.continuation', 'refresh.end', 'refresh.evidence', 'refresh.holds', 'refresh.keep',
-    ],
-    'P-14: exactly ten PULL-tier manifest capabilities — create, archive, restore, overview ensure and the six refresh routes',
+      // Batch-refresh step 5 PR-8 (R-63): the change plan — its page, its confirm and the review (the puller reviews).
+      'refresh.changePlan', 'refresh.changePlanConfirm', 'refresh.reviewComplete',
+      // Batch-refresh step 6a-2 (R-91): the puller lists the executions and recovers one (close-unverified stays ADMIN).
+      'refresh.executions', 'refresh.recover',
+      // 人工补充行 B4 fix round 1 (OQ4; R-68): the puller READS the per-sheet switch and the last pull's reminder (the
+      // SET stays ADMIN, OQ6).
+      'projectTarget.manualRowsRead',
+    ].sort(),
+    'P-14: the PULL-tier manifest includes shared recreation alongside its existing project and refresh controls',
   )
   for (const entry of pullTier) {
     for (const [user, expected, who] of [
@@ -1329,7 +1337,8 @@ async function theFloorOperatorNoLongerPullsAndThePullerDoes() {
     ]) {
       routes.resetHostCalls()
       assert.equal(
-        await gateVerdict(routes, { method: entry.method, routePath: entry.path, user, actionId: pull, body: { confirmProjectNo: 'P-14' } }),
+        await gateVerdict(routes, { method: entry.method, routePath: entry.path, user, authenticatedTenantId: TENANT,
+          actionId: pull, body: { confirmProjectNo: 'P-14' } }),
         expected,
         `P-14: ${who} is ${expected} at ${entry.capability}`,
       )

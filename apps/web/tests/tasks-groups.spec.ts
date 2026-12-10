@@ -69,6 +69,7 @@ const h_ = vi.hoisted(() => ({
 
 vi.mock('../src/utils/api', () => ({
   apiFetch: h_.apiFetch,
+  authHeaders: () => ({}),
 }))
 
 vi.mock('../src/tasks/tasksContext', () => ({
@@ -94,6 +95,7 @@ vi.mock('../src/composables/useLocale', () => ({
 
 import TasksView from '../src/views/tasks/TasksView.vue'
 import TaskListView from '../src/views/tasks/TaskListView.vue'
+import { TASK_SEARCH_DEBOUNCE_MS } from '../src/tasks/tasksSearch'
 import {
   DEFAULT_GROUP_KEY,
   applyMove,
@@ -288,6 +290,8 @@ async function fakeFetch(path: string, init?: FetchInit): Promise<Response> {
   }
   if (method === 'GET' && (match = /^\/api\/tasks\/([^/]+)$/.exec(pathname))) return jsonResponse(200, detailBody(decodeURIComponent(match[1])))
   if (method === 'GET' && /^\/api\/tasks\/[^/]+\/comments$/.test(pathname)) return jsonResponse(200, { items: [], total: 0 })
+  // Package 1b: the detail page reads the names on the task; none known here.
+  if (method === 'GET' && /^\/api\/tasks\/[^/]+\/people$/.test(pathname)) return jsonResponse(200, { people: {} })
   if (method === 'POST' && (match = /^\/api\/tasks\/([^/]+)\/complete$/.exec(pathname))) return h_.completeReply(decodeURIComponent(match[1]))
   // The lists sidebar on /tasks and the detail page's "my lists".
   if (method === 'GET' && pathname === '/api/task-lists') return page([], query)
@@ -922,6 +926,30 @@ describe('/tasks — the assigned view\'s states (design §2.4)', () => {
     expect(reads(USER_GROUPS) + reads(USER_PLACEMENTS)).toBe(0)
   })
 
+  it.each(['assigned', 'following'] as const)('%s: a list read that stopped short of its total says how many tasks it shows of how many; a complete read says nothing', async (view) => {
+    const items = [...assigned]
+    h_.tasksReply.mockImplementation(() => jsonResponse(200, { items, total: items.length + 150 }))
+    const el = await mountAt('/tasks')
+    if (view !== 'assigned') await click(el, `tasks-view-switch-${view}`)
+    expect(must(el, 'tasks-list-truncated').textContent).toBe(`共 ${items.length + 150} 条任务，已加载 ${items.length} 条；可加载更多或按标题搜索`)
+    h_.tasksReply.mockImplementation(() => jsonResponse(200, { items, total: items.length }))
+    await click(el, view === 'assigned' ? 'tasks-view-switch-following' : 'tasks-view-switch-assigned')
+    expect(shown(el, 'tasks-list-truncated')).toBeNull()
+  })
+
+  it('the board\'s refresh re-reads the list in place: the sentence follows the new total', async () => {
+    const items = [...assigned]
+    h_.tasksReply.mockImplementation(() => jsonResponse(200, { items, total: items.length + 150 }))
+    const el = await mountAt('/tasks')
+    expect(must(el, 'tasks-list-truncated').textContent).toContain(`共 ${items.length + 150} 条任务`)
+    h_.tasksReply.mockImplementation(() => jsonResponse(200, { items, total: items.length + 40 }))
+    await click(el, 'tasks-groups-refresh')
+    expect(must(el, 'tasks-list-truncated').textContent).toContain(`共 ${items.length + 40} 条任务`)
+    h_.tasksReply.mockImplementation(() => jsonResponse(200, { items, total: items.length }))
+    await click(el, 'tasks-groups-refresh')
+    expect(shown(el, 'tasks-list-truncated')).toBeNull()
+  })
+
   it('another view: the plain list, and no group read for it', async () => {
     const el = await mountAt('/tasks')
     expect(reads(USER_GROUPS)).toBe(1)
@@ -1540,6 +1568,144 @@ describe('/tasks — drag and drop (design §6.2)', () => {
   })
 })
 
+describe('group writes across accounts', () => {
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  it.each(['/tasks', '/task-lists/tl_1'])('does not submit the old group draft when %s detects a silent switch', async (path) => {
+    localStorage.setItem('auth_token', 'group-reader-a')
+    const el = await mountAt(path)
+    await typeInto(must(el, 'tasks-groups-create-input'), 'A group')
+    const readPath = path === '/tasks' ? USER_GROUPS : listGroupsRead()
+    const readsBefore = reads(readPath)
+    localStorage.setItem('auth_token', 'group-reader-b')
+    await submit(must(el, 'tasks-groups-create-form'))
+    expect(writes()).toEqual([])
+    expect(reads(readPath)).toBe(readsBefore + 1)
+    expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe('')
+  })
+})
+
+describe('account-scoped group responses', () => {
+  beforeEach(() => { localStorage.setItem('auth_token', 'group-reader-a') })
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  function switchBoard(path: string, notify = false): void {
+    const newRows = [row('b1', { title: 'Reader B row' })]
+    const newGroups = [path === '/tasks' ? userGroup('gb', 'Reader B group', 0, true) : listGroup('gb', 'Reader B group', 0, true)]
+    const newPlacements = [at('gb', 'b1', 0)]
+    if (path === '/tasks') {
+      assigned = newRows
+      userGroups = newGroups
+      userPlacements = newPlacements
+    } else {
+      listRows.tl_1 = newRows
+      listGroups.tl_1 = newGroups
+      listPlacements.tl_1 = newPlacements
+    }
+    localStorage.setItem('auth_token', 'group-reader-b')
+    if (notify) window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+  }
+
+  function expectSecondBoard(el: HTMLElement): void {
+    expect(sections(el).map((group) => group.name)).toEqual(['Reader B group'])
+    expect(layout(el)).toEqual([['gb', ['b1'], []]])
+    expect(el.textContent).toContain('Reader B row')
+    expect(el.textContent).not.toContain('Task One')
+  }
+
+  it.each(['groups', 'last placement page', 'first placement page'] as const)('rejects the old personal %s response after a silent switch', async (source) => {
+    const late = deferred<Response>()
+    const held = source === 'groups' ? h_.userGroupsReply : h_.userPlacementsReply
+    held.mockReturnValueOnce(late.promise)
+    const el = await mountAt('/tasks')
+    expect(reads(ASSIGNED)).toBe(1)
+    expect(reads(USER_GROUPS)).toBe(1)
+    expect(reads(USER_PLACEMENTS)).toBe(1)
+    switchBoard('/tasks')
+    const items = source === 'groups' ? [userGroup('ga', 'Late A group', 0, true)] : [at('ga', 't1', 0)]
+    late.resolve(jsonResponse(200, { items, total: source === 'first placement page' ? 2 : 1 }))
+    await flush()
+    expect(reads('/api/task-groups/items?limit=100&offset=1')).toBe(0)
+    expect(reads(ASSIGNED)).toBe(2)
+    expect(reads(USER_GROUPS)).toBe(2)
+    expect(reads(USER_PLACEMENTS)).toBe(2)
+    expectSecondBoard(el)
+  })
+
+  it('keeps the remounted personal board when both old reads settle after a notified switch', async () => {
+    const groups = deferred<Response>()
+    const placements = deferred<Response>()
+    h_.userGroupsReply.mockReturnValueOnce(groups.promise)
+    h_.userPlacementsReply.mockReturnValueOnce(placements.promise)
+    const el = await mountAt('/tasks')
+    switchBoard('/tasks', true)
+    await flush()
+    expectSecondBoard(el)
+    groups.resolve(jsonResponse(200, { items: [userGroup('ga', 'Late A group', 0, true)], total: 1 }))
+    placements.resolve(jsonResponse(200, { items: [at('ga', 't1', 0)], total: 2 }))
+    await flush()
+    expectSecondBoard(el)
+    expect(reads('/api/task-groups/items?limit=100&offset=1')).toBe(0)
+    expect([reads(ASSIGNED), reads(USER_GROUPS), reads(USER_PLACEMENTS)]).toEqual([2, 2, 2])
+  })
+
+  describe.each(['/tasks', '/task-lists/tl_1'])('%s', (path) => {
+    const personal = path === '/tasks'
+    const rowsPath = personal ? ASSIGNED : listItemsRead()
+    const groupsPath = personal ? USER_GROUPS : listGroupsRead()
+    const placementsPath = personal ? USER_PLACEMENTS : listPlacementsRead()
+    const createPath = personal ? '/api/task-groups' : '/api/task-lists/tl_1/groups'
+
+    it('finishes a same-account create and reloads only the group data', async () => {
+      const el = await mountAt(path)
+      await createGroup(el, 'Confirmed')
+      expect(writes()).toEqual(['POST ' + createPath + ' {"name":"Confirmed"}'])
+      expect(sections(el).map((group) => group.name)).toContain('Confirmed')
+      expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe('')
+      expect([reads(rowsPath), reads(groupsPath), reads(placementsPath)]).toEqual([1, 2, 2])
+    })
+
+    it('discards the old optimistic move and reads the new board once when a placement succeeds after a silent switch', async () => {
+      const late = deferred<Response>()
+      const place = personal ? h_.userPlaceReply : h_.listPlaceReply
+      place.mockReturnValueOnce(late.promise)
+      const el = await mountAt(path)
+      await clickIn(el, 't2', 'tasks-group-add-to-order')
+      const target = personal ? '/api/task-groups/items/t2' : '/api/task-lists/tl_1/group-items/t2'
+      expect(writes()).toEqual(['PUT ' + target + ' {"groupId":null,"position":0}'])
+      expect(layout(el)[0][1]).toEqual(['t2'])
+      switchBoard(path)
+      late.resolve(jsonResponse(200, { taskId: 't2', groupId: personal ? LANDED : 'tg_l1', position: 0 }))
+      await flush()
+      expect([reads(rowsPath), reads(groupsPath), reads(placementsPath)]).toEqual([2, 2, 2])
+      expectSecondBoard(el)
+      expect(writes()).toHaveLength(1)
+    })
+
+    it.each(['silent', 'notified'] as const)('discards a pending create response after a %s switch', async (mode) => {
+      const late = deferred<Response>()
+      const create = personal ? h_.userCreateReply : h_.listCreateReply
+      create.mockReturnValueOnce(late.promise)
+      const el = await mountAt(path)
+      await createGroup(el, 'Old group')
+      expect(writes()).toEqual(['POST ' + createPath + ' {"name":"Old group"}'])
+      const draft = mode === 'notified' ? 'B draft' : ''
+      switchBoard(path, mode === 'notified')
+      if (mode === 'notified') {
+        await flush()
+        expectSecondBoard(el)
+        await typeInto(must(el, 'tasks-groups-create-input'), draft)
+      }
+      late.resolve(jsonResponse(200, personal ? userGroup('old', 'Old group', 1) : listGroup('old', 'Old group', 1)))
+      await flush()
+      expect([reads(rowsPath), reads(groupsPath), reads(placementsPath)]).toEqual([2, 2, 2])
+      expectSecondBoard(el)
+      expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe(draft)
+      expect(writes()).toHaveLength(1)
+    })
+  })
+})
+
 describe('/tasks — group writes', () => {
   beforeEach(() => {
     seedGrouped()
@@ -1995,6 +2161,7 @@ function pageControls(el: HTMLElement): Record<string, boolean> {
     rename: usable('tasks-list-detail-rename'),
     archive: usable('tasks-list-detail-archive'),
     addTask: usable('tasks-list-detail-add-task-input'),
+    pickTask: usable('tasks-list-detail-pick-task'),
     removeTask: shownAll(el, 'tasks-list-detail-item-remove').every((button) => !disabled(button)),
     members: usable('tasks-list-detail-members'),
   }
@@ -2057,7 +2224,7 @@ describe('/task-lists/:id — the reads', () => {
     must(el, 'tasks-list-detail-items')
     expect(rowOrder(el, 'tasks-list-detail-item')).toEqual(['t1', 't2', 't3'])
     expect(board(el)).toBeNull()
-    expect(pageControls(el)).toEqual({ rename: true, archive: true, addTask: true, removeTask: true, members: true })
+    expect(pageControls(el)).toEqual({ rename: true, archive: true, addTask: true, pickTask: true, removeTask: true, members: true })
   })
 
   it('a groups read that reports no org: the org guidance block', async () => {
@@ -2254,11 +2421,11 @@ describe('/task-lists/:id — one write at a time with the page', () => {
     h_.listPlaceReply.mockImplementationOnce(() => answer.promise)
     const el = await mountAt('/task-lists/tl_1')
     await clickIn(el, 't2', 'tasks-group-add-to-order')
-    expect(pageControls(el)).toEqual({ rename: false, archive: false, addTask: false, removeTask: false, members: true })
+    expect(pageControls(el)).toEqual({ rename: false, archive: false, addTask: false, pickTask: false, removeTask: false, members: true })
     expect(must(el, 'tasks-list-detail').getAttribute('aria-busy')).toBe('true')
     answer.resolve(applyPlace(listGroups.tl_1, listPlacements.tl_1, listRows.tl_1, 't2', '{"groupId":null,"position":0}'))
     await flush()
-    expect(pageControls(el)).toEqual({ rename: true, archive: true, addTask: true, removeTask: true, members: true })
+    expect(pageControls(el)).toEqual({ rename: true, archive: true, addTask: true, pickTask: true, removeTask: true, members: true })
   })
 
   it('a page write disables the board: no move, no handle, no group form; a dispatched move sends nothing', async () => {
@@ -2390,6 +2557,58 @@ describe('/task-lists/:id — answers that land after the page moved on', () => 
     oldPlacements.resolve(page([at('tg_l2', 't7', 0)], 'offset=0'))
     await flush()
     expect(layout(el)).toEqual([['tg_l2', [], ['t7']]])
+  })
+})
+
+describe('/tasks — title search and the board', () => {
+  async function typeSearch(el: HTMLElement, text: string): Promise<void> {
+    const input = shown(el, 'tasks-search-input') as HTMLInputElement
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+    await flush()
+    await new Promise((resolve) => setTimeout(resolve, TASK_SEARCH_DEBOUNCE_MS + 20))
+    await flush()
+  }
+
+  beforeEach(() => {
+    window.localStorage.setItem('metasheet.tasks.statusFilter', 'all')
+  })
+  afterEach(() => {
+    window.localStorage.removeItem('metasheet.tasks.statusFilter')
+  })
+
+  it('search|board|under 全部 a placed task the search leaves out is a hidden entry: moves stay on, the line names the search', async () => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    h_.tasksReply.mockImplementation(() => {
+      const items = assigned.filter((item) => item.id !== 't2')
+      return jsonResponse(200, { items, total: items.length })
+    })
+    await typeSearch(el, 'task')
+    expect(reads('/api/tasks?view=assigned&status=all&q=task')).toBe(1)
+    expect(layout(el)).toEqual([
+      ['tg_def', ['t5', 't6'], ['t3']],
+      ['tg_a', ['t4', 't1'], []],
+      ['tg_b', [], []],
+    ])
+    expect(shown(el, 'tasks-groups-reorder-off')).toBeNull()
+    expect(text(el, 'tasks-groups-hidden-by-filter')).toBe('另有 1 项已分组任务不在当前搜索结果中，未显示')
+    expect(moveState(el, 't5')).toEqual({ up: false, down: true, join: null, select: true })
+  })
+
+  it('search|board|a step under search still counts the hidden task in the position it sends', async () => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    h_.tasksReply.mockImplementation(() => {
+      const items = assigned.filter((item) => item.id !== 't2')
+      return jsonResponse(200, { items, total: items.length })
+    })
+    await typeSearch(el, 'task')
+    await clickIn(el, 't6', 'tasks-group-move-up')
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":0}'])
+    // The server's order: t6, t5, t2 — the hidden task keeps its place in the index space.
+    expect(userPlacements.filter((p) => p.groupId === 'tg_def').sort((a, b) => a.position - b.position).map((p) => p.taskId)).toEqual(['t6', 't5', 't2'])
   })
 })
 

@@ -5,8 +5,8 @@
       {{ status === 'loading' ? tr('Loading...', '加载中...') : tr('View / refresh', '查看／刷新') }}
     </button>
     <p v-if="status === 'idle'">{{ tr('View the organization attendance timezone configuration.', '查看组织考勤时区配置。') }}</p>
-    <p v-else-if="status === 'unavailable'" role="status">{{ tr('Configuration unavailable. Check your session and attendance administrator permission.', '配置不可用，请确认登录会话和考勤管理权限。') }}</p>
-    <p v-else-if="status === 'error'" role="alert">{{ tr('Unable to read timezone configuration.', '无法读取考勤时区配置。') }}</p>
+    <p v-else-if="status === 'unavailable'" role="status" data-timezone-unavailable>{{ readErrorMessage || tr('Configuration unavailable. Check your session and attendance administrator permission.', '配置不可用，请确认登录会话和考勤管理权限。') }}</p>
+    <p v-else-if="status === 'error'" role="alert" data-timezone-read-error>{{ readErrorMessage || tr('Unable to read timezone configuration.', '无法读取考勤时区配置。') }}</p>
     <dl v-else-if="status === 'ready' && policy">
       <dt>{{ tr('Multiple timezones', '多时区') }}</dt>
       <dd data-timezone-enabled>{{ policy.enabled ? tr('Enabled', '已启用') : tr('Disabled', '未启用') }}</dd>
@@ -46,8 +46,11 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { apiFetch } from '../../utils/api'
 import { useAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
+import { attendanceTimezoneErrorMessage } from './attendanceTimezoneError'
 
 const props = defineProps<{ tr: (en: string, zh: string) => string }>()
+// Fired once a policy write is confirmed, so hosts can drop reads made under the old policy.
+const emit = defineEmits<{ saved: [] }>()
 
 interface TimezonePolicy {
   enabled: boolean
@@ -71,6 +74,10 @@ const proposedEnabled = ref(false)
 const impact = ref<TimezoneImpact | null>(null)
 const busy = ref(false)
 const changeMessage = ref('')
+// The code of a failed read. Only a known code is shown, as a fixed message translated at
+// render time (so a language switch follows); server-supplied text is never shown.
+const readErrorCode = ref<unknown>(null)
+const readErrorMessage = computed(() => attendanceTimezoneErrorMessage(readErrorCode.value, props.tr) ?? '')
 const canSave = computed(() => Boolean(policy.value && impact.value && guard.isCurrent()
   && proposedEnabled.value !== policy.value.enabled
   && impact.value.currentVersion === policy.value.version
@@ -96,16 +103,16 @@ async function load(): Promise<void> {
   const current = ++generation
   impact.value = null
   policy.value = null
+  readErrorCode.value = null
   status.value = 'loading'
   try {
     const response = await fetch('/api/attendance/timezone-policy')
     if (current !== generation || !guard.isCurrent()) return
-    if ([401, 403, 404].includes(response.status)) {
-      status.value = 'unavailable'
-      return
-    }
     if (!response.ok) {
-      status.value = 'error'
+      const code = await readResponseErrorCode(response)
+      if (current !== generation || !guard.isCurrent()) return
+      readErrorCode.value = code
+      status.value = [401, 403, 404].includes(response.status) ? 'unavailable' : 'error'
       return
     }
     const next = readPolicy(await response.json())
@@ -119,6 +126,15 @@ async function load(): Promise<void> {
     status.value = 'ready'
   } catch {
     if (current === generation && guard.isCurrent()) status.value = 'error'
+  }
+}
+
+async function readResponseErrorCode(response: Response): Promise<unknown> {
+  try {
+    const body = await response.json() as { error?: { code?: unknown } } | null
+    return body?.error?.code
+  } catch {
+    return null
   }
 }
 
@@ -187,6 +203,7 @@ async function save(): Promise<void> {
     const ack = body?.data
     if (!response.ok || body?.ok !== true || !ack || Object.keys(ack).length !== 2
       || ack.enabled !== enabled || ack.version !== expectedVersion + 1) throw new Error('UNCONFIRMED_POLICY_WRITE')
+    emit('saved')
     impact.value = null
     busy.value = false
     await load()
@@ -212,6 +229,7 @@ watch(guard.stale, () => {
   proposedEnabled.value = false
   busy.value = false
   changeMessage.value = ''
+  readErrorCode.value = null
   status.value = 'unavailable'
 })
 onScopeDispose(() => { ++generation })

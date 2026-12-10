@@ -212,6 +212,18 @@ export interface StockPreparationOperatorProject {
   archived?: boolean | null
   pulledRowCount?: number | null
   missingComponentsCount?: number | null
+  /**
+   * Pre-pilot fix batch 8(c) (register R-91) — PRESENT ONLY on a registry row of a server whose refresh governance is
+   * wired. `refreshBlocked` is the CLOSED token of the project's unfinished / unreadable refresh state (the server's
+   * `refreshBlockedToken`: pending_confirmation, confirmed_pending_execution, executing, failed_pending_recovery,
+   * executed_pending_settlement, change_pending_review, unreadable, unsettled, unknown), or `null` when the formal
+   * export would not refuse on the state (not governed, or complete and settled). `openRefreshHoldCount` /
+   * `pendingReviewCount`: the open holds and the written plans awaiting review (`null` = could not be read).
+   * Absent = the server did not say (an older backend, or governance unwired) — never read as "not blocked".
+   */
+  refreshBlocked?: string | null
+  openRefreshHoldCount?: number | null
+  pendingReviewCount?: number | null
 }
 
 /**
@@ -220,6 +232,8 @@ export interface StockPreparationOperatorProject {
  * been created yet" and "your project is fine and has nothing pending" are the same blank screen.
  */
 export interface StockPreparationOperatorDirectory {
+  /** Requested recent projects with a committed deletion and no current local project root. */
+  deletedRecentProjectNos?: string[]
   /** Echo of the tenant the server actually scoped to — a handle, never a business value. */
   tenantId: string
   /** False when the project table itself is not provisioned: nothing has ever been synced here. */
@@ -361,11 +375,12 @@ export async function exportStockPreparationPrepLines(
  */
 export async function readStockPreparationOperatorDirectory(
   scope: IntegrationScope,
-  options?: { includePullTargets?: boolean },
+  options?: { includePullTargets?: boolean; recentProjectNos?: string[] },
 ): Promise<StockPreparationOperatorDirectory> {
   const query = buildQuerySuffix({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
+    ...(options?.recentProjectNos?.length ? { recentProjectNos: options.recentProjectNos.join(',') } : {}),
     ...(options?.includePullTargets ? { includePullTargets: '1' } : {}),
   })
   const response = await apiFetch(`/api/integration/stock-preparation/operator/projects${query}`)

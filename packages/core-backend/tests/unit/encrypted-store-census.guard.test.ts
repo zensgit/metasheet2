@@ -65,8 +65,11 @@ const SCRIPTS = 'packages/core-backend/scripts'
 
 /** Every sealing site in the scanned roots today: `<file> :: <writer>` -> count + owner. */
 const CENSUS: Readonly<Record<string, CensusEntry>> = {
-  // data_sources.config.credentials.{password,apiKey,token} — DataSourceManager.encryptCredentials
+  // data_sources.config.credentials.{password,apiKey,token,bearerToken} — DataSourceManager.encryptCredentials
   [`${CS}/data-adapters/DataSourceManager.ts :: encryptStoredSecretValue`]: { count: 1, stores: ['data_sources'] },
+  // Two encrypted short-lived operator files (verify proof, re-anchor request) and one durable rollback snapshot; a
+  // re-anchor copies the snapshot on the server and seals nothing new. Neither file contains a reusable provider token.
+  [`${CS}/auth/dingtalk-identity-repair.ts :: encryptStoredSecretValue`]: { count: 3, stores: ['dingtalk_login_repairs'] },
   // directory_integrations.config: appSecret + workNotificationAgentId (create + update)
   [`${CS}/directory/directory-sync.ts :: normalizeStoredSecretValue`]: { count: 4, stores: ['directory_integrations'] },
   // directory_integrations.config.approvalCardLinkSecret
@@ -87,6 +90,10 @@ const CENSUS: Readonly<Record<string, CensusEntry>> = {
   ['packages/core-backend/src/integration/yida-owner-runtime.ts :: encrypt']: { count: 1, stores: ['integration_yida_send_approvals'] },
   ['packages/core-backend/src/integration/yida-send-approval-service.ts :: encrypt']: { count: 1, stores: ['integration_yida_send_approvals'] },
   ['plugins/plugin-integration-core/lib/yida-credential-material-store.cjs :: encrypt']: { count: 1, stores: ['integration_yida_credential_materials'] },
+  // #7066: one named application connection seals its four values once, in an `enc:` envelope bound to the row.
+  ['packages/core-backend/src/integration/yida-saved-connection-runtime.ts :: encrypt']: { count: 1, stores: ['integration_yida_saved_connections'] },
+  // #7066 refresh-and-continue: one setup draft seals its credential-free inputs once, in an `enc:` envelope bound to the row.
+  ['packages/core-backend/src/integration/yida-setup-draft-runtime.ts :: encrypt']: { count: 1, stores: ['integration_yida_setup_drafts'] },
   ['plugins/plugin-integration-core/lib/yida-draft-plan-store.mjs :: encrypt']: { count: 1, stores: ['integration_yida_draft_targets', 'integration_yida_draft_operations'] },
   ['plugins/plugin-integration-core/lib/yida-approved-target-store.mjs :: encrypt']: { count: 1, stores: ['integration_yida_approved_target'] },
   // attendance_integrations.config.appSecret — the plugin's own copy of the `enc:` format
@@ -292,6 +299,23 @@ describe('scanner self-check (synthetic sources, memory only)', () => {
     expect(drift).toEqual([
       newSite(`${victim} :: normalizeStoredSecretValue (alias)`),
       newSite(`${victim} :: normalizeStoredSecretValue`),
+    ])
+  })
+
+  it('in-memory mutation: a fourth sealing call in the login repair module, or one fewer, turns the pinned count of 3 red', () => {
+    const victim = 'packages/core-backend/src/auth/dingtalk-identity-repair.ts'
+    const key = `${victim} :: encryptStoredSecretValue`
+    const original = readRepoFile(victim)
+    expect(PINNED_COUNTS[key]).toBe(3)
+    const fourth = `${original}\nexport const eadmRepairProbe = () => encryptStoredSecretValue('fixture')\n`
+    expect(censusDrift(countSealingSites(scanTree((rel) => (rel === victim ? fourth : readRepoFile(rel)))))).toEqual([
+      `${key}: pinned 3, found 4 — ${NEW_SITE_HELP}`,
+    ])
+    const at = original.indexOf('request: encryptStoredSecretValue(')
+    expect(at).toBeGreaterThan(0)
+    const fewer = original.slice(0, at) + 'request: String(' + original.slice(at + 'request: encryptStoredSecretValue('.length)
+    expect(censusDrift(countSealingSites(scanTree((rel) => (rel === victim ? fewer : readRepoFile(rel)))))).toEqual([
+      `${key}: pinned 3, found 2 — ${GONE_SITE_HELP}`,
     ])
   })
 

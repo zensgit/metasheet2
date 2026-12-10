@@ -97,6 +97,7 @@ function installReportsMock(): void {
               late_minutes: 0,
               early_leave_minutes: 0,
               status: 'normal',
+              latestManualResultEditId: 'archived-edit',
               meta: {},
               workday_context: { timezone: 'Asia/Shanghai' },
             },
@@ -109,7 +110,12 @@ function installReportsMock(): void {
               late_minutes: 16,
               early_leave_minutes: 0,
               status: 'late',
-              meta: {},
+              approvedPunchCorrections: [
+                { requestId: 'approved-in', requestType: 'missed_check_in', requestedInAt: '2026-04-02T09:20:00+08:00', requestedOutAt: null },
+                { requestId: 'approved-time', requestType: 'time_correction', requestedInAt: null, requestedOutAt: '2026-04-02T18:05:00+08:00' },
+              ],
+              latestManualResultEditId: 'latest-edit',
+              meta: { manual_result_edit: { auditId: 'previous-edit', targetStatus: 'late' } },
               workday_context: { timezone: 'Asia/Shanghai' },
             },
             {
@@ -121,7 +127,8 @@ function installReportsMock(): void {
               late_minutes: 0,
               early_leave_minutes: 0,
               status: 'adjusted',
-              meta: {},
+              latestManualResultEditId: null,
+              meta: { manual_result_edit: { auditId: 'stale-marker' } },
               workday_context: { timezone: 'Asia/Shanghai' },
             },
           ],
@@ -255,6 +262,69 @@ describe('Attendance reports analytics', () => {
     expect(findFilterButton(container!, 'request-status', 'pending').textContent).toContain('2')
     expect(findFilterButton(container!, 'request-type', 'overtime').textContent).toContain('1')
     expect(findFilterButton(container!, 'record-status', 'adjusted').textContent).toContain('1')
+  })
+
+  it('keeps the daily result and effective punches separate from approved requests and raw events', async () => {
+    const defaultFetch = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.includes('/api/attendance/punch/events?')) {
+        return jsonResponse(200, { ok: true, data: { items: [{
+          id: 'raw-in', userId: 'test-user', workDate: '2026-04-02',
+          eventType: 'check_in', occurredAt: '2026-04-02T09:16:00+08:00', source: 'terminal',
+        }, {
+          id: 'raw-out', userId: 'test-user', workDate: '2026-04-02', eventType: 'check_out', occurredAt: '2026-04-02T18:00:00+08:00', source: 'terminal',
+        }] } })
+      }
+      return defaultFetch(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'reports' })
+    app.mount(container!)
+    await flushUi()
+
+    const rows = container!.querySelectorAll('[data-report-card="records"] tbody > tr')
+    const late = Array.from(rows).find(row => row.textContent?.includes('2026-04-02'))!
+    expect(late.textContent).toContain('Late')
+    expect(late.textContent).toContain('Approved requests (Missed check-in, Time correction)')
+    expect(late.textContent).toContain('Administrator edit history')
+    expect(container!.querySelectorAll('.attendance__record-adjustment')).toHaveLength(2)
+    late.querySelector('button')!.click()
+    await flushUi()
+
+    const detail = container!.querySelector('.attendance__record-adjustments')!
+    expect(detail.textContent).toContain('latest-edit')
+    expect(detail.textContent).not.toContain('previous-edit')
+    expect(detail.querySelector('div')!.textContent).toMatch(/Check-in.*9:16:00 AM.*Check-out.*6:05:00 PM/)
+    const requests = detail.querySelectorAll('li')
+    expect(requests).toHaveLength(2)
+    expect(requests[0]!.textContent).toMatch(/approved-in.*Requested check-in.*9:20:00 AM/)
+    expect(requests[1]!.textContent).toMatch(/approved-time.*Requested check-out.*6:05:00 PM/)
+    const rawEvents = container!.querySelectorAll('.attendance__timeline-item')
+    expect(rawEvents).toHaveLength(2)
+    expect(container!.textContent).toContain('already approved for this day')
+    expect(container!.textContent).not.toContain('Suggested request: Time correction')
+    expect(rawEvents[0]!.textContent).toMatch(/9:16:00 AM.*terminal/)
+    expect(findFilterButton(container!, 'record-status', 'adjusted').textContent).toContain('1')
+
+    const normal = Array.from(rows).find(row => row.textContent?.includes('2026-04-01'))!
+    expect(normal.textContent).toContain('Normal')
+    expect(normal.textContent).toContain('Administrator edit history')
+    normal.querySelector('button')!.click()
+    await flushUi()
+    expect(container!.querySelector('.attendance__record-adjustments')!.textContent).toContain('archived-edit')
+  })
+
+  it('honours an explicit null audit result when an old manual marker is still present', async () => {
+    app = createApp(AttendanceView, { mode: 'reports' })
+    app.mount(container!)
+    await flushUi()
+    const adjusted = Array.from(container!.querySelectorAll('[data-report-card="records"] tbody > tr'))
+      .find(row => row.textContent?.includes('2026-04-03'))!
+    expect(adjusted.textContent).toContain('Adjusted')
+    expect(adjusted.textContent).not.toContain('Administrator edit history')
+    adjusted.querySelector('button')!.click()
+    await flushUi()
+    expect(container!.querySelector('.attendance__table-row--meta')?.textContent).not.toContain('stale-marker')
   })
 
   it('kpi chips filter the records table without another request', async () => {
@@ -408,6 +478,24 @@ describe('Attendance reports analytics', () => {
     await flushUi()
     expect(apiFetch).toHaveBeenCalledTimes(1)
     expect(String(vi.mocked(apiFetch).mock.calls[0]?.[0])).toContain('/api/attendance/reports/requests?')
+  })
+
+  it('explains the account ID filter on a successful empty report', async () => {
+    const fallback = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation((input, init) =>
+      String(input).includes('/attendance/records?') && String(input).includes('userId=1204')
+        ? Promise.resolve(jsonResponse(200, { ok: true, data: { items: [], total: 0 } }))
+        : fallback(input, init))
+    app = createApp(AttendanceView, { mode: 'reports' })
+    app.mount(container!)
+    await flushUi()
+    const input = container!.querySelector<HTMLInputElement>('#attendance-user-id')!
+    input.value = '1204'
+    input.dispatchEvent(new Event('input'))
+    await flushUi()
+    findButtonByText(container!, 'Reload report').click()
+    await flushUi()
+    expect(container!.textContent).toContain('Display names are not searched.')
   })
 
   it('clears stale report data and blocks export when the current user filter is forbidden', async () => {
