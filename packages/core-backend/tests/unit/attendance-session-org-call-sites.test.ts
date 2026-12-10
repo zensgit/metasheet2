@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-// AOI-0 call-site list (ADR census-and-adr v3.1 §3.5, "11 个 execute 调用点与插件侧的
-// executeInExternalTransaction 逐个钉成「已包」或「不包，因为」"). Every call of the request boundary's
+// AOI-0 call-site list (ADR census-and-adr v3.1 §3.5: each of the 11 `execute` call sites and the plugin-side
+// `executeInExternalTransaction` is pinned as either wrapped or not wrapped, with the reason). Every call of the request boundary's
 // two entries in the plugin is listed here with its status. A new call, a removed call, or a call
 // whose wrapping changes without this table changing turns this file red.
 //
