@@ -519,6 +519,8 @@ type DelegatedScopeTemplateMemberGroupRow = {
 type AuditRangeBoundaryMode = 'start' | 'end'
 
 type CreateUserRequestBody = {
+  /** Omitted: legacy email-based invite; false: account only; true: create a shareable link. */
+  createInvite?: boolean
   email?: string
   username?: string
   mobile?: string
@@ -4661,7 +4663,7 @@ export function adminUsersRouter(): Router {
 
     return jsonOk(res, {
       items,
-      capabilities: { explicitNamespaceAdmission: true },
+      capabilities: { explicitNamespaceAdmission: true, explicitCreateInvite: true },
       actorId: adminUserId,
     })
   })
@@ -4959,6 +4961,12 @@ export function adminUsersRouter(): Router {
     try {
       const body = (req.body || {}) as CreateUserRequestBody
       const cleanEmail = typeof body.email === 'string' ? sanitizeEmail(body.email) : ''
+      if (body.createInvite !== undefined && typeof body.createInvite !== 'boolean') {
+        return jsonError(res, 400, 'INVALID_CREATE_INVITE', 'createInvite must be a boolean')
+      }
+      if (body.createInvite === true && !cleanEmail) {
+        return jsonError(res, 400, 'INVITE_EMAIL_REQUIRED', 'A shareable invitation requires an email address')
+      }
       const cleanUsername = typeof body.username === 'string' ? sanitizeUsername(body.username) : null
       const cleanMobile = typeof body.mobile === 'string' ? sanitizeMobile(body.mobile) : null
       const cleanEmployeeNo = typeof body.employeeNo === 'string' ? sanitizeOptionalProfileText(body.employeeNo, 64) : null
@@ -5234,7 +5242,7 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 500, 'USER_CREATE_FAILED', 'User created but failed to load access snapshot')
       }
 
-      const inviteToken = cleanEmail
+      const inviteToken = cleanEmail && body.createInvite !== false
         ? issueInviteToken({
           userId,
           email: cleanEmail,
@@ -5261,7 +5269,8 @@ export function adminUsersRouter(): Router {
         onboarding: buildOnboardingPacket({
           email: cleanEmail || null,
           accountLabel,
-          temporaryPassword: requestedPassword.length === 0 ? password : null,
+          // Explicit flows hand over a generated password separately, never in copyable text.
+          temporaryPassword: body.createInvite === undefined && !requestedPassword ? password : null,
           preset,
           inviteToken,
         }),

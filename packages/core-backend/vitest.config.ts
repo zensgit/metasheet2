@@ -1431,6 +1431,8 @@ export default defineConfig({
       'tests/integration/attendance-timezone-policy-write-routes.db.test.ts',
       'tests/integration/attendance-timezone-target-routes.db.test.ts',
       'tests/integration/attendance-timezone-read-context.db.test.ts',
+      // #7027: mandatory whole-file attendance DB lane; the suite refuses to run without a database.
+      'tests/integration/attendance-record-report-group.db.test.ts',
       'tests/integration/attendance-timezone-default-recovery.db.test.ts',
       'tests/integration/attendance-timezone-legacy-repair.db.test.ts',
       'tests/integration/attendance-timezone-policy-preview.db.test.ts',

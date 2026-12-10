@@ -4496,7 +4496,7 @@ describe('admin-users routes', () => {
 
     expect(response.statusCode).toBe(200)
     const body = (response.body as Record<string, any>).data
-    expect(body.capabilities).toEqual({ explicitNamespaceAdmission: true })
+    expect(body.capabilities).toEqual({ explicitNamespaceAdmission: true, explicitCreateInvite: true })
     const attendance = (body.items as Array<Record<string, unknown>>).find((item) => item.id === 'attendance-employee')
     expect(attendance?.admissionNamespaces).toEqual(['attendance'])
     const viewer = (body.items as Array<Record<string, unknown>>).find((item) => item.id === 'platform-viewer')

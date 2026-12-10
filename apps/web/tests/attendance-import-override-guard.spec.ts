@@ -297,6 +297,8 @@ describe('Attendance override-import guard (wired UI)', () => {
     await flushUi(8)
 
     const importSection = findImportSection(container!)
+    selectOption(importSection, '#attendance-import-mode', 'override')
+    await flushUi(2)
     const importBtn = importSection.querySelector<HTMLButtonElement>('[data-import-run]')!
     expect(importBtn.disabled).toBe(true)
     expect(importSection.textContent).toContain('override mode requires a fresh Preview')
@@ -330,6 +332,8 @@ describe('Attendance override-import guard (wired UI)', () => {
     await flushUi(8)
 
     const importSection = findImportSection(container!)
+    selectOption(importSection, '#attendance-import-mode', 'override')
+    await flushUi(2)
     findButton(importSection, 'Preview').click()
     await flushUi(6)
     await vi.waitFor(() => expect(importSection.querySelector<HTMLButtonElement>('[data-import-run]')!.disabled).toBe(false))
@@ -370,6 +374,8 @@ describe('Attendance override-import guard (wired UI)', () => {
     await flushUi(8)
 
     const importSection = findImportSection(container!)
+    selectOption(importSection, '#attendance-import-mode', 'override')
+    await flushUi(2)
     findButton(importSection, 'Preview').click()
     await flushUi(8)
     importSection.querySelector<HTMLButtonElement>('[data-import-run]')!.click()
@@ -405,6 +411,8 @@ describe('Attendance override-import guard (wired UI)', () => {
     await flushUi(8)
 
     const importSection = findImportSection(container!)
+    selectOption(importSection, '#attendance-import-mode', 'override')
+    await flushUi(2)
     findButton(importSection, 'Preview').click()
     await flushUi(6)
     const importBtn = importSection.querySelector<HTMLButtonElement>('[data-import-run]')!
@@ -434,6 +442,8 @@ describe('Attendance override-import guard (wired UI)', () => {
     await flushUi(8)
 
     const importSection = findImportSection(container!)
+    selectOption(importSection, '#attendance-import-mode', 'override')
+    await flushUi(2)
     findButton(importSection, 'Preview').click()
     await flushUi(8)
     importSection.querySelector<HTMLButtonElement>('[data-import-run]')!.click()
@@ -474,6 +484,8 @@ describe('Attendance override-import guard (wired UI)', () => {
     await flushUi(8)
 
     const importSection = findImportSection(container!)
+    selectOption(importSection, '#attendance-import-mode', 'override')
+    await flushUi(2)
     findButton(importSection, 'Preview').click()
     await flushUi(8)
     importSection.querySelector<HTMLButtonElement>('[data-import-run]')!.click()
@@ -500,7 +512,7 @@ describe('Attendance override-import guard (wired UI)', () => {
     expect(container!.querySelector('[data-import-override-confirm]')).toBeFalsy()
   })
 
-  it('merge: Import never opens the confirm modal and submits directly, even with no prior Preview', async () => {
+  it('a fresh form defaults to merge and sends merge without a modal or prior preview', async () => {
     const apiFetchMock = vi.mocked(apiFetch)
     apiFetchMock.mockImplementation(baseApiFetchRouter({ commitImported: 0 }))
 
@@ -509,8 +521,7 @@ describe('Attendance override-import guard (wired UI)', () => {
     await flushUi(8)
 
     const importSection = findImportSection(container!)
-    selectOption(importSection, '#attendance-import-mode', 'merge')
-    await flushUi(2)
+    expect(importSection.querySelector<HTMLSelectElement>('#attendance-import-mode')!.value).toBe('merge')
 
     const importBtn = importSection.querySelector<HTMLButtonElement>('[data-import-run]')!
     expect(importBtn.disabled).toBe(false) // merge never requires a preview
@@ -521,6 +532,8 @@ describe('Attendance override-import guard (wired UI)', () => {
     expect(container!.querySelector('[data-import-override-confirm]')).toBeFalsy()
     const commitCalled = apiFetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/attendance/import/commit'))
     expect(commitCalled).toBe(true)
+    const commit = apiFetchMock.mock.calls.find(([url]) => String(url).endsWith('/import/commit'))!
+    expect(JSON.parse(String(commit[1]?.body)).mode).toBe('merge')
   })
 
   it('export backup: calls the existing GET /api/attendance/export with an exact org/user/date-range query, and updates the status indicator', async () => {
@@ -549,6 +562,8 @@ describe('Attendance override-import guard (wired UI)', () => {
       await flushUi(8)
 
       const importSection = findImportSection(container!)
+      selectOption(importSection, '#attendance-import-mode', 'override')
+      await flushUi(2)
       // orgId's own input only renders in mode: 'overview' | 'reports' — set it directly here.
       assignSetupState((vm as any).$?.setupState as Record<string, any>, 'orgId', 'org-guard-1')
       setInput(importSection, '#attendance-import-user', 'user-1')
@@ -604,6 +619,8 @@ describe('Attendance override-import guard (wired UI)', () => {
     await flushUi(8)
 
     const importSection = findImportSection(container!)
+    selectOption(importSection, '#attendance-import-mode', 'override')
+    await flushUi(2)
     // deliberately leave the top-level "User ID" field blank — two distinct users in the
     // preview means there is no single honest backup target.
     findButton(importSection, 'Preview').click()
@@ -666,6 +683,8 @@ describe('Attendance override-import guard (wired UI)', () => {
     await flushUi(8)
 
     const importSection = findImportSection(container!)
+    selectOption(importSection, '#attendance-import-mode', 'override')
+    await flushUi(2)
     findButton(importSection, 'Preview').click()
     await flushUi(8)
     importSection.querySelector<HTMLButtonElement>('[data-import-run]')!.click()
@@ -709,6 +728,8 @@ describe('Attendance override-import guard (wired UI)', () => {
     await flushUi(8)
 
     const importSection = findImportSection(container!)
+    selectOption(importSection, '#attendance-import-mode', 'override')
+    await flushUi(2)
     findButton(importSection, 'Preview').click()
     await flushUi(6)
     await vi.waitFor(() => expect(importSection.querySelector<HTMLButtonElement>('[data-import-run]')!.disabled).toBe(false))

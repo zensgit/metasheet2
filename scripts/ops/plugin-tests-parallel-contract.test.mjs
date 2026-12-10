@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { isQuotedInTestExclude, parseYamlDocument, realDbStepWholeFileArgs, requireExecutableRealDbStep } from './ci-realdb-step-contract.mjs'
+import { isQuotedInTestExclude, parseYamlDocument, realDbStepWholeFileArgs, requireExecutableRealDbStep, wholeFileVitestArgs } from './ci-realdb-step-contract.mjs'
 import { REQUIRED_SUITES, requireSuccessfulSuites } from './plugin-tests-required-gate.mjs'
 import { requiredSuiteJob, requiredSuiteJobBody } from './plugin-tests-workflow-contract.mjs'
 
@@ -434,6 +434,14 @@ function assertParallelWorkflow(doc) {
         assert.ok(step.run.includes(leaseAddition + runJobAddition), 'Keep the run_integration_job suite right after the job-lease suite')
         step.run = step.run.replace(leaseAddition, '').replace(runJobAddition, '')
       }
+      if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
+        // #7027: verify exactly this addition, then compare the original command unchanged.
+        const reportGroupAddition = '  tests/integration/attendance-record-report-group.db.test.ts \\\n'
+        const predecessor = '  tests/integration/attendance-timezone-read-context.db.test.ts \\\n'
+        assert.equal(step.run.split(reportGroupAddition).length - 1, 1, 'Record report group DB suite must run exactly once')
+        assert.ok(step.run.includes(predecessor + reportGroupAddition), 'Keep the record report group DB suite after timezone read context')
+        step.run = step.run.replace(reportGroupAddition, '')
+      }
       if (suite === 'runtime-db' && step.id === lockProtocolStepId) {
         const tail = `  --reporter=verbose${lockProtocolJsonReporter}\n${lockProtocolZeroSkipLine}`
         assert.equal(step.run.split(lockProtocolJsonReporter).length - 1, 1, 'The lock-protocol JSON reporter must appear exactly once')
@@ -647,6 +655,27 @@ test('attendance template wiring rejects omissions, duplicates, wrong lanes and 
     const candidate = structuredClone(doc)
     mutate(candidate)
     assert.throws(() => assertParallelWorkflow(candidate))
+  }
+})
+
+test('the record report group DB suite runs whole-file only in the required attendance lane', () => {
+  const file = 'tests/integration/attendance-record-report-group.db.test.ts'
+  const stepId = 'attendance-real-db-integration'
+  const line = '  ' + file + ' \\'
+  const doc = parseYamlDocument(workflow)
+  const occurrences = Object.entries(doc.jobs).flatMap(([job, config]) => (config.steps ?? []).flatMap(step =>
+    (step.run ?? '').split('\n').filter(command => command.includes(file)).map(command => ({ job, step: step.id, command }))))
+  assert.deepEqual(occurrences, [{ job: 'attendance-db', step: stepId, command: line }])
+  const step = doc.jobs['attendance-db'].steps.find(entry => entry.id === stepId)
+  assert.equal(wholeFileVitestArgs(step).filter(arg => arg === file).length, 1)
+  const config = readFileSync(new URL('../../packages/core-backend/vitest.config.ts', import.meta.url), 'utf8')
+  assert.ok(isQuotedInTestExclude(config, file))
+
+  for (const replacement of ['', line + '\n' + line + '\n', '  tests/integration/unknown-new-suite.db.test.ts \\\n']) {
+    const candidate = structuredClone(doc)
+    const step = candidate.jobs['attendance-db'].steps.find(entry => entry.id === stepId)
+    step.run = step.run.replace(line + '\n', replacement)
+    assert.throws(() => assertParallelWorkflow(candidate), /Record report group DB suite must run exactly once/)
   }
 })
 
