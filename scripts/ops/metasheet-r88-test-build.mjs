@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { FROZEN_COMMIT, hashFile, payloadPaths, copyNew } from './metasheet-r88-test-package.mjs'
 
 const script = fileURLToPath(import.meta.url)
-const supportFiles = ['metasheet-r88-test-package.mjs', 'web-dist-retain-assets.mjs']
+const supportFiles = ['metasheet-r88-test-package.mjs', 'metasheet-r88-migration-runner.cjs', 'web-dist-retain-assets.mjs']
 
 // The payload comes from a compiled tree that was checked out at FROZEN_COMMIT.
 export function buildBundle(staging, out, { frozenCommit = FROZEN_COMMIT } = {}) {

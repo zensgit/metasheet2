@@ -186,20 +186,22 @@ export function readPm2Instance(root, pm2 = runPm2) {
     throw new Error('Unable to verify the PM2 backend restart count')
   }
   const instance = { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: pm2Status(app) === 'online' }
-  // Kept off the enumerable fields so no result object or log line ever carries connection values.
-  Object.defineProperty(instance, 'databaseEnv', { value: pm2DatabaseEnv(env), enumerable: false })
+  // Kept off the enumerable fields so no result object or log line ever carries its values.
+  Object.defineProperty(instance, 'processEnv', { value: pm2ProcessEnv(env), enumerable: false })
   return instance
 }
 
-// The keys that decide which database a backend connects to and how (connection-config.ts).
-const databaseKeys = ['DATABASE_URL', 'NODE_ENV', 'DB_SSL', 'DB_SSL_REJECT_UNAUTHORIZED', 'DB_SSL_CA', 'DB_SSL_CERT', 'DB_SSL_KEY']
-
-function pm2DatabaseEnv(env) {
-  const source = env.env && typeof env.env === 'object' ? env.env : {}
+// PM2 starts the process with pm2_env (env keys merged in) and also keeps them under
+// pm2_env.env. When the two disagree on a key we cannot tell which one the backend sees.
+function pm2ProcessEnv(env) {
+  const nested = env.env && typeof env.env === 'object' ? env.env : {}
   const out = {}
-  for (const key of databaseKeys) {
-    const value = Object.hasOwn(source, key) ? source[key] : env[key]
-    if (typeof value === 'string') out[key] = value
+  for (const source of [nested, env]) {
+    for (const [key, value] of Object.entries(source)) {
+      if (typeof value !== 'string') continue
+      if (Object.hasOwn(out, key) && out[key] !== value) return null
+      out[key] = value
+    }
   }
   return out
 }
@@ -452,96 +454,88 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
   }
 }
 
-// Same KEY=value parsing as Import-AppEnvFile in multitable-onprem-apply-package.ps1 and the
-// loader in ecosystem.config.cjs, so migrate.js sees the file the PM2 backend was started from.
-export function readEnvFile(file) {
-  const env = {}
-  for (const raw of fs.readFileSync(regularFile(file), 'utf8').split(/\r?\n/)) {
-    const line = raw.trim()
-    if (!line || line.startsWith('#')) continue
-    const eq = line.indexOf('=')
-    if (eq <= 0) continue
-    const key = line.slice(0, eq).trim()
-    let value = line.slice(eq + 1).trim()
-    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
-      value = value.slice(1, -1)
-    }
-    if (key) env[key] = value
-  }
-  return env
-}
+export const runnerFile = 'metasheet-r88-migration-runner.cjs'
+const runnerPrefix = '@@metasheet-r88-migrations@@'
+// The compiled backend code the runner connects and migrates through; it must be this package's.
+const runnerDependencies = [
+  'packages/core-backend/dist/src/db/db.js',
+  'packages/core-backend/dist/src/db/migrate.js',
+  'packages/core-backend/dist/src/db/migration-provider.js',
+  'packages/core-backend/dist/src/integration/db/connection-pool.js',
+  'packages/core-backend/dist/src/integration/db/connection-config.js',
+  'packages/core-backend/dist/src/security/SecretManager.js',
+]
 
-const migrateEntry = 'packages/core-backend/dist/src/db/migrate.js'
-
-function runMigrateJs(root, args, env) {
-  // stderr goes straight to the operator's console; only stdout is parsed.
-  const result = spawnSync(process.execPath, [path.join(root, migrateEntry), ...args],
+function runMigrationRunner(bundle, root, args, env) {
+  // stderr goes straight to the operator's console; only the prefixed stdout line is read.
+  const result = spawnSync(process.execPath, [path.join(bundle, runnerFile), ...args],
     { cwd: root, env, encoding: 'utf8', timeout: 15 * 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
-  return { status: result.status, stdout: result.stdout ?? '' }
+  const line = (result.stdout ?? '').split(/\r?\n/).reverse().find(text => text.startsWith(runnerPrefix))
+  if (!line) return { ok: false, phase: 'runner', committed: false, reason: 'The migration runner returned no result (exit ' + result.status + ')' }
+  return JSON.parse(line.slice(runnerPrefix.length))
 }
 
-function parsePending(stdout) {
-  const count = /^Pending: (\d+)$/m.exec(stdout)
-  const names = [...stdout.matchAll(/^  - (\S+)$/gm)].map(match => match[1])
-  if (!count || Number(count[1]) !== names.length) throw new Error('Unable to read the pending migration list from migrate.js --list')
-  return names
+const sameNames = (a, b) => a.length === b.length && [...a].sort().every((name, i) => name === [...b].sort()[i])
+
+export class MigrationsCommittedError extends Error {
+  constructor(message, result) {
+    super(message)
+    this.result = result
+  }
 }
 
-// The migration run is bound to the database of the running PM2 backend and to an approved list.
-// Nothing is printed that carries a connection value; only migration names leave this function.
-export async function migrations({ bundle, root, port = 8900, envFile, approved = null, pm2 = runPm2, migrate = runMigrateJs, prepareRestart = preparePm2Restart }) {
+// Migrations run against the database the running PM2 backend resolves (through its own compiled
+// SecretManager and connection code, with that process's environment), only for an approved list
+// bound to the target fingerprint of the read-only listing. Output carries names and the fingerprint only.
+export async function migrations({ bundle, root, port = 8900, approved = null, target = null, pm2 = runPm2, runner = runMigrationRunner, prepareRestart = preparePm2Restart }) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
   root = fs.realpathSync.native(root)
   const { files } = readPackage(bundle)
-  const entry = path.join(root, migrateEntry)
-  if (!fs.existsSync(entry) || hashFile(entry) !== files[migrateEntry]) {
-    throw new Error('The installed migrate.js is not the one from this package; install the package first')
-  }
-  envFile = path.resolve(envFile ?? path.join(root, 'docker', 'app.env'))
-  if (!fs.existsSync(envFile)) throw new Error('Env file not found: ' + envFile)
-
-  function plan() {
-    const fileEnv = readEnvFile(envFile)
-    const instance = readPm2Instance(root, pm2)
-    const running = instance.databaseEnv
-    if (!fileEnv.DATABASE_URL) throw new Error('The env file has no DATABASE_URL')
-    if (!running.DATABASE_URL) throw new Error('Cannot read DATABASE_URL from the PM2 backend; the target database cannot be confirmed')
-    if (fileEnv.DATABASE_URL !== running.DATABASE_URL) {
-      throw new Error('The env file and the running PM2 backend point at different databases; stopped')
+  for (const rel of runnerDependencies) {
+    const live = path.join(root, rel)
+    if (!files[rel] || !fs.existsSync(live) || hashFile(live) !== files[rel]) {
+      throw new Error('The installed backend is not the one from this package (' + rel + '); install the package first')
     }
-    // The file sets the base; the running instance decides every database connection setting.
-    const env = { ...process.env, ...fileEnv, ...running }
-    const listed = migrate(root, ['--list'], env)
-    if (listed.status !== 0) throw new Error('migrate.js --list failed (exit ' + listed.status + ')')
-    const pending = parsePending(listed.stdout)
-    const outside = pending.filter(name => !MIGRATIONS_NOT_RUN.includes(name))
-    if (outside.length) throw new Error('Pending migrations outside this package scope; stopped: ' + outside.join(', '))
-    return { env, instance, pending }
   }
-
-  const first = plan()
-  const result = { root, envFile, sameDatabaseAsPm2: true, pending: first.pending, packageScope: MIGRATIONS_NOT_RUN }
+  function backendEnv() {
+    const env = readPm2Instance(root, pm2).processEnv
+    if (!env) throw new Error('PM2 reports conflicting environment values for the backend; the target database cannot be confirmed')
+    return env
+  }
+  const listed = runner(bundle, root, ['list'], backendEnv())
+  if (!listed.ok) throw new Error(listed.reason || 'Unable to list pending migrations')
+  const outside = listed.pending.filter(name => !MIGRATIONS_NOT_RUN.includes(name))
+  if (outside.length) throw new Error('Pending migrations outside this package scope; stopped: ' + outside.join(', '))
+  const result = { root, target: listed.target, pending: listed.pending, packageScope: MIGRATIONS_NOT_RUN }
   if (approved === null) return { ...result, listed: true }
 
-  const want = [...new Set(approved)].sort()
-  const have = [...first.pending].sort()
-  if (!want.length || want.length !== have.length || want.some((name, i) => name !== have[i])) {
-    throw new Error('Pending migrations do not match the approved list; stopped. Pending: ' + (have.join(', ') || '(none)'))
+  if (typeof target !== 'string' || !/^[0-9a-f]{16}$/.test(target)) throw new Error('--apply needs --target <target from the approved listing>')
+  if (listed.target !== target) throw new Error('The backend now resolves a different database than the approved listing; stopped')
+  if (!approved.length || !sameNames(listed.pending, approved)) {
+    throw new Error('Pending migrations do not match the approved list; stopped. Pending: ' + (listed.pending.join(', ') || '(none)'))
   }
   const lock = await acquireLock(root)
   try {
-    // Re-confirm under the lock, right before the only write.
-    const locked = plan()
-    const again = [...locked.pending].sort()
-    if (again.length !== want.length || want.some((name, i) => name !== again[i])) throw new Error('Pending migrations changed; stopped')
     const restart = prepareRestart(root, port)
-    const ran = migrate(root, [], locked.env)
-    const executed = [...ran.stdout.matchAll(/^migration "([^"]+)" was executed successfully$/gm)].map(match => match[1])
-    if (ran.status !== 0) throw new Error('migrate.js failed (exit ' + ran.status + '); executed before the failure: ' + (executed.join(', ') || '(none)'))
-    const after = parsePending(migrate(root, ['--list'], locked.env).stdout)
-    if (after.length) throw new Error('Migrations still pending after the run: ' + after.join(', '))
-    await restart()
-    return { ...result, migrated: executed, pendingAfter: 0, restarted: true }
+    // The runner re-checks target and list inside the database migration lock and runs nothing else.
+    const ran = runner(bundle, root, ['apply', target, [...approved].sort().join(',')], backendEnv())
+    if (!ran.committed) {
+      throw new Error('Migrations not committed; the database is unchanged by this run: ' + (ran.reason || 'unknown') +
+        (ran.failed?.length ? ' (failed: ' + ran.failed.join(', ') + ')' : ''))
+    }
+    const migrated = ran.migrated ?? []
+    const committed = { ...result, committed: true, migrated, restarted: false }
+    if (!ran.ok) {
+      throw new MigrationsCommittedError('Migrations committed but did not match the approved list exactly; the database is NOT rolled back. Committed: ' +
+        (migrated.join(', ') || '(none)') + '; pending after: ' + ((ran.pendingAfter ?? []).join(', ') || '(none)'), committed)
+    }
+    try {
+      await restart()
+    } catch (error) {
+      throw new MigrationsCommittedError('Migrations committed; the database is NOT rolled back. Committed: ' + migrated.join(', ') +
+        '. Backend restart failed: ' + error.message + '. Recover the backend service; do not re-run or roll back the migrations', committed)
+    }
+    return { ...committed, pendingAfter: 0, restarted: true }
   } finally {
     await new Promise(resolve => lock.close(resolve))
   }
@@ -564,22 +558,28 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(scri
         if (!value || value.startsWith('--')) throw new Error(flag + ' needs a value')
         return value
       }
-      const envFile = take('--env-file')
       const apply = take('--apply')
-      if (args.length < 1 || args.length > 2) {
-        throw new Error('Usage: migrations <installation> [health-port] [--env-file <app.env>] [--apply <name,name,...>]')
+      const target = take('--target')
+      if (args.length < 1 || args.length > 2 || (target !== undefined && apply === undefined)) {
+        throw new Error('Usage: migrations <installation> [health-port] [--apply <name,name,...> --target <target>]')
       }
       const approved = apply === undefined ? null : apply.split(',').map(name => name.trim()).filter(Boolean)
-      const result = await migrations({ bundle: path.dirname(script), root: args[0], port: Number(args[1] ?? 8900), envFile, approved })
+      const result = await migrations({ bundle: path.dirname(script), root: args[0], port: Number(args[1] ?? 8900), approved, target: target ?? null })
       console.log(JSON.stringify(result))
     } else if (!['install', 'check', 'rollback'].includes(mode) || args.length < 1 || args.length > 2) {
-      throw new Error('Usage: verify | check|install|rollback <installation> [health-port] [--dry-run] | migrations <installation> [health-port] [--env-file <app.env>] [--apply <names>]')
+      throw new Error('Usage: verify | check|install|rollback <installation> [health-port] [--dry-run] | migrations <installation> [health-port] [--apply <names> --target <target>]')
     } else {
       const result = await applyPackage({ mode, root: args[0], port: Number(args[1] ?? 8900), dryRun, bundle: path.dirname(script) })
       console.log(JSON.stringify(result))
     }
   } catch (error) {
     console.error('[metasheet-r88-test-package] ' + error.message)
-    process.exitCode = 1
+    if (error instanceof MigrationsCommittedError) {
+      // Committed migrations are reported on stdout as well, with a distinct exit code.
+      console.log(JSON.stringify(error.result))
+      process.exitCode = 3
+    } else {
+      process.exitCode = 1
+    }
   }
 }
