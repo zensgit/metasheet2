@@ -1,12 +1,15 @@
 import { performance } from 'node:perf_hooks'
+import { deflateSync } from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
 import { encode } from 'jpeg-js'
 import { readOrgProfileLogo } from '../../src/org-profile/org-profile-logo'
 import { LOGO_JPEG, LOGO_PNG } from '../fixtures/org-profile-logo'
 
-// A pass-through wrapper that records what reaches the JPEG decoder.
+// Pass-through wrappers that record what reaches the JPEG decoder and the PNG inflater, so the tests
+// below can pin the limits the validator hands them, not only the final yes or no.
 const seen = vi.hoisted(() => ({
   decodes: [] as Array<{ options: Record<string, unknown>; error?: string }>,
+  inflates: [] as Array<{ maxOutputLength?: number; error?: string; length?: number }>,
 }))
 
 vi.mock('jpeg-js', async (importOriginal) => {
@@ -24,8 +27,40 @@ vi.mock('jpeg-js', async (importOriginal) => {
   return { ...actual, decode, default: { ...actual, decode } }
 })
 
+vi.mock('node:zlib', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:zlib')>()
+  const inflateSync = ((buffer: Buffer, options?: { maxOutputLength?: number }) => {
+    const record: { maxOutputLength?: number; error?: string; length?: number } = { maxOutputLength: options?.maxOutputLength }
+    seen.inflates.push(record)
+    try {
+      const raw = actual.inflateSync(buffer, options)
+      record.length = raw.length
+      return raw
+    } catch (error) {
+      record.error = (error as NodeJS.ErrnoException).code ?? String(error)
+      throw error
+    }
+  }) as typeof actual.inflateSync
+  return { ...actual, inflateSync, default: { ...actual, inflateSync } }
+})
+
 const u16 = (n: number) => Buffer.from([(n >> 8) & 255, n & 255])
+const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(n >>> 0); return b }
 const segment = (code: number, body: Buffer) => Buffer.concat([Buffer.from([0xff, code]), u16(body.length + 2), body])
+
+function crc32(data: Buffer): number {
+  let crc = 0xffffffff
+  for (const byte of data) {
+    crc ^= byte
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0)
+  }
+  return (~crc) >>> 0
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
+  return Buffer.concat([u32(data.length), body, u32(crc32(body))])
+}
 
 interface CraftedScan {
   /** Component ids the scan header names, repeats allowed. */
@@ -185,5 +220,46 @@ describe('enterprise logo validation cost', () => {
     expect(result).toMatchObject({ ok: true, logo: { width: 512, height: 512, contentType: 'image/jpeg' } })
     expect(seen.decodes).toHaveLength(1)
     expect(ms).toBeLessThan(1000)
+  })
+
+  it('hands the decoder its pixel and memory limits with strict decoding', () => {
+    seen.decodes.length = 0
+    expect(readOrgProfileLogo(LOGO_JPEG).ok).toBe(true)
+    expect(seen.decodes).toHaveLength(1)
+    expect(seen.decodes[0].options).toMatchObject({ maxResolutionInMP: 512 * 512 / 1_000_000, maxMemoryUsageInMB: 32, tolerantDecoding: false })
+  })
+
+  it('stops a 255-component frame at the decoder memory limit', () => {
+    // 883 bytes. Without the limit jpeg-js allocates about 383 MiB of blocks before it fails.
+    const components = Array.from({ length: 255 }, (_, index) => [index + 1, 0x11, 0]).flat()
+    const bytes = Buffer.concat([
+      Buffer.from([0xff, 0xd8]),
+      segment(0xdb, Buffer.concat([Buffer.from([0]), Buffer.alloc(64, 1)])),
+      segment(0xc2, Buffer.from([8, ...u16(512), ...u16(512), 255, ...components])),
+      segment(0xc4, Buffer.from([0x10, 1, ...new Array(15).fill(0), 0xe0])),
+      segment(0xda, Buffer.from([1, 1, 0x00, 1, 63, 0x10])), Buffer.alloc(3),
+      Buffer.from([0xff, 0xd9]),
+    ])
+    expect(bytes.length).toBe(883)
+    seen.decodes.length = 0
+    expect(readOrgProfileLogo(bytes.toString('base64'))).toEqual({ ok: false, reason: 'invalid_image' })
+    expect(seen.decodes).toHaveLength(1)
+    expect(seen.decodes[0].error).toMatch(/maxMemoryUsageInMB limit exceeded/)
+  })
+
+  it('stops a PNG decompression bomb at the advertised raster size', () => {
+    // 512 x 512 RGBA at 16 bits, the largest raster allowed, with 48 MiB of zeros behind the header.
+    const raster = 512 * (1 + 512 * 8)
+    const header = Buffer.concat([u32(512), u32(512), Buffer.from([16, 6, 0, 0, 0])])
+    const bomb = Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      pngChunk('IHDR', header),
+      pngChunk('IDAT', deflateSync(Buffer.alloc(48 * 1024 * 1024), { level: 9 })),
+      pngChunk('IEND', Buffer.alloc(0)),
+    ])
+    expect(bomb.length).toBeLessThanOrEqual(65536)
+    seen.inflates.length = 0
+    expect(readOrgProfileLogo(bomb.toString('base64'))).toEqual({ ok: false, reason: 'invalid_image' })
+    expect(seen.inflates).toEqual([{ maxOutputLength: raster, error: 'ERR_BUFFER_TOO_LARGE' }])
   })
 })
