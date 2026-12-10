@@ -138,7 +138,11 @@ import {
   MultitableSheetScopeError,
 } from './multitable/plugin-scope'
 import { resolvePluginSheetScopeMode } from './multitable/pluginSheetScopeMode'
-import { assertPluginWriteFence, refusePluginWriteFenceOnUnfencedSurface } from './multitable/plugin-write-fence'
+import {
+  assertPluginWriteFence,
+  assertStockPreparationReplacementFence,
+  refusePluginWriteFenceOnUnfencedSurface,
+} from './multitable/plugin-write-fence'
 import { prepareYidaIssueConfirmWriteCondition, recordYidaIssueConfirmWriteTrace } from './integration/yida-issue-confirm-writeback-authority'
 import { assertSheetNotCopiedFromPluginManaged } from './multitable/copied-sheet-plugin-scope'
 import {
@@ -1446,6 +1450,27 @@ export class MetaSheetServer {
                 sheetId,
                 data,
               })
+            })
+          },
+          replaceStockPreparationRecord: async ({ sheetId, predecessorId, expectedVersion, predecessorChanges, data, writeFence }) => {
+            assertStockPreparationReplacementFence(sheetId, writeFence)
+            if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+              throw new Error('Stock-preparation replacement requires a positive record version')
+            }
+            return poolManager.get().transaction(async ({ query }) => {
+              const txQuery: MultitableRecordsQueryFn = async (sql, params) => {
+                const result = await query(sql, params)
+                return { rows: result.rows, rowCount: result.rowCount ?? undefined }
+              }
+              await assertPluginWriteFence(txQuery, writeFence)
+              await patchMultitableRecord({
+                query: txQuery,
+                sheetId,
+                recordId: predecessorId,
+                changes: predecessorChanges,
+                expectedVersion,
+              })
+              return createMultitableRecord({ query: txQuery, sheetId, data })
             })
           },
           getRecord: async ({ sheetId, recordId }) => {

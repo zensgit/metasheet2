@@ -1550,6 +1550,15 @@ async function createTargetScopedRecordsApi(recordsApi, target, options = {}) {
   }
   if (readOnly) return scopedApi
 
+  if (typeof api.replaceStockPreparationRecord === 'function') {
+    scopedApi.replaceStockPreparationRecord = async (input = {}) => {
+      const scoped = withTargetSheet(input)
+      if (mode === 'pre_mapped') return api.replaceStockPreparationRecord(scoped)
+      scoped.data = toPhysicalKeys(scoped.data, fieldIds, objectId, 'data')
+      scoped.predecessorChanges = toPhysicalKeys(scoped.predecessorChanges, fieldIds, objectId, 'predecessorChanges')
+      return toLogicalRecord(await api.replaceStockPreparationRecord(scoped), inverse)
+    }
+  }
   scopedApi.createRecord = async function createRecord(input = {}) {
     const scoped = withTargetSheet(input)
     if (mode === 'pre_mapped') return api.createRecord(scoped)

@@ -57,6 +57,27 @@ function isNestedPosition(oldPath, newPath) {
   return oldPath.every((token, index) => token === newPath[offset + index])
 }
 
+// Compare the original branch edge by edge. The old root's raw quantity was
+// order demand, so only its total quantity is comparable to a BOM child.
+function unchangedBomPath({ source, target, existingByKey, expandedByKey }) {
+  const prefixLength = target.path.length - source.path.length
+  for (let depth = 1; depth <= source.path.length; depth += 1) {
+    const oldPath = source.path.slice(0, depth)
+    const newPath = target.path.slice(0, prefixLength + depth)
+    const previous = existingByKey.get(keyForPath(source.row.projectNo, oldPath))
+    const next = expandedByKey.get(keyForPath(target.row.projectNo, newPath))
+    if (previous?.length !== 1 || next?.length !== 1
+      || !hasCanonicalPosition(previous[0], oldPath) || !hasCanonicalPosition(next[0], newPath)) return false
+    const [oldRow] = previous
+    const [newRow] = next
+    if (isBlank(oldRow.componentCode) || oldRow.componentCode !== newRow.componentCode
+      || isBlank(oldRow.sourceVersion) || oldRow.sourceVersion !== newRow.sourceVersion
+      || !Number.isFinite(oldRow.totalQuantity) || oldRow.totalQuantity !== newRow.totalQuantity
+      || (depth > 1 && (!Number.isFinite(oldRow.rawQuantity) || oldRow.rawQuantity !== newRow.rawQuantity))) return false
+  }
+  return true
+}
+
 // Only a disappearing live position whose entire path moves under a new ancestor can donate.
 // Uniqueness is measured before duplicate resolution, in both directions.
 function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, expandedByKey, resolvedByKey, canCarryFrom }) {
@@ -71,7 +92,6 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
     const prior = oldByComponent.get(identity) || []
     const candidates = prior.filter(({ row, path }) => !expandedByKey.has(row.idempotencyKey)
       && !resolvedByKey.has(row.idempotencyKey)
-      && Object.keys(prepValues(row)).length > 0
       && incoming.some((target) => isNestedPosition(path, target.path)))
     if (candidates.length === 0) continue
 
@@ -81,7 +101,6 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
     const newKey = target.row.idempotencyKey
     const oldRootKey = keyForPath(source.row.projectNo, [source.path[0]])
     const oldRoot = existingByKey.get(oldRootKey)
-    const newRootKey = keyForPath(target.row.projectNo, target.path.slice(0, target.path.length - source.path.length + 1))
     const occupied = existingByKey.get(newKey)
     let conflict = null
 
@@ -89,17 +108,11 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
     if (otherPrior.length !== 1 || incoming.length !== 1 || (occupied && occupied.length !== 1)) {
       conflict = 'carry_ambiguous_component_source'
     } else if (!hasCanonicalPosition(source.row, source.path) || !hasCanonicalPosition(target.row, target.path)
-      || oldRoot?.length !== 1 || !hasCanonicalPosition(oldRoot[0], pathOf(oldRoot[0])) || expandedByKey.has(oldRootKey)
-      || expandedByKey.get(newRootKey)?.length !== 1 || resolvedByKey.get(newKey)?.length !== 1
-      || !canCarryFrom(source.row)
-      || isBlank(source.row.componentCode) || source.row.componentCode !== target.row.componentCode
-      || (source.row.sourceVersion ?? null) !== (target.row.sourceVersion ?? null)
+      || oldRoot?.length !== 1 || expandedByKey.has(oldRootKey)
+      || resolvedByKey.get(newKey)?.length !== 1 || !canCarryFrom(source.row)
+      || !unchangedBomPath({ source, target, existingByKey, expandedByKey })
       || Object.values(prepValues(source.row)).some((value) => typeof value !== 'string')
-      || (occupied && (!canCarryFrom(occupied[0]) || occupied[0].active !== true
-        || !hasCanonicalPosition(occupied[0], pathOf(occupied[0]))
-        || occupied[0].componentCode !== target.row.componentCode
-        || (occupied[0].sourceVersion ?? null) !== (target.row.sourceVersion ?? null)
-        || !samePrepValues(source.row, occupied[0])))) {
+      || occupied) {
       conflict = 'carry_conflicting_source_content'
     }
 
@@ -108,7 +121,7 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
       for (const { row } of incoming) holds.set(row.idempotencyKey, conflict)
       continue
     }
-    if (!occupied) sources.set(newKey, oldKey)
+    sources.set(newKey, oldKey)
     successors.set(oldKey, newKey)
   }
 

@@ -402,12 +402,18 @@ test('a reparented prepared row keeps its values and first batch when the pull r
         patched.set(recordId, next)
         return next
       }
+      h.records.replaceStockPreparationRecord = async ({ sheetId, predecessorId, expectedVersion, predecessorChanges, data }) => {
+        await h.records.patchRecord({ recordId: predecessorId, expectedVersion, changes: predecessorChanges })
+        return h.records.createRecord({ sheetId, data })
+      }
       await h.records.patchRecord({ recordId: old.id, changes: prepCells })
 
       const read = h.source.adapter.read
       h.source.adapter.read = async (input) => {
         const result = await read(input)
-        if (input.object === 'DN_PDM_OrderDetailInfo') result.records = result.records.filter((row) => row.part_id !== 'PART-SYN')
+        if (input.object === 'DN_PDM_OrderDetailInfo') {
+          result.records = result.records.filter((row) => row.part_id !== 'PART-SYN').map((row) => ({ ...row, quantity: '2' }))
+        }
         if (input.object === 'DN_PDM_BomHeadInfo' && input.filters.part_id === 'PART-SYN2') {
           result.records.push({ part_id: 'PART-SYN2', bom_id: 'BOM-SYN2', SysVer: 'V1', bom_able: true })
         }

@@ -6,6 +6,7 @@ import type {
 } from '../types/plugin'
 import { validateStockPreparationPersistUnitOfWorkInput } from './stock-preparation-persist-unit-of-work'
 import {
+  assertStockPreparationReplacementFence,
   readPluginWriteCondition, refusePluginWriteConditionOnSurface, refusePluginWriteFenceOnUnfencedSurface, resolvePluginWriteFence,
 } from './plugin-write-fence'
 import {
@@ -1152,6 +1153,20 @@ export function createPluginScopedMultitableApi(
         await refuseGenericOverviewRecordWrite(sheetId)
         return multitable.records.createRecord({ ...copyInputValuesExcept(input, ['sheetId', 'writeFence']), sheetId, ...(writeFence ? { writeFence } : {}) } as unknown as typeof input)
       },
+      ...(pluginName === 'plugin-integration-core' && typeof multitable.records?.replaceStockPreparationRecord === 'function'
+        ? {
+            replaceStockPreparationRecord: async (input: Parameters<NonNullable<MultitableAPI['records']['replaceStockPreparationRecord']>>[0]) => {
+              const { sheetId, predecessorId, expectedVersion, predecessorChanges, data } = input
+              const writeFence = resolvePluginWriteFence(pluginName, input.writeFence)
+              assertStockPreparationReplacementFence(sheetId, writeFence)
+              await assertSheetScopeOnce(sheetId)
+              await refuseGenericOverviewRecordWrite(sheetId)
+              return multitable.records.replaceStockPreparationRecord!({
+                sheetId, predecessorId, expectedVersion, predecessorChanges, data, writeFence,
+              })
+            },
+          }
+        : {}),
       getRecord: async (input) => {
         const sheetId = input.sheetId
         await assertSheetScopeOnce(sheetId)
