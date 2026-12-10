@@ -9823,6 +9823,14 @@
           "sourceSystem": {
             "type": "string",
             "nullable": true
+          },
+          "notifiedUserCount": {
+            "type": "integer",
+            "description": "Number of users who received an in-app notification for this reminder."
+          },
+          "skippedRoleSeatCount": {
+            "type": "integer",
+            "description": "Number of current-node role seats skipped when sending notifications."
           }
         },
         "required": [

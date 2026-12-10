@@ -22464,6 +22464,10 @@ export interface components {
             remindedAt: string;
             bridged: boolean;
             sourceSystem: string | null;
+            /** @description Number of users who received an in-app notification for this reminder. */
+            notifiedUserCount?: number;
+            /** @description Number of current-node role seats skipped when sending notifications. */
+            skippedRoleSeatCount?: number;
         };
         RemindApprovalResponse: {
             /** @example true */
