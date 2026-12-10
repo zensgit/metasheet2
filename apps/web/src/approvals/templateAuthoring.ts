@@ -37,6 +37,7 @@ import {
   type DetailColumnDraft,
 } from './detailField'
 import { validateRecordLinkPinAgainstLoadedCatalog, visibilityReferenceBaseFieldId } from './recordLinkField'
+import { isNodeCommentRequired } from './nodeOperationPolicyEdit'
 import {
   conditionStoredValuePreview,
   conditionStoredValueNoteShown,
@@ -1459,7 +1460,6 @@ const BACKEND_NODE_OPERATION_POLICY_KEYS = [
 ]
 const BACKEND_HANDLER_NODE_OPERATION_POLICY_KEYS = ['allowTransfer', 'commentRequired']
 const BACKEND_RETURN_REVIEW_MODES = ['resume_forward', 'jump_back_to_current']
-const BACKEND_COMMENT_REQUIRED_VALUES = ['never', 'reject_only', 'always']
 
 /**
  * Lock-5 §1.1 — true when a `nodeOperationPolicy` value is one the backend normalizer would REJECT
@@ -1478,7 +1478,7 @@ function nodeOperationPolicyHasBackendDrop(value: unknown, allowedKeys: string[]
   if (value.returnReviewMode !== undefined && !BACKEND_RETURN_REVIEW_MODES.includes(value.returnReviewMode as string)) {
     return true
   }
-  if (value.commentRequired !== undefined && !BACKEND_COMMENT_REQUIRED_VALUES.includes(value.commentRequired as string)) {
+  if (value.commentRequired !== undefined && !isNodeCommentRequired(value.commentRequired)) {
     return true
   }
   return false
