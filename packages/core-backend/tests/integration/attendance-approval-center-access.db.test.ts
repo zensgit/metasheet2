@@ -207,7 +207,12 @@ describe('attendance approval reads with verified database memberships', () => {
     expect(peerInbox).toEqual(expect.arrayContaining(partyRequests))
     expect(await inboxIds(viewer.token)).toEqual(peerInbox.filter(id => !partyRequests.includes(id)))
 
-    for (const path of ['/api/approvals?tab=pending&pageSize=100', '/api/approvals?workflowKey=attendance.request&tab=pending&pageSize=100']) {
+    for (const path of [
+      '/api/approvals?tab=pending&pageSize=100',
+      '/api/approvals?workflowKey=attendance.request&tab=pending&pageSize=100',
+      // The approval center's default source filter.
+      '/api/approvals?tab=pending&sourceSystem=all&pageSize=100',
+    ]) {
       const peerList = await get(path, peer.token)
       expect(peerList.status, peerList.raw).toBe(200)
       expect(peerList.body.data.map((row: { id: string }) => row.id)).toEqual(expect.arrayContaining(partyInstances))
