@@ -580,6 +580,9 @@ npx vitest run tests/App.spec.ts attendance-date-only-format accountIdentityDisp
 # future sibling specs. The L3 pair (elearning-manual-grading-client.spec.ts,
 # elearning-manual-grading-view.spec.ts) covers the standalone elearning:grade
 # queue/detail/submit UI added over the pre-existing manual-grading endpoints.
+# Session binding (2026-12-10): `tests/elearning-session-fetch-callsites.spec.ts` is a static guard
+# that every call of a session-aware e-learning service function in apps/web/src passes a
+# session-bound fetch, so an organization switch in another tab cannot redirect a classroom write.
 npx vitest run \
   tests/elearning-client.spec.ts \
   tests/elearning-app-client.spec.ts \
@@ -610,6 +613,7 @@ npx vitest run \
   tests/elearning-practice-client.spec.ts \
   tests/elearning-practice-learner.spec.ts \
   tests/elearning-title-admin.spec.ts \
+  tests/elearning-session-fetch-callsites.spec.ts \
   --reporter=dot
 # Attendance group list-detail closeout (#4354): these existing specs carry the
 # four-stage interaction and focused admin-rail behavior. Run them in an isolated
