@@ -99,11 +99,34 @@ function pngDimensions(bytes: Buffer): Dimensions | null {
   }
 }
 
+// jpeg-js walks every block of every component a scan names, once per scan, and bounds neither the scan
+// count nor the scan header, so a 64 KiB file could hold the event loop for minutes. libjpeg's standard
+// progressive script writes 6, 10 or 18 scans (gray, YCbCr, CMYK); the web client re-encodes to one scan.
+const MAX_JPEG_SCANS = 32
+
+// Refuse scan headers no conforming encoder writes (ITU T.81 B.2.3, G.1.1.1.1): 1 to 4 distinct frame
+// components, spectral start <= end <= 63, and one component in a scan that starts after the DC coefficient.
+function saneJpegScan(bytes: Buffer, pos: number, next: number, frameComponents: ReadonlySet<number>): boolean {
+  const count = bytes[pos + 2]
+  if (count < 1 || count > 4) return false
+  const named = new Set<number>()
+  for (let i = 0; i < count; i++) {
+    const id = bytes[pos + 3 + 2 * i]
+    if (!frameComponents.has(id) || named.has(id)) return false
+    named.add(id)
+  }
+  const spectralStart = bytes[next - 3]
+  const spectralEnd = bytes[next - 2]
+  return spectralStart <= spectralEnd && spectralEnd <= 63 && (spectralStart === 0 || count === 1)
+}
+
 // Walk the JPEG's length-delimited segments and entropy scans, including progressive multi-scan JPEGs.
 function jpegDimensions(bytes: Buffer): Dimensions | null {
   let size: Dimensions | null = null
+  let frameComponents: Set<number> | null = null
   let pos = 2
   let hasScan = false
+  let scans = 0
   while (pos < bytes.length) {
     if (bytes[pos++] !== 0xff) return null
     while (bytes[pos] === 0xff) pos++
@@ -130,12 +153,15 @@ function jpegDimensions(bytes: Buffer): Dimensions | null {
       if (size || length < 11 || length !== 8 + 3 * bytes[pos + 7]) return null
       size = { width: bytes.readUInt16BE(pos + 5), height: bytes.readUInt16BE(pos + 3) }
       if (!supportedSize(size)) return size
+      frameComponents = new Set()
+      for (let i = 0; i < bytes[pos + 7]; i++) frameComponents.add(bytes[pos + 8 + 3 * i])
     }
     if (marker !== 0xda) {
       pos = next
       continue
     }
-    if (!size || length < 8 || length !== 6 + 2 * bytes[pos + 2]) return null
+    if (!size || !frameComponents || length < 8 || length !== 6 + 2 * bytes[pos + 2]) return null
+    if (!saneJpegScan(bytes, pos, next, frameComponents) || ++scans > MAX_JPEG_SCANS) return null
     pos = next
     while (pos < bytes.length) {
       const boundary = bytes.indexOf(0xff, pos)
