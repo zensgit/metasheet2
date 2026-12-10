@@ -345,12 +345,13 @@ function readErrorCode(payload: unknown): string {
 export async function getElearningDepartmentStatsDaily(
   departmentId: string,
   statsDate: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningDepartmentStatsDaily> {
   const department = requireInputUuid(departmentId)
   const date = requireInputDate(statsDate)
   let response: Response
   try {
-    response = await apiFetch(
+    response = await send(
       `/api/elearning/admin/analytics/departments/${department}/daily/${date}`,
       { method: 'GET' },
     )
@@ -371,6 +372,7 @@ export async function getElearningDepartmentStatsPeriod(
   departmentId: string,
   periodStart: string,
   periodEnd: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningDepartmentStatsPeriod> {
   const department = requireInputUuid(departmentId)
   const start = requireInputTimestamp(periodStart)
@@ -379,7 +381,7 @@ export async function getElearningDepartmentStatsPeriod(
   const query = new URLSearchParams({ periodStart: start, periodEnd: end })
   let response: Response
   try {
-    response = await apiFetch(
+    response = await send(
       `/api/elearning/admin/analytics/departments/${department}?${query.toString()}`,
       { method: 'GET' },
     )
@@ -396,10 +398,10 @@ export async function getElearningDepartmentStatsPeriod(
   return parsePeriodStats(payload, response.status)
 }
 
-export async function getElearningAnalyticsExportAvailability(): Promise<ElearningAnalyticsExportAvailability> {
+export async function getElearningAnalyticsExportAvailability(send: typeof apiFetch = apiFetch): Promise<ElearningAnalyticsExportAvailability> {
   let response: Response
   try {
-    response = await apiFetch('/api/elearning/admin/analytics/export-availability', { method: 'GET' })
+    response = await send('/api/elearning/admin/analytics/export-availability', { method: 'GET' })
   } catch {
     fail('network_error', 0)
   }
@@ -420,7 +422,7 @@ export async function createElearningAnalyticsExport(input: {
   departmentId: string
   periodStart: string
   periodEnd: string
-}): Promise<ElearningAnalyticsExport> {
+}, send: typeof apiFetch = apiFetch): Promise<ElearningAnalyticsExport> {
   const body = {
     requestId: requireInputUuid(input.requestId),
     departmentId: requireInputUuid(input.departmentId),
@@ -430,7 +432,7 @@ export async function createElearningAnalyticsExport(input: {
   if (body.periodStart >= body.periodEnd) fail('invalid_input', 400)
   let response: Response
   try {
-    response = await apiFetch('/api/elearning/admin/analytics/exports', {
+    response = await send('/api/elearning/admin/analytics/exports', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -447,11 +449,12 @@ export async function createElearningAnalyticsExport(input: {
 
 export async function getElearningAnalyticsExport(
   exportId: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningAnalyticsExport> {
   const id = requireInputUuid(exportId)
   let response: Response
   try {
-    response = await apiFetch(`/api/elearning/admin/analytics/exports/${id}`, { method: 'GET' })
+    response = await send(`/api/elearning/admin/analytics/exports/${id}`, { method: 'GET' })
   } catch {
     fail('network_error', 0)
   }
@@ -462,11 +465,12 @@ export async function getElearningAnalyticsExport(
 
 export async function downloadElearningAnalyticsExport(
   exportId: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningAnalyticsExportDownload> {
   const id = requireInputUuid(exportId)
   let response: Response
   try {
-    response = await apiFetch(
+    response = await send(
       `/api/elearning/admin/analytics/exports/${id}/download`,
       { method: 'GET' },
     )

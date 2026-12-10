@@ -71,6 +71,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import { randomUuid } from '../utils/uuid'
 import { ElearningApiError } from '../services/elearning'
@@ -90,6 +91,7 @@ import {
   type ElearningDepartmentStatsPeriod,
 } from '../services/elearningAnalytics'
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const departmentId = ref('')
 const endDate = ref(previousUtcDate())
@@ -184,12 +186,16 @@ async function load(): Promise<void> {
   error.value = ''
   result.value = null
   try {
-    result.value = await getElearningDepartmentStatsPeriod(
+    const stats = await getElearningDepartmentStatsPeriod(
       departmentId.value.trim(),
       `${startDate.value}T00:00:00.000Z`,
       `${nextUtcDay(endDate.value)}T00:00:00.000Z`,
+      draftSession.fetch,
     )
+    if (!draftSession.isCurrent()) return
+    result.value = stats
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     error.value = errorText(value)
   } finally {
     loading.value = false
@@ -198,7 +204,8 @@ async function load(): Promise<void> {
 
 async function loadExportAvailability(): Promise<void> {
   try {
-    const availability = await getElearningAnalyticsExportAvailability()
+    const availability = await getElearningAnalyticsExportAvailability(draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (!availability.available) exportStorageUnavailable.value = true
   } catch {
     // Unknown availability: leave the button as is; the server pre-check still answers.
@@ -211,12 +218,15 @@ async function createExport(): Promise<void> {
   exportError.value = ''
   const input = exportInput()
   try {
-    exportResult.value = await createElearningAnalyticsExport({
+    const updatedExport = await createElearningAnalyticsExport({
       requestId: requestIdFor(input),
       ...input,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    exportResult.value = updatedExport
     pendingExportIdentity = null
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     if (value instanceof ElearningApiError && isElearningAnalyticsExportStorageUnavailable(value.code, value.status)) {
       // The server refused before creating a task; show the standing notice instead.
       exportStorageUnavailable.value = true
@@ -233,8 +243,11 @@ async function refreshExport(): Promise<void> {
   exportBusy.value = true
   exportError.value = ''
   try {
-    exportResult.value = await getElearningAnalyticsExport(exportResult.value.exportId)
+    const updatedExport = await getElearningAnalyticsExport(exportResult.value.exportId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    exportResult.value = updatedExport
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     exportError.value = exportErrorText(value)
   } finally {
     exportBusy.value = false
@@ -246,7 +259,8 @@ async function downloadExport(): Promise<void> {
   exportBusy.value = true
   exportError.value = ''
   try {
-    const download = await downloadElearningAnalyticsExport(exportResult.value.exportId)
+    const download = await downloadElearningAnalyticsExport(exportResult.value.exportId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     const url = URL.createObjectURL(download.blob)
     const anchor = document.createElement('a')
     anchor.href = url
@@ -254,6 +268,7 @@ async function downloadExport(): Promise<void> {
     anchor.click()
     URL.revokeObjectURL(url)
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     exportError.value = exportErrorText(value)
   } finally {
     exportBusy.value = false

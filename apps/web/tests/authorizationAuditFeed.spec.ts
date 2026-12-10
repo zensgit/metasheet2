@@ -130,6 +130,34 @@ async function queryListAndCsv() {
   const csvUrl = String(fetchMock.mock.calls[csvIndex][0])
   return { listUrl, csvUrl, list: paramsOf(listUrl), csv: paramsOf(csvUrl) }
 }
+type Filters = { resourceType: string; action: string; q: string; from: string; to: string }
+const applied: Filters = {
+  resourceType: 'org-profile', action: 'create', q: 'alpha', from: '2026-03-01', to: '2026-03-31',
+}
+const draft: Filters = {
+  resourceType: 'user', action: 'update', q: 'beta', from: '2026-04-01', to: '2026-04-30',
+}
+
+async function fillFilters(filters: Filters) {
+  await chooseResourceAndAction(filters.resourceType, filters.action)
+  setField('input[type="search"]', filters.q)
+  setField('input[aria-label="开始日期"]', filters.from)
+  setField('input[aria-label="结束日期"]', filters.to)
+}
+
+function lastParams() {
+  return Object.fromEntries(paramsOf(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0])))
+}
+
+async function exportParams() {
+  fetchMock.mockResolvedValueOnce({ ok: true, blob: async () => new Blob(['csv']) })
+  await withCsvDownload(async () => {
+    clickText('导出权限审计 CSV')
+    await flush()
+  })
+  return lastParams()
+}
+
 let host: HTMLDivElement | undefined
 let app: ReturnType<typeof createApp> | undefined
 afterEach(() => { app?.unmount(); host?.remove(); fetchMock.mockReset() })
@@ -175,12 +203,14 @@ describe('authorization audit panel', () => {
       'user-role',
       'user-namespace-admission',
       'user',
+      'org-profile',
       'user-security-action',
       'admin_login_grant_command',
     ])
     expect(optionLabel(resource, '')).toBe(EMPTY_LABEL)
     expect(optionLabel(resource, 'user-security-action')).toBe('安全动作验证')
     expect(optionLabel(resource, 'admin_login_grant_command')).toBe('管理员登录许可命令')
+    expect(optionLabel(resource, 'org-profile')).toBe('企业信息')
     expect(host!.textContent).toContain(HINT)
     expect(optionValues(actionSelect())).toEqual(['', 'grant', 'revoke', 'update'])
     setSelect(resource, 'permission')
@@ -192,6 +222,9 @@ describe('authorization audit panel', () => {
     setSelect(resource, 'admin_login_grant_command')
     await flush()
     expect(optionValues(actionSelect())).toEqual(['', 'admin_login_grant_enable'])
+    setSelect(resource, 'org-profile')
+    await flush()
+    expect(optionValues(actionSelect())).toEqual(['', 'create', 'update'])
   })
 
   it('clears an incompatible action when the resource changes and does not query until the button', async () => {
@@ -614,5 +647,73 @@ describe('authorization audit panel', () => {
     expect(host!.textContent).not.toContain('导出权限审计失败')
     expect(host!.textContent).not.toContain('暂无权限审计记录。')
     expect(host!.querySelectorAll('tbody tr')).toHaveLength(0)
+  })
+
+  it('uses the filters captured at query time for both page directions and CSV until the next successful query', async () => {
+    fetchMock.mockResolvedValue(feedOk([], { total: 25 }))
+    mountFeed()
+    await openFeed()
+    await fillFilters(applied)
+    let finish!: (result: ReturnType<typeof feedOk>) => void
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    clickText('查询权限审计')
+    await fillFilters(draft)
+    finish(feedOk([feedItem()], { total: 25 }))
+    await flush()
+
+    expect(await exportParams()).toEqual({ ...applied, limit: '5000' })
+    fetchMock.mockResolvedValueOnce(feedOk([], { total: 25, page: 2 }))
+    clickText('下一页')
+    await flush()
+    expect(lastParams()).toEqual({ ...applied, page: '2', pageSize: '20' })
+    clickText('上一页')
+    await flush()
+    expect(lastParams()).toEqual({ ...applied, page: '1', pageSize: '20' })
+    expect(actionSelect().value).toBe(draft.action)
+
+    clickText('查询权限审计')
+    await flush()
+    expect(await exportParams()).toEqual({ ...draft, limit: '5000' })
+  })
+
+  it('retains the last successful filters after a failed query, including the default before the first success', async () => {
+    fetchMock.mockResolvedValueOnce(feedFail(503, 'fixture unavailable'))
+    mountFeed()
+    await openFeed()
+    await fillFilters(applied)
+    expect(await exportParams()).toEqual({ limit: '5000' })
+
+    fetchMock.mockResolvedValueOnce(feedOk([], { total: 25 }))
+    clickText('查询权限审计')
+    await flush()
+    await fillFilters(draft)
+    fetchMock.mockResolvedValueOnce(feedFail(503, 'fixture unavailable'))
+    clickText('查询权限审计')
+    await flush()
+    expect(host!.querySelector('[role="alert"]')?.textContent).toBe('fixture unavailable')
+    expect(await exportParams()).toEqual({ ...applied, limit: '5000' })
+
+    fetchMock.mockResolvedValueOnce(feedOk([], { total: 25, page: 2 }))
+    clickText('下一页')
+    await flush()
+    expect(lastParams()).toEqual({ ...applied, page: '2', pageSize: '20' })
+  })
+
+  it('keeps the newer successful query when an older response arrives last', async () => {
+    fetchMock.mockResolvedValueOnce(feedOk([]))
+    mountFeed()
+    await openFeed()
+    let finishOld!: (result: ReturnType<typeof feedOk>) => void
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+    setField('input[type="search"]', 'older')
+    clickText('查询权限审计')
+    setField('input[type="search"]', 'newer')
+    fetchMock.mockResolvedValueOnce(feedOk([feedItem({ actor_id: 'newer-result' })]))
+    clickText('查询权限审计')
+    await flush()
+    finishOld(feedOk([feedItem({ actor_id: 'older-result' })]))
+    await flush()
+    expect(host!.querySelector('tbody')?.textContent).toContain('newer-result')
+    expect(await exportParams()).toEqual({ q: 'newer', limit: '5000' })
   })
 })

@@ -70,6 +70,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import { randomUuid } from '../utils/uuid'
 import { ElearningApiError } from '../services/elearning'
@@ -80,6 +81,7 @@ import {
   type ElearningCertificateTemplate,
 } from '../services/elearningCertificate'
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const templates = ref<ElearningCertificateTemplate[]>([])
 const loading = ref(false)
@@ -127,12 +129,15 @@ function errorText(value: unknown): string {
 async function refresh(): Promise<void> {
   loading.value = true
   try {
-    templates.value = await listElearningCertificateTemplates()
+    const templatesList = await listElearningCertificateTemplates(draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    templates.value = templatesList
     if (
       !issueCertificateId.value
       || !templates.value.some((template) => template.certificateId === issueCertificateId.value)
     ) issueCertificateId.value = templates.value[0]?.certificateId ?? ''
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     templateError.value = true
     templateStatus.value = errorText(value)
   } finally {
@@ -168,12 +173,14 @@ async function submitTemplate(): Promise<void> {
       name: templateName.value,
       templateText: templateText.value,
       backgroundImageUrl: background,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     templateRequestId = ''
     templatePayload = ''
     templateStatus.value = text('Certificate template published.', '证书模板已发布。')
     await refresh()
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     templateError.value = true
     templateStatus.value = errorText(value)
   } finally {
@@ -210,7 +217,8 @@ async function submitIssue(): Promise<void> {
       certificateId: selectedTemplate.value.certificateId,
       userId: issueUserId.value,
       parameters,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     issueRequestId = ''
     issuePayload = ''
     issueStatus.value = text(
@@ -218,6 +226,7 @@ async function submitIssue(): Promise<void> {
       `证书已签发，序列号 ${result.serialNumber}`,
     )
   } catch (value) {
+    if (!draftSession.isCurrent()) return
     issueError.value = true
     issueStatus.value = errorText(value)
   } finally {

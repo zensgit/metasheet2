@@ -138,11 +138,11 @@ describe('ElearningContentAdminSection', () => {
         { itemType: 'article', contentRevisionId: ARTICLE_REVISION },
         { itemType: 'external_link', contentRevisionId: LINK_REVISION },
       ],
-    }))
+    }), expect.any(Function))
     expect(h.assign).toHaveBeenCalledWith(expect.objectContaining({
       targetUserId: 'user-1',
       courseVersionId: VERSION,
-    }))
+    }), expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-content-admin-status"]')?.textContent).toContain('完成指派')
   })
 
@@ -237,7 +237,7 @@ describe('ElearningContentAdminSection', () => {
     expect(root.querySelector('[data-testid="elearning-content-assignee-selected"]')).toBeNull()
     ;(root.querySelector('[data-testid="elearning-content-publish"]') as HTMLButtonElement).click()
     await flushUi(20)
-    expect(h.assign).toHaveBeenCalledWith(expect.objectContaining({ targetUserId: 'pasted-user' }))
+    expect(h.assign).toHaveBeenCalledWith(expect.objectContaining({ targetUserId: 'pasted-user' }), expect.any(Function))
   })
 
   it('F13: a person whose mailbox the server withheld (email null) is shown by name only', async () => {

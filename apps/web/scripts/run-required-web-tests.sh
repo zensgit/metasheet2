@@ -1659,6 +1659,16 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `shell-topbar-groups.spec.ts`; `shellRecentOpens.spec.ts` between `shell-topbar-groups.spec.ts` and `statusTag`.
 # Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest
 # token finds none. The manifest was regenerated with the same command.
+# Enterprise profile navigation (2026-12-08): FOUR existing specs registered. None was selected by a
+# required-lane token before. `org-profile-view.spec.ts` is the mounted enterprise-profile page.
+# `orgProfileAdmin.spec.ts` is that page's admin client. `shell-org-chip.spec.ts` mounts the
+# enterprise chip. `shellOrgChipState.spec.ts` is the chip's pure state. Inserted at their
+# case-insensitive positions: `org-profile-view.spec.ts` then `orgProfileAdmin.spec.ts` between
+# `notificationPreferences.spec.ts` and `pageShell`; `shell-org-chip.spec.ts` between
+# `shell-nav-menu.spec.ts` and `shell-recent-menu.spec.ts`; `shellOrgChipState.spec.ts` between
+# `shell-topbar-groups.spec.ts` and `shellRecentOpens.spec.ts`. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none.
+# The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -2097,6 +2107,8 @@ exec npx vitest run \
   notificationApi.spec.ts \
   notificationLabels.spec.ts \
   notificationPreferences.spec.ts \
+  org-profile-view.spec.ts \
+  orgProfileAdmin.spec.ts \
   pageShell \
   parallelBranchRunsView \
   permissionChecker.spec.ts \
@@ -2122,8 +2134,10 @@ exec npx vitest run \
   shared-comments-stub-client \
   shell-attendance-nav.spec.ts \
   shell-nav-menu.spec.ts \
+  shell-org-chip.spec.ts \
   shell-recent-menu.spec.ts \
   shell-topbar-groups.spec.ts \
+  shellOrgChipState.spec.ts \
   shellRecentOpens.spec.ts \
   statusTag \
   StockPreparationCodeHelp \

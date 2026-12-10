@@ -499,6 +499,8 @@ newTodoPill
 notificationApi.spec.ts
 notificationLabels.spec.ts
 notificationPreferences.spec.ts
+org-profile-view.spec.ts
+orgProfileAdmin.spec.ts
 pageShell
 parallelBranchRunsView
 permission-match-parity
@@ -529,8 +531,10 @@ SessionOrgSwitcher.spec.ts
 shared-comments-stub-client
 shell-attendance-nav.spec.ts
 shell-nav-menu.spec.ts
+shell-org-chip.spec.ts
 shell-recent-menu.spec.ts
 shell-topbar-groups.spec.ts
+shellOrgChipState.spec.ts
 shellRecentOpens.spec.ts
 statusTag
 StockPreparationCodeHelp

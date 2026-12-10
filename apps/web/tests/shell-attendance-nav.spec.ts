@@ -13,12 +13,16 @@
  * was handled.
  */
 /* eslint-disable vue/one-component-per-file -- Tests mount isolated apps with local page stubs. */
+import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { computed, createApp, h, inject, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import App from '../src/App.vue'
+import { shellOrgSwitcherAvailableKey, shellOrgSwitcherPage } from '../src/composables/useShellOrgSwitcher'
+import * as api from '../src/utils/api'
+import OrgProfileView from '../src/views/OrgProfileView.vue'
 
 const shell = await vi.hoisted(async () => {
   const vue = await import('vue')
@@ -137,18 +141,19 @@ async function flush(cycles = 4): Promise<void> {
   }
 }
 
-async function mountShell(start = '/apps'): Promise<HTMLElement> {
+async function mountShell(start = '/apps', page = Page): Promise<HTMLElement> {
   router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/attendance', name: 'attendance', component: Page, meta: { requiresAuth: true } },
+      { path: '/attendance', name: 'attendance', component: page, meta: { requiresAuth: true } },
+      { path: '/embedded', component: page, meta: { hideNavbar: true } },
       {
         path: '/attendance/admin/groups/:groupId/schedule',
         name: 'attendance-admin-group-schedule',
         component: Page,
         meta: { requiresAuth: true },
       },
-      { path: '/:pathMatch(.*)*', name: 'anywhere-else', component: Page, meta: { requiresAuth: true } },
+      { path: '/:pathMatch(.*)*', name: 'anywhere-else', component: page, meta: { requiresAuth: true } },
     ],
   })
   await router.push(start)
@@ -219,6 +224,151 @@ afterEach(() => {
   container = null
   router = null
   vi.clearAllMocks()
+})
+
+describe('the enterprise switcher in the application shell', () => {
+  const membership = {
+    currentOrgId: 'first',
+    items: [
+      { orgId: 'first', name: 'First enterprise', shortName: 'First' },
+      { orgId: 'second', name: 'Second enterprise', shortName: 'Second' },
+    ],
+  }
+  const availabilityProbe: Component = {
+    setup() {
+      const available = inject(shellOrgSwitcherAvailableKey)
+      return () => h('output', { 'data-switch-available': '' }, String(available?.value))
+    },
+  }
+
+  function mockMemberships() {
+    localStorage.setItem('auth_token', 'synthetic-shell-member')
+    return vi.spyOn(api, 'apiFetch').mockImplementation(async (path) =>
+      path === '/api/org-profiles/mine'
+        ? new Response(JSON.stringify({ ok: true, data: membership }))
+        : new Response(null, { status: 403 }))
+  }
+
+  async function click(root: ParentNode, selector: string) {
+    const button = root.querySelector<HTMLButtonElement>(selector)
+    expect(button, selector).not.toBeNull()
+    button!.click()
+    await flush()
+  }
+
+  afterEach(() => {
+    localStorage.removeItem('auth_token')
+    vi.restoreAllMocks()
+  })
+
+  it('places the chip between Recent and Account and navigates an administrator to settings', async () => {
+    mockMemberships()
+    const root = await mountShell('/apps', availabilityProbe)
+    await vi.waitFor(() => expect(root.querySelector('[data-switch-available]')?.textContent).toBe('true'))
+    const chip = root.querySelector('[data-testid="shell-org-chip"]')
+    expect(chip?.previousElementSibling?.getAttribute('data-shell-nav-menu')).toBe('recent')
+    expect(chip?.nextElementSibling?.getAttribute('data-shell-nav-menu')).toBe('account')
+    await click(root, '[data-testid="org-chip-trigger"]')
+    expect(root.querySelector('[data-testid="org-chip-settings"]')).toBeNull()
+    shell.capabilities.isPlatformAdmin = true
+    shell.locale.value = 'en'
+    await flush()
+    await click(root, '[data-testid="org-chip-trigger"]')
+    expect(root.querySelector('[data-testid="org-chip-settings"]')?.textContent).toContain('Enterprise')
+    await click(root, '[data-testid="org-chip-settings"]')
+    await vi.waitFor(() => expect(router?.currentRoute.value.path).toBe('/admin/org-profile'))
+  })
+
+  it('keeps the focused attendance switcher usable when a confirmed switch is refused', async () => {
+    const fetch = mockMemberships()
+    const reload = vi.spyOn(shellOrgSwitcherPage, 'reload').mockImplementation(() => {})
+    shell.state.attendanceFocused = true
+    const root = await mountShell('/attendance', availabilityProbe)
+    expect(root.querySelector('[data-shell-nav-menu="recent"]')).toBeNull()
+    await vi.waitFor(() => expect(root.querySelector('[data-switch-available]')?.textContent).toBe('true'))
+    await click(root, '[data-testid="org-chip-trigger"]')
+    await click(root, '[data-org-id="second"]')
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/org-profiles/mine'])
+    await click(document, '[data-testid="org-chip-confirm-switch"]')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/auth/session-org', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ orgId: 'second' }),
+    })))
+    expect(root.querySelector('[data-testid="org-chip-trigger"]')?.textContent).toContain('First')
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('切换企业失败'))
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('shows the saved profile names in the same shell', async () => {
+    localStorage.setItem('auth_token', 'synthetic-shell-member')
+    shell.capabilities.isPlatformAdmin = true
+    let profile = { ...membership.items[0], version: 3, suggestedName: null }
+    const fetch = vi.spyOn(api, 'apiFetch').mockImplementation(async (path, init) => {
+      if (path === '/api/org-profiles/mine') {
+        const { orgId, name, shortName } = profile
+        return new Response(JSON.stringify({
+          ok: true, data: { ...membership, items: [{ orgId, name, shortName }, membership.items[1]] },
+        }))
+      }
+      if (path !== '/api/admin/org-profile') return new Response(null, { status: 403 })
+      if (init?.method === 'PUT') {
+        const { name, shortName } = JSON.parse(String(init.body))
+        profile = { ...profile, name, shortName, version: 4 }
+      }
+      return new Response(JSON.stringify({ ok: true, data: profile }))
+    })
+    const root = await mountShell('/admin/org-profile', OrgProfileView)
+    const trigger = () => root.querySelector('[data-testid="org-chip-trigger"]')
+    await vi.waitFor(() => expect(trigger()?.getAttribute('title')).toBe('First enterprise'))
+    const form = root.querySelector<HTMLFormElement>('[data-testid="org-profile-form"]')!
+    for (const [field, value] of [['name', 'Updated enterprise'], ['short-name', 'Updated']]) {
+      const input = form.querySelector<HTMLInputElement>(`[data-testid="org-profile-${field}"]`)!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="org-profile-saved"]')).not.toBeNull())
+    await vi.waitFor(() => expect(trigger()?.getAttribute('title')).toBe('Updated enterprise'))
+    expect(trigger()?.querySelector('bdi')?.textContent).toBe('Updated')
+    expect(fetch.mock.calls.filter(([path]) => path === '/api/org-profiles/mine')).toHaveLength(2)
+  })
+
+  it('retries an unavailable membership list on the next private path and reuses a successful list', async () => {
+    let reads = 0
+    const fetch = mockMemberships()
+    fetch.mockImplementation(async (path) => {
+      if (path !== '/api/org-profiles/mine') return new Response(null, { status: 403 })
+      reads += 1
+      return reads === 1
+        ? new Response(null, { status: 503 })
+        : new Response(JSON.stringify({ ok: true, data: membership }))
+    })
+    const root = await mountShell('/apps', availabilityProbe)
+    expect(reads).toBe(1)
+    expect(root.querySelector('[data-testid="shell-org-chip"]')).toBeNull()
+    await goTo('/apps?view=table')
+    expect(reads).toBe(1)
+
+    await goTo('/attendance')
+    await vi.waitFor(() => expect(root.querySelector('[data-switch-available]')?.textContent).toBe('true'))
+    expect(reads).toBe(2)
+    await goTo('/tasks')
+    expect(reads).toBe(2)
+  })
+
+  it('skips reads on public and hidden navigation and withdraws availability when the bar disappears', async () => {
+    const fetch = mockMemberships()
+    const root = await mountShell('/login', availabilityProbe)
+    expect(fetch).not.toHaveBeenCalled()
+    await goTo('/embedded')
+    expect(fetch).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-switch-available]')?.textContent).toBe('false')
+    await goTo('/attendance')
+    await vi.waitFor(() => expect(root.querySelector('[data-switch-available]')?.textContent).toBe('true'))
+    await goTo('/embedded')
+    expect(root.querySelector('[data-switch-available]')?.textContent).toBe('false')
+    expect(root.querySelector('[data-testid="shell-org-chip"]')).toBeNull()
+  })
 })
 
 // Where each location's current entry is, with every flag on. `import` and the group pages have no
