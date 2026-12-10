@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
+import type { LocationQuery } from 'vue-router'
 import DingTalkAuthCallbackView from '../src/views/DingTalkAuthCallbackView.vue'
 import { DINGTALK_CALLBACK_FAILURE_CODES } from '../src/utils/dingtalkLoginErrors'
 
@@ -12,12 +13,7 @@ const loadProductFeaturesMock = vi.fn()
 const resolveHomePathMock = vi.fn(() => '/attendance')
 const replaceMock = vi.fn(() => Promise.resolve())
 
-const routeState = {
-  query: {
-    code: 'auth-code',
-    state: 'state-1',
-  },
-}
+const routeState: { query: LocationQuery } = { query: {} }
 
 const localeMocks = vi.hoisted(() => ({ isZh: true }))
 vi.mock('../src/composables/useLocale', () => ({
@@ -75,8 +71,7 @@ describe('DingTalkAuthCallbackView', () => {
     replaceMock.mockResolvedValue(undefined)
     getTokenMock.mockReturnValue(null)
     bootstrapSessionMock.mockResolvedValue({ ok: false, status: 401, payload: null })
-    routeState.query.code = 'auth-code'
-    routeState.query.state = 'state-1'
+    routeState.query = { code: 'auth-code', state: 'state-1' }
     localeMocks.isZh = true
 
     container = document.createElement('div')
@@ -90,7 +85,12 @@ describe('DingTalkAuthCallbackView', () => {
     container = null
   })
 
-  it('stores the returned token and redirects to the backend-provided path', async () => {
+  it.each<{ format: string; query: LocationQuery }>([
+    { format: 'DingTalk authCode', query: { authCode: 'auth-code' } },
+    { format: 'legacy code', query: { code: 'auth-code' } },
+    { format: 'matching aliases', query: { authCode: 'auth-code', code: 'auth-code' } },
+  ])('exchanges the $format callback once and redirects to the backend-provided path', async ({ query }) => {
+    routeState.query = { ...query, state: 'state-1' }
     apiFetchMock.mockResolvedValue({
       ok: true,
       status: 200,
@@ -123,10 +123,12 @@ describe('DingTalkAuthCallbackView', () => {
     app.mount(container!)
     await flushUi(6)
 
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
     expect(apiFetchMock).toHaveBeenCalledWith(
       '/api/auth/dingtalk/callback',
       expect.objectContaining({
         method: 'POST',
+        body: JSON.stringify({ code: 'auth-code', state: 'state-1' }),
         suppressUnauthorizedRedirect: true,
       }),
     )
@@ -135,9 +137,15 @@ describe('DingTalkAuthCallbackView', () => {
     expect(replaceMock).toHaveBeenCalledWith('/workflows')
   })
 
-  it('shows an inline error when the callback is missing the code query param', async () => {
-    routeState.query.code = ''
-    routeState.query.state = ''
+  it.each<{ format: string; query: LocationQuery }>([
+    { format: 'missing code', query: {} },
+    { format: 'blank code', query: { authCode: ' ' } },
+    { format: 'repeated official code', query: { authCode: ['first', 'second'] } },
+    { format: 'repeated legacy code', query: { code: ['first', 'second'] } },
+    { format: 'conflicting aliases', query: { authCode: 'first', code: 'second' } },
+    { format: 'malformed official alias', query: { authCode: null, code: 'second' } },
+  ])('shows the existing inline error without exchanging a $format callback', async ({ query }) => {
+    routeState.query = { ...query, state: 'state-1' }
 
     app = createApp(DingTalkAuthCallbackView)
     app.mount(container!)
