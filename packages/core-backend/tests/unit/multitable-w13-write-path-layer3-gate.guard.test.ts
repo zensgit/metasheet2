@@ -749,6 +749,13 @@ const WRITE_PORTS: Record<PortId, Port> = {
             'the host-owned transaction, additionally constrained to the declared sheet set. Still actor-less, ' +
             'still no per-subject field_permissions read.',
         },
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'Stock-preparation row replacement is an actor-less system write. It retires the version-checked predecessor under the ' +
+            'same sheet lease and in the same host transaction as the other leg. ' +
+            'The stock-preparation write-lock real-DB suite pins both legs and rollback.',
+        },
       ],
     },
   },
@@ -770,6 +777,13 @@ const WRITE_PORTS: Record<PortId, Port> = {
           reason:
             'the stock-preparation persist unit-of-work records API (P4) createRecord — same function inside ' +
             'the host-owned transaction, constrained to the declared sheet set.',
+        },
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'Stock-preparation row replacement is an actor-less system write. It creates its successor under the ' +
+            'same sheet lease and in the same host transaction as the other leg. ' +
+            'The stock-preparation write-lock real-DB suite pins both legs and rollback.',
         },
       ],
     },
