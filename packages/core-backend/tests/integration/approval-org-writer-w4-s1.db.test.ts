@@ -630,6 +630,45 @@ describeIfDatabase('Lock-11 §10 W-4 attendance writer org stamping — real-DB 
       const filed = await pool.query('SELECT count(*)::int AS n FROM attendance_requests WHERE user_id = $1', [subjectId])
       expect(filed.rows[0].n).toBe(0)
     })
+
+    it('a dispatch the employee files for themselves stamps their own org — never the session org', async () => {
+      const prefix = freshId('g116-self')
+      const employeeId = `${prefix}-employee`
+      // One person files the dispatch and is its target: a full attendance admin in this suite whose
+      // only membership is NOT the session org (default, from the token tenant). Filing for oneself
+      // needs no operation id, so the request below carries none.
+      const employeeToken = await mintTokenNoSeed(employeeId, 'default')
+      const orgEmployee = randomUUID()
+      await grantMembership(employeeId, orgEmployee)
+      expect(await activeMembershipCount(employeeId)).toBe(1)
+
+      const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
+      const approvalFlowId = await seedDispatchFlow(employeeToken, prefix)
+
+      const create = await requestJson(`${baseUrl}/api/attendance/schedule-dispatch-requests`, {
+        method: 'POST',
+        headers: authHeaders(employeeToken),
+        body: {
+          userId: employeeId,
+          targetScheduleGroupId: scheduleGroupId,
+          targetShiftId: shiftId,
+          startDate: '2049-05-12',
+          endDate: '2049-05-12',
+          approvalFlowId,
+        },
+      })
+      expect(create.status, create.raw).toBe(201)
+      const requestId = create.body?.data?.request?.id as string
+      createdRequestIds.push(requestId)
+      const instanceId = await approvalInstanceIdForRequest(requestId)
+      createdInstanceIds.push(instanceId)
+
+      // A stamp that followed the session org would read default; the employee membership is the
+      // only other candidate.
+      const stampedOrg = await readInstanceOrg(instanceId)
+      expect(stampedOrg).toBe(orgEmployee)
+      expect(stampedOrg).not.toBe('default')
+    })
   })
 
   // =============================================================================================
